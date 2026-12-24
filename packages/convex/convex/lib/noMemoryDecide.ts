@@ -2,28 +2,68 @@
 // every route in MEMORY_ROUTES through the router (noMemoryGate.ts), so no
 // route decides for itself.
 //
-// A session may always read itself and the agents it started (its subagents,
-// spawned sessions and forks, found the way search finds a session's workers:
-// selfFamilyTest). A session that runs without memory may read nothing else.
-// And any agent, with or without memory itself, is refused a session that ran
-// without memory, so a commit's session trailer still opens it for the person
-// and gives another agent this refusal.
+// A session that runs without memory reads its own tree and nothing else. Its
+// tree is the topmost session without memory above it (itself, when its parent
+// has memory) and everything that was started below that one, so a child may
+// read its parent, its siblings and a workflow station its subject, while a
+// parent WITH memory that started it stays closed to it. The walk up is bound
+// (TREE_HOPS). Any other agent, with or without memory, may read the sessions
+// it started and is refused a session that ran without memory, so a commit's
+// session trailer still opens it for the person and gives another agent this
+// refusal.
+//
+// A reference is judged as the handlers rank it (the caller's own session
+// first, then one they may read), and a session the caller cannot read is
+// answered nothing here: the handler's own 404 or refusal says that.
 import type { Doc, Id } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
-import { findConversationByAnyRefWhere } from "../conversationSessionLookup";
-import { leavesNoMemory, resolveSearchSelf, searchParentLookup, selfFamilyTest } from "./searchSelf";
+import { resolveConversationRefRanked } from "../conversationSessionLookup";
+import { canAccessConversation } from "./access";
+import { leavesNoMemory, resolveSearchSelf, searchParentLookup } from "./searchSelf";
 import { NO_MEMORY_CALLER_REFUSAL, NO_MEMORY_TARGET_REFUSAL, type Caller } from "./noMemory";
 
-/** A session runs without memory when it or a session above it does: a child linked to its parent after it started has not copied the flag yet. */
-async function runsWithoutMemory(ctx: QueryCtx, conv: Doc<"conversations">): Promise<boolean> {
+/** How far up a session's birth links the gate walks. */
+const TREE_HOPS = 5;
+
+/** The session a conversation was started from: its parent (a subagent, a workflow station under its run's primary), else the session that spawned it, forked it, or ran the workflow it is the primary of. */
+function birthParentLookup(ctx: QueryCtx) {
   const parentOf = searchParentLookup(ctx);
+  return async (conv: Doc<"conversations">): Promise<Id<"conversations"> | undefined> => {
+    const parent = await parentOf(conv);
+    if (parent) return parent;
+    if (conv.spawned_by_conversation_id) return conv.spawned_by_conversation_id;
+    if (conv.forked_from) return conv.forked_from;
+    if (conv.is_workflow_primary && conv.workflow_run_id) {
+      const run = await ctx.db.get(conv.workflow_run_id);
+      return run?.spawner_conversation_id ?? undefined;
+    }
+    return undefined;
+  };
+}
+
+/** The sessions from `conv` up its birth links, `conv` first, as far as TREE_HOPS reaches. */
+async function ancestry(ctx: QueryCtx, conv: Doc<"conversations">): Promise<Doc<"conversations">[]> {
+  const parentOf = birthParentLookup(ctx);
+  const chain: Doc<"conversations">[] = [];
   let at: Doc<"conversations"> | null = conv;
-  for (let hops = 0; at && hops < 5; hops++) {
-    if (leavesNoMemory(at)) return true;
+  for (let hops = 0; at && hops <= TREE_HOPS; hops++) {
+    chain.push(at);
     const parentId = await parentOf(at);
     at = parentId ? await ctx.db.get(parentId) : null;
   }
-  return false;
+  return chain;
+}
+
+/** The topmost session without memory above `conv` (or `conv`), or null when none runs without memory. A child linked to its parent after it started has not copied the flag yet, so a flagged ancestor counts for it. */
+async function treeTop(ctx: QueryCtx, conv: Doc<"conversations">): Promise<Doc<"conversations"> | null> {
+  const chain = await ancestry(ctx, conv);
+  for (let i = chain.length - 1; i >= 0; i--) if (leavesNoMemory(chain[i])) return chain[i];
+  return null;
+}
+
+/** Whether `target` is `top` or was started below it. */
+async function startedUnder(ctx: QueryCtx, target: Doc<"conversations">, top: Doc<"conversations">): Promise<boolean> {
+  return (await ancestry(ctx, target)).some((c) => c._id === top._id);
 }
 
 export type MemoryAccess = {
@@ -33,29 +73,34 @@ export type MemoryAccess = {
   listing: boolean;
 };
 
-/** The sentence that refuses the call, or null when it may go. A caller that names no session of the user's own is not refused (a person's shell, an older CLI, a session that has not synced yet). */
-export async function memoryRefusal(ctx: QueryCtx, userId: Id<"users">, caller: Caller, access: MemoryAccess): Promise<string | null> {
+/** The caller's own session, when the request names one the user owns. */
+async function callerSession(ctx: QueryCtx, userId: Id<"users">, caller: Caller): Promise<Doc<"conversations"> | null> {
   const selfId = await resolveSearchSelf(ctx, userId, caller);
-  if (!selfId) return null;
-  const self = await ctx.db.get(selfId);
-  if (!self) return null;
-  const withoutMemory = await runsWithoutMemory(ctx, self);
-  if (access.listing && withoutMemory) return NO_MEMORY_CALLER_REFUSAL;
-  if (!access.targets.length) return null;
-  const inFamily = selfFamilyTest(ctx, selfId);
+  return selfId ? await ctx.db.get(selfId) : null;
+}
+
+/** What the gate knows of a call: the sentence that refuses it (null when it may go), and whether the caller runs without memory. A caller that names no session of the user's own is not refused (a person's shell, an older CLI, a session that has not synced yet). */
+export async function memoryVerdict(ctx: QueryCtx, userId: Id<"users">, caller: Caller, access: MemoryAccess): Promise<{ error: string | null; without_memory: boolean }> {
+  const self = await callerSession(ctx, userId, caller);
+  if (!self) return { error: null, without_memory: false };
+  const top = await treeTop(ctx, self);
+  const without_memory = top !== null;
+  if (access.listing && without_memory) return { error: NO_MEMORY_CALLER_REFUSAL, without_memory };
   for (const ref of access.targets) {
-    const target = (await findConversationByAnyRefWhere(ctx, ref, () => true)) as Doc<"conversations"> | null;
-    // A reference that names nothing is the handler's own 404.
-    if (!target || (await inFamily(target))) continue;
-    if (withoutMemory) return NO_MEMORY_CALLER_REFUSAL;
-    if (leavesNoMemory(target)) return NO_MEMORY_TARGET_REFUSAL;
+    const target = (await resolveConversationRefRanked(ctx, ref, userId, (c) => canAccessConversation(ctx, userId, c))) as Doc<"conversations"> | null;
+    // A reference that names nothing, or a session the caller may not read, is the handler's own answer.
+    if (!target || !(await canAccessConversation(ctx, userId, target))) continue;
+    if (without_memory) {
+      if (!(await startedUnder(ctx, target, top!))) return { error: NO_MEMORY_CALLER_REFUSAL, without_memory };
+    } else if (leavesNoMemory(target) && !(await startedUnder(ctx, target, self))) {
+      return { error: NO_MEMORY_TARGET_REFUSAL, without_memory };
+    }
   }
-  return null;
+  return { error: null, without_memory };
 }
 
 /** Whether the caller runs without memory, for the writes that keep something for later sessions. */
 export async function callerRunsWithoutMemory(ctx: QueryCtx, userId: Id<"users">, caller: Caller): Promise<boolean> {
-  const selfId = await resolveSearchSelf(ctx, userId, caller);
-  const self = selfId ? await ctx.db.get(selfId) : null;
-  return !!self && (await runsWithoutMemory(ctx, self));
+  const self = await callerSession(ctx, userId, caller);
+  return !!self && (await treeTop(ctx, self)) !== null;
 }

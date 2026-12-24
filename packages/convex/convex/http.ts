@@ -28,7 +28,6 @@ import { intentVerifyRoute, originatorRoute } from "./lib/intentHttp";
 import { ipRateLimited } from "./lib/httpRateLimit";
 import { cliAuthRequest } from "./cliAuthHttp";
 import { CLI_CORS_HEADERS, registerCliPreflight, registerCliRoute, type CliRouteOptions } from "./lib/cliRoute";
-import { callerFromHeaders } from "./lib/noMemory";
 import { joinRedactionFeed } from "./lib/redactionPages";
 import { registerPriorityRoutes } from "./lib/priorityRoutes";
 import { registerDeployPauseRoutes } from "./lib/deployPauseRoutes";
@@ -556,7 +555,7 @@ http.route({
         titles_only,
         self_conversation_id: typeof self_conversation_id === "string" ? self_conversation_id : undefined,
         self_session_id: typeof self_session_id === "string" ? self_session_id : undefined,
-        agent_read: callerFromHeaders(request.headers) ? true : undefined,
+        agent_read: body.agent_read === true ? true : undefined,
         include_self: include_self === true ? true : undefined,
       });
 
@@ -773,7 +772,7 @@ http.route({
         state,
         label,
         all_teams: all_teams === true ? true : undefined,
-        agent_read: callerFromHeaders(request.headers) ? true : undefined,
+        agent_read: body.agent_read === true ? true : undefined,
         inbox_cards: inbox_cards === true ? true : undefined,
       });
 
@@ -860,6 +859,7 @@ http.route({
       }
 
       const result = await ctx.runQuery(api.conversations.inboxForCLI, {
+        agent_read: body.agent_read === true ? true : undefined,
         api_token,
         show_all,
         state,
@@ -1005,6 +1005,7 @@ http.route({
       }
 
       const result = await ctx.runMutation(api.bookmarks.listFromCLI, {
+        agent_read: body.agent_read === true ? true : undefined,
         api_token,
         project_path,
         limit,
@@ -1113,6 +1114,7 @@ http.route({
       }
 
       const result = await ctx.runMutation(api.decisions.list, {
+        agent_read: body.agent_read === true ? true : undefined,
         api_token,
         id,
         touching,
@@ -1495,6 +1497,7 @@ http.route({
       }
 
       const result = await ctx.runMutation(api.patterns.list, {
+        agent_read: body.agent_read === true ? true : undefined,
         api_token,
         search,
         tags,
@@ -1601,6 +1604,7 @@ http.route({
       }
 
       const result = await ctx.runMutation(api.patterns.get, {
+        agent_read: body.agent_read === true ? true : undefined,
         api_token,
         name,
       });
@@ -1710,7 +1714,7 @@ http.route({
         limit,
         self_conversation_id: typeof self_conversation_id === "string" ? self_conversation_id : undefined,
         self_session_id: typeof self_session_id === "string" ? self_session_id : undefined,
-        agent_read: callerFromHeaders(request.headers) ? true : undefined,
+        agent_read: body.agent_read === true ? true : undefined,
         include_self: include_self === true ? true : undefined,
       });
 
@@ -1756,7 +1760,7 @@ http.route({
 
       const result = await ctx.runMutation(api.fileTouches.findByFile, {
         api_token,
-        agent_read: callerFromHeaders(request.headers) ? true : undefined,
+        agent_read: body.agent_read === true ? true : undefined,
         file_path,
         limit,
       });

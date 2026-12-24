@@ -21,60 +21,83 @@ export function callerFromHeaders(headers: { get(name: string): string | null })
 }
 
 export const NO_MEMORY_CALLER_REFUSAL =
-  "This session was started without memory, so it cannot read other sessions or the project's memory. It can still read itself and the agents it started.";
+  "This session was started without memory, so it cannot read other sessions. It can still read itself and the agents it started.";
 export const NO_MEMORY_TARGET_REFUSAL =
   "That session ran without memory, so other sessions cannot read it. Open it from the app.";
 export const NO_MEMORY_WRITE_REFUSAL =
   "This session was started without memory, so it cannot add to the project's memory or record decisions. Decisions it asks the person to answer still work.";
 
+/** How a listing leaves the sessions without memory out for an ordinary agent: `HANDLER` (the function behind the route takes `agent_read`, which the gate sets, and applies `leavesNoMemory` to the row it already holds), or the reason the route holds no such rows. */
+export const HANDLER = "handler";
+
 /** Which sessions a gated read names. */
 export type ReadRule =
-  /** It lists, searches or summarises sessions in general: a session without memory gets nothing; for any other agent the rule above leaves the hidden ones out. */
-  | { reads: "listing" }
-  /** It opens the sessions the body names under `fields` (a string or a list). With `listing`, a body that names none is a listing. */
-  | { reads: "targets"; fields: string[]; listing?: boolean };
+  /** It lists, searches or summarises sessions in general: a session without memory gets nothing; for any other agent `leaves` says how the hidden ones are left out. */
+  | { reads: "listing"; leaves: string }
+  /** It opens the sessions the body names under `fields` (a string or a list). With `listing`, a body that names none is a listing, and `leaves` says how it leaves them out. */
+  | { reads: "targets"; fields: string[]; listing?: boolean; leaves?: string }
+  /** It is never refused. A session without memory is answered without the project's memory: the gate sets `no_memory` in the body. */
+  | { reads: "withheld" };
 /** A write that keeps something for later sessions. `pinned`: only when the body pins a doc (a project's memory is its pinned docs). */
 export type WriteRule = { writes: "always" } | { writes: "pinned" };
 export type RouteRule = ReadRule | WriteRule;
 
-const L: ReadRule = { reads: "listing" };
+const L = (leaves: string): ReadRule => ({ reads: "listing", leaves });
 const T = (...fields: string[]): ReadRule => ({ reads: "targets", fields });
 
 /** Every /cli/ route that reads other sessions, or writes memory, and how. Any other route is in noMemoryRouteList.ts, as one that does neither: noMemory.guard.test.ts fails on a route in neither, so a new route has to choose. */
 export const MEMORY_ROUTES: Record<string, RouteRule> = {
-  "/cli/search": L,
-  "/cli/feed": L,
-  "/cli/similar": L,
-  "/cli/blame": L,
-  "/cli/timeline": L,
-  "/cli/typed": L,
-  "/cli/viewed": L,
-  "/cli/decisions": L,
-  "/cli/patterns": L,
-  "/cli/patterns/show": L,
-  "/cli/bookmark/list": L,
-  "/cli/org/sessions-under": L,
-  "/cli/org/scope-feed": L,
-  "/cli/org/scope-summary": L,
-  "/cli/reviews/transcript": L,
-  "/cli/moments/ls": L,
-  "/cli/moments/show": L,
-  "/cli/moments/body": L,
-  "/cli/work/history": L,
-  "/cli/inbox": { reads: "targets", fields: ["session_ids"], listing: true },
+  "/cli/search": L(HANDLER),
+  "/cli/feed": L(HANDLER),
+  "/cli/similar": L(HANDLER),
+  "/cli/blame": L(HANDLER),
+  "/cli/timeline": L("it lists work items (tasks, landings), and reads no conversation row"),
+  "/cli/typed": L(HANDLER),
+  "/cli/viewed": L(HANDLER),
+  "/cli/decisions": L(HANDLER),
+  "/cli/patterns": L(HANDLER),
+  "/cli/patterns/show": L(HANDLER),
+  "/cli/bookmark/list": L(HANDLER),
+  "/cli/org/sessions-under": L(HANDLER),
+  "/cli/org/scope-feed": L(HANDLER),
+  "/cli/org/scope-summary": L(HANDLER),
+  "/cli/org/analysis-inputs": L(HANDLER),
+  "/cli/reviews/transcript": L("a review keeps its own transcript, and holds no conversation row"),
+  "/cli/moments/ls": L("a moment is an event another product posted, and holds no conversation row"),
+  "/cli/moments/show": L("a moment is an event another product posted, and holds no conversation row"),
+  "/cli/moments/body": L("a moment is an event another product posted, and holds no conversation row"),
+  "/cli/work/history": L("a task's attempts and verdicts hold no conversation row"),
+  "/cli/inbox": { reads: "targets", fields: ["session_ids"], listing: true, leaves: HANDLER },
   "/cli/sessions": T("session_ids"),
+  "/cli/sessions/state/get": T("session"),
   "/cli/read": T("conversation_id"),
   "/cli/read/ask": T("conversation_id"),
   "/cli/export": T("conversation_id"),
   "/cli/tree": T("conversation_id"),
   "/cli/handoff": T("conversation_id"),
+  "/cli/fork": T("conversation_id"),
+  "/cli/terminal/pane": T("conversation_id"),
+  "/cli/terminal/watch": T("conversation_id"),
+  "/cli/terminal/frame": T("conversation_id"),
   "/cli/session-links": T("session_id"),
+  "/cli/projects/context": { reads: "withheld" },
   "/cli/decisions/add": { writes: "always" },
   "/cli/patterns/add": { writes: "always" },
   "/cli/docs/create": { writes: "pinned" },
   "/cli/docs/update": { writes: "pinned" },
   "/cli/docs/patch": { writes: "pinned" },
 };
+
+/** The routes whose function takes `agent_read`: for these the gate sets it when the request names an agent session. */
+export function takesAgentRead(rule: RouteRule): boolean {
+  if ("writes" in rule || rule.reads === "withheld") return false;
+  return rule.leaves === HANDLER;
+}
+
+/** Whether a request is an agent's read because it names a session in its headers. A body that says `agent_read` itself (the stable-context reads, which run before any session does) needs nothing from the gate: the handlers read it from the body. */
+export function isAgentRead(headers: { get(name: string): string | null }): boolean {
+  return callerFromHeaders(headers) !== null;
+}
 
 /** The sessions a body names for a targets rule; empty when it names none. */
 export function namedSessions(rule: ReadRule, body: Record<string, unknown> | null): string[] {
