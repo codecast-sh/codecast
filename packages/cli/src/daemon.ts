@@ -5,6 +5,7 @@ import { LOGIN_PATH_FILENAME } from "./loginShellPath.js";
 import { parsePollMessage, pollDeclineText, pollMenuSteps, selectDialogOption } from "./pollMessage.js";
 import { ClaudeSdkBackend, SdkQuestionOpenError } from "./claudeSdk/backend.js";
 import { chooseClaudeBackend, sdkBackendRefusal } from "./claudeSdk/select.js";
+import { resumeClaudeInSdk, type SdkResumeDeps } from "./claudeSdk/forkHost.js";
 import { stepTimer } from "./stepTimer.js";
 import { BackendSwitchHoldError, backendSwitchHeld, cancelBackendSwitch, switchClaudeBackend } from "./claudeSdk/switchBackend.js";
 import type { SdkLaunchSpec } from "./claudeSdk/options.js";
@@ -6338,8 +6339,9 @@ async function startClaudeSdkSession(o: {
   binaryArgs: string[];
   definition?: AgentDefinitionSpec;
   portIndex?: number;
-  stableEnvVars: Record<string, string>;
-  launchToken: string;
+  /** A resume of an existing session leaves these out: the conversation's stable id and a token issued here. */
+  stableEnvVars?: Record<string, string>;
+  launchToken?: string;
   account?: string;
   /** The machine chose `account` (cc_account_auto), so a spent account yields (chooseLaunchAccount). */
   accountPinBy?: "machine";
@@ -6365,8 +6367,8 @@ async function startClaudeSdkSession(o: {
       ...worktreeEnv(o.cwd),
       ...(hostAgentSocket() ? { SSH_AUTH_SOCK: hostAgentSocket()! } : {}),
       ...(o.portIndex !== undefined ? { AGENT_RESOURCE_INDEX: String(o.portIndex) } : {}),
-      ...o.stableEnvVars,
-      [LAUNCH_TOKEN_VAR]: o.launchToken,
+      ...(o.stableEnvVars ?? (/^[a-z0-9]+$/i.test(o.conversationId) ? { [STABLE_ENV_CONVERSATION_ID]: o.conversationId } : {})),
+      [LAUNCH_TOKEN_VAR]: o.launchToken ?? launchTokenLedger().issue(`cc-claude-${o.conversationId.slice(-12)}`, o.sessionId),
       ...(isRemoteDevice() ? { [CLOUD_ENV_VAR]: "1" } : {}),
     },
     ...(definition?.appendSystemPrompt ? { appendSystemPrompt: definition.appendSystemPrompt } : {}),
@@ -6377,6 +6379,16 @@ async function startClaudeSdkSession(o: {
   await bindSdkSession(o.conversationId, o.sessionId, o.cwd);
   o.steps?.mark("bind");
 }
+
+/** What resuming a Claude session in an SDK host takes from the daemon (claudeSdk/forkHost.ts). */
+const sdkResumeDeps = (): SdkResumeDeps => ({
+  config: readConfig() ?? {},
+  profile: (c) => conversationClaudeProfile(syncServiceRef, c),
+  profileModel: claudeProfileModelArgs,
+  pin: async (c) => syncServiceRef?.pinForResume(c).catch(() => null),
+  sanitize: sanitizeBinaryArgs,
+  start: startClaudeSdkSession,
+});
 
 /**
  * Run an existing Grok session in a direct host (`grok agent stdio`, ACP)
@@ -6477,29 +6489,7 @@ async function switchConversationBackend(conversationId: string, sessionIdHint: 
     },
     startSdk: async () => {
       if (agent === "grok") return startGrokDirectSession({ conversationId, sessionId, cwd: cwd!, ...(permissionMode && { permissionMode }) });
-      const profile = await conversationClaudeProfile(syncServiceRef, conversationId);
-      const { binaryArgs } = buildLaunchArgs({
-        agentType: "claude",
-        modelAlias: profile ? claudeProfileModelArgs(transcript?.path, profile.model)[1] : undefined,
-        configuredArgs: getConfiguredAgentArgs("claude", config),
-        permFlags: claudePermissionFlagsFor(permissionMode, config),
-        defaultFlags: getDefaultParamFlags("claude", config),
-        assignedClaudeSessionId: sessionId,
-        hasCodexPermissionMode: false,
-      });
-      const pin = await syncServiceRef?.pinForResume(conversationId).catch(() => null);
-      await startClaudeSdkSession({
-        conversationId,
-        sessionId,
-        cwd: cwd!,
-        binary,
-        binaryArgs: sanitizeBinaryArgs(binaryArgs),
-        stableEnvVars: /^[a-z0-9]+$/i.test(conversationId) ? { [STABLE_ENV_CONVERSATION_ID]: conversationId } : {},
-        launchToken: launchTokenLedger().issue(`cc-claude-${conversationId.slice(-12)}`, sessionId),
-        account: pin?.cc_account ?? undefined, claudeProfile: profile ?? undefined,
-        ...(pin?.cc_account_auto ? { accountPinBy: "machine" as const } : {}),
-        transcriptPath: transcript?.agentType === "claude" ? transcript.path : undefined,
-      });
+      await resumeClaudeInSdk(sdkResumeDeps(), { conversationId, sessionId, cwd: cwd!, binary, permissionMode, transcriptPath: transcript?.agentType === "claude" ? transcript.path : undefined });
     },
     startTmux: () => autoResumeSession(sessionId, "", readTitleCache(), cwd, conversationId, agent, { ...USER_RESUME, duringBackendSwitch: true, ...(permissionMode && { permissionMode }) }),
     // A message injected but never echoed goes back to pending, for the backend that runs the session now.
@@ -8948,6 +8938,7 @@ async function executeRemoteCommand(
           ...(resumeModel !== undefined ? { model: resumeModel } : {}),
           ...(typeof parsed.effort === "string" ? { effort: parsed.effort } : {}),
           ...(fromConvexAgentType(parsed.agent_type) === "codex" ? { codexProfile: (await import("./codexProfileLaunch.js")).carriedCodexProfile(parsed) } : {}),
+          ...(await import("./claudeSdk/forkHost.js")).forkResumeOption(parsed, fromConvexAgentType(parsed.agent_type)),
         };
         if (!sessionId) {
           error = "Missing session_id";
@@ -24507,6 +24498,8 @@ export type ResumeOptions = {
   duringBackendSwitch?: boolean;
   /** The permission mode the session ran in on the backend it leaves (a backend switch), kept on resume. */
   permissionMode?: string;
+  /** A Claude fork: it opens on the backend of its parent, when the command names one (claudeSdk/forkHost.ts). */
+  sdkFork?: { parentSessionId?: string };
   /** The codex profile the resume command carried (null: none, undefined: it did not say): a pane resume reads no conversation row for it. */
   codexProfile?: CodexProfileChoice | null;
   /**
@@ -25909,6 +25902,10 @@ async function autoResumeSession(sessionId: string, content: string, titleCache:
   if (!opts?.duringBackendSwitch && backendSwitchHeld(sessionId, conversationId)) {
     logDelivery(`Not resuming ${sessionId.slice(0, 8)}: its backend switch is moving it`);
     return false;
+  }
+  if (opts?.sdkFork && conversationId && claudeSdkBackend) {
+    const forkDeps = { ...sdkResumeDeps(), backend: claudeSdkBackend, allowed: () => resumeAllowed(sessionId, conversationId, opts), binary: () => launchBinary("claude", { warn: log }), refusal: sdkBackendRefusal, findSession: findSessionFile, resolveCwd: resolveResumeCwdOrRefuse, effort: async (c: string) => (await syncServiceRef?.getProjectInfo(c).catch(() => null))?.effort ?? undefined, log };
+    await (await import("./claudeSdk/forkHost.js")).startForkInSdk(forkDeps, { conversationId, sessionId, cwdOverride, parentSessionId: opts.sdkFork.parentSessionId });
   }
   const sdkConversation = claudeSdkBackend?.conversationForSession(sessionId)
     ?? (conversationId && claudeSdkBackend?.owns(conversationId) ? conversationId : undefined);
