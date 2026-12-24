@@ -71,7 +71,8 @@ function FileCard({ file }: { file: SentFileData }) {
     };
   }, [key]);
 
-  const press = () => {
+  // `timestamp`: when the finger lifted (the press event's). JS may handle the press late.
+  const press = (timestamp?: number) => {
     if (!url) return;
     const sent = { name: file.name, mediaType: file.media_type, size: file.size, url };
     const route = tapRoute(sent, state, fileViewerAvailable());
@@ -84,20 +85,13 @@ function FileCard({ file }: { file: SentFileData }) {
       openLink(url);
       return;
     }
-    // The moment of the tap is taken before anything that takes time: the open belongs to the app's
-    // background count and the clock of this tap, not to those of the end of the lock read below.
-    const viewer = sharedFileViewer();
-    const mark = viewer.tap();
-    // The lock setting is read now, not kept in a hook: this card would draw again on every auth change.
-    void isAppLockOn().then((lockOn) => {
-      if (!mounted.current) return;
-      void viewer.open(
-        key,
-        sent,
-        (next) => { if (mounted.current) setState(next); },
-        { privacyCover: lockOn, ...mark },
-      );
-    });
+    // The lock setting is read inside the press, after the mark, not kept in a hook: this card would draw again on every auth change.
+    void sharedFileViewer().press(
+      key,
+      sent,
+      (next) => { if (mounted.current) setState(next); },
+      { timestamp, readLock: isAppLockOn, stillWanted: () => mounted.current },
+    );
   };
 
   const detail = undelivered
@@ -111,7 +105,7 @@ function FileCard({ file }: { file: SentFileData }) {
     <TouchableOpacity
       activeOpacity={0.7}
       disabled={!url}
-      onPress={press}
+      onPress={(event) => press(event?.nativeEvent?.timestamp)}
       accessibilityRole="button"
       accessibilityLabel={`${file.name}, ${detail}`}
       accessibilityHint={loading ? 'Cancels opening the file' : 'Opens the file'}

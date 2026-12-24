@@ -45,3 +45,8 @@ export function sweepFileViewerLeftovers(): void {
     fileViewerNative()?.sweep();
   } catch {}
 }
+
+/** Stops the open that is running, if there is one. Nothing is created for it: without a viewer in use this does nothing. */
+export function cancelFileViewerOpen(): void {
+  shared?.cancelAll();
+}

@@ -153,6 +153,7 @@ export const DOUBLE_TAP_MS = 800;
 export function isDoubleTap(firstAt: number, secondAt: number): boolean {
   return secondAt - firstAt < DOUBLE_TAP_MS;
 }
+
 export const NO_ANSWER_MS = 30_000;
 
 export type FileViewerDeps = {
@@ -165,16 +166,27 @@ export type FileViewerDeps = {
   now?: () => number;
 };
 
-/** The moment of a tap: when it was, and how many times the app had entered the background by then (undefined without a native module that counts). */
+/** The moment of a tap: when it was (the JS clock, for the double tap), and how many times the app had entered the background when the finger lifted (undefined without a native module that counts). */
 export type TapMark = { tappedAt: number; epoch?: number };
 
 export type OpenOptions = Partial<TapMark> & { privacyCover?: boolean };
 
+export type PressOptions = {
+  timestamp?: number;
+  /** Whether the app lock is on. Read after the mark, never before. */
+  readLock: () => Promise<boolean>;
+  stillWanted?: () => boolean;
+};
+
 export type FileViewer = {
   /** Whether a file would open in the viewer rather than the browser. */
   canView(file: SentFile): boolean;
-  /** What the card reads first thing at a tap, before it reads the lock setting or anything else that takes time. */
-  tap(): TapMark;
+  /** What a press reads first thing, before the lock setting or anything else that takes time. `timestamp` is the press event's (the finger lifting); JS may handle the press late, and the background count is read as of that time. Without a usable one it is the count now. */
+  tap(timestamp?: number): TapMark;
+  /** A press on a card: the mark first, then the lock setting, then the open. `stillWanted` is asked after the lock read. */
+  press(key: string, file: SentFile, onState: (state: CardState) => void, options: PressOptions): Promise<OpenOutcome>;
+  /** Stops the open that is running, whichever card started it. */
+  cancelAll(): void;
   /** `privacyCover`: the app lock is on, so the viewer is covered and taken down when the app is put away. `epoch` and `tappedAt` come from `tap()`. */
   open(key: string, file: SentFile, onState: (state: CardState) => void, options?: OpenOptions): Promise<OpenOutcome>;
   /** Stops the download this card started, if it is still downloading. */
@@ -196,17 +208,22 @@ export function createFileViewer(deps: FileViewerDeps): FileViewer {
   }
 
   function cancel(key: string): void {
-    if (!active || active.key !== key) return;
+    if (active && active.key === key) cancelAll();
+  }
+
+  function cancelAll(): void {
+    if (!active) return;
     try {
       deps.getNative()?.cancel(active.id);
     } catch {}
   }
 
-  function tap(): TapMark {
+  function tap(timestamp?: number): TapMark {
     const tappedAt = now();
     let epoch: number | undefined;
     try {
-      const count = deps.getNative()?.presence?.();
+      const usable = typeof timestamp === 'number' && Number.isFinite(timestamp) && timestamp > 0 ? timestamp : undefined;
+      const count = deps.getNative()?.presence?.(usable);
       if (typeof count === 'number') epoch = count;
     } catch {}
     return { tappedAt, epoch };
@@ -264,5 +281,14 @@ export function createFileViewer(deps: FileViewerDeps): FileViewer {
     return 'failed';
   }
 
-  return { canView, tap, open, cancel, busy: () => active !== null };
+  async function press(key: string, file: SentFile, onState: (state: CardState) => void, options: PressOptions): Promise<OpenOutcome> {
+    // The mark is taken before anything that takes time: the open belongs to the background count of the touch
+    // and to the clock of this press, not to those of the end of the lock read below.
+    const mark = tap(options.timestamp);
+    const lockOn = await options.readLock();
+    if (options.stillWanted && !options.stillWanted()) return 'ignored';
+    return open(key, file, onState, { privacyCover: lockOn, ...mark });
+  }
+
+  return { canView, tap, press, open, cancel, cancelAll, busy: () => active !== null };
 }

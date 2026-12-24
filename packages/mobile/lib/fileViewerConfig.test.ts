@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, mock, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { ViewerOpenOptions, ViewerOpenResult } from '../modules/codecast-file-viewer';
 
 // The real wiring of lib/fileViewerConfig: the shared viewer, the server's access
@@ -6,13 +8,14 @@ import type { ViewerOpenOptions, ViewerOpenResult } from '../modules/codecast-fi
 // and the browser are stand-ins.
 const opened: ViewerOpenOptions[] = [];
 const links: string[] = [];
+const cancelled: string[] = [];
 const fakeNative = {
   support: () => true,
   open: async (options: ViewerOpenOptions): Promise<ViewerOpenResult> => {
     opened.push(options);
     return { status: 'closed' };
   },
-  cancel: () => {},
+  cancel: (id: string) => { cancelled.push(id); },
   sweep: () => 0,
 };
 let nativePresent = true;
@@ -35,6 +38,7 @@ async function open(url: string) {
 beforeEach(() => {
   opened.length = 0;
   links.length = 0;
+  cancelled.length = 0;
   nativePresent = true;
   setServerSourceHeaders(SERVER, HEADERS);
 });
@@ -92,5 +96,46 @@ describe('a build without the native module', () => {
     expect(await fresh.sharedFileViewer().open('card', sent(`${SERVER}/api/files/abc`), () => {})).toBe('fallback');
     expect(opened).toHaveLength(0);
     expect(links).toEqual([`${SERVER}/api/files/abc`]);
+  });
+});
+
+describe('cancelFileViewerOpen: what turning the app lock on does to an open that is running', () => {
+  test('stops the open of the shared viewer, whichever card started it', async () => {
+    let release: (r: ViewerOpenResult) => void = () => {};
+    fakeNative.open = (options: ViewerOpenOptions) => {
+      opened.push(options);
+      return new Promise<ViewerOpenResult>((resolve) => { release = resolve; });
+    };
+    const done = config.sharedFileViewer().open('card-a', sent(`${SERVER}/s/abc`), () => {});
+    config.cancelFileViewerOpen();
+    expect(cancelled).toEqual([opened[0].id]);
+    release({ status: 'failed', reason: 'cancelled' });
+    expect(await done).toBe('cancelled');
+    fakeNative.open = async (options: ViewerOpenOptions) => { opened.push(options); return { status: 'closed' }; };
+  });
+
+  test('does nothing, and creates nothing, when no viewer has been used', async () => {
+    let asked = 0;
+    mock.module('./optionalNative', () => ({ optionalNative: () => { asked++; return fakeNative; } }));
+    const fresh = await import('./fileViewerConfig?fresh-cancel');
+    expect(() => fresh.cancelFileViewerOpen()).not.toThrow();
+    expect(asked).toBe(0);
+    expect(cancelled).toEqual([]);
+    mock.module('./optionalNative', () => ({ optionalNative: () => (nativePresent ? fakeNative : null) }));
+  });
+});
+
+describe('lib/auth: turning the app lock on', () => {
+  const auth = readFileSync(join(import.meta.dir, 'auth.tsx'), 'utf8');
+  const enable = auth.slice(auth.indexOf('const enableBiometric = useCallback'), auth.indexOf('const disableBiometric = useCallback'));
+
+  test('stops the open that is running, after the setting is stored', () => {
+    expect(enable).toContain("require('./fileViewerConfig').cancelFileViewerOpen()");
+    expect(enable.indexOf('setItemAsync')).toBeGreaterThan(-1);
+    expect(enable.indexOf('setItemAsync')).toBeLessThan(enable.indexOf('cancelFileViewerOpen'));
+  });
+
+  test('adds nothing static to the boot path', () => {
+    expect(auth).not.toMatch(/^import .*fileViewerConfig/m);
   });
 });

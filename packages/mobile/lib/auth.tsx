@@ -369,6 +369,9 @@ function RealAuthProvider({ children }: { children: ReactNode }) {
   const enableBiometric = useCallback(async () => {
     await SecureStore.setItemAsync(BIOMETRIC_ENABLED_KEY, 'true');
     setIsBiometricEnabled(true);
+    // An open that began before the lock was on carries no cover. Stop it: the next tap starts one that does.
+    // Loaded here so the boot path gains nothing static.
+    try { require('./fileViewerConfig').cancelFileViewerOpen(); } catch {}
   }, []);
 
   const disableBiometric = useCallback(async () => {

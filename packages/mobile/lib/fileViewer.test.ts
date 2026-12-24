@@ -175,7 +175,7 @@ describe('failure text', () => {
 // ---- the controller ----
 
 type Harness = {
-  native: FileViewerNative & { calls: ViewerOpenOptions[]; cancelled: string[]; background: { trips: number }; finish(result: ViewerOpenResult, index?: number): void };
+  native: FileViewerNative & { calls: ViewerOpenOptions[]; cancelled: string[]; background: { trips: number }; presenceCalls: (number | undefined)[]; log: string[]; finish(result: ViewerOpenResult, index?: number): void };
   fallback: string[];
   states: CardState[];
   viewer: ReturnType<typeof createFileViewer>;
@@ -187,12 +187,18 @@ function harness(opts: { missing?: boolean; headers?: Record<string, string> | n
   const calls: ViewerOpenOptions[] = [];
   const cancelled: string[] = [];
   const background = { trips: 0 };
+  const presenceCalls: (number | undefined)[] = [];
+  const log: string[] = [];
   const native = {
     calls,
     cancelled,
     background,
     support: () => true,
-    presence: opts.presence === 'missing' ? undefined : () => {
+    presenceCalls,
+    log,
+    presence: opts.presence === 'missing' ? undefined : (at?: number) => {
+      presenceCalls.push(at);
+      log.push('presence');
       if (opts.presence === 'throws') throw new Error('no');
       return background.trips;
     },
@@ -355,6 +361,61 @@ describe('createFileViewer', () => {
     expect(h.native.cancelled).toEqual([]);
     h.native.finish({ status: 'closed' });
     await first;
+  });
+
+  test('press: the mark comes before the lock read, and the open carries both', async () => {
+    const h = harness();
+    h.native.background.trips = 5;
+    const done = h.viewer.press('a', file(), () => {}, {
+      timestamp: 123_456,
+      readLock: async () => { h.native.log.push('lock'); h.native.background.trips = 6; return true; },
+    });
+    await flush();
+    expect(h.native.log).toEqual(['presence', 'lock']);
+    expect(h.native.presenceCalls).toEqual([123_456]);
+    expect(h.native.calls).toHaveLength(1);
+    expect(h.native.calls[0].epoch).toBe(5);
+    expect(h.native.calls[0].privacyCover).toBe(true);
+    h.native.finish({ status: 'closed' });
+    expect(await done).toBe('closed');
+  });
+
+  test('press: a card that went away during the lock read opens nothing', async () => {
+    const h = harness();
+    let wanted = true;
+    const done = h.viewer.press('a', file(), () => {}, { readLock: async () => { wanted = false; return false; }, stillWanted: () => wanted });
+    expect(await done).toBe('ignored');
+    expect(h.native.calls).toHaveLength(0);
+    expect(h.viewer.busy()).toBe(false);
+  });
+
+  test.each([
+    ['a press time', 5000, 5000],
+    ['none', undefined, undefined],
+    ['zero', 0, undefined],
+    ['negative', -3, undefined],
+    ['not a number', Number.NaN, undefined],
+    ['infinite', Number.POSITIVE_INFINITY, undefined],
+    ['a string', '5000' as unknown as number, undefined],
+  ])('tap: %s reaches the module as %s', (_label, given, sent) => {
+    const h = harness();
+    h.viewer.tap(given);
+    expect(h.native.presenceCalls).toEqual([sent]);
+  });
+
+  test('cancelAll stops the open that is running, whichever card started it, and is a no-op without one', async () => {
+    const h = harness();
+    h.viewer.cancelAll();
+    expect(h.native.cancelled).toEqual([]);
+    const first = h.viewer.open('a', file(), () => {});
+    h.viewer.cancelAll();
+    expect(h.native.cancelled).toEqual([h.native.calls[0].id]);
+    h.native.finish({ status: 'failed', reason: 'cancelled' });
+    expect(await first).toBe('cancelled');
+    h.viewer.cancelAll();
+    expect(h.native.cancelled).toHaveLength(1);
+    const none = harness({ missing: true });
+    expect(() => none.viewer.cancelAll()).not.toThrow();
   });
 
   test('an unknown size is passed as 0', async () => {
