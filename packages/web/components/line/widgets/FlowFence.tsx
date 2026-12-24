@@ -15,8 +15,9 @@ import { memo, useMemo, useState } from "react";
 import Link from "next/link";
 import { useWorkspaceFeature } from "../../../lib/teamFeatures";
 import { useWorkflowRun } from "../../../hooks/useSyncWorkflows";
-import { useNamedFlow, useRunFlow, type FlowLibraryState } from "../../../hooks/useFlowObject";
-import { type AppFlow } from "../../../lib/line/flowPool";
+import { useCardSession, useNamedFlow, useRunFlow, type FlowLibraryState } from "../../../hooks/useFlowObject";
+import { useFlowPages, useListedFlows } from "../../../hooks/useFlowLibrary";
+import { flowBaseName, libraryFlowNamed, type AppFlow, type FlowPages } from "../../../lib/line/flowPool";
 import { takesSessionChange } from "@codecast/shared/contracts/flowPool";
 import { journeyOf, runIsLive } from "../../../lib/ship/journey";
 import { JourneyView } from "../../ship/Journey";
@@ -28,6 +29,7 @@ import { lineWorkspaceHref } from "../../../lib/line/lineWorkspaceUrl";
 import { useInboxStore } from "../../../store/inboxStore";
 import { FlowExplorer } from "./FlowStationPanel";
 import { FlowReader } from "./FlowOutline";
+import { loneStage } from "../../../lib/line/flowOutline";
 import { FlowEditCard } from "./FlowEditCard";
 import { FlowPipelineCard } from "./FlowPipelineCard";
 import { ShipAgainButton } from "./RunThroughFlow";
@@ -46,16 +48,18 @@ export default function FlowFence({ code, fallback }: { code: string; fallback?:
 
 const KIND_WORD = { line: "Flow", segment: "Segment" } as const;
 
-function FlowHead({ flow, title, library, children }: { flow: AppFlow; title?: string | null; library: FlowLibraryState; children?: React.ReactNode }) {
-  const inLibrary = flow.where === "shipped" || flow.where === "team";
+/** `outlined`: the flow's outline is drawn under it, whose one stage already says the description of a one-stage flow. */
+function FlowHead({ flow, pages, title, library, outlined = false, children }: { flow: AppFlow; pages: FlowPages; outlined?: boolean; title?: string | null; library: FlowLibraryState; children?: React.ReactNode }) {
+  const { page, base } = pages;
+  const on = flow.base ? `on ${flowBaseName(flow)}` : null;
   return (
     <div className="lw-flow-head">
       <span className="lw-flow-kind" data-kind={flow.kind}>{KIND_WORD[flow.kind]}</span>
-      {inLibrary
-        ? <Link className="lw-flow-name" href={lineWorkspaceHref(null, { view: "flows", item: flow.slug })} data-flow-open={flow.slug}>{title ?? flow.label}</Link>
+      {page
+        ? <Link className="lw-flow-name" href={lineWorkspaceHref(null, { view: "flows", item: page })} data-flow-open={page}>{title ?? flow.label}</Link>
         : <span className="lw-flow-name">{title ?? flow.label}</span>}
-      {flow.base ? <Link className="lw-flow-base" href={lineWorkspaceHref(null, { view: "flows", item: flow.base })} data-flow-base={flow.base}>on {flow.base}</Link> : null}
-      <span className="lw-flow-path">{flow.base ? null : flow.description}</span>
+      {on && base ? <Link className="lw-flow-base" href={lineWorkspaceHref(null, { view: "flows", item: base })} data-flow-base={base}>{on}</Link> : on ? <span className="lw-flow-base">{on}</span> : null}
+      <span className="lw-flow-path">{flow.base || (outlined && loneStage(flow)) ? null : flow.description}</span>
       {children}
       <LibraryAction library={library} />
     </div>
@@ -64,9 +68,15 @@ function FlowHead({ flow, title, library, children }: { flow: AppFlow; title?: s
 
 /** Save into the team's library (flowLibrary.save through the store), or where the library already holds it. */
 function LibraryAction({ library }: { library: FlowLibraryState }) {
+  const { flows } = useListedFlows();
   if (!library || library.kind === "library") return null;
   if (library.kind === "saved") {
-    return <Link className="lw-flow-saved" href={lineWorkspaceHref(null, { view: "flows", item: library.slug })} data-flow-saved={library.slug}>Saved · {library.slug} v{library.version}</Link>;
+    const words = `Saved · ${library.slug} v${library.version}`;
+    // The plain name can be a repository's own flow on the page, and the saved one off it: then this links nothing.
+    const page = libraryFlowNamed(flows, library.slug)?.slug ?? (flows.some((f) => f.slug === library.slug) ? null : library.slug);
+    return page
+      ? <Link className="lw-flow-saved" href={lineWorkspaceHref(null, { view: "flows", item: page })} data-flow-saved={library.slug}>{words}</Link>
+      : <span className="lw-flow-saved" data-flow-saved={library.slug}>{words}</span>;
   }
   return (
     <button type="button" className="lw-flow-save" data-flow-save={library.id}
@@ -76,15 +86,16 @@ function LibraryAction({ library }: { library: FlowLibraryState }) {
   );
 }
 
-/** One flow, by name: the library's, or one this session defined; given the session, the one its checkout runs. */
-export const FlowCard = memo(function FlowCard({ slug, title, conversationId = null }: { slug: string; title?: string | null; conversationId?: string | null }) {
-  const { flow, library } = useNamedFlow(slug, conversationId);
+/** One flow, by name: the library's, or one this session defined; in a session, the one its checkout runs. */
+export const FlowCard = memo(function FlowCard({ slug, title, conversationId }: { slug: string; title?: string | null; conversationId?: string | null }) {
+  const { flow, library, pool } = useNamedFlow(slug, useCardSession(conversationId));
+  const pages = useFlowPages(flow, { from: pool });
   if (flow === undefined) return <div className="lw-widget lw-flow lw-flow-cold" aria-busy data-flow-card={slug} />;
   if (!flow) return <div className="lw-widget"><div className="lw-fence-fallback" data-flow-missing={slug}>No flow <b>{slug}</b> in the library.</div></div>;
   return (
     <div className="lw-widget lw-flow" data-flow-card={flow.slug}>
-      <FlowHead flow={flow} title={title} library={library} />
-      <FlowReader flow={flow} />
+      <FlowHead flow={flow} pages={pages} title={title} library={library} outlined />
+      <FlowReader flow={flow} pool={pool} described={!!loneStage(flow)} />
     </div>
   );
 });
@@ -94,13 +105,14 @@ export const FlowCard = memo(function FlowCard({ slug, title, conversationId = n
 export const FlowRunCard = memo(function FlowRunCard({ runId, title }: { runId: string; title?: string | null }) {
   const run = useWorkflowRun(runId);
   const { flow, library } = useRunFlow(run);
+  const pages = useFlowPages(flow, { run });
   if (run === undefined || (run && flow === undefined)) return <div className="lw-widget lw-flow lw-flow-cold" aria-busy data-flow-run={runId} />;
   if (!run || !flow) return <div className="lw-widget"><div className="lw-fence-fallback" data-flow-run-missing={runId}>A flow run you cannot open here.</div></div>;
-  if (flow.kind === "line" && takesSessionChange(flow)) return <ShipRunCard run={run} flow={flow} title={title} library={library} />;
+  if (flow.kind === "line" && takesSessionChange(flow)) return <ShipRunCard run={run} flow={flow} title={title} library={library} pages={pages} />;
   const state = flowRunState(run, flow);
   return (
     <div className="lw-widget lw-flow" data-flow-run={runId} data-flow-state={state.tone}>
-      <FlowHead flow={flow} title={title} library={library}>
+      <FlowHead flow={flow} pages={pages} title={title} library={library}>
         <span className="lw-flow-state" data-tone={state.tone}>{state.words}</span>
         {run.task_short_id ? <Link className="lw-flow-task" href={`/tasks/${run.task_short_id}`}>{run.task_short_id}</Link> : null}
         {state.tone === "running" || state.tone === "waiting" ? (
@@ -114,7 +126,7 @@ export const FlowRunCard = memo(function FlowRunCard({ runId, title }: { runId: 
 });
 
 /** A session's change on its way to live: the stages, who acts now, and the person's part, with the full graph a press away. */
-function ShipRunCard({ run, flow, title, library }: { run: any; flow: AppFlow; title?: string | null; library: FlowLibraryState }) {
+function ShipRunCard({ run, flow, pages, title, library }: { run: any; flow: AppFlow; pages: FlowPages; title?: string | null; library: FlowLibraryState }) {
   const [graph, setGraph] = useState(false);
   const now = useCoarseNow(15_000);
   const viewer = useJourneyViewer(run);
@@ -122,7 +134,7 @@ function ShipRunCard({ run, flow, title, library }: { run: any; flow: AppFlow; t
   const live = runIsLive(run);
   return (
     <div className="lw-widget lw-flow" data-flow-run={run._id} data-ship-run-card={journey.now.kind}>
-      <FlowHead flow={flow} title={title ?? run.task_title ?? null} library={library}>
+      <FlowHead flow={flow} pages={pages} title={title ?? run.task_title ?? null} library={library}>
         {run.task_short_id ? <Link className="lw-flow-task" href={`/tasks/${run.task_short_id}`}>{run.task_short_id}</Link> : null}
         <button type="button" className="lw-flow-save" onClick={() => setGraph((g) => !g)} aria-pressed={graph} data-flow-graph-toggle>{graph ? "Stages" : "Graph"}</button>
       </FlowHead>

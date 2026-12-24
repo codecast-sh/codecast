@@ -192,6 +192,7 @@ export async function recordExternalEventOnce(ctx: { db: any }, args: RecordArgs
     dedupe_key: args.dedupe_key,
     created_at: args.created_at ?? Date.now(),
   });
+  for (const task_id of new Set(taskIds.slice(1))) await ctx.db.insert("external_event_tasks", { task_id, event_id: id, created_at: args.created_at ?? Date.now() });
   await markEventDirty(ctx, { ...args, created_at: args.created_at ?? Date.now() });
   return { id, created: true };
 }

@@ -531,12 +531,22 @@ describe("a run stopped on the server wakes the session parked on it", () => {
     expect(await s.kind()).toBe("run");
   });
 
-  test("a run that never parked its spawner tells nothing when it stops", async () => {
+  test("a run cancelled on another machine tells its spawner by whom and why, whatever else it has going", async () => {
     const s = await setup();
     await token(s);
     await s.write((db) => db.patch(s.conv, { owner_device_id: "laptop" }));
+    const task = await s.t.run(async (ctx: any) => ctx.db.insert("tasks", { user_id: s.user, workspace: `user:${s.user}`, short_id: "ct-9", title: "Other work", status: "in_progress", task_type: "task", priority: "medium", source: "agent", created_at: NOW, updated_at: NOW }));
+    await s.run({ task_id: task });
     const elsewhere = await s.run({ runner_device: "cloud-host" });
-    await s.t.mutation(api.workflow_runs.cancelFromCli, { api_token: TOKEN, run_id: elsewhere });
+    await s.t.mutation(api.workflow_runs.cancelFromCli, { api_token: TOKEN, run_id: elsewhere, reason: "superseded by a newer run" });
+    const sent = await pending(s);
+    expect(sent.map((m: any) => m.client_id)).toEqual([`run:${elsewhere}:end:stopped`]);
+    expect(sent[0].content).toContain("stopped: Cancelled by user: superseded by a newer run");
+  });
+
+  test("a run nobody waits on tells nothing when it stops", async () => {
+    const s = await setup();
+    await token(s);
     const waitingOnIt = await s.run({ waiting_on_session: { node_id: "fix", conversation_id: String(s.conv), since: NOW } });
     await s.t.mutation(api.workflow_runs.cancelFromCli, { api_token: TOKEN, run_id: waitingOnIt });
     expect(await pending(s)).toEqual([]);

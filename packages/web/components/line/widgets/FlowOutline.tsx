@@ -5,12 +5,13 @@
 // The Flows view, an owned flow's page and the flow card in a conversation all read a flow this way.
 import { memo, useMemo, useState } from "react";
 import { Bot, Hammer, Octagon, Sparkles, SquareTerminal, User, Workflow, Columns2, type LucideIcon } from "lucide-react";
-import type { AppFlow } from "../../../lib/line/flowPool";
+import { flowBySlug, type AppFlow } from "../../../lib/line/flowPool";
 import { SHIPPED_FLOWS } from "../../../lib/line/shippedFlows.generated";
 import { useFlowStations } from "../../../lib/line/flowStations";
-import { flowOutline, SESSION_WORDS, type OutlineEnd, type OutlineRoute, type OutlineStage, type OutlineWho } from "../../../lib/line/flowOutline";
+import { flowOutline, loneStage, SESSION_WORDS, type OutlineEnd, type OutlineRoute, type OutlineStage, type OutlineWho } from "../../../lib/line/flowOutline";
 import { useT } from "../../../hooks/useI18n";
 import { FlowExplorer, FlowStationPanel } from "./FlowStationPanel";
+import { NoSteps } from "./NoSteps";
 import "./flowOutline.css";
 
 const WHO: Record<OutlineWho, { icon: LucideIcon; word: string }> = {
@@ -23,25 +24,31 @@ const WHO: Record<OutlineWho, { icon: LucideIcon; word: string }> = {
   segment: { icon: Workflow, word: "Segment" },
 };
 
-/** The outline, with the graph a press away. `pool`: the flows a segment's purpose is looked up in. */
-export const FlowReader = memo(function FlowReader({ flow, pool }: { flow: AppFlow; pool?: ReadonlyArray<AppFlow> }) {
+/** The outline, with the graph a press away. `pool`: the flows it was read from, where the ones its segments run are looked up. `described`: says
+ *  the flow's description over it, except where its one stage says it. */
+export const FlowReader = memo(function FlowReader({ flow, pool, described = false }: { flow: AppFlow; pool?: ReadonlyArray<AppFlow>; described?: boolean }) {
   const t = useT();
   const [graph, setGraph] = useState(false);
+  const lone = useMemo(() => loneStage(flow), [flow]);
+  if (!flow.nodes.length) return <>{described && flow.description ? <p className="flv-desc">{flow.description}</p> : null}<NoSteps /></>;
   return (
+    <>
+    {described && flow.description && (graph || !lone) ? <p className="flv-desc">{flow.description}</p> : null}
     <div className="fo-reader" data-flow-reader={flow.slug}>
       <div className="fo-mode" role="tablist" aria-label={t("How to show the flow")}>
         <button type="button" role="tab" aria-selected={!graph} onClick={() => setGraph(false)} data-flow-mode="outline">{t("Outline")}</button>
         <button type="button" role="tab" aria-selected={graph} onClick={() => setGraph(true)} data-flow-mode="graph">{t("Graph")}</button>
       </div>
-      {graph ? <div className="lw-flow flv-diagram"><FlowExplorer flow={flow} /></div> : <FlowOutlineView flow={flow} pool={pool} />}
+      {graph ? <div className="lw-flow flv-diagram"><FlowExplorer flow={flow} pool={pool} /></div> : <FlowOutlineView flow={flow} pool={pool} />}
     </div>
+    </>
   );
 });
 
 export function FlowOutlineView({ flow, pool }: { flow: AppFlow; pool?: ReadonlyArray<AppFlow> }) {
   const t = useT();
   const stations = useFlowStations(flow);
-  const segmentWords = useMemo(() => (slug: string) => pool?.find((f) => f.slug === slug)?.description ?? SHIPPED_FLOWS.find((f) => f.slug === slug)?.description ?? null, [pool]);
+  const segmentWords = useMemo(() => (slug: string) => (pool && flowBySlug(pool, slug)?.description) ?? SHIPPED_FLOWS.find((f) => f.slug === slug)?.description ?? null, [pool]);
   const outline = useMemo(() => flowOutline(flow, stations, segmentWords), [flow, stations, segmentWords]);
   const [open, setOpen] = useState<string | null>(null);
   const toggle = (id: string) => setOpen((cur) => (cur === id ? null : id));
@@ -54,7 +61,7 @@ export function FlowOutlineView({ flow, pool }: { flow: AppFlow; pool?: Readonly
     <div className="fo" data-flow-outline={flow.slug}>
       <ol className="fo-path">
         {outline.stages.map((s, i) => (
-          <Stage key={s.id} stage={s} n={i + 1} flow={flow} open={open} onToggle={toggle} />
+          <Stage key={s.id} stage={s} n={i + 1} flow={flow} pool={pool} open={open} onToggle={toggle} />
         ))}
         {outline.end ? (
           <li className="fo-stage fo-done">
@@ -68,7 +75,7 @@ export function FlowOutlineView({ flow, pool }: { flow: AppFlow; pool?: Readonly
         <section className="fo-sec">
           <h3 className="fo-h">{t("Off the main path")}<span className="lw-num">{outline.aside.length}</span></h3>
           <ul className="fo-aside">
-            {outline.aside.map((s) => <Stage key={s.id} stage={s} flow={flow} open={open} onToggle={toggle} />)}
+            {outline.aside.map((s) => <Stage key={s.id} stage={s} flow={flow} pool={pool} open={open} onToggle={toggle} />)}
           </ul>
         </section>
       ) : null}
@@ -77,7 +84,7 @@ export function FlowOutlineView({ flow, pool }: { flow: AppFlow; pool?: Readonly
         <section key={w.when} className="fo-sec">
           <h3 className="fo-h">{t("Another way through")}<span className="fo-way">{w.when}</span><span className="lw-num">{w.stages.length}</span></h3>
           <ul className="fo-aside">
-            {w.stages.map((s) => <Stage key={s.id} stage={s} flow={flow} open={open} onToggle={toggle} />)}
+            {w.stages.map((s) => <Stage key={s.id} stage={s} flow={flow} pool={pool} open={open} onToggle={toggle} />)}
           </ul>
         </section>
       ))}
@@ -127,7 +134,7 @@ export function FlowOutlineView({ flow, pool }: { flow: AppFlow; pool?: Readonly
   );
 }
 
-function Stage({ stage: s, n, flow, open, onToggle, inner = false, insideSegment = false }: { stage: OutlineStage; n?: number; flow: AppFlow; open: string | null; onToggle: (id: string) => void; inner?: boolean; insideSegment?: boolean }) {
+function Stage({ stage: s, n, flow, pool, open, onToggle, inner = false, insideSegment = false }: { stage: OutlineStage; n?: number; flow: AppFlow; pool?: ReadonlyArray<AppFlow>; open: string | null; onToggle: (id: string) => void; inner?: boolean; insideSegment?: boolean }) {
   const t = useT();
   const who = WHO[s.who];
   const Icon = who.icon;
@@ -201,7 +208,7 @@ function Stage({ stage: s, n, flow, open, onToggle, inner = false, insideSegment
         ) : null}
         {s.inner.length ? (
           <ol className="fo-inner">
-            {s.inner.map((x) => <Stage key={x.id} stage={x} flow={flow} open={open} onToggle={onToggle} inner insideSegment={insideSegment || s.kind === "segment"} />)}
+            {s.inner.map((x) => <Stage key={x.id} stage={x} flow={flow} pool={pool} open={open} onToggle={onToggle} inner insideSegment={insideSegment || s.kind === "segment"} />)}
           </ol>
         ) : null}
         {/* A segment's own routes between its steps are read on its own page; here it is the stage's routes that count. */}
@@ -221,7 +228,7 @@ function Stage({ stage: s, n, flow, open, onToggle, inner = false, insideSegment
         ) : null}
         {isOpen ? (
           <div className="lw-flow fo-panel">
-            <FlowStationPanel flow={flow} pick={{ id: s.id, kind: s.kind }} run={null} onClose={() => onToggle(s.id)} />
+            <FlowStationPanel flow={flow} pool={pool} pick={{ id: s.id, kind: s.kind }} run={null} onClose={() => onToggle(s.id)} />
           </div>
         ) : null}
       </div>

@@ -243,7 +243,7 @@ describe("idle window and on-demand cap", () => {
     const od = host("codecast-ci-od-9", { market: "on-demand" });
     const off = { idleMs: IDLE_MS, onDemand: false };
     expect(planCiPool([od, host("codecast-ci-1")], { ...none, queued: 1 }, now, off)).toEqual({ candidates: [host("codecast-ci-1").id], want: 1, stop: [] });
-    expect(planCiPool([od], { ...none, queued: 1 }, now, off)).toEqual({ candidates: [], want: 0, stop: [] });
+    expect(planCiPool([od], { ...none, queued: 1 }, now, off)).toEqual({ candidates: [], want: 0, stop: [], none: 1 });
     const up = running("codecast-ci-od-9", { market: "on-demand", startedAt: now - 30_000 });
     expect(planCiPool([up], { ...none, queued: 2 }, now, off).stop).toEqual([up.id]);
     // A run in progress on it finishes first.

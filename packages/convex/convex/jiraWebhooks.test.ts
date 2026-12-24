@@ -2,6 +2,7 @@
 // applies what Jira holds now. Nothing is written without a read, an issue another source holds is never
 // touched, each source has its own signing secret, an unsigned delivery is refused, and no secret reaches
 // a stored error, a log line or the answer (issue-sync.md S14).
+import { LAZY_ROUTE_GROUPS } from "./lib/httpLazyGroups";
 import { afterEach, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { convexTest } from "convex-test";
 import { createHmac } from "node:crypto";
@@ -475,7 +476,8 @@ describe("the delivery route", () => {
   });
 
   test("the route is registered in http.ts", async () => {
-    expect(await Bun.file(`${import.meta.dir}/http.ts`).text()).toContain('path: "/api/webhooks/jira"');
+    expect(await Bun.file(`${import.meta.dir}/http.ts`).text()).toContain("registerLazyRoutes(http, LAZY_ROUTE_GROUPS.issueWebhooks.routes, LAZY_ROUTE_GROUPS.issueWebhooks.load)");
+    expect(LAZY_ROUTE_GROUPS.issueWebhooks.routes).toContainEqual({ path: "/api/webhooks/jira", method: "POST" });
   });
 });
 

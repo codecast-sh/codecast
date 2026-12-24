@@ -55,6 +55,8 @@ export type FrozenChange = {
   /** The run works on another machine (`cast flow run --device`): the branch is on origin, and the run fetches it again
    *  after each fix rather than reading the subject's checkout, which is not on that machine. */
   pushed?: boolean;
+  /** Set on a placed change whose flow lands it (originBranch.ts landsBranch): the run's machine reads the graph from a stored copy that no longer says so. */
+  lands?: boolean;
   /** The run a placed change belongs to (set on the run's machine), which `cast flow refreeze <run>` names. */
   run?: string;
 };

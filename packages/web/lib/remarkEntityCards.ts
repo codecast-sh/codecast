@@ -1,3 +1,4 @@
+import { callPartDeepHref } from "@codecast/shared/contracts";
 import { parseCallRef, parseReplayRef, replayRefStart } from "@codecast/shared/entities";
 import { parseEntityUrl, CONTEXTUAL_PR_REF_PREFIX, entityTypeFromId, type EntityType } from "./entityLinks";
 
@@ -49,6 +50,11 @@ function cardEligible(payload: string, types?: readonly EntityType[]): boolean {
  *  holds no row for it (see EntityIdPill `certain`). */
 export const REF_CERTAIN_ATTR = "data-ref-certain";
 
+/** Set on a link that named a part of a call's recap by URL (`?part=topic-2`):
+ *  the call page path with that part. The reference itself is the whole call,
+ *  so it draws the call's own pill and card, and both open there. */
+export const CALL_PART_ATTR = "data-call-part";
+
 /** The plain text under an mdast node. */
 export function mdastText(node: any): string {
   if (!node) return "";
@@ -75,6 +81,8 @@ function normalizeEntityLinks(node: any) {
     if (child.type === "link") {
       const ref = parseEntityUrl(child.url);
       if (!ref) continue;
+      const part = ref.type === "call" ? callPartDeepHref(child.url, ref.id) : null;
+      if (part) child.data = { ...child.data, hProperties: { ...child.data?.hProperties, [CALL_PART_ATTR]: part } };
       const payload = ref.type === "doc" ? `doc:${ref.id}` : ref.id;
       child.url = `entity://${payload}`;
       child.children = [{ type: "text", value: payload }];

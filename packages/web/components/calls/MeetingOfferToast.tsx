@@ -5,10 +5,11 @@
 // that window, an in-app toast (lib/calls/meetingOffers decides which).
 //
 // It starts as a one-line capsule and expands on a click of its body. Left
-// alone it goes away on its own: a hairline drains under it for OFFER_LINGER_MS
-// (paused while the pointer rests on it) and the capsule fades out. Any answer
-// or interaction (expanding, starting, an error to read) stops the drain, so a
-// card somebody is engaging with never leaves under them.
+// alone it goes away on its own: a hairline drains under it for offerLingerMs
+// (longer for a Slack huddle, paused while the pointer rests on it) and the
+// capsule fades out. Any answer or interaction (expanding, starting, an error
+// to read) stops the drain, so a card somebody is engaging with never leaves
+// under them.
 //
 // NOTHING STARTS WITHOUT AN ANSWER. In ask mode the microphone is opened by the
 // Record button and by nothing else, which is the same rule the /calls button
@@ -29,6 +30,15 @@ import { useWatchEffect } from "../../hooks/useWatchEffect";
 import "./recorder.css";
 
 export const OFFER_LINGER_MS = 15_000;
+/** A huddle is noticed by Slack taking the microphone, and Slack takes it on
+ *  the "Start Huddle" preview, before anyone has joined. The shell offers once
+ *  for as long as the microphone stays in use, so this one offer has to last
+ *  through the preview and into the huddle. */
+const HUDDLE_OFFER_LINGER_MS = 90_000;
+
+function offerLingerMs(app: string): number {
+  return app === "slack" ? HUDDLE_OFFER_LINGER_MS : OFFER_LINGER_MS;
+}
 
 export function MeetingOfferFace({
   offer,
@@ -98,7 +108,7 @@ export function MeetingOfferFace({
     <span
       className="rec-drain"
       aria-hidden="true"
-      style={{ animationDuration: `${OFFER_LINGER_MS}ms` }}
+      style={{ animationDuration: `${offerLingerMs(offer.app)}ms` }}
       onAnimationEnd={(e) => {
         e.stopPropagation();
         setLeaving(true);

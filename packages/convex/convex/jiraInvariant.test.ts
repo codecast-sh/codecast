@@ -6,7 +6,8 @@ import { patchTask } from "./lib/taskWrite";
 import { adf, alive, fakeJira, issue, transition } from "./lib/issueProviders/jira.testkit";
 import { KEY, NOW, jt, world } from "./jira.world.testkit";
 import { holding, settle } from "./jira.settle.testkit";
-import { insertTaskComment, schedulePushComment } from "./tasks";
+import { insertTaskComment } from "./tasks";
+import { schedulePushComment } from "./lib/issueRestricted";
 import { LEVEL, deliver, everywhere } from "./jiraLift.testkit";
 import { MOVES, STATUS, TASK_STATUS, converged, created, digestOnRow, madeReadFails, rng, startsIn, type Jira } from "./jiraInvariant.testkit";
 const realFetch = globalThis.fetch;
@@ -655,7 +656,7 @@ async function runSeed(seed: number, steps: number, trail: string[]) {
         const t = ptoken("c");
         reqs = 0; refused = false; refuseWith = 429;
         refuseNth = r.chance(0.2) ? 1 + r.below(2) : 0;
-        // What the mutations that write a comment do (tasks.ts): the row, then `schedulePushComment`, which decides from the task as it stands.
+        // What the mutations that write a comment do (tasks.ts): the row, then `schedulePushComment` (lib/issueRestricted.ts), which decides from the task as it stands.
         const allowed: boolean = await w.t.run(async (ctx: any) => {
           const cid = await insertTaskComment(ctx, id, { author: "Ana", text: t, comment_type: "note" });
           await schedulePushComment(ctx, await ctx.db.get(id), cid);

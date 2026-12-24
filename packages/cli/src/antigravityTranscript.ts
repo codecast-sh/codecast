@@ -49,6 +49,7 @@ interface AntigravityRow {
   input_tokens?: unknown;
   output_tokens?: unknown;
   cache_read_tokens?: unknown;
+  exit_code?: unknown;
 }
 
 const USER_REQUEST = /<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/;
@@ -201,6 +202,24 @@ export function normalizeAntigravityToolCall(name: string, args: Record<string, 
       return { name: "Write", input: compact({ file_path: str(args.Path), content: str(args.Content) }) };
     case "search_web":
       return { name: "WebSearch", input: compact({ query: str(args.query) }) };
+    case "read_url_content":
+      return { name: "WebFetch", input: compact({ url: str(args.Url) ?? str(args.url) }) };
+    case "grep_search":
+      return {
+        name: "Grep",
+        input: compact({
+          pattern: str(args.Query) ?? str(args.query),
+          path: str(args.SearchPath) ?? str(args.path),
+        }),
+      };
+    case "find_by_name":
+      return {
+        name: "Glob",
+        input: compact({
+          pattern: str(args.Pattern) ?? str(args.pattern),
+          path: str(args.SearchDirectory) ?? str(args.path),
+        }),
+      };
     case "invoke_subagent":
       return {
         name: "Agent",
@@ -242,6 +261,19 @@ export function normalizeAntigravityToolCall(name: string, args: Record<string, 
     default:
       return { name, input: args };
   }
+}
+
+/** Normalized tool calls from one Antigravity PLANNER_RESPONSE row, for edit
+ *  attribution and own-lines replay. */
+export function extractAntigravityNormalizedCalls(row: { type?: unknown; tool_calls?: unknown }): Array<{ name: string; input: Record<string, unknown> }> {
+  if (row?.type !== "PLANNER_RESPONSE" || !Array.isArray(row.tool_calls)) return [];
+  const out: Array<{ name: string; input: Record<string, unknown> }> = [];
+  for (const raw of row.tool_calls) {
+    const call = raw as { name?: unknown; args?: unknown } | null;
+    const name = text(call?.name);
+    if (name) out.push(normalizeAntigravityToolCall(name, toolInput(call?.args)));
+  }
+  return out;
 }
 
 export function parseAntigravityTranscript(content: string): ParsedMessage[] {
@@ -302,7 +334,8 @@ export function parseAntigravityTranscript(content: string): ParsedMessage[] {
         const next = pending.shift();
         if (!next) return;
         const status = text(row.status).toUpperCase();
-        const isError = status === "ERROR" || isCanceledStatus(row.status);
+        const exitCode = int(row.exit_code);
+        const isError = status === "ERROR" || isCanceledStatus(row.status) || (exitCode !== undefined && exitCode !== 0);
         const result: ToolResult = {
           toolUseId: next.call.id,
           content: text(row.content) || text(row.error),

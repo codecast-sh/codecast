@@ -18,19 +18,29 @@
 // One file of the change's makes the run red (exit 1), naming each and the main it passed on; the session fixes it.
 // Otherwise the change goes on (exit 0) and the output says why: main fails it too, the failure is no test file's
 // (lint, typecheck, a station step), or main could not judge it (no scratch, a run stopped, past MAX_MAIN_RUNS).
-//   bun scripts/ci/local-main-check.ts --json <local-ci.json> --onto <ref> --scratch <workspace name> [--task ct-N]
+//
+// With --tree <dir>, the change's own tree, it runs before a red goes to the session at all (ct-113737: 8 of 10 trips
+// for Local CI alone changed nothing). Each file main's CI did not fail at main's head runs alone on the change, then at once on main.
+// Passing on the change it is flaky under load and failing on both it is not the change's: the change goes on, each
+// named in the output and taken out of local-ci.json's `failing` (into `flaky` and `on_main`). So does one main could not
+// finish, given a longer second run when there is time for one: out of time is no failure, and CI runs it before the change lands (`not_judged`).
+// Here the doubt falls the other way: a file main passes or lacks, one never run again, a failure no test run can
+// judge, and more than MAX_MAIN_RUNS files all go to the session. --until <epoch seconds>: no file starts later than leaves it time to finish.
+//   bun scripts/ci/local-main-check.ts --json <local-ci.json> --onto <ref> --scratch <workspace name> [--task ct-N] [--tree <dir>] [--until <epoch s>]
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { cpus, hostname, loadavg } from "node:os";
 import { dirname, join } from "node:path";
 import type { CiFailure } from "../../packages/shared/contracts/ciFailures";
 import { aloneVerdict, isTestFailure, suiteOf, type Alone } from "./local-flaky";
-import { runnerEnv, stopTree } from "./local";
+import { ciBun, runnerEnv, stopTree } from "./local";
 
 /** Main's newest commits read for a finished CI run. */
 export const CI_COMMITS = 5;
 /** Files run alone on main at most; past this the rest are not judged. One of the change's is enough for red. */
 export const MAX_MAIN_RUNS = 6;
 const RUN_MS = 120_000;
+/** A run stopped at RUN_MS gets one more, this long: on a loaded machine a big file takes minutes alone, on main as on the change (ct-117714). */
+const LONG_RUN_MS = 360_000;
 /** Runs after a failed one, when main's pool CI passed the file: a slow or loaded machine fails tests the pool passes. */
 export const MAIN_RERUNS = 2;
 /**
@@ -44,8 +54,8 @@ const TAIL_LINES = 40;
 
 /** Main's newest finished CI run: its commit and the test files it failed. */
 export type MainCi = { sha: string; failing: Set<string> };
-/** How a file ran alone on main: as local-flaky's Alone, "flaky" when it failed and then passed a rerun, or "missing" when main has no such file. */
-export type OnMain = Alone | "flaky" | "missing";
+/** How a file ran alone on main: as local-flaky's Alone, "flaky" when it failed and then passed a rerun, "missing" when main has no such file, or "cleared" when it passed alone on the change's own tree, so main was not asked. */
+export type OnMain = Alone | "flaky" | "missing" | "cleared";
 /**
  * A file's runs alone on main: how many, how many failed, and how many were stopped before a verdict. `loadPerCore`:
  * the lowest 1-minute load per core at the end of a failed run.
@@ -55,14 +65,14 @@ export type Tally = { runs: number; failed: number; stopped: number; loadPerCore
  * `poolSha`: the commit at which main's pool CI passed the file. `flaky` when a rerun passed. `unjudged` when the
  * file failed every run and pool CI had not judged main's head when it was read just before filing.
  */
-export type Whose = { file: string; whose: "main" | "change" | "unknown"; why: string; tell?: boolean; poolSha?: string; flaky?: boolean; unjudged?: boolean; tally?: Tally };
+export type Whose = { file: string; whose: "main" | "change" | "unknown"; why: string; tell?: boolean; poolSha?: string; flaky?: boolean; cleared?: boolean; unjudged?: boolean; /** Main's runs of it were stopped, so it has no verdict there. */ stopped?: boolean; tally?: Tally };
 
 const ALL_FAILED: Tally = { runs: 1 + MAIN_RERUNS, failed: 1 + MAIN_RERUNS, stopped: 0 };
 
 /** "all 3 runs failed", or how the runs split when some passed or were stopped. */
 export function runsSaid(t: Tally): string {
   const passed = t.runs - t.failed - t.stopped;
-  if (t.failed === t.runs) return `all ${t.runs} runs failed`;
+  if (t.failed === t.runs) return t.runs === 1 ? "its one run failed" : `all ${t.runs} runs failed`;
   const parts = [`${t.failed} of ${t.runs} runs failed`];
   if (t.stopped) parts.push(`${t.stopped} ${t.stopped === 1 ? "was" : "were"} stopped before a verdict`);
   if (passed) parts.push(`${passed} passed`);
@@ -99,9 +109,10 @@ export function whose(file: string, ci: MainCi | null, onMain: OnMain | undefine
       return { file, whose: "main", why: `it fails on ${on} on this machine (${runs}); main's pool CI has not judged that commit yet${ci ? `, and passed the file at ${short(ci.sha)}` : ""}`, tell: true, unjudged: true, poolSha: ci?.sha, tally };
     }
     case "flaky": return { file, whose: "unknown", why: `flaky on ${hostname()}: it failed alone on ${on}, then passed a rerun${ci ? `; main's pool CI passed it at ${short(ci.sha)}` : ""}`, tell: true, flaky: true, poolSha: ci?.sha, tally };
+    case "cleared": return { file, whose: "unknown", why: "failed in the run and passed alone on this change", cleared: true };
     case "pass": return { file, whose: "change", why: `it passes on ${on}` };
     case "missing": return { file, whose: "change", why: `${on} has no such file: this change added it` };
-    case "stopped": return { file, whose: "unknown", why: `not judged against main: its run on ${on} was stopped before a verdict` };
+    case "stopped": return { file, whose: "unknown", why: `not judged against main: its run on ${on} was stopped before a verdict${(tally?.stopped ?? 0) > 1 ? `, and so was a longer one (${LONG_RUN_MS / 60_000} min)` : ""}`, stopped: true, tally };
     case "unrun": return { file, whose: "unknown", why: `not judged against main: run alone on ${on}, it found no test at its path` };
     default: return { file, whose: "unknown", why: `not judged against main: ${unrun}` };
   }
@@ -128,6 +139,37 @@ export function report(failing: readonly CiFailure[], judged: Whose[]): { red: b
   return { red, lines };
 }
 
+/** local-ci.json once the check before a send-back has judged it: `failing` holds only what goes to the session. */
+export type Settled = { failing: CiFailure[]; flaky: CiFailure[]; on_main: CiFailure[]; not_judged: CiFailure[] };
+
+/**
+ * The verdict before a red goes to the session: it stays off the session only when every file is flaky under load,
+ * fails on main too, or ran out of time on main, which is no failure of the change's. The last line counts them, so each run's record says how often a red was let through and why.
+ */
+export function beforeSendingBack(failing: readonly CiFailure[], judged: Whose[]): { red: boolean; lines: string[]; settled: Settled } {
+  const by = new Map(judged.map((j) => [j.file, j]));
+  const settled: Settled = { failing: [], flaky: [], on_main: [], not_judged: [] };
+  for (const f of failing) {
+    const j = isTestFailure(f) ? by.get(f.file) : undefined;
+    (j?.cleared ? settled.flaky : j && (j.whose === "main" || j.flaky) ? settled.on_main : j?.stopped ? settled.not_judged : settled.failing).push(f);
+  }
+  const station = settled.failing.filter((f) => f.job === "ci-station");
+  const back = settled.failing.filter((f) => f.job !== "ci-station");
+  const backFiles = new Set(back.map((f) => f.file));
+  const jobs = [...new Set(back.filter((f) => !isTestFailure(f)).map((f) => f.job))];
+  const cleared = judged.filter((j) => j.cleared);
+  const onMain = judged.filter((j) => !j.cleared && (j.whose === "main" || j.flaky));
+  const notJudged = judged.filter((j) => j.stopped);
+  const lines = [
+    "Each failing test file, run again alone on this change and on main before anything goes to the session:",
+    ...judged.map((j) => `  ${j.file}: ${j.cleared ? "flaky under load: " : backFiles.has(j.file) ? "goes to the session: " : j.stopped ? "" : "not this change's: "}${j.why}`),
+    ...jobs.map((job) => `  ${job}: goes to the session: no test run can judge it`),
+    ...(station.length ? [`Local CI did not finish: ${[...new Set(station.map((f) => f.test ?? "a step"))].join(", ")} had no verdict.`] : []),
+    `Local CI's reds: ${cleared.length} flaky under load, ${onMain.length} failing on main too, ${notJudged.length} not judged, ${judged.length - cleared.length - onMain.length - notJudged.length + jobs.length} for the session${back.length ? "" : ". The change goes on; CI judges it in full before it lands"}.`,
+  ];
+  return { red: back.length > 0, lines, settled };
+}
+
 export type Deps = {
   revList: (ref: string, n: number) => string[];
   ciShow: (sha: string) => CiShow | null;
@@ -135,6 +177,8 @@ export type Deps = {
   runOnMain: (files: string[], sha: string, reruns: number) => Promise<{ results: Map<string, OnMain>; tallies?: Map<string, Tally>; problem?: string }>;
   tell: (j: Whose, sha: string) => void;
   log: (line: string) => void;
+  /** Set for the check before a red goes to the session (--tree): takes what it settled. */
+  settle?: (s: Settled) => void;
 };
 
 /** The check, from the last run's local-ci.json to an exit code: 0 the change goes on, 1 red. */
@@ -144,19 +188,28 @@ export async function check(last: { green?: boolean; failing?: readonly CiFailur
     return 0;
   }
   const files = [...new Set(last.failing.filter(isTestFailure).map((f) => f.file))];
+  if (deps.settle && files.length > MAX_MAIN_RUNS) {
+    deps.log(`${files.length} test files failed, more than the ${MAX_MAIN_RUNS} run again alone, so all go to the session.`);
+    return 1;
+  }
   const [mainSha, ...older] = deps.revList(onto, CI_COMMITS);
   if (!mainSha) throw new Error(`no commit at ${onto}`);
   const ci = files.length ? newestJudged([mainSha, ...older].map((sha) => deps.ciShow(sha)).filter((s): s is CiShow => !!s)) : null;
-  const toRun = files.filter((f) => !ci?.failing.has(f));
+  // Before a send-back, only a failure at main's head counts: main may have fixed one from an older commit, and this change broken it again.
+  const pool = (f: string) => (deps.settle && ci?.sha !== mainSha && ci?.failing.has(f) ? null : ci);
+  const toRun = files.filter((f) => !pool(f)?.failing.has(f));
   const { results, tallies, problem } = toRun.length ? await deps.runOnMain(toRun.slice(0, MAX_MAIN_RUNS), mainSha, MAIN_RERUNS) : { results: new Map<string, OnMain>(), tallies: undefined };
   // The runs here take minutes, in which pool CI may have judged main's head: read its verdict again before filing.
   const failedHere = [...results.values()].includes("fail");
   const again = failedHere ? deps.ciShow(mainSha) : null;
   const head = again ? newestJudged([again]) : ci?.sha === mainSha ? ci : null;
-  const judged = files.map((f) => heldForLoad(whose(f, ci, results.get(f), mainSha, problem ?? `only ${MAX_MAIN_RUNS} files are run on main`, tallies?.get(f), head)));
-  const { red, lines } = report(last.failing, judged);
+  const judged = files.map((f) => heldForLoad(whose(f, pool(f), results.get(f), mainSha, problem ?? `only ${MAX_MAIN_RUNS} files are run on main`, tallies?.get(f), head)));
+  const before = deps.settle ? beforeSendingBack(last.failing, judged) : null;
+  const { red, lines } = before ?? report(last.failing, judged);
   for (const line of lines) deps.log(line);
-  for (const j of judged) if (j.tell) deps.tell(j, mainSha);
+  if (before) deps.settle!(before.settled);
+  // One run with a verdict does not tell a flake from a red main, and a stopped run has none, so nobody hears of it.
+  for (const j of judged) if (j.tell && (!j.tally || j.tally.runs - j.tally.stopped > 1)) deps.tell(j, mainSha);
   return red ? 1 : 0;
 }
 
@@ -170,10 +223,67 @@ const cast = (args: string[], log: string, cwd = process.cwd()) => {
   return r.exitCode === 0 ? r.stdout.toString().trim() : null;
 };
 
-/** Each file alone on main, in a scratch workspace made at `sha` and destroyed after; a failed file runs up to `reruns` more times. */
-async function runOnMain(files: string[], sha: string, reruns: number, scratch: string, logDir: string): Promise<{ results: Map<string, OnMain>; tallies: Map<string, Tally>; problem?: string }> {
+/** What starts the runs of runAlone. `late`: whether a run of that length no longer fits; `load`: the load per core now. */
+export type Runs = { onChange: boolean; inMain: (file: string) => boolean; reruns: number; run: (file: string, where: "change" | "main", attempt: number, ms: number) => Promise<Alone>; late: (ms: number) => boolean; load?: () => number };
+
+/**
+ * Each file's runs alone, in the order that lets no slow file use up the time of another whose verdict could still
+ * hold the change (the station is killed at its limit, and a killed check holds nothing):
+ *   1. every file once at RUN_MS: on the change's own tree when there is one (passing there it is cleared), then on main;
+ *   2. each one main was stopped on, once more at LONG_RUN_MS. When main passes only given that time, so does the change
+ *      before it is called failing: else a slow file passes on main and is held against a change that was only stopped;
+ *   3. each one that failed on main, up to `reruns` times. The change goes on whatever these say; they tell a flake.
+ * After a fix that changed nothing (no `onChange`), one file main passes or lacks makes the verdict red whatever the
+ * others do, so 2 and 3 stop there: when main has moved, Local CI runs in full on the time this check leaves.
+ * A file missing from the results was never run: no time was left for it.
+ */
+export async function runAlone(files: string[], o: Runs): Promise<{ results: Map<string, OnMain>; tallies: Map<string, Tally> }> {
   const results = new Map<string, OnMain>();
   const tallies = new Map<string, Tally>();
+  const stoppedOnChange = new Set<string>();
+  const limit = new Map<string, number>();
+  const onMain = async (file: string, ms: number) => {
+    const tally = tallies.get(file) ?? { runs: 0, failed: 0, stopped: 0 };
+    tallies.set(file, tally);
+    limit.set(file, ms);
+    const r = await o.run(file, "main", tally.runs, ms);
+    tally.runs++;
+    if (r === "fail") {
+      tally.failed++;
+      if (o.load) tally.loadPerCore = Math.min(tally.loadPerCore ?? Infinity, o.load());
+    }
+    if (r === "stopped") tally.stopped++;
+    return r;
+  };
+  const ended = (how: OnMain) => files.filter((f) => results.get(f) === how);
+  const proven = () => !o.onChange && [...results.values()].some((r) => r === "pass" || r === "missing");
+  for (const file of files) {
+    if (o.late((o.onChange ? 2 : 1) * RUN_MS)) break;
+    const change = o.onChange ? await o.run(file, "change", 0, RUN_MS) : null;
+    if (change === "stopped") stoppedOnChange.add(file);
+    results.set(file, change === "pass" ? "cleared" : o.inMain(file) ? await onMain(file, RUN_MS) : "missing");
+  }
+  for (const file of ended("stopped")) {
+    if (proven() || o.late(LONG_RUN_MS)) break;
+    const r = await onMain(file, LONG_RUN_MS);
+    const slow = r === "pass" && stoppedOnChange.has(file) && !o.late(LONG_RUN_MS);
+    results.set(file, slow && await o.run(file, "change", 1, LONG_RUN_MS) === "pass" ? "cleared" : r);
+  }
+  for (const file of ended("fail")) {
+    // A rerun that is stopped did not pass either, so only a pass changes the verdict; the tally says what happened.
+    for (let left = o.reruns; left > 0 && !proven() && !o.late(limit.get(file)!); left--) {
+      if (await onMain(file, limit.get(file)!) === "pass") { results.set(file, "flaky"); break; }
+    }
+  }
+  return { results, tallies };
+}
+
+/**
+ * Each file alone on main, in a scratch workspace made at `sha` and destroyed after; a failed file runs up to `reruns`
+ * more times. With `tree`, the change's own, a file runs there first, and one that passes never runs on main. Nothing
+ * starts that `until` (epoch ms) leaves no time for.
+ */
+async function runOnMain(files: string[], sha: string, reruns: number, scratch: string, logDir: string, tree?: string, until = Infinity): Promise<{ results: Map<string, OnMain>; tallies: Map<string, Tally>; problem?: string }> {
   const wsLog = join(logDir, "workspace.log");
   // The scratch is this check's own, its test output untracked: --force, and plain for a cast that predates the flag.
   const drop = () => { if (cast(["ws", "destroy", "--force", scratch], wsLog) === null) cast(["ws", "destroy", scratch], wsLog); git(["branch", "-D", `codecast/${scratch}`]); };
@@ -182,51 +292,34 @@ async function runOnMain(files: string[], sha: string, reruns: number, scratch: 
   const dir = made === null ? null : cast(["ws", "path", scratch], wsLog);
   if (!dir) {
     drop();
-    return { results, tallies, problem: `no scratch workspace could be made at main (${wsLog})` };
+    return { results: new Map(), tallies: new Map(), problem: `no scratch workspace could be made at main (${wsLog})` };
   }
-  const env = runnerEnv(process.env, logDir);
+  // The bun Local CI's steps ran on: a test can pass on this machine's own bun and fail on CI's.
+  const bunDir = ciBun(logDir)?.dir;
+  const bun = bunDir ? join(bunDir, "bun") : process.execPath;
+  const env = runnerEnv(bunDir ? { ...process.env, PATH: `${bunDir}:${process.env.PATH}` } : process.env, logDir);
+  const late = (ms: number) => Date.now() + ms > until;
+  const run: Runs["run"] = async (file, where, attempt, ms) => {
+    const { dir: cwd, rel } = suiteOf(where === "change" ? tree! : dir, file);
+    const logPath = join(logDir, `${where}.${rel.replaceAll("/", "_")}${attempt ? `.rerun${attempt}` : ""}.log`);
+    // One descriptor for both streams, so they append in turn rather than each writing over the other from offset 0.
+    const log = openSync(logPath, "w");
+    const proc = Bun.spawn([bun, "test", `./${rel}`], { cwd, env, stdin: "ignore", stdout: log, stderr: log });
+    let stopped = false;
+    const timer = setTimeout(() => { stopped = true; void stopTree(proc.pid); }, ms);
+    const code = await proc.exited;
+    clearTimeout(timer);
+    closeSync(log);
+    const verdict: Alone = stopped ? "stopped" : aloneVerdict(code, readFileSync(logPath, "utf8"));
+    if (verdict === "fail" && where === "main") lastFailureLog.set(file, logPath);
+    return verdict;
+  };
   try {
-    for (const file of files) {
-      if (!existsSync(join(dir, file))) { results.set(file, "missing"); continue; }
-      const { dir: cwd, rel } = suiteOf(dir, file);
-      const once = async (attempt: number): Promise<Alone> => {
-        const logPath = join(logDir, `main.${rel.replaceAll("/", "_")}${attempt ? `.rerun${attempt}` : ""}.log`);
-        // One descriptor for both streams, so they append in turn rather than each writing over the other from offset 0.
-        const log = openSync(logPath, "w");
-        const proc = Bun.spawn(["bun", "test", `./${rel}`], { cwd, env, stdin: "ignore", stdout: log, stderr: log });
-        let stopped = false;
-        const timer = setTimeout(() => { stopped = true; void stopTree(proc.pid); }, RUN_MS);
-        const code = await proc.exited;
-        clearTimeout(timer);
-        closeSync(log);
-        const verdict: Alone = stopped ? "stopped" : aloneVerdict(code, readFileSync(logPath, "utf8"));
-        if (verdict === "fail") lastFailureLog.set(file, logPath);
-        return verdict;
-      };
-      const tally: Tally = { runs: 0, failed: 0, stopped: 0 };
-      const counted = async (attempt: number) => {
-        const r = await once(attempt);
-        tally.runs++;
-        if (r === "fail") {
-          tally.failed++;
-          tally.loadPerCore = Math.min(tally.loadPerCore ?? Infinity, loadavg()[0] / cpus().length);
-        }
-        if (r === "stopped") tally.stopped++;
-        return r;
-      };
-      const first = await counted(0);
-      let result: OnMain = first;
-      // A rerun that is stopped did not pass either, so only a pass changes the verdict; the tally says what happened.
-      for (let attempt = 1; first === "fail" && attempt <= reruns; attempt++) {
-        if (await counted(attempt) === "pass") { result = "flaky"; break; }
-      }
-      results.set(file, result);
-      tallies.set(file, tally);
-    }
+    const ran = await runAlone(files, { onChange: !!tree, inMain: (file) => existsSync(join(dir, file)), reruns, run, late, load: () => loadavg()[0] / cpus().length });
+    return { ...ran, problem: files.some((f) => !ran.results.has(f)) ? "Local CI's time ran out before it was run again" : undefined };
   } finally {
     drop();
   }
-  return { results, tallies };
 }
 
 /** Each file's last failing run's log, for what the Release Captain is told. */
@@ -357,20 +450,22 @@ const argValue = (args: string[], name: string) => {
 
 if (import.meta.main) {
   const args = process.argv.slice(2);
-  const [json, onto, scratch, task] = ["--json", "--onto", "--scratch", "--task"].map((n) => argValue(args, n));
+  const [json, onto, scratch, task, tree, until] = ["--json", "--onto", "--scratch", "--task", "--tree", "--until"].map((n) => argValue(args, n));
   if (!json || !onto || !scratch) {
-    console.log("usage: bun scripts/ci/local-main-check.ts --json <local-ci.json> --onto <ref> --scratch <name> [--task ct-N]");
+    console.log("usage: bun scripts/ci/local-main-check.ts --json <local-ci.json> --onto <ref> --scratch <name> [--task ct-N] [--tree <dir>] [--until <epoch s>]");
     process.exit(2);
   }
   const logDir = join(dirname(json), "local-main");
   mkdirSync(logDir, { recursive: true });
   // local_ci.sh calls this only when the last run left a readable verdict; anything else throws here, never a pass.
-  check(JSON.parse(readFileSync(json, "utf8")), onto, {
+  const last = JSON.parse(readFileSync(json, "utf8"));
+  check(last, onto, {
     revList: (ref, n) => git(["rev-list", "-n", String(n), ref])?.split("\n").filter(Boolean) ?? [],
     ciShow: (sha) => { const out = cast(["ci", "show", sha, "--json"], join(logDir, "ci-show.log")); try { return out ? JSON.parse(out) : null; } catch { return null; } },
-    runOnMain: (files, sha, reruns) => runOnMain(files, sha, reruns, scratch, logDir),
+    runOnMain: (files, sha, reruns) => runOnMain(files, sha, reruns, scratch, logDir, tree, until ? Number(until) * 1000 : undefined),
     tell: (j, sha) => tell(j, sha, task, logDir),
     log: (line) => console.log(line),
+    settle: tree ? (s) => writeFileSync(json, `${JSON.stringify({ ...last, ...s, flaky: [...(last.flaky ?? []), ...s.flaky] }, null, 2)}\n`) : undefined,
   }).then((code) => process.exit(code), (err) => {
     console.log(`The check against main crashed: ${err instanceof Error ? err.message : String(err)}`);
     process.exit(2);

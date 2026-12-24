@@ -209,6 +209,15 @@ export async function commentMayGo(ctx: any, task: Doc<"tasks">): Promise<boolea
   return !!source && task.workspace === source.workspace;
 }
 
+/** Send a comment to its issue, or mark it as one that stays here. Every comment written on a linked task goes through this. */
+export async function schedulePushComment(ctx: any, task: any, commentId: Id<"task_comments">, marked = true) {
+  // A Jira comment is decided where it is written: under a level, or in a workspace that is not the issue's, it is never sent (issue-sync.md S14).
+  if (!task?.external) return;
+  // It stays here for good, and the comment says so on itself (a note Codecast writes for itself does not: a person did not write it).
+  if (!(await commentMayGo(ctx, task))) return void (marked && task.external.provider === "jira" && (await ctx.db.patch(commentId, { external: { provider: "jira", ours: true, not_sent: true } })));
+  await ctx.scheduler.runAfter(0, internal.issueSync.pushComment, { comment_id: commentId, level_n: task.external.level_n ?? 0 });
+}
+
 /** The action of the row `keepReplaced` writes. A restriction leaves these rows alone. */
 export const KEPT_ACTION = "text_replaced_by_sync";
 

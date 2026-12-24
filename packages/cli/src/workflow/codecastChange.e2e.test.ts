@@ -4,7 +4,7 @@
 // reads the change's a.txt, since the real one runs this repository's whole CI; everything else is the file as shipped.
 // The server is a fake that plays the reviewer (its verdict lands on the task) and the session, which commits its fix
 // in the run's worktree when a brief reaches it; `cast` on PATH answers what the stations ask of it.
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -29,6 +29,13 @@ case "$1 $2" in
   "flow landed")
     want=--out; out=$(arg "$@")
     echo "{\\"sha\\": \\"$(git -C "$FAKE_ORIGIN" rev-parse main)\\"}" > "$out" ;;
+  "check --help") ;;
+  "check "*)
+    # The machine's typecheck: with no room it answers 75; with room it runs until the test lets it end.
+    [ -e "$FAKE_STATE/room" ] || { echo "cast: unjudged: a" >&2; exit 75; }
+    touch "$FAKE_STATE/checking"
+    while [ -e "$FAKE_STATE/hold" ]; do sleep 0.2; done
+    grep -q good a.txt || { echo "a.txt(1): bad is not assignable to good"; exit 1; } ;;
   "flow await-deploy") echo "Live: nothing this run deploys ships its files." ;;
 esac
 exit 0
@@ -93,13 +100,13 @@ function world(o: { check: string; verdicts: string[] }) {
   git(root, "worktree", "add", "-q", wt, "feat");
   Object.assign(process.env, { CODECAST_DIR: path.join(sandbox, `.codecast-${n}`), FAKE_STATE: state, FAKE_WT: wt, FAKE_ORIGIN: origin });
   const runDir = lineRunDir(root, runSlug(graph(), { task_id: "ct-9" }, "run"));
-  return { root, origin, wt, runDir, verdicts: [...o.verdicts] };
+  return { root, origin, wt, state, runDir, verdicts: [...o.verdicts] };
 }
 
 const isBrief = (body: string) => !/ is over: | stopped at |^Decide: /.test(body);
 
 /** The server: each reviewer leaves the next queued verdict on the task; the session fixes a.txt when a brief reaches it. */
-function server(w: ReturnType<typeof world>) {
+function server(w: ReturnType<typeof world>, on: { reviewed?: () => void; briefed?: () => void } = {}) {
   const calls: Array<{ route: string; body: any }> = [];
   const spawned: any[] = [];
   let verdict: { verdict: string; note: string; at: number } | null = null;
@@ -108,6 +115,7 @@ function server(w: ReturnType<typeof world>) {
     const route = String(url).replace(/^https?:\/\/[^/]+/, "");
     const body = structuredClone(JSON.parse(init?.body || "{}"));
     calls.push({ route, body });
+    if (route === "/cli/workflow-runs/progress" && body.node_id === "direct_review" && body.node_status === "completed") on.reviewed?.();
     const reply = (v: unknown) => new Response(JSON.stringify(v), { status: 200 });
     if (route === "/cli/work/get") return reply({ title: "Make a.txt good", status: "in_progress", ...(verdict ? { review_verdict: verdict } : {}) });
     if (route === "/cli/spawn") {
@@ -118,13 +126,14 @@ function server(w: ReturnType<typeof world>) {
     }
     if (route === "/cli/inbox") {
       const id = body.session_ids?.[0];
-      return reply({ sessions: [{ id, work_state: "done", is_live: id === CONV, is_killed: false, message_count: id === CONV ? messages : 4 }] });
+      return reply({ sessions: [{ id, work_state: "done", is_live: id === CONV, is_killed: false, message_count: id === CONV ? messages : 4, ...(id === CONV ? {} : { thread_state_status: "done" }) }] });
     }
     if (route === "/cli/sessions/state/get") return reply(body.session === CONV ? null : { state: "Reviewed", status: "done", at: Date.now() });
     if (route === "/cli/messages/send") {
       if (body.to === CONV && isBrief(body.body)) {
         fs.writeFileSync(path.join(w.wt, "a.txt"), "good\n");
         git(w.wt, "commit", "-qam", "make a.txt good");
+        on.briefed?.();
       }
       messages += 3;
       return reply({ ok: true });
@@ -142,12 +151,12 @@ function server(w: ReturnType<typeof world>) {
   };
 }
 
-async function run(w: ReturnType<typeof world>) {
+async function run(w: ReturnType<typeof world>, g = graph()) {
   const tip = git(w.root, "rev-parse", "feat");
   writeFrozenChange(w.runDir, { source: "branch", session: CONV.slice(0, 7), conversation: CONV, base: git(w.root, "rev-parse", "main"), tip, branch: "feat", worktree: "change-ct-9", paths: ["a.txt"], shared: [], held: [] });
   console.log = process.env.SHOW_RUN ? origLog : () => {};
   try {
-    return await runWorkflow(graph(), { cwd: w.root, taskId: "ct-9", runId: "run-9", runSession: "conv_run", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1 });
+    return await runWorkflow(g, { cwd: w.root, taskId: "ct-9", runId: "run-9", runSession: "conv_run", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1 });
   } finally {
     console.log = origLog;
   }
@@ -179,6 +188,16 @@ describe("codecast's change flow: Check, Local CI and the review side by side", 
     expect(git(w.origin, "show", "main:a.txt")).toBe("good");
   }, 120_000);
 
+  test("a Local CI its timeout killed is no finding: the change lands on the check and the review, with no brief", async () => {
+    const w = world({ check: "true", verdicts: ["approve"] });
+    const s = server(w);
+    const g = graph();
+    Object.assign(g.nodes.get("local_ci")!, { script: "sleep 60", timeout: 1 });
+    expect(await run(w, g)).toBe("completed");
+    expect(s.briefs()).toEqual([]);
+    expect(s.ends("local_ci")).toBe(1);
+  }, 120_000);
+
   test("a red Local CI goes back to the session even when the reviewer approves", async () => {
     const w = world({ check: "true", verdicts: ["approve", "approve"] });
     const s = server(w);
@@ -208,5 +227,57 @@ describe("codecast's change flow: Check, Local CI and the review side by side", 
     expect(s.briefs()).toEqual([]);
     expect(s.last()).toBe("direct_unchecked");
     expect(git(w.origin, "show", "main:a.txt")).toBe("base");
+  }, 120_000);
+});
+
+// The project's check is codecast's own scripts/flow-check.sh, whose `cast check` finds no room until the test makes some.
+describe("a typecheck still queued when the review is in (ct-116989)", () => {
+  const FLOW_CHECK = `bash ${path.resolve(import.meta.dir, "../../../../scripts/flow-check.sh")}`;
+  const queuedWorld = (verdicts: string[], pauseS: string) => {
+    process.env.FLOW_CHECK_PAUSE_S = pauseS;
+    return world({ check: FLOW_CHECK, verdicts });
+  };
+  afterEach(() => { delete process.env.FLOW_CHECK_PAUSE_S; });
+  const put = (w: ReturnType<typeof world>, name: string) => fs.writeFileSync(path.join(w.state, name), "");
+  const asks = (w: ReturnType<typeof world>) => fs.readFileSync(path.join(w.state, "calls.log"), "utf-8").split("\n").filter((l) => l.startsWith("check") && !l.includes("--help")).length;
+
+  test("changes: it is stopped, the brief says it did not run, and the next round typechecks the fix", async () => {
+    const w = queuedWorld(["changes", "approve"], "600");
+    const s = server(w, { briefed: () => put(w, "room") });
+    const began = Date.now();
+    expect(await run(w)).toBe("completed");
+    expect(Date.now() - began).toBeLessThan(100_000);
+    expect(s.briefs()).toHaveLength(1);
+    expect(s.briefs()[0]).toContain("The typecheck did not run");
+    expect(s.briefs()[0]).toContain("a.txt:1 says bad where the task asks for good");
+    expect(s.briefs()[0]).toContain("packages/a/a.test.ts: a.txt says bad");
+    // One ask that found no room, and the next round's.
+    expect([asks(w), s.ends("direct_typecheck"), s.spawned.length]).toEqual([2, 2, 2]);
+    expect(git(w.origin, "show", "main:a.txt")).toBe("good");
+  }, 120_000);
+
+  test("changes while it runs: it finishes, and what it found is in the brief", async () => {
+    const w = queuedWorld(["changes", "approve"], "600");
+    put(w, "room");
+    put(w, "hold");
+    const s = server(w, { reviewed: () => setTimeout(() => fs.rmSync(path.join(w.state, "hold"), { force: true }), 4_000) });
+    expect(await run(w)).toBe("completed");
+    expect(s.briefs()).toHaveLength(1);
+    expect(s.briefs()[0]).toContain("bad is not assignable to good");
+    expect(s.briefs()[0]).not.toContain("did not run");
+    expect(asks(w)).toBe(2);
+  }, 120_000);
+
+  for (const [verdict, end, last] of [["approve", "completed", null], ["reject", "failed", "direct_rejected"]] as const) test(`${verdict}: it waits for room and gives its verdict, as before`, async () => {
+    const w = queuedWorld([verdict], "2");
+    fs.writeFileSync(path.join(w.wt, "a.txt"), "good\n");
+    git(w.wt, "commit", "-qam", "good from the start");
+    const s = server(w, { reviewed: () => setTimeout(() => put(w, "room"), 3_000) });
+    expect(await run(w)).toBe(end);
+    expect(s.briefs()).toEqual([]);
+    expect(fs.existsSync(path.join(w.state, "checking"))).toBe(true);
+    expect(s.ends("direct_typecheck")).toBe(1);
+    if (last) expect(s.last()).toBe(last);
+    expect(git(w.origin, "show", "main:a.txt")).toBe(verdict === "approve" ? "good" : "base");
   }, 120_000);
 });

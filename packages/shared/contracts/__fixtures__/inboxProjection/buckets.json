@@ -336,6 +336,29 @@
       "anchor_id": "anchors_1"
     },
     {
+      "_id": "anchor_person_waiting",
+      "status": "active",
+      "updated_at": "E-1m",
+      "message_count": 40,
+      "is_idle": true,
+      "has_pending_messages": true,
+      "pending_since": "E-1m",
+      "person_waiting_since": "E-1m",
+      "last_turn_origin": "machine",
+      "anchor_id": "anchors_1"
+    },
+    {
+      "_id": "anchor_machine_waiting",
+      "status": "active",
+      "updated_at": "E-1m",
+      "message_count": 40,
+      "is_idle": true,
+      "has_pending_messages": true,
+      "pending_since": "E-1m",
+      "last_turn_origin": "machine",
+      "anchor_id": "anchors_1"
+    },
+    {
       "_id": "anchor_pinned",
       "status": "active",
       "updated_at": "E-33m",
@@ -736,7 +759,7 @@
         "needs_input": 32,
         "done": 6,
         "dormant": 12,
-        "working": 4,
+        "working": 5,
         "idle": 0,
         "snoozed": 1,
         "stashed": 2,
@@ -758,7 +781,7 @@
         "hidden": 0
       }
     },
-    "set_digest": "ef93a3e5069fe4d1",
+    "set_digest": "aa77a200407b56d6",
     "placements": {
       "anchorblockedz130000000000000000": [
         "needs_input",
@@ -768,6 +791,16 @@
       "anchordeadz100000000000000000000": [
         "needs_input",
         "needs_input",
+        false
+      ],
+      "anchormachinewaitingz20000000000": [
+        "hidden",
+        "working",
+        false
+      ],
+      "anchorpersonwaitingz190000000000": [
+        "working",
+        "working",
         false
       ],
       "anchorpinnedz1200000000000000000": [
@@ -1114,6 +1147,8 @@
     "sort_at": {
       "anchorblockedz130000000000000000": -2100000,
       "anchordeadz100000000000000000000": -2160000,
+      "anchormachinewaitingz20000000000": -60000,
+      "anchorpersonwaitingz190000000000": -60000,
       "anchorpinnedz1200000000000000000": -1980000,
       "anchorquietz11000000000000000000": -2040000,
       "apierrorz80000000000000000000000": -1200000,
@@ -1209,6 +1244,7 @@
         "pinneddonepriorityasideverdictas"
       ],
       "hidden": [
+        "anchormachinewaitingz20000000000",
         "fafrunningz100000000000000000000",
         "anchorquietz11000000000000000000"
       ],
@@ -1263,6 +1299,7 @@
       ],
       "working": [
         "midgracez80000000000000000000000",
+        "anchorpersonwaitingz190000000000",
         "workingz700000000000000000000000",
         "queuedz6000000000000000000000000",
         "quietunansweredz1500000000000000"

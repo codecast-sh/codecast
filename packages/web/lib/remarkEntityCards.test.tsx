@@ -295,6 +295,22 @@ describe("shared-object detection", () => {
     expect(html).toContain("Rich inline object embeds");
   });
 
+  test("a link to a part of a call's recap keeps the call's card, which opens at that part", () => {
+    for (const part of ["summary", "action-1", "topic-2"]) {
+      const url = `https://codecast.sh/calls/cl-117?part=${part}`;
+      const alone = render(url);
+      expect(alone).toContain("entity-card-row");
+      expect(alone).toContain('aria-label="Call: Recording test coordination markers"');
+      expect(alone).toContain(`href="/calls/cl-117?part=${part}"`);
+      expect(alone).toContain(`data-copy-ref="${url}"`);
+      // In a sentence: the pill, and the card unfurled under it, both to the part.
+      const prose = render(`See ${url} for details.`);
+      expect(prose).toMatch(/<p>See <a [^>]*entity-ref.*<\/a> for details\.<\/p>\s*<div class="entity-card-row"/s);
+      expect(prose.match(new RegExp(`href="/calls/cl-117\\?part=${part}"`, "g"))!.length).toBeGreaterThanOrEqual(2);
+      expect(prose).not.toContain('href="/calls/cl-117"');
+    }
+  });
+
   test("code and date references remain inline", () => {
     const html = render("Run `cast task show ct-46943` @[tomorrow date:2026-08-30].");
     expect(html).not.toContain("entity-card-row");

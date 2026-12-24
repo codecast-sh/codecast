@@ -690,8 +690,7 @@ export interface CheckResult {
   globalTsc: boolean;
   /** Answered by a `bun check` run, which took runMs. */
   checker?: "bun";
-  runMs?: number;
-}
+  runMs?: number;}
 
 export type WatcherStarter = (root: string, project: CheckProject) => void;
 
@@ -735,7 +734,7 @@ export const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeou
 export async function checkProject(
   target: CheckProject,
   root: string,
-  opts: { start?: WatcherStarter; budgetMs?: number; fresh?: boolean; note?: (line: string) => void; maxWatchers?: number; kill?: (pid: number) => void; protect?: ReadonlySet<string>; unseenGraceMs?: number; queueWaitMs?: number; conversation?: string } = {},
+  opts: { start?: WatcherStarter; budgetMs?: number; fresh?: boolean; note?: (line: string) => void; maxWatchers?: number; kill?: (pid: number) => void; protect?: ReadonlySet<string>; unseenGraceMs?: number; queueWaitMs?: number; conversation?: string; /** Called once its watcher runs. */ onUp?: () => void } = {},
 ): Promise<CheckResult> {
   const project = target.name;
   const dir = watchDir(root, project);
@@ -784,6 +783,7 @@ export async function checkProject(
   let logFrom = logSize();
   const startOne = () => startWhenSlotFrees(target, root, { ...opts, start: opts.start ?? startDetachedWatcher, note, kill, deadline });
   if (!state || !isPidAlive(state.pid)) started = await startOne();
+  opts.onUp?.();
   // A stale answer gets one restart from the files alone before it is reported; --fresh already was one.
   let restarted = !!opts.fresh;
   // Mark the ask, which keeps the watcher alive.
@@ -1008,7 +1008,7 @@ export async function stopWatchersAndWait(tree: string, waitMs = 5_000): Promise
  */
 export const eventsPath = (): string => path.join(checkHome(), "events.log");
 
-export function logWatcherEvent(event: "ask" | "start" | "evict" | "stop" | "idle-exit", w: { project: string; root: string }, detail = ""): void {
+export function logWatcherEvent(event: "ask" | "start" | "answer" | "evict" | "stop" | "idle-exit", w: { project: string; root: string }, detail = ""): void {
   try {
     fs.mkdirSync(checkHome(), { recursive: true });
     fs.appendFileSync(eventsPath(), `${new Date().toISOString()} ${event} ${w.project} ${w.root}${detail ? ` ${detail}` : ""}\n`);

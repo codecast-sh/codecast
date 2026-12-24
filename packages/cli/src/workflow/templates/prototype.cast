@@ -120,5 +120,8 @@ digraph prototype {
   ship -> rebase    [condition="outcome = failure and ship.exit_code = 3", label="default branch moved"]
   ship -> implement [condition="outcome = failure and ship.exit_code = 7 and ship.json.ci_red_rounds <= 3", label="CI red", free_visit="implement"]
   ship -> ci_red    [condition="outcome = failure and ship.exit_code = 7 and ship.json.ci_red_rounds > 3", label="CI stayed red"]
-  ship -> exit      [condition="outcome = failure and ship.exit_code != 3 and ship.exit_code != 7", label="not merged"]
+  ship -> ship      [condition="outcome = failure and ship.exit_code = 4 and ship.free.visits < 3", label="still in line", free_visit="ship"]
+  ship -> in_line   [condition="outcome = failure and ship.exit_code = 4 and ship.free.visits >= 3", label="line still long"]
+  ship -> exit      [condition="outcome = failure and ship.exit_code = 5", label="pull request still open"]
+  ship -> unshipped [condition="outcome = failure and ship.exit_code != 3 and ship.exit_code != 4 and ship.exit_code != 5 and ship.exit_code != 7", label="not merged"]
 }

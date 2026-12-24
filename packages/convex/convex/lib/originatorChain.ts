@@ -32,6 +32,26 @@ export type ChainLoader<C extends ChainConversation> = {
   scheduleCreator: (agentTaskId: string) => Promise<string | null>;
 };
 
+/** The loader over the real tables. */
+export const chainLoader = <C extends ChainConversation>(ctx: { db: any }, canRead: ChainLoader<C>["canRead"]): ChainLoader<C> => {
+  const get = async (table: string, id: string) => {
+    const nid = ctx.db.normalizeId(table, id);
+    return nid ? await ctx.db.get(nid) : null;
+  };
+  return {
+    conversation: (id) => get("conversations", id),
+    canRead,
+    runSpawner: async (id) => {
+      const run = await get("workflow_runs", id);
+      return run?.spawner_conversation_id ? { id: String(run.spawner_conversation_id), standIn: !!run.spawner_stand_in } : null;
+    },
+    scheduleCreator: async (id) => {
+      const task = await get("agent_tasks", id);
+      return task?.created_by_conversation_id ? String(task.created_by_conversation_id) : null;
+    },
+  };
+};
+
 export type ChainHop<C> = {
   conversation: C;
   /** The link followed (or, on the last hop of a stopped walk, tried) to the next session up. */

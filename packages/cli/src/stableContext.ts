@@ -648,8 +648,9 @@ export async function runStableContextHook(
 ): Promise<void> {
   // Hook payload on stdin: { session_id, cwd, source, ... }. Manual TTY runs
   // have no payload — fall back to process.cwd() and record by nothing.
-  // Cursor's sessionStart payload has no cwd; it names workspace_roots instead.
-  let payload: { session_id?: string; cwd?: string; source?: string; workspace_roots?: string[]; cursor_version?: string } = {};
+  // Cursor's sessionStart payload names workspace_roots; Antigravity's
+  // SessionStart payload uses camelCase conversationId and workspacePaths.
+  let payload: { session_id?: string; conversationId?: string; cwd?: string; source?: string; workspace_roots?: string[]; workspacePaths?: string[]; cursor_version?: string } = {};
   if (!process.stdin.isTTY) {
     try {
       const chunks: Buffer[] = [];
@@ -673,13 +674,18 @@ export async function runStableContextHook(
   const launch = resolveStableLaunch(process.env, config ?? {});
   if (!launch.mode) return;
 
-  const workspaceRoot = Array.isArray(payload.workspace_roots) ? payload.workspace_roots[0] : undefined;
+  const sessionId = payload.session_id || payload.conversationId;
+  const workspaceRoot = Array.isArray(payload.workspace_roots)
+    ? payload.workspace_roots[0]
+    : Array.isArray(payload.workspacePaths)
+      ? payload.workspacePaths[0]
+      : undefined;
   const buildOpts: BuildStableContextOptions = {
     mode: launch.mode,
     global: launch.global,
     exclude: launch.exclude,
     cwd: payload.cwd || workspaceRoot || process.cwd(),
-    session: launch.conversationId || payload.session_id,
+    session: launch.conversationId || sessionId,
   };
   // Each hook builds its own part, since the two run at once. The one that
   // prints the rest renders both, so its record says what the start was given.
@@ -697,7 +703,7 @@ export async function runStableContextHook(
   // back to the agent session id, which the server spools until the
   // conversation registers), and a refresh of the cache this start read.
   await startStableContextAfter({
-    record: { conversation_id: launch.conversationId, session_id: payload.session_id, data: built.data },
+    record: { conversation_id: launch.conversationId, session_id: sessionId, data: built.data },
     ...(built.stale || !await hasDirBlock(buildOpts) ? { refresh: buildOpts } : {}),
   });
 }

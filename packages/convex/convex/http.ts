@@ -28,6 +28,7 @@ import { intentVerifyRoute, originatorRoute } from "./lib/intentHttp";
 import { ipRateLimited } from "./lib/httpRateLimit";
 import { cliAuthRequest } from "./cliAuthHttp";
 import { registerCliPreflight, registerCliRoute, type CliRouteOptions } from "./lib/cliRoute";
+import { joinRedactionFeed } from "./lib/redactionPages";
 import { registerPriorityRoutes } from "./lib/priorityRoutes";
 import { registerDeployPauseRoutes } from "./lib/deployPauseRoutes";
 import { registerAgentTaskRoutes } from "./lib/agentTaskRoutes";
@@ -341,9 +342,8 @@ http.route({
 // Sentry issue and alert hooks (external-data.md X2, X7): verified, deduped by
 // Request-ID and scheduled in sources/sentry.ts, so a test drives the real
 // handler.
-// Kaneo project webhooks: signed per source, verified by the Kaneo adapter, then a nudge to read the task again (lib/kaneoHttp.ts).
-http.route({ path: "/api/webhooks/kaneo", method: "POST", handler: lazyHttp(async () => (await import("./lib/kaneoHttp")).kaneoWebhook) });
-http.route({ path: "/api/webhooks/jira", method: "POST", handler: lazyHttp(async () => (await import("./lib/jiraHttp")).jiraWebhook) });
+// Kaneo and Jira webhooks: signed per source, verified by the adapter, then a nudge to read the issue again (lib/kaneoHttp.ts, lib/jiraHttp.ts).
+registerLazyRoutes(http, LAZY_ROUTE_GROUPS.issueWebhooks.routes, LAZY_ROUTE_GROUPS.issueWebhooks.load);
 http.route({ path: "/api/webhooks/sentry", method: "POST", handler: lazyHttp(async () => (await import("./lib/sentryHttp")).sentryWebhook) });
 // Stripe: plans, top-ups and renewals onto the wallet (billing.ts).
 http.route({ path: STRIPE_WEBHOOK_PATH, method: "POST", handler: lazyHttp(async () => (await import("./billing")).stripeWebhook) });
@@ -2562,8 +2562,7 @@ http.route({
     };
 
     try {
-      const body = await request.json();
-      const { api_token, command_id, result, error } = body;
+      const { api_token, command_id, result, error, device_id } = await request.json();
 
       if (!api_token || !command_id) {
         return new Response(JSON.stringify({ error: "Missing required fields" }), {
@@ -2577,6 +2576,7 @@ http.route({
         command_id,
         result,
         error,
+        device_id: typeof device_id === "string" ? device_id : undefined,
       });
 
       return new Response(JSON.stringify(res), {
@@ -3722,6 +3722,8 @@ cliRoute("/cli/workflows/pool", async (ctx, body) => ctx.runQuery(api.workflows.
 cliRoute("/cli/workflows/workspace-facts", async (ctx, body) => ctx.runQuery(internal.workflows.workspaceFactsForCli, body));
 // A checkout's own flows (repoFlows.ts), so the Ship picker shows what `cast flow run` runs in that repository.
 cliRoute("/cli/repo-flows/report", async (ctx, body) => ctx.runMutation((api as any).repoFlows.report, body));
+// The flows the repository's default branch holds, which the workspace's Flows page shows.
+cliRoute("/cli/repo-flows/default-branch", async (ctx, body) => ctx.runMutation((api as any).repoFlows.reportDefaultBranch, body));
 // A Try's case settling on the graph's machine (line-workspace.md LW4, cli lineTry.ts).
 cliRoute("/cli/line-tries/report", async (ctx, body) => ctx.runMutation((api as any).lineActions.reportTry, body));
 
@@ -3766,7 +3768,7 @@ cliRoute("/cli/vault/rm", async (ctx, body) => ctx.runMutation((api as any).secr
 for (const [path, fn] of [["ask-first", "setAskFirst"], ["touch-id", "setTouchId"]]) cliRoute(`/cli/vault/${path}`, async (ctx, body) => ctx.runMutation((api as any).secrets[fn], body));
 cliRoute("/cli/vault/versions", async (ctx, body) => ctx.runQuery((api as any).secrets.versions, body));
 cliRoute("/cli/vault/restore", async (ctx, body) => ctx.runAction((api as any).secrets.restore, body));
-cliRoute("/cli/vault/redaction-values", async (ctx, body) => ctx.runAction((api as any).secrets.redactionValues, body));
+cliRoute("/cli/vault/redaction-values", async (ctx, body) => joinRedactionFeed(await ctx.runAction((api as any).secrets.redactionValues, body)));
 cliRoute("/cli/vault/redaction-version", async (ctx, body) => ctx.runQuery((api as any).secrets.redactionVersion, body));
 cliRoute("/cli/mods/publish-state", async (ctx, body) => ctx.runMutation((api as any).modLocal.cliPublish, body));
 cliRoute("/cli/mods/claim-calls", async (ctx, body) => ctx.runMutation((api as any).modLocal.cliClaimCalls, body));
@@ -3777,6 +3779,7 @@ cliRoute("/cli/mods/get-call", async (ctx, body) => ctx.runQuery((api as any).mo
 
 // Workflow Runs
 cliRoute("/cli/workflow-runs/create", async (ctx, body) => ctx.runMutation(api.workflow_runs.createFromCli, body));
+cliRoute("/cli/workflow-runs/placement", async (ctx, body) => ctx.runQuery(api.runPlacement.check, body));
 cliRoute("/cli/workflow-runs/get", async (ctx, body) => ctx.runMutation(api.workflow_runs.getForDaemon, body));
 cliRoute("/cli/workflow-runs/progress", async (ctx, body) => ctx.runMutation(api.workflow_runs.updateProgress, body));
 cliRoute("/cli/workflow-runs/admit", async (ctx, body) => ctx.runMutation(api.workflow_runs.admitToStation, body));

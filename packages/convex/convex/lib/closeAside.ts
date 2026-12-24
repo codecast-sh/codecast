@@ -183,3 +183,32 @@ export async function inFlightFactsOnServer(ctx: { db: any }, conv: any, now: nu
   }
   return { queued, loopFresh, inProcessRun, turnLive, awaitingInput, limitParked, openBackgroundWork, fleetQueued };
 }
+
+// Pure decision for the conversation hide-transition hook (exported for tests).
+//
+//  "reap" — a never-prompted EMPTY pre-warm got hidden (dismissed OR stashed).
+//           Quick-create eagerly boots a real agent per summon; a 0-message
+//           pre-warm has nothing to preserve — leaving it running leaks a
+//           zombie tmux that keeps the conversation is_connected and
+//           re-surfaces it as a phantom "New session" card. The agent is
+//           killed now; the hidden row goes with gcEmptyConversations.
+//  "kill" — dismiss = kill. Stash is the keep-alive set-aside; dismiss retires
+//           the session: tear the agent down and mark it completed (mirrors the
+//           explicit killSession mutation). Gated on the TRANSITION (`doc` is
+//           the pre-patch row) so a re-asserted dismiss can't re-kill, and an
+//           undo (dismissed → null) never reaches here. Stays resumable.
+//  "none" — a stash of a session with real work (the whole point of stash), or
+//           a re-asserted dismiss.
+//
+// This is the decision for a PATCH; an explicit kill gesture is a desired state
+// and overrides a "none" here — see applyHideTransition's forceKill.
+export function classifyHideTransition(
+  patch: { inbox_dismissed_at?: any; inbox_stashed_at?: any },
+  doc: { inbox_dismissed_at?: number | null },
+  hasNoWork: boolean,
+): "reap" | "kill" | "none" {
+  if (!patch.inbox_dismissed_at && !patch.inbox_stashed_at) return "none";
+  if (hasNoWork) return "reap";
+  if (patch.inbox_dismissed_at && !doc.inbox_dismissed_at) return "kill";
+  return "none";
+}

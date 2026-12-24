@@ -1,9 +1,11 @@
 // Origin's copy of a run's named branch, and where a run of that branch starts: a local branch origin has superseded
 // (behind it, or a tip origin held before the author force-pushed past it) starts from origin's tip.
+import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { isAncestor } from "../land/replay.js";
 import { git, gitTry } from "../wipSnapshot.js";
+import type { WorkflowGraph } from "./types.js";
 
 /** Origin's tip of `branch`, fetched now; empty when origin has no such branch or cannot be reached. */
 export async function originTip(root: string, branch: string): Promise<string> {
@@ -76,13 +78,23 @@ export class UnpushedCommitsError extends Error {}
  * Origin's copy may be rewritten (each refreeze of a session's change force-pushes it), so the local branch may move
  * anywhere origin has been; what it never does is drop commits that only exist here (originHeld), which refuse the move
  * with UnpushedCommitsError.
+ *
+ * The tip is read from a ref this call alone writes. FETCH_HEAD is one file per checkout, so another session's fetch
+ * landing between this one and its read handed the run that fetch's commit (ct-117427: main's own, for a PR's).
  */
 export async function fetchBranch(root: string, branch: string): Promise<string> {
   const ref = (name: string) => git(root, ["rev-parse", "--verify", "--quiet", name]).then((s) => s.trim()).catch(() => "");
   // Read before the fetch: a clone's default refspec makes `fetch origin <ref>` move refs/remotes/origin/<branch> too.
   const fetched = await ref(`refs/remotes/origin/${branch}`);
-  await git(root, ["fetch", "--quiet", "origin", `refs/heads/${branch}`]);
-  const tip = (await git(root, ["rev-parse", "FETCH_HEAD"])).trim();
+  const mine = `refs/cast/fetch/${randomUUID()}`;
+  let tip: string;
+  try {
+    await git(root, ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", `+refs/heads/${branch}:${mine}`]);
+    tip = await git(root, ["rev-parse", "--verify", `${mine}^{commit}`]);
+  } finally {
+    // Also when the fetch failed: it may have written the ref first. Deleting one that is not there is no error.
+    await gitTry(root, ["update-ref", "-d", mine]);
+  }
   const local = await ref(`refs/heads/${branch}`);
   if (local && local !== tip && !(await originHeld(root, branch, local, [tip, fetched]))) {
     throw new UnpushedCommitsError(`${branch} here has commits origin does not (its tip ${local.slice(0, 10)}): moving it to origin's ${tip.slice(0, 10)} would drop them. Push them (git push origin ${branch}) or set them aside on another branch, then run this again`);
@@ -129,4 +141,21 @@ export async function branchHead(root: string, branch: string, own?: string | nu
     head = remote_tip;
   }
   return { head, remote_tip };
+}
+
+/** Whether a flow takes a finished branch and lands it, so a branch with no commits gives it nothing to do. A segment that only checks, judges or deploys a branch may well be given one main already holds. */
+export function landsBranch(graph: Pick<WorkflowGraph, "takes" | "kind" | "shipped">): boolean {
+  return !!graph.takes?.includes("branch") && (graph.kind === "line" || !!graph.shipped?.includes("ship"));
+}
+
+/**
+ * Why a run that lands `branch` has nothing to land from `tip`, or null: origin's default branch, asked now, already
+ * holds it. Run anyway, its stations would test and review main's own commit and Land would report it landed. Moves no
+ * ref. Null too when this checkout knows no default branch of origin's, or git cannot compare the two.
+ */
+export async function nothingBeyondMain(root: string, branch: string, tip: string): Promise<string | null> {
+  const main = ((await gitTry(root, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])) || "origin/main").replace(/^origin\//, "");
+  const on = (await originCommit(root, main)) || (await gitTry(root, ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${main}`]));
+  if (!on || !(await isAncestor(root, tip, on).catch(() => false))) return null;
+  return `${branch} has no commits that ${main} lacks (${main} already holds its tip, ${tip.slice(0, 10)}), so there is nothing to test or land. If the change has landed, it is done; otherwise commit it on ${branch}, push it, and run this again`;
 }

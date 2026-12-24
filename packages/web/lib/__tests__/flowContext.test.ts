@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { flowContext, flowOrigin, runStanding, sessionCarriesRun, stationItems, stationName, stepTarget } from "../flowContext";
+import { flowContext, flowOrigin, flowPlace, nextStations, runStanding, sessionCarriesRun, stationItems, stationName, stepTarget } from "../flowContext";
 
 const t = (s: number, e: number) => ({ started_at: s * 1000, completed_at: e * 1000 });
 // The Change run behind sd-4198, as the server holds it: paused at decide__decide.
@@ -176,5 +176,51 @@ describe("sessionCarriesRun", () => {
   test("a station's session and the run's own log keep an ended run", () => {
     expect(sessionCarriesRun(tool("completed"), "station-1")).toBe(true);
     expect(sessionCarriesRun(tool("completed"), "log", true)).toBe(true);
+  });
+});
+
+describe("flowPlace", () => {
+  // The Change flow's gate: Ship leads to Merge, Revise back to Build, Dropped ends it. `route` is structural.
+  const graph = {
+    nodes: [
+      { id: "build", label: "Build", type: "agent" }, { id: "decide", label: "Decide", type: "human" }, { id: "route", label: "Route", type: "conditional" },
+      { id: "merge", label: "Merge", type: "command" }, { id: "fix", label: "Fix", type: "agent" }, { id: "dropped", label: "Dropped", type: "exit" },
+    ],
+    edges: [
+      { from: "build", to: "decide" }, { from: "decide", to: "route" }, { from: "route", to: "merge" }, { from: "decide", to: "build" },
+      { from: "decide", to: "dropped" }, { from: "merge", to: "fix" }, { from: "fix", to: "merge" },
+    ],
+  };
+  const built = { node_id: "build", status: "completed", ...t(0, 100) };
+  const answered = { node_id: "decide", status: "completed", ...t(100, 200) };
+  const gate = { _id: "r1", gate_node_id: "decide", gate_decision_id: "d1", gate_decision_status: "answered" };
+  const place = (run: any, open: boolean) => flowPlace(flowContext({ ...gate, ...run }, graph, { decisionId: "d1", nodeId: "decide" }), graph, open);
+
+  test("branches pass through structural nodes and an exit reads as an end", () => {
+    expect(nextStations(graph, "decide").map((n) => n.name)).toEqual(["Merge", "Build", "ends: Dropped"]);
+  });
+
+  test("a waiting card offers every branch its answer can take", () => {
+    const run = { status: "paused", current_node_id: "decide", gate_decision_status: "pending", node_statuses: [built, { node_id: "decide", status: "running", started_at: 100000 }] };
+    expect(place(run, true)).toMatchObject({ step: 2, label: "Decide", state: "waiting", next: ["Merge", "Build", "ends: Dropped"] });
+    // Answered here, before the run has moved: where it goes is not known yet.
+    expect(place(run, false)?.next).toEqual([]);
+  });
+
+  // sd-7425: answered Ship with the run at Merge, the card still read "next: Ship, Revise or Dropped".
+  test("an answered card names only the station the run went on to", () => {
+    const shipped = { status: "running", current_node_id: "merge", node_statuses: [built, answered, { node_id: "merge", status: "running", started_at: 200000 }] };
+    expect(place(shipped, false)).toMatchObject({ step: 2, reached: 3, state: "done", next: ["Merge"] });
+    const revised = { status: "running", current_node_id: "build", node_statuses: [{ node_id: "build", status: "running", visits: 2, started_at: 201000 }, answered] };
+    expect(place(revised, false)?.next).toEqual(["Build"]);
+    // Merge ran again after a fix, so its latest start is the later one; it is still where the answer led.
+    const looped = { status: "running", current_node_id: "merge", node_statuses: [built, answered, { node_id: "fix", status: "completed", ...t(210, 300) }, { node_id: "merge", status: "running", visits: 2, started_at: 300000 }] };
+    expect(place(looped, false)?.next).toEqual(["Merge"]);
+  });
+
+  test("a finished run names where the card's answer went, and nothing when it ended there", () => {
+    const merged = { status: "completed", node_statuses: [built, answered, { node_id: "merge", status: "completed", ...t(200, 260) }] };
+    expect(place(merged, false)?.next).toEqual(["Merge"]);
+    expect(place({ status: "completed", node_statuses: [built, answered] }, false)?.next).toEqual([]);
   });
 });

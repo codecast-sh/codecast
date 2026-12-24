@@ -39,7 +39,7 @@ export interface AdoptDeps {
   upsert: (h: CloudHost) => void;
 }
 
-async function serverDevices(): Promise<HostDeviceRow[]> {
+export async function serverDevices(): Promise<HostDeviceRow[]> {
   const { convexClient } = await import("../remote/convexClient.js");
   const cc = await convexClient({ timeoutMs: 10_000 });
   return cc.client.query(cc.api.devices.listDevices, { api_token: cc.token });

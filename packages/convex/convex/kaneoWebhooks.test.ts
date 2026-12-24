@@ -3,6 +3,7 @@
 // without a read, a task another source holds is never touched, each source
 // has its own signing secret, and no secret reaches a stored error, a log line
 // or the answer (issue-sync.md S13).
+import { LAZY_ROUTE_GROUPS } from "./lib/httpLazyGroups";
 import { afterEach, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { convexTest } from "convex-test";
 import { createHmac } from "node:crypto";
@@ -683,8 +684,8 @@ describe("the delivery route", () => {
   });
 
   test("the route is registered in http.ts, and no deployment-wide secret remains", async () => {
-    const source = await Bun.file(`${import.meta.dir}/http.ts`).text();
-    expect(source).toContain('path: "/api/webhooks/kaneo"');
+    expect(await Bun.file(`${import.meta.dir}/http.ts`).text()).toContain("registerLazyRoutes(http, LAZY_ROUTE_GROUPS.issueWebhooks.routes, LAZY_ROUTE_GROUPS.issueWebhooks.load)");
+    expect(LAZY_ROUTE_GROUPS.issueWebhooks.routes).toContainEqual({ path: "/api/webhooks/kaneo", method: "POST" });
     const adapter = await Bun.file(`${import.meta.dir}/lib/kaneoHttp.ts`).text();
     expect(adapter).not.toContain("KANEO_WEBHOOK_SECRET");
   });
