@@ -1,8 +1,5 @@
-// The phone's controls for temporary sessions, drawn over host stand-ins for React Native. Proves: the header chip shows the state
-// line of an active one and nothing for an ordinary or expired one, Keep is one press and Delete now writes nothing until its
-// destructive confirm is pressed; the notice shows why a session turned ordinary and Dismiss writes; the More-actions rows offer
-// Make temporary to the person's own real session and Keep to a temporary one; Recently expired lists the day of grace with Keep;
-// the idle limit is picked from a sheet; the new-session switch toggles; the list row's clock draws only while active.
+// The phone's controls for temporary sessions, drawn over host stand-ins for React Native. Proves: the header chip shows the state line of an active one and nothing for an ordinary or expired one,
+// Keep is one press and Delete now writes nothing until its destructive confirm is pressed; the notice shows why a session turned ordinary and Dismiss writes; the More-actions rows offer Make temporary to the person's own real session and Keep to a temporary one; Recently expired lists the day of grace with Keep; the idle limit is picked from a sheet; the new-session switch toggles; the list row's clock draws only while active.
 import { beforeAll, beforeEach, describe, expect, mock, test } from 'bun:test';
 import React from 'react';
 import { readFileSync } from 'node:fs';
@@ -103,6 +100,7 @@ mock.module('@codecast/web/hooks/useTemporarySessions', () => ({
 let useDeletingNow: typeof import('@codecast/web/store/temporaryDelete').useDeletingNow;
 let useGoingAway: typeof import('@codecast/web/store/temporaryDelete').useGoingAway;
 let releaseGoingAway: typeof import('@codecast/web/store/temporaryDelete').releaseGoingAway;
+let forgetKeepNotes: typeof import('@codecast/web/hooks/useKeepOnExpiredNote').forgetKeepNotes;
 function useStore(pick: (s: any) => any) {
   return React.useSyncExternalStore((l) => { const ls = (globalThis as any).__tempListeners as Set<() => void>; ls.add(l); return () => ls.delete(l); }, () => pick(state));
 }
@@ -125,6 +123,7 @@ beforeAll(async () => {
   TestRenderer = await import('react-test-renderer');
   slice = await import('@codecast/web/store/temporarySlice');
   ({ useDeletingNow, useGoingAway, releaseGoingAway } = await import('@codecast/web/store/temporaryDelete'));
+  ({ forgetKeepNotes } = await import('@codecast/web/hooks/useKeepOnExpiredNote'));
   ({ TemporaryChip } = await import('./TemporaryChip'));
   ({ SessionUnavailable } = await import('./SessionUnavailable'));
   ({ TemporaryNoticeBar } = await import('./TemporaryNoticeBar'));
@@ -140,6 +139,7 @@ beforeEach(() => {
   REVIEW = null;
   CONNECTED = true;
   releaseGoingAway();
+  forgetKeepNotes();
   calls.length = 0; leftSessions.length = 0; sheets.length = 0; alerts.length = 0; pushed.length = 0;
   state = {
     currentUser: { _id: 'me' },
