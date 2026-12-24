@@ -77,6 +77,19 @@ describe("issue_comment.created", () => {
     expect(prompt(ctx)).toBe("old");
   });
 
+  test("a teammate whose organization membership is private (NONE, CONTRIBUTOR) wakes it, a stranger with the same words does not", async () => {
+    const team = { users: [{ _id: "user_1", github_username: "owner-login" }, { _id: "user_2", github_username: "samvit", github_id: "22" }],
+      team_memberships: [{ _id: "m1", user_id: "user_2", team_id: "team_1" }] };
+    for (const association of ["NONE", "CONTRIBUTOR"]) {
+      const ctx = context({ author_association: association }, team);
+      await run(ctx);
+      expect(prompt(ctx)).toContain("please add a test for the retry path");
+    }
+    const stranger = context({ author_association: "NONE", user: { login: "someone-else" } }, team);
+    await run(stranger);
+    expect(prompt(stranger)).toBe("old");
+  });
+
   test("a bot and the pull request's author wake nobody", async () => {
     for (const user of [{ login: "helper[bot]", type: "Bot" }, { login: "Ashot" }]) {
       const ctx = context({ user, author_association: "OWNER" });

@@ -66,6 +66,57 @@ describe("mayWakeShepherd", () => {
     expect(await mayWakeShepherd(world(), PR, { login: "renamed", id: 7 }, "OWNER")).toBe(false);
   });
 
+  describe("a teammate whose organization membership is private", () => {
+    const team = (extra: Record<string, any[]> = {}) => world({
+      users: [
+        { _id: "user_1", github_username: "Owner-Login", github_id: "7" },
+        { _id: "user_2", github_username: "sam-vit", github_id: "22" },
+        { _id: "user_3", github_username: "outsider", github_id: "33" },
+      ],
+      team_memberships: [{ _id: "m1", user_id: "user_2", team_id: "team_1" }],
+      ...extra,
+    });
+    const prTeam: any = { ...PR, team_id: "team_1" };
+
+    test("counts as holding a role when a team member has that linked login or id", async () => {
+      for (const association of ["CONTRIBUTOR", "NONE", undefined]) {
+        expect(await mayWakeShepherd(team(), prTeam, { login: "Sam-Vit" }, association)).toBe(true);
+      }
+      expect(await mayWakeShepherd(team(), prTeam, { login: "sam-vit" }, "NONE")).toBe(true);
+      expect(await mayWakeShepherd(team(), prTeam, { login: "SAM-VIT" }, "NONE")).toBe(true);
+      expect(await mayWakeShepherd(team(), prTeam, { login: "renamed", id: 22 }, "NONE")).toBe(true);
+    });
+
+    test("not when that codecast user is outside the pull request's team, or no one has the login", async () => {
+      expect(await mayWakeShepherd(team(), prTeam, { login: "outsider" }, "NONE")).toBe(false);
+      expect(await mayWakeShepherd(team(), prTeam, { login: "stranger" }, "NONE")).toBe(false);
+      expect(await mayWakeShepherd(team(), { ...prTeam, team_id: "team_2" }, { login: "Sam-Vit" }, "NONE")).toBe(false);
+    });
+
+    test("bots, the pull request's author and the session's own owner stay out, member or not", async () => {
+      const members = team({ team_memberships: [
+        { _id: "m1", user_id: "user_2", team_id: "team_1" }, { _id: "m2", user_id: "user_1", team_id: "team_1" },
+        { _id: "m3", user_id: "user_4", team_id: "team_1" },
+      ], users: [
+        { _id: "user_1", github_username: "Owner-Login", github_id: "7" }, { _id: "user_2", github_username: "sam-vit", github_id: "22" },
+        { _id: "user_4", github_username: "ashot", github_id: "44" },
+      ] });
+      expect(await mayWakeShepherd(members, prTeam, { login: "Sam-Vit", type: "Bot" }, "NONE")).toBe(false);
+      expect(await mayWakeShepherd(members, prTeam, { login: "ashot" }, "NONE")).toBe(false);
+      expect(await mayWakeShepherd(members, prTeam, { login: "owner-login" }, "NONE")).toBe(false);
+    });
+
+    test("is looked up only when the association gives no role", async () => {
+      const db = team().db;
+      const reads: string[] = [];
+      const spy: any = { db: { get: db.get.bind(db), query: (t: string) => { reads.push(t); return db.query(t); } } };
+      expect(await mayWakeShepherd(spy, prTeam, { login: "Sam-Vit" }, "MEMBER")).toBe(true);
+      expect(reads).toEqual([]);
+      expect(await mayWakeShepherd(spy, prTeam, { login: "Sam-Vit" }, "NONE")).toBe(true);
+      expect(reads.length).toBeGreaterThan(0);
+    });
+  });
+
   test("a pull request with no shepherd conversation still applies the role rule", async () => {
     expect(await mayWakeShepherd(world(), { ...PR, shepherd_conversation_id: undefined }, { login: "sam" }, "MEMBER")).toBe(true);
   });
@@ -92,7 +143,17 @@ describe("an owner with no linked GitHub account, while a run was going", () => 
   test("one written before the run started, or after it ended, wakes", async () => {
     expect(await mayWakeShepherd(world({ status: "scheduled", last_run_at: 3000 }), PR, sam, "MEMBER", 500)).toBe(true);
     expect(await mayWakeShepherd(world({ status: "scheduled", last_run_at: 3000 }), PR, sam, "MEMBER", 3500)).toBe(true);
-    expect(await mayWakeShepherd(world({ status: "scheduled" }), PR, sam, "MEMBER", 1500)).toBe(true);
+  });
+
+  test("a run that failed or was parked never sets its end: the window lasts the run's time limit from the wake", async () => {
+    const limit = 30 * 60 * 1000;
+    // Never ran, or last ran before this wake: nothing marks the end.
+    for (const lastRun of [undefined, 400]) {
+      const failed = world({ status: "scheduled", last_run_at: lastRun });
+      expect(await mayWakeShepherd(failed, PR, sam, "MEMBER", 1500)).toBe(false);
+      expect(await mayWakeShepherd(failed, PR, sam, "MEMBER", 1000 + limit)).toBe(false);
+      expect(await mayWakeShepherd(failed, PR, sam, "MEMBER", 1000 + limit + 1)).toBe(true);
+    }
   });
 
   test("an owner with a linked login or id is not held to this, a run going or not", async () => {

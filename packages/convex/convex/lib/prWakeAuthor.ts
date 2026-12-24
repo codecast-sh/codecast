@@ -4,10 +4,15 @@
 // A person wakes it when they hold a role on the repository (GitHub's
 // author_association is OWNER, MEMBER or COLLABORATOR), are not a bot, are not
 // the pull request's author, and did not write the text through the session
-// itself. Anyone else's words are still stored and still reach the briefing
-// when it is built; they just never start a run.
+// itself. A teammate whose organization membership is private reaches GitHub's
+// payload as CONTRIBUTOR or NONE, so a codecast user with that linked GitHub
+// account who is a member of the pull request's team counts as holding a role
+// too. Anyone else's words are still stored and still reach the briefing when
+// it is built; they just never start a run.
 
 import type { Doc } from "../_generated/dataModel";
+import { resolveActorUserIdForTeam } from "../pull_requests";
+import { SHEPHERD_MAX_RUNTIME_MS } from "./prWakeRetry";
 
 type Ctx = { db: any };
 
@@ -19,12 +24,32 @@ const ROLES = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 
 const same = (a: string | undefined, b: string | undefined) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
 
-/** The pure part: a human with a role, who is not the pull request's author. */
-export function personWithRoleMayWake(author: WakeAuthor, association: string | null | undefined, prAuthor: string | undefined): boolean {
+const hasRole = (association: string | null | undefined) => ROLES.has(String(association ?? "").toUpperCase());
+
+/** A person, not a bot, who is not the pull request's author. */
+function humanNotAuthor(author: WakeAuthor, prAuthor: string | undefined): boolean {
   const login = author?.login;
   if (!login || author?.type === "Bot" || login.toLowerCase().endsWith("[bot]")) return false;
-  if (same(login, prAuthor)) return false;
-  return ROLES.has(String(association ?? "").toUpperCase());
+  return !same(login, prAuthor);
+}
+
+/** The pure part: a human with a role, who is not the pull request's author. */
+export function personWithRoleMayWake(author: WakeAuthor, association: string | null | undefined, prAuthor: string | undefined): boolean {
+  return humanNotAuthor(author, prAuthor) && hasRole(association);
+}
+
+/**
+ * Is this GitHub account a codecast user in the pull request's team? The GitHub
+ * id (a webhook carries it) settles it when there is one, as everywhere else
+ * that matches an account to a member; the login is tried as written and then
+ * lowercased.
+ */
+async function isTeamMember(ctx: Ctx, pr: Doc<"pull_requests">, author: NonNullable<WakeAuthor>): Promise<boolean> {
+  const login = author.login!;
+  for (const candidate of new Set([login, login.toLowerCase()])) {
+    if (await resolveActorUserIdForTeam(ctx, pr.team_id, candidate, author.id)) return true;
+  }
+  return false;
 }
 
 /** Did the person who owns the shepherding session write this? Logins compare without case; the numeric id survives a rename. */
@@ -55,26 +80,30 @@ export async function mayWakeShepherd(
   association: string | null | undefined,
   at?: number,
 ): Promise<boolean> {
-  if (!personWithRoleMayWake(author, association, pr.author_github_username)) return false;
+  if (!humanNotAuthor(author, pr.author_github_username)) return false;
 
   const conversation: any = pr.shepherd_conversation_id ? await ctx.db.get(pr.shepherd_conversation_id) : null;
   const owner: any = conversation?.user_id ? await ctx.db.get(conversation.user_id) : null;
   const identity = owner ? { login: owner.github_username, githubId: owner.github_id } : null;
   if (isOwnerAuthor(author, identity)) return false;
   if (!identity?.login && !identity?.githubId && at != null && (await duringRun(ctx, pr, at))) return false;
-  return true;
+  return hasRole(association) || (await isTeamMember(ctx, pr, author!));
 }
 
 /**
  * Was a run going at `at`? A wake hands its prompt over at `shepherd_last_wake_at`
  * and the run ends at the trigger's `last_run_at`; a run still going has no end
  * yet. The webhook can come after the run ended, so the comment's own time is
- * what is compared, not the moment it arrived.
+ * what is compared, not the moment it arrived. A run that failed or was parked
+ * never sets `last_run_at`: when it is older than the wake (or absent) and the
+ * trigger is not running, the window ends at the run's own time limit.
  */
 async function duringRun(ctx: Ctx, pr: Doc<"pull_requests">, at: number): Promise<boolean> {
   const start = pr.shepherd_last_wake_at;
   if (start == null || at < start || !pr.shepherd_task_id) return false;
   const task: any = await ctx.db.get(pr.shepherd_task_id);
   if (!task) return false;
-  return task.status === "running" || (task.last_run_at != null && at <= task.last_run_at);
+  if (task.status === "running") return true;
+  const ended = task.last_run_at != null && task.last_run_at >= start;
+  return at <= (ended ? task.last_run_at : start + SHEPHERD_MAX_RUNTIME_MS);
 }
