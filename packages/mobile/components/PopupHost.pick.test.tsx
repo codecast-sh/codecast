@@ -69,6 +69,24 @@ describe('a sheet that picks several', () => {
     expect([...picked]).toEqual(['GitHub', 'Linear']);
   });
 
+  test('after the app lock it comes back with the checks as they are, so a tap does what the row says', () => {
+    const picked = new Set<string>();
+    const toggle = (k: string) => () => { if (!picked.delete(k)) picked.add(k); };
+    popups.showPickSheet('Tracker', () => [
+      { label: 'Any', selected: picked.size === 0, onPress: () => picked.clear() },
+      ...['GitHub', 'Linear'].map((k) => ({ label: k, selected: picked.has(k), onPress: toggle(k) })),
+    ]);
+    const s = mount();
+    s.press('GitHub');
+    // What BiometricGate does on the way to the background and back.
+    TestRenderer.act(() => popups.holdPopups(true));
+    expect(s.rows()).toEqual([]);
+    TestRenderer.act(() => popups.holdPopups(false));
+    expect(s.rows()).toEqual([['Any', false], ['GitHub', true], ['Linear', false], ['Done', undefined]]);
+    s.press('Linear');
+    expect([...picked]).toEqual(['GitHub', 'Linear']);
+  });
+
   test('a pick reads as its words alone, whatever mark sits beside it', () => {
     popups.showPickSheet('Tracker', () => [{ label: 'GitHub (4)', mark: 'mark', selected: true, onPress: () => {} }]);
     expect(mount().said()).toEqual(['GitHub (4)', undefined]);

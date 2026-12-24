@@ -129,8 +129,9 @@ function SheetBody({ popup, leave }: { popup: Extract<Popup, { kind: 'sheet' }>;
   const Theme = useTheme();
   const insets = useSafeAreaInsets();
   const { height } = useWindowDimensions();
-  const [items, setItems] = useState(popup.items);
   const { redraw } = popup;
+  // The app lock takes the sheet down and mounts it again, so it opens on the rows as they are now.
+  const [items, setItems] = useState(() => redraw?.() ?? popup.items);
   const indented = items.some((it) => it.icon || it.mark);
   return (
     <View style={[styles.sheetWrap, { paddingBottom: Math.max(insets.bottom, Spacing.md) }]}>
