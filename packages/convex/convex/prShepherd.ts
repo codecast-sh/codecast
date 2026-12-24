@@ -312,7 +312,7 @@ export async function bindShepherd(
 ): Promise<void> {
   // Only changing what wakes the session it already has keeps what already waits.
   const again = !!wakes && wakes !== (pr.shepherd_wakes ?? "work") && !!pr.shepherd_enabled && enabled && (!conversationId || String(conversationId) === String(pr.shepherd_conversation_id));
-  const patch: Record<string, any> = { shepherd_enabled: enabled && pr.state === "open", ...(again ? {} : { shepherd_pending_reasons: [], shepherd_wake_chain_until: undefined }) };
+  const patch: Record<string, any> = { shepherd_enabled: enabled && pr.state === "open", ...(again ? {} : { shepherd_pending_reasons: [], shepherd_wake_chain_until: undefined, shepherd_wake_task_id: undefined }) };
   if (wakes) patch.shepherd_wakes = wakes;
   if (enabled && pr.shepherd_task_id) {
     const task = await ctx.db.get(pr.shepherd_task_id);

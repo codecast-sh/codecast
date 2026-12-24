@@ -96,12 +96,15 @@ export async function mayWakeShepherd(
  * yet. The webhook can come after the run ended, so the comment's own time is
  * what is compared, not the moment it arrived. A run that failed or was parked
  * never sets `last_run_at`: when it is older than the wake (or absent) and the
- * trigger is not running, the window ends at the run's own time limit.
+ * trigger is not running, the window ends at the run's own time limit. The run is
+ * the trigger that carried the pull request's last wake (`shepherd_wake_task_id`).
  */
 async function duringRun(ctx: Ctx, pr: Doc<"pull_requests">, at: number): Promise<boolean> {
   const start = pr.shepherd_last_wake_at;
-  if (start == null || at < start || !pr.shepherd_task_id) return false;
-  const task: any = await ctx.db.get(pr.shepherd_task_id);
+  // The run is the trigger that carried the last wake: the lead's, when one message covered several pull requests.
+  const taskId = pr.shepherd_wake_task_id ?? pr.shepherd_task_id;
+  if (start == null || at < start || !taskId) return false;
+  const task: any = await ctx.db.get(taskId);
   if (!task) return false;
   if (task.status === "running") return true;
   const ended = task.last_run_at != null && task.last_run_at >= start;
