@@ -3,9 +3,11 @@
 // devices, and goes with the press (lib/planReviewNotes). The text is held here while it is typed and written to the
 // batch after a pause, on leaving the field and when a press asks (`flush`).
 
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { useInboxStore } from "../store/inboxStore";
 import { useT } from "../hooks/useI18n";
+import { useMountEffect } from "../hooks/useMountEffect";
+import { useWatchEffect } from "../hooks/useWatchEffect";
 import { overviewItem, overviewNoteId } from "../lib/planReviewNotes";
 
 const PAUSE_MS = 600;
@@ -20,7 +22,7 @@ export function PlanOverviewField({ planId, round, reviewKey, flush }: { planId:
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Another device's newer text comes into the box while this one is not being typed in.
-  useEffect(() => { if (!typing.current) { latest.current = stored; setText(stored); } }, [stored]);
+  useWatchEffect(() => { if (!typing.current) { latest.current = stored; setText(stored); } }, [stored]);
 
   const write = () => {
     if (timer.current) clearTimeout(timer.current);
@@ -33,7 +35,7 @@ export function PlanOverviewField({ planId, round, reviewKey, flush }: { planId:
     else if (have.body !== body) s.commitReviewComment(reviewKey, id, body);
   };
   flush.current = write;
-  useEffect(() => () => { write(); flush.current = null; }, []);
+  useMountEffect(() => () => { write(); flush.current = null; });
 
   return (
     <textarea
