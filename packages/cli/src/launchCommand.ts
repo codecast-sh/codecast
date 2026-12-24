@@ -16,6 +16,7 @@ import {
   MUSE_EFFORT_LEVELS,
   ANTIGRAVITY_EFFORT_LEVELS,
   agyEffortForModel,
+  splitJoinedModelEffort,
   PI_EFFORT_LEVELS,
   cloudAgentModel,
   findModelOption,
@@ -421,17 +422,27 @@ export function appendModelEffortFlags(
     }
   } else if (agentType === "antigravity") {
     // agy takes the base model id and the effort apart (`--model gemini-4-neon
-    // --effort low` ran as gemini-4-neon-low, verified on agy 1.6.3).
-    // agy validates --effort strictly per model: Orchestrator and legacy rows
-    // refuse --effort, and Carbon/Claude 5.5 cap at `high` (hard-erroring on
-    // `xhigh`), so agyEffortForModel omits or clamps unsupported levels. When
-    // no --model is passed, agy validates against settings.json's saved model.
-    if (modelAlias) args.push("--model", modelAlias);
-    const effectiveModel = modelAlias ?? lastModelFlagValue(args) ?? (input.priorArgs ? lastModelFlagValue(input.priorArgs) : undefined);
-    const settingsModel = !effectiveModel
+    // --effort low` ran as gemini-4-neon-low, verified on agy 1.6.3) and rejects
+    // combining a joined model id (`gemini-4-neon-high`) with `--effort`.
+    // Orchestrator and legacy rows refuse --effort, and Carbon/Claude 5.5 cap
+    // at `high` (hard-erroring on `xhigh`), so agyEffortForModel omits or clamps
+    // unsupported levels. When no --model is passed, agy validates against
+    // settings.json's saved model.
+    const joinedAlias = modelAlias ? splitJoinedModelEffort("antigravity", modelAlias) : null;
+    const pinnedModel = !modelAlias
+      ? (lastModelFlagValue(args) ?? (input.priorArgs ? lastModelFlagValue(input.priorArgs) : undefined))
+      : undefined;
+    const joinedPinned = pinnedModel ? splitJoinedModelEffort("antigravity", pinnedModel) : null;
+    const effectiveBase = joinedAlias?.model ?? modelAlias ?? joinedPinned?.model ?? pinnedModel;
+    const settingsModel = !effectiveBase
       ? (input.antigravitySettingsModel !== undefined ? (input.antigravitySettingsModel ?? undefined) : readAntigravitySettingsModel())
       : undefined;
-    const effort = agyEffortForModel(effectiveModel, input.requestedEffort, settingsModel);
+    const effort = agyEffortForModel(effectiveBase, input.requestedEffort, settingsModel);
+    if (modelAlias) {
+      args.push("--model", effort && joinedAlias ? joinedAlias.model : modelAlias);
+    } else if (effort && joinedPinned) {
+      args.push("--model", joinedPinned.model);
+    }
     if (effort) args.push("--effort", effort);
   }
 }
