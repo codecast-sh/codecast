@@ -104,16 +104,42 @@ describe("two machines, restarts and old looks", () => {
     await w.settle("ada");
     expect((await w.row("ada")).shepherd_wake_count).toBe(1);
     expect((await w.row("ada")).notes).toHaveLength(1);
+    expect((await w.row("ada")).notes[0].listed_at).toBeDefined();
+    // The second machine's look comes after the wake was delivered: it is still the same comment.
+    await w.looks("ada", [{ ...report, read: read({ head_sha: "a-newer-commit" }), read_at: 6_002 }]);
+    await w.settle("ada");
+    expect((await w.row("ada")).shepherd_wake_count).toBe(1);
+    expect((await w.row("ada")).shepherd_pending_reasons ?? []).toEqual([]);
+    // And the briefing that listed it does not list it again: a duplicate is not an edit.
+    expect((await w.row("ada")).notes[0].listed_at).toBeDefined();
+  });
+
+  test("a shepherd that hears everything is not woken a second time by the same bot comment from a second machine", async () => {
+    const w = await world();
+    await w.on("ada", { wakes: "everything" });
+    const id = (await w.row("ada"))._id;
+    const report = { id, read: read(), notes: [note(2, { author_login: "ci-bot[bot]", author_type: "Bot" })] };
+    await w.looks("ada", [{ ...report, read_at: 6_000 }]);
+    await w.settle("ada");
+    const woken = (await w.row("ada")).shepherd_noise_wakes?.length ?? 0;
+    expect(woken).toBe(1);
+    await w.looks("ada", [{ ...report, read: read({ head_sha: "a-newer-commit" }), read_at: 6_001 }]);
+    await w.settle("ada");
+    expect((await w.row("ada")).shepherd_noise_wakes?.length ?? 0).toBe(woken);
+    expect((await w.row("ada")).shepherd_wake_count).toBe(1);
   });
 
   test("a report sent twice, or again after the daemon restarts and reads everything once more, changes nothing", async () => {
     const w = await world();
     await w.on("ada", { notes: [note(1)] });
     await w.look("ada", { notes: [note(1), note(2)] });
+    await w.settle("ada");
     const before = await w.row("ada");
     await w.look("ada", { notes: [note(1), note(2)] });
     await w.look("ada", { read_at: 6_500, notes: [note(2), note(1)] });
+    await w.settle("ada");
     const after = await w.row("ada");
+    expect(after.shepherd_wake_count).toBe(before.shepherd_wake_count);
     expect(after.seen).toEqual(before.seen);
     expect(after.shepherd_pending_reasons).toEqual(before.shepherd_pending_reasons);
     expect(after._creationTime).toBe(before._creationTime);
@@ -126,6 +152,15 @@ describe("two machines, restarts and old looks", () => {
     const out = await w.look("ada", { read_at: 7_000, read: read({ title: "Older title" }), notes: [note(9)] });
     expect(out.results[0].result).toBe("stale");
     expect(await w.row("ada")).toMatchObject({ title: "Newer title", notes: [] });
+  });
+
+  test("a machine whose clock is a day ahead cannot make every other look stale", async () => {
+    const w = await world();
+    await w.on("ada");
+    await w.look("ada", { read_at: Date.now() + 86_400_000, read: read({ title: "From the future" }) });
+    const out = await w.look("ada", { read_at: Date.now() + 120_000, read: read({ title: "From a sane clock" }) });
+    expect(out.results[0].result).toBe("applied");
+    expect((await w.row("ada")).title).toBe("From a sane clock");
   });
 
   test("a quiet look writes nothing, and rewrites only the time of the look once it is old", async () => {
@@ -218,6 +253,14 @@ describe("limits on what a machine sends", () => {
     expect(row.notes[0].body.length).toBe(LIMITS.body);
     expect(row.notes[0].author_login.length).toBe(LIMITS.short);
     expect(row.seen.length).toBeLessThanOrEqual(LIMITS.seen);
+  });
+
+  test("a call carries at most a set number of reports, and the rest are not read", async () => {
+    const w = await world();
+    await w.on("ada");
+    const id = (await w.row("ada"))._id;
+    const out = await w.looks("ada", Array.from({ length: LIMITS.reports + 5 }, (_, i) => ({ id, read_at: 6_000 + i, read: read(), notes: [] })));
+    expect(out.results).toHaveLength(LIMITS.reports);
   });
 
   test("at most a set number of pull requests can be watched from one account", async () => {
@@ -343,6 +386,16 @@ describe("the App takes over", () => {
     expect((await w.t.run((ctx: any) => ctx.db.get(pr))).shepherd_enabled ?? false).toBe(false);
     const poll = await w.looks("bo", []);
     expect(poll.watch).toHaveLength(1);
+  });
+
+  test("a pull request the App already has a shepherd on is not taken from it", async () => {
+    const w = await world();
+    await w.on("ada");
+    const { pr } = await appServes(w);
+    await w.t.run((ctx: any) => ctx.db.patch(pr, { shepherd_enabled: true, shepherd_conversation_id: w.ids.bo.conversation }));
+    await w.t.mutation(internal.prShepherd.takeOverWatchedRows, { pr_id: pr });
+    expect(await w.rows()).toHaveLength(1);
+    expect(String((await w.t.run((ctx: any) => ctx.db.get(pr))).shepherd_conversation_id)).toBe(String(w.ids.bo.conversation));
   });
 
   test("while the App serves it, nothing of that person's is asked for", async () => {
