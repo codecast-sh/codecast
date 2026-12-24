@@ -152,6 +152,8 @@ function SheetBody({ popup, leave }: { popup: Extract<Popup, { kind: 'sheet' }>;
               style={({ pressed }) => [styles.row, pressed && styles.pressed]}
               accessibilityRole="button"
               accessibilityState={{ selected: !!item.selected }}
+              // The mark beside a pick's words is silent, and left to itself the row reads it as an empty pause.
+              accessibilityLabel={redraw ? item.label : undefined}
             >
               {item.icon ? (
                 <Feather name={item.icon} size={18} color={item.destructive ? Theme.red : item.selected ? Theme.cyan : Theme.textMuted} style={styles.rowIcon} />
@@ -159,7 +161,8 @@ function SheetBody({ popup, leave }: { popup: Extract<Popup, { kind: 'sheet' }>;
               <View style={styles.rowWords}>
                 <Text
                   style={[styles.rowLabel, item.destructive && { color: Theme.red }, item.selected && styles.rowSelected]}
-                  numberOfLines={1}
+                  // A pick's count must survive large text; a menu's action stays on its line.
+                  numberOfLines={redraw ? 2 : 1}
                 >
                   {item.label}
                 </Text>

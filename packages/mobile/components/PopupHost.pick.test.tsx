@@ -49,6 +49,7 @@ function mount() {
   const words = (n: Node) => n.findAll((c) => (c.type as unknown) === 'Text').map((c) => c.props.children).join(' ');
   return {
     rows: () => rows().map((n) => [words(n), n.props.accessibilityState?.selected]),
+    said: () => rows().map((n) => n.props.accessibilityLabel),
     press: (label: string) => TestRenderer.act(() => { rows().find((n) => words(n) === label)!.props.onPress(); }),
   };
 }
@@ -66,6 +67,11 @@ describe('a sheet that picks several', () => {
     s.press('Done');
     expect(s.rows()).toEqual([]);
     expect([...picked]).toEqual(['GitHub', 'Linear']);
+  });
+
+  test('a pick reads as its words alone, whatever mark sits beside it', () => {
+    popups.showPickSheet('Tracker', () => [{ label: 'GitHub (4)', mark: 'mark', selected: true, onPress: () => {} }]);
+    expect(mount().said()).toEqual(['GitHub (4)', undefined]);
   });
 
   test('an ordinary sheet goes with the tap and offers Cancel', () => {
