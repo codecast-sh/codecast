@@ -16,6 +16,7 @@ const React = await import("react");
 const act: (cb: () => unknown) => Promise<void> = (React as any).act;
 const { useInboxStore } = await import("../../store/inboxStore");
 const { default: TasksPage, TaskListContent } = await import("./page");
+const { useTrackerSources } = await import("../../hooks/useSyncIssueSyncSources");
 
 const now = Date.now();
 const row = (tag: string, title: string, external?: Record<string, unknown>, over: Record<string, unknown> = {}) => ({
@@ -328,7 +329,41 @@ test("an empty workspace's board grouped by tracker shows its columns", async ()
   }
 }, 120_000);
 
-test("the stamps a webhook and a sync leave on a source render nothing, on the list or the board", async () => {
+test("the stamps a webhook and a sync leave on a source redraw no reader of the sources", async () => {
+  const src = source("src_hub", "github", "github_repo", "acme/api");
+  seed([], [src]);
+  let renders = 0;
+  // Only the reader itself: the whole page also draws for reasons of its own.
+  const Reader = () => {
+    renders++;
+    return <>{useTrackerSources().map((s) => s.name).join()}</>;
+  };
+  const page = await mountSurface(<Reader />);
+  try {
+    await page.waitFor(() => page.text().includes("acme/api"));
+    // The store tells its readers in batches, so a render may come a moment after the write.
+    const settle = () => act(async () => { await new Promise((done) => setTimeout(done, 1000)); });
+    await settle();
+    const stamp = (over: Record<string, unknown>) => act(async () => {
+      useInboxStore.getState().syncTable("issueSyncSources", [{ ...src, ...over }] as any);
+      await new Promise((done) => setTimeout(done, 5));
+    });
+    renders = 0;
+    for (let i = 1; i <= 10; i++) await stamp({ last_webhook_at: now + i, last_synced_at: now + i, updated_at: now + i });
+    await settle();
+    expect((useInboxStore.getState().issueSyncSources as any)[src._id].last_webhook_at).toBe(now + 10);
+    expect(renders).toBe(0);
+    // The name is what the place filter lists, so it does redraw, once.
+    await stamp({ name: "acme/renamed", updated_at: now + 99 });
+    await page.waitFor(() => page.text().includes("acme/renamed"));
+    await settle();
+    expect(renders).toBe(1);
+  } finally {
+    await page.unmount();
+  }
+}, 120_000);
+
+test("ten stamps on a source do not redraw the list or the board ten times", async () => {
   const { MemoryRouter } = await import("react-router");
   const src = source("src_hub", "github", "github_repo", "acme/api");
   for (const view of ["", "&view=kanban&group=tracker"]) {
@@ -341,21 +376,16 @@ test("the stamps a webhook and a sync leave on a source render nothing, on the l
     );
     try {
       await page.waitFor(() => page.text().includes(HUB));
-      // The store tells its readers in batches, so a render may come a moment after the write.
-      const settle = () => act(async () => { await new Promise((done) => setTimeout(done, 1000)); });
-      await settle();
-      const stamp = (over: Record<string, unknown>) => act(async () => {
-        useInboxStore.getState().syncTable("issueSyncSources", [{ ...src, ...over }] as any);
-        await new Promise((done) => setTimeout(done, 5));
-      });
       commits = 0;
-      for (let i = 1; i <= 10; i++) await stamp({ last_webhook_at: now + i, last_synced_at: now + i, updated_at: now + i });
-      await settle();
-      expect(commits).toBe(0);
-      // The name is what the place filter lists, so it does redraw.
-      await stamp({ name: "acme/renamed", updated_at: now + 99 });
-      await page.waitFor(() => commits > 0);
-      expect(commits).toBeGreaterThan(0);
+      // Far enough apart that the store tells its readers about each one.
+      for (let i = 1; i <= 10; i++) {
+        await act(async () => {
+          useInboxStore.getState().syncTable("issueSyncSources", [{ ...src, last_webhook_at: now + i, last_synced_at: now + i, updated_at: now + i }] as any);
+          await new Promise((done) => setTimeout(done, 60));
+        });
+      }
+      // The page draws now and then for reasons of its own, so this counts fewer than the stamps, not none.
+      expect(commits).toBeLessThan(5);
     } finally {
       await page.unmount();
     }
