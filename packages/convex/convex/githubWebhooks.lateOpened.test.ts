@@ -95,7 +95,8 @@ async function world(onGitHub: Record<string, unknown> | null) {
   const told = async (event: string) => (await scheduled("matchTaskTriggers")).filter((j) => JSON.stringify(j.args).includes(event)).length;
   /** Ana's GitHub login is on her account, so what she merges has someone to name in the feed. */
   const linkAna = () => t.run(async (ctx) => { await ctx.db.patch((await ctx.db.query("users").first())!._id, { github_username: "ana", github_id: "100" } as any); });
-  return { t, team, linkAna, deliver, rows, row, scheduled, openedTriggers, seed, waitingTask, heard, told };
+  const setGitHub = (now: Record<string, unknown> | null) => { onGitHub = now; };
+  return { t, team, setGitHub, linkAna, deliver, rows, row, scheduled, openedTriggers, seed, waitingTask, heard, told };
 }
 const onTask = (p: any) => ({ ...p, head: { ...p.head, ref: "ct-9-fix-thing" } });
 
@@ -233,11 +234,42 @@ test("late and still open on GitHub: stored open, once, and announced", async ()
   expect(await w.openedTriggers()).toHaveLength(1);
 });
 
-test("GitHub does not answer: nothing is guessed, and it is asked again", async () => {
+test("GitHub does not answer: nothing is guessed, and a retry stores it once GitHub does", async () => {
   const w = await world(null);
   expect(await w.deliver("opened", pull())).toMatchObject({ success: false });
   expect(await w.rows()).toEqual([]);
-  expect(await w.scheduled("processPROpenedEvent")).toHaveLength(1);
+  const [retry, ...more] = await w.scheduled("processPROpenedEvent");
+  expect(more).toEqual([]);
+  w.setGitHub(merged);
+  expect(await w.t.action(internal.githubWebhooks.processPROpenedEvent, retry.args[0] as any)).toMatchObject({ success: true });
+  expect(await w.row()).toMatchObject({ state: "merged", head_sha: "new-head" });
+});
+
+test("GitHub never answers: the comment sweep is not held up, and the resend finds the opened missing", async () => {
+  const w = await world(null);
+  for (let i = 0; i < 3; i++) await w.deliver("opened", pull());
+  const comment = await w.t.run((ctx) => ctx.db.insert("github_webhook_events", {
+    delivery_id: "comment", event_type: "issue_comment", action: "created", processed: false, created_at: Date.now(),
+    payload: JSON.stringify({ action: "created", repository: { full_name: REPO }, issue: { number: 12, pull_request: {} }, comment: { id: 1, body: "hi" } }),
+  } as any));
+  // While they wait for their next try.
+  await w.t.mutation(internal.githubWebhooks.processCommentWebhooks, { limit: 1 });
+  expect((await w.t.run((ctx) => ctx.db.get(comment)))!.processed).toBe(true);
+
+  const stored = () => w.t.run(async (ctx) => (await ctx.db.query("github_webhook_events").collect()).filter((e) => e.event_type === "pull_request"));
+  const guids = (await stored()).map((e) => e.delivery_id);
+  const missing = () => w.t.query(internal.githubMissedDeliveries.notStored, { guids });
+  for (const { _id: event_id } of await stored()) {
+    await w.t.action(internal.githubWebhooks.processPROpenedEvent, { event_id, attempt: 3 });
+  }
+  expect(await missing()).toEqual([]);
+  const before = (await w.scheduled("processPROpenedEvent")).length;
+  for (const { _id: event_id } of await stored()) {
+    await w.t.action(internal.githubWebhooks.processPROpenedEvent, { event_id, attempt: 4 });
+  }
+  expect((await missing()).sort()).toEqual(guids.sort());
+  expect(await w.scheduled("processPROpenedEvent")).toHaveLength(before);
+  expect(await w.rows()).toEqual([]);
 });
 
 test("an opened that arrives in time is stored from the delivery, even with GitHub not answering", async () => {

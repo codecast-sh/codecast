@@ -390,6 +390,21 @@ export const teamForUnknownPR = internalQuery({
 
 const LATE_OPENED_ATTEMPTS = 5;
 
+/**
+ * GitHub did not say how a late `opened` stands. The delivery leaves the unprocessed queue at once, where enough of
+ * them would hide every comment from processCommentWebhooks, and is tried again on its own. After the last try it is
+ * deleted: nothing of it was kept, so githubMissedDeliveries must find it missing and offer it again, as it would
+ * not for a stored one.
+ */
+export const openedUnanswered = internalMutation({
+  args: { event_id: v.id("github_webhook_events"), attempt: v.number() },
+  handler: async (ctx, args): Promise<void> => {
+    if (args.attempt >= LATE_OPENED_ATTEMPTS) return await ctx.db.delete(args.event_id);
+    await ctx.db.patch(args.event_id, { processed: true });
+    await ctx.scheduler.runAfter(args.attempt * 60_000, internal.githubWebhooks.processPROpenedEvent, args);
+  },
+});
+
 export const processPROpenedEvent = internalAction({
   args: {
     event_id: v.id("github_webhook_events"),
@@ -400,7 +415,8 @@ export const processPROpenedEvent = internalAction({
       event_id: args.event_id,
     });
 
-    if (!event || event.processed) {
+    // A retry (openedUnanswered) is of a delivery already out of the queue.
+    if (!event || (event.processed && !args.attempt)) {
       return { success: false, reason: "Event not found or already processed" };
     }
 
@@ -418,9 +434,7 @@ export const processPROpenedEvent = internalAction({
       // Taking the delivery's word could leave a merged pull request open for good, so ask again rather than guess.
       const attempt = (args.attempt ?? 0) + 1;
       console.error(`[githubWebhooks] opened ${repositoryFullName}#${prNumber} is late and GitHub did not say how it stands (try ${attempt}):`, error);
-      if (attempt < LATE_OPENED_ATTEMPTS) {
-        await ctx.scheduler.runAfter(attempt * 60_000, internal.githubWebhooks.processPROpenedEvent, { event_id: args.event_id, attempt });
-      }
+      await ctx.runMutation(internal.githubWebhooks.openedUnanswered, { event_id: args.event_id, attempt });
       return { success: false, reason: "GitHub did not answer" };
     }
 

@@ -31,7 +31,7 @@ const AT_ONCE = 10;
 // The kinds that can arrive late without undoing something newer, when `verdict`
 // agrees. The rest are only counted: a late push, edit, review or check
 // overwrites what followed it. A late `opened` is stored as GitHub has the pull
-// request now (storeLateOpened in githubWebhooks.ts).
+// request now (openedPullNow in lib/openedPull.ts).
 const SAFE_LATE = new Set(["pull_request.opened", "pull_request.closed", "pull_request_review_comment.created"]);
 
 type Listed = { id: string; guid: string; delivered_at: string; status: string; status_code: number; event: string; action: string | null };
