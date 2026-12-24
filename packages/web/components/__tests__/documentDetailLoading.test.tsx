@@ -121,6 +121,29 @@ describe("DocumentDetailLayout body modes", () => {
   });
 });
 
+// A plan under review (cast plan review) hands the layout its own bottom bar, which takes the place of the context
+// chat in Review mode and leaves the editor alone.
+describe("DocumentDetailLayout reviewBar slot", () => {
+  const bar = <div data-stub="plan-review-bar" />;
+
+  test("review mode draws the bar where the context chat would be", () => {
+    const html = render({ markdownContent: "## The idea", contentReady: true, defaultEditing: false, reviewBar: bar });
+    expect(html).toContain('data-stub="plan-review-bar"');
+    expect(html).not.toContain('data-stub="chat-input"');
+  });
+
+  test("edit mode keeps the chat and draws no bar", () => {
+    const html = render({ markdownContent: "## The idea", contentReady: true, reviewBar: bar });
+    expect(html).not.toContain('data-stub="plan-review-bar"');
+    expect(html).toContain('data-stub="chat-input"');
+  });
+
+  test("a doc with no review keeps the chat", () => {
+    const html = render({ markdownContent: "## The idea", contentReady: true, defaultEditing: false });
+    expect(html).toContain('data-stub="chat-input"');
+  });
+});
+
 // The title-in-body mode: the doc is one text whose first heading is the
 // title. Edit mode has NO separate h1 (the editor's first block is the
 // title); review mode splits the leading heading off the body and renders it

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { useInboxStore } from "../inboxStore";
-import { localOnlyNotes } from "../../lib/planReviewNotes";
+import { carriedNotes, isOverviewNote, localOnlyNotes, overviewItem } from "../../lib/planReviewNotes";
 import type { PendingComment } from "../../lib/quoteFormat";
 
 // A plan under review keeps its rail notes on the server (lib/planReviewNotes, convex plan_notes), whatever the
@@ -40,7 +40,7 @@ describe("notes on a plan under review", () => {
     s.commitReviewComment(KEY, "a", "split this step");
     const saves = writes().filter((d) => d.action === "savePlanNotes");
     expect(saves).toHaveLength(2);
-    expect(saves[0].args).toEqual([PLAN, [{ client_id: "a", round: 2, quote: "Step 2: ship it", body: "", block_index: 2, created_at: 7 }]]);
+    expect(saves[0].args).toEqual([PLAN, [{ client_id: "a", round: 2, quote: "Step 2: ship it", body: "", block_index: 2, created_at: 7, updated_at: 7 }]]);
     expect(saves[1].args[1][0]).toMatchObject({ client_id: "a", body: "split this step", round: 2 });
   });
 
@@ -82,6 +82,19 @@ describe("the server's notes", () => {
     expect(useInboxStore.getState().reviewComments[KEY]).toBeUndefined();
   });
 
+  it("a newer text from another device replaces this one, unless it is being edited here", () => {
+    const s = useInboxStore.getState();
+    s.addReviewComment(KEY, note("a", { body: "mine", createdAt: 7, updatedAt: 10 }));
+    s.hydratePlanNotes(KEY, [row("a", { body: "older", updated_at: 9 })] as any, "me");
+    expect(useInboxStore.getState().reviewComments[KEY]?.[0]?.body).toBe("mine");
+    s.setReviewEditingId("a");
+    s.hydratePlanNotes(KEY, [row("a", { body: "typed elsewhere", updated_at: 20 })] as any, "me");
+    expect(useInboxStore.getState().reviewComments[KEY]?.[0]?.body).toBe("mine");
+    s.setReviewEditingId(null);
+    s.hydratePlanNotes(KEY, [row("a", { body: "typed elsewhere", updated_at: 20 })] as any, "me");
+    expect(useInboxStore.getState().reviewComments[KEY]?.[0]).toMatchObject({ body: "typed elsewhere", updatedAt: 20 });
+  });
+
   it("never overwrite a note this device wrote, and never drop one the server has not seen", () => {
     const s = useInboxStore.getState();
     s.addReviewComment(KEY, note("local", { body: "mine" }));
@@ -114,6 +127,26 @@ describe("answering the card", () => {
     await Promise.resolve();
     expect(sent.some((d) => d.action === "answerPlanReview" && d.args[0] === "sd1" && d.args[1] === "approve" && d.args[2] === "h2")).toBe(true);
     expect(sent.some((d) => d.action === "answerDecision")).toBe(false);
+  });
+
+  it("carries the window's notes in the same dispatch, with the time their writer stamped", async () => {
+    underReview();
+    const s = useInboxStore.getState();
+    s.addReviewComment(KEY, note("a", { body: "split", updatedAt: 42 }));
+    const notes = carriedNotes(useInboxStore.getState().reviewComments[KEY], 2);
+    void s.answerPlanReview("sd1", "changes", "h2", notes);
+    await Promise.resolve();
+    const press = sent.find((d) => d.action === "answerPlanReview");
+    expect(press?.args[3]).toEqual([{ client_id: "a", round: 2, quote: "Step 2: ship it", body: "split", block_index: 2, created_at: 7, updated_at: 42 }]);
+  });
+
+  it("a comment on the whole plan is an ordinary note with no quote and a fixed id", () => {
+    underReview(2);
+    const s = useInboxStore.getState();
+    s.addReviewComment(KEY, overviewItem(PLAN, 2, KEY, "overall: smaller steps", 5));
+    const save = writes().find((d) => d.action === "savePlanNotes");
+    expect(save?.args[1][0]).toEqual({ client_id: `overview:${PLAN}:2`, round: 2, quote: "", body: "overall: smaller steps", block_index: -1, created_at: 5, updated_at: 5 });
+    expect(isOverviewNote(useInboxStore.getState().reviewComments[KEY]![0])).toBe(true);
   });
 
   it("takes a refused press back", () => {

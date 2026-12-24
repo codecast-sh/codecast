@@ -31,7 +31,7 @@ import { useOpenSessionAfterTalk } from '@/hooks/useOpenSessionAfterTalk';
 import { decisionAnswerLabel } from '@codecast/shared/contracts';
 import { CHECKING_LABEL, CHECKING_NEXT, CHECKING_YOURS, isCheckingDecision, takesAnswerFrom, UNPASSED_LABEL, unpassedNote } from '@codecast/shared/contracts/decisionChecking';
 import { appAlert } from '@/lib/popups';
-import { PLAN_OPEN_OPTIONS, planOfDecision, planScreenRoute } from '@/lib/planReviewRoute';
+import { PLAN_OPEN_OPTIONS, planOfDecision, planPressRoute } from '@/lib/planReviewRoute';
 
 
 /** How a decision that is not open for an answer reads (settled, or still with its readers), or null while it waits.
@@ -63,8 +63,9 @@ export function useDecisionAnswer(source: (Parameters<typeof approveNeedsPresenc
   const planId = planOfDecision(source);
   return useCallback(async (input: DecisionAnswerInput) => {
     // A plan's review card is answered on the plan's page, never by the generic answer, which the server refuses.
-    if (planId && 'index' in input && input.index !== undefined) {
-      router.push(planScreenRoute(planId, useInboxStore.getState().plans as never) as never);
+    const route = planPressRoute(planId, input as { index?: number }, useInboxStore.getState().plans as never);
+    if (route) {
+      router.push(route as never);
       return;
     }
     if (source && 'index' in input && input.index !== undefined && approveNeedsPresence(source, input.index)) {

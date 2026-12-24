@@ -13,5 +13,11 @@ export function planScreenRoute(planId: string, plans: Record<string, PlanRow>):
   return `/plan/${short || planId}`;
 }
 
+/** What pressing an option of a decision does: for a plan review card the route of its plan's screen, never the generic
+ *  answer the server refuses; null for any other decision, or an answer in words, which the card does not offer. */
+export function planPressRoute(planId: string | null, input: { index?: number }, plans: Record<string, PlanRow>): string | null {
+  return planId && input.index !== undefined ? planScreenRoute(planId, plans) : null;
+}
+
 /** The plan a decision row asks about, or null for any other decision. */
 export const planOfDecision = (row: { plan_review?: { plan_id: string } | null } | undefined): string | null => (row?.plan_review?.plan_id ? String(row.plan_review.plan_id) : null);

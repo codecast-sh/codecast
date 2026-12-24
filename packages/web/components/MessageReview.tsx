@@ -44,6 +44,7 @@ import { useTeamFeature } from "../lib/teamFeatures";
 import { TOOLBAR_BTN, TOOLBAR_SHELL } from "./conversation/toolbarStyles";
 import { lazyNamed } from "../lib/lazyNamed";
 import { teamCommentCount, type CommentRows } from "../lib/teamCommentCount";
+import { isOverviewNote } from "../lib/planReviewNotes";
 
 const RightCommentRail = lazyNamed(() => import("./comments/RightCommentRail"), "RightCommentRail");
 
@@ -131,7 +132,7 @@ function MessageReviewImpl({ conversationId, messageId, content, renderBlock, li
   // comments doesn't depend on it.
   const commentsEnabled = useCommentTools();
   const myComments = useInboxStore(
-    useShallow((s) => (s.reviewComments[conversationId] ?? []).filter((c) => c.messageId === messageId && !c.image && !c.page)),
+    useShallow((s) => (s.reviewComments[conversationId] ?? []).filter((c) => c.messageId === messageId && !c.image && !c.page && !isOverviewNote(c))),
   );
   // MODELESS: there is no review mode to enter or exit. Hovering any block always
   // offers Quote/Comment; the rail (and the content-shrink it causes) exists

@@ -258,7 +258,7 @@ export default function PlanDetailPage() {
           linkedObjectId={plan._id}
           placeholder="Write plan details, notes, or documentation..."
           contextType="plan"
-          reviewBar={review ? <PlanReviewBar review={review} reviewKey={`doc:${plan.doc_id}`} /> : undefined}
+          reviewBar={review ? <PlanReviewBar review={review} reviewKey={`doc:${plan.doc_id}`} shownHash={plan.doc_round_hash} /> : undefined}
           leadContent={
             <>
               <PlanOriginSession plan={plan} className="mb-3" />

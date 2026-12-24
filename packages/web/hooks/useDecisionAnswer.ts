@@ -13,7 +13,7 @@ import { NOT_CONFIRMED } from "@codecast/shared/contracts/secrets";
 import { toast } from "sonner";
 import { useRouter } from "next/navigation";
 import { tActive } from "@codecast/shared/i18n";
-import { planReviewHref } from "../lib/planReview";
+import { planCardOptions, planCardRoute } from "../lib/planReview";
 
 // What a queue item asks and the three gestures that settle it: answer an
 // option, answer in words, or dismiss. One model for every surface that
@@ -59,7 +59,8 @@ export function useDecisionAnswer(item: QueueItem | null) {
   const question = poll?.question.question ?? (item?.source === "decide" ? item.question : "");
   const options = useMemo(() => {
     if (!item) return [];
-    if (planId) return [{ label: tActive("Open"), description: undefined, index: 0 }];
+    const plan = planCardOptions(planId, tActive("Open"));
+    if (plan) return plan;
     if (item.source === "decide") return item.options.map((o, index) => ({ label: o.label, description: o.description, index }));
     return poll ? visibleOptions(poll.question) : [];
   }, [item, poll, planId]);
@@ -77,8 +78,9 @@ export function useDecisionAnswer(item: QueueItem | null) {
   // when its passkey check was cancelled and nothing was sent.
   const answer = useCallback((index: number): Promise<unknown> | undefined => {
     if (!item) return;
-    if (planId) {
-      router.push(planReviewHref(planId));
+    const route = planCardRoute(planId);
+    if (route) {
+      router.push(route);
       return Promise.resolve();
     }
     if (item.source === "decide" && item.decisionId) {

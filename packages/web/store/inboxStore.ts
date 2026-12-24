@@ -6830,7 +6830,7 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   savePlanNotes: (planId: string, drafts: PlanNoteWire[]) => void;
   removePlanNotes: (clientIds: string[]) => void;
   hydratePlanNotes: (key: string, notes: PlanNoteRow[], me: string) => void;
-  answerPlanReview: (decisionId: string, verdict: "approve" | "changes", hash: string) => Promise<unknown>;
+  answerPlanReview: (decisionId: string, verdict: "approve" | "changes", hash: string, notes: PlanNoteWire[]) => Promise<unknown>;
   unpaintPlanAnswer: (decisionId: string) => void;
   getReviewComments: (conversationId: string) => PendingComment[];
 
@@ -10803,6 +10803,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     const c = this.reviewComments[conversationId]?.find((c) => c.id === id);
     if (!c || c.body === body) return;
     c.body = body;
+    c.updatedAt = Date.now();
     afterCommit(() => mirrorQuoteBatch(get(), conversationId, [id]));
   }),
   // A typed verdict on a block: lands on the block's existing quote when it
@@ -10861,8 +10862,8 @@ const inboxStoreConfig = (set: any, get: any) => ({
   // A plan under review keeps its notes the same way (lib/planReviewNotes), and answers its card here (convex answerPlanReview).
   savePlanNotes: action(function (this: Draft, _planId: string, _drafts: PlanNoteWire[]) {}),
   removePlanNotes: action(function (this: Draft, _clientIds: string[]) {}),
-  hydratePlanNotes: sync(function (this: Draft, key: string, notes: PlanNoteRow[], me: string) { hydratePlanBatch(this, key, notes, me); }),
-  answerPlanReview: asyncAction(function (this: Draft, decisionId: string, verdict: "approve" | "changes", _hash: string) { paintPlanAnswer(this, decisionId, verdict); }),
+  hydratePlanNotes: sync(function (this: Draft, key: string, notes: PlanNoteRow[], me: string) { hydratePlanBatch(this, key, notes, me, this.reviewEditingId); }),
+  answerPlanReview: asyncAction(function (this: Draft, decisionId: string, verdict: "approve" | "changes", _hash: string, _notes: PlanNoteWire[]) { paintPlanAnswer(this, decisionId, verdict); }),
   unpaintPlanAnswer: sync(function (this: Draft, decisionId: string) { paintPlanAnswer(this, decisionId, null); }),
   getReviewComments: (conversationId: string) => get().reviewComments[conversationId] ?? [],
 

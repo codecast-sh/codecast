@@ -105,11 +105,15 @@ export type PlanReviewRow = {
   answer_index?: number;
   conversation_id?: string;
   plan_review?: { plan_id: string; round: number; hash: string } | null;
+  /** The asking session ended or was killed (convex planReviewFor): nobody waits for an answer. */
+  asker_ended?: boolean;
+  /** The agent's own words when it took the card back (cast decide cancel --reason). */
+  withdrawn_reason?: string;
 };
 
-/** Where a plan's review stands: waiting for the person, sent back for changes (the agent is editing), approved, or gone
- *  (the card was taken back or the session ended, and nothing waits). */
-export type PlanStanding = "waiting" | "changes" | "approved" | "gone";
+/** Where a plan's review stands: waiting for the person, sent back for changes (the agent is editing), approved,
+ *  dismissed by the person (the agent still waits), taken back by the agent, or its session ended. */
+export type PlanStanding = "waiting" | "changes" | "approved" | "dismissed" | "withdrawn" | "ended";
 
 export type PlanReviewView = { row: PlanReviewRow; round: number; hash: string; standing: PlanStanding };
 
@@ -119,12 +123,20 @@ export function planReviewOf(rows: Iterable<PlanReviewRow | undefined>, planId: 
   for (const r of rows) if (r?.plan_review && String(r.plan_review.plan_id) === planId && (!best || r.plan_review.round > best.plan_review!.round)) best = r;
   if (!best) return null;
   const { round, hash } = best.plan_review!;
-  const standing: PlanStanding = best.status === "pending" || best.status === "checking" ? "waiting" : best.status === "answered" ? (best.answer_index === PLAN_APPROVE ? "approved" : "changes") : "gone";
+  const open = best.status === "pending" || best.status === "checking";
+  const standing: PlanStanding = open ? (best.asker_ended ? "ended" : "waiting") : best.status === "answered" ? (best.answer_index === PLAN_APPROVE ? "approved" : "changes") : best.status === "dismissed" ? "dismissed" : "withdrawn";
   return { row: best, round, hash, standing };
 }
 
 /** Where a plan review card opens: the plan's page, in review. */
 export const planReviewHref = (planId: string): string => `/plans/${planId}`;
+
+/** The one option a plan review card offers wherever a card is answered (the decision card, the dock): Open, which goes
+ *  to the plan's page. Null for any other decision, whose options are its own. */
+export const planCardOptions = (planId: string | null, open: string): Array<{ label: string; description: undefined; index: number }> | null => (planId ? [{ label: open, description: undefined, index: 0 }] : null);
+
+/** Where pressing that option goes: the plan's page. Null for any other decision, which answers in place. */
+export const planCardRoute = (planId: string | null): string | null => (planId ? planReviewHref(planId) : null);
 
 /** What the server said to an answer it refused (convex answerPlanReview): the plan screen's notice. */
 export type PlanAnswerRefusal = "superseded" | "stale" | "no_notes" | "gone";
