@@ -173,11 +173,13 @@ describe("passive discovery and explicit shepherd lifecycle", () => {
     await f.db.patch(task._id, { status: "running" });
     await f.check("failure");
     expect(f.pr().shepherd_pending_reasons).toEqual(["check_failed"]);
+    expect(f.pr().shepherd_wake_chain_until).toBeGreaterThan(Date.now());
     await f.check("success");
     await f.db.patch(task._id, { status: "scheduled" });
-    expect(await wakeShepherd(f.ctx, f.pr()._id, "check_failed", undefined, 1)).toMatchObject({ woken: false });
+    expect(await wakeShepherd(f.ctx, f.pr()._id, "check_failed", undefined, 1, f.pr().shepherd_wake_chain_until)).toMatchObject({ woken: false });
     expect(task.run_at).toBeUndefined();
     expect(f.pr().shepherd_pending_reasons).toEqual([]);
+    expect(f.pr().shepherd_wake_chain_until).toBeUndefined();
     expect(f.pr().shepherd_wake_count).toBe(0);
   });
 

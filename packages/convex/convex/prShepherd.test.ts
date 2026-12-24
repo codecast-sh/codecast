@@ -245,12 +245,15 @@ describe("wakeShepherd", () => {
     });
     await wakeShepherd(ctx, PR, "check_failed");
     expect(ctx.db._tables.pull_requests[0].shepherd_pending_reasons).toEqual(["check_failed"]);
+    const chain = ctx._scheduled[0].args.chain;
+    expect(ctx.db._tables.pull_requests[0].shepherd_wake_chain_until).toBe(chain);
     ctx._scheduled.length = 0;
-    const result = await wakeShepherd(ctx, PR, "check_failed", undefined, MAX_WAKE_RETRIES);
+    const result = await wakeShepherd(ctx, PR, "check_failed", undefined, MAX_WAKE_RETRIES, chain);
     expect(result.reason).toBe("still_running");
     expect(ctx._scheduled).toHaveLength(0);
-    // Let go, so a stale list never passes for a chain still in flight.
+    // Let go of the reasons and the mark, so nothing passes for a chain in flight.
     expect(ctx.db._tables.pull_requests[0].shepherd_pending_reasons).toEqual([]);
+    expect(ctx.db._tables.pull_requests[0].shepherd_wake_chain_until).toBeUndefined();
   });
 
   test("the retries wait out the run's own limit, with waits that grow to a ceiling", () => {
@@ -272,20 +275,22 @@ describe("wakeShepherd", () => {
     expect((await wakeShepherd(ctx, PR, "review_comment_created")).reason).toBe("joined");
     expect(ctx._scheduled).toHaveLength(1);
 
+    const chain = ctx._scheduled[0].args.chain;
     const writes = ctx.db._patched.length;
-    for (let attempt = 1; attempt < 5; attempt++) await wakeShepherd(ctx, PR, "check_failed", undefined, attempt);
+    for (let attempt = 1; attempt < 5; attempt++) await wakeShepherd(ctx, PR, "check_failed", undefined, attempt, chain);
     expect(ctx.db._patched.length).toBe(writes);
     expect(ctx._scheduled).toHaveLength(5);
   });
 
   test("a retry that finds nothing waiting stops, and a shepherd turned off forgets what waited", async () => {
     const ctx = context();
-    expect((await wakeShepherd(ctx, PR, "check_failed", undefined, 3)).reason).toBe("delivered");
+    expect((await wakeShepherd(ctx, PR, "check_failed", undefined, 3, 123.5)).reason).toBe("delivered");
     expect(ctx._scheduled).toHaveLength(0);
 
-    const off = context({ pull_requests: [pullRequest({ shepherd_enabled: false, shepherd_pending_reasons: ["check_failed"] })] });
+    const off = context({ pull_requests: [pullRequest({ shepherd_enabled: false, shepherd_pending_reasons: ["check_failed"], shepherd_wake_chain_until: Date.now() + 60_000 })] });
     expect((await wakeShepherd(off, PR, "check_failed")).reason).toBe("disabled");
     expect(off.db._tables.pull_requests[0].shepherd_pending_reasons).toEqual([]);
+    expect(off.db._tables.pull_requests[0].shepherd_wake_chain_until).toBeUndefined();
   });
 
   test("a shepherd that was turned off stays quiet", async () => {

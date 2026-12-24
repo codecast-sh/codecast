@@ -12,7 +12,7 @@ import { recordExternalEvent } from "./externalEvents";
 import { foldChecksState, foldShepherdState, isTaskLinkable, prUrl } from "./lib/gitRefs";
 import { MAX_COMMENTS, QUIET_REASONS, TERMINAL_REASONS, buildWakePrompt, isCurrentWakeReason, pickWakeReason } from "./lib/prWakePrompt";
 import { outstandingThreads } from "./lib/prOutstanding";
-import { MAX_WAKE_RETRIES, SHEPHERD_MAX_RUNTIME_MS, wakeRetryDelay } from "./lib/prWakeRetry";
+import { MAX_WAKE_RETRIES, SHEPHERD_MAX_RUNTIME_MS, chainLive, newChainMark, wakeRetryDelay } from "./lib/prWakeRetry";
 import { syncPullRequestSessions } from "./lib/prSessions";
 import { GITHUB_API_BASE, fetchMergeState, type MergeStateResult } from "./prMergeState";
 import { sweepBaseValidator, type SweepBase } from "./lib/baseSweep";
@@ -291,9 +291,12 @@ async function gatherWakeContext(ctx: Ctx, pr: PR) {
  * is what is true when the agent is free, not what was true when the webhook
  * arrived.
  *
- * One chain per pull request: a reason that arrives while others already wait
- * joins them, and the chain's wake hands them all over at once. A retry stops
- * when nothing waits any more (handed over, or another chain's).
+ * One live chain per pull request, named by `shepherd_wake_chain_until`: a wake
+ * that finds the run going joins the chain while its mark is in the future,
+ * else starts one, and the chain's handover takes every waiting reason at once.
+ * Each retry carries its chain's mark and stops, changing nothing, when the row
+ * holds another (handed over, given up, or a newer chain's). A retry from before
+ * the mark existed carries none and counts as a new wake.
  */
 export async function wakeShepherd(
   ctx: Ctx,
@@ -301,16 +304,21 @@ export async function wakeShepherd(
   reason: string,
   detail?: string,
   attempt = 0,
+  chain?: number,
 ): Promise<{ woken: boolean; reason?: string }> {
   const pr = (await ctx.db.get(prId)) as PR | null;
   if (!pr) return { woken: false, reason: "no_pr" };
+  const now = Date.now();
+  if (attempt > 0 && chain == null) attempt = 0;
+  if (attempt > 0 && chain !== pr.shepherd_wake_chain_until) return { woken: false, reason: "delivered" };
   // Nothing waits on a shepherd that is off or over: a reason left behind would
   // read as a chain in flight when the shepherd comes back.
   if (!pr.shepherd_enabled || !pr.shepherd_conversation_id || pr.state !== "open") {
-    if (pr.shepherd_pending_reasons?.length) await ctx.db.patch(prId, { shepherd_pending_reasons: [] });
+    if (pr.shepherd_pending_reasons?.length || pr.shepherd_wake_chain_until != null) {
+      await ctx.db.patch(prId, { shepherd_pending_reasons: [], shepherd_wake_chain_until: undefined });
+    }
     return { woken: false, reason: !pr.shepherd_enabled || !pr.shepherd_conversation_id ? "disabled" : "terminal" };
   }
-  if (attempt > 0 && !pr.shepherd_pending_reasons?.length) return { woken: false, reason: "delivered" };
   if (QUIET_REASONS.has(reason) || TERMINAL_REASONS.has(reason)) return { woken: false, reason: "not_actionable" };
 
   const taskId = await ensureShepherdTask(ctx, pr);
@@ -329,10 +337,9 @@ export async function wakeShepherd(
   // most urgent one to lead with.
   const stored = pr.shepherd_pending_reasons ?? [];
   const pending = stored.filter((r) => isCurrentWakeReason(pr, r));
-  const chainInFlight = pending.length > 0;
   if (!pending.includes(reason) && (attempt === 0 || isCurrentWakeReason(pr, reason))) pending.push(reason);
   if (pending.length === 0) {
-    await ctx.db.patch(prId, { shepherd_pending_reasons: [] });
+    await ctx.db.patch(prId, { shepherd_pending_reasons: [], ...(attempt > 0 ? { shepherd_wake_chain_until: undefined } : {}) });
     return { woken: false, reason: "not_actionable" };
   }
 
@@ -341,18 +348,22 @@ export async function wakeShepherd(
     if (pending.length !== stored.length || pending.some((r, i) => r !== stored[i])) {
       await ctx.db.patch(prId, { shepherd_pending_reasons: pending });
     }
-    // Past the run's own limit it is not coming back: let go, so a stale list
-    // never passes for a chain in flight. The next wake rebuilds from the rows.
+    // Past the run's own limit it is not coming back: let go of the reasons and
+    // the mark, so nothing passes for a chain in flight. The next wake rebuilds
+    // from the rows. Only this chain's own retry gets here with its number.
     if (attempt >= MAX_WAKE_RETRIES) {
-      await ctx.db.patch(prId, { shepherd_pending_reasons: [] });
+      await ctx.db.patch(prId, { shepherd_pending_reasons: [], shepherd_wake_chain_until: undefined });
       return { woken: false, reason: "still_running" };
     }
-    if (attempt === 0 && chainInFlight) return { woken: false, reason: "joined" };
+    if (attempt === 0 && chainLive(pr.shepherd_wake_chain_until, now)) return { woken: false, reason: "joined" };
+    const mark = attempt === 0 ? newChainMark(now) : chain;
+    if (attempt === 0) await ctx.db.patch(prId, { shepherd_wake_chain_until: mark });
     await ctx.scheduler?.runAfter(wakeRetryDelay(attempt), internal.prShepherd.wake, {
       pr_id: prId,
       reason,
       detail,
       attempt: attempt + 1,
+      chain: mark,
     });
     return { woken: false, reason: "retry_scheduled" };
   }
@@ -382,7 +393,6 @@ export async function wakeShepherd(
 
   // Stamp the page comments this wake listed for the first time: only a word
   // spoken after this moment can have answered them (lib/prOutstanding).
-  const now = Date.now();
   for (const c of context.comments.slice(-MAX_COMMENTS)) {
     if (c.id && !c.file_path && !c.listed) await ctx.db.patch(c.id as Id<"review_comments">, { shepherd_listed_at: now });
   }
@@ -391,8 +401,10 @@ export async function wakeShepherd(
     shepherd_last_wake_at: now,
     shepherd_last_wake_reason: headline,
     shepherd_wake_count: (pr.shepherd_wake_count ?? 0) + 1,
-    // Handed over, so the slate is clean for whatever arrives next.
+    // Handed over, so the slate is clean for whatever arrives next, and any
+    // chain still retrying finds its mark gone and stops.
     shepherd_pending_reasons: [],
+    shepherd_wake_chain_until: undefined,
   });
 
   await refreshConversationPrStatus(ctx, pr.shepherd_conversation_id);
@@ -405,6 +417,8 @@ export const wake = internalMutation({
     reason: v.string(),
     detail: v.optional(v.string()),
     attempt: v.optional(v.number()),
+    // The mark of the retry chain this try belongs to (shepherd_wake_chain_until). None on a retry scheduled before the mark existed.
+    chain: v.optional(v.number()),
     // A review's GitHub id. When codecast already handed that review to the
     // owning session as a message, this wake has nothing left to say.
     unless_delivered_review: v.optional(v.number()),
@@ -417,7 +431,7 @@ export const wake = internalMutation({
         .first();
       if (review?.session_delivered_at) return { woken: false, reason: "delivered_directly" };
     }
-    return await wakeShepherd(ctx, args.pr_id, args.reason, args.detail, args.attempt ?? 0);
+    return await wakeShepherd(ctx, args.pr_id, args.reason, args.detail, args.attempt ?? 0, args.chain);
   },
 });
 
@@ -460,7 +474,7 @@ export async function bindShepherd(
   conversationId: Id<"conversations"> | undefined,
   enabled: boolean,
 ): Promise<void> {
-  const patch: Record<string, any> = { shepherd_enabled: enabled && pr.state === "open", shepherd_pending_reasons: [] };
+  const patch: Record<string, any> = { shepherd_enabled: enabled && pr.state === "open", shepherd_pending_reasons: [], shepherd_wake_chain_until: undefined };
   if (enabled && pr.shepherd_task_id) {
     const task = await ctx.db.get(pr.shepherd_task_id);
     if (task && task.status !== "scheduled" && task.status !== "running") {
@@ -757,7 +771,7 @@ export const tokenForPR = internalAction({
 });
 
 export async function closeOutShepherd(ctx: Ctx, pr: PR, reason: "merged" | "closed"): Promise<void> {
-  await ctx.db.patch(pr._id, { shepherd_enabled: false, shepherd_pending_reasons: [] });
+  await ctx.db.patch(pr._id, { shepherd_enabled: false, shepherd_pending_reasons: [], shepherd_wake_chain_until: undefined });
   await retireShepherdTask(ctx, pr,
     `Verified ${prUrl(pr.repository, pr.number)} ${reason}; retired PR shepherding. This does not verify completion of an in-flight run or linked tasks.`);
 }

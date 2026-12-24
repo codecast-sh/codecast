@@ -3658,6 +3658,8 @@ export default defineSchema({
     // most urgent, so they are kept until the prompt is built and the headline
     // is chosen by severity. Cleared once the wake is handed over.
     shepherd_pending_reasons: v.optional(v.array(v.string())),
+    // The one live retry chain's mark: its deadline, which is also its identity. A wake that finds the run going joins only while it is in the future; a retry that carries a different number stops (lib/prWakeRetry).
+    shepherd_wake_chain_until: v.optional(v.number()),
     // ct- ids parsed from title, body and head_ref.
     task_ids: v.optional(v.array(v.id("tasks"))),
     // Merged into a branch other than the repository's default, so its change is not on main (lib/unlandedChange).
