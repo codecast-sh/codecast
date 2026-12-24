@@ -16,7 +16,7 @@ import * as backfill from "./modelOutageBackfill";
 import { ownedWaitAdvice } from "./lib/agentOwnerWaits";
 import { ROLE_NEEDS_INPUT_PROMPT, ROLE_NEEDS_INPUT_SPEC } from "./lib/orgRoutine";
 import { ensureRoleEventTrigger } from "./lib/triggerInsert";
-import { TITLE_WORST_USD } from "./modelOutageBackfill";
+import { CHECK_WORST_USD, CHECKS_CAP_USD, PREVIEW_MAX, TITLE_WORST_USD } from "./modelOutageBackfill";
 import * as titleGeneration from "./titleGeneration";
 
 setDefaultTimeout(60_000);
@@ -37,31 +37,24 @@ async function world(modules = allModules) {
   return { t, ids, jobs };
 }
 
-/** Runs the real sweep to its end by hand, each pass with the arguments the last one scheduled. */
-async function walk(w: Awaited<ReturnType<typeof world>>, since: number, afterPass?: (args: any) => Promise<void>) {
-  let args: any = { since, dry_run: false };
-  for (let passes = 0; args; passes++) {
+/** The sessions the checks sweep finds, reading each step as the sweep does. */
+async function walk(w: Awaited<ReturnType<typeof world>>, since: number, afterPass?: (next: any) => Promise<void>) {
+  const found: any[] = [];
+  let step: any = {};
+  for (let passes = 0; step; passes++) {
     expect(passes).toBeLessThan(20);
-    await w.t.mutation(internal.modelOutageBackfill.checks, args);
-    args = await w.t.run(async (ctx) => {
-      const next = (await ctx.db.system.query("_scheduled_functions").collect()).filter((j: any) => /modelOutageBackfill/.test(j.name))[passes];
-      return (next?.args[0] as any) ?? null;
-    });
-    if (args) await afterPass?.(args);
+    const page: any = await w.t.query(internal.modelOutageBackfill.settlesDue, { since, ...step });
+    found.push(...page.ids);
+    step = page.next;
+    if (step) await afterPass?.(step);
   }
+  return found;
 }
 
 describe("modelOutageBackfill", () => {
-  test("a dry run counts and schedules nothing", async () => {
+  test("only what the outage missed is found", async () => {
     const w = await world();
-    expect(await w.t.mutation(internal.modelOutageBackfill.checks, { since: 0 })).toEqual({ scanned: 3, settles: 1, next: { active: true } });
-    expect(await w.jobs()).toEqual([]);
-  });
-
-  test("a real run asks again only for what the outage missed", async () => {
-    const w = await world();
-    await w.t.mutation(internal.modelOutageBackfill.checks, { since: 0, dry_run: false });
-    expect((await w.jobs()).sort()).toEqual([`idleSummary:classifySettle:${w.ids.untitled}`]);
+    expect(await walk(w, 0)).toEqual([w.ids.untitled]);
   });
 
   test("an older session that settled during the outage is judged again, once", async () => {
@@ -79,36 +72,14 @@ describe("modelOutageBackfill", () => {
       await conv("nested", { is_subagent: true });
       return { stale: await conv("stale", { settle_verdict: "done", settle_verdict_at: since - 100 }) };
     });
-    await walk(w, since);
-    expect((await w.jobs()).sort()).toEqual([`idleSummary:classifySettle:${w.ids.titled}`, `idleSummary:classifySettle:${older.stale}`].sort());
-  });
-
-  test("a dry run followed by its next step reaches older sessions behind quiet users, and schedules nothing", async () => {
-    const w = await world();
-    const since = Date.now() + 60_000;
-    await w.t.run(async (ctx) => {
-      for (let i = 0; i < 120; i++) await ctx.db.insert("users", { name: `Quiet ${i}` } as any);
-      const user = await ctx.db.insert("users", { name: "Sam" } as any);
-      await ctx.db.insert("conversations", { user_id: user, agent_type: "claude_code", session_id: "stale", started_at: 1, updated_at: since + 5, message_count: 6, status: "active", title: "t", subtitle: "s" } as any);
-    });
-    let settles = 0;
-    let next: any = {};
-    for (let steps = 0; next; steps++) {
-      expect(steps).toBeLessThan(20);
-      const out: any = await w.t.mutation(internal.modelOutageBackfill.checks, { since, ...next });
-      settles += out.settles;
-      next = out.next;
-    }
-    expect(settles).toBe(1);
-    expect(await w.jobs()).toEqual([]);
+    expect((await walk(w, since)).sort()).toEqual([w.ids.titled, older.stale].sort());
   });
 
   test("a session created in the window is asked about once, not again by the older sessions' walk", async () => {
     const w = await world();
     const since = Date.now() - 60_000;
     await w.t.run((ctx) => ctx.db.patch(w.ids.untitled, { updated_at: Date.now() }));
-    await walk(w, since);
-    expect((await w.jobs()).filter((j) => j.endsWith(w.ids.untitled)).sort()).toEqual([`idleSummary:classifySettle:${w.ids.untitled}`]);
+    expect((await walk(w, since)).filter((id) => id === w.ids.untitled)).toHaveLength(1);
   });
 
   test("a user who becomes active while another's pages are read does not take their cursor", async () => {
@@ -122,13 +93,13 @@ describe("modelOutageBackfill", () => {
       return quiet;
     });
     let woke = false;
-    await walk(w, since, async (args) => {
+    const found = await walk(w, since, async (args) => {
       if (woke || !args.cursor) return;
       woke = true;
       await w.t.run((ctx) => ctx.db.insert("conversations", row(quiet, "late")));
     });
     expect(woke).toBe(true);
-    expect(new Set((await w.jobs()).filter((j) => /classifySettle/.test(j))).size).toBe(250);
+    expect(new Set(found).size).toBe(250);
   });
 });
 
@@ -389,9 +360,8 @@ describe("modelOutageBackfill checks and tell", () => {
       const session = (await ctx.db.query("managed_sessions").collect()).find((s) => s.conversation_id === w.hands[0])!;
       await ctx.db.patch(session._id, { agent_status_updated_at: settled });
     });
-    const classify = (args: object) => w.t.mutation(internal.idleSummary.classifySettle, { conversation_id: w.hands[0], ...args });
-    expect(await classify({ silent: true })).toEqual({ scheduled: false, reason: "live_check_due" });
-    expect(await classify({ status_ts: settled })).toEqual({ scheduled: true });
+    expect(await w.t.query(internal.idleSummary.silentCheck, { conversation_id: w.hands[0] })).toMatchObject({ refusal: "live_check_due" });
+    expect(await w.t.mutation(internal.idleSummary.classifySettle, { conversation_id: w.hands[0], status_ts: settled })).toEqual({ scheduled: true });
   });
 
   test("the silent checks leave a done session no agent answers for, which tell then judges and rings once", async () => {
@@ -411,10 +381,11 @@ describe("modelOutageBackfill checks and tell", () => {
           // A hand nobody judged that already files as waiting is corrected in silence.
           await ctx.db.patch(w.hands[1], { settle_verdict: undefined, settle_verdict_at: undefined });
         });
-        const classify = (conversation_id: any) => w.t.mutation(internal.idleSummary.classifySettle, { conversation_id, silent: true });
-        expect([status, await classify(w.refuted)]).toEqual([status, { scheduled: false, reason: "would_chime" }]);
-        expect(await classify(w.hands[1])).toEqual({ scheduled: true });
-        await w.t.finishInProgressScheduledFunctions();
+        const settle = (conversation_id: any) => w.t.action(internal.idleSummary.settleSilently, { conversation_id, run: 1 });
+        expect([status, (await settle(w.refuted)).left]).toEqual([status, "would_chime"]);
+        const corrected = await settle(w.hands[1]);
+        // Nothing to read in it, so nothing was asked.
+        expect(corrected).toMatchObject({ answered: null, cost_usd: 0 });
 
         expect(await w.t.action(internal.modelOutageBackfill.tell, { since: 0 })).toMatchObject({ unjudged: 1, people: { [w.user]: 1 }, rung: 0 });
         expect(((await w.t.run((ctx) => ctx.db.get(w.refuted))) as any).settle_verdict).toBeUndefined();
@@ -481,10 +452,10 @@ describe("modelOutageBackfill checks and tell", () => {
       const session = (await ctx.db.query("managed_sessions").collect()).find((s) => s.conversation_id === w.hands[0])!;
       await ctx.db.patch(session._id, { agent_status: "hibernated" });
     });
-    const classify = (args: object) => w.t.mutation(internal.idleSummary.classifySettle, { conversation_id: w.hands[0], ...args });
-    expect(await classify({})).toEqual({ scheduled: false, reason: "status_hibernated" });
-    expect(await classify({ silent: true })).toEqual({ scheduled: true });
-    await w.t.finishInProgressScheduledFunctions();
+    expect(await w.t.mutation(internal.idleSummary.classifySettle, { conversation_id: w.hands[0] })).toEqual({ scheduled: false, reason: "status_hibernated" });
+    const { refusal, updated_at } = await w.t.query(internal.idleSummary.silentCheck, { conversation_id: w.hands[0] });
+    expect(refusal).toBeNull();
+    expect(await w.t.mutation(internal.idleSummary.correctSettle, { conversation_id: w.hands[0], run: 1, updated_at, settle_verdict: "needs_input" })).toBeNull();
     expect(await w.sent()).toEqual([]);
   });
 
@@ -495,13 +466,12 @@ describe("modelOutageBackfill checks and tell", () => {
       const session = (await ctx.db.query("managed_sessions").collect()).find((s) => s.conversation_id === w.hands[0])!;
       await ctx.db.patch(session._id, { agent_status: "done" });
     });
-    const classify = () => w.t.mutation(internal.idleSummary.classifySettle, { conversation_id: w.hands[0], silent: true });
+    const refusal = async () => (await w.t.query(internal.idleSummary.silentCheck, { conversation_id: w.hands[0] })).refusal;
     await w.t.run((ctx) => ctx.db.patch(w.hands[0], { wait_up_at: T0 + 1, wait_up_count: 6 } as any));
-    expect(await classify()).toEqual({ scheduled: false, reason: "would_chime" });
+    expect(await refusal()).toBe("would_chime");
     expect(await w.t.action(internal.modelOutageBackfill.tell, { since: 0 })).toMatchObject({ unjudged: 1, agents: {}, people: { [w.user]: 2 } });
     await w.t.run((ctx) => ctx.db.patch(w.hands[0], { wait_up_at: undefined, wait_up_count: undefined }));
-    expect(await classify()).toEqual({ scheduled: true });
-    await w.t.finishInProgressScheduledFunctions();
+    expect(await refusal()).toBeNull();
   });
 
   describe("for named people", () => {
@@ -750,35 +720,146 @@ describe("modelOutageBackfill checks and tell", () => {
     }
   });
 
-  test("the checks sweep passes its silence all the way to the verdict", async () => {
+  describe("the checks sweep", () => {
     const realFetch = globalThis.fetch;
     const realKey = process.env.ANTHROPIC_API_KEY;
-    process.env.ANTHROPIC_API_KEY = "test-key";
+    const realFallback = process.env.OPENROUTER_API_KEY;
     let calls = 0;
-    // Only the settle's own call counts: a job another file left running may ask the model too.
-    globalThis.fetch = (async (_url: unknown, init: { body: string }) => { if (init.body.includes("VERDICT: <needs_input")) calls++; return Response.json({ content: [{ type: "text", text: "VERDICT: needs_input\nSUMMARY: Choose a price band" }], usage: { input_tokens: 1, output_tokens: 1 } }); }) as any;
-    try {
-      const w = await waits(1, false);
-      await w.t.run(async (ctx) => {
-        await ctx.db.patch(w.hands[0], { settle_verdict: undefined, settle_verdict_at: undefined });
-        await ctx.db.insert("messages", { conversation_id: w.hands[0], role: "assistant", content: "Which price band?", timestamp: 1 } as any);
-      });
-      await w.t.mutation(internal.idleSummary.classifySettle, { conversation_id: w.hands[0], silent: true });
-      const verdict = async () => ((await w.t.run((ctx) => ctx.db.get(w.hands[0]))) as any).settle_verdict;
-      for (let i = 0; i < 50 && !(await verdict()); i++) { await new Promise((r) => setTimeout(r, 5)); await w.t.finishInProgressScheduledFunctions(); }
-      expect([await verdict(), calls, (await w.sent()).length]).toEqual(["needs_input", 1, 0]);
-      const scheduled = await waits(1, false);
-      await scheduled.t.run((ctx) => ctx.db.patch(scheduled.hands[0], { settle_verdict_at: undefined }));
-      await scheduled.t.mutation(internal.modelOutageBackfill.checks, { since: 0, dry_run: false });
-      const jobs = await scheduled.t.run(async (ctx) => (await ctx.db.system.query("_scheduled_functions").collect()).filter((j: any) => /classifySettle/.test(j.name)));
-      expect(jobs.length).toBeGreaterThan(0);
-      expect(jobs.every((j: any) => j.args[0].silent === true)).toBe(true);
-      // Its call goes out here, while the provider is still the test's.
-      for (let i = 0; i < 50 && calls < 2; i++) { await new Promise((r) => setTimeout(r, 5)); await scheduled.t.finishInProgressScheduledFunctions(); }
-      await scheduled.t.finishInProgressScheduledFunctions();
-    } finally {
+    let onCall: () => Promise<unknown> | void;
+    let tokens = 1;
+    let verdict = "needs_input";
+    beforeEach(() => {
+      calls = 0; tokens = 1; verdict = "needs_input"; onCall = () => {};
+      process.env.ANTHROPIC_API_KEY = "test-key";
+      delete process.env.OPENROUTER_API_KEY;
+      globalThis.fetch = (async (_url: unknown, init: { body: string }) => {
+        // Only the settle's own call counts: a job another file left running may ask the model too.
+        if (init.body.includes("VERDICT: <needs_input")) { calls++; await onCall(); }
+        return Response.json({ content: [{ type: "text", text: `VERDICT: ${verdict}\nSUMMARY: Choose a price band` }], usage: { input_tokens: tokens, output_tokens: 0 } });
+      }) as any;
+    });
+    afterEach(() => {
       globalThis.fetch = realFetch;
       if (realKey === undefined) delete process.env.ANTHROPIC_API_KEY; else process.env.ANTHROPIC_API_KEY = realKey;
+      if (realFallback !== undefined) process.env.OPENROUTER_API_KEY = realFallback;
+    });
+
+    /** `n` sessions under a role that nobody judged, each with words to read, and Riley's own judged one. */
+    async function missed(n: number) {
+      const w = await waits(n, false);
+      await w.t.run(async (ctx) => {
+        for (const id of w.hands) {
+          await ctx.db.patch(id, { settle_verdict: undefined, settle_verdict_at: undefined, idle_summary: "Before" });
+          await ctx.db.insert("messages", { conversation_id: id, role: "assistant", content: "Which price band?", timestamp: 1 } as any);
+        }
+      });
+      const rows = () => w.t.run((ctx) => Promise.all(w.hands.map((id) => ctx.db.get(id)))) as Promise<any[]>;
+      const checks = (args: object = {}) => w.t.action(internal.modelOutageBackfill.checks, { since: 0, dry_run: false, ...args });
+      const undo = (run: number, dry_run = false) => w.t.action(internal.modelOutageBackfill.undoChecks, { run, dry_run });
+      const saved = () => w.t.run((ctx) => ctx.db.query("settle_corrections").collect());
+      return { ...w, rows, run: checks, undo, saved };
     }
+
+    test("a dry run counts what it would ask about and what it would leave, calls no model and writes nothing", async () => {
+      const w = await missed(10);
+      await w.t.run(async (ctx) => {
+        const session = (await ctx.db.query("managed_sessions").collect()).find((s) => s.conversation_id === w.hands[0])!;
+        await ctx.db.patch(session._id, { agent_status: "dormant" });
+      });
+      const before = await w.rows();
+      const out = await w.run({ dry_run: true });
+      expect(out).toMatchObject({ due: 11, answered: 0, cost_usd: 0, owners: 1, notes: { would_ask: 10, left_declared: 1 }, ended: "done" });
+      expect([calls, await w.rows(), await w.saved()]).toEqual([0, before, []]);
+    });
+
+    test("a real run corrects each session, tells nobody, and undoes to exactly what was there", async () => {
+      const w = await missed(10);
+      // One closed by a viewer and one by its runner, both woken since: an ask brings them back.
+      await w.t.run(async (ctx) => {
+        await ctx.db.insert("session_viewer_triage", { user_id: w.user, conversation_id: w.hands[1], inbox_closed_at: 5, inbox_stashed_at: 5, inbox_stash_hidden: true, updated_at: 5 });
+        await ctx.db.patch(w.hands[2], { inbox_closed_at: 5, inbox_stashed_at: 5, inbox_stash_hidden: true } as any);
+        await ctx.db.patch(w.hands[1], { team_visibility: "full", is_private: false, team_owner_team_id: (await ctx.db.query("teams").first())!._id } as any);
+      });
+      const triage = () => w.t.run((ctx) => ctx.db.query("session_viewer_triage").collect());
+      const [before, closes] = [await w.rows(), await triage()];
+      const out = await w.run();
+      expect(out).toMatchObject({ answered: 10, notes: { verdict_needs_input: 10 }, owners: 1, ended: "done" });
+      expect((await w.rows()).map((c) => [c.settle_verdict, c.idle_summary])).toEqual(Array(10).fill(["needs_input", "Choose a price band"]));
+      expect([(await triage())[0].inbox_stashed_at, (await w.rows())[2].inbox_stashed_at]).toEqual([undefined, undefined]);
+      expect([await w.sent(), await w.checks()]).toEqual([[], []]);
+
+      expect(await w.undo(out.run!, true)).toEqual({ undone: 10, moved_on: 0, back_to_waiting: 0 });
+      expect(await w.saved()).toHaveLength(10);
+      expect(await w.undo(out.run! + 1)).toEqual({ undone: 0, moved_on: 0, back_to_waiting: 0 });
+      expect(await w.undo(out.run!)).toEqual({ undone: 10, moved_on: 0, back_to_waiting: 0 });
+      expect([await w.rows(), await triage(), await w.saved()]).toEqual([before, closes, []]);
+    });
+
+    test("an undo leaves a session that moved on or was judged since, and counts the ones that wait again", async () => {
+      const w = await missed(3);
+      verdict = "done";
+      const { run } = await w.run();
+      await w.t.run(async (ctx) => {
+        await ctx.db.patch(w.hands[0], { updated_at: Date.now() });
+        await ctx.db.patch(w.hands[1], { settle_verdict: "needs_input", settle_verdict_at: Date.now() + 1 });
+      });
+      expect(await w.undo(run!, true)).toEqual({ undone: 1, moved_on: 2, back_to_waiting: 1 });
+      expect(await w.undo(run!)).toEqual({ undone: 1, moved_on: 2, back_to_waiting: 1 });
+      expect((await w.rows()).map((c) => c.settle_verdict)).toEqual(["done", "needs_input", undefined]);
+    });
+
+    test("it stops before a group that could pass $2, and says what it spent", async () => {
+      const w = await missed(40);
+      tokens = 13_000; // just under the most one call is reckoned to cost
+      expect(await w.run({ so_far: { scanned: 0, due: 0, answered: 0, unanswered: 0, cost_usd: CHECKS_CAP_USD } })).toMatchObject({ ended: "cap" });
+      expect(calls).toBe(0);
+      const cap_usd = 20 * CHECK_WORST_USD;
+      const out = await w.run({ cap_usd });
+      expect(out.ended).toBe("cap");
+      expect(out.cost_usd).toBeLessThanOrEqual(cap_usd);
+      expect(calls).toBeGreaterThan(0);
+      expect(calls).toBe(out.answered);
+      expect(calls).toBeLessThan(40);
+      expect(await w.saved()).toHaveLength(calls);
+    });
+
+    test("a session that goes on while the model reads it keeps its own state", async () => {
+      const w = await missed(1);
+      onCall = () => w.t.run((ctx) => ctx.db.patch(w.hands[0], { updated_at: T0 + 5 }));
+      expect(await w.run()).toMatchObject({ answered: 1, notes: { left_moved_on: 1 } });
+      expect((await w.rows())[0].settle_verdict).toBeUndefined();
+      expect(await w.saved()).toEqual([]);
+    });
+
+    test("a finished verdict closes nothing for a pull request that ended, as a live one would", async () => {
+      const w = await missed(2);
+      verdict = "done";
+      await w.t.run(async (ctx) => {
+        await ctx.db.patch(w.user, { clear_sessions_on_pr: "merged", clear_sessions_on_pr_at: 1 } as any);
+        for (const [i, id] of w.hands.entries()) {
+          const pr = await ctx.db.insert("pull_requests", { user_id: w.user, provider: "github", repository: "acme/app", number: i, title: "Fix", state: "merged", merged_at: Date.now() - 60_000, created_at: 1, updated_at: 1 } as any);
+          await ctx.db.insert("pull_request_sessions", { pull_request_id: pr, conversation_id: id, tier: "committed", created_at: 1, updated_at: 1 } as any);
+        }
+      });
+      const clears = () => w.t.run(async (ctx) => (await ctx.db.system.query("_scheduled_functions").collect()).filter((j: any) => /clearForSettledSession/.test(j.name)).length);
+      expect(await w.run()).toMatchObject({ notes: { verdict_done: 2 } });
+      expect(await clears()).toBe(0);
+      await w.t.mutation(internal.idleSummary.setIdleSummary, { conversation_id: w.hands[0], settle_verdict: "done" });
+      expect(await clears()).toBe(1);
+    });
+
+    test("a preview returns the verdicts and saves nothing", async () => {
+      const w = await missed(2);
+      const before = await w.rows();
+      const out = await w.t.action(internal.modelOutageBackfill.previewChecks, { ids: [...w.hands, w.refuted] });
+      expect(out.sessions).toMatchObject([
+        { conversation_id: w.hands[0], verdict: "needs_input", summary: "Choose a price band", waiting: true },
+        { conversation_id: w.hands[1], verdict: "needs_input" },
+        { conversation_id: w.refuted, left: "current" },
+      ]);
+      expect(out.cost_usd).toBeGreaterThan(0);
+      expect([calls, await w.rows(), await w.saved()]).toEqual([2, before, []]);
+      await expect(w.t.action(internal.modelOutageBackfill.previewChecks, { ids: Array(PREVIEW_MAX + 1).fill(w.hands[0]) })).rejects.toThrow("at most");
+    });
   });
 });
