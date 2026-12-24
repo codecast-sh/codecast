@@ -26,8 +26,8 @@ export async function endWasHeard(ctx: any, pr: PR): Promise<boolean> {
 export async function landMerged(ctx: any, pr: PR, defaultBranch: string | undefined, head = pr.head_sha): Promise<void> {
   if (pr.state === "merged" && pr.base_ref && pr.base_ref === defaultBranch) {
     const now = Date.now();
-    const landedAt = await mergeLandedAt(ctx, pr, head, now);
-    await recordLanded(ctx, [...(pr.task_ids ?? []), ...(await tasksOnBranch(ctx, pr.head_ref, pr.repository))], { sha: pr.merge_commit_sha ?? pr.head_sha ?? "", at: now, repository: pr.repository, branch: pr.base_ref }, { branch: pr.head_ref, repository: pr.repository, pr_number: pr.number }, { ownOnly: true, landedAt });
+    const ownAt = await mergeLandedAt(ctx, pr, head, now);
+    await recordLanded(ctx, [...(pr.task_ids ?? []), ...(await tasksOnBranch(ctx, pr.head_ref, pr.repository))], { sha: pr.merge_commit_sha ?? pr.head_sha ?? "", at: now, repository: pr.repository, branch: pr.base_ref }, { branch: pr.head_ref, repository: pr.repository, pr_number: pr.number }, { ownOnly: true, landedAt: pr.merged_at ?? now, ownAt });
   }
   await releaseHeld(ctx, pr.task_ids ?? []);
 }

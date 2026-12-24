@@ -117,11 +117,11 @@ describe('PlanModeCard', () => {
     expect(buttons(r)[2].props.disabled).toBe(true);
   });
 
-  test('one tap on Start sends the web\'s payload once, and the card folds', () => {
+  test('one tap on Start sends the web\'s payload, naming the plan\'s call, once, and the card folds', () => {
     const tool = fresh(); withNewest(tool);
     const r = render({ tool });
     press(buttons(r)[0]);
-    expect(sends).toEqual(['{"__cc_poll":true,"keys":["1"],"display":"Start (clear context)"}']);
+    expect(sends).toEqual([`{"__cc_poll":true,"keys":["1"],"display":"Start (clear context)","tool_use_id":"${tool.id}"}`]);
     expect(buttons(r).map((b) => textOf(b))[0]).toContain('Retry webhooks');
     expect(textOf(r.root)).toContain('Start, clear context');
     // A second render of the same call (a remount) offers nothing to press again.

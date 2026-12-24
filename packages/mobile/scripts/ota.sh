@@ -1,6 +1,7 @@
 #!/bin/bash
 # The mobile deploy target's send (.codecast/deploy.toml): an over-the-air update of
-# commit $1 to every EAS channel, for every platform app.json lists. It publishes from a
+# commit $1 to every EAS channel, for every platform app.json lists and every app version
+# ota-versions.json lists (a phone takes only updates made for its own version). It publishes from a
 # clean worktree at that commit, never from the shared checkout, whose uncommitted edits
 # from other sessions are not part of the release. The app's gitignored env files are
 # copied in, since the bundle reads them. The deploy run that calls this records the
@@ -20,6 +21,10 @@ EAS="${EAS:-npx -y eas-cli@latest}"
 # Node gives each address 250 ms to connect. A busy connection takes a second or more to reach Expo,
 # and eas then stops on "request to … failed, reason:" with no reason named (dp-8076, dp-8121, dp-8126).
 export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--network-family-autoselection-attempt-timeout=5000"
+# eas records a fingerprint of the native project with each update, and creating a new one needs more than
+# the publish and view permissions the Vault's token has: any change to the app config stopped the send on
+# "Entity not authorized: AppFingerprintEntity" (dp-8524). Phones match an update by app version, never by it.
+export EAS_SKIP_AUTO_FINGERPRINT=1
 EXPO_SECRET=sec-1143
 if [ -z "${EXPO_TOKEN:-}" ]; then
   # Keep why the Vault read failed (no value yet, an ask-first secret, another workspace, the network): the stop says it.
@@ -47,6 +52,8 @@ done
 cd "$WT/packages/mobile"
 MESSAGE="$(git log -1 --format=%s "$SHA")"
 PLATFORMS="$(node -p "(require('./app.json').expo.platforms || ['ios','android']).join(' ')")"
+# app.json's own version is always one of them, so a commit older than the list still publishes.
+VERSIONS="$(node -p "[...new Set([...(require('fs').existsSync('./ota-versions.json') ? require('./ota-versions.json') : []), require('./app.json').expo.version])].join(' ')")"
 # Read whole before parsing, so a failing eas stops the send on its own error.
 LISTED="$($EAS channel:list --json --non-interactive)"
 CHANNELS="$(printf '%s' "$LISTED" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).currentPage.filter(c=>!c.isPaused).map(c=>c.name).join(" ")))')"
@@ -59,7 +66,7 @@ NETWORK_ERROR='request to https?://[^ ]+ failed, reason:|ENOTFOUND|EAI_AGAIN|ETI
 publish() {
   local try
   for try in 1 2 3; do
-    if $EAS update --channel "$1" --platform "$2" --message "$MESSAGE" --non-interactive 2>&1 | tee "$WT.out"; then return 0; fi
+    if OTA_APP_VERSION="$3" $EAS update --channel "$1" --platform "$2" --message "$MESSAGE" --non-interactive 2>&1 | tee "$WT.out"; then return 0; fi
     if [ "$try" = 3 ] || ! tail -n 15 "$WT.out" | grep -E "$NETWORK_ERROR" >/dev/null; then return 1; fi
     echo "The network failed on try $try of 3; trying again in $((try * 30))s"
     sleep $((try * 30))
@@ -68,7 +75,9 @@ publish() {
 
 for channel in $CHANNELS; do
   for platform in $PLATFORMS; do
-    echo "Publishing ${SHA:0:10} to $channel ($platform)"
-    publish "$channel" "$platform"
+    for version in $VERSIONS; do
+      echo "Publishing ${SHA:0:10} to $channel ($platform, app $version)"
+      publish "$channel" "$platform" "$version"
+    done
   done
 done

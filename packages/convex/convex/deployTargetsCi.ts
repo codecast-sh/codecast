@@ -6,7 +6,7 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { normalizeRepository } from "./lib/gitRefs";
 import { resolveTeamForRepository } from "./githubWebhooks";
-import { commitBySha, mainCommitsAfter, targetDeploys } from "./deployTargetsState";
+import { awaitsPlace, commitBySha, liveDeploysSince, mainCommitsAfter, targetDeploys } from "./deployTargetsState";
 import { onDeployStatus, recordDeployMarker } from "./deploys";
 import { deploysOfRun, DISPATCH_SKEW_MS, OPEN } from "./lib/deployRows";
 import { deployRunSteps } from "./deploySendHold";
@@ -204,6 +204,17 @@ export async function ciOf(ctx: any, workspace: string, repository: string, sha:
 // ── main's order ─────────────────────────────────────────────────────────────
 
 /**
+ * Where a push to the default branch goes in main's order: at the time it was pushed, and always after the commit it
+ * was pushed onto (`before`), which settles two pushes of one second. When that commit has no place yet, its own push is
+ * still on its way (one batch may be processed in either order), so this one goes at the end of its second and leaves room.
+ */
+export async function mainPlaceOf(ctx: any, repository: string, before: string | undefined, pushedAt: number): Promise<number> {
+  if (!before) return pushedAt;
+  const onto = await commitBySha(ctx, repository, before);
+  return onto?.main_at != null ? Math.max(pushedAt, onto.main_at + 1) : Math.floor(pushedAt / 1000) * 1000 + 999;
+}
+
+/**
  * A push to the default branch orders its commits on main: each a millisecond
  * after the one before, from the push's time, each naming the push's head
  * (main_push), the commit its CI runs on. A commit already ordered keeps its
@@ -212,6 +223,8 @@ export async function ciOf(ctx: any, workspace: string, repository: string, sha:
 export async function stampMainOrder(ctx: any, commitIds: Id<"commits">[], at: number): Promise<number> {
   let stamped = 0;
   let repository: string | undefined;
+  let last = 0;
+  const shas: string[] = [];
   const head = commitIds.length ? (await ctx.db.get(commitIds[commitIds.length - 1]))?.sha : undefined;
   for (const [i, id] of commitIds.entries()) {
     const c = await ctx.db.get(id);
@@ -219,6 +232,13 @@ export async function stampMainOrder(ctx: any, commitIds: Id<"commits">[], at: n
     await ctx.db.patch(id, { main_at: at + i, ...(head ? { main_push: head } : {}) });
     stamped++;
     repository = c.repository;
+    last = at + i;
+    shas.push(c.sha);
+  }
+  // A deploy live by now may have taken these out already: one at a newer push heard first, or at one of these.
+  const newer = repository && (await ctx.db.query("commits").withIndex("by_repository_main", (q: any) => q.eq("repository", repository).gt("main_at", last)).first());
+  if (repository && (newer || (await liveDeploysSince(ctx, repository, at)).some((d) => awaitsPlace(d, shas)))) {
+    await ctx.scheduler.runAfter(0, internal.deploysBackfill.takeLateCommits, { repository, commits: commitIds });
   }
   // Main moved: a commit whose CI finished before its push was read goes now.
   if (repository) await kickAutoDeploy(ctx, repository);

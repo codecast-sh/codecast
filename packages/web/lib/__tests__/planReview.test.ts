@@ -18,6 +18,11 @@ describe("the plan answer payload", () => {
     );
     expect(JSON.parse(planAnswerPayload("changes")).text).toContain("Plan changes requested.");
   });
+
+  test("names the plan's call, so a late answer presses nothing", () => {
+    expect(planAnswerPayload("keep", "", "toolu_1")).toBe('{"__cc_poll":true,"keys":["3"],"display":"Start (keep context)","tool_use_id":"toolu_1"}');
+    expect(JSON.parse(planAnswerPayload("changes", "n", "toolu_1"))).toEqual({ __cc_poll: true, keys: ["4"], text: formatPlanFeedback("n"), display: "Requested changes", tool_use_id: "toolu_1" });
+  });
 });
 
 describe("a plan's notes", () => {
@@ -106,6 +111,13 @@ describe("planAnswerRow", () => {
   test("is the newest queued answer written after the plan", () => {
     const rows = [sent("changes", 150_000), sent("keep", 200_000)];
     expect(planAnswerRow([plan], rows, "call")).toBe(rows[1]);
+  });
+  test("one that names its call is matched by that, whatever the clocks say and whichever rows are loaded", () => {
+    const named = (id: string, timestamp: number) => ({ ...sent("keep", timestamp), content: planAnswerPayload("keep", "", id) });
+    const mine = named("call", 90_000);
+    expect(planAnswerRow([plan], [mine, named("newer", 200_000)], "call")).toBe(mine);
+    expect(planAnswerRow([plan], [named("older", 200_000)], "call")).toBeUndefined();
+    expect(planAnswerRow(undefined, [mine], "call")).toBe(mine);
   });
   test("ignores one written before the plan (an earlier round), other messages, and a plan these rows do not hold", () => {
     expect(planAnswerRow([plan], [sent("changes", 90_000)], "call")).toBeUndefined();

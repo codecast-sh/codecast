@@ -267,7 +267,10 @@ const optionLabel = (label: string | undefined) => (label ?? "").replace(" (Reco
  *  it presses (or the prose it types) so what the owner sees is what goes
  *  in: the display is derived here, never taken from the proposer. Null for
  *  anything a question card does not send. */
-export function canonicalAnswer(body: string, questions: AskQuestion[]): { body: string; display: string } | null {
+export function canonicalAnswer(body: string, questions: AskQuestion[], toolUseId?: string): { body: string; display: string } | null {
+  // The call it answers rides along, so the daemon presses it only while that call still waits.
+  // A scraped terminal dialog ("interactive-prompt-...") is no call of the agent's.
+  const call = toolUseId && !toolUseId.startsWith("interactive-prompt-") ? { tool_use_id: toolUseId } : {};
   let p: any;
   try { p = JSON.parse(body); } catch { return null; }
   if (!p || p.__cc_poll !== true || p.steps !== undefined) return null;
@@ -275,7 +278,7 @@ export function canonicalAnswer(body: string, questions: AskQuestion[]): { body:
     const text = p.text.trim();
     // Typed at the agent's prompt, a leading ! or / is a shell or slash command.
     if (!text || text.length > PROSE_ANSWER_MAX_CHARS || /^[!/]/.test(text)) return null;
-    return { body: JSON.stringify({ __cc_poll: true, text, display: text }), display: text };
+    return { body: JSON.stringify({ __cc_poll: true, text, display: text, ...call }), display: text };
   }
   if (!Array.isArray(p.keys) || p.keys.length === 0 || p.keys.length > 40) return null;
   const picked: string[][] = questions.map(() => []);
@@ -299,7 +302,7 @@ export function canonicalAnswer(body: string, questions: AskQuestion[]): { body:
   if (picked.some((labels) => labels.length === 0)) return null;
   const display = picked.map((labels) => labels.join(", ")).join(", ");
   const anyMulti = questions.some((q) => q.multiSelect ?? q.multi_select);
-  return { body: JSON.stringify({ __cc_poll: true, keys: p.keys, display, ...(anyMulti ? { multi: true } : {}) }), display };
+  return { body: JSON.stringify({ __cc_poll: true, keys: p.keys, display, ...(anyMulti ? { multi: true } : {}), ...call }), display };
 }
 
 /** A teammate's answer to the agent's open question, for the owner to submit.
@@ -311,7 +314,7 @@ export async function proposeAnswerFor(ctx: Ctx, userId: Id<"users">, conversati
   const ask = await openAsk(ctx, conversation._id, toolUseId);
   if (!ask || (await answerOnItsWay(ctx, conversation._id, ask.askedAt))) throw new Error("That question was already answered");
   const questions = ask.questions;
-  const answer = canonicalAnswer(body, questions);
+  const answer = canonicalAnswer(body, questions, toolUseId);
   if (!answer) {
     const prose = (() => { try { return JSON.parse(body)?.text; } catch { return undefined; } })();
     if (typeof prose === "string" && prose.trim().length > PROSE_ANSWER_MAX_CHARS) throw new Error(`Keep a proposed answer under ${PROSE_ANSWER_MAX_CHARS} characters`);

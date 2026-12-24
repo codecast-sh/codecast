@@ -127,7 +127,7 @@ export function PlanModeCard({ tool, result, conversationId, messageId, noteBatc
     _planSent.set(sentKey, a);
     setRemembered(a);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    const content = planAnswerPayload(a, batch);
+    const content = planAnswerPayload(a, batch, tool.id);
     const store = useInboxStore.getState();
     const clientId = store.addOptimisticMessage(conversationId, content);
     store.sendMessageWhenReady(conversationId, content, undefined, clientId);
