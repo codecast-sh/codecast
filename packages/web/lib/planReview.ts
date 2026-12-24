@@ -155,13 +155,14 @@ export const planCardOptions = (planId: string | null, open: string): Array<{ la
 export const planCardRoute = (planId: string | null): string | null => (planId ? planReviewHref(planId) : null);
 
 /** What the server said to an answer it refused (convex answerPlanReview): the plan screen's notice. */
-export type PlanAnswerRefusal = "superseded" | "stale" | "no_notes" | "gone";
+export type PlanAnswerRefusal = "superseded" | "stale" | "no_notes" | "gone" | "too_many" | "not_taken";
 
-export function planAnswerRefusal(result: unknown): { refused: PlanAnswerRefusal; round?: number; error?: string } | null {
-  const r = result as { refused?: unknown; round?: unknown; error?: unknown } | null | undefined;
+export function planAnswerRefusal(result: unknown): { refused: PlanAnswerRefusal; round?: number; count?: number; error?: string } | null {
+  const r = result as { refused?: unknown; round?: unknown; over?: unknown; count?: unknown; error?: unknown } | null | undefined;
   const refused = r?.refused;
-  if (refused !== "superseded" && refused !== "stale" && refused !== "no_notes" && refused !== "gone") return null;
-  return { refused, ...(typeof r?.round === "number" ? { round: r.round } : {}), ...(typeof r?.error === "string" ? { error: r.error } : {}) };
+  if (refused !== "superseded" && refused !== "stale" && refused !== "no_notes" && refused !== "gone" && refused !== "too_many" && refused !== "not_taken") return null;
+  const count = typeof r?.over === "number" ? r.over : typeof r?.count === "number" ? r.count : undefined;
+  return { refused, ...(typeof r?.round === "number" ? { round: r.round } : {}), ...(count !== undefined ? { count } : {}), ...(typeof r?.error === "string" ? { error: r.error } : {}) };
 }
 
 /** The poll a message carries, or null when it is not one. */

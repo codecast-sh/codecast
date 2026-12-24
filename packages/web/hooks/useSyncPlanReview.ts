@@ -3,7 +3,7 @@ import { api as _api } from "@codecast/convex/convex/_generated/api";
 import { useInboxStore, type SessionDecisionItem } from "../store/inboxStore";
 import { useConvexSync } from "./useConvexSync";
 import { useQueryNoThrow } from "./useQueryNoThrow";
-import { localOnlyNotes, planNoteWire, type PlanNoteRow } from "../lib/planReviewNotes";
+import { localOnlyNotes, planNoteWire, saveInChunks, type PlanNoteRow } from "../lib/planReviewNotes";
 import { usePlanDetail } from "./useSyncPlans";
 import { planReviewOf, planReviewSig, type PlanReviewView } from "../lib/planReview";
 
@@ -29,7 +29,7 @@ export function useSyncPlanReview(planId: string | undefined, docId: string | un
     state.hydratePlanNotes(key, result.notes, me);
     // Notes written before the review began, or with no connection: the server has them from here.
     const round = planReviewOf(Object.values(state.sessionDecisions) as any, planId)?.round;
-    if (upload.length && round) state.savePlanNotes(planId, upload.map((c) => planNoteWire(c, round)));
+    if (upload.length && round) saveInChunks(state, planId, upload.map((c) => planNoteWire(c, round)));
   }, [syncTable, planId, docId]));
 }
 

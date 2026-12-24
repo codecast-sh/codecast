@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { useInboxStore } from "../inboxStore";
-import { carriedNotes, isOverviewNote, localOnlyNotes, overviewItem } from "../../lib/planReviewNotes";
+import { carriedNotes, earlierOverviews, isOverviewNote, localOnlyNotes, overviewItem } from "../../lib/planReviewNotes";
 import type { PendingComment } from "../../lib/quoteFormat";
 
 // A plan under review keeps its rail notes on the server (lib/planReviewNotes, convex plan_notes), whatever the
@@ -68,6 +68,35 @@ describe("notes on a plan under review", () => {
     underReview();
     useInboxStore.getState().addReviewComment(KEY, note("img", { image: { storageId: "st", point: { x: 1, y: 1 }, width: 2, height: 2 } as any }));
     expect(writes()).toEqual([]);
+  });
+});
+
+describe("a note knows the round it was written on", () => {
+  it("is stamped when it is written and goes to the server under that round after a newer one opens", () => {
+    underReview(1);
+    const s = useInboxStore.getState();
+    s.addReviewComment(KEY, note("a"));
+    s.addReviewComment(KEY, overviewItem(PLAN, 1, KEY, "smaller steps", 9));
+    expect(useInboxStore.getState().reviewComments[KEY]?.map((c) => [c.id, c.round])).toEqual([["a", 1], [`overview:${PLAN}:1`, 1]]);
+    underReview(2);
+    useInboxStore.getState().commitReviewComment(KEY, "a", "split this step");
+    expect(writes().filter((d) => d.action === "savePlanNotes").at(-1)?.args[1][0]).toMatchObject({ client_id: "a", round: 1, body: "split this step" });
+    // The press carries the batch as it was written: round 1's comment as round 1's, under its own id, a note written now as round 2's.
+    useInboxStore.getState().addReviewComment(KEY, note("b", { blockIndex: 3 }));
+    expect(carriedNotes(useInboxStore.getState().reviewComments[KEY], 2).map((n) => [n.client_id, n.round])).toEqual([["a", 1], [`overview:${PLAN}:1`, 1], ["b", 2]]);
+  });
+
+  it("a comment kept before notes carried a round is read as the round its id names", () => {
+    const legacy: PendingComment = { ...overviewItem(PLAN, 1, KEY, "old", 3) };
+    delete legacy.round;
+    expect(earlierOverviews([legacy, overviewItem(PLAN, 2, KEY, "now", 4)], 2).map((c) => c.id)).toEqual([`overview:${PLAN}:1`]);
+    expect(carriedNotes([legacy], 2)[0]).toMatchObject({ client_id: `overview:${PLAN}:1`, round: 1 });
+  });
+
+  it("the server's note comes into the batch with its round", () => {
+    underReview(2);
+    useInboxStore.getState().hydratePlanNotes(KEY, [{ client_id: "x", author_id: "me", round: 1, quote: "q", body: "b", block_index: 1, created_at: 3, updated_at: 3 } as any], "me");
+    expect(useInboxStore.getState().reviewComments[KEY]?.[0]).toMatchObject({ id: "x", round: 1 });
   });
 });
 

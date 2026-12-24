@@ -19,7 +19,7 @@ type RoundRow = Doc<"plan_rounds">;
 export { PLAN_FILE_MAX_BYTES };
 export const PLAN_NOTE_MAX_CHARS = 20_000;
 export const PLAN_NOTE_QUOTE_MAX_CHARS = 2_000;
-export const PLAN_NOTES_PER_SAVE = 100;
+export { PLAN_NOTES_PER_SAVE } from "@codecast/shared/contracts/planReview";
 
 /** The two answers, by option index: the card is a decision with exactly these. */
 export const PLAN_OPTIONS = [

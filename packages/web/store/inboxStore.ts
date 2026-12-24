@@ -381,7 +381,7 @@ import { activeWorkspaceKey } from "../lib/workspaceScope";
 import type { AgentChainSpec, AgentDefinitionSpec } from "@codecast/shared/contracts";
 import type { PendingComment } from "../lib/quoteFormat";
 import { isMirroredQuote, isRecordedQuote, mirrorQuoteBatch, type QuoteDraftWire } from "../lib/quoteDraftWire";
-import { hydratePlanBatch, paintPlanAnswer, stampEdit, type PlanNoteRow, type PlanNoteWire, type PlanReviewActions, type PlanReviewMark } from "../lib/planReviewNotes";
+import { hydratePlanBatch, paintPlanAnswer, stampEdit, withPlanRound, type PlanNoteRow, type PlanNoteWire, type PlanReviewActions, type PlanReviewMark } from "../lib/planReviewNotes";
 import type { Comment as CommentRow } from "../lib/commentThread";
 import { pushInboxViewHistory, sameInboxView, type InboxViewSnapshot } from "../lib/inboxViewHistory";
 import { recordVisitInDraft, type RecentVisit } from "./recentVisitsList";
@@ -10789,7 +10789,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   // Each one then hands what it touched to the quote record once the write
   // commits (mirrorQuoteBatch: nothing unless the person turned it on).
   addReviewComment: sync(function (this: Draft, conversationId: string, comment: PendingComment) {
-    (this.reviewComments[conversationId] ??= []).push(comment);
+    (this.reviewComments[conversationId] ??= []).push(withPlanRound(this, conversationId, comment));
     afterCommit(() => mirrorQuoteBatch(get(), conversationId, [comment.id]));
   }),
   // Set a comment's note (may be empty → stays a bare quote). This is what the

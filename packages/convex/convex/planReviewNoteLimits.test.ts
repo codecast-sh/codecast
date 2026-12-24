@@ -105,3 +105,20 @@ describe("what the page reads of a plan with a long history of notes", () => {
     expect(ids).not.toContain("old0");
   });
 });
+
+describe("a comment on the whole plan keeps the round it was written on", () => {
+  test("one of round 1 never sent goes with the press of round 2, named with its round, and the server skips nothing", async () => {
+    const w = await world();
+    const one = await w.ask(text("one"));
+    await w.answer(w.asAda, one.id, "changes", undefined, [w.note(one.plan_id, 1, "n1", "split it")]);
+    const two = await w.ask(text("two"));
+    const overview = { client_id: `overview:${two.plan_id}:1`, round: 1, quote: "", body: "smaller steps overall", block_index: -1, created_at: NOW };
+    const answered = await w.answer(w.asAda, two.id, "changes", undefined, [overview]);
+    expect(answered).toMatchObject({ ok: true, notes: 1 });
+    expect((await w.sent()).at(-1)).toContain("Comment on the whole plan (round 1):\nsmaller steps overall");
+    // Handed over as round 2's, it names round 1's id: the server says it did not take it, and the press goes nowhere.
+    const three = await w.ask(text("three"));
+    const wrong = await w.answer(w.asAda, three.id, "changes", undefined, [{ ...overview, client_id: `overview:${three.plan_id}:1`, round: 3 }]);
+    expect(wrong).toMatchObject({ refused: "not_taken", count: 1 });
+  });
+});

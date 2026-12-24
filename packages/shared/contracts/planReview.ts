@@ -57,6 +57,8 @@ export function planRootRefusal(folders: string[], root: string): string | null 
 export const PLAN_OVERVIEW_BLOCK = -1;
 export const overviewNoteId = (planId: string, round: number): string => `overview:${planId}:${round}`;
 
+/** The notes one save carries, whoever sends it: more are sent in several saves. */
+export const PLAN_NOTES_PER_SAVE = 100;
 /** The notes of one person on one plan that are not sent yet: the most the server keeps for them. Notes already sent, and other people's, take none of this room, and a press that sends the notes gives it back. */
 export const PLAN_UNSENT_NOTES_MAX = 500;
 /** The sent notes the plan's page reads: the newest ones. A plan after many rounds holds more, and the page asks for no more than it draws. */

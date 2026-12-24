@@ -9,7 +9,7 @@
 // record has: the batch is what the rail draws, the server's rows are what is
 // sent. Pure: no store import, so the store's own writers can use it.
 
-import { PLAN_OVERVIEW_BLOCK, overviewNoteId } from "@codecast/shared/contracts/planReview";
+import { PLAN_NOTES_PER_SAVE, PLAN_OVERVIEW_BLOCK, overviewNoteId } from "@codecast/shared/contracts/planReview";
 import type { PendingComment } from "./quoteFormat";
 
 /** The server's shape for one note (convex plan_notes through dispatch savePlanNotes). `writer` names this window and `rev`
@@ -60,7 +60,8 @@ export function isPlanNoteOf(state: Pick<PlanState, "plans" | "sessionDecisions"
   return !item.image && !item.page && !item.proposal && !!planBatchOf(state, key);
 }
 
-const toWire = (item: PendingComment, round: number): PlanNoteWire => ({ client_id: item.id, round, quote: item.quote, body: item.body, block_index: item.blockIndex, created_at: item.createdAt, updated_at: item.updatedAt ?? item.createdAt, writer: WINDOW_WRITER, rev: item.rev ?? 0 });
+/** A note goes to the server with the round it was written on. `round` is the open one, for a note that was written before it knew its own. */
+const toWire = (item: PendingComment, round: number): PlanNoteWire => ({ client_id: item.id, round: item.round ?? overviewRoundOf(item) ?? round, quote: item.quote, body: item.body, block_index: item.blockIndex, created_at: item.createdAt, updated_at: item.updatedAt ?? item.createdAt, writer: WINDOW_WRITER, rev: item.rev ?? 0 });
 
 /** After a batch write on a plan's key: save the notes among `ids` still in the batch, drop the ones in `removed`.
  *  False when the key is no plan under review, so the caller goes on to the quote record. */
@@ -69,9 +70,14 @@ export function mirrorPlanBatch(state: PlanState, key: string, ids: string[], re
   if (!plan) return false;
   const wanted = new Set(ids);
   const drafts = (state.reviewComments[key] ?? []).filter((c) => wanted.has(c.id) && isPlanNoteOf(state, key, c)).map((c) => toWire(c, plan.round));
-  if (drafts.length) state.savePlanNotes(plan.planId, drafts);
-  if (removed.length) state.removePlanNotes(removed);
+  saveInChunks(state, plan.planId, drafts);
+  for (let i = 0; i < removed.length; i += PLAN_NOTES_PER_SAVE) state.removePlanNotes(removed.slice(i, i + PLAN_NOTES_PER_SAVE));
   return true;
+}
+
+/** The server takes PLAN_NOTES_PER_SAVE notes a save: more are sent in several, so none is cut off. */
+export function saveInChunks(state: Pick<PlanReviewActions, "savePlanNotes">, planId: string, drafts: PlanNoteWire[]): void {
+  for (let i = 0; i < drafts.length; i += PLAN_NOTES_PER_SAVE) state.savePlanNotes(planId, drafts.slice(i, i + PLAN_NOTES_PER_SAVE));
 }
 
 /**
@@ -91,10 +97,11 @@ export function hydratePlanBatch(draft: { reviewComments: Record<string, Pending
   const kept = list.filter((c) => !(known.has(c.id) && !live.has(c.id)) && !(c.serverNote && !known.has(c.id)));
   const have = new Set(kept.map((c) => c.id));
   const added: PendingComment[] = [];
-  for (const n of live.values()) if (!have.has(n.client_id)) added.push({ id: n.client_id, messageId: key, blockIndex: n.block_index, quote: n.quote, body: n.body, createdAt: n.created_at, updatedAt: n.updated_at, ...(n.rev !== undefined ? { rev: n.rev } : {}), serverNote: true });
+  for (const n of live.values()) if (!have.has(n.client_id)) added.push({ id: n.client_id, messageId: key, blockIndex: n.block_index, quote: n.quote, body: n.body, createdAt: n.created_at, updatedAt: n.updated_at, round: n.round, ...(n.rev !== undefined ? { rev: n.rev } : {}), serverNote: true });
   for (const c of kept) {
     const n = live.get(c.id);
     if (!n) continue;
+    if (c.round === undefined) c.round = n.round;
     const same = n.body === c.body && n.quote === c.quote;
     const take = () => { c.body = n.body; c.updatedAt = n.updated_at; c.rev = n.rev; delete c.dirty; };
     if (n.rev === undefined) {
@@ -145,17 +152,34 @@ export function paintPlanAnswer(draft: { sessionDecisions: Record<string, any> }
 /** The id of the one overview comment ("Comment on the plan") of a round. */
 export { overviewNoteId };
 
+/** The round an overview comment was written on, from its id (`overview:<plan>:<round>`): for a note kept before notes carried their round. */
+export const overviewRoundOf = (c: { id: string; blockIndex: number }): number | undefined => {
+  const n = c.blockIndex === PLAN_OVERVIEW_BLOCK ? Number(c.id.split(":")[2]) : NaN;
+  return Number.isInteger(n) && n > 0 ? n : undefined;
+};
+
+/** The comments on the whole plan the batch holds from rounds before `round`: written there and never sent, they go with the next press, named with their round. */
+export const earlierOverviews = (list: PendingComment[] | undefined, round: number): PendingComment[] =>
+  (list ?? []).filter((c) => isOverviewNote(c) && (c.round ?? overviewRoundOf(c) ?? round) < round);
+
 /** The batch's note that comments on the whole plan, not on a quote. */
 export const isOverviewNote = (c: { blockIndex: number }): boolean => c.blockIndex === PLAN_OVERVIEW_BLOCK;
 
 /** The overview comment as a batch item: no quote, and the id every device derives the same way. */
-export const overviewItem = (planId: string, round: number, key: string, body: string, at: number): PendingComment => ({ id: overviewNoteId(planId, round), messageId: key, blockIndex: PLAN_OVERVIEW_BLOCK, quote: "", body, createdAt: at, updatedAt: at, dirty: true });
+export const overviewItem = (planId: string, round: number, key: string, body: string, at: number): PendingComment => ({ id: overviewNoteId(planId, round), messageId: key, blockIndex: PLAN_OVERVIEW_BLOCK, quote: "", body, createdAt: at, updatedAt: at, round, dirty: true });
 
 /** A new text of a note, written here: stamped with this window's time and marked as on its way to the server. */
 export function stampEdit(c: PendingComment, body: string): void {
   c.body = body;
   c.updatedAt = Date.now();
   c.dirty = true;
+}
+
+/** A note of a plan under review knows its round from the moment it is written, and keeps it: the round open then, never the one open when it is sent. */
+export function withPlanRound(state: Pick<PlanState, "plans" | "sessionDecisions">, key: string, c: PendingComment): PendingComment {
+  if (c.round !== undefined) return c;
+  const plan = planBatchOf(state, key);
+  return plan ? { ...c, round: plan.round } : c;
 }
 
 /** Every note the batch holds for the press to carry in its own message: the server saves them first, then sends. */

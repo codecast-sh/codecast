@@ -12,7 +12,7 @@ import { planAnswerRefusal } from "./planReview";
 import { carriedNotes } from "./planReviewNotes";
 import type { PendingComment } from "./quoteFormat";
 
-export type PlanPressNotice = { kind: "superseded"; round?: number } | { kind: "gone" } | { kind: "stale" } | { kind: "none" } | { kind: "failed" };
+export type PlanPressNotice = { kind: "superseded"; round?: number } | { kind: "gone" } | { kind: "stale" } | { kind: "none" } | { kind: "failed" } | { kind: "full"; count: number } | { kind: "not_taken"; count: number };
 
 /** The batch's text notes: what the press carries. A picture or a page pin is never a plan note. */
 export const planTextNotes = (list: PendingComment[] | undefined): PendingComment[] => (list ?? []).filter((c) => !c.image && !c.page && !c.proposal);
@@ -35,7 +35,7 @@ export async function pressPlanCard(o: { decisionId: string; verdict: "approve" 
     if (refusal) {
       useInboxStore.getState().unpaintPlanAnswer(o.decisionId);
       putBack();
-      return refusal.refused === "superseded" ? { kind: "superseded", round: refusal.round } : refusal.refused === "gone" ? { kind: "gone" } : refusal.refused === "no_notes" ? { kind: "none" } : { kind: "stale" };
+      return refusal.refused === "superseded" ? { kind: "superseded", round: refusal.round } : refusal.refused === "gone" ? { kind: "gone" } : refusal.refused === "no_notes" ? { kind: "none" } : refusal.refused === "too_many" ? { kind: "full", count: refusal.count ?? 1 } : refusal.refused === "not_taken" ? { kind: "not_taken", count: refusal.count ?? 1 } : { kind: "stale" };
     }
     // Another device's press won: its answer stands and the notes it did not carry are still this person's.
     if (!(result as { ok?: boolean } | null)?.ok) putBack();

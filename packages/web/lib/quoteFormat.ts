@@ -38,6 +38,8 @@ export type PendingComment = {
   createdAt: number;
   /** Set on a note of a plan under review once the server holds it (lib/planReviewNotes). */
   serverNote?: true;
+  /** The round of a plan under review this note was written on, set when it is written and kept: a note of an earlier round is sent as that round's. */
+  round?: number;
   /** When the person last wrote this note, set by the writer: the server and the other windows keep the newer text (lib/planReviewNotes). */
   updatedAt?: number;
   /** The server's revision of this note this window last saw, the base its next save is built on (lib/planReviewNotes). */

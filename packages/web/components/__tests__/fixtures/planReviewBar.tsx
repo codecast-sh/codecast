@@ -179,3 +179,55 @@ test("a press that could not be sent yet stays painted: the outbox sends it when
   expect((useInboxStore.getState().sessionDecisions as any).sd1.status).toBe("answered");
   expect(host.textContent).not.toContain("Didn't go through");
 }, 15_000);
+
+test("a comment on the whole plan from an earlier round is shown with its round, counts, and goes with the press as that round's", async () => {
+  const earlier = { id: `overview:${PLAN}:1`, messageId: KEY, blockIndex: -1, quote: "", body: "smaller steps overall", createdAt: 5, updatedAt: 5, round: 1 };
+  useInboxStore.setState({ reviewComments: { [KEY]: [earlier] } } as any);
+  const host = await mount({}, "h2");
+  const shown = host.querySelector("[data-plan-earlier-comments]")!;
+  expect(shown.textContent).toContain("Round 1");
+  expect(shown.textContent).toContain("smaller steps overall");
+  expect(host.textContent).toContain("1 note");
+  expect(button(host, "[data-option='1']").disabled).toBe(false);
+  await act(async () => { button(host, "[data-option='1']").click(); });
+  expect(presses()[0].args[3].map((n: any) => [n.client_id, n.round, n.block_index, n.quote])).toEqual([[`overview:${PLAN}:1`, 1, -1, ""]]);
+});
+
+test("a comment of an earlier round can be taken back from the bar", async () => {
+  useInboxStore.setState({ reviewComments: { [KEY]: [{ id: `overview:${PLAN}:1`, messageId: KEY, blockIndex: -1, quote: "", body: "gone soon", createdAt: 5, round: 1 }] } } as any);
+  const host = await mount({}, "h2");
+  await act(() => host.querySelector<HTMLButtonElement>("[data-plan-earlier-comments] button")!.click());
+  expect(useInboxStore.getState().reviewComments[KEY]).toBeUndefined();
+  expect(host.querySelector("[data-plan-earlier-comments]")).toBeNull();
+});
+
+test("a press the server refused for want of room says how many notes were not saved and what to do, and keeps the notes", async () => {
+  useInboxStore.setState({ reviewComments: { [KEY]: [note("a", "split this")] } } as any);
+  replyWith = { refused: "too_many", over: 3, error: "words" };
+  const host = await mount({}, "h2");
+  await act(async () => { button(host, "[data-option='1']").click(); });
+  await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+  expect(host.textContent).toContain("3 notes were not saved: a plan keeps at most 500 unsent notes of one person. Delete 3 notes, then try again");
+  expect(host.textContent).not.toContain("Didn't go through");
+  expect(useInboxStore.getState().reviewComments[KEY]?.map((c) => c.id)).toEqual(["a"]);
+  expect((useInboxStore.getState().sessionDecisions as any).sd1.status).toBe("pending");
+});
+
+test("a press the server could not take notes of says so, and keeps them", async () => {
+  useInboxStore.setState({ reviewComments: { [KEY]: [note("a", "split this")] } } as any);
+  replyWith = { refused: "not_taken", count: 1, error: "words" };
+  const host = await mount({}, "h2");
+  await act(async () => { button(host, "[data-option='0']").click(); });
+  await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+  expect(host.textContent).toContain("1 note could not be saved. Reload the page, then try again");
+  expect(useInboxStore.getState().reviewComments[KEY]?.map((c) => c.id)).toEqual(["a"]);
+});
+
+test("while the server holds all the notes it keeps for the person, a note it does not hold is said so before any press", async () => {
+  const held = Array.from({ length: 500 }, (_, i) => ({ ...note(`h${i}`, "kept"), serverNote: true }));
+  useInboxStore.setState({ reviewComments: { [KEY]: [...held, note("extra", "one more")] } } as any);
+  const host = await mount({}, "h2");
+  expect(host.textContent).toContain("1 note was not saved: a plan keeps at most 500 unsent notes of one person. Delete a note, then try again");
+  await act(() => { useInboxStore.getState().removeReviewComment(KEY, "h0"); useInboxStore.getState().removeReviewComment(KEY, "extra"); });
+  expect(host.textContent).not.toContain("not saved");
+});
