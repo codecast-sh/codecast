@@ -4143,6 +4143,7 @@ async function executeCommandBatch(
     return conversationId ? [{ conversationId, commandId: cmd.id }] : [];
   });
   for (const { conversationId, commandId } of starts) pendingSessionStarts.set(conversationId, commandId);
+  for (const cmd of fresh) (await import("./claudeSdk/forkHost.js")).noteForkCommand(cmd); // a fork's choice is known to every resume of it before any command runs
   const siteUrl = config.site_url ?? config.convex_url?.replace(".cloud", ".site");
   if (siteUrl && config.auth_token) primeCommandClaims(fresh.map((c) => c.id), siteUrl, config.auth_token);
   try {
@@ -6329,8 +6330,9 @@ async function startClaudeSdkSession(o: {
   binaryArgs: string[];
   definition?: AgentDefinitionSpec;
   portIndex?: number;
-  stableEnvVars: Record<string, string>;
-  launchToken: string;
+  /** A resume of an existing session leaves these out: the conversation's stable id and a token issued here. */
+  stableEnvVars?: Record<string, string>;
+  launchToken?: string;
   account?: string;
   /** The machine chose `account` (cc_account_auto), so a spent account yields (chooseLaunchAccount). */
   accountPinBy?: "machine" | "task";
@@ -6356,8 +6358,8 @@ async function startClaudeSdkSession(o: {
       ...worktreeEnv(o.cwd),
       ...(hostAgentSocket() ? { SSH_AUTH_SOCK: hostAgentSocket()! } : {}),
       ...(o.portIndex !== undefined ? { AGENT_RESOURCE_INDEX: String(o.portIndex) } : {}),
-      ...o.stableEnvVars,
-      [LAUNCH_TOKEN_VAR]: o.launchToken,
+      ...(o.stableEnvVars ?? (/^[a-z0-9]+$/i.test(o.conversationId) ? { [STABLE_ENV_CONVERSATION_ID]: o.conversationId } : {})),
+      [LAUNCH_TOKEN_VAR]: o.launchToken ?? launchTokenLedger().issue(`cc-claude-${o.conversationId.slice(-12)}`, o.sessionId),
       ...(isRemoteDevice() ? { [CLOUD_ENV_VAR]: "1" } : {}),
     },
     ...(definition?.appendSystemPrompt ? { appendSystemPrompt: definition.appendSystemPrompt } : {}),
@@ -6367,6 +6369,18 @@ async function startClaudeSdkSession(o: {
   await bindSdkSession(o.conversationId, o.sessionId, o.cwd);
   o.steps?.mark("bind");
 }
+
+/** What resuming a Claude session in an SDK host takes from the daemon (claudeSdk/forkHost.ts). */
+const sdkResumeDeps = () => ({
+  config: readConfig() ?? {},
+  profile: (c: string) => conversationClaudeProfile(syncServiceRef, c),
+  profileModel: claudeProfileModelArgs,
+  account: (c: string) => sdkStartAccount(syncServiceRef, c),
+  sanitize: sanitizeBinaryArgs,
+  start: startClaudeSdkSession,
+  backend: claudeSdkBackend!, refusal: sdkBackendRefusal, findSession: findSessionFile, log, binary: () => launchBinary("claude", { warn: log }), livePane: async (c: string, s: string) => !!(await resolveLiveTmuxTarget(c, s, "claude")).tmuxTarget,
+  effort: async (c: string) => (await syncServiceRef?.getProjectInfo(c).catch(() => null))?.effort ?? undefined,
+});
 
 /**
  * Run an existing Grok session in a direct host (`grok agent stdio`, ACP)
@@ -6457,6 +6471,7 @@ async function switchConversationBackend(conversationId: string, sessionIdHint: 
       if (inFlight) await Promise.race([inFlight.catch(() => false), new Promise((r) => setTimeout(r, RESUME_IN_FLIGHT_TIMEOUT_MS))]);
     },
     stop: async () => {
+      (await import("./claudeSdk/forkHost.js")).settleFork(conversationId); // the person's choice wins over what a fork command asked for
       await stopLocalSessionBackends(conversationId, sessionId, "continues");
       // A permission prompt the old process held has nobody to answer it now: its card closes, and
       // the resumed Claude asks again if it still needs the call.
@@ -6467,28 +6482,7 @@ async function switchConversationBackend(conversationId: string, sessionIdHint: 
     },
     startSdk: async () => {
       if (agent === "grok") return startGrokDirectSession({ conversationId, sessionId, cwd: cwd!, ...(permissionMode && { permissionMode }) });
-      const profile = await conversationClaudeProfile(syncServiceRef, conversationId);
-      const { binaryArgs } = buildLaunchArgs({
-        agentType: "claude",
-        modelAlias: profile ? claudeProfileModelArgs(transcript?.path, profile.model)[1] : undefined,
-        configuredArgs: getConfiguredAgentArgs("claude", config),
-        permFlags: claudePermissionFlagsFor(permissionMode, config),
-        defaultFlags: getDefaultParamFlags("claude", config),
-        assignedClaudeSessionId: sessionId,
-        hasCodexPermissionMode: false,
-      });
-      const pin = await sdkStartAccount(syncServiceRef, conversationId);
-      await startClaudeSdkSession({
-        conversationId,
-        sessionId,
-        cwd: cwd!,
-        binary,
-        binaryArgs: sanitizeBinaryArgs(binaryArgs),
-        stableEnvVars: /^[a-z0-9]+$/i.test(conversationId) ? { [STABLE_ENV_CONVERSATION_ID]: conversationId } : {},
-        launchToken: launchTokenLedger().issue(`cc-claude-${conversationId.slice(-12)}`, sessionId),
-        ...pin, claudeProfile: profile ?? undefined,
-        transcriptPath: transcript?.agentType === "claude" ? transcript.path : undefined,
-      });
+      await (await import("./claudeSdk/forkHost.js")).resumeClaudeInSdk(sdkResumeDeps(), { conversationId, sessionId, cwd: cwd!, binary, permissionMode, transcriptPath: transcript?.agentType === "claude" ? transcript.path : undefined });
     },
     startTmux: () => autoResumeSession(sessionId, "", readTitleCache(), cwd, conversationId, agent, { ...USER_RESUME, duringBackendSwitch: true, ...(permissionMode && { permissionMode }) }),
     // A message injected but never echoed goes back to pending, for the backend that runs the session now.
@@ -26088,8 +26082,7 @@ async function autoResumeSession(sessionId: string, content: string, titleCache:
     if (!client) return false;
     sessionId = claudeSdkBackend.sessionFor(sdkConversation) ?? sessionId;
     ensureManagedSessionHeartbeat(sessionId);
-    // Without a message id, the content names the send, so a repeated resume does not send it twice.
-    if (content) await claudeSdkBackend.deliver(sdkConversation, opts?.delivery?.messageId ?? `resume-${createHash("sha1").update(`${sessionId}\n${content}`).digest("hex").slice(0, 16)}`, content);
+    await (await import("./claudeSdk/forkHost.js")).sendToSdkHost(claudeSdkBackend, sdkConversation, sessionId, content, opts?.delivery?.messageId);
     return true;
   }
   if (swapHeld(sessionId)) {
@@ -26114,7 +26107,8 @@ async function autoResumeSession(sessionId: string, content: string, titleCache:
         if (result !== null) {
           if (result && content) {
             const tmuxSession = resumeSessionCache.get(resumedAs(sessionId, conversationId));
-            if (tmuxSession) await injectViaTmux(tmuxSession + ":0.0", content, agentTypeHint, { delivery: opts?.delivery });
+            if (conversationId && claudeSdkBackend?.owns(conversationId)) await (await import("./claudeSdk/forkHost.js")).sendToSdkHost(claudeSdkBackend, conversationId, sessionId, content, opts?.delivery?.messageId);
+            else if (tmuxSession) await injectViaTmux(tmuxSession + ":0.0", content, agentTypeHint, { delivery: opts?.delivery });
           }
           return result;
         }
@@ -26279,7 +26273,7 @@ function serializeSessionStatus(sessionId: string, write: () => Promise<boolean>
 export const executeRemoteCommandForTests = executeRemoteCommand;
 export const ensureReparentedCheckoutForTests = ensureReparentedCheckout;
 export const hibernationConcurrencyForTests = {
-  sendAgentStatus, serializeSessionStatus, sessionStatusQueues, sessionStatusWrites,
+  sendAgentStatus, executeCommandBatch, serializeSessionStatus, sessionStatusQueues, sessionStatusWrites,
   pendingHibernationStamps, hibernationStampWrites, hibernationStampCleared,
   pendingOpenTaskReports, resumeInFlight, resumeInFlightStarted, autoResumeSession, heartbeatHealthCheck, accountLifecycleGate,
   hibernationInFlight, hibernationEvidenceJobs, abandonedEvidenceJobs, subagentActivityByParent, tmuxTargetLocks,
@@ -26427,7 +26421,7 @@ export async function buildClaudeResumeCommand(a: {
   sessionId: string; cwd: string; jsonlPath: string; jsonlContent: string; config: Config | null; conversationId?: string; permissionMode?: string;
   /** Run on the machine's keychain login whatever the session is pinned to: no account prefix. For a launch whose shell cannot read the stores a pin points at (a herdr tab cannot read the fleet store's keychain item). */
   keychain?: boolean;
-}): Promise<{ resumeId: string; resumeCmd: string; resumeAccountPrefix: string; resumeAccount: string | undefined; displacedAccount?: string }> {
+}): Promise<{ resumeId: string; resumeCmd: string; resumeAccountPrefix: string; resumeAccount: string | undefined; displacedAccount?: string; resumeJsonlPath: string; resumeMode: string | undefined }> {
   const { sessionId, cwd, jsonlPath, jsonlContent, config, conversationId } = a;
   let resumeId = sessionId;
   let resumeJsonlPath = jsonlPath;
@@ -26462,11 +26456,11 @@ export async function buildClaudeResumeCommand(a: {
   // findSessionFile() searches every project dir, so its copy can sit under another folder (a worktree, another machine's path).
   resumeJsonlPath = placeTranscriptForResume(resumeId, cwd, profile?.projectsDir) ?? resumeJsonlPath;
   // A mode reported by the backend the session leaves wins over the last one on record.
-  const jsonlMode = a.permissionMode ? undefined : await lastPermissionMode(resumeJsonlPath, conversationId, syncServiceRef);
-  const jsonlBypass = jsonlMode === "bypassPermissions";
+  const resumeMode = a.permissionMode ?? await lastPermissionMode(resumeJsonlPath, conversationId, syncServiceRef);
+  const jsonlBypass = !a.permissionMode && resumeMode === "bypassPermissions";
   const extraFlags = combineClaudeResumeFlags(
     getAgentArgs(config, "claude"),
-    claudePermissionFlagsFor(a.permissionMode ?? (jsonlBypass ? undefined : jsonlMode), config),
+    claudePermissionFlagsFor(jsonlBypass ? undefined : resumeMode, config),
     jsonlBypass,
   );
   // Override the recorded model with its short alias so the resume never lands
@@ -26502,9 +26496,9 @@ export async function buildClaudeResumeCommand(a: {
   if (a.keychain) {
     // The active profile already runs on the keychain, so only another account is displaced.
     const displacedAccount = !profile && resumeAccount !== undefined && resumeAccount !== activeProfileName() ? resumeAccount : undefined;
-    return { resumeId, resumeCmd, resumeAccountPrefix: profile?.prefix ?? ACCOUNT_LAUNCH_UNSET, resumeAccount: undefined, displacedAccount };
+    return { resumeId, resumeCmd, resumeAccountPrefix: profile?.prefix ?? ACCOUNT_LAUNCH_UNSET, resumeAccount: undefined, displacedAccount, resumeJsonlPath, resumeMode };
   }
-  return { resumeId, resumeCmd, resumeAccountPrefix, resumeAccount };
+  return { resumeId, resumeCmd, resumeAccountPrefix, resumeAccount, resumeJsonlPath, resumeMode };
 }
 
 /**
@@ -26794,6 +26788,7 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
 
   let cwd: string;
   let resumeCmd: string;
+  const settled = { jsonl: jsonlPath, mode: opts?.permissionMode }; // what the claude resume runs on: the transcript after the UUID copy and the relocation, and the mode the session was in
   const shortId = resumeShortId(sessionId);
   const title = titleCache[sessionId] || (jsonlContent ? extractSummaryTitle(jsonlContent) : "");
   const slug = title ? slugify(title) : "";
@@ -26884,7 +26879,7 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
     resumeCmd = nonClaudeResumeCmd;
   } else {
     // From here on the session is the one claude runs: a forked session's UUID copy.
-    ({ resumeId: sessionId, resumeCmd, resumeAccountPrefix, resumeAccount } = await buildClaudeResumeCommand({ sessionId, cwd, jsonlPath, jsonlContent, config, conversationId, permissionMode: opts?.permissionMode }));
+    ({ resumeId: sessionId, resumeCmd, resumeAccountPrefix, resumeAccount, resumeJsonlPath: settled.jsonl, resumeMode: settled.mode } = await buildClaudeResumeCommand({ sessionId, cwd, jsonlPath, jsonlContent, config, conversationId, permissionMode: opts?.permissionMode }));
   }
 
   if (agentType === "codex") await (await import("./codexProfileLaunch.js")).refuseCodexProfilePane(syncServiceRef, conversationId, recordedCodexProfile(conversationId), opts?.codexProfile); // a pane would run on the machine's login
@@ -26920,6 +26915,11 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
   }
   if (await reuseLiveSession(live, agentType)) return true;
   if (refuseSecondCopy(live)) return false;
+  // A fork of an SDK session opens in a host. This resume is its one start: the live pane was looked for, the transcript is rebuilt, the folder settled.
+  const forkHost = agentType === "claude" && conversationId && claudeSdkBackend && !opts?.duringBackendSwitch ? await import("./claudeSdk/forkHost.js") : null;
+  const forked = forkHost ? await forkHost.startForkInSdk({ ...sdkResumeDeps(), duringTransfer: forkHost.forkGuard(opts) }, { conversationId: conversationId!, sessionId, cwd, content, messageId: opts?.delivery?.messageId, transcriptPath: settled.jsonl, permissionMode: settled.mode }) : "tmux";
+  if (forked === "pane" && await reuseLiveSession(await resolveLiveTmuxTarget(conversationId, sessionId, agentType, tmuxSession), agentType)) return true;
+  if (forked !== "tmux" && forked !== "pane") return forked === "stopped" ? standDown() : true;
   if (agentType === "grok") {
     const missing = missingPaneAgent(agentType);
     if (missing) {

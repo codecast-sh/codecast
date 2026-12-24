@@ -686,7 +686,7 @@ describe("resuming", () => {
     fs.utimesSync(stale, new Date(0), new Date(0));
     const file = write(path.join(profileDir, "projects"), [{ type: "user", cwd, text: "live" }]);
     setSyncServiceForTests(server({ claude_profile: "claude-go" }) as never);
-    await resume(stale);
+    expect((await resume(stale)).resumeJsonlPath).toBe(file);
     expect(fs.readFileSync(file, "utf8")).toContain("live");
   });
 
@@ -779,7 +779,7 @@ describe("every daemon launch site goes through the profile", () => {
     const fn = functionBlock(source, "switchConversationBackend").text;
     expect(fn.indexOf("claudeProfileProblem(syncServiceRef, conversationId)")).toBeGreaterThan(0);
     expect(fn.indexOf("claudeProfileProblem(syncServiceRef, conversationId)")).toBeLessThan(fn.indexOf("await switchClaudeBackend("));
-    expect(fn).toContain("claudeProfile: profile ?? undefined,");
+    expect(fn).toContain("resumeClaudeInSdk("); // it hands the profile to the start (claudeSdk/forkHost.test.ts)
   });
 
   test("blank launches and every transcript the daemon writes use it", () => {
