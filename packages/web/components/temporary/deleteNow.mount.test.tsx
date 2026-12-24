@@ -27,7 +27,9 @@ const { TemporaryPill } = await import("./TemporaryPill");
 const { useRecentlyExpired, useTemporaryComposerWords, useTemporaryMark } = await import("../../hooks/useTemporarySessions");
 const { createRoot } = await import("react-dom/client");
 
-afterAll(() => { closeDomWindow(dom); restoreGlobals(); });
+// The focus code of a closed menu or dialog hands focus back from a timer, after the unmount: the window must still be there when it
+// fires, or the file ends with unhandled errors (exit 1 when it runs alone).
+afterAll(async () => { await new Promise((r) => setTimeout(r, 50)); closeDomWindow(dom); restoreGlobals(); });
 
 const ID = "k17temporaryconversationid000000";
 const st = () => useInboxStore.getState();
@@ -67,7 +69,7 @@ async function mount(el: any) {
   document.body.appendChild(container);
   const root = createRoot(container);
   await act(async () => root.render(el));
-  return { q: (sel: string) => container.querySelector(sel) as HTMLElement | null, unmount: async () => { await act(async () => root.unmount()); container.remove(); } };
+  return { q: (sel: string) => container.querySelector(sel) as HTMLElement | null, unmount: async () => { await act(async () => { root.unmount(); await new Promise((r) => setTimeout(r, 20)); }); container.remove(); } };
 }
 /** The pill's menu, Delete now, and the dialog it opens. */
 async function openDialog(m: Awaited<ReturnType<typeof mount>>) {
