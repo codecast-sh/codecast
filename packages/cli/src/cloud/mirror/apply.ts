@@ -31,8 +31,14 @@ export interface StampFile {
   kind?: MirrorKind;
   /** Unresolved host edits keep the stamp incomplete. */
   host_edited?: true;
-  /** sha256 of the host's own work found where this file goes, in a checkout that is no registered project. The mirror has written nothing here. */
-  left?: string;
+  /**
+   * The host's own work, found where this file goes in a checkout that is no
+   * registered project, and the laptop's version it was kept from, as sha256s.
+   * Nothing was delivered, so `sha` and `written` are empty: the laptop's memory
+   * pull reads an `sha` equal to its own file as "unchanged here since the last
+   * push" and takes the host's copy over it.
+   */
+  left?: { work: string; offered: string };
   source?: string;
   removed?: true;
   /** Its project's folder is gone from the laptop: carried forward as it was, neither checked nor pruned (heldProjects.ts). */
@@ -527,7 +533,7 @@ export function verifyMirrorStamp(home: string): MirrorStamp | null {
       const hash = info.kind === "claude-mcp" && info.mcp_fields
         ? claudeMcpWritten(fs.readFileSync(path.join(home, dest)), info)
         : hashIfRegular(path.join(home, dest));
-      if (info.left) { if (hashIfRegular(path.join(home, dest)) !== info.left) complete = false; continue; }
+      if (info.left) { if (hashIfRegular(path.join(home, dest)) !== info.left.work) complete = false; continue; }
       if (info.host_edited || hash !== info.written || !stampModeMatches(info, fs.statSync(path.join(home, dest)).mode)) complete = false;
     } catch {
       complete = false;
@@ -936,11 +942,13 @@ export async function applyMirrorBundle(bundle: ParsedBundle, opts: ApplyOptions
       // This entry has written nothing here, so what differs is the host's. In
       // a checkout it is only replaced once the host has committed it; asked
       // again on every push and --verify, so committing or discarding settles it.
-      if (!project && !before && current && !current.equals(finalBytes(file, current, home, pinned, undefined, undefined, overrides)) && await checkouts.holdsHostWork(dest, current, mergesFields(file.kind))) {
-        stampFiles[file.path] = { sha: file.sha256, written: file.sha256, mode: file.mode, kind: file.kind, host_edited: true, left: sha256(current) };
+      // A version the laptop has already taken in (a memory) is not lost by it.
+      const takenIn = !!current && !!bundle.header.reconciled?.some((r) => r.path === file.path && r.sha === sha256(current));
+      if (!project && !before && current && !takenIn && !current.equals(finalBytes(file, current, home, pinned, undefined, undefined, overrides)) && await checkouts.holdsHostWork(dest, current, mergesFields(file.kind))) {
+        stampFiles[file.path] = { sha: "", written: "", mode: file.mode, kind: file.kind, host_edited: true, left: { work: sha256(current), offered: file.sha256 } };
         // Through a link (AGENTS.md to CLAUDE.md) it can be what the mirror wrote for the file itself: that stands, and is nobody's work to report.
         const ours = [stampFiles, prev?.files ?? {}].some((entries) => Object.entries(entries).some(([rel, e]) => (e.alias ?? rel) === dest && !e.left && !e.removed && e.written === sha256(current)));
-        if (!ours && left?.sha !== file.sha256) { result.host_edited.push(file.path); (result.left ??= []).push(file.path); }
+        if (!ours && left?.left?.offered !== file.sha256) { result.host_edited.push(file.path); (result.left ??= []).push(file.path); }
         continue;
       }
       let cleanTracked = false;
@@ -958,9 +966,7 @@ export async function applyMirrorBundle(bundle: ParsedBundle, opts: ApplyOptions
         continue;
       }
       if (before && current && VERBATIM_KINDS.includes(file.kind)) {
-        const hostSha = sha256(current);
-        const takenIn = bundle.header.reconciled?.some((r) => r.path === file.path && r.sha === hostSha);
-        if (!takenIn && hostSha !== before.written && !current.equals(finalBytes(file, current, home, pinned, before, undefined, overrides))) {
+        if (!takenIn && sha256(current) !== before.written && !current.equals(finalBytes(file, current, home, pinned, before, undefined, overrides))) {
           result.host_edited.push(file.path);
           stampFiles[file.path] = { sha: before.sha, written: before.written, mode: before.mode, kind: file.kind, host_edited: true };
           continue;

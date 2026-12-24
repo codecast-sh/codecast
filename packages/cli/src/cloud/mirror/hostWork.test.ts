@@ -1,11 +1,14 @@
 /** A file the laptop sends into a checkout that is no registered project never replaces work the host has not committed (ct-117902). */
 import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { MIRROR_STAMP_REL, mirrorVerifyAnswer, readStamp, verifyMirrorStamp } from "./apply";
 import { apply, home, read, useHostHome, write } from "./apply.testkit";
 import { buildMirrorBundle, parseMirrorBundle, type BundleInput } from "./bundle";
+import { claudeProjectDirName } from "../../projectPathResolver";
+import { pullHostMemory } from "./memoryBack";
 import { mirrorHomeToHost, type LocalMirrorStamps, type MirrorDeps } from "./push";
 
 useHostHome();
@@ -107,6 +110,58 @@ test("the real push brings the laptop's version after a commit, and skips the ho
   expect(read(A)).toBe("laptop\n");
   expect((await push()).skipped).toBe("in step");
 });
+
+// A memory file is written on both sides, so the push reads the host's first and
+// the laptop's next version already holds it. ct-117902's second review: the kept
+// entry read as delivered, and the pull after it put the host's old text over the
+// laptop's newer one.
+for (const layout of ["~/.claude is a repository that does not track them", "the home is a repository that does"]) for (const race of [false, true]) {
+  test(`the laptop's newer memory survives the pushes after a first one that met the host's own: ${layout}${race ? ", edited between the pull and the push" : ""}`, async () => {
+    const laptop = path.join(home, "../laptop-" + path.basename(home));
+    try {
+      const project = { host: "u@h", sourceRoot: `${laptop}/src/app`, targetRoot: at(REPO), hostId: "h" };
+      const mem = (root: string) => `.claude/projects/${claudeProjectDirName(root)}/memory`;
+      const mine = (name: string) => path.join(laptop, mem(project.sourceRoot), name), theirs = (name: string) => `${mem(project.targetRoot)}/${name}`;
+      const names = ["m.md", "MEMORY.md"];
+      const tracked = layout.startsWith("the home");
+      write(theirs("m.md"), "committed\n"); write(theirs("MEMORY.md"), "- [M](m.md)\n");
+      write(".claude/README.md", "x\n");
+      const root = tracked ? home : at(".claude");
+      git(home, "init", "-q", root); git(root, "add", ...(tracked ? names.map(theirs) : ["README.md"])); git(root, "commit", "-qm", "initial");
+      write(theirs("m.md"), "host older note\n"); write(theirs("h.md"), "host\n"); write(theirs("MEMORY.md"), "- [M](m.md)\n- [Host](h.md)\n");
+      fs.utimesSync(at(theirs("m.md")), 1_000_000_000, 1_000_000_000);
+      fs.mkdirSync(path.dirname(mine("x")), { recursive: true });
+      fs.writeFileSync(mine("m.md"), "laptop newer note\n"); fs.writeFileSync(mine("lap.md"), "lap\n"); fs.writeFileSync(mine("MEMORY.md"), "- [M](m.md)\n- [Laptop](lap.md)\n");
+      let stamps: LocalMirrorStamps = {}, sends = 0;
+      const deps: Partial<MirrorDeps> = {
+        readConfig: () => ({ user_id: "u1" }) as never, readProjects: () => [project], log: () => {},
+        readLocalStamps: () => structuredClone(stamps), writeLocalStamps: (next) => { stamps = next; },
+        readStamp: () => mirrorVerifyAnswer(home),
+        pullMemory: (_host, projects, stamp) => pullHostMemory({ laptopHome: laptop, hostHome: home, projects, stamp, read: async (dirs, want) => dirs.flatMap((dir) => fs.readdirSync(at(dir)).map((name) => {
+          const rel = `${dir}/${name}`, content = read(rel);
+          return { rel, sha: createHash("sha256").update(content).digest("hex"), mtime: fs.statSync(at(rel)).mtimeMs / 1000, ...(want.includes(rel) ? { content } : {}) };
+        })) }),
+        build: async (opts) => {
+          const files = fs.readdirSync(path.dirname(mine("x"))).map((name) => file(theirs(name), fs.readFileSync(mine(name), "utf8")));
+          return buildMirrorBundle(files, { source: { device_id: "laptop-1", user_id: "u1", home: laptop, platform: "darwin", cast_version: "1" }, target_home: home, managed_roots: [".claude"], project_roots: [], reconciled: opts.reconciled });
+        },
+        push: async (_host, bytes) => {
+          if (race && !sends++) { write(theirs("m.md"), "host older note, more\n"); fs.utimesSync(at(theirs("m.md")), 1_000_000_001, 1_000_000_001); write(theirs("MEMORY.md"), "- [M](m.md), more\n- [Host](h.md)\n"); }
+          const result = await apply(await parseMirrorBundle(bytes)); return { pushed: true, hash: result.hash, result };
+        },
+      };
+      const push = () => mirrorHomeToHost({ id: "h", host: "h", user: "u", home } as never, { deps });
+      for (let i = 0; i < 4; i++) {
+        await push();
+        expect(fs.readFileSync(mine("m.md"), "utf8")).toBe("laptop newer note\n");
+        expect(fs.readFileSync(mine("MEMORY.md"), "utf8")).toBe("- [M](m.md)\n- [Laptop](lap.md)\n- [Host](h.md)\n");
+      }
+      expect((await push()).skipped).toBe("in step");
+      expect(names.map((name) => read(theirs(name)))).toEqual(names.map((name) => fs.readFileSync(mine(name), "utf8")));
+      expect(fs.readFileSync(mine("h.md"), "utf8")).toBe("host\n");
+    } finally { fs.rmSync(laptop, { recursive: true, force: true }); }
+  });
+}
 
 test("while git cannot be read, kept work stays kept and the host stays in step", async () => {
   checkout(REPO, { "a.ts": "committed\n" });
