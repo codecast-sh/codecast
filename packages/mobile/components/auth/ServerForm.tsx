@@ -10,6 +10,7 @@ import { ActivityIndicator, TouchableOpacity, View } from 'react-native';
 import { Text, TextInput } from '@/components/Themed';
 import { useTheme } from '@/constants/Theme';
 import { CONVEX_URL } from '@/lib/convex';
+import { DEFAULT_CONVEX_URL } from '@/lib/serverConfig';
 import { normalizeServerUrl, sameServer, type ServerProbe } from '@/lib/serverUrl';
 import { addRefusal, checkServer, switchServer } from '@/lib/serverSwitch';
 import { type AccessHeader, headersForAdd, headersFromRows, sameAccessHeaders, validateAccessHeaders } from '@/lib/accessHeaders';
@@ -39,6 +40,13 @@ export function ServerForm({ start, onClose }: { start: ServerFormStart; onClose
   const [error, setError] = useState<string | null>(null);
   const [checked, setChecked] = useState<Checked | null>(null);
   const [cert, setCert] = useState<CertDraft>(start.cert ?? EMPTY_CERT_DRAFT);
+  // The passphrase prompt of the certificate row is open: Check waits for it, or
+  // the form would be replaced by the Connect card and drop the picked file.
+  const [certPrompt, setCertPrompt] = useState(false);
+  // The build's own server never has a certificate: the row is not offered for it,
+  // and a check and a Connect for it carry none.
+  const typedTarget = normalizeServerUrl(input);
+  const ownServer = typedTarget.ok && sameServer(typedTarget.url, DEFAULT_CONVEX_URL);
 
   // An identity opened for this form but not connected with leaves memory when the form does.
   const heldHandle = useRef<string | null>(null);
@@ -49,6 +57,7 @@ export function ServerForm({ start, onClose }: { start: ServerFormStart; onClose
   }, []);
 
   const check = async () => {
+    if (certPrompt) return;
     const target = normalizeServerUrl(input);
     const keepSaved = !!start.savedFor && target.ok && sameServer(target.url, start.savedFor);
     const typed = validateAccessHeaders(headersFromRows(rows, keepSaved));
@@ -57,7 +66,7 @@ export function ServerForm({ start, onClose }: { start: ServerFormStart; onClose
     const headers = { headers: start.savedFor || !target.ok ? typed.headers : headersForAdd(typed.headers, storedAccessHeaders(target.url)) };
     // The saved certificate and its removal belong to the server the form was opened for.
     const sameAsSaved = !!start.savedFor && target.ok && sameServer(target.url, start.savedFor);
-    const effective = effectiveDraft(cert, sameAsSaved, target.ok ? storedClientCertState(target.url) : null);
+    const effective = ownServer ? EMPTY_CERT_DRAFT : effectiveDraft(cert, sameAsSaved, target.ok ? storedClientCertState(target.url) : null);
     setChecking(true);
     setError(null);
     const probe = await checkServer(input, headers.headers, checkChoice(effective));
@@ -144,6 +153,8 @@ export function ServerForm({ start, onClose }: { start: ServerFormStart; onClose
           setError(null);
         }}
         disabled={checking}
+        offered={!ownServer}
+        onPrompt={setCertPrompt}
       />
       {error && <Text style={styles.error}>{error}</Text>}
       <View style={styles.actions}>
@@ -152,8 +163,8 @@ export function ServerForm({ start, onClose }: { start: ServerFormStart; onClose
         </TouchableOpacity>
         <TouchableOpacity
           onPress={() => void check()}
-          style={[styles.primary, (checking || !input.trim()) && styles.disabled]}
-          disabled={checking || !input.trim()}
+          style={[styles.primary, (checking || certPrompt || !input.trim()) && styles.disabled]}
+          disabled={checking || certPrompt || !input.trim()}
         >
           {checking ? <ActivityIndicator color="#fff" /> : <Text style={styles.primaryText}>Check</Text>}
         </TouchableOpacity>
