@@ -67,6 +67,10 @@ export function trackerChipLabel(input: { filter: string; scope: string; rows: T
   return `${names}: ${place}`;
 }
 
+/** The rows a person can see: those whose status the list is not holding back. */
+export const rowsOnScreen = <T extends { status: string }>(rows: T[], hidden: readonly string[]): T[] =>
+  (hidden.length ? rows.filter((r) => !hidden.includes(r.status)) : rows);
+
 /** A row's tracker as the Group by option files it. */
 export const trackerGroupKey = (t: TrackerTask): string => trackerOf(t);
 

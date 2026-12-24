@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'bun:test';
 import {
-  scopeAfterPick, scopeChoices, toggleTracker, trackerChipLabel, trackerChoices, trackerGroupKey, trackerGroupOrder,
+  rowsOnScreen, scopeAfterPick, scopeChoices, toggleTracker, trackerChipLabel, trackerChoices, trackerGroupKey, trackerGroupOrder,
 } from './taskTrackerView';
+import { rowTrackerMarks } from '@codecast/web/lib/taskTracker';
 
 const own = { id: 'own' };
 const gh = (repo: string) => ({ id: `gh-${repo}`, external: { provider: 'github', repo } });
@@ -104,5 +105,14 @@ describe('grouping by tracker', () => {
 
   test('lists the groups in the shared provider order, codecast first, unknown last', () => {
     expect(trackerGroupOrder(['zzz', 'kaneo', 'linear', 'github', 'codecast'])).toEqual(['codecast', 'github', 'linear', 'kaneo', 'zzz']);
+  });
+});
+
+describe('rows held back', () => {
+  test('a completed row nobody sees does not make the list a mixed one', () => {
+    const rows = [{ ...own, status: 'open' }, { ...gh('acme/api'), status: 'done' }];
+    const marks = (hidden: string[]) => rowTrackerMarks(rowsOnScreen(rows, hidden), { grouped: false, picked: 0 });
+    expect(marks(['done', 'dropped'])).toBeUndefined();
+    expect(marks([])).toBe(true);
   });
 });

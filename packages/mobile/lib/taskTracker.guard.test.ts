@@ -18,7 +18,8 @@ describe('the Tasks screen', () => {
   });
 
   test("counts a tracker over the rows the other filters leave, and lets a row's mark follow the rows shown", () => {
-    expect(screen).toMatch(/useTrackerMenu\(\{\s*rows: tasksList, counted: beforeTracker, shown: filteredTasks,/);
+    expect(screen).toMatch(/useTrackerMenu\(\{\s*rows: tasksList, counted: beforeTracker, shown: shownTasks,/);
+    expect(screen).toContain('rowsOnScreen(filteredTasks, groupBy === "status" && !showDone ? TERMINAL_STATUSES : [])');
   });
 
   test('hands the rows the mark decision, and repaints them when it changes', () => {

@@ -42,7 +42,7 @@ import { RoutineList } from "@/components/hosted/Routines";
 import { TrackerMark } from "@/components/tasks/TrackerMark";
 import { useTrackerMenu } from "@/hooks/useTrackerMenu";
 import { tasksForTracker } from "@codecast/web/lib/taskTracker";
-import { trackerGroupKey, trackerGroupOrder, trackerName } from "@/lib/taskTrackerView";
+import { rowsOnScreen, trackerGroupKey, trackerGroupOrder, trackerName } from "@/lib/taskTrackerView";
 
 const ICON_EMOJI: Record<string, string> = {
   rocket: "🚀", flame: "🔥", zap: "⚡", star: "⭐", diamond: "💎", crown: "👑",
@@ -330,8 +330,10 @@ export default function TasksScreen() {
     return list;
   }, [tasksList, searchQuery, applySourceFilter, statusFilter, priorityFilter, assigneeFilter]);
   const filteredTasks = useMemo(() => tasksForTracker(beforeTracker, trackerPick.filter, trackerPick.scope), [beforeTracker, trackerPick]);
+  // Completed rows wait behind their own toggle in the status list: hidden ones do not make it a mixed list.
+  const shownTasks = useMemo(() => rowsOnScreen(filteredTasks, groupBy === "status" && !showDone ? TERMINAL_STATUSES : []), [filteredTasks, groupBy, showDone]);
   const tracker = useTrackerMenu({
-    rows: tasksList, counted: beforeTracker, shown: filteredTasks, pick: trackerPick, setPick: setTrackerPick, grouped: groupBy === "tracker",
+    rows: tasksList, counted: beforeTracker, shown: shownTasks, pick: trackerPick, setPick: setTrackerPick, grouped: groupBy === "tracker",
   });
 
   // Sort, then nest: buildTaskTree reorders so each subtask follows its parent
