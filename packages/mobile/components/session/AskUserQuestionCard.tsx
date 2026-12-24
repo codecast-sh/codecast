@@ -76,7 +76,7 @@ function AskUserQuestionCard({ tool, result, conversationId, parsedInput, deadli
   };
 
   const handlePick = (i: number, j: number) => {
-    const next = tapPollOption(questions, selections, i, j);
+    const next = tapPollOption(questions, selections, i, j, tool.id);
     if (next.send) send(next.sels, next.send);
     else setSelections(next.sels);
   };
@@ -184,7 +184,7 @@ function AskUserQuestionCard({ tool, result, conversationId, parsedInput, deadli
       })}
       {needsSubmit && isInteractive && (
         <Pressable
-          onPress={() => send(selections, buildPollPayload(questions, selections))}
+          onPress={() => send(selections, buildPollPayload(questions, selections, tool.id))}
           disabled={!allAnswered}
           style={[styles.auqSubmit, !allAnswered && styles.auqSubmitDisabled]}
         >
