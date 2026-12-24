@@ -27,7 +27,7 @@ export const NO_MEMORY_TARGET_REFUSAL =
 export const NO_MEMORY_WRITE_REFUSAL =
   "This session was started without memory, so it cannot add to the project's memory or record decisions. Decisions it asks the person to answer still work.";
 
-/** How a listing leaves the sessions without memory out for an ordinary agent: `HANDLER` (the function behind the route takes `agent_read`, which the gate sets, and applies `leavesNoMemory` to the row it already holds), or the reason the route holds no such rows. */
+/** How a listing leaves the sessions without memory out for an ordinary agent: `HANDLER` (the function behind the route takes `agent_read`, which the gate sets, and applies `leavesNoMemory` to the row it already holds), or the reason the route holds no such rows, or a limit the docs page names. */
 export const HANDLER = "handler";
 
 /** Which sessions a gated read names. */
@@ -61,7 +61,7 @@ export const MEMORY_ROUTES: Record<string, RouteRule> = {
   "/cli/org/sessions-under": L(HANDLER),
   "/cli/org/scope-feed": L(HANDLER),
   "/cli/org/scope-summary": L(HANDLER),
-  "/cli/org/analysis-inputs": L(HANDLER),
+  "/cli/org/analysis-inputs": L("it does not yet: another agent's answer still counts and lists them (docs/architecture/no-memory.md names it as a limit)"),
   "/cli/reviews/transcript": L("a review keeps its own transcript, and holds no conversation row"),
   "/cli/moments/ls": L("a moment is an event another product posted, and holds no conversation row"),
   "/cli/moments/show": L("a moment is an event another product posted, and holds no conversation row"),

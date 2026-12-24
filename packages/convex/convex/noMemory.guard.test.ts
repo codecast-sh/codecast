@@ -81,6 +81,20 @@ describe("every gated route is behind the gate", () => {
   });
 });
 
+describe("an ordinary agent is still answered", () => {
+  afterAll(finishBackends);
+  test("every route the gate adds `agent_read` for has a function that accepts it", async () => {
+    const w = await seed();
+    await w.conv({ session_id: "sess-other" });
+    const refused: string[] = [];
+    for (const path of Object.keys(MEMORY_ROUTES).filter((p) => takesAgentRead(MEMORY_ROUTES[p]))) {
+      const res = await w.t.fetch(path, { method: "POST", headers: { "Content-Type": "application/json", [CALLER_SESSION_HEADER]: "sess-other" }, body: JSON.stringify({ api_token: ANA_TOKEN }) }).catch((e: unknown) => new Response(String(e)));
+      if (/agent_read/.test(await res.text())) refused.push(path);
+    }
+    expect(refused).toEqual([]);
+  });
+});
+
 describe("the rule for staying out of memory has a list of users", () => {
   // Each file here asks leavesNoMemory, inheritNoMemory or withoutNoMemorySources for a reason named beside it; a new user adds its line.
   const USERS: Record<string, string> = {

@@ -132,7 +132,7 @@ import { resolveWaitingOn, writeWaitingOn } from "./lib/waitingOn";
 import { dormantRailActivities, tallyInboxRows } from "./lib/sessionsTally";
 import { scheduleSessionWaiters } from "./lib/workerSettleTrigger";
 import { linkedPullRequestNumbers } from "./lib/prSessions";
-import { resolveSearchSelf, searchParentLookup, selfFamilyTest } from "./lib/searchSelf";
+import { leavesNoMemory, noMemoryFor, resolveSearchSelf, searchParentLookup, selfFamilyTest } from "./lib/searchSelf";
 import { patchConversationVisibility } from "./lib/conversationVisibility";
 import { isStaff } from "./lib/staff";
 import { batchScanConversations, paginateTeamFeed } from "./feedPagination";
@@ -191,8 +191,6 @@ import { refuseSeatKill, recordStop, stopView, type StoppedBy } from "./lib/seat
 import { stashedAtWithRide } from "./lib/stashRide";
 import { performSetThreadState } from "./lib/threadStateWrite";
 import { CHILD_AUQ_PROBE_BUDGET, LIVE_POOL_HYDRATE_BUDGET, prioritizeLivePoolIds } from "./lib/livePoolBudget";
-import { noMemoryFor } from "./lib/searchSelf";
-import { leavesNoMemory } from "./lib/searchSelf";
 export { generateShareToken, isNonEmptyMessage };
 
 // Single relevance-ranked search-index lookup shared by every message-search

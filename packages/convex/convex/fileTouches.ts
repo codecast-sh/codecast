@@ -3,9 +3,8 @@ import { v } from "convex/values";
 import { verifyApiToken } from "./apiTokens";
 import { cliSessionClassifier } from "./cliSessionClassifier";
 import { resolveConversationRef } from "./conversations";
-import { resolveSearchSelf, selfFamilyTest } from "./lib/searchSelf";
+import { leavesNoMemory, resolveSearchSelf, selfFamilyTest } from "./lib/searchSelf";
 import { Doc, Id } from "./_generated/dataModel";
-import { leavesNoMemory } from "./lib/searchSelf";
 
 export const recordTouch = internalMutation({
   args: {
