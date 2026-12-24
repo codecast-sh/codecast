@@ -36,7 +36,7 @@ export type Note = {
 
 /** The shepherd row of a task that has one on. */
 async function shepherdOf(ctx: Ctx, taskId: Id<"tasks">) {
-  const row = await ctx.db.query("task_shepherds").withIndex("by_task", (q: any) => q.eq("task_id", taskId)).first();
+  const [row] = await ctx.db.query("task_shepherds").withIndex("by_task", (q: any) => q.eq("task_id", taskId)).take(1);
   return row ?? null;
 }
 

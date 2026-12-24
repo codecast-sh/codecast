@@ -33,10 +33,14 @@ export async function shepherdWorld() {
 
 export type ShepherdWorld = Awaited<ReturnType<typeof shepherdWorld>>;
 
-/** A comment on the task, as the stored row. */
+/**
+ * A comment on the task, as the stored row. It is a stored row on purpose: the tests choose its time, its provider
+ * fields and who it was delivered to, and none of the stamps or hooks insertTaskComment adds may run beside it.
+ */
 export async function addComment(w: ShepherdWorld, fields: Record<string, unknown>) {
+  const table = "task_comments";
   return await w.t.run((ctx: any) =>
-    ctx.db.insert("task_comments", { task_id: w.ids.task, author: "someone", text: "an answer", comment_type: "note", created_at: Date.now() + 1, ...fields }));
+    ctx.db.insert(table, { task_id: w.ids.task, author: "someone", text: "an answer", comment_type: "note", created_at: Date.now() + 1, ...fields }));
 }
 
 export const shepherdRow = (w: ShepherdWorld) =>
