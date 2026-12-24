@@ -30,7 +30,7 @@ import { resolveConversationRefRanked } from "./conversationSessionLookup";
 import { cloudHostReportValidator, cloudPlacementProgressValidator, hostReadinessValidator, localMirrorFields } from "./lib/cloudHostValidators";
 import { cloudSeedArg, cloudWorkspaceValidator, findSharedCheckoutOccupant } from "./cloudPlacement";
 import { githubAccessAdvice, githubAccessGap, githubTokenFor } from "@codecast/shared/contracts/githubScopes";
-import { pickPeerBrowserDevice, validatePeerBrowserArgv } from "@codecast/shared/contracts/peerBrowser";
+import { PEER_BROWSER_EXEC_TTL_MS, pickPeerBrowserDevice, validatePeerBrowserArgv } from "@codecast/shared/contracts/peerBrowser";
 import { normalizePeerTailnet } from "@codecast/shared/contracts/peerTransport";
 
 // The park/prepare logic moved to cloudPlacement.ts (a leaf every creator can
@@ -566,14 +566,23 @@ export const requestPeerBrowserLink = mutation({
       .query("devices")
       .withIndex("by_user_id", (q: any) => q.eq("user_id", userId))
       .collect();
+    const requesterShared = !!requester.team_host;
     const picked = pickPeerBrowserDevice(devices as any, now, {
       onlineWindowMs: DEVICE_ONLINE_MS,
       excludeDeviceId: args.device_id,
+      requesterIsSharedHost: requesterShared,
       selector: args.selector,
       requesterTailnet: requester.tailnet ?? undefined,
       requireDirect: true,
     });
-    if (!picked.ok) return { ok: false as const, reason: picked.reason, ...(picked.offlineMatch ? { offline_match: picked.offlineMatch } : {}) };
+    if (!picked.ok) {
+      return {
+        ok: false as const,
+        reason: picked.reason,
+        ...(picked.offlineMatch ? { offline_match: picked.offlineMatch } : {}),
+        ...(picked.needsApproval ? { needs_approval: picked.needsApproval } : {}),
+      };
+    }
     if (!picked.sameTailnet) {
       return {
         ok: false as const,
@@ -588,6 +597,7 @@ export const requestPeerBrowserLink = mutation({
       command: "peer_browser_link" as const,
       args: JSON.stringify({
         requester_device_id: args.device_id,
+        requester_shared: requesterShared,
         token_hash: args.token_hash,
         tailnet,
         ...(conversationId ? { conversation_id: conversationId } : {}),
@@ -603,7 +613,7 @@ export const requestPeerBrowserLink = mutation({
  * Ask one of the caller's online desktops (with a live Chrome extension) to
  * run a strictly validated page-driving `cast browser` verb in its real Chrome
  * when neither an SSH laptop link nor a direct Tailscale link connects them
- * (e.g. a shared team Linux box reaching the member's Mac mini).
+ * (e.g. an opted-in shared team Linux box reaching the member's Mac mini).
  */
 export const requestPeerBrowserExec = mutation({
   args: {
@@ -643,27 +653,62 @@ export const requestPeerBrowserExec = mutation({
       .query("devices")
       .withIndex("by_user_id", (q: any) => q.eq("user_id", userId))
       .collect();
+    const requesterShared = !!requester.team_host;
     const picked = pickPeerBrowserDevice(devices as any, now, {
       onlineWindowMs: DEVICE_ONLINE_MS,
       excludeDeviceId: args.device_id,
+      requesterIsSharedHost: requesterShared,
       selector: args.selector,
       requesterTailnet: requester.tailnet ?? undefined,
     });
-    if (!picked.ok) return { ok: false as const, reason: picked.reason, ...(picked.offlineMatch ? { offline_match: picked.offlineMatch } : {}) };
+    if (!picked.ok) {
+      return {
+        ok: false as const,
+        reason: picked.reason,
+        ...(picked.offlineMatch ? { offline_match: picked.offlineMatch } : {}),
+        ...(picked.needsApproval ? { needs_approval: picked.needsApproval } : {}),
+      };
+    }
     const sessionKey = typeof args.session_key === "string" && /^[A-Za-z0-9:_-]{1,128}$/.test(args.session_key) ? args.session_key : undefined;
+    const expiresAt = now + PEER_BROWSER_EXEC_TTL_MS;
     const commandId = await ctx.db.insert("daemon_commands", {
       user_id: userId,
       command: "peer_browser_exec" as const,
       args: JSON.stringify({
         requester_device_id: args.device_id,
+        requester_shared: requesterShared,
         argv: args.argv,
+        expires_at: expiresAt,
         ...(conversationId ? { conversation_id: conversationId } : {}),
         ...(sessionKey ? { session_key: sessionKey } : {}),
       }),
       created_at: now,
       target_device_id: picked.device.device_id,
     });
-    return { ok: true as const, command_id: commandId, device_id: picked.device.device_id, label: picked.device.label };
+    return { ok: true as const, command_id: commandId, device_id: picked.device.device_id, label: picked.device.label, expires_at: expiresAt };
+  },
+});
+
+/**
+ * Cancel an unexecuted peer_browser_exec row when the requester stops waiting,
+ * so a timed-out command cannot execute late on the desktop.
+ */
+export const cancelPeerBrowserExec = mutation({
+  args: { api_token: v.optional(v.string()), command_id: v.id("daemon_commands") },
+  handler: async (ctx, args) => {
+    const userId = await getAuthenticatedUserId(ctx, args.api_token);
+    if (!userId) throw new Error("Authentication required");
+    const cmd = await ctx.db.get(args.command_id);
+    if (!cmd || cmd.user_id.toString() !== userId.toString() || cmd.command !== "peer_browser_exec") {
+      return { cancelled: false as const };
+    }
+    if (cmd.executed_at !== undefined) return { cancelled: false as const };
+    const claimed = cmd.claimed_device !== undefined;
+    await ctx.db.patch(cmd._id, {
+      executed_at: Date.now(),
+      error: "cancelled_by_requester",
+    });
+    return { cancelled: true as const, already_claimed: claimed };
   },
 });
 

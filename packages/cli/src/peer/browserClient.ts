@@ -3,21 +3,28 @@
  * bridge:
  *
  *   1. `tryPeerBrowserLink`: if this machine is on a running Tailscale tailnet
- *      and the same user has an online desktop on the same Tailscale user with
- *      a connected Chrome extension, opens a direct Tailscale proxy link (raw
- *      token stays local; only sha256 crosses Convex) and caches it under
- *      `~/.codecast/browser/peer-links/<device>.json` (25-minute TTL).
+ *      and the same user has an eligible online desktop on the same Tailscale
+ *      user with a connected Chrome extension, opens a direct Tailscale proxy
+ *      link (raw token stays local; only sha256 crosses Convex) and caches it
+ *      under `~/.codecast/browser/peer-links/<device>.json` (25-minute TTL).
  *   2. `tryPeerBrowserExec`: when neither SSH nor same-user Tailscale connects
- *      the two machines (e.g. a shared team Linux box like Union AWS 128GB),
- *      runs the validated `cast browser` verb on the user's online Mac/laptop
- *      via `peer_browser_exec` and streams back stdout/stderr/exit code.
+ *      the two machines, runs the strictly validated `cast browser` verb on the
+ *      user's eligible online Mac/laptop via `peer_browser_exec`, materializes
+ *      any returned screenshots locally, and returns stdout/stderr/exit code.
+ *
+ * Safety invariants:
+ * - Once `requestPeerBrowserExec` queues a row on the server, a timeout or
+ *   error returns `queued_failed` (and cancels any unclaimed row). The caller
+ *   MUST NOT silently re-run the same verb locally in the host's own Chrome.
+ * - Shared team hosts are refused by default until the person explicitly opts
+ *   that device in on their desktop (`cast browser extension peer allow <id>`).
  */
 
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { browserHome } from "../browser/profile.js";
-import { ownUserId, PEER_LINKS_DIR, type LaptopLink } from "../browser/bridge/laptopLink.js";
+import { ownUserId, PEER_LINKS_DIR, type LaptopLink, type LinkVerdict } from "../browser/bridge/laptopLink.js";
 import { hashHostToken } from "../browser/bridge/hostClients.js";
 import { localTailnetAsync, selfTailnet } from "../cloud/tailnet.js";
 import { verifyOwnerPeer } from "./identity.js";
@@ -25,29 +32,39 @@ import { awaitCommandOutcome } from "../cloud/askLaptop.js";
 import { deviceId } from "../remote/device.js";
 import { defaultConfigDir, readSharedConfig } from "../config/sharedConfig.js";
 import { convexClient } from "../remote/cli.js";
+import { defaultShotPath } from "../browser/shotFile.js";
+import { secureTempFile, TEMP_FILE_MODE } from "../tempFiles.js";
+import { PEER_BROWSER_SAFE_VERBS, validatePeerBrowserArgv } from "@codecast/shared/contracts/peerBrowser";
+import { askToRun, RUN_ON_LAPTOP } from "@codecast/shared/contracts/commandRun";
+import type { RelayedShotImage } from "./browserExec.js";
 
 const PEER_LINK_TTL_MS = 25 * 60 * 1000;
 const PEER_LINK_WAIT_MS = 10_000;
 const PEER_EXEC_WAIT_MS = 130_000;
 const DIRECT_NEG_CACHE_MS = 60 * 1000;
+const NO_DESKTOP_NEG_CACHE_MS = 30 * 1000;
 
 function directNegCachePath(): string {
   return path.join(browserHome(), "peer-direct-unavailable.json");
 }
 
-function isDirectNegCached(selector?: string): boolean {
+function noDesktopNegCachePath(): string {
+  return path.join(browserHome(), "peer-desktop-unavailable.json");
+}
+
+function isNegCached(file: string, ttlMs: number, selector?: string): boolean {
   try {
-    const raw = JSON.parse(fs.readFileSync(directNegCachePath(), "utf-8")) as { at?: number; selector?: string };
-    return typeof raw.at === "number" && Date.now() - raw.at < DIRECT_NEG_CACHE_MS && (raw.selector ?? "") === (selector ?? "");
+    const raw = JSON.parse(fs.readFileSync(file, "utf-8")) as { at?: number; selector?: string };
+    return typeof raw.at === "number" && Date.now() - raw.at < ttlMs && (raw.selector ?? "") === (selector ?? "");
   } catch {
     return false;
   }
 }
 
-function recordDirectNegCache(selector?: string): void {
+function recordNegCache(file: string, selector?: string, extra: Record<string, unknown> = {}): void {
   try {
     fs.mkdirSync(browserHome(), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(directNegCachePath(), JSON.stringify({ at: Date.now(), selector: selector ?? "" }), { mode: 0o600 });
+    fs.writeFileSync(file, JSON.stringify({ at: Date.now(), selector: selector ?? "", ...extra }), { mode: 0o600 });
   } catch { /* advisory */ }
 }
 
@@ -69,22 +86,61 @@ export function writePeerLinkFile(link: LaptopLink, home = browserHome()): void 
   fs.renameSync(tmp, file);
 }
 
+/**
+ * Write screenshots returned by `peer_browser_exec` into this machine's own
+ * 0700 shots scratch dir and rewrite their Mac paths in `stdout` so both the
+ * agent and `inlineImage.ts` resolve real local files.
+ */
+export function materializeRelayedImages(
+  stdout: string,
+  images: readonly RelayedShotImage[] | undefined,
+  nextPath: (ext: "png" | "jpg") => string = defaultShotPath,
+): string {
+  if (!images?.length || !stdout) return stdout;
+  let rewritten = stdout;
+  for (const img of images) {
+    if (!img || typeof img.remotePath !== "string" || typeof img.dataBase64 !== "string") continue;
+    const ext: "png" | "jpg" = img.ext === "jpg" ? "jpg" : "png";
+    try {
+      const bytes = Buffer.from(img.dataBase64, "base64");
+      if (!bytes.length) continue;
+      const localPath = nextPath(ext);
+      fs.mkdirSync(path.dirname(localPath), { recursive: true, mode: 0o700 });
+      fs.writeFileSync(localPath, bytes, { mode: TEMP_FILE_MODE });
+      secureTempFile(localPath);
+      rewritten = rewritten.split(img.remotePath).join(localPath);
+    } catch { /* best-effort */ }
+  }
+  return rewritten;
+}
+
+export interface PeerApprovalPrompt {
+  device_id: string;
+  label: string;
+}
+
 export type PeerLinkAttempt =
   | { mode: "direct"; link: LaptopLink }
   | { mode: "relay"; deviceId?: string; label?: string; reason?: string }
-  | { mode: "none"; reason: string; offlineMatch?: string };
+  | { mode: "none"; reason: string; offlineMatch?: string; needsApproval?: PeerApprovalPrompt };
 
 /**
  * Try to establish a direct Tailscale peer link to one of the user's online
  * desktops. Fast-paths to `{ mode: "relay" }` when this box is not on
- * Tailscale or recently learned that no peer shares its Tailscale user.
+ * Tailscale or recently learned that no peer shares its Tailscale user, and
+ * fast-paths to `{ mode: "none" }` during the 30s no-desktop cache on bare calls.
  */
 export async function tryPeerBrowserLink(opts: {
   selector?: string;
   conversationId?: string;
 } = {}): Promise<PeerLinkAttempt> {
   if (!peerBrowserEnabled()) return { mode: "none", reason: "peer browser relay disabled or not signed in" };
-  if (isDirectNegCached(opts.selector)) return { mode: "relay", reason: "direct tailnet recently unavailable" };
+  if (!opts.selector && isNegCached(noDesktopNegCachePath(), NO_DESKTOP_NEG_CACHE_MS, "")) {
+    return { mode: "none", reason: "no eligible online desktop recently found" };
+  }
+  if (isNegCached(directNegCachePath(), DIRECT_NEG_CACHE_MS, opts.selector)) {
+    return { mode: "relay", reason: "direct tailnet recently unavailable" };
+  }
 
   const status = await localTailnetAsync();
   const self = selfTailnet(status);
@@ -117,10 +173,18 @@ export async function tryPeerBrowserLink(opts: {
 
   if (!asked?.ok) {
     if (asked?.relay_available) {
-      recordDirectNegCache(opts.selector);
+      recordNegCache(directNegCachePath(), opts.selector);
       return { mode: "relay", deviceId: asked.device_id, label: asked.label, reason: asked.reason };
     }
-    return { mode: "none", reason: asked?.reason ?? "no online Mac/laptop has Chrome connected", offlineMatch: asked?.offline_match };
+    if (!opts.selector && !asked?.needs_approval) {
+      recordNegCache(noDesktopNegCachePath(), "");
+    }
+    return {
+      mode: "none",
+      reason: asked?.reason ?? "no online Mac/laptop has Chrome connected",
+      ...(asked?.offline_match ? { offlineMatch: asked.offline_match } : {}),
+      ...(asked?.needs_approval ? { needsApproval: asked.needs_approval } : {}),
+    };
   }
 
   const row = await awaitCommandOutcome(
@@ -130,21 +194,21 @@ export async function tryPeerBrowserLink(opts: {
     { pollMs: 400 },
   );
   if (!row || row.error) {
-    recordDirectNegCache(opts.selector);
+    recordNegCache(directNegCachePath(), opts.selector);
     return { mode: "relay", deviceId: asked.device_id, label: asked.label, reason: row?.error ?? "peer link timed out" };
   }
 
   let parsed: any = {};
   try { parsed = JSON.parse(row.result ?? "{}"); } catch { /* bad json */ }
   if (!parsed.ok) {
-    recordDirectNegCache(opts.selector);
+    recordNegCache(directNegCachePath(), opts.selector);
     return { mode: "relay", deviceId: asked.device_id, label: asked.label, reason: parsed.reason ?? "direct link unavailable" };
   }
 
   // Mutual Tailscale identity verification before presenting the token.
   const check = verifyOwnerPeer(status, { ip: parsed.ip, name: parsed.name });
   if (!check.ok) {
-    recordDirectNegCache(opts.selector);
+    recordNegCache(directNegCachePath(), opts.selector);
     return { mode: "relay", deviceId: asked.device_id, label: asked.label, reason: check.reason };
   }
 
@@ -167,12 +231,16 @@ export async function tryPeerBrowserLink(opts: {
 
 export type PeerExecAttempt =
   | { mode: "executed"; code: number; stdout: string; stderr: string; laptop: string; device: string }
-  | { mode: "none"; reason: string; offlineMatch?: string };
+  | { mode: "queued_failed"; reason: string; mayHaveRun: boolean; laptop: string }
+  | { mode: "not_queued"; reason: string; offlineMatch?: string; needsApproval?: PeerApprovalPrompt };
 
 /**
- * Execute a validated `cast browser` command on one of the user's online
- * desktops over Convex `daemon_commands` (works across NAT and on shared team
- * machines with no SSH and no shared Tailscale).
+ * Execute a validated `cast browser` command on one of the user's eligible
+ * online desktops over Convex `daemon_commands`.
+ *
+ * Once a command row is queued, any timeout or desktop error returns
+ * `queued_failed` (cancelling unclaimed rows on timeout) so the caller NEVER
+ * runs the same action a second time in the host's own Chrome.
  */
 export async function tryPeerBrowserExec(opts: {
   argv: string[];
@@ -180,12 +248,15 @@ export async function tryPeerBrowserExec(opts: {
   conversationId?: string;
   sessionKey?: string;
 }): Promise<PeerExecAttempt> {
-  if (!peerBrowserEnabled()) return { mode: "none", reason: "peer browser relay disabled or not signed in" };
+  if (!peerBrowserEnabled()) return { mode: "not_queued", reason: "peer browser relay disabled or not signed in" };
+  if (!opts.selector && isNegCached(noDesktopNegCachePath(), NO_DESKTOP_NEG_CACHE_MS, "")) {
+    return { mode: "not_queued", reason: "no eligible online desktop recently found" };
+  }
   let client: any, apiToken: string, api: any;
   try {
     ({ client, token: apiToken, api } = await convexClient());
   } catch {
-    return { mode: "none", reason: "could not connect to Codecast server" };
+    return { mode: "not_queued", reason: "could not connect to Codecast server" };
   }
 
   let asked: any;
@@ -200,14 +271,23 @@ export async function tryPeerBrowserExec(opts: {
     });
   } catch (err) {
     const msg = (err as Error).message ?? String(err);
-    if (/Could not find public function/i.test(msg)) return { mode: "none", reason: "server predates peer browser relay" };
-    return { mode: "none", reason: msg };
+    if (/Could not find public function/i.test(msg)) return { mode: "not_queued", reason: "server predates peer browser relay" };
+    return { mode: "not_queued", reason: msg };
   }
 
   if (!asked?.ok) {
-    return { mode: "none", reason: asked?.reason ?? "no online Mac/laptop has Chrome connected", offlineMatch: asked?.offline_match };
+    if (!opts.selector && !asked?.needs_approval) {
+      recordNegCache(noDesktopNegCachePath(), "");
+    }
+    return {
+      mode: "not_queued",
+      reason: asked?.reason ?? "no online Mac/laptop has Chrome connected",
+      ...(asked?.offline_match ? { offlineMatch: asked.offline_match } : {}),
+      ...(asked?.needs_approval ? { needsApproval: asked.needs_approval } : {}),
+    };
   }
 
+  const laptop = asked.label || "desktop";
   const row = await awaitCommandOutcome(
     (id) => client.query(api.cloud.commandOutcome, { api_token: apiToken, command_id: id }),
     asked.command_id,
@@ -215,21 +295,44 @@ export async function tryPeerBrowserExec(opts: {
     { pollMs: 500 },
   );
   if (!row) {
-    return { mode: "none", reason: `${asked.label ?? "desktop"} did not answer in time` };
+    let mayHaveRun = true;
+    try {
+      const cancel = await client.mutation(api.cloud.cancelPeerBrowserExec, {
+        api_token: apiToken,
+        command_id: asked.command_id,
+      });
+      if (cancel?.cancelled && cancel.already_claimed === false) mayHaveRun = false;
+    } catch { /* keep conservative mayHaveRun = true */ }
+    return {
+      mode: "queued_failed",
+      laptop,
+      mayHaveRun,
+      reason: mayHaveRun
+        ? `${laptop} did not answer within ${Math.round(PEER_EXEC_WAIT_MS / 1000)}s; the browser command may have already run in ${laptop}'s Chrome — inspect the tab before retrying`
+        : `${laptop} did not answer within ${Math.round(PEER_EXEC_WAIT_MS / 1000)}s and the queued browser command was cancelled before it ran`,
+    };
   }
   if (row.error) {
-    return { mode: "none", reason: row.error };
+    return { mode: "queued_failed", laptop, mayHaveRun: false, reason: row.error };
   }
   let parsed: any = {};
   try { parsed = JSON.parse(row.result ?? "{}"); } catch { /* bad json */ }
+  const rawStdout = typeof parsed.stdout === "string" ? parsed.stdout : "";
+  const stdout = materializeRelayedImages(rawStdout, Array.isArray(parsed.images) ? parsed.images : undefined);
   return {
     mode: "executed",
     code: typeof parsed.code === "number" ? parsed.code : parsed.ok ? 0 : 1,
-    stdout: typeof parsed.stdout === "string" ? parsed.stdout : "",
+    stdout,
     stderr: typeof parsed.stderr === "string" ? parsed.stderr : "",
-    laptop: parsed.laptop || asked.label || "Mac",
+    laptop: parsed.laptop || laptop,
     device: parsed.device || asked.device_id,
   };
+}
+
+/** One-click approval hint/card when a shared team host has not been opted in on the person's desktop. */
+export function sharedHostPeerApprovalHint(desktopLabel: string, selfDeviceId = deviceId()): string {
+  const cmd = `cast browser extension peer allow ${selfDeviceId}`;
+  return `${desktopLabel} has not opted this shared host in to drive its Chrome. Ask your person with a Yes card: ${askToRun(`Let this shared host (${selfDeviceId.slice(0, 8)}) drive ${desktopLabel}'s Chrome?`, cmd, RUN_ON_LAPTOP)}`;
 }
 
 /**
@@ -251,4 +354,110 @@ export function stripOnFlag(argv: readonly string[]): string[] {
 export function rawBrowserArgv(processArgv: readonly string[] = process.argv): string[] {
   const idx = processArgv.findIndex((a, i) => i >= 2 && (a === "browser" || a === "br"));
   return idx >= 0 ? stripOnFlag(processArgv.slice(idx + 1)) : [];
+}
+
+export type CloudBrowserRouteOutcome =
+  | { action: "continue"; choice: LinkVerdict | null; notice?: string }
+  | { action: "relayed"; code: number; stdout: string; stderr: string; laptop: string }
+  | { action: "error"; message: string };
+
+export interface CloudBrowserRouteDeps {
+  isCloudHost: () => boolean;
+  selectHostBrowser: (note?: (l: string) => void, on?: string) => Promise<LinkVerdict | null>;
+  peerEnabled: () => boolean;
+  tryPeerLink: typeof tryPeerBrowserLink;
+  tryPeerExec: typeof tryPeerBrowserExec;
+  rawArgv: () => string[];
+  selfDeviceId?: () => string;
+}
+
+/**
+ * Decide how a `cast browser` verb executes on a cloud or shared Linux host:
+ *   1. Existing SSH laptop link or cached Tailscale peer link (`selectHostBrowser`).
+ *   2. Direct Tailscale peer link (`tryPeerLink`), then re-select locally.
+ *   3. Relayed peer exec (`tryPeerExec`) for validated page verbs.
+ *   4. Host's own Chrome — ONLY when no remote command was queued AND `--on` was
+ *      not explicitly targeting a laptop.
+ *
+ * Extracted as a pure decision function with injectable deps so `cli.ts`'s
+ * `preAction` routing is directly unit-tested across every branch.
+ */
+export async function resolveCloudBrowserRoute(
+  opts: {
+    verb: string;
+    on: string | undefined;
+    conversationId?: string;
+    sessionKey?: string;
+    noPeerRelay?: boolean;
+  },
+  deps: CloudBrowserRouteDeps,
+): Promise<CloudBrowserRouteOutcome> {
+  let choice: LinkVerdict | null = null;
+  let selectErr: Error | null = null;
+  try {
+    choice = await deps.selectHostBrowser(undefined, opts.on);
+  } catch (err) {
+    selectErr = err as Error;
+  }
+
+  if (deps.isCloudHost() && opts.on !== "host" && choice?.mode !== "laptop" && !opts.noPeerRelay) {
+    const canRelayVerb = PEER_BROWSER_SAFE_VERBS.has(opts.verb);
+    if (canRelayVerb && deps.peerEnabled()) {
+      const linkAttempt = await deps.tryPeerLink({ selector: opts.on, conversationId: opts.conversationId });
+      if (linkAttempt.mode === "direct") {
+        try {
+          choice = await deps.selectHostBrowser(undefined, opts.on);
+          selectErr = null;
+        } catch (err) {
+          selectErr = err as Error;
+        }
+      }
+      if (choice?.mode !== "laptop") {
+        if (linkAttempt.mode === "none" && linkAttempt.needsApproval) {
+          const hint = sharedHostPeerApprovalHint(linkAttempt.needsApproval.label, deps.selfDeviceId?.());
+          if (opts.on !== undefined) return { action: "error", message: hint };
+          return { action: "continue", choice, notice: `browser: ${hint}; using this host's own Chrome` };
+        }
+        if (linkAttempt.mode === "relay") {
+          const argv = deps.rawArgv();
+          const valid = validatePeerBrowserArgv(argv);
+          if (!valid.ok) {
+            // Explicit `--on <laptop>` should tell the user why the flag/form can't be relayed.
+            if (opts.on !== undefined) return { action: "error", message: valid.reason };
+            return { action: "continue", choice, notice: `browser: ${valid.reason}; using this host's own Chrome` };
+          }
+          const execAttempt = await deps.tryPeerExec({
+            argv,
+            selector: opts.on,
+            conversationId: opts.conversationId,
+            sessionKey: opts.sessionKey,
+          });
+          if (execAttempt.mode === "executed") {
+            return {
+              action: "relayed",
+              code: execAttempt.code,
+              stdout: execAttempt.stdout,
+              stderr: execAttempt.stderr,
+              laptop: execAttempt.laptop,
+            };
+          }
+          if (execAttempt.mode === "queued_failed") {
+            // NEVER fall through to host Chrome once a command was queued on the desktop.
+            return { action: "error", message: execAttempt.reason };
+          }
+          if (execAttempt.needsApproval) {
+            const hint = sharedHostPeerApprovalHint(execAttempt.needsApproval.label, deps.selfDeviceId?.());
+            if (opts.on !== undefined) return { action: "error", message: hint };
+            return { action: "continue", choice, notice: `browser: ${hint}; using this host's own Chrome` };
+          }
+          if (opts.on !== undefined) return { action: "error", message: execAttempt.reason };
+        } else if (opts.on !== undefined) {
+          return { action: "error", message: linkAttempt.mode === "none" ? linkAttempt.reason : selectErr?.message ?? "no linked laptop available" };
+        }
+      }
+    }
+  }
+
+  if (selectErr) return { action: "error", message: selectErr.message };
+  return { action: "continue", choice };
 }

@@ -111,6 +111,8 @@ export const daemonHeartbeatArgs = {
   browser_bridge_ready: v.optional(v.boolean()),
   // True when the user turned off peer browser driving on this desktop.
   peer_browser_off: v.optional(v.boolean()),
+  // Shared team host device ids explicitly opted in on this desktop.
+  peer_browser_allowed_devices: v.optional(v.array(v.string())),
 };
 
 /**

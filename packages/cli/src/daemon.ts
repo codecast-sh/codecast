@@ -5987,10 +5987,11 @@ async function sendHeartbeat(): Promise<void> {
         is_remote_device: isRemoteDevice(),
         // Desktop real-Chrome extension readiness for cross-device peer browser routing.
         ...await (async () => {
-          const { isLocalRealBrowserReady, isPeerBrowserOff } = await import("./browser/bridge/host.js");
+          const { isLocalRealBrowserReady, isPeerBrowserOff, peerBrowserAllowedDevices } = await import("./browser/bridge/host.js");
           return {
             browser_bridge_ready: isLocalRealBrowserReady(),
-            ...(isPeerBrowserOff() ? { peer_browser_off: true } : { peer_browser_off: false }),
+            peer_browser_off: isPeerBrowserOff(),
+            peer_browser_allowed_devices: peerBrowserAllowedDevices(),
           };
         })(),
         // On a team machine: its key and the Linux user this daemon runs as,

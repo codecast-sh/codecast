@@ -79,6 +79,7 @@ import { ownerKey } from "./owner.js";
 import { runBrowserSync, DEFAULT_SYNC_WAIT_S } from "./sync.js";
 import { cloudHostSignInHint } from "../cloud/browserSync.js";
 import { isCloudBrowserHost } from "./hostScreen.js";
+import { deviceId, isRemoteDevice } from "../remote/device.js";
 import { inlineImageMarker } from "../inlineImage.js";
 import { defaultShotPath, imageSize, shotJson } from "./shotFile.js";
 import { secureTempFile } from "../tempFiles.js";
@@ -1080,7 +1081,14 @@ export async function useVaultSignin(url: string, conversation: () => string | n
 export function landingSignInNote(url: string, o: { real: boolean; owner: string | null; signin: SecretMeta | null }): string | null {
   if (!url) return null;
   if (o.signin) return savedSigninFailedNote(url, o.signin);
-  return isCloudBrowserHost() ? cloudHostSignInHint(url) : signInLandingNote(url, keepsOwnLogin, { real: o.real, realHint: realModeHint(o.owner) });
+  if (isRemoteDevice()) return cloudHostSignInHint(url);
+  if (isCloudBrowserHost()) {
+    let host = url;
+    try { host = new URL(url.includes("://") ? url : `https://${url}`).hostname; } catch { /* keep raw */ }
+    const id = deviceId();
+    return `landed on a sign-in page (${host}) in this shared host's browser. Request a Vault saved sign-in (\`cast vault request ${host}-signin --kind signin --site ${host}\`), or ask your person to opt this host into their Mac's signed-in Chrome (\`cast browser extension peer allow ${id}\` on their Mac, then retry \`cast browser open\`).`;
+  }
+  return signInLandingNote(url, keepsOwnLogin, { real: o.real, realHint: realModeHint(o.owner) });
 }
 
 /** The budget each verb, and each `do` step, gets (deadline.ts). */
@@ -1918,7 +1926,7 @@ frames are superseded before anyone reads them.`,
     .option("--wait <seconds>", "On the cloud host: how long to wait for the laptop; 0 returns at once", String(DEFAULT_SYNC_WAIT_S))
     .action(async (url: string | undefined, o: { all?: boolean; via?: string; wait: string } & TargetChoice) => {
       const c = await ctxFor("sync", o);
-      process.exit(await runBrowserSync(url, o, { ensureBrowser: () => ensureBrowser(c), me: auditOwner, isRemote: isCloudBrowserHost }));
+      process.exit(await runBrowserSync(url, o, { ensureBrowser: () => ensureBrowser(c), me: auditOwner, isRemote: isCloudBrowserHost, isSingleOwnerRemote: isRemoteDevice }));
     });
 
   targetFlags(br.command("tabs"))

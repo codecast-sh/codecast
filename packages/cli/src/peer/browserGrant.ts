@@ -23,7 +23,7 @@ import { acceptGrantSocket } from "./grant.js";
 import { firewallBlocksIncoming, grantBindAddress, verifyOwnerPeer } from "./identity.js";
 import { localTailnetAsync, selfTailnet, type TailnetStatus } from "../cloud/tailnet.js";
 import { isCloudBrowserHost } from "../browser/hostScreen.js";
-import { isLocalRealBrowserReady, isPeerBrowserOff, readBridgeState, registerHostClientHash, revokeHostClient } from "../browser/bridge/host.js";
+import { isLocalRealBrowserReady, isPeerBrowserOff, isPeerDeviceAllowed, readBridgeState, registerHostClientHash, revokeHostClient } from "../browser/bridge/host.js";
 import { deviceId, deviceLabel } from "../remote/device.js";
 
 export const PEER_BROWSER_PROXY_IDLE_MS = 30 * 60 * 1000;
@@ -181,6 +181,15 @@ export async function openPeerBrowserProxy(opts: {
 // Live proxies owned by this daemon, keyed by requester device id.
 const activeProxies = new Map<string, { proxy: PeerBrowserProxy; hostId: string; hash: string }>();
 
+/** Close a single peer's active proxy and revoke its token. */
+export function closePeerBrowserProxy(requesterDeviceId: string): void {
+  const entry = activeProxies.get(requesterDeviceId);
+  if (!entry) return;
+  activeProxies.delete(requesterDeviceId);
+  entry.proxy.close();
+  revokeHostClient(entry.hostId, entry.hash);
+}
+
 /** Close every active peer browser proxy and revoke its ephemeral host client token (daemon shutdown or revoke). */
 export function closeAllPeerBrowserProxies(): void {
   for (const [id, entry] of [...activeProxies]) {
@@ -192,6 +201,7 @@ export function closeAllPeerBrowserProxies(): void {
 
 export interface PeerBrowserLinkArgs {
   requesterDeviceId: string;
+  requesterShared: boolean;
   tokenHash: string;
   tailnet: { ip: string; name: string };
   conversationId?: string;
@@ -204,6 +214,7 @@ export function parsePeerBrowserLinkArgs(json: string | undefined): PeerBrowserL
   if (typeof requesterDeviceId !== "string" || !/^[A-Za-z0-9_-]{4,64}$/.test(requesterDeviceId)) {
     throw new Error("missing or invalid requester_device_id");
   }
+  const requesterShared = parsed.requester_shared === true;
   const tokenHash = parsed.token_hash;
   if (typeof tokenHash !== "string" || !/^[0-9a-f]{64}$/.test(tokenHash)) {
     throw new Error("token_hash must be 64 hex characters");
@@ -213,12 +224,13 @@ export function parsePeerBrowserLinkArgs(json: string | undefined): PeerBrowserL
     throw new Error("missing or invalid tailnet");
   }
   const conversationId = typeof parsed.conversation_id === "string" && parsed.conversation_id ? parsed.conversation_id : undefined;
-  return { requesterDeviceId, tokenHash, tailnet: { ip: t.ip, name: t.name }, ...(conversationId ? { conversationId } : {}) };
+  return { requesterDeviceId, requesterShared, tokenHash, tailnet: { ip: t.ip, name: t.name }, ...(conversationId ? { conversationId } : {}) };
 }
 
 export interface PeerBrowserLinkDeps {
   isCloudHost?: () => boolean;
   isPeerOff?: () => boolean;
+  isDeviceAllowed?: (requesterDeviceId: string, requesterShared: boolean) => boolean;
   isBridgeReady?: () => boolean;
   bridgePort?: () => number | null;
   tailnetStatus?: () => Promise<TailnetStatus | null>;
@@ -255,6 +267,9 @@ export async function handlePeerBrowserLinkCommand(
     a = parsePeerBrowserLinkArgs(commandArgs);
   } catch (err) {
     return { error: `peer_browser_link: ${(err as Error).message}` };
+  }
+  if (!(deps.isDeviceAllowed ?? isPeerDeviceAllowed)(a.requesterDeviceId, a.requesterShared)) {
+    return { error: `peer_browser_link: shared host ${a.requesterDeviceId.slice(0, 8)} is not opted in on this machine` };
   }
   const bridgePort = (deps.bridgePort ?? (() => readBridgeState()?.port ?? null))();
   if (!bridgePort) return { error: "peer_browser_link: bridge host port is unavailable" };

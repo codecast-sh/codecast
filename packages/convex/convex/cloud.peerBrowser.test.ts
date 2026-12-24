@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { commandOutcome, requestPeerBrowserExec, requestPeerBrowserLink } from "./cloud";
+import { cancelPeerBrowserExec, commandOutcome, requestPeerBrowserExec, requestPeerBrowserLink } from "./cloud";
 
 function makeCtx(devices: any[], pendingCommands: any[] = []) {
   const inserted: any[] = [];
@@ -28,18 +28,23 @@ function makeCtx(devices: any[], pendingCommands: any[] = []) {
       commandsById.set(id, { _id: id, ...doc });
       return id;
     },
+    patch: async (id: string, patch: any) => {
+      const cur = commandsById.get(id);
+      if (cur) commandsById.set(id, { ...cur, ...patch });
+    },
   };
   return {
     db,
     inserted,
+    commandsById,
     auth: { getUserIdentity: async () => ({ subject: "user_1|session_1" }) },
   };
 }
 
-describe("peer browser mutations (requestPeerBrowserLink / requestPeerBrowserExec)", () => {
-  test("requestPeerBrowserExec targets the user's online desktop with Chrome connected, skipping team_host", async () => {
+describe("peer browser mutations (requestPeerBrowserLink / requestPeerBrowserExec / cancelPeerBrowserExec)", () => {
+  test("shared team host is refused by default with needs_approval until opted in on the desktop", async () => {
     const now = Date.now();
-    const devices = [
+    const baseDevices = [
       {
         device_id: "aws-team-cam",
         user_id: "user_1",
@@ -58,7 +63,23 @@ describe("peer browser mutations (requestPeerBrowserLink / requestPeerBrowserExe
         browser_bridge_ready: true,
       },
     ];
-    const ctx = makeCtx(devices);
+    const deniedCtx = makeCtx(baseDevices);
+    const denied = await (requestPeerBrowserExec as any)._handler(deniedCtx, {
+      device_id: "aws-team-cam",
+      argv: ["open", "https://www.upwork.com/nx/wm/client/contracts/45099643"],
+    });
+    expect(denied).toMatchObject({
+      ok: false,
+      needs_approval: { device_id: "7f1f14f4", label: "Camerons-Mac-mini" },
+    });
+    expect(deniedCtx.inserted).toHaveLength(0);
+
+    // Once opted in on the desktop, it targets Camerons-Mac-mini and stamps expires_at
+    const allowedDevices = [
+      baseDevices[0],
+      { ...baseDevices[1], peer_browser_allowed_devices: ["aws-team-cam"] },
+    ];
+    const ctx = makeCtx(allowedDevices);
     const res = await (requestPeerBrowserExec as any)._handler(ctx, {
       device_id: "aws-team-cam",
       argv: ["open", "https://www.upwork.com/nx/wm/client/contracts/45099643"],
@@ -68,13 +89,20 @@ describe("peer browser mutations (requestPeerBrowserLink / requestPeerBrowserExe
     expect(ctx.inserted).toHaveLength(1);
     expect(ctx.inserted[0].doc.command).toBe("peer_browser_exec");
     expect(ctx.inserted[0].doc.target_device_id).toBe("7f1f14f4");
+    const parsedArgs = JSON.parse(ctx.inserted[0].doc.args);
+    expect(parsedArgs.requester_shared).toBe(true);
+    expect(typeof parsedArgs.expires_at).toBe("number");
 
-    // commandOutcome exposes peer_browser_exec rows to the same user
     const outcome = await (commandOutcome as any)._handler(ctx, { command_id: res.command_id });
     expect(outcome).toMatchObject({ target_device_id: "7f1f14f4", executed_at: null });
+
+    // Cancel on timeout closes the row so it cannot run late
+    const cancelled = await (cancelPeerBrowserExec as any)._handler(ctx, { command_id: res.command_id });
+    expect(cancelled).toMatchObject({ cancelled: true, already_claimed: false });
+    expect(ctx.commandsById.get(res.command_id).error).toBe("cancelled_by_requester");
   });
 
-  test("requestPeerBrowserLink reports relay_available when desktop is not on the same Tailscale user", async () => {
+  test("requestPeerBrowserLink reports relay_available when opted-in desktop is not on the same Tailscale user", async () => {
     const now = Date.now();
     const devices = [
       {
@@ -94,6 +122,7 @@ describe("peer browser mutations (requestPeerBrowserLink / requestPeerBrowserExe
         platform: "darwin",
         last_seen: now - 5_000,
         browser_bridge_ready: true,
+        peer_browser_allowed_devices: ["aws-team-cam"],
         tailnet: { ip: "100.64.0.2", name: "mac.ts.net", ts_user_id: "u-cam", bindable: true },
       },
     ];
@@ -107,7 +136,7 @@ describe("peer browser mutations (requestPeerBrowserLink / requestPeerBrowserExe
     expect(ctx.inserted).toHaveLength(0);
   });
 
-  test("requestPeerBrowserLink enqueues peer_browser_link when both machines share a Tailscale user", async () => {
+  test("requestPeerBrowserLink enqueues peer_browser_link automatically for a single-owner cloud host on the same Tailscale user", async () => {
     const now = Date.now();
     const devices = [
       {
@@ -142,13 +171,23 @@ describe("peer browser mutations (requestPeerBrowserLink / requestPeerBrowserExe
     expect(outcome).toMatchObject({ target_device_id: "76e7d3d6" });
   });
 
-  test("requestPeerBrowserExec rejects forbidden flags before touching devices", async () => {
+  test("requestPeerBrowserExec rejects bypasses (--out, positional shot, eval --file, do upload) before touching devices", async () => {
     const ctx = makeCtx([]);
-    await expect(
-      (requestPeerBrowserExec as any)._handler(ctx, {
-        device_id: "aws-team-cam",
-        argv: ["shot", "-o", "/etc/passwd"],
-      }),
-    ).rejects.toThrow("not allowed");
+    for (const argv of [
+      ["shot", "--out", "/tmp/evil.png"],
+      ["shot", "/tmp/evil.png"],
+      ["shot", "-o/tmp/evil.png"],
+      ["eval", "--file", "/etc/passwd"],
+      ["do", "upload #e1 /etc/passwd"],
+      ["do", "-"],
+      ["fill", "#e1", "--stdin"],
+    ]) {
+      await expect(
+        (requestPeerBrowserExec as any)._handler(ctx, {
+          device_id: "aws-team-cam",
+          argv,
+        }),
+      ).rejects.toThrow();
+    }
   });
 });

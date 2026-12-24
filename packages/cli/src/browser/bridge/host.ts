@@ -104,6 +104,8 @@ export interface BridgeState {
   hostChrome?: boolean;
   /** When true, other devices of this user may not drive this machine's Chrome via peer browser commands. */
   peerBrowserOff?: boolean;
+  /** Shared/team host device ids explicitly opted in by the person on this desktop. */
+  peerBrowserAllowedDevices?: string[];
   /** The Chrome profile directory ("Default", "Profile 2") the extension was
    *  last paired in. Pages for the extension and Chrome launches name it
    *  (chromeProfiles.ts), so they never land in a profile without it. */
@@ -279,6 +281,43 @@ export function isPeerBrowserOff(): boolean {
 export function setPeerBrowserOff(off: boolean): void {
   const state = ensureBridgeConfig();
   writeBridgeState({ ...state, peerBrowserOff: off });
+}
+
+/** Shared/team host device ids explicitly opted in on this desktop. */
+export function peerBrowserAllowedDevices(): string[] {
+  const list = readBridgeState()?.peerBrowserAllowedDevices;
+  return Array.isArray(list) ? list.filter((x): x is string => typeof x === "string" && x.length > 0) : [];
+}
+
+/** Opt a shared/team host device id in on this desktop. */
+export function allowPeerBrowserDevice(deviceId: string): string[] {
+  const clean = deviceId.trim();
+  const state = ensureBridgeConfig();
+  const cur = new Set(peerBrowserAllowedDevices());
+  cur.add(clean);
+  const next = [...cur].sort();
+  writeBridgeState({ ...state, peerBrowserAllowedDevices: next });
+  return next;
+}
+
+/** Remove a shared/team host device id from this desktop's opt-in list. */
+export function disallowPeerBrowserDevice(deviceId: string): string[] {
+  const clean = deviceId.trim();
+  const state = ensureBridgeConfig();
+  const next = peerBrowserAllowedDevices().filter((d) => d !== clean);
+  writeBridgeState({ ...state, peerBrowserAllowedDevices: next });
+  return next;
+}
+
+/**
+ * Local desktop authorization for a peer browser request.
+ * Single-owner cloud hosts are allowed unless peerBrowserOff is set; shared
+ * team hosts require explicit opt-in via `allowPeerBrowserDevice`.
+ */
+export function isPeerDeviceAllowed(requesterDeviceId: string, requesterShared: boolean): boolean {
+  if (isPeerBrowserOff()) return false;
+  if (!requesterShared) return true;
+  return peerBrowserAllowedDevices().includes(requesterDeviceId);
 }
 
 /** Forget one host's token (only if it is still `hash`, when given); the running bridge host drops its sockets within seconds. */

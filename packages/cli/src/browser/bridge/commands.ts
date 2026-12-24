@@ -17,7 +17,7 @@ import { fmt, icons } from "../../colors.js";
 import { realChromePid } from "../localChrome.js";
 import type { StartOptions } from "../managedBrowser.js";
 import {
-  bridgeHostLogPath, bridgeStatePath, bridgeStatus, bridgeWsUrl, ensureBridgeConfig, ensureBridgeHost, isPeerBrowserOff, probeHost, readBridgeState,
+  allowPeerBrowserDevice, bridgeHostLogPath, bridgeStatePath, bridgeStatus, bridgeWsUrl, disallowPeerBrowserDevice, ensureBridgeConfig, ensureBridgeHost, isPeerBrowserOff, peerBrowserAllowedDevices, probeHost, readBridgeState,
   reloadExtension, revokeHostClient, rotateBridgeToken, runBridgeHost, setPeerBrowserOff, stopBridgeHost, waitForExtension, waitForPairedProfile, writeBridgeState, type BridgeHostStatus, type BridgeState,
 } from "./host.js";
 import { findProfile, mintPairingCode, PAIRING_CODE_TTL_MS, readPairing, revokeAllProfiles, revokeProfile } from "./pairing.js";
@@ -484,17 +484,45 @@ export function registerBridgeCommands(br: Command, deps: BridgeCommandDeps): vo
     });
 
   ext
-    .command("peer [mode]")
-    .description("Allow or disallow your other machines (e.g. a shared team Linux box) to drive this machine's Chrome")
-    .action(async (mode?: string) => {
-      if (!mode) {
+    .command("peer [action] [deviceId]")
+    .description("Control which of your other machines can drive this Chrome: [on|off], or `allow|disallow <device-id>` for a shared team host")
+    .action(async (action?: string, targetDevice?: string) => {
+      if (!action) {
         const off = isPeerBrowserOff();
+        const allowed = peerBrowserAllowedDevices();
         console.log(`peer browser access: ${off ? fmt.warning("off") : fmt.success("on")}`);
-        console.log(fmt.muted("  `cast browser extension peer off` cuts off your other machines; `on` re-enables"));
+        console.log(`opted-in shared hosts: ${allowed.length ? allowed.join(", ") : fmt.muted("none (shared hosts require explicit opt-in)")}`);
+        console.log(fmt.muted("  `cast browser extension peer allow <device-id>` lets a shared team host drive this Chrome"));
+        console.log(fmt.muted("  `cast browser extension peer disallow <device-id>` revokes it; `off` stops all peer machines"));
         return;
       }
-      if (mode !== "on" && mode !== "off") die("pass `on` or `off`", "cast browser extension peer [on|off]");
-      const off = mode === "off";
+      if (action === "allow" || action === "disallow") {
+        if (!targetDevice || !/^[A-Za-z0-9_-]{4,64}$/.test(targetDevice)) {
+          die("pass the shared host's device id", `cast browser extension peer ${action} <device-id>`);
+        }
+        if (action === "allow") {
+          const { harnessOwnerId } = await import("../owner.js");
+          if (harnessOwnerId()) {
+            const { askToRun, RUN_ON_LAPTOP } = await import("@codecast/shared/contracts/commandRun");
+            die(
+              "only the person can opt a shared host in to drive their Chrome",
+              `ask them with a Yes card: ${askToRun(`Let shared host ${targetDevice.slice(0, 8)} drive this machine's Chrome?`, `cast browser extension peer allow ${targetDevice}`, RUN_ON_LAPTOP)}`,
+            );
+          }
+          allowPeerBrowserDevice(targetDevice);
+          console.log(`${OK} shared host ${targetDevice} may now drive this machine's Chrome while the extension is connected`);
+          console.log(fmt.muted(`  to revoke: cast browser extension peer disallow ${targetDevice}`));
+          return;
+        }
+        disallowPeerBrowserDevice(targetDevice);
+        const { closePeerBrowserProxy } = await import("../../peer/browserGrant.js");
+        closePeerBrowserProxy(targetDevice);
+        revokeHostClient(`peer-${targetDevice}`);
+        console.log(`${OK} shared host ${targetDevice} is cut off from this machine's Chrome`);
+        return;
+      }
+      if (action !== "on" && action !== "off") die("pass `on`, `off`, `allow <device-id>`, or `disallow <device-id>`");
+      const off = action === "off";
       setPeerBrowserOff(off);
       if (off) {
         const { closeAllPeerBrowserProxies } = await import("../../peer/browserGrant.js");
@@ -505,7 +533,7 @@ export function registerBridgeCommands(br: Command, deps: BridgeCommandDeps): vo
         }
         console.log(`${OK} peer browser access turned off — your other machines can no longer drive this Chrome`);
       } else {
-        console.log(`${OK} peer browser access turned on — your other machines can drive this Chrome while the extension is connected`);
+        console.log(`${OK} peer browser access turned on — your personal cloud hosts (and opted-in shared hosts) can drive this Chrome while the extension is connected`);
       }
     });
 

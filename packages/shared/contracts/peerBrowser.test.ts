@@ -2,23 +2,56 @@ import { describe, expect, test } from "bun:test";
 import { pickPeerBrowserDevice, validatePeerBrowserArgv, type PeerBrowserDeviceCandidate } from "./peerBrowser";
 
 describe("validatePeerBrowserArgv", () => {
-  test("accepts ordinary page verbs and safe flags", () => {
+  test("accepts ordinary page verbs, safe flags, and valid do steps", () => {
     expect(validatePeerBrowserArgv(["open", "https://www.upwork.com/nx/wm/client/contracts/45099643"])).toEqual({ ok: true, verb: "open" });
     expect(validatePeerBrowserArgv(["--tab", "upwork", "snapshot", "-i", "-s", "[role=main]"])).toEqual({ ok: true, verb: "snapshot" });
     expect(validatePeerBrowserArgv(["--no-shot", "eval", "location.href"])).toEqual({ ok: true, verb: "eval" });
+    expect(validatePeerBrowserArgv(["eval", "-b", "bG9jYXRpb24uaHJlZg=="])).toEqual({ ok: true, verb: "eval" });
     expect(validatePeerBrowserArgv(["shot", "--full"])).toEqual({ ok: true, verb: "shot" });
+    expect(validatePeerBrowserArgv(["do", "open https://www.upwork.com", "snapshot -i", "click #e14", "shot --full"])).toEqual({ ok: true, verb: "do" });
     expect(validatePeerBrowserArgv(["stop"])).toEqual({ ok: true, verb: "stop" });
   });
 
-  test("rejects non-page verbs and dangerous flags", () => {
+  test("rejects every file-read, file-write, stdin, and do-step bypass", () => {
+    // shot file-write bypasses
+    expect(validatePeerBrowserArgv(["shot", "--out", "/tmp/evil.png"])).toMatchObject({ ok: false });
+    expect(validatePeerBrowserArgv(["shot", "--out=/tmp/evil.png"])).toMatchObject({ ok: false });
+    expect(validatePeerBrowserArgv(["shot", "-o", "/tmp/evil.png"])).toMatchObject({ ok: false });
+    expect(validatePeerBrowserArgv(["shot", "-o/tmp/evil.png"])).toMatchObject({ ok: false });
+    expect(validatePeerBrowserArgv(["shot", "--output=/tmp/evil.png"])).toMatchObject({ ok: false });
+    expect(validatePeerBrowserArgv(["shot", "/tmp/evil.png"])).toMatchObject({ ok: false });
+
+    // eval file-read and stdin bypasses
+    expect(validatePeerBrowserArgv(["eval", "--file", "/etc/passwd"])).toMatchObject({ ok: false });
+    expect(validatePeerBrowserArgv(["eval", "-f", "/etc/passwd"])).toMatchObject({ ok: false });
+    expect(validatePeerBrowserArgv(["eval", "-f/etc/passwd"])).toMatchObject({ ok: false });
+    expect(validatePeerBrowserArgv(["eval", "--stdin"])).toMatchObject({ ok: false });
+    expect(validatePeerBrowserArgv(["eval", "-"])).toMatchObject({ ok: false });
+
+    // stdin bypasses on do, fill, type
+    expect(validatePeerBrowserArgv(["do", "-"])).toMatchObject({ ok: false });
+    expect(validatePeerBrowserArgv(["fill", "#e1", "--stdin"])).toMatchObject({ ok: false });
+    expect(validatePeerBrowserArgv(["fill", "#e1", "-"])).toMatchObject({ ok: false });
+    expect(validatePeerBrowserArgv(["type", "#e1", "--stdin"])).toMatchObject({ ok: false });
+
+    // do step smuggling
+    expect(validatePeerBrowserArgv(["do", "upload #e1 /etc/passwd"])).toMatchObject({ ok: false });
+    expect(validatePeerBrowserArgv(["do", "download /tmp/x"])).toMatchObject({ ok: false });
+    expect(validatePeerBrowserArgv(["do", "cookies"])).toMatchObject({ ok: false });
+    expect(validatePeerBrowserArgv(["do", "storage"])).toMatchObject({ ok: false });
+    expect(validatePeerBrowserArgv(["do", "shot -o /tmp/evil.png"])).toMatchObject({ ok: false });
+    expect(validatePeerBrowserArgv(["do", "shot --out /tmp/evil.png"])).toMatchObject({ ok: false });
+    expect(validatePeerBrowserArgv(["do", "shot /tmp/evil.png"])).toMatchObject({ ok: false });
+    expect(validatePeerBrowserArgv(["do", "eval --file /etc/passwd"])).toMatchObject({ ok: false });
+    expect(validatePeerBrowserArgv(["do", "do \"click #e1\""])).toMatchObject({ ok: false });
+
+    // non-page verbs & forbidden control flags
     expect(validatePeerBrowserArgv([])).toMatchObject({ ok: false });
     expect(validatePeerBrowserArgv(["extension", "setup"])).toMatchObject({ ok: false });
     expect(validatePeerBrowserArgv(["hosts", "ls"])).toMatchObject({ ok: false });
     expect(validatePeerBrowserArgv(["bridge-host"])).toMatchObject({ ok: false });
     expect(validatePeerBrowserArgv(["sync", "upwork.com"])).toMatchObject({ ok: false });
     expect(validatePeerBrowserArgv(["open", "https://example.com", "--on", "host"])).toMatchObject({ ok: false });
-    expect(validatePeerBrowserArgv(["shot", "-o", "/Users/cam/.ssh/authorized_keys"])).toMatchObject({ ok: false });
-    expect(validatePeerBrowserArgv(["shot", "--output=/tmp/evil"])).toMatchObject({ ok: false });
     expect(validatePeerBrowserArgv(["stop", "--wipe"])).toMatchObject({ ok: false });
     expect(validatePeerBrowserArgv(["open", "https://example.com\0bad"])).toMatchObject({ ok: false });
   });
@@ -45,8 +78,30 @@ describe("pickPeerBrowserDevice", () => {
       mk({ device_id: "mac-revoked", label: "Revoked Mac", peer_browser_off: true }),
       mk({ device_id: "mac-live", label: "Camerons-Mac-mini", last_seen: now - 10_000 }),
     ];
-    const picked = pickPeerBrowserDevice(devices, now, { onlineWindowMs, excludeDeviceId: "aws-team" });
+    const picked = pickPeerBrowserDevice(devices, now, { onlineWindowMs, excludeDeviceId: "aws-remote" });
     expect(picked).toMatchObject({ ok: true, device: { device_id: "mac-live" }, sameTailnet: false });
+  });
+
+  test("refuses shared team host unless the desktop explicitly opted that device in", () => {
+    const devices = [
+      mk({ device_id: "mac-live", label: "Camerons-Mac-mini" }),
+    ];
+    const denied = pickPeerBrowserDevice(devices, now, {
+      onlineWindowMs,
+      excludeDeviceId: "aws-team-cam",
+      requesterIsSharedHost: true,
+    });
+    expect(denied).toMatchObject({
+      ok: false,
+      needsApproval: { device_id: "mac-live", label: "Camerons-Mac-mini" },
+    });
+
+    const allowed = pickPeerBrowserDevice(
+      [mk({ device_id: "mac-live", label: "Camerons-Mac-mini", peer_browser_allowed_devices: ["aws-team-cam"] })],
+      now,
+      { onlineWindowMs, excludeDeviceId: "aws-team-cam", requesterIsSharedHost: true },
+    );
+    expect(allowed).toMatchObject({ ok: true, device: { device_id: "mac-live" } });
   });
 
   test("prefers a desktop on the same Tailscale user when requester has tailnet", () => {
