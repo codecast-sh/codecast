@@ -30,7 +30,7 @@ afterEach(async () => {
 
 const at = (minute: number) => `2026-12-22T18:${String(minute).padStart(2, "0")}:00Z`;
 const user = { login: "bob", id: 6, type: "User" };
-const pull = (number: number, extra = {}) => ({ id: 1000 + number, number, user: { login: "ana", id: 100 }, merged: false, merged_at: null, closed_at: at(30), created_at: at(30), updated_at: at(30), head: { ref: `f${number}`, sha: "h" }, base: { ref: "main" }, ...extra });
+const pull = (number: number, extra = {}) => ({ id: 1000 + number, number, title: `PR ${number}`, body: "", user: { login: "ana", id: 100 }, merged: false, merged_at: null, closed_at: at(30), created_at: at(30), updated_at: at(30), head: { ref: `f${number}`, sha: "h" }, base: { ref: "main" }, ...extra });
 const merged = (number: number) => pull(number, { merged: true, merged_at: at(30), merge_commit_sha: "c".repeat(40) });
 const comment = (id: number) => ({ id, body: "why?", path: "a.ts", line: 3, side: "RIGHT", user, created_at: at(30), updated_at: at(30) });
 
@@ -205,9 +205,26 @@ test("the count says whom a merge reaches: triggers, sessions, cards, tasks and 
     await ctx.db.insert("workflow_runs", { user_id: ana._id, status: "paused", gate_decision_id: card, node_statuses: [], pr: { repository: REPO, number: 1, first_head_sha: "h", head_sha: "h", at: 1 }, created_at: Date.now(), updated_at: Date.now() });
     await ctx.db.patch(pr._id, { task_ids: [task._id], approval: { captain_revert: true } });
   });
-  // The other merge, #5, fires the same two triggers and closes the same task; the opened one fires one of them; the comment wakes the session watching #1.
+  // The other merge, #5, fires the same two triggers and closes the same task; the opened one fires one of them, and the other if it has merged by now; the comment wakes the session watching #1.
   expect((await w.run()).at_most).toEqual({
-    trigger_firings: 5, triggers_fired: 2, waiting_tasks_settled: 1, sessions_closed: 1, sessions_told_a_run_ended: 1, cards_withdrawn: 1, tasks_closed: 1, engineers_notified: 1, sessions_woken: 1,
+    trigger_firings: 6, triggers_fired: 2, waiting_tasks_settled: 1, sessions_closed: 1, sessions_told_a_run_ended: 1, cards_withdrawn: 1, tasks_closed: 1, engineers_notified: 1, sessions_woken: 1,
   });
+  expect(w.posts).toEqual([]);
+});
+
+test("the count says whom an opened reaches: a public comment for a session on its branch, and all a merge reaches", async () => {
+  listed = [{ guid: "opened", minute: 45, event: "pull_request", action: "opened", payload: { pull_request: pull(3, { title: "Fix (ct-5)" }) } }];
+  const w = await world();
+  expect((await w.run()).at_most).toEqual({ trigger_firings: 2, triggers_fired: 2 });
+  await w.t.run(async (ctx: any) => {
+    const [ana] = await ctx.db.query("users").collect();
+    const [task] = await ctx.db.query("tasks").collect();
+    const [session] = await ctx.db.query("conversations").collect();
+    await ctx.db.patch(ana._id, { github_username: "ana", clear_sessions_on_pr: "merged", clear_sessions_on_pr_at: 1 });
+    await ctx.db.patch(session._id, { git_branch: "f3" });
+    await ctx.db.patch(task._id, { status: "in_review", review_verdict: { verdict: "approve", at: 1, waits: true } });
+    await ctx.db.insert("workflow_runs", { user_id: ana._id, status: "failed", node_statuses: [], pr: { repository: REPO, number: 3, first_head_sha: "h", head_sha: "h", at: 1 }, created_at: Date.now(), updated_at: Date.now() });
+  });
+  expect((await w.run()).at_most).toMatchObject({ github_comments_posted: 1, sessions_closed: 1, tasks_closed: 1 });
   expect(w.posts).toEqual([]);
 });

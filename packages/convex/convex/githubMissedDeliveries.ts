@@ -10,10 +10,13 @@ import { v } from "convex/values";
 import { internalAction, internalQuery } from "./functions";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
+import type { QueryCtx } from "./_generated/server";
 import { isStoredAppEvent } from "./lib/githubAppEvents";
 import { outsideMergeRun } from "./deployCarries";
-import { normalizeRepository, prByNumber } from "./lib/gitRefs";
+import { linkableSessionsOnBranch, normalizeRepository, prByNumber, resolveTaskLinksFromText } from "./lib/gitRefs";
 import { optedOwnersOf, readOpted, SETTLE_WINDOW_MS } from "./lib/prClearSettle";
+import { resolveActorUserIdForTeam } from "./pull_requests";
+import { resolveTeamForRepository } from "./lib/repoTeam";
 import { armedTriggers } from "./lib/triggerMatch";
 import { tasksOnBranch } from "./lib/unlandedChange";
 
@@ -51,25 +54,65 @@ export const notStored = internalQuery({
 type Reach = Record<string, string[]>;
 type Verdict = { verdict: string; reach: Reach };
 
+/** Whom a merge reaches besides triggers: pullRequestEnded, step by step. `sessions` are those that may have made it. */
+async function mergeReach(ctx: QueryCtx, pr: Pick<Doc<"pull_requests">, "repository" | "number"> & Partial<Doc<"pull_requests">>, sessions: Doc<"conversations">[], mergedAt = Date.now()): Promise<Reach> {
+  const now = Date.now();
+  const reach: Reach = { waiting_tasks_settled: (pr.waiting_task_ids ?? []).map(String), sessions_closed: [], tasks_closed: [] };
+  // clearForClosedPr: people who asked for it have their finished sessions closed.
+  const opted = await readOpted(ctx);
+  if (now - mergedAt <= SETTLE_WINDOW_MS && (opted.ids.length || opted.overflow)) {
+    for (const session of sessions) if ((await optedOwnersOf(ctx, session, opted))?.length !== 0) reach.sessions_closed.push(String(session._id));
+  }
+  // recordOutsideMergeOnPr: a run that stopped or waits on a card ends, and the session that heard it stop is told.
+  const ended = await outsideMergeRun(ctx, { ...pr, state: "merged", merge_commit_sha: pr.merge_commit_sha ?? "unknown" } as Doc<"pull_requests">, now);
+  if (ended) reach.sessions_told_a_run_ended = [String(ended._id)];
+  if (ended?.gate_decision_id && ended.status === "paused") reach.cards_withdrawn = [String(ended.gate_decision_id)];
+  // recordLanded and releaseHeld: a task approved and waiting to land closes.
+  for (const id of new Set<Id<"tasks">>([...(pr.task_ids ?? []), ...(await tasksOnBranch(ctx, pr.head_ref, pr.repository))])) {
+    const task = await ctx.db.get(id);
+    if (task?.status === "in_review" && task.review_verdict?.waits) reach.tasks_closed.push(String(id));
+  }
+  // noticeCaptainRevertMerged.
+  if (pr.approval?.captain_revert && !pr.approval.engineer_told && pr._id) reach.engineers_notified = [String(pr._id)];
+  return reach;
+}
+
 /**
  * "send" when the delivery is still news here, else why not. What it tells may have been learned another way (a
  * backfill reads pull requests from GitHub), and telling it again would fire triggers a second time. With "send" comes
  * whom it reaches, each at most once. Each list is the most it can be: a trigger's owner may not see the repository, a
- * session may not be finished enough to close. A line in the team's feed is not counted.
+ * session may not be finished enough to close. An `opened` counts what its merge would reach too, since GitHub may say
+ * it has merged by now. Not counted: a line in the team's feed, and a session known only by a commit GitHub has yet to list.
  */
 export const verdict = internalQuery({
-  args: { repository: v.string(), number: v.number(), opened: v.optional(v.boolean()), comment_id: v.optional(v.number()), merged_at: v.optional(v.number()) },
+  args: { repository: v.string(), number: v.number(), opened: v.optional(v.object({ head_ref: v.string(), title: v.string(), body: v.string(), author: v.string(), author_id: v.optional(v.string()) })), comment_id: v.optional(v.number()), merged_at: v.optional(v.number()) },
   handler: async (ctx, args): Promise<Verdict> => {
     const skip = (why: string): Verdict => ({ verdict: why, reach: {} });
     const pr = await prByNumber(ctx, args.repository, args.number);
     if (args.opened && pr) return skip("already recorded");
-    if (!args.opened && !pr) return skip("its pull request is not stored");
     const armed = async (eventType: string, action?: string): Promise<string[]> => {
       const rows: Doc<"agent_tasks">[] = await armedTriggers(ctx, "scheduled", eventType).collect();
       return rows.filter(({ event_filter: f }) => f && (!f.action || f.action === action) && (f.pr_number == null || f.pr_number === args.number)
         && (!f.repository || normalizeRepository(f.repository) === normalizeRepository(args.repository))).map((t) => String(t._id));
     };
-    if (!pr) return { verdict: "send", reach: { triggers_fired: [...(await armed("pull_request", "opened")), ...(await armed("pr_opened"))] } };
+    if (args.opened) {
+      const { head_ref, title, body, author, author_id } = args.opened;
+      const teamId = await resolveTeamForRepository(ctx, args.repository);
+      if (!teamId) return skip("its repository has no team");
+      const scope = { userId: await resolveActorUserIdForTeam(ctx, teamId, author, author_id), teamId };
+      const sessions = await linkableSessionsOnBranch(ctx, head_ref, scope, 50);
+      const { task_ids } = await resolveTaskLinksFromText(ctx, scope, title, body, head_ref);
+      return {
+        verdict: "send",
+        reach: {
+          ...(await mergeReach(ctx, { repository: normalizeRepository(args.repository), number: args.number, head_ref, task_ids }, sessions)),
+          triggers_fired: [...(await armed("pull_request", "opened")), ...(await armed("pr_opened")), ...(await armed("pr_merged")), ...(await armed("pr_closed"))],
+          // postPRCommentIfNeeded: a public comment on GitHub, under the session owner's name.
+          github_comments_posted: sessions.length ? [`${args.repository}#${args.number}`] : [],
+        },
+      };
+    }
+    if (!pr) return skip("its pull request is not stored");
     if (args.comment_id != null) {
       const stored = await ctx.db.query("review_comments").withIndex("by_github_comment_id", (q) => q.eq("github_comment_id", args.comment_id)).first();
       if (stored) return skip("already recorded");
@@ -79,32 +122,10 @@ export const verdict = internalQuery({
     if (args.merged_at == null) return skip("closed without merging, and may be open again");
     if (pr.state !== "open") return skip("already recorded");
 
-    // What processPRClosedEvent does with a merge, step by step.
-    const now = Date.now();
-    const reach: Reach = { triggers_fired: [...(await armed("pull_request", "closed")), ...(await armed("pr_merged"))], waiting_tasks_settled: (pr.waiting_task_ids ?? []).map(String) };
-    // clearForClosedPr: people who asked for it have their finished sessions closed.
-    const opted = await readOpted(ctx);
-    if (now - args.merged_at <= SETTLE_WINDOW_MS && (opted.ids.length || opted.overflow)) {
-      const links = await ctx.db.query("pull_request_sessions").withIndex("by_pull_request", (q) => q.eq("pull_request_id", pr._id)).collect();
-      reach.sessions_closed = [];
-      for (const link of links) {
-        const session = link.tier === "committed" ? await ctx.db.get(link.conversation_id) : null;
-        if (session && (await optedOwnersOf(ctx, session, opted))?.length !== 0) reach.sessions_closed.push(String(session._id));
-      }
-    }
-    // recordOutsideMergeOnPr: a run that stopped or waits on a card ends, and the session that heard it stop is told.
-    const ended = await outsideMergeRun(ctx, { ...pr, state: "merged", merge_commit_sha: pr.merge_commit_sha ?? "unknown" }, now);
-    if (ended) reach.sessions_told_a_run_ended = [String(ended._id)];
-    if (ended?.gate_decision_id && ended.status === "paused") reach.cards_withdrawn = [String(ended.gate_decision_id)];
-    // recordLanded and releaseHeld: a task approved and waiting to land closes.
-    reach.tasks_closed = [];
-    for (const id of new Set<Id<"tasks">>([...(pr.task_ids ?? []), ...(await tasksOnBranch(ctx, pr.head_ref, pr.repository))])) {
-      const task = await ctx.db.get(id);
-      if (task?.status === "in_review" && task.review_verdict?.waits) reach.tasks_closed.push(String(id));
-    }
-    // noticeCaptainRevertMerged.
-    if (pr.approval?.captain_revert && !pr.approval.engineer_told) reach.engineers_notified = [String(pr._id)];
-    return { verdict: "send", reach };
+    const links = await ctx.db.query("pull_request_sessions").withIndex("by_pull_request", (q) => q.eq("pull_request_id", pr._id)).collect();
+    const committed = await Promise.all(links.filter((l) => l.tier === "committed").map((l) => ctx.db.get(l.conversation_id)));
+    const reach = await mergeReach(ctx, pr, committed.filter((c) => !!c), args.merged_at);
+    return { verdict: "send", reach: { triggers_fired: [...(await armed("pull_request", "closed")), ...(await armed("pr_merged"))], ...reach } };
   },
 });
 
@@ -187,7 +208,7 @@ export const run = internalAction({
           about: `${repository}#${pull.number}`,
           ...(await ctx.runQuery(internal.githubMissedDeliveries.verdict, {
             repository, number: pull.number,
-            ...(kindOf(d) === "pull_request.opened" ? { opened: true } : {}),
+            ...(kindOf(d) === "pull_request.opened" ? { opened: { head_ref: pull.head.ref, title: pull.title, body: pull.body ?? "", author: pull.user.login, ...(pull.user.id != null ? { author_id: String(pull.user.id) } : {}) } } : {}),
             ...(payload.comment ? { comment_id: payload.comment.id } : {}),
             ...(pull.merged_at ? { merged_at: Date.parse(pull.merged_at) } : {}),
           })),

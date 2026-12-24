@@ -17,7 +17,7 @@
 //     forever and every catch-up sweep pays for it again.
 
 import { fitWebhookPayload } from "./lib/webhookPayload";
-import { mergeLandedAt, recordLanded, releaseHeld } from "./lib/taskLanded";
+import { recordLanded, releaseHeld } from "./lib/taskLanded";
 import { tasksOnBranch } from "./lib/unlandedChange";
 import { v } from "convex/values";
 import { githubTokenFor } from "@codecast/shared/contracts/githubScopes";
@@ -27,7 +27,7 @@ import { internal, api } from "./_generated/api";
 import { enqueueFromWebhook } from "./ciLeases";
 import { Doc, Id } from "./_generated/dataModel";
 import type { ActionCtx } from "./_generated/server";
-import { recordPRMergedActivity, resolveActorUserIdForTeam } from "./pull_requests";
+import { resolveActorUserIdForTeam } from "./pull_requests";
 import { authorFieldsToWrite, authorFromPayloadUser } from "./lib/pullRequestAuthorFields";
 import { recordExternalEvent } from "./externalEvents";
 import { recordCiRun, type CiRun } from "./ingest";
@@ -65,7 +65,8 @@ import {
 } from "./lib/gitRefs";
 import { committedSessionIds } from "./lib/prSessions";
 import { withPrParts } from "./lib/prParts";
-import { noticeCaptainRevertMerged, postApprovalFromAction, repostOnJudgesPush, scheduleApprovalPost } from "./lib/changeApprovalRows";
+import { endWasHeard, pullRequestEnded } from "./lib/pullRequestEnded";
+import { postApprovalFromAction, repostOnJudgesPush, scheduleApprovalPost } from "./lib/changeApprovalRows";
 import { anchorFromDiffHunk } from "@codecast/shared/comments";
 import { autoMergeFrom, mapReviewState, prMetadataFrom } from "./githubPrPayload";
 
@@ -446,6 +447,7 @@ export const processPROpenedEvent = internalAction({
       pr_number: prNumber,
       head_ref: headRef,
       base_ref: pr.base?.ref,
+      default_branch: repository.default_branch,
       github_pr_id: pr.id,
       title: pr.title,
       body: pr.body || "",
@@ -487,6 +489,8 @@ export const processPROpenedEvent = internalAction({
             base_ref: filesData.base_ref,
           });
           await syncPRCommits(ctx, result.pr_id, repositoryFullName, prNumber, token, pr.user?.id != null ? String(pr.user.id) : undefined);
+          // Its commits name the sessions that made it, which an end heard with the `opened` could not know yet.
+          if (row!.state !== "open") await ctx.scheduler.runAfter(0, (internal as any).prSessionClear.clearForClosedPr, { pr: row!._id });
           filesSynced = true;
         } catch (error) {
           console.error("Failed to fetch PR files:", error);
@@ -660,6 +664,11 @@ export const processPRClosedEvent = internalMutation({
       await ctx.db.patch(args.event_id, { processed: true });
       return { success: false, reason: "PR not found in database" };
     }
+    // A late `opened` found this end on GitHub before its own delivery was handled.
+    if (existing.state === (merged ? "merged" : "closed") && (await endWasHeard(ctx, existing))) {
+      await ctx.db.patch(args.event_id, { processed: true });
+      return { success: true };
+    }
 
     const result = await patchPullRequest(ctx, existing._id, {
       state: merged ? "merged" : "closed",
@@ -673,43 +682,14 @@ export const processPRClosedEvent = internalMutation({
       await ctx.db.patch(args.event_id, { processed: true });
       return { success: false, reason: "PR vanished" };
     }
-    const pr = result.pr;
-
-    await recordExternalEvent(ctx, {
-      source: "github",
-      team_id: pr.team_id,
-      repository: pr.repository,
-      kind: merged ? "pr_merged" : "pr_closed",
-      ...actorFrom(payload),
-      title: merged
-        ? `Merged PR #${pr.number}: ${pr.title}`
-        : `Closed PR #${pr.number}: ${pr.title}`,
-      url: prUrl(pr.repository, pr.number),
-      sha: pr.head_sha,
-      branch: pr.head_ref,
-      pr_id: pr._id,
-      pr_number: pr.number,
-      conversation_id: pr.shepherd_conversation_id,
-      task_ids: pr.task_ids,
-      plan_ids: undefined,
-      meta: { pr_state: merged ? "merged" : "closed", base_ref: pr.base_ref, head_ref: pr.head_ref },
-      dedupe_key: `pr_${merged ? "merged" : "closed"}:${pr._id}`,
+    await pullRequestEnded(ctx, result.pr, {
+      previousState: existing.state,
+      defaultBranch: payload.repository?.default_branch,
+      actor: actorFrom(payload),
+      authorGithubId: prPayload.user?.id,
+      mergedBy: prPayload.merged_by?.login ? String(prPayload.merged_by.login) : undefined,
+      head: prPayload.head?.sha,
     });
-
-    await recordPRMergedActivity(ctx, pr, existing.state, pr.state, prPayload.user?.id);
-    // Own transactions: a change run that ended early goes live with this merge, and opted-in people's sessions leave the inbox (prSessionClear.ts).
-    await ctx.scheduler.runAfter(0, (internal as any).prSessionClear.clearForClosedPr, { pr: pr._id });
-    if (merged) await ctx.scheduler.runAfter(0, internal.deployCarries.recordOutsideMergeOnPr, { pr: pr._id, ...(prPayload.merged_by?.login ? { by: String(prPayload.merged_by.login) } : {}) });
-    // A squash's commit need not name the task, so the merge itself lands the tasks whose change it is (a merge into another branch does not).
-    if (merged && pr.base_ref === payload.repository?.default_branch) {
-      const now = Date.now();
-      const landedAt = await mergeLandedAt(ctx, pr, prPayload.head?.sha ?? pr.head_sha, now);
-      await recordLanded(ctx, [...(pr.task_ids ?? []), ...(await tasksOnBranch(ctx, pr.head_ref, pr.repository))], { sha: pr.merge_commit_sha ?? pr.head_sha ?? "", at: now, repository: pr.repository, branch: pr.base_ref! }, { branch: pr.head_ref, repository: pr.repository, pr_number: pr.number }, { ownOnly: true, landedAt });
-    }
-    await releaseHeld(ctx, pr.task_ids ?? []);
-    // A Release Captain's revert that touched what judges changes: an engineer hears it merged (changeApprovals.ts).
-    if (merged) await noticeCaptainRevertMerged(ctx, pr);
-    await fireTrigger(ctx, merged ? "pr_merged" : "pr_closed", pr);
 
     await ctx.db.patch(args.event_id, { processed: true });
     return { success: true };
@@ -1918,6 +1898,7 @@ export const matchPRToConversation = internalMutation({
     pr_number: v.number(),
     head_ref: v.string(),
     base_ref: v.optional(v.string()),
+    default_branch: v.optional(v.string()),
     github_pr_id: v.number(),
     title: v.string(),
     body: v.string(),
@@ -2011,7 +1992,10 @@ export const matchPRToConversation = internalMutation({
       });
     }
 
-    const result = await patchPullRequest(ctx, prId, newer ? {} : { base_sha: args.base_sha });
+    // Stored as ended, and its close told no one: what that close would have set off happens here.
+    const endUnheard = !!existing && existing.state !== "open" && !(await endWasHeard(ctx, existing));
+    const offMain = endUnheard && existing.state === "merged" && existing.base_ref !== args.default_branch;
+    const result = await patchPullRequest(ctx, prId, newer ? (offMain ? { merged_off_main: true } : {}) : { base_sha: args.base_sha });
     const pr = result!.pr;
     const open = pr.state === "open";
 
@@ -2039,9 +2023,12 @@ export const matchPRToConversation = internalMutation({
       project_ids: links.project_ids,
       meta: { pr_state: pr.state, head_ref: args.head_ref, base_ref: args.base_ref },
       dedupe_key: `pr_opened:${prId}`,
+      // One that has ended brings no new code now: dated today, it would read as a change made after its own landing.
+      ...(open ? {} : { created_at: args.created_at }),
     });
 
     if (open) await fireTrigger(ctx, "pr_opened", pr);
+    else if (endUnheard) await pullRequestEnded(ctx, pr, { previousState: "open", defaultBranch: args.default_branch });
     await ctx.scheduler.runAfter(MERGE_STATE_DELAY_MS, internal.prShepherd.refreshMergeState, {
       pr_id: prId,
       attempt: 0,

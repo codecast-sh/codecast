@@ -7,6 +7,7 @@ import { convexTest } from "convex-test";
 import schema from "./schema";
 import { internal } from "./_generated/api";
 import { allModules } from "./testModules.testkit";
+import { changeStands } from "./lib/unlandedChange";
 
 setDefaultTimeout(120_000);
 
@@ -65,7 +66,7 @@ async function world(onGitHub: Record<string, unknown> | null) {
   const deliver = async (action: "opened" | "closed", pull_request: Record<string, unknown>) => {
     const event_id = await t.run((ctx) => ctx.db.insert("github_webhook_events", {
       delivery_id: `d-${Math.random()}`, event_type: "pull_request", action, processed: false, created_at: Date.now(),
-      payload: JSON.stringify({ action, repository: { full_name: REPO }, sender: { login: "ana", id: 100 }, pull_request }),
+      payload: JSON.stringify({ action, repository: { full_name: REPO, default_branch: "main" }, sender: { login: "ana", id: 100 }, pull_request }),
     } as any));
     return action === "opened"
       ? t.action(internal.githubWebhooks.processPROpenedEvent, { event_id })
@@ -79,8 +80,22 @@ async function world(onGitHub: Record<string, unknown> | null) {
     team_id: team, github_pr_id: 555, repository: REPO, number: 12, title: "A new title", body: "", state: "open", head_sha: "new-head", head_ref: "fix-thing", base_ref: "main",
     author_github_username: "ana", linked_session_ids: [], created_at: 1, updated_at: Date.parse(MERGED_AT), ...fields,
   } as any));
-  return { deliver, rows, row, scheduled, openedTriggers, seed };
+  /** A task on the pull request's branch, approved and waiting for its change to land. */
+  const waitingTask = async () => {
+    const id = await t.run(async (ctx) => {
+      const user = (await ctx.db.query("users").first())!._id;
+      return ctx.db.insert("tasks", {
+        short_id: "ct-9", title: "Fix", status: "in_review", team_id: team, workspace: `team:${team}`, created_by: user, user_id: user, created_at: 1, updated_at: 1,
+        review_verdict: { verdict: "approve", at: 1, waits: true },
+      } as any);
+    });
+    return { id, read: () => t.run(async (ctx) => { const { status, landed } = (await ctx.db.get(id))!; return { status, landed: landed ?? null, stands: await changeStands(ctx, (await ctx.db.get(id))!) }; }) };
+  };
+  const heard = async () => (await t.run((ctx) => ctx.db.query("external_events").collect())).map((e) => e.kind).sort();
+  const told = async (event: string) => (await scheduled("matchTaskTriggers")).filter((j) => JSON.stringify(j.args).includes(event)).length;
+  return { t, team, deliver, rows, row, scheduled, openedTriggers, seed, waitingTask, heard, told };
 }
+const onTask = (p: any) => ({ ...p, head: { ...p.head, ref: "ct-9-fix-thing" } });
 
 test("the merge came first and found no row: the late opened stores the pull request as merged", async () => {
   const w = await world(merged);
@@ -89,6 +104,59 @@ test("the merge came first and found no row: the late opened stores the pull req
   expect(await w.deliver("opened", pull())).toMatchObject({ success: true });
   expect(await w.row()).toMatchObject({ state: "merged", merged_at: Date.parse(MERGED_AT), head_sha: "new-head" });
   expect(await w.openedTriggers()).toEqual([]);
+});
+
+test("the merge came first: the late opened lands its task as the merge would have, once", async () => {
+  const w = await world(onTask(merged));
+  await w.t.run(async (ctx) => { for (const row of await ctx.db.query("agent_tasks").collect()) await ctx.db.patch(row._id, { event_filter: { event_type: "pr_merged", repository: REPO } }); });
+  const task = await w.waitingTask();
+  await w.deliver("closed", onTask({ ...merged, merge_commit_sha: "squash" }));
+  expect((await task.read()).status).toBe("in_review");
+  await w.deliver("opened", onTask(pull()));
+  const landed = { status: "done", landed: { sha: "new-head", branch: "main", own_at: Date.parse(MERGED_AT) + 60_000 }, stands: "landed" };
+  expect(await task.read()).toMatchObject(landed);
+  expect(await w.heard()).toEqual(["pr_merged", "pr_opened"]);
+  expect(await w.told("pr_merged")).toBe(1);
+  // Held back with the opened, the close itself arrives last: all it tells was told.
+  await w.deliver("closed", onTask(merged));
+  expect(await task.read()).toMatchObject(landed);
+  expect(await w.told("pr_merged")).toBe(1);
+});
+
+test("a push to the task's branch since the merge is not landed by a late opened", async () => {
+  const w = await world(onTask(merged));
+  const task = await w.waitingTask();
+  await w.t.run((ctx) => ctx.db.insert("external_events", {
+    team_id: w.team, source: "github", repository: REPO, kind: "commit", title: "More", branch: "ct-9-more", sha: "later", task_id: task.id, task_ids: [task.id], dedupe_key: "commit:later", created_at: Date.parse(MERGED_AT) + 3_600_000,
+  } as any));
+  await w.deliver("opened", onTask(pull()));
+  expect(await task.read()).toMatchObject({ status: "in_review", landed: { sha: "new-head" }, stands: "unlanded" });
+});
+
+test("merged into another branch, or closed without a merge: the end is told, and nothing lands", async () => {
+  for (const [onGitHub, kind, row] of [
+    [{ ...merged, base: { sha: "base", ref: "stack" } }, "pr_merged", { state: "merged", merged_off_main: true }],
+    [{ ...merged, merged: false, merged_at: null }, "pr_closed", { state: "closed" }],
+  ] as const) {
+    const w = await world(onTask(onGitHub));
+    const task = await w.waitingTask();
+    await w.deliver("opened", onTask(pull()));
+    expect(await w.row()).toMatchObject(row);
+    expect(await w.heard()).toEqual([kind, "pr_opened"].sort());
+    expect(await task.read()).toMatchObject({ status: "in_review", landed: null });
+  }
+});
+
+test("a task whose merge is on record stays landed when the opened comes late", async () => {
+  const w = await world(onTask(merged));
+  const task = await w.waitingTask();
+  await w.seed({ head_ref: "ct-9-fix-thing", task_ids: [task.id] });
+  await w.deliver("closed", onTask(merged));
+  const before = await task.read();
+  expect(before).toMatchObject({ status: "done", stands: "landed" });
+  await w.deliver("opened", onTask(pull()));
+  expect(await task.read()).toEqual(before);
+  expect(await w.heard()).toEqual(["pr_merged", "pr_opened"]);
 });
 
 test("a row that is merged stays merged, on its own head", async () => {
