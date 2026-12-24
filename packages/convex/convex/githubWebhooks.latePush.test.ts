@@ -143,7 +143,8 @@ test("a merge and a push are placed by GitHub's times, however each was heard", 
   }
 });
 
-test("a push heard after a newer one is live is on the deploy that took it out, and on no other", async () => {
+/** A world whose line deploys to `production`: pushes, deploys, and what each deploy says it holds. */
+async function deploying() {
   const w = await world();
   await w.t.run(async (ctx: any) => {
     const [user] = await ctx.db.query("users").collect();
@@ -156,19 +157,62 @@ test("a push heard after a newer one is live is on the deploy that took it out, 
     setSystemTime(at(time));
     return w.t.run((ctx: any) => recordDeployMarker(ctx, { workspace: `team:${w.team}`, team_id: w.team, target: "production", sha: head(n), repository: REPO, source: "acme", at: Date.now(), quiet: true } as any));
   };
-  const push = (n: number, arrives: string, pushed: string, message = `push ${n}`) =>
-    w.send(arrives, pushed, { ref: "refs/heads/main", before: head(n - 1), after: head(n), commits: [w.commit(head(n), message)] });
+  let ran = 0;
+  /** Push 2 is the task's fix; a push's follow-up runs right after it. Says how many follow-ups ran. */
+  const push = async (n: number, arrives: string, pushed: string) => {
+    await w.send(arrives, pushed, { ref: "refs/heads/main", before: head(n - 1), after: head(n), commits: [w.commit(head(n), n === 2 ? "Fix (ct-77)" : `push ${n}`)] });
+    const jobs = (await w.t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect())).filter((j) => j.name.includes("takeLateCommits"));
+    for (const job of jobs.slice(ran)) await w.t.mutation(internal.deploysBackfill.takeLateCommits, job.args[0] as any);
+    const now = jobs.length - ran;
+    ran = jobs.length;
+    return now;
+  };
+  /** Each deploy's own commit, the commits it lists and the ones it carries fixes by. */
+  const says = async () => (await w.all("deploys")).map((d) => [d.sha[0], (d.commits ?? []).map((c: any) => c.sha[0]).join(), d.carries.map((c: any) => c.merge_sha[0]).join()].join(" | "));
   await push(1, "16:00:01", "16:00:00");
   await deploy(1, "16:05:00");
-  await push(3, "16:20:01", "16:20:00");
-  await deploy(3, "16:25:00");
-  await push(2, "17:10:00", "16:10:00", "Fix (ct-77)");
-  const [job] = (await w.t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect())).filter((j) => j.name.includes("takeLateCommits"));
-  await w.t.mutation(internal.deploysBackfill.takeLateCommits, job!.args[0] as any);
-  await push(4, "17:20:01", "17:20:00");
-  await deploy(4, "17:25:00");
-  const says = (await w.all("deploys")).map((d) => [d.sha[0], (d.commits ?? []).map((c: any) => c.sha[0]), d.carries.map((c: any) => c.merge_sha[0])]);
-  expect(says).toEqual([["1", [], []], ["3", ["3", "2"], ["2"]], ["4", ["4"], []]]);
+  return { ...w, deploy, push, says };
+}
+
+test("a push heard after a newer one is live is on the deploy that took it out, and on no other", async () => {
+  const w = await deploying();
+  await w.push(3, "16:20:01", "16:20:00");
+  await w.deploy(3, "16:25:00");
+  expect(await w.push(2, "17:10:00", "16:10:00")).toBe(1);
+  expect(await w.push(4, "17:20:01", "17:20:00")).toBe(0);
+  await w.deploy(4, "17:25:00");
+  expect(await w.says()).toEqual(["1 |  | ", "3 | 3,2 | 2", "4 | 4 | "]);
+});
+
+test("a deploy at the late push's own commit gets it, and the deploy after it only what came after", async () => {
+  const w = await deploying();
+  await w.deploy(2, "16:15:00");
+  await w.push(3, "16:20:01", "16:20:00");
+  await w.deploy(3, "16:25:00");
+  expect(await w.push(2, "17:10:00", "16:10:00")).toBe(1);
+  expect(await w.says()).toEqual(["1 |  | ", "2 | 2 | 2", "3 | 3 | "]);
+});
+
+test("a late push that is main's newest is on the deploy already made at it, and not on the next", async () => {
+  const w = await deploying();
+  await w.deploy(2, "16:15:00");
+  expect(await w.push(2, "17:10:00", "16:10:00")).toBe(1);
+  await w.push(3, "17:20:01", "17:20:00");
+  await w.deploy(3, "17:25:00");
+  expect(await w.says()).toEqual(["1 |  | ", "2 | 2 | 2", "3 | 3 | "]);
+});
+
+test("two late pushes, the deployed one heard first: each is on the deploy that took it out", async () => {
+  const w = await deploying();
+  await w.deploy(3, "16:25:00");
+  await w.push(3, "17:10:00", "16:20:00");
+  await w.push(2, "17:11:00", "16:10:00");
+  expect(await w.says()).toEqual(["1 |  | ", "3 | 3,2 | 2"]);
+  const other = await deploying();
+  await other.deploy(3, "16:25:00");
+  await other.push(2, "17:10:00", "16:10:00");
+  await other.push(3, "17:11:00", "16:20:00");
+  expect(await other.says()).toEqual(["1 |  | ", "3 | 3,2 | 2"]);
 });
 
 test("a pull request and its new head heard late do not hold a change that landed after them", async () => {

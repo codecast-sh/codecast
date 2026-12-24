@@ -241,6 +241,19 @@ describe("a run stopped at Deploy reads Live once a later deploy carries its cha
     expect(run(t, "run_late")).toMatchObject({ status: "completed", current_node_id: "exit" });
   });
 
+  test("a merge that is main's newest, its push heard after the deploy made at it went live, ends its run", async () => {
+    const { t, ctx, mark, drain, scheduled } = await world();
+    t.commits.push({ _id: "commit_9", sha: sha(9), message: "change 9", author_name: "Ana", author_email: "a@x", timestamp: NOW, files_changed: 1, insertions: 0, deletions: 0, repository: REPO, team_id: TEAM, branch: "main", files: [file("cli/z.ts")] });
+    t.workflow_runs.push(stoppedAtDeploy("run_late", 9, "Deploy stuck: cli is not live after 60m.", "task_c"));
+    await mark("cli", 9);
+    expect(await drain()).toEqual([]);
+    await stampMainOrder(ctx, ["commit_9" as any], NOW - 9_000);
+    const [late] = scheduled.splice(0).filter((s) => s.args?.commits);
+    await (takeLateCommits as any)._handler(ctx, late!.args);
+    expect(await drain()).toContain("run_late");
+    expect(run(t, "run_late")).toMatchObject({ status: "completed", current_node_id: "exit" });
+  });
+
   test("a deploy that does not hold the change completes nothing", async () => {
     const { t, mark, drain } = await world();
     // A live deploy of the web commit holds web's change, not cli's: run A waits for cli, run B's web is now live.

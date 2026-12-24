@@ -6,7 +6,7 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { normalizeRepository } from "./lib/gitRefs";
 import { resolveTeamForRepository } from "./githubWebhooks";
-import { commitBySha, mainCommitsAfter, targetDeploys } from "./deployTargetsState";
+import { awaitsPlace, commitBySha, liveDeploysSince, mainCommitsAfter, targetDeploys } from "./deployTargetsState";
 import { onDeployStatus, recordDeployMarker } from "./deploys";
 import { deploysOfRun, DISPATCH_SKEW_MS, OPEN } from "./lib/deployRows";
 import { deployRunSteps } from "./deploySendHold";
@@ -224,6 +224,7 @@ export async function stampMainOrder(ctx: any, commitIds: Id<"commits">[], at: n
   let stamped = 0;
   let repository: string | undefined;
   let last = 0;
+  const shas: string[] = [];
   const head = commitIds.length ? (await ctx.db.get(commitIds[commitIds.length - 1]))?.sha : undefined;
   for (const [i, id] of commitIds.entries()) {
     const c = await ctx.db.get(id);
@@ -232,9 +233,11 @@ export async function stampMainOrder(ctx: any, commitIds: Id<"commits">[], at: n
     stamped++;
     repository = c.repository;
     last = at + i;
+    shas.push(c.sha);
   }
-  // Heard after a newer push: a deploy live by now may have taken these out already.
-  if (repository && (await ctx.db.query("commits").withIndex("by_repository_main", (q: any) => q.eq("repository", repository).gt("main_at", last)).first())) {
+  // A deploy live by now may have taken these out already: one at a newer push heard first, or at one of these.
+  const newer = repository && (await ctx.db.query("commits").withIndex("by_repository_main", (q: any) => q.eq("repository", repository).gt("main_at", last)).first());
+  if (repository && (newer || (await liveDeploysSince(ctx, repository, at)).some((d) => awaitsPlace(d, shas)))) {
     await ctx.scheduler.runAfter(0, internal.deploysBackfill.takeLateCommits, { repository, commits: commitIds });
   }
   // Main moved: a commit whose CI finished before its push was read goes now.
