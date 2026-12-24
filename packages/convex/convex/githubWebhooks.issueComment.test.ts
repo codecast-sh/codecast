@@ -3,6 +3,7 @@
 import { describe, expect, test } from "bun:test";
 import { armedTriggerRows, makeFakeDb } from "./testDb";
 import { processCommentWebhooks } from "./githubWebhooks";
+import { wakeShepherd } from "./prShepherd";
 
 const CONV = "conv_1" as any;
 const PR = "pr_1" as any;
@@ -87,11 +88,31 @@ describe("issue_comment.created", () => {
     expect(prompt(ctx)).toBe("old");
   });
 
-  test("a comment marked as codecast's is not stored and wakes nobody", async () => {
-    const ctx = context({ body: "ok\ncodecast_comment_id: c1" });
+  test("the link and the face are stored beside the text, and nothing that decides who may edit it", async () => {
+    const ctx = context({ user: { login: "samvit", avatar_url: "https://a/s" } });
     await run(ctx);
-    expect(ctx.db._tables.review_comments).toHaveLength(0);
+    expect(ctx.db._tables.review_comments[0]).toMatchObject({
+      html_url: "https://github.com/c/4242", author_avatar_url: "https://a/s", author_github_username: "samvit", codecast_origin: false,
+    });
+    expect(ctx.db._tables.review_comments[0].author_kind).toBeUndefined();
+    expect(prompt(ctx)).toContain("https://github.com/c/4242");
+  });
+
+  test("the echo of a comment a teammate wrote in codecast, back before its GitHub id is recorded, is stored but wakes nobody", async () => {
+    const ctx = context({ body: "please add a test for the retry path" }, {
+      review_comments: [{ _id: "rc_mine", pull_request_id: PR, codecast_origin: true, content: "please add a test for the retry path", resolved: false, created_at: 1, author_user_id: "user_9" }],
+    });
+    await run(ctx);
+    expect(ctx.db._tables.review_comments).toHaveLength(2);
     expect(prompt(ctx)).toBe("old");
+  });
+
+  test("the same words from a person on GitHub still wake once the codecast row has its id", async () => {
+    const ctx = context({}, {
+      review_comments: [{ _id: "rc_mine", pull_request_id: PR, codecast_origin: true, github_comment_id: 1, content: "please add a test for the retry path", resolved: false, created_at: 1 }],
+    });
+    await run(ctx);
+    expect(prompt(ctx)).toContain("Woken because someone commented");
   });
 
   test("a redelivery does not wake twice", async () => {
@@ -131,5 +152,40 @@ describe("issue_comment.created", () => {
     const out = await run(ctx);
     expect(out.results[0].status).toBe("no-op");
     expect(prompt(ctx)).toBe("old");
+  });
+});
+
+describe("what the prompt holds once the comment has woken the session", () => {
+  const rc = (over: Record<string, any>) => ({ pull_request_id: PR, resolved: false, author_association: "MEMBER", author_github_username: "samvit", codecast_origin: false, ...over });
+
+  test("a comment that arrived while the session ran survives the session answering an older one", async () => {
+    // Last wake handed over at 1000. A was stored before it. B was dated 900 by GitHub but reached us at 1500,
+    // while the session ran. The session answered A on GitHub at 2000. The delayed wake builds at 2100.
+    const ctx = context({}, {
+      review_comments: [
+        rc({ _id: "A", github_comment_id: 1, content: "ask A", created_at: 500, _creationTime: 500 }),
+        rc({ _id: "B", github_comment_id: 2, content: "ask B", created_at: 900, _creationTime: 1500, html_url: "https://github.com/c/2" }),
+        rc({ _id: "ans", github_comment_id: 3, content: "done with A", created_at: 2000, _creationTime: 2000, author_github_username: "Ashot", author_association: "OWNER" }),
+      ],
+    }, { shepherd_last_wake_at: 1000 });
+    await wakeShepherd(ctx, PR, "issue_comment_created", "samvit on the pull request");
+    const text = prompt(ctx);
+    expect(text).toContain("ask B");
+    expect(text).toContain("https://github.com/c/2");
+    expect(text).not.toContain("ask A");
+    expect(text).not.toContain("done with A");
+  });
+
+  test("the session owner's own page comments are never listed as asks on someone else's pull request", async () => {
+    const ctx = context({}, {
+      users: [{ _id: "user_1", github_username: "Owner-Login" }],
+      review_comments: [
+        rc({ _id: "mine", github_comment_id: 1, content: "my note to myself", created_at: 500, author_github_username: "owner-login" }),
+        rc({ _id: "theirs", github_comment_id: 2, content: "their ask", created_at: 600 }),
+      ],
+    }, { author_github_username: "someone-else" });
+    await wakeShepherd(ctx, PR, "issue_comment_created");
+    expect(prompt(ctx)).toContain("their ask");
+    expect(prompt(ctx)).not.toContain("my note to myself");
   });
 });

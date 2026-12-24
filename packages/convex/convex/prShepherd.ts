@@ -10,7 +10,8 @@ import { moveShepherdTask, triggerSpent } from "./lib/agentTaskRows";
 import { scheduleTriggerMatch } from "./lib/triggerMatch";
 import { recordExternalEvent } from "./externalEvents";
 import { foldChecksState, foldShepherdState, isTaskLinkable, prUrl } from "./lib/gitRefs";
-import { QUIET_REASONS, TERMINAL_REASONS, buildWakePrompt, isCurrentWakeReason, pickWakeReason, type CommentLine } from "./lib/prWakePrompt";
+import { QUIET_REASONS, TERMINAL_REASONS, buildWakePrompt, isCurrentWakeReason, pickWakeReason } from "./lib/prWakePrompt";
+import { outstandingThreads } from "./lib/prOutstanding";
 import { syncPullRequestSessions } from "./lib/prSessions";
 import { GITHUB_API_BASE, fetchMergeState, type MergeStateResult } from "./prMergeState";
 import { sweepBaseValidator, type SweepBase } from "./lib/baseSweep";
@@ -242,64 +243,6 @@ export async function retireShepherdTask(ctx: Ctx, pr: PR, summary?: string): Pr
   });
 }
 
-/** What the agent still has to answer for: unresolved comments and real reviews. */
-/**
- * The review threads still waiting on the shepherd.
- *
- * A review comment is not a note, it is one turn in a conversation, so asking
- * "is this comment resolved" is the wrong question. It reads every reply the
- * session already sent as another thing to answer, because the session replies
- * through gh as the pull request author and that sets no flag anywhere.
- *
- * A thread is outstanding when nobody has resolved it AND the last word in it
- * is not the author's. The comment shown is the one that OPENED the thread,
- * because that is the ask; the reply that answered it is not news.
- */
-function outstandingThreads(
-  comments: any[],
-  prAuthor: string | undefined,
-): CommentLine[] {
-  const threads = new Map<string, any[]>();
-  for (const c of comments) {
-    // in_reply_to_id names the comment that opened the thread; a comment that
-    // opened one is its own root. Rows from before threads were recorded have
-    // neither and stand alone, which is how they behaved before.
-    const root = String(c.github_in_reply_to_id ?? c.github_comment_id ?? c._id);
-    const bucket = threads.get(root);
-    if (bucket) bucket.push(c);
-    else threads.set(root, [c]);
-  }
-
-  // A reply we mirrored to GitHub is the author speaking, whatever GitHub calls
-  // the account it went out under.
-  const isAuthor = (c: any) =>
-    !!c.codecast_origin || (!!prAuthor && c.author_github_username === prAuthor);
-
-  const out: any[] = [];
-  for (const bucket of threads.values()) {
-    const ordered = [...bucket].sort((a, b) => a.created_at - b.created_at);
-    if (ordered.some((c) => c.resolved || c.resolved_at)) continue;
-    if (isAuthor(ordered[ordered.length - 1])) continue;
-
-    // The ask is the first thing in the thread that the author did not write.
-    const ask = ordered.find((c) => !isAuthor(c)) ?? ordered[0];
-    out.push({
-      author: ask.author_github_username ?? "someone",
-      association: ask.author_association,
-      teammate: !!ask.author_user_id,
-      file_path: ask.file_path,
-      line_number: ask.line_number,
-      content: ask.content,
-      url: ask.html_url,
-      created_at: ask.created_at,
-    });
-  }
-
-  return out
-    .sort((a, b) => a.created_at - b.created_at)
-    .map(({ created_at: _drop, ...rest }) => rest);
-}
-
 async function gatherWakeContext(ctx: Ctx, pr: PR) {
   // A note still pending in someone's review has not been said; the agent
   // hears it when the review goes out, not before.
@@ -315,6 +258,7 @@ async function gatherWakeContext(ctx: Ctx, pr: PR) {
 
   // Only tasks the PR's team or its shepherd's owner may link reach the prompt.
   const shepherd: any = pr.shepherd_conversation_id ? await ctx.db.get(pr.shepherd_conversation_id) : null;
+  const ownerUser: any = shepherd?.user_id ? await ctx.db.get(shepherd.user_id) : null;
   const tasks: Array<{ short_id: string; title: string }> = [];
   for (const taskId of pr.task_ids ?? []) {
     const task = await ctx.db.get(taskId);
@@ -322,7 +266,11 @@ async function gatherWakeContext(ctx: Ctx, pr: PR) {
   }
 
   return {
-    comments: outstandingThreads(comments, pr.author_github_username),
+    comments: outstandingThreads(comments, {
+      prAuthor: pr.author_github_username,
+      owner: { login: ownerUser?.github_username, userId: shepherd?.user_id ? String(shepherd.user_id) : undefined },
+      lastWakeAt: pr.shepherd_last_wake_at,
+    }),
     reviews: reviews
       .sort((a: any, b: any) => (a.submitted_at ?? 0) - (b.submitted_at ?? 0))
       .map((r: any) => ({

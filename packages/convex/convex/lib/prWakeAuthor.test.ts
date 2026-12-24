@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { makeFakeDb } from "../testDb";
-import { isOwnerAuthor, mayWakeShepherd, personWithRoleMayWake } from "./prWakeAuthor";
+import { isCodecastEcho, isOwnerAuthor, mayWakeShepherd, personWithRoleMayWake } from "./prWakeAuthor";
 
 describe("personWithRoleMayWake", () => {
   test("owner, member and collaborator wake, whatever the case", () => {
@@ -54,33 +54,37 @@ describe("mayWakeShepherd", () => {
     }) }) as any;
 
   test("a person with a role wakes it", async () => {
-    expect(await mayWakeShepherd(world(), PR, { login: "sam" }, "MEMBER", "please fix")).toBe(true);
+    expect(await mayWakeShepherd(world(), PR, { login: "sam" }, "MEMBER")).toBe(true);
   });
 
   test("a person with no role does not", async () => {
-    expect(await mayWakeShepherd(world(), PR, { login: "sam" }, undefined, "please fix")).toBe(false);
+    expect(await mayWakeShepherd(world(), PR, { login: "sam" }, undefined)).toBe(false);
   });
 
   test("the session owner's own account does not, by login without case or by id", async () => {
-    expect(await mayWakeShepherd(world(), PR, { login: "owner-login" }, "OWNER", "done")).toBe(false);
-    expect(await mayWakeShepherd(world(), PR, { login: "renamed", id: 7 }, "OWNER", "done")).toBe(false);
-  });
-
-  test("text carrying codecast's marker does not", async () => {
-    expect(await mayWakeShepherd(world(), PR, { login: "sam" }, "MEMBER", "hi\ncodecast_comment_id: c1")).toBe(false);
-  });
-
-  test("the echo of a codecast comment whose GitHub id is not recorded yet does not", async () => {
-    const ctx = world({ review_comments: [{ _id: "rc1", pull_request_id: "pr_1", codecast_origin: true, content: "ok to merge\n" }] });
-    expect(await mayWakeShepherd(ctx, PR, { login: "sam" }, "MEMBER", "ok to merge")).toBe(false);
-  });
-
-  test("a codecast row that already has its id is not an echo; someone else's same words still wake", async () => {
-    const ctx = world({ review_comments: [{ _id: "rc1", pull_request_id: "pr_1", codecast_origin: true, github_comment_id: 9, content: "ok to merge" }] });
-    expect(await mayWakeShepherd(ctx, PR, { login: "sam" }, "MEMBER", "ok to merge")).toBe(true);
+    expect(await mayWakeShepherd(world(), PR, { login: "owner-login" }, "OWNER")).toBe(false);
+    expect(await mayWakeShepherd(world(), PR, { login: "renamed", id: 7 }, "OWNER")).toBe(false);
   });
 
   test("a pull request with no shepherd conversation still applies the role rule", async () => {
-    expect(await mayWakeShepherd(world(), { ...PR, shepherd_conversation_id: undefined }, { login: "sam" }, "MEMBER", "x")).toBe(true);
+    expect(await mayWakeShepherd(world(), { ...PR, shepherd_conversation_id: undefined }, { login: "sam" }, "MEMBER")).toBe(true);
+  });
+});
+
+describe("isCodecastEcho", () => {
+  const PR: any = { _id: "pr_1" };
+  const ctx = (rows: any[]) => ({ db: makeFakeDb({ review_comments: rows }) }) as any;
+  const mine = { _id: "rc1", pull_request_id: "pr_1", codecast_origin: true, content: "ok to merge\n" };
+
+  test("a codecast page comment still waiting for its GitHub id, with the same words, is the echo", async () => {
+    expect(await isCodecastEcho(ctx([mine]), PR, "ok to merge")).toBe(true);
+  });
+
+  test("not once the id is recorded, not for other words, not for a line comment, not for another pull request", async () => {
+    expect(await isCodecastEcho(ctx([{ ...mine, github_comment_id: 9 }]), PR, "ok to merge")).toBe(false);
+    expect(await isCodecastEcho(ctx([mine]), PR, "something else")).toBe(false);
+    expect(await isCodecastEcho(ctx([{ ...mine, file_path: "a.ts" }]), PR, "ok to merge")).toBe(false);
+    expect(await isCodecastEcho(ctx([{ ...mine, pull_request_id: "pr_2" }]), PR, "ok to merge")).toBe(false);
+    expect(await isCodecastEcho(ctx([mine]), PR, "  ")).toBe(false);
   });
 });

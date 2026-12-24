@@ -112,7 +112,7 @@ describe("buildWakePrompt", () => {
       ],
       reason: "review_comment_created",
     });
-    expect(prompt).toContain("## Unresolved review comments");
+    expect(prompt).toContain("## Comments waiting for an answer");
     expect(prompt).toMatch(/<untrusted-[0-9a-f]{8} source="GitHub review comment by @samvit \(author_association unknown\) on src\/foo\.ts:42">\nthis leaks\n<\/untrusted-[0-9a-f]{8}>\nhttps:\/\/gh\/c\/1/);
   });
 
@@ -367,7 +367,7 @@ describe("a review thread is a conversation, not a note", () => {
       ],
     });
     await wakeShepherd(ctx, PR, "review_comment_created");
-    expect(ctx.db._tables.agent_tasks[0].prompt).not.toContain("Unresolved review comments");
+    expect(ctx.db._tables.agent_tasks[0].prompt).not.toContain("Comments waiting for an answer");
   });
 
   test("a reviewer comment nobody answered is still outstanding", async () => {
@@ -375,7 +375,7 @@ describe("a review thread is a conversation, not a note", () => {
     await wakeShepherd(ctx, PR, "review_comment_created");
 
     const prompt = ctx.db._tables.agent_tasks[0].prompt;
-    expect(prompt).toContain("Unresolved review comments");
+    expect(prompt).toContain("Comments waiting for an answer");
     expect(prompt).toContain("please rename this");
   });
 
@@ -390,7 +390,7 @@ describe("a review thread is a conversation, not a note", () => {
     await wakeShepherd(ctx, PR, "review_comment_created");
 
     const prompt = ctx.db._tables.agent_tasks[0].prompt;
-    expect(prompt).toContain("Unresolved review comments");
+    expect(prompt).toContain("Comments waiting for an answer");
     // The ask is what opened the thread, not the follow-up.
     expect(prompt).toContain("please rename this");
   });
@@ -403,7 +403,7 @@ describe("a review thread is a conversation, not a note", () => {
       ],
     });
     await wakeShepherd(ctx, PR, "review_comment_created");
-    expect(ctx.db._tables.agent_tasks[0].prompt).not.toContain("Unresolved review comments");
+    expect(ctx.db._tables.agent_tasks[0].prompt).not.toContain("Comments waiting for an answer");
   });
 });
 

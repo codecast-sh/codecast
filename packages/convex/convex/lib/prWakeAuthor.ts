@@ -17,10 +17,6 @@ export type WakeAuthor = { login?: string; type?: string; id?: number | string }
 // Roles that can write to the repository. An absent association is not a role.
 const ROLES = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 
-// A session posts under the GitHub account of the person who owns it, so its
-// own comments are told apart by this marker on mirrored text as well.
-const OWN_MARKER = "codecast_comment_id:";
-
 const same = (a: string | undefined, b: string | undefined) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
 
 /** The pure part: a human with a role, who is not the pull request's author. */
@@ -41,34 +37,39 @@ export function isOwnerAuthor(author: WakeAuthor, owner: { login?: string; githu
 /**
  * May this comment or review wake the pull request's shepherd?
  *
- * `body` is the text, so a comment codecast mirrored can be told apart even
- * when its webhook beats the stamp that records its GitHub id. A comment the
- * session wrote is dropped on three signals, any one enough: the author is the
- * session owner's GitHub account (by login, then by id), the text carries
- * codecast's marker, or a codecast row for this pull request is waiting for a
- * GitHub id with the same words.
+ * A comment the session wrote is dropped when its author is the session
+ * owner's GitHub account, by login (without case) or by GitHub id, which
+ * survives a rename. A session posts under its owner's login, so on someone
+ * else's pull request the author check alone would let it wake itself.
  */
 export async function mayWakeShepherd(
   ctx: Ctx,
   pr: Doc<"pull_requests">,
   author: WakeAuthor,
   association: string | null | undefined,
-  body?: string,
 ): Promise<boolean> {
   if (!personWithRoleMayWake(author, association, pr.author_github_username)) return false;
-  if (body?.includes(OWN_MARKER)) return false;
 
   const conversation: any = pr.shepherd_conversation_id ? await ctx.db.get(pr.shepherd_conversation_id) : null;
   const owner: any = conversation?.user_id ? await ctx.db.get(conversation.user_id) : null;
-  if (isOwnerAuthor(author, owner ? { login: owner.github_username, githubId: owner.github_id } : null)) return false;
+  return !isOwnerAuthor(author, owner ? { login: owner.github_username, githubId: owner.github_id } : null);
+}
 
-  const text = body?.trim();
-  if (text) {
-    const rows = await ctx.db
-      .query("review_comments")
-      .withIndex("by_pull_request", (q: any) => q.eq("pull_request_id", pr._id))
-      .collect();
-    if (rows.some((r: any) => r.codecast_origin && !r.github_comment_id && String(r.content ?? "").trim() === text)) return false;
-  }
-  return true;
+/**
+ * Is this ordinary comment the echo of one a person wrote in codecast?
+ *
+ * Codecast mirrors it to GitHub and GitHub sends it back. The mirror records
+ * the GitHub id on the row, which is how the inbound side recognises it, but
+ * the webhook can arrive first. Until the id lands, a codecast row for this
+ * pull request with no id and the same words is that comment. A line comment
+ * never needs this: its echo is adopted as a twin before the wake.
+ */
+export async function isCodecastEcho(ctx: Ctx, pr: Doc<"pull_requests">, body: string): Promise<boolean> {
+  const text = body.trim();
+  if (!text) return false;
+  const rows = await ctx.db
+    .query("review_comments")
+    .withIndex("by_pull_request", (q: any) => q.eq("pull_request_id", pr._id))
+    .collect();
+  return rows.some((r: any) => r.codecast_origin && !r.github_comment_id && !r.file_path && String(r.content ?? "").trim() === text);
 }

@@ -46,10 +46,19 @@ Two rules keep the inbound side honest:
   briefing, fenced with their association; only the rule decides the wake. The
   session's own words never wake it, also on someone else's pull request: the
   author is the GitHub account of the person who owns the shepherd conversation
-  (`users.github_username`, then `users.github_id`), the text carries
-  `codecast_comment_id:`, or an unmirrored codecast row holds the same words.
-  Logins compare without case. A session that posts under a different account
-  than its owner's linked one is not recognised.
+  (`users.github_username` without case, then `users.github_id`). A comment
+  written in codecast comes back as an echo: a page comment whose row has no
+  GitHub id yet and the same words is that echo and wakes nobody
+  (`isCodecastEcho`). A session posting under another account than its owner's
+  linked one is not recognised.
+- What the wake prompt lists (`lib/prOutstanding.ts`): line threads whose last
+  word is not the author's or the owner's, and the page's ordinary comments
+  read as one conversation. An ordinary comment drops out when the author or the
+  owner spoke after it and the row was stored before the last wake was handed
+  over (`_creationTime` against `shepherd_last_wake_at`, since GitHub's
+  `created_at` can predate the webhook). The newest 25 show, in time order, with
+  a line counting the older ones. A page comment keeps 2000 characters, a line
+  comment 400, and a cut says so and points at the comment's link.
 - A dismissed review stays in the history as `dismissed` and counts for nothing
   in the review decision. The decision is the newest verdict of each reviewer;
   one request for changes outranks any number of approvals.
