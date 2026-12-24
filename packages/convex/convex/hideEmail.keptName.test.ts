@@ -5,7 +5,7 @@ import { convexTest } from "convex-test";
 import { api } from "./_generated/api";
 import schema from "./schema";
 import { allModules } from "./testModules.testkit";
-import { settleName, spellsAddress, NEUTRAL_TEAMMATE } from "./lib/personNaming";
+import { publicPersonName, settleName, spellsAddress, NEUTRAL_TEAMMATE } from "./lib/personNaming";
 
 setDefaultTimeout(60_000);
 
@@ -40,6 +40,14 @@ describe("the name that hiding replaced comes back when hiding goes off", () => 
     expect(await p.hide(false)).toEqual({ name: "Mia @ Acme", name_changed: false });
     expect((await p.read()).hidden_name).toBeUndefined();
   });
+
+  for (const name of ["@mia.cole", "mia.cole @", "mia.cole @ acme", "mia.cole＠"]) {
+    test(`${name} beside a bare @ is replaced when hiding goes on, and comes back when it goes off`, async () => {
+      const p = await person({ email: "mia.cole@acme.dev", name });
+      expect(await p.hide(true)).toEqual({ name: NEUTRAL_TEAMMATE, name_changed: true });
+      expect(await p.hide(false)).toEqual({ name, name_changed: true });
+    });
+  }
 
   test("a name chosen while hidden is not written over, through the profile or any other write", async () => {
     const p = await person({ email: "mia@acme.dev", name: "mia" });
@@ -104,5 +112,23 @@ describe("what spells an address", () => {
     const p = { email: "mia.cole@acme.dev" };
     for (const n of ["Mia @ Acme", "@mia", "mia @"]) expect(spellsAddress(p, n)).toBe(false);
     for (const n of ["mia.cole@acme.dev", "mia.cole＠acme.dev", "mia.cole @ acme.dev", "mia . cole @ acme . dev", "x@y", "mia\u200b.cole@acme.dev"]) expect(spellsAddress(p, n)).toBe(true);
+  });
+
+  test("a bare @ beside the part before their @ still spells it, and a name with an @ in it stays a name", () => {
+    const p = { email: "mia.cole@acme.dev", alternate_emails: ["m.cole+work@old.example"] };
+    const spelled = [
+      "@mia.cole", "mia.cole@", "mia.cole @", "mia.cole @ acme", "mia.cole＠", "＠mia.cole", "MIA.COLE @ Acme",
+      "mia . cole @", "@ mia . cole", "mia\u200b.cole @ acme", "@m.cole", "m.cole+work @", "@m.cole+work", "mia.cole @ acme @",
+    ];
+    for (const n of spelled) expect([n, spellsAddress(p, n)]).toEqual([n, true]);
+    const names = ["Mia @ Acme", "@mia", "mia @", "Mia Cole @ Acme", "@Mia", "Mia@", "@ Acme", "Acme @ Mia", "mia @ cole", "@", "＠", " @ "];
+    for (const n of names) expect([n, spellsAddress(p, n)]).toEqual([n, false]);
+  });
+
+  test("a name that is a lone @ or a zero-width space is no name: the GitHub login is shown", () => {
+    for (const name of ["@", "＠", "\u200b", " @ ", "..."]) {
+      expect([name, publicPersonName({ name, github_username: "miacole", email: "mia.cole@acme.dev" })]).toEqual([name, "miacole"]);
+      expect([name, publicPersonName({ name, email: "mia.cole@acme.dev" })]).toEqual([name, null]);
+    }
   });
 });

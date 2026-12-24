@@ -130,7 +130,8 @@ export function publicPersonName(u: PersonRow): string | null {
  *  is an address), then their GitHub username. The one copy: personLabel and sendAttribution re-export it. */
 export function publicPersonName(u: PersonRow): string | null {
   const name = u?.name?.trim();
-  return (name && !holdsAddress(u, name) ? name : null) || u?.github_username || null;
+  // A name with no letter or digit in it (a lone @, a zero-width space) is no name.
+  return (name && plainText(name) && !holdsAddress(u, name) ? name : null) || u?.github_username || null;
 }
 
 /** What a page showed before the setting existed (`before`) for a person who hides nothing: their name, or a part of their
@@ -446,8 +447,11 @@ export const couldSpellAddress = (text: string | null | undefined): boolean => !
 export function spellsAddress(person: PersonRow, text: string | null | undefined, opts: { machine?: boolean } = {}): boolean {
   if (!text) return false;
   // An @ makes an address only when it has the shape of one (`mia.cole@acme.dev`, `＠` folded), or when the text is an address of
-  // theirs spaced out (`mia.cole @ acme.dev`). `Mia @ Acme` and `@mia` are names.
-  if (foldedText(text).includes("@")) return holdsAddress(person, text);
+  // theirs spaced out (`mia.cole @ acme.dev`). `Mia @ Acme`, `@mia` and `mia @` are names, but a bare @ beside the part before
+  // their @ (`@mia.cole`, `mia.cole @`, `mia.cole @ acme`) still spells it: each side of the @ is read as a text of its own.
+  if (foldedText(text).includes("@")) {
+    return holdsAddress(person, text) || text.normalize("NFKC").split("@").some((side) => side.trim() !== "" && (spellsAddress(person, side, opts) || (/[._+\d-]/.test(side) && spellsAddress(person, side.replace(/\s+/g, ""), opts))));
+  }
   if (!opts.machine && isPlainName(text)) return false;
   const shown = plainText(text);
   if (!shown) return false;
