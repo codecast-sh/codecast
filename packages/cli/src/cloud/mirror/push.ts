@@ -662,6 +662,7 @@ async function mirrorUnderLock(host: RemoteHost, opts: MirrorHomeOptions, deps: 
       let r = await deps.push(host, wire.bytes);
       if (r.result?.restored?.length) say(`${r.result.restored.length} tracked file(s) no longer sent went back to their committed version on ${key}: ${r.result.restored.slice(0, 3).join(", ")}${r.result.restored.length > 3 ? ", …" : ""}`);
       for (const k of r.result?.kept?.slice(0, 3) ?? []) say(`${key} kept ${k.path}, no longer sent (${r.result!.kept!.length} such): ${k.error}`);
+      if (r.result?.linked?.length) say(`${key} did not get ${r.result.linked.length} file(s) that are links there to a file with other text: ${r.result.linked.slice(0, 3).map((l) => `${l.path} (link to ${l.to})`).join(", ")}${r.result.linked.length > 3 ? ", …" : ""}. Give both the same text here, or make them separate files there`);
       if (r.result?.left?.length) say(`${key} has uncommitted work in ${r.result.left.length} file(s) this machine also sends, and keeps its own: ${r.result.left.slice(0, 3).join(", ")}${r.result.left.length > 3 ? ", …" : ""}. To take this machine's version, commit or discard the change there`);
       const keeps = r.result ? receiverKeepsTracked(r.result) : keepsTracked;
       let retiredTargets = false;

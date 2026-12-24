@@ -212,6 +212,24 @@ export class CheckoutTracking {
   }
 }
 
+/** Whether the mirror wrote what is at `dest`, by the entries of its last stamp. */
+export function wroteTo(dest: string, bytes: Buffer, mode: number, entries: Record<string, StampFile> = {}): boolean {
+  const sha = createHash("sha256").update(bytes).digest("hex");
+  return Object.entries(entries).some(([rel, e]) => (e.alias ?? rel) === dest && !e.left && !e.removed && e.written === sha && !!(mode & 0o111) === (e.mode === "0700"));
+}
+
+/** Whether a file kept as the host's work no longer is: committing it, or undoing a chmod, changes no byte. */
+export async function keptWorkSettled(home: string, entries: Record<string, StampFile>, destOf: (rel: string, kind: StampFile["kind"]) => string, merges: (kind: StampFile["kind"]) => boolean): Promise<boolean> {
+  const checkouts = new CheckoutTracking(home);
+  for (const [rel, info] of Object.entries(entries)) {
+    if (!info.left?.work || info.held) continue;
+    const dest = destOf(rel, info.kind);
+    const now = readIfRegular(path.join(home, dest));
+    if (!now || !await checkouts.holdsHostWork(dest, now, merges(info.kind))) return true;
+  }
+  return false;
+}
+
 /** A file to put back, and whether it still is what the caller judged: asked again just before it is replaced. */
 export interface Restore { rel: string; committed: CommittedFile; unchanged: () => boolean }
 export interface RestoreOutcome { restored: string[]; changed: string[]; failed: Array<{ path: string; error: string }> }

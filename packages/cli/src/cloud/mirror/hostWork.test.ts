@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { readHostReadiness } from "../hostReadiness";
 import { MIRROR_STAMP_REL, mirrorVerifyAnswer, readStamp, verifyMirrorStamp } from "./apply";
 import { apply, home, read, useHostHome, write } from "./apply.testkit";
 import { buildMirrorBundle, parseMirrorBundle, type BundleInput } from "./bundle";
@@ -192,6 +193,64 @@ test("what the mirror wrote through a link's target is not taken for the host's 
   expect((await send(file(`${REPO}/AGENTS.md`, "other rules\n", "agents-md"))).left).toEqual([`${REPO}/AGENTS.md`]);
   expect(read(`${REPO}/CLAUDE.md`)).toBe("host rules\n");
 });
+
+for (const [linkName, fileName] of [["AGENTS.md", "CLAUDE.md"], ["CLAUDE.md", "AGENTS.md"]] as const) {
+  test(`${linkName} linked to ${fileName}, other text sent for each: the file's own wins from the first push on, the push says so, and nobody is said to have edited it`, async () => {
+    checkout(REPO, { [fileName]: "committed\n" });
+    fs.symlinkSync(fileName, at(`${REPO}/${linkName}`));
+    git(at(REPO), "add", "-A"); git(at(REPO), "commit", "-qm", "link");
+    const F = `${REPO}/${fileName}`, L = `${REPO}/${linkName}`;
+    const kind = (name: string) => name === "CLAUDE.md" ? "claude-md" as const : "agents-md" as const;
+    const own = (text: string) => file(F, text, kind(fileName)), link = (text: string) => file(L, text, kind(linkName));
+    const both = async (text: string, other = "link text\n") => {
+      const r = await send(own(text), link(other));
+      expect([r.left, r.host_edited, r.errors]).toEqual([undefined, [], []]);
+      expect(r.linked).toEqual(text === other ? undefined : [{ path: L, to: F }]);
+      expect(read(F)).toBe(text);
+      expect((await mirrorVerifyAnswer(home)).complete).toBe(true);
+      expect(readHostReadiness(at(".codecast")).mirror).toMatchObject({ complete: true, host_edited: [] });
+    };
+    await both("v1\n"); await both("v2\n"); await both("v2\n");
+    // A commit changes nothing about whose file it is.
+    git(at(REPO), "commit", "-qam", "mirror's text");
+    expect((await mirrorVerifyAnswer(home)).complete).toBe(true);
+    await both("v3\n");
+    await both("same\n", "same\n"); await both("v4\n", "same\n");
+    // Only the link's name is still sent: its text arrives once the file's own entry is gone.
+    expect((await send(link("link text\n"))).linked).toEqual([{ path: L, to: F }]);
+    const alone = await send(link("link text\n"));
+    expect([alone.linked, alone.host_edited, alone.errors, read(F)]).toEqual([undefined, [], [], "link text\n"]);
+    // Sent under its own name again, the file is its own.
+    await both("v5\n");
+    // The host's edit is kept, and said.
+    write(F, "host rules\n");
+    const r = await send(own("v6\n"), link("link text\n"));
+    expect(read(F)).toBe("host rules\n");
+    expect(r.host_edited).toEqual([F]);
+    // The laptop's log names what was held back.
+    write(F, "v5\n");
+    const said: string[] = [];
+    await mirrorHomeToHost({ id: "h", host: "h", user: "u", home } as never, { force: true, deps: {
+      readConfig: () => ({ user_id: "u1" }) as never, readProjects: () => [], log: (m) => { said.push(m); }, readLocalStamps: () => ({}), writeLocalStamps: () => {}, readStamp: () => mirrorVerifyAnswer(home),
+      build: async () => buildMirrorBundle([own("v6\n"), link("link text\n")], { source: { device_id: "laptop-1", user_id: "u1", home: "/Users/dev", platform: "darwin", cast_version: "1" }, target_home: home, managed_roots: [".claude", F, L], project_roots: [] }),
+      push: async (_host, bytes) => { const result = await apply(await parseMirrorBundle(bytes)); return { pushed: true, hash: result.hash, result }; },
+    } });
+    expect(said.join("\n")).toContain(`${L} (link to ${F})`);
+    expect(read(F)).toBe("v6\n");
+  });
+  test(`${linkName} linked to ${fileName}, host text uncommitted before the first push: kept and reported under the file's own name`, async () => {
+    checkout(REPO, { [fileName]: "committed\n" });
+    fs.symlinkSync(fileName, at(`${REPO}/${linkName}`));
+    git(at(REPO), "add", "-A"); git(at(REPO), "commit", "-qm", "link");
+    const F = `${REPO}/${fileName}`, L = `${REPO}/${linkName}`;
+    write(F, "host rules\n");
+    for (const other of ["link text\n", "own text\n"]) {
+      const r = await send(file(F, "own text\n", "claude-md"), file(L, other, "claude-md"));
+      expect([read(F), r.linked, r.errors]).toEqual(["host rules\n", [{ path: L, to: F }], []]);
+      expect(readStamp(home)!.files[F]!.left?.work).toBeTruthy();
+    }
+  });
+}
 
 test("a home checkout git cannot read keeps its files; one with no commit yet is still brought up to date", async () => {
   const S = ".claude/skills/s/SKILL.md", U = ".claude/skills/u/SKILL.md";

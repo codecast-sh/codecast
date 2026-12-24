@@ -8,7 +8,7 @@ import { isCodecastHookCommand, isCodecastOwnedHomePath } from "../../codecastOw
 import { installAllStableHooks } from "../../stableContext.js";
 import { maskPins, readHostMcpOverrides, writeHostMcpOverrides, type HostMcpOverrides, type McpSourceServer } from "../hostMcpOverrides.js";
 import { assertMirrorFileContent, assertSafePath, sha256, type ParsedBundle, type ParsedFile } from "./bundle.js";
-import { CheckoutTracking, cleanTrackedFiles, hashIfRegular, judgeTracked, matchesGitBlob, readIfRegular, restoreCommitted, throughSymlink, type Restore } from "./checkoutFiles.js";
+import { CheckoutTracking, cleanTrackedFiles, hashIfRegular, judgeTracked, keptWorkSettled, matchesGitBlob, readIfRegular, restoreCommitted, throughSymlink, wroteTo, type Restore } from "./checkoutFiles.js";
 import { heldProjects, liftHolds } from "./heldProjects.js";
 import { adoptFeatureSwitches } from "./features.js";
 import { isAgentRuntimePath, isDefaultExcluded, isHostLinkedCommand } from "./discovery.js";
@@ -36,7 +36,8 @@ export interface StampFile {
    * registered project, and the laptop's version it was kept from, as sha256s.
    * Nothing was delivered, so `sha` and `written` are empty: the laptop's memory
    * pull reads an `sha` equal to its own file as "unchanged here since the last
-   * push" and takes the host's copy over it.
+   * push" and takes the host's copy over it. `work` is empty when nobody's work
+   * is at stake: a link leads here to a file the laptop sends under its own name.
    */
   left?: { work: string; offered: string };
   source?: string;
@@ -89,6 +90,8 @@ export interface ApplyResult {
   released?: string[];
   /** The part of host_edited that is work the host has not committed, in a checkout that is no registered project. Named when found and when the laptop's version changes, not on every push. */
   left?: string[];
+  /** Files not brought because they are links here to a file that has other text of its own (AGENTS.md to CLAUDE.md). */
+  linked?: Array<{ path: string; to: string }>;
   /** Tracked files the mirror stopped carrying and put back to their checkout's committed version. */
   restored?: string[];
   /** Files the mirror stopped carrying and left alone because git could not say what they are. Asked again on the next push. */
@@ -533,7 +536,7 @@ export function verifyMirrorStamp(home: string): MirrorStamp | null {
       const hash = info.kind === "claude-mcp" && info.mcp_fields
         ? claudeMcpWritten(fs.readFileSync(path.join(home, dest)), info)
         : hashIfRegular(path.join(home, dest));
-      if (info.left) { if (hashIfRegular(path.join(home, dest)) !== info.left.work) complete = false; continue; }
+      if (info.left) { if (info.left.work ? hashIfRegular(path.join(home, dest)) !== info.left.work : dest === rel) complete = false; continue; }
       if (info.host_edited || hash !== info.written || !stampModeMatches(info, fs.statSync(path.join(home, dest)).mode)) complete = false;
     } catch {
       complete = false;
@@ -545,18 +548,6 @@ export function verifyMirrorStamp(home: string): MirrorStamp | null {
 /** Kinds whose fields are merged into what the host has, rather than replacing it. */
 const mergesFields = (kind: MirrorKind | undefined) => !!kind && !VERBATIM_KINDS.includes(kind) && kind !== "claude-md" && kind !== "agents-md";
 
-/** Whether a file kept as the host's work no longer is: committing it, or undoing a chmod, changes no byte. */
-async function keptWorkSettled(home: string, stamp: MirrorStamp): Promise<boolean> {
-  const checkouts = new CheckoutTracking(home);
-  for (const [rel, info] of Object.entries(stamp.files)) {
-    if (!info.left || info.held) continue;
-    const dest = destinationRelative(home, rel, info.kind, stamp.project_roots ?? []);
-    const now = readIfRegular(path.join(home, dest));
-    if (!now || !await checkouts.holdsHostWork(dest, now, mergesFields(info.kind))) return true;
-  }
-  return false;
-}
-
 /**
  * The --verify answer: the verified stamp, or for a host never mirrored an
  * empty one that still names this receiver's capabilities. Without them a
@@ -565,7 +556,7 @@ async function keptWorkSettled(home: string, stamp: MirrorStamp): Promise<boolea
  */
 export async function mirrorVerifyAnswer(home: string): Promise<MirrorStamp> {
   const stamp = verifyMirrorStamp(home);
-  if (stamp?.complete && await keptWorkSettled(home, stamp)) return { ...stamp, hash: "", complete: false };
+  if (stamp?.complete && await keptWorkSettled(home, stamp.files, (rel, kind) => destinationRelative(home, rel, kind, stamp.project_roots ?? []), mergesFields)) return { ...stamp, hash: "", complete: false };
   return stamp ?? {
     version: 1, hash: "", source_device_id: "", source_user_id: "", applied_at: "",
     files: {}, managed_roots: [], complete: false, capabilities: [...MIRROR_RECEIVER_CAPABILITIES],
@@ -939,16 +930,25 @@ export async function applyMirrorBundle(bundle: ParsedBundle, opts: ApplyOptions
         if (current && before.kind && VERBATIM_KINDS.includes(before.kind) && sha256(current) === before.written) before = { ...before, source: current.toString("utf8") };
         else throw new Error("previous mirror lacks field ownership; restore the previous source once before changing it");
       }
-      // This entry has written nothing here, so what differs is the host's. In
-      // a checkout it is only replaced once the host has committed it; asked
-      // again on every push and --verify, so committing or discarding settles it.
-      // A version the laptop has already taken in (a memory) is not lost by it.
+      // Through a link (AGENTS.md to CLAUDE.md) two entries name one file: its own
+      // goes first and stands, and the other is set aside while they differ.
+      if (!project && dest !== file.path && manifest.has(dest)) {
+        if (!deferred.has(file.path)) { deferred.add(file.path); files.push(file); continue; }
+        if (current && !current.equals(finalBytes(file, current, home, pinned, undefined, undefined, overrides))) {
+          stampFiles[file.path] = { sha: "", written: "", mode: file.mode, kind: file.kind, left: { work: "", offered: file.sha256 } };
+          (result.linked ??= []).push({ path: file.path, to: dest }); continue;
+        }
+      }
+      // This entry has written nothing here, so what differs is the host's: in a checkout it is
+      // only replaced once committed or discarded, asked again on every push and --verify. Not
+      // the host's: a version the laptop has already taken in (a memory), and what the mirror
+      // wrote for a linked file's other name. Its own entry replaces that; a link's waits for the prune.
       const takenIn = !!current && !!bundle.header.reconciled?.some((r) => r.path === file.path && r.sha === sha256(current));
-      if (!project && !before && current && !takenIn && !current.equals(finalBytes(file, current, home, pinned, undefined, undefined, overrides)) && await checkouts.holdsHostWork(dest, current, mergesFields(file.kind))) {
-        stampFiles[file.path] = { sha: "", written: "", mode: file.mode, kind: file.kind, host_edited: true, left: { work: sha256(current), offered: file.sha256 } };
-        // Through a link (AGENTS.md to CLAUDE.md) it can be what the mirror wrote for the file itself: that stands, and is nobody's work to report.
-        const ours = [stampFiles, prev?.files ?? {}].some((entries) => Object.entries(entries).some(([rel, e]) => (e.alias ?? rel) === dest && !e.left && !e.removed && e.written === sha256(current)));
-        if (!ours && left?.left?.offered !== file.sha256) { result.host_edited.push(file.path); (result.left ??= []).push(file.path); }
+      const ours = !project && !before && !!current && wroteTo(dest, current, fs.statSync(abs).mode, prev?.files);
+      if (!project && !before && current && !takenIn && !current.equals(finalBytes(file, current, home, pinned, undefined, undefined, overrides)) && await checkouts.holdsHostWork(dest, current, mergesFields(file.kind)) && !(ours && dest === file.path)) {
+        stampFiles[file.path] = { sha: "", written: "", mode: file.mode, kind: file.kind, ...(ours ? {} : { host_edited: true as const }), left: { work: sha256(current), offered: file.sha256 } };
+        if (ours) (result.linked ??= []).push({ path: file.path, to: dest });
+        else if (left?.left?.offered !== file.sha256) { result.host_edited.push(file.path); (result.left ??= []).push(file.path); }
         continue;
       }
       let cleanTracked = false;
@@ -1203,7 +1203,7 @@ export async function applyMirrorBundle(bundle: ParsedBundle, opts: ApplyOptions
   // for a host-edited file, whose `written` must stay the mirror's own sha.
   const kept = new Set(result.kept?.map((k) => k.path));
   for (const [rel, info] of Object.entries(stampFiles)) {
-    if (info.host_edited || info.removed || info.held || kept.has(rel)) continue;
+    if (info.host_edited || info.left || info.removed || info.held || kept.has(rel)) continue;
     try {
       const dest = info.satisfied_alias ? projectAliasDestination(home, rel, info.satisfied_alias.project, info.satisfied_alias.target) : destinationRelative(home, rel, info.kind, projectRoots);
       if (!stampModeMatches(info, fs.statSync(path.join(home, dest)).mode)) throw new Error("mode changed during refresh");
