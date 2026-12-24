@@ -78,6 +78,22 @@ test("readers at work are left alone, and one silent past any real read is not",
   expect((await w.get(w.readers[0].conversation_id)).inbox_killed_at).toBeGreaterThan(0);
 });
 
+test("a silent reader waiting on a person's answer to its own card keeps its seat, and loses it once killed", async () => {
+  const w = await world({ reader: { updated_at: Date.now() - READER_SILENT_MS - 1000, started_at: 1 } });
+  const [cold, record] = w.readers.map((r: any) => r.conversation_id);
+  const access = await w.t.run((ctx: any) => ctx.db.insert("session_decisions", { conversation_id: cold, session_id: "s-cold0", user_id: w.ana, short_id: "sd-50", question: "Let it read the page?", options: [{ label: "Approve" }, { label: "Deny" }], blocking: true, status: "pending", created_at: Date.now(), updated_at: Date.now() } as any));
+  expect(await w.step()).toBe("start");
+  const seat = async (angle: string) => String((await w.get(w.card)).readers.find((r: any) => r.angle === angle).conversation_id);
+  expect(await seat("cold")).toBe(String(cold));
+  expect(await seat("record")).not.toBe(String(record));
+  expect((await w.get(cold)).inbox_killed_at).toBeUndefined();
+  await w.patch(cold, DEAD);
+  await w.later(HOUR);
+  expect(await w.step()).toBe("start");
+  expect(await seat("cold")).not.toBe(String(cold));
+  expect((await w.get(access)).status).toBe("pending");
+});
+
 test("dead readers are replaced on the same version though the asker is dead, and their pass reaches the person", async () => {
   const w = await world({ asker: DEAD, reader: DEAD });
   expect(await w.step()).toBe("start");

@@ -16,7 +16,7 @@ import { formatSessionMessage, isClosedSession, normalizeSubagentCaps } from "@c
 import { READER_ANGLES, readerBrief, type ReaderAngle } from "@codecast/shared/contracts/cardReaderBrief";
 import { isTerminalTaskStatus } from "@codecast/shared/tasks";
 import { artifactUrl } from "./lib/artifactRules";
-import { askerCanAct } from "./lib/cardReaders";
+import { askerCanAct, openDecisions } from "./lib/cardReaders";
 import { liveRoleByHandle } from "./lib/orgAccess";
 import { ownDevice } from "./lib/ownDevice";
 import { boundSessionsOf } from "./lib/taskOwner";
@@ -55,10 +55,12 @@ export type Step =
   | { kind: "tell"; owner: Owner }
   | { kind: "show"; why: "unread" | "refused" };
 
-function readerGone(c: Conv | null, now: number): boolean {
+async function readerGone(ctx: any, c: Conv | null, now: number): Promise<boolean> {
   if (!c || c.inbox_killed_at || c.ended_at) return true;
   const queued = c.subagent_slot === "queued" || c.start_queue_key !== undefined;
-  return now - Math.max(c.updated_at, c.started_at) > (queued ? READER_QUEUED_MS : READER_SILENT_MS);
+  if (now - Math.max(c.updated_at, c.started_at) <= (queued ? READER_QUEUED_MS : READER_SILENT_MS)) return false;
+  // One waiting on a person's answer to its own card (access to a protected page) goes on when it comes; a new one would only ask again.
+  return !(await openDecisions(ctx, "by_conversation_status", "conversation_id", c._id)).length;
 }
 
 /** The role that answers for the machinery of the flow the card came from: its `machine_owner`, else @release. */
@@ -111,7 +113,7 @@ export async function nextStep(ctx: any, card: Card, now: number): Promise<Step>
     const gone: ReaderAngle[] = [];
     for (const angle of owed) {
       const seat = (card.readers ?? []).find((r) => r.angle === angle);
-      if (seat ? readerGone(await ctx.db.get(seat.conversation_id), now) : now - Math.max(card.created_at, card.updated_at ?? 0) > READERS_NAMED_MS) gone.push(angle);
+      if (seat ? await readerGone(ctx, await ctx.db.get(seat.conversation_id), now) : now - Math.max(card.created_at, card.updated_at ?? 0) > READERS_NAMED_MS) gone.push(angle);
     }
     if (!gone.length) return { kind: "wait", why: "being read" };
     if (rescue.starts < RESTART_AFTER_MS.length && (await ctx.db.get(card.conversation_id))) {
