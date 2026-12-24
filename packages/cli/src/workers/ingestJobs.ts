@@ -306,7 +306,8 @@ export async function readIngestJob(job: IngestJob, checkpoint: () => void = () 
             const occurrence = createHash('sha256').update(JSON.stringify(native
               ? ['native',job.client,...nativeIds]
               : ['physical-fallback',job.client,job.sessionId,job.file,job.identity.dev,job.identity.ino,job.identity.birthtimeMs,entry.uuid ?? [job.offset,lineIndex],blockIndex,block.id ?? null])).digest('hex');
-            meta.planTools.push({name:block.name,input:block.input,occurrence,...(nativeId(block.id) ? {toolUseId:block.id} : {})});
+            const at = typeof entry.timestamp === 'string' || typeof entry.timestamp === 'number' ? new Date(entry.timestamp).getTime() : NaN;
+            meta.planTools.push({name:block.name,input:block.input,occurrence,...(nativeId(block.id) ? {toolUseId:block.id} : {}),...(Number.isFinite(at) && at > 0 ? {at} : {})});
           }
         }
       }

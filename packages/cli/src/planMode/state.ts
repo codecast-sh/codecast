@@ -7,10 +7,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { defaultConfigDir } from "../config/configDir.js";
 
-/** What a conversation's plan has been through. Hashes are of the plan text. */
+/** What a conversation's plan has been through on this machine. This only saves requests: the server decides what is new, shown, kept or gone (plan_versions). */
 export interface PlanVersionState {
-  /** The version the server holds now. */
-  last?: string;
   /** The tool call ids of the ExitPlanMode blocks already handled, newest last (bounded). */
   ids: string[];
   /** The plan's short id, kept from the save that made it (an update answers without one). */
@@ -25,6 +23,8 @@ export interface PlanVersionState {
   scanned?: boolean;
   /** The newest version in the transcript never reached the server (a sweep that failed, a live version given up): the next start's sweep reads the transcript again. Holds no plan text. */
   unsaved?: boolean;
+  /** The tool call id of that version: only a save of it clears the flag (an older version in another file of the conversation does not). */
+  unsavedId?: string;
   /** A save that failed and will be tried again; the newest version only. */
   pending?: PendingPlan;
 }
@@ -32,9 +32,13 @@ export interface PlanVersionState {
 export interface PendingPlan {
   sessionId: string;
   plan: string;
-  hash: string;
+  /** The tool call and when it was made: the server keeps each id once and shows the newest call. Without them the save is as an older server knew it. */
+  toolUseId?: string;
+  calledAt?: number;
   projectPath?: string;
   attempts: number;
+  /** Refusals of the token so far: they are not tries, but they end (PLAN_AUTH_TRIES). */
+  authRefusals?: number;
   notBefore: number;
 }
 
