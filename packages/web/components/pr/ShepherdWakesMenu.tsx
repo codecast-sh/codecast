@@ -1,12 +1,6 @@
-import { ChevronDown } from "lucide-react";
+import { useState } from "react";
+import { Check, ChevronDown } from "lucide-react";
 import { useT } from "../../hooks/useI18n";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuTrigger,
-} from "../ui/dropdown-menu";
 
 type Choice = "paused" | "work" | "everything";
 
@@ -18,7 +12,13 @@ const CHOICES: { value: Choice; label: string }[] = [
   { value: "everything", label: "Everything" },
 ];
 
-/** The three states of one pull request's shepherd: `awake` and `wakes` as the row holds them (no `wakes` is "work"). */
+/**
+ * The three states of one pull request's shepherd: `awake` and `wakes` as the
+ * row holds them (no `wakes` is "work"). The list opens in place and closes
+ * when focus leaves it: it listens on its own element only and portals
+ * nowhere, so the product film's PR header, which sits inside a sandbox that
+ * lets nothing reach the document, can draw it.
+ */
 export function ShepherdWakesMenu({
   awake,
   wakes,
@@ -29,38 +29,55 @@ export function ShepherdWakesMenu({
   onChange: (enabled: boolean, wakes?: "work" | "everything") => void;
 }) {
   const t = useT();
+  const [open, setOpen] = useState(false);
   const value: Choice = !awake ? "paused" : wakes === "everything" ? "everything" : "work";
   const label = t(CHOICES.find((c) => c.value === value)!.label);
+  const choose = (next: Choice) => {
+    setOpen(false);
+    if (next === value) return;
+    if (next === "paused") onChange(false);
+    else onChange(true, next);
+  };
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <button
-          type="button"
-          data-shepherd-wakes={value}
-          aria-label={t("Wakes the session on: {what}", { what: label })}
-          className={`inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-full px-2 py-0.5 transition-colors ${
-            awake ? "bg-sol-green/10 text-sol-green hover:bg-sol-green/20" : "bg-sol-bg-alt text-sol-text-dim hover:text-sol-text"
-          }`}
-        >
-          <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${awake ? "bg-sol-green" : "bg-sol-text-dim"}`} />
-          <span className="truncate">{label}</span>
-          <ChevronDown aria-hidden className="h-3 w-3 shrink-0 opacity-70" />
-        </button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
-        <DropdownMenuRadioGroup
-          value={value}
-          onValueChange={(next) => {
-            if (next === value) return;
-            if (next === "paused") onChange(false);
-            else onChange(true, next as "work" | "everything");
-          }}
-        >
+    <span
+      className="relative inline-flex min-w-0 max-w-full"
+      onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOpen(false); }}
+      onKeyDown={(e) => { if (e.key === "Escape" && open) { e.stopPropagation(); setOpen(false); } }}
+    >
+      <button
+        type="button"
+        data-shepherd-wakes={value}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label={t("Wakes the session on: {what}", { what: label })}
+        onClick={() => setOpen((v) => !v)}
+        className={`inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-full px-2 py-0.5 transition-colors ${
+          awake ? "bg-sol-green/10 text-sol-green hover:bg-sol-green/20" : "bg-sol-bg-alt text-sol-text-dim hover:text-sol-text"
+        }`}
+      >
+        <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${awake ? "bg-sol-green" : "bg-sol-text-dim"}`} />
+        <span className="truncate">{label}</span>
+        <ChevronDown aria-hidden className="h-3 w-3 shrink-0 opacity-70" />
+      </button>
+      {open && (
+        <div role="menu" className="absolute right-0 top-full z-30 mt-1 min-w-[10.5rem] rounded-md border border-sol-border bg-sol-bg p-1 shadow-lg">
           {CHOICES.map((c) => (
-            <DropdownMenuRadioItem key={c.value} value={c.value}>{t(c.label)}</DropdownMenuRadioItem>
+            <button
+              key={c.value}
+              type="button"
+              role="menuitemradio"
+              aria-checked={c.value === value}
+              onClick={() => choose(c.value)}
+              className="flex w-full items-center gap-2 rounded px-2 py-1 text-left text-meta text-sol-text hover:bg-sol-bg-highlight"
+            >
+              <span className="inline-flex h-3 w-3 shrink-0 items-center justify-center">
+                {c.value === value && <Check aria-hidden className="h-3 w-3" />}
+              </span>
+              <span className="truncate">{t(c.label)}</span>
+            </button>
           ))}
-        </DropdownMenuRadioGroup>
-      </DropdownMenuContent>
-    </DropdownMenu>
+        </div>
+      )}
+    </span>
   );
 }

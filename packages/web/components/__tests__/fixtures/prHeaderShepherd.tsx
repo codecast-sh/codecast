@@ -3,7 +3,7 @@ import { mock } from "bun:test";
 import { JSDOM } from "jsdom";
 
 const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: "http://localhost/" });
-for (const key of ["window", "document", "navigator", "HTMLElement", "HTMLInputElement", "Element", "Node", "MutationObserver", "getComputedStyle", "Event", "CustomEvent", "KeyboardEvent", "FocusEvent", "DocumentFragment", "ResizeObserver"]) {
+for (const key of ["window", "document", "navigator", "HTMLElement", "HTMLInputElement", "Element", "Node", "MutationObserver", "getComputedStyle"]) {
   Object.defineProperty(globalThis, key, { configurable: true, value: (dom.window as any)[key] });
 }
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -41,10 +41,12 @@ const render = (enabled?: boolean, wakes?: string) => act(() => root.render(<PRH
 />));
 const trigger = () => container.querySelector<HTMLButtonElement>("[data-shepherd-wakes]")!;
 const choose = async (label: string) => {
-  await act(async () => { trigger().dispatchEvent(new (dom.window as any).KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
-  const item = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')).find((el) => el.textContent === label);
+  await act(async () => { trigger().click(); });
+  assert.equal(trigger().getAttribute("aria-expanded"), "true");
+  const item = Array.from(container.querySelectorAll<HTMLElement>('[role="menuitemradio"]')).find((el) => el.textContent === label);
   assert.ok(item, `menu item ${label}`);
-  await act(async () => { item!.dispatchEvent(new (dom.window as any).KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+  await act(async () => { item!.click(); });
+  assert.equal(container.querySelector('[role="menu"]'), null);
 };
 
 try {
