@@ -132,17 +132,50 @@ Two rules keep the inbound side honest:
   beside it: it joins the rebuilt message. When the message is built, a review
   reason is dropped if every review it can stand for (newer than the last
   wake) was handed to the session directly (`session_delivered_at`).
-- The trigger that carries an unread message ends or moves before anyone read
-  it: the followers' briefing sits on the lead's trigger, so the lead merging,
-  closing, being paused or moving to another session (from the CLI, the page or
-  `bindPRToConversation`) retires or moves that trigger. Before that
-  happens (`retireShepherdTask`, and the move in `ensureShepherdTask`), every
-  other pull request of the old session whose wake sat unread on it gets its
-  reason back and a chain, in its own session, and rides on its own trigger
-  when it fires. A moved trigger starts over with a briefing of its own and no
-  `run_at`. A run already going is left alone, since it holds the message. A
-  killed session cancels its triggers and turns shepherding off on its pull
-  requests, so nothing waits there.
+- The trigger that carries an unread message stops holding it before anyone
+  read it. The followers' briefing sits on the lead's trigger, so every way
+  that trigger can end or change gives the others their reasons back, and
+  all of them are decided in one place, `followShepherdTrigger`
+  (`lib/agentTaskRows.ts`, called by `patchTask` with the row as it was before
+  the write; the give-back itself is `giveBackWakes`, `lib/prWakeUnread.ts`).
+  What is given back is each pull request's last reason (if still true) and
+  what waits, with a chain to ride on its own trigger, and its stamps of that
+  wake (`shepherd_wake_task_id`, `_last_wake_at`, `_last_wake_reason`) are
+  cleared, since the wake reached nobody; the next try judges its reviews
+  against every review, so one the session never heard is not dropped (one it
+  did read may be named a second time, the cheaper mistake). A trigger holds
+  an unread message whether it is scheduled or paused (`holdsUnread`); only a
+  scheduled one is taken back by a chain (`unreadWake`), a pause being a
+  person's choice.
+  - Spent (the pull request merges or closes, it is turned off or on again
+    after being paused, the trigger is cancelled from its page or with
+    `cast trigger cancel`): the others get their reasons back, the owner is
+    left out.
+  - Moved to another session (`moveTrigger`): the old session's others get
+    theirs back, and the trigger starts over with a briefing of its own and
+    no `run_at`.
+  - Paused: everyone on it gets their reasons back, the owner too, and its
+    `run_at` goes, so a resume never delivers a message that names pull
+    requests which were told on their own meanwhile. A pull request whose
+    trigger is paused is not told in anyone else's message either. Resuming
+    starts the owner's chain again.
+  - Killed with its session: nothing is given back then, since every pull
+    request of the session goes with it. Re-arming the killed trigger gives
+    everyone on its message their reasons back (re-arming drops the `run_at`
+    in any case), whether the undo comes in seconds or hours, so the message is
+    built again from what is true then and goes out once.
+  - A follower leaves (to another session, or turned off) or ends (merged,
+    closed) while its last wake sits unread on the lead's trigger: the others
+    on it, the lead too, get their reasons back and the trigger's `run_at` is
+    cleared, so the agent is never sent to work on a branch another session
+    now has or on a pull request that is over.
+  A run already going is left alone, since it holds the message. Not covered:
+  a pull request that ends while its session is killed.
+  A chain waiting for a message to be picked up never gives up, and looks again
+  less often as the message ages (`pickupWait`: a quarter of its age, between
+  two minutes and a quarter of an hour). Turning on what is already on with a
+  new choice drops the reasons the choice no longer wakes for, and with none
+  left the chain's mark goes too.
 - The news is limited per session: at most six noise wakes an hour over all its
   pull requests (`NOISE_PER_HOUR`; the stamps sit on the lead,
   `shepherd_noise_wakes`). Past the limit a noise reason waits and goes out
