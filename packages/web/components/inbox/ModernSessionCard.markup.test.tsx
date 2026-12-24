@@ -208,30 +208,29 @@ describe("the Modern session card", () => {
     expect(active).toContain("line-clamp-2");
   });
 
-  test("the toolbar is one row: Pin, Label, then Hide and Done on a live card; a set-aside card offers Restore and its remove", () => {
+  test("the toolbar is one row: Pin, Label, then Close last; no Stash or Kill on a live card; a set-aside card offers Restore and its remove", () => {
     const html = render({ _id: "c-tools" });
     const tools = html.slice(html.indexOf("data-mc-tools"));
-    expect(tools.match(/aria-label="[^"]*"/g)).toEqual(['aria-label="Pin"', 'aria-label="Label session"', 'aria-label="Hide"', 'aria-label="Done"']);
+    expect(tools.match(/aria-label="[^"]*"/g)).toEqual(['aria-label="Pin"', 'aria-label="Label session"', 'aria-label="Close"']);
     expect(tools).not.toMatch(/aria-label="(Stash|Kill|Kill Session)"/);
     expect(html.match(/data-mc-tools/g)).toHaveLength(1);
     expect(html).toMatch(/data-mc-tools[^>]*class="[^"]*flex items-center/);
     const stashed = render({ _id: "c-aside" }, { variant: "stashed", onRestore: noop, onKill: noop, onClose: undefined, onPin: undefined });
-    expect(stashed.slice(stashed.indexOf("data-mc-tools")).match(/aria-label="[^"]*"/g)).toEqual(['aria-label="Restore"', 'aria-label="Done"']);
+    expect(stashed.slice(stashed.indexOf("data-mc-tools")).match(/aria-label="[^"]*"/g)).toEqual(['aria-label="Restore"', 'aria-label="Kill"']);
     const closed = render({ _id: "c-closed" }, { variant: "dismissed", onRestore: noop, onKill: noop, onClose: undefined, onPin: undefined });
     expect(closed.slice(closed.indexOf("data-mc-tools")).match(/aria-label="[^"]*"/g)).toEqual(['aria-label="Restore"', 'aria-label="Remove from list"']);
     // A row the person closed (not killed) has a Kill there: its X retires it.
     const realClose = render({ _id: "c-close2", inbox_dismissed_at: 5, inbox_closed_at: 5 } as any, { variant: "dismissed", onRestore: noop, onKill: noop, onClose: undefined, onPin: undefined });
-    expect(realClose.slice(realClose.indexOf("data-mc-tools")).match(/aria-label="[^"]*"/g)).toEqual(['aria-label="Restore"', 'aria-label="Done"']);
+    expect(realClose.slice(realClose.indexOf("data-mc-tools")).match(/aria-label="[^"]*"/g)).toEqual(['aria-label="Restore"', 'aria-label="Kill"']);
   });
 
-  test("Hide uses the stash icon, Restore keeps its arrow and Done uses X", () => {
-    const kill = (html: string) => { const at = html.indexOf('aria-label="Done"'); return html.slice(at, html.indexOf("</button>", at)); };
+  test("a set-aside card's Kill wears the Kill mark, never the live card's Close X", () => {
+    const kill = (html: string) => { const at = html.indexOf('aria-label="Kill"'); return html.slice(at, html.indexOf("</button>", at)); };
     const stashed = render({ _id: "c-aside" }, { variant: "stashed", onRestore: noop, onKill: noop, onClose: undefined, onPin: undefined });
     const closed = render({ _id: "c-close3", inbox_dismissed_at: 5, inbox_closed_at: 5 } as any, { variant: "dismissed", onRestore: noop, onKill: noop, onClose: undefined, onPin: undefined });
+    for (const html of [stashed, closed]) expect(kill(html)).toContain("data-kill-glyph");
     const live = render({ _id: "c-live" });
-    expect(live).toMatch(/aria-label="Hide"[^>]*><svg[^>]*lucide-archive/);
-    for (const html of [stashed, closed]) expect(html).toContain("M17 17L7 7M7 7h6M7 7v6");
-    for (const html of [live, stashed, closed]) expect(kill(html)).toContain("lucide-x");
+    expect(live).not.toContain("data-kill-glyph");
   });
 
   test("the third line: project, branch or PR, task, links, author, comments; none when there is nothing", () => {
@@ -376,14 +375,13 @@ describe("the Modern session card", () => {
     const dLine3 = deploying.slice(deploying.indexOf("data-mc-line3"));
     expect(dLine1).toContain('data-session-ship="Deploying"');
     expect(dLine1).toContain('data-tone="working"');
-    expect(dLine1).toContain('data-deploying="true"');
     expect(dLine1).toContain('data-mark="inbox.ship"');
+    expect(dLine1).not.toMatch(/animate-(ping|pulse|spin|bounce)/);
     expect(dLine3).not.toContain('data-mc-chip="ship"');
     const live = render({ _id: "c-live" });
     const lLine1 = live.slice(live.indexOf("data-mc-line1"), live.indexOf("data-mc-line2"));
     expect(lLine1).toContain('data-session-ship="Live"');
     expect(lLine1).toContain('data-tone="ok"');
-    expect(lLine1).not.toContain('data-deploying="true"');
     expect(lLine1).toContain(`/deploys?team=T1&amp;sha=${"a".repeat(40)}`);
   });
 
