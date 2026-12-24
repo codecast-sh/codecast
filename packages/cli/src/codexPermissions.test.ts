@@ -28,7 +28,7 @@ describe("configured Codex permissions", () => {
       const source = readFileSync(join(import.meta.dir, file), "utf8");
       for (const call of source.matchAll(/\.threadResume\s*\(([^\n]*)/g)) calls.push(`${file}:${call[1]}`);
     }
-    expect(calls).toEqual(['daemon.ts:codexResumeParams(record, policy));']);
+    expect(calls).toEqual(['daemon.ts:((p) => ({ ...p, ...memory.config(p.config) }))(codexResumeParams(record, policy)));']);
   }, 120_000);
 
   test("ordinary configured launches default to full access independently of approval policy", () => {

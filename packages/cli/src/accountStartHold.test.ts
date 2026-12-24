@@ -104,8 +104,8 @@ async function daemon(opts: { live?: object; worktree?: (root: string) => object
     typeIntoPane: async (_: string, text: string) => { await opts.typing?.(); typed.push(text); },
     syncServiceRef: {
       setSessionError: async (_: string, error: string) => { errors.push(error); },
-      // Both reads of the conversation's account fail: a launch that asks the server runs on the default login.
-      getProjectInfo: async () => { throw new Error("offline"); },
+      // Neither read says the conversation's account: a launch that asks the server runs on the default login.
+      getProjectInfo: async () => ({ no_memory: false }),
       pinForResume: async () => { throw new Error("offline"); },
       getConversationOwnerInfo: async () => ({ ownerDeviceId: "device-2" }),
       claimConversationForStart: async () => ({ won: true }),
