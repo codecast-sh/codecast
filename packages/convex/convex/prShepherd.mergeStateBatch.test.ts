@@ -325,6 +325,25 @@ describe("App token requests of a merge state batch", () => {
     expect(mints.sort()).toEqual([7, 8]);
   });
 
+  // A base sweep lists a repository's pull requests whichever team owns each row, so one batch can hold two teams.
+  test("a batch over two teams on one repository asks once for each and reads neither team's pull requests with the other's token", async () => {
+    const { t, ids } = await setup(10);
+    await t.run(async (ctx) => {
+      const other = await ctx.db.insert("teams", { name: "Globex", created_at: 0, invite_code: "globex" } as any);
+      await ctx.db.insert("github_app_installations", {
+        team_id: other, installation_id: 8, account_login: "acme", account_type: "Organization", account_id: 1, repository_selection: "all",
+      } as any);
+      for (const id of ids.onMain.slice(5)) await ctx.db.patch(id, { team_id: other });
+    });
+    const { mints, reads } = stubApp([8]);
+    await t.action(internal.prShepherd.refreshMergeStates, { pr_ids: ids.onMain, attempt: 0 });
+
+    const rows = await rowsOf(t, ids.onMain);
+    expect(rows.map((pr) => reads.get(`${REPO}#${pr.number}`))).toEqual([...Array(5).fill("Bearer tok"), ...Array(5).fill("Bearer install-8")]);
+    expect(rows.map((pr) => pr.github_app_access)).toEqual([...Array(5).fill("failing"), ...Array(5).fill(undefined)]);
+    expect(mints.sort()).toEqual([7, 8]);
+  });
+
   test("a batch mints its token without starting another action", async () => {
     const { t, ids } = await setup(5);
     const { mints, reads } = stubApp([7]);
