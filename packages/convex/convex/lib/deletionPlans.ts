@@ -182,6 +182,8 @@ function plans() {
   const planRows = [
     under("progress_events", "by_plan_id", "plan_id"),
     under("orchestration_events", "by_plan_id", "plan_id"),
+    under("plan_rounds", "by_plan_round", "plan_id"),
+    under("plan_notes", "by_plan_round", "plan_id"),
     { ...artifactBase, table: "artifacts", index: "by_plan", field: "plan_id", value: idOf },
   ];
   const docRows = [

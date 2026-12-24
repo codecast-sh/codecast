@@ -1,0 +1,257 @@
+// The plan review kind of decision: ask for a round, answer it, check a file against the approval, keep the notes.
+// The rules are in docs/architecture/plan-review.md; the rounds and the pure parts are lib/planReview.ts.
+//
+// A review card is an ordinary session_decisions row (the queue, the phone, the notification and the wake-up are the
+// decisions'), asked through askCore with no page and no readers, and marked with `plan_review` { plan, round, hash }.
+// Only answerPlanReview answers one: the other paths are refused (planReviewRefusal in answerRefusal), because an
+// answer here is checked against the round, and carries the notes the server holds, not what a client composed.
+import type { Doc, Id } from "../_generated/dataModel";
+import { api } from "../_generated/api";
+import { canAccessConversation } from "./access";
+import { decisionRowsForViewer, askCore, finalizeAnswer, inViewerQueue, personMayResolve, withdrawCore, withLiveSession, userMayRead } from "../sessionDecisions";
+import { writingSessionOfRef } from "../conversationSessionLookup";
+import { enqueuePendingMessage } from "../pendingMessages";
+import { decisionAnswerClientId, formatDecisionAnswer } from "@codecast/shared/contracts";
+import { sha256Hex } from "./hash";
+import { planPathRefusal } from "@codecast/shared/contracts/planReview";
+import {
+  APPROVE, CHANGES, PLAN_FILE_MAX_BYTES, PLAN_NOTES_PER_PLAN, PLAN_NOTES_PER_SAVE, PLAN_NOTE_MAX_CHARS, PLAN_NOTE_QUOTE_MAX_CHARS, PLAN_OPTIONS,
+  lineOf, latestRound, mayReadRounds, planFileSource, recordRound, reviewRows, roundOf, standingOf, type PlanStanding,
+} from "./planReview";
+
+type Ctx = { db: any; scheduler?: any; runMutation?: any };
+
+const bytesOf = (s: string) => new TextEncoder().encode(s).length;
+
+/** Why this text cannot be a round, or null: empty, or too big for a Convex document (PLAN_FILE_MAX_BYTES). */
+export function planTextRefusal(text: string): string | null {
+  if (!text.trim()) return "The file is empty";
+  const n = bytesOf(text);
+  return n > PLAN_FILE_MAX_BYTES ? `The file is ${n} bytes; a plan to review is at most ${PLAN_FILE_MAX_BYTES} bytes` : null;
+}
+
+/** The plan a session's file belongs to, if it was ever put up for review. */
+async function planOfFile(ctx: Ctx, userId: Id<"users">, conversationId: Id<"conversations">, path: string): Promise<Doc<"plans"> | null> {
+  const doc: Doc<"docs"> | null = await ctx.db.query("docs").withIndex("by_source_file", (q: any) => q.eq("source_file", planFileSource(String(conversationId), path))).order("desc").filter((q: any) => q.eq(q.field("user_id"), userId)).first();
+  return doc?.plan_id ? (await ctx.db.get(doc.plan_id)) ?? null : null;
+}
+
+/** `cast plan review <file> --check`: is exactly this text the approved one? "new" for a file never put up, or changed since. */
+export async function checkPlanReview(ctx: Ctx, auth: { userId: Id<"users"> }, a: { session_id: string; path: string; text: string }): Promise<PlanStanding | { error: string }> {
+  const { conversation, error } = await writingSessionOfRef(ctx, a.session_id, auth.userId);
+  if (!conversation) return { error: error ?? "Session not found" };
+  if (String(conversation.user_id) !== String(auth.userId)) return { error: "Unauthorized: not your session" };
+  const plan = await planOfFile(ctx, auth.userId, conversation._id, a.path);
+  return plan ? standingOf(ctx, plan._id, await sha256Hex(a.text)) : { state: "new" };
+}
+
+/**
+ * Put the plan's text up for a round of review and ask its people. The doc (the plan's current text) was written by
+ * docs.create just before; this records the round and posts the card. The same text asked again changes nothing: a card
+ * still open is the answer, an approved text says so, and text that was sent back needs an edit first.
+ */
+export async function askPlanReview(ctx: Ctx, auth: { userId: Id<"users"> }, a: { api_token: string; session_id: string; title: string; text: string; path: string; project_path?: string }): Promise<any> {
+  const refused = planTextRefusal(a.text) ?? planPathRefusal(a.path);
+  if (refused) return { error: refused };
+  const { conversation, error } = await writingSessionOfRef(ctx, a.session_id, auth.userId);
+  if (!conversation) return { error: error ?? "Session not found" };
+  if (String(conversation.user_id) !== String(auth.userId)) return { error: "Unauthorized: not your session" };
+  // The plan's doc shows the current text and is found by the file, so the next round lands on the same plan. A file with
+  // no heading gets its title as one, which is what names its plan.
+  const saved: { id: Id<"docs"> } = await ctx.runMutation!(api.docs.create, {
+    api_token: a.api_token,
+    title: a.title,
+    content: /^#+\s/m.test(a.text) ? a.text : `# ${a.title}\n\n${a.text}`,
+    source: "plan_mode",
+    source_file: planFileSource(String(conversation._id), a.path),
+    conversation_id: a.session_id,
+    ...(a.project_path ? { project_path: a.project_path } : {}),
+  });
+  const doc: Doc<"docs"> | null = await ctx.db.get(saved.id);
+  const plan: Doc<"plans"> | null = doc?.plan_id ? await ctx.db.get(doc.plan_id) : null;
+  if (!doc || !plan) return { error: "The plan could not be saved from this file" };
+
+  const hash = await sha256Hex(a.text);
+  const standing = await standingOf(ctx, plan._id, hash);
+  const base = { plan: plan.short_id, title: plan.title, plan_id: plan._id };
+  if (standing.state === "approved" || standing.state === "waiting") return { ...base, ...standing, existing: true };
+  if (standing.state === "changes") return { ...base, ...standing, error: `The file has not changed since round ${standing.round}, which asked for changes: edit it, then ask again` };
+
+  const { round } = await recordRound(ctx, { planId: plan._id, conversationId: conversation._id, text: a.text, path: a.path });
+  const asked = await askCore(ctx, auth, {
+    session_id: a.session_id,
+    question: `Review plan: ${plan.title}, round ${round.round}`,
+    options: PLAN_OPTIONS.map((o) => ({ ...o })),
+    kind: "single",
+    blocking: true,
+  });
+  if (asked?.error) return asked;
+  const now = Date.now();
+  await ctx.db.patch(asked.id, { plan_review: { plan_id: plan._id, round: round.round, hash } });
+  // The card of the round before no longer asks anything: its notes stay with their round, and go with the next Request changes.
+  for (const row of await reviewRows(ctx, plan._id, ["pending"])) {
+    if (row._id !== asked.id && (row.plan_review?.round ?? 0) < round.round) await withdrawCore(ctx, row, now, undefined, `superseded by round ${round.round}`);
+  }
+  return { ...base, state: "waiting", round: round.round, hash, short_id: asked.short_id, id: asked.id };
+}
+
+// ── Notes ─────────────────────────────────────────────────────────────────────
+
+export type PlanNoteDraft = { client_id: string; round: number; quote: string; body: string; block_index: number; created_at?: number };
+
+/** Notes from the web's dispatch rail, which carries no validator: the well formed ones, cut to their limits. */
+export function parsePlanNotes(raw: unknown): PlanNoteDraft[] {
+  if (!Array.isArray(raw)) return [];
+  const out: PlanNoteDraft[] = [];
+  for (const item of raw.slice(0, PLAN_NOTES_PER_SAVE)) {
+    const d = item as Record<string, unknown> | null;
+    if (!d || typeof d.client_id !== "string" || !d.client_id || typeof d.round !== "number" || !Number.isInteger(d.round) || d.round < 1) continue;
+    out.push({
+      client_id: d.client_id.slice(0, 100),
+      round: d.round,
+      quote: (typeof d.quote === "string" ? d.quote : "").slice(0, PLAN_NOTE_QUOTE_MAX_CHARS),
+      body: (typeof d.body === "string" ? d.body : "").slice(0, PLAN_NOTE_MAX_CHARS),
+      block_index: typeof d.block_index === "number" && Number.isFinite(d.block_index) ? d.block_index : 0,
+      ...(typeof d.created_at === "number" ? { created_at: d.created_at } : {}),
+    });
+  }
+  return out;
+}
+
+/** Whoever may answer the plan's cards, or owns its session, writes notes on it, and reads the text. */
+async function mayWriteNotes(ctx: Ctx, userId: Id<"users">, planId: Id<"plans">): Promise<boolean> {
+  if (!(await mayReadRounds(ctx, userId, planId))) return false;
+  const latest = await latestRound(ctx, planId);
+  const conversation = latest ? await ctx.db.get(latest.conversation_id) : null;
+  if (conversation && String(conversation.user_id) === String(userId)) return true;
+  return (await reviewRows(ctx, planId)).some((r) => personMayResolve(r, userId));
+}
+
+/** Save the caller's notes on a plan, each created or updated by its batch id. A note already sent stays as it was sent. */
+export async function savePlanNotes(ctx: Ctx, userId: Id<"users">, planId: Id<"plans">, drafts: PlanNoteDraft[]): Promise<{ saved: number }> {
+  if (!(await mayWriteNotes(ctx, userId, planId))) throw new Error("Plan not found");
+  const latest = await latestRound(ctx, planId);
+  const have: Doc<"plan_notes">[] = await ctx.db.query("plan_notes").withIndex("by_plan_round", (q: any) => q.eq("plan_id", planId)).collect();
+  let count = have.length;
+  const now = Date.now();
+  let saved = 0;
+  for (const d of drafts) {
+    if (!latest || d.round > latest.round) continue;
+    const existing = have.find((n) => String(n.author_id) === String(userId) && n.client_id === d.client_id);
+    if (existing) {
+      if (existing.sent_at !== undefined) continue;
+      await ctx.db.patch(existing._id, { quote: d.quote, body: d.body, block_index: d.block_index, updated_at: now });
+    } else {
+      if (count >= PLAN_NOTES_PER_PLAN) throw new Error(`A plan holds at most ${PLAN_NOTES_PER_PLAN} notes`);
+      await ctx.db.insert("plan_notes", { plan_id: planId, conversation_id: latest.conversation_id, round: d.round, author_id: userId, client_id: d.client_id, quote: d.quote, body: d.body, block_index: d.block_index, created_at: d.created_at ?? now, updated_at: now });
+      count++;
+    }
+    saved++;
+  }
+  return { saved };
+}
+
+/** Drop the caller's unsent notes by batch id. A sent note is a record and stays. */
+export async function removePlanNotes(ctx: Ctx, userId: Id<"users">, clientIds: string[]): Promise<{ removed: number }> {
+  let removed = 0;
+  for (const clientId of clientIds.slice(0, PLAN_NOTES_PER_SAVE)) {
+    const row: Doc<"plan_notes"> | null = (await ctx.db.query("plan_notes").withIndex("by_author_client", (q: any) => q.eq("author_id", userId).eq("client_id", clientId)).first()) ?? null;
+    if (!row || row.sent_at !== undefined) continue;
+    await ctx.db.delete(row._id);
+    removed++;
+  }
+  return { removed };
+}
+
+// ── Answer ────────────────────────────────────────────────────────────────────
+
+export type PlanReviewAnswer = "approve" | "changes";
+
+/** What the session reads for Request changes: each unsent note with its round, `file:line` and quote, oldest round first. */
+export function changesMessage(title: string, path: string | undefined, notes: Array<{ round: number; line: number | null; quote: string; body: string }>, current: number): string {
+  const where = path ?? "the plan";
+  const parts = notes.map((n, i) => {
+    const quote = n.quote.trim().split("\n").map((l) => `> ${l}`).join("\n");
+    return `${i + 1}. ${path ?? "plan"}${n.line ? `:${n.line}` : ""}${n.round !== current ? ` (round ${n.round})` : ""}${quote ? `\n${quote}` : ""}${n.body.trim() ? `\n${n.body.trim()}` : ""}`;
+  });
+  return `Changes requested on "${title}", round ${current}: ${notes.length} note${notes.length === 1 ? "" : "s"}.\n\n${parts.join("\n\n")}\n\nNot approved. Edit ${where}, then run ${path ? `\`cast plan review ${path}\`` : "the plan review again"} to ask for round ${current + 1}.`;
+}
+
+export const approvalMessage = (title: string, round: number, hash: string, path?: string): string =>
+  `Approved "${title}", round ${round} (sha256 ${hash.slice(0, 12)}). Start.${path ? ` Before you start, run \`cast plan review ${path} --check\`: if it does not say approved, the file changed and you ask again.` : ""}`;
+
+/**
+ * Approve the round a card asks about, or send the notes back. Checked here, on the server, against the round: a newer
+ * round exists (Approve on the old one is refused and names the new card), the screen showed another text (stale), no
+ * notes (nothing to send). One press wins; a second, or one from another device, finds the card answered and changes
+ * nothing, so every note goes once. The answer is delivered into the asking session, which a stopped one wakes for.
+ */
+export async function answerPlanReview(ctx: Ctx, userId: Id<"users">, a: { decision_id: string; action: PlanReviewAnswer; hash?: string }): Promise<any> {
+  const id = ctx.db.normalizeId("session_decisions", a.decision_id);
+  const row: Doc<"session_decisions"> | null = id ? await ctx.db.get(id) : null;
+  const review = row?.plan_review;
+  if (!row || !review) return { error: "Plan review not found" };
+  if (!(await userMayRead(ctx, userId, row)) || !personMayResolve(row, userId)) return { error: "Unauthorized: not your decision" };
+  const conversation = await ctx.db.get(row.conversation_id);
+  if (!conversation || conversation.ended_at || conversation.inbox_killed_at) return { refused: "gone", error: "The session is gone, so nobody is waiting for this answer" };
+  if (!(await canAccessConversation(ctx as any, userId, conversation))) return { error: "Unauthorized: not your decision" };
+  const latest = await latestRound(ctx, review.plan_id);
+  // A card a newer round took over (withdrawn) or still waiting on an old round: Approve is refused, and the new card is named.
+  if (latest && latest.round !== review.round && (row.status === "pending" || row.status === "withdrawn")) {
+    const open = (await reviewRows(ctx, review.plan_id, ["pending"])).find((r) => r.plan_review?.round === latest.round);
+    return { refused: "superseded", error: `Round ${latest.round} replaced this one`, round: latest.round, ...(open ? { decision_id: open._id, short_id: open.short_id } : {}) };
+  }
+  if (row.status !== "pending") return { already_resolved: true, status: row.status };
+  if (a.hash && a.hash !== review.hash) return { refused: "stale", error: "The plan on your screen is not the one this card asks about" };
+  const plan: Doc<"plans"> | null = await ctx.db.get(review.plan_id);
+  const round = await roundOf(ctx, review.plan_id, review.round);
+  if (!plan || !round) return { error: "Plan review not found" };
+
+  const unsent: Doc<"plan_notes">[] = (await ctx.db.query("plan_notes").withIndex("by_plan_round", (q: any) => q.eq("plan_id", review.plan_id)).collect())
+    .filter((n: Doc<"plan_notes">) => n.sent_at === undefined && (n.body.trim() || n.quote.trim()))
+    .sort((x: Doc<"plan_notes">, y: Doc<"plan_notes">) => x.round - y.round || x.created_at - y.created_at);
+  if (a.action === "changes" && unsent.length === 0) return { refused: "no_notes", error: "Write a note first" };
+
+  const now = Date.now();
+  const verdict = { status: "answered" as const, answer_index: a.action === "approve" ? APPROVE : CHANGES };
+  const by = { kind: "user" as const, id: String(userId), user_id: userId, signed_in: true, plan_review: true };
+  const result = await finalizeAnswer(ctx as any, row, verdict, by, { deliver: false, now });
+  if (result.already_resolved) return { already_resolved: true };
+
+  let detail: string;
+  if (a.action === "approve") detail = approvalMessage(plan.title, review.round, review.hash, round.path);
+  else {
+    const texts = new Map<number, string>([[round.round, round.text]]);
+    for (const n of unsent) if (!texts.has(n.round)) texts.set(n.round, (await roundOf(ctx, review.plan_id, n.round))?.text ?? "");
+    for (const n of unsent) await ctx.db.patch(n._id, { sent_at: now });
+    detail = changesMessage(plan.title, round.path, unsent.map((n) => ({ round: n.round, line: lineOf(texts.get(n.round) ?? "", n.quote), quote: n.quote, body: n.body })), review.round);
+  }
+  await enqueuePendingMessage(ctx, conversation, userId, {
+    content: formatDecisionAnswer({ id: String(row._id), question: row.question, answer: PLAN_OPTIONS[verdict.answer_index].label, detail }),
+    client_id: decisionAnswerClientId(String(row._id)),
+    human: true,
+    wake_cause: "approval",
+  });
+  return { ok: true, answer: a.action, round: review.round, notes: a.action === "changes" ? unsent.length : 0 };
+}
+
+// ── Read ──────────────────────────────────────────────────────────────────────
+
+/**
+ * What the plan's screen reads beyond the doc: the plan's review cards (as the web's one decision collection holds
+ * them) and its notes. Nothing for a person who cannot read the session: the rounds are the session's.
+ */
+export async function planReviewFor(ctx: Ctx, userId: Id<"users">, planId: Id<"plans">): Promise<{ decisions: any[]; notes: Doc<"plan_notes">[] } | null> {
+  if (!(await mayReadRounds(ctx, userId, planId))) return null;
+  const visible: Doc<"session_decisions">[] = [];
+  for (const r of await reviewRows(ctx, planId)) if (await userMayRead(ctx, userId, r)) visible.push(r);
+  const notes: Doc<"plan_notes">[] = await ctx.db.query("plan_notes").withIndex("by_plan_round", (q: any) => q.eq("plan_id", planId)).collect();
+  return { decisions: await decisionRowsForViewer(ctx, userId, await withLiveSession(ctx, visible), (r) => inViewerQueue(ctx, r, userId)), notes };
+}
+
+/** One round's text, for whoever reads the session. */
+export async function planRoundText(ctx: Ctx, userId: Id<"users">, planId: Id<"plans">, round: number): Promise<{ round: number; text: string; hash: string; path?: string } | null> {
+  if (!(await mayReadRounds(ctx, userId, planId))) return null;
+  const row = await roundOf(ctx, planId, round);
+  return row ? { round: row.round, text: row.text, hash: row.hash, ...(row.path ? { path: row.path } : {}) } : null;
+}

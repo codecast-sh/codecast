@@ -16,7 +16,7 @@ import { v } from "convex/values";
 import { internalMutation, mutation, query } from "./functions";
 import { internal } from "./_generated/api";
 import { Doc, Id } from "./_generated/dataModel";
-import { requireUserOrToken } from "./lib/auth";
+import { requireUser, requireUserOrToken } from "./lib/auth";
 import { heldKeysFor, makePermanent, parseWorkspaceKey, resolveSessionConversation } from "./lib/access";
 import { liveRoleByHandle } from "./lib/orgAccess";
 import { canAccessComment, setThreadResolved } from "./codeComments";
@@ -27,6 +27,8 @@ import { canSendProductMessage, enqueuePendingMessage } from "./pendingMessages"
 import { buildReviewBatchPrompt, deliveredOutcome, type ReviewVerdict, type SendOutcome } from "@codecast/shared/comments";
 import { sessionWaiting } from "./lib/sendOutcome";
 import { codeAnchorValidator } from "./lib/codeAnchorValidator";
+import { answerPlanReview, askPlanReview, checkPlanReview, planReviewFor, planRoundText } from "./lib/planReviewFlow";
+import { verifyApiToken } from "./apiTokens";
 
 /** The notes one author wrote in one worktree, oldest first. */
 async function batchRows(
@@ -408,4 +410,41 @@ export const get = query({
     if (!row || !(await canAccessComment(ctx, userId, row))) return null;
     return row;
   },
+});
+
+// ── Plan review (lib/planReviewFlow.ts, docs/architecture/plan-review.md) ──
+// `cast plan review <file>` asks, `--check` asks whether the file is the approved text. The plan's page answers (Approve,
+// Request changes) and reads the cards and notes; the notes are written through dispatch (decisionThread.ts side effects).
+
+export const planReviewAsk = mutation({
+  args: { api_token: v.string(), session_id: v.string(), title: v.string(), text: v.string(), path: v.string(), project_path: v.optional(v.string()) },
+  handler: async (ctx, args): Promise<any> => {
+    const auth = await verifyApiToken(ctx, args.api_token);
+    return auth ? askPlanReview(ctx, auth, args) : { error: "Unauthorized" };
+  },
+});
+
+export const planReviewCheck = query({
+  args: { api_token: v.string(), session_id: v.string(), path: v.string(), text: v.string() },
+  handler: async (ctx, args): Promise<any> => {
+    const auth = await verifyApiToken(ctx, args.api_token);
+    return auth ? checkPlanReview(ctx, auth, args) : { error: "Unauthorized" };
+  },
+});
+
+export const planReviewAnswer = mutation({
+  args: { decision_id: v.string(), action: v.union(v.literal("approve"), v.literal("changes")), hash: v.optional(v.string()) },
+  handler: async (ctx, args): Promise<any> => answerPlanReview(ctx, await requireUser(ctx), args),
+});
+
+/** The plan's review cards and notes, for the plan's page: null for anyone who cannot read the plan's session. */
+export const planReviewState = query({
+  args: { plan_id: v.id("plans") },
+  handler: async (ctx, args): Promise<any> => planReviewFor(ctx, await requireUser(ctx), args.plan_id),
+});
+
+/** One round's text, for the diff (step 4) and the round list. */
+export const planRoundOf = query({
+  args: { plan_id: v.id("plans"), round: v.number() },
+  handler: async (ctx, args): Promise<any> => planRoundText(ctx, await requireUser(ctx), args.plan_id, args.round),
 });

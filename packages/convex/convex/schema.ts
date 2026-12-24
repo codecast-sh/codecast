@@ -5304,6 +5304,31 @@ export default defineSchema({
     conversation_ids: v.array(v.id("conversations")),
     promoted: v.boolean(),
   }).index("by_workspace_project", ["workspace", "project_path"]),
+  // One row per round of a plan, written once: the text as it was asked (lib/planReview.ts). The doc holds the current text.
+  plan_rounds: defineTable({
+    plan_id: v.id("plans"),
+    conversation_id: v.id("conversations"),
+    round: v.number(),
+    text: v.string(),
+    hash: v.string(),
+    path: v.optional(v.string()),
+    created_at: v.number(),
+  }).index("by_plan_round", ["plan_id", "round"]).index("by_conversation", ["conversation_id"]),
+  // A note on a plan, kept with the round it was written on. Readable by whoever reads the session; sent once, stamped sent_at.
+  plan_notes: defineTable({
+    plan_id: v.id("plans"),
+    conversation_id: v.id("conversations"),
+    round: v.number(),
+    author_id: v.id("users"),
+    client_id: v.string(),
+    quote: v.string(),
+    body: v.string(),
+    block_index: v.number(),
+    created_at: v.number(),
+    updated_at: v.number(),
+    sent_at: v.optional(v.number()),
+  }).index("by_plan_round", ["plan_id", "round"]).index("by_author_client", ["author_id", "client_id"]).index("by_conversation", ["conversation_id"]),
+
   session_decisions: defineTable({
     conversation_id: v.id("conversations"),
     session_id: v.string(),
@@ -5381,6 +5406,8 @@ export default defineSchema({
     // from (its held plan) and, once answered, its outcome. The decision row
     // is the proposal's one home (priorityCardPost.ts, lib/priorityCardApply.ts).
     priority_card: v.optional(v.any()),
+    // A plan review (lib/planReview.ts): the round of the plan this card asks about, fixed when it was asked. Approve and Request changes answer it.
+    plan_review: v.optional(v.object({ plan_id: v.id("plans"), round: v.number(), hash: v.string() })),
     // A command the asker wants a person to run (`cast decide --run`,
     // shared/contracts/commandRun.ts): the card shows it, a person's Run
     // executes it on the session's machine (daemon run_cast) and the result
@@ -5555,6 +5582,7 @@ export default defineSchema({
     ),
   })
     .index("by_share_token", ["share_token"])
+    .index("by_plan_review", ["plan_review.plan_id", "status"])
     .index("by_user_status", ["user_id", "status"])
     .index("by_conversation_status", ["conversation_id", "status"])
     // Global recency scan for the email digest sweep: recent pending decisions.

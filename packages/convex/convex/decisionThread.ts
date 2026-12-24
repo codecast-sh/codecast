@@ -39,6 +39,7 @@ import { touchThread } from "./threadReads";
 import { UNREAD_CAP } from "./chatText";
 import { resolveActor } from "./lib/actor";
 import { lineFenceHint } from "@codecast/shared/contracts/lineChat";
+import { parsePlanNotes, removePlanNotes, savePlanNotes } from "./lib/planReviewFlow";
 import { formatDecisionDiscussion, isToolResultCarrier, parseDecisionDiscussion } from "@codecast/shared/contracts";
 
 type Ctx = { db: any; scheduler?: any };
@@ -713,6 +714,13 @@ export const DECISION_THREAD_SIDE_EFFECTS: Record<string, (ctx: Ctx, userId: Id<
   resolveDecisionThread: async (ctx, userId, [decisionId, resolved]: [string, boolean]) => resolveCore(ctx, userId, { decision: decisionId, resolved }),
   commentOnDecision: async (ctx, userId, [decisionId, text, clientId, parentId]: [string, string, string, string | undefined]) =>
     commentCore(ctx, userId, { decision: decisionId, text, client_id: clientId, ...(parentId ? { parent_id: parentId } : {}) }),
+  // A plan review's notes, saved as they are written (lib/planReviewFlow.ts); a refusal is returned like the rest.
+  savePlanNotes: async (ctx, userId, [planId, raw]: [string, unknown]) => {
+    const id = ctx.db.normalizeId("plans", planId);
+    const drafts = parsePlanNotes(raw);
+    return id && drafts.length ? savePlanNotes(ctx, userId, id, drafts).catch((e: Error) => ({ error: e.message })) : undefined;
+  },
+  removePlanNotes: async (ctx, userId, [clientIds]: [unknown]) => removePlanNotes(ctx, userId, Array.isArray(clientIds) ? clientIds.filter((c): c is string => typeof c === "string") : []),
   // The name bundles from before the thread send under.
   discussDecision: async (ctx, userId, [decisionId, text, clientId]: [string, string, string]) =>
     commentCore(ctx, userId, { decision: decisionId, text, client_id: clientId }),

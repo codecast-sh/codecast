@@ -1,4 +1,5 @@
 import { FOREIGN_TEXT_CAPS, fenceForeignText, inlineForeignText } from "@codecast/shared/contracts";
+import { recordPlanModeRound } from "./lib/planReview";
 import { refuseArtifactBodyWrite, requireArtifactEditor } from "./lib/liveArtifactAccess";
 import { ARTIFACT_SPECS, isArtifactDocType } from "@codecast/shared/artifacts";
 import { makeFunctionReference } from "convex/server";
@@ -410,6 +411,7 @@ export const create = mutation({
         const userTeamId = ofThisConversation ? existing.team_id : db.workspace.type === "team" ? db.workspace.teamId : undefined;
         if ((args.source || existing.source) === "plan_mode") {
           await syncDocToPlanEntity(ctx, existing._id, content, auth.userId, userTeamId, existing.project_id, existing.conversation_id);
+          await recordPlanModeRound(ctx, existing._id, args.content);
         }
         return { id: existing._id, updated: true, revision };
       }
@@ -439,6 +441,7 @@ export const create = mutation({
     let plan_short_id: string | undefined;
     if (args.source === "plan_mode") {
       plan_short_id = await syncDocToPlanEntity(ctx, id, args.content, auth.userId, team_id, project_id, conversation_id);
+      await recordPlanModeRound(ctx, id, args.content);
     }
 
     return { id, updated: false, plan_short_id, revision: docRevision(content, 0) };

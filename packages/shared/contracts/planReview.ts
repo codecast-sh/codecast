@@ -1,0 +1,29 @@
+// The rules of a plan review that the command and the server both hold (convex lib/planReview*.ts, cli planReviewCommand.ts).
+// Pure: no I/O, so a test pins each refusal without a file system.
+
+/** A round's text is stored in its own row beside the doc's copy; both must fit a Convex document (1 MiB). 200 000 bytes leaves room for the title, the hash and the doc's live state. */
+export const PLAN_FILE_MAX_BYTES = 200_000;
+
+const PATH_MAX_CHARS = 500;
+
+/** Why a path the command sends cannot name a file inside the session's folder, or null. The command resolves links before it sends one; the server only holds the line that nothing leaves the folder. */
+export function planPathRefusal(path: string): string | null {
+  if (!path || path.length > PATH_MAX_CHARS || path.includes("\0")) return "The file path is empty or too long";
+  if (path.startsWith("/") || /^[A-Za-z]:[\\/]/.test(path)) return "The file path must be relative to the session's folder";
+  if (path.split(/[\\/]/).some((part) => part === ".." || part === "")) return "The file path must stay inside the session's folder";
+  return null;
+}
+
+/** What the command knows of a file once it is open: where it resolves to, whether that is inside the folder, and what it is. */
+export type PlanFileFacts = { relative: string; isFile: boolean; bytes: number; text?: string };
+
+/** Why this file cannot go up for review, or null: the first rule it breaks, in the words the agent reads. */
+export function planFileRefusal(path: string, facts: PlanFileFacts): string | null {
+  const bad = planPathRefusal(facts.relative);
+  if (bad) return `${path} is outside the session's folder (links are followed, and where they lead is judged): ${bad.toLowerCase()}`;
+  if (!facts.isFile) return `${path} is not a regular file`;
+  if (facts.bytes > PLAN_FILE_MAX_BYTES) return `${path} is ${facts.bytes} bytes; a plan to review is at most ${PLAN_FILE_MAX_BYTES} bytes`;
+  if (facts.text !== undefined && facts.text.includes("\0")) return `${path} is not text`;
+  if (facts.text !== undefined && !facts.text.trim()) return `${path} is empty`;
+  return null;
+}
