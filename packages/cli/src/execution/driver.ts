@@ -17,6 +17,7 @@ import type {
   RuntimeStartResult,
 } from "./types.js";
 import { ExecutionCoordinatorError } from "./types.js";
+import type { StructuredFailure } from "@codecast/shared/contracts";
 
 export interface RuntimeDriver {
   readonly id: string;
@@ -60,6 +61,21 @@ export class RuntimeDriverRegistry {
       }
       this.drivers.set(key, driver);
     }
+  }
+
+  /**
+   * Every registered driver's start asks `check` first; a failure answers the start with
+   * failed-before-effect, so nothing was made (a launch the fenced runtime cannot give its terms).
+   */
+  guardStarts(check: (request: RuntimeStartRequest) => Promise<StructuredFailure | undefined>): this {
+    for (const [key, driver] of this.drivers) {
+      const start = async (request: RuntimeStartRequest): Promise<RuntimeStartResult> => {
+        const failure = await check(request);
+        return failure ? { state: "failed-before-effect", failure } : driver.start(request);
+      };
+      this.drivers.set(key, Object.create(driver, { start: { value: start } }));
+    }
+    return this;
   }
 
   resolve(agent: AgentClientId, transport: RuntimeTransport): RuntimeDriver {

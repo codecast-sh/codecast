@@ -9,6 +9,7 @@ import { SyncService } from "./syncService.js";
 import { hasTmux, isTmuxSessionMissingError, tmuxRunAsync } from "./tmux.js";
 import { deviceId, isRemoteDevice } from "./remote/device.js";
 import { spawnAgentTmux } from "./delivery/spawnAgentTmux.js";
+import { buildRunScript } from "./taskRunScript.js";
 import { lostRunAgent, markTriggerRun, runAgentMayLive, runPaneFinished } from "./triggerPane.js";
 import { RUN_SESSION_TTL_MS, liveRunTasks, noteRunConversation, triggerPromptKey, type RunReceipt } from "./triggerPane.js";
 export { forgetTriggerRun, triggerRunTaskId } from "./triggerPane.js";
@@ -203,43 +204,7 @@ export function buildRunLaunch(
   return { agentBin, extraAgentArgs, runSessionUuid };
 }
 
-/** The run's launch script. A shell script so the shell inside tmux does all
- *  quoting and expansion, rather than the daemon's exec shell expanding
- *  $(cat ...) after the prompt's quotes and newlines were already read.
- *
- *  A Claude run starts on the account every other codecast launch uses
- *  (`accountPrefix`, from launchAccountPrefix): the fleet store, which the
- *  daemon keeps on a live credential and moves on every account switch. A bare
- *  `claude` reads the machine's keychain login instead, which the daemon leaves
- *  alone and which can sit signed out for hours: every tr-1245 run from
- *  2026-10-03 19:39Z died on its first turn that way (ct-56748). */
-export function buildRunScript(input: {
-  agentType: "claude" | "codex";
-  agentBin: string;
-  extraAgentArgs: string[];
-  promptFile: string;
-  scriptFile: string;
-  runSessionUuid?: string;
-  accountPrefix?: string;
-}): string {
-  const { agentType, agentBin, extraAgentArgs, promptFile, scriptFile, runSessionUuid } = input;
-  const quotedArgs = extraAgentArgs.map(a => `'${a.replace(/'/g, "'\\''")}'`).join(" ");
-  const agentInvocation = agentType === "codex"
-    ? `${agentBin} "$(cat ${promptFile})" ${quotedArgs}`
-    : `${input.accountPrefix ?? ""}${agentBin} -p "$(cat ${promptFile})" ${quotedArgs}`;
-  return [
-    "#!/bin/bash",
-    "unset CLAUDECODE",
-    "unset ANTHROPIC_API_KEY",
-    // Hand the run's session UUID to the agent so a self-report via
-    // `cast trigger complete` can link the run's conversation back to the task
-    // (the agent's own session_id IS this UUID, assigned via --session-id above).
-    ...(runSessionUuid ? [`export CODECAST_RUN_SESSION_UUID='${runSessionUuid}'`] : []),
-    agentInvocation,
-    `rm -f ${promptFile} ${scriptFile}`,
-    "",
-  ].join("\n");
-}
+export { buildRunScript };
 
 export class TaskScheduler {
   private daemonId: string;
@@ -489,10 +454,14 @@ export class TaskScheduler {
 
     const scriptFile = `/tmp/codecast-task-${shortId}.sh`;
     const runAgent = agentType === "codex" ? "codex" : "claude";
+    // A run is a child of the session that set the trigger and takes its no-memory flag, asked of the server at each run.
+    const memory = await (await import("./noMemoryLaunch.js")).triggerRunMemory(this.syncService, task.originating_conversation_id, runAgent, this.log);
+    if (memory.refused) { await this.syncService.failTaskRun(task._id, this.daemonId, memory.refused); return false; }
     const scriptBody = buildRunScript({
       agentType: runAgent,
       agentBin,
-      extraAgentArgs,
+      env: memory.env,
+      extraAgentArgs: [...extraAgentArgs, ...memory.args],
       promptFile,
       scriptFile,
       runSessionUuid,

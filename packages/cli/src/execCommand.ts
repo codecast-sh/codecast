@@ -64,6 +64,7 @@ import {
   unrecordedRun,
   type RecordedRun,
 } from "./workflow/chainWorkflow.js";
+import { execWithoutMemory } from "./noMemoryLaunch.js";
 
 const CONFIG_DIR = defaultConfigDir();
 const AGENT_NAMES = Object.keys(LOCAL_AGENT_CLIENTS).join(", ");
@@ -308,7 +309,8 @@ function resolveLaunch(prompt: string, flags: ExecFlags, definition: AgentDefini
     assignedClaudeSessionId: childSessionId,
   });
   for (const flag of ignored) warnings.push(`${agent} does not support ${flag}; ignoring`);
-  return { agent, binary: launchBinary(agent), binaryArgs, warnings, childSessionId };
+  // Run inside a session without memory, the child runs on the same terms (the caller's environment names it).
+  return { agent, ...execWithoutMemory({ agent, binary: launchBinary(agent), binaryArgs }), warnings, childSessionId };
 }
 
 // Codex picks its own thread id and prints it as it starts: `session id: <id>`

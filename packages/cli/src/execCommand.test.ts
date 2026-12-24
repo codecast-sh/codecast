@@ -187,6 +187,28 @@ describe("runChain records the chain as a run (the-line.md L7)", () => {
     expect(stdout.join("")).toBe("x".repeat(900) + "\n");
   });
 
+  test("a chain run inside a session without memory starts each step's agent on the same terms, and any other chain is unchanged", async () => {
+    const run = async () => {
+      launched.length = 0;
+      await runChain(deps, "implement", "ship it", { flags: {}, dir: "/tmp/proj", quiet: true, launch: fakeLaunch([{ code: 0, output: "a" }, { code: 0, output: "b" }]) });
+      return launched.map((l) => ({ ...l }));
+    };
+    const saved = process.env.CODECAST_NO_MEMORY;
+    try {
+      delete process.env.CODECAST_NO_MEMORY;
+      const plain = await run();
+      expect(plain.every((l) => l.binary !== "env")).toBe(true);
+      process.env.CODECAST_NO_MEMORY = "1";
+      const quiet = await run();
+      expect(quiet.map((l) => l.binary)).toEqual(["env", "env"]);
+      expect(quiet[0].args).toContain("CODECAST_NO_MEMORY=1");
+      const id = (words: string[]) => words.map((w) => w.replace(/^[0-9a-f]{8}-[0-9a-f-]{27}$/, "<uuid>"));
+      expect(id(quiet[0].args.slice(quiet[0].args.indexOf(plain[0].binary)))).toEqual(id([plain[0].binary, ...plain[0].args]));
+    } finally {
+      if (saved === undefined) delete process.env.CODECAST_NO_MEMORY; else process.env.CODECAST_NO_MEMORY = saved;
+    }
+  });
+
   test("a failed step fails its node and the run, and the chain's exit code is the step's", async () => {
     launched.length = 0;
     const code = await runChain(deps, "implement", "ship it", {
