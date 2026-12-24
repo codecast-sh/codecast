@@ -327,7 +327,7 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
   };
   if (!fixtureFactory) {
     const names = [
-      "parsePollMessage", "pollDeclineText", "pollMenuSteps", "selectDialogOption", "extractTmuxLiveRegion", "newestPaintedFrame", "isCodexTrustDialog", "isCodexUpdateDialog", "codexHoldsMessageForStartup", "isCursorLoginScreen", "isCodexLoginScreen", "isGrokLoginScreen", "agentAtLoginScreen", "isAgentLoginScreen", "signedOutError", "composerReadHeight", "isClaudeBypassWarning",
+      "parsePollMessage", "pollDeclineText", "pollMenuSteps", "selectDialogOption", "extractTmuxLiveRegion", "newestPaintedFrame", "isClaudeTrustRow", "isCodexTrustDialog", "isCodexUpdateDialog", "codexHoldsMessageForStartup", "isCursorLoginScreen", "isCodexLoginScreen", "isGrokLoginScreen", "agentAtLoginScreen", "isAgentLoginScreen", "signedOutError", "composerReadHeight", "isClaudeBypassWarning",
       "classifyTmuxLiveState", "backgroundAgentPanelOnPane", "claudeTurnRunningOnPane", "livenessFromTmuxState", "isResumeCwdPicker", "turnStartedAtFor", "paneTextAfterLastMatch",
       "isDeliveryVerdict", "assertPromptAbsent", "inputGuard", "captureTmuxLiveState", "autoContinueArmedOnPane", "ensureTmuxReady", "withTmuxLock", "drainTmuxComposer", "tmuxComposerText", "tmuxComposerDraft",
       "tmuxWatchablePrefix", "promptIsOwnText", "holdScreen", "surfaceHeldDialog", "tmuxComposerPayloadMatcher", "tmuxComposerHoldsPayload", "composerShowsOnlyPayloadTail", "matchAtFullWindowSize", "awaitTmuxComposerPayload", "normalizePromptText",
