@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { HOSTED_FILE_REFUSAL, HOSTED_IMAGE_REFUSAL } from '@codecast/shared/contracts/assistant';
 import type { SessionStart } from '@codecast/web/store/composeSlice';
 
 // The new session sheet is one per app (ComposeHost in
@@ -15,6 +16,21 @@ export type ComposeTask = { _id: string; short_id: string; title?: string; statu
 type ComposeState = { open: boolean; seed: string | null; images: ComposeImage[]; start: SessionStart | null; task: ComposeTask | null; opens: number };
 
 export const useCompose = create<ComposeState>(() => ({ open: false, seed: null, images: [], start: null, task: null, opens: 0 }));
+
+/** The agent a sheet opens on. The hosted assistant takes no images, so a
+ *  sheet that opens with some starts on the first of `options` that does; with no
+ *  such agent it stays on the assistant, and the sheet says so. */
+export function openingAgent<Id extends string>(defaultAgent: Id, options: ReadonlyArray<{ id: Id; hosted?: boolean }>, withImages: boolean): Id {
+  if (!withImages || !options.some((o) => o.id === defaultAgent && o.hosted)) return defaultAgent;
+  return options.find((o) => !o.hosted)?.id ?? defaultAgent;
+}
+
+/** Why the hosted assistant can't take what is attached, or null when nothing is. */
+export function hostedAttachmentRefusal(attached: { selectedImages: readonly unknown[]; files: readonly unknown[] }): string | null {
+  if (attached.selectedImages.length > 0) return HOSTED_IMAGE_REFUSAL;
+  if (attached.files.length > 0) return HOSTED_FILE_REFUSAL;
+  return null;
+}
 
 let landingFloor: ReturnType<typeof setTimeout> | null = null;
 

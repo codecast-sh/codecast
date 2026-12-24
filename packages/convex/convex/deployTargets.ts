@@ -52,6 +52,7 @@ import { activePauseOf, mayLift, pauseHolderOf, pauseViewOf } from "./deployPaus
 import type { DeployPauseView } from "@codecast/shared/contracts/deployPause";
 import { liveReaderUrlRefusal } from "./lib/liveReaderUrl";
 import { guardedFetch, RefusedHostError } from "./lib/guardedFetch";
+import { getInstallationToken } from "./lib/githubAppToken";
 
 
 const liveReaderValidator = v.union(
@@ -236,9 +237,10 @@ export const shipPasses = query({
  * A live deploy's range on main: its sha's place in main's order (cut_at, what
  * a merge is held against), its previous sha (the deploy before it on the
  * target, when it did not say) and the commits between, touching the target's
- * paths. Called once a deploy goes live.
+ * paths. Called once a deploy goes live, and with `again` when a push heard late was placed in its range: the commits
+ * are read anew, and those its marker listed that main's order does not show stay.
  */
-export async function fillDeployRange(ctx: any, deployId: Id<"deploys">): Promise<void> {
+export async function fillDeployRange(ctx: any, deployId: Id<"deploys">, again = false): Promise<void> {
   const d: Doc<"deploys"> | null = await ctx.db.get(deployId);
   if (!d || d.status !== "live" || !d.sha) return;
   const patch: Partial<Doc<"deploys">> = {};
@@ -256,7 +258,7 @@ export async function fillDeployRange(ctx: any, deployId: Id<"deploys">): Promis
   let previous = d.previous_sha ?? null;
   // The version live before it: that release's own version bump, committed after its cut, is not among its commits.
   let previousVersion: string | undefined;
-  if (!previous || !d.commits?.length) {
+  if (again || !previous || !d.commits?.length) {
     // The live deploys created just before this one, however far back it is.
     const earlier: Doc<"deploys">[] = await ctx.db
       .query("deploys")
@@ -268,7 +270,7 @@ export async function fillDeployRange(ctx: any, deployId: Id<"deploys">): Promis
     if (!previous && before?.sha && before.sha !== d.sha) previous = patch.previous_sha = before.sha;
     if (before?.sha === previous) previousVersion = before?.version;
   }
-  if (!d.commits?.length && previous) {
+  if ((again || !d.commits?.length) && previous) {
     const t = (await targetRows(ctx, d.workspace, d.repository)).find((r) => r.name === d.target);
     const range = await mainCommitsAfter(ctx, d.repository!, previous, d.sha);
     if (range.known) {
@@ -276,7 +278,8 @@ export async function fillDeployRange(ctx: any, deployId: Id<"deploys">): Promis
         .filter((c) => commitTouchesTarget(t ?? { paths: [] }, commitRowFiles(c)) && !(t && isLiveVersionBump(t, { subject: c.message, files: commitRowFiles(c) }, previousVersion)))
         .reverse()
         .slice(0, COMMITS_MAX));
-      if (commits.length) patch.commits = commits;
+      const read = new Set(commits.map((c) => c.sha));
+      if (commits.length) patch.commits = [...commits, ...(d.commits ?? []).filter((c) => !read.has(c.sha))].slice(0, COMMITS_MAX);
     }
   }
   if (Object.keys(patch).length) await ctx.db.patch(deployId, { ...patch, updated_at: Date.now() });
@@ -627,7 +630,7 @@ export const backfill = internalAction({
     const target: { team_id: Id<"teams">; contexts: string[] } | null = await ctx.runQuery(internal.deployTargets.backfillTarget, { repository });
     const installation: any = target ? await ctx.runQuery(internal.githubApp.getInstallationForRepoInTeam, { repository, team_id: target.team_id }) : null;
     if (!target || !installation?.installation_id) return { error: "no team installation routes this repository" };
-    const { token } = await ctx.runAction(internal.githubApp.getInstallationToken, { installation_id: installation.installation_id });
+    const { token } = await getInstallationToken(ctx, { installation_id: installation.installation_id });
     const repo = await gh(token, `/repos/${repository}`);
     const branch: string = repo?.default_branch ?? "main";
     const want = Math.min(args.commits ?? 150, 500);

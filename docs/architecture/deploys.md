@@ -537,8 +537,11 @@ counted). A commit's state is `commitCiState`: failed over running over
 passed, a cancelled run saying nothing, a workflow's newest run speaking.
 
 `commits.main_at` orders the default branch: each push stamps its commits a
-millisecond apart from the push's time, and the backfill orders older ones
-from GitHub's history. A target's waiting queue is the commits after its live
+millisecond apart from the time GitHub says it was pushed, always after the
+commit it was pushed onto (`mainPlaceOf`), so a push that arrives late takes its
+own place, and the deploy that had already taken it out gets it in its commits and
+carries, with the runs and sessions waiting on it (`deploysBackfill.takeLateCommits`);
+the backfill orders older ones from GitHub's history. A target's waiting queue is the commits after its live
 deploy's sha that touch its paths, each with its session (the
 `Codecast-Session` trailer), its tasks and its CI, grouped by session
 (`groupQueueBySession`). When the live sha is not on main as codecast knows

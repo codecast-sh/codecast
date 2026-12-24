@@ -20,7 +20,7 @@ import { captureError } from "../lib/analytics";
 import { uploadBlobToStorage } from "../lib/uploadBlob";
 import { classifyApiErrorBanner, ACTIVE_AGENT_STATUSES, isHostedAgentType, type AgentStatus } from "@codecast/shared/contracts";
 import { useRunnerSilence } from "../hooks/useRunnerSilence";
-import { HOSTED_IMAGE_REFUSAL } from "@codecast/shared/contracts/assistant";
+import { HOSTED_FILE_REFUSAL, HOSTED_IMAGE_REFUSAL } from "@codecast/shared/contracts/assistant";
 import { useLimitRecovery } from "../hooks/useLimitRecovery";
 import { useCoarseNow, useNowWhen } from "../hooks/useCoarseNow";
 import { formatCountdown, HIBERNATED_COPY, personalSettingOn } from "@codecast/shared/contracts";
@@ -1383,7 +1383,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
       return;
     }
     if (hostedConversation) {
-      toast.error("The assistant can't read files. Paste the text instead.", { id: "hosted-file-refusal" });
+      toast.error(HOSTED_FILE_REFUSAL, { id: "hosted-file-refusal" });
       return;
     }
     fileAttach.attach(file);

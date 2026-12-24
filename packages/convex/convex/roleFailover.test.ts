@@ -122,10 +122,38 @@ test("with no cloud host nothing moves, and the owner gets one line, once", asyn
   expect(conv.owner_device_id).toBe("jason-mac");
   const lines = await notices(w.t, w.seed.ashot);
   expect(lines).toHaveLength(1);
-  expect(lines[0].message).toBe("@agent-quality is stuck: Jason's MacBook went offline for over 1 hour with work waiting, and there is no always-on machine to move it to.");
+  expect(lines[0].message).toBe("@agent-quality is stuck: Jason's MacBook went offline for over 1 hour with work waiting, and no always-on machine can run it.");
   await sweep(w.t, w.now + 5 * MIN);
   expect(await notices(w.t, w.seed.ashot)).toHaveLength(1);
 });
+
+// Dec 24: @codecast-cmo, a template role pinned to a closed MacBook, had work
+// waiting. The sweep picked a cloud host, the move refused, and the throw took
+// the owner's line with it, every five minutes for three hours.
+const pinToMac = (w: Awaited<ReturnType<typeof world>>) => w.t.run(async (ctx: any) => {
+  const project = await ctx.db.insert("projects", { user_id: w.seed.ashot, team_id: w.seed.team, title: "Marketing", status: "active", created_at: w.now, updated_at: w.now } as any);
+  await ctx.db.insert("org_template_instances", {
+    instance_key: "cmo", instance: "cmo", workspace: `team:${w.seed.team}`, template_id: "cmo", version: "1", digest: "d", project_id: project, role_id: w.role._id,
+    host: { machine: "jason-mac", dir: "/Users/jason/src/union", device_id: "jason-mac" }, phase: "ready", update_policy: "manual", created_by: w.seed.ashot, created_at: w.now, updated_at: w.now,
+  } as any);
+});
+const lackProfile = (w: Awaited<ReturnType<typeof world>>) => w.t.run((ctx: any) => ctx.db.patch(w.conv, { claude_profile: "work-profile" }));
+
+for (const [why, hold] of [["pinned to its template's machine", pinToMac], ["on a profile the cloud host lacks", lackProfile]] as const) {
+  test(`a role ${why} stays put, and the owner is told once`, async () => {
+    const w = await world({ macQuietMs: ROLE_FAILOVER_QUIET_MS + MIN });
+    await hold(w);
+    expect((await sweep(w.t, w.now)).outcomes).toEqual([expect.objectContaining({ reason: "offline", moved: false })]);
+    const after = await w.t.run(async (ctx: any) => ({ role: await ctx.db.get(w.role._id), conv: await ctx.db.get(w.conv) }));
+    expect(after.conv.owner_device_id).toBe("jason-mac");
+    expect(after.role.failover).toMatchObject({ from: { device_id: "jason-mac" } });
+    expect(after.role.failover.to).toBeUndefined();
+    const lines = await notices(w.t, w.seed.ashot);
+    expect(lines.map((n: any) => n.message)).toEqual(["@agent-quality is stuck: Jason's MacBook went offline for over 1 hour with work waiting, and no always-on machine can run it."]);
+    expect((await sweep(w.t, w.now + 5 * MIN)).outcomes).toEqual([]);
+    expect(await notices(w.t, w.seed.ashot)).toHaveLength(1);
+  });
+}
 
 // The incident on Nov 15: a floor bump marked @agent-quality stuck, its host
 // updated minutes later, and the Stuck banner stayed for 16 hours.
@@ -254,16 +282,14 @@ test("a move by any path off the failover's host clears the line on the next swe
   expect((await w.t.run((ctx: any) => ctx.db.get(w.role._id))).failover).toBeUndefined();
 });
 
-// Review of ct-115962: the move is refused by throwing, which rolls back its
-// whole mutation, so the clear has to have committed before it.
-test("a refused move still clears a false line, and moves nothing", async () => {
+// Review of ct-115962: a move that throws rolls back its whole mutation, so
+// the clear commits in one of its own, before the move is tried.
+test("a false line clears in its own mutation, before any move", async () => {
   const w = await world({ macQuietMs: ROLE_FAILOVER_QUIET_MS + MIN });
-  await w.t.run(async (ctx: any) => {
-    await ctx.db.patch(w.role._id, { failover: { at: w.now - 2 * 60 * MIN, reason: "offline", owner_user_id: w.seed.ashot,
-      from: { device_id: "jason-mac", label: "Jason's MacBook", user_id: w.seed.jason }, to: { device_id: "cloud-9", label: "cloud-9", user_id: w.seed.ashot } } });
-    await ctx.db.patch(w.conv, { claude_profile: "work-profile" }); // cloud-1 does not have it, so the move throws
-  });
-  expect((await sweep(w.t, w.now)).outcomes).toEqual([]);
+  await w.t.run((ctx: any) => ctx.db.patch(w.role._id, { failover: { at: w.now - 2 * 60 * MIN, reason: "offline", owner_user_id: w.seed.ashot,
+    from: { device_id: "jason-mac", label: "Jason's MacBook", user_id: w.seed.jason }, to: { device_id: "cloud-9", label: "cloud-9", user_id: w.seed.ashot } } }));
+  expect((await w.t.query(anyApi.roleFailover.planSweep, { now: w.now })).roles).toEqual([expect.objectContaining({ clearLine: true, trouble: true })]);
+  await w.t.mutation(anyApi.roleFailover.clearFalseLine, { role_id: w.role._id, now: w.now });
   const after = await w.t.run(async (ctx: any) => ({ role: await ctx.db.get(w.role._id), conv: await ctx.db.get(w.conv) }));
   expect(after.role.failover).toBeUndefined();
   expect(after.conv.owner_device_id).toBe("jason-mac");

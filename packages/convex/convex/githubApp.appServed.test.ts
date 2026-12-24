@@ -43,7 +43,7 @@ function setup(access: "none" | "failing" | undefined) {
   };
   const invoke = async (ref: any, args: any): Promise<any> => {
     const name = getFunctionName(ref);
-    if (name === "githubApp:getInstallationToken") return { token: "test" };
+    if (name === "githubApp:getCachedToken") return { token: "test", expires_at: Date.now() + 3_600_000 };
     if (!handlers[name]) throw new Error(`Unexpected function: ${name}`);
     return structuredClone(await call(handlers[name], ctx, args));
   };

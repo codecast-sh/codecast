@@ -117,6 +117,77 @@ describe("finalize refuses a manifest that misdescribes the helper", () => {
 });
 
 describe("only darwin is built on the Mac; finalize builds the rest on Linux", () => {
+  test("GitHub overlaps Swift with install, waits for both and propagates either failure", () => {
+    const run = step("Install dependencies").run;
+    expect(run).toContain("bun install --frozen-lockfile");
+    for (const scenario of ["success", "install", "swift", "codecast"]) {
+      const result = Bun.spawnSync(["bash", "-c", `
+        bun() {
+          if [[ "$1" == install ]]; then
+            if [[ "$RELEASE_RUNNER" != codecast ]]; then
+              [[ -n "$helper_pid" ]] || return 3
+              echo "install alongside helper"
+            fi
+            [[ "$SCENARIO" != install ]]
+          elif [[ "$1" == packages/cli/scripts/compile-computer-helper.ts ]]; then
+            echo "compiled"
+            [[ "$SCENARIO" != swift ]]
+          else
+            return 4
+          fi
+        }
+        ${run}
+      `], { env: { SCENARIO: scenario, RELEASE_RUNNER: scenario === "codecast" ? "codecast" : "" } });
+      expect(result.exitCode === 0).toBe(scenario === "success" || scenario === "codecast");
+      const lines = result.stdout.toString().trim().split("\n").sort();
+      expect(lines).toEqual(scenario === "codecast" ? [""] : ["compiled", "install alongside helper"]);
+    }
+  });
+
+  test("the imsg and Darwin uploads overlap and both must finish successfully", async () => {
+    const { mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const run = step("Upload the staging objects to R2").run;
+    for (const failure of ["none", "imsg", "darwin"]) {
+      const root = mkdtempSync(join(tmpdir(), "cut-upload-"));
+      try {
+        mkdirSync(join(root, "packages/web/binaries"), { recursive: true });
+        mkdirSync(join(root, "packages/cli/scripts"), { recursive: true });
+        writeFileSync(join(root, "packages/cli/scripts/imsg-upload.sh"), `#!/bin/bash
+          touch "$RUNNER_TEMP/imsg"
+          for ((i=0; i<100; i++)); do
+            [[ -f "$RUNNER_TEMP/darwin" ]] && break
+            sleep 0.02
+          done
+          [[ -f "$RUNNER_TEMP/darwin" ]] || exit 2
+          touch "$RUNNER_TEMP/finished"
+          [[ "$FAILURE" != imsg ]]
+        `, { mode: 0o755 });
+        const result = Bun.spawnSync(["bash", "-c", `
+          sleep() { :; }
+          bun() {
+            for ((i=0; i<100; i++)); do
+              [[ -f "$RUNNER_TEMP/imsg" ]] && break
+              /bin/sleep 0.02
+            done
+            [[ -f "$RUNNER_TEMP/imsg" ]] || return 2
+            touch "$RUNNER_TEMP/darwin"
+            [[ "$FAILURE" != darwin ]]
+          }
+          ${run}
+        `], {
+          cwd: root,
+          env: { ...process.env, GITHUB_ENV: join(root, "env"), RUNNER_TEMP: root, RELEASE_VERSION: "1.2.3", R2_BUCKET: "test", FAILURE: failure },
+        });
+        expect(existsSync(join(root, "finished")), result.stderr.toString() + failure).toBe(true);
+        expect(result.exitCode === 0).toBe(failure === "none");
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    }
+  }, 15000);
+
   test("the cut builds, records and stages the darwin pair alone", () => {
     expect(step(BUILD).run).toContain('CODECAST_BUILD_TARGETS="darwin-arm64 darwin-x64" ./scripts/build-binaries.sh');
     expect(step(MANIFEST).run).toContain("for artifact in codecast-darwin-arm64 codecast-darwin-x64; do");
