@@ -1,18 +1,19 @@
 // Quick Look for one local file.
 //
 // The system viewer renders on the device, in its own process, and brings its
-// own share button. Editing (markup) is off. The controller reports once when
-// it is gone, whether the person pressed Done, swiped it down, or it was
-// dismissed some other way.
+// own share button. Editing (markup) is off. The presenter answers the machine
+// (FileViewerMachine) with events and keeps no policy of its own: whether to show,
+// to wait or to close is the machine's call.
 //
-// With the app lock on (privacy), the viewer must not outlive the app being
-// put away: the lock screen is drawn under a presented screen, so the viewer
-// would stay readable in the app switcher and over the lock. It is covered the
-// moment the app stops being active (the switcher's picture is taken then) and
-// the whole stack it sits in (a share or print sheet on top of it included) is
-// closed when the app reaches the background. Once the app has been in the
-// background the cover stays until the viewer is gone. A plain inactive and
-// active again (Control Center, a system alert) lifts the cover.
+// With the app lock on (privacy), the viewer is covered the moment the app stops
+// being active (the switcher's picture is taken then). Once the app has been in the
+// background the cover stays until the viewer is gone. The cover belongs to the viewer:
+// it goes when the viewer goes, however that happens, and never outlives it.
+//
+// UIKit drops a present or a dismiss it is asked for in the middle of another
+// transition, and then never calls the completion. So nothing here trusts a completion
+// alone: a dismiss is verified a moment later and asked again, and a wait for a
+// transition has a timer behind it.
 
 import QuickLook
 import UIKit
@@ -28,15 +29,13 @@ private final class ViewerItem: NSObject, QLPreviewItem {
 
 private final class ViewerController: QLPreviewController, QLPreviewControllerDataSource, QLPreviewControllerDelegate {
     private let item: ViewerItem
-    private var onClose: (() -> Void)?
-    private let privacy: Bool
     private var cover: UIView?
     private var wasInBackground = false
+    /// The person closed it, or it went some other way without us asking.
+    var onDisappear: (() -> Void)?
 
-    init(item: ViewerItem, privacy: Bool, onClose: @escaping () -> Void) {
+    init(item: ViewerItem, privacy: Bool) {
         self.item = item
-        self.privacy = privacy
-        self.onClose = onClose
         super.init(nibName: nil, bundle: nil)
         if privacy {
             let center = NotificationCenter.default
@@ -51,16 +50,23 @@ private final class ViewerController: QLPreviewController, QLPreviewControllerDa
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+        let shade = cover
+        if shade != nil { DispatchQueue.main.async { shade?.removeFromSuperview() } }
+    }
+
+    /// Presented, or being presented: still part of the app's screens.
+    var isInHierarchy: Bool { presentingViewController != nil || isBeingPresented }
+
     func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
     func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem { item }
     func previewController(_ controller: QLPreviewController, editingModeFor previewItem: QLPreviewItem) -> QLPreviewItemEditingMode { .disabled }
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
-        if isBeingDismissed || presentingViewController == nil { closed() }
+        if isBeingDismissed || presentingViewController == nil { onDisappear?() }
     }
-
-    deinit { NotificationCenter.default.removeObserver(self) }
 
     @objc private func appResigned() {
         guard cover == nil else { return }
@@ -82,101 +88,184 @@ private final class ViewerController: QLPreviewController, QLPreviewControllerDa
 
     @objc private func appBackgrounded() {
         wasInBackground = true
-        takeAway()
     }
 
     @objc private func appActive() {
         // Away in the background: the cover stays until the viewer is gone.
         guard !wasInBackground else { return }
+        removeCover()
+    }
+
+    func removeCover() {
         cover?.removeFromSuperview()
         cover = nil
     }
+}
 
-    /// Closes the viewer and everything presented over it. Dismissing the viewer itself
-    /// would only take away a sheet on top of it, so the controller below it does the work.
-    func takeAway() {
-        let done: () -> Void = { [weak self] in self?.closed() }
-        if let below = presentingViewController {
-            below.dismiss(animated: false, completion: done)
-        } else {
-            dismiss(animated: false, completion: done)
-        }
-    }
-
-    /// Gone without ever having been shown: no answer to give.
-    func abandon() {
-        onClose = nil
-        cover?.removeFromSuperview()
-        cover = nil
-    }
-
-    func closed() {
-        cover?.removeFromSuperview()
-        cover = nil
-        let callback = onClose
-        onClose = nil
-        callback?()
+/// Fires its action once, from whichever of several triggers comes first.
+private final class Once {
+    private var fired = false
+    private let action: () -> Void
+    init(_ action: @escaping () -> Void) { self.action = action }
+    func fire() {
+        guard !fired else { return }
+        fired = true
+        action()
     }
 }
 
 enum FileViewerPresenter {
     private static var current: ViewerController?
+    /// Where the viewer's own closing is reported: the latest asker.
+    private static var report: ((ViewerEvent) -> Void)?
+    private static var dismissing = false
+    private static var attempt = 0
 
     /// Whether Quick Look can show the file at `url`.
     static func canPreview(_ url: URL) -> Bool {
         QLPreviewController.canPreview(url as NSURL)
     }
 
-    /// Presents the viewer over the app's top screen. `onClose` runs once when it is gone, `onFailure`
-    /// once when it never got on screen. If the top screen is still coming or going (a sheet that is
-    /// closing) it waits for the end of that once, and gives up if the screen is still busy.
-    @MainActor
-    static func present(_ url: URL, title: String, privacy: Bool, onClose: @escaping () -> Void, onFailure: @escaping () -> Void) {
-        guard current == nil else { return onFailure() }
-        attempt(url, title: title, privacy: privacy, onClose: onClose, onFailure: onFailure, waited: false)
+    /// No viewer, or one that is no longer part of the app's screens.
+    static func isGone() -> Bool {
+        guard let current else { return true }
+        return !current.isInHierarchy
     }
 
-    @MainActor
-    private static func attempt(_ url: URL, title: String, privacy: Bool, onClose: @escaping () -> Void, onFailure: @escaping () -> Void, waited: Bool) {
-        guard let top = topController() else { return onFailure() }
-        if top.isBeingDismissed || top.isBeingPresented {
-            guard !waited else { return onFailure() }
-            let again: () -> Void = {
-                DispatchQueue.main.async { attempt(url, title: title, privacy: privacy, onClose: onClose, onFailure: onFailure, waited: true) }
-            }
-            if let coordinator = top.transitionCoordinator {
-                coordinator.animate(alongsideTransition: nil) { _ in again() }
-            } else {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: again)
-            }
-            return
-        }
-        let controller = ViewerController(item: ViewerItem(url: url, title: title), privacy: privacy) {
-            current = nil
-            onClose()
-        }
+    /// Presents the viewer over the app's top screen. Answers at once with `presentBusy` (the top screen
+    /// is coming or going) or `presentRefused` (UIKit declined, or there is no screen), else later with
+    /// `presentCompleted`. The machine retries both of the first two after a wait.
+    static func present(_ url: URL, title: String, privacy: Bool, report answer: @escaping (ViewerEvent) -> Void) {
+        if let stale = current, !stale.isInHierarchy { forget(stale) }
+        guard current == nil else { return answer(.presentRefused) }
+        guard let root = rootController() else { return answer(.presentRefused) }
+        if transitioning(root) != nil { return answer(.presentBusy) }
+        let controller = ViewerController(item: ViewerItem(url: url, title: title), privacy: privacy)
         current = controller
-        let refuse: () -> Void = {
-            guard current === controller else { return }
-            current = nil
-            controller.abandon()
-            onFailure()
+        report = answer
+        controller.onDisappear = { [weak controller] in
+            guard let controller else { return }
+            gone(controller)
         }
-        top.present(controller, animated: true) {
-            // Done presenting: it has to be on screen, or nothing will ever close it.
-            if controller.presentingViewController == nil || controller.view.window == nil { refuse() }
+        top(of: root).present(controller, animated: true) {
+            // A viewer that was already reported gone has nothing more to say.
+            guard current === controller else { return }
+            let onScreen = controller.isInHierarchy && controller.view.window != nil
+            if !onScreen { forget(controller) }
+            answer(.presentCompleted(onScreen: onScreen))
         }
         // UIKit declines a presentation it cannot make without calling the completion.
-        if controller.presentingViewController == nil && !controller.isBeingPresented { refuse() }
+        if !controller.isInHierarchy {
+            forget(controller)
+            answer(.presentRefused)
+        }
     }
 
-    /// The screen that is on top, whether or not it is still moving.
-    @MainActor
-    private static func topController() -> UIViewController? {
+    /// Calls `then` once the transition that is running ends, and never later than a timer. When none is
+    /// visibly running (UIKit declined a present for a presentation it has not started to show), after a
+    /// short pause, so that a retry does not come before the cause has had a chance to show itself.
+    static func waitTransition(_ then: @escaping () -> Void) {
+        let once = Once(then)
+        let busy = rootController().flatMap { transitioning($0) }
+        guard let busy else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { once.fire() }
+            return
+        }
+        // UIKit tracks the transition and calls back when it ends. The timer below is for a callback that never comes.
+        _ = busy.transitionCoordinator?.animate(alongsideTransition: nil, completion: { _ in DispatchQueue.main.async { once.fire() } })
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { once.fire() }
+    }
+
+    /// Brings the viewer down, with a share or print sheet over it, and reports `dismissed` once it is gone.
+    /// Asking while one is running is harmless.
+    static func dismiss(report answer: @escaping (ViewerEvent) -> Void) {
+        guard let controller = current else { return answer(.dismissed) }
+        report = answer
+        if !controller.isInHierarchy {
+            forget(controller)
+            return answer(.dismissed)
+        }
+        guard !dismissing else { return }
+        dismissing = true
+        step(controller, tries: 0)
+    }
+
+    /// The open is over: no cover, no viewer to keep track of.
+    static func release() {
+        if let current { forget(current) }
+        dismissing = false
+    }
+
+    // MARK: inside
+
+    private static func step(_ controller: ViewerController, tries: Int) {
+        guard current === controller else { dismissing = false; return }
+        if !controller.isInHierarchy { return finishDismiss(controller) }
+        if tries >= 20 { dismissing = false; return }
+        if let root = rootController(), transitioning(root) != nil {
+            waitTransition { step(controller, tries: tries + 1) }
+            return
+        }
+        // Dismissing the viewer itself would only take away a sheet on top of it:
+        // the screen below it takes the whole stack with it.
+        let below = controller.presentingViewController ?? controller
+        attempt += 1
+        let mine = attempt
+        below.dismiss(animated: false) { DispatchQueue.main.async { verify(controller, mine, tries) } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { verify(controller, mine, tries) }
+    }
+
+    private static func verify(_ controller: ViewerController, _ mine: Int, _ tries: Int) {
+        guard attempt == mine else { return }
+        guard current === controller else { dismissing = false; return }
+        if !controller.isInHierarchy { return finishDismiss(controller) }
+        step(controller, tries: tries + 1)
+    }
+
+    private static func finishDismiss(_ controller: ViewerController) {
+        let answer = report
+        forget(controller)
+        dismissing = false
+        answer?(.dismissed)
+    }
+
+    /// The viewer went without us asking (Done, a swipe down).
+    private static func gone(_ controller: ViewerController) {
+        guard current === controller else { return }
+        let answer = report
+        forget(controller)
+        dismissing = false
+        answer?(.dismissed)
+    }
+
+    private static func forget(_ controller: ViewerController) {
+        controller.onDisappear = nil
+        controller.removeCover()
+        if current === controller {
+            current = nil
+            report = nil
+        }
+    }
+
+    private static func rootController() -> UIViewController? {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         let scene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
-        var top = scene?.windows.first { $0.isKeyWindow }?.rootViewController
-        while let next = top?.presentedViewController { top = next }
+        return scene?.windows.first { $0.isKeyWindow }?.rootViewController
+    }
+
+    private static func top(of root: UIViewController) -> UIViewController {
+        var top = root
+        while let next = top.presentedViewController { top = next }
         return top
+    }
+
+    /// The first screen of the stack that is coming or going.
+    private static func transitioning(_ root: UIViewController) -> UIViewController? {
+        var screen: UIViewController? = root
+        while let current = screen {
+            if current.isBeingPresented || current.isBeingDismissed { return current }
+            screen = current.presentedViewController
+        }
+        return nil
     }
 }
