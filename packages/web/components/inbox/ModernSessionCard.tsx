@@ -345,7 +345,7 @@ export function ModernSessionCardView({
             {line.reason && <span data-mc-compact-reason className={`hidden max-w-[9rem] truncate text-meta ${meta.text}`}>{line.reason}</span>}
             {/* The Priorities view's rank, on the one line a compact card keeps (its third line, where the chip sits otherwise, is hidden there). */}
             {rankChip && <span data-mc-compact-rank className="hidden min-w-0">{rankChip}</span>}
-            {ship && <Mark id="inbox.ship" labeled><SessionShipChip ship={ship} className="max-w-[132px]" /></Mark>}
+            {ship && <Mark id="inbox.ship" labeled><SessionShipChip ship={ship} /></Mark>}
             <BrowserPaneOfferGlyph offer={session.browser_pane_offer} />
             {isFavorite && (
               <button type="button" data-mc-fav aria-label="Unfavorite" onClick={(e) => { e.stopPropagation(); onToggleFavorite?.(session._id); }} className="flex items-center text-sol-yellow hover:opacity-70">

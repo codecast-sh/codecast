@@ -1,6 +1,6 @@
 # Fire and forget
 
-A person hands a session a change and never sees that session again unless it needs them. The session makes the change, proves it, ships it through the repository's default flow, stays with it until production carries it, and the flow retires it.
+A person hands a session a change and never sees that session again unless it needs them. The session makes the change, proves it, ships it through the repository's default flow, waits until production carries it, validates it in production, and pins done (staying hidden unless it blocks or asks).
 
 ## Starting one
 
@@ -27,7 +27,7 @@ While the birth hide holds (closedSession `isFireAndForgetHidden`), the inbox pr
 
 ## Shipping
 
-The session runs `cast flow run`. In codecast the default change flow lands on main, deploys Convex at Land and waits at Deploy until every touched target is live; the run then retires its subject (`workflow/runner.ts` `retireSubject`), and the server's retire-on-live pass (`retireOnLive.ts`) covers a change that shipped another way. A failed run's end message wakes the session; if it cannot fix the cause it pins blocked and comes back to its person.
+The session runs `cast flow run`. In codecast the default change flow lands on main, deploys Convex at Land and waits at Deploy until every touched target is live; at `Live` (`keep_subject=true`), the run keeps its subject and wakes it to monitor and validate the change in production before pinning `done` (a fire-and-forget session stays hidden on `done`). Flows whose exit does not set `keep_subject` still retire their subject (`workflow/runner.ts` `retireSubject`), and the server's retire-on-live pass (`retireOnLive.ts`, behind the team's `retire_on_live` flag) covers a change that shipped another way when the session is already done at deploy time. A failed run's end message wakes the session; if it cannot fix the cause it pins blocked and comes back to its person.
 
 Where a repository's flow stops before production, the brief tells the session to take the change the rest of the way the repository's instructions describe, or, where they reserve production for a person, to end once merged and say so.
 
