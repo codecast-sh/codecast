@@ -23,17 +23,15 @@ export function usePressOutside(
   ref: RefObject<HTMLElement | null>,
   active: boolean,
   onOutside: () => void,
-  opts: { escape?: boolean; also?: RefObject<HTMLElement | null> } = {},
+  opts: { escape?: boolean } = {},
 ): void {
   const close = useRef(onOutside);
   close.current = onOutside;
   const escape = !!opts.escape;
-  const also = opts.also;
   useWatchEffect(() => {
     if (!active) return;
     const onDown = (e: PointerEvent) => {
-      const target = e.target as Node;
-      if (!ref.current?.contains(target) && !also?.current?.contains(target)) close.current();
+      if (!ref.current?.contains(e.target as Node)) close.current();
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
@@ -46,5 +44,5 @@ export function usePressOutside(
       document.removeEventListener("pointerdown", onDown, true);
       if (escape) window.removeEventListener("keydown", onKey, true);
     };
-  }, [active, escape, ref, also]);
+  }, [active, escape, ref]);
 }
