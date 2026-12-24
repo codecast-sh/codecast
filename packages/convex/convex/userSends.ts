@@ -9,6 +9,7 @@ import { dayBounds } from "./lib/teamDay";
 import { isTestArtifactPath } from "@codecast/shared/contracts";
 import { verifyApiToken } from "./apiTokens";
 import { canAccessTask } from "./lib/access";
+import { leavesNoMemory } from "./lib/searchSelf";
 import { featureCheck, readerFor, type Reader } from "./lib/priorityAccess";
 
 export const record = internalMutation({
@@ -271,7 +272,7 @@ export type TypedRow = {
 /** One page of the person's sends at or after `since`, oldest first.
  *  `next` is the cursor for the following page, null once the window is read. */
 export const typedSince = query({
-  args: { api_token: v.string(), since: v.number(), after: v.optional(v.number()), limit: v.optional(v.number()) },
+  args: { api_token: v.string(), since: v.number(), after: v.optional(v.number()), limit: v.optional(v.number()), agent_read: v.optional(v.boolean()) },
   handler: async (ctx, args): Promise<{ messages: TypedRow[]; next: number | null }> => {
     const auth = await verifyApiToken(ctx, args.api_token);
     if (!auth) throw new Error("Unauthorized");
@@ -291,7 +292,7 @@ export const typedSince = query({
       const key = String(send.conversation_id);
       if (!conversations.has(key)) conversations.set(key, await ctx.db.get(send.conversation_id));
       const c = conversations.get(key);
-      if (!c || isTestArtifactPath(c.project_path ?? "")) continue;
+      if (!c || isTestArtifactPath(c.project_path ?? "") || (args.agent_read && leavesNoMemory(c))) continue;
       messages.push({
         at: send.timestamp,
         session: c.short_id ?? key.slice(0, 7),

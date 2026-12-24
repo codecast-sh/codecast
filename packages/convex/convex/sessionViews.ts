@@ -14,6 +14,7 @@ import type { Doc } from "./_generated/dataModel";
 import { verifyApiToken } from "./apiTokens";
 import { isMachineDeliveredMessage } from "@codecast/shared/contracts";
 import { canAccessConversation } from "./lib/access";
+import { leavesNoMemory } from "./lib/searchSelf";
 import { approxMessageBytes, MESSAGE_SCAN_BYTE_LIMIT } from "./userMessagesFilter";
 import { VIEW_RETENTION_MS, VIEW_STALE_MS, previousVisit, recordView, viewEnd, type ViewCloseReason } from "./lib/sessionViews";
 
@@ -60,7 +61,7 @@ export type ViewedRow = {
 /** One page of the person's views that began at or after `since`, oldest
  *  first. `next` is the cursor for the following page, null once read. */
 export const viewedSince = query({
-  args: { api_token: v.string(), since: v.number(), cursor: v.optional(v.string()), limit: v.optional(v.number()) },
+  args: { api_token: v.string(), since: v.number(), cursor: v.optional(v.string()), limit: v.optional(v.number()), agent_read: v.optional(v.boolean()) },
   handler: async (ctx, args): Promise<{ views: ViewedRow[]; next: string | null }> => {
     const auth = await verifyApiToken(ctx, args.api_token);
     if (!auth) throw new Error("Unauthorized");
@@ -72,13 +73,16 @@ export const viewedSince = query({
       .paginate({ cursor: args.cursor ?? null, numItems });
     const now = Date.now();
     const shortIds = new Map<string, string>();
+    const hidden = new Set<string>();
     const views: ViewedRow[] = [];
     for (const row of page.page as Doc<"session_views">[]) {
       const id = String(row.conversation_id);
       if (!shortIds.has(id)) {
         const c = await ctx.db.get(row.conversation_id);
         shortIds.set(id, c?.short_id ?? id.slice(0, 7));
+        if (args.agent_read && c && leavesNoMemory(c)) hidden.add(id);
       }
+      if (hidden.has(id)) continue;
       views.push({ at: row.since, ...viewEnd(row, now), session: shortIds.get(id)!, conversation_id: id, surface: row.surface });
     }
     return { views, next: page.isDone ? null : page.continueCursor };

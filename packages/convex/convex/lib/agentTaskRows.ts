@@ -9,7 +9,7 @@ import { armedTriggerKindFor } from "../dormancy";
 import { runParentOf, triggerPrecheckErrored } from "@codecast/shared/contracts";
 import { hostedHomeStamp } from "../assistant/routines";
 import { makePermanent } from "./accessKeys";
-import { inheritNoMemory } from "./searchSelf";
+import { inheritNoMemory, noMemoryFor } from "./searchSelf";
 import { nextCadenceRun } from "@platform/assistant/cadence";
 
 export type TaskCtx = { db: any; scheduler?: { runAfter: (delayMs: number, fn: any, args: any) => Promise<unknown> } };
@@ -202,6 +202,9 @@ export async function stampRunConversation(
     ) {
       patch.inbox_stashed_at = Date.now();
     }
+  } else if (firstStamp && !conv.no_memory) {
+    // Born with its parent already linked: the flag comes from that parent the first time the run is stamped.
+    Object.assign(patch, await noMemoryFor(ctx, undefined, conv.parent_conversation_id));
   }
   if (Object.keys(patch).length > 0) {
     await ctx.db.patch(conv._id, patch);

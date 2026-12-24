@@ -28,6 +28,7 @@ import { computeReportingPeople, type BriefPerson } from "./orgGoals";
 import { roleProjectNumbers, roleServedInitiatives, servedMetricLines } from "./lib/roleInitiatives";
 import { type IntentSource } from "@codecast/shared/contracts/initiative";
 import { parseCallRef } from "@codecast/shared/entities";
+import { leavesNoMemory } from "./lib/searchSelf";
 import { isActiveTask } from "@codecast/shared/tasks";
 import { findInitiative } from "./lib/initiativeRef";
 import { canReadCall } from "./lib/callReadAccess";
@@ -93,6 +94,8 @@ export async function collectOrgSessions(
   userId: Id<"users">,
   teamId: Id<"teams"> | undefined,
   now: number,
+  /** An agent is reading: a session started without memory is left out (lib/noMemory.ts). */
+  leaveOutNoMemory?: boolean,
 ): Promise<{
   memberIds: Id<"users">[];
   memberships: any[];
@@ -142,7 +145,7 @@ export async function collectOrgSessions(
   const rows: any[] = [];
   const accept = (got: any[]) => {
     for (const c of got) {
-      if (c.inbox_killed_at || c.inbox_dismissed_at) continue;
+      if (c.inbox_killed_at || c.inbox_dismissed_at || (leaveOutNoMemory && leavesNoMemory(c))) continue;
       // A teammate's private row is theirs alone; the caller's own rows are
       // always theirs to see.
       if (teamFilter && c.user_id.toString() !== userId.toString() && !teamFilter.isVisible(c)) continue;
@@ -512,11 +515,12 @@ export const sessionsUnder = query({
     team_id: v.optional(v.id("teams")),
     cursor: v.optional(v.string()),
     limit: v.optional(v.number()),
+    agent_read: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const userId = await requireWorkspaceCaller(ctx, args.api_token, args.team_id);
     if (!userId) return { sessions: [], next_cursor: undefined };
-    const scan = await collectOrgSessions(ctx, userId, args.team_id, Date.now());
+    const scan = await collectOrgSessions(ctx, userId, args.team_id, Date.now(), args.agent_read);
     const all = scan.byParent.get(parentKeyOf(args.parent)) ?? [];
     const offset = Math.max(0, Number(args.cursor ?? 0) || 0);
     const limit = Math.min(Math.max(1, args.limit ?? PAGE_DEFAULT), 200);
@@ -761,9 +765,9 @@ export async function resolveScope(
 // or plan in scope, or filed under the role. A scope project's folder puts
 // nothing in scope: folders decide nothing.
 export type OrgScan = Awaited<ReturnType<typeof collectOrgSessions>>;
-export async function sessionsInScope(ctx: Ctx, resolved: ResolvedScope, now: number, scanIn?: OrgScan): Promise<Array<{ session: OrgSession; raw: any }>> {
+export async function sessionsInScope(ctx: Ctx, resolved: ResolvedScope, now: number, scanIn?: OrgScan, leaveOutNoMemory?: boolean): Promise<Array<{ session: OrgSession; raw: any }>> {
   if (isScopeless(resolved.scope) && !resolved.role) return [];
-  const scan = scanIn ?? await collectOrgSessions(ctx, resolved.userId, resolved.teamId, now);
+  const scan = scanIn ?? await collectOrgSessions(ctx, resolved.userId, resolved.teamId, now, leaveOutNoMemory);
   const taskIds = new Set([...resolved.tasks.map((t) => t._id.toString()), ...(resolved.ephemeral_task_ids ?? [])]);
   const planIds = new Set(resolved.plans.map((p) => p._id.toString()));
   const roleId = resolved.role?._id?.toString();
@@ -893,7 +897,7 @@ export async function computeScopeFeed(
   resolved: ResolvedScope,
   /** `scan`: the caller's org scan, when it holds one, so a caller looping
    *  over roles reads the sessions once rather than once per role. */
-  opts: { cursor?: string; limit?: number; kinds?: FeedKind[]; now: number; scan?: OrgScan },
+  opts: { cursor?: string; limit?: number; kinds?: FeedKind[]; now: number; scan?: OrgScan; leaveOutNoMemory?: boolean },
 ): Promise<{ rows: FeedRow[]; next_cursor?: string }> {
   const { now } = opts;
   const limit = Math.min(Math.max(1, opts.limit ?? FEED_LIMIT_DEFAULT), FEED_LIMIT_MAX);
@@ -902,7 +906,7 @@ export async function computeScopeFeed(
   const actor = actorCache(ctx);
   const want = (k: FeedKind) => kinds.has(k);
 
-  const sessions = want("session") || want("artifact") || want("commit") || want("decision") ? await sessionsInScope(ctx, resolved, now, opts.scan) : [];
+  const sessions = want("session") || want("artifact") || want("commit") || want("decision") ? await sessionsInScope(ctx, resolved, now, opts.scan, opts.leaveOutNoMemory) : [];
   const sessionIds = new Set(sessions.map((s) => s.session._id.toString()));
   const sessionRawById = new Map(sessions.map((s) => [s.session._id.toString(), s.raw]));
 
@@ -1285,6 +1289,7 @@ export const scopeFeed = query({
     cursor: v.optional(v.string()),
     limit: v.optional(v.number()),
     kinds: v.optional(v.array(v.string())),
+    agent_read: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
@@ -1292,7 +1297,7 @@ export const scopeFeed = query({
     const resolved = await resolveScope(ctx, userId, args);
     if (!resolved) return { rows: [], next_cursor: undefined };
     const kinds = (args.kinds ?? []).filter((k): k is FeedKind => (FEED_KINDS as string[]).includes(k));
-    return computeScopeFeed(ctx, resolved, { cursor: args.cursor, limit: args.limit, kinds, now: Date.now() });
+    return computeScopeFeed(ctx, resolved, { cursor: args.cursor, limit: args.limit, kinds, now: Date.now(), leaveOutNoMemory: args.agent_read });
   },
 });
 
@@ -1318,7 +1323,7 @@ export type ScopeSummary = {
   generated_at: number;
 };
 
-export async function computeScopeSummary(ctx: Ctx, resolved: ResolvedScope, now: number, scan?: OrgScan): Promise<ScopeSummary> {
+export async function computeScopeSummary(ctx: Ctx, resolved: ResolvedScope, now: number, scan?: OrgScan, leaveOutNoMemory?: boolean): Promise<ScopeSummary> {
   const by_status: Record<string, number> = { backlog: 0, open: 0, in_progress: 0, in_review: 0, done: 0, dropped: 0 };
   const by_priority: Record<string, number> = { urgent: 0, high: 0, medium: 0, low: 0, none: 0 };
   let open = 0;
@@ -1341,7 +1346,7 @@ export async function computeScopeSummary(ctx: Ctx, resolved: ResolvedScope, now
     return { id: p._id.toString(), short_id: p.short_id, title: p.title, status: p.status, updated_at: p.updated_at, progress };
   }).sort((a, b) => b.updated_at - a.updated_at);
 
-  const sessions = await sessionsInScope(ctx, resolved, now, scan);
+  const sessions = await sessionsInScope(ctx, resolved, now, scan, leaveOutNoMemory);
   const counts = tallyOf(sessions.map((s) => s.session));
 
   // One definition of "open": decisions on the scope's tasks, plus (for a
@@ -1382,13 +1387,13 @@ export async function computeScopeSummary(ctx: Ctx, resolved: ResolvedScope, now
 }
 
 export const scopeSummary = query({
-  args: scopeArgs,
+  args: { ...scopeArgs, agent_read: v.optional(v.boolean()) },
   handler: async (ctx, args) => {
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!userId) return null;
     const resolved = await resolveScope(ctx, userId, args);
     if (!resolved) return null;
-    return computeScopeSummary(ctx, resolved, Date.now());
+    return computeScopeSummary(ctx, resolved, Date.now(), undefined, args.agent_read);
   },
 });
 

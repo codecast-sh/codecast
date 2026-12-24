@@ -5,6 +5,7 @@ import { api } from "./_generated/api";
 import { allModules } from "./testModules.testkit";
 import { hashToken } from "./apiTokens";
 import { stampRunConversation } from "./lib/agentTaskRows";
+import { insertStartedConversation } from "./conversations";
 
 // No memory is set once, where a session is born, and every session born from
 // it has it too. It never moves who can see the session.
@@ -126,6 +127,56 @@ describe("a trigger run", () => {
     };
     expect(await run(quiet, "run-quiet")).toMatchObject({ is_subagent: true, no_memory: true });
     expect((await run(plain, "run-plain")).no_memory).toBeUndefined();
+  });
+});
+
+describe("the other ways a session starts", () => {
+  test("a workflow station takes the flag of its run when it joins it", async () => {
+    const s = await setup();
+    const spawner = await s.create({ no_memory: true });
+    const session = (session_id: string) => s.t.run((ctx) => ctx.db.insert("conversations", { user_id: s.user, agent_type: "claude_code", session_id, started_at: 1, updated_at: 1, message_count: 0, status: "active" } as any));
+    const run = await s.t.run((ctx) => ctx.db.insert("workflow_runs", { user_id: s.user, status: "running", node_statuses: [], started_at: 1, updated_at: 1, spawner_conversation_id: spawner as any } as any));
+    const report = (session_id: string) => s.t.mutation(api.workflow_runs.updateProgress, { api_token: TOKEN, run_id: run, current_node_id: "n1", node_id: "n1", node_status: "running", session_id });
+    // The first session to report is the run's primary, the next is a station; each takes the run's flag from the session that started it.
+    const primary = await session("station-1");
+    await report("station-1");
+    expect(await s.row(primary)).toMatchObject({ no_memory: true, is_workflow_sub: false });
+    await s.t.run((ctx) => ctx.db.patch(run, { primary_conversation_id: primary } as any));
+    const station = await session("station-2");
+    await report("station-2");
+    expect(await s.row(station)).toMatchObject({ no_memory: true, is_workflow_sub: true });
+  });
+
+  test("a run of a plain session's work stays without the flag", async () => {
+    const s = await setup();
+    const spawner = await s.create({});
+    const run = await s.t.run((ctx) => ctx.db.insert("workflow_runs", { user_id: s.user, status: "running", node_statuses: [], started_at: 1, updated_at: 1, spawner_conversation_id: spawner as any } as any));
+    const station = await s.t.run((ctx) => ctx.db.insert("conversations", { user_id: s.user, agent_type: "claude_code", session_id: "station-p", started_at: 1, updated_at: 1, message_count: 0, status: "active" } as any));
+    await s.t.mutation(api.workflow_runs.updateProgress, { api_token: TOKEN, run_id: run, current_node_id: "n1", node_id: "n1", node_status: "running", session_id: "station-p" });
+    expect((await s.row(station)).no_memory).toBeUndefined();
+  });
+
+  test("a started conversation and a quick session accept the flag", async () => {
+    const s = await setup();
+    const started = await s.t.run((ctx) => insertStartedConversation(ctx as any, s.user, { agent_type: "claude_code", session_id: "started-1", started_at: Date.now(), no_memory: true }));
+    expect((await s.row(started)).no_memory).toBe(true);
+    const plain = await s.t.run((ctx) => insertStartedConversation(ctx as any, s.user, { agent_type: "claude_code", session_id: "started-2", started_at: Date.now() }));
+    expect((await s.row(plain)).no_memory).toBeUndefined();
+    const quick = await s.authed.mutation(api.conversations.createQuickSession, { project_path: PATH, session_id: "quick-1", no_memory: true });
+    expect((await s.row(quick)).no_memory).toBe(true);
+  });
+
+  test("a trigger run already linked to its parent takes the parent's flag when it is first stamped", async () => {
+    const s = await setup();
+    const quiet = await s.create({ no_memory: true });
+    const out = await s.t.run(async (ctx) => {
+      const now = Date.now();
+      const base = { user_id: s.user, agent_type: "claude_code", started_at: now, updated_at: now, message_count: 0, status: "active" } as const;
+      await ctx.db.insert("conversations", { ...base, session_id: "run-linked", parent_conversation_id: quiet as any, is_subagent: true } as any);
+      const task = await ctx.db.insert("agent_tasks", { user_id: s.user, created_by_conversation_id: quiet, schedule_type: "once", status: "active", created_at: now, updated_at: now } as any);
+      return stampRunConversation(ctx as any, s.user, (await ctx.db.get(task))!, "run-linked");
+    });
+    expect(out).toMatchObject({ no_memory: true });
   });
 });
 

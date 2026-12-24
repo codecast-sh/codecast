@@ -1344,6 +1344,8 @@ export const updateProgress = mutation({
         await ctx.db.patch(conv._id, {
           workflow_run_id: args.run_id,
           is_workflow_sub: !isFirst,
+          // A station takes the flag of the run it works in (lib/noMemory.ts): the run's primary, else the session that started it.
+          ...(await noMemoryFor(ctx, undefined, run.primary_conversation_id, run.spawner_conversation_id)),
         });
         if (isFirst) {
           await ctx.db.patch(args.run_id, {

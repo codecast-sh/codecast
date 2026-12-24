@@ -101,3 +101,19 @@ export async function noMemoryFor(ctx: { db: any }, requested: boolean | undefin
   }
   return {};
 }
+
+/** `rows` without those whose source session ran without memory, for a read that hands rows to an agent and holds only the source's id (a decision, a pattern). One read per distinct source, only for a row that names one. */
+export async function withoutNoMemorySources<T>(ctx: { db: any }, rows: T[], sourceOf: (row: T) => Id<"conversations"> | null | undefined): Promise<T[]> {
+  const hidden = new Map<string, boolean>();
+  const kept: T[] = [];
+  for (const row of rows) {
+    const id = sourceOf(row);
+    if (id) {
+      const key = String(id);
+      if (!hidden.has(key)) hidden.set(key, leavesNoMemory((await ctx.db.get(id)) ?? {}));
+      if (hidden.get(key)) continue;
+    }
+    kept.push(row);
+  }
+  return kept;
+}

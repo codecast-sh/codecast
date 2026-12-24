@@ -1762,11 +1762,14 @@ export async function insertStartedConversation(
     project_path?: string;
     git_root?: string;
     extra?: Partial<Omit<Doc<"conversations">, "_id" | "_creationTime">>;
+    /** Started without memory (lib/noMemory.ts). */
+    no_memory?: boolean;
   },
 ): Promise<Id<"conversations">> {
   const privacy = await resolveCreationPrivacy(ctx, userId, fields.git_root || fields.project_path);
   const conversationId = await ctx.db.insert("conversations", {
     user_id: userId,
+    ...(await noMemoryFor(ctx, fields.no_memory)),
     agent_type: fields.agent_type,
     session_id: fields.session_id,
     project_path: fields.project_path,
@@ -1812,6 +1815,8 @@ export const createQuickSession = mutation({
     // With cloud_device_id: what the worktree starts from — the preparing
     // laptop's checkout (absent) or origin/main. Shared forces origin_main.
     cloud_start_from: v.optional(cloudStartFromArg),
+    // Started without memory (lib/noMemory.ts). No control sets it yet.
+    no_memory: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
@@ -1841,6 +1846,7 @@ export const createQuickSession = mutation({
       started_at: now,
       project_path: args.project_path,
       git_root: args.git_root,
+      no_memory: args.no_memory,
       extra: args.cloud_device_id
         ? { owner_device_id: args.cloud_device_id, cloud_placement: "pending" as const, cloud_workspace: cloudWorkspace, cloud_start_from: cloudStartFrom }
         : undefined,
@@ -9996,6 +10002,8 @@ export async function computeInboxSessions(
     // With namedOnly: list a named row even when it is killed. A flow run reads the session its change came from
     // this way (flows.md FL4): a killed subject still owns the change, and the run needs its row to revive it.
     includeKilled?: boolean;
+    // An agent reads: a session started without memory is not listed.
+    leaveOutNoMemory?: boolean;
     // Debug-only (timing harness) — see InboxEnrichSkip.
     _skip?: InboxEnrichSkip;
     // The split wire form's hot set (shared/contracts/inboxSplit), read off
@@ -10064,7 +10072,7 @@ export async function computeInboxSessions(
   // made this heartbeat-hot path slow enough to time out under load; see
   // computeSessionsLiveness). Assembly below stays in candidate order.
   const includeKilled = !!opts.includeKilled && !!opts.namedOnly;
-  const shownConvs = conversations.filter((conv) => shouldShowInInbox(conv) || (includeKilled && shouldShowInInbox({ ...conv, inbox_killed_at: undefined })));
+  const shownConvs = conversations.filter((conv) => !(opts.leaveOutNoMemory && leavesNoMemory(conv)) && (shouldShowInInbox(conv) || (includeKilled && shouldShowInInbox({ ...conv, inbox_killed_at: undefined }))));
   const enrichedRows = await Promise.all(shownConvs.map(async (conv) => {
     // Deliberately-filed rows (label extras, sessions assigned to me by another
     // account) never cluster-hide: an assignment routes a session into my inbox
@@ -11322,6 +11330,8 @@ export const inboxForCLI = query({
     session_ids: v.optional(v.array(v.string())),
     // With session_ids alone: list those rows even when killed (computeInboxSessions includeKilled).
     include_killed: v.optional(v.boolean()),
+    // An agent is asking (the request names its session): a session started without memory is left out (lib/noMemory.ts).
+    agent_read: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
@@ -11400,6 +11410,7 @@ export const inboxForCLI = query({
       projection: true,
       namedOnly,
       includeKilled: !!args.include_killed,
+      leaveOutNoMemory: args.agent_read,
     });
 
     // Project bounding (label views): scope the inbox to one project so labels
