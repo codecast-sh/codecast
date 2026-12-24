@@ -1401,6 +1401,8 @@ export interface ProjectableInboxRow extends WorkingSetRow, Omit<OwnersModelRow,
     title?: string;
     state: string;
     at: number;
+    /** The session's other open pull requests, newest first. */
+    others?: { pr_id: string; repository: string; number: number; title?: string; state: string }[];
   } | null;
   loop_state?: Pick<LoopState, "status" | "wakeup_at" | "fired_at" | "event_at"> | null;
   settle_verdict?: string | null;

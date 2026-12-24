@@ -23,6 +23,7 @@ import { EntityIdPill } from "../EntityIdPill";
 import { PRLinked, PRReviewers } from "./PRLinked";
 import { PRDeployBand, PRReachChip } from "./PRDeploy";
 import { PRShipStrip } from "./PRShipStrip";
+import { ShepherdWakesMenu } from "./ShepherdWakesMenu";
 import { usePrDeploy } from "../../hooks/usePrDeploy";
 import { usePullRequestRun } from "../../hooks/useSyncWorkflows";
 import { reviewEarlier, reviewOnHead, type ChangeLink } from "../../lib/ship/changePage";
@@ -249,7 +250,7 @@ function ShepherdControl({
 }: {
   pr: any;
   sessionChoices: { id: string; title: string }[];
-  onSetShepherd: (conversationId: string | undefined, enabled: boolean) => void;
+  onSetShepherd: (conversationId: string | undefined, enabled: boolean, wakes?: "work" | "everything") => void;
 }) {
   const [picking, setPicking] = useState(false);
   const bound = pr.shepherd_conversation_id as string | undefined;
@@ -311,19 +312,11 @@ function ShepherdControl({
       </span>
       {open && <span style={{ color: accentVar(style.accent) }}>{style.phrase}</span>}
       {open && (
-        <button
-          type="button"
-          role="switch"
-          aria-checked={awake}
-          onClick={() => onSetShepherd(bound, !awake)}
-          className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 transition-colors ${
-            awake ? "bg-sol-green/10 text-sol-green hover:bg-sol-green/20" : "bg-sol-bg-alt text-sol-text-dim hover:text-sol-text"
-          }`}
-          title={awake ? "Changes to this pull request wake the session. Click to pause." : "Paused: changes do not wake the session. Click to resume."}
-        >
-          <span className={`h-1.5 w-1.5 rounded-full ${awake ? "bg-sol-green" : "bg-sol-text-dim"}`} />
-          {awake ? "Wakes on changes" : "Paused"}
-        </button>
+        <ShepherdWakesMenu
+          awake={awake}
+          wakes={pr.shepherd_wakes}
+          onChange={(enabled, wakes) => onSetShepherd(bound, enabled, wakes)}
+        />
       )}
     </div>
   );
@@ -360,7 +353,7 @@ export function PRHeader({
   reviews?: PrReviewRow[];
   linkedSessionIds?: string[];
   sessionChoices: { id: string; title: string }[];
-  onSetShepherd: (conversationId: string | undefined, enabled: boolean) => void;
+  onSetShepherd: (conversationId: string | undefined, enabled: boolean, wakes?: "work" | "everything") => void;
   /** The verbs: review, merge, and the rest. A function receives the way to
    *  open the title editor, which lives in this header. */
   actions?: ReactNode | ((controls: { editTitle: () => void }) => ReactNode);

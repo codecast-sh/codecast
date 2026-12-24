@@ -208,7 +208,7 @@ const prDetailSig = (p: any) =>
     p.checks_state ?? "", p.unresolved_review_count ?? "",
     (p.requested_reviewers ?? []).join(","), (p.linked_session_ids ?? []).join(","),
     (p.task_ids ?? []).join(","), p.changed_files ?? "",
-    p.github_app_access ?? "", p.shepherd_state ?? "", p.shepherd_enabled ?? "", p.shepherd_conversation_id ?? "",
+    p.github_app_access ?? "", p.shepherd_state ?? "", p.shepherd_enabled ?? "", p.shepherd_wakes ?? "", p.shepherd_conversation_id ?? "",
     p.shepherd_last_wake_at ?? "", p.shepherd_wake_count ?? "",
     (p.labels ?? []).map((l: any) => l.name).join(","), (p.assignees ?? []).join(","), p.commits_count ?? "",
   ].join("|");
