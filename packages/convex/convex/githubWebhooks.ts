@@ -66,7 +66,8 @@ import { committedSessionIds } from "./lib/prSessions";
 import { withPrParts } from "./lib/prParts";
 import { noticeCaptainRevertMerged, postApprovalFromAction, repostOnJudgesPush, scheduleApprovalPost } from "./lib/changeApprovalRows";
 import { anchorFromDiffHunk } from "@codecast/shared/comments";
-import { isCodecastEcho, mayWakeShepherd } from "./lib/prWakeAuthor";
+import { mayWakeShepherd } from "./lib/prWakeAuthor";
+import { findPageEcho } from "./lib/prPageComments";
 import { autoMergeFrom, mapReviewState, prMetadataFrom } from "./githubPrPayload";
 
 export { autoMergeFrom, mapReviewState, prMetadataFrom };
@@ -865,7 +866,7 @@ export const processReviewEvent = internalMutation({
     if (state === "changes_requested") await fireTrigger(ctx, "pr_changes_requested", updated);
 
     const worthWaking = state === "changes_requested" || ((state === "commented" || state === "approved") && !!review.body?.trim());
-    if (worthWaking && changed && event.action !== "dismissed" && await mayWakeShepherd(ctx, pr, review.user, review.author_association)) {
+    if (worthWaking && changed && event.action !== "dismissed" && await mayWakeShepherd(ctx, pr, review.user, review.author_association, submittedAt)) {
       const reason = state === "changes_requested" ? "changes_requested" : "review_submitted";
       const detail = `${author} ${stateWords}`;
       // A reviewer with a codecast account may have sent this review through
@@ -1004,7 +1005,7 @@ async function ingestReviewComment(ctx: any, payload: any): Promise<boolean> {
     dedupe_key: `pr_review_comment:${comment.id}`,
   });
 
-  if (comment.body?.trim() && await mayWakeShepherd(ctx, pr, comment.user, comment.author_association)) {
+  if (comment.body?.trim() && await mayWakeShepherd(ctx, pr, comment.user, comment.author_association, new Date(comment.created_at).getTime())) {
     await wakeShepherd(ctx, pr._id, "review_comment_created", `${author} on ${where}`);
   }
   return true;
@@ -2189,6 +2190,19 @@ async function handleIssueCommentCreated(ctx: any, payload: any): Promise<boolea
     return false;
   }
 
+  // A comment written in codecast and mirrored here: adopt the row the mirror
+  // has not stamped yet, as a line comment's echo is. recordMirror landing
+  // later writes the same id and link again, which changes nothing.
+  const echo = await findPageEcho(ctx, pr, comment.body ?? "");
+  if (echo) {
+    await ctx.db.patch(echo._id, {
+      github_comment_id: comment.id,
+      html_url: comment.html_url,
+      author_avatar_url: comment.user?.avatar_url,
+    });
+    return false;
+  }
+
   await ctx.db.insert("review_comments", {
     pull_request_id: pr._id,
     github_comment_id: comment.id,
@@ -2208,8 +2222,7 @@ async function handleIssueCommentCreated(ctx: any, payload: any): Promise<boolea
 
   // Stored for everyone, woken on only for a person with a role who is not the
   // author or the session itself. A redelivery stops at the existing row above.
-  if (comment.body?.trim() && await mayWakeShepherd(ctx, pr, comment.user, comment.author_association)
-      && !(await isCodecastEcho(ctx, pr, comment.body))) {
+  if (comment.body?.trim() && await mayWakeShepherd(ctx, pr, comment.user, comment.author_association, new Date(comment.created_at).getTime())) {
     await wakeShepherd(ctx, pr._id, "issue_comment_created", `${comment.user.login} on the pull request`);
   }
 
@@ -2228,9 +2241,11 @@ async function handleIssueCommentEdited(ctx: any, payload: any): Promise<boolean
     return false;
   }
 
+  // An edited ask is a new ask: the next wake lists it again, whoever spoke since.
   await ctx.db.patch(existing._id, {
     content: comment.body,
     updated_at: new Date(comment.updated_at).getTime(),
+    shepherd_listed_at: undefined,
   });
 
   return true;

@@ -14,7 +14,7 @@ import {
 
 type PR = Doc<"pull_requests">;
 
-const MAX_COMMENTS = 25;
+export const MAX_COMMENTS = 25;
 const PAGE_COMMENT_CHARS = 2000;
 
 /**
@@ -35,6 +35,10 @@ export type ReviewLine = ReviewAuthorship & {
 };
 
 export type CommentLine = ReviewAuthorship & {
+  /** The stored row, so a wake can stamp what it listed. Not shown to the agent. */
+  id?: string;
+  /** Whether an earlier wake already listed this page comment. Not shown. */
+  listed?: boolean;
   author: string;
   file_path?: string;
   line_number?: number;
@@ -206,7 +210,7 @@ export function buildWakePrompt(input: WakePromptInput): string {
     lines.push("");
     lines.push("## Comments waiting for an answer");
     if (shown.length < comments.length) {
-      lines.push(`${comments.length - shown.length} older comment${comments.length - shown.length === 1 ? " is" : "s are"} not shown; \`cast pr show\` lists them all.`);
+      lines.push(`${comments.length - shown.length} older comment${comments.length - shown.length === 1 ? " is" : "s are"} not shown. Read the rest on the pull request: ${url}`);
     }
     for (const comment of shown) {
       const where = comment.file_path

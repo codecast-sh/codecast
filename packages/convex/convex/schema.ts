@@ -3918,6 +3918,8 @@ export default defineSchema({
     author_github_username: v.optional(v.string()),
     // GitHub's author_association for a comment that arrived by webhook; see reviews.
     author_association: v.optional(v.string()),
+    // When a shepherd wake first listed this page comment to its session; GitHub edits clear it (prOutstanding).
+    shepherd_listed_at: v.optional(v.number()),
     author_user_id: v.optional(v.id("users")),
     // ── Review notes written from a worktree (`cast review`, ct-49560) ──
     // A note is a comment first, so it lives here and the web diff view picks

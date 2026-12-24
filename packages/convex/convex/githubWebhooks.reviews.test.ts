@@ -250,6 +250,33 @@ describe("pull_request_review_comment", () => {
     expect(ctx.db._tables.agent_tasks[0].prompt).toBe("old");
   });
 
+  test("with an owner who has no linked GitHub account, a line comment or review from inside a run is stored and starts nothing", async () => {
+    const T0 = Date.parse("2026-09-03T10:00:00Z");
+    const insideRun = (ctx: any) => {
+      ctx.db._tables.agent_tasks[0].status = "running";
+      ctx.db._tables.pull_requests[0].shepherd_last_wake_at = T0 - 1000;
+    };
+    const line = context(commentPayload(), "created", "pull_request_review_comment", { users: [{ _id: "user_1" }] });
+    insideRun(line);
+    await (processReviewCommentEvent as any)._handler(line, { event_id: "event_1" });
+    expect(line.db._tables.review_comments).toHaveLength(1);
+    expect(line.db._tables.pull_requests[0].shepherd_pending_reasons ?? []).toEqual([]);
+    expect(line._scheduled.filter((x: any) => x.args?.reason)).toHaveLength(0);
+
+    const review = context(reviewPayload("changes_requested", "needs a test"), "submitted", "pull_request_review", { users: [{ _id: "user_1" }] });
+    insideRun(review);
+    await (processReviewEvent as any)._handler(review, { event_id: "event_1" });
+    expect(review.db._tables.reviews).toHaveLength(1);
+    expect(review.db._tables.pull_requests[0].shepherd_pending_reasons ?? []).toEqual([]);
+    expect(review._scheduled.filter((x: any) => x.args?.reason)).toHaveLength(0);
+
+    // The same events with an owner whose account is linked wait their turn.
+    const linked = context(commentPayload(), "created", "pull_request_review_comment", { users: [{ _id: "user_1", github_username: "owner-login" }] });
+    insideRun(linked);
+    await (processReviewCommentEvent as any)._handler(linked, { event_id: "event_1" });
+    expect(linked.db._tables.pull_requests[0].shepherd_pending_reasons).toEqual(["review_comment_created"]);
+  });
+
   test("the echo of a note codecast submitted in a review is adopted, not stored twice", async () => {
     const ctx = context(commentPayload(), "created", "pull_request_review_comment", {
       review_comments: [

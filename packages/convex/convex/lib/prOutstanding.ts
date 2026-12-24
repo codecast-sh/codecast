@@ -10,8 +10,6 @@ export type SessionOwner = { login?: string; userId?: string };
 type Options = {
   prAuthor?: string;
   owner?: SessionOwner | null;
-  /** When the last wake was handed over (`shepherd_last_wake_at`). */
-  lastWakeAt?: number;
 };
 
 const same = (a: string | undefined, b: string | undefined) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
@@ -32,17 +30,17 @@ const same = (a: string | undefined, b: string | undefined) => !!a && !!b && a.t
  *
  * A comment on the pull request page (no file, not a reply in a line thread)
  * has no thread and nothing ever resolves it, so the pull request's ordinary
- * comments are read as one conversation. One is left out when the author or the
- * session owner spoke after it AND the row was already stored when the last
- * wake was handed over: the first half says it was answered, the second that
- * the session has seen it. Without the second half a comment that arrives while
- * the session is running would vanish when the session answers an older one.
- * `_creationTime` is when the row was stored, which GitHub's `created_at` is
- * not (a comment can predate its webhook).
+ * comments are read as one conversation. The wake that first lists one stamps
+ * it (`shepherd_listed_at`), and it leaves the list once the author or the
+ * session owner spoke AFTER that stamp: only then could the session have
+ * answered it. A comment never listed stays, whatever was said around it, so
+ * one that arrives while the session runs cannot vanish before it is read.
+ * Because the page has no threads, one answer clears every comment listed in
+ * the same wake. A GitHub edit clears the stamp, so a changed ask is shown again.
  *
  * What the owner wrote is never an ask, on someone else's pull request too.
  */
-export function outstandingThreads(comments: any[], { prAuthor, owner, lastWakeAt }: Options): CommentLine[] {
+export function outstandingThreads(comments: any[], { prAuthor, owner }: Options): CommentLine[] {
   const isOwnWords = (c: any) =>
     same(c.author_github_username, prAuthor)
     || same(c.author_github_username, owner?.login)
@@ -59,6 +57,8 @@ export function outstandingThreads(comments: any[], { prAuthor, owner, lastWakeA
 
   const isOrdinary = (c: any) => !c.file_path && !c.github_in_reply_to_id;
   const line = (ask: any) => ({
+    id: String(ask._id),
+    listed: ask.shepherd_listed_at != null,
     author: ask.author_github_username ?? "someone",
     association: ask.author_association,
     teammate: !!ask.author_user_id,
@@ -98,9 +98,7 @@ export function outstandingThreads(comments: any[], { prAuthor, owner, lastWakeA
   const lastOwnWord = Math.max(0, ...ordinary.filter(isOwnOrdinary).map((c) => c.created_at));
   for (const c of ordinary) {
     if (c.resolved || c.resolved_at || isOwnOrdinary(c)) continue;
-    const answered = lastOwnWord > c.created_at;
-    const seen = lastWakeAt != null && (c._creationTime ?? 0) <= lastWakeAt;
-    if (answered && seen) continue;
+    if (c.shepherd_listed_at != null && lastOwnWord > c.shepherd_listed_at) continue;
     out.push(line(c));
   }
 

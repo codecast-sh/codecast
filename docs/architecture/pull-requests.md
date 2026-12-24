@@ -46,19 +46,29 @@ Two rules keep the inbound side honest:
   briefing, fenced with their association; only the rule decides the wake. The
   session's own words never wake it, also on someone else's pull request: the
   author is the GitHub account of the person who owns the shepherd conversation
-  (`users.github_username` without case, then `users.github_id`). A comment
-  written in codecast comes back as an echo: a page comment whose row has no
-  GitHub id yet and the same words is that echo and wakes nobody
-  (`isCodecastEcho`). A session posting under another account than its owner's
-  linked one is not recognised.
+  (`users.github_username` without case, then `users.github_id`). An owner with
+  neither linked cannot be told apart that way, so a comment or review whose own
+  time falls inside a run (from `shepherd_last_wake_at` to the trigger's
+  `last_run_at`, or now while it runs) is stored and wakes nothing. The price:
+  a teammate's comment from inside a run waits for the next event.
+- A page comment written in codecast comes back as an echo. When no GitHub id is
+  on the row yet, a codecast row from the last five minutes with the same words
+  is adopted (id, link, avatar) and the webhook stops there, as for a line
+  comment; `recordMirror` landing later writes the same values again. An older
+  row is not an echo.
+- A wake that finds the session mid-run retries with waits growing to two
+  minutes until the run's own limit has passed (`lib/prWakeRetry.ts`). One chain
+  per pull request: later reasons join it, a retry writes only when the list
+  changed, and it stops when nothing waits.
 - What the wake prompt lists (`lib/prOutstanding.ts`): line threads whose last
-  word is not the author's or the owner's, and the page's ordinary comments
-  read as one conversation. An ordinary comment drops out when the author or the
-  owner spoke after it and the row was stored before the last wake was handed
-  over (`_creationTime` against `shepherd_last_wake_at`, since GitHub's
-  `created_at` can predate the webhook). The newest 25 show, in time order, with
-  a line counting the older ones. A page comment keeps 2000 characters, a line
-  comment 400, and a cut says so and points at the comment's link.
+  word is not the author's or the owner's, and the page's ordinary comments read
+  as one conversation. The wake that first lists a page comment stamps it
+  (`shepherd_listed_at`); it leaves the list when the author or owner speaks
+  after that stamp, and a GitHub edit clears the stamp. The page has no threads,
+  so one answer clears every comment listed in the same wake. The newest 25 show,
+  in time order, with a line counting the older ones (which are not stamped). A
+  page comment keeps 2000 characters, a line comment 400, and a cut says so and
+  links the comment.
 - A dismissed review stays in the history as `dismissed` and counts for nothing
   in the review decision. The decision is the newest verdict of each reviewer;
   one request for changes outranks any number of approvals.

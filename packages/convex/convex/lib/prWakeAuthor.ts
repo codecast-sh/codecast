@@ -41,35 +41,40 @@ export function isOwnerAuthor(author: WakeAuthor, owner: { login?: string; githu
  * owner's GitHub account, by login (without case) or by GitHub id, which
  * survives a rename. A session posts under its owner's login, so on someone
  * else's pull request the author check alone would let it wake itself.
+ *
+ * An owner with no linked GitHub login or id cannot be told apart that way, and
+ * the session's replies would wake it again and again. Then a comment or review
+ * written while a run was going (`at`, GitHub's own time) does not wake it. It
+ * is still stored and listed at the next wake, so a teammate's comment from
+ * inside that window waits for the next event instead of starting a run.
  */
 export async function mayWakeShepherd(
   ctx: Ctx,
   pr: Doc<"pull_requests">,
   author: WakeAuthor,
   association: string | null | undefined,
+  at?: number,
 ): Promise<boolean> {
   if (!personWithRoleMayWake(author, association, pr.author_github_username)) return false;
 
   const conversation: any = pr.shepherd_conversation_id ? await ctx.db.get(pr.shepherd_conversation_id) : null;
   const owner: any = conversation?.user_id ? await ctx.db.get(conversation.user_id) : null;
-  return !isOwnerAuthor(author, owner ? { login: owner.github_username, githubId: owner.github_id } : null);
+  const identity = owner ? { login: owner.github_username, githubId: owner.github_id } : null;
+  if (isOwnerAuthor(author, identity)) return false;
+  if (!identity?.login && !identity?.githubId && at != null && (await duringRun(ctx, pr, at))) return false;
+  return true;
 }
 
 /**
- * Is this ordinary comment the echo of one a person wrote in codecast?
- *
- * Codecast mirrors it to GitHub and GitHub sends it back. The mirror records
- * the GitHub id on the row, which is how the inbound side recognises it, but
- * the webhook can arrive first. Until the id lands, a codecast row for this
- * pull request with no id and the same words is that comment. A line comment
- * never needs this: its echo is adopted as a twin before the wake.
+ * Was a run going at `at`? A wake hands its prompt over at `shepherd_last_wake_at`
+ * and the run ends at the trigger's `last_run_at`; a run still going has no end
+ * yet. The webhook can come after the run ended, so the comment's own time is
+ * what is compared, not the moment it arrived.
  */
-export async function isCodecastEcho(ctx: Ctx, pr: Doc<"pull_requests">, body: string): Promise<boolean> {
-  const text = body.trim();
-  if (!text) return false;
-  const rows = await ctx.db
-    .query("review_comments")
-    .withIndex("by_pull_request", (q: any) => q.eq("pull_request_id", pr._id))
-    .collect();
-  return rows.some((r: any) => r.codecast_origin && !r.github_comment_id && !r.file_path && String(r.content ?? "").trim() === text);
+async function duringRun(ctx: Ctx, pr: Doc<"pull_requests">, at: number): Promise<boolean> {
+  const start = pr.shepherd_last_wake_at;
+  if (start == null || at < start || !pr.shepherd_task_id) return false;
+  const task: any = await ctx.db.get(pr.shepherd_task_id);
+  if (!task) return false;
+  return task.status === "running" || (task.last_run_at != null && at <= task.last_run_at);
 }

@@ -43,7 +43,7 @@ describe("line threads", () => {
 
 describe("ordinary comments on the pull request page", () => {
   test("one nobody answered is listed with its link and author", () => {
-    const out = outstandingThreads([row({ content: "please add a test", html_url: "https://github.com/c/1" })], { prAuthor: "ashot", lastWakeAt: 1e9 });
+    const out = outstandingThreads([row({ content: "please add a test", html_url: "https://github.com/c/1" })], { prAuthor: "ashot" });
     expect(out).toEqual([expect.objectContaining({ author: "samvit", content: "please add a test", url: "https://github.com/c/1" })]);
   });
 
@@ -57,38 +57,62 @@ describe("ordinary comments on the pull request page", () => {
     expect(contents(outstandingThreads(rows, { owner: { login: "owner-login", userId: "user_1" } }))).toEqual(["ship it?"]);
   });
 
-  test("answered after, and already stored at the last wake: left out", () => {
-    const old = row({ content: "old ask", created_at: 100, _creationTime: 100 });
-    const answer = row({ author_github_username: "ashot", created_at: 200, _creationTime: 200 });
-    expect(outstandingThreads([old, answer], { prAuthor: "ashot", lastWakeAt: 300 })).toEqual([]);
+  test("listed by a wake, then the owner or author spoke after it: left out", () => {
+    const old = row({ content: "old ask", created_at: 100, shepherd_listed_at: 1000 });
+    const answer = row({ author_github_username: "ashot", created_at: 2000 });
+    expect(outstandingThreads([old, answer], { prAuthor: "ashot" })).toEqual([]);
   });
 
-  test("answered after but not yet seen by a wake (never woken): still listed", () => {
-    const old = row({ content: "old ask", created_at: 100 });
-    const answer = row({ author_github_username: "ashot", created_at: 200 });
-    expect(contents(outstandingThreads([old, answer], { prAuthor: "ashot" }))).toEqual(["old ask"]);
+  test("an own word from before the wake that listed it did not answer it", () => {
+    const old = row({ content: "old ask", created_at: 100, shepherd_listed_at: 3000 });
+    const earlier = row({ author_github_username: "ashot", created_at: 2000 });
+    expect(contents(outstandingThreads([old, earlier], { prAuthor: "ashot" }))).toEqual(["old ask"]);
   });
 
-  test("a comment that arrived while the session ran is not hidden when it answers an older one", () => {
-    // A is old and seen at the last wake (t=1000). B reaches the server at 1500 while the
-    // session runs, though GitHub dated it 900. The session answers A at 2000. The delayed wake builds now.
-    const a = row({ content: "A", created_at: 500, _creationTime: 500 });
-    const b = row({ content: "B", created_at: 900, _creationTime: 1500 });
-    const answer = row({ author_github_username: "ashot", created_at: 2000, _creationTime: 2000 });
-    expect(contents(outstandingThreads([a, b, answer], { prAuthor: "ashot", lastWakeAt: 1000 }))).toEqual(["B"]);
+  test("never listed: an own word around it, newer than its GitHub time or not, does not drop it", () => {
+    // C was stored late: the session posted something unrelated at 500, before any wake listed C.
+    const c = row({ content: "C", created_at: 100 });
+    const unrelated = row({ author_github_username: "ashot", created_at: 500 });
+    expect(contents(outstandingThreads([c, unrelated], { prAuthor: "ashot" }))).toEqual(["C"]);
+  });
+
+  test("the retried wake lists C for the first time, so an unrelated word from the run does not drop it at the next wake", () => {
+    const listedNow = 1000;
+    const unrelatedInRun = row({ author_github_username: "ashot", created_at: 900 });
+    const c = row({ content: "C", created_at: 100, shepherd_listed_at: listedNow });
+    expect(contents(outstandingThreads([c, unrelatedInRun], { prAuthor: "ashot" }))).toEqual(["C"]);
+  });
+
+  test("two comments listed in one wake are both cleared by one answer, the page has no threads", () => {
+    const a = row({ content: "A", created_at: 100, shepherd_listed_at: 1000 });
+    const b = row({ content: "B", created_at: 200, shepherd_listed_at: 1000 });
+    const answer = row({ author_github_username: "ashot", created_at: 2000 });
+    expect(outstandingThreads([a, b, answer], { prAuthor: "ashot" })).toEqual([]);
+  });
+
+  test("a comment listed in an earlier wake and one listed later are told apart by their own stamps", () => {
+    const a = row({ content: "A", created_at: 100, shepherd_listed_at: 1000 });
+    const answer = row({ author_github_username: "ashot", created_at: 2000 });
+    const b = row({ content: "B", created_at: 1500, shepherd_listed_at: 2500 });
+    expect(contents(outstandingThreads([a, answer, b], { prAuthor: "ashot" }))).toEqual(["B"]);
+  });
+
+  test("each line carries its row id and whether it was listed before, for the wake to stamp", () => {
+    const out = outstandingThreads([row({ _id: "rc_a" }), row({ _id: "rc_b", shepherd_listed_at: 5 })], {});
+    expect(out.map((l: any) => [l.id, l.listed])).toEqual([["rc_a", false], ["rc_b", true]]);
   });
 
   test("a comment after the last own word is outstanding", () => {
     const answer = row({ author_github_username: "ashot", created_at: 100, _creationTime: 100 });
     const later = row({ content: "and another thing", created_at: 200, _creationTime: 200 });
-    expect(contents(outstandingThreads([answer, later], { prAuthor: "ashot", lastWakeAt: 1000 }))).toEqual(["and another thing"]);
+    expect(contents(outstandingThreads([answer, later], { prAuthor: "ashot" }))).toEqual(["and another thing"]);
   });
 
   test("a reply inside a line thread is not part of the page conversation", () => {
     const ask = row({ file_path: "a.ts", content: "line ask" });
     const reply = row({ github_in_reply_to_id: ask.github_comment_id, file_path: undefined, content: "thread reply" });
     const answer = row({ author_github_username: "ashot", created_at: 1e6, _creationTime: 1e6 });
-    expect(contents(outstandingThreads([ask, reply, answer], { prAuthor: "ashot", lastWakeAt: 1e7 }))).toEqual(["line ask"]);
+    expect(contents(outstandingThreads([ask, reply, answer], { prAuthor: "ashot" }))).toEqual(["line ask"]);
   });
 
   test("lines and ordinary comments come back oldest first", () => {

@@ -10,7 +10,7 @@ import { moveShepherdTask, triggerSpent } from "./lib/agentTaskRows";
 import { scheduleTriggerMatch } from "./lib/triggerMatch";
 import { recordExternalEvent } from "./externalEvents";
 import { foldChecksState, foldShepherdState, isTaskLinkable, prUrl } from "./lib/gitRefs";
-import { QUIET_REASONS, TERMINAL_REASONS, buildWakePrompt, isCurrentWakeReason, pickWakeReason } from "./lib/prWakePrompt";
+import { MAX_COMMENTS, QUIET_REASONS, TERMINAL_REASONS, buildWakePrompt, isCurrentWakeReason, pickWakeReason } from "./lib/prWakePrompt";
 import { outstandingThreads } from "./lib/prOutstanding";
 import { MAX_WAKE_RETRIES, SHEPHERD_MAX_RUNTIME_MS, wakeRetryDelay } from "./lib/prWakeRetry";
 import { syncPullRequestSessions } from "./lib/prSessions";
@@ -267,7 +267,6 @@ async function gatherWakeContext(ctx: Ctx, pr: PR) {
     comments: outstandingThreads(comments, {
       prAuthor: pr.author_github_username,
       owner: { login: ownerUser?.github_username, userId: shepherd?.user_id ? String(shepherd.user_id) : undefined },
-      lastWakeAt: pr.shepherd_last_wake_at,
     }),
     reviews: reviews
       .sort((a: any, b: any) => (a.submitted_at ?? 0) - (b.submitted_at ?? 0))
@@ -381,8 +380,15 @@ export async function wakeShepherd(
     run_at: Date.now(),
   });
 
+  // Stamp the page comments this wake listed for the first time: only a word
+  // spoken after this moment can have answered them (lib/prOutstanding).
+  const now = Date.now();
+  for (const c of context.comments.slice(-MAX_COMMENTS)) {
+    if (c.id && !c.file_path && !c.listed) await ctx.db.patch(c.id as Id<"review_comments">, { shepherd_listed_at: now });
+  }
+
   await ctx.db.patch(prId, {
-    shepherd_last_wake_at: Date.now(),
+    shepherd_last_wake_at: now,
     shepherd_last_wake_reason: headline,
     shepherd_wake_count: (pr.shepherd_wake_count ?? 0) + 1,
     // Handed over, so the slate is clean for whatever arrives next.

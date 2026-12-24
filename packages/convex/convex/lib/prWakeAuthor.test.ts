@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { makeFakeDb } from "../testDb";
-import { isCodecastEcho, isOwnerAuthor, mayWakeShepherd, personWithRoleMayWake } from "./prWakeAuthor";
+import { isOwnerAuthor, mayWakeShepherd, personWithRoleMayWake } from "./prWakeAuthor";
 
 describe("personWithRoleMayWake", () => {
   test("owner, member and collaborator wake, whatever the case", () => {
@@ -71,20 +71,36 @@ describe("mayWakeShepherd", () => {
   });
 });
 
-describe("isCodecastEcho", () => {
-  const PR: any = { _id: "pr_1" };
-  const ctx = (rows: any[]) => ({ db: makeFakeDb({ review_comments: rows }) }) as any;
-  const mine = { _id: "rc1", pull_request_id: "pr_1", codecast_origin: true, content: "ok to merge\n" };
+describe("an owner with no linked GitHub account, while a run was going", () => {
+  const PR: any = { _id: "pr_1", author_github_username: "ashot", shepherd_conversation_id: "conv_1", shepherd_task_id: "task_1", shepherd_last_wake_at: 1000 };
+  const world = (task: Record<string, any>, user: Record<string, any> = {}) =>
+    ({ db: makeFakeDb({
+      conversations: [{ _id: "conv_1", user_id: "user_1" }],
+      users: [{ _id: "user_1", ...user }],
+      agent_tasks: [{ _id: "task_1", status: "running", ...task }],
+    }) }) as any;
+  const sam = { login: "sam" };
 
-  test("a codecast page comment still waiting for its GitHub id, with the same words, is the echo", async () => {
-    expect(await isCodecastEcho(ctx([mine]), PR, "ok to merge")).toBe(true);
+  test("a comment written while the run is going does not wake", async () => {
+    expect(await mayWakeShepherd(world({ status: "running" }), PR, sam, "MEMBER", 1500)).toBe(false);
   });
 
-  test("not once the id is recorded, not for other words, not for a line comment, not for another pull request", async () => {
-    expect(await isCodecastEcho(ctx([{ ...mine, github_comment_id: 9 }]), PR, "ok to merge")).toBe(false);
-    expect(await isCodecastEcho(ctx([mine]), PR, "something else")).toBe(false);
-    expect(await isCodecastEcho(ctx([{ ...mine, file_path: "a.ts" }]), PR, "ok to merge")).toBe(false);
-    expect(await isCodecastEcho(ctx([{ ...mine, pull_request_id: "pr_2" }]), PR, "ok to merge")).toBe(false);
-    expect(await isCodecastEcho(ctx([mine]), PR, "  ")).toBe(false);
+  test("nor one written during a run that has ended since, though its webhook came after", async () => {
+    expect(await mayWakeShepherd(world({ status: "scheduled", last_run_at: 3000 }), PR, sam, "MEMBER", 2000)).toBe(false);
+  });
+
+  test("one written before the run started, or after it ended, wakes", async () => {
+    expect(await mayWakeShepherd(world({ status: "scheduled", last_run_at: 3000 }), PR, sam, "MEMBER", 500)).toBe(true);
+    expect(await mayWakeShepherd(world({ status: "scheduled", last_run_at: 3000 }), PR, sam, "MEMBER", 3500)).toBe(true);
+    expect(await mayWakeShepherd(world({ status: "scheduled" }), PR, sam, "MEMBER", 1500)).toBe(true);
+  });
+
+  test("an owner with a linked login or id is not held to this, a run going or not", async () => {
+    expect(await mayWakeShepherd(world({ status: "running" }, { github_username: "owner" }), PR, sam, "MEMBER", 1500)).toBe(true);
+    expect(await mayWakeShepherd(world({ status: "running" }, { github_id: "7" }), PR, sam, "MEMBER", 1500)).toBe(true);
+  });
+
+  test("a pull request never woken has no run window", async () => {
+    expect(await mayWakeShepherd(world({ status: "running" }), { ...PR, shepherd_last_wake_at: undefined }, sam, "MEMBER", 1500)).toBe(true);
   });
 });
