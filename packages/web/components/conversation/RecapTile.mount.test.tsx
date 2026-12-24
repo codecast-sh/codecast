@@ -2,7 +2,11 @@
 // settings, collapsed to one line or open, remembered per session, with what is
 // waiting on them taken only from the session's own open items (a decision
 // row, an AskUserQuestion, a permission prompt: the real hook over the real
-// store) and every other bullet tied to a message. Run: bun test components/conversation/RecapTile.mount.test.tsx
+// store) and every other bullet tied to a message. The tile only reads the
+// note (the session feeds and asks for it: hooks/useRecapSession), and draws
+// by recapTileView's table: one line while the note is written, a note that
+// lands waits for a press, a row that mounts with a note draws it open.
+// Run: bun test components/conversation/RecapTile.mount.test.tsx
 import { afterAll, beforeEach, describe, expect, mock, test } from "bun:test";
 import { realInboxStore, restoreInboxStoreAfterAll } from "../__tests__/mockInboxStore";
 import { closeDomWindow } from "../../test-helpers/domGlobals";
@@ -27,9 +31,19 @@ mock.module("../../store/inboxStore", () => ({ ...realInboxStore, useInboxStore:
 
 type Recap = { status: "pending" | "ready" | "failed"; mode: "messages" | "summaries" | null; bullets: any[]; point: number } | null | undefined;
 let recap: Recap;
-const recapAsked: Array<{ id: string | undefined; point: number; enabled: boolean }> = [];
+const recapRead: Array<{ id: string | undefined; point: number }> = [];
+const realRecap = { ...(await import("../../hooks/useRecap")) };
+// A note the test changes while the row is mounted: the real tile reads the store, and this stands in for it.
+const listeners = new Set<() => void>();
+const setRecap = async (next: Recap) => { recap = next; await React.act(async () => { for (const fn of [...listeners]) fn(); }); };
 mock.module("../../hooks/useRecap", () => ({
-  useRecap: (id: string | undefined, point: number, enabled: boolean) => { recapAsked.push({ id, point, enabled }); return enabled ? recap : undefined; },
+  ...realRecap,
+  useRecap: (id: string | undefined, point: number) => {
+    recapRead.push({ id, point });
+    const [, bump] = React.useState(0);
+    React.useEffect(() => { const fn = () => bump((n) => n + 1); listeners.add(fn); return () => { listeners.delete(fn); }; }, []);
+    return recap ?? undefined;
+  },
 }));
 // What is waiting is read the real way: the real hook (useTrackedStore and all) over the store's own rows.
 // Every session is open (a conversations row, in the person's own workspace) and in the inbox only when a test says so.
@@ -74,7 +88,8 @@ beforeEach(async () => {
   store.setState({ clientState: { ui: {} }, teams: [{ _id: "t1", features: { session_recap: true } }] });
   recap = { status: "ready", mode: "messages", bullets, point: 1 };
   setWorld({});
-  recapAsked.length = 0;
+  recapRead.length = 0;
+  listeners.clear();
   answered.length = 0;
   jumps.length = 0;
 });
@@ -84,7 +99,7 @@ describe("when the tile is due", () => {
     store.setState({ teams: [{ _id: "t1", features: {} }], clientState: { ui: { recap_mode: "always", recap_sessions: { c1: "always" } } } });
     await show(visit(34));
     expect(container().querySelector("[data-recap-tile]")).toBeNull();
-    expect(recapAsked).toEqual([]);
+    expect(recapRead).toEqual([]);
   });
 
   test("with one team on and one off, a session follows its own team, whether it is in the inbox or only opened", async () => {
@@ -92,11 +107,11 @@ describe("when the tile is due", () => {
     const drawn = async (world: Parameters<typeof setWorld>[0]) => {
       store.setState({ teams });
       setWorld(world);
-      recapAsked.length = 0;
+      recapRead.length = 0;
       await show();
       const tile = container().querySelector("[data-recap-tile]") !== null;
       await React.act(async () => root.unmount());
-      expect(recapAsked.length > 0).toBe(tile);
+      expect(recapRead.length > 0).toBe(tile);
       return tile;
     };
     const opened = (team_id?: string) => ({ conversations: { c1: { _id: "c1", team_id } } });
@@ -112,7 +127,7 @@ describe("when the tile is due", () => {
   test("a session under the person's N draws nothing and asks for nothing", async () => {
     await show(visit(9));
     expect(container().querySelector("[data-recap-tile]")).toBeNull();
-    expect(recapAsked).toEqual([]);
+    expect(recapRead).toEqual([]);
   });
 
   test("the session's own choice wins over the default, in both directions", async () => {
@@ -133,7 +148,7 @@ describe("when the tile is due", () => {
 });
 
 describe("collapsed and open", () => {
-  test("open it reads the groups, collapsed it is one line with the count and asks for nothing", async () => {
+  test("open it reads the groups, collapsed it is one line with the count", async () => {
     await show();
     expect(container().querySelector("[data-recap-tile]")?.getAttribute("data-open")).toBe("true");
     expect(text()).toContain("Since you looked");
@@ -141,14 +156,13 @@ describe("collapsed and open", () => {
     expect(text()).toContain("What the agent did");
     expect(text()).toContain("Raised the retry cap to 8");
     expect(text()).toContain("What changed");
-    expect(recapAsked.at(-1)).toMatchObject({ id: "c1", enabled: true });
+    expect(recapRead.at(-1)).toMatchObject({ id: "c1", point: expect.any(Number) });
 
     await click(container().querySelector("[data-recap-tile] > button"));
     expect(container().querySelector("[data-recap-tile]")?.getAttribute("data-open")).toBe("false");
     expect(text()).toContain("Since you looked");
     expect(text()).toContain("34 new");
     expect(text()).not.toContain("Raised the retry cap to 8");
-    expect(recapAsked.at(-1)).toMatchObject({ enabled: false });
   });
 
   test("the fold is remembered for that session only", async () => {
@@ -260,8 +274,11 @@ describe("the bullets", () => {
   });
 });
 
-describe("fallbacks", () => {
-  test("a failed note keeps the tile for what is waiting, with no skeleton, and draws nothing when nothing is", async () => {
+describe("what the tile draws for a note that is not ready", () => {
+  const header = () => container().querySelector("[data-recap-tile]")?.firstElementChild as HTMLElement | null;
+  const status = () => container().querySelector("[data-recap-status]")?.getAttribute("data-recap-status");
+
+  test("a failed note keeps the tile for what is waiting, with no skeleton, and a row that mounts with nothing waiting draws nothing", async () => {
     recap = { status: "failed", mode: null, bullets: [], point: 1 };
     setWorld({ decisions: { d1: decisionRow("d1", "Ship it?") }, sessions: { c1: sessionRow("c1") } });
     await show();
@@ -276,7 +293,7 @@ describe("fallbacks", () => {
     expect(container().querySelector("[data-recap-tile]")).toBeNull();
   });
 
-  test("a note being written again keeps showing its old bullets, with no skeleton", async () => {
+  test("a note being written again keeps showing its old bullets, with no pulse", async () => {
     recap = { status: "pending", mode: "messages", bullets, point: 1 };
     await show();
     expect(text()).toContain("Raised the retry cap to 8");
@@ -284,44 +301,281 @@ describe("fallbacks", () => {
     expect(container().querySelector("[data-recap-loading]")).toBeNull();
   });
 
-  test("a rewrite that failed still shows the old note, and a failed first note still draws nothing", async () => {
+  test("a rewrite that failed still shows the old note, and a failed first note mounts as nothing", async () => {
     recap = { status: "failed", mode: "messages", bullets, point: 1 };
     await show();
-    expect(container().querySelector("[data-recap-tile]")).not.toBeNull();
     expect(text()).toContain("Raised the retry cap to 8");
-    expect(container().querySelector("[data-recap-loading]")).toBeNull();
     await React.act(async () => root.unmount());
     recap = { status: "failed", mode: null, bullets: [], point: 1 };
     await show();
     expect(container().querySelector("[data-recap-tile]")).toBeNull();
   });
 
-  test("a note with nothing to say draws no tile, but one the person pressed open stays", async () => {
+  test("a note with nothing to say mounts as nothing, folded or open", async () => {
     recap = { status: "ready", mode: "messages", bullets: [], point: 1 };
     await show();
     expect(container().querySelector("[data-recap-tile]")).toBeNull();
     await React.act(async () => root.unmount());
-
-    // Folded earlier: the tile is a header; opening it must not make it vanish under the press.
     store.setState({ clientState: { ui: { recap_folded: { c1: true } } } });
     await show();
-    expect(container().querySelector("[data-recap-tile]")?.getAttribute("data-open")).toBe("false");
-    await click(container().querySelector("[data-recap-tile] > button"));
-    expect(container().querySelector("[data-recap-tile]")?.getAttribute("data-open")).toBe("true");
-    expect(text()).toContain("Since you looked");
-    expect(container().querySelector("[data-recap-loading]")).toBeNull();
+    expect(container().querySelector("[data-recap-tile]")).toBeNull();
   });
 
-  test("while the note is on its way the header shows and the open items already answer", async () => {
+  test("while the note is being written the tile is one line: the title, a pulse and no body, and the header is not a button", async () => {
+    recap = undefined;
+    await show();
+    const tile = container().querySelector("[data-recap-tile]")!;
+    expect(tile).not.toBeNull();
+    expect(status()).toBe("writing");
+    expect(text()).toContain("Writing the note");
+    expect(container().querySelector("[data-recap-loading]")?.getAttribute("class")).toMatch(/motion-safe:animate-pulse/);
+    expect(tile.querySelector("button")).toBeNull();
+    expect(tile.querySelector("[aria-expanded]")).toBeNull();
+    expect(tile.querySelector("svg")).toBeNull();
+    expect(tile.children).toHaveLength(1);
+    expect(tile.getAttribute("data-open")).toBe("false");
+  });
+
+  test("the line is the same height before and after: the header keeps its minimum height whatever it holds", async () => {
+    recap = undefined;
+    await show();
+    const writing = header()!.className.match(/min-h-\S+/)?.[0];
+    await setRecap({ status: "ready", mode: "messages", bullets, point: 1 });
+    expect(header()!.className.match(/min-h-\S+/)?.[0]).toBe(writing);
+    expect(writing).toBeTruthy();
+  });
+
+  test("a note that lands while the line is on the page opens nothing: the line says it is ready, and a press opens it", async () => {
+    recap = undefined;
+    await show();
+    const before = container().querySelector("[data-recap-tile]")!.children.length;
+    await setRecap({ status: "ready", mode: "messages", bullets, point: 1 });
+    expect(status()).toBe("ready");
+    expect(text()).toContain("Note ready");
+    expect(container().querySelector("[data-recap-tile]")!.children.length).toBe(before);
+    expect(text()).not.toContain("Raised the retry cap to 8");
+    expect(container().querySelector("[data-recap-loading]")).toBeNull();
+    const button = container().querySelector("[data-recap-tile] > button")!;
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    await click(button);
+    expect(text()).toContain("Raised the retry cap to 8");
+    expect(container().querySelector("[data-recap-tile] > button")?.getAttribute("aria-expanded")).toBe("true");
+    // The press opened a held note, it did not fold the tile.
+    expect(ui().recap_folded).toBeUndefined();
+  });
+
+  test("a press on a held note also opens a tile that was folded", async () => {
+    store.setState({ clientState: { ui: { recap_folded: { c1: true } } } });
+    recap = undefined;
+    await show();
+    await setRecap({ status: "ready", mode: "messages", bullets, point: 1 });
+    await click(container().querySelector("[data-recap-tile] > button"));
+    expect(text()).toContain("Raised the retry cap to 8");
+    expect(ui().recap_folded).toEqual({});
+  });
+
+  test("a row that mounts after the note landed draws it open, whatever the first row did", async () => {
+    recap = undefined;
+    await show();
+    await setRecap({ status: "ready", mode: "messages", bullets, point: 1 });
+    await React.act(async () => root.unmount());
+    await show();
+    expect(text()).toContain("Raised the retry cap to 8");
+    expect(container().querySelector("[data-recap-tile]")?.getAttribute("data-open")).toBe("true");
+    expect(status()).toBeUndefined();
+  });
+
+  test("a note that failed or came back empty while the line is on the page leaves the line with a quiet word, not a button", async () => {
+    for (const [next, word] of [
+      [{ status: "failed", mode: null, bullets: [], point: 1 }, "failed"],
+      [{ status: "ready", mode: "messages", bullets: [], point: 1 }, "empty"],
+    ] as const) {
+      recap = undefined;
+      await show();
+      await setRecap(next as any);
+      const tile = container().querySelector("[data-recap-tile]")!;
+      expect(tile).not.toBeNull();
+      expect(status()).toBe(word);
+      expect(container().querySelector("[data-recap-loading]")).toBeNull();
+      expect(tile.querySelector("button")).toBeNull();
+      expect(tile.querySelector("[aria-expanded]")).toBeNull();
+      expect(tile.querySelector("svg")).toBeNull();
+      expect(tile.children).toHaveLength(1);
+      await React.act(async () => root.unmount());
+      // A row that mounts after that draws nothing.
+      await show();
+      expect(container().querySelector("[data-recap-tile]")).toBeNull();
+      await React.act(async () => root.unmount());
+    }
+  });
+
+  test("the header is a button only when a press shows, takes or unfolds something, in any state the note and the fold can be in", async () => {
+    const states: Recap[] = [undefined, { status: "pending", mode: null, bullets: [], point: 1 }, { status: "ready", mode: "messages", bullets, point: 1 }, { status: "ready", mode: "messages", bullets: [], point: 1 }, { status: "failed", mode: null, bullets: [], point: 1 }];
+    for (const first of states) for (const next of states) for (const folded of [false, true]) for (const waiting of [false, true]) {
+      store.setState({ clientState: { ui: folded ? { recap_folded: { c1: true } } : {} } });
+      setWorld(waiting ? { decisions: { d1: decisionRow("d1", "Ship it?") }, sessions: { c1: sessionRow("c1") } } : {});
+      recap = first;
+      await show();
+      await setRecap(next);
+      const tile = container().querySelector("[data-recap-tile]");
+      if (tile) {
+        const button = tile.querySelector(":scope > button");
+        const notBlank = (n: Recap) => (n?.bullets.length ?? 0) > 0;
+        // Something to fold or open, a note that landed (held), or a folded note that was never asked for (a press unfolds it, and that asks).
+        const writing = !notBlank(next) && (next === undefined || next?.status === "pending");
+        const somethingToPress = waiting || notBlank(first) || notBlank(next) || (folded && writing);
+        expect(!!button).toBe(somethingToPress);
+        // A chevron pointing down always has a body under it.
+        if (button?.getAttribute("aria-expanded") === "true") expect(tile.children.length).toBe(2);
+      }
+      await React.act(async () => root.unmount());
+    }
+  });
+
+  test("a folded tile whose note was never asked has no pulse and no word, and its header is a button that unfolds it", async () => {
+    store.setState({ clientState: { ui: { recap_folded: { c1: true } } } });
+    recap = undefined;
+    await show();
+    expect(status()).toBeUndefined();
+    expect(container().querySelector("[data-recap-loading]")).toBeNull();
+    const button = container().querySelector("[data-recap-tile] > button")!;
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    await click(button);
+    expect(ui().recap_folded).toEqual({});
+    expect(status()).toBe("writing");
+    expect(container().querySelector("[data-recap-loading]")).not.toBeNull();
+  });
+
+  test("a folded tile whose row is really pending says it is writing", async () => {
+    store.setState({ clientState: { ui: { recap_folded: { c1: true } } } });
+    recap = { status: "pending", mode: null, bullets: [], point: 1 };
+    await show();
+    expect(status()).toBe("writing");
+    expect(container().querySelector("[data-recap-tile] > button")).not.toBeNull();
+  });
+
+  test("the header's fill and ring follow the card: its own corners, the app's ring, keyboard focus only, nothing clipping the card", async () => {
+    await show();
+    const section = container().querySelector("[data-recap-tile]")!;
+    const button = section.querySelector(":scope > button")!;
+    const cls = button.className;
+    expect(section.className).not.toMatch(/overflow-hidden/);
+    expect(section.className).toMatch(/modern:rounded-card/);
+    expect(cls).toMatch(/rounded-t-\[7px\]/);
+    expect(cls).toMatch(/modern:rounded-t-\[9px\]/);
+    expect(cls).toContain("focus-visible:outline");
+    expect(cls).toContain("modern:focus-visible:outline");
+    expect(cls).not.toMatch(/(?<![-:])focus:outline|(?<![-:])focus:ring/);
+    // Closed, all four corners are the card's.
+    await click(button);
+    expect(container().querySelector("[data-recap-tile] > button")!.className).toMatch(/(^|\s)rounded-\[7px\]/);
+  });
+
+  test("while the note is on its way the open items already answer", async () => {
     recap = { status: "pending", mode: null, bullets: [], point: 1 };
     setWorld({ decisions: { d1: decisionRow("d1", "Ship it?") }, sessions: { c1: sessionRow("c1") } });
     await show();
     expect(container().querySelector("[data-recap-loading]")).not.toBeNull();
     expect(text()).toContain("Ship it?");
-    await React.act(async () => root.unmount());
-    setWorld({});
+  });
+});
+
+describe("nothing grows or swaps under the reader without a press", () => {
+  const later = [
+    { group: "did", text: "Pushed the branch for review", message_id: "m-new", at: 9, line: 4 },
+  ];
+  const button = () => container().querySelector("[data-recap-tile] > button")!;
+  const status = () => container().querySelector("[data-recap-status]")?.getAttribute("data-recap-status");
+
+  test("a note written again while an older one is drawn: the old bullets stay, the line says ready, a press shows the new one", async () => {
+    await show();
+    const before = container().querySelector("[data-recap-tile]")!.children.length;
+    await setRecap({ status: "ready", mode: "messages", bullets: later, point: 1 });
+    expect(text()).toContain("Raised the retry cap to 8");
+    expect(text()).not.toContain("Pushed the branch for review");
+    expect(status()).toBe("ready");
+    expect(text()).toContain("Note ready");
+    expect(container().querySelector("[data-recap-tile]")!.children.length).toBe(before);
+    await click(button());
+    expect(text()).toContain("Pushed the branch for review");
+    expect(text()).not.toContain("Raised the retry cap to 8");
+    expect(status()).toBeUndefined();
+    // The press took the note, it did not fold the tile.
+    expect(ui().recap_folded).toBeUndefined();
+    expect(container().querySelector("[data-recap-tile]")!.getAttribute("data-open")).toBe("true");
+  });
+
+  test("a rewrite that is on its way keeps the same bullets and the same line", async () => {
+    await show();
+    await setRecap({ status: "pending", mode: "messages", bullets, point: 1 });
+    expect(text()).toContain("Raised the retry cap to 8");
+    expect(status()).toBeUndefined();
+    expect(container().querySelector("[data-recap-loading]")).toBeNull();
+  });
+
+  test("the first items that wait, arriving while the row is mounted: the count shows in the line, no group is added, a press draws it", async () => {
+    await show();
+    const before = container().querySelector("[data-recap-tile]")!.children.length;
+    setWorld({ decisions: { d1: decisionRow("d1", "Ship it?") }, sessions: { c1: sessionRow("c1") } });
+    await React.act(async () => {});
+    expect(text()).toContain("1 waiting");
+    expect(container().querySelector("[data-recap-group=waiting]")).toBeNull();
+    expect(text()).not.toContain("Ship it?");
+    expect(container().querySelector("[data-recap-tile]")!.children.length).toBe(before);
+    expect(container().querySelector("[data-recap-tile]")!.getAttribute("data-open")).toBe("true");
+    await click(button());
+    expect(container().querySelector("[data-recap-group=waiting]")).not.toBeNull();
+    expect(text()).toContain("Ship it?");
+    expect(text()).toContain("Raised the retry cap to 8");
+    expect(ui().recap_folded).toBeUndefined();
+  });
+
+  test("with no body drawn, items that arrive while the line is on the page wait for a press too", async () => {
     recap = undefined;
     await show();
-    expect(container().querySelector("[data-recap-loading]")).not.toBeNull();
+    setWorld({ decisions: { d1: decisionRow("d1", "Ship it?") }, sessions: { c1: sessionRow("c1") } });
+    await React.act(async () => {});
+    expect(container().querySelector("[data-recap-tile]")!.children).toHaveLength(1);
+    expect(text()).toContain("1 waiting");
+    await click(button());
+    expect(text()).toContain("Ship it?");
+  });
+
+  test("a waiting group that is drawn follows the live items: a second one joins it and an answered one leaves it, with no press", async () => {
+    setWorld({ decisions: { d1: decisionRow("d1", "Ship it?") }, sessions: { c1: sessionRow("c1") } });
+    await show();
+    expect(text()).toContain("Ship it?");
+    setWorld({ decisions: { d1: decisionRow("d1", "Ship it?"), d2: decisionRow("d2", "Merge it too?") }, sessions: { c1: sessionRow("c1") } });
+    await React.act(async () => {});
+    expect(text()).toContain("Merge it too?");
+    setWorld({ decisions: { d2: decisionRow("d2", "Merge it too?") }, sessions: { c1: sessionRow("c1") } });
+    await React.act(async () => {});
+    expect(text()).not.toContain("Ship it?");
+    expect(text()).toContain("Merge it too?");
+    // The last one answered: the group goes, and the next items are news again.
+    setWorld({});
+    await React.act(async () => {});
+    expect(container().querySelector("[data-recap-group=waiting]")).toBeNull();
+    setWorld({ decisions: { d3: decisionRow("d3", "A third question?") }, sessions: { c1: sessionRow("c1") } });
+    await React.act(async () => {});
+    expect(container().querySelector("[data-recap-group=waiting]")).toBeNull();
+    expect(text()).toContain("1 waiting");
+    await click(button());
+    expect(text()).toContain("A third question?");
+  });
+
+  test("a press while something newer is held takes it and never folds, open or folded", async () => {
+    await show();
+    await setRecap({ status: "ready", mode: "messages", bullets: later, point: 1 });
+    await click(button());
+    expect(ui().recap_folded).toBeUndefined();
+    await React.act(async () => root.unmount());
+    store.setState({ clientState: { ui: { recap_folded: { c1: true } } } });
+    recap = { status: "ready", mode: "messages", bullets, point: 1 };
+    await show();
+    await setRecap({ status: "ready", mode: "messages", bullets: later, point: 1 });
+    await click(button());
+    expect(ui().recap_folded).toEqual({});
+    expect(text()).toContain("Pushed the branch for review");
   });
 });

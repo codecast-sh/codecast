@@ -9,6 +9,9 @@ import type { StoppedHere } from "../../lib/stoppedHere";
 let visit: StoppedHere | null = null;
 mock.module("../../hooks/useStoppedHere", () => ({ useStoppedHere: () => visit }));
 mock.module("./RecapTile", () => ({ RecapTile: () => <i data-recap-stub /> }));
+// The note's feed and ask live with the session (hooks/useRecapSession, tested on its own): here only that it is mounted with the visit.
+const sessionCalls: Array<[string | undefined, StoppedHere | null | undefined, boolean]> = [];
+mock.module("../../hooks/useRecapSession", () => ({ useRecapSession: (id: string | undefined, v: StoppedHere | null | undefined, active: boolean) => { sessionCalls.push([id, v, active]); } }));
 const { useStoppedHereRule } = await import("../../hooks/useStoppedHereRule");
 const { firstDrawnIndex, showLocalNewRule } = await import("../../lib/stoppedHere");
 
@@ -36,6 +39,18 @@ const html = (props: Parameters<typeof Feed>[0] = {}) => renderToStaticMarkup(<F
 const rowOf = (markup: string, id: string) => markup.split("<div data-row=").find((r) => r.startsWith(`"${id}"`)) ?? "";
 
 describe("the stopped-here line", () => {
+  test("mounts the recap's feed with the session, whether or not the tile row is drawn", () => {
+    visit = { until: NOW - 3.5 * HOUR, surface: "ios", new_count: 2, more: false };
+    sessionCalls.length = 0;
+    html();
+    expect(sessionCalls[0]?.[0]).toBe("conv-1");
+    expect(sessionCalls[0]?.[1]).toBe(visit);
+    // A first row that is above the loaded window draws no rule and no tile, and the feed is still mounted.
+    sessionCalls.length = 0;
+    html({ hasMoreAbove: true, folded: [0, 1, 2, 3] });
+    expect(sessionCalls.length).toBeGreaterThan(0);
+  });
+
   test("sits above the first message after the stop, and only there", () => {
     visit = { until: NOW - 3.5 * HOUR, surface: "ios", new_count: 2, more: false };
     const markup = html();
