@@ -19,6 +19,19 @@ export async function endWasHeard(ctx: any, pr: PR): Promise<boolean> {
   return !!(await ctx.db.query("external_events").withIndex("by_dedupe_key", (q: any) => q.eq("dedupe_key", `${kindOf(pr)}:${pr._id}`)).first());
 }
 
+/**
+ * Lands the tasks whose change a merge is, and lets go of those it only held. A squash's commit need not name the task,
+ * so the merge itself does it; one into another branch lands nothing. Doing it again changes nothing.
+ */
+export async function landMerged(ctx: any, pr: PR, defaultBranch: string | undefined, head = pr.head_sha): Promise<void> {
+  if (pr.state === "merged" && pr.base_ref && pr.base_ref === defaultBranch) {
+    const now = Date.now();
+    const landedAt = await mergeLandedAt(ctx, pr, head, now);
+    await recordLanded(ctx, [...(pr.task_ids ?? []), ...(await tasksOnBranch(ctx, pr.head_ref, pr.repository))], { sha: pr.merge_commit_sha ?? pr.head_sha ?? "", at: now, repository: pr.repository, branch: pr.base_ref }, { branch: pr.head_ref, repository: pr.repository, pr_number: pr.number }, { ownOnly: true, landedAt });
+  }
+  await releaseHeld(ctx, pr.task_ids ?? []);
+}
+
 /** `pr` is the row as it ended. Who merged it, and the head it had, are known only when its `closed` tells. */
 export async function pullRequestEnded(
   ctx: any,
@@ -48,13 +61,7 @@ export async function pullRequestEnded(
   // Own transactions: a change run that ended early goes live with this merge, and opted-in people's sessions leave the inbox (prSessionClear.ts).
   await ctx.scheduler.runAfter(0, (internal as any).prSessionClear.clearForClosedPr, { pr: pr._id });
   if (merged) await ctx.scheduler.runAfter(0, internal.deployCarries.recordOutsideMergeOnPr, { pr: pr._id, ...(end.mergedBy ? { by: end.mergedBy } : {}) });
-  // A squash's commit need not name the task, so the merge itself lands the tasks whose change it is (a merge into another branch does not).
-  if (merged && pr.base_ref && pr.base_ref === end.defaultBranch) {
-    const now = Date.now();
-    const landedAt = await mergeLandedAt(ctx, pr, end.head ?? pr.head_sha, now);
-    await recordLanded(ctx, [...(pr.task_ids ?? []), ...(await tasksOnBranch(ctx, pr.head_ref, pr.repository))], { sha: pr.merge_commit_sha ?? pr.head_sha ?? "", at: now, repository: pr.repository, branch: pr.base_ref }, { branch: pr.head_ref, repository: pr.repository, pr_number: pr.number }, { ownOnly: true, landedAt });
-  }
-  await releaseHeld(ctx, pr.task_ids ?? []);
+  await landMerged(ctx, pr, end.defaultBranch, end.head);
   // A Release Captain's revert that touched what judges changes: an engineer hears it merged (changeApprovals.ts).
   if (merged) await noticeCaptainRevertMerged(ctx, pr);
   await firePrTrigger(ctx, kindOf(pr), pr);

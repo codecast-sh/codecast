@@ -65,7 +65,7 @@ import {
 } from "./lib/gitRefs";
 import { committedSessionIds } from "./lib/prSessions";
 import { withPrParts } from "./lib/prParts";
-import { endWasHeard, pullRequestEnded } from "./lib/pullRequestEnded";
+import { endWasHeard, landMerged, pullRequestEnded } from "./lib/pullRequestEnded";
 import { postApprovalFromAction, repostOnJudgesPush, scheduleApprovalPost } from "./lib/changeApprovalRows";
 import { anchorFromDiffHunk } from "@codecast/shared/comments";
 import { autoMergeFrom, mapReviewState, prMetadataFrom } from "./githubPrPayload";
@@ -166,7 +166,7 @@ function actorFrom(payload: any): { actor_login?: string; actor_avatar_url?: str
 import { resolveTeamForRepository } from "./lib/repoTeam";
 import { syncPRCommits } from "./lib/prCommitsSync";
 import { installationTokenForNewPR, installationTokenForPR } from "./lib/prAppAccess";
-import { ingestPull } from "./lib/pullIngest";
+import { mapPull, type MappedPull } from "./githubApi";
 import { makePermanent } from "./lib/accessKeys";
 export { resolveTeamForRepository };
 
@@ -394,17 +394,16 @@ const LATE_OPENED_ATTEMPTS = 5;
 
 /**
  * An `opened` can arrive after the pull request was merged or closed: sent again by hand, or held back while the
- * backend was full. That close found no row to write to, so nothing here knows of it. Store the pull request as
- * GitHub has it now; matchPRToConversation then links it and leaves its newer facts alone.
+ * backend was full. That close found no row to write to, so nothing here knows of it. The pull request as GitHub has
+ * it now, for matchPRToConversation to store in place of what the delivery says; null when the delivery will do.
  */
-async function storeLateOpened(ctx: ActionCtx, repository: string, pr: any): Promise<void> {
-  if (Date.now() - Date.parse(pr.updated_at) < LATE_OPENED_MS) return;
+async function lateOpenedNow(ctx: ActionCtx, repository: string, pr: any): Promise<MappedPull | null> {
+  if (Date.now() - Date.parse(pr.updated_at) < LATE_OPENED_MS) return null;
   const teamId: Id<"teams"> | null = await ctx.runQuery(internal.githubWebhooks.teamForUnknownPR, { repository, github_pr_id: pr.id });
-  if (!teamId) return;
+  if (!teamId) return null;
   const token = await installationTokenForNewPR(ctx, repository, teamId);
-  if (!token) return;
-  const pull = await ctx.runAction(internal.githubApi.getPull, { repository, number: pr.number, github_access_token: token });
-  if (pull) await ingestPull(ctx, { teamId, repository, pull, token, withFiles: false });
+  if (!token) return null;
+  return await ctx.runAction(internal.githubApi.getPull, { repository, number: pr.number, github_access_token: token });
 }
 
 export const processPROpenedEvent = internalAction({
@@ -427,10 +426,10 @@ export const processPROpenedEvent = internalAction({
 
     const repositoryFullName: string = normalizeRepository(repository.full_name);
     const prNumber: number = pr.number;
-    const headRef: string = pr.head.ref;
 
+    let pull: MappedPull;
     try {
-      await storeLateOpened(ctx, repositoryFullName, pr);
+      pull = (await lateOpenedNow(ctx, repositoryFullName, pr)) ?? { ...mapPull(pr), ...prMetadataFrom(pr) };
     } catch (error) {
       // Taking the delivery's word could leave a merged pull request open for good, so ask again rather than guess.
       const attempt = (args.attempt ?? 0) + 1;
@@ -445,22 +444,24 @@ export const processPROpenedEvent = internalAction({
       event_id: args.event_id,
       repository: repositoryFullName,
       pr_number: prNumber,
-      head_ref: headRef,
-      base_ref: pr.base?.ref,
+      head_ref: pull.head_ref ?? pr.head.ref,
+      base_ref: pull.base_ref,
       default_branch: repository.default_branch,
-      github_pr_id: pr.id,
-      title: pr.title,
-      body: pr.body || "",
-      author_username: pr.user.login,
-      author_github_id: pr.user.id != null ? String(pr.user.id) : undefined,
-      author_avatar_url: pr.user.avatar_url,
-      head_sha: pr.head?.sha,
-      base_sha: pr.base?.sha,
-      draft: !!pr.draft,
-      requested_reviewers: (pr.requested_reviewers ?? []).map((r: any) => r.login),
-      ...prMetadataFrom(pr),
-      created_at: new Date(pr.created_at).getTime(),
-      updated_at: new Date(pr.updated_at).getTime(),
+      github_pr_id: pull.id,
+      title: pull.title,
+      body: pull.body,
+      ...(pull.state === "open" ? {} : { ended: { state: pull.merged_at ? "merged" as const : "closed" as const, merged_at: pull.merged_at ?? undefined, closed_at: pull.closed_at ?? undefined, merge_commit_sha: pull.merge_commit_sha?.toLowerCase() } }),
+      author_username: pull.author_login ?? "unknown",
+      author_github_id: pull.author_github_id,
+      author_avatar_url: pull.author_avatar_url,
+      head_sha: pull.head_sha,
+      base_sha: pull.base_sha,
+      draft: pull.draft,
+      requested_reviewers: pull.requested_reviewers,
+      labels: pull.labels,
+      assignees: pull.assignees,
+      created_at: pull.created_at ?? Date.now(),
+      updated_at: pull.updated_at ?? Date.now(),
     });
 
     await postApprovalFromAction(ctx, repositoryFullName, prNumber);
@@ -1902,6 +1903,8 @@ export const matchPRToConversation = internalMutation({
     github_pr_id: v.number(),
     title: v.string(),
     body: v.string(),
+    /** How it ended, for a late `opened`. */
+    ended: v.optional(v.object({ state: v.union(v.literal("merged"), v.literal("closed")), merged_at: v.optional(v.number()), closed_at: v.optional(v.number()), merge_commit_sha: v.optional(v.string()) })),
     author_username: v.string(),
     author_github_id: v.optional(v.string()),
     author_avatar_url: v.optional(v.string()),
@@ -1942,7 +1945,10 @@ export const matchPRToConversation = internalMutation({
     const committed = (await Promise.all(committedIds.map((id) => ctx.db.get(id)))).filter((c): c is Doc<"conversations"> => !!c);
     const linkedIds = [...new Map([...conversations, ...committed].map((c) => [String(c._id), c._id])).values()];
 
-    const links = await resolveTaskLinksFromText(ctx, { userId: authorId, teamId }, args.title, args.body, args.head_ref);
+    // A row written since this `opened` was sent knows better: it may be merged, renamed, or on a later head.
+    const newer = !!existing && (existing.state !== "open" || existing.updated_at > args.updated_at);
+    const said = newer ? existing : args;
+    const links = await resolveTaskLinksFromText(ctx, { userId: authorId, teamId }, said.title, said.body, said.head_ref);
     const shepherd = chooseShepherdConversation(conversations, args.repository, args.head_ref, committed);
 
     // The login and the id travel together. An opened without an id leaves a stored pair alone.
@@ -1955,6 +1961,7 @@ export const matchPRToConversation = internalMutation({
       title: args.title,
       body: args.body,
       state: "open" as const,
+      ...args.ended,
       author_avatar_url: args.author_avatar_url,
       head_ref: args.head_ref,
       base_ref: args.base_ref,
@@ -1968,8 +1975,6 @@ export const matchPRToConversation = internalMutation({
       updated_at: args.updated_at,
     };
 
-    // A row written since this `opened` was sent knows better: it may be merged, or on a later head.
-    const newer = !!existing && (existing.state !== "open" || existing.updated_at > args.updated_at);
     let prId: Id<"pull_requests">;
     if (existing) {
       prId = existing._id;
@@ -1992,10 +1997,8 @@ export const matchPRToConversation = internalMutation({
       });
     }
 
-    // Stored as ended, and its close told no one: what that close would have set off happens here.
-    const endUnheard = !!existing && existing.state !== "open" && !(await endWasHeard(ctx, existing));
-    const offMain = endUnheard && existing.state === "merged" && existing.base_ref !== args.default_branch;
-    const result = await patchPullRequest(ctx, prId, newer ? (offMain ? { merged_off_main: true } : {}) : { base_sha: args.base_sha });
+    const offMain = (newer ? existing.state : fields.state) === "merged" && !!args.default_branch && said.base_ref !== args.default_branch;
+    const result = await patchPullRequest(ctx, prId, { ...(newer ? {} : { base_sha: args.base_sha }), ...(offMain ? { merged_off_main: true } : {}) });
     const pr = result!.pr;
     const open = pr.state === "open";
 
@@ -2028,7 +2031,10 @@ export const matchPRToConversation = internalMutation({
     });
 
     if (open) await fireTrigger(ctx, "pr_opened", pr);
-    else if (endUnheard) await pullRequestEnded(ctx, pr, { previousState: "open", defaultBranch: args.default_branch });
+    // Its close told no one, having found no row: what that close would have set off happens here.
+    else if (!(await endWasHeard(ctx, pr))) await pullRequestEnded(ctx, pr, { previousState: existing?.state ?? "open", defaultBranch: args.default_branch });
+    // Its close found a row a sync had stored, with no tasks on it yet.
+    else if (!existing?.task_ids?.length) await landMerged(ctx, pr, args.default_branch);
     await ctx.scheduler.runAfter(MERGE_STATE_DELAY_MS, internal.prShepherd.refreshMergeState, {
       pr_id: prId,
       attempt: 0,

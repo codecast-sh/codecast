@@ -93,7 +93,9 @@ async function world(onGitHub: Record<string, unknown> | null) {
   };
   const heard = async () => (await t.run((ctx) => ctx.db.query("external_events").collect())).map((e) => e.kind).sort();
   const told = async (event: string) => (await scheduled("matchTaskTriggers")).filter((j) => JSON.stringify(j.args).includes(event)).length;
-  return { t, team, deliver, rows, row, scheduled, openedTriggers, seed, waitingTask, heard, told };
+  /** Ana's GitHub login is on her account, so what she merges has someone to name in the feed. */
+  const linkAna = () => t.run(async (ctx) => { await ctx.db.patch((await ctx.db.query("users").first())!._id, { github_username: "ana", github_id: "100" } as any); });
+  return { t, team, linkAna, deliver, rows, row, scheduled, openedTriggers, seed, waitingTask, heard, told };
 }
 const onTask = (p: any) => ({ ...p, head: { ...p.head, ref: "ct-9-fix-thing" } });
 
@@ -131,6 +133,56 @@ test("a push to the task's branch since the merge is not landed by a late opened
   } as any));
   await w.deliver("opened", onTask(pull()));
   expect(await task.read()).toMatchObject({ status: "in_review", landed: { sha: "new-head" }, stands: "unlanded" });
+});
+
+test("renamed since: the row's tasks are those GitHub's title names now, not the delivery's", async () => {
+  for (const onGitHub of [merged, pull({ updated_at: MERGED_AT })]) {
+    const dropped = await world({ ...onGitHub, title: "Fix" });
+    const cited = await dropped.waitingTask();
+    await dropped.deliver("opened", pull({ title: "Fix (ct-9)" }));
+    expect((await dropped.row()).task_ids).toBeUndefined();
+    expect(await cited.read()).toMatchObject({ status: "in_review", landed: null });
+    const added = await world({ ...onGitHub, title: "Fix (ct-9)" });
+    const named = await added.waitingTask();
+    await added.deliver("opened", pull());
+    expect((await added.row()).task_ids).toEqual([named.id]);
+  }
+  // A row an edit reached first knows the newer text too.
+  const stored = await world(null);
+  const task = await stored.waitingTask();
+  await stored.seed({ title: "Fix" });
+  await stored.deliver("opened", pull({ title: "Fix (ct-9)" }));
+  expect((await stored.row()).task_ids).toBeUndefined();
+  expect((await task.read()).status).toBe("in_review");
+});
+
+test("a sync stored the merge without its tasks and the close was heard: the late opened links and lands them", async () => {
+  const w = await world(onTask(merged));
+  const task = await w.waitingTask();
+  await w.seed({ state: "merged", head_ref: "ct-9-fix-thing", merged_at: Date.parse(MERGED_AT) });
+  await w.deliver("closed", onTask(merged));
+  expect((await task.read()).status).toBe("in_review");
+  await w.deliver("opened", onTask(pull()));
+  expect(await task.read()).toMatchObject({ status: "done", landed: { own_at: Date.parse(MERGED_AT) + 60_000 }, stands: "landed" });
+  expect(await w.heard()).toEqual(["pr_merged", "pr_opened"]);
+});
+
+test("the team feed tells a merge once: by the opened that stored it, not again after a sync that told it", async () => {
+  const first = await world(merged);
+  await first.linkAna();
+  await first.deliver("opened", pull());
+  expect(await first.scheduled("recordTeamActivity")).toHaveLength(1);
+  const synced = await world(merged);
+  await synced.linkAna();
+  await synced.seed({ updated_at: Date.parse(OPENED_AT) });
+  await synced.t.mutation(internal.pull_requests.syncPRFromGitHub, {
+    team_id: synced.team, github_pr_id: 555, repository: REPO, number: 12, title: "A change", body: "", state: "merged", author_github_username: "ana",
+    head_ref: "fix-thing", base_ref: "main", head_sha: "new-head", created_at: Date.parse(OPENED_AT), updated_at: Date.parse(MERGED_AT), merged_at: Date.parse(MERGED_AT),
+  });
+  expect(await synced.scheduled("recordTeamActivity")).toHaveLength(1);
+  await synced.deliver("opened", pull());
+  expect(await synced.scheduled("recordTeamActivity")).toHaveLength(1);
+  expect(await synced.heard()).toEqual(["pr_merged", "pr_opened"]);
 });
 
 test("merged into another branch, or closed without a merge: the end is told, and nothing lands", async () => {
