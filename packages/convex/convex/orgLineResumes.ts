@@ -1,12 +1,18 @@
 // The line's queued resumes (cast workflow resume --queue, an incident's close, a machine's death): planned ahead of new
 // starts in each pass of the line's sweep (orgLine.planSweep) and carried out one by one (orgLine.sweep).
+import { internalMutation } from "./functions";
 import { runMachine } from "./lib/runMachine";
+import { isTaskUnblocked } from "./taskWaits";
 import { resumeQueuedRun } from "./failedRunResume";
+import { standsForTask } from "./flowStops";
 import { lineLoadFor, lineSlotOf, linesRunIn, MAX_STARTS_PER_SWEEP, slotStillFree, type LineLoads, type RunPlace } from "./orgLine";
 
 type Ctx = { db: any };
 
 const QUEUED_RESUMES_READ = 200;
+/** A run no runner claimed that waited this long is old work: it resumes in a pass of its own (resumeOldCore). */
+export const OLD_RESUME_MS = 24 * 60 * 60_000;
+const isOld = (run: any, now: number) => !run.runner_device && now - run.resume_queued.since > OLD_RESUME_MS;
 
 /**
  * Failed runs queued to resume (cast workflow resume --queue), oldest first, each on its own machine while that
@@ -15,13 +21,14 @@ const QUEUED_RESUMES_READ = 200;
  * work queued to resume goes on through one. Flows or Org off (linesRunIn) holds every line's queued resume until both
  * are on again. Only a machine that offers the line's checkout (a pool slot) takes a queued resume. A run a person
  * started by hand on a machine with a line slot resumes there, counted from that machine's slot (queuedPlace); one
- * outside any line resumes at once.
+ * outside any line resumes at once. `old` plans the old work alone, which every other pass leaves to it.
  */
-export async function planQueuedResumes(ctx: Ctx, now: number, roles: any[], loads: LineLoads, featureOn: Map<string, boolean>, flowsByTeam: Map<string, any>): Promise<Array<{ run_id: string; device: string }>> {
+export async function planQueuedResumes(ctx: Ctx, now: number, roles: any[], loads: LineLoads, featureOn: Map<string, boolean>, flowsByTeam: Map<string, any>, old = false): Promise<Array<{ run_id: string; device: string }>> {
   const queued: any[] = await ctx.db.query("workflow_runs").withIndex("by_resume_queued", (q: any) => q.gt("resume_queued.since", 0)).take(QUEUED_RESUMES_READ);
   const out: Array<{ run_id: string; device: string }> = [];
   for (const run of queued) {
     if (out.length >= MAX_STARTS_PER_SWEEP) break;
+    if (isOld(run, now) !== old || (old && !(await stillWanted(ctx, run)))) continue;
     const device = await runMachine(ctx, run);
     if (!device) continue;
     const role = run.org_role_id ? roles.find((r) => String(r._id) === String(run.org_role_id)) : null;
@@ -48,6 +55,19 @@ export async function planQueuedResumes(ctx: Ctx, now: number, roles: any[], loa
   }
   return out;
 }
+
+/** Whether old work may go on: while it waited its problem was not closed, taken by a newer run, or parked behind a blocker. */
+const stillWanted = async (ctx: Ctx, run: any): Promise<boolean> =>
+  !run.task_id || ((await standsForTask(ctx, run)) && (await isTaskUnblocked(ctx as any, await ctx.db.get(run.task_id))));
+
+/** Resumes the oldest old run that can go on, one a pass: days of them would otherwise start together (ct-117625). */
+export async function resumeOldCore(ctx: Ctx, now = Date.now()): Promise<string | null> {
+  const flows: any[] = await ctx.db.query("live_flows").collect();
+  const [next] = await planQueuedResumes(ctx, now, await ctx.db.query("org_roles").collect(), new Map(), new Map(), new Map(flows.map((f) => [String(f.team_id ?? ""), f])), true);
+  return next ? resumePlanned(ctx, next.run_id, now) : null;
+}
+
+export const resumeOld = internalMutation({ args: {}, handler: (ctx): Promise<string | null> => resumeOldCore(ctx) });
 
 /** Where a queued run's lines would run: its role's workspace, else its own. */
 const queuedScope = (run: any, role: any) => role ?? { team_id: run.team_id, scope_user_id: run.team_id ? undefined : run.user_id };

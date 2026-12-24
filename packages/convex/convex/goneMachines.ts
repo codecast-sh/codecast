@@ -22,8 +22,8 @@ const HOUR = 60 * 60_000;
  * its own daemon resumes its runs when it wakes. A week is past both, and a run that waited a week can wait no longer.
  */
 export const GONE_AFTER_MS = 7 * 24 * HOUR;
-/** Runs ended in one pass: each may start work elsewhere, so a machine that held many hands them over a few at a time. */
-export const GONE_PER_PASS = 3;
+/** Runs ended in one pass, an hour apart: each may start work elsewhere, so a machine that held many hands them over slowly. */
+export const GONE_PER_PASS = 1;
 const RUNS_READ = 200;
 /** How a gone machine's fail reason ends when what the run made can be fetched by another machine. */
 export const BRANCH_ON_ORIGIN = "is on origin";
