@@ -6,6 +6,9 @@
 // matched by the end of their path, so a worktree, a second clone, or a folder
 // that holds the repository counts too.
 // Anything that leaves the answer open refuses the move before it copies.
+// A cloud start, a folder sync and `cast cloud` leave them too: the program
+// that reads a folder for all three skips them (cloud/syncSide.ts), and
+// refuseCommitsHolding reads the commits they send.
 
 import { execFileSync } from "../proc.js";
 import * as fs from "node:fs";
@@ -67,33 +70,40 @@ export function withoutLeftBehind(root: string, files: string[], left: string[] 
   });
 }
 
-export function reportLeft(left: string[]): void {
-  if (left.length) console.error(`  left on this machine: ${left.join(", ")}`);
+export function reportLeft(left: string[], say: (line: string) => void = (line) => console.error(`  ${line}`)): void {
+  if (left.length) say(`left on this machine: ${left.join(", ")}`);
+}
+
+const namedPathspecs = (names: readonly string[]) => names.flatMap((n) => [`:(top,icase,glob)**/${n}`, `:(top,icase,glob)**/${n}/**`]);
+
+function gitList(root: string, args: string[]): string[] {
+  try {
+    return execFileSync("git", ["-C", root, ...args], { encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"], env: process.env, maxBuffer: 256 * 1024 * 1024 }).split("\0").filter(Boolean);
+  } catch {
+    throw refuse(`git could not say whether it carries the files to leave behind in ${root}`);
+  }
+}
+
+/** Throws when a commit that `refs` reach, and that no remote has, holds a named file. */
+export function refuseCommitsHolding(root: string, refs: readonly string[], names = leaveBehindNames()): void {
+  // The person's own log settings can hide a root commit or a merge, or add lines: every one that could is fixed here.
+  const commit = gitList(root, ["-c", "log.showRoot=true", "-c", "log.follow=false", "-c", "log.showSignature=false", "log", "-1", "-z", "--format=%h", ...refs, "--full-history", "--diff-merges=separate", "--diff-filter=ACMRT", "--not", "--remotes", "--", ...namedPathspecs(names)])[0]?.trim();
+  if (commit) throw refuse(`commit ${commit} in ${root} holds a file that must stay on this machine, and no remote has that commit yet`);
 }
 
 /**
  * A repository's named files that exist, as absolute paths. Throws when git
  * itself would carry one, or when one is reached through a symlink, which
  * could put its contents under another name. Git carries what HEAD or the
- * index tracks, what is not ignored, and what any commit it sends holds that
- * no remote has.
+ * index tracks, what is not ignored, and what any commit it sends (`refs`)
+ * holds that no remote has.
  */
-export function leftBehindInRepo(root: string, names = leaveBehindNames()): string[] {
-  const specs = names.flatMap((n) => [`:(top,icase,glob)**/${n}`, `:(top,icase,glob)**/${n}/**`]);
-  const git = (...args: string[]) => {
-    try {
-      return execFileSync("git", ["-C", root, ...args], { encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"], env: process.env, maxBuffer: 256 * 1024 * 1024 }).split("\0").filter(Boolean);
-    } catch {
-      throw refuse(`git could not say whether it carries the files to leave behind in ${root}`);
-    }
-  };
+export function leftBehindInRepo(root: string, names = leaveBehindNames(), refs = SENT_REFS): string[] {
   // The snapshot a move sends starts from HEAD, whatever the index says since.
-  const carried = git("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ...specs)[0]
-    ?? git("ls-tree", "-r", "-z", "--full-tree", "--name-only", "HEAD").find((f) => isLeftBehind(root, f, names));
+  const carried = gitList(root, ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ...namedPathspecs(names)])[0]
+    ?? gitList(root, ["ls-tree", "-r", "-z", "--full-tree", "--name-only", "HEAD"]).find((f) => isLeftBehind(root, f, names));
   if (carried) throw refuse(`git carries ${carried} with the checkout (it is tracked or not ignored), and that file must stay on this machine`);
-  // The person's own log settings can hide a root commit or a merge, or add lines: every one that could is fixed here.
-  const commit = git("-c", "log.showRoot=true", "-c", "log.follow=false", "-c", "log.showSignature=false", "log", "-1", "-z", "--format=%h", ...SENT_REFS, "--full-history", "--diff-merges=separate", "--diff-filter=ACMRT", "--not", "--remotes", "--", ...specs)[0]?.trim();
-  if (commit) throw refuse(`commit ${commit} in ${root} holds a file that must stay on this machine, and no remote has that commit yet`);
+  refuseCommitsHolding(root, refs, names);
   const real = fs.realpathSync(root);
   return names.filter((n) => existsUnlinked(real, n)).map((n) => path.join(real, n));
 }

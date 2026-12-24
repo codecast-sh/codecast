@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { LEFT_BEHIND_BY_DEFAULT } from "../remote/leaveBehind";
 import { handleSyncRequest, mapPath, packCommand } from "./syncRequests";
 import { requestPath } from "./syncCli";
 
@@ -143,5 +145,28 @@ describe("only this laptop's own checkouts are served", () => {
   test("a local_root the laptop never reported is refused before anything is read", async () => {
     const deps = { jobs: {} as any, hostFor: () => ({ user: "u", address: "h" }) as any, scopeFor: () => undefined, isProjectRoot: async (r: string) => r === "/Users/me/src/app" };
     await expect(handleSyncRequest({ op: "diff", conversation_id: "c", host_device_id: "d", remote_cwd: "/w", local_root: "/Users/me", paths: [".ssh/id_rsa"] }, deps)).rejects.toThrow("not a project checkout on this laptop");
+  });
+});
+
+describe("credential files that stay on the laptop", () => {
+  test("a pull that names one, a folder holding one, a link to one, or a commit with one is refused", async () => {
+    const [NAMED] = LEFT_BEHIND_BY_DEFAULT as [string];
+    const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "sync-held-")));
+    try {
+      const root = path.join(home, "src/app");
+      const git = (...args: string[]) => execFileSync("git", ["-C", root, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { encoding: "utf-8" });
+      fs.mkdirSync(path.dirname(path.join(root, NAMED)), { recursive: true });
+      fs.writeFileSync(path.join(root, NAMED), "ADMINKEY\n");
+      fs.symlinkSync(path.join(root, NAMED), path.join(root, "notes.txt"));
+      const deps = { jobs: {} as any, hostFor: () => ({ user: "u", address: "host.invalid", homeDir: "/home/u" }) as any, scopeFor: () => undefined, isProjectRoot: async () => true, home };
+      const pull = (extra: object) => handleSyncRequest({ op: "pull", conversation_id: "c", host_device_id: "d", remote_cwd: "/w", local_root: root, ...extra }, deps);
+      await expect(pull({ paths: [NAMED] })).rejects.toThrow(`${NAMED} stays on the laptop`);
+      await expect(pull({ paths: ["notes.txt"] })).rejects.toThrow("stays on the laptop");
+      await expect(pull({ paths: [NAMED.split("/")[0]] })).rejects.toThrow("so name the parts of");
+      git("init", "-q");
+      git("add", "-A");
+      git("commit", "-qm", "oops");
+      await expect(pull({ ref: "HEAD" })).rejects.toThrow("holds a file that must stay on this machine");
+    } finally { fs.rmSync(home, { recursive: true, force: true }); }
   });
 });

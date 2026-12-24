@@ -1,8 +1,9 @@
-import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { LEFT_BEHIND_BY_DEFAULT } from "../remote/leaveBehind.js";
 import { describeSkipped, remoteSideCommand, runSide, type LandResult, type SnapshotResult } from "./syncSide.js";
 
 // Every case spawns a dozen git processes; a loaded machine needs the room.
@@ -298,5 +299,57 @@ describe("the host command", () => {
   test("names what it skipped in words", () => {
     expect(describeSkipped({ path: "big.mov", reason: "large", bytes: 300 * 1048576 })).toBe("big.mov (300 MB): over the per-file limit");
     expect(describeSkipped({ path: "node_modules/", reason: "rebuilt" })).toBe("node_modules/: rebuilt on each machine");
+  });
+});
+
+describe("credential files stay on their own machine", () => {
+  const [CONVEX, SECOND] = LEFT_BEHIND_BY_DEFAULT as [string, string];
+
+  test("they are named and left, in a nested copy too, whatever an always pattern says; the ordinary .env travels", async () => {
+    const d = repo();
+    for (const f of [CONVEX, SECOND, `copy/${CONVEX}`]) write(d, f, "ADMINKEY\n");
+    write(d, ".env", "ORDINARY\n");
+    const s = await snap(d, { commit: true, scope: { always: ["**/.env*", CONVEX] } });
+    expect(files(d, s.tree)).toContain(".env");
+    expect(files(d, s.tree).filter((f) => f.includes("/.env"))).toEqual([]);
+    expect(s.skipped.filter((x) => x.reason === "credential").map((x) => x.path).sort()).toEqual([CONVEX, SECOND, `copy/${CONVEX}`].sort());
+  });
+
+  test("a list cut short still names them", async () => {
+    const d = repo();
+    for (let i = 0; i < 5; i++) write(d, `media/clip${i}.mp4`, "v");
+    write(d, CONVEX, "ADMINKEY\n");
+    expect((await snap(d, { skippedLimit: 1 })).skipped).toEqual([{ path: CONVEX, reason: "credential" }]);
+  });
+
+  test("one written while the folder is read does not slip in", async () => {
+    const d = repo();
+    write(d, "a.txt", "changed\n");
+    const mkdtemp = fs.mkdtempSync;
+    // The snapshot makes its temp index after the walk and before the add.
+    const spy = spyOn(require("node:fs"), "mkdtempSync").mockImplementation(((p: string) => { write(d, CONVEX, "ADMINKEY\n"); return mkdtemp(p); }) as never);
+    let s: SnapshotResult;
+    try { s = await snap(d); } finally { spy.mockRestore(); }
+    expect(fs.existsSync(path.join(d, CONVEX))).toBe(true);
+    expect(files(d, s.tree)).not.toContain(CONVEX);
+  });
+
+  test("one git tracks, or one reached through a link, stops the read", async () => {
+    const d = repo();
+    write(d, CONVEX, "ADMINKEY\n");
+    git(d, "add", "-f", CONVEX);
+    await expect(snap(d)).rejects.toThrow(`git tracks ${CONVEX}`);
+    const linked = repo();
+    write(linked, "keys/real", "ADMINKEY\n");
+    fs.mkdirSync(path.dirname(path.join(linked, CONVEX)), { recursive: true });
+    fs.symlinkSync(path.join(linked, "keys/real"), path.join(linked, CONVEX));
+    await expect(snap(linked)).rejects.toThrow("is a link");
+  });
+
+  test("the host is told this machine's own names", () => {
+    const d = repo();
+    write(d, SECOND, "ADMINKEY\n");
+    const r = JSON.parse(execFileSync("bash", ["-c", remoteSideCommand({ op: "snapshot", cwd: d })], { encoding: "utf8" })) as SnapshotResult;
+    expect(git(d, "ls-tree", "-r", "--name-only", r.tree)).not.toContain(SECOND);
   });
 });

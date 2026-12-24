@@ -13,7 +13,7 @@ export const LOCAL_MIRROR_MODES = ["two_way", "from_cloud"] as const;
 export type LocalMirrorMode = (typeof LOCAL_MIRROR_MODES)[number];
 
 /** Why a file stayed on its own machine (cloud/syncSide.ts names each in words). */
-export const SYNC_SKIP_REASONS = ["rebuilt", "media", "binary", "large", "total", "live", "repo", "special", "never"] as const;
+export const SYNC_SKIP_REASONS = ["rebuilt", "media", "binary", "large", "total", "live", "repo", "special", "never", "credential"] as const;
 export type SyncSkipReason = (typeof SYNC_SKIP_REASONS)[number];
 export interface SyncSkipped { path: string; reason: SyncSkipReason; bytes?: number; side: "laptop" | "cloud" }
 
@@ -28,6 +28,7 @@ export const SYNC_SKIP_WORDS: Record<SyncSkipReason, string> = {
   repo: "a nested repository",
   special: "not a regular file",
   never: "a never-sync pattern",
+  credential: "a credential file that stays on its own machine",
 };
 
 /**

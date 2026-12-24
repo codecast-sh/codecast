@@ -24,6 +24,7 @@ import { collectMirrorFiles, type Inventory } from "../mirror/inventory.js";
 import { AGENT_AUTH_SOURCES, TOOL_AUTH_SOURCES, collectAgentAuthBundle, hostLoginName, hostLoginTravels, type HostLogins } from "../../remote/agentAuth.js";
 import { nodeRequirement, requiredHostTools, type HostToolRequirement, type RequiredHostTools } from "../hostTools.js";
 import { resolveHostSpec } from "../hostSetup.js";
+import { leftBehindInRepo } from "../../remote/leaveBehind.js";
 import { readSyncScope } from "../syncScope.js";
 import { runSide, type Skipped, type SnapshotResult, type SyncScope } from "../syncSide.js";
 import { SYNC_SKIP_WORDS, type SyncSkipReason } from "@codecast/shared/contracts";
@@ -241,6 +242,7 @@ const SKIP_DETAIL: Record<SyncSkipReason, { reason: string; fix?: string }> = {
   repo: { reason: "nested repositories: each has its own history and travels as a repository if a session worked in it" },
   special: { reason: "not regular files (devices, fifos)" },
   never: { reason: "matched by your [sync] never patterns" },
+  credential: { reason: "credential files that stay on this laptop" },
 };
 
 /** Group a snapshot's skipped paths into one ledger item per reason. */
@@ -487,6 +489,8 @@ export async function readLaptopEnvironment(ledger: ParityLedger, deps: Inventor
     const scope = readSyncScope(root, deps.config);
     let snap: SnapshotResult;
     try {
+      // The carry pushes every branch, so their commits are read too.
+      if (!deps.snapshot) leftBehindInRepo(root, undefined, ["HEAD", "--branches"]);
       snap = deps.snapshot
         ? await deps.snapshot(root, scope, !deps.dryRun)
         : await runSide<SnapshotResult>({ op: "snapshot", cwd: root, scope, skippedLimit: 1_000_000, agentPaths: true, ...(deps.dryRun ? { listOnly: true } : { commit: true, ref: ENV_SNAPSHOT_REF }) });

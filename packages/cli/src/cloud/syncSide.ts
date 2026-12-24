@@ -20,6 +20,8 @@
  *   repo      a nested repository (it has its own history to move)
  *   special   a device or fifo
  *   never     a path the person's `never` patterns name
+ *   credential  a file that stays on its own machine (remote/leaveBehind.ts);
+ *             no `always` pattern lifts it, and one git tracks stops the read
  *
  * Untracked agent config (.claude, .codex, … folders, CLAUDE.local.md and
  * the like, .mcp.json) is the home mirror's: it carries it with host paths
@@ -43,6 +45,7 @@ import * as proc from "../proc.js";
 import { promisify } from "node:util";
 import { shq, sshBase, sshDestination, type RemoteHost } from "../remote/session-move.js";
 import { describeSyncSkipped, type SyncSkipReason } from "@codecast/shared/contracts";
+import { leaveBehindNames } from "../remote/leaveBehind.js";
 import { AGENT_CONTEXT_ROOTS, INSTRUCTION_FILE_RE, MEDIA_FILE_RE, NATIVE_BINARY_MAGICS } from "./mirror/discovery.js";
 
 /**
@@ -162,6 +165,10 @@ function globRe(p) {
 const patterns = (list) => (list || []).map((p) => String(p).replace(/^\.\//, "").replace(/\/+$/, "")).filter(Boolean).map((p) => p.includes("/") ? { re: globRe(p) } : { re: globRe(p), base: true });
 const always = patterns(scope.always), never = patterns(scope.never);
 const matches = (list, rel) => list.some((m) => m.re.test(rel) || (m.base && rel.split("/").some((seg) => m.re.test(seg))));
+// Credential files that stay on their own machine, matched as remote/leaveBehind.ts isLeftBehind does.
+const fold = (p) => p.normalize("NFC").toLowerCase();
+const credentials = req.credentials.map(fold);
+const isCredential = (rel) => { const file = fold(path.join(cwd, rel)), under = fold("/" + rel + "/"); return credentials.some((n) => file.endsWith("/" + n) || under.includes("/" + n + "/")); };
 // A dir some always pattern reaches into must be walked, not skipped whole.
 const alwaysInside = (rel) => (scope.always || []).some((p) => String(p).replace(/^\.\//, "").startsWith(rel + "/"));
 
@@ -177,6 +184,7 @@ async function snapshot(commit, ref) {
 async function snapshotOnce(commit, ref) {
   const [real, head, branch] = (await out(["rev-parse", "--path-format=absolute", "--git-path", "index", "HEAD", "--abbrev-ref", "HEAD"])).split("\n");
   const indexed = new Set((await git(["ls-files", "-z"])).stdout.split("\0").filter(Boolean));
+  for (const f of indexed) if (isCredential(f)) throw new Error("git tracks " + f + ", a file that must stay on its own machine; nothing was copied");
   const skipped = [], untracked = [], silent = [];
   // inRebuilt: walking a rebuilt folder only because an always pattern reaches into it.
   const walk = async (rel, inRebuilt) => {
@@ -186,6 +194,11 @@ async function snapshotOnce(commit, ref) {
       const r = rel ? rel + "/" + e.name : e.name;
       if (e.name === ".git" || e.name === ".DS_Store") continue;
       if (MACHINE.includes(r)) continue;
+      if (isCredential(r)) {
+        if (e.isSymbolicLink() && fs.existsSync(path.join(cwd, r))) throw new Error(r + " is a link, so a file that must stay on its own machine may also be here under another name; nothing was copied");
+        skipped.push({ path: e.isDirectory() ? r + "/" : r, reason: "credential" });
+        continue;
+      }
       const lifted = matches(always, r);
       if (inRebuilt && !lifted && !alwaysInside(r)) { if (!indexed.has(r)) skipped.push({ path: e.isDirectory() ? r + "/" : r, reason: "rebuilt" }); continue; }
       if (!lifted && matches(never, r)) { if (!indexed.has(r)) skipped.push({ path: e.isDirectory() ? r + "/" : r, reason: "never" }); continue; }
@@ -216,6 +229,8 @@ async function snapshotOnce(commit, ref) {
     }
   };
   await walk("", false);
+  // First, so a capped list still names them.
+  skipped.sort((a, b) => (b.reason === "credential") - (a.reason === "credential"));
   let total = untracked.reduce((n, f) => n + f.bytes, 0);
   if (total > maxTotal) {
     for (const f of untracked.filter((f) => !f.lifted).sort((a, b) => b.bytes - a.bytes)) {
@@ -243,6 +258,8 @@ async function snapshotOnce(commit, ref) {
     const specs = [".", ...MACHINE.map((d) => ":(exclude,literal)" + d)];
     for (const s of skipped) specs.push(":(exclude,literal)" + s.path.replace(/\/$/, ""));
     for (const d of silent) specs.push(":(exclude,literal)" + d);
+    // By name too: one written after the walk must not slip into the add.
+    for (const n of req.credentials) specs.push(":(exclude,icase,glob)**/" + n, ":(exclude,icase,glob)**/" + n + "/**");
     for (const f of untracked) if (f.drop) specs.push(":(exclude,literal)" + f.path);
     const list = path.join(tmp, "specs");
     fs.writeFileSync(list, specs.join("\0"));
@@ -366,7 +383,8 @@ const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor as new (
 const localRequire = createRequire(import.meta.url);
 
 function withConstants(req: SideRequest): object {
-  return { ...req, rebuilt: SYNC_REBUILT_DIRS, machine: SYNC_MACHINE_DIRS, media: MEDIA_FILE_RE.source, magics: NATIVE_BINARY_MAGICS, agentRoots: AGENT_CONTEXT_ROOTS.filter((r) => !r.includes("/")), instruction: INSTRUCTION_FILE_RE.source, defaults: { maxFile: SYNC_MAX_FILE_BYTES, maxTotal: SYNC_MAX_TOTAL_BYTES } };
+  // Throws when this machine's own list cannot be read, so nothing is copied on a guess.
+  return { ...req, credentials: req.op === "ls" ? [] : leaveBehindNames(), rebuilt: SYNC_REBUILT_DIRS, machine: SYNC_MACHINE_DIRS, media: MEDIA_FILE_RE.source, magics: NATIVE_BINARY_MAGICS, agentRoots: AGENT_CONTEXT_ROOTS.filter((r) => !r.includes("/")), instruction: INSTRUCTION_FILE_RE.source, defaults: { maxFile: SYNC_MAX_FILE_BYTES, maxTotal: SYNC_MAX_TOTAL_BYTES } };
 }
 
 let compiled: ((...a: unknown[]) => Promise<unknown>) | null = null;

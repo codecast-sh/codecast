@@ -751,6 +751,8 @@ export async function performFinishSession(
     git_root?: string;
     verification?: string;
     source_path?: string;
+    /** Whether stopping the source cut a turn; absent when the mover could not tell. */
+    interrupted?: boolean;
   },
   now = Date.now(),
 ): Promise<{ ok: true; resume_command_id: string | null; owner_device_id: string } | { ok: false; reason: string }> {
@@ -777,6 +779,7 @@ export async function performFinishSession(
       project_path: args.project_path,
       resume: true,
       shared_with: sharedWith,
+      interrupted: args.interrupted,
     });
   } catch (err) {
     return { ok: false, reason: err instanceof Error ? err.message : String(err) };
@@ -834,6 +837,7 @@ export const finishSession = mutation({
     git_root: v.optional(v.string()),
     verification: v.optional(v.string()),
     source_path: v.optional(v.string()),
+    interrupted: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
