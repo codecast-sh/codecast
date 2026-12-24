@@ -148,6 +148,11 @@ export type OpenOutcome = 'closed' | 'fallback' | 'failed' | 'cancelled' | 'igno
 
 /** Taps this soon after the first one are the same tap; a later one cancels. */
 export const DOUBLE_TAP_MS = 800;
+
+/** Whether a tap at `secondAt` is the second half of a double tap that began at `firstAt` (a clock that went back counts too). Both are times of the taps, not of the work that followed them. */
+export function isDoubleTap(firstAt: number, secondAt: number): boolean {
+  return secondAt - firstAt < DOUBLE_TAP_MS;
+}
 export const NO_ANSWER_MS = 30_000;
 
 export type FileViewerDeps = {
@@ -160,11 +165,18 @@ export type FileViewerDeps = {
   now?: () => number;
 };
 
+/** The moment of a tap: when it was, and how many times the app had entered the background by then (undefined without a native module that counts). */
+export type TapMark = { tappedAt: number; epoch?: number };
+
+export type OpenOptions = Partial<TapMark> & { privacyCover?: boolean };
+
 export type FileViewer = {
   /** Whether a file would open in the viewer rather than the browser. */
   canView(file: SentFile): boolean;
-  /** `privacyCover`: the app lock is on, so the viewer is covered and closed when the app is put away. */
-  open(key: string, file: SentFile, onState: (state: CardState) => void, options?: { privacyCover?: boolean }): Promise<OpenOutcome>;
+  /** What the card reads first thing at a tap, before it reads the lock setting or anything else that takes time. */
+  tap(): TapMark;
+  /** `privacyCover`: the app lock is on, so the viewer is covered and taken down when the app is put away. `epoch` and `tappedAt` come from `tap()`. */
+  open(key: string, file: SentFile, onState: (state: CardState) => void, options?: OpenOptions): Promise<OpenOutcome>;
   /** Stops the download this card started, if it is still downloading. */
   cancel(key: string): void;
   /** Whether any open is running (a download or the viewer). */
@@ -190,10 +202,22 @@ export function createFileViewer(deps: FileViewerDeps): FileViewer {
     } catch {}
   }
 
-  async function open(key: string, file: SentFile, onState: (state: CardState) => void, options?: { privacyCover?: boolean }): Promise<OpenOutcome> {
+  function tap(): TapMark {
+    const tappedAt = now();
+    let epoch: number | undefined;
+    try {
+      const count = deps.getNative()?.presence?.();
+      if (typeof count === 'number') epoch = count;
+    } catch {}
+    return { tappedAt, epoch };
+  }
+
+  async function open(key: string, file: SentFile, onState: (state: CardState) => void, options?: OpenOptions): Promise<OpenOutcome> {
+    // The time of the tap, not of the end of the lock read that came after it.
+    const tappedAt = options?.tappedAt ?? now();
     if (active) {
       // The same card again: a double tap is one tap, a later tap is "cancel".
-      if (active.key === key && now() - active.startedAt >= DOUBLE_TAP_MS) cancel(key);
+      if (active.key === key && !isDoubleTap(active.startedAt, tappedAt)) cancel(key);
       return 'ignored';
     }
     const native = deps.getNative();
@@ -203,7 +227,7 @@ export function createFileViewer(deps: FileViewerDeps): FileViewer {
       return 'fallback';
     }
     const id = `open-${now()}-${++counter}`;
-    active = { key, id, startedAt: now() };
+    active = { key, id, startedAt: tappedAt };
     onState({ kind: 'loading' });
     let result: Awaited<ReturnType<FileViewerNative['open']>>;
     try {
@@ -217,6 +241,7 @@ export function createFileViewer(deps: FileViewerDeps): FileViewer {
         expectedSize: typeof file.size === 'number' && file.size > 0 ? file.size : 0,
         timeoutMs: NO_ANSWER_MS,
         privacyCover: options?.privacyCover === true,
+        ...(typeof options?.epoch === 'number' ? { epoch: options.epoch } : {}),
       });
     } catch {
       result = { status: 'failed', reason: 'error' };
@@ -239,5 +264,5 @@ export function createFileViewer(deps: FileViewerDeps): FileViewer {
     return 'failed';
   }
 
-  return { canView, open, cancel, busy: () => active !== null };
+  return { canView, tap, open, cancel, busy: () => active !== null };
 }

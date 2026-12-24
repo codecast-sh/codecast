@@ -84,14 +84,18 @@ function FileCard({ file }: { file: SentFileData }) {
       openLink(url);
       return;
     }
+    // The moment of the tap is taken before anything that takes time: the open belongs to the app's
+    // background count and the clock of this tap, not to those of the end of the lock read below.
+    const viewer = sharedFileViewer();
+    const mark = viewer.tap();
     // The lock setting is read now, not kept in a hook: this card would draw again on every auth change.
     void isAppLockOn().then((lockOn) => {
       if (!mounted.current) return;
-      void sharedFileViewer().open(
+      void viewer.open(
         key,
         sent,
         (next) => { if (mounted.current) setState(next); },
-        { privacyCover: lockOn },
+        { privacyCover: lockOn, ...mark },
       );
     });
   };

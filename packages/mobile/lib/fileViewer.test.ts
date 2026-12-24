@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import {
   DOUBLE_TAP_MS,
   NO_ANSWER_MS,
+  isDoubleTap,
   createFileViewer,
   failureText,
   OPEN_IN_BROWSER_ACTION,
@@ -174,21 +175,27 @@ describe('failure text', () => {
 // ---- the controller ----
 
 type Harness = {
-  native: FileViewerNative & { calls: ViewerOpenOptions[]; cancelled: string[]; finish(result: ViewerOpenResult, index?: number): void };
+  native: FileViewerNative & { calls: ViewerOpenOptions[]; cancelled: string[]; background: { trips: number }; finish(result: ViewerOpenResult, index?: number): void };
   fallback: string[];
   states: CardState[];
   viewer: ReturnType<typeof createFileViewer>;
   clock: { t: number };
 };
 
-function harness(opts: { missing?: boolean; headers?: Record<string, string> | null; autoResult?: ViewerOpenResult } = {}): Harness {
+function harness(opts: { missing?: boolean; headers?: Record<string, string> | null; autoResult?: ViewerOpenResult; presence?: 'missing' | 'throws' } = {}): Harness {
   const resolvers: ((r: ViewerOpenResult) => void)[] = [];
   const calls: ViewerOpenOptions[] = [];
   const cancelled: string[] = [];
+  const background = { trips: 0 };
   const native = {
     calls,
     cancelled,
+    background,
     support: () => true,
+    presence: opts.presence === 'missing' ? undefined : () => {
+      if (opts.presence === 'throws') throw new Error('no');
+      return background.trips;
+    },
     open: (o: ViewerOpenOptions) => {
       calls.push(o);
       if (opts.autoResult) return Promise.resolve(opts.autoResult);
@@ -288,6 +295,66 @@ describe('createFileViewer', () => {
     await flush();
     void h.viewer.open('a', file(), () => {}, { privacyCover: 'yes' as unknown as boolean });
     expect(h.native.calls[2].privacyCover).toBe(false);
+  });
+
+  test('the tap reads the background count first, and the open carries it', async () => {
+    const h = harness();
+    h.native.background.trips = 3;
+    const mark = h.viewer.tap();
+    expect(mark).toEqual({ tappedAt: h.clock.t, epoch: 3 });
+    // The app goes to the background while the lock setting is still being read.
+    h.native.background.trips = 4;
+    const done = h.viewer.open('a', file(), () => {}, { privacyCover: true, ...mark });
+    expect(h.native.calls[0].epoch).toBe(3);
+    h.native.finish({ status: 'closed' });
+    await done;
+  });
+
+  test('an open without a mark sends no epoch, and a module without a count gives none', async () => {
+    const h = harness();
+    void h.viewer.open('a', file(), () => {});
+    expect('epoch' in h.native.calls[0]).toBe(false);
+    h.native.finish({ status: 'closed' });
+    await flush();
+    for (const presence of ['missing', 'throws'] as const) {
+      const g = harness({ presence });
+      expect(g.viewer.tap().epoch).toBeUndefined();
+    }
+    const m = harness({ missing: true });
+    expect(m.viewer.tap().epoch).toBeUndefined();
+  });
+
+  test('isDoubleTap: inside the window, at its edge and before the first tap', () => {
+    expect(isDoubleTap(1000, 1000)).toBe(true);
+    expect(isDoubleTap(1000, 1000 + DOUBLE_TAP_MS - 1)).toBe(true);
+    expect(isDoubleTap(1000, 1000 + DOUBLE_TAP_MS)).toBe(false);
+    expect(isDoubleTap(1000, 900)).toBe(true);
+  });
+
+  test('a second tap 800 ms after the first cancels, even when the first open began late', async () => {
+    const h = harness();
+    // The first tap was read at t0, but its lock read ended 700 ms later: the open starts then.
+    const t0 = h.clock.t;
+    h.clock.t += 700;
+    const first = h.viewer.open('a', file(), () => {}, { tappedAt: t0 });
+    // The second tap was at t0 + 850, its lock read ended at t0 + 900.
+    h.clock.t += 200;
+    expect(await h.viewer.open('a', file(), () => {}, { tappedAt: t0 + 850 })).toBe('ignored');
+    expect(h.native.cancelled).toEqual([h.native.calls[0].id]);
+    h.native.finish({ status: 'failed', reason: 'cancelled' });
+    await first;
+  });
+
+  test('a second tap 300 ms after the first is a double tap even when its read ended late', async () => {
+    const h = harness();
+    const t0 = h.clock.t;
+    h.clock.t += 100;
+    const first = h.viewer.open('a', file(), () => {}, { tappedAt: t0 });
+    h.clock.t += 5000;
+    expect(await h.viewer.open('a', file(), () => {}, { tappedAt: t0 + 300 })).toBe('ignored');
+    expect(h.native.cancelled).toEqual([]);
+    h.native.finish({ status: 'closed' });
+    await first;
   });
 
   test('an unknown size is passed as 0', async () => {
