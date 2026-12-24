@@ -246,5 +246,5 @@ export function textsOf(table: StoredTable, row: any): { path: TextPath; text: s
   return out;
 }
 
-/** Where a value sits in a text. */
-export type Span = { start: number; end: number; name: string };
+/** Where a value sits in a text; `possible` when it is one only if two pieces of an item were one text. */
+export type Span = { start: number; end: number; name: string; possible?: true };

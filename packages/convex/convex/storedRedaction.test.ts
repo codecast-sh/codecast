@@ -4,6 +4,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { redactionValuesOf } from "@codecast/shared/contracts/secrets";
 import schema from "./schema";
 import { conversationRowPlan } from "./lib/deletionPlans";
 import { NOT_THE_SESSIONS, NO_STORED_TEXT, STORED_TABLES, STORED_TEXT, TEXT_FIELDS_LEFT, linksOf } from "./lib/storedText";
@@ -68,23 +69,75 @@ test("only the session's own account can search it", async () => {
   await expect(scanSession(w.postAs(BEN_TOKEN), w.find, "jx7ana1")).rejects.toThrow("No session of yours");
 });
 
+// A file as the feed sends it (redactionValuesOf): past 8,192 characters, in pieces of 64, then its lines.
+const longFile = (...lines: string[]) => [...lines, ...Array.from({ length: 200 }, (_, i) => `Clause ${i} of this letter says ${(i * 7919).toString(36)} and nothing more at all.`)].join("\n");
+const pieces = (...contents: string[]) => [...new Set(contents.flatMap((content) => redactionValuesOf("file", { filename: "l.md", content })))];
+
 test("--passages finds a quoted part of a file, plain or inside a tool call, and leaves the words around it", () => {
-  const file = [
+  const lines = [
     "Dear counsel, we write about the account held at the bank in question.",
     "Holder: R. Vane",
     "It was opened in 2019 and the \"nominee\" named on it has since changed.",
     "Nothing else in this file is quoted by anybody at all, as far as we know.",
-  ].join("\n");
-  // The feed sends a long file as consecutive pieces.
-  const find = passageFinder("letter", file.match(/[\s\S]{1,64}/g)!);
+  ];
+  const values = pieces(longFile(...lines));
+  expect(values[0].length).toBe(64);
+  const find = passageFinder("letter", values);
   const cut = (text: string) => find(text).reduceRight((t, s) => `${t.slice(0, s.start)}<${s.name}>${t.slice(s.end)}`, text);
-  const lines = file.split("\n");
   expect(cut(`He wrote: ${lines[0].slice(5, 60)}!`)).toBe("He wrote: <letter>!");
   // `cat -n` breaks it by line; a line too short for a passage goes when the text quotes one.
   expect(cut(`1\t${lines[0]}\n2\t${lines[1]}\nmine`)).toBe("1\t<letter>\n2\t<letter>\nmine");
   expect(cut(lines[1])).toBe(lines[1]);
   expect(cut(`${JSON.stringify({ text: `see ${lines[1]}\n${lines[2]} ok` })}`)).toBe('{"text":"see <letter> ok"}');
   expect(cut("we write about the account")).toBe("we write about the account");
+  // Every 45 characters of it are found, across a cut between two pieces too, where it is only possible.
+  const file = longFile(...lines);
+  const kinds = new Set<boolean>();
+  for (let i = 0; i + 45 <= 1_000; i++) {
+    const quote = file.slice(i, i + 45);
+    const found = find(`\u0001${quote}\u0001`);
+    expect(found.length).toBeGreaterThan(0);
+    for (const s of found) kinds.add(!!s.possible);
+  }
+  expect(kinds).toEqual(new Set([true, false]));
+  // The last piece reaches back over the one before it.
+  for (let i = file.length - 200; i + 45 <= file.length; i++) expect(find(file.slice(i, i + 45)).length).toBeGreaterThan(0);
+  // A quote long enough to hold a stretch of one piece is sure, cuts and all.
+  expect(find(file.slice(30, 230)).map((s) => [s.start, s.end, s.possible])).toEqual([[0, 200, undefined]]);
+});
+
+test("--passages does not state as found a passage made of two values that were never one text", () => {
+  const [a, b] = ["the first version ends right here", "and a second one began with these"];
+  expect(passageFinder("k", [a, b])(a.slice(-20) + b.slice(0, 20))).toEqual([]);
+  // Two versions of a long file: what the second one changed is not joined to the first one's end.
+  const values = pieces(longFile("The first of the two letters opens with this line of words."), longFile("Another opening altogether, for the second of the two letters."));
+  const find = passageFinder("letter", values);
+  const at = values.findIndex((v, i) => i > 0 && v.length === 64 && v.startsWith("Another"));
+  expect(at).toBeGreaterThan(0);
+  const made = find(values[at - 1].slice(-20) + values[at].slice(0, 20));
+  expect(made.map((s) => s.possible)).toEqual([true]);
+  expect(summarize([{ table: "messages", id: "m", line: 4, path: ["content"], spans: made }])).toMatchObject([{ item: "letter", possible: true, lines: [4] }]);
+  expect(find("so: Another opening altogether, for the second of the two").length).toBe(1);
+});
+
+test("--passages finds a quote however often the item repeats part of it", () => {
+  const block = "[the same 20 letters";
+  const values = [...Array.from({ length: 80 }, (_, i) => `${i} before ${block}${i} after, in one of many lines`), `ab${block}, then the end of it all`];
+  const quote = `ab${block}, then the end of it`.slice(0, 41);
+  expect(passageFinder("k", values)(`so ${quote}?`)).toEqual([{ name: "k", start: 3, end: 3 + quote.length }]);
+});
+
+test("a value two items share is named for both, on its line", async () => {
+  const w = await world();
+  await w.as(w.ana).action(api.secrets.create, { name: "stripe-copy", kind: "key", payload: { value: STRIPE }, personal: true });
+  const out: string[] = [];
+  await run(["--session", "jx7ana1", "--json"], w.post, (l) => out.push(l));
+  const items = JSON.parse(out.join(""))[0].items;
+  const [one, copy] = ["stripe-live", "stripe-copy"].map((n) => items.find((i: any) => i.item === n));
+  expect(copy).toEqual({ ...one, item: "stripe-copy" });
+  expect(one.lines).toEqual([1, 2]);
+  // One inside another too.
+  expect(finderFor([{ name: "whole", value: `user:${LETTER}@host` }, { name: "part", value: LETTER }])(`at user:${LETTER}@host`).map((s) => s.name).sort()).toEqual(["part", "whole"]);
 });
 
 test("every table a session owns is searched, or left out with a reason", () => {
@@ -263,7 +316,7 @@ test("a message holding a NUL character is searched like any other", async () =>
   expect(spans).toEqual([{ start: 7, end: 7 + STRIPE.length, name: "stripe-live" }]);
 });
 
-test("overlapping finds become one, named for the widest", () => {
+test("an item's overlapping finds become one, and another item's stay beside them", () => {
   expect(mergeSpans([{ start: 5, end: 9, name: "a" }, { start: 0, end: 6, name: "b" }, { start: 9, end: 12, name: "a" }, { start: 20, end: 22, name: "a" }]))
-    .toEqual([{ start: 0, end: 9, name: "b" }, { start: 9, end: 12, name: "a" }, { start: 20, end: 22, name: "a" }]);
+    .toEqual([{ start: 0, end: 6, name: "b" }, { start: 5, end: 12, name: "a" }, { start: 20, end: 22, name: "a" }]);
 });
