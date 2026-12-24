@@ -37,6 +37,7 @@ import * as path from "node:path";
 import type { CachedSessionLink } from "./localConversationMap.js";
 import { SESSION_TRAILER_KEY, sessionTrailerValue } from "@codecast/shared/blame";
 import { CODECAST_BASE_URL, isConvexId } from "@codecast/shared/entities";
+import { callerHeaders } from "@codecast/shared/contracts/memoryCaller";
 
 type Token =
   | { kind: "word"; text: string; end: number }
@@ -435,7 +436,8 @@ export async function sessionLinkIO(config: { auth_token?: string; convex_url?: 
       try {
         const response = await fetch(`${config.convex_url.replace(".cloud", ".site")}/cli/session-links`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          // The hook runs in the session it asks about, and says so (shared/contracts/memoryCaller).
+          headers: { "Content-Type": "application/json", ...callerHeaders({ session: sessionId }) },
           body: JSON.stringify({ session_id: sessionId, api_token: config.auth_token }),
           signal: AbortSignal.timeout(3000),
         });

@@ -5,6 +5,7 @@ import * as os from "os";
 import * as path from "path";
 import { spawnSync } from "./proc.js";
 import { isRemoteDevice } from "./remote/device.js";
+import { RUN_CONVERSATION_ENV, SESSION_ID_KEYS } from "./sessionIdentity.js";
 
 // Env a daemon-launched agent must NOT inherit from whatever started it.
 //
@@ -114,6 +115,18 @@ export function scrubAgentEnv<T extends Record<string, string | undefined>>(env:
   delete env.PASEO_AGENT_ID;
   delete env.CODECAST_SERVER;
   for (const v of Object.keys(env)) if (v.startsWith("HERDR_")) delete env[v];
+  return env;
+}
+
+// The daemon belongs to no session. When the shell that started it ran inside an
+// agent (a Codex or managed session, whose ids scrubAgentEnv leaves), the daemon's
+// own calls would name that agent to the server, and a session started without
+// memory is refused its listings: its reads would fail or come back shorter. Not
+// among the markers above, which `cast doctor` reports as leaks. What the daemon
+// hands an agent it launches names that agent explicitly, never by inheritance.
+export const SESSION_NAMING_ENV_VARS: readonly string[] = [...SESSION_ID_KEYS, "CODECAST_CONVERSATION_ID", RUN_CONVERSATION_ENV];
+export function dropSessionNames<T extends Record<string, string | undefined>>(env: T): T {
+  for (const v of SESSION_NAMING_ENV_VARS) delete env[v];
   return env;
 }
 
