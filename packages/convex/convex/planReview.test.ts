@@ -750,6 +750,8 @@ describe("one rule for what a plan's page draws", () => {
     const docId = await edit(w);
     expect((await seen(w, one.plan_id)).doc_content).toBe(text("one"));
     expect((await w.asAda.query(api.docs.webGet, { id: String(docId) })).content).toBe(text("one"));
+    // The docs page reads its detail through taskMining.webGetDocDetail: the same document, the same rule.
+    expect((await w.asAda.query(api.taskMining.webGetDocDetail, { id: String(docId) }))?.content).toBe(text("one"));
     await w.writeNotes(w.asAda, one.plan_id, [w.note(one.plan_id, 1, "n1", "split this")]);
     await w.answer(w.asAda, one.id, "changes");
     expect((await seen(w, one.plan_id)).doc_content).toBe(text("one"));
@@ -766,6 +768,8 @@ describe("one rule for what a plan's page draws", () => {
     const approved = await seen(w, one.plan_id);
     expect(approved.doc_content).toBe("# Rollout\n\nEdited by hand.");
     expect(approved.doc_round_hash).toBeUndefined();
+    const docRow = (await w.t.run(async (ctx) => ctx.db.query("docs").collect()))[0];
+    expect((await w.asAda.query(api.taskMining.webGetDocDetail, { id: String(docRow._id) }))?.content).toBe("# Rollout\n\nEdited by hand.");
     const two = await w.ask(text("two"));
     await w.t.run(async (ctx) => ctx.db.patch(two.id, { status: "withdrawn" } as any));
     expect((await seen(w, one.plan_id)).doc_round_hash).toBeUndefined();
