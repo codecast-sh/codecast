@@ -54,13 +54,14 @@ try {
   await render();
   assert.equal(trigger().dataset.shepherdWakes, "paused");
   assert.equal(trigger().textContent, "Paused");
+  assert.equal(trigger().getAttribute("aria-label"), null);
   assert.equal(container.querySelector('a[href="/conversation/conv_1"]')?.textContent, "Linked session");
   await render(true);
   assert.equal(trigger().dataset.shepherdWakes, "work");
-  assert.equal(trigger().textContent, "What needs work");
+  assert.equal(trigger().textContent, "Wakes on what needs work");
   await render(true, "everything");
   assert.equal(trigger().dataset.shepherdWakes, "everything");
-  assert.equal(trigger().textContent, "Everything");
+  assert.equal(trigger().textContent, "Wakes on everything");
   await render(false, "everything");
   assert.equal(trigger().dataset.shepherdWakes, "paused");
 
@@ -73,6 +74,47 @@ try {
   await render(false);
   await choose("What needs work");
   assert.deepEqual(changes.at(-1), ["conv_1", true, "work"]);
+  // The keyboard: opening puts focus on the checked item, the arrows, Home and End move among the items, Escape and a choice give focus back to the button.
+  const key = (el: Element, k: string) => act(async () => { el.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true })); });
+  const items = () => Array.from(container.querySelectorAll<HTMLElement>('[role="menuitemradio"]'));
+  const active = () => items().findIndex((el) => el === document.activeElement);
+  await render(true, "everything");
+  await act(async () => { trigger().focus(); trigger().click(); });
+  assert.deepEqual(items().map((el) => el.textContent), ["Paused", "What needs work", "Everything"]);
+  assert.equal(active(), 2, "focus starts on the checked item");
+  await key(document.activeElement!, "ArrowDown");
+  assert.equal(active(), 0, "down wraps to the first");
+  await key(document.activeElement!, "ArrowUp");
+  assert.equal(active(), 2, "up wraps to the last");
+  await key(document.activeElement!, "ArrowUp");
+  assert.equal(active(), 1);
+  await key(document.activeElement!, "End");
+  assert.equal(active(), 2);
+  await key(document.activeElement!, "Home");
+  assert.equal(active(), 0);
+  await key(document.activeElement!, "Escape");
+  assert.equal(container.querySelector('[role="menu"]'), null);
+  assert.equal(document.activeElement, trigger(), "Escape gives focus back to the button");
+  await key(trigger(), "ArrowDown");
+  assert.equal(trigger().getAttribute("aria-expanded"), "true", "the arrow opens it from the button");
+  assert.equal(active(), 2);
+  const before = changes.length;
+  await act(async () => { items()[1].click(); });
+  assert.equal(container.querySelector('[role="menu"]'), null);
+  assert.equal(document.activeElement, trigger(), "a choice gives focus back to the button");
+  assert.deepEqual(changes.slice(before), [["conv_1", true, "work"]]);
+  // A click anywhere else takes focus away without a document listener (Safari never focuses a clicked button): that closes it.
+  await act(async () => { trigger().click(); });
+  assert.equal(trigger().getAttribute("aria-expanded"), "true");
+  await act(async () => { (document.activeElement as HTMLElement).blur(); });
+  assert.equal(container.querySelector('[role="menu"]'), null, "focus leaving closes it");
+  // A press on the button or the list must not move focus (the leaving above would close it before the click lands).
+  await act(async () => { trigger().click(); });
+  const down = (el: Element) => el.dispatchEvent(new dom.window.MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+  assert.equal(down(items()[0]), false, "a press on the list is not let move focus");
+  assert.equal(down(trigger()), false, "a press on the button is not let move focus");
+  await act(async () => { trigger().click(); });
+  assert.equal(container.querySelector('[role="menu"]'), null, "the button closes it again");
   console.log("PR shepherd default, explicit toggle and session link verified");
 } finally {
   await act(() => root.unmount());
