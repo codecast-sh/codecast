@@ -113,6 +113,8 @@ export async function wakeOwnerAgain(ctx: Ctx, task: Doc<"agent_tasks">): Promis
   if (!owner?.shepherd_enabled || owner.state !== "open") return;
   const reasons = (owner.shepherd_pending_reasons ?? []).filter((r) => isCurrentWakeReason(owner, r));
   if (reasons.length === 0) return;
-  const mark = await startChain(ctx, owner, reasons[0], Date.now());
-  if (mark !== undefined) await ctx.db.patch(owner._id, { shepherd_wake_chain_until: mark });
+  // Its first chain fired while the trigger was paused and found nothing to run on: the mark only looks live, so a new one starts.
+  const mark = newChainMark(Date.now());
+  await ctx.scheduler?.runAfter(BATCH_FIRST_WAIT_MS, internal.prShepherd.wake, { pr_id: owner._id, reason: reasons[0], attempt: 1, chain: mark });
+  await ctx.db.patch(owner._id, { shepherd_wake_chain_until: mark });
 }
