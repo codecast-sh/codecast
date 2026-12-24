@@ -1109,7 +1109,7 @@ export const addMessage = mutation({
     refuseHostedTranscriptWrite(conversation);
     // A message newer than the expiry ends the hiding, an older one is stored hidden, none once the delete began.
     conversation = await reviveForWrite(ctx, conversation, args.timestamp || Date.now());
-    args = (await keepMarks(ctx, args.conversation_id, [args]))[0];
+    args = (await keepMarks(ctx, conversation, [args]))[0];
     const msgTimestamp = args.timestamp || Date.now();
 
     const safeContent = args.content ? redactSecrets(args.content) : args.content;
@@ -1763,7 +1763,7 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
     };
   }
 
-  args = { ...args, messages: await keepMarks(ctx, args.conversation_id, args.messages) };
+  args = { ...args, messages: await keepMarks(ctx, conversation, args.messages) };
   const ids: Id<"messages">[] = [];
   let insertedCount = 0;
   // The newest turn opener in this batch (conversations.last_turn_origin/by).

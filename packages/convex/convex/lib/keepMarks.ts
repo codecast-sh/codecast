@@ -6,16 +6,21 @@
 // the writer reads them: neither the message nor anything derived from it
 // (previews, loop state, file changes) gets them again, and words added after
 // them are stored.
-import type { Id } from "../_generated/dataModel";
+import { isHostedAgentType } from "@codecast/shared/contracts";
+import type { Doc } from "../_generated/dataModel";
 import { redactSecrets } from "../redact";
 import { sha256Hex } from "./hash";
 import { markSpans, textsOf, withTexts, type Span, type TextPath } from "./storedText";
 
-/** What a mark replaced. `key` names the text within its row. */
-export type Replaced = { key: string; digest: string; length: number; spans: Span[] };
+/** What a mark replaced. `key` names the text within its row, `start` is how the text began (startsOf). */
+export type Replaced = { key: string; start: string; digest: string; length: number; spans: Span[] };
 
 // Keyed, like the Vault's value digests: a message can be nothing but a short value, which a bare hash would let a reader of the table guess.
 const digestOf = (text: string) => sha256Hex(`codecast-stored-redaction-v1:${process.env.CONNECTION_SECRETS_KEY ?? ""}:${text}`);
+
+const START = 64;
+/** What a text that begins with a marked one is found by: its first characters, few when the marked one was short. The first is the text's own. */
+const startsOf = (text: string) => Promise.all((text.length < START ? [4] : [START, 4]).map(async (n) => `${n}:${await digestOf(text.slice(0, n))}`));
 
 /** A call or a result is the same one by its id, wherever it stands in the list by then. */
 function keyOf(row: any, path: TextPath): Promise<string> {
@@ -25,7 +30,7 @@ function keyOf(row: any, path: TextPath): Promise<string> {
 }
 
 export async function replacedBy(row: any, path: TextPath, text: string, spans: Span[]): Promise<Replaced> {
-  return { key: await keyOf(row, path), digest: await digestOf(text), length: text.length, spans };
+  return { key: await keyOf(row, path), start: (await startsOf(text))[0], digest: await digestOf(text), length: text.length, spans };
 }
 
 /** `text` with the mark laid over its beginning, or null when that is not what the mark replaced. */
@@ -36,7 +41,10 @@ async function lay(text: string, was: Replaced): Promise<string | null> {
   return marked === null ? null : marked + text.slice(was.length);
 }
 
-export async function keepMarks<M extends { message_uuid?: string }>(ctx: any, conversationId: Id<"conversations">, messages: M[]): Promise<M[]> {
+export async function keepMarks<M extends { message_uuid?: string }>(ctx: any, conversation: Doc<"conversations">, messages: M[]): Promise<M[]> {
+  const conversationId = conversation._id;
+  // A hosted turn writes each message under one id: a new one there is new, and its calls run with the arguments it came with.
+  const hosted = isHostedAgentType(conversation.agent_type);
   const inSession = (index: string, and = (q: any) => q) =>
     ctx.db.query("stored_redactions").withIndex(index, (q: any) => and(q.eq("conversation_id", conversationId)));
   if (!(await inSession("by_conversation").first())) return messages;
@@ -48,7 +56,7 @@ export async function keepMarks<M extends { message_uuid?: string }>(ctx: any, c
     const marks: Replaced[] = stored
       ? (await ctx.db.query("stored_redactions").withIndex("by_row", (q: any) => q.eq("row_id", stored._id)).collect()).flatMap((m: any) => m.was ?? [])
       : [];
-    if (stored && !marks.length) return msg;
+    if (stored ? !marks.length : hosted) return msg;
     const kept = new Map<string, string>();
     if (stored) for (const t of textsOf("messages", stored)) kept.set(await keyOf(stored, t.path), t.text);
 
@@ -57,12 +65,12 @@ export async function keepMarks<M extends { message_uuid?: string }>(ctx: any, c
       let text = path[0] === "files" ? raw : redactSecrets(raw); // as the writer stores it, so as the mark read it
       let laid = false;
       if (!stored) {
-        // The same words under a new id: the whole text, through every mark it had.
+        // The same words under a new id, more after them or not, through every mark they had.
         for (let i = 0; i < 20; i++) {
-          const digest = await digestOf(text);
-          const mark = await inSession("by_conversation_was", (q) => q.eq("was.digest", digest)).first();
-          const next = mark && (await lay(text, mark.was));
-          if (!next) break;
+          const marked = (await Promise.all((await startsOf(text)).map((start) => inSession("by_conversation_start", (q) => q.eq("was.start", start)).collect()))).flat();
+          let next: string | null = null;
+          for (const m of marked.sort((a, b) => b.was.length - a.was.length)) if ((next = await lay(text, m.was)) !== null) break;
+          if (next === null) break;
           text = next;
           laid = true;
         }

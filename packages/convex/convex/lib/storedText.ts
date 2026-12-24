@@ -5,13 +5,15 @@
 
 export type TextPath = (string | number)[];
 type Link = { index: string; field?: string };
-type Spec = Link & { also?: readonly Link[]; report?: true; fields: Record<string, readonly string[] | true> | true };
+type Spec = Link & { also?: readonly Link[]; report?: true; private?: string; fields: Record<string, readonly string[] | true> | true };
 
 /**
  * Each table's text fields: `true` for every string inside, or the only keys
  * whose strings count. Rows are found by conversation_id unless `field` names
  * another, and through each link in `also`. `report`: the row is somebody's own object (a decision card, a
  * comment, a commit), so a value in it is reported and left for its owner.
+ * `private`: the field naming the one person a row is for, who alone reads or
+ * marks it, whoever the session belongs to.
  */
 export const STORED_TEXT = {
   messages: { index: "by_conversation_timestamp", fields: { content: true, thinking: true, tool_calls: ["input"], tool_results: ["content"], files: ["name", "caption"] } },
@@ -30,14 +32,14 @@ export const STORED_TEXT = {
       blockers: true, next_action: true, themes: true, corrections: true, decisions: true,
     },
   },
-  session_recaps: { index: "by_conversation_user_start", fields: { bullets: ["text"] } },
+  session_recaps: { index: "by_conversation_user_start", private: "user_id", fields: { bullets: ["text"] } },
   session_goals: { index: "by_conversation", fields: { objective: true, reason: true, next_step: true } },
-  side_answers: { index: "by_conversation_user", fields: { question: true, answer: true, error_message: true, citations: true } },
+  side_answers: { index: "by_conversation_user", private: "user_id", fields: { question: true, answer: true, error_message: true, citations: true } },
   thread_state_events: { index: "by_conversation_at", fields: { text: true } },
-  composer_suggestions: { index: "by_conversation_id", fields: { suggestions: true } },
-  suggestion_outcomes: { index: "by_conversation_id", fields: { suggestion: true, shown: true } },
-  priority_unfiled: { index: "by_conversation", fields: { title: true, gist: true } },
-  priority_notes: { index: "by_source_conversation", field: "source_conversation_id", fields: { text: true, source_line: true } },
+  composer_suggestions: { index: "by_conversation_id", private: "user_id", fields: { suggestions: true } },
+  suggestion_outcomes: { index: "by_conversation_id", private: "user_id", fields: { suggestion: true, shown: true } },
+  priority_unfiled: { index: "by_conversation", private: "user_id", fields: { title: true, gist: true } },
+  priority_notes: { index: "by_source_conversation", field: "source_conversation_id", private: "owner", fields: { text: true, source_line: true } },
   managed_sessions: { index: "by_conversation_id", fields: { open_tasks: ["description", "command"] } },
   conversation_events: { index: "by_conversation_ts", fields: { changes: true, cause: true } },
   session_migrations: { index: "by_conversation", fields: { title: true, error: true } },
@@ -60,13 +62,13 @@ export const STORED_TEXT = {
   guest_suggestions: { index: "by_conversation_status", report: true, fields: true },
   commits: { index: "by_conversation_id", report: true, fields: true },
   external_events: { index: "by_conversation_created", report: true, fields: true },
-  session_browser_tabs: { index: "by_conversation", report: true, fields: true },
+  session_browser_tabs: { index: "by_conversation", private: "user_id", report: true, fields: true },
   authority_events: { index: "by_conversation_created", report: true, fields: true },
-  ship_runs: { index: "by_conversation", report: true, fields: true },
+  ship_runs: { index: "by_conversation", private: "user_id", report: true, fields: true },
   assistant_turns: { index: "by_conversation_status", report: true, fields: true },
   // Each agent's result and last tool line, the gate's question, why a run failed.
   workflow_runs: {
-    index: "by_spawner", field: "spawner_conversation_id", report: true, fields: true,
+    index: "by_spawner", field: "spawner_conversation_id", private: "user_id", report: true, fields: true,
     also: [{ index: "by_primary_status", field: "primary_conversation_id" }, { index: "by_subject_status", field: "subject_conversation_id" }],
   },
   // A hosted turn replays its calls with these exact arguments; no client reads them.
@@ -83,6 +85,11 @@ export const reportOnly = (table: StoredTable) => !!specOf(table).report;
 /** Every way a row of `table` is tied to a session: an index and the field it starts with. */
 export const linksOf = (table: StoredTable): Required<Link>[] =>
   [specOf(table), ...(specOf(table).also ?? [])].map(({ index, field }) => ({ index, field: field ?? "conversation_id" }));
+/** Whether `userId`, whose session it is, may read this row of it. */
+export const mayRead = (table: StoredTable, row: any, userId: string) => {
+  const person = specOf(table).private;
+  return !person || row[person] === userId;
+};
 /** The field that names the session on a row of `table`. */
 export const sessionField = (table: StoredTable) => (table === "conversations" ? "_id" : (specOf(table).field ?? "conversation_id"));
 
@@ -124,6 +131,27 @@ export const NO_STORED_TEXT: Record<string, string> = {
   chat_session_rooms: "ids",
   change_approvals: "a repository, commit ids and file paths",
   artifacts: "a published page is its owner's own object, replaced by publishing it again",
+};
+
+/** Every other table that names a session or a message, by why no scan of a session reads it. */
+export const NOT_THE_SESSIONS: Record<string, string[]> = {
+  "somebody's own words or a team record, which can repeat a session's: clean it where it is written, no scan looks there": [
+    "tasks", "task_comments", "task_history", "plans", "docs", "decisions", "patterns", "agent_tasks", "priorities", "projects", "project_updates",
+    "project_update_comments", "project_memory", "initiative_updates", "expectation_proposals", "org_roles", "org_proposals", "anchors",
+    "pull_requests", "chat_messages", "call_chat_messages", "transcripts", "line_chats", "page_state", "bookmarks",
+  ],
+  "a person's own texts with codecast's phone line, kept by person like their phone's history: the copy queued into a session is in its messages": ["channel_messages"],
+  "written by codecast about many sessions at once, and may repeat a line of one": ["digests", "day_timelines", "change_stories", "team_activity_events", "notifications", "event_groups"],
+  "commits and deploys, with the sessions behind them": ["ship_passes", "landed_changes", "deploys"],
+  "a person's own screen state, unsent drafts included": ["client_state"],
+  "message ids and a note its sender wrote: it shows the messages themselves": ["message_shares"],
+  "the Vault's own records: ids, names and times": ["secrets", "secret_events", "secret_approvals", "secret_access_asks", "stored_redactions"],
+  "a saved approval's pattern, which the daemon matches as written": ["permission_rules"],
+  "a tool call's name, size and error": ["mcp_calls", "app_calls"],
+  "ids, states and times": [
+    "users", "devices", "machine_resources", "checkouts", "cast_machines", "migration_batches", "move_rehearsals", "recovery_passes", "user_presence", "inbox_hides",
+    "bucket_assignments", "session_reads", "session_views", "thread_reads", "view_states", "call_stage_pins", "meeting_bots", "wallet_ledger", "deleted_sessions",
+  ],
 };
 
 /**
@@ -206,9 +234,9 @@ export const TEXT_FIELDS_LEFT: Partial<Record<StoredTable, Record<string, string
   },
 };
 
-/** A row that still has work to do with its text as written: a message on its way to an agent, a permission question the daemon matches by its arguments. */
+/** A row that still has work to do with its text as written: a message not settled yet (a failed or undeliverable one is sent again, pendingMessages.ts), a permission question the daemon matches by its arguments. */
 export const inUse = (table: StoredTable, row: any): boolean =>
-  (table === "pending_messages" && ["pending", "held", "injected"].includes(row.status)) || (table === "pending_permissions" && row.status === "pending");
+  (table === "pending_messages" && !["delivered", "cancelled"].includes(row.status)) || (table === "pending_permissions" && row.status === "pending");
 
 function walk(node: unknown, keys: readonly string[] | true, path: TextPath, out: { path: TextPath; text: string }[]): void {
   if (typeof node === "string") {

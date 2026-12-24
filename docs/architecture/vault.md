@@ -778,6 +778,10 @@ use it.
   caller's own sessions: a dry run first, then the marker over each value in
   the message and in the session's rows that copy its text
   (`storedRedaction.ts`), with a `stored_redactions` row for each.
+  A dry run can call only reads; the one line it can leave is this log's own
+  `redaction_sync` when a value first reaches the account. Another person's own
+  rows in the session (a recap, a side answer) are neither read nor marked, and
+  a message that may still be sent is reported and left.
   `lib/storedText.ts` names every table: a decision card, comment, commit,
   workflow run or outside event is reported and not changed, and pages, docs,
   tasks, plans, triggers, recorded decisions, chat, notifications and the

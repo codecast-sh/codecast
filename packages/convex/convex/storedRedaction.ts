@@ -16,7 +16,7 @@ import { isNonEmptyMessage } from "./lib/conversationBasics";
 import { sha256Hex } from "./lib/hash";
 import { replacedBy } from "./lib/keepMarks";
 import { READ_STEP_BYTES, scanCursorValidator } from "./lib/conversationRead";
-import { COPY_TABLES, STORED_TABLES, inUse, linksOf, markSpans, reportOnly, sessionField, textsOf, withTexts, type StoredTable, type TextPath } from "./lib/storedText";
+import { COPY_TABLES, STORED_TABLES, inUse, linksOf, markSpans, mayRead, reportOnly, sessionField, textsOf, withTexts, type StoredTable, type TextPath } from "./lib/storedText";
 import { mirroredContent } from "./searchMirror";
 import { navPromptPatch } from "./userMessagesFilter";
 
@@ -35,17 +35,20 @@ async function ownSession(ctx: any, apiToken: string, ref: string) {
 }
 
 /**
- * A message's texts that may be marked. A hosted assistant's call that waits
- * for a person's approval, or that the turn after it is about to run, runs
- * with the arguments on its message, and so do the calls beside it: they are
- * left as written, for a scan once they have run.
+ * A message's texts that may be marked. A hosted assistant's call runs with
+ * the arguments on its message, so those are left as written, for a later
+ * scan, while it waits for a person's approval or the turn after it is about
+ * to run it (the calls beside it too), and while the turn that wrote it is
+ * still going, since it can still come to an approval.
  */
 async function messageTexts(ctx: any, conversation: Doc<"conversations">): Promise<(row: any) => { path: TextPath; text: string }[]> {
   const parked = new Set<string>();
+  let live = Infinity;
   if (isHostedAgentType(conversation.agent_type)) {
     for (const status of ["waiting", "queued", "running"]) {
       const turns = await ctx.db.query("assistant_turns").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conversation._id).eq("status", status)).collect();
       for (const turn of turns) {
+        live = Math.min(live, turn._creationTime);
         const call = (turn.continues ? await ctx.db.get(turn.continues) : null)?.pending_call;
         for (const c of [turn.pending_call, call]) if (c) parked.add(c.tool_call_id);
       }
@@ -53,7 +56,7 @@ async function messageTexts(ctx: any, conversation: Doc<"conversations">): Promi
   }
   return (row) => {
     const texts = textsOf("messages", row);
-    return parked.size && row.tool_calls?.some((c: { id: string }) => parked.has(c.id)) ? texts.filter((t) => t.path[0] !== "tool_calls") : texts;
+    return row._creationTime >= live || row.tool_calls?.some((c: { id: string }) => parked.has(c.id)) ? texts.filter((t) => t.path[0] !== "tool_calls") : texts;
   };
 }
 
@@ -77,7 +80,7 @@ export const messagePage = query({
   },
 });
 
-/** One page of the rows of `table` that hold the session's text (lib/storedText.ts), found through its `link`th tie to the session. */
+/** One page of the rows of `table` that hold the session's text (lib/storedText.ts), found through its `link`th tie to the session. `busy`: still at work, so not to be marked. `others`: rows left unread because they are another person's. */
 export const copyPage = query({
   args: { api_token: v.string(), session: v.string(), table: v.union(...COPY_TABLES.map((t) => v.literal(t))), link: v.optional(v.number()), cursor: v.optional(v.string()) },
   handler: async (ctx, args) => {
@@ -91,11 +94,11 @@ export const copyPage = query({
       : await (ctx.db.query(table) as any)
           .withIndex(link.index, (q: any) => q.eq(link.field, own.conversation._id))
           .paginate({ cursor: args.cursor ?? null, numItems: 200, maximumBytesRead: READ_STEP_BYTES });
-    const rows = page.page
-      .filter((row: any) => !inUse(table, row))
-      .map((row: any) => ({ id: row._id as string, texts: textsOf(table, row) }))
+    const mine = page.page.filter((row: any) => mayRead(table, row, own.userId));
+    const rows = mine
+      .map((row: any) => ({ id: row._id as string, ...(inUse(table, row) ? { busy: true } : {}), texts: textsOf(table, row) }))
       .filter((row: any) => row.texts.length);
-    return { rows, cursor: page.isDone ? undefined : (page.continueCursor as string) };
+    return { rows, others: page.page.length - mine.length, cursor: page.isDone ? undefined : (page.continueCursor as string) };
   },
 });
 
@@ -134,7 +137,7 @@ export const mark = mutation({
       const table = edits[0].table as StoredTable;
       const id = ctx.db.normalizeId(table, edits[0].id);
       const row: any = id && (await ctx.db.get(id));
-      if (!row || reportOnly(table) || row[sessionField(table)] !== conversation._id || inUse(table, row)) {
+      if (!row || reportOnly(table) || row[sessionField(table)] !== conversation._id || !mayRead(table, row, userId) || inUse(table, row)) {
         stale += edits.length;
         continue;
       }

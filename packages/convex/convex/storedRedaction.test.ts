@@ -4,9 +4,9 @@ import { expect, test } from "bun:test";
 import schema from "./schema";
 import { internal } from "./_generated/api";
 import { conversationRowPlan } from "./lib/deletionPlans";
-import { NO_STORED_TEXT, STORED_TABLES, STORED_TEXT, TEXT_FIELDS_LEFT, linksOf } from "./lib/storedText";
+import { NOT_THE_SESSIONS, NO_STORED_TEXT, STORED_TABLES, STORED_TEXT, TEXT_FIELDS_LEFT, linksOf } from "./lib/storedText";
 import { ANA_TOKEN, BEN_TOKEN, STRIPE, api, seed, useVaultTestEnv } from "./secrets.testkit";
-import { finderFor, markSession, mergeSpans, passageFinder, scanSession, summarize, type Post } from "../scripts/vault-scrub";
+import { finderFor, markSession, mergeSpans, passageFinder, run, scanSession, summarize, type Post } from "../scripts/vault-scrub";
 
 useVaultTestEnv();
 
@@ -151,6 +151,82 @@ test("every table a session owns is searched, or left out with a reason", () => 
     if (fields !== true) expect(Object.keys(fields).filter((f) => !known.includes(f))).toEqual([]);
     if (t !== "conversations") for (const { index, field } of linksOf(t)) expect(tables[t].indexes.find((i: any) => i.indexDescriptor === index)?.fields[0]).toBe(field);
   }
+});
+
+test("every other table that names a session or a message says why it is not searched", () => {
+  const names = (v: any, key = ""): boolean => {
+    if (!v) return false;
+    if (v.kind === "id") return ["conversations", "messages"].includes(v.tableName);
+    if (v.kind === "object") return Object.entries<any>(v.fields).some(([k, f]) => names(f, k));
+    if (v.kind === "union") return v.members.some((m: any) => names(m, key));
+    if (v.kind === "array" || v.kind === "record") return names(v.element ?? v.value, key);
+    return v.kind === "string" && /conversation_id$/.test(key);
+  };
+  const others = Object.entries<any>((schema as any).tables).filter(([t, table]) => !(t in STORED_TEXT) && !(t in NO_STORED_TEXT) && names(table.validator)).map(([t]) => t);
+  expect(Object.values(NOT_THE_SESSIONS).flat().sort()).toEqual(others.sort());
+  for (const t of STORED_TABLES) {
+    const person = (STORED_TEXT[t] as { private?: string }).private;
+    if (person) expect(Object.keys((schema as any).tables[t].validator.fields)).toContain(person);
+  }
+});
+
+test("a dry run calls only reads, and changes nothing but the Vault's own log of a value's first copy", async () => {
+  const w = await world();
+  await w.as(w.ana).action(api.secrets.create, { name: "never-sent", kind: "key", payload: { value: "zq-81-never-sent-before" }, personal: true });
+  const everything = async () => {
+    const out: Record<string, unknown> = {};
+    for (const t of Object.keys((schema as any).tables)) out[t] = await w.all(t);
+    return out;
+  };
+  const called = new Set<string>();
+  const post: Post = (route, body) => (called.add(route), w.post(route, body));
+  const lines: string[] = [];
+  const { secret_events: events, ...before } = await everything() as any;
+  expect(await run(["--session", "jx7ana1"], post, (l) => lines.push(l))).toBe(true);
+  expect(await run(["--session", "jx7ana1", "--json"], post, (l) => lines.push(l))).toBe(true);
+  const { secret_events: after, ...rest } = await everything() as any;
+  expect(rest).toEqual(before);
+  expect(after.slice(0, events.length)).toEqual(events);
+  expect(after.slice(events.length).map((e: any) => e.kind)).toEqual(["redaction_sync"]);
+  expect([...called].sort()).toEqual(["/cli/vault/redaction-values", "/cli/vault/stored/copyPage", "/cli/vault/stored/messagePage"]);
+  expect(lines.join("\n")).toContain("Nothing was changed");
+  expect(lines.join("\n")).not.toContain(STRIPE);
+  // Only the flag marks.
+  await run(["--session", "jx7ana1", "--apply"], post, () => {});
+  expect(called.has("/cli/vault/stored/mark")).toBe(true);
+  expect((await w.row(w.first)).content).toBe(`early ${MARK}`);
+});
+
+test("another person's own rows in a session are neither read nor marked", async () => {
+  const w = await world();
+  const ids = await w.t.run(async (ctx: any) => {
+    const side = (user_id: any) => ctx.db.insert("side_answers", { conversation_id: w.conv, user_id, client_id: "c", question: `is it ${LETTER}`, status: "answered", created_at: 1 });
+    return { mine: await side(w.ana), bens: await side(w.ben) };
+  });
+  const report = await scanSession(w.post, w.find, "jx7ana1");
+  expect(report.others).toBe(1);
+  const side = report.found.filter((f) => f.table === "side_answers");
+  expect(side.map((f) => f.id)).toEqual([ids.mine]);
+  expect(await markSession(w.post, { ...report, found: [{ ...side[0], id: ids.bens }] })).toEqual({ changed: 0, stale: 1 });
+  expect((await w.row(ids.bens)).question).toBe(`is it ${LETTER}`);
+});
+
+test("a message that may still be sent is reported and left as written", async () => {
+  const w = await world();
+  await w.t.run(async (ctx: any) => {
+    for (const status of ["failed", "undeliverable", "held", "injected", "cancelled"]) await ctx.db.insert("pending_messages", { conversation_id: w.conv, from_user_id: w.ana, content: `${status} ${LETTER}`, status, created_at: 1, retry_count: 0 });
+  });
+  const report = await scanSession(w.post, w.find, "jx7ana1");
+  expect(report.elsewhere.filter((f) => f.table === "pending_messages").length).toBe(5);
+  await markSession(w.post, report);
+  expect((await markSession(w.post, { ...report, found: report.elsewhere })).changed).toBe(0);
+  const now = (await w.all("pending_messages")).map((p: any) => p.content).filter((c: string) => c.includes(LETTER)).map((c: string) => c.split(" ")[0]);
+  expect(now.sort()).toEqual(["failed", "held", "injected", "undeliverable"]);
+});
+
+test("a value of few characters is found, and a file's separators are not", () => {
+  const find = finderFor([{ name: "k", value: "abcabcabcabcabcabcabcabc" }, { name: "f", value: "-".repeat(64) }, { name: "f", value: "the whole file, as it is" }, { name: "odd", value: "-=-=-=-=-=-=-=-=" }]);
+  expect(find(`x abcabcabcabcabcabcabcabc ${"-".repeat(64)} -=-=-=-=-=-=-=-=`).map((s) => s.name)).toEqual(["k", "odd"]);
 });
 
 test("every field of a searched table that can hold text is searched, or left out with a reason", () => {
@@ -300,6 +376,21 @@ test("a mark in a hosted session leaves its other turns their raw arguments and 
   await write("h-1", marked);
   expect(await w.all("message_thinking")).toEqual([]);
 
+  // A new call with the same arguments as a marked one runs with them.
+  const same = JSON.stringify({ text: LETTER });
+  await write("h-4", { tool_calls: [{ id: "a", name: "send", input: same }] });
+  await markSession(w.post, await scanSession(w.post, w.find, "jx7ana1"));
+  await write("h-5", { tool_calls: [{ id: "b", name: "send", input: same }] });
+  const inputOf = async (uuid: string) => (await w.all("messages")).find((m: any) => m.message_uuid === uuid).tool_calls[0].input;
+  expect(await inputOf("h-4")).not.toContain(LETTER);
+  expect(await inputOf("h-5")).toBe(same);
+  // One written by a turn still going is left until the turn ends.
+  const turn = await w.t.run((ctx: any) => ctx.db.insert("assistant_turns", { conversation_id: w.conv, user_id: w.ana, status: "running", cost_reserved_usd: 0 }));
+  await write("h-6", { tool_calls: [{ id: "d", name: "send", input: same }] });
+  await markSession(w.post, await scanSession(w.post, w.find, "jx7ana1"));
+  expect(await inputOf("h-6")).toBe(same);
+  await w.t.run((ctx: any) => ctx.db.delete(turn));
+
   const input = JSON.stringify({ command: `echo ${STRIPE}` });
   await write("h-2", { thinking: `use ${STRIPE}`, thinking_signature: "sig-2", tool_calls: [{ id: "c", name: "Bash", input }] });
   await write("h-3", { content: "ok", thinking: "plain", thinking_signature: "sig-3" });
@@ -348,6 +439,16 @@ test("a marked user message sent again under another id is dropped as the repeat
   await send("u-2");
   const said = async () => (await w.all("messages")).filter((m: any) => m.message_uuid?.startsWith("u-")).map((m: any) => m.content);
   expect(await said()).toEqual(["use [redacted:known:letter]"]);
+  // An answer sent again under a new id with more after it: a short one, and one past the length its start is looked up by.
+  const long = "word ".repeat(20);
+  for (const [id, lead] of [["u-4", ""], ["u-5", long]]) {
+    const answer = (message_uuid: string, more = "") => w.t.mutation(api.messages.addMessages, { api_token: ANA_TOKEN, conversation_id: w.conv, messages: [{ role: "assistant", message_uuid, timestamp: now, content: `${lead}use ${LETTER}${more}` }] });
+    await answer(id);
+    await markSession(w.post, await scanSession(w.post, w.find, "jx7ana1"));
+    await answer(`${id}-again`, " and more");
+    expect((await said()).at(-1)).toBe(`${lead}use [redacted:known:letter] and more`);
+    await w.t.run(async (ctx: any) => { for (const m of await ctx.db.query("messages").collect()) if (m.message_uuid?.startsWith(id)) await ctx.db.delete(m._id); });
+  }
   // Too late to be a repeat, so it is stored, marked.
   await send("u-3", now + 600_000);
   expect(await said()).toEqual(["use [redacted:known:letter]", "use [redacted:known:letter]"]);
@@ -364,7 +465,7 @@ test("a workflow run is reported once, whichever way it is tied to the session",
   await run({ primary_conversation_id: w.conv, gate_prompt: `use ${STRIPE}?` });
   await run({ subject_conversation_id: w.conv, fail_reason: `no ${STRIPE}` });
   const report = await scanSession(w.post, w.find, "jx7ana1");
-  expect(report.elsewhere.map((f) => [f.table, f.path[0]]).sort()).toEqual([["workflow_runs", "fail_reason"], ["workflow_runs", "gate_prompt"], ["workflow_runs", "node_statuses"]]);
+  expect(report.elsewhere.filter((f) => f.table === "workflow_runs").map((f) => [f.table, f.path[0]]).sort()).toEqual([["workflow_runs", "fail_reason"], ["workflow_runs", "gate_prompt"], ["workflow_runs", "node_statuses"]]);
 });
 
 test("a value in the copies the session keeps is marked, and one in a decision card is reported and left", async () => {
@@ -378,16 +479,16 @@ test("a value in the copies the session keeps is marked, and one in a decision c
     await ctx.db.patch(w.conv, { activity: { text: `searching for ${STRIPE}`, tool: "Grep", at: 1 } });
   });
   const report = await scanSession(w.post, w.find, "jx7ana1");
-  expect(report.elsewhere.map((f) => f.table)).toEqual(["session_decisions"]);
+  expect(report.elsewhere.map((f) => f.table)).toEqual(["pending_messages", "session_decisions"]);
   expect((await markSession(w.post, report)).stale).toBe(0);
   expect((await w.all("user_sends"))[0].text).toBe(`sent ${MARK}`);
   expect((await w.all("thread_state_events"))[0].text).toBe(`at ${MARK}`);
   expect((await w.all("conversation_git_diffs"))[0].git_diff).toBe(`+${MARK}`);
   expect((await w.row(w.conv)).activity).toEqual({ text: `searching for ${MARK}`, tool: "Grep", at: 1 });
   // The server refuses it too.
-  expect(await markSession(w.post, { ...report, found: report.elsewhere })).toEqual({ changed: 0, stale: 1 });
+  expect(await markSession(w.post, { ...report, found: report.elsewhere })).toEqual({ changed: 0, stale: 2 });
   const after = await scanSession(w.post, w.find, "jx7ana1");
-  expect([after.found.length, after.elsewhere.length]).toEqual([0, 1]);
+  expect([after.found.length, after.elsewhere.length]).toEqual([0, 2]);
 });
 
 test("a message holding a NUL character is searched and marked like any other", async () => {

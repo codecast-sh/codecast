@@ -110,10 +110,10 @@ export const secretValueTables = {
     count: v.number(),
     at: v.number(),
     // On a message: what the mark replaced, by keyed digest, to know it when it is sent again (lib/keepMarks.ts).
-    was: v.optional(v.object({ key: v.string(), digest: v.string(), length: v.number(), spans: v.array(v.object({ start: v.number(), end: v.number(), name: v.string() })) })),
+    was: v.optional(v.object({ key: v.string(), start: v.string(), digest: v.string(), length: v.number(), spans: v.array(v.object({ start: v.number(), end: v.number(), name: v.string() })) })),
   })
     .index("by_user_at", ["user_id", "at"])
-    .index("by_conversation_was", ["conversation_id", "was.digest"])
+    .index("by_conversation_start", ["conversation_id", "was.start"])
     .index("by_row", ["row_id"])
     .index("by_conversation", ["conversation_id"]),
 };
