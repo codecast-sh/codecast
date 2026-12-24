@@ -7,7 +7,7 @@ import { hasDecodedSrc, markSrcDecoded } from "../../../hooks/useStorageImageUrl
 import { useCoarseNow } from "../../../hooks/useCoarseNow";
 import { ShortcutTooltip } from "../../KeyboardShortcutsHelp";
 import { LivePulseDot } from "../../SessionActivityLine";
-import { formatPlanFeedback } from "../../../lib/quoteFormat";
+import { isEnterPlanTool, isExitPlanTool, planAnswerPayload, planCanRequestChanges, planNotesKey, planOfInput, planWaiting } from "../../../lib/planReview";
 import { takeReviewBatch } from "../../../lib/reviewActions";
 import { MessageReview } from "../../MessageReview";
 import { fmtDuration } from "../../triggerCadence";
@@ -160,30 +160,21 @@ export function MonitorBlock({ tool, conversationId }: { tool: ToolCall; convers
 }
 
 export function PlanModeBlock({ tool, result, conversationId, messageId, onSendMessage }: { tool: ToolCall; result?: ToolResult; conversationId?: string; messageId?: string; onSendMessage?: (content: string) => void }) {
-  const isEnter = tool.name === "EnterPlanMode" || tool.name === "enter_plan_mode";
+  const isEnter = isEnterPlanTool(tool.name);
   const isExit = isExitPlanTool(tool.name);
-  // The answers press a menu key in the session, so an older plan with no result has none: its key would answer what the agent asks now.
-  // Off the live tail the store may be behind the agent, so nothing there says the plan is still the one being asked.
-  const liveTail = useContext(LiveTailContext);
-  const current = useInboxStore((s) => !conversationId || (liveTail && isExit && !result && planPlace(s.messages[conversationId], tool.id) === "current"));
-  const isWaitingForApproval = isExit && !result && !!onSendMessage && current;
-  const [sentState, setSentState] = useState(false);
-  // The daemon refused the answer this card sent (the plan menu has no line for it, or it came too late): open again.
-  const refused = useRefusedAfterSend(tool.id);
-  const sent = sentState && !refused;
-  const setSent = (_sent: true) => { noteCallSent(tool.id); setSentState(true); };
+  const isWaitingForApproval = planWaiting({ exit: isExit, resulted: !!result, canAnswer: !!onSendMessage, sent: false });
+  const [sent, setSent] = useState(false);
   const modern = useIsModernStyle();
 
   // The plan markdown the agent submitted. Rendered as an annotatable document
   // while it's awaiting approval so the user can quote/comment specific sections
   // (reusing MessageReview) and send those notes back as the rejection feedback.
-  let plan = "";
-  try { plan = JSON.parse(tool.input)?.plan ?? ""; } catch {}
+  const plan = planOfInput(tool.input);
 
   // Namespace the plan's review batch under its own key so its comments never
   // collide with comments on this message's prose body (both render their own
   // MessageReview with the same messageId otherwise).
-  const reviewKey = conversationId && messageId ? `${messageId}#plan` : undefined;
+  const reviewKey = conversationId && messageId ? planNotesKey(messageId) : undefined;
   const canReview = isWaitingForApproval && !sent && !!plan && !!conversationId && !!reviewKey;
   const pendingCount = useInboxStore((s) =>
     reviewKey ? (s.reviewComments[conversationId!] ?? []).filter((c) => c.messageId === reviewKey).length : 0,
@@ -192,9 +183,9 @@ export function PlanModeBlock({ tool, result, conversationId, messageId, onSendM
   const requestChanges = () => {
     const batch = reviewKey ? takeReviewBatch(conversationId!, reviewKey) : "";
     setSent(true);
-    onSendMessage!(buildKeysPayload(["4"], "Requested changes", tool.id, formatPlanFeedback(batch)));
+    onSendMessage!(planAnswerPayload("changes", batch));
   };
-  const start = (keep: boolean) => { setSent(true); onSendMessage!(buildKeysPayload([keep ? "3" : "1"], keep ? "Start (keep context)" : "Start (clear context)", tool.id)); };
+  const start = (keep: boolean) => { setSent(true); onSendMessage!(planAnswerPayload(keep ? "keep" : "clear")); };
   if (modern) return <ModernPlanMode enter={isEnter} plan={plan} result={result} waiting={isWaitingForApproval && !sent} sent={sent} reviewKey={canReview ? reviewKey : undefined} conversationId={conversationId} pendingCount={pendingCount} onStart={start} onRequestChanges={requestChanges} />;
 
   return (
@@ -222,20 +213,20 @@ export function PlanModeBlock({ tool, result, conversationId, messageId, onSendM
         <>
           <div className="flex items-center gap-1.5 mt-2 ml-0.5 flex-wrap">
             <button
-              onClick={() => { setSent(true); onSendMessage(buildKeysPayload(["1"], "Start (clear context)", tool.id)); }}
+              onClick={() => start(false)}
               className="text-meta px-2.5 py-1 rounded border border-sol-border/40 bg-sol-bg-alt text-sol-text hover:border-sol-green/40 hover:bg-sol-green/10 hover:text-sol-green transition-colors cursor-pointer"
             >
               Start (clear context)
             </button>
             <button
-              onClick={() => { setSent(true); onSendMessage(buildKeysPayload(["3"], "Start (keep context)", tool.id)); }}
+              onClick={() => start(true)}
               className="text-meta px-2.5 py-1 rounded border border-sol-border/40 bg-sol-bg-alt text-sol-text hover:border-sol-green/40 hover:bg-sol-green/10 hover:text-sol-green transition-colors cursor-pointer"
             >
               Start (keep context)
             </button>
             <button
               onClick={requestChanges}
-              disabled={canReview && pendingCount === 0}
+              disabled={!planCanRequestChanges(canReview, pendingCount)}
               title={canReview && pendingCount === 0 ? "Quote a section of the plan first" : undefined}
               className="text-meta px-2.5 py-1 rounded border transition-colors disabled:opacity-40 disabled:cursor-not-allowed enabled:cursor-pointer border-sol-yellow/40 bg-sol-yellow/5 text-sol-yellow enabled:hover:bg-sol-yellow/15 enabled:hover:border-sol-yellow/60"
             >
