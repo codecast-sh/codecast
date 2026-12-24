@@ -29,7 +29,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { issueProviderValidator, issueSyncSourceKindValidator } from "./issueSyncSchema";
 import { heldAfter, pushInOrder, pushStateOf, pushesInOrder, retryPush, stampLost, withHeld, withPending } from "./issuePush";
 import {
-  kindFromDiff,
+  kindFromDiff, overtakenIssue, provenNewer,
   normalizeGithubComment,
   normalizeGithubIssue,
   normalizeLinearComment,
@@ -49,7 +49,6 @@ import { nextShortId } from "./counters";
 import { activeTeamMembershipFor, heldKeysFor, requireTeamMembership, resolveWorkspaceKey, workspaceForResource } from "./lib/access";
 import { forbidden, notFound } from "./lib/auth";
 import {
-  insertTaskComment,
   recalcPlanProgress,
   reconcilePlanMembership,
   resolveAssigneeToUserId,
@@ -64,6 +63,7 @@ import { connectionReaches, githubDeliveryServesSource, hasPersonalConnection, i
 import { teamTaskStatuses } from "@codecast/shared/tasks";
 import { mintProjectShortId } from "./lib/projectShortId";
 import { fireTriggers, maybeDelegate, recordFeedEvent } from "./lib/issueSyncDelegation";
+import { upsertComment } from "./lib/issueComments";
 
 /** A provider issue normalized to one shape before it touches a task (S2). */
 export const normalizedIssueValidator = v.object({
@@ -109,8 +109,6 @@ export const normalizedCommentValidator = v.object({
   deleted: v.optional(v.boolean()),
 });
 
-/** How long an unlinked local comment with identical text is treated as ours (S4.4). */
-const COMMENT_LINK_WINDOW_MS = 5 * 60 * 1000;
 /** Pages pulled per source per run. 50 issues a page; a reconcile rarely fills one. */
 const IMPORT_MAX_PAGES = 10;
 /** Reconcile overlap so a webhook that never arrived is still inside the window (S6). */
@@ -405,8 +403,8 @@ function isOwnBotEvent(payload: any): boolean {
 
 /**
  * GitHub webhook rows are SHARED with githubWebhooks.ts (a PR comment is an
- * issue_comment too), so these handlers never claim the `processed` flag and
- * never gate on it. They do not need it: applyRemote is idempotent by
+ * issue_comment too), so these handlers never claim the `processed` flag, which
+ * its sweep (processCommentWebhooks) sets for both kinds, and never gate on it. They do not need it: applyRemote is idempotent by
  * construction — a replay maps to values equal to ours and diffs to nothing.
  */
 async function githubEventPayload(ctx: any, eventId: Id<"github_webhook_events">) {
@@ -525,6 +523,10 @@ export async function applyRemoteInner(ctx: any, args: ApplyArgs) {
   const now = Date.now();
   const source: SourceDoc | null = args.source_id ? await ctx.db.get(args.source_id) : null;
   let task = await taskByExternal(ctx, issue.provider, issue.id);
+  // Still told below (a feed row, a trigger); only what it says of the issue is out of date. GitHub's times are whole
+  // seconds, and `opened` comes before anything else a task can know.
+  const late = overtakenIssue(task, issue);
+  const overtaken = late || (!!task && args.github_action === "opened");
   let created = false;
   let diff: TaskDiff = {};
 
@@ -533,14 +535,14 @@ export async function applyRemoteInner(ctx: any, args: ApplyArgs) {
     if (args.comment_only || issue.deleted || !source) return { skipped: "no_task" };
     task = await createTaskFromIssue(ctx, source, issue, now);
     created = true;
-  } else if (!args.comment_only) {
+  } else if (!args.comment_only && !overtaken) {
     diff = await updateTaskFromIssue(ctx, source, task, issue, now);
     task = await ctx.db.get(task._id);
   }
   if (!task) return { skipped: "no_task" };
 
   let parentPending = false;
-  if (!args.comment_only) {
+  if (!args.comment_only && !overtaken) {
     const link = await linkParent(ctx, task, issue);
     parentPending = link === "pending";
     if (link === "moved") {
@@ -551,7 +553,7 @@ export async function applyRemoteInner(ctx: any, args: ApplyArgs) {
 
   let landed = 0;
   for (const comment of args.comments ?? []) {
-    if (await upsertComment(ctx, task._id, comment)) landed++;
+    if (await upsertComment(ctx, task._id, comment, args.github_action === "created")) landed++;
   }
 
   // A webhook names its kind. A pull (import, reconcile) does not, so the
@@ -562,7 +564,7 @@ export async function applyRemoteInner(ctx: any, args: ApplyArgs) {
     ?? kindFromDiff(diff, created, task.status)
     ?? (landed > 0 ? "issue_commented" : undefined);
 
-  await maybeDelegate(ctx, source, task, issue);
+  if (!late) await maybeDelegate(ctx, source, task, issue);
   if (kind) {
     await recordFeedEvent(ctx, source, task, issue, kind, now);
     await fireTriggers(ctx, source, issue, kind, args.github_action, kind === "issue_commented");
@@ -670,6 +672,7 @@ async function updateTaskFromIssue(
 
   const external = externalFor(issue, source, now, task.external);
   if (Object.keys(diff).length === 0 && externalFacts(external) === externalFacts(task.external)) {
+    if (provenNewer(task, issue)) await ctx.db.patch(task._id, { external });
     return diff;
   }
 
@@ -696,54 +699,6 @@ async function updateTaskFromIssue(
   await afterStatusEdges(ctx, task, diff.status);
   await adapterFor(issue.provider).afterUpdate?.(ctx, task, issue, diff, { assignee: assigneeId ? String(assigneeId) : undefined });
   return diff;
-}
-
-/**
- * Land one provider comment on the task (S4.4).
- *
- * Three cases in order: we already have it by provider id (update the text and
- * stop); we wrote the identical text moments ago and the webhook beat our own
- * id patch (link that row instead of duplicating it); otherwise it is new.
- */
-async function upsertComment(ctx: any, taskId: Id<"tasks">, comment: NormalizedComment): Promise<boolean> {
-  if (!comment.id) return false;
-  const existing = await ctx.db
-    .query("task_comments")
-    .withIndex("by_external", (q: any) =>
-      q.eq("external.provider", comment.provider).eq("external.id", comment.id))
-    .first();
-
-  if (existing) {
-    if (comment.deleted) return false;
-    if (existing.text !== comment.body) await ctx.db.patch(existing._id, { text: comment.body });
-    return false;
-  }
-  if (comment.deleted) return false;
-
-  const recent = await ctx.db
-    .query("task_comments")
-    .withIndex("by_task_created", (q: any) =>
-      q.eq("task_id", taskId).gte("created_at", Date.now() - COMMENT_LINK_WINDOW_MS))
-    .collect();
-  const twin = recent.find((c: any) => !c.external && c.text === comment.body);
-  const external = {
-    provider: comment.provider,
-    id: comment.id,
-    url: comment.url,
-    author: comment.author,
-  };
-  if (twin) {
-    await ctx.db.patch(twin._id, { external });
-    return false;
-  }
-
-  const id = await insertTaskComment(ctx, taskId, {
-    author: comment.author || comment.author_login || comment.provider,
-    text: comment.body,
-    comment_type: "note",
-  });
-  await ctx.db.patch(id, { external });
-  return true;
 }
 
 /* ---------------- Outbound (S5) ---------------- */

@@ -4,7 +4,7 @@
 // them into the rows of a sheet. No React Native here, so
 // lib/taskTrackerView.test.ts reads what the phone draws.
 import {
-  CODECAST_TRACKER, compareTrackers, keepsTrackerScope, parseTrackerFilter, trackerCounts, trackerOf, trackerScopeCounts, trackerScopeNoun, trackerScopes, usedTrackers,
+  CODECAST_TRACKER, compareTrackers, keepsTrackerScope, parseTrackerFilter, trackerCounts, trackerOf, trackerScopeCounts, trackerScopeNoun, trackerScopes, unlistedPlaceLabel, usedTrackers,
   type TrackerSource, type TrackerTask,
 } from '@codecast/web/lib/taskTracker';
 import { TRACKER_ORDER, trackerName } from '@codecast/web/lib/trackerLook';
@@ -49,7 +49,7 @@ export function scopeChoices(input: {
   if (places.length === 0 && !input.scope) return null;
   const counts = trackerScopeCounts(input.counted, tracker);
   const known = new Set(places.map((p) => p.key));
-  const all = [...(input.scope && !known.has(input.scope) ? [{ key: input.scope, label: input.scope }] : []), ...places];
+  const all = [...(input.scope && !known.has(input.scope) ? [{ key: input.scope, label: unlistedPlaceLabel(input.rows, tracker, input.scope) }] : []), ...places];
   return {
     noun: trackerScopeNoun(input.sources, tracker),
     choices: all.map((p) => ({ key: p.key, label: p.label, count: counts[p.key] ?? 0, selected: p.key === input.scope })),
@@ -63,7 +63,8 @@ export function trackerChipLabel(input: { filter: string; scope: string; rows: T
   if (picked.length === 0) return '';
   const names = picked.map(trackerName).join(', ');
   if (picked.length !== 1 || !input.scope) return names;
-  const place = trackerScopes(input.rows, input.sources, picked[0]).find((p) => p.key === input.scope)?.label ?? input.scope;
+  const place = trackerScopes(input.rows, input.sources, picked[0]).find((p) => p.key === input.scope)?.label
+    ?? unlistedPlaceLabel(input.rows, picked[0], input.scope);
   return `${names}: ${place}`;
 }
 
