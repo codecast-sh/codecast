@@ -108,6 +108,7 @@ export async function storePageComment(ctx: { db: any }, pr: Doc<"pull_requests"
     resolved: false,
     created_at: new Date(comment.created_at).getTime(),
     updated_at: new Date(comment.updated_at).getTime(),
+    github_edited_at: new Date(comment.updated_at).getTime(),
     // The link and the face, as a line comment keeps them. Not author_kind:
     // "github" rows cannot be edited or deleted through codeComments.update and
     // remove, a change for these rows that this ingest has no business making.
