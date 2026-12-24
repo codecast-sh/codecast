@@ -467,8 +467,12 @@ message becomes it.
 - **An address** is read by `shared/contracts/issueLinks.parseIssueLink`, from
   the text alone: no fetch, no lookup on the server. It reads GitHub
   `/<owner>/<repo>/issues/<n>` (`owner/repo#n`), Linear `/<workspace>/issue/<KEY-n>[/slug]`
-  (`KEY-n`), Jira `<site>.atlassian.net/browse/<KEY-n>` and the board or backlog
-  with `selectedIssue=KEY-n` (`KEY-n`), and Basecamp `3.basecamp.com`
+  (`KEY-n`), Jira `<site>.atlassian.net/browse/<KEY-n>`, the board or backlog
+  with `selectedIssue=KEY-n`, the issue's page under its project
+  (`/jira/software/c/projects/PROJ/issues/PROJ-7`, `/jira/core/projects/...`) and a
+  service desk queue (`/jira/servicedesk/projects/SD/queues/custom/1/SD-12`),
+  all `KEY-n`; a final `KEY-n` is read only under `issues` or `queues` of a
+  path whose project key is the issue's own. And Basecamp `3.basecamp.com`
   to-dos and cards (the words "To-do" and "Card": an id says nothing to a
   person). https only, the host exactly, no userinfo, no port, nothing
   percent-encoded; anything else is null and stays a plain link. A comment
@@ -478,8 +482,15 @@ message becomes it.
   Kaneo task shows its mark and identifier and is not a link, and a Kaneo
   address typed into a message is a plain link.
 - **In a message** a bare address (alone on its line or in a sentence) is the
-  link with its name; a named link `[text](address)` keeps its text with the
-  logo in front. It is never a preview card. Pull requests and commits keep
+  link with its name; a named link `[text](address)` keeps whatever its text
+  holds (code, bold, an image) with the logo in front. On web it is a reference
+  in running text (the `prose` variant of `IssueLink`, drawn with the other
+  references' `entity-ref--flow`): it wraps with its sentence, takes the size
+  and weight of the words around it, and goes quiet in minimal style as a pull
+  request link does. The bordered chip stays for a task's surfaces. A label of
+  nodes names its tracker once in a hidden word, a label of words in the
+  link's `aria-label`; on the phone the link's plain words are what a screen
+  reader says after the tracker. It is never a preview card. Pull requests and commits keep
   their own pills. Copying the message still gives the address
   (`data-copy-ref` on web), and on the phone a long press offers Copy link.
 
