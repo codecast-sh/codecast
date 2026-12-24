@@ -1,12 +1,14 @@
 // A fork opens on its parent's backend: the decision with stub deps, then a
-// fork against real SDK hosts running the replaying fake claude.
+// fork against real SDK hosts running the replaying fake claude. The daemon's
+// own wiring (one start inside the fork's resume) is tested by
+// daemon.fork-sdk.e2e.test.ts.
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { ClaudeSdkBackend, type ClaudeSdkBackendDeps } from "./backend.js";
 import { claudeProjectDirName } from "../projectPathResolver.js";
-import { forkBackend, forkResumeOption, resumeClaudeInSdk, startForkInSdk, type SdkForkDeps, type SdkStartArgs } from "./forkHost.js";
+import { forkBackend, forkResumeOption, resumeClaudeInSdk, sendToSdkHost, startForkInSdk, type SdkForkDeps, type SdkStartArgs } from "./forkHost.js";
 import { fakeWorld, until, type FakeWorld } from "./testing/harness.js";
 
 const PARENT = "11111111-1111-4111-8111-111111111111";
@@ -25,35 +27,45 @@ function transcript(dir: string, mode: string): string {
   return file;
 }
 
-function stub(over: Partial<SdkForkDeps> & { sdkParents?: string[]; localSessions?: Record<string, string>; owned?: string[] } = {}) {
+type Over = Partial<SdkForkDeps> & { sdkParents?: string[]; localSessions?: string[]; owned?: string[] };
+
+function stub(over: Over = {}) {
   const dir = fs.mkdtempSync(path.join(process.env.TMPDIR ?? "/tmp", "forkhost-"));
   const started: SdkStartArgs[] = [];
+  const delivered: Array<[string, string, string]> = [];
+  const stopped: Array<[string, unknown]> = [];
+  const events: string[] = [];
   const owned = new Set(over.owned ?? []);
-  const sessions: Record<string, string> = { [FORK]: transcript(dir, "plan"), ...over.localSessions };
+  const { sdkParents, localSessions, owned: _owned, ...rest } = over;
   const deps: SdkForkDeps = {
     config: {},
     profile: async () => null,
     profileModel: () => [],
     pin: async () => ({ cc_account: "work", cc_account_auto: true }),
     sanitize: (a) => a,
-    start: async (o) => { started.push(o); owned.add(o.conversationId); },
+    start: async (o) => { events.push("start"); started.push(o); owned.add(o.conversationId); },
     backend: {
       owns: (c) => owned.has(c),
-      conversationForSession: (s) => (over.sdkParents?.includes(s) ? "parentConv" : undefined),
+      conversationForSession: (s) => (sdkParents?.includes(s) ? "parentConv" : undefined),
+      sessionFor: (c) => (owned.has(c) ? FORK : undefined),
+      deliver: async (c, id, text) => { delivered.push([c, id, text]); return "sent"; },
+      stop: async (c, opts) => { stopped.push([c, opts]); owned.delete(c); return true; },
     },
-    allowed: async () => true,
-    findSession: (s) => (sessions[s] ? { path: sessions[s], agentType: "claude" } : null),
-    resolveCwd: async ({ recordedCwd, cwdOverride }) => cwdOverride ?? recordedCwd ?? null,
+    findSession: (s) => (localSessions?.includes(s) ? { path: `/x/${s}.jsonl` } : null),
     binary: () => "/usr/bin/claude",
     refusal: async () => null,
     effort: async () => "high",
+    holdAccount: async () => { events.push("hold"); return () => { events.push("release"); }; },
     log: () => {},
-    ...over,
+    ...rest,
   };
-  return { deps, started, dir, cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
+  return { deps, started, delivered, stopped, events, dir, cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
 }
 
-const fork = (over: { parentSessionId?: string; conversationId?: string; cwdOverride?: string } = {}) => ({ conversationId: "forkConv", sessionId: FORK, ...over });
+/** The fork the resume has settled: its folder, its transcript, what it was asked to say. */
+const fork = (s: { dir: string }, over: Partial<Parameters<typeof startForkInSdk>[1]> = {}) => ({
+  conversationId: "forkConv", sessionId: FORK, cwd: s.dir, transcriptPath: transcript(s.dir, "plan"), content: "", ...over,
+});
 
 describe("forkBackend", () => {
   const backend = { conversationForSession: (s: string) => (s === PARENT ? "parentConv" : undefined) };
@@ -76,45 +88,39 @@ describe("forkBackend", () => {
 });
 
 describe("forkResumeOption", () => {
-  test("a plain Claude fork carries its parent, a fork that names none carries none", () => {
+  test("a plain Claude fork carries its parent, under either name the server sends it, and a fork that names none carries none", () => {
     expect(forkResumeOption({ fork: true, parent_session_id: PARENT }, "claude")).toEqual({ sdkFork: { parentSessionId: PARENT } });
+    expect(forkResumeOption({ fork: true, fork_of_session_id: PARENT }, "claude")).toEqual({ sdkFork: { parentSessionId: PARENT } });
+    expect(forkResumeOption({ fork: true, parent_session_id: "", fork_of_session_id: PARENT }, "claude")).toEqual({ sdkFork: { parentSessionId: PARENT } });
     expect(forkResumeOption({ fork: true }, "claude")).toEqual({ sdkFork: { parentSessionId: undefined } });
   });
 
   test("a restart, an agent switch and a fork into another agent keep their usual resume", () => {
     expect(forkResumeOption({ parent_session_id: PARENT }, "claude")).toEqual({});
     expect(forkResumeOption({ fork: true, switch_agent: true, parent_session_id: PARENT }, "claude")).toEqual({});
-    for (const agent of ["codex", "opencode", "grok", "cursor"]) expect(forkResumeOption({ fork: true, parent_session_id: PARENT }, agent)).toEqual({});
+    for (const agent of ["codex", "opencode", "grok", "cursor"]) {
+      expect(forkResumeOption({ fork: true, parent_session_id: PARENT }, agent)).toEqual({});
+      expect(forkResumeOption({ fork: true, fork_of_session_id: PARENT }, agent)).toEqual({});
+    }
   });
 });
 
 describe("startForkInSdk", () => {
-  test("a fork of an SDK parent starts an SDK host for the fork's own session, in the folder it resumes in", async () => {
+  test("a fork of an SDK parent starts an SDK host for the fork's own session, in the folder and transcript the resume settled", async () => {
     const s = stub({ sdkParents: [PARENT] });
-    expect(await startForkInSdk(s.deps, fork({ parentSessionId: PARENT, cwdOverride: s.dir }))).toBe("started");
+    const f = fork(s);
+    expect(await startForkInSdk(s.deps, { ...f, parentSessionId: PARENT })).toBe("started");
     expect(s.started).toHaveLength(1);
-    expect(s.started[0]).toMatchObject({ conversationId: "forkConv", sessionId: FORK, cwd: s.dir, binary: "/usr/bin/claude", transcriptPath: path.join(s.dir, "projects", claudeProjectDirName(s.dir), `${FORK}.jsonl`) });
-    s.cleanup();
-  });
-
-  test("a fork that resumes in another folder than its transcript records gets the transcript there", async () => {
-    const s = stub({ sdkParents: [PARENT] });
-    const elsewhere = fs.mkdtempSync(path.join(process.env.TMPDIR ?? "/tmp", "forkhost-cwd-"));
-    await startForkInSdk(s.deps, fork({ parentSessionId: PARENT, cwdOverride: elsewhere }));
-    const moved = path.join(s.dir, "projects", claudeProjectDirName(elsewhere), `${FORK}.jsonl`);
-    expect(s.started[0]).toMatchObject({ cwd: elsewhere, transcriptPath: moved });
-    expect(fs.existsSync(moved)).toBe(true);
-    fs.rmSync(elsewhere, { recursive: true, force: true });
+    expect(s.started[0]).toMatchObject({ conversationId: "forkConv", sessionId: FORK, cwd: s.dir, binary: "/usr/bin/claude", transcriptPath: f.transcriptPath });
     s.cleanup();
   });
 
   test("model, effort, permission mode, account and profile ride the start as a tmux resume carries them", async () => {
     const profile = { id: "p1", model: "opus" } as never;
     const s = stub({ sdkParents: [PARENT], profile: async () => profile, profileModel: (_f, m) => ["--model", m ?? ""] });
-    await startForkInSdk(s.deps, fork({ parentSessionId: PARENT }));
+    await startForkInSdk(s.deps, { ...fork(s), parentSessionId: PARENT });
     const o = s.started[0];
     // The mode is the transcript's own (plan), not the machine default (bypass).
-    expect(o.binaryArgs).toContain("plan");
     expect(o.binaryArgs.join(" ")).toContain("--permission-mode plan");
     expect(o.binaryArgs.join(" ")).toContain("--effort high");
     expect(o.binaryArgs.join(" ")).toContain("--model opus");
@@ -123,67 +129,90 @@ describe("startForkInSdk", () => {
     s.cleanup();
   });
 
-  test("a fork of a tmux parent stays in tmux, and so does one whose host would not be allowed", async () => {
-    const tmux = stub({ localSessions: { [PARENT]: "/x/parent.jsonl" } });
-    expect(await startForkInSdk(tmux.deps, fork({ parentSessionId: PARENT }))).toBe("tmux");
+  test("a fork of a tmux parent stays in tmux, and so does one whose host would be refused", async () => {
+    const tmux = stub({ localSessions: [PARENT] });
+    expect(await startForkInSdk(tmux.deps, { ...fork(tmux), parentSessionId: PARENT })).toBe("tmux");
     expect(tmux.started).toHaveLength(0);
-    const refused = stub({ sdkParents: [PARENT], allowed: async () => false });
-    expect(await startForkInSdk(refused.deps, fork({ parentSessionId: PARENT }))).toBe("tmux");
+    const refused = stub({ sdkParents: [PARENT], refusal: async () => "Claude Code 2.0.0 is older than 2.1.248" });
+    expect(await startForkInSdk(refused.deps, { ...fork(refused), parentSessionId: PARENT })).toBe("tmux");
     expect(refused.started).toHaveLength(0);
+    expect(refused.events).toEqual([]);
     tmux.cleanup(); refused.cleanup();
   });
 
   test("a fork that names no parent, or whose parent is elsewhere, follows the machine default", async () => {
-    const dflt = (claude_backend: "sdk" | "tmux", over: Parameters<typeof stub>[0] = {}) => stub({ config: { claude_backend }, ...over });
+    const dflt = (claude_backend: "sdk" | "tmux", over: Over = {}) => stub({ config: { claude_backend }, ...over });
     const none = dflt("tmux");
-    expect(await startForkInSdk(none.deps, fork())).toBe("tmux");
+    expect(await startForkInSdk(none.deps, fork(none))).toBe("tmux");
     const sdk = dflt("sdk");
-    expect(await startForkInSdk(sdk.deps, fork())).toBe("started");
+    expect(await startForkInSdk(sdk.deps, fork(sdk))).toBe("started");
     const away = dflt("sdk");
-    expect(await startForkInSdk(away.deps, fork({ parentSessionId: PARENT }))).toBe("started");
+    expect(await startForkInSdk(away.deps, { ...fork(away), parentSessionId: PARENT })).toBe("started");
     for (const x of [none, sdk, away]) x.cleanup();
   });
 
-  test("an SDK that is refused, or does not come up, leaves the fork to tmux", async () => {
-    const old = stub({ sdkParents: [PARENT], refusal: async () => "Claude Code 2.0.0 is older than 2.1.248" });
-    expect(await startForkInSdk(old.deps, fork({ parentSessionId: PARENT }))).toBe("tmux");
-    expect(old.started).toHaveLength(0);
+  test("a host that does not come up leaves the fork to tmux, and the account hold is let go", async () => {
     const down = stub({ sdkParents: [PARENT], start: async () => { throw new Error("host did not start"); } });
-    expect(await startForkInSdk(down.deps, fork({ parentSessionId: PARENT }))).toBe("tmux");
-    old.cleanup(); down.cleanup();
+    expect(await startForkInSdk(down.deps, { ...fork(down), parentSessionId: PARENT })).toBe("tmux");
+    expect(down.events).toEqual(["hold", "release"]);
+    expect(down.delivered).toHaveLength(0);
+    down.cleanup();
   });
 
-  test("a fork whose transcript is not written yet, or whose folder is refused, waits for the tmux path", async () => {
-    const early = stub({ sdkParents: [PARENT], localSessions: {} });
-    early.deps.findSession = () => null;
-    expect(await startForkInSdk(early.deps, fork({ parentSessionId: PARENT }))).toBe("tmux");
-    const nofolder = stub({ sdkParents: [PARENT], resolveCwd: async () => null });
-    expect(await startForkInSdk(nofolder.deps, fork({ parentSessionId: PARENT }))).toBe("tmux");
-    expect(early.started.length + nofolder.started.length).toBe(0);
-    early.cleanup(); nofolder.cleanup();
-  });
-
-  test("a host already running the fork is resumed, never started beside", async () => {
+  test("a host already running the fork is not started again, and the resume's message goes to it", async () => {
     const s = stub({ sdkParents: [PARENT], owned: ["forkConv"] });
-    expect(await startForkInSdk(s.deps, fork({ parentSessionId: PARENT }))).toBe("owned");
+    expect(await startForkInSdk(s.deps, { ...fork(s, { content: "hello", messageId: "m-1" }), parentSessionId: PARENT })).toBe("owned");
     expect(s.started).toHaveLength(0);
+    expect(s.delivered).toEqual([["forkConv", "m-1", "hello"]]);
     s.cleanup();
   });
 
-  test("the fast path and the deferred resume arriving together start one host", async () => {
+  test("the message the resume carries reaches the new host once, under its message id", async () => {
     const s = stub({ sdkParents: [PARENT] });
-    const gate = Promise.withResolvers<void>();
-    const slow = s.deps.start;
-    s.deps.start = async (o) => { await gate.promise; await slow(o); };
-    const first = startForkInSdk(s.deps, fork({ parentSessionId: PARENT }));
-    const second = startForkInSdk(s.deps, fork({ parentSessionId: PARENT }));
-    gate.resolve();
-    expect(await Promise.all([first, second])).toEqual(["started", "started"]);
-    expect(s.started).toHaveLength(1);
-    // A later redelivery sees the host.
-    expect(await startForkInSdk(s.deps, fork({ parentSessionId: PARENT }))).toBe("owned");
-    expect(s.started).toHaveLength(1);
+    expect(await startForkInSdk(s.deps, { ...fork(s, { content: "the seed", messageId: "m-7" }), parentSessionId: PARENT })).toBe("started");
+    expect(s.delivered).toEqual([["forkConv", "m-7", "the seed"]]);
+    const quiet = stub({ sdkParents: [PARENT] });
+    await startForkInSdk(quiet.deps, { ...fork(quiet), parentSessionId: PARENT });
+    expect(quiet.delivered).toHaveLength(0);
+    s.cleanup(); quiet.cleanup();
+  });
+
+  test("a resume that may no longer go on starts no host, and a host it started is stopped and forgotten", async () => {
+    const early = stub({ sdkParents: [PARENT], duringTransfer: async <T,>(_run: () => Promise<T>) => "closed" as const });
+    expect(await startForkInSdk(early.deps, { ...fork(early), parentSessionId: PARENT })).toBe("stopped");
+    expect(early.started).toHaveLength(0);
+    expect(early.events).toEqual(["hold", "release"]);
+    // The kill comes while the host starts: the pre-check passed, the run finished, the answer is "superseded".
+    let calls = 0;
+    const late = stub({ sdkParents: [PARENT], duringTransfer: async <T,>(run: () => Promise<T>) => { const out = await run(); return ++calls === 1 ? out : ("superseded" as const); } });
+    expect(await startForkInSdk(late.deps, { ...fork(late), parentSessionId: PARENT })).toBe("stopped");
+    expect(late.started).toHaveLength(1);
+    expect(late.stopped).toEqual([["forkConv", { forget: true }]]);
+    expect(late.delivered).toHaveLength(0);
+    expect(late.events).toEqual(["hold", "start", "release"]);
+    early.cleanup(); late.cleanup();
+  });
+
+  test("the account is held for the checks and the start, and let go before the message is sent", async () => {
+    const s = stub({ sdkParents: [PARENT] });
+    s.deps.backend.deliver = async () => { s.events.push("deliver"); return "sent"; };
+    await startForkInSdk(s.deps, { ...fork(s, { content: "hi" }), parentSessionId: PARENT });
+    expect(s.events).toEqual(["hold", "start", "release", "deliver"]);
     s.cleanup();
+  });
+});
+
+describe("sendToSdkHost", () => {
+  test("a message with no id of its own is named by its content, so a repeat is the same message", async () => {
+    const sent: string[] = [];
+    const backend = { sessionFor: () => FORK, deliver: async (_c: string, id: string) => { sent.push(id); return "sent" as const; } };
+    await sendToSdkHost(backend, "c", "other", "same text");
+    await sendToSdkHost(backend, "c", "other", "same text");
+    await sendToSdkHost(backend, "c", "other", "another text");
+    await sendToSdkHost(backend, "c", "other", "");
+    expect(sent).toHaveLength(3);
+    expect(sent[0]).toBe(sent[1]);
+    expect(sent[2]).not.toBe(sent[0]);
   });
 });
 
@@ -235,24 +264,21 @@ describe("a fork against real SDK hosts", () => {
 
     const file = transcript(world.dir, "default");
     const forkSession = path.basename(file, ".jsonl");
-    const s = stub({ localSessions: { [forkSession]: file } });
+    const s = stub();
     s.cleanup();
     const d: SdkForkDeps = {
       ...s.deps,
       backend,
-      findSession: (id) => (id === forkSession ? { path: file, agentType: "claude" } : null),
-      resolveCwd: async () => world.spec().cwd,
+      findSession: (id) => (id === forkSession ? { path: file } : null),
       start: async (o) => { await backend.start(o.conversationId, world.spec({ conversationId: o.conversationId, sessionId: o.sessionId, resume: true, args: o.binaryArgs })); },
     };
-    const input = { conversationId: "forkConv", sessionId: forkSession, parentSessionId: parentSession };
+    const input = { conversationId: "forkConv", sessionId: forkSession, cwd: world.spec().cwd, transcriptPath: file, content: "Reply with exactly the word pong and nothing else.", messageId: "seed-1", parentSessionId: parentSession };
     expect(await startForkInSdk(d, input)).toBe("started");
     expect(backend.owns("forkConv")).toBe(true);
     expect(backend.sessionFor("forkConv")).toBe(forkSession);
     expect(backend.sessionFor("parentConv")).toBe(parentSession);
 
-    // The seed message, and the same one again as the deferred resume re-sends it: Claude gets it once.
-    await backend.deliver("forkConv", "seed-1", "Reply with exactly the word pong and nothing else.");
-    await backend.deliver("forkConv", "seed-1", "Reply with exactly the word pong and nothing else.");
+    // The seed message went in with the start, and the same one again as a redelivered command sends it: Claude gets it once.
     await until(() => world.fakeLog().some((l) => l.startsWith("user ")), 240_000, "the seed message");
     expect(await startForkInSdk(d, input)).toBe("owned");
 

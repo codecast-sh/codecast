@@ -1,7 +1,8 @@
 // What a fork tells the machine about the session it came from. The daemon
 // opens a Claude fork on the backend its parent runs in (terminal or Agent
 // SDK, cli/src/claudeSdk/forkHost.ts), so every plain Claude fork names its
-// parent, from the latest message or an earlier one.
+// parent: the latest message as parent_session_id (the copy hint older daemons
+// know), an earlier one as fork_of_session_id (a name they never read).
 
 import { describe, expect, test } from "bun:test";
 import { convexTest } from "convex-test";
@@ -49,13 +50,15 @@ describe("a Claude fork names the session it came from", () => {
   test("from an earlier message, without asking the machine to copy the whole transcript", async () => {
     const commands = await (await setup()).fork({ message_uuid: "m1" });
     expect(commands.map((c) => c.command)).toEqual(["resume_session"]);
-    expect(commands[0]).toMatchObject({ fork: true, parent_session_id: PARENT });
+    expect(commands[0]).toMatchObject({ fork: true, fork_of_session_id: PARENT });
+    // Nothing an older daemon acts on: it sees the command it always saw.
+    expect(commands[0].parent_session_id).toBeUndefined();
     expect(commands[0].fork_fast_path).toBeUndefined();
   });
 
   test("not when another agent's session becomes a Claude session", async () => {
     const commands = await (await setup("codex")).fork({ target_agent_type: "claude_code" });
     expect(commands.length).toBeGreaterThan(0);
-    for (const c of commands) expect(c.parent_session_id).toBeUndefined();
+    for (const c of commands) expect([c.parent_session_id, c.fork_of_session_id]).toEqual([undefined, undefined]);
   });
 });
