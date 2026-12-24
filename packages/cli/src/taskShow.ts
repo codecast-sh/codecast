@@ -6,7 +6,7 @@
 // prints.
 import { flowName } from "@codecast/shared/contracts/flowPool";
 import { sessionEndWords } from "@codecast/shared/contracts/sessionEnd";
-import { shownTrackerFields } from "@codecast/shared/contracts/trackerFields";
+import { shownTrackerFields, trackerDateText } from "@codecast/shared/contracts/trackerFields";
 import { c } from "./colors.js";
 import { decisionHandle, describeResolution, formatAge, type DecisionRow } from "./decideCommand.js";
 import { graphChange, graphChangeText } from "@codecast/shared/tasks";
@@ -274,7 +274,7 @@ export function pickComments<T>(comments: T[], opts: { all?: boolean; last?: num
 export function formatTrackerFields(provider: string | undefined, stored: unknown): string[] {
   if (!Array.isArray(stored)) return [];
   return shownTrackerFields(provider, stored).map(({ spec, value }) => {
-    const text = spec.type === "number" ? String(value.number) : spec.type === "date" ? value.date : value.text;
+    const text = spec.type === "number" ? String(value.number) : spec.type === "date" ? trackerDateText(value.date!) : value.text;
     return `  ${c.dim}${spec.label}:${c.reset} ${text}${spec.type === "link" && value.url ? ` ${c.dim}${value.url}${c.reset}` : ""}`;
   });
 }

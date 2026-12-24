@@ -216,6 +216,14 @@ describe("formatTrackerFields", () => {
     expect(lines.join("\n")).not.toContain("newer server");
   });
 
+  test("a date prints as the reader's day, not as the raw instant", async () => {
+    const { formatTrackerFields } = await import("./taskShow");
+    const at = new Date(2026, 11, 24).toISOString();
+    const [line] = formatTrackerFields("kaneo", [{ key: "due_date", type: "date", date: at }]);
+    expect(line).toContain(new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(new Date(2026, 11, 24)));
+    expect(line).not.toContain(at);
+  });
+
   test("an older server sends none, and nothing prints", async () => {
     const { formatTrackerFields } = await import("./taskShow");
     expect(formatTrackerFields("linear", undefined)).toEqual([]);

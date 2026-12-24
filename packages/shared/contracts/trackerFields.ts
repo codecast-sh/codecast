@@ -79,9 +79,12 @@ export function safeTrackerUrl(raw: unknown): string | undefined {
   }
 }
 
+/** Control characters (a name could recolor or retitle the terminal `cast task show` prints it to) and the marks that turn the text after them around. */
+const UNPRINTABLE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+
 const cut = (raw: unknown): string | undefined => {
   if (typeof raw !== "string") return undefined;
-  const text = raw.replace(/\s+/g, " ").trim();
+  const text = raw.replace(/\s+/g, " ").replace(UNPRINTABLE, "").trim();
   return text ? text.slice(0, TRACKER_FIELD_LIMITS.text) : undefined;
 };
 
@@ -140,3 +143,29 @@ export function shownTrackerFields(provider: string | undefined | null, stored: 
   }
   return out;
 }
+
+const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * A date as a person reads it. A plain date ("2026-12-31", Linear's due date) is a calendar day with no
+ * zone, so it is written as that day wherever the reader is. A timestamp (Kaneo's due date) is an instant, so
+ * it is written as the day it is for the reader. Unreadable text comes back as it is.
+ */
+export function trackerDateText(date: string, locale?: string): string {
+  const at = Date.parse(date);
+  if (!Number.isFinite(at)) return date;
+  try {
+    return new Intl.DateTimeFormat(locale, { dateStyle: "medium", ...(DATE_ONLY.test(date) ? { timeZone: "UTC" } : {}) }).format(at);
+  } catch {
+    return date;
+  }
+}
+
+/** A number as a person reads it: whole when it is whole, else as many decimals as it has (Linear's estimates are points). */
+export const trackerNumberText = (n: number, locale?: string): string => {
+  try {
+    return new Intl.NumberFormat(locale, { maximumFractionDigits: 2 }).format(n);
+  } catch {
+    return String(n);
+  }
+};

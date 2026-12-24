@@ -71,3 +71,8 @@ describe("what a screen draws", () => {
     expect(shownTrackerFields("github", [{ key: "milestone", type: "choice", text: "v1" }])).toEqual([]);
   });
 });
+
+test("a value keeps no control character and no mark that turns text around", () => {
+  const value = trackerFieldValue({ key: "project", label: "Project", type: "link", editable: false }, { text: "\u001b]0;owned\u0007Mobile \u202Eapp\u2066", url: "https://linear.app/x" });
+  expect(value?.text).toBe("]0;ownedMobile app");
+});

@@ -7,10 +7,9 @@ import Feather from '@expo/vector-icons/Feather';
 import { Text, View } from '@/components/Themed';
 import { Spacing, themedStyles, useTheme } from '@/constants/Theme';
 import { openInBrowser } from '@/lib/links';
-import type { ShownTrackerField } from '@codecast/shared/contracts/trackerFields';
+import { trackerDateText, trackerNumberText, type ShownTrackerField } from '@codecast/shared/contracts/trackerFields';
 import { useLocale, useT } from '@codecast/web/hooks/useI18n';
 import { useTrackerFields } from '@codecast/web/hooks/useTrackerFields';
-import { trackerDateText, trackerNumberText } from '@codecast/web/lib/trackerFieldFormat';
 
 function FieldValue({ shown, locale }: { shown: ShownTrackerField; locale: string }) {
   const theme = useTheme();

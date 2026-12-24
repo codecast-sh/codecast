@@ -1,8 +1,7 @@
 import { ExternalLink } from "lucide-react";
-import type { ShownTrackerField } from "@codecast/shared/contracts/trackerFields";
+import { trackerDateText, trackerNumberText, type ShownTrackerField } from "@codecast/shared/contracts/trackerFields";
 import { useLocale, useT } from "../../hooks/useI18n";
 import { useTrackerFields } from "../../hooks/useTrackerFields";
-import { trackerDateText, trackerNumberText } from "../../lib/trackerFieldFormat";
 
 // The fields a synced task's tracker has that a task does not, read-only, drawn from the tracker's description
 // (shared/contracts/trackerFields): one renderer per type, only the fields that hold a value. A new tracker is
