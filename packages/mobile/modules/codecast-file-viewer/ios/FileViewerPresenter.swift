@@ -62,6 +62,11 @@ private final class ViewerController: QLPreviewController, QLPreviewControllerDa
     func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
     func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem { item }
     func previewController(_ controller: QLPreviewController, editingModeFor previewItem: QLPreviewItem) -> QLPreviewItemEditingMode { .disabled }
+    /// A tapped link goes to the system only when it is a web page (FileViewerLinks): nothing else may start
+    /// another app, a call or a deep link of this app from inside a document.
+    func previewController(_ controller: QLPreviewController, shouldOpen url: URL, for item: QLPreviewItem) -> Bool {
+        FileViewerLinks.allows(url)
+    }
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
