@@ -41,7 +41,7 @@ describe('the Tasks screen', () => {
   test('groups by tracker in the shared order, with the tracker named in the header', () => {
     expect(screen).toContain('else if (groupBy === "tracker") key = trackerGroupKey(t);');
     expect(screen).toContain('trackerGroupOrder(Object.keys(groupedTasks))');
-    expect(screen).toMatch(/<TrackerMark id=\{groupKey\}/);
+    expect(screen).toMatch(/<TrackerMark id=\{groupKey\} size=\{ROW_MARK\} silent \/>/);
   });
 
   test('tells an empty list from an unfiltered one by every active filter', () => {

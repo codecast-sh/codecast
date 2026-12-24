@@ -61,6 +61,7 @@ type SortBy = "priority" | "updated" | "created";
 const ACTIVE_STATUSES: TaskStatus[] = ["open", "in_progress", "in_review"];
 const TERMINAL_STATUSES: TaskStatus[] = ["done", "dropped"];
 const NONE_HELD_BACK: TaskStatus[] = [];
+const sheetTrackerMark = (id: string) => <TrackerMark id={id} size={18} silent />;
 
 const GROUP_BY_OPTIONS: { key: GroupBy; label: string; icon: React.ComponentProps<typeof FontAwesome>["name"] }[] = [
   { key: "status", label: "Status", icon: "circle-o" },
@@ -337,6 +338,7 @@ export default function TasksScreen() {
   const shownTasks = useMemo(() => rowsOnScreen(filteredTasks, heldBack), [filteredTasks, heldBack]);
   const tracker = useTrackerMenu({
     rows: tasksList, counted: countedTasks, shown: shownTasks, pick: trackerPick, setPick: setTrackerPick, grouped: groupBy === "tracker",
+    markOf: sheetTrackerMark,
   });
 
   // Sort, then nest: buildTaskTree reorders so each subtask follows its parent
@@ -577,7 +579,7 @@ export default function TasksScreen() {
         color = groupKey === "Unassigned" ? Theme.textMuted0 : Theme.accent;
         label = groupKey;
       } else if (groupBy === "tracker") {
-        mark = <TrackerMark id={groupKey} size={ROW_MARK} />;
+        mark = <TrackerMark id={groupKey} size={ROW_MARK} silent />;
         label = trackerName(groupKey);
       } else if (groupBy === "plan") {
         icon = groupKey === "No Plan" ? "file-o" : "map-o";

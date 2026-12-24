@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, type ReactNode } from 'react';
 import { useIssueSyncSources } from '@codecast/web/hooks/useSyncIssueSyncSources';
 import { parseTrackerFilter, rowTrackerMarks, type TrackerTask } from '@codecast/web/lib/taskTracker';
-import { showActionSheet } from '@/lib/popups';
+import { showActionSheet, showPickSheet } from '@/lib/popups';
 import { scopeAfterPick, scopeChoices, toggleTracker, trackerChipLabel, trackerChoices } from '@/lib/taskTrackerView';
 
 export type TrackerPick = { filter: string; scope: string };
@@ -13,7 +13,7 @@ export type TrackerPick = { filter: string; scope: string };
  * are the list's rows before any filter, `counted` the rows on
  * screen every other filter keeps (what a tracker would leave), `shown` the rows the list draws.
  */
-export function useTrackerMenu({ rows, counted, shown, pick, setPick, grouped }: {
+export function useTrackerMenu({ rows, counted, shown, pick, setPick, grouped, markOf }: {
   rows: TrackerTask[];
   counted: TrackerTask[];
   shown: TrackerTask[];
@@ -21,6 +21,8 @@ export function useTrackerMenu({ rows, counted, shown, pick, setPick, grouped }:
   setPick: (next: TrackerPick) => void;
   /** The list is grouped by tracker: its headers name it. */
   grouped: boolean;
+  /** Draws a tracker's mark beside its row in the sheet. */
+  markOf?: (tracker: string) => ReactNode;
 }) {
   const sources = useIssueSyncSources();
   const choices = useMemo(() => trackerChoices({ rows, sources, counted, filter: pick.filter }), [rows, sources, counted, pick.filter]);
@@ -29,24 +31,27 @@ export function useTrackerMenu({ rows, counted, shown, pick, setPick, grouped }:
   const chip = useMemo(() => trackerChipLabel({ filter: pick.filter, scope: pick.scope, rows, sources }), [pick.filter, pick.scope, rows, sources]);
   const scopes = useMemo(() => scopeChoices({ rows, sources, counted, filter: pick.filter, scope: pick.scope }), [rows, sources, counted, pick.filter, pick.scope]);
 
-  // Several trackers can be picked: a tap toggles one and the sheet comes back
-  // with the new checks, so the person ends it with Cancel. It is rebuilt from
-  // the rows of that moment, not the ones it first opened on.
+  // Several trackers can be picked, so the sheet stays up until Done. It draws
+  // from the rows of that moment, not the ones it opened on.
   const latest = useRef({ rows, sources, counted });
   useEffect(() => { latest.current = { rows, sources, counted }; }, [rows, sources, counted]);
-  const pickTrackers = useCallback((filter: string, scope: string) => showActionSheet('Tracker', [
-    { label: 'Any', selected: !filter, onPress: () => setPick({ filter: '', scope: '' }) },
-    ...trackerChoices({ ...latest.current, filter }).map((c) => ({
-      label: `${c.label} (${c.count})`,
-      selected: c.selected,
-      onPress: () => {
-        const next = toggleTracker(filter, c.key);
-        const nextScope = scopeAfterPick(filter, next, scope);
-        setPick({ filter: next, scope: nextScope });
-        pickTrackers(next, nextScope);
-      },
-    })),
-  ]), [setPick]);
+  const openTrackers = useCallback(() => {
+    let { filter, scope } = pick;
+    const choose = (next: string) => {
+      scope = scopeAfterPick(filter, next, scope);
+      filter = next;
+      setPick({ filter, scope });
+    };
+    showPickSheet('Tracker', () => [
+      { label: 'Any', selected: !filter, onPress: () => choose('') },
+      ...trackerChoices({ ...latest.current, filter }).map((c) => ({
+        label: `${c.label} (${c.count})`,
+        mark: markOf?.(c.key),
+        selected: c.selected,
+        onPress: () => choose(toggleTracker(filter, c.key)),
+      })),
+    ]);
+  }, [pick, setPick, markOf]);
 
   const pickScope = useCallback(() => {
     if (!scopes) return;
@@ -60,7 +65,6 @@ export function useTrackerMenu({ rows, counted, shown, pick, setPick, grouped }:
     ]);
   }, [scopes, pick, setPick]);
 
-  const openTrackers = useCallback(() => pickTrackers(pick.filter, pick.scope), [pickTrackers, pick]);
   const scopeLabel = scopes ? scopes.choices.find((c) => c.selected)?.label ?? 'Any' : null;
 
   return {

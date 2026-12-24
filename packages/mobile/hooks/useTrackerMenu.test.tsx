@@ -1,6 +1,6 @@
 // The Tracker rows of the Tasks sheet, driven the way a person drives them:
 // the sheets are read from the popup queue, a tap runs the row's onPress as
-// PopupHost does after the sheet leaves. The sources the workspace holds are
+// PopupHost does: after the sheet has gone, or at once in one that stays. The sources the workspace holds are
 // stood in for; everything else is the real hook and the real popups.
 import { beforeAll, beforeEach, describe, expect, mock, test } from 'bun:test';
 import React from 'react';
@@ -43,11 +43,15 @@ function mount(initial = { filter: '', scope: '' }, grouped = false) {
   return state;
 }
 const top = () => popups.shownPopup(popups.usePopups.getState()) as Extract<import('@/lib/popups').Popup, { kind: 'sheet' }> | undefined;
-/** Takes the sheet down and runs the tapped row, as PopupHost does. */
+/** Runs the tapped row as PopupHost does: a sheet that stays is drawn again, any other goes first. */
 function tap(label: RegExp | string) {
   const sheet = top()!;
   const item = sheet.items.find((i) => (typeof label === 'string' ? i.label === label : label.test(i.label)))!;
-  TestRenderer.act(() => { popups.closePopup((sheet as unknown as { id: number }).id, item.onPress); });
+  TestRenderer.act(() => {
+    if (!sheet.redraw) return popups.closePopup((sheet as unknown as { id: number }).id, item.onPress);
+    item.onPress();
+    sheet.items = sheet.redraw();
+  });
 }
 
 beforeEach(() => { sources = []; rows = ALL; popups.usePopups.setState({ queue: [], held: false }); });
@@ -61,7 +65,7 @@ describe('the Tracker row of the sheet', () => {
     expect(mount().menu.offered).toBe(true); // a connected source with no task yet
   });
 
-  test('a tap picks a tracker, the sheet comes back with it checked, a second tap picks another', () => {
+  test('a tap picks a tracker, the sheet stays with it checked, a second tap picks another', () => {
     const s = mount();
     TestRenderer.act(() => s.menu.openTrackers());
     expect(top()!.title).toBe('Tracker');
@@ -78,7 +82,7 @@ describe('the Tracker row of the sheet', () => {
     expect(s.pick.filter).toBe('linear');
   });
 
-  test('the sheet that comes back shows what synced while it was open', () => {
+  test('the sheet shows what synced while it was open once it draws again', () => {
     rows = [own, gh('acme/api')];
     const s = mount();
     TestRenderer.act(() => s.menu.openTrackers());
@@ -93,7 +97,7 @@ describe('the Tracker row of the sheet', () => {
     TestRenderer.act(() => s.menu.openTrackers());
     tap('Any');
     expect(s.pick).toEqual({ filter: '', scope: '' });
-    expect(top()).toBeUndefined();
+    expect(top()!.items.map((i) => !!i.selected)).toEqual([true, false, false, false]);
   });
 
   test('widening the pick drops the place; the place sheet narrows one tracker', () => {
@@ -105,6 +109,7 @@ describe('the Tracker row of the sheet', () => {
     tap('acme/api (1)');
     expect(s.pick).toEqual({ filter: 'github', scope: 'acme/api' });
     expect(s.menu.chip).toBe('GitHub: acme/api');
+    expect(top()).toBeUndefined(); // one place at a time: that sheet goes with the tap
     TestRenderer.act(() => s.menu.openTrackers());
     tap('Linear (1)');
     expect(s.pick).toEqual({ filter: 'github,linear', scope: '' });

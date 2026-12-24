@@ -69,3 +69,11 @@ describe('a task row', () => {
     expect(marks({ external: { provider: 'jira' }, trackerMark: true }).map((n) => n.props.accessibilityLabel)).toEqual(['jira']);
   });
 });
+
+test('beside its written name the mark says nothing to a screen reader', async () => {
+  const { TrackerMark } = await import('./tasks/TrackerMark');
+  let r!: import('react-test-renderer').ReactTestRenderer;
+  TestRenderer.act(() => { r = TestRenderer.create(<TrackerMark id="github" silent />); });
+  const mark = r.root.find((n) => n.props.testID === 'tracker-mark-github' && typeof n.type === 'string');
+  expect([mark.props.accessibilityLabel, mark.props.accessibilityElementsHidden, mark.props.importantForAccessibility]).toEqual([undefined, true, 'no-hide-descendants']);
+});
