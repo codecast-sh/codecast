@@ -708,7 +708,7 @@ export function TaskListContent({ projectId, scope }: { projectId?: string; scop
 
   // Trackers (lib/taskTracker): the filter, what rows show of their tracker, the board's lanes.
   const groupsByTracker = parseTaskGroup(group).includes("tracker");
-  const { trackers, defs: trackerDefs, rowIcons, lanes: trackerLanes } = useTrackerFilter({
+  const { trackers, defs: trackerDefs, rowIcons, lanes: trackerLanes, canAdd: trackerCanAdd } = useTrackerFilter({
     rows: tasksList, counted: sourceRows, filtered: filteredTasks, trackerFilter, scope: trackerScope,
     grouped: groupsByTracker, scoped: !!projectId || !!scope, setParam,
   });
@@ -1263,6 +1263,7 @@ export function TaskListContent({ projectId, scope }: { projectId?: string; scop
               lanes={trackerLanes}
               laneOf={trackerOf}
               trackerIcon={rowIcons}
+              canAdd={trackerCanAdd}
               parentChipFor={(t) => {
                 const p = t.parent_id ? (tasksById[String(t.parent_id)] as TaskItem | undefined) : undefined;
                 return p ? { short_id: p.short_id, title: p.title } : null;

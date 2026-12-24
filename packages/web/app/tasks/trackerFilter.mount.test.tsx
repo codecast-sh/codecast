@@ -28,9 +28,9 @@ const OWN = "Own task one";
 const HUB = "Fix the webhook retry";
 const LIN = "Cycle planning notes";
 const ownTask = () => row("own1", OWN);
-const hubTask = () => row("hub1", HUB, { provider: "github", identifier: "acme/api#12", repo: "acme/api", source_id: "src_hub" });
-const linTask = () => row("lin1", LIN, { provider: "linear", identifier: "ENG-4", team_key: "ENG", source_id: "src_lin" });
-const source = (id: string, provider: string, kind: string, name: string) => ({ _id: id, provider, kind, name, status: "active", team_id: TEAM_ID, workspace: `team:${TEAM_ID}`, created_at: now, updated_at: now });
+const hubTask = () => row("hub1", HUB, { provider: "github", identifier: "acme/api#12", repo: "acme/api" });
+const linTask = () => row("lin1", LIN, { provider: "linear", identifier: "ENG-4", team_key: "ENG" });
+const source = (id: string, provider: string, kind: string, name: string) => ({ _id: id, external_id: name, provider, kind, name, status: "active", team_id: TEAM_ID, workspace: `team:${TEAM_ID}`, created_at: now, updated_at: now });
 
 /** The store as a workspace holds it before the page opens. */
 function seed(tasks: unknown[], sources: unknown[] = [], taskView?: Record<string, unknown>) {
@@ -130,7 +130,7 @@ test("rows that happen to share a tracker keep their mark, because nothing else 
 }, 120_000);
 
 test("several trackers can be picked, and one narrows to its repository", async () => {
-  const other = row("hub2", "Second repo issue", { provider: "github", identifier: "acme/web#3", repo: "acme/web", source_id: "src_web" });
+  const other = row("hub2", "Second repo issue", { provider: "github", identifier: "acme/web#3", repo: "acme/web" });
   seed([ownTask(), hubTask(), other, linTask()], [source("src_hub", "github", "github_repo", "acme/api"), source("src_web", "github", "github_repo", "acme/web")]);
   let page = await open("/tasks?tracker=codecast,linear");
   try {
@@ -142,7 +142,7 @@ test("several trackers can be picked, and one narrows to its repository", async 
   } finally {
     await page.unmount();
   }
-  page = await open("/tasks?tracker=github&tracker_scope=src_web");
+  page = await open("/tasks?tracker=github&tracker_scope=acme/web");
   try {
     await page.waitFor(() => page.text().includes("Second repo issue"));
     expect(page.text()).toContain("Second repo issue");
@@ -187,6 +187,19 @@ test("the board grouped by tracker has a lane per tracker", async () => {
   }
 }, 120_000);
 
+test("a board filtered to other trackers offers no Add task, since the new task would not show", async () => {
+  seed([ownTask(), hubTask()], [source("src_hub", "github", "github_repo", "acme/api")]);
+  for (const [tracker, offered] of [["github", false], ["codecast,github", true]] as const) {
+    const page = await open(`/tasks?view=kanban&status=all&tracker=${tracker}`);
+    try {
+      await page.waitFor(() => page.text().includes(HUB));
+      expect(!!page.container.querySelector('button[aria-label="Add task"]')).toBe(offered);
+    } finally {
+      await page.unmount();
+    }
+  }
+}, 120_000);
+
 test("a saved view that names a tracker the workspace no longer uses opens, shows its filter and clears", async () => {
   seed([ownTask()], [], { tracker: "linear" });
   freshLoad();
@@ -227,7 +240,7 @@ const typeInto = (input: HTMLInputElement, value: string) => act(async () => {
 test("a saved view keeps the tracker, its container and the grouping, and opens as it was saved", async () => {
   seed([ownTask(), hubTask(), linTask()], [source("src_hub", "github", "github_repo", "acme/api")]);
   useInboxStore.setState({ savedViews: {} } as any);
-  let page = await open("/tasks?tracker=github&tracker_scope=src_hub&group=tracker");
+  let page = await open("/tasks?tracker=github&tracker_scope=acme/api&group=tracker");
   try {
     await page.waitFor(() => page.text().includes(HUB));
     await click([...page.container.querySelectorAll("button")].find((b) => b.title === "Save current view as a shortcut"));
@@ -238,7 +251,7 @@ test("a saved view keeps the tracker, its container and the grouping, and opens 
   }
   const saved = Object.values(useInboxStore.getState().savedViews as Record<string, any>).find((v) => v.name === "Hub issues");
   expect(saved?.page).toBe("tasks");
-  expect(saved?.prefs).toMatchObject({ tracker: "github", tracker_scope: "src_hub", group: "tracker" });
+  expect(saved?.prefs).toMatchObject({ tracker: "github", tracker_scope: "acme/api", group: "tracker" });
 
   // Opened from the rail the way Sidebar opens it: its prefs become the list's.
   seed([ownTask(), hubTask(), linTask()], [source("src_hub", "github", "github_repo", "acme/api")], { ...saved.prefs, view_id: saved._id });
@@ -286,7 +299,7 @@ test("a project's own list offers a tracker only where its rows use one, whateve
 
 test("the pills' counts follow the tracker, the Huddles pill too", async () => {
   const call = (tag: string, title: string, external?: Record<string, unknown>) => row(tag, title, external, { from_call: fixtureId("call1") });
-  seed([call("cown", "Call follow-up"), call("chub", "Call issue", { provider: "github", identifier: "acme/api#40", repo: "acme/api", source_id: "src_hub" }), hubTask(), ownTask()], [source("src_hub", "github", "github_repo", "acme/api")]);
+  seed([call("cown", "Call follow-up"), call("chub", "Call issue", { provider: "github", identifier: "acme/api#40", repo: "acme/api" }), hubTask(), ownTask()], [source("src_hub", "github", "github_repo", "acme/api")]);
   let page = await open("/tasks");
   try {
     expect(page.text()).toContain("Huddles2");
