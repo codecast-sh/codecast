@@ -5,8 +5,9 @@
 // transition or bring the viewer down, and answers JS exactly once.
 //
 // The presence is installed once, with the module, and is always on: it counts how many
-// times the app has entered the background. JS reads that count at the tap, before it
-// does anything else, and the open carries it. No object per open listens for itself, so
+// times the app has entered the background, with the uptime of the last few trips. JS
+// reads the count at the tap, before it does anything else, as it was at the time of the
+// touch (JS may handle a touch late), and the open carries it. No object per open listens for itself, so
 // a trip to the background that happens before an open has any object (the lock setting
 // is still being read, the call is still queued) is still seen.
 
@@ -17,13 +18,20 @@ final class FileViewerPresence {
     static let shared = FileViewerPresence()
 
     private let lock = NSLock()
-    private var trips = 0
+    private var trips = FileViewerTrips()
     private var installed = false
 
     /// How many times the app has entered the background. Safe to read from any thread.
     var counter: Int {
         lock.lock(); defer { lock.unlock() }
-        return trips
+        return trips.count
+    }
+
+    /// The count as it was at `atMs`, a touch time in milliseconds of the system uptime clock
+    /// (what a press event's timestamp is). The count now when there is no usable time.
+    func counter(atMs: Double?) -> Int {
+        lock.lock(); defer { lock.unlock() }
+        return trips.count(at: atMs.map { $0 / 1000 })
     }
 
     /// Main thread only.
@@ -39,7 +47,8 @@ final class FileViewerPresence {
         guard !already else { return }
         let center = NotificationCenter.default
         center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
-            self?.lock.lock(); self?.trips += 1; self?.lock.unlock()
+            guard let self else { return }
+            self.lock.lock(); self.trips.enter(at: ProcessInfo.processInfo.systemUptime); self.lock.unlock()
             FileViewerOpen.deliver(.background)
         }
         center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
@@ -105,6 +114,8 @@ final class FileViewerOpen {
 
     static func cancel(id: String) {
         dispatchPrecondition(condition: .onQueue(.main))
+        // A viewer that went without a report must not leave the card on "Opening" until the next activation.
+        current?.reconcile()
         guard let open = current, open.id == id else { return }
         open.send(.cancel)
     }

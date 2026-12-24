@@ -47,8 +47,8 @@ export type ViewerOpenResult = { status: 'closed' } | { status: 'failed'; reason
 
 export type FileViewerNative = {
   support(): boolean;
-  /** How many times the app has entered the background since the module was created. Read at the tap, before anything else. */
-  presence(): number;
+  /** How many times the app has entered the background since the module was created, as it was at `atMs` (a press event's timestamp: milliseconds of the system uptime clock), or now without a usable time. Read at the press, before anything else. */
+  presence(atMs?: number): number;
   /** Downloads, shows, and resolves when the viewer is closed or the attempt failed. Never rejects. */
   open(options: ViewerOpenOptions): Promise<ViewerOpenResult>;
   /** Stops the open `id` until the viewer is handed to UIKit. An open viewer is never closed by it. */

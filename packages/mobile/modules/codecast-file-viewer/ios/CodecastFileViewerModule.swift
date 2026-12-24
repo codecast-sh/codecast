@@ -24,10 +24,12 @@ public class CodecastFileViewerModule: Module {
         /// Whether this binary can show a file in Quick Look.
         Function("support") { () -> Bool in true }
 
-        /// How many times the app has entered the background. Read at the tap, before anything else.
-        Function("presence") { () -> Int in
+        /// How many times the app has entered the background, as it was at `atMs` (the touch time of the
+        /// press, in milliseconds of the system uptime clock), or now when there is no usable time.
+        /// Read at the press, before anything else.
+        Function("presence") { (atMs: Double?) -> Int in
             FileViewerPresence.shared.install()
-            return FileViewerPresence.shared.counter
+            return FileViewerPresence.shared.counter(atMs: atMs)
         }
 
         /// Options: id, url, headers, fileName (already safe), title, maxBytes,
