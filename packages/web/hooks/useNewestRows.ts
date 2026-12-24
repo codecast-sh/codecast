@@ -7,8 +7,7 @@ import type { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { MESSAGE_PAGE_SIZE } from "../store/cacheRetention";
 import { useInboxStore } from "../store/inboxStore";
 import { registerTailRefetcher } from "../store/temporarySlice";
-import { putNewestPage, registerReviewWindow } from "../store/temporaryReview";
-import { written } from "@codecast/shared/contracts/temporaryReview";
+import { oldestHeldRow, putNewestPage, registerReviewWindow } from "../store/temporaryReview";
 import { shareTokenArg } from "../lib/shareTokenScope";
 import type { Message } from "./useConversationMessages";
 
@@ -17,7 +16,7 @@ const REACH_PAGES = 5;
 /** Whether rows read down to `oldest` join the rows held: the window holds that row, or holds nothing older than it. */
 const reaches = (held: readonly Message[], oldest: Message | undefined) => !oldest || held.every((m) => m.timestamp >= oldest.timestamp) || held.some((m) => m._id === oldest._id);
 
-export function useNewestRows(conversationId: string, convId: Id<"conversations">, canQuery: boolean, normalMode: boolean, shown: MutableRefObject<readonly Message[]>, leaveTarget: MutableRefObject<() => void>) {
+export function useNewestRows(conversationId: string, convId: Id<"conversations">, canQuery: boolean, normalMode: boolean, shown: MutableRefObject<readonly Message[]>, hasMoreAbove: MutableRefObject<boolean>, leaveTarget: MutableRefObject<() => void>) {
   const convex = useConvex();
   // The newest rows the server holds, ADDED to the window (never in place of it: a person who loaded 400 rows keeps them). `rows`
   // bounds the first read to what is missing. For a Delete now the server refused because something landed behind its dialog
@@ -53,13 +52,15 @@ export function useNewestRows(conversationId: string, convId: Id<"conversations"
     if (!canQuery) return;
     return registerReviewWindow(conversationId, {
       // A random nonce: the answer is never one the client already holds, and its reading of the server's clock is never an old one.
-      // `from` is the oldest row the window shows: the answer compares the window with the server along its whole length.
-      read: () => { const first = shown.current.find((m) => !written(m)); return convex.query(api.sessionDelete.readForPress, { conversation_id: convId, nonce: Math.random().toString(36).slice(2), ...(first ? { from: { id: String(first._id), timestamp: first.timestamp } } : {}), ...shareTokenArg(conversationId) }) as Promise<any>; },
+      // `from` is the oldest row the window shows, in the server's order (oldestHeldRow): the answer compares the window with the server along its
+      // whole length.
+      read: () => { const first = oldestHeldRow(shown.current); return convex.query(api.sessionDelete.readForPress, { conversation_id: convId, nonce: Math.random().toString(36).slice(2), ...(first ? { from: { id: String(first._id), timestamp: first.timestamp } } : {}), ...shareTokenArg(conversationId) }) as Promise<any>; },
       connected: () => convex.connectionState?.().isWebSocketConnected ?? true,
       shown: () => shown.current,
+      hasMoreAbove: () => hasMoreAbove.current,
       // A window opened on a message link shows rows the store's window does not hold: its rows were compared, not the store's.
       put: (read, add) => { leaveTarget.current(); putNewestPage(conversationId, read, add && normalMode); },
     });
-  }, [canQuery, normalMode, convex, convId, conversationId, shown, leaveTarget]);
+  }, [canQuery, normalMode, convex, convId, conversationId, shown, hasMoreAbove, leaveTarget]);
   return fetchMissing;
 }

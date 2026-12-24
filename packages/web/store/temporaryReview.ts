@@ -20,12 +20,14 @@ import { holdDeleteWitness } from "./temporarySlice";
 import { burstWords, stampOf, type ReadStamp } from "./temporaryDelete";
 
 /** The server's answer to the read (sessionDelete.readForPress). */
-export type ReviewRead = { page: Message[]; range?: { rows: Message[]; complete: boolean; from: number }; has_more_above: boolean; message_count: number; transcript_revision: number; tail_signature: string | null; server_now?: number };
+export type ReviewRead = { page: Message[]; range?: { rows: Message[]; complete: boolean; older?: boolean; from: number }; has_more_above: boolean; message_count: number; transcript_revision: number; tail_signature: string | null; server_now?: number };
 export type ReviewWitness = { messages: number; transcript: number; tail: string; stamp?: ReadStamp };
 
 /** What the hook that feeds a session's messages offers the review while it is mounted: the read, the rows the screen shows (the
  *  window opened on a message link shows another window than the store's), and how to bring the newest page to the screen. */
-export type ReviewWindow = { read: () => Promise<ReviewRead | null>; shown: () => readonly Message[]; put: (read: ReviewRead, add: boolean) => void; connected?: () => boolean };
+export type ReviewWindow = { read: () => Promise<ReviewRead | null>; shown: () => readonly Message[]; put: (read: ReviewRead, add: boolean) => void; connected?: () => boolean;
+  /** Whether the window says rows lie above its oldest (its "load older"). One that says nothing does is claiming to hold the whole session. */
+  hasMoreAbove?: () => boolean };
 
 // Every window mounted for a session (the same conversation can be on screen twice: a tab and a split, the phone's two screens). The
 // last one mounted is asked, and a window that goes leaves the one before it.
@@ -61,18 +63,35 @@ export function registerReviewWindow(id: string, window: ReviewWindow): () => vo
 export function putNewestPage(id: string, read: ReviewRead, add: boolean): void {
   const state = useInboxStore.getState();
   if (add) state.mergeMessages(id, read.page, "append");
-  if (!add || unseenRows(useInboxStore.getState().messages[id] ?? [], read.page).length) state.setMessages(id, read.page, { hasMoreAbove: read.has_more_above, initialized: true });
+  if (!add || unseenRows(useInboxStore.getState().messages[id] ?? [], read.page).length) state.setMessages(id, read.page, { hasMoreAbove: read.has_more_above || !!read.range?.older, initialized: true });
+}
+
+/** The row a window names as its oldest: the rows it shows that the server sent (not its own writes) from the oldest time, and of those
+ *  the one the server reads first, the lowest `_creationTime` (rows of one time are in that order there). A window's own order among rows
+ *  of one time is the order they arrived in (a page added later lands below the rows already there), so its first row is not always the
+ *  server's first: naming it would leave the rows before it, which the window holds, out of the comparison. */
+export function oldestHeldRow(shown: readonly Message[]): Message | undefined {
+  const created = (m: Message) => (m as { _creationTime?: number })._creationTime ?? Infinity;
+  let oldest: Message | undefined;
+  for (const m of shown) {
+    if (written(m)) continue;
+    if (!oldest || m.timestamp < oldest.timestamp || (m.timestamp === oldest.timestamp && created(m) < created(oldest))) oldest = m;
+  }
+  return oldest;
 }
 
 /** What the window does with the read: nothing ("same": the dialog may open), the page is added ("add") or the page takes the window's
  *  place ("replace"). The read compared the window from the time it was asked from (`range.from`, when the range was read whole) and
  *  from the page on: a row the window shows older than that was not compared (an older server sent no range, the read's budget ended
  *  before the window's oldest row, or rows were loaded behind the window's oldest row while the read was out), so the window is
- *  replaced. Rows only the window has are not looked at (unseenRows). */
-export function judgeRead(shown: readonly Message[], read: ReviewRead): "same" | "add" | "replace" {
+ *  replaced. So is a window that says nothing lies above its oldest row while the server holds one (`range.older`: a message dated
+ *  before every row it loaded landed after it did): it was never compared with that row, and its "load older" is not there to reach it.
+ *  Rows only the window has are not looked at (unseenRows). */
+export function judgeRead(shown: readonly Message[], read: ReviewRead, hasMoreAbove = true): "same" | "add" | "replace" {
   if (!read.page.length) return "same";
   const covered = Math.min(read.range?.complete ? read.range.from : Infinity, read.page[0].timestamp);
   if (shown.some((m) => !written(m) && m.timestamp < covered)) return "replace";
+  if (read.range?.older && !hasMoreAbove) return "replace";
   if (read.range && unseenRows(shown, read.range.rows).length) return "replace";
   return unseenRows(shown, read.page).length ? "add" : "same";
 }
@@ -107,7 +126,7 @@ async function review(id: string): Promise<DeleteReview> {
   }
   if (!read || !Array.isArray(read.page) || typeof read.message_count !== "number" || typeof read.transcript_revision !== "number") return { status: "offline" };
   // Rows the screen does not show, or shows differently: put on screen, and the person looks before pressing again.
-  const verdict = judgeRead(window.shown(), read);
+  const verdict = judgeRead(window.shown(), read, window.hasMoreAbove?.() ?? true);
   if (verdict !== "same") { window.put(read, verdict === "add"); return { status: "loaded" }; }
   if (read.tail_signature === null) return { status: "burst" };
   // The reading of the server's clock the answer carries, taken the moment it arrived: the press names its own time as this plus what

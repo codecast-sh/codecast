@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from "bun:test";
 import { useInboxStore } from "../inboxStore";
 import { __temporarySimSlots, releaseDeleteWitness } from "../temporarySlice";
-import { REVIEW_TIMEOUT_MS, putNewestPage, registerReviewWindow, reviewDeleteNow, reviewWords, startDeleteNow, type ReviewRead } from "../temporaryReview";
+import { REVIEW_TIMEOUT_MS, judgeRead, oldestHeldRow, putNewestPage, registerReviewWindow, reviewDeleteNow, reviewWords, startDeleteNow, type ReviewRead } from "../temporaryReview";
 
 const ID = "k17temporaryconversationid000000";
 const m = (id: string, timestamp: number, content = id, over: Record<string, unknown> = {}) => ({ _id: id, timestamp, role: "assistant", content, ...over }) as any;
@@ -12,11 +12,12 @@ const read = (page: any[], over: Partial<ReviewRead> = {}): ReviewRead => ({ pag
 let off: Array<() => void> = [];
 let put: ReviewRead[] = [];
 let shown: any[] = [];
-const window = (answer: () => Promise<ReviewRead | null>) => { off.push(registerReviewWindow(ID, { read: answer, shown: () => shown, put: (r) => { put.push(r); shown = r.page; } })); };
+let above: boolean | undefined;
+const window = (answer: () => Promise<ReviewRead | null>) => { off.push(registerReviewWindow(ID, { read: answer, shown: () => shown, put: (r) => { put.push(r); shown = r.page; }, ...(above === undefined ? {} : { hasMoreAbove: () => above! }) })); };
 
 beforeEach(() => {
   const slots = __temporarySimSlots(); slots.set(slots.fresh());
-  off = []; put = []; shown = [];
+  off = []; put = []; shown = []; above = undefined;
   useInboxStore.setState({ temporarySessions: { [ID]: { _id: ID, conversation_id: ID, phase: "active", created_at: 1, rev: 3 } }, messages: {}, pagination: {} } as any);
 });
 afterEach(() => { for (const f of off) f(); });
@@ -112,5 +113,49 @@ describe("putting the newest page on screen", () => {
     useInboxStore.setState({ messages: { [ID]: [m("old", 1)] } } as any);
     putNewestPage(ID, read([m("x", 50), m("y", 60)], { has_more_above: true }), false);
     expect((st().messages[ID] ?? []).map((r: any) => r._id)).toEqual(["x", "y"]);
+  });
+});
+
+// A message dated before every row a window loaded lands after it did: the read returns only the rows from the window's oldest on, which
+// match, so only `range.older` tells the window it never saw the whole session (the server's side: temporarySessions.range.test.ts).
+describe("a row older than the window's oldest", () => {
+  const rangeOf = (older: boolean, rows: any[] = []) => ({ rows, complete: true, older, from: 1 });
+  it("replaces a window that says nothing is above it, and leaves one that says there is", () => {
+    const shownRows = [m("a", 1), m("b", 2)];
+    const r = read([m("a", 1), m("b", 2)], { range: rangeOf(true) });
+    expect(judgeRead(shownRows, r, false)).toBe("replace");
+    expect(judgeRead(shownRows, r, true)).toBe("same");
+    expect(judgeRead(shownRows, r)).toBe("same");
+    expect(judgeRead(shownRows, read([m("a", 1), m("b", 2)], { range: rangeOf(false) }), false)).toBe("same");
+  });
+  it("reaches the window through the review: the page replaces it, with 'load older' behind it, and the next press is ready", async () => {
+    shown = [m("a", 1), m("b", 2)];
+    above = false;
+    const answer = () => read([m("a", 1), m("b", 2)], { range: rangeOf(true) });
+    window(async () => answer());
+    expect(await reviewDeleteNow(ID)).toEqual({ status: "loaded" });
+    expect(put).toHaveLength(1);
+    // The window now says there are older rows, as the page it holds does.
+    above = true;
+    expect((await reviewDeleteNow(ID)).status).toBe("ready");
+  });
+  it("puts the page on screen with older rows behind it, though the page itself does not say so", () => {
+    useInboxStore.setState({ messages: { [ID]: [m("a", 1)] }, pagination: {} } as any);
+    putNewestPage(ID, read([m("x", 50), m("y", 60)], { has_more_above: false, range: rangeOf(true) }), false);
+    expect(st().pagination[ID]?.hasMoreAbove).toBe(true);
+  });
+});
+
+// `from` names the window's oldest row in the server's order, which is not always its first: a page added later lands below the rows of its
+// time that were already there.
+describe("the row a window names as its oldest", () => {
+  it("is the one of the oldest time the server reads first, whichever place the window gives it", () => {
+    const row = (id: string, timestamp: number, created: number, over: Record<string, unknown> = {}) => m(id, timestamp, id, { _creationTime: created, ...over });
+    const window = [row("6", 100, 6), row("7", 100, 7), row("10", 100, 10), row("4", 100, 4), row("5", 100, 5), row("later", 200, 1)];
+    expect(oldestHeldRow(window)?._id).toBe("4");
+    // A row the window wrote is not the server's, and a row with no creation time (an older cache) falls back to the first.
+    expect(oldestHeldRow([row("mine", 50, 1, { _isOptimistic: true }), ...window])?._id).toBe("4");
+    expect(oldestHeldRow([m("p", 100), m("q", 100)])?._id).toBe("p");
+    expect(oldestHeldRow([])).toBeUndefined();
   });
 });

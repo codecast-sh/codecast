@@ -501,4 +501,52 @@ describe("Delete now compares the rows the window shows behind the newest page",
     } finally { TARGET = undefined; }
     await close();
   }, 120000);
+
+  // The window loaded all 250 rows (it says nothing is above), then a message dated before the first landed, which neither the live tail
+  // nor the range from the window's oldest row reaches: the server says an older row exists, and the page replaces the window.
+  test("a message dated before every row the window loaded: the window that said nothing is above is replaced by the page at the first press, and the second press deletes", async () => {
+    await reset(); const now = Date.now(); conv().updated_at = now - 3 * HOUR; await markIfNeeded();
+    await ins(flat(250, (i) => now - 5 * HOUR + i * 1000));
+    clear(); await mount(200); await pause(300);
+    await more(); await wait("every row", () => shown().length === 250);
+    expect(st().pagination[ID]?.hasMoreAbove).toBe(false);
+    wire(); const release = stall();
+    await ins([{ uuid: "early", content: "dated before the first", at: now - 6 * HOUR }]);
+    expect((await press()).why).toBe(LOADED);
+    expect(shown().length).toBe(200);
+    expect(st().pagination[ID]?.hasMoreAbove).toBe(true);
+    expect((await press()).why).toBeNull();
+    expect(gone()).toBe(true);
+    // Paging up from the replaced window brings the rows behind it, the early one last.
+    release();
+    await close();
+  }, 120000);
+
+  // The window began at the 6th of ten rows with one timestamp; a page added later put the 4th and 5th below the 10th (the window orders
+  // rows of one time as they arrived). The 6th is the window's first row and not the server's: naming it left the 4th and 5th out of the
+  // comparison, and an edit to the 5th went unseen.
+  test("rows of one time that the window holds out of the server's order: the oldest it names is the server's first of them, so an edit to one of the later-placed rows is not missed", async () => {
+    await reset(); const now = Date.now(); conv().updated_at = now - 3 * HOUR; await markIfNeeded();
+    await ins([...flat(10, () => now - 4 * HOUR, "same"), ...flat(195, (i) => now - 3 * HOUR + i * 1000)]);
+    const all = await serverOrder();
+    const win = [...all.slice(5, 10), all[3], all[4], ...all.slice(10)];
+    useInboxStore.setState({ messages: { [ID]: win }, pagination: { [ID]: { hasMoreAbove: true, initialized: true } }, conversations: {}, sessions: {} } as any);
+    const release = stallAll();
+    root = createRoot(document.getElementById("root")!);
+    await act(async () => { root!.render(h(Probe)); });
+    await pause(300);
+    // The 5th row is edited behind the window's back (its live reads are held).
+    await user.mutation(api.messages.addMessages, { conversation_id: ID, messages: [{ message_uuid: all[4].message_uuid, role: "assistant", content: "the fifth, edited", timestamp: all[4].timestamp }] } as any);
+    wire();
+    expect(st().messages[ID]).toHaveLength(win.length);
+    const first = await press();
+    expect(first.why).toBe(LOADED);
+    // The window held the 5th row as it was; the read that named the 4th compared it, and the page took the window's place.
+    expect(shown()).not.toContain("same 4");
+    expect(shown().length).toBe(200);
+    expect(await unseen()).toEqual([]);
+    expect((await press()).why).toBeNull();
+    release();
+    await close();
+  }, 120000);
 });

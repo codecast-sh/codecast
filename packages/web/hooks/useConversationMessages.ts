@@ -260,8 +260,8 @@ export function useConversationMessages(
     }
   }, [convex, convId, conversationId]);
 
-  const shownRef = useRef<readonly Message[]>([]), leaveTargetRef = useRef<() => void>(() => {});
-  const fetchMissing = useNewestRows(conversationId, convId, canQuery, useNormalMode, shownRef, leaveTargetRef);
+  const shownRef = useRef<readonly Message[]>([]), aboveRef = useRef(true), leaveTargetRef = useRef<() => void>(() => {});
+  const fetchMissing = useNewestRows(conversationId, convId, canQuery, useNormalMode, shownRef, aboveRef, leaveTargetRef);
 
   // Cold open: wait for the IDB hydration verdict, then either anchor on the
   // cached tail (zero network) or pay the one snapshot round trip.
@@ -799,6 +799,7 @@ export function useConversationMessages(
     ? targetHasMoreAbove
     : (storePagination?.hasMoreAbove ?? false);
 
+  aboveRef.current = hasMoreAbove;
   const hasMoreBelow = targetMode ? targetHasMoreBelow : false;
 
   const [olderLoading, setOlderLoading] = useState(false);
