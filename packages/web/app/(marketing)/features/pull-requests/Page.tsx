@@ -37,7 +37,7 @@ export default function PullRequestsPage() {
       >
         <Shot
           src="/features/pull-requests/pr-page.webp"
-          alt="A pull request page in codecast: title, Open state, branches, the Shepherd line naming the session that opened it and reading Wakes on changes, then checks, review, merge, open comments and diff, over the Conversation, Files, Commits and Checks tabs"
+          alt="A pull request page in codecast: title, Open state, branches, the Shepherd line naming the session that opened it and reading What needs work, then checks, review, merge, open comments and diff, over the Conversation, Files, Commits and Checks tabs"
           width={1800}
           height={820}
           className="mb-12"
@@ -84,7 +84,7 @@ export default function PullRequestsPage() {
           <p>
             The <b>Shepherd</b> line in the header names the session that owns the pull request. Agents that open one through
             codecast take the role themselves; on a pull request without one, click <b>Assign a shepherd session</b> and pick a
-            session, and switch it between <b>Wakes on changes</b> and <b>Paused</b> on the same line. Only something the agent
+            session, and set what wakes it from the menu on the same line: <b>Paused</b>, <b>What needs work</b> or <b>Everything</b>. Only something the agent
             can act on wakes it, and each wake hands the session a briefing rebuilt from where the pull request stands now.
           </p>
         }

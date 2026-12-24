@@ -222,9 +222,9 @@ export function Reference() {
 
 const LIMITS: [string, ReactNode][] = [
   ["Which hosts?", <>GitHub only. Pull requests arrive through the codecast GitHub app, so the repository needs it installed. Installing it on a repository backfills the pull requests already open there.</>],
-  ["Does the shepherd turn itself on?", <>No. A shepherd candidate is picked when the pull request opens, but it stays paused until you switch the header&apos;s &ldquo;Paused&rdquo; toggle to &ldquo;Wakes on changes&rdquo;, an agent takes it on (as <C>/cast-ship</C> does), or someone turns it on from the command line.</>],
+  ["Does the shepherd turn itself on?", <>No. A shepherd candidate is picked when the pull request opens, but it stays paused until you set the header&apos;s &ldquo;Paused&rdquo; menu to &ldquo;What needs work&rdquo; or &ldquo;Everything&rdquo;, an agent takes it on (as <C>/cast-ship</C> does), or someone turns it on from the command line.</>],
   ["Will it rebase every time main moves?", <>No. Falling behind is recorded but does not wake it, and the briefing says being behind alone is not a reason to rebase. A real conflict does wake it.</>],
-  ["What if the session is busy?", <>The wake retries every 20 seconds, up to 5 times, and the reasons pile into one briefing. A review delivered as a message is best effort; a session that cannot take it never fails a review GitHub already holds, and the CLI says it was not delivered.</>],
+  ["What if the session is busy?", <>The wake retries with waits that grow to two minutes, and the reasons pile into one briefing. A review delivered as a message is best effort; a session that cannot take it never fails a review GitHub already holds, and the CLI says it was not delivered.</>],
   ["Can my review approve my own PR?", <>No. GitHub refuses that by rule, and codecast passes the refusal through. A request for changes and a comment-only review both need a body.</>],
   ["Who sees my held notes?", <>Only you, until you send the review. Every read path hides other people&apos;s pending notes.</>],
   ["Anything capped?", <>The Commits view reads through GitHub&apos;s pull request commits endpoint, which stops at 250. A briefing lists up to 12 failing checks, 25 unresolved comments and 15 reviews.</>],

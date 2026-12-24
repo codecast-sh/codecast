@@ -72,6 +72,47 @@ Two rules keep the inbound side honest:
   predicate (`goesOutAsPageComment`, `lib/prPageComments.ts`) shared by the
   mirror and the search, so a row with a file but no line, or no head commit, is
   found too. An older row is not an echo.
+- Each pull request has a choice, `shepherd_wakes`, set with
+  `prShepherd.setShepherd`, `cast pr shepherd on --wake work|everything` or the
+  menu in the page header (absent means `work`). `work` wakes the session for
+  what needs its hands: a person's comment or review with words, changes
+  requested, a failed check, a conflict. `everything` adds the news: checks
+  going green, an approval without text, a bot's review or comment, and an
+  edited comment or review. Both choices keep the rules above: a person needs a
+  role, the session's own words and codecast's own App bot never wake it, and a
+  push, "behind" or a review request stays quiet. The news reasons are the
+  noise reasons (`NOISE_REASONS`, `lib/prWakePrompt.ts`); a wake for one is
+  dropped unless the row says `everything`, and a stale one (green checks that
+  have gone red) is dropped when the message is made. A CLI that sends `wakes`
+  to an older server reads the answer for it and does not claim success.
+- Events close together are one message (`lib/prWakeBatch.ts`, planned by the
+  pure `lib/prWakePlan.ts`). A wake stores its reason on its pull request and
+  starts the chain with a first wait of 30 seconds (`BATCH_FIRST_WAIT_MS`), or
+  joins the live chain. When the chain fires, the whole session is read: if
+  any trigger of the session's shepherded pull requests is running (or was
+  scheduled less than three minutes ago and not picked up), the chain waits on
+  with the growing waits below. Otherwise every pull request of that session
+  with waiting reasons goes in one message, at most five (`BATCH_MAX`): the
+  pull request with the most severe reason leads and its trigger runs, the
+  others follow in the same prompt, each with its own heading, link, reason
+  and comments. A pull request that was turned off, merged, closed or moved to
+  another session while it waited is left out. Handing over clears reasons and
+  chain mark and sets the stamps and wake count of each pull request that went.
+  What did not fit keeps its reasons and chain. A single pull request's prompt
+  is the one it always was. The run belongs to the lead's trigger:
+  `shepherd_wake_task_id` names the trigger that carried a pull request's last
+  wake, and the run window (`lib/prWakeAuthor.ts`) and `retire` read it, so a
+  pull request that went along reads the lead's run as its own. Rebinding
+  clears it. The comments of up to five pull requests are read in one mutation
+  against a budget of 3000 rows (`BATCH_READ_BUDGET`): the lead always goes,
+  and each further pull request goes only while the budget is unspent.
+- The news is limited per session: at most six noise wakes an hour over all its
+  pull requests (`NOISE_PER_HOUR`; the stamps sit on the lead,
+  `shepherd_noise_wakes`). Past the limit a noise reason waits and goes out
+  when the hour allows, or rides along with the next wake that needs work.
+  Work is never held back and does not count. A chain whose reasons are all
+  noise and whose session is at the limit schedules one call for the moment the
+  limit frees, not a polling chain.
 - A wake that finds the session mid-run retries with waits growing to two
   minutes until the run's own limit has passed (`lib/prWakeRetry.ts`). One live
   chain per pull request, named by `shepherd_wake_chain_until`: a deadline (the
@@ -160,8 +201,9 @@ leave together, one of two ways:
   review can land before that stamp, so when the review's author holds a
   codecast account the webhook schedules its wake 20 seconds out
   (`prShepherd.wake` with `unless_delivered_review`) and the wake stands down
-  when it finds the stamp. The session hears such a review once. A review by
-  anyone else wakes the session at once, as before.
+  when it finds the stamp. The session hears such a review once, also when it
+  goes along in a batch. A review by anyone else wakes the session, after the
+  first wait.
 - **To a session**, as one message with no verdict
   (`reviews.handPendingToSession`). The notes stay pending, so the same batch
   can still go to GitHub after the agent has acted.
@@ -177,7 +219,11 @@ them, `cast pr review` sends them.
 `cast pr shepherd on` (`prCli.shepherd`, then `prShepherd.bindShepherd`) binds
 the owning session and creates its standing trigger, an `agent_tasks` row with
 the `pr_shepherd` event filter. `wakeShepherd` sets that trigger's `run_at`
-with a prompt rebuilt from the current row; a merge or close retires it.
+with a prompt rebuilt from the current row; a merge or close retires it. A
+session's card (`conversations.pr_status`) keeps its newest open pull request as
+it always did and lists the rest of its open ones in `others` (newest first, at
+most 20: id, repository, number, title, state), written in the same patch and
+only when something changed. The cards read them as chips behind a "+N".
 
 ## S5. One action layer
 

@@ -40,9 +40,9 @@ export const WAKE_TABLE: { event: string; wakes: boolean; note: string }[] = [
   { event: "A person comments on the pull request page", wakes: true, note: "issue_comment_created" },
   { event: "The branch no longer merges cleanly", wakes: true, note: "conflict" },
   { event: "The branch falls behind its base", wakes: false, note: "recorded as pr_behind" },
-  { event: "Checks go green", wakes: false, note: "recorded" },
+  { event: "Checks go green, an approval without text, a bot's review or comment, an edited comment", wakes: false, note: "only on Everything" },
   { event: "New commits are pushed", wakes: false, note: "recorded" },
   { event: "A review is requested", wakes: false, note: "recorded" },
   { event: "The branch merges cleanly again", wakes: false, note: "recorded" },
-  { event: "Anything from a bot, from the PR's own author, or from someone with no role on the repository", wakes: false, note: "ignored" },
+  { event: "Anything from the PR's own author or from someone with no role on the repository, and a bot's words on What needs work", wakes: false, note: "ignored" },
 ];

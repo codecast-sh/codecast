@@ -20,7 +20,7 @@ Sessions attach on their own, three ways:
 
 ## The shepherd
 
-With no shepherd yet, the header offers **Assign a shepherd session**. Once bound, the line shows the session, where things stand ("fixing failed checks", "ready to merge") and a switch reading **Wakes on changes** or **Paused**; hover for when it last woke and why. Usually the agent sets this up itself: it opens the PR with a description linking its session, binds itself, and goes quiet until there is news it can act on:
+With no shepherd yet, the header offers **Assign a shepherd session**. Once bound, the line shows the session, where things stand ("fixing failed checks", "ready to merge") and a menu reading **What needs work**, **Everything** or **Paused**; hover for when it last woke and why. Usually the agent sets this up itself: it opens the PR with a description linking its session, binds itself, and goes quiet until there is news it can act on:
 
 | Event | Effect |
 |---|---|
