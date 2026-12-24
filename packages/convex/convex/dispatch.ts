@@ -1786,7 +1786,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   // "Anyone with the link" on (a client-minted token) or off (null). share_token
   // is not a dispatchable field, so this is its only web write path.
   setShareLink: (ctx, userId, [convId, token]: [string, string | null]) => writeShareLink(ctx, userId, convId, token ?? null),
-  // The viewer's own links to single messages of a session: those named, or all of them.
+  // An owner's session: its links to single messages, those named or all of them.
   turnOffMessageLinks: (ctx, userId, [convId, linkIds]: [string, string[] | null | undefined]) => turnOffMessageLinksFor(ctx, userId, convId, linkIds),
   // A signed-in viewer trades a presented share token for a durable redemption.
   redeemShareToken: async (ctx, userId, [token]: [string]) => redeemShareTokenFor(ctx, userId, token),

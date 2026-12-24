@@ -556,7 +556,7 @@ export const CLIENT_SYNC_REGISTRY = {
     indexes: "_id, conversation_id",
     feeds: ["sideAnswers.listForConversation"],
   },
-  // The viewer's links to single messages, never their codes. Delta: a session's answer must not evict another's.
+  // Links to single messages of the viewer's sessions, never their codes. Delta: a session's answer must not evict another's.
   messageLinks: { persistence: { kind: "collection", key: "messageLinks" }, hydration: { phase: "deferred" }, sync: { isDelta: true }, indexes: "_id, conversation_id", feeds: ["messageLinks.forConversation"] },
   // Task evidence (the-line.md L6): the one object taskEvidence.get computes
   // for a task (pages by station, docs, images, files, PR, verdict), one row

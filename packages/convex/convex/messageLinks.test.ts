@@ -38,7 +38,7 @@ async function setup() {
   return { t, ...ids, as, link, opens, list, visibility, turnOff };
 }
 
-describe("a person's own message links", () => {
+describe("a session's message links", () => {
   test("the owner lists a session's links and the answer never holds a link's code", async () => {
     const s = await setup();
     const tokens = [await s.link(s.m1), await s.link(s.m2)];
@@ -46,8 +46,6 @@ describe("a person's own message links", () => {
     const rows = await s.list(s.owner, s.shared);
     expect(rows.map((r) => [r.preview, r.messages])).toEqual([["second", 1], ["first", 1]]);
     for (const token of tokens) expect(JSON.stringify(rows)).not.toContain(token);
-    const counted = await s.as(s.owner).query(api.messageLinks.counts, {});
-    expect(counted).toEqual({ sessions: expect.arrayContaining([{ conversation_id: s.shared, count: 2 }, { conversation_id: s.hidden, count: 1 }]), cursor: null });
   });
 
   test("another person sees none of them and can turn none off", async () => {
@@ -55,11 +53,35 @@ describe("a person's own message links", () => {
     const token = await s.link(s.m1);
     const [row] = await s.list(s.owner, s.shared);
     expect(await s.list(s.other, s.shared)).toEqual([]);
-    expect((await s.as(s.other).query(api.messageLinks.counts, {})).sessions).toEqual([]);
     expect(await s.t.query(api.messageLinks.forConversation, { conversation_id: s.shared })).toEqual([]);
-    expect(await s.turnOff(s.other, s.shared, [row._id])).toBe(0);
+    await expect(s.turnOff(s.other, s.shared, [row._id])).rejects.toThrow("Conversation not found");
     expect(await s.opens(token)).toBe(true);
   });
+
+  const addedOwner = (s: any) => s.t.run((ctx: any) => ctx.db.insert("session_owners", { conversation_id: s.shared, user_id: s.other, added_by: s.owner, added_at: now }));
+  const owningTeam = (s: any) => s.t.run(async (ctx: any) => {
+    const { team_id } = await ctx.db.get(s.shared);
+    await ctx.db.insert("session_team_owners", { conversation_id: s.shared, team_id, added_by: s.owner, added_at: now });
+    await ctx.db.patch(s.shared, { team_owner_team_id: team_id });
+  });
+  for (const [name, share] of [["an added owner", addedOwner], ["a member of the team that owns the session", owningTeam]] as const) {
+    test(`a link ${name} made is listed with their name and turned off by any owner`, async () => {
+      const s = await setup();
+      await share(s);
+      tick();
+      const theirs = await s.as(s.other).mutation(api.messages.generateMessageShareLink, { message_id: s.m1 });
+      await s.t.run((ctx: any) => ctx.db.insert("message_shares", { share_token: "older-theirs", message_id: s.m2, user_id: s.other, created_at: now - 1 }));
+      const own = await s.link(s.m2);
+      const seen = async (u: any) => (await s.list(u, s.shared)).map((r: any) => [r.preview, r.by]);
+      expect(await seen(s.owner)).toEqual([["second", undefined], ["first", "Other"], ["second", "Other"]]);
+      expect(await seen(s.other)).toEqual([["second", "Owner"], ["first", undefined], ["second", undefined]]);
+      expect(JSON.stringify(await s.list(s.owner, s.shared))).not.toContain(theirs);
+      expect(await s.turnOff(s.owner, s.shared)).toBe(3);
+      expect([await s.opens(theirs), await s.opens("older-theirs"), await s.opens(own)]).toEqual([false, false, false]);
+      const stored = await s.t.run((ctx: any) => ctx.db.query("message_shares").collect()) as any[];
+      expect(stored.map((r) => r.revoked_by)).toEqual([s.owner, s.owner, s.owner]);
+    });
+  }
 
   test("turning one off leaves the other; sharing again gives a new code and the old one stays closed", async () => {
     const s = await setup();
