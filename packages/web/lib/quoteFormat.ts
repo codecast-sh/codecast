@@ -36,6 +36,8 @@ export type PendingComment = {
   quote: string;
   body: string;
   createdAt: number;
+  /** Set on a note of a plan under review once the server holds it (lib/planReviewNotes). */
+  serverNote?: true;
   // Set on diff line comments: the file and line the comment sits on, so the
   // editor can offer posting it as a durable team comment at that anchor.
   filePath?: string;

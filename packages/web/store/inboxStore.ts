@@ -380,7 +380,8 @@ import { DEFAULT_SETTINGS_SECTION, type SettingsSectionId } from "../lib/setting
 import { activeWorkspaceKey } from "../lib/workspaceScope";
 import type { AgentChainSpec, AgentDefinitionSpec } from "@codecast/shared/contracts";
 import type { PendingComment } from "../lib/quoteFormat";
-import { isRecordedQuote, mirrorQuoteBatch, type QuoteDraftWire } from "../lib/quoteDraftWire";
+import { isMirroredQuote, mirrorQuoteBatch, type QuoteDraftWire } from "../lib/quoteDraftWire";
+import { hydratePlanBatch, paintPlanAnswer, type PlanNoteRow, type PlanNoteWire } from "../lib/planReviewNotes";
 import type { Comment as CommentRow } from "../lib/commentThread";
 import { pushInboxViewHistory, sameInboxView, type InboxViewSnapshot } from "../lib/inboxViewHistory";
 import { recordVisitInDraft, type RecentVisit } from "./recentVisitsList";
@@ -1623,6 +1624,8 @@ export type DecisionParty = { kind: "user" | "role" | "policy"; id: string; via?
 
 export type SessionDecisionItem = {
   _id: string;
+  /** Set on a plan's review card (convex lib/planReview): the plan, the round asked about, and the text's hash. */
+  plan_review?: { plan_id: string; round: number; hash: string } | null;
   short_id?: string;
   conversation_id: string;
   session_id: string;
@@ -6824,6 +6827,11 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   clearReviewComments: (conversationId: string, sent?: string[]) => void;
   saveQuoteDrafts: (conversationId: string, drafts: QuoteDraftWire[]) => void;
   removeQuoteDrafts: (clientIds: string[]) => void;
+  savePlanNotes: (planId: string, drafts: PlanNoteWire[]) => void;
+  removePlanNotes: (clientIds: string[]) => void;
+  hydratePlanNotes: (key: string, notes: PlanNoteRow[], me: string) => void;
+  answerPlanReview: (decisionId: string, verdict: "approve" | "changes", hash: string) => Promise<unknown>;
+  unpaintPlanAnswer: (decisionId: string) => void;
   getReviewComments: (conversationId: string) => PendingComment[];
 
   // ── Comment rail (ephemeral UI; teammate comment thread on the right) ──
@@ -10819,7 +10827,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     const list = this.reviewComments[conversationId] ?? [];
     const removed = list.find((c) => c.id === id);
     if (!removed) return;
-    if (!sent && isRecordedQuote(conversationId, removed)) afterCommit(() => mirrorQuoteBatch(get(), conversationId, [], [id]));
+    if (!sent && isMirroredQuote(get(), conversationId, removed)) afterCommit(() => mirrorQuoteBatch(get(), conversationId, [], [id]));
     const next = list.filter((c) => c.id !== id);
     if (next.length) this.reviewComments[conversationId] = next;
     else delete this.reviewComments[conversationId];
@@ -10839,7 +10847,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     const list = this.reviewComments[conversationId];
     if (!list) return;
     const keep = new Set(sent ?? []);
-    const dropped = list.filter((c) => !keep.has(c.id) && isRecordedQuote(conversationId, c)).map((c) => c.id);
+    const dropped = list.filter((c) => !keep.has(c.id) && isMirroredQuote(get(), conversationId, c)).map((c) => c.id);
     if (dropped.length) afterCommit(() => mirrorQuoteBatch(get(), conversationId, [], dropped));
     delete this.reviewComments[conversationId];
   }),
@@ -10850,6 +10858,12 @@ const inboxStoreConfig = (set: any, get: any) => ({
   // quietly (lib/dispatchBinding): the batch works the same without them.
   saveQuoteDrafts: action(function (this: Draft, _conversationId: string, _drafts: QuoteDraftWire[]) {}),
   removeQuoteDrafts: action(function (this: Draft, _clientIds: string[]) {}),
+  // A plan under review keeps its notes the same way (lib/planReviewNotes), and answers its card here (convex answerPlanReview).
+  savePlanNotes: action(function (this: Draft, _planId: string, _drafts: PlanNoteWire[]) {}),
+  removePlanNotes: action(function (this: Draft, _clientIds: string[]) {}),
+  hydratePlanNotes: sync(function (this: Draft, key: string, notes: PlanNoteRow[], me: string) { hydratePlanBatch(this, key, notes, me); }),
+  answerPlanReview: asyncAction(function (this: Draft, decisionId: string, verdict: "approve" | "changes", _hash: string) { paintPlanAnswer(this, decisionId, verdict); }),
+  unpaintPlanAnswer: sync(function (this: Draft, decisionId: string) { paintPlanAnswer(this, decisionId, null); }),
   getReviewComments: (conversationId: string) => get().reviewComments[conversationId] ?? [],
 
   pendingSessionCreates: {},

@@ -1,0 +1,108 @@
+// A plan's notes in the review rail, and their record on the server.
+//
+// The notes are written where every document's are: the rail's batch
+// (`reviewComments["doc:<docId>"]`, lib/reviewActions). For a plan under review
+// each batch write also hands its notes to the server (store savePlanNotes /
+// removePlanNotes), so a note survives a reload and shows on the person's other
+// devices, and the server sends them with Request changes. The server's notes
+// come back into the batch here (hydratePlanBatch). Two homes, as the quote
+// record has: the batch is what the rail draws, the server's rows are what is
+// sent. Pure: no store import, so the store's own writers can use it.
+
+import type { PendingComment } from "./quoteFormat";
+
+/** The server's shape for one note (convex plan_notes through dispatch savePlanNotes). */
+export type PlanNoteWire = { client_id: string; round: number; quote: string; body: string; block_index: number; created_at: number };
+
+/** One note as planReviewState sends it. */
+export type PlanNoteRow = PlanNoteWire & { author_id: string; sent_at?: number };
+
+type PlanState = {
+  plans?: Record<string, unknown>;
+  sessionDecisions: Record<string, { plan_review?: { plan_id: string; round: number } | null } | undefined>;
+  reviewComments: Record<string, PendingComment[] | undefined>;
+  savePlanNotes: (planId: string, drafts: PlanNoteWire[]) => void;
+  removePlanNotes: (clientIds: string[]) => void;
+};
+
+/** The plan a batch key belongs to while that plan is under review, and the round now open. Null for every other batch. */
+export function planBatchOf(state: Pick<PlanState, "plans" | "sessionDecisions">, key: string): { planId: string; round: number } | null {
+  if (!key.startsWith("doc:")) return null;
+  const docId = key.slice(4);
+  let found: { planId: string; round: number } | null = null;
+  for (const r of Object.values(state.sessionDecisions)) {
+    const review = r?.plan_review;
+    if (!review || (state.plans?.[String(review.plan_id)] as { doc_id?: string } | undefined)?.doc_id !== docId) continue;
+    if (!found || review.round > found.round) found = { planId: String(review.plan_id), round: review.round };
+  }
+  return found;
+}
+
+/** Does a batch item of this key have a server twin? Text notes of a plan under review do. */
+export function isPlanNoteOf(state: Pick<PlanState, "plans" | "sessionDecisions">, key: string, item: PendingComment): boolean {
+  return !item.image && !item.page && !item.proposal && !!planBatchOf(state, key);
+}
+
+const toWire = (item: PendingComment, round: number): PlanNoteWire => ({ client_id: item.id, round, quote: item.quote, body: item.body, block_index: item.blockIndex, created_at: item.createdAt });
+
+/** After a batch write on a plan's key: save the notes among `ids` still in the batch, drop the ones in `removed`.
+ *  False when the key is no plan under review, so the caller goes on to the quote record. */
+export function mirrorPlanBatch(state: PlanState, key: string, ids: string[], removed: string[] = []): boolean {
+  const plan = planBatchOf(state, key);
+  if (!plan) return false;
+  const wanted = new Set(ids);
+  const drafts = (state.reviewComments[key] ?? []).filter((c) => wanted.has(c.id) && isPlanNoteOf(state, key, c)).map((c) => toWire(c, plan.round));
+  if (drafts.length) state.savePlanNotes(plan.planId, drafts);
+  if (removed.length) state.removePlanNotes(removed);
+  return true;
+}
+
+/**
+ * Bring the server's notes (the viewer's own) into the batch of `key`: one the batch lacks is added, one the server has
+ * sent leaves the batch, one the server held and no longer does (removed on another device) leaves too. The batch's own
+ * words win over the server's for a note both hold: it is the newer write on this device. `draft.reviewComments` may be
+ * a store draft.
+ */
+export function hydratePlanBatch(draft: { reviewComments: Record<string, PendingComment[] | undefined> }, key: string, notes: PlanNoteRow[], me: string): void {
+  const mine = notes.filter((n) => String(n.author_id) === me);
+  const live = new Map(mine.filter((n) => n.sent_at === undefined).map((n) => [n.client_id, n]));
+  const known = new Set(mine.map((n) => n.client_id));
+  const list = draft.reviewComments[key] ?? [];
+  // A note the server held (it carries `serverNote`) and no longer does was removed on another device. One it has
+  // sent leaves too. One it never held stays, for the caller to upload.
+  const kept = list.filter((c) => !(known.has(c.id) && !live.has(c.id)) && !(c.serverNote && !known.has(c.id)));
+  const have = new Set(kept.map((c) => c.id));
+  const added: PendingComment[] = [];
+  for (const n of live.values()) if (!have.has(n.client_id)) added.push({ id: n.client_id, messageId: key, blockIndex: n.block_index, quote: n.quote, body: n.body, createdAt: n.created_at, serverNote: true });
+  const next = [...kept, ...added];
+  for (const c of next) if (!c.serverNote && known.has(c.id)) c.serverNote = true;
+  if (next.length) {
+    if (next.length !== list.length || added.length) draft.reviewComments[key] = next;
+  } else if (list.length) delete draft.reviewComments[key];
+}
+
+/** The batch's notes the server has never held: written before the review began or while offline, for the caller to upload. */
+export function localOnlyNotes(list: PendingComment[] | undefined, notes: PlanNoteRow[]): PendingComment[] {
+  const known = new Set(notes.map((n) => n.client_id));
+  return (list ?? []).filter((c) => !known.has(c.id) && !c.serverNote && !c.image && !c.page && !c.proposal);
+}
+
+export { toWire as planNoteWire };
+
+/**
+ * The press on a plan's card, painted at once: the card answered with Approve or Request changes. The server's answer
+ * (convex answerPlanReview) writes the session's message, so nothing is sent from here. `null` takes a refused press
+ * back, and the server's row then says what the card is.
+ */
+export function paintPlanAnswer(draft: { sessionDecisions: Record<string, any> }, decisionId: string, verdict: "approve" | "changes" | null): void {
+  const row = draft.sessionDecisions[decisionId];
+  if (!row?.plan_review) return;
+  if (verdict === null) {
+    if (row.status === "answered") { row.status = "pending"; row.answer_index = undefined; row.resolved_at = undefined; }
+    return;
+  }
+  if (row.status !== "pending") return;
+  row.status = "answered";
+  row.answer_index = verdict === "approve" ? 0 : 1;
+  row.resolved_at = Date.now();
+}

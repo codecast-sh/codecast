@@ -102,3 +102,50 @@ export function planOutcome(result: { content?: string; is_error?: boolean } | u
   if (!result) return null;
   return result.is_error ? failureLine(result.content) || "rejected" : failureLine(result.content);
 }
+
+// ── Plan review rounds (convex lib/planReview*.ts) ───────────────────────────
+// An agent that ran `cast plan review <file>` waits on a card whose row carries
+// `plan_review`. The plan's page is the screen: Approve and Request changes
+// answer that card, a newer round replaces it.
+
+/** The card's two options, in the order the server asks them. */
+export const PLAN_APPROVE = 0;
+export const PLAN_CHANGES = 1;
+
+/** The part of a decision row the plan screen reads. */
+export type PlanReviewRow = {
+  _id: string;
+  status: string;
+  answer_index?: number;
+  conversation_id?: string;
+  plan_review?: { plan_id: string; round: number; hash: string } | null;
+};
+
+/** Where a plan's review stands: waiting for the person, sent back for changes (the agent is editing), approved, or gone
+ *  (the card was taken back or the session ended, and nothing waits). */
+export type PlanStanding = "waiting" | "changes" | "approved" | "gone";
+
+export type PlanReviewView = { row: PlanReviewRow; round: number; hash: string; standing: PlanStanding };
+
+/** The newest round's card of one plan, from the rows the store holds. Null when the plan was never asked for review. */
+export function planReviewOf(rows: Iterable<PlanReviewRow | undefined>, planId: string): PlanReviewView | null {
+  let best: PlanReviewRow | null = null;
+  for (const r of rows) if (r?.plan_review && String(r.plan_review.plan_id) === planId && (!best || r.plan_review.round > best.plan_review!.round)) best = r;
+  if (!best) return null;
+  const { round, hash } = best.plan_review!;
+  const standing: PlanStanding = best.status === "pending" || best.status === "checking" ? "waiting" : best.status === "answered" ? (best.answer_index === PLAN_APPROVE ? "approved" : "changes") : "gone";
+  return { row: best, round, hash, standing };
+}
+
+/** Where a plan review card opens: the plan's page, in review. */
+export const planReviewHref = (planId: string): string => `/plans/${planId}`;
+
+/** What the server said to an answer it refused (convex answerPlanReview): the plan screen's notice. */
+export type PlanAnswerRefusal = "superseded" | "stale" | "no_notes" | "gone";
+
+export function planAnswerRefusal(result: unknown): { refused: PlanAnswerRefusal; round?: number; error?: string } | null {
+  const r = result as { refused?: unknown; round?: unknown; error?: unknown } | null | undefined;
+  const refused = r?.refused;
+  if (refused !== "superseded" && refused !== "stale" && refused !== "no_notes" && refused !== "gone") return null;
+  return { refused, ...(typeof r?.round === "number" ? { round: r.round } : {}), ...(typeof r?.error === "string" ? { error: r.error } : {}) };
+}

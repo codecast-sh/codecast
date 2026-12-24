@@ -26,6 +26,8 @@ import { usePlanStoreTasks } from "../../../components/work/planWakeRows";
 import { WorkflowContextPanel } from "../../../components/WorkflowContextPanel";
 import { PlanBoardView } from "../../../components/PlanBoardView";
 import { PlanOriginSession } from "../../../components/PlanOriginSession";
+import { PlanReviewBar } from "../../../components/PlanReviewBar";
+import { usePlanReview, useSyncPlanReview } from "../../../hooks/useSyncPlanReview";
 import { EntryTimeline } from "../../../components/EntryTimeline";
 import { PlanGraphView } from "../../../components/PlanGraphView";
 import { LivenessDot } from "../../../components/LivenessDot";
@@ -175,6 +177,11 @@ export default function PlanDetailPage() {
     return (lookup(s.plans, plan._id) ?? (plan.short_id ? lookup(s.plans, plan.short_id) : undefined)) as any;
   });
   const liveStatus = storePlan?.status ?? plan?.status;
+  // An agent that asked for this plan's review (cast plan review, or plan mode) waits on it: the page opens in Review
+  // mode with the round's bar (convex lib/planReview*).
+  const reviewPlanId = plan?._id ? String(plan._id) : undefined;
+  useSyncPlanReview(reviewPlanId, plan?.doc_id ? String(plan.doc_id) : undefined);
+  const review = usePlanReview(reviewPlanId);
 
   // The charter (org-staffing.md S7): the store row first, so an inline edit
   // paints in the same tick; the query snapshot fills the rest. The org tree
@@ -251,6 +258,7 @@ export default function PlanDetailPage() {
           linkedObjectId={plan._id}
           placeholder="Write plan details, notes, or documentation..."
           contextType="plan"
+          reviewBar={review ? <PlanReviewBar review={review} reviewKey={`doc:${plan.doc_id}`} /> : undefined}
           leadContent={
             <>
               <PlanOriginSession plan={plan} className="mb-3" />

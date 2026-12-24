@@ -1,0 +1,125 @@
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { useInboxStore } from "../inboxStore";
+import { localOnlyNotes } from "../../lib/planReviewNotes";
+import type { PendingComment } from "../../lib/quoteFormat";
+
+// A plan under review keeps its rail notes on the server (lib/planReviewNotes, convex plan_notes), whatever the
+// person's quote_drafts preference says, and takes its card's answer through one action that paints at once.
+
+const PLAN = "p57aaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const DOC = "jd7bbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const OTHER_DOC = "jd7ccccccccccccccccccccccccccccc";
+const KEY = `doc:${DOC}`;
+const owner = Symbol("plan-review-notes-test");
+let sent: Array<{ action: string; args: any[] }> = [];
+
+const note = (id: string, over: Partial<PendingComment> = {}): PendingComment => ({ id, messageId: KEY, blockIndex: 2, quote: "Step 2: ship it", body: "", createdAt: 7, ...over });
+const writes = () => sent.filter((d) => d.action === "savePlanNotes" || d.action === "removePlanNotes" || d.action === "saveQuoteDrafts" || d.action === "removeQuoteDrafts");
+
+function underReview(round = 2) {
+  useInboxStore.setState({
+    plans: { [PLAN]: { _id: PLAN, doc_id: DOC } },
+    sessionDecisions: { sd1: { _id: "sd1", status: "pending", conversation_id: "k17x", plan_review: { plan_id: PLAN, round, hash: "h2" } } },
+  } as any);
+}
+
+beforeEach(() => {
+  sent = [];
+  useInboxStore.setState({ reviewComments: {}, plans: {}, sessionDecisions: {} } as any);
+  useInboxStore.getState()._setDispatch(async (action: string, args: any[]) => { sent.push({ action, args }); return null; }, { owner });
+  const cs = useInboxStore.getState().clientState as any;
+  useInboxStore.setState({ clientState: { ...cs, ui: { ...(cs?.ui ?? {}), quote_drafts: false } } } as any);
+});
+afterEach(() => useInboxStore.getState()._clearDispatch(owner));
+
+describe("notes on a plan under review", () => {
+  it("each write saves the note with the open round, with the quote preference off", () => {
+    underReview(2);
+    const s = useInboxStore.getState();
+    s.addReviewComment(KEY, note("a"));
+    s.commitReviewComment(KEY, "a", "split this step");
+    const saves = writes().filter((d) => d.action === "savePlanNotes");
+    expect(saves).toHaveLength(2);
+    expect(saves[0].args).toEqual([PLAN, [{ client_id: "a", round: 2, quote: "Step 2: ship it", body: "", block_index: 2, created_at: 7 }]]);
+    expect(saves[1].args[1][0]).toMatchObject({ client_id: "a", body: "split this step", round: 2 });
+  });
+
+  it("removing and discarding notes drops their records", () => {
+    underReview();
+    const s = useInboxStore.getState();
+    s.addReviewComment(KEY, note("a"));
+    s.addReviewComment(KEY, note("b", { blockIndex: 3 }));
+    s.removeReviewComment(KEY, "a");
+    s.clearReviewComments(KEY);
+    expect(writes().filter((d) => d.action === "removePlanNotes").map((d) => d.args[0])).toEqual([["a"], ["b"]]);
+  });
+
+  it("a note on another document, or a plan nobody asked to review, stays local", () => {
+    const s = useInboxStore.getState();
+    s.addReviewComment(KEY, note("a"));
+    underReview();
+    s.addReviewComment(`doc:${OTHER_DOC}`, note("b", { messageId: `doc:${OTHER_DOC}` }));
+    expect(writes()).toEqual([]);
+  });
+
+  it("a picture or a page pin on a plan stays local", () => {
+    underReview();
+    useInboxStore.getState().addReviewComment(KEY, note("img", { image: { storageId: "st", point: { x: 1, y: 1 }, width: 2, height: 2 } as any }));
+    expect(writes()).toEqual([]);
+  });
+});
+
+describe("the server's notes", () => {
+  const row = (id: string, over: Record<string, unknown> = {}) => ({ client_id: id, author_id: "me", round: 1, quote: "q", body: "b", block_index: 1, created_at: 3, ...over });
+
+  it("come into the batch, a sent one leaves it, and one removed elsewhere leaves it", () => {
+    const s = useInboxStore.getState();
+    s.hydratePlanNotes(KEY, [row("a"), row("b"), row("x", { author_id: "other" })] as any, "me");
+    expect((useInboxStore.getState().reviewComments[KEY] ?? []).map((c) => c.id)).toEqual(["a", "b"]);
+    s.hydratePlanNotes(KEY, [row("a"), row("b", { sent_at: 9 })] as any, "me");
+    expect((useInboxStore.getState().reviewComments[KEY] ?? []).map((c) => c.id)).toEqual(["a"]);
+    s.hydratePlanNotes(KEY, [], "me");
+    expect(useInboxStore.getState().reviewComments[KEY]).toBeUndefined();
+  });
+
+  it("never overwrite a note this device wrote, and never drop one the server has not seen", () => {
+    const s = useInboxStore.getState();
+    s.addReviewComment(KEY, note("local", { body: "mine" }));
+    s.hydratePlanNotes(KEY, [row("a")] as any, "me");
+    expect((useInboxStore.getState().reviewComments[KEY] ?? []).map((c) => c.id)).toEqual(["local", "a"]);
+    s.hydratePlanNotes(KEY, [row("local", { body: "older" }), row("a")] as any, "me");
+    expect(useInboxStore.getState().reviewComments[KEY]?.find((c) => c.id === "local")?.body).toBe("mine");
+  });
+});
+
+describe("a note this device wrote", () => {
+  it("is uploaded once the server lacks it, and dropped once the server held it and no longer does", () => {
+    const s = useInboxStore.getState();
+    s.addReviewComment(KEY, note("mine"));
+    expect(localOnlyNotes(useInboxStore.getState().reviewComments[KEY], []).map((c) => c.id)).toEqual(["mine"]);
+    const echo = { client_id: "mine", author_id: "me", round: 1, quote: "q", body: "", block_index: 2, created_at: 7 };
+    s.hydratePlanNotes(KEY, [echo] as any, "me");
+    expect(localOnlyNotes(useInboxStore.getState().reviewComments[KEY], [echo] as any)).toEqual([]);
+    s.hydratePlanNotes(KEY, [], "me");
+    expect(useInboxStore.getState().reviewComments[KEY]).toBeUndefined();
+  });
+});
+
+describe("answering the card", () => {
+  it("paints the answer at once and dispatches the plan answer, not the generic one", async () => {
+    underReview();
+    void useInboxStore.getState().answerPlanReview("sd1", "approve", "h2");
+    const row = (useInboxStore.getState().sessionDecisions as any).sd1;
+    expect(row).toMatchObject({ status: "answered", answer_index: 0 });
+    await Promise.resolve();
+    expect(sent.some((d) => d.action === "answerPlanReview" && d.args[0] === "sd1" && d.args[1] === "approve" && d.args[2] === "h2")).toBe(true);
+    expect(sent.some((d) => d.action === "answerDecision")).toBe(false);
+  });
+
+  it("takes a refused press back", () => {
+    underReview();
+    void useInboxStore.getState().answerPlanReview("sd1", "changes", "h2");
+    useInboxStore.getState().unpaintPlanAnswer("sd1");
+    expect((useInboxStore.getState().sessionDecisions as any).sd1).toMatchObject({ status: "pending" });
+  });
+});

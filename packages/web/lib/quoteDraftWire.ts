@@ -11,6 +11,7 @@
 
 import { isConvexId } from "./entityLinks";
 import type { PendingComment } from "./quoteFormat";
+import { isPlanNoteOf, mirrorPlanBatch, type PlanNoteWire } from "./planReviewNotes";
 
 /** The server's shape for one quote (convex quoteDrafts.quoteDraftValidator). */
 export type QuoteDraftWire = {
@@ -39,6 +40,9 @@ export function isRecordedQuote(batchKey: string, item: PendingComment): boolean
   return isConvexId(batchKey) && isConvexId(item.messageId) && !item.image && !item.page && !item.proposal;
 }
 
+/** A batch item with a server twin: a recorded quote, or a note on a plan under review. */
+export const isMirroredQuote = (state: MirrorState, batchKey: string, item: PendingComment): boolean => isRecordedQuote(batchKey, item) || isPlanNoteOf(state, batchKey, item);
+
 export function toQuoteDraftWire(item: PendingComment): QuoteDraftWire {
   return {
     client_id: item.id,
@@ -53,6 +57,10 @@ export function toQuoteDraftWire(item: PendingComment): QuoteDraftWire {
 
 type MirrorState = UiState & {
   reviewComments: Record<string, PendingComment[] | undefined>;
+  plans?: Record<string, unknown>;
+  sessionDecisions: Record<string, { plan_review?: { plan_id: string; round: number } | null } | undefined>;
+  savePlanNotes: (planId: string, drafts: PlanNoteWire[]) => void;
+  removePlanNotes: (clientIds: string[]) => void;
   saveQuoteDrafts: (conversationId: string, drafts: QuoteDraftWire[]) => void;
   removeQuoteDrafts: (clientIds: string[]) => void;
 };
@@ -63,6 +71,8 @@ type MirrorState = UiState & {
  * preference off.
  */
 export function mirrorQuoteBatch(state: MirrorState, batchKey: string, ids: string[], removed: string[] = []): void {
+  // A plan under review keeps its notes on the server whatever the preference says: Request changes sends them from there.
+  if (mirrorPlanBatch(state, batchKey, ids, removed)) return;
   if (!quoteDraftsOn(state)) return;
   const wanted = new Set(ids);
   const drafts = (state.reviewComments[batchKey] ?? [])

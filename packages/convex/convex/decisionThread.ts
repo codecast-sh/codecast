@@ -39,7 +39,7 @@ import { touchThread } from "./threadReads";
 import { UNREAD_CAP } from "./chatText";
 import { resolveActor } from "./lib/actor";
 import { lineFenceHint } from "@codecast/shared/contracts/lineChat";
-import { parsePlanNotes, removePlanNotes, savePlanNotes } from "./lib/planReviewFlow";
+import { answerPlanReview, parsePlanNotes, removePlanNotes, savePlanNotes } from "./lib/planReviewFlow";
 import { formatDecisionDiscussion, isToolResultCarrier, parseDecisionDiscussion } from "@codecast/shared/contracts";
 
 type Ctx = { db: any; scheduler?: any };
@@ -720,6 +720,9 @@ export const DECISION_THREAD_SIDE_EFFECTS: Record<string, (ctx: Ctx, userId: Id<
     const drafts = parsePlanNotes(raw);
     return id && drafts.length ? savePlanNotes(ctx, userId, id, drafts).catch((e: Error) => ({ error: e.message })) : undefined;
   },
+  // Approve or Request changes on a plan's card (the web's answerPlanReview): a refusal comes back as the result, never thrown.
+  answerPlanReview: async (ctx, userId, [decisionId, action, hash]: [string, "approve" | "changes", string | undefined]) =>
+    answerPlanReview(ctx, userId, { decision_id: decisionId, action, ...(hash ? { hash } : {}) }),
   removePlanNotes: async (ctx, userId, [clientIds]: [unknown]) => removePlanNotes(ctx, userId, Array.isArray(clientIds) ? clientIds.filter((c): c is string => typeof c === "string") : []),
   // The name bundles from before the thread send under.
   discussDecision: async (ctx, userId, [decisionId, text, clientId]: [string, string, string]) =>
