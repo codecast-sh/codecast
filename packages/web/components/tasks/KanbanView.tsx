@@ -235,6 +235,7 @@ export function KanbanView({
 
   // One lane per value of the read-only axis, in the order given; a lane with
   // no card yet still draws, so its column heads are where a card would land.
+  // No lane at all (nothing matches) is the plain board: its empty columns and Add task.
   const laneBoard = useMemo(() => {
     if (!lanes || !laneOf) return null;
     const out = new Map<string, Record<string, TaskItem[]>>(lanes.map((l) => [l.key, {}]));
@@ -249,7 +250,7 @@ export function KanbanView({
 
   return (
     <div className="flex-1 flex overflow-hidden">
-      {lanes && laneBoard ? (
+      {lanes?.length && laneBoard ? (
         <div className="flex-1 overflow-auto px-4 py-4 pb-6 space-y-6">
           {lanes.map((lane) => {
             const byStatus = laneBoard.get(lane.key) ?? {};

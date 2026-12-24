@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
-  CODECAST_TRACKER, compareTrackers, mixesTrackers, parseTrackerFilter, tasksForTracker, trackerCounts, trackerOf, trackerScopeCounts, trackerScopeNoun, trackerScopes, trackerScopesOf, usedTrackers,
+  CODECAST_TRACKER, compareTrackers, mixesTrackers, parseTrackerFilter, tasksForTracker, trackerCounts, trackerOf, trackerScopeCounts, trackerScopeNoun, trackerScopes, trackerScopesOf, unlistedPlaceLabel, usedTrackers,
 } from "../taskTracker";
 
 const ORDER = ["github", "linear", "kaneo"];
@@ -125,8 +125,21 @@ describe("the containers one tracker can narrow to", () => {
 
   test("the container's noun follows the source kinds", () => {
     expect(trackerScopeNoun(sources, "github")).toBe("Repository");
-    expect(trackerScopeNoun(sources, "linear")).toBe("Source");
+    expect(trackerScopeNoun(sources, "linear")).toBe("Place");
+    expect(trackerScopeNoun([], "linear")).toBe("Place");
     expect(trackerScopeNoun(sources.slice(2, 3), "linear")).toBe("Team");
     expect(trackerScopeNoun([{ provider: "kaneo", kind: "kaneo_project" }], "kaneo")).toBe("Project");
+  });
+
+  test("a place no source names reads as its repository or team, and a project as a removed one, never as a raw id", () => {
+    const id = "0b1c2d3e-aaaa-bbbb-cccc-0123456789ab";
+    expect(unlistedPlaceLabel([], "github", "acme/api")).toBe("acme/api");
+    expect(unlistedPlaceLabel([], "linear", "ENG")).toBe("ENG");
+    expect(unlistedPlaceLabel([lin("eng", id)], "linear", "eng")).toBe("eng");
+    expect(unlistedPlaceLabel([lin("ENG", id)], "linear", "t-ENG")).toBe("ENG");
+    expect(unlistedPlaceLabel([lin("ENG", id)], "linear", id)).toBe("Removed project");
+    expect(unlistedPlaceLabel([], "linear", id)).toBe("Removed project");
+    const kaneo = { external: { provider: "kaneo", project_id: "k7f3q" } };
+    expect(trackerScopes([kaneo], [], "kaneo")).toEqual([{ key: "k7f3q", label: "Removed project" }]);
   });
 });

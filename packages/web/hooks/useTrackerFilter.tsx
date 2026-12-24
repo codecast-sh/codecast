@@ -3,13 +3,16 @@ import { Folder, Plug } from "lucide-react";
 import type { ListFilterDef } from "../components/GenericListView";
 import type { KanbanLane } from "../components/tasks/KanbanView";
 import { TrackerIcon } from "../components/tasks/TrackerIcon";
-import { useIssueSyncSources } from "./useSyncIssueSyncSources";
 import { useT } from "./useI18n";
+import { useWorkspaceCollection } from "./useWorkspaceCollection";
 import {
-  CODECAST_TRACKER, compareTrackers, mixesTrackers, parseTrackerFilter, trackerCounts, trackerOf, trackerScopeCounts, trackerScopeNoun, trackerScopes, usedTrackers,
-  type TrackerTask,
+  CODECAST_TRACKER, REMOVED_PROJECT, compareTrackers, mixesTrackers, parseTrackerFilter, trackerCounts, trackerOf, trackerScopeCounts, trackerScopeNoun, trackerScopes, unlistedPlaceLabel, usedTrackers,
+  type TrackerSource, type TrackerTask,
 } from "../lib/taskTracker";
 import { TRACKER_ORDER, trackerName } from "../lib/trackerLook";
+
+/** What the page reads of a source. The server stamps a source on every webhook and sync, and none of that may redraw the list. */
+const sourceSig = (s: TrackerSource) => `${s.provider}|${s.kind ?? ""}|${s.external_id}|${s.name ?? ""}`;
 
 /**
  * Everything the Tasks page knows about trackers, in one place: which ones this
@@ -42,7 +45,7 @@ export function useTrackerFilter({ rows, counted, filtered, trackerFilter, scope
   setParam: (updates: Record<string, string>) => void;
 }) {
   const t = useT();
-  const allSources = useIssueSyncSources();
+  const allSources = useWorkspaceCollection<TrackerSource>("issueSyncSources", sourceSig);
   const sources = useMemo(() => (scoped ? [] : allSources), [scoped, allSources]);
   const trackers = useMemo(() => usedTrackers(rows, sources, TRACKER_ORDER), [rows, sources]);
   const picked = useMemo(() => parseTrackerFilter(trackerFilter), [trackerFilter]);
@@ -65,6 +68,7 @@ export function useTrackerFilter({ rows, counted, filtered, trackerFilter, scope
         setParam({ tracker: v, ...(next.length === 1 && next[0] === single ? {} : { tracker_scope: "" }) });
       },
     });
+    const placeName = (label: string) => (label === REMOVED_PROJECT ? t(REMOVED_PROJECT) : label);
     const places = single ? trackerScopes(rows, sources, single) : [];
     if (single && (places.length > 0 || scope)) {
       const byPlace = trackerScopeCounts(counted, single);
@@ -74,8 +78,8 @@ export function useTrackerFilter({ rows, counted, filtered, trackerFilter, scope
         options: [
           { key: "", label: t("Any") },
           // A scope the rows no longer record still lists, so it can be cleared.
-          ...(scope && !known.has(scope) ? [{ key: scope, label: scope }] : []),
-          ...places.map((p) => ({ key: p.key, label: p.label, count: byPlace[p.key] || 0 })),
+          ...(scope && !known.has(scope) ? [{ key: scope, label: placeName(unlistedPlaceLabel(rows, single, scope)) }] : []),
+          ...places.map((p) => ({ key: p.key, label: placeName(p.label), count: byPlace[p.key] || 0 })),
         ],
         onChange: (v: string) => setParam({ tracker_scope: v }),
       });

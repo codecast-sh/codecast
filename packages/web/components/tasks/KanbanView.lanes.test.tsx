@@ -135,3 +135,14 @@ test("a board that would not show a new task offers no Add task", async () => {
     }
   }
 }, 60_000);
+
+test("grouped by tracker with nothing to show, the board is its empty columns with Add task, not a blank page", async () => {
+  const page = await mountSurface(board(() => {}, false, { lanes: [], laneOf, grouped: {} }));
+  try {
+    expect(page.container.querySelectorAll("section[aria-label]")).toHaveLength(0);
+    expect(page.container.textContent).toContain("No tasks");
+    expect(page.container.querySelector('button[aria-label="Add task"]')).not.toBeNull();
+  } finally {
+    await page.unmount();
+  }
+}, 60_000);
