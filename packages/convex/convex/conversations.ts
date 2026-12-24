@@ -5673,9 +5673,33 @@ export const setSkipTitleGeneration = mutation({
   },
 });
 
+/** Private sessions one page reads. A conversation row can be heavy, so a page also stops at a byte count. */
+export const PRIVATE_PAGE_ROWS = 100;
+const PRIVATE_PAGE_BYTES = 4_000_000;
+/** What a CLI that does not page (up to 1.1.676) gets: its newest private sessions, in one answer. */
+export const PRIVATE_UNPAGED_ROWS = 500;
+
+/** The words an untitled private session is listed under: its first message from a person, clipped. */
+async function firstPersonWords(ctx: QueryCtx, conversationId: Id<"conversations">): Promise<string> {
+  const messages = await ctx.db
+    .query("messages")
+    .withIndex("by_conversation_timestamp", (q) => q.eq("conversation_id", conversationId))
+    .order("asc")
+    .take(5);
+  const text = messages.find((m) => m.role === "user" && !m.tool_results?.length && m.content?.trim())?.content?.trim() ?? "";
+  return text.length > 120 ? `${clipText(text, 120)}...` : text;
+}
+
+/**
+ * The caller's private sessions, the newest first. With `cursor` (null for the
+ * first page) it answers `{ conversations, cursor }`, cursor null at the end;
+ * without one, the newest PRIVATE_UNPAGED_ROWS as a plain list. An account can
+ * hold thousands, so no call reads them all.
+ */
 export const listPrivateConversations = query({
   args: {
     api_token: v.string(),
+    cursor: v.optional(v.union(v.string(), v.null())),
   },
   handler: async (ctx, args) => {
     const authUserId = await getAuthenticatedUserId(ctx, args.api_token);
@@ -5683,51 +5707,29 @@ export const listPrivateConversations = query({
       throw new Error("Unauthorized: valid API token required");
     }
 
-    const conversations = await ctx.db
+    const paged = args.cursor !== undefined;
+    const page = await ctx.db
       .query("conversations")
       .withIndex("by_user_private", (q) => q.eq("user_id", authUserId).eq("is_private", true))
-      .collect();
+      .order("desc")
+      .paginate({ cursor: args.cursor ?? null, numItems: paged ? PRIVATE_PAGE_ROWS : PRIVATE_UNPAGED_ROWS, maximumBytesRead: PRIVATE_PAGE_BYTES });
 
-    const result = await Promise.all(
-      conversations.map(async (c) => {
-        const messages = await ctx.db
-          .query("messages")
-          .withIndex("by_conversation_timestamp", (q) => q.eq("conversation_id", c._id))
-          .order("asc")
-          .take(20);
-
-        let firstUserMessage = "";
-        for (const msg of messages) {
-          const hasToolResults = msg.tool_results && msg.tool_results.length > 0;
-          if (msg.role === "user" && !hasToolResults) {
-            const text = msg.content?.trim();
-            if (text) {
-              firstUserMessage = clipText(text, 120);
-              if (text.length > 120) firstUserMessage += "...";
-              break;
-            }
-          }
-        }
-
-        const title = c.title
-          || firstUserMessage
-          || (c.slug ? formatSlugAsTitle(c.slug) : null)
-          || "New Session";
-
-        return {
-          conversation_id: c._id,
-          session_id: c.session_id,
-          title,
-          agent_type: c.agent_type,
-          started_at: c.started_at,
-          updated_at: c.updated_at,
-          message_count: c.message_count,
-          project_path: c.project_path,
-        };
-      })
-    );
-
-    return result.sort((a, b) => b.updated_at - a.updated_at);
+    const conversations = [];
+    for (const c of page.page) {
+      conversations.push({
+        conversation_id: c._id,
+        session_id: c.session_id,
+        short_id: c.short_id,
+        title: c.title || (await firstPersonWords(ctx, c._id)) || (c.slug ? formatSlugAsTitle(c.slug) : null) || "New Session",
+        agent_type: c.agent_type,
+        started_at: c.started_at,
+        updated_at: c.updated_at,
+        message_count: c.message_count,
+        project_path: c.project_path,
+      });
+    }
+    if (paged) return { conversations, cursor: page.isDone ? null : page.continueCursor };
+    return conversations.sort((a, b) => b.updated_at - a.updated_at);
   },
 });
 
