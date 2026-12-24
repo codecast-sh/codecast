@@ -403,8 +403,8 @@ function isOwnBotEvent(payload: any): boolean {
 
 /**
  * GitHub webhook rows are SHARED with githubWebhooks.ts (a PR comment is an
- * issue_comment too), so these handlers never claim the `processed` flag and
- * never gate on it. They do not need it: applyRemote is idempotent by
+ * issue_comment too), so these handlers never claim the `processed` flag, which
+ * its sweep (processCommentWebhooks) sets for both kinds, and never gate on it. They do not need it: applyRemote is idempotent by
  * construction — a replay maps to values equal to ours and diffs to nothing.
  */
 async function githubEventPayload(ctx: any, eventId: Id<"github_webhook_events">) {
