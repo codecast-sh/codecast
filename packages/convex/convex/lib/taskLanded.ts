@@ -8,14 +8,14 @@ import { holdingDecisionFor, liveRun, moveTaskStatus } from "../tasks";
 import { commitUrl } from "./gitRefs";
 import { changeStands, type GitWork, ownChange, ownLandedAt, rebasedPush, recentRunsOf } from "./unlandedChange";
 
-export type Landed = { sha: string; at: number; url: string; repository: string; branch: string; own_at?: number };
+export type Landed = { sha: string; at: number; url: string; repository: string; branch: string; own_at?: number; landed_at?: number };
 
 /**
  * Stamp each task with this commit when it is newer than what the task holds. `work` is the commit or pull request that
  * landed: when it is the task's own change (ownChange), `own_at` moves with it and a held approve closes the task. A
  * commit that only mentions the task keeps `own_at` where it was; with `ownOnly` it stamps nothing. `landed.at` is when
- * we heard, which `cast timeline` reads onward from; `landedAt` is when it landed, for news that came late: that one
- * decides what is newer, so an old merge heard today hides neither a landing nor a push made since.
+ * we heard, which `cast timeline` reads onward from; `landedAt` is when it landed, for news that came late (kept as
+ * `landed_at`): that one decides what is newer, so an old merge heard today hides neither a landing nor a push made since.
  */
 export async function recordLanded(ctx: any, taskIds: ReadonlyArray<Id<"tasks">>, commit: { sha: string; at: number; repository: string; branch: string }, work: GitWork, opts: { ownOnly?: boolean; landedAt?: number } = {}): Promise<number> {
   const landedAt = opts.landedAt ?? commit.at;
@@ -25,10 +25,11 @@ export async function recordLanded(ctx: any, taskIds: ReadonlyArray<Id<"tasks">>
     if (!task) continue;
     const runs = await recentRunsOf(ctx, task);
     const own = ownChange(task, runs, { repository: commit.repository, ...work, sha: commit.sha }) || (await rebasedPush(ctx, task, runs, work.message, commit.branch));
-    const newest = !task.landed || task.landed.at < landedAt;
+    const held = task.landed && (task.landed.landed_at ?? task.landed.at);
+    const newest = held === undefined || held < landedAt;
     // Commits of one push share a time: a mention stamped first does not hide the task's own commit beside it.
     if (own ? ownLandedAt(task) >= landedAt : opts.ownOnly || !newest) continue;
-    const stamp = newest || landedAt === task.landed.at ? { ...commit, url: commitUrl(commit.repository, commit.sha) } : task.landed;
+    const stamp = newest || landedAt === held ? { ...commit, url: commitUrl(commit.repository, commit.sha), ...(landedAt === commit.at ? {} : { landed_at: landedAt }) } : task.landed;
     const landed: Landed = { ...stamp, own_at: own ? landedAt : ownLandedAt(task) };
     await ctx.db.patch(id, { landed });
     if (own) await closeApprovedLanded(ctx, id, task.user_id);
