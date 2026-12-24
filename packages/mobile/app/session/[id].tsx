@@ -107,7 +107,7 @@ import { CommentAnchorContext } from '@/components/comments/CommentBubble';
 import { CommentTray } from '@/components/comments/CommentTray';
 import { PictureCommentCount } from '@/components/comments/GalleryPins';
 import { unitCommentItem, withComments } from '@/components/comments/messageComments';
-import type { CommentUnit } from '@/lib/messageComments';
+import { hasStagedComments, type CommentUnit } from '@/lib/messageComments';
 import { openSelectText } from '@/components/SelectTextSheet';
 import { readableText } from '@/lib/markdown';
 import { reviewedKill } from '@/lib/sessionVerbs';
@@ -2506,7 +2506,7 @@ function MessageInput({ conversationId, isActive, isOwner, draft, autoFocus, hos
       message,
     ).trim();
     // Answers staged on a proposal card ride this send (lib/reviewActions), as on the web; a plan's notes stay for its card.
-    const staged = (useInboxStore.getState().reviewComments[conversationId] ?? []).some((c) => !isPlanNote(c));
+    const staged = hasStagedComments(useInboxStore.getState().reviewComments[conversationId]);
     if (!trimmedMessage && !images.attached && !staged) return;
     if (allowanceOut) return;
     // A file still going up holds the send, as on web.
@@ -2547,7 +2547,7 @@ function MessageInput({ conversationId, isActive, isOwner, draft, autoFocus, hos
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
   };
 
-  const stagedAnswers = useInboxStore((s) => (s.reviewComments[conversationId] ?? []).some((c) => !isPlanNote(c)));
+  const stagedAnswers = useInboxStore((s) => hasStagedComments(s.reviewComments[conversationId]));
   const canSend = (!!message.trim() || images.attached || stagedAnswers) && !allowanceOut;
   const agentStatus = managedSession?.managed ? managedSession.agent_status : undefined;
   const agentWorking = !!agentStatus && ACTIVE_AGENT_STATUSES.has(agentStatus);
