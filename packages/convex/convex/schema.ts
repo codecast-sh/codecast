@@ -3831,6 +3831,8 @@ export default defineSchema({
       v.literal("dismissed")
     ),
     body: v.optional(v.string()),
+    // GitHub's time for that body: an older edit that comes late does not replace it.
+    github_updated_at: v.optional(v.number()),
     submitted_at: v.number(),
     // Set when the pull request's owning session was handed this review as a
     // message (reviews.deliverSubmittedReview). The webhook's own wake for the
@@ -3918,7 +3920,7 @@ export default defineSchema({
     created_at: v.number(),
     updated_at: v.optional(v.number()),
     github_comment_id: v.optional(v.number()),
-    // GitHub's time of the last edit taken from it: an older edit that comes late does not replace the text.
+    // GitHub's time for the text we hold: an older edit that comes late does not replace it.
     github_edited_at: v.optional(v.number()),
     // The FIRST comment of the thread this one replies to (GitHub's
     // comment.in_reply_to_id). A review thread is a conversation, and whether it
@@ -5920,6 +5922,12 @@ export default defineSchema({
     .index("by_delivery_id", ["delivery_id"])
     .index("by_processed", ["processed"])
     .index("by_ci_pending", ["ci_repository", "processed"]),
+
+  // Pull request comments deleted on GitHub, so an older event of one that comes late does not store it again
+  // (lib/githubDeletedComments.ts). Kept a week.
+  github_deleted_comments: defineTable({
+    github_comment_id: v.number(),
+  }).index("by_github_comment_id", ["github_comment_id"]),
 
   // Whether a drain is on its way for a key (lib/drainMarker.ts): a sync
   // outbox scope ("outbox:<scope>") or a repository's CI queue ("ci:<repo>").

@@ -17,6 +17,7 @@
 //     forever and every catch-up sweep pays for it again.
 
 import { fitWebhookPayload } from "./lib/webhookPayload";
+import { noteDeletedOnGithub, wasDeletedOnGithub } from "./lib/githubDeletedComments";
 import { recordLanded, releaseHeld } from "./lib/taskLanded";
 import { tasksOnBranch } from "./lib/unlandedChange";
 import { v } from "convex/values";
@@ -837,8 +838,11 @@ export const processReviewEvent = internalMutation({
       .first();
     // A dismissal is final: any other state is this review's older news.
     if (existing?.state === "dismissed" && state !== "dismissed") return { success: true, reason: "Dismissed since" };
-    // `submitted` carries the first text, so a stored one is the same or an edit, one that emptied it included.
-    const body: string | undefined = event.action === "submitted" && existing?.body !== undefined
+    const updatedAt = Date.parse(review.updated_at) || undefined;
+    const had = existing?.github_updated_at;
+    // Older than the text we hold: an edit that came late, or the first text (GitHub's times are whole seconds).
+    const older = event.action === "submitted" || (!!had && !!updatedAt && updatedAt < had);
+    const body: string | undefined = older && existing?.body !== undefined
       ? existing.body
       : review.body ?? (event.action === "edited" ? "" : undefined);
     const changed = !existing || existing.state !== state || (existing.body ?? "") !== (body ?? "");
@@ -847,6 +851,7 @@ export const processReviewEvent = internalMutation({
       await ctx.db.patch(existing._id, {
         state,
         body,
+        github_updated_at: Math.max(updatedAt ?? 0, had ?? 0) || undefined,
         submitted_at: submittedAt,
         commit_sha: review.commit_id,
         html_url: review.html_url,
@@ -862,6 +867,7 @@ export const processReviewEvent = internalMutation({
         html_url: review.html_url,
         state,
         body,
+        github_updated_at: Math.max(updatedAt ?? 0, had ?? 0) || undefined,
         submitted_at: submittedAt,
       });
     }
@@ -952,7 +958,7 @@ async function ingestReviewComment(ctx: any, payload: any): Promise<boolean> {
     .query("review_comments")
     .withIndex("by_github_comment_id", (q: any) => q.eq("github_comment_id", comment.id))
     .first();
-  if (existing) return false;
+  if (existing || await wasDeletedOnGithub(ctx, comment.id)) return false;
 
   const rangeEnd: number | undefined = comment.line ?? comment.original_line;
   const rangeStart: number | undefined = comment.start_line ?? comment.original_start_line;
@@ -1006,6 +1012,7 @@ async function ingestReviewComment(ctx: any, payload: any): Promise<boolean> {
     resolved: false,
     created_at: new Date(comment.created_at).getTime(),
     updated_at: new Date(comment.updated_at).getTime(),
+    github_edited_at: new Date(comment.updated_at).getTime(),
     author_github_username: comment.user?.login,
     author_association: comment.author_association ?? undefined,
     author_kind: "github" as const,
@@ -2145,6 +2152,14 @@ export const processCommentWebhooks = internalMutation({
           continue;
         }
 
+        // issueSync's handler was scheduled when it was stored, and neither sets this flag nor reads it. A week of
+        // these held the whole head of the queue (2026-12-24), and no pull request comment was read.
+        if (event.event_type === "issues") {
+          await ctx.db.patch(event._id, { processed: true });
+          results.push({ event_id: event._id, status: "handled" });
+          continue;
+        }
+
         const payload = JSON.parse(event.payload);
         const handler = COMMENT_HANDLERS[`${event.event_type}.${event.action}`];
         // Other handled kinds are flipped by their own processors.
@@ -2154,8 +2169,8 @@ export const processCommentWebhooks = internalMutation({
         }
 
         // A comment delivery is done once handled, whether or not it changed a
-        // row: an untracked pull request, our own echo, or an edit to a comment
-        // never stored stays that way on every retry. Left unprocessed, such
+        // row: an untracked pull request or our own echo stays that way on every
+        // retry. Left unprocessed, such
         // rows filled the head of by_processed (a bot editing its PR comments,
         // 2026-10-16) and this sweep never reached a comment behind them.
         const applied = await handler(ctx, payload);
@@ -2182,9 +2197,12 @@ async function handleCommentEdited(ctx: any, payload: any): Promise<boolean> {
     .withIndex("by_github_comment_id", (q: any) => q.eq("github_comment_id", comment.id))
     .first();
 
+  // Its `created` was lost or is still to come: this text is the newer one, so the comment is stored with it.
+  if (!existing) return await (payload.pull_request ? ingestReviewComment : handleIssueCommentCreated)(ctx, payload);
+
   const editedAt = new Date(comment.updated_at).getTime();
   // Compared with GitHub's own last edit: `updated_at` moves here too, when a thread is resolved.
-  if (!existing || editedAt < (existing.github_edited_at ?? 0)) {
+  if (editedAt < (existing.github_edited_at ?? 0)) {
     return false;
   }
 
@@ -2199,6 +2217,7 @@ async function handleCommentEdited(ctx: any, payload: any): Promise<boolean> {
 
 async function handleCommentDeleted(ctx: any, payload: any): Promise<boolean> {
   const comment = payload.comment;
+  await noteDeletedOnGithub(ctx, comment.id);
 
   const existing = await ctx.db
     .query("review_comments")
@@ -2240,7 +2259,7 @@ async function handleIssueCommentCreated(ctx: any, payload: any): Promise<boolea
     .withIndex("by_github_comment_id", (q: any) => q.eq("github_comment_id", comment.id))
     .first();
 
-  if (existing) {
+  if (existing || await wasDeletedOnGithub(ctx, comment.id)) {
     return false;
   }
 
@@ -2251,6 +2270,7 @@ async function handleIssueCommentCreated(ctx: any, payload: any): Promise<boolea
     resolved: false,
     created_at: new Date(comment.created_at).getTime(),
     updated_at: new Date(comment.updated_at).getTime(),
+    github_edited_at: new Date(comment.updated_at).getTime(),
     author_github_username: comment.user.login,
     author_association: comment.author_association ?? undefined,
     codecast_origin: false,

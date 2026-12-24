@@ -19,6 +19,7 @@ afterEach(async () => {
 const PROCESSORS = {
   pull_request_review: internal.githubWebhooks.processReviewEvent,
   pull_request_review_comment: internal.githubWebhooks.processReviewCommentEvent,
+  pull_request_conversation: internal.githubWebhooks.processCommentWebhooks,
   issues: internal.issueSync.onGithubIssue,
   issue_comment: internal.issueSync.onGithubIssueComment,
 } as const;
@@ -39,26 +40,28 @@ async function world() {
   let n = 0;
   const send = async (event_type: keyof typeof PROCESSORS, { repository, ...payload }: Record<string, any>) => {
     const event_id = await t.run((ctx) => ctx.db.insert("github_webhook_events", {
-      delivery_id: `d-${++n}`, event_type, action: payload.action, processed: false, created_at: Date.now(),
+      delivery_id: `d-${++n}`, event_type: event_type === "pull_request_conversation" ? "issue_comment" : event_type, action: payload.action, processed: false, created_at: Date.now(),
       payload: JSON.stringify({ repository: { full_name: REPO, default_branch: "main", ...repository }, installation: { id: 7 }, sender: { login: "zed", id: 5 }, ...payload }),
     }));
-    return await t.mutation(PROCESSORS[event_type] as any, { event_id });
+    return await t.mutation(PROCESSORS[event_type] as any, event_type === "pull_request_conversation" ? {} : { event_id });
   };
   const all = (table: any) => t.run((ctx) => ctx.db.query(table).collect()) as Promise<any[]>;
   // Feed rows of issues are written by a scheduled job, which this file does not run.
   const told = () => t.run(async (ctx) => (await ctx.db.system.query("_scheduled_functions").collect()).filter((j) => j.name.startsWith("externalEvents")).map((j) => (j.args[0] as any).kind)) as Promise<string[]>;
   const jobs = () => t.run(async (ctx) => (await ctx.db.system.query("_scheduled_functions").collect()).map((j) => j.name)) as Promise<string[]>;
+  /** What the missed-delivery count says of sending a comment's `created` again. */
+  const resend = async (comment_id: number) => (await t.query(internal.githubMissedDeliveries.verdict, { repository: REPO, number: 12, comment_id })).verdict;
   const patch = (id: any, fields: any) => t.run((ctx) => ctx.db.patch(id, fields));
-  return { send, all, told, jobs, patch };
+  return { send, all, told, jobs, patch, resend };
 }
 
 const at = (time: string) => Date.parse(`2026-12-22T${time}Z`);
 
 test("a late review leaves a dismissal and an edited text standing", async () => {
   const w = await world();
-  const review = (action: string, id: number, state: string, body: string) => w.send("pull_request_review", {
+  const review = (action: string, id: number, state: string, body: string, updated = "16:00:00") => w.send("pull_request_review", {
     action, pull_request: { id: 1, number: 12, user: { login: "ana", id: 100 } },
-    review: { id, state, body, user: { login: "bob", id: 6 }, submitted_at: "2026-12-22T16:00:00Z", commit_id: "h", html_url: "u" },
+    review: { id, state, body, user: { login: "bob", id: 6 }, submitted_at: "2026-12-22T16:00:00Z", updated_at: `2026-12-22T${updated}Z`, commit_id: "h", html_url: "u" },
   });
   await review("dismissed", 9, "dismissed", "");
   await review("submitted", 9, "approved", "");
@@ -75,6 +78,12 @@ test("a late review leaves a dismissal and an edited text standing", async () =>
   await review("edited", 12, "commented", null as any);
   await review("submitted", 12, "commented", "taken back");
   expect((await w.all("reviews"))[3].body).toBe("");
+  await review("edited", 13, "commented", "third", "16:20:00");
+  await review("edited", 13, "commented", "second", "16:10:00");
+  await review("submitted", 13, "commented", "first");
+  expect((await w.all("reviews"))[4].body).toBe("third");
+  await review("edited", 13, "commented", "fourth", "16:30:00");
+  expect((await w.all("reviews"))[4].body).toBe("fourth");
   // Both a late first text and a dismissed review leave the queue.
   expect((await w.all("github_webhook_events")).every((e) => e.processed)).toBe(true);
 });
@@ -94,6 +103,28 @@ test("a late edit of a pull request comment leaves the newer text, a resolved th
   await w.patch((await row())._id, { resolved: true, updated_at: at("20:00:00") });
   await comment("edited", "fourth", "16:30:00");
   expect((await row()).content).toBe("fourth");
+});
+
+// The conversation of a pull request has comments of its own kind, which only the sweep reads.
+for (const kind of ["pull_request_review_comment", "pull_request_conversation"] as const) test(`${kind}: whichever event comes first, the newest text or the deletion stands`, async () => {
+  const w = await world();
+  const comment = (action: string, id: number, body: string, updated: string) => w.send(kind, {
+    action, ...(kind === "pull_request_conversation" ? { issue: { number: 12, pull_request: {} } } : { pull_request: { id: 1, number: 12 } }),
+    comment: { id, body, path: "a.ts", line: 3, side: "RIGHT", commit_id: "h", html_url: "u", user: { login: "bob", id: 6 }, created_at: "2026-12-22T16:00:00Z", updated_at: `2026-12-22T${updated}Z` },
+  });
+  const texts = async () => (await w.all("review_comments")).map((c) => c.content);
+  await comment("edited", 21, "third", "16:20:00");
+  await comment("edited", 21, "second", "16:10:00");
+  await comment("created", 21, "first", "16:00:00");
+  expect(await texts()).toEqual(["third"]);
+
+  await comment("deleted", 22, "first", "16:00:00");
+  await comment("created", 22, "first", "16:00:00");
+  await comment("deleted", 21, "third", "16:20:00");
+  await comment("edited", 21, "second", "16:10:00");
+  expect(await texts()).toEqual([]);
+  expect([await w.resend(22), await w.resend(23)]).toEqual(["deleted since", "send"]);
+  expect((await w.all("github_webhook_events")).every((e) => e.processed)).toBe(true);
 });
 
 const issue = (updated: string, extra: Record<string, unknown> = {}) => ({
