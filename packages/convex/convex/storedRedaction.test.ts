@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { redactionValuesOf } from "@codecast/shared/contracts/secrets";
+import { KnownValueStore, buildMatcher, redactWithMatcher } from "../../cli/src/knownValueRedaction";
 import schema from "./schema";
 import { conversationRowPlan } from "./lib/deletionPlans";
 import { NOT_THE_SESSIONS, NO_STORED_TEXT, STORED_TABLES, STORED_TEXT, TEXT_FIELDS_LEFT, linksOf } from "./lib/storedText";
@@ -83,7 +84,8 @@ test("--passages finds a quoted part of a file, plain or inside a tool call, and
   const values = pieces(longFile(...lines));
   expect(values[0].length).toBe(64);
   const find = passageFinder("letter", values);
-  const cut = (text: string) => find(text).reduceRight((t, s) => `${t.slice(0, s.start)}<${s.name}>${t.slice(s.end)}`, text);
+  // Sure and possible alike, as one stretch.
+  const cut = (text: string) => mergeSpans(find(text).map(({ possible, ...span }) => span)).reduceRight((t, s) => `${t.slice(0, s.start)}<${s.name}>${t.slice(s.end)}`, text);
   expect(cut(`He wrote: ${lines[0].slice(5, 60)}!`)).toBe("He wrote: <letter>!");
   // `cat -n` breaks it by line; a line too short for a passage goes when the text quotes one.
   expect(cut(`1\t${lines[0]}\n2\t${lines[1]}\nmine`)).toBe("1\t<letter>\n2\t<letter>\nmine");
@@ -102,8 +104,10 @@ test("--passages finds a quoted part of a file, plain or inside a tool call, and
   expect(kinds).toEqual(new Set([true, false]));
   // The last piece reaches back over the one before it.
   for (let i = file.length - 200; i + 45 <= file.length; i++) expect(find(file.slice(i, i + 45)).length).toBeGreaterThan(0);
-  // A quote long enough to hold a stretch of one piece is sure, cuts and all.
-  expect(find(file.slice(30, 230)).map((s) => [s.start, s.end, s.possible])).toEqual([[0, 200, undefined]]);
+  // Of a long quote, what single pieces hold is sure, and the ends that lean on a join are possible.
+  const long = find(file.slice(30, 230));
+  expect(long.filter((s) => !s.possible).map((s) => [s.start, s.end])).toEqual([[34, 162]]);
+  expect([Math.min(...long.map((s) => s.start)), Math.max(...long.map((s) => s.end))]).toEqual([0, 200]);
 });
 
 test("--passages does not state as found a passage made of two values that were never one text", () => {
@@ -125,6 +129,28 @@ test("--passages finds a quote however often the item repeats part of it", () =>
   const values = [...Array.from({ length: 80 }, (_, i) => `${i} before ${block}${i} after, in one of many lines`), `ab${block}, then the end of it all`];
   const quote = `ab${block}, then the end of it`.slice(0, 41);
   expect(passageFinder("k", values)(`so ${quote}?`)).toEqual([{ name: "k", start: 3, end: 3 + quote.length }]);
+});
+
+test("--passages finds a quote across a join the feed no longer shows", () => {
+  const [a, b, c] = ["a", "b", "c"].map((k) => Array.from({ length: 64 }, (_, i) => ((i * 7 + k.charCodeAt(0) * (i + 3)) % 36).toString(36)).join(""));
+  // A B A C, over and over: each piece is sent once, so C no longer follows A.
+  const values = pieces((a + b + a + c).repeat(40));
+  expect(values.slice(0, 3)).toEqual([a, b, c]);
+  const quote = a.slice(-20) + c.slice(0, 20);
+  expect(passageFinder("k", values)(`so ${quote}!`)).toEqual([{ name: "k", start: 3, end: 43, possible: true }]);
+});
+
+test("the search finds whatever the daemon would have redacted", () => {
+  const url = `postgres://app:${encodeURIComponent("p@ss-81-of-the-db")}@db.example.com/main`;
+  const values = [{ name: "db", value: url }, { name: "key", value: `  ${LETTER}  ` }];
+  const daemon = buildMatcher(new KnownValueStore({ home: "/dev/null", configDir: "/dev/null", env: () => ({}), vault: { values: () => values, refresh: async () => false } }).collect());
+  const find = finderFor(values);
+  const b64 = Buffer.from(`app:${LETTER}`).toString("base64");
+  for (const [said, item] of [["p@ss-81-of-the-db", "db"], [encodeURIComponent("p@ss-81-of-the-db"), "db"], [url, "db"], [LETTER, "key"], [b64, "key"], ["db.example.com", null]] as const) {
+    const text = `it says ${said} here`;
+    expect(redactWithMatcher(text, daemon) !== text).toBe(item !== null);
+    expect([...new Set(find(text).map((s) => s.name))]).toEqual(item ? [item] : []);
+  }
 });
 
 test("a value two items share is named for both, on its line", async () => {

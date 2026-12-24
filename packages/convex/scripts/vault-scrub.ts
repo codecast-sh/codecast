@@ -26,7 +26,7 @@
 // machine: lib/storedText.ts names every table. A fork holds its own copies of
 // the messages: name it as a session of its own.
 import { parseArgs } from "node:util";
-import { buildMatcher, type KnownValue } from "../../cli/src/knownValueRedaction";
+import { KnownValueStore, buildMatcher, type KnownValue } from "../../cli/src/knownValueRedaction";
 import { COPY_TABLES, linksOf, reportOnly, type Span, type StoredTable, type TextPath } from "../convex/lib/storedText";
 
 export type Post = (route: string, body: Record<string, unknown>) => Promise<any>;
@@ -39,18 +39,22 @@ const isSeparator = (v: KnownValue, all: KnownValue[]) => !/[\p{L}\p{N}]/u.test(
 
 export type Finder = (text: string) => Span[];
 
+/** The Vault's values as the daemon prepares them for its matcher (a password inside a URL is one of its own), with none of this machine's own credentials. */
+const prepared = (values: KnownValue[]) =>
+  new KnownValueStore({ home: "/dev/null", configDir: "/dev/null", env: () => ({}), vault: { values: () => values, refresh: async () => false } }).collect();
+
 /**
  * Where each value sits in a text, in every form the daemon's matcher knows it
  * by. The daemon needs one marker for a stretch of text; a report needs every
  * item that holds it, so each item is matched on its own.
  */
 export function finderFor(values: KnownValue[]): Finder {
-  const wanted = values.filter((v) => !isSeparator(v, values)).map((v) => ({ ...v, vault: true as const }));
-  const formsOf = (vs: KnownValue[]) => [...buildMatcher(vs).buckets.values()].flat().map((e) => e.value);
+  const wanted = prepared(values.filter((v) => !isSeparator(v, values)));
+  const matched = (vs: KnownValue[]) => [...buildMatcher(vs).buckets.values()].flat().map((e) => e.value);
   // What the daemon matches at all, judged over every item together, as it judges it.
-  const known = new Set(formsOf(wanted));
+  const known = new Set(matched(wanted));
   const byStart = new Map<string, { value: string; name: string }[]>();
-  for (const [name = "", own] of Map.groupBy(wanted, (v) => v.name)) for (const value of new Set(formsOf(own))) {
+  for (const [name = "", own] of Map.groupBy(wanted, (v) => v.name)) for (const value of new Set(matched(own))) {
     if (!known.has(value)) continue;
     const start = value.slice(0, 4);
     byStart.set(start, [...(byStart.get(start) ?? []), { value, name }]);
@@ -75,82 +79,91 @@ const PIECE = 64;
 const LINE_MIN = 8;
 const varied = (s: string, least: number) => new Set(s).size >= least;
 
-/**
- * The texts two of an item's values may make together. The feed sends a long
- * file in pieces of one length, the last one reaching back over the one before
- * it, and does not say where one version's end and the next one's begin
- * (redactionValuesOf): so two pieces in a row were probably, not surely, one text.
- */
-function seamsOf(values: string[]): string[] {
-  const out: string[] = [];
-  for (const [i, b] of values.entries()) {
-    const a = values[i - 1];
-    if (a?.length !== PIECE || b.length !== PIECE) continue;
-    out.push(a + b);
-    let over = PIECE - 1;
-    while (over && !a.endsWith(b.slice(0, over))) over--;
-    if (over) out.push(a + b.slice(over));
-  }
-  return out;
+/** A text as written, and as a JSON string writes it, once and twice over: a tool call's words are JSON. */
+function formsOf(text: string): string[] {
+  const once = JSON.stringify(text).slice(1, -1);
+  return [text, once, JSON.stringify(once).slice(1, -1)];
 }
 
 /**
- * Every passage of an item in a text: each stretch of PASSAGE_MIN characters
- * the item holds is known, and a quote is as many in a row as the text has.
- * One that no single value holds any stretch of, only two pieces together, is
- * `possible`. Text inside a tool call is JSON, so the item is also searched as
- * a JSON string writes it, once and twice over.
+ * Every passage of an item in a text, PASSAGE_MIN characters or more. The feed
+ * sends a long file in pieces of one length, each different one once and the
+ * last reaching back over the one before it, and does not say which followed
+ * which or in what version (redactionValuesOf). So what one value holds is
+ * sure, and what runs from the end of one piece into the start of another is
+ * `possible`, whichever two they are.
  */
 export function passageFinder(name: string, values: string[]): Finder {
-  const stretches = (texts: string[]) => {
-    const out = new Set<string>();
-    for (let form of texts) for (let n = 0; n < 3; n++, form = JSON.stringify(form).slice(1, -1)) for (let i = 0; i + PASSAGE_MIN <= form.length; i++) out.add(form.slice(i, i + PASSAGE_MIN));
-    return out;
-  };
-  const linesOf = (texts: string[]) => finderFor([...new Set(texts.flatMap((t) => t.split("\n")).map((l) => l.trim()))].filter((l) => l.length >= LINE_MIN).map((value) => ({ value, name })));
-  const seams = seamsOf(values);
-  const [sure, joined] = [stretches(values), stretches(seams)];
-  const [sureLines, joinedLines] = [linesOf(values), linesOf(seams)];
+  const stretches = new Set<string>();
+  for (const form of values.flatMap(formsOf)) for (let i = 0; i + PASSAGE_MIN <= form.length; i++) stretches.add(form.slice(i, i + PASSAGE_MIN));
+
+  const pieces = [...new Set(values.filter((v) => v.length === PIECE))];
+  // Every beginning of a piece and every end of one, in each form.
+  const heads = new Set<string>();
+  const tails = new Set<string>();
+  const addHead = (text: string) => { for (const form of formsOf(text)) for (let n = 1; n <= form.length; n++) heads.add(form.slice(0, n)); };
+  for (const piece of pieces) {
+    addHead(piece);
+    for (const form of formsOf(piece)) for (let n = 1; n <= form.length; n++) tails.add(form.slice(-n));
+  }
+  // The last piece goes on from the one before it only after what the two share.
+  const ends = new Set(pieces.flatMap((p) => Array.from({ length: PIECE - 1 }, (_, n) => p.slice(-(n + 1)))));
+  for (const piece of pieces) for (let over = 1; over < PIECE; over++) if (ends.has(piece.slice(0, over))) addHead(piece.slice(over));
+  const HALF = PASSAGE_MIN / 2;
+
+  // A piece's first and last line may be cut short, so only those between are surely whole.
+  const whole = values.flatMap((v) => (v.length === PIECE ? v.split("\n").slice(1, -1) : v.split("\n")));
+  const cut = pieces.flatMap((p, i) => [...p.split("\n"), ...(i ? (pieces[i - 1] + p).split("\n") : [])]);
+  const linesOf = (lines: string[]) => finderFor([...new Set(lines.map((l) => l.trim()))].filter((l) => l.length >= LINE_MIN).map((value) => ({ value, name })));
+  const [wholeLines, cutLines] = [linesOf(whole), linesOf(cut)];
   const possibly = (s: Span): Span => ({ ...s, possible: true });
+
   return (text) => {
     const spans: Span[] = [];
-    for (let i = 0; i + PASSAGE_MIN <= text.length; i++) {
-      const from = i;
-      let held = false;
-      for (; i + PASSAGE_MIN <= text.length; i++) {
-        const stretch = text.slice(i, i + PASSAGE_MIN);
-        if (sure.has(stretch)) held = true;
-        else if (!joined.has(stretch)) break;
-      }
-      if (i === from) continue;
-      const words = text.slice(from, i - 1 + PASSAGE_MIN);
-      if (!varied(words, 8)) continue;
+    const take = (from: number, to: number, possible: boolean) => {
+      const words = text.slice(from, to);
+      if (!varied(words, 8)) return;
       const start = from + (words.length - words.trimStart().length);
       const span = { name, start, end: start + words.trim().length };
-      spans.push(held ? span : possibly(span));
+      spans.push(possible ? possibly(span) : span);
+    };
+    for (let i = 0; i + PASSAGE_MIN <= text.length; i++) {
+      const from = i;
+      while (i + PASSAGE_MIN <= text.length && stretches.has(text.slice(i, i + PASSAGE_MIN))) i++;
+      if (i > from) take(from, i - 1 + PASSAGE_MIN, false);
     }
+    // One side of a join within a passage is at least half of it.
+    if (pieces.length) for (let at = 1; at < text.length; at++) {
+      if (!(at >= HALF && tails.has(text.slice(at - HALF, at))) && !(at + HALF <= text.length && heads.has(text.slice(at, at + HALF)))) continue;
+      let before = 0;
+      while (before < at && tails.has(text.slice(at - before - 1, at))) before++;
+      let after = 0;
+      while (at + after < text.length && heads.has(text.slice(at, at + after + 1))) after++;
+      if (before && after && before + after >= PASSAGE_MIN) take(at - before, at + after, true);
+    }
+    if (!spans.length) return [];
     // A line counts only beside a passage, so it is no surer than the passages are.
-    const sureOf = spans.some((s) => !s.possible) ? sureLines(text) : sureLines(text).map(possibly);
-    return spans.length ? mergeSpans([...spans, ...sureOf, ...joinedLines(text).map(possibly)]) : [];
+    const sure = spans.some((s) => !s.possible) ? wholeLines(text) : wholeLines(text).map(possibly);
+    return mergeSpans([...spans, ...sure, ...cutLines(text).map(possibly)]);
   };
 }
 
-/** Each item's spans in order, its overlapping and touching ones as one, sure when any of them is. Two items' may overlap: both are named. */
+/** Each item's spans in order, its overlapping and touching ones as one. Two items' may overlap: both are named. What is only possible stays apart from what is sure, and goes where that covers it. */
 export function mergeSpans(spans: Span[]): Span[] {
   const out: Span[] = [];
   const last = new Map<string, Span>();
   for (const s of [...spans].sort((a, b) => a.start - b.start || b.end - a.end)) {
-    const own = last.get(s.name);
+    const key = `${s.possible ? "?" : "="}${s.name}`;
+    const own = last.get(key);
     if (own && s.start <= own.end) {
       own.end = Math.max(own.end, s.end);
-      if (!s.possible) delete own.possible;
       continue;
     }
     const next = { ...s };
     out.push(next);
-    last.set(s.name, next);
+    last.set(key, next);
   }
-  return out;
+  return out.filter((s) => !s.possible || !out.some((o) => !o.possible && o.name === s.name && o.start <= s.start && o.end >= s.end));
 }
 
 async function ask(post: Post, route: string, body: Record<string, unknown>): Promise<any> {
