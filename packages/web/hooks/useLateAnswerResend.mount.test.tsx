@@ -27,12 +27,12 @@ beforeEach(() => {
 afterAll(() => useInboxStore.setState(before, true));
 
 type Row = ReturnType<typeof useLateAnswerResend>;
-async function row(use: (row: () => Row) => Promise<void>, notes = "Split step 2.") {
+async function row(check: (row: () => Row) => Promise<void>, notes = "Split step 2.") {
   let now!: Row;
   function Probe() { now = useLateAnswerResend(notes, "c1", 1234); return null; }
   const root = createRoot(document.createElement("div"));
   await act(async () => { root.render(<Probe />); });
-  await use(() => now);
+  await check(() => now);
   await act(async () => { root.unmount(); });
 }
 
