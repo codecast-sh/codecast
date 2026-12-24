@@ -10,8 +10,8 @@ import * as Haptics from 'expo-haptics';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { takeReviewBatch } from '@codecast/web/lib/reviewActions';
 import {
-  PLAN_CHOICE, isEnterPlanTool, isExitPlanTool, newestPlanCallId, planAnswerPayload, planCanRequestChanges,
-  planNotesKey, planOfInput, planOutcome, planTitle, planWaiting, type PlanAnswer,
+  PLAN_CHOICE, isEnterPlanTool, isExitPlanTool, planAnswerPayload, planCanRequestChanges,
+  planNotesKey, planOfInput, planOutcome, planPlace, planTitle, planWaiting, type PlanAnswer,
 } from '@codecast/web/lib/planReview';
 import { Text as RNText } from '@/components/Themed';
 import { themedStyles, useTheme } from '@/constants/Theme';
@@ -25,8 +25,9 @@ import { unitCommentItem } from '@/components/comments/messageComments';
 type ToolCall = { id: string; name: string; input: string };
 type ToolResult = { content: string; is_error?: boolean };
 
-// What was answered from each card, by tool-call id: the card stays folded
-// across re-renders and remounts before the transcript echoes the answer.
+// What was answered from each card, by session and tool-call id (a fork copies its
+// parent's ids): the card stays folded across re-renders and remounts before the
+// transcript echoes the answer.
 const _planSent = new Map<string, PlanAnswer>();
 
 const READ_TEXT = { fontSize: 15, lineHeight: 23 };
@@ -41,18 +42,18 @@ export function PlanModeCard({ tool, result, conversationId, messageId, noteBatc
   canAnswer: boolean;
 }) {
   const Theme = useTheme();
-  const [sent, setSent] = useState<PlanAnswer | undefined>(() => _planSent.get(tool.id));
+  const sentKey = `${conversationId}:${tool.id}`;
+  const [sent, setSent] = useState<PlanAnswer | undefined>(() => _planSent.get(sentKey));
   const [open, setOpen] = useState(false);
   const exit = isExitPlanTool(tool.name);
   const plan = planOfInput(tool.input);
   const key = planNotesKey(messageId);
-  // The session's newest plan: an older one with no result was passed by (stopped, or answered in the terminal).
-  // With no plan in the store's transcript nothing says it was passed by, so its notes stay.
-  const newest = useInboxStore((s) => !conversationId || (newestPlanCallId(s.messages[conversationId]) ?? tool.id) === tool.id);
-  const waiting = planWaiting({ exit, resulted: !!result, canAnswer: canAnswer && !!conversationId, sent: !!sent, newest });
+  // An older plan with no result was passed by (stopped, or answered in the terminal).
+  const place = useInboxStore((s) => (exit && !result && conversationId ? planPlace(s.messages[conversationId], tool.id) : 'unknown'));
+  const waiting = planWaiting({ exit, resulted: !!result, canAnswer: canAnswer && !!conversationId, sent: !!sent, current: place === 'current' });
   const quotable = waiting && !!plan && !!noteBatchId;
   const notes = useInboxStore((s) => (noteBatchId ? (s.reviewComments[noteBatchId] ?? []).filter((c) => c.messageId === key).length : 0));
-  const stale = exit && (!!result || !newest);
+  const stale = exit && (!!result || place === 'passed');
 
   // A plan answered elsewhere, or passed by, takes nothing more: its notes would
   // otherwise sit in the batch unseen.
@@ -92,9 +93,9 @@ export function PlanModeCard({ tool, result, conversationId, messageId, noteBatc
   ) : null;
 
   const answer = (a: PlanAnswer) => {
-    if (!conversationId || _planSent.has(tool.id)) return;
+    if (!conversationId || _planSent.has(sentKey)) return;
     const batch = a === 'changes' && noteBatchId ? takeReviewBatch(noteBatchId, key) : '';
-    _planSent.set(tool.id, a);
+    _planSent.set(sentKey, a);
     setSent(a);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     const content = planAnswerPayload(a, batch);
@@ -111,7 +112,7 @@ export function PlanModeCard({ tool, result, conversationId, messageId, noteBatc
           <FontAwesome name="map-o" size={13} color={Theme.violet} />
           <RNText style={styles.title} numberOfLines={3} accessibilityRole="header">{title ?? 'Plan'}</RNText>
         </RNView>
-        {body}
+        {body ?? <RNText style={styles.noText}>No plan text</RNText>}
         <RNView style={styles.actions}>
           <Pressable onPress={() => answer('clear')} style={[styles.btn, styles.primary]} accessibilityRole="button">
             <RNText style={[styles.btnText, styles.primaryText]}>Start, clear context</RNText>
@@ -176,6 +177,7 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   },
   head: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
   title: { flex: 1, fontSize: 16, lineHeight: 22, fontWeight: '600', color: Theme.text },
+  noText: { fontSize: 15, color: Theme.textMuted },
   actions: { gap: 8 },
   btn: {
     minHeight: 44,

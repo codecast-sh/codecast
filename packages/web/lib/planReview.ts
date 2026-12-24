@@ -65,25 +65,31 @@ export function planAnswerPayload(answer: PlanAnswer, notes = ""): string {
 
 /**
  * Whether a plan card offers its answers. The call is an exit with no result yet,
- * the viewer may answer the session, and nothing was sent from this card. `newest`
- * is false for a plan the session has moved past without a result (the agent was
- * stopped, or the terminal answered it): its keys would land on whatever the pane
- * shows now. The web does not pass it.
+ * the viewer may answer the session, and nothing was sent from this card. `current`
+ * is whether the plan is the last thing the agent wrote (planPlace): the keys of
+ * one it moved past would land on whatever it asks now. The web does not pass it.
  */
-export function planWaiting(o: { exit: boolean; resulted: boolean; canAnswer: boolean; sent: boolean; newest?: boolean }): boolean {
-  return o.exit && !o.resulted && o.canAnswer && !o.sent && (o.newest ?? true);
+export function planWaiting(o: { exit: boolean; resulted: boolean; canAnswer: boolean; sent: boolean; current?: boolean }): boolean {
+  return o.exit && !o.resulted && o.canAnswer && !o.sent && (o.current ?? true);
 }
 
 /** Request changes needs a note once the plan can be quoted. */
 export const planCanRequestChanges = (quotable: boolean, notes: number): boolean => !quotable || notes > 0;
 
-/** The id of the newest ExitPlanMode call in a transcript, oldest first. */
-export function newestPlanCallId(messages: ReadonlyArray<{ tool_calls?: ReadonlyArray<{ id: string; name: string }> | null }> | undefined): string | undefined {
+/**
+ * Where an unanswered plan stands in the session's transcript, oldest first.
+ * "passed": the agent has written again since, so whatever it waits on now is
+ * not this plan, and the plan's keys would answer that instead. "unknown": the
+ * plan is not in these rows (an old window, a transcript still loading), so
+ * nothing says it is the one being asked.
+ */
+export function planPlace(messages: ReadonlyArray<{ role?: string; tool_calls?: ReadonlyArray<{ id: string }> | null }> | undefined, callId: string): "current" | "passed" | "unknown" {
+  let later = false;
   for (let i = (messages?.length ?? 0) - 1; i >= 0; i--) {
-    const calls = messages![i].tool_calls;
-    for (let j = (calls?.length ?? 0) - 1; j >= 0; j--) if (isExitPlanTool(calls![j].name)) return calls![j].id;
+    if (messages![i].tool_calls?.some((c) => c.id === callId)) return later ? "passed" : "current";
+    if (messages![i].role === "assistant") later = true;
   }
-  return undefined;
+  return "unknown";
 }
 
 /** What a plan's result says, for the folded line: the harness's first line, or

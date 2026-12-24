@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
-  PLAN_CHOICE, isPlanNote, newestPlanCallId, planAnswerPayload, planCanRequestChanges, planNotesKey, planOfInput,
-  planOutcome, planTitle, planWaiting,
+  PLAN_CHOICE, isPlanNote, planAnswerPayload, planCanRequestChanges, planNotesKey, planOfInput,
+  planOutcome, planPlace, planTitle, planWaiting,
 } from "../planReview";
 import { formatPlanFeedback } from "../quoteFormat";
 
@@ -41,8 +41,8 @@ describe("planWaiting", () => {
     expect(planWaiting({ ...live, sent: true })).toBe(false);
   });
   test("a plan the session moved past is not waiting; the web, which does not say, keeps it so", () => {
-    expect(planWaiting({ ...live, newest: false })).toBe(false);
-    expect(planWaiting({ ...live, newest: true })).toBe(true);
+    expect(planWaiting({ ...live, current: false })).toBe(false);
+    expect(planWaiting({ ...live, current: true })).toBe(true);
   });
 });
 
@@ -65,14 +65,21 @@ describe("planOfInput and planTitle", () => {
   });
 });
 
-describe("newestPlanCallId", () => {
-  const call = (id: string, name = "ExitPlanMode") => ({ id, name });
-  test("is the last exit in the transcript, however many came before", () => {
-    expect(newestPlanCallId([{ tool_calls: [call("a")] }, { tool_calls: [call("b", "Bash")] }, { tool_calls: [call("c"), call("d", "exit_plan_mode")] }, {}])).toBe("d");
+describe("planPlace", () => {
+  const asst = (id?: string) => ({ role: "assistant", tool_calls: id ? [{ id }] : null });
+  const user = { role: "user" };
+  test("the last thing the agent wrote is current, whatever the person or the system wrote after it", () => {
+    expect(planPlace([asst("a"), asst("plan")], "plan")).toBe("current");
+    expect(planPlace([asst("plan"), user, { role: "system" }], "plan")).toBe("current");
   });
-  test("an entry is not a plan, and no plan is none", () => {
-    expect(newestPlanCallId([{ tool_calls: [call("e", "EnterPlanMode")] }])).toBeUndefined();
-    expect(newestPlanCallId(undefined)).toBeUndefined();
+  test("a plan is passed once the agent writes again: another plan, a question, or only words", () => {
+    expect(planPlace([asst("plan"), asst("plan-2")], "plan")).toBe("passed");
+    expect(planPlace([asst("plan"), user, asst("question")], "plan")).toBe("passed");
+    expect(planPlace([asst("plan"), asst()], "plan")).toBe("passed");
+  });
+  test("a plan these rows do not hold is unknown", () => {
+    expect(planPlace([asst("a"), asst("b")], "plan")).toBe("unknown");
+    expect(planPlace(undefined, "plan")).toBe("unknown");
   });
 });
 

@@ -171,12 +171,31 @@ describe('PlanModeCard', () => {
     expect(useInboxStore.getState().reviewComments[CONV]?.map((c) => c.id)).toEqual(['b1']);
   });
 
-  test('with the transcript not in the store, a plan keeps its notes and its answers', () => {
+  test('a question the agent asked after the plan closes the plan\'s answers', () => {
     const tool = fresh();
-    useInboxStore.setState({ messages: {}, reviewComments: { [CONV]: [note('p1', 'keep me')] } } as never);
-    const r = render({ tool });
+    useInboxStore.setState({ messages: { [CONV]: [{ _id: 'm1', role: 'assistant', content: '', timestamp: 1, tool_calls: [{ id: tool.id, name: 'ExitPlanMode', input: '{}' }] }, { _id: 'm2', role: 'assistant', content: '', timestamp: 2, tool_calls: [{ id: 'ask', name: 'AskUserQuestion', input: '{}' }] }] } } as never);
+    expect(labels(render({ tool })).some((l) => l.startsWith('Start'))).toBe(false);
+  });
+
+  test('a plan the store\'s transcript does not hold offers no answers and keeps its notes', () => {
+    const tool = fresh();
+    useInboxStore.setState({ messages: { [CONV]: [{ _id: 'm9', role: 'assistant', content: 'later', timestamp: 9 }] }, reviewComments: { [CONV]: [note('p1', 'keep me')] } } as never);
+    expect(labels(render({ tool })).some((l) => l.startsWith('Start'))).toBe(false);
     expect(useInboxStore.getState().reviewComments[CONV]?.map((c) => c.id)).toEqual(['p1']);
-    expect(labels(r)[2]).toBe('Request changes · 1');
+  });
+
+  test('an answer in one session leaves the same plan in its fork open', () => {
+    const tool = fresh(); withNewest(tool);
+    press(buttons(render({ tool }))[1]);
+    useInboxStore.setState({ messages: { fork: [{ _id: 'm1', role: 'assistant', content: '', timestamp: 1, tool_calls: [{ id: tool.id, name: 'ExitPlanMode', input: '{}' }] }] } } as never);
+    expect(labels(render({ tool, conversationId: 'fork', noteBatchId: 'fork' }))[0]).toBe('Start, clear context');
+  });
+
+  test('a plan with no text says so beside its answers', () => {
+    const tool = { ...fresh(), input: '{' }; withNewest(tool);
+    const r = render({ tool });
+    expect(textOf(r.root)).toContain('No plan text');
+    expect(labels(r)).toHaveLength(3);
   });
 
   test('a plan the transcript answered folds to its outcome, and opens to the text', () => {
