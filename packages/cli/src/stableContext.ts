@@ -11,6 +11,7 @@ import fs from "fs";
 import path from "path";
 import { writeFileAtomicAsync } from "./fsAtomic.js";
 import { callerHeaders } from "@codecast/shared/contracts/memoryCaller";
+import { NO_MEMORY_ENV, NO_MEMORY_LINE } from "@codecast/shared/contracts/noMemoryLaunch";
 import { sessionIdFromEnv } from "./sessionIdentity.js";
 import { keyedSerial } from "./invalidateSync.js";
 import {
@@ -75,6 +76,8 @@ export interface BuildStableContextOptions {
   claude?: "split" | "org" | "whole";
   /** Where the reads are cached (tests). */
   cacheDir?: string;
+  /** The session runs without memory: no recent sessions, no pinned docs, and the line that says so. */
+  noMemory?: boolean;
 }
 
 export interface BuiltStableContext {
@@ -562,14 +565,16 @@ async function renderStableContext(opts: BuildStableContextOptions, reads: Stabl
     // The session's project (session-projects.md SP6). After compaction or a
     // resume the task context hook brings it back, so it is not printed twice.
     // Its instructions give way to fit the budget beside what leads this text; the whole text stays one command away (cast project show).
-    const project = reads.where?.project_context;
+    // A session without memory keeps the project's goal and instructions and loses its pinned docs (the cache holds them, built without a session).
+    const project = opts.noMemory && reads.where?.project_context ? { ...reads.where.project_context, memory: [], memory_more: 0, no_memory: true } : reads.where?.project_context;
     const rest = `${reads.mods ?? ""}${!reads.pool || reads.pool.flowsOn === false ? "" : await flowsLine(opts.cwd, reads.pool.rows, reads.pool.defaultFlow, !!reads.pool.undecided, reads.pool.retired)}`;
     let projectBlock = "";
     if (project && !restoresTaskContext(opts.start?.source)) {
       projectBlock = `\n\n${fitProjectContextBlock(project, STABLE_CONTEXT_BUDGET - PROJECT_FEED_RESERVE - Buffer.byteLength(orgBlock + rest))}`;
     }
-    const lead = `${orgBlock}${projectBlock}${rest}`.trim();
-    const result = reads.feed;
+    const lead = `${opts.noMemory ? `${NO_MEMORY_LINE}\n\n` : ""}${orgBlock}${projectBlock}${rest}`.trim();
+    // The recent sessions list is memory too.
+    const result = opts.noMemory ? undefined : reads.feed;
     if (!result && !lead && !org) return undefined;
 
     let conversations = ((result?.conversations ?? []) as any[])
@@ -691,6 +696,8 @@ export async function runStableContextHook(
     exclude: launch.exclude,
     cwd: payload.cwd || workspaceRoot || process.cwd(),
     session: launch.conversationId || sessionId,
+    // The daemon set it from the server row when it launched this process (a resume and a compaction run this hook again in the same environment).
+    ...(process.env[NO_MEMORY_ENV] === "1" ? { noMemory: true } : {}),
   };
   // Each hook builds its own part, since the two run at once. The one that
   // prints the rest renders both, so its record says what the start was given.
