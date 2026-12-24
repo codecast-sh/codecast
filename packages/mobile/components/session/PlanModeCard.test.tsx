@@ -112,6 +112,14 @@ describe('PlanModeCard', () => {
     expect(sends).toHaveLength(1);
   });
 
+  test('two quick taps before the card redraws send one answer', () => {
+    const tool = fresh(); withNewest(tool);
+    const r = render({ tool });
+    const [clear, keep] = buttons(r);
+    TestRenderer.act(() => { clear.props.onPress(); keep.props.onPress(); clear.props.onPress(); });
+    expect(sends).toHaveLength(1);
+  });
+
   test('keep context presses 3', () => {
     const tool = fresh(); withNewest(tool);
     press(buttons(render({ tool }))[1]);
@@ -150,6 +158,17 @@ describe('PlanModeCard', () => {
     const r = render({ tool });
     expect(labels(r).some((l) => l.startsWith('Start'))).toBe(false);
     expect(sends).toHaveLength(0);
+    expect(blockPress).toBeNull();
+  });
+
+  test('a plan the session moved past takes its notes out of the batch', () => {
+    const tool = fresh();
+    useInboxStore.setState({
+      messages: { [CONV]: [{ _id: 'm1', role: 'assistant', content: '', timestamp: 1, tool_calls: [{ id: tool.id, name: 'ExitPlanMode', input: '{}' }] }, { _id: 'm2', role: 'assistant', content: '', timestamp: 2, tool_calls: [{ id: 'later', name: 'ExitPlanMode', input: '{}' }] }] },
+      reviewComments: { [CONV]: [note('p1', 'late'), note('b1', 'keep me', 'm1')] },
+    } as never);
+    render({ tool });
+    expect(useInboxStore.getState().reviewComments[CONV]?.map((c) => c.id)).toEqual(['b1']);
   });
 
   test('a plan the transcript answered folds to its outcome, and opens to the text', () => {
@@ -160,6 +179,8 @@ describe('PlanModeCard', () => {
     expect(r.root.findAllByProps({ testID: 'plan-text' })).toHaveLength(0);
     press(buttons(r)[0]);
     expect(textOf(r.root.findByProps({ testID: 'plan-text' }))).toBe(PLAN);
+    // Opened again it is only text to read: no block takes a note.
+    expect(blockPress).toBeNull();
   });
 
   test('a viewer who cannot answer the session gets no buttons and no quoting', () => {
