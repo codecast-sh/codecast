@@ -1,0 +1,294 @@
+// THE TASKS PAGE, BY TRACKER.
+//
+// /tasks mounted in the dashboard shell over its cached rows: the Tracker
+// filter (offered only where the workspace uses a tracker), the tracker mark on
+// each row of a mixed list, grouping by tracker in the list and on the board,
+// and the URL and saved view that carry both.
+// Run: cd packages/web && bun test --isolate app/tasks/trackerFilter.mount.test.tsx
+import { expect, test } from "bun:test";
+import { fixtureId, installDom, installMissingBackend, mountSurface, seedViewer, TEAM_ID, VIEWER_ID } from "../../test-helpers/missingBackend";
+
+const { mountPage } = installDom("https://app.test/tasks");
+await installMissingBackend();
+await seedViewer();
+
+const React = await import("react");
+const act: (cb: () => unknown) => Promise<void> = (React as any).act;
+const { useInboxStore } = await import("../../store/inboxStore");
+const { default: TasksPage, TaskListContent } = await import("./page");
+
+const now = Date.now();
+const row = (tag: string, title: string, external?: Record<string, unknown>, over: Record<string, unknown> = {}) => ({
+  _id: fixtureId(tag), short_id: `ct-${tag}`, title, status: "open", priority: "medium", task_type: "task",
+  source: "human", creator_id: VIEWER_ID, team_id: TEAM_ID, workspace: `team:${TEAM_ID}`, created_at: now - 86_400_000, updated_at: now - 60_000,
+  ...(external ? { external: { id: tag, url: `https://tracker.test/${tag}`, remote_updated_at: now, synced_at: now, ...external } } : {}),
+  ...over,
+});
+const OWN = "Own task one";
+const HUB = "Fix the webhook retry";
+const LIN = "Cycle planning notes";
+const ownTask = () => row("own1", OWN);
+const hubTask = () => row("hub1", HUB, { provider: "github", identifier: "acme/api#12", repo: "acme/api", source_id: "src_hub" });
+const linTask = () => row("lin1", LIN, { provider: "linear", identifier: "ENG-4", team_key: "ENG", source_id: "src_lin" });
+const source = (id: string, provider: string, kind: string, name: string) => ({ _id: id, provider, kind, name, status: "active", team_id: TEAM_ID, workspace: `team:${TEAM_ID}`, created_at: now, updated_at: now });
+
+/** The store as a workspace holds it before the page opens. */
+function seed(tasks: unknown[], sources: unknown[] = [], taskView?: Record<string, unknown>) {
+  const s = useInboxStore.getState();
+  useInboxStore.setState({
+    tasks: {}, issueSyncSources: {},
+    clientState: { ...s.clientState, ui: { ...s.clientState.ui, task_view: taskView } },
+  } as any);
+  s.syncTable("tasks", tasks as any);
+  if (sources.length) s.syncTable("issueSyncSources", sources as any);
+}
+
+// The row is the smallest element holding both the task's title and its short id.
+const rowOf = (c: HTMLElement, title: string) => {
+  const holds = (el: Element) => el.textContent?.includes(title) && /ct-[a-z0-9]+/.test(el.textContent ?? "");
+  return [...c.querySelectorAll("div")].filter(holds).find((el) => ![...el.children].some(holds));
+};
+const marksIn = (el: Element | undefined) => [...(el?.querySelectorAll("[data-tracker]") ?? [])].map((m) => m.getAttribute("data-tracker"));
+const glyphOf = (c: HTMLElement, identifier: string) => !![...c.querySelectorAll("a")].find((a) => a.textContent?.includes(identifier))?.querySelector("svg");
+const click = (el: Element | null | undefined) => act(async () => { (el as HTMLElement).click(); });
+// Each mount is a fresh page load: the shell adopts the entry URL once per
+// document, and keeps the panes of the tabs it has seen.
+const freshLoad = () => { (globalThis as any).__codecastTabShellEntry.key = null; (globalThis as any).__codecastMountedTabs.clear(); };
+const open = async (path: string) => {
+  freshLoad();
+  const page = await mountPage(path, { tasks: <TasksPage /> });
+  await page.waitFor(() => page.text().includes(OWN) || page.text().includes(HUB) || page.text().includes("No tasks"));
+  return page;
+};
+
+test("a workspace with no tracker has no Tracker control and its rows are as they were", async () => {
+  seed([ownTask(), row("own2", "Own task two")]);
+  const page = await open("/tasks");
+  try {
+    expect(page.text()).toContain(OWN);
+    await click(page.container.querySelector('button[title="Filter"]'));
+    expect(page.text()).toContain("Priority");
+    expect(page.text()).not.toContain("Tracker");
+    expect(page.container.querySelector("[data-tracker]")).toBeNull();
+    // The Display menu offers no Tracker grouping either.
+    await click(page.container.querySelector('button[title="Display options"]'));
+    expect(page.text()).toContain("No grouping");
+    expect(page.text()).not.toContain("Tracker");
+  } finally {
+    await page.unmount();
+  }
+}, 120_000);
+
+test("a mixed list names every row's tracker, codecast's own too", async () => {
+  seed([ownTask(), hubTask(), linTask()], [source("src_hub", "github", "github_repo", "acme/api")]);
+  const page = await open("/tasks");
+  try {
+    await page.waitFor(() => page.text().includes(HUB));
+    expect(marksIn(rowOf(page.container, OWN))).toEqual(["codecast"]);
+    expect(glyphOf(page.container, "acme/api#12")).toBe(true);
+    expect(glyphOf(page.container, "ENG-4")).toBe(true);
+    // The synced rows carry their provider's glyph once (IssueLink), not a second mark beside it.
+    expect(marksIn(rowOf(page.container, HUB))).toEqual([]);
+    // The filter and the grouping are offered.
+    await click(page.container.querySelector('button[title="Filter"]'));
+    expect(page.text()).toContain("Tracker");
+    await click(page.container.querySelector('button[title="Display options"]'));
+    expect(page.text()).toContain("Tracker");
+  } finally {
+    await page.unmount();
+  }
+}, 120_000);
+
+test("filtered to one tracker the rows drop the mark, and the filter says which", async () => {
+  seed([ownTask(), hubTask(), linTask()], [source("src_hub", "github", "github_repo", "acme/api")]);
+  const page = await open("/tasks?tracker=github");
+  try {
+    await page.waitFor(() => page.text().includes(HUB));
+    expect(page.text()).toContain(HUB);
+    expect(page.text()).not.toContain(OWN);
+    expect(page.text()).not.toContain(LIN);
+    expect(page.container.querySelector("[data-tracker=codecast]")).toBeNull();
+    expect(glyphOf(page.container, "acme/api#12")).toBe(false);
+    expect(page.container.textContent).toContain("acme/api#12");
+    // One tracker picked: the container it can be narrowed to is offered.
+    await click(page.container.querySelector('button[title="Add filter"]'));
+    expect(page.text()).toContain("Repository");
+  } finally {
+    await page.unmount();
+  }
+}, 120_000);
+
+test("several trackers can be picked, and one narrows to its repository", async () => {
+  const other = row("hub2", "Second repo issue", { provider: "github", identifier: "acme/web#3", repo: "acme/web", source_id: "src_web" });
+  seed([ownTask(), hubTask(), other, linTask()], [source("src_hub", "github", "github_repo", "acme/api"), source("src_web", "github", "github_repo", "acme/web")]);
+  let page = await open("/tasks?tracker=codecast,linear");
+  try {
+    expect(page.text()).toContain(OWN);
+    expect(page.text()).toContain(LIN);
+    expect(page.text()).not.toContain(HUB);
+    // Two trackers still mix: every row names its own.
+    expect(marksIn(rowOf(page.container, OWN))).toEqual(["codecast"]);
+  } finally {
+    await page.unmount();
+  }
+  page = await open("/tasks?tracker=github&tracker_scope=src_web");
+  try {
+    await page.waitFor(() => page.text().includes("Second repo issue"));
+    expect(page.text()).toContain("Second repo issue");
+    expect(page.text()).not.toContain(HUB);
+  } finally {
+    await page.unmount();
+  }
+}, 120_000);
+
+test("grouped by tracker the list has a header per tracker and no row marks", async () => {
+  seed([ownTask(), hubTask(), linTask()], [source("src_hub", "github", "github_repo", "acme/api")]);
+  const page = await open("/tasks?group=tracker");
+  try {
+    await page.waitFor(() => page.text().includes(HUB));
+    const text = page.text();
+    expect(text.indexOf("codecast")).toBeGreaterThan(-1);
+    expect(text.indexOf("GitHub")).toBeGreaterThan(-1);
+    expect(text.indexOf("Linear")).toBeGreaterThan(-1);
+    expect(text.indexOf("GitHub")).toBeLessThan(text.indexOf("Linear"));
+    expect(glyphOf(page.container, "ENG-4")).toBe(false);
+    expect(page.container.querySelector("[data-list-item] [data-tracker=codecast]")).toBeNull();
+  } finally {
+    await page.unmount();
+  }
+}, 120_000);
+
+test("the board grouped by tracker has a lane per tracker", async () => {
+  seed([ownTask(), hubTask(), linTask()], [source("src_hub", "github", "github_repo", "acme/api")]);
+  const page = await open("/tasks?view=kanban&group=tracker&status=all");
+  try {
+    await page.waitFor(() => page.container.querySelectorAll("section[aria-label]").length > 0);
+    const lanes = [...page.container.querySelectorAll("section[aria-label]")].map((s) => s.getAttribute("aria-label"));
+    expect(lanes).toEqual(["codecast", "GitHub", "Linear"]);
+    const lane = (name: string) => page.container.querySelector(`section[aria-label="${name}"]`)!;
+    expect(lane("GitHub").textContent).toContain(HUB);
+    expect(lane("GitHub").textContent).not.toContain(OWN);
+    // Only codecast's own lane starts a task.
+    expect(lane("codecast").querySelector('button[aria-label="Add task"]')).not.toBeNull();
+    expect(lane("GitHub").querySelector('button[aria-label="Add task"]')).toBeNull();
+  } finally {
+    await page.unmount();
+  }
+}, 120_000);
+
+test("a saved view that names a tracker the workspace no longer uses opens, shows its filter and clears", async () => {
+  seed([ownTask()], [], { tracker: "linear" });
+  freshLoad();
+  const page = await mountPage("/tasks", { tasks: <TasksPage /> });
+  try {
+    await page.waitFor(() => page.text().includes("Linear"));
+    // The filter is on (the list is empty of it) and the chip names it.
+    expect(page.text()).toContain("Linear");
+    expect(page.text()).not.toContain(OWN);
+    const clear = [...page.container.querySelectorAll("button")].find((b) => /clear/i.test(b.textContent ?? "") || /clear/i.test(b.title));
+    expect(clear).toBeDefined();
+    await click(clear);
+    await page.waitFor(() => page.text().includes(OWN));
+    expect(page.text()).toContain(OWN);
+    expect(useInboxStore.getState().clientState.ui?.task_view?.tracker).toBeFalsy();
+  } finally {
+    await page.unmount();
+  }
+}, 120_000);
+
+test("another workspace's synced rows do not make this workspace offer their tracker", async () => {
+  const foreign = row("hubx", "Foreign issue", { provider: "github", identifier: "x/y#1", repo: "x/y" }, { team_id: fixtureId("otherteam"), workspace: `team:${fixtureId("otherteam")}` });
+  seed([ownTask(), foreign]);
+  const page = await open("/tasks");
+  try {
+    await click(page.container.querySelector('button[title="Filter"]'));
+    expect(page.text()).not.toContain("Tracker");
+  } finally {
+    await page.unmount();
+  }
+}, 120_000);
+
+const typeInto = (input: HTMLInputElement, value: string) => act(async () => {
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+});
+
+test("a saved view keeps the tracker, its container and the grouping, and opens as it was saved", async () => {
+  seed([ownTask(), hubTask(), linTask()], [source("src_hub", "github", "github_repo", "acme/api")]);
+  useInboxStore.setState({ savedViews: {} } as any);
+  let page = await open("/tasks?tracker=github&tracker_scope=src_hub&group=tracker");
+  try {
+    await page.waitFor(() => page.text().includes(HUB));
+    await click([...page.container.querySelectorAll("button")].find((b) => b.title === "Save current view as a shortcut"));
+    await typeInto(page.container.querySelector<HTMLInputElement>('input[placeholder="View name..."]')!, "Hub issues");
+    await act(async () => { page.container.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+  } finally {
+    await page.unmount();
+  }
+  const saved = Object.values(useInboxStore.getState().savedViews as Record<string, any>).find((v) => v.name === "Hub issues");
+  expect(saved?.page).toBe("tasks");
+  expect(saved?.prefs).toMatchObject({ tracker: "github", tracker_scope: "src_hub", group: "tracker" });
+
+  // Opened from the rail the way Sidebar opens it: its prefs become the list's.
+  seed([ownTask(), hubTask(), linTask()], [source("src_hub", "github", "github_repo", "acme/api")], { ...saved.prefs, view_id: saved._id });
+  page = await open("/tasks");
+  try {
+    await page.waitFor(() => page.text().includes(HUB));
+    expect(page.text()).toContain(HUB);
+    expect(page.text()).not.toContain(OWN);
+    expect(page.text()).not.toContain(LIN);
+  } finally {
+    await page.unmount();
+  }
+}, 120_000);
+
+test("a saved view from before trackers opens as it did", async () => {
+  seed([ownTask(), hubTask()], [source("src_hub", "github", "github_repo", "acme/api")], { status: "all", group: "status", priority: "medium", view_id: "old" });
+  const page = await open("/tasks");
+  try {
+    await page.waitFor(() => page.text().includes(HUB));
+    expect(page.text()).toContain(OWN);
+    expect(page.text()).toContain(HUB);
+    // No tracker chip: the filter is unset.
+    expect(page.container.querySelector('button[title="Edit Tracker"]')).toBeNull();
+  } finally {
+    await page.unmount();
+  }
+}, 120_000);
+
+test("a project's own list offers a tracker only where its rows use one, whatever other projects sync", async () => {
+  const mine = (tag: string, title: string) => row(tag, title, undefined, { project_id: "proj1" });
+  seed([mine("pown", "Project own task"), hubTask()], [source("src_hub", "github", "github_repo", "acme/api")]);
+  const { MemoryRouter } = await import("react-router");
+  const page = await mountSurface(<MemoryRouter initialEntries={["/projects/proj1"]}><TaskListContent projectId="proj1" /></MemoryRouter>);
+  try {
+    await page.waitFor(() => page.text().includes("Project own task"));
+    expect(page.text()).toContain("Project own task");
+    expect(page.text()).not.toContain(HUB);
+    await click(page.container.querySelector('button[title="Filter"]'));
+    expect(page.text()).toContain("Priority");
+    expect(page.text()).not.toContain("Tracker");
+  } finally {
+    await page.unmount();
+  }
+}, 120_000);
+
+test("the pills' counts follow the tracker, the Huddles pill too", async () => {
+  const call = (tag: string, title: string, external?: Record<string, unknown>) => row(tag, title, external, { from_call: fixtureId("call1") });
+  seed([call("cown", "Call follow-up"), call("chub", "Call issue", { provider: "github", identifier: "acme/api#40", repo: "acme/api", source_id: "src_hub" }), hubTask(), ownTask()], [source("src_hub", "github", "github_repo", "acme/api")]);
+  let page = await open("/tasks");
+  try {
+    expect(page.text()).toContain("Huddles2");
+    expect(page.text()).toContain("All4");
+  } finally {
+    await page.unmount();
+  }
+  page = await open("/tasks?tracker=github");
+  try {
+    await page.waitFor(() => page.text().includes("Huddles1"));
+    expect(page.text()).toContain("Huddles1");
+    expect(page.text()).toContain("All2");
+  } finally {
+    await page.unmount();
+  }
+}, 120_000);
