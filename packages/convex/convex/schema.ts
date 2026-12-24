@@ -59,6 +59,7 @@ import { stopRecordValidator } from "./stopRecordSchema";
 import { dataSyncTables } from "./dataSyncSchema";
 import { oauthConnectorTables } from "./oauthConnectorsSchema";
 import { issueSyncTables, taskExternalValidator, taskCommentExternalValidator } from "./issueSyncSchema";
+import { taskShepherdTables } from "./taskShepherdSchema";
 import { agentTables } from "./agentSchema";
 import { expectationTables } from "./expectationsSchema";
 import { machineResourceTables } from "./machineResourcesSchema";
@@ -9810,6 +9811,7 @@ export default defineSchema({
   }).index("by_url", ["url"]),
 
   ...issueSyncTables,
+  ...taskShepherdTables,
   ...agentTables,
   ...expectationTables,
   ...assistantTables,

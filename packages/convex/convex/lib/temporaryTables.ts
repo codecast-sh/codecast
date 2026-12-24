@@ -32,6 +32,7 @@ export const TEMPORARY_TRACES: Record<string, TraceEntry> = {
   commits: { reason: "commit", index: true, write: true, note: "a commit linked to the session" },
   pull_request_sessions: { reason: "pull_request", index: true, write: false, note: "a pull request that lists the session" },
   pull_requests: { reason: "pull_request", index: true, write: false, note: "a pull request the session shepherds" },
+  task_shepherds: { reason: "task", index: true, write: true, note: "a task the session shepherds (turning it on calls makePermanent, by_conversation finds it)" },
   entity_conversations: { reason: "task", index: true, write: true, note: "a link from a task or plan to the session" },
   projects: { reason: "project", index: true, write: false, note: "a project whose default session this is" },
   decisions: { reason: "decision", index: false, write: true, note: "a decision recorded from the session" },

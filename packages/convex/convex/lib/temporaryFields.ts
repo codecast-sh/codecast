@@ -57,6 +57,7 @@ export const TRACE_FIELDS: Record<string, string> = {
   "pull_request_sessions.conversation_id": "found: by_conversation",
   "pull_requests.linked_session_ids[]": "found: pull_request_sessions is its index, written only with it (lib/prSessions)",
   "pull_requests.shepherd_conversation_id": "found: by_shepherd_conversation",
+  "task_shepherds.conversation_id": "found: by_conversation",
   "entity_conversations.conversation_id": "found: by_conversation",
   "projects.default_session_id": "found: by_default_session",
   "decisions.conversation_id": "found: the delete's check, and insertDecision calls makePermanent",

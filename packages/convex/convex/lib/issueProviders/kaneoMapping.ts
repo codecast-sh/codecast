@@ -219,6 +219,9 @@ export function normalizeKaneoComment(raw: any, issueId: string, opts: { deleted
     issue_id: issueId,
     body: String(raw?.content ?? ""),
     author: raw?.user?.name ?? raw?.externalUserName ?? undefined,
+    // A member of the workspace has a user id; a comment from outside (an integration, a visitor) has only a name.
+    author_id: raw?.userId ? String(raw.userId) : undefined,
+    author_bot: raw?.userId ? false : raw?.externalUserName ? true : undefined,
     created_at: ts(raw?.createdAt, now),
     updated_at: raw?.updatedAt ? ts(raw.updatedAt, now) : undefined,
     deleted: opts.deleted || undefined,

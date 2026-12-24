@@ -77,6 +77,7 @@ export function triggerSpent(status: string): boolean {
 // are not worth that closure (entryClosure.test.ts).
 async function followShepherdTrigger(ctx: TaskCtx, task: Doc<"agent_tasks">, status: string, patch: Record<string, any>): Promise<void> {
   const home = task.originating_conversation_id;
+  if (home && task.event_filter?.event_type === "task_shepherd") return await followTaskShepherdTrigger(ctx, task, home, status, patch);
   if (!home || task.event_filter?.event_type !== "pr_shepherd") return;
   const [wasSpent, isSpent] = [triggerSpent(task.status), triggerSpent(status)];
   const killed = !!patch.canceled_on_kill_at && !task.canceled_on_kill_at;
@@ -97,6 +98,20 @@ async function followShepherdTrigger(ctx: TaskCtx, task: Doc<"agent_tasks">, sta
   if (wasSpent === isSpent) return;
   const pr = await owner();
   if (pr) await ctx.db.patch(pr._id, { shepherd_enabled: !isSpent && pr.state === "open" });
+}
+
+// A session's task shepherd trigger (taskShepherd.ts). What waits lives on the shepherd rows, never on the trigger, so
+// whatever happens to it loses nothing: a stood-down or killed trigger turns the shepherd off (a kill's undo turns it back
+// on), a pause drops the run it held (what it said is owed again) and a resume starts the chain again.
+async function followTaskShepherdTrigger(ctx: TaskCtx, task: Doc<"agent_tasks">, home: Id<"conversations">, status: string, patch: Record<string, any>): Promise<void> {
+  const tell = (mode: "spent" | "killed" | "rearm" | "pause" | "resume") => ctx.scheduler?.runAfter(0, (internal as any).taskShepherd.triggerChanged, { conversation_id: home, mode });
+  const [wasSpent, isSpent] = [triggerSpent(task.status), triggerSpent(status)];
+  if (!wasSpent && isSpent) await tell(!!patch.canceled_on_kill_at && !task.canceled_on_kill_at ? "killed" : "spent");
+  else if (wasSpent && !isSpent && task.canceled_on_kill_at) await tell("rearm");
+  else if (task.status !== "paused" && status === "paused") {
+    await tell("pause");
+    if (task.run_at != null) await ctx.db.patch(task._id, { run_at: undefined });
+  } else if (task.status === "paused" && status === "scheduled") await tell("resume");
 }
 
 /**

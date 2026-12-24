@@ -48,6 +48,8 @@ export const CONVERSATION_ROW_TABLES: ReadonlyArray<readonly [string, string] | 
   ["entity_conversations", "by_conversation"],
   ["commits", "by_conversation_id"],
   ["pull_request_sessions", "by_conversation"],
+  // The tasks a session shepherds: the row names the session and means nothing without it (taskShepherd.ts).
+  ["task_shepherds", "by_conversation"],
   ["call_agent_feeds", "by_conversation"],
   ["call_session_links", "by_conversation"],
   ["external_events", "by_conversation_created"],

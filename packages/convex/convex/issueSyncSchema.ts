@@ -49,6 +49,11 @@ export const taskCommentExternalValidator = v.object({
   id: v.string(),
   url: v.optional(v.string()),
   author: v.optional(v.string()),
+  // What the tracker said about who wrote it (lib/taskWakeAuthor): its account id, whether it is a bot or an
+  // integration (false: a person; absent: it did not say), and the author's role where it names one.
+  author_id: v.optional(v.string()),
+  author_bot: v.optional(v.boolean()),
+  author_role: v.optional(v.string()),
   // When the provider last changed the text we hold, so an older edit that comes late does not replace it.
   updated_at: v.optional(v.number()),
 });
