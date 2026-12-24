@@ -9,6 +9,7 @@
 
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
+import { triggerSpent } from "./agentTaskRows";
 import { isCurrentWakeReason } from "./prWakeReasons";
 import { BATCH_FIRST_WAIT_MS, PICKUP_GRACE_MS, chainLive, newChainMark } from "./prWakeRetry";
 
@@ -70,7 +71,8 @@ async function startChain(ctx: Ctx, p: Pick<PR, "_id" | "shepherd_wake_chain_unt
  * nothing may read it as a wake that did (the next try judges its reviews against every review, so one the session
  * never heard is not dropped; a review it did read may be named a second time, which is the cheaper mistake).
  * A pull request that is turned off gets nothing: when this runs after an undo, every trigger the undo re-armed has
- * turned its pull request on again already (the give-back runs after that write commits). Returns how many.
+ * turned its pull request on again already (the give-back runs after that write commits). One that is off only because
+ * its session is killed keeps its stamps, so the undo can still tell what it was not told. Returns how many.
  */
 export async function giveBackWakes(ctx: Ctx, task: HeldTrigger, opts: { except?: Id<"pull_requests"> } = {}): Promise<number> {
   const home = task.originating_conversation_id;
@@ -83,6 +85,7 @@ export async function giveBackWakes(ctx: Ctx, task: HeldTrigger, opts: { except?
   let given = 0;
   for (const p of prs) {
     if (p._id === opts.except || wakeTaskId(p) !== task._id || !holdsUnread(p, task)) continue;
+    if (p.state === "open" && !p.shepherd_enabled && p.shepherd_task_id && (await ctx.db.get(p.shepherd_task_id))?.canceled_on_kill_at) continue;
     const reasons = p.state === "open" && p.shepherd_enabled ? reasonsAfterTakeBack(p) : [];
     const patch: Record<string, any> = { shepherd_wake_task_id: undefined, shepherd_last_wake_at: undefined, shepherd_last_wake_reason: undefined };
     if (reasons.length > 0) {
@@ -101,18 +104,34 @@ export async function releaseFollower(ctx: Ctx, pr: PR): Promise<void> {
   const id = pr.shepherd_wake_task_id;
   if (!id || id === pr.shepherd_task_id) return;
   const carrier = await ctx.db.get(id);
-  if (!carrier || !holdsUnread(pr, carrier)) return;
+  // A spent carrier delivers nothing. The others had their reasons back when it ended, or are killed with it and read this row at the undo.
+  if (!carrier || triggerSpent(carrier.status) || !holdsUnread(pr, carrier)) return;
   await giveBackWakes(ctx, carrier, { except: pr._id });
   // Nothing of the old message goes out: the ones it covered ride on their own message now.
   await ctx.db.patch(carrier._id, { run_at: undefined });
 }
 
+/** The pull request whose own trigger this is. */
+export async function ownerOf(ctx: Ctx, task: Pick<HeldTrigger, "_id" | "originating_conversation_id">): Promise<PR | undefined> {
+  const home = task.originating_conversation_id;
+  if (!home) return undefined;
+  const prs: PR[] = await ctx.db.query("pull_requests").withIndex("by_shepherd_conversation", (q: any) => q.eq("shepherd_conversation_id", home)).collect();
+  return prs.find((p) => p.shepherd_task_id === task._id);
+}
+
+/**
+ * Re-armed after a kill: its pull request may have ridden on a trigger that does not come back, because the lead merged,
+ * closed, moved or was turned off while the session was killed. That trigger still holds the message, so its reasons are given back from there.
+ */
+export async function giveBackFromSpentCarrier(ctx: Ctx, task: HeldTrigger): Promise<void> {
+  const id = (await ownerOf(ctx, task))?.shepherd_wake_task_id;
+  const carrier = id && id !== task._id ? await ctx.db.get(id) : null;
+  if (carrier && triggerSpent(carrier.status)) await giveBackWakes(ctx, carrier);
+}
+
 /** Resumed after a pause: the owner's reasons, given back at the pause, start their chain again. */
 export async function wakeOwnerAgain(ctx: Ctx, task: HeldTrigger): Promise<void> {
-  const home = task.originating_conversation_id;
-  if (!home) return;
-  const prs: PR[] = await ctx.db.query("pull_requests").withIndex("by_shepherd_conversation", (q: any) => q.eq("shepherd_conversation_id", home)).collect();
-  const owner = prs.find((p) => p.shepherd_task_id === task._id);
+  const owner = await ownerOf(ctx, task);
   if (!owner?.shepherd_enabled || owner.state !== "open") return;
   const reasons = (owner.shepherd_pending_reasons ?? []).filter((r) => isCurrentWakeReason(owner, r));
   if (reasons.length === 0) return;

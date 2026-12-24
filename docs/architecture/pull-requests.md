@@ -161,21 +161,26 @@ Two rules keep the inbound side honest:
     no `run_at`.
   - Paused: everyone on it gets their reasons back, the owner too, and its
     `run_at` goes, so a resume never delivers a message that names pull
-    requests which were told on their own meanwhile. A pull request whose
-    trigger is paused is not told in anyone else's message either. Resuming
-    starts the owner's chain again.
+    requests which were told on their own meanwhile. Its prompt becomes a
+    briefing about the owner alone, since "Run now" sends what is stored. A
+    pull request whose trigger is paused is not told in anyone else's message
+    either. Resuming starts the owner's chain again.
   - Killed with its session: nothing is given back then, since every pull
     request of the session goes with it. Re-arming the killed trigger gives
     everyone on its message their reasons back (re-arming drops the `run_at`
     in any case), whether the undo comes in seconds or hours, so the message is
-    built again from what is true then and goes out once.
+    built again from what is true then and goes out once. A pull request that
+    ends, moves or is turned off meanwhile takes nothing from the others: the
+    message stays on the trigger that held it, even when that one does not come
+    back (`giveBackFromSpentCarrier`).
   - A follower leaves (to another session, or turned off) or ends (merged,
     closed) while its last wake sits unread on the lead's trigger: the others
     on it, the lead too, get their reasons back and the trigger's `run_at` is
     cleared, so the agent is never sent to work on a branch another session
     now has or on a pull request that is over.
   A run already going is left alone, since it holds the message. Not covered:
-  a pull request that ends while its session is killed.
+  a killed session whose lead's trigger is re-armed by hand, alone, before the
+  undo brings the others back.
   A chain waiting for a message to be picked up never gives up, and looks again
   less often as the message ages (`pickupWait`: a quarter of its age, between
   two minutes and a quarter of an hour). Turning on what is already on with a

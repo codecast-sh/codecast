@@ -13,7 +13,7 @@ import { foldChecksState, foldShepherdState, prUrl } from "./lib/gitRefs";
 import { buildWakePrompt } from "./lib/prWakePrompt";
 import { SHEPHERD_MAX_RUNTIME_MS } from "./lib/prWakeRetry";
 import { wakeSession } from "./lib/prWakeBatch";
-import { giveBackWakes, releaseFollower, wakeOwnerAgain, wakeTaskId } from "./lib/prWakeUnread";
+import { giveBackFromSpentCarrier, giveBackWakes, ownerOf, releaseFollower, wakeOwnerAgain, wakeTaskId } from "./lib/prWakeUnread";
 import { isCurrentWakeReason } from "./lib/prWakeReasons";
 import { cardStatus, sameCardStatus } from "./lib/prCardStatus";
 import { syncPullRequestSessions } from "./lib/prSessions";
@@ -199,7 +199,7 @@ export async function ensureShepherdTask(ctx: Ctx, pr: PR): Promise<Id<"agent_ta
 
   const { id } = await insertTask(ctx as any, conversation.user_id, {
     title: `Shepherd PR #${pr.number}`,
-    prompt: buildWakePrompt({ pr: await withPrParts(ctx, pr, ["merge", "checks"]), reason: "bound" }),
+    prompt: await ownBriefing(ctx, pr),
     originating_conversation_id: String(pr.shepherd_conversation_id),
     project_path: conversation.project_path,
     schedule_type: "event",
@@ -211,6 +211,10 @@ export async function ensureShepherdTask(ctx: Ctx, pr: PR): Promise<Id<"agent_ta
   await ctx.db.patch(pr._id, { shepherd_task_id: id });
   return id;
 }
+
+/** A briefing about this pull request alone, for a trigger that holds no message. */
+const ownBriefing = async (ctx: Ctx, pr: PR): Promise<string> =>
+  buildWakePrompt({ pr: await withPrParts(ctx, pr, ["merge", "checks"]), reason: "bound" });
 
 /**
  * Move the trigger to the session that now shepherds its pull request. The message it holds was written for the
@@ -224,7 +228,7 @@ async function moveTrigger(ctx: Ctx, task: Doc<"agent_tasks">, pr: PR, conversat
   await moveShepherdTask(ctx, task, conversationId);
   if (waiting) {
     const moved = (await ctx.db.get(task._id)) as Doc<"agent_tasks">;
-    await patchTask(ctx, moved, { prompt: buildWakePrompt({ pr: await withPrParts(ctx, pr, ["merge", "checks"]), reason: "bound" }), run_at: undefined });
+    await patchTask(ctx, moved, { prompt: await ownBriefing(ctx, pr), run_at: undefined });
   }
 }
 
@@ -341,8 +345,13 @@ export const handBack = internalMutation({
   },
   handler: async (ctx, args): Promise<void> => {
     const task = args.task as any;
-    if (args.mode === "resume") await wakeOwnerAgain(ctx, task);
-    else await giveBackWakes(ctx, task, { except: args.mode === "spent" ? args.except : undefined });
+    if (args.mode === "resume") return await wakeOwnerAgain(ctx, task);
+    await giveBackWakes(ctx, task, { except: args.mode === "spent" ? args.except : undefined });
+    if (args.mode === "rearm") await giveBackFromSpentCarrier(ctx, task);
+    if (args.mode !== "pause" || task.run_at == null) return;
+    // "Run now" on a paused trigger sends its stored prompt: not the message whose reasons were just given back.
+    const [row, owner] = [await ctx.db.get(args.task._id), await ownerOf(ctx, task)];
+    if (row?.status === "paused" && owner?.state === "open") await patchTask(ctx, row, { prompt: await ownBriefing(ctx, owner) });
   },
 });
 

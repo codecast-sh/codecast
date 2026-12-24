@@ -5,8 +5,8 @@ import { armedTriggerRows, makeFakeDb } from "./testDb";
 import { pickupWait } from "./lib/prWakeRetry";
 import { flushHandBacks, recordingScheduler, settleWakes, stepWake, type Scheduled } from "./prWake.testkit";
 import { bindShepherd, closeOutShepherd, wakeShepherd } from "./prShepherd";
-import { applyCancel, applyPause, applyResume } from "./agentTasks";
-import { cancelTasksBoundToConversation, reactivateTasksCanceledOnKill } from "./lib/agentTaskRows";
+import { applyCancel, applyPause, applyResume, applyRunNow } from "./agentTasks";
+import { applyReactivate, cancelTasksBoundToConversation, reactivateTasksCanceledOnKill } from "./lib/agentTaskRows";
 
 const CONV = "conv_1" as any;
 const T0 = Date.UTC(2026, 8, 3, 10, 0, 0);
@@ -130,6 +130,18 @@ describe("a carrier paused by a person, cancelled or left", () => {
     expect(w.scheduled.some((s) => s.args.pr_id === "pr_2")).toBe(true);
   });
 
+  test("running a paused trigger by hand does not send the message whose reasons were given back", async () => {
+    const w = await handedOver();
+    setSystemTime(T0 + MIN);
+    expect(promptOf(w, "task_2")).toContain("PR #1:");
+    await applyPause(w.ctx, w.trig(2));
+    await settleWakes(w.ctx, w.scheduled);
+    await applyRunNow(w.ctx, w.trig(2));
+    expect(w.trig(2).run_at).toBe(Date.now());
+    expect(promptOf(w, "task_2")).toContain("#2");
+    for (const n of [1, 3]) expect(promptOf(w, "task_2")).not.toContain(`#${n}`);
+  });
+
   test("a follower that leaves, or is turned off, takes its part out of the message and the rest is built again", async () => {
     for (const how of ["other session", "off", "merged"] as const) {
       const w = await handedOver();
@@ -172,6 +184,55 @@ describe("a kill cancels every trigger of the session and the undo brings them b
       expect(sent).toHaveLength(1);
     });
   }
+
+  // PR 2 leads the message, 1 and 3 ride on it.
+  for (const [label, ended, left] of [["a follower", [3], [1, 2]], ["the lead", [2], [1, 3]], ["the lead and then a follower", [2, 3], [1]]] as const) {
+    test(`${label} merging while the session is killed costs the others nothing`, async () => {
+      const w = await handedOver();
+      setSystemTime(T0 + MIN);
+      await kill(w);
+      await settleWakes(w.ctx, w.scheduled);
+      setSystemTime(T0 + 60 * MIN);
+      for (const n of ended) {
+        Object.assign(w.pr(n), { state: "merged" });
+        await closeOutShepherd(w.ctx, w.pr(n), "merged");
+        await settleWakes(w.ctx, w.scheduled);
+      }
+      expect(await undo(w)).toBe(left.length);
+      await flushHandBacks(w.ctx, w.scheduled);
+      for (const n of left) expect(w.pr(n).shepherd_pending_reasons.length).toBeGreaterThan(0);
+      await settleWakes(w.ctx, w.scheduled);
+      expect(w.armed()).toHaveLength(1);
+      const prompt = promptOf(w, w.armed()[0]);
+      for (const n of left) expect(prompt).toContain(`#${n}`);
+      for (const n of ended) expect(prompt).not.toContain(`#${n}`);
+    });
+  }
+
+  test("a follower's trigger re-armed by hand before the undo leaves the ones still killed what they were not told", async () => {
+    const w = await handedOver();
+    await kill(w);
+    setSystemTime(T0 + 60 * MIN);
+    await applyReactivate(w.ctx, w.trig(1));
+    await flushHandBacks(w.ctx, w.scheduled);
+    expect(w.pr(1).shepherd_pending_reasons.length).toBeGreaterThan(0);
+    expect(await undo(w)).toBe(2);
+    await flushHandBacks(w.ctx, w.scheduled);
+    for (const n of [2, 3]) expect(w.pr(n).shepherd_pending_reasons.length).toBeGreaterThan(0);
+    await settleWakes(w.ctx, w.scheduled);
+    expect(told(w)).toEqual([1, 2, 3]);
+  });
+
+  test("the lead leaving for another session while this one is killed leaves the followers their reasons", async () => {
+    const w = await handedOver();
+    await kill(w);
+    setSystemTime(T0 + 60 * MIN);
+    await bindShepherd(w.ctx, w.pr(2), "conv_2" as any, true);
+    await settleWakes(w.ctx, w.scheduled);
+    expect(await undo(w)).toBe(2);
+    await settleWakes(w.ctx, w.scheduled);
+    expect(told(w)).toEqual([1, 3]);
+  });
 });
 
 describe("a review nobody told the session about", () => {
