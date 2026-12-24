@@ -68,6 +68,7 @@ import { endWasHeard, landMerged, pullRequestEnded } from "./lib/pullRequestEnde
 import { postApprovalFromAction, repostOnJudgesPush, scheduleApprovalPost } from "./lib/changeApprovalRows";
 import { anchorFromDiffHunk } from "@codecast/shared/comments";
 import { mayWakeShepherd } from "./lib/prWakeAuthor";
+import { scheduleTakeover } from "./lib/watchedPrSchedule";
 import { wakeForNoise } from "./lib/prWakeWords";
 import { DIRECT_DELIVERY_GRACE_MS } from "./lib/prWakeRetry";
 import { storePageComment } from "./lib/prPageComments";
@@ -1995,6 +1996,7 @@ export const matchPRToConversation = internalMutation({
         shepherd_enabled: false,
         shepherd_wake_count: 0,
       });
+      await scheduleTakeover(ctx, { _id: prId, repository: fields.repository, number: args.pr_number });
     }
 
     const offMain = (newer ? existing.state : fields.state) === "merged" && !!args.default_branch && said.base_ref !== args.default_branch;

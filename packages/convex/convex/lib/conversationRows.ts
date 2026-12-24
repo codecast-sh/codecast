@@ -48,6 +48,8 @@ export const CONVERSATION_ROW_TABLES: ReadonlyArray<readonly [string, string] | 
   ["entity_conversations", "by_conversation"],
   ["commits", "by_conversation_id"],
   ["pull_request_sessions", "by_conversation"],
+  // A pull request the session shepherds from its person's own machine: nobody is left to wake, and the machine would go on reading it every minute.
+  ["watched_pull_requests", "by_shepherd_conversation", "shepherd_conversation_id"],
   ["call_agent_feeds", "by_conversation"],
   ["call_session_links", "by_conversation"],
   ["external_events", "by_conversation_created"],

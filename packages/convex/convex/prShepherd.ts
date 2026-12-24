@@ -23,6 +23,10 @@ import { GITHUB_API_BASE, fetchMergeState, type MergeStateResult } from "./prMer
 import { sweepBaseValidator, type SweepBase } from "./lib/baseSweep";
 import { getPullRequest, moveRowPartFields, splitPrPatch, withPrParts } from "./lib/prParts";
 import { installationTokenForPR } from "./lib/prAppAccess";
+import { shepherdRowsOf, withParts, type WakeRow, type WakeRowId } from "./lib/shepherdRows";
+import { watchCommand, watchPoll } from "./lib/watchedPrCommands";
+import { takeOverWatched } from "./lib/watchedPrTakeover";
+import { watchedNoteValidator, watchedReadValidator, watchedReportValidator } from "./lib/watchedPrValidators";
 
 // GitHub computes mergeability lazily after a push; a repository with hundreds
 // of open PRs takes minutes to answer for all of them, so each retry waits
@@ -161,12 +165,7 @@ export async function refreshConversationPrStatus(
   const conversation = await ctx.db.get(conversationId);
   if (!conversation) return;
 
-  const prs: PR[] = await ctx.db
-    .query("pull_requests")
-    .withIndex("by_shepherd_conversation", (q: any) => q.eq("shepherd_conversation_id", conversationId))
-    .collect();
-
-  const next = cardStatus(prs, Date.now());
+  const next = cardStatus(await shepherdRowsOf(ctx, conversationId), Date.now());
   if (!next) {
     if (conversation.pr_status) await ctx.db.patch(conversationId, { pr_status: undefined });
     return;
@@ -184,7 +183,7 @@ export async function refreshConversationPrStatus(
  * row is addressable and so a person can see, in their trigger list, which pull
  * request it belongs to.
  */
-export async function ensureShepherdTask(ctx: Ctx, pr: PR): Promise<Id<"agent_tasks"> | null> {
+export async function ensureShepherdTask(ctx: Ctx, pr: WakeRow): Promise<Id<"agent_tasks"> | null> {
   if (!pr.shepherd_enabled || !pr.shepherd_conversation_id || pr.state !== "open") return null;
 
   if (pr.shepherd_task_id) {
@@ -215,15 +214,15 @@ export async function ensureShepherdTask(ctx: Ctx, pr: PR): Promise<Id<"agent_ta
 }
 
 /** A briefing about this pull request alone, for a trigger that holds no message. */
-const ownBriefing = async (ctx: Ctx, pr: PR): Promise<string> =>
-  buildWakePrompt({ pr: await withPrParts(ctx, pr, ["merge", "checks"]), reason: "bound" });
+const ownBriefing = async (ctx: Ctx, pr: WakeRow): Promise<string> =>
+  buildWakePrompt({ pr: await withParts(ctx, pr as any, ["merge", "checks"]), reason: "bound" });
 
 /**
  * Move the trigger to the session that now shepherds its pull request. The message it holds was written for the
  * session it leaves: the other pull requests that message covered get their reasons back there (lib/prWakeUnread),
  * and the trigger starts over with a briefing of its own and no run due. A run already going is left alone.
  */
-async function moveTrigger(ctx: Ctx, task: Doc<"agent_tasks">, pr: PR, conversationId: Id<"conversations">): Promise<void> {
+async function moveTrigger(ctx: Ctx, task: Doc<"agent_tasks">, pr: WakeRow, conversationId: Id<"conversations">): Promise<void> {
   if (String(task.originating_conversation_id) === String(conversationId)) return;
   const waiting = task.status !== "running" && task.run_at != null;
   if (waiting) await giveBackWakes(ctx, task, { except: pr._id });
@@ -235,7 +234,7 @@ async function moveTrigger(ctx: Ctx, task: Doc<"agent_tasks">, pr: PR, conversat
 }
 
 /** Stand the trigger down. Used when the PR ends and when a person turns it off. */
-export async function retireShepherdTask(ctx: Ctx, pr: PR, summary?: string): Promise<void> {
+export async function retireShepherdTask(ctx: Ctx, pr: WakeRow, summary?: string): Promise<void> {
   if (!pr.shepherd_task_id) return;
   const task = await ctx.db.get(pr.shepherd_task_id);
   // Standing down a trigger a kill had cancelled: restoring that session must not re-arm it.
@@ -261,7 +260,7 @@ export async function retireShepherdTask(ctx: Ctx, pr: PR, summary?: string): Pr
  */
 export async function wakeShepherd(
   ctx: Ctx,
-  prId: Id<"pull_requests">,
+  prId: WakeRowId,
   reason: string,
   detail?: string,
   attempt = 0,
@@ -272,7 +271,7 @@ export async function wakeShepherd(
 
 export const wake = internalMutation({
   args: {
-    pr_id: v.id("pull_requests"),
+    pr_id: v.union(v.id("pull_requests"), v.id("watched_pull_requests")),
     reason: v.string(),
     detail: v.optional(v.string()),
     attempt: v.optional(v.number()),
@@ -368,7 +367,7 @@ export const handBack = internalMutation({
       firing_claimed_at: v.optional(v.number()),
     }),
     mode: v.union(v.literal("spent"), v.literal("rearm"), v.literal("pause"), v.literal("resume")),
-    except: v.optional(v.id("pull_requests")),
+    except: v.optional(v.union(v.id("pull_requests"), v.id("watched_pull_requests"))),
   },
   handler: async (ctx, args): Promise<void> => {
     const task = args.task as any;
@@ -385,7 +384,7 @@ export const handBack = internalMutation({
 /** Bind a pull request to the session that will shepherd it. */
 export async function bindShepherd(
   ctx: Ctx,
-  pr: PR,
+  pr: WakeRow,
   conversationId: Id<"conversations"> | undefined,
   enabled: boolean,
   wakes?: "work" | "everything",
@@ -472,6 +471,34 @@ export const setShepherd = mutation({
     await bindShepherd(ctx, pr, args.conversation_id, args.enabled, args.wakes);
     return { ok: true, wakes: ((await ctx.db.get(pr._id)) as PR).shepherd_wakes ?? "work" };
   },
+});
+
+// A pull request the person's own machine reads through gh, in a repository the App does not serve (S7). The logic is
+// in lib/watchedPr*; each takes the CLI token, and finds its rows by the person it names.
+export const watch = mutation({
+  args: {
+    api_token: v.string(),
+    action: v.union(v.literal("on"), v.literal("off"), v.literal("status")),
+    repository: v.string(),
+    number: v.number(),
+    session: v.optional(v.string()),
+    wakes: v.optional(v.union(v.literal("work"), v.literal("everything"))),
+    read: v.optional(watchedReadValidator),
+    notes: v.optional(v.array(watchedNoteValidator)),
+    read_at: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => await watchCommand(ctx, args),
+});
+
+export const watchLooks = mutation({
+  args: { api_token: v.string(), reports: v.optional(v.array(watchedReportValidator)) },
+  handler: async (ctx, args) => await watchPoll(ctx, args),
+});
+
+/** The App began to serve this pull request: whoever's machine watched it moves to its row (lib/watchedPrTakeover). */
+export const takeOverWatchedRows = internalMutation({
+  args: { pr_id: v.id("pull_requests") },
+  handler: async (ctx, args) => await takeOverWatched(ctx, args.pr_id),
 });
 
 export const getPR = internalQuery({
@@ -704,7 +731,7 @@ export const tokenForPR = internalAction({
   },
 });
 
-export async function closeOutShepherd(ctx: Ctx, pr: PR, reason: "merged" | "closed"): Promise<void> {
+export async function closeOutShepherd(ctx: Ctx, pr: WakeRow, reason: "merged" | "closed"): Promise<void> {
   // A follower that ends takes its part out of the lead's message, which would send the agent to work on it.
   await releaseFollower(ctx, pr);
   await ctx.db.patch(pr._id, { shepherd_enabled: false, shepherd_pending_reasons: [], shepherd_wake_chain_until: undefined });

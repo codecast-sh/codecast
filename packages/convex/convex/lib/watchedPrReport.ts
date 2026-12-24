@@ -1,0 +1,197 @@
+// What a person's machine reports of a pull request it watches, and what the server makes of it.
+//
+// The machine sends what GitHub said, in GitHub's words: the pull request's fields, and the comments and reviews
+// it found. It never says what may wake the session. The server does, with the rules a webhook goes through
+// (lib/prWakeAuthor, lib/prWakeWords), and decides in the same mutation that stores what it saw, so two machines
+// reporting one comment wake the session once. docs/architecture/pull-requests.md S7.
+
+import type { Infer } from "convex/values";
+import type { Doc, Id } from "../_generated/dataModel";
+import type { watchedReadValidator } from "./watchedPrValidators";
+import { checkLabel, foldShepherdState } from "@codecast/shared/contracts";
+import { closeOutShepherd, refreshConversationPrStatus, wakeShepherd } from "../prShepherd";
+import { foldChecksState } from "./gitRefs";
+import { mayWakeShepherd } from "./prWakeAuthor";
+import { wakeForNoise } from "./prWakeWords";
+
+type Watched = Doc<"watched_pull_requests">;
+type Note = NonNullable<Watched["notes"]>[number];
+type Read = Infer<typeof watchedReadValidator>;
+export type WatchedReport = { id: Id<"watched_pull_requests">; read_at: number; read?: Read; notes?: Note[]; truncated?: boolean; problem?: Watched["problem"] };
+type Ctx = { db: any; scheduler?: any };
+
+// Everything a machine sends is untrusted text: each field and each list has a size, kept here and not on the machine.
+export const LIMITS = {
+  /** Open pull requests one person may have watched. */
+  perUser: 30,
+  /** Reports in one call. */
+  reports: 10,
+  /** Notes in one report, and the notes a row keeps for its briefing. */
+  notesPerReport: 100,
+  notesKept: 40,
+  /** Things already counted, remembered so a second look or machine is not a second wake. */
+  seen: 300,
+  checks: 40,
+  body: 2000,
+  text: 300,
+  short: 100,
+} as const;
+
+/** A quiet look rewrites the row at most this often: 1440 looks a day are not 1440 writes (docs S7). */
+export const LOOK_REFRESH_MS = 5 * 60 * 1000;
+/** A machine that has not looked for this long is off or asleep, and the chip says so. */
+export const LOOK_STALE_MS = 3 * LOOK_REFRESH_MS;
+
+const cut = (s: string | undefined, n: number) => (s === undefined ? undefined : s.slice(0, n));
+
+export function clampRead(read: Read | undefined) {
+  if (!read) return undefined;
+  return {
+    ...read,
+    title: read.title.slice(0, LIMITS.text),
+    head_ref: cut(read.head_ref, LIMITS.text),
+    base_ref: cut(read.base_ref, LIMITS.text),
+    head_sha: cut(read.head_sha, 64),
+    mergeable_state: cut(read.mergeable_state, LIMITS.short),
+    review_decision: cut(read.review_decision, LIMITS.short),
+    author_login: read.author_login.slice(0, LIMITS.short),
+    author_id: cut(read.author_id, 32),
+    checks: read.checks?.slice(0, LIMITS.checks).map((c) => ({ ...c, name: c.name.slice(0, LIMITS.text), url: cut(c.url, LIMITS.text), external_id: cut(c.external_id, LIMITS.short), suite_id: cut(c.suite_id, LIMITS.short), event: cut(c.event, LIMITS.short), app: cut(c.app, LIMITS.short), conclusion: cut(c.conclusion, LIMITS.short), status: c.status.slice(0, LIMITS.short) })),
+  };
+}
+
+export const clampNote = (n: Note): Note => ({
+  kind: n.kind,
+  github_id: n.github_id,
+  created_at: n.created_at,
+  ...(n.edited_at != null ? { edited_at: n.edited_at } : {}),
+  ...(n.author_login ? { author_login: n.author_login.slice(0, LIMITS.short) } : {}),
+  ...(n.author_id ? { author_id: n.author_id.slice(0, 32) } : {}),
+  ...(n.author_type ? { author_type: n.author_type.slice(0, 32) } : {}),
+  ...(n.author_association ? { author_association: n.author_association.slice(0, 32) } : {}),
+  body: n.body.slice(0, LIMITS.body),
+  ...(n.html_url ? { html_url: n.html_url.slice(0, LIMITS.text) } : {}),
+  ...(n.file_path ? { file_path: n.file_path.slice(0, LIMITS.text) } : {}),
+  ...(n.line_number != null ? { line_number: n.line_number } : {}),
+  ...(n.in_reply_to_id != null ? { in_reply_to_id: n.in_reply_to_id } : {}),
+  ...(n.review_state ? { review_state: n.review_state.slice(0, 32) } : {}),
+});
+
+/** A note's place in what was seen: its kind and id, and the time it last changed. A later edit is a new entry for the same thing. */
+export const seenKey = (n: Pick<Note, "kind" | "github_id" | "created_at" | "edited_at">) => `${n.kind}:${n.github_id}@${n.edited_at ?? n.created_at}`;
+const seenThing = (key: string) => key.slice(0, key.indexOf("@"));
+
+/** The newest time anything on the row changed: what the machine pages back to. */
+export const sinceOf = (row: Pick<Watched, "notes" | "created_at">): number =>
+  (row.notes ?? []).reduce((at, n) => Math.max(at, n.edited_at ?? n.created_at), row.created_at);
+
+/** The scalar fields of a read, as a row holds them. */
+export function rowFields(read: NonNullable<ReturnType<typeof clampRead>>) {
+  const { author_login, author_id, checks, ...rest } = read;
+  return { ...rest, author_github_username: author_login, ...(author_id ? { author_github_id: author_id } : {}), ...(checks ? { checks, checks_state: foldChecksState(checks as any) } : {}) };
+}
+
+const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+/** The words a wake says for a thing someone wrote, as the webhook's own handlers would. */
+async function wakeForNote(ctx: Ctx, row: Watched, n: Note, edited: boolean): Promise<void> {
+  const author = { login: n.author_login, type: n.author_type, id: n.author_id };
+  const at = n.edited_at ?? n.created_at;
+  const who = n.author_login ?? "someone";
+  const where = n.file_path ? `${n.file_path}${n.line_number ? `:${n.line_number}` : ""}` : "the pull request";
+  if (n.kind === "review") {
+    const state = n.review_state;
+    if (state === "dismissed" || state === "pending") return;
+    const words = state === "approved" ? "approved" : state === "changes_requested" ? "requested changes" : "commented";
+    const worth = state === "changes_requested" || (n.body.trim() !== "");
+    if (!edited && worth && (await mayWakeShepherd(ctx, row, author, n.author_association, at))) {
+      return void (await wakeShepherd(ctx, row._id, state === "changes_requested" ? "changes_requested" : "review_submitted", `${who} ${words}`));
+    }
+    return await wakeForNoise(ctx, row, { author, association: n.author_association, at, detail: `${who} ${words}`, edited, approval: state === "approved" && !worth });
+  }
+  const detail = edited ? `${who} edited a comment` : n.kind === "line" ? `${who} on ${where}` : `${who} on the pull request`;
+  if (!edited && n.body.trim() && (await mayWakeShepherd(ctx, row, author, n.author_association, at))) {
+    return void (await wakeShepherd(ctx, row._id, n.kind === "line" ? "review_comment_created" : "issue_comment_created", detail));
+  }
+  await wakeForNoise(ctx, row, { author, association: n.author_association, at, detail, edited });
+}
+
+export type ReportResult = "applied" | "unchanged" | "stale" | "gone";
+
+/**
+ * Take one look in. The row is the owner's (the caller found it by user and id, so nothing here tells anyone that a
+ * row they do not own exists), still shepherded, and the look is not older than the newest taken in.
+ */
+export async function applyReport(ctx: Ctx, row: Watched, report: WatchedReport, now: number): Promise<ReportResult> {
+  if (!row.shepherd_enabled || row.state !== "open") return "gone";
+  if (report.read_at < row.read_at) return "stale";
+  // The machine's clock is its own: it may not claim to be from the future, or its next looks would all read as stale.
+  const readAt = Math.min(report.read_at, now + 60_000);
+
+  if (report.problem) {
+    if (row.problem === report.problem) return "unchanged";
+    await ctx.db.patch(row._id, { problem: report.problem });
+    if (row.shepherd_conversation_id) await refreshConversationPrStatus(ctx, row.shepherd_conversation_id);
+    return "applied";
+  }
+  const read = clampRead(report.read);
+  if (!read) return "unchanged";
+
+  // What is new: a thing never counted, or one counted before whose time has moved (an edit).
+  const seen = row.seen ?? [];
+  const seenSet = new Set(seen);
+  const lastOf = new Map(seen.map((k) => [seenThing(k), k]));
+  const fresh: Array<{ note: Note; edited: boolean }> = [];
+  for (const raw of (report.notes ?? []).slice(-LIMITS.notesPerReport)) {
+    const note = clampNote(raw);
+    const key = seenKey(note);
+    if (seenSet.has(key)) continue;
+    seenSet.add(key);
+    fresh.push({ note, edited: lastOf.has(seenThing(key)) });
+  }
+  fresh.sort((a, b) => (a.note.edited_at ?? a.note.created_at) - (b.note.edited_at ?? b.note.created_at));
+
+  const fields = rowFields(read);
+  const checks = (fields.checks ?? row.checks ?? []) as NonNullable<Watched["checks"]>;
+  const merged = { ...row, ...fields } as any;
+  const shepherdState = foldShepherdState(merged);
+  const patch: Record<string, unknown> = { ...fields, shepherd_state: shepherdState };
+  if (shepherdState !== row.shepherd_state) patch.shepherd_state_at = now;
+  if (fresh.length) {
+    const edits = new Set(fresh.filter((f) => f.edited).map((f) => noteThing(f.note)));
+    // An edit shows again in the briefing: its listed stamp goes (lib/prOutstanding).
+    const kept = (row.notes ?? []).filter((n) => !fresh.some((f) => noteThing(f.note) === noteThing(n))).map((n) => (edits.has(noteThing(n)) ? { ...n, listed_at: undefined } : n));
+    patch.notes = [...kept, ...fresh.map((f) => f.note)].sort((a, b) => a.created_at - b.created_at).slice(-LIMITS.notesKept);
+    patch.seen = [...seen.filter((k) => !fresh.some((f) => seenThing(k) === noteThing(f.note))), ...fresh.map((f) => seenKey(f.note))].slice(-LIMITS.seen);
+  }
+  if (row.problem) patch.problem = undefined;
+  for (const key of Object.keys(patch)) if (key !== "problem" && sameJson(patch[key], (row as any)[key])) delete patch[key];
+
+  const changed = Object.keys(patch).length > 0;
+  const refreshDue = now - row.looked_at >= LOOK_REFRESH_MS;
+  if (!changed && !refreshDue) return "unchanged";
+  await ctx.db.patch(row._id, { ...patch, read_at: Math.max(readAt, row.read_at), looked_at: now });
+
+  const updated = (await ctx.db.get(row._id)) as Watched;
+  // The same moments a webhook wakes on, found by comparing with what was stored.
+  for (const f of fresh) await wakeForNote(ctx, updated, f.note, f.edited);
+  const failing = (list: typeof checks) => list.filter((c) => c.status === "completed" && c.conclusion && !["success", "neutral", "skipped", "cancelled"].includes(c.conclusion));
+  const was = new Set(failing(row.checks ?? []).map((c) => c.name));
+  for (const c of failing(checks).filter((x) => !was.has(x.name))) await wakeShepherd(ctx, row._id, "check_failed", `${checkLabel(c)} ${c.conclusion}`);
+  if (updated.checks_state === "success" && row.checks_state !== "success") await wakeShepherd(ctx, row._id, "checks_green");
+  if (shepherdState === "conflicts" && row.shepherd_state !== "conflicts") await wakeShepherd(ctx, row._id, "conflict", read.base_ref ? `against ${read.base_ref}` : undefined);
+
+  if (updated.state !== "open") await endWatch(ctx, updated, updated.state);
+  else if (updated.shepherd_conversation_id) await refreshConversationPrStatus(ctx, updated.shepherd_conversation_id);
+  return "applied";
+}
+
+const noteThing = (n: Pick<Note, "kind" | "github_id">) => `${n.kind}:${n.github_id}`;
+
+/** The pull request is over: the shepherd stands down as for any pull request, and the person's row goes with it. */
+export async function endWatch(ctx: Ctx, row: Watched, reason: "merged" | "closed"): Promise<void> {
+  const conversation = row.shepherd_conversation_id;
+  await closeOutShepherd(ctx, row, reason);
+  await ctx.db.delete(row._id);
+  if (conversation) await refreshConversationPrStatus(ctx, conversation);
+}

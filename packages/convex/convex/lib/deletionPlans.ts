@@ -387,7 +387,6 @@ export const LEFT_OUT: Record<string, string> = {
   ci_workflows: "which workflow files of a repository are CI, read from GitHub: paths, no content",
   ci_leases: "which pool host runs CI for a repository's sha: repository, sha, host and status, no content; indexed by repository first",
   ci_pools: "a repository's CI pool: its branch, lanes and last host, no content; indexed by repository first",
-  watched_pull_requests: "a person's own (workspace user:<id>, no team): deleted with the account by accountDelete.ts, never by a team destroy; indexed by person first",
   priority_pass_schedules: "when a person's next pass runs, no content; indexed by person first",
   // Per-person pointers, indexed by person first: no index reaches them from the conversation.
   inbox_hides: "per-person pointer, no conversation-leading index",
