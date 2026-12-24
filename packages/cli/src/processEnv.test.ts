@@ -91,8 +91,8 @@ describe("tmux", () => {
     expect(envSessionLookup(snapshot, new Map([["s1", 10]]), () => ({ CLAUDE_CODE_SESSION_ID: "s1" }), 0)(snapshot.get(900)!)).toBeUndefined();
   });
   test("the server learns to copy each session id variable once", () => {
-    expect(tmuxSessionEnvUpdates("DISPLAY\nSSH_AUTH_SOCK\nCLAUDE_CODE_SESSION_ID\n").map((a) => a[3])).toEqual(["CODEX_THREAD_ID", "CODEX_SESSION_ID", "CODECAST_SESSION_ID", "CODECAST_MANAGED_SESSION"]);
-    expect(tmuxSessionEnvUpdates("CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID CODEX_SESSION_ID CODECAST_SESSION_ID CODECAST_MANAGED_SESSION")).toEqual([]);
+    expect(tmuxSessionEnvUpdates("DISPLAY\nSSH_AUTH_SOCK\nCLAUDE_CODE_SESSION_ID\n").map((a) => a[3])).toEqual(["CODEX_THREAD_ID", "CODEX_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID", "CODECAST_SESSION_ID", "CODECAST_MANAGED_SESSION"]);
+    expect(tmuxSessionEnvUpdates("CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID CODEX_SESSION_ID ANTIGRAVITY_CONVERSATION_ID CODECAST_SESSION_ID CODECAST_MANAGED_SESSION")).toEqual([]);
   });
   test("a tmux session whose environment carries the id was created by that agent", () => {
     expect(tmuxEnvNamesSession("-DISPLAY\nCLAUDE_CODE_SESSION_ID=s1\n-SSH_AUTH_SOCK", "s1")).toBe(true);

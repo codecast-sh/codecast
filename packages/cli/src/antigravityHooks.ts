@@ -122,7 +122,7 @@ case "\${CODECAST_SESSION_TRAILER:-}" in
   0|false|off|no) printf '{}\\n'; exit 0 ;;
 esac
 case "$INPUT" in
-  *'"run_command"'*git*commit*) ;;
+  *git*commit*) ;;
   *) printf '{}\\n'; exit 0 ;;
 esac
 ${FIND_CAST_SH}

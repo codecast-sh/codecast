@@ -116,6 +116,22 @@ describe("launch", () => {
         expect(buildNonClaudeResumeCommand("antigravity", id, { args: neonFlag, effort: "xhigh" }))
           .toBe(`agy --conversation ${id} ${neonFlag} --effort xhigh`);
       }
+      // Joined model ids (copied from `agy models`, e.g. gemini-4-neon-high) split to base + effort
+      // so agy never errors with "--model gemini-4-neon-high conflicts with --effort=...".
+      expect(buildPrintArgs({ agentType: "antigravity", prompt: "hi", configuredArgs: "", permFlags: null, defaultFlags: null, modelAlias: "gemini-4-neon-high", requestedEffort: "medium" }).binaryArgs)
+        .toEqual(["--model", "gemini-4-neon", "--effort", "medium", "-p", "hi"]);
+      expect(buildPrintArgs({ agentType: "antigravity", prompt: "hi", configuredArgs: "", permFlags: null, defaultFlags: null, modelAlias: "gemini-4-neon-high", requestedEffort: "xhigh" }).binaryArgs)
+        .toEqual(["--model", "gemini-4-neon", "--effort", "xhigh", "-p", "hi"]);
+      for (const joinedFlag of ["--model gemini-4-neon-high", "--model=gemini-4-neon-high"]) {
+        expect(buildLaunchArgs({ agentType: "antigravity", configuredArgs: "", permFlags: null, defaultFlags: joinedFlag, requestedEffort: "medium" }).binaryArgs)
+          .toEqual([...joinedFlag.split(" "), "--model", "gemini-4-neon", "--effort", "medium"]);
+        expect(buildLaunchArgs({ agentType: "antigravity", configuredArgs: joinedFlag, permFlags: null, defaultFlags: null, requestedEffort: "xhigh" }).binaryArgs)
+          .toEqual([...joinedFlag.split(" "), "--model", "gemini-4-neon", "--effort", "xhigh"]);
+        expect(buildPrintArgs({ agentType: "antigravity", prompt: "hi", configuredArgs: joinedFlag, permFlags: null, defaultFlags: null, requestedEffort: "medium" }).binaryArgs)
+          .toEqual([...joinedFlag.split(" "), "--model", "gemini-4-neon", "--effort", "medium", "-p", "hi"]);
+        expect(buildNonClaudeResumeCommand("antigravity", id, { args: joinedFlag, effort: "medium" }))
+          .toBe(`agy --conversation ${id} ${joinedFlag} --model gemini-4-neon --effort medium`);
+      }
     } finally {
       process.env.HOME = prevHome;
       fs.rmSync(tmpHome, { recursive: true, force: true });

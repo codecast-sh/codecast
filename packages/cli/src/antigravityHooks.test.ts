@@ -148,10 +148,39 @@ describe("antigravity hooks", () => {
     const script = path.join(home, "antigravity-session-trailer.sh");
     fs.writeFileSync(script, ANTIGRAVITY_TRAILER_HOOK, { mode: 0o755 });
     const out = execFileSync("bash", [script], {
-      input: JSON.stringify({ toolCall: { name: "run_command", args: { CommandLine: "git status" } } }),
+      input: JSON.stringify({ toolCall: { args: { CommandLine: "git status" }, id: "t1", name: "run_command" } }),
       env: { ...process.env, HOME: home },
       encoding: "utf-8",
     });
     expect(JSON.parse(out)).toEqual({});
+  });
+
+  test("trailer hook script delegates to cast _session-trailer on agy's alphabetical key order", () => {
+    const home = tempDir("agy-trailer-commit-");
+    const binDir = path.join(home, "bin");
+    fs.mkdirSync(binDir, { recursive: true });
+    const script = path.join(home, "antigravity-session-trailer.sh");
+    fs.writeFileSync(script, ANTIGRAVITY_TRAILER_HOOK, { mode: 0o755 });
+    const stubCast = path.join(binDir, "cast");
+    fs.writeFileSync(
+      stubCast,
+      `#!/bin/bash\n[ "$1" = "_session-trailer" ] && printf '{"decision":"allow","overwrite":{"CommandLine":"git commit --trailer Codecast-Session:test -m fix"}}\\n'\n`,
+      { mode: 0o755 },
+    );
+    // agy emits protojson keys alphabetically: args comes BEFORE name.
+    const payload = JSON.stringify({
+      conversationId: "c0188cfd-10da-44b7-b9f6-9ae9115065d0",
+      cwd: "/repo",
+      hookEventName: "PreToolUse",
+      toolCall: { args: { CommandLine: 'git commit -m "fix"' }, id: "t1", name: "run_command" },
+    });
+    const out = execFileSync("bash", [script], {
+      input: payload,
+      env: { ...process.env, HOME: home, PATH: `${binDir}:${process.env.PATH ?? ""}` },
+      encoding: "utf-8",
+    });
+    const parsed = JSON.parse(out);
+    expect(parsed.decision).toBe("allow");
+    expect(parsed.overwrite.CommandLine).toContain("Codecast-Session:test");
   });
 });
