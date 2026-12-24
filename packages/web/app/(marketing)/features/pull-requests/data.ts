@@ -29,6 +29,7 @@ export const SEVERITY = [
   ["changes_requested", "a reviewer asked for changes"],
   ["behind", "the base branch moved ahead of this one"],
   ["review_comment_created", "a reviewer left a comment on the code"],
+  ["issue_comment_created", "someone commented on the pull request"],
 ] as const;
 
 /** What wakes the shepherd and what only lands in the timeline (docs: the owning session). */
@@ -36,11 +37,12 @@ export const WAKE_TABLE: { event: string; wakes: boolean; note: string }[] = [
   { event: "A check fails", wakes: true, note: "check_failed" },
   { event: "A person requests changes, or leaves a review with a body", wakes: true, note: "changes_requested" },
   { event: "A person comments on a line", wakes: true, note: "review_comment_created" },
+  { event: "A person comments on the pull request page", wakes: true, note: "issue_comment_created" },
   { event: "The branch no longer merges cleanly", wakes: true, note: "conflict" },
   { event: "The branch falls behind its base", wakes: false, note: "recorded as pr_behind" },
   { event: "Checks go green", wakes: false, note: "recorded" },
   { event: "New commits are pushed", wakes: false, note: "recorded" },
   { event: "A review is requested", wakes: false, note: "recorded" },
   { event: "The branch merges cleanly again", wakes: false, note: "recorded" },
-  { event: "Anything from a bot, or from the PR's own author", wakes: false, note: "ignored" },
+  { event: "Anything from a bot, from the PR's own author, or from someone with no role on the repository", wakes: false, note: "ignored" },
 ];

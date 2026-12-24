@@ -769,7 +769,8 @@ export function registerPrCommand(program: Command, deps: PublishDeps): void {
     .description(
       "Bind a session to a pull request until it merges\n\n" +
       "A shepherded PR wakes its session when it needs work: a review or comment\n" +
-      "lands, CI turns red, the branch conflicts. `off` releases it.",
+      "from a person with a role on the repository lands (not a bot, the author or\n" +
+      "the session itself), CI turns red, the branch conflicts. `off` releases it.",
     )
     .option("--for <session>", "Bind another session of yours (default: this one)")
     .option("--repo <owner/name>", "Repository to resolve the reference in")

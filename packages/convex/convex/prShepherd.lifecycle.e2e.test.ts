@@ -298,7 +298,7 @@ describe("passive discovery and explicit shepherd lifecycle", () => {
     const payload = {
       repository: { full_name: REPO }, pull_request: { id: 555, number: 12 },
       review: { id: 77, state, body: "Please add a regression test for the null response before landing.",
-        user: { login: "samvit", type: "User" } },
+        user: { login: "samvit", type: "User" }, author_association: "COLLABORATOR" },
     };
     await f.deliver(processReviewEvent, "pull_request_review", "submitted", payload);
     await f.drainWatches();
@@ -321,10 +321,22 @@ describe("passive discovery and explicit shepherd lifecycle", () => {
     await f.deliver(processReviewCommentEvent, "pull_request_review_comment", "created", {
       repository: { full_name: REPO }, pull_request: { id: 555, number: 12 },
       comment: { id: 88, body: "Please handle this case", path: "src/app.ts", line: 4,
-        created_at: "2026-09-14T10:00:00Z", updated_at: "2026-09-14T10:00:00Z", user: { login } },
+        created_at: "2026-09-14T10:00:00Z", updated_at: "2026-09-14T10:00:00Z", user: { login }, author_association: "COLLABORATOR" },
     });
     expect(f.db._tables.review_comments).toHaveLength(1);
     expect(f.pr().shepherd_wake_count).toBe(login === "samvit" ? 1 : 0);
+  });
+
+  test("a comment from a person with no role is kept and wakes nobody", async () => {
+    const f = await fixture();
+    await f.toggle("on");
+    await f.deliver(processReviewCommentEvent, "pull_request_review_comment", "created", {
+      repository: { full_name: REPO }, pull_request: { id: 555, number: 12 },
+      comment: { id: 89, body: "Please handle this case", path: "src/app.ts", line: 4,
+        created_at: "2026-09-14T10:00:00Z", updated_at: "2026-09-14T10:00:00Z", user: { login: "samvit" }, author_association: "NONE" },
+    });
+    expect(f.db._tables.review_comments).toHaveLength(1);
+    expect(f.pr().shepherd_wake_count).toBe(0);
   });
 });
 

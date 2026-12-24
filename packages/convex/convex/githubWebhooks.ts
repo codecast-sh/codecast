@@ -66,6 +66,7 @@ import { committedSessionIds } from "./lib/prSessions";
 import { withPrParts } from "./lib/prParts";
 import { noticeCaptainRevertMerged, postApprovalFromAction, repostOnJudgesPush, scheduleApprovalPost } from "./lib/changeApprovalRows";
 import { anchorFromDiffHunk } from "@codecast/shared/comments";
+import { mayWakeShepherd } from "./lib/prWakeAuthor";
 import { autoMergeFrom, mapReviewState, prMetadataFrom } from "./githubPrPayload";
 
 export { autoMergeFrom, mapReviewState, prMetadataFrom };
@@ -82,10 +83,6 @@ const CHECK_MERGE_STATE_DELAY_MS = 10 * 1000;
 // How long a review's webhook wake waits for codecast's own delivery of the
 // same review to the owning session (reviews.deliverSubmittedReview).
 const DIRECT_DELIVERY_GRACE_MS = 20 * 1000;
-
-const isHumanReviewer = (user: { login?: string; type?: string } | undefined, pr: Doc<"pull_requests">) =>
-  !!user?.login && user.type !== "Bot" && !user.login.toLowerCase().endsWith("[bot]")
-  && user.login.toLowerCase() !== pr.author_github_username?.toLowerCase();
 
 // Event kinds some processor consumes. A delivery of any other kind is stored
 // for the record and marked processed on the spot.
@@ -868,7 +865,7 @@ export const processReviewEvent = internalMutation({
     if (state === "changes_requested") await fireTrigger(ctx, "pr_changes_requested", updated);
 
     const worthWaking = state === "changes_requested" || ((state === "commented" || state === "approved") && !!review.body?.trim());
-    if (worthWaking && changed && isHumanReviewer(review.user, pr) && event.action !== "dismissed") {
+    if (worthWaking && changed && event.action !== "dismissed" && await mayWakeShepherd(ctx, pr, review.user, review.author_association, review.body)) {
       const reason = state === "changes_requested" ? "changes_requested" : "review_submitted";
       const detail = `${author} ${stateWords}`;
       // A reviewer with a codecast account may have sent this review through
@@ -1007,7 +1004,7 @@ async function ingestReviewComment(ctx: any, payload: any): Promise<boolean> {
     dedupe_key: `pr_review_comment:${comment.id}`,
   });
 
-  if (isHumanReviewer(comment.user, pr) && comment.body?.trim()) {
+  if (comment.body?.trim() && await mayWakeShepherd(ctx, pr, comment.user, comment.author_association, comment.body)) {
     await wakeShepherd(ctx, pr._id, "review_comment_created", `${author} on ${where}`);
   }
   return true;
@@ -2203,6 +2200,12 @@ async function handleIssueCommentCreated(ctx: any, payload: any): Promise<boolea
     author_association: comment.author_association ?? undefined,
     codecast_origin: false,
   });
+
+  // Stored for everyone, woken on only for a person with a role who is not the
+  // author or the session itself. A redelivery stops at the existing row above.
+  if (comment.body?.trim() && await mayWakeShepherd(ctx, pr, comment.user, comment.author_association, comment.body)) {
+    await wakeShepherd(ctx, pr._id, "issue_comment_created", `${comment.user.login} on the pull request`);
+  }
 
   return true;
 }

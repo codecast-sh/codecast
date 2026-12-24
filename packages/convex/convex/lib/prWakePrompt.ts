@@ -70,6 +70,7 @@ export type WakePromptInput = {
 const REASON_TEXT: Record<string, string> = {
   bound: "you were put in charge of this pull request",
   review_comment_created: "a reviewer left a comment on the code",
+  issue_comment_created: "someone commented on the pull request",
   review_submitted: "a reviewer submitted a review",
   review_requested: "a review was requested",
   check_failed: "a check failed",
@@ -99,6 +100,7 @@ const WAKE_SEVERITY = [
   "changes_requested",
   "behind",
   "review_comment_created",
+  "issue_comment_created",
   "review_requested",
   "review_submitted",
   "checks_green",
@@ -201,7 +203,7 @@ export function buildWakePrompt(input: WakePromptInput): string {
       const where = comment.file_path
         ? ` on ${comment.file_path}${comment.line_number ? `:${comment.line_number}` : ""}`
         : "";
-      lines.push(fenceReviewText("review comment", comment, where, comment.content, 400));
+      lines.push(fenceReviewText(comment.file_path ? "review comment" : "pull request comment", comment, where, comment.content, 400));
       if (comment.url) lines.push(comment.url);
     }
   }

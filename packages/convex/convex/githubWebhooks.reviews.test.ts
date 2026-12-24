@@ -128,6 +128,20 @@ describe("pull_request_review", () => {
     expect(ctx.db._tables.agent_tasks[0].prompt).toContain('source="GitHub review (changes_requested) by @samvit (author_association COLLABORATOR)"');
   });
 
+  test("a review from someone with no role, or through the session's own account, is stored and wakes nobody", async () => {
+    const none = context({ ...reviewPayload("changes_requested", "needs a test"), review: { ...reviewPayload("changes_requested", "needs a test").review, author_association: "NONE" } }, "submitted", "pull_request_review");
+    await (processReviewEvent as any)._handler(none, { event_id: "event_1" });
+    expect(none.db._tables.reviews).toHaveLength(1);
+    expect(none.db._tables.agent_tasks[0].prompt).toBe("old");
+
+    const own = context(reviewPayload("changes_requested", "needs a test"), "submitted", "pull_request_review", {
+      users: [{ _id: "user_1", github_username: "SamVit" }],
+    });
+    await (processReviewEvent as any)._handler(own, { event_id: "event_1" });
+    expect(own.db._tables.reviews).toHaveLength(1);
+    expect(own.db._tables.agent_tasks[0].prompt).toBe("old");
+  });
+
   test("an approval fires its own trigger and folds to approved", async () => {
     const ctx = context(reviewPayload("approved"), "submitted", "pull_request_review");
     await (processReviewEvent as any)._handler(ctx, { event_id: "event_1" });
@@ -182,7 +196,7 @@ const commentPayload = (over: Record<string, any> = {}) => ({
     created_at: "2026-09-03T10:00:00Z",
     updated_at: "2026-09-03T10:00:00Z",
     user: { login: "samvit", avatar_url: "https://a/s" },
-    author_association: "NONE",
+    author_association: "MEMBER",
     ...over,
   },
 });
@@ -204,7 +218,7 @@ describe("pull_request_review_comment", () => {
       author_kind: "github",
       author_github_username: "samvit",
       author_avatar_url: "https://a/s",
-      author_association: "NONE",
+      author_association: "MEMBER",
       conversation_id: CONV,
       codecast_origin: false,
     });
@@ -215,7 +229,25 @@ describe("pull_request_review_comment", () => {
     expect(event.comment_id).toBe(comment._id);
 
     expect(ctx.db._tables.agent_tasks[0].prompt).toContain("samvit on src/foo.ts:42");
-    expect(ctx.db._tables.agent_tasks[0].prompt).toContain('source="GitHub review comment by @samvit (author_association NONE) on src/foo.ts:42"');
+    expect(ctx.db._tables.agent_tasks[0].prompt).toContain('source="GitHub review comment by @samvit (author_association MEMBER) on src/foo.ts:42"');
+  });
+
+  test("a comment from someone with no role on the repository is stored and wakes nobody", async () => {
+    for (const association of ["NONE", "CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", undefined]) {
+      const ctx = context(commentPayload({ author_association: association }), "created", "pull_request_review_comment");
+      await (processReviewCommentEvent as any)._handler(ctx, { event_id: "event_1" });
+      expect(ctx.db._tables.review_comments).toHaveLength(1);
+      expect(ctx.db._tables.agent_tasks[0].prompt).toBe("old");
+    }
+  });
+
+  test("a line comment written through the session's own GitHub account never wakes it, on someone else's pull request", async () => {
+    const ctx = context(commentPayload({ user: { login: "Samvit" } }), "created", "pull_request_review_comment", {
+      users: [{ _id: "user_1", github_username: "samvit" }],
+    });
+    await (processReviewCommentEvent as any)._handler(ctx, { event_id: "event_1" });
+    expect(ctx.db._tables.review_comments).toHaveLength(1);
+    expect(ctx.db._tables.agent_tasks[0].prompt).toBe("old");
   });
 
   test("the echo of a note codecast submitted in a review is adopted, not stored twice", async () => {

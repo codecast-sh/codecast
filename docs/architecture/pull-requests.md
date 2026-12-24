@@ -38,6 +38,18 @@ Two rules keep the inbound side honest:
   review may echo back before its id is recorded; the same words on the same
   line of the same pull request from an unmirrored codecast row is that note, and
   the row is adopted rather than inserted twice.
+- Who may wake the shepherd is one rule, `lib/prWakeAuthor.ts`, used by
+  conversation comments (`issue_comment`, wake reason `issue_comment_created`),
+  line comments and reviews. A person, not a bot, whose `author_association` is
+  OWNER, MEMBER or COLLABORATOR and who is not the pull request's author. An
+  absent association is no role. Everyone's comments are stored and reach the
+  briefing, fenced with their association; only the rule decides the wake. The
+  session's own words never wake it, also on someone else's pull request: the
+  author is the GitHub account of the person who owns the shepherd conversation
+  (`users.github_username`, then `users.github_id`), the text carries
+  `codecast_comment_id:`, or an unmirrored codecast row holds the same words.
+  Logins compare without case. A session that posts under a different account
+  than its owner's linked one is not recognised.
 - A dismissed review stays in the history as `dismissed` and counts for nothing
   in the review decision. The decision is the newest verdict of each reviewer;
   one request for changes outranks any number of approvals.
