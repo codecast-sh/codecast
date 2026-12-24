@@ -253,7 +253,8 @@ export function normalizeGithubIssue(
     assignee_login: assignee?.login,
     assignee_label: assignee?.login,
     labels: labelNames(issue?.labels),
-    remote_updated_at: ts(issue?.updated_at, now),
+    // GitHub leaves `updated_at` as it was when an issue is deleted, and nothing follows a deletion.
+    remote_updated_at: opts.deleted ? now : ts(issue?.updated_at, now),
     remote_created_at: issue?.created_at ? ts(issue.created_at, now) : undefined,
     actor: opts.actor,
     deleted: opts.deleted || undefined,
@@ -363,6 +364,17 @@ export function diffAgainstTask(
 
   return out;
 }
+
+/**
+ * What a GitHub event says of the issue is older than what the task holds: it came late, or beside the event that
+ * followed it.
+ */
+export const overtakenIssue = (task: { external?: { remote_updated_at?: number } } | null, issue: NormalizedIssue): boolean =>
+  issue.provider === "github" && issue.remote_updated_at < (task?.external?.remote_updated_at ?? 0);
+
+/** GitHub says the same as the task holds, but later: worth keeping, or `overtakenIssue` would let an event between the two through. */
+export const provenNewer = (task: { external?: { remote_updated_at?: number } }, issue: NormalizedIssue): boolean =>
+  issue.provider === "github" && issue.remote_updated_at > (task.external?.remote_updated_at ?? 0);
 
 /**
  * The feed kind (S8) a change deserves when no webhook action named one: a

@@ -835,12 +835,18 @@ export const processReviewEvent = internalMutation({
       .query("reviews")
       .withIndex("by_github_review_id", (q) => q.eq("github_review_id", review.id))
       .first();
-    const changed = !existing || existing.state !== state || (existing.body ?? "") !== (review.body ?? "");
+    // A dismissal is final: any other state is this review's older news.
+    if (existing?.state === "dismissed" && state !== "dismissed") return { success: true, reason: "Dismissed since" };
+    // `submitted` carries the first text, so a stored one is the same or an edit, one that emptied it included.
+    const body: string | undefined = event.action === "submitted" && existing?.body !== undefined
+      ? existing.body
+      : review.body ?? (event.action === "edited" ? "" : undefined);
+    const changed = !existing || existing.state !== state || (existing.body ?? "") !== (body ?? "");
 
     if (existing) {
       await ctx.db.patch(existing._id, {
         state,
-        body: review.body ?? undefined,
+        body,
         submitted_at: submittedAt,
         commit_sha: review.commit_id,
         html_url: review.html_url,
@@ -855,7 +861,7 @@ export const processReviewEvent = internalMutation({
         commit_sha: review.commit_id,
         html_url: review.html_url,
         state,
-        body: review.body ?? undefined,
+        body,
         submitted_at: submittedAt,
       });
     }
@@ -878,7 +884,7 @@ export const processReviewEvent = internalMutation({
       actor_login: author,
       actor_avatar_url: review.user?.avatar_url,
       title: `Review: ${stateWords} by ${author} on PR #${updated.number}`,
-      summary: review.body ? String(review.body).slice(0, 400) : undefined,
+      summary: body ? body.slice(0, 400) : undefined,
       url: review.html_url ?? prUrl(updated.repository, updated.number),
       sha: review.commit_id,
       branch: updated.head_ref,
@@ -894,7 +900,7 @@ export const processReviewEvent = internalMutation({
     if (state === "approved") await fireTrigger(ctx, "pr_approved", updated);
     if (state === "changes_requested") await fireTrigger(ctx, "pr_changes_requested", updated);
 
-    const worthWaking = state === "changes_requested" || ((state === "commented" || state === "approved") && !!review.body?.trim());
+    const worthWaking = state === "changes_requested" || ((state === "commented" || state === "approved") && !!body?.trim());
     if (worthWaking && changed && isHumanReviewer(review.user, pr) && event.action !== "dismissed") {
       const reason = state === "changes_requested" ? "changes_requested" : "review_submitted";
       const detail = `${author} ${stateWords}`;
@@ -1051,8 +1057,8 @@ export const processReviewCommentEvent = internalMutation({
     const payload = JSON.parse(event.payload) as any;
     let handled = false;
     if (event.action === "created") handled = await ingestReviewComment(ctx, payload);
-    else if (event.action === "edited") handled = await handleReviewCommentEdited(ctx, payload);
-    else if (event.action === "deleted") handled = await handleReviewCommentDeleted(ctx, payload);
+    else if (event.action === "edited") handled = await handleCommentEdited(ctx, payload);
+    else if (event.action === "deleted") handled = await handleCommentDeleted(ctx, payload);
 
     await ctx.db.patch(args.event_id, { processed: true });
     return { success: true, handled };
@@ -2103,11 +2109,11 @@ export const postPRCommentIfNeeded = internalMutation({
 
 const COMMENT_HANDLERS: Record<string, (ctx: any, payload: any) => Promise<boolean>> = {
   "pull_request_review_comment.created": ingestReviewComment,
-  "pull_request_review_comment.edited": handleReviewCommentEdited,
-  "pull_request_review_comment.deleted": handleReviewCommentDeleted,
+  "pull_request_review_comment.edited": handleCommentEdited,
+  "pull_request_review_comment.deleted": handleCommentDeleted,
   "issue_comment.created": handleIssueCommentCreated,
-  "issue_comment.edited": handleIssueCommentEdited,
-  "issue_comment.deleted": handleIssueCommentDeleted,
+  "issue_comment.edited": handleCommentEdited,
+  "issue_comment.deleted": handleCommentDeleted,
 };
 
 /**
@@ -2168,7 +2174,7 @@ export const processCommentWebhooks = internalMutation({
   },
 });
 
-async function handleReviewCommentEdited(ctx: any, payload: any): Promise<boolean> {
+async function handleCommentEdited(ctx: any, payload: any): Promise<boolean> {
   const comment = payload.comment;
 
   const existing = await ctx.db
@@ -2176,19 +2182,22 @@ async function handleReviewCommentEdited(ctx: any, payload: any): Promise<boolea
     .withIndex("by_github_comment_id", (q: any) => q.eq("github_comment_id", comment.id))
     .first();
 
-  if (!existing) {
+  const editedAt = new Date(comment.updated_at).getTime();
+  // Compared with GitHub's own last edit: `updated_at` moves here too, when a thread is resolved.
+  if (!existing || editedAt < (existing.github_edited_at ?? 0)) {
     return false;
   }
 
   await ctx.db.patch(existing._id, {
     content: comment.body,
-    updated_at: new Date(comment.updated_at).getTime(),
+    updated_at: editedAt,
+    github_edited_at: editedAt,
   });
 
   return true;
 }
 
-async function handleReviewCommentDeleted(ctx: any, payload: any): Promise<boolean> {
+async function handleCommentDeleted(ctx: any, payload: any): Promise<boolean> {
   const comment = payload.comment;
 
   const existing = await ctx.db
@@ -2246,43 +2255,6 @@ async function handleIssueCommentCreated(ctx: any, payload: any): Promise<boolea
     author_association: comment.author_association ?? undefined,
     codecast_origin: false,
   });
-
-  return true;
-}
-
-async function handleIssueCommentEdited(ctx: any, payload: any): Promise<boolean> {
-  const comment = payload.comment;
-
-  const existing = await ctx.db
-    .query("review_comments")
-    .withIndex("by_github_comment_id", (q: any) => q.eq("github_comment_id", comment.id))
-    .first();
-
-  if (!existing) {
-    return false;
-  }
-
-  await ctx.db.patch(existing._id, {
-    content: comment.body,
-    updated_at: new Date(comment.updated_at).getTime(),
-  });
-
-  return true;
-}
-
-async function handleIssueCommentDeleted(ctx: any, payload: any): Promise<boolean> {
-  const comment = payload.comment;
-
-  const existing = await ctx.db
-    .query("review_comments")
-    .withIndex("by_github_comment_id", (q: any) => q.eq("github_comment_id", comment.id))
-    .first();
-
-  if (!existing) {
-    return false;
-  }
-
-  await ctx.db.delete(existing._id);
 
   return true;
 }

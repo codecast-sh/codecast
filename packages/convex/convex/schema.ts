@@ -3918,6 +3918,8 @@ export default defineSchema({
     created_at: v.number(),
     updated_at: v.optional(v.number()),
     github_comment_id: v.optional(v.number()),
+    // GitHub's time of the last edit taken from it: an older edit that comes late does not replace the text.
+    github_edited_at: v.optional(v.number()),
     // The FIRST comment of the thread this one replies to (GitHub's
     // comment.in_reply_to_id). A review thread is a conversation, and whether it
     // is still outstanding depends on who spoke last in it, not on the comment
