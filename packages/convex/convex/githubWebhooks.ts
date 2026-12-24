@@ -26,6 +26,7 @@ import { internalMutation, internalAction, internalQuery } from "./functions";
 import { internal, api } from "./_generated/api";
 import { enqueueFromWebhook } from "./ciLeases";
 import { Doc, Id } from "./_generated/dataModel";
+import type { ActionCtx } from "./_generated/server";
 import { recordPRMergedActivity, resolveActorUserIdForTeam } from "./pull_requests";
 import { authorFieldsToWrite, authorFromPayloadUser } from "./lib/pullRequestAuthorFields";
 import { recordExternalEvent } from "./externalEvents";
@@ -163,7 +164,8 @@ function actorFrom(payload: any): { actor_login?: string; actor_avatar_url?: str
 
 import { resolveTeamForRepository } from "./lib/repoTeam";
 import { syncPRCommits } from "./lib/prCommitsSync";
-import { installationTokenForPR } from "./lib/prAppAccess";
+import { installationTokenForNewPR, installationTokenForPR } from "./lib/prAppAccess";
+import { ingestPull } from "./lib/pullIngest";
 import { makePermanent } from "./lib/accessKeys";
 export { resolveTeamForRepository };
 
@@ -373,9 +375,41 @@ export const storeWebhookEvent = internalMutation({
 
 // ── Pull requests ──
 
+/** The team an unknown pull request goes to; null when it is stored already or its repository has no team. */
+export const teamForUnknownPR = internalQuery({
+  args: { repository: v.string(), github_pr_id: v.number() },
+  handler: async (ctx, args): Promise<Id<"teams"> | null> => {
+    const known = await ctx.db
+      .query("pull_requests")
+      .withIndex("by_github_pr_id", (q) => q.eq("github_pr_id", args.github_pr_id))
+      .first();
+    return known ? null : await resolveTeamForRepository(ctx, args.repository);
+  },
+});
+
+/** An `opened` processed longer than this after GitHub sent it may describe a pull request that has moved on. */
+const LATE_OPENED_MS = 60_000;
+const LATE_OPENED_ATTEMPTS = 5;
+
+/**
+ * An `opened` can arrive after the pull request was merged or closed: sent again by hand, or held back while the
+ * backend was full. That close found no row to write to, so nothing here knows of it. Store the pull request as
+ * GitHub has it now; matchPRToConversation then links it and leaves its newer facts alone.
+ */
+async function storeLateOpened(ctx: ActionCtx, repository: string, pr: any): Promise<void> {
+  if (Date.now() - Date.parse(pr.updated_at) < LATE_OPENED_MS) return;
+  const teamId: Id<"teams"> | null = await ctx.runQuery(internal.githubWebhooks.teamForUnknownPR, { repository, github_pr_id: pr.id });
+  if (!teamId) return;
+  const token = await installationTokenForNewPR(ctx, repository, teamId);
+  if (!token) return;
+  const pull = await ctx.runAction(internal.githubApi.getPull, { repository, number: pr.number, github_access_token: token });
+  if (pull) await ingestPull(ctx, { teamId, repository, pull, token, withFiles: false });
+}
+
 export const processPROpenedEvent = internalAction({
   args: {
     event_id: v.id("github_webhook_events"),
+    attempt: v.optional(v.number()),
   },
   handler: async (ctx, args): Promise<{ success: boolean; reason?: string; comment_posted?: boolean; files_synced?: boolean }> => {
     const event = await ctx.runQuery(internal.githubWebhooks.getWebhookEvent, {
@@ -393,6 +427,18 @@ export const processPROpenedEvent = internalAction({
     const repositoryFullName: string = normalizeRepository(repository.full_name);
     const prNumber: number = pr.number;
     const headRef: string = pr.head.ref;
+
+    try {
+      await storeLateOpened(ctx, repositoryFullName, pr);
+    } catch (error) {
+      // Taking the delivery's word could leave a merged pull request open for good, so ask again rather than guess.
+      const attempt = (args.attempt ?? 0) + 1;
+      console.error(`[githubWebhooks] opened ${repositoryFullName}#${prNumber} is late and GitHub did not say how it stands (try ${attempt}):`, error);
+      if (attempt < LATE_OPENED_ATTEMPTS) {
+        await ctx.scheduler.runAfter(attempt * 60_000, internal.githubWebhooks.processPROpenedEvent, { event_id: args.event_id, attempt });
+      }
+      return { success: false, reason: "GitHub did not answer" };
+    }
 
     const result = await ctx.runMutation(internal.githubWebhooks.matchPRToConversation, {
       event_id: args.event_id,
@@ -1903,7 +1949,7 @@ export const matchPRToConversation = internalMutation({
     const authorId = await resolveActorUserIdForTeam(ctx, teamId, args.author_username, args.author_github_id);
     const conversations = await linkableSessionsOnBranch(ctx, args.head_ref, { userId: authorId, teamId }, 50);
 
-    // GitHub redelivers, and a reopened pull request arrives as `opened` again.
+    // GitHub redelivers, and an `opened` can arrive after what followed it.
     const existing = await ctx.db
       .query("pull_requests")
       .withIndex("by_github_pr_id", (q) => q.eq("github_pr_id", args.github_pr_id))
@@ -1941,11 +1987,13 @@ export const matchPRToConversation = internalMutation({
       updated_at: args.updated_at,
     };
 
+    // A row written since this `opened` was sent knows better: it may be merged, or on a later head.
+    const newer = !!existing && (existing.state !== "open" || existing.updated_at > args.updated_at);
     let prId: Id<"pull_requests">;
     if (existing) {
       prId = existing._id;
       await ctx.db.patch(prId, {
-        ...fields,
+        ...(newer ? { linked_session_ids: linkedIds, task_ids: existing.task_ids ?? fields.task_ids } : fields),
         ...author,
         shepherd_conversation_id: existing.shepherd_conversation_id ?? shepherd?._id,
         shepherd_enabled: existing.shepherd_enabled ?? false,
@@ -1963,8 +2011,9 @@ export const matchPRToConversation = internalMutation({
       });
     }
 
-    const result = await patchPullRequest(ctx, prId, { base_sha: args.base_sha });
+    const result = await patchPullRequest(ctx, prId, newer ? {} : { base_sha: args.base_sha });
     const pr = result!.pr;
+    const open = pr.state === "open";
 
     if (pr.shepherd_conversation_id && pr.shepherd_enabled) {
       await ensureShepherdTask(ctx, pr);
@@ -1988,11 +2037,11 @@ export const matchPRToConversation = internalMutation({
       task_ids: links.task_ids,
       plan_ids: links.plan_ids,
       project_ids: links.project_ids,
-      meta: { pr_state: "open", head_ref: args.head_ref, base_ref: args.base_ref },
+      meta: { pr_state: pr.state, head_ref: args.head_ref, base_ref: args.base_ref },
       dedupe_key: `pr_opened:${prId}`,
     });
 
-    await fireTrigger(ctx, "pr_opened", pr);
+    if (open) await fireTrigger(ctx, "pr_opened", pr);
     await ctx.scheduler.runAfter(MERGE_STATE_DELAY_MS, internal.prShepherd.refreshMergeState, {
       pr_id: prId,
       attempt: 0,
@@ -2001,7 +2050,8 @@ export const matchPRToConversation = internalMutation({
     await ctx.db.patch(args.event_id, { processed: true });
 
     return {
-      matched_conversation_id: shepherd?._id ?? null,
+      // Names the session to comment about, and a pull request that has ended gets no comment.
+      matched_conversation_id: open ? shepherd?._id ?? null : null,
       pr_id: prId,
       team_id: teamId,
     };

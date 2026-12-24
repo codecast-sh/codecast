@@ -25,9 +25,10 @@ const JUDGE_MS = 6 * 60_000;
 const AT_ONCE = 10;
 
 // The kinds that can arrive late without undoing something newer, when `verdict`
-// agrees. The rest are only counted: a late push, open, edit, review or check
-// overwrites what followed it.
-const SAFE_LATE = new Set(["pull_request.closed", "pull_request_review_comment.created"]);
+// agrees. The rest are only counted: a late push, edit, review or check
+// overwrites what followed it. A late `opened` is stored as GitHub has the pull
+// request now (storeLateOpened in githubWebhooks.ts).
+const SAFE_LATE = new Set(["pull_request.opened", "pull_request.closed", "pull_request_review_comment.created"]);
 
 type Listed = { id: string; guid: string; delivered_at: string; status: string; status_code: number; event: string; action: string | null };
 const kindOf = (d: Listed) => (d.action ? `${d.event}.${d.action}` : d.event);
@@ -57,16 +58,18 @@ type Verdict = { verdict: string; reach: Reach };
  * session may not be finished enough to close. A line in the team's feed is not counted.
  */
 export const verdict = internalQuery({
-  args: { repository: v.string(), number: v.number(), comment_id: v.optional(v.number()), merged_at: v.optional(v.number()) },
+  args: { repository: v.string(), number: v.number(), opened: v.optional(v.boolean()), comment_id: v.optional(v.number()), merged_at: v.optional(v.number()) },
   handler: async (ctx, args): Promise<Verdict> => {
     const skip = (why: string): Verdict => ({ verdict: why, reach: {} });
     const pr = await prByNumber(ctx, args.repository, args.number);
-    if (!pr) return skip("its pull request is not stored");
+    if (args.opened && pr) return skip("already recorded");
+    if (!args.opened && !pr) return skip("its pull request is not stored");
     const armed = async (eventType: string, action?: string): Promise<string[]> => {
       const rows: Doc<"agent_tasks">[] = await armedTriggers(ctx, "scheduled", eventType).collect();
-      return rows.filter(({ event_filter: f }) => f && (!f.action || f.action === action) && (f.pr_number == null || f.pr_number === pr.number)
-        && (!f.repository || normalizeRepository(f.repository) === normalizeRepository(pr.repository))).map((t) => String(t._id));
+      return rows.filter(({ event_filter: f }) => f && (!f.action || f.action === action) && (f.pr_number == null || f.pr_number === args.number)
+        && (!f.repository || normalizeRepository(f.repository) === normalizeRepository(args.repository))).map((t) => String(t._id));
     };
+    if (!pr) return { verdict: "send", reach: { triggers_fired: [...(await armed("pull_request", "opened")), ...(await armed("pr_opened"))] } };
     if (args.comment_id != null) {
       const stored = await ctx.db.query("review_comments").withIndex("by_github_comment_id", (q) => q.eq("github_comment_id", args.comment_id)).first();
       if (stored) return skip("already recorded");
@@ -184,6 +187,7 @@ export const run = internalAction({
           about: `${repository}#${pull.number}`,
           ...(await ctx.runQuery(internal.githubMissedDeliveries.verdict, {
             repository, number: pull.number,
+            ...(kindOf(d) === "pull_request.opened" ? { opened: true } : {}),
             ...(payload.comment ? { comment_id: payload.comment.id } : {}),
             ...(pull.merged_at ? { merged_at: Date.parse(pull.merged_at) } : {}),
           })),
