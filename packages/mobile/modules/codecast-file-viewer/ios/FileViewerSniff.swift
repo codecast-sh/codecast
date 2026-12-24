@@ -18,6 +18,10 @@ enum FileViewerSniff {
     private static let zipEnd: [UInt8] = [0x50, 0x4b, 0x05, 0x06]
     // The end-of-central-directory record sits within 22 bytes plus a comment of up to 65535.
     private static let zipTail: Int64 = 65_557
+    // Enough to see past a long run of blank lines or a byte order mark to what the file really starts with.
+    static let headBytes = 65_536
+    // How much of the text, once trimmed, is searched for markers.
+    private static let lead = 1024
 
     /// nil when the file looks like what its extension says, else why it is not worth showing.
     static func problem(file: URL) -> FileViewerFailure? {
@@ -29,9 +33,9 @@ enum FileViewerSniff {
         guard ["pdf", "docx", "xlsx", "pptx", "doc", "xls", "ppt", "rtf"].contains(ext) else { return nil }
         guard let handle = try? FileHandle(forReadingFrom: file) else { return .error }
         defer { try? handle.close() }
-        let head = (try? handle.read(upToCount: 1024)) ?? Data()
+        let head = (try? handle.read(upToCount: headBytes)) ?? Data()
         if ext == "pdf" {
-            return head.range(of: Data("%PDF-".utf8)) != nil ? nil : .damaged
+            return head.prefix(1024).range(of: Data("%PDF-".utf8)) != nil ? nil : .damaged
         }
         if ["doc", "xls", "ppt", "rtf"].contains(ext) { return looksLikeMarkup(head) ? .unsupported : nil }
         // A password-protected package is not a zip: it is a compound file holding the encrypted package.
@@ -53,6 +57,7 @@ enum FileViewerSniff {
         let trimmed = text.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{feff}\u{fffd}")))
         // A real rich text file may carry html inside its own groups (an e-mail saved as rtf).
         if trimmed.hasPrefix("{\\rtf") { return false }
-        return trimmed.hasPrefix("<") || markers.contains { text.contains($0) }
+        let start = String(trimmed.prefix(lead))
+        return start.hasPrefix("<") || markers.contains { start.contains($0) }
     }
 }
