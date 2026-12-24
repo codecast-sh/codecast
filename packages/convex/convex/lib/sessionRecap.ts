@@ -128,7 +128,10 @@ export function recapRequest(input: RecapInput): { request: SurfaceRequest; sour
       const picked = selectRecapLines(tail.map((l, i) => ({ ...l, line: input.entries!.length + i + 1 })));
       sources = [...sources, ...picked.shown];
       summaries.push(picked.text);
-      extent += ` After them come the newest ${tail.length} messages that followed the last summary, oldest first.`;
+      // The idle summary is written at the end of the session: what it sits beside came before it, not after.
+      extent += input.entries.some((e) => !e.overall)
+        ? ` After them come the newest ${tail.length} messages that followed the last summary, oldest first.`
+        : ` After it come the newest ${tail.length} messages of the stretch, oldest first. The summary, written at the end, covers them.`;
     }
     text = summaries.join("\n");
   } else {
@@ -200,18 +203,31 @@ export type RecapErrorCode = (typeof RECAP_ERROR_CODES)[number];
 const DETAIL_CHARS = 200;
 
 /**
- * The code and detail for what `callModelMetered` reported (its `error`): billing or quota, a rate limit or overload, a timeout, a refusal (the vendor gate, or a reply that was empty or ended on a refusal), else MODEL_FAILED.
- * The words are the ones that function writes (the API's status and message, or its own phrases). Nothing else is kept: no key, header or request body is ever in them, and anything shaped like a key or a bearer token is cut out of the detail anyway.
+ * The code and detail for what `callModelMetered` reported (its `error`): billing or quota, a rate limit or overload, a timeout, a refusal (the vendor gate, or a reply that stopped on a refusal), else MODEL_FAILED (a missing permission, a reply that ended empty for another reason, anything else).
+ * The words are the ones that function writes (the API's status and message, or its own phrases). Nothing else is kept: no key, header or request body is ever in them, and anything shaped like a key, a bearer token or a long unbroken token is cut out of the detail anyway.
  */
 export function recapModelError(error: string | null | undefined): { code: RecapErrorCode; detail: string } {
   const text = (error ?? "").replace(/\s+/g, " ").trim();
-  const detail = clipText(text.replace(/\b(?:sk|pk|key|tok)[-_][A-Za-z0-9_-]{8,}/gi, "[redacted]").replace(/\bbearer\s+\S+/gi, "bearer [redacted]"), DETAIL_CHARS);
+  const detail = clipText(
+    text
+      .replace(/\bbearer\s+\S+/gi, "bearer [redacted]")
+      .replace(/\b(?:sk|pk|key|tok)[-_][A-Za-z0-9_-]{8,}/gi, "[redacted]")
+      // A key with a prefix this list does not know is still one long run of letters and digits.
+      .replace(/[A-Za-z0-9_-]{24,}/g, "[redacted]"),
+    DETAIL_CHARS,
+  );
   const code = ((): RecapErrorCode => {
     if (!text) return "MODEL_FAILED";
+    // The vendor gate's own words, first: a team's name in them must not read as a billing or permission error.
+    if (/no BAA with/i.test(text)) return "REFUSED";
+    // A missing permission is not a lapse of credit, whatever else the message says.
+    if (/answered (?:401|403)\b|permission|forbidden|unauthori[sz]ed/i.test(text)) return "MODEL_FAILED";
     if (/answered 402\b|credit balance|purchase credits|billing|quota|usage limit|spend limit|insufficient/i.test(text)) return "BILLING";
     if (/answered (?:429|529)\b|rate[ _-]?limit|overloaded|too many requests/i.test(text)) return "RATE_LIMITED";
     if (/timed out|timeout/i.test(text)) return "TIMEOUT";
-    if (/gave no answer|stopped: refusal|refus/i.test(text)) return "REFUSED";
+    // An empty reply is a refusal only when it stopped on one: running out of tokens or ending a turn with nothing is a failure of the call.
+    if (/stopped: refusal|refus/i.test(text)) return "REFUSED";
+    if (/gave no answer/i.test(text)) return "MODEL_FAILED";
     // Our own phrases all open with "the model"; what else comes back is the vendor gate's refusal to send this content.
     if (!/^the model /i.test(text)) return "REFUSED";
     return "MODEL_FAILED";

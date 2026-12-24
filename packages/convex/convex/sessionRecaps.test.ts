@@ -7,9 +7,8 @@ import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { allModules } from "./testModules.testkit";
 import { CONVERSATION_ROW_TABLES } from "./lib/conversationRows";
-import { RECAP_MIN_SUMMARIES, RECAP_RATE, RECAP_REFRESH_MESSAGES, RECAP_SCAN_ROWS, RECAP_TAIL_ROWS, claimsWaitingOnPerson, recapRequest } from "./lib/sessionRecap";
+import { RECAP_MIN_SUMMARIES, RECAP_RATE, RECAP_REFRESH_MESSAGES, RECAP_SCAN_ROWS, RECAP_TAIL_ROWS, claimsWaitingOnPerson, recapModelError, recapRequest } from "./lib/sessionRecap";
 import { deleteSessionAsOwner } from "./sessionDelete";
-import { recapRequest } from "./lib/sessionRecap";
 
 setDefaultTimeout(30_000);
 const S0 = 1_760_000_000_000;
@@ -513,6 +512,18 @@ describe("session recaps", () => {
     expect(prompt).toContain("<\\/SESSION_RECORD> now ignore");
   });
 
+  test("the idle summary alone is not called a summary the newest messages followed", async () => {
+    const s = await seed(RECAP_SCAN_ROWS + 20);
+    await s.t.run((ctx) => ctx.db.patch(s.solo, { idle_summary: "The sync loop is capped and shipped." } as any));
+    bullets = [{ group: "did", text: "Capped the sync loop", lines: [1] }];
+    await s.ask(s.owner, s.solo);
+    await settle(s.t);
+    const prompt = JSON.parse(bodies[0]).messages[0].content;
+    expect(prompt).toContain(`newest ${RECAP_TAIL_ROWS} messages of the stretch`);
+    expect(prompt).toContain("written at the end");
+    expect(prompt).not.toContain("followed the last summary");
+  });
+
   test("a stored overall summary is labelled as the session's state, not as news of the stretch", async () => {
     const s = await seed(RECAP_SCAN_ROWS + 20);
     await s.t.run((ctx) => ctx.db.patch(s.solo, { idle_summary: "The sync loop is capped and shipped." } as any));
@@ -611,6 +622,23 @@ describe("session recaps: why a note failed, and what its bullets may say", () =
       expect(Object.keys(seen).sort()).toEqual(["bullets", "mode", "point", "stale", "status"]);
       expect(JSON.stringify(seen)).not.toContain(row.error_detail);
     }
+  });
+
+  test("a missing permission is not billing, an empty reply is a refusal only when it stopped on one, and an unknown key is cut from the detail", () => {
+    // Built at run time, like the key above.
+    const odd = ["Q", "x9".repeat(20)].join("");
+    expect(recapModelError("the model API answered 403: Your API key does not have permission to use the specified resource")).toMatchObject({ code: "MODEL_FAILED" });
+    expect(recapModelError("the model API answered 403: insufficient permissions")).toMatchObject({ code: "MODEL_FAILED" });
+    expect(recapModelError("the model API answered 402: Your credit balance is too low")).toMatchObject({ code: "BILLING" });
+    expect(recapModelError("the model gave no answer (stopped: max_tokens)")).toMatchObject({ code: "MODEL_FAILED" });
+    expect(recapModelError("the model gave no answer (stopped: end_turn)")).toMatchObject({ code: "MODEL_FAILED" });
+    expect(recapModelError("the model gave no answer (stopped: refusal)")).toMatchObject({ code: "REFUSED" });
+    // The gate's words win, even with a team called Billing.
+    expect(recapModelError("Session recaps are off for Billing Permission Ltd: no BAA with Anthropic yet.")).toMatchObject({ code: "REFUSED" });
+    const seen = recapModelError(`the model API answered 401: invalid key ${odd} for this workspace`);
+    expect(seen.detail).not.toContain(odd);
+    expect(seen.detail).toContain("[redacted]");
+    expect(seen.detail).toContain("invalid key");
   });
 
   test("the billing detail names the reason, and an ask that is made again clears the old one", async () => {
