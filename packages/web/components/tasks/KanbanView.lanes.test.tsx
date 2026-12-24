@@ -26,7 +26,7 @@ const statuses = orderedStatuses(DEFAULT_TASK_STATUSES);
 const laneOf = (t: any) => t.external?.provider ?? "codecast";
 const lanes = [{ key: "codecast", label: "codecast" }, { key: "github", label: "GitHub", canAdd: false }];
 
-function board(onStatusChange: (t: any, s: string) => void, withLanes: boolean) {
+function board(onStatusChange: (t: any, s: string) => void, withLanes: boolean, more: Record<string, unknown> = {}) {
   return (
     <MemoryRouter>
       <KanbanView
@@ -42,6 +42,7 @@ function board(onStatusChange: (t: any, s: string) => void, withLanes: boolean) 
         onStatusChange={onStatusChange}
         onReorder={() => {}}
         {...(withLanes ? { lanes, laneOf } : {})}
+        {...more}
       />
     </MemoryRouter>
   );
@@ -105,5 +106,32 @@ test("a board without lanes is the one board it was, and a drop moves the card",
     expect(moved).toHaveBeenCalledTimes(1);
   } finally {
     await page.unmount();
+  }
+}, 60_000);
+
+test("lanes share a column's page of cards, so a board with lanes mounts no more than the one board", async () => {
+  const many = Array.from({ length: 120 }, (_, i) => card(`m${i}`, `Many ${i}.`, i % 2 ? "github" : undefined));
+  const shown = (c: Element) => many.filter((t) => c.textContent?.includes(t.title)).length;
+  for (const withLanes of [false, true]) {
+    const page = await mountSurface(board(() => {}, withLanes, { grouped: { open: many } }));
+    try {
+      expect(shown(page.container)).toBe(50);
+      const more = [...page.container.querySelectorAll("button")].find((b) => b.textContent?.startsWith("Show "))!;
+      await act(async () => { more.click(); });
+      expect(shown(page.container)).toBe(withLanes ? 75 : 100);
+    } finally {
+      await page.unmount();
+    }
+  }
+}, 60_000);
+
+test("a board that would not show a new task offers no Add task", async () => {
+  for (const canAdd of [true, false]) {
+    const page = await mountSurface(board(() => {}, false, { canAdd }));
+    try {
+      expect(!!page.container.querySelector('button[aria-label="Add task"]')).toBe(canAdd);
+    } finally {
+      await page.unmount();
+    }
   }
 }, 60_000);

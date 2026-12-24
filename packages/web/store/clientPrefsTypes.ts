@@ -22,7 +22,7 @@ export type TaskViewPrefs = {
   source?: string;
   /** Tracker filter: a comma list of tracker ids ("codecast", "github", ...). */
   tracker?: string;
-  /** Narrows one picked tracker to a repository, team or project (lib/taskTracker trackerScopeOf). */
+  /** Narrows one picked tracker to a repository, team or project (lib/taskTracker trackerScopesOf). */
   tracker_scope?: string;
   /** Kanban column order (status ids), set by dragging column headers. */
   kanban_order?: string[];

@@ -2,36 +2,41 @@
 // so it imports nothing (no React, no store).
 //
 // Nothing here is a second copy of anything: a task already records its
-// tracker (`external.provider`; none = codecast's own task) and the container
-// it came from (`external.source_id`, else the repo, team or project it names).
-// The workspace's sources (issue_sync_sources) name those containers.
+// tracker (`external.provider`; none = codecast's own task) and the repo,
+// project and team it is in, by the provider's own ids. A workspace source
+// (issue_sync_sources) names one of those by the same id (`external_id`), so a
+// place keeps its key when its source is removed and connected again.
 
 /** The tracker of a task that has no `external`. */
 export const CODECAST_TRACKER = "codecast";
 
 type TrackerExternal = {
   provider: string;
-  source_id?: string;
   repo?: string;
   team_key?: string;
+  team_id?: string;
   project_id?: string;
 };
 
 export type TrackerTask = { external?: TrackerExternal | null };
 
 /** A synced source, as far as the tracker rules read it. */
-export type TrackerSource = { _id: string; provider: string; kind?: string; name?: string };
+export type TrackerSource = { external_id: string; provider: string; kind?: string; name?: string };
 
 /** One container of a tracker a list can narrow to. */
 export type TrackerScope = { key: string; label: string };
 
 export const trackerOf = (t: TrackerTask): string => t.external?.provider || CODECAST_TRACKER;
 
-/** The container a task came from: "" for a task that does not say. */
-export function trackerScopeOf(t: TrackerTask): string {
+/** The places a task is in: its repo, or its project and team. A Linear issue
+ *  is in both, so it shows under either one when both are connected. */
+export function trackerScopesOf(t: TrackerTask): string[] {
   const e = t.external;
-  return e ? e.source_id || e.repo || e.team_key || e.project_id || "" : "";
+  return e ? [e.repo, e.project_id, e.team_id, e.team_key].filter((k): k is string => !!k) : [];
 }
+
+/** The place a task is listed under when no connected source names one, by what a person can read. */
+const ownPlace = (t: TrackerTask): string => t.external?.repo || t.external?.team_key || t.external?.project_id || "";
 
 /** A filter value is a comma list of tracker ids. */
 export const parseTrackerFilter = (v: string | undefined | null): string[] => (v ? v.split(",").filter(Boolean) : []);
@@ -45,7 +50,7 @@ export function tasksForTracker<T extends TrackerTask>(rows: T[], trackerFilter:
   const picked = parseTrackerFilter(trackerFilter);
   if (picked.length === 0) return rows;
   const narrow = picked.length === 1 ? scope : "";
-  return rows.filter((t) => picked.includes(trackerOf(t)) && (!narrow || trackerScopeOf(t) === narrow));
+  return rows.filter((t) => picked.includes(trackerOf(t)) && (!narrow || trackerScopesOf(t).includes(narrow)));
 }
 
 /** Rank by the shared provider order: codecast first, then the providers in
@@ -100,18 +105,25 @@ export function mixesTrackers(rows: TrackerTask[]): boolean {
 
 /** The containers of one tracker a list can narrow to, by what the rows and
  *  the workspace's sources record. A source that holds no row still lists
- *  (it is a place to look); a row whose source is gone lists under the name
- *  the row itself records. */
+ *  (it is a place to look); a row that no listed source covers (its source is
+ *  gone, or it was linked by hand) lists under the name the row itself records. */
 export function trackerScopes(rows: TrackerTask[], sources: TrackerSource[], tracker: string): TrackerScope[] {
   if (tracker === CODECAST_TRACKER) return [];
   const byKey = new Map<string, string>();
-  for (const s of sources) if (s.provider === tracker && s.name) byKey.set(s._id, s.name);
+  for (const s of sources) if (s.provider === tracker && s.name) byKey.set(s.external_id, s.name);
   for (const t of rows) {
-    if (trackerOf(t) !== tracker) continue;
-    const key = trackerScopeOf(t);
-    if (key && !byKey.has(key)) byKey.set(key, t.external?.repo || t.external?.team_key || t.external?.project_id || key);
+    if (trackerOf(t) !== tracker || trackerScopesOf(t).some((k) => byKey.has(k))) continue;
+    const key = ownPlace(t);
+    if (key) byKey.set(key, key);
   }
   return [...byKey].map(([key, label]) => ({ key, label })).sort((a, b) => a.label.localeCompare(b.label));
+}
+
+/** Rows per place, for the option counts. */
+export function trackerScopeCounts(rows: TrackerTask[], tracker: string): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const t of rows) if (trackerOf(t) === tracker) for (const k of new Set(trackerScopesOf(t))) out[k] = (out[k] ?? 0) + 1;
+  return out;
 }
 
 /** What a tracker's containers are called: a repository, a team, a project,

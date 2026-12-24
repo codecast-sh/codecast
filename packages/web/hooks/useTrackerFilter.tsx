@@ -6,7 +6,7 @@ import { TrackerIcon } from "../components/tasks/TrackerIcon";
 import { useIssueSyncSources } from "./useSyncIssueSyncSources";
 import { useT } from "./useI18n";
 import {
-  CODECAST_TRACKER, compareTrackers, mixesTrackers, parseTrackerFilter, trackerCounts, trackerOf, trackerScopeNoun, trackerScopeOf, trackerScopes, usedTrackers,
+  CODECAST_TRACKER, compareTrackers, mixesTrackers, parseTrackerFilter, trackerCounts, trackerOf, trackerScopeCounts, trackerScopeNoun, trackerScopes, usedTrackers,
   type TrackerTask,
 } from "../lib/taskTracker";
 import { TRACKER_ORDER, trackerName } from "../lib/trackerLook";
@@ -67,8 +67,7 @@ export function useTrackerFilter({ rows, counted, filtered, trackerFilter, scope
     });
     const places = single ? trackerScopes(rows, sources, single) : [];
     if (single && (places.length > 0 || scope)) {
-      const byPlace: Record<string, number> = {};
-      for (const row of counted) if (trackerOf(row) === single) byPlace[trackerScopeOf(row)] = (byPlace[trackerScopeOf(row)] ?? 0) + 1;
+      const byPlace = trackerScopeCounts(counted, single);
       const known = new Set(places.map((p) => p.key));
       out.push({
         key: "tracker_scope", label: t(trackerScopeNoun(sources, single)), icon: <Folder className="w-3 h-3" />, value: scope,
@@ -106,5 +105,8 @@ export function useTrackerFilter({ rows, counted, filtered, trackerFilter, scope
     }));
   }, [grouped, filtered]);
 
-  return { trackers, defs, rowIcons, lanes };
+  // Codecast's own rows are what a new task joins: with them filtered out it would vanish as it is made.
+  const canAdd = picked.length === 0 || picked.includes(CODECAST_TRACKER);
+
+  return { trackers, defs, rowIcons, lanes, canAdd };
 }

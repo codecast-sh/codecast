@@ -13,6 +13,8 @@ const COLUMN_DRAG_TYPE = "application/x-codecast-kanban-column";
 // A column mounts this many cards, then a "Show more" footer: every card holds
 // several store subscriptions, and Done or Backlog can hold thousands.
 const KANBAN_COLUMN_PAGE = 50;
+// With lanes a column is drawn once per lane, so its lanes share that page.
+const KANBAN_LANE_PAGE_MIN = 10;
 
 /** One swimlane of a board grouped by a read-only axis (the tracker): a row of
  *  the same columns holding only its own cards. */
@@ -34,6 +36,7 @@ export function KanbanView({
   lanes,
   laneOf,
   trackerIcon,
+  canAdd = true,
 }: {
   /** The workspace's status vocabulary — one column per status, board-ordered. */
   statuses: TeamTaskStatus[];
@@ -58,6 +61,8 @@ export function KanbanView({
   laneOf?: (task: TaskItem) => string;
   /** As on KanbanCard: the cards name their tracker (mixed) or not (one). */
   trackerIcon?: boolean;
+  /** Off when a new task would not show on this board. */
+  canAdd?: boolean;
 }) {
   const visibleStatuses = statuses.filter((s) => !hiddenStatuses.has(s.id));
   const hiddenWithTasks = statuses.filter((s) => hiddenStatuses.has(s.id));
@@ -65,7 +70,8 @@ export function KanbanView({
   const [draggingLane, setDraggingLane] = useState<string | null>(null);
   const [draggingCol, setDraggingCol] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState<string | null>(null);
-  // How many cards each column shows (KANBAN_COLUMN_PAGE until "Show more").
+  const page = lanes?.length ? Math.max(KANBAN_LANE_PAGE_MIN, Math.floor(KANBAN_COLUMN_PAGE / lanes.length)) : KANBAN_COLUMN_PAGE;
+  // How many cards each column shows (one page until "Show more").
   const [columnLimits, setColumnLimits] = useState<Record<string, number>>({});
 
   const onDragStart = useCallback((e: React.DragEvent, shortId: string, lane: string | null) => {
@@ -146,7 +152,7 @@ export function KanbanView({
     setDragOver(null);
   }, []);
 
-  const renderColumns = (lane: string | null, byStatus: Record<string, TaskItem[]>, canAdd: boolean) => (
+  const renderColumns = (lane: string | null, byStatus: Record<string, TaskItem[]>, addHere: boolean) => (
     <>
       {visibleStatuses.map((col) => {
           const status = col.id;
@@ -154,7 +160,7 @@ export function KanbanView({
           const Icon = cfg.icon;
           const cell = lane === null ? status : `${lane}\u0001${status}`;
           const tasks = byStatus[status] || [];
-          const limit = columnLimits[cell] ?? KANBAN_COLUMN_PAGE;
+          const limit = columnLimits[cell] ?? page;
           const shown = tasks.length > limit ? tasks.slice(0, limit) : tasks;
           return (
             <div
@@ -184,7 +190,7 @@ export function KanbanView({
                   >
                     <EyeOff className="w-3 h-3" />
                   </button>
-                  {canAdd && <button
+                  {addHere && <button
                     onClick={() => onAddTask(status)}
                     title="Add task"
                     aria-label="Add task"
@@ -211,10 +217,10 @@ export function KanbanView({
                 ))}
                 {tasks.length > shown.length && (
                   <button
-                    onClick={() => setColumnLimits((m) => ({ ...m, [cell]: limit + KANBAN_COLUMN_PAGE }))}
+                    onClick={() => setColumnLimits((m) => ({ ...m, [cell]: limit + page }))}
                     className="w-full py-2 text-meta text-sol-text-dim hover:text-sol-text rounded hover:bg-sol-bg-alt transition-colors"
                   >
-                    Show {Math.min(KANBAN_COLUMN_PAGE, tasks.length - shown.length)} more · {tasks.length - shown.length} hidden
+                    Show {Math.min(page, tasks.length - shown.length)} more · {tasks.length - shown.length} hidden
                   </button>
                 )}
                 {tasks.length === 0 && (
@@ -262,7 +268,7 @@ export function KanbanView({
         </div>
       ) : (
         <div className="flex-1 flex gap-3 overflow-x-auto px-4 py-4 pb-6">
-          {renderColumns(null, grouped, true)}
+          {renderColumns(null, grouped, canAdd)}
         </div>
       )}
 
