@@ -65,6 +65,7 @@ const INCIDENTAL_DELETES: Record<string, string> = {
   "lib/replayTallies.ts#applyVec": "replay tally rows",
   "lib/optOutMoments.ts#purgeReplayMoments": "the moment, judge runs and agent reviews the server made from a recording an opted-out person left (ingest.purgeRecordingMoments, scheduled by the ingest door); no client creates them by id",
   "lib/decisionInbox.ts#syncDecisionInbox": "decision_inbox fan-out rows, derived from who a decision waits on",
+  "lib/prWakeBatch.ts#wakeSession": "a watched_pull_requests row whose trigger is spent; the owner's machine wrote it, no client creates one",
   "lib/prSessions.ts#syncPullRequestSessions": "pull_request_sessions, derived from a PR's linked sessions",
   "lib/secretApprovals.ts#settleSecretApproval": "pending secret approval rows withdrawn with their decision",
   "lib/secretAccessAsks.ts#settleAccessAsk": "a secret access ask row, closed with the decision that answered it",

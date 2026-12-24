@@ -82,6 +82,7 @@ export const watchedShepherdFields = {
   shepherd_state: v.optional(v.string()),
   shepherd_state_at: v.optional(v.number()),
   shepherd_last_wake_at: v.optional(v.number()),
+  shepherd_unheard_at: v.optional(v.number()),
   shepherd_last_wake_reason: v.optional(v.string()),
   shepherd_wake_count: v.optional(v.number()),
   shepherd_pending_reasons: v.optional(v.array(v.string())),

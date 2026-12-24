@@ -33,7 +33,7 @@ import { recordExternalEvent } from "./externalEvents";
 import { recordCiRun, type CiRun } from "./ingest";
 import { JUDGING_TIMEOUT_MS, noteCiWorkflow, noteMainCiRun, notePayload } from "./mainRed";
 import { liftEndedPauses } from "./deployRollback";
-import { checkSuiteCi, deploymentStatusEventOf, recordCommitCi, recordGithubDeployStatus, noteWorkflowRunDeploy, stampMainOrder, statusEventOf, workflowRunCi } from "./deployTargetsCi";
+import { checkSuiteCi, deploymentStatusEventOf, recordCommitCi, recordGithubDeployStatus, noteWorkflowRunDeploy, mainPlaceOf, stampMainOrder, statusEventOf, workflowRunCi } from "./deployTargetsCi";
 import { markCommitDirty } from "./lib/changesDirty";
 import { claimDrain, releaseDrain, renewDrain } from "./lib/drainMarker";
 import { checkLabel } from "@codecast/shared/contracts";
@@ -72,8 +72,10 @@ import { mayWakeShepherd } from "./lib/prWakeAuthor";
 import { scheduleTakeover } from "./lib/watchedPrSchedule";
 import { wakeForNoise } from "./lib/prWakeWords";
 import { DIRECT_DELIVERY_GRACE_MS } from "./lib/prWakeRetry";
-import { storePageComment } from "./lib/prPageComments";
-import { autoMergeFrom, mapReviewState, prMetadataFrom } from "./githubPrPayload";
+import { newestRows } from "./lib/prWakeContext";
+import { githubIdOf, storePageComment } from "./lib/prPageComments";
+import { autoMergeFrom, mapReviewState, prMetadataFrom, pushTime } from "./githubPrPayload";
+import { landedBy, lateMadeAt } from "./lib/lateNews";
 
 export { autoMergeFrom, mapReviewState, prMetadataFrom };
 
@@ -549,6 +551,7 @@ export const processPRSynchronizeEvent = internalAction({
       ...authorFromPayloadUser(pr.user),
       actor_login: payload.sender?.login,
       actor_avatar_url: payload.sender?.avatar_url,
+      happened_at: Date.parse(pr.updated_at) || undefined,
     });
     await postApprovalFromAction(ctx, repositoryFullName, prNumber);
 
@@ -598,6 +601,7 @@ export const applyPRSynchronize = internalMutation({
     author_github_id: v.optional(v.string()),
     actor_login: v.optional(v.string()),
     actor_avatar_url: v.optional(v.string()),
+    happened_at: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
     const result = await patchPullRequest(ctx, args.pr_id, {
@@ -627,6 +631,7 @@ export const applyPRSynchronize = internalMutation({
       task_ids: pr.task_ids,
       meta: { head_ref: pr.head_ref, base_ref: pr.base_ref },
       dedupe_key: `pr_synchronize:${pr._id}:${args.head_sha ?? ""}`,
+      happened_at: args.happened_at,
     });
 
     await fireTrigger(ctx, "pr_synchronize", pr);
@@ -791,6 +796,7 @@ export const processPRMetaEvent = internalMutation({
       project_ids: links.project_ids,
       meta: { pr_state: pr.state, head_ref: pr.head_ref, base_ref: pr.base_ref },
       dedupe_key: `pr_meta:${pr._id}:${action}:${event.delivery_id}`,
+      happened_at: Date.parse(prPayload.updated_at) || undefined,
     });
     // An edit can drop a task it held; the tasks it added are read off the event above.
     await releaseHeld(ctx, [...(existing.task_ids ?? []), ...(pr.task_ids ?? [])]);
@@ -905,9 +911,9 @@ export const processReviewEvent = internalMutation({
     if (state === "changes_requested") await fireTrigger(ctx, "pr_changes_requested", updated);
 
     const worthWaking = state === "changes_requested" || ((state === "commented" || state === "approved") && !!body?.trim());
-    const heard = worthWaking && changed && event.action !== "dismissed" && await mayWakeShepherd(ctx, pr, review.user, review.author_association, submittedAt);
+    const heard = worthWaking && changed && event.action !== "dismissed" && await mayWakeShepherd(ctx, pr, review.user, review.author_association);
     if (!heard && changed && event.action !== "dismissed") {
-      await wakeForNoise(ctx, updated, { author: review.user, association: review.author_association, at: submittedAt, detail: `${author} ${stateWords}`, edited: !!existing, approval: state === "approved" && !worthWaking, review: review.id });
+      await wakeForNoise(ctx, updated, { author: review.user, association: review.author_association, detail: `${author} ${stateWords}`, edited: !!existing, approval: state === "approved" && !worthWaking, review: review.id });
     }
     if (heard) {
       const reason = state === "changes_requested" ? "changes_requested" : "review_submitted";
@@ -968,10 +974,7 @@ async function ingestReviewComment(ctx: any, payload: any): Promise<boolean> {
   // A note codecast just submitted in a review may echo back before its GitHub
   // id was recorded here. The same words on the same line of the same pull
   // request from a row GitHub has no id for is that note: adopt it.
-  const twin = (await ctx.db
-    .query("review_comments")
-    .withIndex("by_pull_request", (q: any) => q.eq("pull_request_id", pr._id))
-    .collect())
+  const twin = (await newestRows(ctx, "review_comments", pr._id)).rows
     .find((row: any) =>
       row.codecast_origin && !row.github_comment_id
       && row.file_path === comment.path && row.content === comment.body
@@ -1016,6 +1019,7 @@ async function ingestReviewComment(ctx: any, payload: any): Promise<boolean> {
     updated_at: new Date(comment.updated_at).getTime(),
     github_edited_at: new Date(comment.updated_at).getTime(),
     author_github_username: comment.user?.login,
+    author_github_id: githubIdOf(comment.user),
     author_association: comment.author_association ?? undefined,
     author_kind: "github" as const,
     author_avatar_url: comment.user?.avatar_url,
@@ -1049,10 +1053,9 @@ async function ingestReviewComment(ctx: any, payload: any): Promise<boolean> {
     dedupe_key: `pr_review_comment:${comment.id}`,
   });
 
-  const at = new Date(comment.created_at).getTime();
-  if (comment.body?.trim() && await mayWakeShepherd(ctx, pr, comment.user, comment.author_association, at)) {
+  if (comment.body?.trim() && await mayWakeShepherd(ctx, pr, comment.user, comment.author_association)) {
     await wakeShepherd(ctx, pr._id, "review_comment_created", `${author} on ${where}`);
-  } else await wakeForNoise(ctx, pr, { author: comment.user, association: comment.author_association, at, detail: `${author} on ${where}` });
+  } else await wakeForNoise(ctx, pr, { author: comment.user, association: comment.author_association, detail: `${author} on ${where}` });
   return true;
 }
 
@@ -1629,10 +1632,13 @@ export const processPushEvent = internalMutation({
     const commits: any[] = payload.commits ?? [];
     const ref: string = payload.ref ?? "";
 
+    const arrivedAt = event.created_at ?? Date.now();
+    const pushedAt = pushTime(payload, arrivedAt);
+
     // A tag push usually carries no commits (they arrived on the branch), so
     // it is read before the empty-push check below.
     if (repository && ref.startsWith("refs/tags/")) {
-      return await recordTagPush(ctx, payload, repository, ref.slice("refs/tags/".length), event.created_at);
+      return await recordTagPush(ctx, payload, repository, ref.slice("refs/tags/".length), lateMadeAt(pushedAt, arrivedAt) ?? arrivedAt);
     }
     if (!repository || commits.length === 0) {
       return { success: true, reason: "No commits in push event", commits_created: 0 };
@@ -1656,6 +1662,7 @@ export const processPushEvent = internalMutation({
     let created = 0;
     let firstConversation: Id<"conversations"> | undefined;
     const onMain: Id<"commits">[] = [];
+    const place = branch === payload.repository?.default_branch ? await mainPlaceOf(ctx, repository, payload.before, pushedAt) : pushedAt;
     // Who put these commits on the default branch: GitHub authenticates the pusher, never the author.
     const pushedBy = branch === payload.repository?.default_branch ? pusher : undefined;
     for (const commit of commits) {
@@ -1729,7 +1736,7 @@ export const processPushEvent = internalMutation({
       // Landed on the default branch: the tasks it names, or that the branch it came from named, are merged there, whoever merged them (lib/taskLanded).
       if (branch === payload.repository?.default_branch) {
         const landing = [...(existing?.task_ids ?? []), ...links.task_ids, ...(await tasksOnBranch(ctx, existing?.branch, repository))];
-        await recordLanded(ctx, landing, { sha, at: event.created_at ?? Date.now(), repository, branch }, { branch: existing?.branch, message });
+        await recordLanded(ctx, landing, { sha, at: arrivedAt, repository, branch }, { branch: existing?.branch, message }, { landedAt: place, ownAt: landedBy(place, arrivedAt) });
       }
 
       await recordExternalEvent(ctx, {
@@ -1752,11 +1759,12 @@ export const processPushEvent = internalMutation({
         dedupe_key: `commit:${sha}`,
         // When the delivery came, as its landing is stamped above: a branch and main pushed together keep their order.
         created_at: event.created_at,
+        happened_at: pushedAt,
       });
     }
 
     // Main's order, for each target's waiting queue (deploys.md DP12).
-    if (onMain.length) await stampMainOrder(ctx, onMain, event.created_at ?? Date.now());
+    if (onMain.length) await stampMainOrder(ctx, onMain, place);
 
     await recordExternalEvent(ctx, {
       source: "github",
@@ -2041,6 +2049,7 @@ export const matchPRToConversation = internalMutation({
       project_ids: links.project_ids,
       meta: { pr_state: pr.state, head_ref: args.head_ref, base_ref: args.base_ref },
       dedupe_key: `pr_opened:${prId}`,
+      happened_at: args.created_at,
       // One that has ended brings no new code now: dated today, it would read as a change made after its own landing.
       ...(open ? {} : { created_at: args.created_at }),
     });
@@ -2197,7 +2206,7 @@ export const processCommentWebhooks = internalMutation({
 async function wakeEdited(ctx: any, row: Doc<"review_comments">, comment: any): Promise<void> {
   const pr = await ctx.db.get(row.pull_request_id);
   if (pr?.shepherd_wakes === "everything") {
-    await wakeForNoise(ctx, pr, { author: comment.user, association: comment.author_association, at: new Date(comment.updated_at).getTime(), detail: `${comment.user?.login ?? "someone"} edited a comment`, edited: true });
+    await wakeForNoise(ctx, pr, { author: comment.user, association: comment.author_association, detail: `${comment.user?.login ?? "someone"} edited a comment`, edited: true });
   }
 }
 
@@ -2283,10 +2292,9 @@ async function handleIssueCommentCreated(ctx: any, payload: any): Promise<boolea
 
   // Stored for everyone, woken on only for a person with a role who is not the
   // author or the session itself. A redelivery stops at the existing row above.
-  const at = new Date(comment.created_at).getTime();
-  if (comment.body?.trim() && await mayWakeShepherd(ctx, pr, comment.user, comment.author_association, at)) {
+  if (comment.body?.trim() && await mayWakeShepherd(ctx, pr, comment.user, comment.author_association)) {
     await wakeShepherd(ctx, pr._id, "issue_comment_created", `${comment.user.login} on the pull request`);
-  } else await wakeForNoise(ctx, pr, { author: comment.user, association: comment.author_association, at, detail: `${comment.user.login} on the pull request` });
+  } else await wakeForNoise(ctx, pr, { author: comment.user, association: comment.author_association, detail: `${comment.user.login} on the pull request` });
 
   return true;
 }

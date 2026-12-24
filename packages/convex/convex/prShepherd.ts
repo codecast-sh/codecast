@@ -1,5 +1,5 @@
 import { v } from "convex/values";
-import { internalMutation, internalQuery, internalAction, mutation } from "./functions";
+import { internalMutation, internalQuery, internalAction, mutation, query } from "./functions";
 import { internal } from "./_generated/api";
 import { Doc, Id } from "./_generated/dataModel";
 import { requireUser } from "./lib/auth";
@@ -15,7 +15,7 @@ import { SHEPHERD_MAX_RUNTIME_MS } from "./lib/prWakeRetry";
 import { wakeSession } from "./lib/prWakeBatch";
 import { giveBackFromSpentCarrier, giveBackWakes, ownerOf, releaseFollower, wakeOwnerAgain, wakeTaskId } from "./lib/prWakeUnread";
 import { isCurrentWakeReason } from "./lib/prWakeReasons";
-import { codecastCommentMayWake } from "./lib/prWakeAuthor";
+import { codecastCommentMayWake, isLinked, shepherdOwner } from "./lib/prWakeAuthor";
 import { codecastWriterName } from "./lib/prOutstanding";
 import { cardStatus, sameCardStatus } from "./lib/prCardStatus";
 import { syncPullRequestSessions } from "./lib/prSessions";
@@ -268,6 +268,21 @@ export async function wakeShepherd(
 ): Promise<{ woken: boolean; reason?: string }> {
   return await wakeSession(ctx, { ensureTask: ensureShepherdTask, patchTask, refresh: refreshConversationPrStatus }, prId, reason, detail, attempt, chain);
 }
+
+/**
+ * What keeps people from waking this shepherd, for its line on the page: its owner has no linked GitHub account, so
+ * only teammates with one wake it (lib/prWakeAuthor). Null when nothing does, or the pull request is not the caller's to see.
+ */
+export const wakeLimits = query({
+  args: { pr_id: v.id("pull_requests") },
+  handler: async (ctx, args): Promise<{ owner_unlinked: true; mine: boolean } | null> => {
+    const userId = await requireUser(ctx);
+    const pr = await ctx.db.get(args.pr_id);
+    if (!pr?.shepherd_enabled || pr.state !== "open" || !(await canAccessPullRequest(ctx, userId, pr))) return null;
+    const owner = await shepherdOwner(ctx, pr);
+    return owner && !isLinked(owner) ? { owner_unlinked: true, mine: owner.userId === String(userId) } : null;
+  },
+});
 
 export const wake = internalMutation({
   args: {

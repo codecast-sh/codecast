@@ -33,7 +33,7 @@ test("each reason polling stopped is said in the chip", () => {
   expect(says("signed_out")).toContain('data-watch-stopped="problem"');
 });
 
-test("a machine that has not looked for fifteen minutes is said to be off, and one that looked a moment ago is not", () => {
+test("a machine that has not looked for thirty minutes is said to be off, and one that looked a moment ago is not", () => {
   expect(html({ ...base, watch: { looked_at: now - 31 * 60_000 } })).toContain("Not checked lately");
   expect(html({ ...base, watch: { looked_at: now - 29 * 60_000 } })).not.toContain("Not checked lately");
 });

@@ -20,7 +20,7 @@ export type WakeRow = Pick<
   | "draft" | "mergeable" | "mergeable_state" | "review_decision" | "checks" | "checks_state" | "behind_by" | "base_sha"
   | "requested_reviewers" | "task_ids" | "created_at" | "updated_at"
   | "shepherd_conversation_id" | "shepherd_enabled" | "shepherd_task_id" | "shepherd_state" | "shepherd_state_at"
-  | "shepherd_last_wake_at" | "shepherd_last_wake_reason" | "shepherd_wake_count" | "shepherd_pending_reasons"
+  | "shepherd_last_wake_at" | "shepherd_unheard_at" | "shepherd_last_wake_reason" | "shepherd_wake_count" | "shepherd_pending_reasons"
   | "shepherd_wake_chain_until" | "shepherd_wakes" | "shepherd_wake_task_id" | "shepherd_noise_wakes"
 > & { _id: Id<"pull_requests"> | Id<"watched_pull_requests">; team_id?: Id<"teams">; readers?: Array<{ login: string; id?: string }> };
 

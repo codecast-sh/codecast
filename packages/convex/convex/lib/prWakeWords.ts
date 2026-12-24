@@ -19,8 +19,6 @@ export const isBotAuthor = (author: WakeAuthor): boolean =>
 export type Words = {
   author: WakeAuthor;
   association?: string | null;
-  /** GitHub's own time for the words. */
-  at: number;
   detail: string;
   edited?: boolean;
   /** An approval with no text. */
@@ -34,7 +32,7 @@ export async function wakeForNoise(ctx: any, pr: WakeRow, words: Words): Promise
   let reason: string | undefined;
   if (isBotAuthor(words.author)) {
     if (words.author!.login!.toLowerCase() !== appBotLogin()) reason = "bot_activity";
-  } else if ((words.edited || words.approval) && await mayWakeShepherd(ctx, pr, words.author, words.association, words.at)) {
+  } else if ((words.edited || words.approval) && await mayWakeShepherd(ctx, pr, words.author, words.association)) {
     reason = words.edited ? "words_edited" : "approved";
   }
   if (!reason) return;

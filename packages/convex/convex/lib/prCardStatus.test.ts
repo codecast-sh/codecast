@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { OTHERS_MAX, cardStatus, sameCardStatus, withoutWatched } from "./prCardStatus";
+import { OTHERS_MAX, cardStatus, sameCardStatus } from "./prCardStatus";
+import { withoutWatched } from "./shareHiddenFields";
 import { conversationForAccess } from "../conversations";
 
 const pr = (n: number, over: Record<string, any> = {}): any => ({

@@ -14,7 +14,7 @@ import { MAX_COMMENTS, QUIET_REASONS, TERMINAL_REASONS, buildBatchPrompt, buildW
 import { gatherWakeContext } from "./prWakeContext";
 import { liveNoiseStamps, needsWork, planWake, NOISE_PER_HOUR } from "./prWakePlan";
 import { BATCH_FIRST_WAIT_MS, MAX_WAKE_RETRIES, chainLive, newChainMark, pickupWait, wakeRetryDelay } from "./prWakeRetry";
-import { reasonsAfterTakeBack, takeBackDue, triggerBusy, unreadWake, wakeTaskId } from "./prWakeUnread";
+import { reasonsAfterTakeBack, takeBackDue, triggerBusy, unheardWake, unreadWake, wakeTaskId } from "./prWakeUnread";
 import { isWatched, readWakeRow, shepherdRowsOf, type WakeRow, type WakeRowId } from "./shepherdRows";
 import { stampWatchedListed } from "./watchedPrContext";
 
@@ -70,8 +70,12 @@ export async function wakeSession(
       if (isWatched(pr as any)) {
         await ctx.db.delete(prId);
         if (pr.shepherd_conversation_id) await deps.refresh(ctx, pr.shepherd_conversation_id);
-      } else await ctx.db.patch(prId, { shepherd_enabled: false });
+        return { woken: false, reason: "no_task" };
+      }
+      await ctx.db.patch(prId, { shepherd_enabled: false });
     }
+    // A paused trigger ends this chain here: its mark must not pass for a live one after the resume.
+    if (attempt > 0) await ctx.db.patch(prId, { shepherd_wake_chain_until: undefined });
     return { woken: false, reason: "no_task" };
   }
 
@@ -225,7 +229,8 @@ async function fire(ctx: Ctx, deps: WakeDeps, pr: PR, pending: string[], reason:
     if (parts.length > 0 && rows >= BATCH_READ_BUDGET) break;
     // Re-read immediately before building: a prompt that describes a head commit the branch has moved past sends the shepherd after the wrong commit.
     const fresh = (await readWakeRow(ctx, p._id, ["merge", "checks"])) ?? p;
-    const context = await gatherWakeContext(ctx, fresh);
+    // What a wake nobody read had listed counts as not listed: the message taken back now, or one whose reasons were given back.
+    const context = await gatherWakeContext(ctx, fresh, takenBack.has(String(p._id)) ? p.shepherd_last_wake_at : p.shepherd_unheard_at);
     rows += context.rows;
     // A review the session was handed directly has nothing left to say, even when its wake was already in the chain.
     const own = reasons.get(String(p._id))!.filter((r) => !heardDirectly(r, p, context.review_stamps, takenBack.has(String(p._id))));
@@ -250,8 +255,18 @@ async function fire(ctx: Ctx, deps: WakeDeps, pr: PR, pending: string[], reason:
     const id = taskIds.get(String(x.pr._id));
     if (id) { lead = x; leadTask = await ctx.db.get(id); break; }
   }
+  // Told directly, so no message goes out for it. One that was taken back had listed comments too, and those stay to be listed.
+  const settleHeard = async () => {
+    for (const p of heard) {
+      await ctx.db.patch(p._id, {
+        shepherd_pending_reasons: [],
+        ...(p._id === pr._id ? { shepherd_wake_chain_until: undefined } : {}),
+        ...(takenBack.has(String(p._id)) ? { shepherd_unheard_at: p.shepherd_last_wake_at } : {}),
+      });
+    }
+  };
   if (!lead || !leadTask) {
-    for (const p of heard) await ctx.db.patch(p._id, { shepherd_pending_reasons: [], ...(p._id === pr._id ? { shepherd_wake_chain_until: undefined } : {}) });
+    await settleHeard();
     if (parts.length === 0) {
       // Nothing left to say: a message taken back must not go out as it stands.
       await dropRunAt();
@@ -275,21 +290,27 @@ async function fire(ctx: Ctx, deps: WakeDeps, pr: PR, pending: string[], reason:
   const noise = ordered.every((x) => !needsWork(x.reasons));
   for (const x of ordered) {
     // Stamp the page comments this message listed for the first time: only a word spoken after this moment can have answered them (lib/prOutstanding).
-    const firstListed = x.context.comments.slice(-MAX_COMMENTS).filter((c) => c.id && !c.file_path && !c.listed);
-    if (isWatched(x.pr as any)) await stampWatchedListed(ctx, x.pr as any, firstListed.map((c) => c.id!), now);
-    else for (const c of firstListed) await ctx.db.patch(c.id as Id<"review_comments">, { shepherd_listed_at: now });
+    const stamped = x.context.comments.slice(-MAX_COMMENTS).filter((c) => c.id && !c.file_path && !c.listed).map((c) => c.id!);
+    // What an unread message listed and this one does not is not listed any more.
+    const cleared = x.context.unlisted.map(String).filter((id) => !stamped.includes(id));
+    if (isWatched(x.pr as any)) await stampWatchedListed(ctx, x.pr as any, stamped, cleared, now);
+    else {
+      for (const id of stamped) await ctx.db.patch(id as Id<"review_comments">, { shepherd_listed_at: now });
+      for (const id of cleared) await ctx.db.patch(id as Id<"review_comments">, { shepherd_listed_at: undefined });
+    }
     await ctx.db.patch(x.pr._id, {
       shepherd_last_wake_at: now,
       shepherd_last_wake_reason: x.headline,
       shepherd_wake_count: (x.pr.shepherd_wake_count ?? 0) + (takenBack.has(String(x.pr._id)) ? 0 : 1),
       shepherd_wake_task_id: target._id,
+      shepherd_unheard_at: undefined,
       // Handed over, so the slate is clean for whatever arrives next, and any chain still retrying finds its mark gone and stops.
       shepherd_pending_reasons: [],
       shepherd_wake_chain_until: undefined,
       ...(noise && !rebuilt && x === lead ? { shepherd_noise_wakes: [...liveNoiseStamps([x.pr.shepherd_noise_wakes], now), now].slice(-NOISE_PER_HOUR) } : {}),
     });
   }
-  for (const p of heard) await ctx.db.patch(p._id, { shepherd_pending_reasons: [], ...(p._id === pr._id ? { shepherd_wake_chain_until: undefined } : {}) });
+  await settleHeard();
 
   // A pull request of the taken-back message that did not fit keeps its reasons and gets a chain of its own. Its old
   // message is gone, so nothing else would wake it.
@@ -298,16 +319,16 @@ async function fire(ctx: Ctx, deps: WakeDeps, pr: PR, pending: string[], reason:
     if (!takenBack.has(String(p._id)) || sent.has(String(p._id)) || p._id === pr._id) continue;
     const own = reasons.get(String(p._id))!;
     if (own.length === 0) {
-      await ctx.db.patch(p._id, { shepherd_wake_task_id: undefined, shepherd_last_wake_at: undefined, shepherd_last_wake_reason: undefined });
+      await ctx.db.patch(p._id, unheardWake(p));
       continue;
     }
     const mark = chainLive(p.shepherd_wake_chain_until, now) ? p.shepherd_wake_chain_until! : newChainMark(now);
-    await ctx.db.patch(p._id, { shepherd_pending_reasons: own, shepherd_wake_chain_until: mark, shepherd_wake_task_id: undefined, shepherd_last_wake_at: undefined, shepherd_last_wake_reason: undefined });
+    await ctx.db.patch(p._id, { shepherd_pending_reasons: own, shepherd_wake_chain_until: mark, ...unheardWake(p) });
     if (mark !== p.shepherd_wake_chain_until) await ctx.scheduler?.runAfter(BATCH_FIRST_WAIT_MS, internal.prShepherd.wake, { pr_id: p._id, reason: own[0], attempt: 1, chain: mark });
   }
   // This pull request's chain fired but it did not fit: it keeps its reasons, and its chain goes on.
   if (!sent.has(String(pr._id))) {
-    if (takenBack.has(String(pr._id))) await ctx.db.patch(pr._id, { shepherd_pending_reasons: reasons.get(String(pr._id))!, shepherd_wake_task_id: undefined, shepherd_last_wake_at: undefined, shepherd_last_wake_reason: undefined });
+    if (takenBack.has(String(pr._id))) await ctx.db.patch(pr._id, { shepherd_pending_reasons: reasons.get(String(pr._id))!, ...unheardWake(pr) });
     await ctx.scheduler?.runAfter(wakeRetryDelay(attempt), internal.prShepherd.wake, { pr_id: pr._id, reason, detail, attempt: attempt + 1, chain });
   }
 

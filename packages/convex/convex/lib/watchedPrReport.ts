@@ -108,7 +108,6 @@ const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringif
 /** The words a wake says for a thing someone wrote, as the webhook's own handlers would. */
 async function wakeForNote(ctx: Ctx, row: Watched, n: Note, edited: boolean): Promise<void> {
   const author = { login: n.author_login, type: n.author_type, id: n.author_id };
-  const at = n.edited_at ?? n.created_at;
   const who = n.author_login ?? "someone";
   const where = n.file_path ? `${n.file_path}${n.line_number ? `:${n.line_number}` : ""}` : "the pull request";
   if (n.kind === "review") {
@@ -116,16 +115,16 @@ async function wakeForNote(ctx: Ctx, row: Watched, n: Note, edited: boolean): Pr
     if (state === "dismissed" || state === "pending") return;
     const words = state === "approved" ? "approved" : state === "changes_requested" ? "requested changes" : "commented";
     const worth = state === "changes_requested" || (n.body.trim() !== "");
-    if (!edited && worth && (await mayWakeShepherd(ctx, row, author, n.author_association, at))) {
+    if (!edited && worth && (await mayWakeShepherd(ctx, row, author, n.author_association))) {
       return void (await wakeShepherd(ctx, row._id, state === "changes_requested" ? "changes_requested" : "review_submitted", `${who} ${words}`));
     }
-    return await wakeForNoise(ctx, row, { author, association: n.author_association, at, detail: `${who} ${words}`, edited, approval: state === "approved" && !worth });
+    return await wakeForNoise(ctx, row, { author, association: n.author_association, detail: `${who} ${words}`, edited, approval: state === "approved" && !worth });
   }
   const detail = edited ? `${who} edited a comment` : n.kind === "line" ? `${who} on ${where}` : `${who} on the pull request`;
-  if (!edited && n.body.trim() && (await mayWakeShepherd(ctx, row, author, n.author_association, at))) {
+  if (!edited && n.body.trim() && (await mayWakeShepherd(ctx, row, author, n.author_association))) {
     return void (await wakeShepherd(ctx, row._id, n.kind === "line" ? "review_comment_created" : "issue_comment_created", detail));
   }
-  await wakeForNoise(ctx, row, { author, association: n.author_association, at, detail, edited });
+  await wakeForNoise(ctx, row, { author, association: n.author_association, detail, edited });
 }
 
 export type ReportResult = "applied" | "unchanged" | "stale" | "gone";

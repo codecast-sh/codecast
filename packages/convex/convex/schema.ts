@@ -3693,6 +3693,8 @@ export default defineSchema({
     shepherd_wakes: v.optional(v.union(v.literal("work"), v.literal("everything"))),
     // The trigger that carried this pull request's last wake: one message for several pull requests runs on the lead's (lib/prWakeBatch).
     shepherd_wake_task_id: v.optional(v.id("agent_tasks")),
+    // When a wake that reached nobody was handed over: the comments it stamped (shepherd_listed_at) were never listed to the session. The next wake clears it.
+    shepherd_unheard_at: v.optional(v.number()),
     // When the wakes that were only noise went out in the last hour (at most six): the session's hourly limit adds these up.
     shepherd_noise_wakes: v.optional(v.array(v.number())),
     // ct- ids parsed from title, body and head_ref.
@@ -3995,6 +3997,7 @@ export default defineSchema({
     pending_review: v.optional(v.boolean()),
     codecast_origin: v.optional(v.boolean()),
     author_github_username: v.optional(v.string()),
+    author_github_id: v.optional(v.string()), // the account behind that login, which survives a rename
     // GitHub's author_association for a comment that arrived by webhook; see reviews.
     author_association: v.optional(v.string()),
     // When a shepherd wake first listed this page comment to its session; GitHub edits clear it (prOutstanding).
@@ -4182,7 +4185,9 @@ export default defineSchema({
     group_id: v.optional(v.id("event_groups")),
     data: v.optional(externalEventDataValidator),
     dedupe_key: v.string(),
+    // When we heard of it. `made_at` is when it was made, kept only for news that came late (lib/lateNews).
     created_at: v.number(),
+    made_at: v.optional(v.number()),
   })
     .index("by_team_created", ["team_id", "created_at"])
     // listForTeam and the Changes scans read source_id = undefined here, so a
@@ -7069,7 +7074,7 @@ export default defineSchema({
     // default branch (a push webhook, lib/taskLanded): a fix merged by hand or
     // committed straight to main, which no run of the line recorded. `own_at` is when the task's own change last landed
     // (0 or absent: none is known to have), which a later commit that mentions the task leaves alone. `at` is when we
-    // heard of it; `landed_at` when it landed, kept only when that was earlier.
+    // heard of it; `landed_at` its place in the branch's order (or when its pull request merged), kept when that differs.
     landed: v.optional(v.object({ sha: v.string(), at: v.number(), url: v.string(), repository: v.string(), branch: v.string(), own_at: v.optional(v.number()), landed_at: v.optional(v.number()) })),
     // Provider twin: a Linear issue or a GitHub issue backing this task.
     // Server authored only. docs/architecture/issue-sync.md S1.1.

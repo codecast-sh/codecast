@@ -373,3 +373,113 @@ describe("turning on what is already on", () => {
     }
   });
 });
+
+describe("a page comment that only an unread message listed", () => {
+  /** A comment on the pull request's page by a reviewer, or by its author. */
+  const say = (w: ReturnType<typeof world>, n: number, id: string, login = "samvit") =>
+    w.db._tables.review_comments.push({ _id: id, pull_request_id: `pr_${n}`, content: `say ${id}`, resolved: false, created_at: Date.now(), author_github_username: login, author_association: "MEMBER" });
+  const stamp = (w: ReturnType<typeof world>, id: string) => w.db._tables.review_comments.find((c: any) => c._id === id).shepherd_listed_at;
+  const promptOf = (w: ReturnType<typeof world>) => w.db._tables.agent_tasks.find((t: any) => t._id === w.armed()[0]).prompt as string;
+
+  /** PR 2 leads and PR 1 rides along with a page comment on it. Then PR 1's author speaks, before any machine took the message. */
+  async function listedUnread() {
+    setSystemTime(T0);
+    const w = world([{ number: 1 }, { number: 2, checks_state: "success", mergeable: false }]);
+    say(w, 1, "ask");
+    await wakeShepherd(w.ctx, "pr_1" as any, "check_failed", "lint failure");
+    await wakeShepherd(w.ctx, "pr_2" as any, "conflict", "against main");
+    await settleWakes(w.ctx, w.scheduled);
+    expect(w.armed()).toEqual(["task_2"]);
+    expect(promptOf(w)).toContain("say ask");
+    expect(stamp(w, "ask")).toBe(w.pr(1).shepherd_last_wake_at);
+    setSystemTime(Date.now() + MIN);
+    say(w, 1, "later", "ashot");
+    return w;
+  }
+  /** Listed again, as the first time: the stamp is the new message's, and nothing is left to remember. */
+  const listedAgain = (w: ReturnType<typeof world>) => {
+    expect(promptOf(w)).toContain("say ask");
+    expect(stamp(w, "ask")).toBe(w.pr(1).shepherd_last_wake_at);
+    expect(w.pr(1).shepherd_unheard_at).toBeUndefined();
+  };
+
+  test("is listed again when the lead merges, though the author has spoken since", async () => {
+    const w = await listedUnread();
+    const handed = w.pr(1).shepherd_last_wake_at;
+    Object.assign(w.pr(2), { state: "merged" });
+    await closeOutShepherd(w.ctx, w.pr(2), "merged");
+    await flushHandBacks(w.ctx, w.scheduled);
+    expect(w.pr(1).shepherd_last_wake_at).toBeUndefined();
+    expect(w.pr(1).shepherd_unheard_at).toBe(handed);
+    await settleWakes(w.ctx, w.scheduled);
+    expect(w.armed()).toEqual(["task_1"]);
+    listedAgain(w);
+  });
+
+  test("is listed again when the lead is paused", async () => {
+    const w = await listedUnread();
+    await bindShepherd(w.ctx, w.pr(2), CONV, false);
+    await settleWakes(w.ctx, w.scheduled);
+    expect(w.armed()).toEqual(["task_1"]);
+    listedAgain(w);
+  });
+
+  test("is listed again when its pull request did not fit the rebuilt message", async () => {
+    setSystemTime(T0);
+    const w = world([1, 2, 3, 4, 5, 6].map((number) => ({ number, checks_state: "failure", mergeable: true })));
+    for (const n of [1, 2, 3, 4, 5]) say(w, n, `ask${n}`);
+    for (const n of [1, 2, 3, 4, 5]) await wakeShepherd(w.ctx, `pr_${n}` as any, "check_failed", "x");
+    await settleWakes(w.ctx, w.scheduled);
+    setSystemTime(T0 + 10 * MIN);
+    for (const n of [1, 2, 3, 4, 5]) say(w, n, `later${n}`, "ashot");
+    Object.assign(w.pr(6), { mergeable: false });
+    await wakeShepherd(w.ctx, "pr_6" as any, "conflict", "main");
+    await settleWakes(w.ctx, w.scheduled, 8);
+    const out = [1, 2, 3, 4, 5].find((n) => w.pr(n).shepherd_wake_task_id == null)!;
+    expect(w.pr(out).shepherd_unheard_at).toBe(stamp(w, `ask${out}`));
+    // The five that rode along are listed whole again already.
+    for (const n of [1, 2, 3, 4, 5]) if (n !== out) expect(promptOf(w)).toContain(`say ask${n}`);
+    // The machine takes that message, and the one left out goes next with its comment.
+    const carrier = Number(w.armed()[0].replace("task_", ""));
+    w.claim(carrier);
+    w.finish(carrier);
+    await settleWakes(w.ctx, w.scheduled, 5);
+    expect(w.armed()).toHaveLength(1);
+    expect(promptOf(w)).toContain(`say ask${out}`);
+    expect(w.pr(out).shepherd_unheard_at).toBeUndefined();
+  });
+
+  test("is listed at the next wake when the review that led the message was handed over directly", async () => {
+    setSystemTime(T0);
+    const w = world([{ number: 1, checks_state: "success" }]);
+    const review = { _id: "r1", pull_request_id: "pr_1", github_review_id: 11, state: "commented", body: "please rename", submitted_at: T0 - 1000, author_github_username: "samvit" } as Record<string, any>;
+    w.db._tables.reviews.push(review);
+    say(w, 1, "ask");
+    await wakeShepherd(w.ctx, "pr_1" as any, "review_submitted", "samvit commented");
+    await settleWakes(w.ctx, w.scheduled);
+    expect(promptOf(w)).toContain("say ask");
+    setSystemTime(T0 + 10 * MIN);
+    say(w, 1, "later", "ashot");
+    // Codecast hands the review to the session itself, and one more event finds nothing left to say.
+    w.db._tables.reviews.find((r: any) => r._id === "r1").session_delivered_at = Date.now();
+    await wakeShepherd(w.ctx, "pr_1" as any, "review_submitted", "samvit commented");
+    await settleWakes(w.ctx, w.scheduled, 8);
+    expect(w.armed()).toEqual([]);
+    expect(w.pr(1).shepherd_unheard_at).toBe(stamp(w, "ask"));
+    setSystemTime(T0 + 30 * MIN);
+    Object.assign(w.pr(1), { checks_state: "failure" });
+    await wakeShepherd(w.ctx, "pr_1" as any, "check_failed", "lint");
+    await settleWakes(w.ctx, w.scheduled, 8);
+    listedAgain(w);
+  });
+
+  test("a message that was read keeps its stamps: the author's later word answers them", async () => {
+    const w = await listedUnread();
+    w.claim(2);
+    w.finish(2);
+    await wakeShepherd(w.ctx, "pr_1" as any, "check_failed", "lint failure");
+    await settleWakes(w.ctx, w.scheduled);
+    expect(w.armed()).toHaveLength(1);
+    expect(promptOf(w)).not.toContain("say ask");
+  });
+});

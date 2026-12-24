@@ -4,7 +4,7 @@ import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { armedTriggerRows, makeFakeDb } from "./testDb";
 import { buildBatchPrompt, buildWakePrompt } from "./lib/prWakePrompt";
 import { MAX_WAKE_RETRIES, PICKUP_GRACE_MS, wakeRetryDelay } from "./lib/prWakeRetry";
-import { mayWakeShepherd } from "./lib/prWakeAuthor";
+import { ROWS_READ } from "./lib/prWakeContext";
 import { recordingScheduler, settleWakes, stepWake, type Scheduled } from "./prWake.testkit";
 import { bindShepherd, closeOutShepherd, retire, wake, wakeShepherd } from "./prShepherd";
 
@@ -152,14 +152,16 @@ describe("one message for the pull requests of one session", () => {
 
   test("a message that would read too many rows keeps the rest for the next one", async () => {
     setSystemTime(T0);
-    const w = world([{ number: 1 }, { number: 2 }]);
-    w.db._tables.review_comments.push(...Array.from({ length: 3100 }, (_, i) => ({ _id: `big${i}`, pull_request_id: "pr_1", content: "x", resolved: true, created_at: i, author_github_username: "s" })));
-    await wakeShepherd(w.ctx, "pr_1" as any, "check_failed");
-    await wakeShepherd(w.ctx, "pr_2" as any, "check_failed");
+    // One pull request reads at most ROWS_READ comments, so it takes three long threads to spend the budget.
+    const w = world([{ number: 1 }, { number: 2 }, { number: 3 }, { number: 4 }]);
+    for (const n of [1, 2, 3]) {
+      w.db._tables.review_comments.push(...Array.from({ length: ROWS_READ + 100 }, (_, i) => ({ _id: `big${n}-${i}`, pull_request_id: `pr_${n}`, content: "x", resolved: true, created_at: i, author_github_username: "s" })));
+    }
+    for (const n of [1, 2, 3, 4]) await wakeShepherd(w.ctx, `pr_${n}` as any, "check_failed");
     await stepWake(w.ctx, w.scheduled);
-    expect(w.pr(1).shepherd_wake_count).toBe(1);
-    expect(w.pr(2).shepherd_wake_count ?? 0).toBe(0);
-    expect(w.pr(2).shepherd_pending_reasons).toEqual(["check_failed"]);
+    for (const n of [1, 2, 3]) expect(w.pr(n).shepherd_wake_count).toBe(1);
+    expect(w.pr(4).shepherd_wake_count ?? 0).toBe(0);
+    expect(w.pr(4).shepherd_pending_reasons).toEqual(["check_failed"]);
   });
 
   test("a pull request turned off, closed or moved to another session while it waits is not in the message, and keeps nothing", async () => {
@@ -213,25 +215,6 @@ describe("one message for the pull requests of one session", () => {
 });
 
 describe("the run belongs to the lead's trigger", () => {
-  test("a comment written inside the lead's run is the session's own for a pull request that followed it, when the owner has no linked account", async () => {
-    setSystemTime(T0);
-    const w = world([{ number: 1 }, { number: 2, checks_state: "success", mergeable: false }], {}, { users: [{ _id: "user_1" }] });
-    await wakeShepherd(w.ctx, "pr_1" as any, "check_failed");
-    await wakeShepherd(w.ctx, "pr_2" as any, "conflict");
-    await settleWakes(w.ctx, w.scheduled);
-    expect(w.pr(1).shepherd_wake_task_id).toBe("task_2");
-    // The lead's run goes on. PR 1's own trigger never ran.
-    w.trig(2).status = "running";
-    const at = Date.now() + 5000;
-    const person = { login: "samvit", type: "User" };
-    expect(await mayWakeShepherd(w.ctx, w.pr(1), person, "MEMBER", at)).toBe(false);
-    expect(await mayWakeShepherd(w.ctx, w.pr(2), person, "MEMBER", at)).toBe(false);
-    // The run ended long ago: a later comment is a person's.
-    w.trig(2).status = "scheduled";
-    w.trig(2).last_run_at = Date.now() + 1000;
-    expect(await mayWakeShepherd(w.ctx, w.pr(1), person, "MEMBER", Date.now() + 60_000)).toBe(true);
-  });
-
   test("turning it on again keeps which trigger carried the last wake; off, off and on, and a new session forget it", async () => {
     setSystemTime(T0);
     const w = world([{ number: 1, shepherd_wake_task_id: "task_9" }]);

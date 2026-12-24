@@ -40,16 +40,6 @@ export function cardStatus(prs: PR[], at: number): CardStatus | null {
   return { ...line(chosen), at, ...(others.length ? { others } : {}) };
 }
 
-/**
- * The card without the pull requests its owner's own machine watches: for a viewer who does not read the session's
- * content (a summary, a share link). The first one left takes the lead.
- */
-export function withoutWatched(status: CardStatus): CardStatus | undefined {
-  const { at, others, ...lead } = status;
-  const [first, ...rest] = [lead, ...(others ?? [])].filter((l) => !l.watch);
-  return first ? { ...first, at, ...(rest.length ? { others: rest } : {}) } : undefined;
-}
-
 const sameLine = (a: CardPull, b: CardPull) =>
   String(a.pr_id) === String(b.pr_id) && a.state === b.state && a.title === b.title && a.number === b.number && a.repository === b.repository
   && a.watch?.looked_at === b.watch?.looked_at && a.watch?.problem === b.watch?.problem;

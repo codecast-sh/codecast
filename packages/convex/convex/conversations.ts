@@ -24,8 +24,7 @@ import { cloudPlacementFor,
   titleLine,
 } from "@codecast/shared/contracts";
 import { enqueueCloudSpawn } from "./cloudPlacement";
-import { SHARE_HIDDEN_CONVERSATION_FIELDS } from "./lib/shareHiddenFields";
-import { withoutWatched } from "./lib/prCardStatus";
+import { SHARE_HIDDEN_CONVERSATION_FIELDS, withoutWatched } from "./lib/shareHiddenFields";
 import { codexProfileCarry, codexProfileForkTarget } from "./codexProfileLaunch";
 import { refuseOpencodeProfileFork, stampOpencodeStoreProfile } from "./opencodeProfileLaunch";
 import { claudeProfileCarry, claudeProfileForkTarget, claudeProfileModelPatch, orList, profileReconfigure, requireClaudeProfileRestart } from "./sessionLaunch";

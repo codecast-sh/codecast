@@ -1,6 +1,8 @@
 // A pull request one person's machine watches through gh, in a repository the App does not serve (S7).
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { api, internal } from "./_generated/api";
+import { PICKUP_GRACE_MS } from "./lib/prWakeRetry";
+import { unheardWake } from "./lib/prWakeUnread";
 import { LIMITS } from "./lib/watchedPrReport";
 import { REPO, appServes, note, pageCommentWebhook, read, world } from "./watchedPr.testkit";
 
@@ -269,6 +271,38 @@ describe("two machines, restarts and old looks", () => {
   });
 });
 
+describe("a message no machine took", () => {
+  test("its comments are listed again in the message that replaces it, though the author has spoken since, and once one is taken they are not", async () => {
+    const w = await world();
+    await w.on("ada");
+    await w.look("ada", { notes: [note(2)] });
+    await w.settle("ada");
+    const first = await w.row("ada");
+    expect(first.notes[0].listed_at).toBe(first.shepherd_last_wake_at);
+    // The machine sleeps past the time a handover takes. The pull request's author speaks, and then someone new.
+    const trigger = await w.trigger("ada");
+    await w.t.run((ctx: any) => ctx.db.patch(trigger._id, { run_at: trigger.run_at - PICKUP_GRACE_MS - 1_000 }));
+    const later = Date.now() + 1_000;
+    await w.look("ada", { read_at: 6_001, notes: [note(2), note(3, { author_login: "carol", author_id: "300", created_at: later }), note(4, { created_at: later + 1 })] });
+    await w.settle("ada");
+    const rebuilt = (await w.trigger("ada")).prompt as string;
+    expect(rebuilt).toContain("please look at 2");
+    expect(rebuilt).toContain("please look at 4");
+    const row = await w.row("ada");
+    expect(row.shepherd_wake_count).toBe(1);
+    expect(row.shepherd_unheard_at).toBeUndefined();
+    expect(row.notes.find((n: any) => n.github_id === 2).listed_at).toBe(row.shepherd_last_wake_at);
+    // This one is taken. The author's words after it answer what it listed.
+    await w.t.run((ctx: any) => ctx.db.patch(trigger._id, { run_at: undefined, firing_claimed_at: Date.now(), last_run_at: Date.now() }));
+    const after = Date.now() + 5_000;
+    await w.look("ada", { read_at: 6_002, notes: [note(6, { author_login: "carol", author_id: "300", created_at: after }), note(7, { created_at: after + 1 })] });
+    await w.settle("ada");
+    const next = (await w.trigger("ada")).prompt as string;
+    expect(next).toContain("please look at 7");
+    expect(next).not.toContain("please look at 2");
+  });
+});
+
 describe("where the line is for the first report", () => {
   test("a comment written after the machine read the pull request but before the first report is not lost", async () => {
     const w = await world();
@@ -434,6 +468,24 @@ describe("the App takes over", () => {
     // The reason that waited still goes out, from the new row.
     await w.t.mutation(internal.prShepherd.wake, { pr_id: pr, reason: "issue_comment_created", attempt: 1, chain: row.shepherd_wake_chain_until });
     expect((await w.t.run((ctx: any) => ctx.db.get(pr))).shepherd_wake_count).toBe(1);
+  });
+
+  test("a comment that only an unread message listed is still listed again from the new row", async () => {
+    const w = await world();
+    await w.on("ada");
+    await w.look("ada", { notes: [note(2)] });
+    await w.settle("ada");
+    const watched = await w.row("ada");
+    // That message was given back before any machine took it (lib/prWakeUnread), and the author has spoken since.
+    await w.t.run((ctx: any) => ctx.db.patch(watched._id, { ...unheardWake(watched), shepherd_pending_reasons: ["issue_comment_created"], notes: [...watched.notes, { ...watched.notes[0], github_id: 3, body: "on it", author_login: "carol", author_id: "300", created_at: Date.now() + 1_000, listed_at: undefined }] }));
+    await w.t.run((ctx: any) => ctx.db.patch(watched.shepherd_task_id, { run_at: undefined }));
+    const { pr } = await appServes(w);
+    await w.t.mutation(internal.prShepherd.takeOverWatchedRows, { pr_id: pr });
+    const row = await w.t.run((ctx: any) => ctx.db.get(pr));
+    expect(row.shepherd_unheard_at).toBe(watched.shepherd_last_wake_at);
+    await w.t.mutation(internal.prShepherd.wake, { pr_id: pr, reason: "issue_comment_created", attempt: 1, chain: row.shepherd_wake_chain_until });
+    expect((await w.trigger("ada")).prompt).toContain("please look at 2");
+    expect((await w.t.run((ctx: any) => ctx.db.get(pr))).shepherd_unheard_at).toBeUndefined();
   });
 
   test("a comment the machine already reported, then the webhook for the same comment: the session hears it once", async () => {

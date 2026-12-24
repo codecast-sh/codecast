@@ -57,7 +57,7 @@ export async function takeOverWatched(ctx: Ctx, prId: Id<"pull_requests">, now =
     const mark = waiting.length ? newChainMark(now) : undefined;
     await ctx.db.patch(prId, {
       shepherd_conversation_id: w.shepherd_conversation_id, shepherd_enabled: w.shepherd_enabled, shepherd_task_id: w.shepherd_task_id, shepherd_wakes: w.shepherd_wakes,
-      shepherd_last_wake_at: w.shepherd_last_wake_at, shepherd_last_wake_reason: w.shepherd_last_wake_reason, shepherd_wake_count: w.shepherd_wake_count,
+      shepherd_last_wake_at: w.shepherd_last_wake_at, shepherd_unheard_at: w.shepherd_unheard_at, shepherd_last_wake_reason: w.shepherd_last_wake_reason, shepherd_wake_count: w.shepherd_wake_count,
       shepherd_wake_task_id: w.shepherd_wake_task_id, shepherd_noise_wakes: w.shepherd_noise_wakes,
       shepherd_pending_reasons: waiting, shepherd_wake_chain_until: mark,
     });

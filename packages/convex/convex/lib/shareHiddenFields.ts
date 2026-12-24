@@ -1,3 +1,5 @@
+import type { CardStatus } from "./prCardStatus";
+
 /**
  * Conversation fields a share-link viewer never gets: the owner's machine,
  * accounts, team, unsent draft, launch flags and host paths. The read-only
@@ -32,3 +34,13 @@ export const SHARE_HIDDEN_CONVERSATION_FIELDS = [
   "title_embedding",
   "peer_transfer",
 ] as const;
+
+/**
+ * The card without the pull requests its owner's own machine watches: for a viewer who does not read the session's
+ * content (a summary, a share link). The first one left takes the lead.
+ */
+export function withoutWatched(status: CardStatus): CardStatus | undefined {
+  const { at, others, ...lead } = status;
+  const [first, ...rest] = [lead, ...(others ?? [])].filter((l) => !l.watch);
+  return first ? { ...first, at, ...(rest.length ? { others: rest } : {}) } : undefined;
+}

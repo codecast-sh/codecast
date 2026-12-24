@@ -52,13 +52,14 @@ Two rules keep the inbound side honest:
   session's own words never wake it, also on someone else's pull request: the
   author is the GitHub account of the person who owns the shepherd conversation
   (`users.github_username` without case, then `users.github_id`). An owner with
-  neither linked cannot be told apart that way, so a comment or review whose own
-  time falls inside a run (from `shepherd_last_wake_at` to the trigger's
-  `last_run_at`, or now while it runs) is stored and wakes nothing. A run that
-  failed or was parked sets no `last_run_at`, so when the trigger is not running
-  and `last_run_at` is older than the wake, the window ends at the wake plus the
-  run's time limit (`SHEPHERD_MAX_RUNTIME_MS`). The price:
-  a teammate's comment from inside a run waits for the next event.
+  neither linked cannot be told apart that way, however long after a run the
+  words arrive, so there only a teammate with a linked GitHub account wakes it,
+  for comments, line comments and reviews alike. Everyone else's words are
+  stored and listed at the next wake. `prShepherd.wakeLimits` and
+  `cast pr show` say so, and the pull request page offers the owner the link to
+  Settings > Accounts. A limit that stays: when the account the owner linked is
+  not the one `gh` uses on their machine, the session's comments are somebody
+  else's words to codecast.
 - A comment written in codecast (`codeComments.create`, on the page or a line)
   wakes the shepherd too, through `prShepherd.wakeForCodecastComment`, scheduled
   once with the row. Its rule is `codecastCommentMayWake` in the same file: a
@@ -113,8 +114,8 @@ Two rules keep the inbound side honest:
   What did not fit keeps its reasons and chain. A single pull request's prompt
   is the one it always was. The run belongs to the lead's trigger:
   `shepherd_wake_task_id` names the trigger that carried a pull request's last
-  wake, and the run window (`lib/prWakeAuthor.ts`) and `retire` read it, so a
-  pull request that went along reads the lead's run as its own. Rebinding
+  wake, and `retire` and the unread check below read it, so a pull request
+  that went along reads the lead's run as its own. Rebinding
   to another session, turning it off and turning it on again after off clear
   it; turning on what is already on, for the same session, keeps it, the
   reasons and the chain, whether or not the choice changes (a skill runs that
@@ -160,7 +161,12 @@ Two rules keep the inbound side honest:
   wake (`shepherd_wake_task_id`, `_last_wake_at`, `_last_wake_reason`) are
   cleared, since the wake reached nobody; the next try judges its reviews
   against every review, so one the session never heard is not dropped (one it
-  did read may be named a second time, the cheaper mistake). A trigger holds
+  did read may be named a second time, the cheaper mistake). When that wake
+  went out stays on the row as `shepherd_unheard_at`: the page comments it
+  stamped (`shepherd_listed_at`) were never listed to the session, so the next
+  wake lists them again, also when the author has spoken since, and clears it.
+  The same holds for a pull request that did not fit the rebuilt message and
+  for one whose review was handed to the session directly. A trigger holds
   an unread message whether it is scheduled or paused (`holdsUnread`); only a
   scheduled one is taken back by a chain (`unreadWake`), a pause being a
   person's choice.
@@ -224,7 +230,12 @@ Two rules keep the inbound side honest:
   as one conversation. The wake that first lists a page comment stamps it
   (`shepherd_listed_at`); it leaves the list when the author or owner speaks
   after that stamp, and a GitHub edit clears the stamp. The page has no threads,
-  so one answer clears every comment listed in the same wake. The newest 25 show,
+  so one answer clears every comment listed in the same wake. A wake that
+  replaces one no machine has taken yet (`run_at` is still set and nothing
+  claimed the run, `lib/prWakeUnread.ts`) counts the comments that one stamped
+  as not yet listed, and stamps them again, so they stay across any number of
+  unread wakes. A wake reads the newest 1000 comments and reviews
+  (`lib/prWakeContext.ts`), and says "at least" when there are more. The newest 25 show,
   in time order, with a line counting the older ones (which are not stamped). A
   page comment keeps 2000 characters, a line comment 400, and a cut says so and
   links the comment.
@@ -365,9 +376,11 @@ A repository the GitHub App does not serve has no webhooks and no `pull_requests
 
 **Who can see what.** Every lookup by repository and number goes through `by_user_repository_number` with the caller's id first. An id that is not the caller's answers exactly as an id that does not exist, so asking about a pull request never reveals that someone else watches it. A report is accepted only from the owner's token, only for a row the owner turned on, and never creates a row. The session named when turning on must be the person's own.
 
-**What the machine reports.** Each note carries its author as GitHub gave it: login, id, type and association. The machine never says whether a note may wake the session. The server decides with `mayWakeShepherd`, which for a watched row has no team to fall back on: only GitHub's own association (OWNER, MEMBER, COLLABORATOR) counts. Each look also names the account gh is signed in with, and the row keeps the last five (`readers`), since two machines may be signed in to different ones. The session posts through one of them, so their words never wake the session, even when the person has not linked GitHub to codecast. Because only the association counts, a teammate whose organization membership is private does not wake the session here. Everything reported is untrusted. Every field has a size limit and every list a count limit, checked on the server (`LIMITS` in `lib/watchedPrReport.ts`: 30 pull requests per person, 10 reports per call, 100 notes per report, 2000 characters per body), and the briefing fences each note with its author through the same prompt builder as S2. The `gh` token never leaves the machine. The query and its variables go to `gh api graphql` on stdin, and nothing sent to codecast carries a credential.
+**What the machine reports.** Each note carries its author as GitHub gave it: login, id, type and association. The machine never says whether a note may wake the session. The server decides with `mayWakeShepherd`, which for a watched row has no team to fall back on: only GitHub's own association (OWNER, MEMBER, COLLABORATOR) counts. Each look also names the account gh is signed in with, and the row keeps the last five (`readers`), since two machines may be signed in to different ones. The session posts through one of them, so their words never wake the session, even when the person has not linked GitHub to codecast. The rule of S2 for an owner with no linked GitHub account (only a teammate with a linked one wakes the session) holds here only while the row names no account, since a watched row has no team to ask. Because only the association counts, a teammate whose organization membership is private does not wake the session here. Everything reported is untrusted. Every field has a size limit and every list a count limit, checked on the server (`LIMITS` in `lib/watchedPrReport.ts`: 30 pull requests per person, 10 reports per call, 100 notes per report, 2000 characters per body), and the briefing fences each note with its author through the same prompt builder as S2. The `gh` token never leaves the machine. The query and its variables go to `gh api graphql` on stdin, and nothing sent to codecast carries a credential.
 
 **One look, one wake.** A report is applied in one mutation per pull request: it checks `seen`, stores the notes it counted and wakes the session in the same transaction. So two machines reporting the same comment, a daemon restart that reports everything again, and a duplicate call each wake once. A report whose `read_at` is older than the row's is ignored whole, so a late answer from a slow machine cannot undo a newer one.
+
+**A message nobody took.** The rule of S2 holds: what a wake listed counts only once a run has claimed it. A note keeps the time a message listed it (`listed_at`), as a page comment keeps `shepherd_listed_at`, and the next wake lists again the notes whose time is that of an unread message.
 
 **The first report.** The line between "was already there" and "is new" is the set of notes the machine read when the person turned it on, kept in `seen`. It is not a clock. Anything the machine has not counted wakes on the next look, so a comment written between turning on and the first report is heard, and what was on the pull request at turn-on wakes nothing. Turning on again for the same session keeps `seen` and what is pending.
 
@@ -377,7 +390,7 @@ A repository the GitHub App does not serve has no webhooks and no `pull_requests
 
 **The chip.** `conversations.pr_status` is the same row it was and gains an optional `watch` (`looked_at`, `problem`) on the primary and on each of `others`, so an older client reads it as before. A watched pull request has no codecast page: its chip opens GitHub in a new tab (`lib/watchedPrLink.ts`). When polling stops the chip says why: gh signed out or not installed, no access, not found, or rate limited. When the last look is more than 30 minutes old (`LOOK_STALE_MS`) it says "Not checked lately", since the machine may be off, asleep or no longer polling. That is derived at render from `looked_at` on the coarse clock, so nothing is written for it.
 
-**The App arrives.** When a `pull_requests` row is created for a pull request someone watched, `lib/watchedPrSchedule.ts` schedules `takeOverWatchedRows`. For each watched row whose owner can open the pull request and where the new row has no active shepherd, the shepherd moves: the shepherd fields, the pending reasons (those still current), the wake choice, the hourly stamps and the trigger move to the `pull_requests` row, the notes become real `review_comments` and `reviews` rows (so a later webhook for the same comment finds it and wakes nothing), a chain starts when a reason is waiting, and the watched row is deleted, all in one mutation. While the App serves the pull request nothing is polled for it. An owner who cannot open the pull request, or a row that already has a shepherd, keeps its watched row.
+**The App arrives.** When a `pull_requests` row is created for a pull request someone watched, `lib/watchedPrSchedule.ts` schedules `takeOverWatchedRows`. For each watched row whose owner can open the pull request and where the new row has no active shepherd, the shepherd moves: the shepherd fields, the pending reasons (those still current), the wake choice, the hourly stamps, the time of a message nobody took (`shepherd_unheard_at`) and the trigger move to the `pull_requests` row, the notes become real `review_comments` and `reviews` rows (so a later webhook for the same comment finds it and wakes nothing), a chain starts when a reason is waiting, and the watched row is deleted, all in one mutation. While the App serves the pull request nothing is polled for it. An owner who cannot open the pull request, or a row that already has a shepherd, keeps its watched row.
 
 **Unknown is no answer.** After every push to the base branch GitHub says `UNKNOWN` for the merge state for a while. The row keeps what GitHub last said, as `applyMergeState` does, so one conflict is one wake.
 
