@@ -1,0 +1,47 @@
+// A late answer's row on the phone: the reason and the kept words show whole,
+// and the words can be sent as a message, once.
+import { beforeEach, expect, mock, test } from 'bun:test';
+import React from 'react';
+import { parseLateAnswerNotice, formatLateAnswerNotice } from '@codecast/shared/contracts/lateAnswer';
+
+const host = (name: string) => name;
+mock.module('react-native', () => ({ View: host('View'), Text: host('Text'), Pressable: host('Pressable'), StyleSheet: { create: <T,>(s: T) => s } }));
+mock.module('@expo/vector-icons/Feather', () => ({ default: host('Feather') }));
+mock.module('expo-haptics', () => ({ impactAsync: async () => {}, ImpactFeedbackStyle: { Light: 'light' } }));
+mock.module('@/components/Themed', () => ({ Text: host('Text') }));
+mock.module('@/constants/Theme', () => ({ useTheme: () => ({ orange: '#cb4b16', text: '#111', textMuted: '#555', textDim: '#666', accent: '#268bd2' }) }));
+mock.module('@/components/sessionFormat', () => ({ formatRelativeTime: () => '5m' }));
+const sent: unknown[][] = [];
+mock.module('@codecast/web/store/inboxStore', () => ({ useInboxStore: { getState: () => ({ sendMessage: (...args: unknown[]) => void sent.push(args) }) } }));
+
+const { default: TestRenderer, act } = await import('react-test-renderer');
+const { LateAnswerRail } = await import('./LateAnswerRail');
+(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+beforeEach(() => { sent.length = 0; });
+
+const said = 'Your answer "Request changes" came too late and was not sent: the agent is not waiting on that request any more. No key was pressed.';
+const notes = `${'Keep the old table. '.repeat(40)}\nAnd use <Button> for the retry.`;
+function draw(notes: string) {
+  let view!: InstanceType<any>;
+  act(() => { view = TestRenderer.create(<LateAnswerRail notice={parseLateAnswerNotice(formatLateAnswerNotice({ said, notes }))!} conversationId="c1" timestamp={1} />); });
+  return view.root;
+}
+const texts = (root: any) => root.findAll((n: any) => n.type === 'Text').map((n: any) => n.props);
+
+test('the reason and every word written with the answer show, uncut', () => {
+  const props = texts(draw(notes));
+  expect(props.map((p: any) => p.children)).toEqual([said, notes, 'Send again', '5m']);
+  expect(props.some((p: any) => p.numberOfLines)).toBe(false);
+});
+
+test('Send again sends the words once', () => {
+  const root = draw(notes);
+  act(() => root.findByType('Pressable').props.onPress());
+  expect(sent).toEqual([['c1', notes]]);
+  expect(root.findByType('Pressable').props.disabled).toBe(true);
+  expect(texts(root).map((p: any) => p.children)).toContain('Sent');
+});
+
+test('an answer that was only a choice offers nothing to send', () => {
+  expect(draw('').findAll((n: any) => n.type === 'Pressable')).toEqual([]);
+});

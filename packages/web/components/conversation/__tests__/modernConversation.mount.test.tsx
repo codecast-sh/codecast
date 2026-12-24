@@ -45,6 +45,7 @@ const { ApiErrorCard } = await import("../sessionChrome");
 const { PermissionStackView } = await import("../../PermissionCard");
 const { ModernDecisionDock } = await import("../ModernDecisionDock");
 const { DELIVERY_FAILED_SUBTYPE, formatDeliveryFailedNotice } = await import("@codecast/shared/contracts/deliveryFailed");
+const { ANSWER_TOO_LATE_SUBTYPE, formatLateAnswerNotice } = await import("@codecast/shared/contracts/lateAnswer");
 const { EntityFixtureContext } = await import("../../../lib/entityDisplay");
 const { sendFailureReason } = await import("../../../lib/failedSend");
 const { imageBoxStyle, knownImageDims, rememberImageDims } = await import("../../../lib/imageDims");
@@ -461,6 +462,20 @@ describe("Modern rows for things that happened", () => {
     expect(text(row.querySelector("[data-cc-row-verb]"))).toBe("Not delivered");
     expect(text(row.querySelector("[data-cc-row-actions] button"))).toBe("Send again");
     expect(draw(<SystemBlock subtype={DELIVERY_FAILED_SUBTYPE} content={content} conversationId={"c1" as any} />, "classic").querySelector("[data-cc-row]")).toBeNull();
+  });
+
+  test("an answer that came too late keeps the words written with it, whole, and offers to send them", () => {
+    const said = 'Your answer "Request changes" came too late and was not sent.';
+    const notes = "Keep the old table.\nAnd use <Button> for the retry.";
+    for (const look of ["modern", "classic"] as const) {
+      const row = draw(<SystemBlock subtype={ANSWER_TOO_LATE_SUBTYPE} content={formatLateAnswerNotice({ said, notes })} conversationId={"c1" as any} />, look).querySelector("[data-late-answer]")!;
+      expect(text(row.querySelector("[data-cc-row-text]"))).toBe(said);
+      expect(row.querySelector("[data-cc-row-detail]")!.textContent).toBe(notes);
+      expect(text(row.querySelector("[data-cc-row-actions] button"))).toBe("Send again");
+      const choice = draw(<SystemBlock subtype={ANSWER_TOO_LATE_SUBTYPE} content={formatLateAnswerNotice({ said, notes: "" })} conversationId={"c1" as any} />, look).querySelector("[data-late-answer]")!;
+      expect(choice.querySelector("button")).toBeNull();
+      expect(choice.querySelector("[data-cc-row-detail]")).toBeNull();
+    }
   });
 });
 
