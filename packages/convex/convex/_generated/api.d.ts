@@ -481,6 +481,7 @@ import type * as lib_issueSyncAccess from "../lib/issueSyncAccess.js";
 import type * as lib_issueSyncDelegation from "../lib/issueSyncDelegation.js";
 import type * as lib_judgedDiff from "../lib/judgedDiff.js";
 import type * as lib_kaneoHttp from "../lib/kaneoHttp.js";
+import type * as lib_keepMarks from "../lib/keepMarks.js";
 import type * as lib_lazyHttp from "../lib/lazyHttp.js";
 import type * as lib_lineCauseRepair from "../lib/lineCauseRepair.js";
 import type * as lib_lineFeed from "../lib/lineFeed.js";
@@ -1694,6 +1695,7 @@ declare const fullApi: ApiFromModules<{
   "lib/issueSyncDelegation": typeof lib_issueSyncDelegation;
   "lib/judgedDiff": typeof lib_judgedDiff;
   "lib/kaneoHttp": typeof lib_kaneoHttp;
+  "lib/keepMarks": typeof lib_keepMarks;
   "lib/lazyHttp": typeof lib_lazyHttp;
   "lib/lineCauseRepair": typeof lib_lineCauseRepair;
   "lib/lineFeed": typeof lib_lineFeed;

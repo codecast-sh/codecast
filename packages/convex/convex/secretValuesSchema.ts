@@ -95,4 +95,25 @@ export const secretValueTables = {
     .index("by_secret_actor_kind_at", ["secret_id", "actor_user_id", "kind", "at"])
     .index("by_short_id_at", ["secret_short_id", "at"])
     .index("by_workspace_at", ["workspace", "at"]),
+
+  // What `vault scrub` (storedRedaction.ts) took out of messages already
+  // stored: which item, in which session and line, when. Never the value.
+  // Kept after the session and the secret are gone.
+  stored_redactions: defineTable({
+    user_id: v.id("users"),
+    conversation_id: v.id("conversations"),
+    item: v.string(),
+    table: v.string(),
+    row_id: v.string(),
+    path: v.string(),
+    line: v.optional(v.number()), // as `cast read` numbers it; absent on a copy of the text
+    count: v.number(),
+    at: v.number(),
+    // On a message: what the mark replaced, by keyed digest, to know it when it is sent again (lib/keepMarks.ts).
+    was: v.optional(v.object({ key: v.string(), start: v.string(), digest: v.string(), length: v.number(), spans: v.array(v.object({ start: v.number(), end: v.number(), name: v.string() })) })),
+  })
+    .index("by_user_at", ["user_id", "at"])
+    .index("by_conversation_start", ["conversation_id", "was.start"])
+    .index("by_row", ["row_id"])
+    .index("by_conversation", ["conversation_id"]),
 };

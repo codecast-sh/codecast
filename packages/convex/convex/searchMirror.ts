@@ -44,6 +44,9 @@ export const MIRROR_LIVE_SLACK_MS = 30 * 60_000;
 // Search relevance only needs the text, and giant tool dumps drown BM25
 // anyway — cap what we mirror per message.
 const MAX_CONTENT_CHARS = 32_000;
+
+/** What the mirror holds of a message's text; null when it holds no row for it. */
+export const mirroredContent = (content: string | undefined): string | null => (content?.trim() ? clipText(content, MAX_CONTENT_CHARS) : null);
 // Stay well under the per-mutation write budget even if every row is at cap.
 // The plan crosses from a query to a mutation as a function argument, so this
 // also keeps it well under the argument size limit (3 bytes a char at worst).
@@ -114,7 +117,7 @@ async function walkMessages(
   let cursor = from;
   for (const msg of rows) {
     cursor = msg._creationTime;
-    const content = msg.content?.trim() ? clipText(msg.content, MAX_CONTENT_CHARS) : null;
+    const content = mirroredContent(msg.content);
     if (!content) continue;
     if (budget.content - content.length < 0 || budget.copied >= MAX_UPSERTS_PER_RUN) {
       budget.broke = true;
@@ -214,7 +217,14 @@ export async function applyMirrorPlan(ctx: { db: MirrorDb }, plan: MirrorPlan) {
   }
 
   let written = 0;
-  for (const doc of plan.docs) {
+  for (const planned of plan.docs) {
+    let doc = planned;
+    // A mark made since the plan was read took text out of the message (storedRedaction.ts): its copy holds what the message holds now.
+    if (await ctx.db.query("stored_redactions").withIndex("by_row", (q) => q.eq("row_id", doc.message_id)).first()) {
+      const content = mirroredContent((await ctx.db.get(doc.message_id))?.content);
+      if (!content) continue;
+      doc = { ...doc, content };
+    }
     const existing = await ctx.db
       .query("message_search_recent")
       .withIndex("by_message_id", (q) => q.eq("message_id", doc.message_id))

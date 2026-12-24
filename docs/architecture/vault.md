@@ -774,15 +774,26 @@ use it.
   own ready and declined lines record no input. Ask first with a passkey is the
   boundary.
 - Text that synced while a daemon held no Vault list stays in the stored
-  message. `packages/convex/scripts/vault-scrub.ts` finds it in the caller's
-  own sessions and names item, session and line; it only reads, and nothing
-  takes the text out yet. The one line it can leave is this log's own
-  `redaction_sync` when a value first reaches the account. Another person's
-  own rows in the session (a recap, a side answer) are not read.
-  `lib/storedText.ts` names every table searched, and why each other one is
-  not. The matcher knows a file whole or in fixed pieces, so a quoted part of
-  one is found by neither the daemon nor the default search;
-  `--item <file> --passages` finds those.
+  message. `packages/convex/scripts/vault-scrub.ts` takes it out of the
+  caller's own sessions: a dry run first, then the marker over each value in
+  the message and in the session's rows that copy its text
+  (`storedRedaction.ts`), with a `stored_redactions` row for each.
+  A dry run can call only reads; the one line it can leave is this log's own
+  `redaction_sync` when a value first reaches the account. Another person's own
+  rows in the session (a recap, a side answer) are neither read nor marked, and
+  a message that may still be sent, an unsent draft and a denial its agent may
+  still collect are reported and left.
+  `lib/storedText.ts` names every table: a decision card, comment, commit,
+  workflow run or outside event is reported and not changed, and pages, docs,
+  tasks, plans, triggers, recorded decisions, chat, notifications and the
+  transcript files on each machine are not searched. A daemon that sends a
+  marked message again does not bring the text back (`lib/keepMarks.ts`): the
+  mark is laid over the same words, words added after them are stored, and a
+  text that is neither keeps what was marked. A value in the added words, or in
+  a copy written anew such as a git diff, is for a later scan. A fork holds
+  its own copies of the messages and is named as its own session. The matcher
+  knows a file whole or in fixed pieces, so a quoted part of one is redacted by neither the daemon nor the
+  default scan; `--item <file> --passages` finds those.
 - People who never had use hold no known-value redaction for a restricted
   secret: a value pasted from an old `.env` syncs with only credential-shape
   redaction. A server-side known-value pass at ingest would close it.
