@@ -4,7 +4,10 @@
 // What is kept is the file's bytes and the passphrase that opens it, in one
 // keychain item per server (the account is the server's key, as the access
 // headers' is), readable after the first unlock and never restored onto another
-// device. They are opened with SecPKCS12Import, which on iOS keeps the identity
+// device. The item also holds the origin it was imported for, and every read
+// (describe, arm, a check) names the origin it is for: an item that holds
+// another origin, or none, is not that server's and is never opened, so two
+// servers whose keys happen to be the same cannot read each other's identity. They are opened with SecPKCS12Import, which on iOS keeps the identity
 // in memory only, so nothing of it is left in the keychain's key or certificate
 // classes for another server, or another app of this team, to find. Neither the
 // passphrase nor the key ever leaves this file: not into an error, a log or what
@@ -54,13 +57,55 @@ struct OpenedIdentity {
 
 private struct StoredIdentity: Codable {
     var v: Int
+    /// The origin this identity was kept for (ClientCertOrigin form). An item
+    /// without one is from no shipped build and is refused.
+    var origin: String?
     var p12: Data
     var passphrase: String
     var info: CertInfo
 }
 
+/// The keychain calls the store makes, so a test can stand in for the keychain.
+struct ClientCertBacking {
+    var copy: (String) -> (OSStatus, Data?)
+    var update: (String, Data) -> OSStatus
+    var add: (String, Data) -> OSStatus
+    var delete: (String) -> OSStatus
+
+    /// Readable on a locked phone after its first unlock (as the server's
+    /// address is), and never restored from a backup onto another device.
+    static let system = ClientCertBacking(
+        copy: { key in
+            var q = ClientCertStore.query(key)
+            q[kSecReturnData as String] = true
+            q[kSecMatchLimit as String] = kSecMatchLimitOne
+            var out: CFTypeRef?
+            let status = SecItemCopyMatching(q as CFDictionary, &out)
+            return (status, out as? Data)
+        },
+        update: { key, data in
+            let attributes: [String: Any] = [
+                kSecValueData as String: data,
+                kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+            ]
+            return SecItemUpdate(ClientCertStore.query(key) as CFDictionary, attributes as CFDictionary)
+        },
+        add: { key, data in
+            var add = ClientCertStore.query(key)
+            add[kSecValueData as String] = data
+            add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            return SecItemAdd(add as CFDictionary, nil)
+        },
+        delete: { key in SecItemDelete(ClientCertStore.query(key) as CFDictionary) }
+    )
+}
+
 enum ClientCertStore {
     static let service = "sh.codecast.client-cert"
+    /// The keychain in use; a test replaces it.
+    static var backing = ClientCertBacking.system
+    /// What opens a kept file; a test replaces it to see whether it was asked.
+    static var opener: (Data, String) throws -> OpenedIdentity = { try open(file: $0, passphrase: $1) }
     /// A .p12 of a person is a few KB; anything this large is not one.
     static let maxFileBytes = 256 * 1024
 
@@ -129,7 +174,7 @@ enum ClientCertStore {
 
     // MARK: - keeping
 
-    private static func query(_ key: String) -> [String: Any] {
+    fileprivate static func query(_ key: String) -> [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -137,44 +182,43 @@ enum ClientCertStore {
         ]
     }
 
-    /// Replaces what `key` holds with `opened`, in place: an item that is there is
-    /// updated, and one that is not is added, so a write that fails leaves what
-    /// was there.
-    static func keep(_ opened: OpenedIdentity, as key: String) throws {
-        let stored = StoredIdentity(v: 1, p12: opened.file, passphrase: opened.passphrase, info: opened.info)
-        guard let data = try? JSONEncoder().encode(stored) else { throw ClientCertError.keychain }
-        // Readable on a locked phone after its first unlock (as the server's
-        // address is), and never restored from a backup onto another device.
-        let attributes: [String: Any] = [
-            kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-        ]
-        let updated = SecItemUpdate(query(key) as CFDictionary, attributes as CFDictionary)
-        if updated == errSecSuccess { return }
-        guard updated == errSecItemNotFound else { throw ClientCertError.keychain }
-        var add = query(key)
-        add.merge(attributes) { _, new in new }
-        guard SecItemAdd(add as CFDictionary, nil) == errSecSuccess else { throw ClientCertError.keychain }
+    /// Replaces what `key` holds with `opened`, kept for `origin`, in place: an
+    /// item that is there is updated, and one that is not is added, so a write
+    /// that fails leaves what was there. An origin that is not an https origin
+    /// keeps nothing.
+    static func keep(_ opened: OpenedIdentity, as key: String, origin: String) throws {
+        try keep(file: opened.file, passphrase: opened.passphrase, info: opened.info, as: key, origin: origin)
     }
 
-    /// What the keychain answered for `key`: the item, no item, or "cannot be
-    /// read now" (locked since a reboot, say), which is not the same as none.
+    static func keep(file: Data, passphrase: String, info: CertInfo, as key: String, origin: String) throws {
+        guard let origin = ClientCertOrigin.normalized(origin) else { throw ClientCertError.keychain }
+        let stored = StoredIdentity(v: 2, origin: origin, p12: file, passphrase: passphrase, info: info)
+        guard let data = try? JSONEncoder().encode(stored) else { throw ClientCertError.keychain }
+        let updated = backing.update(key, data)
+        if updated == errSecSuccess { return }
+        guard updated == errSecItemNotFound else { throw ClientCertError.keychain }
+        guard backing.add(key, data) == errSecSuccess else { throw ClientCertError.keychain }
+    }
+
+    /// What the keychain answered for `key` asked for `origin`: the item, no
+    /// item (also an item of another origin, or of none, or one this build
+    /// cannot decode), or "cannot be read now" (locked since a reboot, say),
+    /// which is not the same as none.
     private enum Read {
         case found(StoredIdentity)
         case none
         case unavailable
     }
 
-    private static func read(_ key: String) -> Read {
-        var q = query(key)
-        q[kSecReturnData as String] = true
-        q[kSecMatchLimit as String] = kSecMatchLimitOne
-        var out: CFTypeRef?
-        let status = SecItemCopyMatching(q as CFDictionary, &out)
+    private static func read(_ key: String, origin: String) -> Read {
+        guard let wanted = ClientCertOrigin.normalized(origin) else { return .none }
+        let (status, out) = backing.copy(key)
         if status == errSecItemNotFound { return .none }
         guard status == errSecSuccess else { return .unavailable }
         // An item this build cannot decode will never open: no identity.
-        guard let data = out as? Data, let item = try? JSONDecoder().decode(StoredIdentity.self, from: data) else { return .none }
+        guard let data = out, let item = try? JSONDecoder().decode(StoredIdentity.self, from: data) else { return .none }
+        // Another server's identity, or one that says nobody's, is not this one's.
+        guard item.origin == wanted else { return .none }
         return .found(item)
     }
 
@@ -184,9 +228,9 @@ enum ClientCertStore {
         case unavailable
     }
 
-    /// What `key` holds, without opening the file.
-    static func info(of key: String) -> InfoResult {
-        switch read(key) {
+    /// What `key` holds for `origin`, without opening the file.
+    static func info(of key: String, origin: String) -> InfoResult {
+        switch read(key, origin: origin) {
         case .found(let item): return .info(item.info)
         case .none: return .none
         case .unavailable: return .unavailable
@@ -199,22 +243,29 @@ enum ClientCertStore {
         case unavailable
     }
 
-    /// The identity `key` holds, opened. `.none` is final (no item, or one that
-    /// does not open); `.unavailable` says the keychain cannot be read yet.
-    static func load(_ key: String) -> LoadResult {
-        switch read(key) {
+    /// The identity `key` holds for `origin`, opened. `.none` is final (no item,
+    /// one for another origin, or one that does not open); `.unavailable` says
+    /// the keychain cannot be read yet.
+    static func load(_ key: String, origin: String) -> LoadResult {
+        switch read(key, origin: origin) {
         case .found(let item):
-            guard let opened = try? open(file: item.p12, passphrase: item.passphrase) else { return .none }
+            guard let opened = try? opener(item.p12, item.passphrase) else { return .none }
             return .loaded(opened)
         case .none: return .none
         case .unavailable: return .unavailable
         }
     }
 
-    /// Forgets the identity kept for `key`. Nothing to delete is fine, a keychain that
-    /// refuses is not: the caller must not go on as if it were gone.
-    static func remove(_ key: String) throws {
-        let status = SecItemDelete(query(key) as CFDictionary)
+    /// Forgets the identity kept for `key` for `origin`. An item that holds another
+    /// origin is another server's and stays. Nothing to delete is fine, a keychain
+    /// that refuses is not: the caller must not go on as if it were gone.
+    static func remove(_ key: String, origin: String) throws {
+        guard let wanted = ClientCertOrigin.normalized(origin) else { return }
+        let (found, out) = backing.copy(key)
+        if found == errSecSuccess, let data = out, let item = try? JSONDecoder().decode(StoredIdentity.self, from: data), let held = item.origin, held != wanted {
+            return
+        }
+        let status = backing.delete(key)
         switch status {
         case errSecSuccess, errSecItemNotFound: return
         case errSecInteractionNotAllowed, errSecAuthFailed: throw ClientCertError.locked

@@ -12,6 +12,7 @@ func check(_ condition: Bool, _ name: String, file: StaticString = #file, line: 
     }
 }
 
+runStoreTests()
 runPickedTests()
 
 if failures.isEmpty {

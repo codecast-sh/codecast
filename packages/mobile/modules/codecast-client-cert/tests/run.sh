@@ -9,7 +9,7 @@ ios="$here/../ios"
 work="$(mktemp -d "${TMPDIR:-/tmp}/clientcert-tests.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 swiftc -o "$work/tests" \
-  "$ios/ClientCertPicked.swift" \
-  "$here/main.swift" "$here/PickedTests.swift"
+  "$ios/ClientCertStore.swift" "$ios/ClientCertDER.swift" "$ios/ClientCertState.swift" "$ios/ClientCertPicked.swift" \
+  "$here/main.swift" "$here/StoreTests.swift" "$here/PickedTests.swift"
 # TMPDIR is the folder the tests build their stand-in tmp under.
 TMPDIR="$work" "$work/tests"

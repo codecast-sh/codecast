@@ -77,7 +77,7 @@ const keyOf = (url: string) => {
 test('a staged certificate is kept under the key of the server it was added for', async () => {
   values.set('codecast.server_url', 'https://one.example.com');
   await switchServer('https://two.example.com', null, undefined, null, { kind: 'set', handle: 'h1' });
-  expect(calls).toEqual([['keep', 'h1', keyOf('https://two.example.com')]]);
+  expect(calls).toEqual([['keep', 'h1', keyOf('https://two.example.com'), 'https://two.example.com']]);
 });
 
 test('switching with no certificate change touches no identity', async () => {
@@ -90,7 +90,7 @@ test('switching with no certificate change touches no identity', async () => {
 test('removing the certificate in the form removes only that server\'s identity', async () => {
   values.set('codecast.server_url', 'https://one.example.com');
   await switchServer('https://two.example.com', null, undefined, null, { kind: 'remove' });
-  expect(calls).toEqual([['remove', keyOf('https://two.example.com')]]);
+  expect(calls).toEqual([['remove', keyOf('https://two.example.com'), 'https://two.example.com']]);
 });
 
 test('removing a server removes its identity and not another\'s', async () => {
@@ -100,7 +100,7 @@ test('removing a server removes its identity and not another\'s', async () => {
   const two = keyOf('https://two.example.com');
   calls.length = 0;
   await removeServer('https://two.example.com');
-  expect(calls).toEqual([['remove', two]]);
+  expect(calls).toEqual([['remove', two, 'https://two.example.com']]);
 });
 
 test('the build\'s own server is never given an identity', async () => {

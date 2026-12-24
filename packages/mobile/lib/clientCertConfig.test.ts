@@ -19,6 +19,7 @@ const calls: unknown[][] = [];
 let refusal: 'required' | 'rejected' | null = null;
 const taken: unknown[][] = [];
 const booted: string[] = [];
+const described: unknown[][] = [];
 let checkError: unknown = null;
 let removeError: Error | null = null;
 let checkReply: { status: number; headers: Record<string, string>; body: string } = { status: 200, headers: { 'content-type': 'application/json' }, body: '{"status":"success","value":null}' };
@@ -29,7 +30,7 @@ const native = {
   discard: (...a: unknown[]) => calls.push(['discard', ...a]),
   discardFile: async (...a: unknown[]) => { calls.push(['discardFile', ...a]); },
   keep: (...a: unknown[]) => { calls.push(['keep', ...a]); return INFO; },
-  describe: (key: string) => (key === KEY ? INFO : key === OTHER_KEY ? { locked: true } : null),
+  describe: (key: string, origin: string) => { described.push([key, origin]); return key === KEY ? INFO : key === OTHER_KEY ? { locked: true } : null; },
   remove: (...a: unknown[]) => { if (removeError) throw removeError; calls.push(['remove', ...a]); },
   arm: (...a: unknown[]) => { calls.push(['arm', ...a]); return hooks; },
   cleanPicked: () => { booted.push('cleanPicked'); return 0; },
@@ -89,6 +90,13 @@ describe('the boot server', () => {
     expect(config.storedClientCert('https://unlisted.example.net')).toBeNull();
   });
 
+  test('every read names the origin it is for, so an item kept for another origin is never this server\'s', () => {
+    described.length = 0;
+    config.storedClientCert(SERVER);
+    config.storedClientCert(OTHER);
+    expect(described).toEqual([[KEY, SERVER], [OTHER_KEY, OTHER]]);
+  });
+
   test('an identity the keychain cannot read yet is locked, not none', () => {
     expect(config.storedClientCertState(OTHER)).toBe('locked');
     expect(config.storedClientCertState('https://unlisted.example.net')).toBeNull();
@@ -100,7 +108,7 @@ describe('the boot server', () => {
 describe('connecting', () => {
   test('keeps a staged identity under the server\'s own key', () => {
     config.storeClientCert(OTHER, { kind: 'set', handle: 'h7' });
-    expect(calls).toEqual([['keep', 'h7', OTHER_KEY]]);
+    expect(calls).toEqual([['keep', 'h7', OTHER_KEY, OTHER]]);
   });
 
   test('removes only the stored one when asked, and touches nothing otherwise', () => {
@@ -108,13 +116,13 @@ describe('connecting', () => {
     config.storeClientCert(SERVER, null);
     config.storeClientCert(null, { kind: 'remove' });
     config.storeClientCert('https://unlisted.example.net', { kind: 'remove' });
-    expect(calls).toEqual([['remove', KEY]]);
+    expect(calls).toEqual([['remove', KEY, SERVER]]);
   });
 
   test('removing a server removes its identity and no other', () => {
     config.forgetClientCert(OTHER);
     config.forgetClientCert('https://unlisted.example.net');
-    expect(calls).toEqual([['remove', OTHER_KEY]]);
+    expect(calls).toEqual([['remove', OTHER_KEY, OTHER]]);
   });
 
   test('an identity the keychain keeps is not reported as gone', () => {

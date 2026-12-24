@@ -1,6 +1,7 @@
-// Runs the module's native logic tests (run.sh): the launch sweep of the picker's
-// folders, against folders of their own. It needs a Swift compiler, so it is
-// skipped anywhere without one (a Linux runner); the real tmp is never read.
+// Runs the module's native logic tests (run.sh): the keychain item's origin check
+// and the launch sweep of the picker's folders, against a stand-in keychain and
+// folders of their own. It needs a Swift compiler, so it is skipped anywhere
+// without one (a Linux runner); the real keychain and the real tmp are never read.
 import { expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
