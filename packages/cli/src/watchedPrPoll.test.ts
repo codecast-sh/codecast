@@ -140,6 +140,16 @@ describe("when something is wrong", () => {
     expect(gh.calls).toHaveLength(2);
   });
 
+  test("a rate limit that is still there when the wait is over is not told a second time", async () => {
+    const gh = fakeGh({ code: 1, stdout: "", stderr: "HTTP 403: API rate limit exceeded" });
+    const cc = codecast([row()]);
+    await watchedPrTick(opts(), deps(gh, cc));
+    now += 16 * 60_000;
+    await watchedPrTick(opts(), deps(gh, cc));
+    expect(gh.calls).toHaveLength(2);
+    expect(reports(cc)).toHaveLength(1);
+  });
+
   test("a codecast that does not answer backs off, doubling to a ceiling, and a good answer ends it", async () => {
     const gh = fakeGh(answer([pullRequest()]));
     const cc = codecast([row()]);
