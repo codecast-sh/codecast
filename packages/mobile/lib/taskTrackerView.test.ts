@@ -103,6 +103,6 @@ describe('grouping by tracker', () => {
   });
 
   test('lists the groups in the shared provider order, codecast first, unknown last', () => {
-    expect(trackerGroupOrder(['linear', 'zzz', 'github', 'codecast'])).toEqual(['codecast', 'github', 'linear', 'zzz']);
+    expect(trackerGroupOrder(['zzz', 'kaneo', 'linear', 'github', 'codecast'])).toEqual(['codecast', 'github', 'linear', 'kaneo', 'zzz']);
   });
 });

@@ -19,7 +19,6 @@ export type TrackerChoice = { key: string; label: string; count: number; selecte
 export function trackerChoices(input: { rows: TrackerTask[]; sources: Pick<TrackerSource, 'provider'>[]; counted: TrackerTask[]; filter: string }): TrackerChoice[] {
   const picked = parseTrackerFilter(input.filter);
   const used = usedTrackers(input.rows, input.sources, TRACKER_ORDER);
-  if (used.length === 0 && picked.length === 0) return [];
   const counts = trackerCounts(input.counted);
   return [...new Set([...used, ...picked])]
     .sort((a, b) => compareTrackers(TRACKER_ORDER, a, b))
