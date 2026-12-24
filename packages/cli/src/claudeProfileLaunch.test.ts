@@ -665,6 +665,7 @@ describe("resuming", () => {
     expect(built.resumeCmd).toContain(`--resume ${SESSION} --model glm-5.4`);
     expect(run(built.resumeAccountPrefix, "printenv CLAUDE_CONFIG_DIR").stdout.trim()).toBe(profileDir);
     expect(built.resumeAccount).toBe("+fleet");
+    expect(built.resumeJsonlPath).toBe(file);
     // No second copy in the default dir, which the transcript index would prefer.
     expect(fs.existsSync(path.join(home, ".claude", "projects"))).toBe(false);
     expect(claudeTranscriptAt(claudeProjectDirName(cwd), SESSION)).toBe(file);
@@ -681,7 +682,7 @@ describe("resuming", () => {
     fs.utimesSync(stale, new Date(0), new Date(0));
     const file = write(path.join(profileDir, "projects"), [{ type: "user", cwd, text: "live" }]);
     setSyncServiceForTests(server({ claude_profile: "claude-go" }) as never);
-    await resume(stale);
+    expect((await resume(stale)).resumeJsonlPath).toBe(file);
     expect(fs.readFileSync(file, "utf8")).toContain("live");
     expect(keepsProfileCopy(null, file, stale)).toBe(false);
   });
@@ -775,7 +776,9 @@ describe("every daemon launch site goes through the profile", () => {
     const fn = functionBlock(source, "switchConversationBackend").text;
     expect(fn.indexOf("claudeProfileProblem(syncServiceRef, conversationId)")).toBeGreaterThan(0);
     expect(fn.indexOf("claudeProfileProblem(syncServiceRef, conversationId)")).toBeLessThan(fn.indexOf("await switchClaudeBackend("));
-    expect(fn).toContain("claudeProfile: profile ?? undefined,");
+    // The switch starts its host through resumeClaudeInSdk, which reads the profile and hands it to the start.
+    expect(fn).toContain("resumeClaudeInSdk(");
+    expect(fs.readFileSync(path.join(import.meta.dir, "claudeSdk", "forkHost.ts"), "utf8")).toContain("claudeProfile: profile ?? undefined,");
   });
 
   test("blank launches and every transcript the daemon writes use it", () => {

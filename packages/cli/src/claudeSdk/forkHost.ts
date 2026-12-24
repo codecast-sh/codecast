@@ -1,15 +1,26 @@
 // A fork of a Claude session opens on the backend of the session it was
 // forked from: an SDK parent gives an SDK fork, a tmux parent a tmux fork.
-// The daemon calls startForkInSdk from inside autoResumeSessionInner, so the
-// start runs as the fork's one in-flight resume: after a live pane was looked
-// for, after a missing transcript was rebuilt (under its new session id), and
-// where the folder is settled, just before the tmux launch it replaces. A
-// seed message, the deferred resume_session behind the fast path and a
-// redelivered command join that resume, then find the bound host. An SDK start
-// that is refused or does not come up leaves the fork to the tmux launch right
-// below the call, as a normal start does.
+//
+// The fork is known by its conversation, never by a session id (a forked-...
+// id is rebuilt or copied under a UUID inside the resume). The command that
+// asks for it is recorded per conversation (noteForkCommand, from the batch of
+// commands, before any command runs), so whichever resume of the conversation
+// reaches the decision first, a command's own or a delivery's, sees it.
+//
+// The daemon calls startForkInSdk from inside autoResumeSessionInner, where
+// the tmux launch would start: the live pane was looked for, a missing
+// transcript was rebuilt (and the session id may have changed), the folder is
+// settled. One start per conversation runs and every resume of it joins the
+// outcome, whatever session id it carries. A start that is refused or does not
+// come up leaves the fork to the tmux launch right below the call, unless the
+// resume may no longer go on ("stopped": nothing runs, and no pane opens). A
+// host that cannot be stopped after a failed start is left alone, with no pane
+// beside it. The account gate is not held while the host starts (a start can take
+// minutes, and a queued account switch would block every launch behind it); start_session
+// and a backend switch hold nothing either.
 
 import { createHash } from "node:crypto";
+import { fromConvexAgentType } from "@codecast/shared/contracts";
 import type { Config } from "../config/types.js";
 import type { ClaudeProfileChoice } from "../claudeProfileLaunch.js";
 import { buildLaunchArgs, claudePermissionFlagsFor, getConfiguredAgentArgs, getDefaultParamFlags } from "../launchCommand.js";
@@ -95,15 +106,41 @@ export function forkBackend(a: {
 }
 
 /**
- * The resume option that makes a command's resume a fork of a Claude session on its parent's
- * backend. Only a plain Claude fork gets it: a restart, an agent switch and a fork into another
- * agent resume as they always did.
+ * The fork a command asks for. Only a plain Claude fork qualifies: a restart, an agent switch and a
+ * fork into another agent resume as they always did.
  */
 export function forkResumeOption(command: { fork?: unknown; switch_agent?: unknown; parent_session_id?: unknown; fork_of_session_id?: unknown }, agent: string): { sdkFork?: { parentSessionId?: string } } {
   if (command.fork !== true || command.switch_agent || agent !== "claude") return {};
   // The fast path names the parent as parent_session_id; any other plain fork, under a name older daemons ignore.
   const parent = [command.parent_session_id, command.fork_of_session_id].find((id) => typeof id === "string" && id);
   return { sdkFork: { parentSessionId: parent as string | undefined } };
+}
+
+// A fork is known by its conversation, whose id never changes: the session id does (a forked-... id
+// is rebuilt or copied under a UUID mid-resume), and so does the resume that carries it (a delivery
+// can start the resume before the fork command reaches this daemon). Per conversation, the daemon
+// keeps what the command asked for until the fork settles, and one start that every resume of the
+// fork joins.
+const INTENT_MS = 10 * 60_000;
+const intents = new Map<string, { parentSessionId?: string; at: number }>();
+const flights = new Map<string, Promise<ForkStart>>();
+
+/** Record the fork a command asks for, as it arrives (the batch of commands calls it before any command runs). */
+export function noteForkCommand(command: { command?: string; args?: string }, now = Date.now()): void {
+  if ((command.command !== "fork_session" && command.command !== "resume_session") || !command.args) return;
+  let args: Record<string, unknown>;
+  try { args = JSON.parse(command.args); } catch { return; }
+  if (typeof args?.conversation_id !== "string" || !args.conversation_id) return;
+  const fork = forkResumeOption(args, fromConvexAgentType(args.agent_type as string | undefined)).sdkFork;
+  if (fork) intents.set(args.conversation_id, { ...fork, at: now });
+}
+
+/** What the conversation's fork asked for, while it has not settled. A record nobody used does not outlive INTENT_MS. */
+export function forkIntentOf(conversationId: string, now = Date.now()): { parentSessionId?: string } | undefined {
+  const intent = intents.get(conversationId);
+  if (intent && now - intent.at >= INTENT_MS) intents.delete(conversationId);
+  const live = intents.get(conversationId);
+  return live && { parentSessionId: live.parentSessionId };
 }
 
 export interface SdkForkDeps extends SdkResumeDeps {
@@ -115,10 +152,10 @@ export interface SdkForkDeps extends SdkResumeDeps {
   findSession: (sessionId: string) => unknown;
   /** The conversation's own effort, for a transcript that names none. */
   effort: (conversationId: string) => Promise<string | undefined>;
+  /** A pane of this conversation that runs now (resolveLiveTmuxTarget). */
+  livePane: (conversationId: string, sessionId: string) => Promise<boolean>;
   /** The resume's own transfer wrapper (ResumeOptions.duringTransfer): it keeps the resume's in-flight entry fresh while a step takes its time, and answers "closed" or "superseded" instead when the resume may no longer go on (a kill, another resume took over, the conversation is retired). Absent outside a resume. */
   duringTransfer?: <T>(run: () => Promise<T>) => Promise<T | "superseded" | "closed">;
-  /** The account gate a launch holds while it reads the login (the tmux launch takes the same). */
-  holdAccount: () => Promise<() => void>;
   log: (line: string) => void;
 }
 
@@ -135,28 +172,55 @@ export async function sendToSdkHost(backend: Pick<ClaudeSdkBackend, "sessionFor"
  */
 export type ForkStart = "started" | "owned" | "tmux" | "stopped";
 
-/** Start a fork's host when its parent ran on the SDK. Called by the one resume of the fork, with its transcript and folder settled. */
-export async function startForkInSdk(d: SdkForkDeps, o: {
+export interface ForkStartInput {
   conversationId: string;
+  /** The session the resume runs now: after a rebuild or a UUID copy, the new id. */
   sessionId: string;
   cwd: string;
+  /** The transcript the resume settled on, after the copy and the relocation (its permission mode is the session's). */
   transcriptPath: string;
   /** What the resume was asked to say to the session, and the id it goes under; sent to the host once it runs. */
   content: string;
   messageId?: string;
-  parentSessionId?: string;
   /** The mode a backend switch carries; else the one the transcript last ran in. */
   permissionMode?: string;
-}): Promise<ForkStart> {
-  const short = o.conversationId.slice(0, 12);
+}
+
+/**
+ * Start a fork's host when its parent ran on the SDK. Every resume of the fork calls it from the
+ * point where it would launch tmux; the first one starts, the others wait for its outcome (then
+ * send their own text, or go on to tmux when the fork is a terminal one). The fork's intent is
+ * cleared once it has settled, so a person who later moves it to the terminal is never pulled back.
+ */
+export async function startForkInSdk(d: SdkForkDeps, o: ForkStartInput): Promise<ForkStart> {
   const send = () => sendToSdkHost(d.backend, o.conversationId, o.sessionId, o.content, o.messageId);
+  const running = flights.get(o.conversationId);
+  if (running) {
+    const outcome = await running;
+    if (outcome === "started" || outcome === "owned") await send();
+    return outcome;
+  }
   // A host already runs the fork: it resumes there, never beside it.
   if (d.backend.owns(o.conversationId)) {
     await send();
     return "owned";
   }
+  const intent = forkIntentOf(o.conversationId);
+  if (!intent) return "tmux";
+  const flight = runFork(d, o, intent.parentSessionId, send);
+  flights.set(o.conversationId, flight);
+  try {
+    return await flight;
+  } finally {
+    flights.delete(o.conversationId);
+    intents.delete(o.conversationId);
+  }
+}
+
+async function runFork(d: SdkForkDeps, o: ForkStartInput, parentSessionId: string | undefined, send: () => Promise<void>): Promise<ForkStart> {
+  const short = o.conversationId.slice(0, 12);
   const machineDefault = chooseClaudeBackend(undefined, process.env, d.config.claude_backend);
-  if (forkBackend({ parentSessionId: o.parentSessionId, backend: d.backend, parentOnThisMachine: (id) => !!d.findSession(id), machineDefault }) !== "sdk") return "tmux";
+  if (forkBackend({ parentSessionId, backend: d.backend, parentOnThisMachine: (id) => !!d.findSession(id), machineDefault }) !== "sdk") return "tmux";
   const binary = d.binary();
   const refusal = await d.refusal(binary);
   if (refusal) {
@@ -164,23 +228,32 @@ export async function startForkInSdk(d: SdkForkDeps, o: {
     return "tmux";
   }
   const guard = <T>(run: () => Promise<T>) => (d.duringTransfer ? d.duringTransfer(run) : run());
-  const release = await d.holdAccount();
+  let pane = false;
   try {
     // The awaits above can outlast a kill: ask again right before the host is started.
     if (await guard(async () => true) !== true) return "stopped";
     const effort = await d.effort(o.conversationId);
-    const started = await guard(() => resumeClaudeInSdk(d, { conversationId: o.conversationId, sessionId: o.sessionId, cwd: o.cwd, binary, permissionMode: o.permissionMode ?? latestJsonlPermissionModeFromFile(o.transcriptPath), effort, transcriptPath: o.transcriptPath }));
+    // Another resume may have launched a pane meanwhile: look once more, right before the start.
+    const start = async (a: SdkStartArgs) => { pane = await d.livePane(o.conversationId, o.sessionId); if (!pane) await d.start(a); };
+    const started = await guard(() => resumeClaudeInSdk({ ...d, start }, { conversationId: o.conversationId, sessionId: o.sessionId, cwd: o.cwd, binary, permissionMode: o.permissionMode ?? latestJsonlPermissionModeFromFile(o.transcriptPath), effort, transcriptPath: o.transcriptPath }));
     if (started === "closed" || started === "superseded") {
       // The resume ended while the host came up: nothing is left running.
       await d.backend.stop(o.conversationId, { forget: true }).catch(() => {});
       return "stopped";
     }
+    if (pane) return "tmux";
   } catch (err) {
-    // The backend dropped the binding when the host did not come up.
-    d.log(`[claude-sdk] host for fork ${short} did not start, resuming in tmux instead: ${err instanceof Error ? err.message : String(err)}`);
-    return "tmux";
-  } finally {
-    release();
+    d.log(`[claude-sdk] host for fork ${short} did not start: ${err instanceof Error ? err.message : String(err)}`);
+    // A throw skips the closing checks of the guard: ask whether the resume may go on, now.
+    const may = await guard(async () => true).catch(() => undefined);
+    // A throw after the host came up (the binding step) leaves a host without its binding. The tmux
+    // resume is the complete path, so the host is stopped for it; one that will not stop is left
+    // alone and no pane opens beside it.
+    if (d.backend.owns(o.conversationId)) {
+      await d.backend.stop(o.conversationId, { forget: true }).catch(() => false);
+      if (d.backend.owns(o.conversationId)) return "stopped";
+    }
+    return may === true ? "tmux" : "stopped";
   }
   d.log(`[claude-sdk] fork ${short} (${o.sessionId.slice(0, 8)}) runs on the SDK backend, as its parent does`);
   await send();
