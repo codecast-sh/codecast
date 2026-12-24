@@ -51,6 +51,7 @@ import { useReviewComposer } from "./reviewContext";
 import { appendToDraft } from "../lib/quoteFormat";
 import { attachReviewToMessage } from "../lib/reviewActions";
 import { teamMembersOf } from "../lib/activeTeam";
+import { isPlanNote } from "../lib/planReview";
 // ── Live composer co-presence ────────────────────────────────────────────────
 // Thin wrapper over the shared doc_presence hook (hooks/useDocPresence) keyed by a
 // synthetic "compose:<conversationId>" id, so each side sees who else is in the box
@@ -301,7 +302,7 @@ export const CollabComposer = memo(function CollabComposer({
   }, [onPopulateInput]);
   // Margin replies wait in the review batch; the next send carries them.
   const convKey = conversation._id.toString();
-  const hasBatch = useInboxStore((s) => (s.reviewComments[convKey]?.length ?? 0) > 0);
+  const hasBatch = useInboxStore((s) => (s.reviewComments[convKey] ?? []).some((c) => !isPlanNote(c)));
   // @ mentions and # channels complete here as in the owner's composer, from
   // the session's workspace. No / commands: those are the owner's agent's.
   const mentionScope = useComposerMentionScope(convKey);

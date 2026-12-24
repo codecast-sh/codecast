@@ -184,7 +184,8 @@ export function PlanModeBlock({ tool, result, conversationId, messageId, onSendM
     setSent(true);
     onSendMessage!(planAnswerPayload("changes", batch));
   };
-  const start = (keep: boolean) => { setSent(true); onSendMessage!(planAnswerPayload(keep ? "keep" : "clear")); };
+  // Starting leaves no notes behind: they were for a request for changes, and a message would take them no more.
+  const start = (keep: boolean) => { if (reviewKey) takeReviewBatch(conversationId!, reviewKey); setSent(true); onSendMessage!(planAnswerPayload(keep ? "keep" : "clear")); };
   if (modern) return <ModernPlanMode enter={isEnter} plan={plan} result={result} waiting={isWaitingForApproval && !sent} sent={sent} reviewKey={canReview ? reviewKey : undefined} conversationId={conversationId} pendingCount={pendingCount} onStart={start} onRequestChanges={requestChanges} />;
 
   return (
