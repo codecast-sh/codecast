@@ -86,3 +86,26 @@ test("without escape the key is left alone", () => {
   expect(closes).toBe(0);
   act(() => root.unmount());
 });
+
+test("also treats a second element (a portaled popover) as inside", () => {
+  function PortaledHost() {
+    const triggerRef = React.useRef<HTMLDivElement>(null);
+    const portalRef = React.useRef<HTMLDivElement>(null);
+    usePressOutside(triggerRef, true, () => closes++, { also: portalRef });
+    return React.createElement(
+      React.Fragment,
+      null,
+      React.createElement("div", { id: "trigger", ref: triggerRef }, "REC"),
+      React.createElement("div", { id: "portaled", ref: portalRef }, React.createElement("button", { id: "portal-btn" }, "Stop")),
+    );
+  }
+  document.body.innerHTML = "<div id='root'></div><button id='outside'>elsewhere</button>";
+  const root = createRoot(document.getElementById("root")!);
+  act(() => root.render(React.createElement(PortaledHost)));
+  press("trigger");
+  press("portal-btn");
+  expect(closes).toBe(0);
+  press("outside");
+  expect(closes).toBe(1);
+  act(() => root.unmount());
+});

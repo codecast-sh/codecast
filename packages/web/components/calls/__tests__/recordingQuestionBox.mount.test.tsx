@@ -108,3 +108,32 @@ test("a press on the control or in the box keeps it open; a press elsewhere clos
   expect(closes).toBe(1);
   done();
 });
+
+test("portals to body outside clipped ancestors and carries a dark subtree's theme", () => {
+  document.body.innerHTML = "<div id='root'></div>";
+  const root = createRoot(document.getElementById("root")!);
+  function ClippedDarkHost() {
+    const inside = React.useRef<HTMLSpanElement>(null);
+    return React.createElement(
+      "div",
+      { id: "clip", className: "dark overflow-hidden" },
+      React.createElement(
+        "span",
+        { ref: inside, id: "control" },
+        React.createElement("button", { id: "trigger" }, "REC"),
+        React.createElement(
+          RecordingQuestionBox,
+          { label: "Stop recording?", place: "below-start", insideRef: inside, onClose: () => closes++ },
+          React.createElement("button", { id: "answer" }, "Keep recording"),
+        ),
+      ),
+    );
+  }
+  React.act(() => root.render(React.createElement(ClippedDarkHost)));
+  const clip = document.getElementById("clip")!;
+  const box = document.querySelector("[role=dialog]") as HTMLElement;
+  expect(box.parentElement).toBe(document.body);
+  expect(clip.contains(box)).toBe(false);
+  expect(box.classList.contains("dark")).toBe(true);
+  React.act(() => root.unmount());
+});

@@ -49,7 +49,7 @@ test("the card offers Record while connected, asks first, and steps aside while 
   expect(button?.className).toContain("engagement-card-toggle");
   // The first press asks the room's question, under the card.
   React.act(() => button!.click());
-  expect(host.querySelector('[role="dialog"][aria-label="Record this huddle?"]')).not.toBeNull();
+  expect(document.querySelector('[role="dialog"][aria-label="Record this huddle?"]')).not.toBeNull();
   // Recording: the card's mark is the Stop, so the button draws nothing.
   // The store tells its readers after the write settles: let it.
   await React.act(async () => {

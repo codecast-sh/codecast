@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
+import { createPortal } from "react-dom";
 import { Button } from "../ui/button";
 import { Loader2 } from "lucide-react";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
@@ -226,45 +227,90 @@ export const PLACE = {
   above: `bottom-full left-1/2 mb-3 -translate-x-1/2 ${PHONE_ABOVE}`,
 } as const;
 
+const QUESTION_MAX_W = 300;
+const QUESTION_VIEWPORT_MARGIN = 8;
+const QUESTION_PHONE_MARGIN = 12;
+
 /**
- * Where a question pinned to the screen's sides (PLACE's phone classes) sits
- * on a phone: just past the control it opened from, under it for a `below`
- * placement and over it for `above`, with PLACE's own gap. Measured before
- * paint while the question is open (and again on a resize or rotation), so
- * one control at the top of the guest's bar, the stage's header or the strip
- * under the app's header each get a question at their own edge rather than
- * at one height that covered some of them. Nothing above `sm`, where the box
- * hangs from its control.
+ * Viewport coordinates and theme for a portaled RecordingQuestionBox anchored
+ * to `anchorRef`: just past the control (`above` or `below`), clamped to the
+ * viewport horizontally on desktop, and pinned to the screen's sides on a
+ * phone (via `max-sm:inset-x-3`). Portaling to `document.body` keeps clipped
+ * headers (CallStage's left group, the app header's call card) from cutting
+ * the question or scrolling their overflow-hidden strip when focus lands on it.
  */
-function usePhonePin(anchorRef: RefObject<HTMLElement | null>, place: keyof typeof PLACE, open: boolean): CSSProperties | undefined {
+function useQuestionPosition(
+  anchorRef: RefObject<HTMLElement | null>,
+  place: keyof typeof PLACE,
+  open: boolean,
+): { style: CSSProperties | undefined; dark: boolean } {
   const phone = useMediaQuery(BELOW_SM);
-  const [edge, setEdge] = useState<number | null>(null);
+  const [pos, setPos] = useState<{ style: CSSProperties; dark: boolean } | null>(null);
   const above = place === "above";
+  const measureRef = useRef<() => void>(() => {});
+  measureRef.current = () => {
+    const el = anchorRef.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    const gap = above ? 12 : 8;
+    const vertical: CSSProperties = above
+      ? { bottom: Math.round(window.innerHeight - r.top + gap) }
+      : { top: Math.round(r.bottom + gap) };
+    let style: CSSProperties = vertical;
+    if (!phone) {
+      const width = Math.min(QUESTION_MAX_W, Math.max(0, window.innerWidth - QUESTION_PHONE_MARGIN * 2));
+      const rawLeft =
+        place === "below"
+          ? r.right - width
+          : place === "above"
+            ? r.left + r.width / 2 - width / 2
+            : r.left;
+      const maxLeft = Math.max(QUESTION_VIEWPORT_MARGIN, window.innerWidth - width - QUESTION_VIEWPORT_MARGIN);
+      style = { ...vertical, left: Math.round(Math.max(QUESTION_VIEWPORT_MARGIN, Math.min(rawLeft, maxLeft))) };
+    }
+    const dark = !!el.closest(".dark");
+    setPos((prev) =>
+      prev &&
+      prev.dark === dark &&
+      prev.style.top === style.top &&
+      prev.style.bottom === style.bottom &&
+      prev.style.left === style.left
+        ? prev
+        : { style, dark },
+    );
+  };
   useLayoutEffect(() => {
-    if (!open || !phone) return setEdge(null);
-    const measure = () => {
-      const r = anchorRef.current?.getBoundingClientRect();
-      if (r) setEdge(above ? window.innerHeight - r.top + 12 : r.bottom + 8);
+    if (!open) return setPos(null);
+    const run = () => measureRef.current();
+    run();
+    window.addEventListener("resize", run);
+    window.addEventListener("scroll", run, true);
+    return () => {
+      window.removeEventListener("resize", run);
+      window.removeEventListener("scroll", run, true);
     };
-    measure();
-    window.addEventListener("resize", measure);
-    return () => window.removeEventListener("resize", measure);
-  }, [open, phone, above, anchorRef]);
-  if (!phone || edge === null) return undefined;
-  return above ? { bottom: edge } : { top: edge };
+  }, [open, phone, above, place, anchorRef]);
+  // If the question mounts in the same render as its anchor ref, the child's
+  // layout effect runs before the parent ref attaches; re-check once passive
+  // effects run (a no-op when the layout pass already measured it).
+  useWatchEffect(() => {
+    if (open) measureRef.current();
+  }, [open]);
+  return { style: pos?.style, dark: pos?.dark ?? false };
 }
 
 /**
  * The box both questions about the room's recording open in (Record's first
- * press, RoomRecording's RecordConfirm, and Stop): hung from its control at
- * `place` (pinned to the screen's sides on a phone), one width, one look,
- * rising from its control's side. Focus lands on the box, never on a
- * button, so a stray Space answers nothing. Esc closes it (and only it: a
- * stage collapses on Esc), and so does a press outside `insideRef` (the
- * control and the box together). `onEnter` makes Enter on the box itself an
- * answer, for a question whose deliberate second step is its default
- * (Record); without it Enter does nothing, so Stop is never a stray Enter.
- * A held Enter (the press that opened it, repeating) is not an answer.
+ * press, RoomRecording's RecordConfirm, and Stop): portaled to `document.body`
+ * and positioned against its control at `place` (pinned to the screen's sides
+ * on a phone), so clipped headers (the stage's left group, the app's header)
+ * never cut it or scroll when it takes focus. Focus lands on the box, never on
+ * a button, so a stray Space answers nothing. Esc closes it (and only it: a
+ * stage collapses on Esc), and so does a press outside `insideRef` and the box
+ * itself. `onEnter` makes Enter on the box itself an answer, for a question
+ * whose deliberate second step is its default (Record); without it Enter does
+ * nothing, so Stop is never a stray Enter. A held Enter (the press that opened
+ * it, repeating) is not an answer.
  */
 export function RecordingQuestionBox({
   label,
@@ -283,14 +329,15 @@ export function RecordingQuestionBox({
   children: ReactNode;
 }) {
   const boxRef = useRef<HTMLDivElement>(null);
-  const pin = usePhonePin(insideRef, place, true);
+  const { style, dark } = useQuestionPosition(insideRef, place, true);
   // Never taller than the room between its control and the window's edge:
   // from a stage's control bar, under the captions and a notice, a short
   // call window had the question's top cut off (cl-240:106). It scrolls.
   const room = useRoomToEdge(insideRef, true, place === "above" ? "above" : "below", place === "above" ? 12 : 8);
-  useMountEffect(() => boxRef.current?.focus());
-  usePressOutside(insideRef, true, onClose, { escape: true });
-  return (
+  useMountEffect(() => boxRef.current?.focus({ preventScroll: true }));
+  usePressOutside(insideRef, true, onClose, { escape: true, also: boxRef });
+  if (typeof document === "undefined") return null;
+  return createPortal(
     <div
       ref={boxRef}
       role="dialog"
@@ -303,11 +350,11 @@ export function RecordingQuestionBox({
           onEnter();
         }
       }}
-      className={`absolute z-20 w-[min(300px,calc(100vw-24px))] outline-none ${PLACE[place]}`}
-      style={pin}
+      className={`${dark ? "dark " : ""}fixed z-[260] w-[min(300px,calc(100vw-24px))] max-sm:inset-x-3 max-sm:w-auto text-sol-text outline-none`}
+      style={style}
     >
-      {/* The rise is on an inner box: the enter animation writes
-          `transform`, which would drop a centring translate above. */}
+      {/* The rise is on an inner box so the enter animation's transform never
+          interferes with the fixed outer frame. */}
       <div
         style={room === undefined ? undefined : { maxHeight: room }}
         className={`overflow-y-auto overscroll-contain rounded-xl bg-sol-bg-alt p-3.5 text-left shadow-2xl ring-1 ring-sol-border/40 animate-in fade-in ${
@@ -316,7 +363,8 @@ export function RecordingQuestionBox({
       >
         {children}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

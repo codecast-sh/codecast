@@ -60,31 +60,75 @@ test("the pill carries no clock; the regular mark says starting until the room i
 
 test("the mark is the Stop control: a press asks, Keep closes, Stop stops", () => {
   let stopped = 0;
-  const { host, root } = mount(
+  const { root } = mount(
     React.createElement(Mark.RecordingStopControl, { onStop: () => void stopped++ }, React.createElement(Mark.RecordingMark, { size: "pill" })),
   );
   // A button's words, without the key cap beside them.
   const words = (b: Element) => [...b.childNodes].filter((n) => n.nodeName !== "KBD").map((n) => n.textContent).join("").trim();
-  const button = (label: string) => [...host.querySelectorAll("button")].find((b) => words(b) === label || b.getAttribute("aria-label") === label)!;
+  const button = (label: string) => [...document.querySelectorAll("button")].find((b) => words(b) === label || b.getAttribute("aria-label") === label)!;
   const press = (label: string) => React.act(() => button(label).click());
-  expect(host.querySelector("[role=dialog]")).toBeNull();
+  expect(document.querySelector("[role=dialog]")).toBeNull();
   press("This call is being recorded. Stop recording");
-  expect(host.querySelector("[role=dialog]")!.textContent).toContain(Mark.STOP_RECORDING_ASK.title);
+  expect(document.querySelector("[role=dialog]")!.textContent).toContain(Mark.STOP_RECORDING_ASK.title);
   expect(stopped).toBe(0);
   // The answers are the phone's words, and Keep shows the key that closes it.
   expect(button(Mark.STOP_RECORDING_ASK.keep).querySelector("kbd")?.textContent).toBe("Esc");
   press(Mark.STOP_RECORDING_ASK.keep);
-  expect(host.querySelector("[role=dialog]")).toBeNull();
+  expect(document.querySelector("[role=dialog]")).toBeNull();
   press("This call is being recorded. Stop recording");
   // Enter on the question is never a Stop.
-  const box = host.querySelector("[role=dialog]") as HTMLElement;
+  const box = document.querySelector("[role=dialog]") as HTMLElement;
   React.act(() => void box.dispatchEvent(new (window as any).KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
   expect(stopped).toBe(0);
-  expect(host.querySelector("[role=dialog]")).not.toBeNull();
+  expect(document.querySelector("[role=dialog]")).not.toBeNull();
   press(Mark.STOP_RECORDING_ASK.stop);
   expect(stopped).toBe(1);
-  expect(host.querySelector("[role=dialog]")).toBeNull();
+  expect(document.querySelector("[role=dialog]")).toBeNull();
   React.act(() => root.unmount());
+});
+
+test("on desktop the question portals to body and positions past its control inside the viewport", () => {
+  const was = (window as any).matchMedia;
+  const wasW = window.innerWidth;
+  const wasH = window.innerHeight;
+  (window as any).matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+  (window as any).innerWidth = 1000;
+  (window as any).innerHeight = 800;
+  const rectAt = (left: number, right: number, top: number, bottom: number) => () => ({
+    top,
+    bottom,
+    left,
+    right,
+    width: right - left,
+    height: bottom - top,
+    x: left,
+    y: top,
+    toJSON() {},
+  });
+  try {
+    for (const [place, rect, want] of [
+      ["below-start", rectAt(180, 250, 10, 34), { top: "42px", left: "180px" }],
+      // Clamps inside the right edge when the control sits near the right.
+      ["below-start", rectAt(820, 890, 10, 34), { top: "42px", left: "692px" }],
+      ["below", rectAt(860, 920, 12, 36), { top: "44px", left: "620px" }],
+      ["above", rectAt(482, 518, 730, 766), { bottom: "82px", left: "350px" }],
+    ] as const) {
+      const { host, root } = mount(
+        React.createElement(Mark.RecordingStopControl, { onStop: () => {}, place }, React.createElement(Mark.RecordingMark, { size: "pill" })),
+      );
+      (host.querySelector("span") as HTMLElement).getBoundingClientRect = rect as any;
+      React.act(() => (host.querySelector("button") as HTMLButtonElement).click());
+      const box = document.querySelector("[role=dialog]") as HTMLElement;
+      expect(box.parentElement).toBe(document.body);
+      expect(host.contains(box)).toBe(false);
+      for (const [k, v] of Object.entries(want)) expect(box.style.getPropertyValue(k)).toBe(v);
+      React.act(() => root.unmount());
+    }
+  } finally {
+    (window as any).matchMedia = was;
+    (window as any).innerWidth = wasW;
+    (window as any).innerHeight = wasH;
+  }
 });
 
 test("on a phone the question lands just past its own control, wherever that control sits", () => {
@@ -102,7 +146,7 @@ test("on a phone the question lands just past its own control, wherever that con
       );
       (host.querySelector("span") as HTMLElement).getBoundingClientRect = rect as any;
       React.act(() => (host.querySelector("button") as HTMLButtonElement).click());
-      const box = host.querySelector("[role=dialog]") as HTMLElement;
+      const box = document.querySelector("[role=dialog]") as HTMLElement;
       for (const [k, v] of Object.entries(want)) expect(box.style.getPropertyValue(k)).toBe(v);
       React.act(() => root.unmount());
     }
