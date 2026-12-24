@@ -25,6 +25,7 @@ import { useIsModernStyle } from "../../../hooks/useVisualStyle";
 import { ModernImage } from "./ModernImage";
 import { ModernMonitorRow, ModernThinking } from "./ModernEventRows";
 import { ModernPlanMode } from "./ModernPlanMode";
+import { planPlace } from "../../../lib/planPlace";
 import { ModernAskUserQuestion } from "./ModernAskUserQuestion";
 import { forgetModernAskSent, markModernAskSent } from "../../../lib/modernAskSent";
 import { AnswerProposals, MyProposalStatus } from "../teamProposals";
@@ -158,7 +159,9 @@ export function MonitorBlock({ tool, conversationId }: { tool: ToolCall; convers
 export function PlanModeBlock({ tool, result, conversationId, messageId, onSendMessage }: { tool: ToolCall; result?: ToolResult; conversationId?: string; messageId?: string; onSendMessage?: (content: string) => void }) {
   const isEnter = tool.name === "EnterPlanMode" || tool.name === "enter_plan_mode";
   const isExit = tool.name === "ExitPlanMode" || tool.name === "exit_plan_mode";
-  const isWaitingForApproval = isExit && !result && !!onSendMessage;
+  // The answers press a menu key in the session, so an older plan with no result has none: its key would answer what the agent asks now.
+  const current = useInboxStore((s) => !conversationId || (isExit && !result && planPlace(s.messages[conversationId], tool.id) === "current"));
+  const isWaitingForApproval = isExit && !result && !!onSendMessage && current;
   const [sent, setSent] = useState(false);
   const modern = useIsModernStyle();
 
