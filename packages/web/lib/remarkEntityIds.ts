@@ -2,6 +2,7 @@ import { findAndReplace } from "mdast-util-find-and-replace";
 import remarkGfm from "remark-gfm";
 import type { Options as ReactMarkdownOptions } from "react-markdown";
 import { isConvexId, isEntityId, bareEntityIdRegex, entityMentionRegex, entityTypeFromId, parseEntityUrl, parsePublishedPageUrl, parseModPaneUrl, parseClaudeArtifactUrl, parseLinkPreviewUrl, parseMessageRefUrl, messageRefPayload, parseSessionMessageRef, sessionMessageRefRegex, contextualPrRefRegex, contextualPrRefPayload, splitContextualPrRefs, deployRunRefRegex, splitDeployRunRef } from "./entityLinks";
+import { parseIssueLink } from "@codecast/shared/contracts/issueLinks";
 import { FILE_PATH_SCAN_RE, mentionFromMatch, parseFilePathHref } from "./filePathLinks";
 import { mdastText } from "./remarkEntityCards";
 import { filesHref } from "./vault/vaultHref";
@@ -70,7 +71,8 @@ function toPageEmbedLink(link: any): any | null {
   const modPane = parseModPaneUrl(href);
   const page = modPane ? null : parsePublishedPageUrl(href);
   const claude = modPane || page ? null : parseClaudeArtifactUrl(href);
-  const web = modPane || page || claude ? null : parseLinkPreviewUrl(href);
+  // A tracker's issue is its own link (IssueLink), read from the address alone: no card, no fetch.
+  const web = modPane || page || claude || parseIssueLink(href) ? null : parseLinkPreviewUrl(href);
   if (!modPane && !page && !claude && !web) return null;
   const text = mdastText(link).trim();
   const caption = text && !isUrlLabel(text, link.url) ? text : "";

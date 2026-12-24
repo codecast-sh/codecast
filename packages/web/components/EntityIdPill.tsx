@@ -117,6 +117,8 @@ import { replayFacts, replayTitle } from "./ops/opsModel";
 import { ModPaneEmbed } from "./mods/ModPaneEmbed";
 import { OBJECT_REF_PREFIX } from "@codecast/shared/contracts/mods";
 import { actionsRunKey } from "@codecast/shared/contracts/deploys";
+import { parseIssueLink } from "@codecast/shared/contracts/issueLinks";
+import { MessageIssueLink } from "./tasks/MessageIssueLink";
 import { DeployPillSuffix } from "./deploys/deployRefLook";
 import { OwnerFace, PriorityPill, RankMark } from "./priorities/PriorityRef";
 import { useTaskPriority } from "../hooks/useTaskPriority";
@@ -910,6 +912,9 @@ export function EntityAwareLink({ href, children, ...allProps }: any) {
   if (ownPath) {
     return withRoleHover(ownPath, "", <Link href={ownPath} {...props}>{children}</Link>);
   }
+  // A tracker's issue (GitHub, Linear, Jira, Basecamp): its logo and its name.
+  const issue = parseIssueLink(href);
+  if (issue) return <MessageIssueLink issue={issue} href={href} text={text} />;
   // A dev server an agent printed: the one external link people want to LOOK
   // at rather than leave for, so it opens as a pane (lib/browserPaneLinks).
   const loopback = loopbackLinkUrl(href);

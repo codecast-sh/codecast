@@ -9,7 +9,7 @@ import { TaskStatusBadge } from "../../TaskStatusBadge";
 import { Badge } from "../../ui/badge";
 import { Avatar, TimeAgo } from "../../tasks/TaskCommentStream";
 import { TaskInlineThread } from "../../tasks/TaskInlineThread";
-import { IssueLink } from "../../tasks/IssueLink";
+import { TaskIssueLink } from "../../tasks/IssueLink";
 
 import { useWatchEffect } from "../../../hooks/useWatchEffect";
 // The task kind: the task's comment stream. The row is the short id, the
@@ -31,7 +31,7 @@ export function TaskLabel({ card }: { card: ThreadCardModel }) {
   return (
     <>
       <span className="font-mono th-card-task-id">{task?.short_id ?? "task"}</span>
-      {task?.external && <IssueLink external={task.external} />}
+      {task?.external && <TaskIssueLink external={task.external} />}
       {task?.title && <span className="th-card-task-name">{task.title}</span>}
       {task?.status && <TaskStatusBadge status={task.status} />}
     </>
