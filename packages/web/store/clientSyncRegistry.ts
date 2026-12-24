@@ -5,6 +5,7 @@ import { OPS_SYNC_COLLECTIONS } from "./clientSyncRegistry.ops";
 import { LIVE_SYNC_COLLECTIONS } from "./clientSyncRegistry.live";
 import { DATA_SYNC_COLLECTIONS } from "./clientSyncRegistry.data";
 import { REPO_ICON_REPLICATION, REPO_ICON_SYNC_COLLECTIONS } from "./clientSyncRegistry.repoIcons";
+import { TRACKER_FIELDS_REPLICATION, TRACKER_FIELDS_SYNC_COLLECTIONS } from "./clientSyncRegistry.trackerFields";
 import { ORG_SYNC_COLLECTIONS } from "./clientSyncRegistry.org";
 import { POOL_SYNC_COLLECTIONS } from "./clientSyncRegistry.pool";
 import { RECAP_SYNC_COLLECTIONS } from "./clientSyncRegistry.recap";
@@ -1572,6 +1573,7 @@ export const CLIENT_SYNC_REGISTRY = {
     feeds: ["projectUpdates.webList"],
   },
   ...REPO_ICON_SYNC_COLLECTIONS,
+  ...TRACKER_FIELDS_SYNC_COLLECTIONS,
   // Git activity as first class events (git_events): one row per commit,
   // push, PR change, review, check result or code comment. Every feed is a
   // window (a team page, one conversation, one PR), so the overlay is a
@@ -2654,6 +2656,7 @@ export const REPLICATION_CLASSIFICATION: Record<ClientSyncStoreKey, "shared" | "
   quoteDrafts: "shared",
   projectUpdates: "shared",
   ...REPO_ICON_REPLICATION,
+  ...TRACKER_FIELDS_REPLICATION,
   externalEvents: "shared",
   changeStories: "shared",
   changeEditions: "shared",

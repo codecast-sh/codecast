@@ -29,6 +29,7 @@ export const DATA_SCOPE = {
   conversations: "viewer",
   tasks: "workspace",
   taskComments: "entity",
+  trackerFields: "entity",
   capabilityBindings: "viewer",
   capabilityState: "viewer",
   teamKitItems: "workspace",
