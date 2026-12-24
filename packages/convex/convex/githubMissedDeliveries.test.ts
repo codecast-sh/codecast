@@ -23,6 +23,7 @@ afterEach(async () => {
   });
   setSystemTime();
   listed = undefined;
+  onGitHub = undefined;
   globalThis.fetch = realFetch;
   restore("GITHUB_APP_ID", env.id);
   restore("GITHUB_APP_PRIVATE_KEY", env.key);
@@ -37,6 +38,8 @@ const comment = (id: number) => ({ id, body: "why?", path: "a.ts", line: 3, side
 type Failed = { guid: string; minute: number; event: string; action: string | null; payload?: Record<string, unknown> };
 /** GitHub's list for one test, instead of FAILED. */
 let listed: Failed[] | undefined;
+/** The pull request an `opened` is about, as GitHub has it now, when that is not as it was opened. */
+let onGitHub: Record<string, unknown> | "busy" | undefined;
 const closed = (guid: string, minute: number, pull_request: unknown): Failed => ({ guid, minute, event: "pull_request", action: "closed", payload: { pull_request } });
 /** Newest first, as GitHub lists them. Pull requests 1 and 5 are open here, 2 is merged already, 3 is unknown. */
 const FAILED: Failed[] = [
@@ -94,7 +97,9 @@ async function world({ answer = 202, arrives = true } = {}) {
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
     const { pathname } = new URL(url);
     const one = (listed ?? FAILED).find((d) => pathname.split("/")[4] === idOf(d));
-    // What the stored `opened` asks GitHub when its own job runs is not this file's subject.
+    if (pathname.endsWith("/access_tokens")) return Response.json({ token: "t", expires_at: new Date(Date.now() + 3_600_000).toISOString() }, { status: 201 });
+    const asked = pathname.match(/^\/repos\/acme\/app\/pulls\/(\d+)$/);
+    if (asked && onGitHub !== "busy") return Response.json(onGitHub ?? pull(Number(asked[1])));
     if (!pathname.startsWith("/app/hook/")) return new Response("busy", { status: 503 });
     if (init?.method === "POST") {
       posts.push(one!.guid);
@@ -214,6 +219,7 @@ test("the count says whom a merge reaches: triggers, sessions, cards, tasks and 
 
 test("the count says whom an opened reaches: a public comment for a session on its branch, and all a merge reaches", async () => {
   listed = [{ guid: "opened", minute: 45, event: "pull_request", action: "opened", payload: { pull_request: pull(3, { title: "Fix (ct-5)" }) } }];
+  onGitHub = pull(3, { title: "Fix (ct-5)" });
   const w = await world();
   expect((await w.run()).at_most).toEqual({ trigger_firings: 2, triggers_fired: 2 });
   await w.t.run(async (ctx: any) => {
@@ -226,5 +232,22 @@ test("the count says whom an opened reaches: a public comment for a session on i
     await ctx.db.insert("workflow_runs", { user_id: ana._id, status: "failed", node_statuses: [], pr: { repository: REPO, number: 3, first_head_sha: "h", head_sha: "h", at: 1 }, created_at: Date.now(), updated_at: Date.now() });
   });
   expect((await w.run()).at_most).toMatchObject({ github_comments_posted: 1, sessions_closed: 1, tasks_closed: 1 });
+  expect(w.posts).toEqual([]);
+});
+
+test("an opened is judged on the pull request as GitHub has it now, as the resend stores it", async () => {
+  listed = [{ guid: "opened", minute: 45, event: "pull_request", action: "opened", payload: { pull_request: pull(3) } }];
+  onGitHub = { ...merged(3), title: "Fix (ct-5)" };
+  const w = await world();
+  await w.t.run(async (ctx: any) => {
+    const [ana] = await ctx.db.query("users").collect();
+    await ctx.db.patch(ana._id, { github_username: "ana" });
+    const [task] = await ctx.db.query("tasks").collect();
+    await ctx.db.patch(task._id, { status: "in_review", review_verdict: { verdict: "approve", at: 1, waits: true } });
+  });
+  expect((await w.run()).at_most).toMatchObject({ tasks_closed: 1 });
+  // GitHub not answering is said, and nothing is sent on a guess.
+  onGitHub = "busy";
+  expect(await w.run({ send: 1 })).toMatchObject({ sent: [], verdicts: { "pull_request.opened: could not be read": 1 }, stopped: expect.stringContaining("could not be read") });
   expect(w.posts).toEqual([]);
 });

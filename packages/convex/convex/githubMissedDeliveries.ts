@@ -12,6 +12,7 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { QueryCtx } from "./_generated/server";
 import { isStoredAppEvent } from "./lib/githubAppEvents";
+import { openedPullNow } from "./lib/openedPull";
 import { outsideMergeRun } from "./deployCarries";
 import { linkableSessionsOnBranch, normalizeRepository, prByNumber, resolveTaskLinksFromText } from "./lib/gitRefs";
 import { optedOwnersOf, readOpted, SETTLE_WINDOW_MS } from "./lib/prClearSettle";
@@ -204,11 +205,12 @@ export const run = internalAction({
         const { payload } = (await (await read(`/app/hook/deliveries/${d.id}`)).json()).request;
         const pull = payload.pull_request;
         const repository: string = payload.repository.full_name;
+        const opened = kindOf(d) === "pull_request.opened" ? await openedPullNow(ctx, normalizeRepository(repository), pull) : null;
         return {
           about: `${repository}#${pull.number}`,
           ...(await ctx.runQuery(internal.githubMissedDeliveries.verdict, {
             repository, number: pull.number,
-            ...(kindOf(d) === "pull_request.opened" ? { opened: { head_ref: pull.head.ref, title: pull.title, body: pull.body ?? "", author: pull.user.login, ...(pull.user.id != null ? { author_id: String(pull.user.id) } : {}) } } : {}),
+            ...(opened ? { opened: { head_ref: opened.head_ref ?? pull.head.ref, title: opened.title, body: opened.body, author: opened.author_login ?? "unknown", author_id: opened.author_github_id } } : {}),
             ...(payload.comment ? { comment_id: payload.comment.id } : {}),
             ...(pull.merged_at ? { merged_at: Date.parse(pull.merged_at) } : {}),
           })),

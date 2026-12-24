@@ -26,7 +26,6 @@ import { internalMutation, internalAction, internalQuery } from "./functions";
 import { internal, api } from "./_generated/api";
 import { enqueueFromWebhook } from "./ciLeases";
 import { Doc, Id } from "./_generated/dataModel";
-import type { ActionCtx } from "./_generated/server";
 import { resolveActorUserIdForTeam } from "./pull_requests";
 import { authorFieldsToWrite, authorFromPayloadUser } from "./lib/pullRequestAuthorFields";
 import { recordExternalEvent } from "./externalEvents";
@@ -165,8 +164,9 @@ function actorFrom(payload: any): { actor_login?: string; actor_avatar_url?: str
 
 import { resolveTeamForRepository } from "./lib/repoTeam";
 import { syncPRCommits } from "./lib/prCommitsSync";
-import { installationTokenForNewPR, installationTokenForPR } from "./lib/prAppAccess";
-import { mapPull, type MappedPull } from "./githubApi";
+import { installationTokenForPR } from "./lib/prAppAccess";
+import type { MappedPull } from "./githubApi";
+import { openedPullNow } from "./lib/openedPull";
 import { makePermanent } from "./lib/accessKeys";
 export { resolveTeamForRepository };
 
@@ -388,23 +388,7 @@ export const teamForUnknownPR = internalQuery({
   },
 });
 
-/** An `opened` processed longer than this after GitHub sent it may describe a pull request that has moved on. */
-const LATE_OPENED_MS = 60_000;
 const LATE_OPENED_ATTEMPTS = 5;
-
-/**
- * An `opened` can arrive after the pull request was merged or closed: sent again by hand, or held back while the
- * backend was full. That close found no row to write to, so nothing here knows of it. The pull request as GitHub has
- * it now, for matchPRToConversation to store in place of what the delivery says; null when the delivery will do.
- */
-async function lateOpenedNow(ctx: ActionCtx, repository: string, pr: any): Promise<MappedPull | null> {
-  if (Date.now() - Date.parse(pr.updated_at) < LATE_OPENED_MS) return null;
-  const teamId: Id<"teams"> | null = await ctx.runQuery(internal.githubWebhooks.teamForUnknownPR, { repository, github_pr_id: pr.id });
-  if (!teamId) return null;
-  const token = await installationTokenForNewPR(ctx, repository, teamId);
-  if (!token) return null;
-  return await ctx.runAction(internal.githubApi.getPull, { repository, number: pr.number, github_access_token: token });
-}
 
 export const processPROpenedEvent = internalAction({
   args: {
@@ -429,7 +413,7 @@ export const processPROpenedEvent = internalAction({
 
     let pull: MappedPull;
     try {
-      pull = (await lateOpenedNow(ctx, repositoryFullName, pr)) ?? { ...mapPull(pr), ...prMetadataFrom(pr) };
+      pull = await openedPullNow(ctx, repositoryFullName, pr);
     } catch (error) {
       // Taking the delivery's word could leave a merged pull request open for good, so ask again rather than guess.
       const attempt = (args.attempt ?? 0) + 1;
