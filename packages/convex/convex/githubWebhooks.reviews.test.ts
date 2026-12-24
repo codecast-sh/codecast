@@ -3,6 +3,7 @@ import { armedTriggerRows, makeFakeDb } from "./testDb";
 import { getFunctionName } from "convex/server";
 import { processReviewEvent, processReviewCommentEvent, processPushEvent } from "./githubWebhooks";
 import { wake } from "./prShepherd";
+import { settleWakes } from "./prWake.testkit";
 import { BASE_SWEEP_WINDOW_MS } from "./lib/baseSweep";
 
 const TEAM = "team_1" as any;
@@ -71,7 +72,7 @@ function context(payload: any, action: string | undefined, eventType: string, se
     db,
     scheduler: {
       async runAfter(delay: number, reference: any, args: any) {
-        scheduled.push({ delay, reference, args });
+        scheduled.push({ delay, due: Date.now() + delay, reference, args } as any);
       },
       async runAt(at: number, reference: any, args: any) {
         scheduled.push({ at, reference, args });
@@ -123,6 +124,7 @@ describe("pull_request_review", () => {
 
     expect(ctx._scheduled.some((s: any) => s.args?.event_type === "pr_review")).toBe(true);
     expect(ctx._scheduled.some((s: any) => s.args?.event_type === "pr_changes_requested")).toBe(true);
+    await settleWakes(ctx, ctx._scheduled);
     expect(ctx.db._tables.agent_tasks[0].prompt).toContain("samvit requested changes");
     // F56: the shepherd reads the body fenced with the author's standing.
     expect(ctx.db._tables.agent_tasks[0].prompt).toContain('source="GitHub review (changes_requested) by @samvit (author_association COLLABORATOR)"');
@@ -228,6 +230,7 @@ describe("pull_request_review_comment", () => {
     expect(event.title).toBe("samvit commented on src/foo.ts:42 in PR #12");
     expect(event.comment_id).toBe(comment._id);
 
+    await settleWakes(ctx, ctx._scheduled);
     expect(ctx.db._tables.agent_tasks[0].prompt).toContain("samvit on src/foo.ts:42");
     expect(ctx.db._tables.agent_tasks[0].prompt).toContain('source="GitHub review comment by @samvit (author_association MEMBER) on src/foo.ts:42"');
   });
@@ -608,7 +611,8 @@ describe("a review whose author can submit through codecast", () => {
       reviews: [{ _id: "rev_1", pull_request_id: PR, github_review_id: 77, state: "changes_requested", submitted_at: 1 }],
     });
     const out = await (wake as any)._handler(ctx, { pr_id: PR, reason: "changes_requested", unless_delivered_review: 77 });
-    expect(out.woken).toBe(true);
+    expect(out.reason).toBe("queued");
+    expect((await settleWakes(ctx, ctx._scheduled)).map((a) => a.woken)).toEqual([true]);
     expect(ctx.db._tables.agent_tasks[0].prompt).not.toBe("old");
   });
 });

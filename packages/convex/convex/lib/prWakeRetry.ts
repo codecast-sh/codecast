@@ -8,6 +8,13 @@
 export const SHEPHERD_MAX_RUNTIME_MS = 30 * 60 * 1000;
 export const MAX_WAKE_RETRIES = 20;
 
+/** A wake starts a chain with this short wait, so events that come close together go out as one message. */
+export const BATCH_FIRST_WAIT_MS = 30 * 1000;
+/** A review's webhook can beat the stamp codecast leaves when it hands the review to the session itself: its wake waits this long and stands down on finding it. */
+export const DIRECT_DELIVERY_GRACE_MS = 20 * 1000;
+/** A trigger handed a message and not yet picked up counts as a run going for this long. */
+export const PICKUP_GRACE_MS = 3 * 60 * 1000;
+
 const FIRST_WAIT_MS = 20 * 1000;
 const WAIT_CEILING_MS = 120 * 1000;
 

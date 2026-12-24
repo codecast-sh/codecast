@@ -56,12 +56,22 @@ function context(over: Record<string, any> = {}, seed: Record<string, any[]> = {
 }
 
 const run = (ctx: any) => (processCommentWebhooks as any)._handler(ctx, { limit: 5 });
+// An event stores its reason and waits a moment: let the wakes that were scheduled run, as they would at their time.
+const drain = async (ctx: any) => {
+  for (let i = ctx._queue.findIndex((q: any) => q.args.pr_id); i >= 0; i = ctx._queue.findIndex((q: any) => q.args.pr_id)) {
+    const [job] = ctx._queue.splice(i, 1);
+    await (wake as any)._handler(ctx, job.args);
+  }
+};
+const runAndDrain = async (ctx: any) => { const out = await run(ctx); await drain(ctx); return out; };
+// The session's run ended: its trigger is waiting again.
+const runEnded = (ctx: any) => { Object.assign(ctx.db._tables.agent_tasks[0], { status: "scheduled", run_at: undefined }); };
 const prompt = (ctx: any) => ctx.db._tables.agent_tasks[0].prompt as string;
 
 describe("issue_comment.created", () => {
   test("a person with a role wakes the session, and the prompt carries the fenced text with its author", async () => {
     const ctx = context();
-    const out = await run(ctx);
+    const out = await runAndDrain(ctx);
     expect(out.results[0].status).toBe("processed");
     expect(ctx.db._tables.review_comments).toHaveLength(1);
     expect(prompt(ctx)).toContain("Woken because someone commented on the pull request: samvit on the pull request");
@@ -82,11 +92,11 @@ describe("issue_comment.created", () => {
       team_memberships: [{ _id: "m1", user_id: "user_2", team_id: "team_1" }] };
     for (const association of ["NONE", "CONTRIBUTOR"]) {
       const ctx = context({ author_association: association }, team);
-      await run(ctx);
+      await runAndDrain(ctx);
       expect(prompt(ctx)).toContain("please add a test for the retry path");
     }
     const stranger = context({ author_association: "NONE", user: { login: "someone-else" } }, team);
-    await run(stranger);
+    await runAndDrain(stranger);
     expect(prompt(stranger)).toBe("old");
   });
 
@@ -108,7 +118,7 @@ describe("issue_comment.created", () => {
 
   test("the link and the face are stored beside the text, and nothing that decides who may edit it", async () => {
     const ctx = context({ user: { login: "samvit", avatar_url: "https://a/s" } });
-    await run(ctx);
+    await runAndDrain(ctx);
     expect(ctx.db._tables.review_comments[0]).toMatchObject({
       html_url: "https://github.com/c/4242", author_avatar_url: "https://a/s", author_github_username: "samvit", codecast_origin: false,
     });
@@ -135,7 +145,7 @@ describe("issue_comment.created", () => {
     const mine = { _id: "rc_t", pull_request_id: PR, codecast_origin: true, content: "please add a test for the retry path", resolved: false, created_at: Date.now() - 60_000, _creationTime: Date.now() - 60_000, author_user_id: "user_9" };
     const users = [{ _id: "user_1", github_username: "owner-login" }, { _id: "user_9", github_username: "teammate" }];
     const ctx = context({}, { review_comments: [mine], users });
-    await run(ctx);
+    await runAndDrain(ctx);
     expect(ctx.db._tables.review_comments).toHaveLength(2);
     expect(ctx.db._tables.review_comments[0].github_comment_id).toBeUndefined();
     expect(prompt(ctx)).toContain("Woken because someone commented");
@@ -154,7 +164,7 @@ describe("issue_comment.created", () => {
   test("the same words on GitHub long after a mirror failed are a new comment and wake the session", async () => {
     const stale = { _id: "rc_old", pull_request_id: PR, codecast_origin: true, content: "please add a test for the retry path", resolved: false, created_at: Date.now() - 3_600_000, _creationTime: Date.now() - 3_600_000 };
     const ctx = context({}, { review_comments: [stale] });
-    await run(ctx);
+    await runAndDrain(ctx);
     expect(ctx.db._tables.review_comments).toHaveLength(2);
     expect(prompt(ctx)).toContain("Woken because someone commented");
   });
@@ -163,7 +173,7 @@ describe("issue_comment.created", () => {
     const ctx = context({}, {
       review_comments: [{ _id: "rc_mine", pull_request_id: PR, codecast_origin: true, github_comment_id: 1, content: "please add a test for the retry path", resolved: false, created_at: 1 }],
     });
-    await run(ctx);
+    await runAndDrain(ctx);
     expect(prompt(ctx)).toContain("Woken because someone commented");
   });
 
@@ -221,6 +231,7 @@ describe("what the prompt holds once the comment has woken the session", () => {
       ],
     });
     await wakeShepherd(ctx, PR, "issue_comment_created");
+    await drain(ctx);
     expect(stamp(ctx, "A")).toBeGreaterThan(5);
     expect(stamp(ctx, "L")).toBeUndefined();
     expect(stamp(ctx, "P")).toBe(5);
@@ -230,6 +241,7 @@ describe("what the prompt holds once the comment has woken the session", () => {
     const rows = Array.from({ length: 27 }, (_, i) => rc({ _id: `c${i}`, github_comment_id: 100 + i, content: `ask ${i}`, created_at: 1000 + i }));
     const ctx = context({}, { review_comments: rows });
     await wakeShepherd(ctx, PR, "issue_comment_created");
+    await drain(ctx);
     expect(stamp(ctx, "c0")).toBeUndefined();
     expect(stamp(ctx, "c1")).toBeUndefined();
     expect(stamp(ctx, "c2")).toBeGreaterThan(0);
@@ -244,18 +256,21 @@ describe("what the prompt holds once the comment has woken the session", () => {
     ];
     const ctx = context({}, { review_comments: rows });
     await wakeShepherd(ctx, PR, "issue_comment_created");
+    await drain(ctx);
     expect(prompt(ctx)).toContain("ask C");
     expect(prompt(ctx)).not.toContain("unrelated note");
 
     // The next wake still lists it: nobody spoke after the wake that first did.
-    ctx.db._tables.agent_tasks[0].status = "scheduled";
+    runEnded(ctx);
     await wakeShepherd(ctx, PR, "issue_comment_created");
+    await drain(ctx);
     expect(prompt(ctx)).toContain("ask C");
 
     // The session answers after that wake: now it is read.
     ctx.db._tables.review_comments.push(rc({ _id: "answer", github_comment_id: 3, content: "done with C", created_at: FAR, author_github_username: "ashot", author_association: "OWNER" }));
-    ctx.db._tables.agent_tasks[0].status = "scheduled";
+    runEnded(ctx);
     await wakeShepherd(ctx, PR, "issue_comment_created");
+    await drain(ctx);
     expect(prompt(ctx)).not.toContain("ask C");
   });
 
@@ -267,14 +282,16 @@ describe("what the prompt holds once the comment has woken the session", () => {
       ],
     });
     await wakeShepherd(ctx, PR, "issue_comment_created");
+    await drain(ctx);
     expect(prompt(ctx)).not.toContain("ask A");
 
     ctx.db._tables.github_webhook_events[0].action = "edited";
     ctx.db._tables.github_webhook_events[0].processed = false;
     await run(ctx);
     expect(stamp(ctx, "A")).toBeUndefined();
-    ctx.db._tables.agent_tasks[0].status = "scheduled";
+    runEnded(ctx);
     await wakeShepherd(ctx, PR, "issue_comment_created");
+    await drain(ctx);
     expect(prompt(ctx)).toContain("ask A, now with a second point");
   });
 
@@ -287,6 +304,7 @@ describe("what the prompt holds once the comment has woken the session", () => {
       ],
     }, { author_github_username: "someone-else" });
     await wakeShepherd(ctx, PR, "issue_comment_created");
+    await drain(ctx);
     expect(prompt(ctx)).toContain("their ask");
     expect(prompt(ctx)).not.toContain("my note to myself");
   });
@@ -350,7 +368,7 @@ describe("an owner with no linked GitHub account", () => {
 
   test("a comment written after the run ended wakes it", async () => {
     const ctx = context({ created_at: at(T0 + 120_000) }, { users: [{ _id: "user_1" }], agent_tasks: [task("scheduled", { last_run_at: T0 + 60_000 })] }, { shepherd_last_wake_at: T0 });
-    await run(ctx);
+    await runAndDrain(ctx);
     expect(prompt(ctx)).toContain("Woken because someone commented");
   });
 

@@ -69,50 +69,37 @@ describe("the chain's own mark", () => {
     expect(row(ctx).shepherd_wake_chain_until).toBeUndefined();
   });
 
-  test("an older chain's end clears nothing of a newer chain: its comment still arrives", async () => {
+  test("a chain that waits on news alone is replaced when something needs work: the old call stops, and the new chain hands both over", async () => {
     setSystemTime(T0);
-    const ctx = context();
-    // Comment A starts chain X, which retries through a 25 minute run.
-    await wakeShepherd(ctx, PR, "review_comment_created", "A");
+    const ctx = context({ shepherd_wakes: "everything", checks_state: "success" }, "scheduled");
+    // News starts chain X.
+    await wakeShepherd(ctx, PR, "checks_green");
     const x = row(ctx).shepherd_wake_chain_until;
-    while (ctx._queue[0].due < T0 + 25 * 60_000) expect((await step(ctx)).reason).toBe("retry_scheduled");
-    // The run ends and another wake hands over. The next run starts.
-    task(ctx).status = "scheduled";
-    setSystemTime(T0 + 25 * 60_000);
-    expect((await wakeShepherd(ctx, PR, "issue_comment_created", "other")).woken).toBe(true);
-    expect(row(ctx).shepherd_wake_chain_until).toBeUndefined();
-    task(ctx).status = "running";
-    // Comment B arrives during that run and starts chain Y.
-    expect((await wakeShepherd(ctx, PR, "issue_comment_created", "B")).reason).toBe("retry_scheduled");
+    // A comment that needs work starts chain Y; X's call is not the live one any more.
+    expect((await wakeShepherd(ctx, PR, "issue_comment_created", "B")).reason).toBe("queued");
     const y = row(ctx).shepherd_wake_chain_until;
     expect(y).not.toBe(x);
-    // X's remaining retries stop and change nothing, until its own end.
-    const retryOfX = ctx._queue.find((q: any) => q.args.chain === x);
-    expect(retryOfX).toBeDefined();
-    while (ctx._queue.some((q: any) => q.args.chain === x)) {
-      const writes = ctx.db._patched.length;
-      const at = ctx._queue.findIndex((q: any) => q.args.chain === x);
-      const [mine] = ctx._queue.splice(at, 1);
-      setSystemTime(mine.due);
-      expect(((await (wake as any)._handler(ctx, mine.args)) as any).reason).toBe("delivered");
-      expect(ctx.db._patched.length).toBe(writes);
-    }
-    expect(row(ctx).shepherd_pending_reasons).toEqual(["issue_comment_created"]);
+    const [retryOfX] = ctx._queue.filter((q: any) => q.args.chain === x);
+    const writes = ctx.db._patched.length;
+    expect(((await (wake as any)._handler(ctx, retryOfX.args)) as any).reason).toBe("delivered");
+    expect(ctx.db._patched.length).toBe(writes);
+    expect(row(ctx).shepherd_pending_reasons).toEqual(["checks_green", "issue_comment_created"]);
     expect(row(ctx).shepherd_wake_chain_until).toBe(y);
-    // The run ends: Y's retry hands B over.
-    task(ctx).status = "scheduled";
+    ctx._queue.splice(ctx._queue.indexOf(retryOfX), 1);
     expect((await step(ctx)).woken).toBe(true);
+    expect(task(ctx).prompt).toContain("someone commented on the pull request");
+    expect(row(ctx).shepherd_pending_reasons).toEqual([]);
   });
 
   test("a dropped scheduled call leaves a mark that runs out: the next comment starts a chain instead of joining nothing", async () => {
     setSystemTime(T0);
-    const ctx = context();
-    expect((await wakeShepherd(ctx, PR, "check_failed")).reason).toBe("retry_scheduled");
+    const ctx = context({ checks_state: "failure", mergeable: false });
+    expect((await wakeShepherd(ctx, PR, "check_failed")).reason).toBe("queued");
     ctx._queue.length = 0; // the call was lost
     setSystemTime(T0 + 60_000);
     expect((await wakeShepherd(ctx, PR, "conflict")).reason).toBe("joined");
     setSystemTime(row(ctx).shepherd_wake_chain_until + 1);
-    expect((await wakeShepherd(ctx, PR, "review_comment_created")).reason).toBe("retry_scheduled");
+    expect((await wakeShepherd(ctx, PR, "review_comment_created")).reason).toBe("queued");
     expect(ctx._queue).toHaveLength(1);
     expect(ctx._queue[0].args.chain).toBe(row(ctx).shepherd_wake_chain_until);
     expect(row(ctx).shepherd_wake_chain_until).toBeGreaterThan(Date.now());
@@ -120,17 +107,18 @@ describe("the chain's own mark", () => {
 
   test("a retry scheduled before the mark existed counts as a new wake", async () => {
     setSystemTime(T0);
-    const ctx = context({ shepherd_pending_reasons: ["check_failed"] });
-    expect((await wakeShepherd(ctx, PR, "check_failed", undefined, 7)).reason).toBe("retry_scheduled");
+    const ctx = context({ shepherd_pending_reasons: ["check_failed"], checks_state: "failure" });
+    expect((await wakeShepherd(ctx, PR, "check_failed", undefined, 7)).reason).toBe("queued");
     expect(ctx._queue[0].args).toMatchObject({ attempt: 1, chain: row(ctx).shepherd_wake_chain_until });
     // Run over: it hands the reasons over like any wake.
-    const done = context({ shepherd_pending_reasons: ["check_failed"] }, "scheduled");
-    expect((await wakeShepherd(done, PR, "check_failed", undefined, 7)).woken).toBe(true);
+    const done = context({ shepherd_pending_reasons: ["check_failed"], checks_state: "failure" }, "scheduled");
+    expect((await wakeShepherd(done, PR, "check_failed", undefined, 7)).reason).toBe("queued");
+    expect((await step(done)).woken).toBe(true);
   });
 
   test("never more than one live chain, and two chains begun in the same millisecond have different numbers", async () => {
     setSystemTime(T0);
-    const ctx = context();
+    const ctx = context({ checks_state: "failure", mergeable: false });
     await wakeShepherd(ctx, PR, "check_failed");
     await wakeShepherd(ctx, PR, "conflict");
     await wakeShepherd(ctx, PR, "review_comment_created");
@@ -138,16 +126,18 @@ describe("the chain's own mark", () => {
     const first = row(ctx).shepherd_wake_chain_until;
     // Handed over, then the same millisecond begins another chain.
     task(ctx).status = "scheduled";
-    expect((await wakeShepherd(ctx, PR, "check_failed")).woken).toBe(true);
+    expect((await step(ctx)).woken).toBe(true);
+    setSystemTime(T0 + 30_000);
     task(ctx).status = "running";
     await wakeShepherd(ctx, PR, "check_failed");
     expect(row(ctx).shepherd_wake_chain_until).not.toBe(first);
-    expect(ctx._queue).toHaveLength(2);
+    const wakes = () => ctx._queue.filter((q: any) => q.args.pr_id);
+    expect(wakes()).toHaveLength(1);
     // The first chain's retry finds a number that is not its own.
     const before = ctx.db._patched.length;
     expect((await wakeShepherd(ctx, PR, "check_failed", undefined, 1, first)).reason).toBe("delivered");
     expect(ctx.db._patched.length).toBe(before);
-    expect(ctx._queue).toHaveLength(2);
+    expect(wakes()).toHaveLength(1);
   });
 
   test("giving up, turning off and rebinding clear the mark where they clear the reasons", async () => {

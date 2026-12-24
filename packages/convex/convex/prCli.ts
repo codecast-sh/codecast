@@ -316,6 +316,8 @@ async function fullRow(ctx: any, row: PR) {
       session_short_id: shepherdSession?.short_id ?? null,
       session_title: shepherdSession?.title ?? null,
       enabled: pr.shepherd_enabled ?? false,
+      // What wakes it. An older server sends nothing here, which is how the CLI knows it was not heard.
+      wakes: pr.shepherd_wakes ?? "work",
       state: compact.shepherd_state,
       state_at: pr.shepherd_state_at ?? null,
       last_wake_at: pr.shepherd_last_wake_at ?? null,
@@ -510,6 +512,8 @@ const shepherdArgs = {
   // The session to bind. A caller may point only their own agent at a pull
   // request, never somebody else's.
   bind_session: v.optional(v.string()),
+  // What wakes it: only what needs work, or everything. Left out keeps what is set.
+  wakes: v.optional(v.union(v.literal("work"), v.literal("everything"))),
 };
 
 export const shepherd = mutation({
@@ -534,7 +538,7 @@ export const shepherd = mutation({
     // prShepherd owns the binding: it arms or retires the standing trigger and
     // refreshes the session card in the same write.
     const previous = pr.shepherd_conversation_id;
-    await bindShepherd(ctx, pr, conversationId, args.action === "on");
+    await bindShepherd(ctx, pr, conversationId, args.action === "on", args.wakes);
     if (conversationId && previous && String(previous) !== String(conversationId)) {
       // A pull request shepherds one session at a time, so a rebind has to
       // clear the card it left behind.

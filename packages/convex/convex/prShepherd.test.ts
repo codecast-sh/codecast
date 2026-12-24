@@ -1,7 +1,8 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
+import { recordingScheduler, settleWakes } from "./prWake.testkit";
 import { makeFakeDb } from "./testDb";
 import { buildWakePrompt, pickWakeReason } from "./lib/prWakePrompt";
-import { MAX_WAKE_RETRIES, SHEPHERD_MAX_RUNTIME_MS, totalWakeWaitMs, wakeRetryDelay } from "./lib/prWakeRetry";
+import { BATCH_FIRST_WAIT_MS, MAX_WAKE_RETRIES, SHEPHERD_MAX_RUNTIME_MS, totalWakeWaitMs, wakeRetryDelay } from "./lib/prWakeRetry";
 import {
   patchPullRequest,
   recomputeReviewDecision,
@@ -36,8 +37,10 @@ function pullRequest(extra: Record<string, any> = {}) {
   };
 }
 
+afterEach(() => setSystemTime());
+
 function context(seed: Record<string, any[]> = {}) {
-  const scheduled: Array<{ delay: number; reference: unknown; args: any }> = [];
+  const scheduled: any[] = [];
   const db = makeFakeDb({
     conversations: [{ _id: CONV, user_id: "user_1", is_private: true, title: "Git backend" }],
     pull_requests: [pullRequest()],
@@ -64,11 +67,7 @@ function context(seed: Record<string, any[]> = {}) {
   });
   return {
     db,
-    scheduler: {
-      async runAfter(delay: number, reference: unknown, args: any) {
-        scheduled.push({ delay, reference, args });
-      },
-    },
+    scheduler: recordingScheduler(scheduled),
     _scheduled: scheduled,
   } as any;
 }
@@ -196,10 +195,13 @@ describe("buildWakePrompt", () => {
 });
 
 describe("wakeShepherd", () => {
-  test("rebuilds the prompt and runs the trigger now", async () => {
-    const ctx = context();
-    const result = await wakeShepherd(ctx, PR, "check_failed", "test (ubuntu) failure");
-    expect(result.woken).toBe(true);
+  test("rebuilds the prompt and runs the trigger after the short wait that lets close events join", async () => {
+    const ctx = context({ pull_requests: [pullRequest({ checks_state: "failure" })] });
+    const queued = await wakeShepherd(ctx, PR, "check_failed", "test (ubuntu) failure");
+    expect(queued).toEqual({ woken: false, reason: "queued" });
+    expect(ctx._scheduled[0].delay).toBe(BATCH_FIRST_WAIT_MS);
+    expect(ctx.db._tables.agent_tasks[0].prompt).toBe("old prompt");
+    expect((await settleWakes(ctx, ctx._scheduled)).map((a) => a.woken)).toEqual([true]);
 
     const task = ctx.db._tables.agent_tasks[0];
     expect(task.status).toBe("scheduled");
@@ -213,6 +215,7 @@ describe("wakeShepherd", () => {
 
   test("waits rather than cutting a running agent short", async () => {
     const ctx = context({
+      pull_requests: [pullRequest({ checks_state: "failure" })],
       agent_tasks: [
         {
           _id: TASK,
@@ -229,10 +232,11 @@ describe("wakeShepherd", () => {
         },
       ],
     });
-    const result = await wakeShepherd(ctx, PR, "check_failed");
-    expect(result.woken).toBe(false);
-    expect(result.reason).toBe("retry_scheduled");
+    await wakeShepherd(ctx, PR, "check_failed");
     expect(ctx._scheduled[0].args).toMatchObject({ pr_id: PR, reason: "check_failed", attempt: 1 });
+    const [first] = await settleWakes(ctx, ctx._scheduled, 1);
+    expect(first).toEqual({ woken: false, reason: "retry_scheduled" });
+    expect(ctx._scheduled[0].args).toMatchObject({ pr_id: PR, reason: "check_failed", attempt: 2 });
     expect(ctx.db._tables.agent_tasks[0].prompt).toBe("old prompt");
   });
 
@@ -270,7 +274,7 @@ describe("wakeShepherd", () => {
         { _id: TASK, user_id: "user_1", title: "t", prompt: "p", status: "running", schedule_type: "event", retry_count: 0, run_count: 0, created_at: 0, mode: "apply" },
       ],
     });
-    expect((await wakeShepherd(ctx, PR, "check_failed")).reason).toBe("retry_scheduled");
+    expect((await wakeShepherd(ctx, PR, "check_failed")).reason).toBe("queued");
     expect((await wakeShepherd(ctx, PR, "conflict")).reason).toBe("joined");
     expect((await wakeShepherd(ctx, PR, "review_comment_created")).reason).toBe("joined");
     expect(ctx._scheduled).toHaveLength(1);
@@ -308,6 +312,7 @@ describe("wakeShepherd", () => {
       ],
     });
     await wakeShepherd(ctx, PR, "review_comment_created");
+    await settleWakes(ctx, ctx._scheduled);
     const prompt = ctx.db._tables.agent_tasks[0].prompt;
     expect(prompt).toContain("still broken");
     expect(prompt).not.toContain("fixed already");
@@ -413,12 +418,14 @@ describe("a review thread is a conversation, not a note", () => {
       ],
     });
     await wakeShepherd(ctx, PR, "review_comment_created");
+    await settleWakes(ctx, ctx._scheduled);
     expect(ctx.db._tables.agent_tasks[0].prompt).not.toContain("Comments waiting for an answer");
   });
 
   test("a reviewer comment nobody answered is still outstanding", async () => {
     const ctx = context({ review_comments: [reviewComment({ github_comment_id: 1 })] });
     await wakeShepherd(ctx, PR, "review_comment_created");
+    await settleWakes(ctx, ctx._scheduled);
 
     const prompt = ctx.db._tables.agent_tasks[0].prompt;
     expect(prompt).toContain("Comments waiting for an answer");
@@ -434,6 +441,7 @@ describe("a review thread is a conversation, not a note", () => {
       ],
     });
     await wakeShepherd(ctx, PR, "review_comment_created");
+    await settleWakes(ctx, ctx._scheduled);
 
     const prompt = ctx.db._tables.agent_tasks[0].prompt;
     expect(prompt).toContain("Comments waiting for an answer");
@@ -449,6 +457,7 @@ describe("a review thread is a conversation, not a note", () => {
       ],
     });
     await wakeShepherd(ctx, PR, "review_comment_created");
+    await settleWakes(ctx, ctx._scheduled);
     expect(ctx.db._tables.agent_tasks[0].prompt).not.toContain("Comments waiting for an answer");
   });
 });
@@ -498,6 +507,7 @@ describe("wakes that pile up while the shepherd is busy", () => {
 
     ctx.db._tables.agent_tasks[0].status = "scheduled";
     await wakeShepherd(ctx, PR, "review_comment_created");
+    await settleWakes(ctx, ctx._scheduled);
 
     const prompt = ctx.db._tables.agent_tasks[0].prompt;
     expect(prompt).toContain("Woken because the branch no longer merges cleanly");
@@ -509,8 +519,9 @@ describe("wakes that pile up while the shepherd is busy", () => {
   });
 
   test("a single reason says nothing about others", async () => {
-    const ctx = context();
+    const ctx = context({ pull_requests: [pullRequest({ checks_state: "failure" })] });
     await wakeShepherd(ctx, PR, "check_failed", "test (ubuntu) failure");
+    await settleWakes(ctx, ctx._scheduled);
     const prompt = ctx.db._tables.agent_tasks[0].prompt;
     expect(prompt).toContain("Woken because a check failed: test (ubuntu) failure");
     expect(prompt).not.toContain("Also since the last wake");
@@ -519,9 +530,10 @@ describe("wakes that pile up while the shepherd is busy", () => {
 
 describe("the prompt describes the row as it is when it is built", () => {
   test("a head commit written before the wake is the one reported", async () => {
-    const ctx = context();
+    const ctx = context({ pull_requests: [pullRequest({ checks_state: "failure" })] });
     await patchPullRequest(ctx, PR, { head_sha: "9999999999999999999999999999999999999999" });
     await wakeShepherd(ctx, PR, "check_failed");
+    await settleWakes(ctx, ctx._scheduled);
 
     const prompt = ctx.db._tables.agent_tasks[0].prompt;
     expect(prompt).toContain("9999999");

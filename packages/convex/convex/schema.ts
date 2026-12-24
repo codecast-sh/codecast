@@ -1636,6 +1636,14 @@ export default defineSchema({
       title: v.optional(v.string()),
       state: v.string(),
       at: v.number(),
+      // The other open pull requests the session shepherds, newest first, at most 20 (lib/prCardStatus).
+      others: v.optional(v.array(v.object({
+        pr_id: v.id("pull_requests"),
+        repository: v.string(),
+        number: v.number(),
+        title: v.optional(v.string()),
+        state: v.string(),
+      }))),
     })),
     // Harness /loop state, folded from the message stream at ingest (see
     // loopState.ts): the agent scheduled its own wakeup (ScheduleWakeup) or is
@@ -3660,6 +3668,12 @@ export default defineSchema({
     shepherd_pending_reasons: v.optional(v.array(v.string())),
     // The one live retry chain's mark: its deadline, which is also its identity. A wake that finds the run going joins only while it is in the future; a retry that carries a different number stops (lib/prWakeRetry).
     shepherd_wake_chain_until: v.optional(v.number()),
+    // What wakes the shepherd: absent or "work" is what needs work, "everything" adds checks going green, an approval without text, bots and edits (lib/prWakeNoise).
+    shepherd_wakes: v.optional(v.union(v.literal("work"), v.literal("everything"))),
+    // The trigger that carried this pull request's last wake: one message for several pull requests runs on the lead's (lib/prWakeBatch).
+    shepherd_wake_task_id: v.optional(v.id("agent_tasks")),
+    // When the wakes that were only noise went out in the last hour (at most six): the session's hourly limit adds these up.
+    shepherd_noise_wakes: v.optional(v.array(v.number())),
     // ct- ids parsed from title, body and head_ref.
     task_ids: v.optional(v.array(v.id("tasks"))),
     // Merged into a branch other than the repository's default, so its change is not on main (lib/unlandedChange).

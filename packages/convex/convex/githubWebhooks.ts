@@ -67,6 +67,8 @@ import { withPrParts } from "./lib/prParts";
 import { noticeCaptainRevertMerged, postApprovalFromAction, repostOnJudgesPush, scheduleApprovalPost } from "./lib/changeApprovalRows";
 import { anchorFromDiffHunk } from "@codecast/shared/comments";
 import { mayWakeShepherd } from "./lib/prWakeAuthor";
+import { wakeForNoise } from "./lib/prWakeWords";
+import { DIRECT_DELIVERY_GRACE_MS } from "./lib/prWakeRetry";
 import { findPageEcho } from "./lib/prPageComments";
 import { autoMergeFrom, mapReviewState, prMetadataFrom } from "./githubPrPayload";
 
@@ -81,9 +83,6 @@ const BASE_PUSH_SWEEP_DELAY_MS = 45 * 1000;
 // "unstable" and `cast pr show` disagrees with itself. Asking shortly after the
 // checks settle is what closes that gap.
 const CHECK_MERGE_STATE_DELAY_MS = 10 * 1000;
-// How long a review's webhook wake waits for codecast's own delivery of the
-// same review to the owning session (reviews.deliverSubmittedReview).
-const DIRECT_DELIVERY_GRACE_MS = 20 * 1000;
 
 // Event kinds some processor consumes. A delivery of any other kind is stored
 // for the record and marked processed on the spot.
@@ -868,7 +867,11 @@ export const processReviewEvent = internalMutation({
     if (state === "changes_requested") await fireTrigger(ctx, "pr_changes_requested", updated);
 
     const worthWaking = state === "changes_requested" || ((state === "commented" || state === "approved") && !!review.body?.trim());
-    if (worthWaking && changed && event.action !== "dismissed" && await mayWakeShepherd(ctx, pr, review.user, review.author_association, submittedAt)) {
+    const heard = worthWaking && changed && event.action !== "dismissed" && await mayWakeShepherd(ctx, pr, review.user, review.author_association, submittedAt);
+    if (!heard && changed && event.action !== "dismissed") {
+      await wakeForNoise(ctx, updated, { author: review.user, association: review.author_association, at: submittedAt, detail: `${author} ${stateWords}`, edited: !!existing, approval: state === "approved" && !worthWaking, review: review.id });
+    }
+    if (heard) {
       const reason = state === "changes_requested" ? "changes_requested" : "review_submitted";
       const detail = `${author} ${stateWords}`;
       // A reviewer with a codecast account may have sent this review through
@@ -1007,9 +1010,10 @@ async function ingestReviewComment(ctx: any, payload: any): Promise<boolean> {
     dedupe_key: `pr_review_comment:${comment.id}`,
   });
 
-  if (comment.body?.trim() && await mayWakeShepherd(ctx, pr, comment.user, comment.author_association, new Date(comment.created_at).getTime())) {
+  const at = new Date(comment.created_at).getTime();
+  if (comment.body?.trim() && await mayWakeShepherd(ctx, pr, comment.user, comment.author_association, at)) {
     await wakeShepherd(ctx, pr._id, "review_comment_created", `${author} on ${where}`);
-  }
+  } else await wakeForNoise(ctx, pr, { author: comment.user, association: comment.author_association, at, detail: `${author} on ${where}` });
   return true;
 }
 
@@ -2125,6 +2129,14 @@ export const processCommentWebhooks = internalMutation({
   },
 });
 
+/** An edited comment is news only to a shepherd that hears everything. */
+async function wakeEdited(ctx: any, row: Doc<"review_comments">, comment: any): Promise<void> {
+  const pr = await ctx.db.get(row.pull_request_id);
+  if (pr?.shepherd_wakes === "everything") {
+    await wakeForNoise(ctx, pr, { author: comment.user, association: comment.author_association, at: new Date(comment.updated_at).getTime(), detail: `${comment.user?.login ?? "someone"} edited a comment`, edited: true });
+  }
+}
+
 async function handleReviewCommentEdited(ctx: any, payload: any): Promise<boolean> {
   const comment = payload.comment;
 
@@ -2141,6 +2153,7 @@ async function handleReviewCommentEdited(ctx: any, payload: any): Promise<boolea
     content: comment.body,
     updated_at: new Date(comment.updated_at).getTime(),
   });
+  await wakeEdited(ctx, existing, comment);
 
   return true;
 }
@@ -2224,9 +2237,10 @@ async function handleIssueCommentCreated(ctx: any, payload: any): Promise<boolea
 
   // Stored for everyone, woken on only for a person with a role who is not the
   // author or the session itself. A redelivery stops at the existing row above.
-  if (comment.body?.trim() && await mayWakeShepherd(ctx, pr, comment.user, comment.author_association, new Date(comment.created_at).getTime())) {
+  const at = new Date(comment.created_at).getTime();
+  if (comment.body?.trim() && await mayWakeShepherd(ctx, pr, comment.user, comment.author_association, at)) {
     await wakeShepherd(ctx, pr._id, "issue_comment_created", `${comment.user.login} on the pull request`);
-  }
+  } else await wakeForNoise(ctx, pr, { author: comment.user, association: comment.author_association, at, detail: `${comment.user.login} on the pull request` });
 
   return true;
 }
@@ -2249,6 +2263,7 @@ async function handleIssueCommentEdited(ctx: any, payload: any): Promise<boolean
     updated_at: new Date(comment.updated_at).getTime(),
     shepherd_listed_at: undefined,
   });
+  await wakeEdited(ctx, existing, comment);
 
   return true;
 }

@@ -9,10 +9,11 @@ import { insertTask } from "./lib/triggerInsert";
 import { moveShepherdTask, triggerSpent } from "./lib/agentTaskRows";
 import { scheduleTriggerMatch } from "./lib/triggerMatch";
 import { recordExternalEvent } from "./externalEvents";
-import { foldChecksState, foldShepherdState, isTaskLinkable, prUrl } from "./lib/gitRefs";
-import { MAX_COMMENTS, QUIET_REASONS, TERMINAL_REASONS, buildWakePrompt, isCurrentWakeReason, pickWakeReason } from "./lib/prWakePrompt";
-import { outstandingThreads } from "./lib/prOutstanding";
-import { MAX_WAKE_RETRIES, SHEPHERD_MAX_RUNTIME_MS, chainLive, newChainMark, wakeRetryDelay } from "./lib/prWakeRetry";
+import { foldChecksState, foldShepherdState, prUrl } from "./lib/gitRefs";
+import { buildWakePrompt } from "./lib/prWakePrompt";
+import { SHEPHERD_MAX_RUNTIME_MS } from "./lib/prWakeRetry";
+import { wakeSession, wakeTaskId } from "./lib/prWakeBatch";
+import { cardStatus, sameCardStatus } from "./lib/prCardStatus";
 import { syncPullRequestSessions } from "./lib/prSessions";
 import { GITHUB_API_BASE, fetchMergeState, type MergeStateResult } from "./prMergeState";
 import { sweepBaseValidator, type SweepBase } from "./lib/baseSweep";
@@ -143,10 +144,11 @@ export async function recomputeReviewDecision(ctx: Ctx, pr: PR): Promise<string>
 }
 
 /**
- * Mirror the pull request a session shepherds onto its conversation row, so the
- * inbox card and the thread panel can show it without a second query. An open
- * PR wins over a merged one; when the session shepherds nothing, the field is
- * cleared rather than left describing a PR that closed last week.
+ * Mirror the pull requests a session shepherds onto its conversation row, so the
+ * inbox card and the thread panel can show them without a second query: the
+ * first as ever, the other open ones inside it (lib/prCardStatus). When the
+ * session shepherds nothing, the field is cleared rather than left describing a
+ * PR that closed last week.
  */
 export async function refreshConversationPrStatus(
   ctx: Ctx,
@@ -160,32 +162,12 @@ export async function refreshConversationPrStatus(
     .withIndex("by_shepherd_conversation", (q: any) => q.eq("shepherd_conversation_id", conversationId))
     .collect();
 
-  const open = prs.filter((pr) => pr.state === "open").sort((a, b) => b.updated_at - a.updated_at);
-  const rest = prs.sort((a, b) => b.updated_at - a.updated_at);
-  const chosen = open[0] ?? rest[0];
-
-  if (!chosen) {
+  const next = cardStatus(prs, Date.now());
+  if (!next) {
     if (conversation.pr_status) await ctx.db.patch(conversationId, { pr_status: undefined });
     return;
   }
-
-  const next = {
-    pr_id: chosen._id,
-    repository: chosen.repository,
-    number: chosen.number,
-    title: chosen.title,
-    state: chosen.shepherd_state ?? foldShepherdState(chosen),
-    at: Date.now(),
-  };
-  const current = conversation.pr_status;
-  const same =
-    current &&
-    String(current.pr_id) === String(next.pr_id) &&
-    current.state === next.state &&
-    current.title === next.title;
-  if (same) return;
-
-  await ctx.db.patch(conversationId, { pr_status: next });
+  if (!sameCardStatus(conversation.pr_status, next)) await ctx.db.patch(conversationId, { pr_status: next });
 }
 
 // ── The standing trigger ──
@@ -241,62 +223,15 @@ export async function retireShepherdTask(ctx: Ctx, pr: PR, summary?: string): Pr
   });
 }
 
-async function gatherWakeContext(ctx: Ctx, pr: PR) {
-  // A note still pending in someone's review has not been said; the agent
-  // hears it when the review goes out, not before.
-  const comments = (await ctx.db
-    .query("review_comments")
-    .withIndex("by_pull_request", (q: any) => q.eq("pull_request_id", pr._id))
-    .collect()).filter((c: any) => !c.pending_review);
-
-  const reviews = await ctx.db
-    .query("reviews")
-    .withIndex("by_pull_request", (q: any) => q.eq("pull_request_id", pr._id))
-    .collect();
-
-  // Only tasks the PR's team or its shepherd's owner may link reach the prompt.
-  const shepherd: any = pr.shepherd_conversation_id ? await ctx.db.get(pr.shepherd_conversation_id) : null;
-  const ownerUser: any = shepherd?.user_id ? await ctx.db.get(shepherd.user_id) : null;
-  const tasks: Array<{ short_id: string; title: string }> = [];
-  for (const taskId of pr.task_ids ?? []) {
-    const task = await ctx.db.get(taskId);
-    if (task && (await isTaskLinkable(ctx, task, { userId: shepherd?.user_id, teamId: pr.team_id }))) tasks.push({ short_id: task.short_id, title: task.title });
-  }
-
-  return {
-    comments: outstandingThreads(comments, {
-      prAuthor: pr.author_github_username,
-      owner: { login: ownerUser?.github_username, userId: shepherd?.user_id ? String(shepherd.user_id) : undefined },
-    }),
-    reviews: reviews
-      .sort((a: any, b: any) => (a.submitted_at ?? 0) - (b.submitted_at ?? 0))
-      .map((r: any) => ({
-        author: r.author_github_username ?? "a reviewer",
-        association: r.author_association,
-        teammate: !!r.reviewer_user_id,
-        state: r.state,
-        body: r.body,
-        url: r.html_url,
-      })),
-    tasks,
-  };
-}
-
 /**
- * Hand the shepherd a fresh briefing and let it run.
+ * Hand the shepherd a fresh briefing and let it run (lib/prWakeBatch).
  *
- * A trigger that is mid-run cannot be re-prompted without losing the run, so
- * the wake retries with growing waits until the run has surely ended (see
- * lib/prWakeRetry). Rebuilding the prompt on the retry is the point: what lands
- * is what is true when the agent is free, not what was true when the webhook
- * arrived.
- *
- * One live chain per pull request, named by `shepherd_wake_chain_until`: a wake
- * that finds the run going joins the chain while its mark is in the future,
- * else starts one, and the chain's handover takes every waiting reason at once.
- * Each retry carries its chain's mark and stops, changing nothing, when the row
- * holds another (handed over, given up, or a newer chain's). A retry from before
- * the mark existed carries none and counts as a new wake.
+ * An event stores its reason and starts the pull request's chain with a short
+ * first wait, or joins the live one, so events close together are one message.
+ * When the chain fires, a run of any pull request the session shepherds means
+ * waiting on; otherwise every waiting pull request of the session goes out in
+ * one message (at most five, the most urgent leading, on its trigger). The
+ * prompt is rebuilt then, so what lands is what is true when the agent is free.
  */
 export async function wakeShepherd(
   ctx: Ctx,
@@ -306,109 +241,7 @@ export async function wakeShepherd(
   attempt = 0,
   chain?: number,
 ): Promise<{ woken: boolean; reason?: string }> {
-  const pr = (await ctx.db.get(prId)) as PR | null;
-  if (!pr) return { woken: false, reason: "no_pr" };
-  const now = Date.now();
-  if (attempt > 0 && chain == null) attempt = 0;
-  if (attempt > 0 && chain !== pr.shepherd_wake_chain_until) return { woken: false, reason: "delivered" };
-  // Nothing waits on a shepherd that is off or over: a reason left behind would
-  // read as a chain in flight when the shepherd comes back.
-  if (!pr.shepherd_enabled || !pr.shepherd_conversation_id || pr.state !== "open") {
-    if (pr.shepherd_pending_reasons?.length || pr.shepherd_wake_chain_until != null) {
-      await ctx.db.patch(prId, { shepherd_pending_reasons: [], shepherd_wake_chain_until: undefined });
-    }
-    return { woken: false, reason: !pr.shepherd_enabled || !pr.shepherd_conversation_id ? "disabled" : "terminal" };
-  }
-  if (QUIET_REASONS.has(reason) || TERMINAL_REASONS.has(reason)) return { woken: false, reason: "not_actionable" };
-
-  const taskId = await ensureShepherdTask(ctx, pr);
-  if (!taskId) {
-    // Finished without the pull request hearing of it: stop showing it as watched.
-    const spent = pr.shepherd_task_id ? await ctx.db.get(pr.shepherd_task_id) : null;
-    if (spent && triggerSpent(spent.status)) await ctx.db.patch(prId, { shepherd_enabled: false });
-    return { woken: false, reason: "no_task" };
-  }
-
-  const task = await ctx.db.get(taskId);
-  if (!task) return { woken: false, reason: "no_task" };
-
-  // Remember this reason whether or not the wake lands now. A shepherd that is
-  // mid-run collects several before it is free, and the newest is rarely the
-  // most urgent one to lead with.
-  const stored = pr.shepherd_pending_reasons ?? [];
-  const pending = stored.filter((r) => isCurrentWakeReason(pr, r));
-  if (!pending.includes(reason) && (attempt === 0 || isCurrentWakeReason(pr, reason))) pending.push(reason);
-  if (pending.length === 0) {
-    await ctx.db.patch(prId, { shepherd_pending_reasons: [], ...(attempt > 0 ? { shepherd_wake_chain_until: undefined } : {}) });
-    return { woken: false, reason: "not_actionable" };
-  }
-
-  if (task.status === "running") {
-    // A write only when the list changed, not on every try.
-    if (pending.length !== stored.length || pending.some((r, i) => r !== stored[i])) {
-      await ctx.db.patch(prId, { shepherd_pending_reasons: pending });
-    }
-    // Past the run's own limit it is not coming back: let go of the reasons and
-    // the mark, so nothing passes for a chain in flight. The next wake rebuilds
-    // from the rows. Only this chain's own retry gets here with its number.
-    if (attempt >= MAX_WAKE_RETRIES) {
-      await ctx.db.patch(prId, { shepherd_pending_reasons: [], shepherd_wake_chain_until: undefined });
-      return { woken: false, reason: "still_running" };
-    }
-    if (attempt === 0 && chainLive(pr.shepherd_wake_chain_until, now)) return { woken: false, reason: "joined" };
-    const mark = attempt === 0 ? newChainMark(now) : chain;
-    if (attempt === 0) await ctx.db.patch(prId, { shepherd_wake_chain_until: mark });
-    await ctx.scheduler?.runAfter(wakeRetryDelay(attempt), internal.prShepherd.wake, {
-      pr_id: prId,
-      reason,
-      detail,
-      attempt: attempt + 1,
-      chain: mark,
-    });
-    return { woken: false, reason: "retry_scheduled" };
-  }
-
-  const { headline, others } = pickWakeReason(pending);
-
-  // Re-read immediately before building. Everything above may have written to
-  // the row, and a prompt that describes a head commit the branch has already
-  // moved past sends the shepherd after the wrong commit.
-  const fresh = ((await getPullRequest(ctx, prId, ["merge", "checks"])) as PR | null) ?? pr;
-  const context = await gatherWakeContext(ctx, fresh);
-  const prompt = buildWakePrompt({
-    pr: fresh,
-    ...context,
-    reason: headline,
-    // The detail belongs to the reason that was passed in. It only describes
-    // the headline when they are the same event.
-    detail: headline === reason ? detail : undefined,
-    other_reasons: others,
-  });
-
-  await patchTask(ctx, task, {
-    prompt,
-    status: "scheduled",
-    run_at: Date.now(),
-  });
-
-  // Stamp the page comments this wake listed for the first time: only a word
-  // spoken after this moment can have answered them (lib/prOutstanding).
-  for (const c of context.comments.slice(-MAX_COMMENTS)) {
-    if (c.id && !c.file_path && !c.listed) await ctx.db.patch(c.id as Id<"review_comments">, { shepherd_listed_at: now });
-  }
-
-  await ctx.db.patch(prId, {
-    shepherd_last_wake_at: now,
-    shepherd_last_wake_reason: headline,
-    shepherd_wake_count: (pr.shepherd_wake_count ?? 0) + 1,
-    // Handed over, so the slate is clean for whatever arrives next, and any
-    // chain still retrying finds its mark gone and stops.
-    shepherd_pending_reasons: [],
-    shepherd_wake_chain_until: undefined,
-  });
-
-  await refreshConversationPrStatus(ctx, pr.shepherd_conversation_id);
-  return { woken: true };
+  return await wakeSession(ctx, { ensureTask: ensureShepherdTask, patchTask, refresh: refreshConversationPrStatus }, prId, reason, detail, attempt, chain);
 }
 
 export const wake = internalMutation({
@@ -454,7 +287,9 @@ export const retire = internalMutation({
     if (!task || task.status === "completed") return { retired: false };
 
     const attempt = args.attempt ?? 0;
-    if (task.status === "running" && attempt < MAX_RETIRE_ATTEMPTS) {
+    // The run that last carried this pull request may be the lead's, in a message that covered several.
+    const carrier = pr.shepherd_wake_task_id && pr.shepherd_wake_task_id !== task._id ? await ctx.db.get(wakeTaskId(pr)!) : task;
+    if ((task.status === "running" || carrier?.status === "running") && attempt < MAX_RETIRE_ATTEMPTS) {
       await ctx.scheduler.runAfter(RETIRE_RETRY_MS, internal.prShepherd.retire, {
         pr_id: args.pr_id,
         attempt: attempt + 1,
@@ -473,8 +308,12 @@ export async function bindShepherd(
   pr: PR,
   conversationId: Id<"conversations"> | undefined,
   enabled: boolean,
+  wakes?: "work" | "everything",
 ): Promise<void> {
-  const patch: Record<string, any> = { shepherd_enabled: enabled && pr.state === "open", shepherd_pending_reasons: [], shepherd_wake_chain_until: undefined };
+  // Only changing what wakes the session it already has keeps what already waits.
+  const again = !!wakes && wakes !== (pr.shepherd_wakes ?? "work") && !!pr.shepherd_enabled && enabled && (!conversationId || String(conversationId) === String(pr.shepherd_conversation_id));
+  const patch: Record<string, any> = { shepherd_enabled: enabled && pr.state === "open", ...(again ? {} : { shepherd_pending_reasons: [], shepherd_wake_chain_until: undefined }) };
+  if (wakes) patch.shepherd_wakes = wakes;
   if (enabled && pr.shepherd_task_id) {
     const task = await ctx.db.get(pr.shepherd_task_id);
     if (task && task.status !== "scheduled" && task.status !== "running") {
@@ -522,6 +361,8 @@ export const setShepherd = mutation({
     pr_id: v.id("pull_requests"),
     conversation_id: v.optional(v.id("conversations")),
     enabled: v.boolean(),
+    // What wakes it; left out keeps what is set.
+    wakes: v.optional(v.union(v.literal("work"), v.literal("everything"))),
   },
   handler: async (ctx, args) => {
     const userId = await requireUser(ctx);
@@ -535,8 +376,8 @@ export const setShepherd = mutation({
       }
     }
 
-    await bindShepherd(ctx, pr, args.conversation_id, args.enabled);
-    return { ok: true };
+    await bindShepherd(ctx, pr, args.conversation_id, args.enabled, args.wakes);
+    return { ok: true, wakes: ((await ctx.db.get(pr._id)) as PR).shepherd_wakes ?? "work" };
   },
 });
 
