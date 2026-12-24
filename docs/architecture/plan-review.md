@@ -65,7 +65,7 @@ A round and its notes are readable by whoever can read the session now (`canAcce
 
 ## P6. The command
 
-The file must sit inside one of the folders the session's row recorded (git root, worktree, project path), after links are resolved, not the folder the shell happens to be in. The command asks the server for them first (`planReviewFolders`) and reads from the outermost one holding the file, and the server checks the same list again (`/tmp` and `/private/tmp` are one place). A session with no folder on record gets a refusal that says so. The file must be a regular file, not empty, free of NUL bytes and at most 200,000 bytes (`packages/shared/contracts/planReview.ts`). Each refusal has its own message. The server checks the same limits and that the session is the caller's.
+The file must sit inside one of the folders the session's row recorded (git root, worktree, project path), after links are resolved, not the folder the shell happens to be in. The command asks the server for them first (`planReviewFolders`) and reads from the outermost one holding the file, and the server checks the same list again (`/tmp` and `/private/tmp` are one place). A session with no folder on record gets a refusal that says so. Both the folder and the file are resolved with the disk's own spelling (`fs.realpathSync.native`), so on a disk that ignores case `docs/Plan.md` and `docs/plan.md` are one plan, not two. The file must be a regular file, not empty, free of NUL bytes and at most 200,000 bytes (`packages/shared/contracts/planReview.ts`). Each refusal has its own message. The server checks the same limits and that the session is the caller's.
 
 ## P7. Surfaces
 
