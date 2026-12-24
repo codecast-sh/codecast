@@ -478,7 +478,7 @@ test("what reaches another person, another person's machine or a connected produ
     "orgProposals.ts:readProposal",
     "conversations.ts:searchForCLI", // the rows /cli/search answers with carry owner_email and author_email
     "conversations.ts:feedForCLI", // the rows /cli/feed answers with carry them too
-    "accountSwitch.ts:recoveryDecision", // the switch notice names the device owner's login to every owner of the session
+    "lib/recoveryRecord.ts:recoveryDecision", // the switch notice names the device owner's login to every owner of the session
     "chat.ts:listPeople", // a handle is the part before the @ for a person with no GitHub username
     "chat.ts:dmOthers",
     "channels/linqInbound.ts:handleInbound",

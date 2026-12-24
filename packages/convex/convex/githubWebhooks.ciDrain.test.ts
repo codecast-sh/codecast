@@ -9,6 +9,7 @@ import { getPullRequest } from "./lib/prParts";
 import { convexTest } from "convex-test";
 import schema from "./schema";
 import { internal } from "./_generated/api";
+import { CI_DRAIN_SETTLE_MS } from "./githubWebhooks";
 
 setDefaultTimeout(60_000);
 afterEach(() => setSystemTime());
@@ -28,6 +29,7 @@ const modules = {
 const REPO = "acme/app";
 const HEAD = "a".repeat(40);
 const MAIN = "b".repeat(40);
+const SETTLED_MS = CI_DRAIN_SETTLE_MS + 1;
 
 async function setup() {
   const t = convexTest(schema, modules);
@@ -59,8 +61,13 @@ async function setup() {
     .filter((j) => j.state.kind === "pending"));
   const named = async (suffix: string) => (await pending()).filter((j) => j.name.endsWith(suffix));
   const unprocessed = () => t.run(async (ctx) => (await ctx.db.query("github_webhook_events").collect()).filter((e) => !e.processed));
-  const drain = () => t.mutation(internal.githubWebhooks.drainCiEvents, { repository: REPO });
-  return { t, ids, deliver, checkRun, named, unprocessed, drain };
+  const drainNow = () => t.mutation(internal.githubWebhooks.drainCiEvents, { repository: REPO });
+  // A pass once every delivery stored so far is old enough for it to read.
+  const drain = () => {
+    setSystemTime(new Date(Date.now() + SETTLED_MS));
+    return drainNow();
+  };
+  return { t, ids, deliver, checkRun, named, unprocessed, drain, drainNow };
 }
 
 describe("CI deliveries drain per repository", () => {
@@ -197,6 +204,28 @@ describe("CI deliveries drain per repository", () => {
     expect(await s.unprocessed()).toHaveLength(0);
   });
 
+  test("a pass leaves a delivery whose store may still be committing to the next pass, a settle away", async () => {
+    const s = await setup();
+    const start = Date.now();
+    setSystemTime(new Date(start));
+    await s.checkRun(1000, HEAD, [12]);
+    // A store that began 300 ms before the pass: in prod it can commit under the
+    // pass, and a pass whose range held it is thrown away.
+    setSystemTime(new Date(start + 2_000));
+    await s.checkRun(1001, HEAD, [12]);
+    setSystemTime(new Date(start + 2_300));
+    expect((await s.drainNow()).events).toBe(1);
+    expect(await s.unprocessed()).toHaveLength(1);
+    // Nothing old enough yet: the pass keeps the claim and comes back once it is.
+    const before = new Set((await s.named(":drainCiEvents")).map((j) => j._id));
+    expect((await s.drainNow()).events).toBe(0);
+    const again = (await s.named(":drainCiEvents")).filter((j) => !before.has(j._id));
+    expect(again.map((j) => j.scheduledTime)).toEqual([start + 2_300 + CI_DRAIN_SETTLE_MS]);
+    setSystemTime(new Date(again[0].scheduledTime));
+    expect((await s.drainNow()).events).toBe(1);
+    expect(await s.unprocessed()).toHaveLength(0);
+  });
+
   test("a busy queue's passes rewrite the marker only as the claim ages, so deliveries reading it rarely conflict", async () => {
     const s = await setup();
     const start = Date.now();
@@ -215,7 +244,7 @@ describe("CI deliveries drain per repository", () => {
     setSystemTime(new Date(start + 41_000));
     await s.checkRun(3000, HEAD, [12]);
     expect((await s.drain()).events).toBe(1);
-    expect((await writes()).scheduled_at).toBe(start + 41_000);
+    expect((await writes()).scheduled_at).toBe(start + 41_000 + SETTLED_MS);
     // A delivery while the claim is renewed schedules no extra drain.
     const before = (await s.named(":drainCiEvents")).length;
     setSystemTime(new Date(start + 150_000));

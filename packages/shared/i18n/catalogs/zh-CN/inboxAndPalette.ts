@@ -41,6 +41,7 @@ export const inboxAndPaletteZhCN: Record<string, string> = {
   "Meeting": "会议",
   "People": "成员",
   "Roles": "角色",
+  "Ringing": "正在呼叫",
   "Go to action": "快捷操作",
   "Recently visited": "最近访问",
   "View": "视图",

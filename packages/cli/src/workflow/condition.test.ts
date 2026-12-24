@@ -182,8 +182,15 @@ describe("evalCondition: every condition the shipped workflows use", () => {
     ["outcome = failure and ship.exit_code = 7 and ship.json.ci_red_rounds <= 3 and category = line", { outcome: "failure", "ship.exit_code": "7", "ship.json": '{"ci_red_rounds":1}', category: "code" }, false],
     ["outcome = failure and ship.exit_code = 7 and ship.json.ci_red_rounds > 3", { outcome: "failure", "ship.exit_code": "7", "ship.json": '{"ci_red_rounds":4}' }, true],
     ["outcome = failure and ship.exit_code = 7 and ship.json.ci_red_rounds > 3", { outcome: "failure", "ship.exit_code": "7", "ship.json": '{"ci_red_rounds":3}' }, false],
-    ["outcome = failure and ship.exit_code != 3 and ship.exit_code != 7", { outcome: "failure", "ship.exit_code": "1" }, true],
-    ["outcome = failure and ship.exit_code != 3 and ship.exit_code != 7", { outcome: "failure", "ship.exit_code": "7" }, false],
+    // line.cast and prototype.cast: still in line asks again three times; an open pull request is no fault; any other refusal is Not merged.
+    ["outcome = failure and ship.exit_code = 4 and ship.free.visits < 3", { outcome: "failure", "ship.exit_code": "4" }, true],
+    ["outcome = failure and ship.exit_code = 4 and ship.free.visits < 3", { outcome: "failure", "ship.exit_code": "4", "ship.free.visits": "3" }, false],
+    ["outcome = failure and ship.exit_code = 4 and ship.free.visits >= 3", { outcome: "failure", "ship.exit_code": "4", "ship.free.visits": "3" }, true],
+    ["outcome = failure and ship.exit_code = 4 and ship.free.visits >= 3", { outcome: "failure", "ship.exit_code": "4" }, false],
+    ["outcome = failure and ship.exit_code = 5", { outcome: "failure", "ship.exit_code": "5" }, true],
+    ["outcome = failure and ship.exit_code = 5", { outcome: "failure", "ship.exit_code": "1" }, false],
+    ["outcome = failure and ship.exit_code != 3 and ship.exit_code != 4 and ship.exit_code != 5 and ship.exit_code != 7", { outcome: "failure", "ship.exit_code": "1" }, true],
+    ["outcome = failure and ship.exit_code != 3 and ship.exit_code != 4 and ship.exit_code != 5 and ship.exit_code != 7", { outcome: "failure", "ship.exit_code": "4" }, false],
     // line.cast: once Decide was answered Ship, an approved fix round goes to rebase; before it (or after a Revise), to the card.
     ["review_verdict = approve and human.gate.selected = S", { review_verdict: "approve", "human.gate.selected": "S" }, true],
     ["review_verdict = approve and human.gate.selected = S", { review_verdict: "approve" }, false],

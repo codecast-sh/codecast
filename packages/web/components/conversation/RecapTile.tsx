@@ -7,7 +7,7 @@ import { useLocale, useT } from "../../hooks/useI18n";
 import { useOneAnswer } from "../../hooks/useOneAnswer";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
 import { useRecap, type RecapBulletView } from "../../hooks/useRecap";
-import { useRecapSettings } from "../../hooks/useRecapSettings";
+import { useRecapSettings, useSessionRecapEnabled } from "../../hooks/useRecapSettings";
 import { useSessionWaiting } from "../../hooks/useSessionWaiting";
 import type { QueueItem } from "../../lib/decisionQueue";
 import { openSessionAtMessage } from "../../lib/openSessionAtMessage";
@@ -23,8 +23,9 @@ import { MsgChip } from "./MsgChip";
  *  not qualify mounts nothing and asks for nothing. What is waiting comes from
  *  the session's own open items, so it shows whether or not the note could be written. */
 export function RecapTile({ conversationId, visit }: { conversationId: string; visit: StoppedHere }) {
+  const enabled = useSessionRecapEnabled(conversationId);
   const { prefs, open, setOpen } = useRecapSettings(conversationId);
-  if (!recapDue(prefs, visit)) return null;
+  if (!enabled || !recapDue(prefs, visit)) return null;
   return <RecapBody conversationId={conversationId} visit={visit} open={open} setOpen={setOpen} />;
 }
 

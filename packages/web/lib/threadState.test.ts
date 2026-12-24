@@ -1,7 +1,13 @@
 import { test, expect, describe } from "bun:test";
-import { compactAge, declaredOfPlacement, declaredOfWorkState, threadStateView } from "./threadState";
+import { compactAge, declaredOfPlacement, declaredOfWorkState, threadStateView, waitedFor } from "./threadState";
 
 const NOW = 1_700_000_000_000;
+
+test("waitedFor says how long in one unit, and just now under a minute", () => {
+  expect(waitedFor(0, (5 * 60 + 1) * 60_000)).toBe("for 5h");
+  expect(waitedFor(0, 25 * 60_000)).toBe("for 25m");
+  expect(waitedFor(0, 10_000)).toBe("just now");
+});
 
 describe("compactAge", () => {
   test("reads compactly across the scale", () => {

@@ -43,7 +43,7 @@ export type AcquireRun = { code: number; out: string; err: string; stopped?: { a
  * stderr: the step it announced (`acquire: running setup install ...`, workspace/cli.ts) or the slot it was waiting
  * for (materializeSlot.ts). An acquire that exited is read once its output drains, or two seconds on (childDone).
  */
-export async function acquireWithin(args: string[], cwd: string, opts: { waitMs?: number; castArgv?: string[] } = {}): Promise<AcquireRun> {
+export async function acquireWithin(args: string[], cwd: string, opts: { waitMs?: number; castArgv?: string[]; env?: NodeJS.ProcessEnv } = {}): Promise<AcquireRun> {
   const { childDone, lastErrorLine, spawn } = await import("./proc.js");
   const { resolveCastInvocation } = await import("./castInvocation.js");
   const own = resolveCastInvocation();
@@ -60,7 +60,7 @@ export async function acquireWithin(args: string[], cwd: string, opts: { waitMs?
       clearTimeout(timer);
       resolve(stopped ? { ...r, stopped } : r);
     };
-    const child = spawn(cmd, [...prefix, ...args], { cwd, env: process.env, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(cmd, [...prefix, ...args], { cwd, env: opts.env ?? process.env, stdio: ["ignore", "pipe", "pipe"] });
     child.stdout?.on("data", (d: Buffer) => { out += d.toString(); });
     child.stderr?.on("data", (d: Buffer) => { err += d.toString(); });
     const timer = setTimeout(() => {

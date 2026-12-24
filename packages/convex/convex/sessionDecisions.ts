@@ -20,6 +20,7 @@ import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { verifyApiToken } from "./apiTokens";
 import { canAccessConversation, canAccessTask, computeWorkspaceKey, makePermanent } from "./lib/access";
+import { decisionOrigin, newOriginMemo, type OriginMemo } from "./lib/decisionOrigin";
 import { isTeamMember, teamVisibleConvTeam } from "./privacy";
 import { withDecisionFacts } from "./lib/decisionRowFacts";
 import { decisionTeamOf } from "./lib/decisionTeam";
@@ -51,6 +52,7 @@ import { settleAreasCard } from "./decisionAreas";
 import { settleFolderMoveCard } from "./lib/folderMove";
 export { syncDecisionInbox };
 import { humanStarterUser, listSessionOwnerIds, listSessionPartyIds, sessionOwnerRow } from "./sessionOwners";
+import { putInAnswerersInbox } from "./lib/answererInbox";
 import { overlayViewerTriage } from "./lib/viewerTriage";
 import { buildLadder, workspaceAdmins, type Hop } from "./lib/roleLadder";
 export { buildLadder, workspaceAdmins };
@@ -75,7 +77,7 @@ import { currentDecisions, decisionSuperseded, newLineMemo, type LineMemo } from
 import { endRunFields } from "./lib/runEnd";
 import { escalateIfWaitedOn } from "./lib/cardWaiters";
 import { takesAnswerFrom } from "@codecast/shared/contracts/decisionChecking";
-import { heldDeliveryOf, nextReadFields, OPEN_DECISION_STATUSES, openDecisions, pagelessCardRefusal, readCheckApplies, readDetail, rereadOnEdit } from "./lib/cardReaders";
+import { heldDeliveryOf, nextReadFields, OPEN_DECISION_STATUSES, openDecisions, pagelessCardRefusal, readCheckApplies, readDetail, rereadOnEdit, stopSparedReaders } from "./lib/cardReaders";
 import { deliverCard } from "./decisionReaders";
 import { CARD_GATE_NODE_ID, optionVerdict, validateChangeCard, type ChangeCard } from "@codecast/shared/contracts/changeCard";
 import { approvalCardRefusal, approvalStampFor, relayedShipRefusal, settleCardApproval } from "./lib/changeApprovalRows";
@@ -911,6 +913,7 @@ async function settleGateRun(ctx: Ctx, row: DecisionRow, verdict: Verdict, by: A
 // cannot drift. Returns whether a run consumed the answer as its open gate.
 async function settleResolution(ctx: Ctx, row: DecisionRow, verdict: Verdict, by: AnsweredBy, now: number): Promise<boolean> {
   await setInboxStatus(ctx, row._id, "done");
+  await stopSparedReaders(ctx, row);
   await scoreOverride(ctx, row, verdict, by, now);
   await closeStackIfDone(ctx, row.stack_id, row._id, now);
   // An answered card gate is recorded and learned from (LE12); a trial's answer only records what the person would have done.
@@ -1035,6 +1038,7 @@ export async function settleClientResolution(
     if (patch.status === "answered" && answerOpenToChange(row)) {
       await ctx.db.patch(row._id, { answered_by: { kind: "user", id: String(userId) }, resolved_by: userId, resolved_at: now });
       await scheduleDecisionSettle(ctx as any, row, { user_id: userId });
+      await putInAnswerersInbox(ctx, row, patch, userId);
     }
     return;
   }
@@ -1048,6 +1052,7 @@ export async function settleClientResolution(
   await ctx.db.patch(row._id, { answered_by: { kind: "user", id: String(userId) }, resolved_by: userId, resolved_at: now });
   const consumed = await settleResolution(ctx, row, verdict, by, now);
   if (row.workflow_run_id && !consumed) await deliverAnswer(ctx, row, verdict, by);
+  await putInAnswerersInbox(ctx, row, patch, userId);
 }
 
 // The dispatch rail's pending guard (first writer wins on every rail): a
@@ -2487,12 +2492,11 @@ async function decisionContext(ctx: Ctx, row: DecisionRow, viewerId: Id<"users">
   };
 }
 
-// One decision's page payload: the row with its live session, its context,
-// and what replaced it. Unfiltered: a superseded decision's own page opens,
-// and says what replaced it (line-versions.md LV3).
-async function decisionDetail(ctx: Ctx, row: DecisionRow, viewerId: Id<"users">, memo?: LineMemo, agreementMemo?: Map<string, Promise<AgreementMap>>) {
+// One decision's page payload: the row with its live session, its context, its origin (lib/decisionOrigin) and
+// what replaced it. Unfiltered: a superseded decision's own page opens and says what replaced it (line-versions.md LV3).
+async function decisionDetail(ctx: Ctx, row: DecisionRow, viewerId: Id<"users">, memo?: LineMemo, agreementMemo?: Map<string, Promise<AgreementMap>>, originMemo?: OriginMemo) {
   const [live] = await withLiveSession(ctx, [row]);
-  return { decision: { ...live, reexplain: row.status === "pending" ? await viewerReexplain(ctx, row, viewerId) : null }, ...(await decisionContext(ctx, row, viewerId, agreementMemo)), superseded: await decisionSuperseded(ctx, row, memo) };
+  return { decision: { ...live, reexplain: row.status === "pending" ? await viewerReexplain(ctx, row, viewerId) : null }, ...(await decisionContext(ctx, row, viewerId, agreementMemo)), superseded: await decisionSuperseded(ctx, row, memo), origin: await decisionOrigin(ctx, row as any, viewerId, originMemo) };
 }
 
 // The document page (D4): the decision, its doc body, task title, stack,
@@ -2519,13 +2523,13 @@ export const getWithDocMany = query({
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) return [];
-    const memo = newLineMemo(), agreementMemo = new Map<string, Promise<AgreementMap>>();
+    const memo = newLineMemo(), agreementMemo = new Map<string, Promise<AgreementMap>>(), originMemo = newOriginMemo();
     const out = [];
     for (const id of [...new Set(args.decision_ids)].slice(0, DETAIL_PREFETCH_CAP)) {
       const docId = ctx.db.normalizeId("session_decisions", id);
       const row: DecisionRow | null = docId ? await ctx.db.get(docId) : null;
       if (!row || !(await userMayRead(ctx, userId, row))) continue;
-      out.push(await decisionDetail(ctx, row, userId, memo, agreementMemo));
+      out.push(await decisionDetail(ctx, row, userId, memo, agreementMemo, originMemo));
     }
     return out;
   },

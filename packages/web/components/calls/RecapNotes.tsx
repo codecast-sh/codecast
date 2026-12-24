@@ -4,12 +4,17 @@
 // the transcript lines it came from, and pressing its clock opens them.
 
 import { useMemo, useState } from "react";
-import { Check, ChevronRight, CircleHelp, FileText, Scale } from "lucide-react";
+import { Check, ChevronRight, CircleHelp, Copy, FileText, Scale } from "lucide-react";
+import { callAnchorKey } from "@codecast/shared/contracts";
 import { formatCallTime } from "@codecast/shared/entities";
 import type { CallNotes } from "@codecast/shared/contracts/callNotes";
+import { useCopy } from "../../hooks/useCopy";
+import { useT } from "../../hooks/useI18n";
+import { copyText } from "../../lib/copyText";
+import { CallLinkButton } from "./CallLinkButton";
 import { Fold } from "./RoomThreadRows";
 import { firstName } from "./speakers";
-import { seqClock, talkShare } from "./recapNotesModel";
+import { formatSpanClock, formatTopicText, seqClock, talkShare, type SeqClock } from "./recapNotesModel";
 import type { TranscriptSegment } from "./transcriptTurnModel";
 import "./recapNotes.css";
 
@@ -30,12 +35,10 @@ function speakerRank(share: ReturnType<typeof talkShare>) {
   };
 }
 
-type Clock = ReturnType<typeof seqClock>;
-
-function At({ clock, from, to, onJump }: { clock: Clock; from?: number; to?: number; onJump?: RecapJump }) {
-  if (from === undefined) return null;
+function At({ clock, from, to, onJump }: { clock: SeqClock; from?: number; to?: number; onJump?: RecapJump }) {
+  const label = formatSpanClock(clock, from, to);
+  if (!label || from === undefined) return null;
   const end = to ?? from;
-  const label = end !== from ? `${formatCallTime(clock.start(from))}–${formatCallTime(clock.end(end))}` : formatCallTime(clock.start(from));
   if (!onJump) return <span className="rn-at">{label}</span>;
   return (
     <button type="button" className="rn-at rn-at-btn" onClick={() => onJump(from, end)} title="Open these lines in the transcript">
@@ -121,6 +124,24 @@ export function RecapDecisions({ notes, segments, onJump }: { notes: CallNotes; 
   );
 }
 
+/** Copies one topic section's words. */
+function CopySection({ text }: { text: () => string }) {
+  const t = useT();
+  const { state, copy } = useCopy((words) => copyText(words, t("Section copied")));
+  const copied = state === "copied";
+  return (
+    <button
+      type="button"
+      className={`rn-topic-btn${copied ? " rn-topic-btn-copied" : ""}`}
+      title={copied ? t("Section copied") : t("Copy this section")}
+      aria-label={t("Copy this section")}
+      onClick={() => void copy(text)}
+    >
+      {copied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+    </button>
+  );
+}
+
 /** The full notes, folded: the overview, each topic with its stretch of the
  *  call, where people disagreed, what was left open, and the figures said. */
 export function RecapFullNotes({
@@ -128,13 +149,26 @@ export function RecapFullNotes({
   status,
   segments,
   onJump,
+  callId,
+  focus,
 }: {
   notes: CallNotes | null;
   status?: string | null;
   segments: TranscriptSegment[];
   onJump?: RecapJump;
+  /** The call the notes belong to: each topic section offers a link to itself. */
+  callId?: string;
+  /** A link landed on one of the topic sections: the full notes open for it. */
+  focus?: string | null;
 }) {
   const [open, setOpen] = useState(false);
+  const [openedFor, setOpenedFor] = useState<string | null>(null);
+  const topicFocus = focus?.startsWith("topic-") ? focus : null;
+  if (topicFocus && topicFocus !== openedFor) {
+    setOpenedFor(topicFocus);
+    setOpen(true);
+  }
+  const t = useT();
   const clock = useMemo(() => seqClock(segments), [segments]);
   const accent = speakerRank(useMemo(() => talkShare(segments), [segments]));
   if (!notes) {
@@ -170,17 +204,33 @@ export function RecapFullNotes({
 
           {notes.topics.length > 0 && (
             <ol className="rn-topics">
-              {notes.topics.map((t, i) => (
-                <li key={i} className="rn-topic" style={{ ["--rn-tone" as string]: tone(i) }}>
+              {notes.topics.map((topic, i) => (
+                <li
+                  key={i}
+                  className="rn-topic group"
+                  data-call-anchor={callAnchorKey({ kind: "topic", index: i })}
+                  style={{ ["--rn-tone" as string]: tone(i) }}
+                >
                   <div className="rn-topic-head">
                     <span className="rn-topic-n">{i + 1}</span>
-                    <span className="rn-topic-title">{t.title}</span>
-                    <At clock={clock} from={t.from} to={t.to} onJump={onJump} />
+                    <span className="rn-topic-title">{topic.title}</span>
+                    <At clock={clock} from={topic.from} to={topic.to} onJump={onJump} />
+                    <span className="rn-topic-actions">
+                      <CopySection text={() => formatTopicText(topic, formatSpanClock(clock, topic.from, topic.to))} />
+                      {callId && (
+                        <CallLinkButton
+                          callId={callId}
+                          anchor={{ kind: "topic", index: i }}
+                          title={t("Copy a link to this section")}
+                          className="rn-topic-link"
+                        />
+                      )}
+                    </span>
                   </div>
-                  <p className="rn-topic-gist">{t.gist}</p>
-                  {t.points.length > 0 && (
+                  <p className="rn-topic-gist">{topic.gist}</p>
+                  {topic.points.length > 0 && (
                     <ul className="rn-points">
-                      {t.points.map((p, j) => (
+                      {topic.points.map((p, j) => (
                         <li key={j}>{p}</li>
                       ))}
                     </ul>

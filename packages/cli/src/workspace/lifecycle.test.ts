@@ -17,6 +17,7 @@ import {
   validateWorkspace,
 } from "./lifecycle.js";
 import { readState, setState, writeState } from "./contract.js";
+import { freePorts } from "./ports.testkit.js";
 import { SWEEPING_PREFIX } from "./trash.js";
 
 // Every test runs real git worktree commands: well under a second alone, past bun's 5s default on a loaded machine.
@@ -478,10 +479,11 @@ range = 100
 
 describe("cast ws acquire --no-ports (CLI)", () => {
   test("takes no port and status says so", async () => {
+    const base = await freePorts(2);
     fs.mkdirSync(path.join(repoRoot, ".codecast"), { recursive: true });
     fs.writeFileSync(
       path.join(repoRoot, ".codecast/workspace.toml"),
-      "[ports.web]\nbase = 41500\nrange = 100\n",
+      `[ports.web]\nbase = ${base}\nrange = 1\n`,
     );
     const cast = async (...args: string[]) => {
       const child = Bun.spawn([process.execPath, "-e", `
@@ -503,10 +505,10 @@ describe("cast ws acquire --no-ports (CLI)", () => {
       .toContain("ports:   none (--no-ports)");
     expect(await cast("status", "worker")).toContain("ports:   none (--no-ports)");
     expect(await cast("acquire", "server", "--skip-setup", "--skip-hooks", "--skip-pool"))
-      .toContain("ports:   web=41500");
+      .toContain(`ports:   web=${base}\n`);
     // A plain acquire of a portless workspace asks for ports again, and gets them.
     expect(await cast("acquire", "worker", "--skip-setup", "--skip-hooks", "--skip-pool"))
-      .toContain("ports:   web=41600");
+      .toContain(`ports:   web=${base + 1}\n`);
   }, 20000);
 });
 

@@ -17,6 +17,15 @@ describe("DeviceOpencodeLine", () => {
     expect(html).not.toContain("update codecast");
   });
 
+  test("the line wraps, so the action at its end stays readable at phone width (390 px)", () => {
+    // A truncated line is cut at the row edge, and the words it cuts are "update codecast". Nothing here may clip or
+    // keep the text on one line, and a long word must break rather than push the row wider than the screen.
+    const html = show(row({ opencode_store_unreadable: true, update_available: "1.2.3" }));
+    const classes = html.match(/class="([^"]*)"/)![1].split(" ");
+    expect(classes).toContain("break-words");
+    for (const clipping of ["truncate", "whitespace-nowrap", "overflow-hidden", "text-ellipsis"]) expect(classes).not.toContain(clipping);
+  });
+
   test("a row from an older daemon, or one that can read its store, shows nothing", () => {
     expect(show(row())).toBe("");
     expect(show(row({ opencode_store_unreadable: false }))).toBe("");

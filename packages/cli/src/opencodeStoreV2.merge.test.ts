@@ -6,7 +6,7 @@ import { Database } from "bun:sqlite";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { opencodeSessionDirectory, opencodeSessionSource, listOpencodeSessionIds, queryOpencodeDelta, queryOpencodeStoreDelta, readOpencodeSession, resetUnreadableOpencodeStoreWarnings, type OpencodeSql } from "./opencodeStorageQuery.js";
+import { OPENCODE_LIMIT_ERROR, opencodeSessionDirectory, opencodeSessionSource, listOpencodeSessionIds, queryOpencodeDelta, queryOpencodeStoreDelta, readOpencodeSession, resetUnreadableOpencodeStoreWarnings, type OpencodeSql } from "./opencodeStorageQuery.js";
 import { sessionExistsInOpencodeDb } from "./opencodeStorage.js";
 import { parseTranscriptFor } from "./parser.js";
 import { isolateCodecastDir } from "./test-helpers/codecastDir.js";
@@ -143,6 +143,17 @@ describe("one list from both copies", () => {
     expect(shown(s.db, file, s.id).ids).toEqual([...ids(s.v1), "msg_cs", "msg_cs2"]);
   });
 
+  test("a 1.x summary made after the switch on an ordinary 2.x message, not on a compaction, is shown", () => {
+    // Only a summary built on a compaction message 2.x holds is folded into it. One built on a prompt is a reply.
+    const { file, s } = dual();
+    s.typeIn1x();
+    s.upgrade();
+    const [prompt] = s.typeIn2x("user");
+    addV1Message(s.db, { id: "msg_zz", session: s.id, role: "assistant", text: "a reply", at: prompt.at + 5 });
+    s.db.query("UPDATE message SET data = ? WHERE id = 'msg_zz'").run(JSON.stringify({ role: "assistant", parentID: prompt.id, summary: true, time: { created: prompt.at + 5, completed: prompt.at + 5 } }));
+    expect(shown(s.db, file, s.id).ids).toEqual([...ids(s.v2), "msg_zz"]);
+  });
+
   test("an undo in 1.x after the switch removes what 1.x removed, and a message 1.x dropped from the shared part stays in 2.x", () => {
     const { file, s } = dual();
     s.typeIn1x();
@@ -251,6 +262,41 @@ function recording(db: Database): { sql: OpencodeSql; seen: { sql: string; param
     },
   };
 }
+
+describe("the size limit counts the 1.x rows added to the list", () => {
+  /** An upgraded session whose 2.x tables are small, then `turns` more prompts and answers typed in 1.x. */
+  function grown(turns: number) {
+    const { file, s } = dual();
+    s.typeIn1x();
+    s.upgrade();
+    for (let i = 0; i < turns; i++) s.typeIn1x();
+    const v2Bytes = (s.db.query("SELECT (SELECT sum(length(data)) FROM session_message) + (SELECT sum(length(data)) FROM session_part) AS n").get() as { n: number }).n;
+    return { file, s, v2Bytes };
+  }
+  const read = (file: string, s: DualSession, limits: { rows: number; bytes: number }) => readOpencodeSession(s.db, s.id, { dbPath: file, limits });
+
+  test("added messages past the row cap refuse the session, though the 2.x tables alone fit", () => {
+    const { file, s } = grown(3);
+    // 2.x holds 2 messages and 1 part, 1.x added 6 messages and 6 parts
+    expect(() => read(file, s, { rows: 5, bytes: 1_000_000 })).toThrow(OPENCODE_LIMIT_ERROR);
+    expect(read(file, s, { rows: 6, bytes: 1_000_000 })).not.toBeNull();
+  });
+
+  test("added parts past the row cap refuse it, with the messages under it", () => {
+    const { file, s } = grown(1);
+    for (let i = 0; i < 6; i++) s.db.query("INSERT INTO part (id, message_id, session_id, time_created, time_updated, data) VALUES (?,?,?,1,1,?)").run(`prt_extra${i}`, s.v1[3].id, s.id, JSON.stringify({ type: "text", text: "more" }));
+    // 2 added messages, 8 added parts
+    expect(() => read(file, s, { rows: 7, bytes: 1_000_000 })).toThrow(OPENCODE_LIMIT_ERROR);
+    expect(read(file, s, { rows: 8, bytes: 1_000_000 })).not.toBeNull();
+  });
+
+  test("added bytes past the byte cap refuse it, the 2.x tables counted in", () => {
+    const { file, s, v2Bytes } = grown(1);
+    const added = (s.db.query("SELECT (SELECT sum(length(data)) FROM message WHERE time_created > 1000 + 10 * 2) + (SELECT sum(length(data)) FROM part WHERE time_created > 1000 + 10 * 2) AS n").get() as { n: number }).n;
+    expect(() => read(file, s, { rows: 100, bytes: v2Bytes + added - 1 })).toThrow(OPENCODE_LIMIT_ERROR);
+    expect(read(file, s, { rows: 100, bytes: v2Bytes + added })).not.toBeNull();
+  });
+});
 
 describe("what it costs", () => {
   test("an idle poll asks which tables there are and for the newest change, and reads no session", () => {

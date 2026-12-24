@@ -69,14 +69,22 @@ export const ANTIGRAVITY_CLIENT: AgentClientDescriptor = {
     // antigravity on a session with history is refused up front.
   },
   agentFileTargets: {
-    // Both verified with planted files: a project AGENTS.md and a user
-    // ~/.gemini/GEMINI.md each supplied a code word `agy -p` repeated back.
-    // agy also reads project GEMINI.md and ~/.gemini/AGENTS.md (its bundled
-    // docs); GEMINI.md is the user slot because Gemini CLI reads it too.
+    // Verified: project AGENTS.md and user ~/.gemini/GEMINI.md both reach agy;
+    // skills load from ~/.gemini/skills, ~/.agents/skills, and project
+    // .agents/skills (observed live on agy 1.6.3); MCP servers live in
+    // ~/.gemini/config/mcp_config.json (`agy mcp`); lifecycle hooks live in
+    // ~/.gemini/config/hooks.json (named-map `antigravity_hooks` shape);
+    // `--add-dir` mounts extra directories per session; `agy plugin` and
+    // `agy mcp` are native managers.
     instructionFile: { user: "~/.gemini/GEMINI.md", project: "AGENTS.md", format: "markdown" },
-    // OMITTED, honestly: skillsDir (~/.gemini/config/skills), mcpConfig
-    // (~/.gemini/config/mcp_config.json), hooksConfig (~/.gemini/config/
-    // hooks.json) and plugins all appear in agy's bundled docs but were not
-    // verified by a planted-file run.
+    skillsDir: {
+      user: "~/.gemini/skills",
+      project: ".agents/skills",
+      shared: "~/.agents/skills",
+    },
+    mcpConfig: { user: "~/.gemini/config/mcp_config.json", shape: "json_mcpservers" },
+    hooksConfig: { path: "~/.gemini/config/hooks.json", shape: "antigravity_hooks" },
+    sessionOverlay: { kind: "add-dir", launchFlag: "--add-dir" },
+    nativeManager: { plugin: "agy plugin", mcp: "agy mcp" },
   },
 };

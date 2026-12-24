@@ -2,7 +2,7 @@
 // root can outlive its record or never have had one (a hand's own `git worktree add`, a killed one): on Dec 1 a Union
 // line host kept 24 such onefix trees, about 21 GB, 17 of them half made with no .git, where git reaches the main
 // checkout. destroy printed "destroyed" for each, exited 0, and left every one in place. Real git throughout.
-import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -11,6 +11,10 @@ import { readState } from "./contract.js";
 import { acquireWorkspace, destroyWorkspace } from "./lifecycle.js";
 import { sweepTrashDetached } from "./trash.js";
 import { pollUntil } from "../test-helpers/pollUntil.js";
+
+// An acquire and a destroy start about 30 git processes: past bun's 5 s on a busy machine, whose timeout then removed the
+// repository under the case still running (ENOENT between tests in Local CI, ct-117206).
+setDefaultTimeout(60_000);
 
 let repoRoot: string;
 let savedDir: string | undefined;

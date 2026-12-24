@@ -65,7 +65,9 @@ function messageFile(exec: Exec, at: string, rev: string, scratch: string, runId
   const file = path.join(scratch, "message");
   const msg = exec("git", ["log", "-1", "--format=%B", rev], at);
   if (msg.status !== 0) return { failed: tail(msg.stderr) };
-  fs.writeFileSync(file, msg.stdout);
+  // Exactly one newline ends it, whatever the commit had: with none a trailer would join the last line, and with git
+  // log's own on top of the message's a commit carried twice would grow a line each time.
+  fs.writeFileSync(file, `${msg.stdout.replace(/\n+$/, "")}\n`);
   if (!runId) return { file };
   const added = exec("git", ["interpret-trailers", "--in-place", "--if-exists", "addIfDifferent", "--trailer", `${RUN_TRAILER}: ${runId}`, file], at);
   return added.status === 0 ? { file } : { failed: tail(added.stderr) };
@@ -88,6 +90,35 @@ export function withRunTrailer(exec: Exec, at: string, runId: string): { sha: st
       { GIT_COMMITTER_NAME: who.GIT_COMMITTER_NAME, GIT_COMMITTER_EMAIL: who.GIT_COMMITTER_EMAIL, GIT_COMMITTER_DATE: who.GIT_COMMITTER_DATE });
     if (amended.status !== 0) return { failed: tail(amended.stderr || amended.stdout) };
     return { sha: git("rev-parse", "HEAD").stdout.trim() };
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+/** `own` commits carried onto `top` one by one in order, each by git's three-way merge with its own message, author and
+ *  committer, the last with `runId`'s trailer when given: the same commits on the same top are the same shas, on any
+ *  machine at any time, so what CI said of them still counts. `emptied`: one of them adds nothing there. Writes commits
+ *  only. */
+export function carryCommits(exec: Exec, at: string, top: string, own: string[], runId?: string): { tip: string; emptied: boolean } | { conflicts: string[] } | { failed: string } {
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "land-carry-"));
+  const treeOf = (rev: string) => exec("git", ["rev-parse", `${rev}^{tree}`], at).stdout.trim();
+  let tip = top, tree = treeOf(top), emptied = false;
+  try {
+    for (const [i, c] of own.entries()) {
+      const merged = mergeTree(exec, at, tip, c, { mergeBase: `${c}^` });
+      if (!merged) return { failed: `git could not merge ${short(c)}` };
+      if (merged.conflicts.length) return { conflicts: merged.conflicts };
+      const msg = messageFile(exec, at, c, scratch, i === own.length - 1 ? runId : undefined);
+      if ("failed" in msg) return msg;
+      const ident = identityOf(exec, at, c);
+      if (!ident) return { failed: `${short(c)}'s author could not be read` };
+      const made = exec("git", ["commit-tree", merged.tree, "-p", tip, "-F", msg.file], at, ident);
+      if (made.status !== 0) return { failed: tail(made.stderr) };
+      emptied ||= merged.tree === tree;
+      tree = merged.tree;
+      tip = made.stdout.trim();
+    }
+    return { tip, emptied };
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true });
   }
@@ -270,9 +301,7 @@ export function withdrawnMates(exec: Exec, at: string, stacked: StackedMate[]): 
 
 /**
  * `mates` stacked in line order onto `top`, the holder's own marked tip: each mate's own commits (from where it left
- * `onto` to its note's sha), one by one in order, each carried by git's three-way merge with its own message, author
- * and committer (so the same mate stacked again on the same tip is the same commits), its last one with the mate's
- * Codecast-Run trailer. Nothing comes between a mate's commits and none is squashed or dropped, even one that adds
+ * `onto` to its note's sha), carried in order (carryCommits), its last one with the mate's Codecast-Run trailer. Nothing comes between a mate's commits and none is squashed or dropped, even one that adds
  * nothing to the stack, so the mate's run finds its start `count` commits below its trailer. A mate with a merge
  * among its commits, one that conflicts with what is already stacked, one that would set back what the stack
  * holds (undoneChanges), or one the stack fails a `quick` test with (quickTests.ts) is left out and keeps its place in
@@ -282,7 +311,6 @@ export async function stackMates(o: { exec: Exec; at: string; onto: string; top:
   const git = (...a: string[]) => o.exec("git", a, o.at);
   const stacked: StackedMate[] = [];
   let top = o.top;
-  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "land-stack-"));
   try {
     for (const mate of o.mates) {
       const who = mate.task ?? `run ${mate.run}`;
@@ -291,18 +319,10 @@ export async function stackMates(o: { exec: Exec; at: string; onto: string; top:
       const own = lines(git("rev-list", "--reverse", "--topo-order", `${since}..${mate.sha}`).stdout);
       if (!since || !own.length) { skip(`${short(mate.sha)} has no commits of its own on ${short(o.onto)}`); continue; }
       if (lines(git("rev-list", "--merges", `${since}..${mate.sha}`).stdout).length) { skip("its commits include a merge"); continue; }
-      let at = top, why = "";
-      for (const [i, c] of own.entries()) {
-        const merged = mergeTree(o.exec, o.at, at, c, { mergeBase: `${c}^` });
-        if (!merged || merged.conflicts.length) { why = merged ? `it conflicts with the batch ahead of it in ${merged.conflicts.join(", ")}` : `git could not merge ${short(c)}`; break; }
-        const msg = messageFile(o.exec, o.at, c, scratch, i === own.length - 1 ? mate.run : undefined);
-        const ident = identityOf(o.exec, o.at, c);
-        if ("failed" in msg || !ident) { why = "failed" in msg ? msg.failed : `${short(c)}'s author could not be read`; break; }
-        const made = o.exec("git", ["commit-tree", merged.tree, "-p", at, "-F", msg.file], o.at, ident);
-        if (made.status !== 0) { why = tail(made.stderr); break; }
-        at = made.stdout.trim();
-      }
-      if (why) { skip(why); continue; }
+      const carried = carryCommits(o.exec, o.at, top, own, mate.run);
+      if ("conflicts" in carried) { skip(`it conflicts with the batch ahead of it in ${carried.conflicts.join(", ")}`); continue; }
+      if ("failed" in carried) { skip(carried.failed); continue; }
+      const at = carried.tip;
       const undone = o.undone(top, at, mate.sha);
       if (undone.length) { skip(`it would set back what the batch holds in ${undone.join(", ")}`); continue; }
       const red = await o.quick?.(at);
@@ -311,7 +331,6 @@ export async function stackMates(o: { exec: Exec; at: string; onto: string; top:
       top = at;
     }
   } finally {
-    fs.rmSync(scratch, { recursive: true, force: true });
     for (const mate of o.mates) git("update-ref", "-d", localRef(mate.run));
   }
   return { top, stacked };

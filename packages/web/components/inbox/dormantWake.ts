@@ -7,6 +7,7 @@ import { queuedWords } from "@codecast/shared/contracts";
 import { machineWaitTitle } from "../../lib/machineWait";
 import type { InboxSession } from "../../store/inboxStore";
 import { fmtClock, fmtDuration } from "../triggerCadence";
+import { waitedFor } from "../../lib/threadState";
 import { taskDisplayTitle, type TaskRow, type TriggerRow } from "../triggerTasks";
 
 export { dormantWakeOf, isLivePark, serverParkOf, type DormantWakeSession } from "@codecast/shared/contracts/dormantWake";
@@ -52,7 +53,7 @@ export function dormantWakeLabel(wake: DormantWake, now: number): DormantWakeLab
     case "arriving":
       return { what: "a message on its way", when: "when it arrives", warn: null };
     case "undelivered":
-      return { what: machineWaitTitle(wake.machine ?? "its machine"), when: wake.since != null ? `since ${fmtDuration(Math.max(0, now - wake.since))}` : "", warn: null };
+      return { what: machineWaitTitle(wake.machine ?? "its machine"), when: wake.since != null ? waitedFor(wake.since, now) : "", warn: null };
     case "wait":
       return { what: "a pending wait", when: "when it clears", warn: null };
     case "unconfirmed":

@@ -5,8 +5,9 @@ import path from "node:path";
 import { parseWorkflowSource, validateWorkflow } from "./workflow/parser";
 import { BUILTIN_WORKFLOW_TEMPLATES } from "./workflow/templates";
 import { spawnSync } from "node:child_process";
-import { SEND_CI_RED } from "@codecast/shared/contracts/lineDeploy";
-import { deployEnv, deployFailureSignal, devPushLine, expandDeployCommand, failedStep, followJobs, formatDeploy, formatTargets, jobsVerdict, LIVE_WAIT_MS, pinnedSha, returnDeploy, runDeployStep, waitForCi, watchDeploy } from "./lineDeploy";
+import { LIVE_NO_RUNNER, SEND_CI_RED } from "@codecast/shared/contracts/lineDeploy";
+import { deployEnv, deployFailureSignal, devPushLine, expandDeployCommand, failedStep, followJobs, formatDeploy, formatTargets, jobsVerdict, pinnedSha, returnDeploy, runDeployStep, waitForCi, watchDeploy } from "./lineDeploy";
+import { LIVE_QUEUE_MAX_MS, LIVE_WAIT_MS } from "./lineDeployLive";
 import { cannotPush, waitForDeployEnd, WAIT_FOR_DEPLOY_POLL_MS } from "./lineDeployWait";
 import { askUntilRead, releaseRequest, requestShaFor } from "./deployCommand";
 import { expandScriptVars } from "./workflow/commandStation";
@@ -54,6 +55,8 @@ describe("the line-deploy graph", () => {
     const g = parseWorkflowSource(BUILTIN_WORKFLOW_TEMPLATES["line-deploy"]);
     // dp-5577 stopped at the station's old 1800s while deploy.yml was in its eval gate; healthy runs took up to 141 minutes.
     expect(g.nodes.get("live")!.timeout! * 1000).toBeGreaterThanOrEqual(141 * 60_000 + LIVE_WAIT_MS);
+    // A run that never gets a runner ends in words of its own before the station's timeout.
+    expect(g.nodes.get("live")!.timeout! * 1000).toBeGreaterThan(LIVE_QUEUE_MAX_MS);
   });
 });
 
@@ -283,6 +286,22 @@ describe("watch and return", () => {
     expect(r).toEqual({ step: "send", signal: null });
     expect(s.posts.find(([p]) => p === "/cli/line/deploy/report")![1]).toMatchObject({ status: "failed" });
     expect(s.posts.some(([p]) => p === "/cli/signal/add")).toBe(false);
+  });
+
+  test("a Live whose GitHub run no runner took fails the deploy as one that tried nothing, and files no regression", async () => {
+    const run = { run: { node_statuses: [{ node_id: "send", status: "completed" }, { node_id: "live", status: "failed" }] } };
+    const why = "GitHub had no runner free for cut.yml: the run ended before any of its jobs started, so nothing was tried.";
+    const s = fakeServer({ sha: "abc1234def", status: "running", target: "desktop" });
+    // The step's own exit, as the station's note carries it.
+    const step = await runDeployStep({ step: "live", deploy: "dp-3", root: tmp(), profile: { command: "x", live: `echo 'Waiting for a GitHub runner for cut.yml run 7'; sleep 0.3; echo '${why}'; exit ${LIVE_NO_RUNNER}` }, runId: "r", read: s.read, post: s.post, report: s.post, log: () => {} });
+    expect(step.code).toBe(LIVE_NO_RUNNER);
+    // A change run waiting on the deploy reads what it waits for from the deploy's note.
+    expect(s.posts.some(([, b]) => b.note === "Waiting for a GitHub runner for cut.yml run 7")).toBe(true);
+    s.posts.length = 0;
+    expect(await returnDeploy({ deploy: "dp-3", runId: "r", note: step.note!, read: s.read, readRun: async () => run, post: s.post })).toEqual({ step: "live", signal: null });
+    expect(s.posts).toHaveLength(1);
+    expect(s.posts[0][1]).toMatchObject({ status: "failed", no_runner: true });
+    expect(s.posts[0][1].note.split("\n")[0]).toBe(`Stopped at Live: ${why}`);
   });
 
   test("a Send the server moved to a standby machine files nothing: it did not fail", async () => {
@@ -548,6 +567,20 @@ describe("cast line deploy targets", () => {
     expect(text).toContain("  1 commit going out in dp-11\n  nothing else waiting");
     // An older server's open row names no commits: it reads as before.
     expect(formatTargets({ targets: [{ name: "cli", live, open: { ...open, commit_rows: undefined }, queue: q, history: [], dev_push: null }] }, NOW)).toContain("  1 commit waiting");
+  });
+
+  // Production was paused from 15:05Z on Dec 23 and this printed only "4 commits waiting, CI on main's head passed".
+  test("waiting commits say why they wait: the pause, or what the automatic deploy last said", () => {
+    const q = { ...queue, commits: 4, shown: 0 };
+    const t = { name: "production", repository: "acme/app", runs: "here", policy: "auto", live, open: null, queue: q, dev_push: null, auto_held: { why: "dp-8 failed on 1a2b3c4", at: NOW - 2 * 3_600_000 }, behind: null };
+    const pause = { repository: "acme/app", by: "Ana", reason: "work goes out in batches", at: NOW - 3 * 3_600_000, lifts: "Ana or the Release Captain lifts it.", rollback: null, until: null };
+    const paused = formatTargets({ targets: [t, { ...t, name: "box", runs: "push", policy: "press", auto_held: null }], productions: [{ repository: "acme/app", pause }] }, NOW);
+    expect(paused).toStartWith("acme/app: production paused by Ana: work goes out in batches. Ana or the Release Captain lifts it. Paused 3h ago");
+    expect(paused.match(/held: production is paused/g)).toHaveLength(1);
+    expect(paused).not.toContain("not sent");
+    const open = formatTargets({ targets: [{ ...t, behind: { sha: "9f8e7d6c5b4a", passed_at: NOW - 4 * 3_600_000, running: live.sha, told_at: NOW } }], productions: [{ repository: "acme/app", pause: null }] }, NOW);
+    expect(open).not.toContain("paused");
+    expect(open).toContain("  not sent: dp-8 failed on 1a2b3c4 (since 2h ago)\n  behind main past its deadline: 9f8e7d6c5 passed CI 4h ago");
   });
 
   test("with no dev push, nothing is added", () => {

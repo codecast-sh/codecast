@@ -13,10 +13,11 @@ digraph change {
   // It waits up to 3 hours for a machine with room, and says so on its station meanwhile: a full machine is not a
   // reason to end the run (ct-113748). A type error ends the wait at once.
   direct_typecheck [label="Check", shape=parallelogram, timeout=10800,
-    script="cmd=$line.commands.check; [ -n \"$cmd\" ] || { echo \"this repository names no check command\"; exit 1; }; wt=\"$(cast ws path $worktree)\"; [ -n \"$wt\" ] && cd \"$wt\" && FLOW_CHECK_WAIT_S=10700 FLOW_CHECK_STATION=\"--run $run_id --node direct_typecheck --at direct_checks\" bash -c \"$cmd\""]
+    script="cmd=$line.commands.check; [ -n \"$cmd\" ] || { echo \"this repository names no check command\"; exit 1; }; wt=\"$(cast ws path $worktree)\"; [ -n \"$wt\" ] && cd \"$wt\" && FLOW_CHECK_WAIT_S=10700 FLOW_CHECK_QUEUED=\"$CAST_STATION_QUEUED\" FLOW_CHECK_STATION=\"--run $run_id --node direct_typecheck --at direct_checks\" bash -c \"$cmd\""]
   // local_ci.sh says when it carries on. A run that waits its whole timeout for one of the machine's Local CI places
-  // ends the branch no_slot, and the round goes on without Local CI.
-  local_ci [label="Local CI", shape=parallelogram, script="@change/local_ci.sh", timeout=1800, machine_slot="local_ci"]
+  // ends the branch no_slot, and the round goes on without Local CI. Of its 40 minutes the run itself takes at most
+  // about 26; the rest is for running its reds again, alone, before any goes to the session.
+  local_ci [label="Local CI", shape=parallelogram, script="@change/local_ci.sh", timeout=2400, machine_slot="local_ci"]
   direct_joined [label="All three done", shape=tripleoctagon]
   // One fix for the whole round: the runner puts every failed branch's words and the reviewer's note in $stop_reason.
   // Five rounds is the most any change took in Dec 3-17, when the three had a cap of three each.
@@ -32,12 +33,13 @@ digraph change {
   local_ci -> direct_joined
   direct_review -> direct_joined
   // A failed fan-out routes only on edges that name an outcome (runner.ts), so each of these does. local_ci's no_slot
-  // and carried are neither failure here: the round goes on without it.
+  // and carried are neither failure here: the round goes on without it. Nor is a Local CI its timeout killed (exit
+  // 124): that is no finding for the session, and CI judges the change in full before it lands (ct-113737).
   direct_joined -> direct_unchecked [condition="direct_typecheck.outcome = failure and direct_typecheck.exit_code = 2", label="nowhere to typecheck"]
   direct_joined -> direct_rejected [condition="review_verdict = reject and direct_review.outcome = success", label="rejected"]
   // The fix finds who fixes it: the session the change came from, a shared checkout's writers of the files named, or
   // with neither a hand of the run's own; a checkout's change from no session stops there with what was found.
-  direct_joined -> checks_fix [condition="direct_typecheck.outcome = failure or local_ci.outcome = failure or review_verdict = changes", label="found work"]
+  direct_joined -> checks_fix [condition="direct_typecheck.outcome = failure or (local_ci.outcome = failure and local_ci.exit_code != 124) or review_verdict = changes", label="found work"]
   direct_joined -> land [condition="review_verdict = approve and direct_review.outcome = success", label="all clear"]
   direct_joined -> direct_unreviewed [condition="outcome = failure", label="no verdict"]
   direct_joined -> direct_unreviewed [label="no verdict"]

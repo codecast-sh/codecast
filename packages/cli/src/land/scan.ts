@@ -37,6 +37,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { isUnsupportedMergeTreeWriteTreeError } from "../gitCapability.js";
 import { execFileAsync, spawn } from "../proc.js";
+import { procCwds } from "../processCwds.js";
 import { readHold } from "./hold.js";
 import type { RunTreesInUse } from "../worktreeGc.js";
 
@@ -568,22 +569,24 @@ export async function scanTree(entry: WorktreeEntry, ctx: ScanContext): Promise<
   };
 }
 
-/** Every process's working directory, from one lsof call; empty when lsof is unavailable. */
+/** Every process's working directory; empty when they cannot be read. */
 export async function processCwds(): Promise<string[]> {
   return (await readProcessCwds()) ?? [];
 }
 
 /**
- * The cwds for a path that deletes a tree: null when lsof timed out, was killed
- * or printed nothing, so the caller keeps the tree rather than read "nobody is
+ * The cwds for a path that deletes a tree: null when they could not be read (no
+ * /proc, and lsof timed out, was killed or printed nothing), so the caller keeps the tree rather than read "nobody is
  * in it" from a failed read.
  */
 export async function readProcessCwds(): Promise<string[] | null> {
   return (await readProcessCwdEntries())?.map((e) => e.cwd) ?? null;
 }
 
-/** Every process's working directory with its pid, from one lsof call; null as readProcessCwds reads it. */
+/** Every process's working directory with its pid, from /proc (processCwds.ts), or from one lsof call where there is none; null as readProcessCwds reads it. */
 export async function readProcessCwdEntries(): Promise<Array<{ pid: number; cwd: string }> | null> {
+  const read = procCwds();
+  if (read) return read;
   const parse = (out: string) => {
     const entries: Array<{ pid: number; cwd: string }> = [];
     let pid = 0;

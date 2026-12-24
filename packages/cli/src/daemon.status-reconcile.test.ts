@@ -783,13 +783,12 @@ describe("session file index: no cold sync walk on the loop while a refresh is i
       void primeSessionFileIndexAtBoot();
       expect((await awaitRecentSessionFile(sid))?.path).toBe(file);
       // On a tree this small the walk always lands before the recent scan, so
-      // the race itself is pinned by order: the wait for a real index comes
-      // before the first read of it.
+      // a miss must still wait for a real index before the recent scan.
       const source = fs.readFileSync(path.join(import.meta.dir, "daemon.ts"), "utf-8");
       const body = source.slice(source.indexOf("export async function awaitRecentSessionFile"));
       const wait = body.indexOf("await ensureSessionFileLookups();");
       expect(wait).toBeGreaterThan(-1);
-      expect(wait).toBeLessThan(body.indexOf("findSessionFile(sessionId, { staleOk: true })"));
+      expect(wait).toBeLessThan(body.indexOf("recentSessionObservation(sessionId, codexOnly)"));
     } finally {
       process.env.HOME = prevHome;
       resetSessionFileIndexForTests();

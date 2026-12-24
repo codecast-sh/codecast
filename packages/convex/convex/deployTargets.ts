@@ -47,6 +47,7 @@ import { COMMITS_MAX, commitBySha, deployCommitsOf, mainAtOf, mainCommitsAfter, 
 import { requestTargetDeployCore } from "./deployTargetRequest";
 import { lastTriedDeploy, targetSending } from "./deploySendHold";
 export { requestTargetDeployCore };
+import { noteAutoHeld } from "./deployBehind";
 import { activePauseOf, mayLift, pauseHolderOf, pauseViewOf } from "./deployPause";
 import type { DeployPauseView } from "@codecast/shared/contracts/deployPause";
 import { liveReaderUrlRefusal } from "./lib/liveReaderUrl";
@@ -156,7 +157,7 @@ export const publish = mutation({
         // A send runs on the target's machine as its publisher, and only the machine's owner can send it commands: a target
         // left on another person's machine keeps that person as its publisher.
         const publisher = placed.kept && row.publisher_user_id ? row.publisher_user_id : userId;
-        await ctx.db.patch(row._id, { ...fields, head_sha: args.head_sha, head_at: args.head_at, publisher_user_id: publisher, retired_at: undefined, published_at: now, updated_at: now, ...(readerChanged ? { last_read: undefined } : {}) });
+        await ctx.db.patch(row._id, { ...fields, head_sha: args.head_sha, head_at: args.head_at, publisher_user_id: publisher, retired_at: undefined, published_at: now, updated_at: now, ...(readerChanged ? { last_read: undefined } : {}), ...(t.policy === "auto" && t.runs === "here" ? {} : { auto_held: undefined }) });
         out.push({ name, changed });
       } else {
         await ctx.db.insert("deploy_targets", { workspace, team_id: teamId, repository, name, ...fields, head_sha: args.head_sha, head_at: args.head_at, publisher_user_id: userId, published_at: now, updated_at: now });
@@ -337,7 +338,9 @@ export async function autoDeployTargetsCore(ctx: any, repository?: string): Prom
   const out: Array<{ target: string; deploy?: string; why?: string }> = [];
   const all: Doc<"deploy_targets">[] = await (repository ? ctx.db.query("deploy_targets").withIndex("by_repository_name", (q: any) => q.eq("repository", repository)) : ctx.db.query("deploy_targets")).take(500);
   const rows = all.filter((r: Doc<"deploy_targets">) => r.policy === "auto" && r.runs === "here" && !r.retired_at && r.command && r.device_id && r.root);
+  const began: number[] = [];
   for (const t of rows) {
+    began.push(out.length);
     if (await activePauseOf(ctx, t.workspace, t.repository)) { out.push({ target: t.name, why: "production is paused" }); continue; }
     const s = await targetState(ctx, t);
     const bySha = canRedeploySha(t);
@@ -366,6 +369,8 @@ export async function autoDeployTargetsCore(ctx: any, repository?: string): Prom
       out.push({ target: t.name, why: err instanceof Error ? err.message : String(err) });
     }
   }
+  // Each target's reason, when this pass gave one, is what `cast line deploy targets` shows for its waiting commits.
+  for (const [n, t] of rows.entries()) await noteAutoHeld(ctx, t, began[n] < (began[n + 1] ?? out.length) ? out[began[n]].why : undefined);
   return out;
 }
 
@@ -496,7 +501,7 @@ export const recordLiveRead = internalMutation({
       return null;
     }
     const changed = t.last_read?.sha !== args.sha || (args.version && t.last_read?.version !== args.version);
-    await ctx.db.patch(t._id, { last_read: { sha: args.sha, ...(args.version ? { version: args.version } : {}), at: now } });
+    await ctx.db.patch(t._id, { last_read: { sha: args.sha, ...(args.version ? { version: args.version } : {}), at: now, sha_at: now } });
     if (!changed) return null;
     return await recordDeployMarker(ctx, {
       workspace: t.workspace,

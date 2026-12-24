@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { REFERENCES_SNIPPET, SNIPPET_CATALOG } from "@codecast/shared/contracts";
 import { findOwnedSections } from "@platform/snippets";
 import {
-  credentialContentReason, gitconfigKeyAllowed, ownedSectionSpecs, parseGitConfigList, parseJsonLoose, remapHome, renderGitconfig, scrubSecrets,
+  credentialContentReason, gitconfigKeyAllowed, kindForPath, ownedSectionSpecs, parseGitConfigList, parseJsonLoose, remapHome, renderGitconfig, scrubSecrets,
   splitTomlTables, joinTomlTables, stripOwnedSections, transformByKind, transformClaudeSettings, transformCodexToml, transformForHost,
   transformGeminiSettings, transformGrokToml, transformHooksJson, transformOpencodeJson, transformTomlRemap,
 } from "./transform";
@@ -330,5 +330,31 @@ describe("transformForHost (workspace staging)", () => {
     const md = Buffer.from("# /Users/dev stays\n");
     expect(transformForHost("CLAUDE.local.md", md, ctx)!.toString()).toBe("# /home/ubuntu stays\n");
     expect(transformForHost(".claude/settings.json", Buffer.from("{nope"), ctx)).toBeNull();
+  });
+
+  test("antigravity hooks.json strips codecast entries and remaps user entries", () => {
+    expect(kindForPath(".gemini/config/hooks.json")).toBe("codex-hooks");
+    const raw = Buffer.from(JSON.stringify({
+      "codecast-status": {
+        PreInvocation: [{ type: "command", command: "/Users/dev/.codecast/hooks/antigravity-status.sh", timeout: 10 }],
+        Stop: [{ type: "command", command: "/Users/dev/.codecast/hooks/antigravity-status.sh", timeout: 10 }],
+      },
+      "codecast-session-trailer": {
+        PreToolUse: [{ matcher: "run_command", hooks: [{ type: "command", command: "/Users/dev/.codecast/hooks/antigravity-session-trailer.sh", timeout: 10 }] }],
+      },
+      "codecast-stable-context": {
+        SessionStart: [{ type: "command", command: "/Users/dev/.codecast/hooks/stable-feed-antigravity.sh", timeout: 10 }],
+      },
+      "my-hook": {
+        enabled: true,
+        PreToolUse: [{ matcher: "run_command", hooks: [{ type: "command", command: "/Users/dev/bin/my-hook.sh" }] }],
+      },
+    }));
+    expect(JSON.parse(transformForHost(".gemini/config/hooks.json", raw, ctx)!.toString())).toEqual({
+      "my-hook": {
+        enabled: true,
+        PreToolUse: [{ matcher: "run_command", hooks: [{ type: "command", command: "/home/ubuntu/bin/my-hook.sh" }] }],
+      },
+    });
   });
 });

@@ -103,3 +103,13 @@ export function timeSync<T>(
 export function timeSyncFs<T>(name: string, detail: string | (() => string), fn: () => T): T {
   return timeSync("SLOW-SYNC-FS", slowSyncFsThresholdMs, name, detail, fn);
 }
+
+/** How long each step of a chain of awaits took: `read 0.4s, git 6.1s`. */
+export function stepTimes(now: () => number = Date.now): { mark: (step: string) => void; summary: () => string } {
+  let last = now();
+  const steps: string[] = [];
+  return {
+    mark: (step) => { const at = now(); steps.push(`${step} ${((at - last) / 1000).toFixed(1)}s`); last = at; },
+    summary: () => steps.join(", "),
+  };
+}

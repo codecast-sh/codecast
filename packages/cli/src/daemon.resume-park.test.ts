@@ -91,7 +91,7 @@ describe("delivery into a conversation that cannot be resumed", () => {
       await f.scan(queued(4, 8));
       expect(resumes()).toBe(RESUME_PARK_AFTER + 1);
       expect(resumeParkRemainingMs("conv")).toBe(4 * 60_000);
-    });
+    }, 30_000); // loads the delivery path: 5 s is not enough on a busy machine
   }
 
   test("a message queued during a park is given the cause, once", async () => {

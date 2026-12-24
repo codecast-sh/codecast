@@ -10,8 +10,9 @@
 //
 //   bun packages/cli/scripts/gen-shipped-flows.ts
 import * as path from "node:path";
+import type { WorkflowEdge } from "./types";
 import { describeFlow, joinsPool, type PoolWhere } from "./flowPool";
-import { parseWorkflowSource } from "./parser";
+import { parseWorkflowSource, type ReadFile } from "./parser";
 import { Parser, tokenize } from "./rawGraph";
 import { decideStart } from "./startFacts";
 import { BUILTIN_WORKFLOW_TEMPLATES } from "./templates";
@@ -26,17 +27,23 @@ const NODE_FIELDS = ["id", "label", "shape", "type", "backend", "agent", "segmen
  *  shipped snapshot keeps them apart, loaded when someone opens a station (shippedFlowStations.generated.ts). */
 const WORD_FIELDS = ["prompt", "guide", "system", "script", "doc"] as const;
 
+export function snapshotEdge(e: WorkflowEdge) {
+  return { from: e.from, to: e.to, ...(e.label ? { label: e.label } : {}), ...(e.condition ? { condition: e.condition } : {}) };
+}
+
 /** One flow as the web reads it with no parser: what the pool lists, and its graph with segments and `extends` expanded.
  *  A repo's flow names its file, so its `extends` and `@file` stations resolve beside it. `facts`: a checkout's, which
- *  decide the start as a run there decides it (startFacts.ts). `words`: carry each station's words on its node. */
-export function flowSnapshot(slug: string, src: string, where: PoolWhere, file: string | null, facts: Record<string, string> = {}, opts: { words?: boolean } = {}) {
+ *  decide the start as a run there decides it (startFacts.ts). `words`: carry each station's words on its node. `read`: where the graph's
+ *  files are read from when not the disk. `cut` on the answer: the facts sent the start one way, so the graph is not the whole file's. */
+export function flowSnapshot(slug: string, src: string, where: PoolWhere, file: string | null, facts: Record<string, string> = {}, opts: { words?: boolean; read?: ReadFile } = {}) {
   // The main path's order is the journey's to fold again from the graph; the listing keeps its stations.
-  const { where: _where, file: _file, errors: _errors, draft: _draft, path: _path, ...flow } = describeFlow(slug, src, where, file, undefined, facts);
-  const graph = decideStart(parseWorkflowSource(src, file ? path.dirname(file) : undefined, {}, file ?? undefined), facts);
+  const { where: _where, file: _file, errors: _errors, draft: _draft, path: _path, ...flow } = describeFlow(slug, src, where, file, undefined, facts, opts.read);
+  const whole = parseWorkflowSource(src, file ? path.dirname(file) : undefined, opts.read ? { read: opts.read } : {}, file ?? undefined);
+  const graph = decideStart(whole, facts);
   const fields: readonly string[] = opts.words ? [...NODE_FIELDS, ...WORD_FIELDS] : NODE_FIELDS;
   const nodes = [...graph.nodes.values()].map((n) => Object.fromEntries(fields.filter((k) => (n as unknown as Record<string, unknown>)[k] !== undefined).map((k) => [k, (n as unknown as Record<string, unknown>)[k]])));
-  const edges = graph.edges.map((e) => ({ from: e.from, to: e.to, ...(e.label ? { label: e.label } : {}), ...(e.condition ? { condition: e.condition } : {}) }));
-  return { ...flow, name: graph.name, nodes, edges };
+  const edges = graph.edges.map(snapshotEdge);
+  return { ...flow, name: graph.name, nodes, edges, ...(graph !== whole ? { cut: true as const } : {}) };
 }
 
 export function shippedFlowsSnapshot() {

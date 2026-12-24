@@ -56,7 +56,11 @@ Handoff (`cast task handoff <ct> --status done|blocked|needs_context
 `execution_status`, `verification_evidence`, `files_changed`, attaches the
 named pages (L6), posts a `review` comment and moves the task to `in_review`.
 Verdict (`cast task verdict <ct> approve|changes|reject --note -`) writes
-`review_verdict`; approve closes, changes reopens to `in_progress`, reject
+`review_verdict`; approve closes (a task whose change is not on the default
+branch yet stays in review, approved, and closes when that change lands, not
+one that only mentions the task; an open pull request linked to it holds
+the approve until it closes, though a line run that ships closes its problem
+all the same: lib/unlandedChange, lib/taskLanded), changes reopens to `in_progress`, reject
 reopens as blocked. A verdict is a recorded fact about the task; who wrote
 it never decides whether a close is allowed.
 
@@ -286,6 +290,32 @@ or under a daemon gone dark is not quiet), as is one that reaches its node's
 fails its station, routes only on an edge that asks about the outcome, and
 otherwise returns the task to open with a comment. Two implement cycles, then the task goes
 to `in_review` blocked with a decision to the person (L4, failure gates).
+
+A hand's row can read `done` with its process dead, so a hand that is down has
+answered only if it pinned its outcome, handed off or recorded its verdict
+(`handRow.ts leftOutcome`). Any other is woken once in its own conversation.
+One that has not come back 20 minutes after the wake landed, or that died again
+soon after each of three wakes, is stopped, and its
+station fails on the same edge as above once its machine reports the process
+gone, so what that edge starts never works beside it. A hand asleep, still
+starting, or on a machine that has not taken the wake is waited for. Every other
+way a hand's station fails (an error it does not come back from, no handoff, no
+turn run, a time limit inside a fan-out) requires the same proof before the live
+run follows its failure edge. A separate resume keeps its existing rules. Without proof
+in 20 minutes the run ends there and says so, taking no edge. An offline machine
+is no proof: for one that will never be back, a person stops the session with
+`cast kill` and resumes the run.
+A server from before stops were recorded gives no such answer: there the run
+goes on once its kill was taken and the session reads not live, and a dead hand
+that was not waiting is left for its watchdog rather than woken.
+
+Every stop is recorded on the session with who made it (`conversations.stop_record`,
+`convex/lib/seatKill.ts`). A hand somebody stopped before it answered sets
+`<station>.stopped_by` to their name and routes only on an edge whose condition
+names `stopped_by` (`drive -> told [condition="drive.stopped_by"]`). An edge
+that asks only about the outcome does not take it, nor does `retry_target`:
+without one the run ends there, saying who. The same holds for a branch of a
+fan-out: its fan-in routes only on an edge naming `stopped_by`.
 
 ## L12. The merge step
 

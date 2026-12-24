@@ -1,4 +1,6 @@
 import React, { useContext, useState, useMemo } from 'react';
+import { linkedEntity } from '@/lib/linkedEntity';
+import { VaultFence } from './VaultFence';
 import {
   StyleSheet,
   ScrollView,
@@ -38,7 +40,7 @@ import { DecisionCard } from './decisions/DecisionCard';
 import { SearchHighlightContext, markedRuns } from './search/highlight';
 import { parseMarkdown, plainText, planTable } from '@/lib/markdown';
 import type { Nodes, Paragraph, Image, List, Root, Table } from 'mdast';
-import { parseEntityUrl, parseSharedEntityUrl, isEntityId, entityTypeFromId, parseProposalChangeRef, parsePublishedPageUrl, parseClaudeArtifactUrl, BARE_ID_AFTER, BARE_ID_BEFORE, BARE_ID_SOURCE, MENTION_ID_SOURCE, type EntityType } from '@codecast/shared/entities';
+import { isEntityId, entityTypeFromId, parseProposalChangeRef, parsePublishedPageUrl, parseClaudeArtifactUrl, BARE_ID_AFTER, BARE_ID_BEFORE, BARE_ID_SOURCE, MENTION_ID_SOURCE, type EntityType } from '@codecast/shared/entities';
 // Canonical "★ Insight ─────" parser shared with web (pure string/regex module,
 // Hermes-safe). Mobile used to carry its own narrower copy in session/[id].tsx
 // which silently missed most real-world insight forms — one parser, one truth.
@@ -89,16 +91,6 @@ const TEXT_REF_SOURCE =
   `(${URL_SOURCE})|@\\[([^\\]]+)\\]|@(\\w+)`
   // Bounded as the shared scanner is, so "5-in-1" stays prose.
   + `|${BARE_ID_BEFORE}(${BARE_ID_SOURCE})${BARE_ID_AFTER}`;
-
-/** The codecast object a URL names, as the pill to draw. A link carrying its
- *  share token is the same object; its pill opens through the link itself, so
- *  the token reaches the screen (web's EntityAwareLink does the same). */
-function linkedEntity(url: string): { type: EntityType; id: string; to?: string } | null {
-  const ref = parseEntityUrl(url);
-  if (ref) return ref;
-  const shared = parseSharedEntityUrl(url);
-  return shared ? { type: shared.type, id: shared.id, to: url } : null;
-}
 
 function renderTextRefs(text: string, ctx: MdCtx, kp: string): React.ReactNode[] {
   const out: React.ReactNode[] = [];
@@ -479,6 +471,7 @@ function renderBlock(node: Nodes, ctx: MdCtx, k: string, first: boolean): React.
       );
     case 'code': {
       const language = node.lang || 'plaintext';
+      if (language === 'cast-vault') return <VaultFence key={k} code={node.value} />;
       // Keep the fence name in sync with web's HtmlSnippet.CANVAS_FENCE
       // ("cast-canvas") — importing the web module would drag DOM-only code
       // into the Hermes bundle. Binaries without the WebView native module

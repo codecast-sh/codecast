@@ -25,6 +25,7 @@ import {
   anyOverlayActive,
   collectInboxOverlayDeps,
   isOverlayAffected,
+  reviveStampsOf,
   type InboxOverlayState,
 } from "./inboxOverlays";
 import {
@@ -203,7 +204,7 @@ export function evaluateInboxCompare(state: InboxCompareState, ctx: InboxCompare
       pendingSessionCreates: state.pendingSessionCreates ?? {},
       currentSessionId: focusedId,
       sessionsWithQueuedMessages: state.sessionsWithQueuedMessages,
-      blockedReviveRequestedAt: state.blockedReviveRequestedAt ?? {},
+      blockedReviveRequestedAt: reviveStampsOf(state),
     },
     ctx.now,
   );

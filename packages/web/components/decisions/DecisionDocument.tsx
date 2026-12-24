@@ -17,9 +17,8 @@ import { RunFallbackLine } from "./RunFallbackLine";
 import { DecisionOptionList, RecommendedMark } from "./DecisionOptionList";
 import { DecisionDiscussion } from "./DecisionDiscussion";
 import { DecisionBody, DecisionFacts, DecisionLadder, DecisionReport, LeadRecommendation } from "./DecisionSections";
-import { FlowContext } from "../FlowContext";
 import { DeployedIn } from "../line/widgets/DeployedIn";
-import { OriginTrail } from "../line/widgets/OriginTrail";
+import { DecisionSource } from "./DecisionSource";
 import "../line/workspace/workspace.css";
 import { OptionPages } from "./OptionPages";
 import { DecisionPager } from "./DecisionPager";
@@ -119,13 +118,13 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
                 card says its verdict once, as the card's last line with who
                 and when, so the header keeps only the age. */}
             {/* A settled priority card says its own answer ("Accepted none"), so the header names no status word. */}
-            {!outcome && !banner && !(priorityCard && !pending) && (
+            {!outcome && (!banner || (pending && decision.unpassed)) && !(priorityCard && !pending) && (
               // Words in the wait's tone, not a box: the headline under it is the thing to read.
               <span className={pending && waitsOnViewer(decision, meId) ? (decision.blocking ? "text-sol-yellow" : "text-sol-blue") : "text-sol-text-dim"}>
                 {decisionWaitLabel(decision, meId)}
               </span>
             )}
-            <span>{!outcome && !banner && !(priorityCard && !pending) && "· "}asked {formatTimeAgo(decision.created_at, now)}</span>
+            <span>{!outcome && (!banner || (pending && decision.unpassed)) && !(priorityCard && !pending) && "· "}asked {formatTimeAgo(decision.created_at, now)}</span>
             {snooze && !snoozeBelow && <><span>·</span>{snooze}</>}
             {decision.resolved_at && !outcome && !banner && !settled && <span>· resolved {formatTimeAgo(decision.resolved_at, now)}</span>}
             {/* A line card answered Ship: the deploy that put its fix live (deploys.md). */}
@@ -135,8 +134,6 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
             {/* A priority card is its person's alone (isPriorityCard): nobody else can open it, so it has nothing to share. */}
             {!priorityCard && <ShareControl label="decision" path={`/decisions/${decision.short_id ?? decision._id}`} publicShare={{ kind: "decision", id: decision._id, token: (decision as any).share_token }} className="ml-auto" />}
           </div>
-          {/* A gate on a flow: the whole flow around the station that asks, every station one click away. */}
-          {decision.workflow_run_id && <FlowContext runId={decision.workflow_run_id} focus={{ decisionId: decision._id, nodeId: decision.gate_node_id }} className="mt-3" />}
           {/* A change card leads with what changed, and its cause and goal under
               it, so the first line says what and the second says why. */}
           {decision.card ? <ChangeCardHeadline card={decision.card} question={decision.question} questionFirst className="mt-3" /> : priorityCard ? null : (
@@ -147,6 +144,9 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
           )}
           <HandoffNote decision={decision} className="mt-3" />
         </header>
+
+        {/* What set this going, in its author's words, every hop from there to this card, and which step of its flow it is (DecisionSource). A priority card is its person's own pass: it has no chain. */}
+        {!priorityCard && <DecisionSource decision={decision} className="mt-5" />}
 
         {/* What the question is about, straight under the question. */}
         {!decision.card && !priorityCard && body && <section className="mt-6">{body}</section>}
@@ -165,13 +165,6 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
         )}
 
         <DecisionReport decision={decision} className="mt-6" />
-
-        {/* A line card's path from the raw thing to this card, each stage opened in place. */}
-        {decision.workflow_run_id && decision.task_id && (
-          <section className="mt-5 lw-widget" data-decision-origin>
-            <OriginTrail decision={decision._id} folded />
-          </section>
-        )}
 
         {/* A change card's lead verdict reads before its proof. A plain
             decision reads question, context, then the lead's call beside

@@ -143,6 +143,9 @@ export const THREAD_STATE_STATUS_META: Record<
 /** The compact age as a phrase: "4m ago", and "just now" on its own (never "just now ago"). */
 export const agoOf = (ms: number): string => { const age = compactAge(ms); return age === "just now" ? age : `${age} ago`; };
 
+/** How long a wait has run, as the lines that name one say it: "for 5h", and "just now" under a minute. */
+export const waitedFor = (since: number, now: number): string => { const age = compactAge(now - since); return age === "just now" ? age : `for ${age}`; };
+
 /** "4m" / "2h" / "3d" — the compact age used across the inbox chrome. */
 export function compactAge(ms: number): string {
   const minutes = Math.floor(ms / 60_000);

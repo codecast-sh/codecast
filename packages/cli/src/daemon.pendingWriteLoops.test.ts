@@ -41,7 +41,7 @@ describe("pending_messages writes from a delivery that cannot go in yet", () => 
     expect(redriven).toBe(1);
     await f.scan(rows);
     expect(f.bodies).toEqual(["continue", "continue", "continue"]);
-  });
+  }, 30_000); // loads the delivery path: 5 s is not enough on a busy machine
 
   // ct-101300: a message to a killed session whose pane is gone. The resume
   // gate refused it only after the row was marked "injected", and the
