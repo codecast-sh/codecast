@@ -13,7 +13,7 @@ import { retryPendingSend, useInboxStore } from '@codecast/web/store/inboxStore'
 import { peekReviewBatch } from '@codecast/web/lib/reviewActions';
 import {
   PLAN_CHOICE, isEnterPlanTool, isExitPlanTool, planAnswerOf, planAnswerPayload, planAnswerRow, planCanRequestChanges,
-  planHasText, planNotesFate, planNotesKey, planOfInput, planOutcome, planPlace, planSendState, planTitle, planWaiting, type PlanAnswer,
+  planHasText, planHeld, planNotesFate, planNotesKey, planOfInput, planOutcome, planPlace, planSendState, planTitle, planWaiting, type PlanAnswer,
 } from '@codecast/web/lib/planReview';
 import { Text as RNText } from '@/components/Themed';
 import { themedStyles, useTheme } from '@/constants/Theme';
@@ -58,7 +58,10 @@ export function PlanModeCard({ tool, result, conversationId, messageId, noteBatc
   // survives a relaunch): on its way, refused, or settled with the server.
   const row = useInboxStore((s) => (exit && conversationId ? planAnswerRow(s.messages[conversationId], s.pendingMessages[conversationId], tool.id) : undefined));
   const sent = remembered ?? (row ? planAnswerOf(row.content) ?? undefined : undefined);
-  const state = planSendState(row, !!remembered);
+  // A row missing from the queue says "delivered" only while the plan itself is in these rows: with an
+  // old window loaded the queue was not read for this plan, and its notes must not be dropped on that.
+  const held = useInboxStore((s) => exit && !!conversationId && planHeld(s.messages[conversationId], tool.id));
+  const state = planSendState(row, !!remembered && held);
   const waiting = planWaiting({ exit, resulted: !!result, canAnswer: canAnswer && !!conversationId, sent: !!sent, current: place === 'current' });
   const quotable = waiting && !!plan && !!noteBatchId;
   const notes = useInboxStore((s) => (noteBatchId ? (s.reviewComments[noteBatchId] ?? []).filter((c) => c.messageId === key).length : 0));

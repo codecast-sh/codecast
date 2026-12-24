@@ -127,6 +127,10 @@ type PlanRow = { _id: string; _clientId?: string; role?: string; content?: strin
 /** A send from a plan card may be stamped a little before the plan's own row (two clocks). */
 const PLAN_ANSWER_SLACK_MS = 3000;
 
+/** Whether these rows hold the plan's own call. */
+export const planHeld = (messages: ReadonlyArray<Pick<PlanRow, "tool_calls">> | undefined, callId: string): boolean =>
+  !!messages?.some((m) => m.tool_calls?.some((c) => c.id === callId));
+
 /**
  * The queued answer this plan was sent, found among the conversation's unsent and
  * not yet echoed messages: the newest plan answer written after the plan did. It

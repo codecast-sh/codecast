@@ -332,6 +332,16 @@ describe('a plan\'s notes', () => {
     expect(batch(SERVER_CONV)).toEqual(['p1@m1', 'p2@m1']);
   });
 
+  test('an old window that no longer holds the plan never counts a refused answer as delivered', () => {
+    const { props } = onServer(fresh(), async () => 'pending');
+    const r = render(props);
+    press(buttons(r)[2]);
+    failed(SERVER_CONV);
+    setStore({ messages: { [SERVER_CONV]: [{ _id: 'm0', role: 'user', content: 'older', timestamp: 0 }] } });
+    expect(batch(SERVER_CONV)).toEqual(['p1@m1#plan', 'p2@m1#plan']);
+    expect(queue(SERVER_CONV)[0]._isFailed).toBe(true);
+  });
+
   test('unsent notes of a plan passed by, or answered elsewhere, move to the message\'s key with their words', () => {
     for (const how of ['passed', 'answered'] as const) {
       const tool = fresh(); withNewest(tool);
