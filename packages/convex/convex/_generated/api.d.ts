@@ -890,6 +890,7 @@ import type * as meetingBotsSweep from "../meetingBotsSweep.js";
 import type * as meetingCalendar from "../meetingCalendar.js";
 import type * as messageFeed from "../messageFeed.js";
 import type * as messageLines from "../messageLines.js";
+import type * as messageLinks from "../messageLinks.js";
 import type * as messageViewContracts from "../messageViewContracts.js";
 import type * as messages from "../messages.js";
 import type * as metricAlerts from "../metricAlerts.js";
@@ -2110,6 +2111,7 @@ declare const fullApi: ApiFromModules<{
   meetingCalendar: typeof meetingCalendar;
   messageFeed: typeof messageFeed;
   messageLines: typeof messageLines;
+  messageLinks: typeof messageLinks;
   messageViewContracts: typeof messageViewContracts;
   messages: typeof messages;
   metricAlerts: typeof metricAlerts;
