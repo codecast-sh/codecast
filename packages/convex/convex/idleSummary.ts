@@ -506,7 +506,7 @@ export const correctSettle = internalMutation({
 });
 
 /** The patch that takes `fields` back, or null when the row no longer holds what was written. */
-function takeBack(row: any, fields: Record<string, [unknown, unknown]>): Record<string, unknown> | null {
+function takeBack(row: any, fields: Record<string, unknown[]>): Record<string, unknown> | null {
   if (!row || Object.entries(fields).some(([f, [, after]]) => (row[f] ?? null) !== after)) return null;
   return Object.fromEntries(Object.entries(fields).map(([f, [before]]) => [f, before ?? undefined]));
 }

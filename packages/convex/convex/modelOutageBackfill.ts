@@ -33,12 +33,12 @@
 // a person's open app: `tell` judges the new ones, and an older one stays as it
 // is. It runs like `titles`, short of its own `cap_usd` ($2 unless named), and
 // adds `notes`: `verdict_…` for each answer, `left_…` for each session it did
-// not change, and why. `owners` is how many people's sessions it changed. Its
+// not change, and why. `owners` lists the people whose sessions it changed. Its
 // dry run reads every session it would ask about (`would_ask`) and calls no model.
 //
 // Each correction is saved beside what it replaced, under the `run` that
-// `checks` returns and logs; pass that `run` on, with `so_far`, to go on with a
-// run that failed. `undoChecks` puts a run back. A session that
+// `checks` returns and logs; pass that `run` on, with the logged total as `so_far`,
+// to go on with a run that stopped. `undoChecks` puts a run back. A session that
 // moved on since, or that someone changed, keeps what it has. `back_to_waiting`
 // counts those that file as waiting again, which an open app may sound for.
 //
@@ -106,7 +106,7 @@ export function needsTitle(conv: Pick<Doc<"conversations">, "subtitle" | "title_
 }
 
 export function needsSettle(conv: Pick<Doc<"conversations">, "settle_verdict_at" | "updated_at" | "message_count" | "is_subagent" | "is_workflow_sub" | "inbox_adopted_at">): boolean {
-  // classifySettle refuses a nested row; leaving it out here keeps it from taking a slot in the stagger.
+  // The settle check refuses a nested row, so it is not counted as due.
   if ((conv.is_subagent || conv.is_workflow_sub) && !conv.inbox_adopted_at) return false;
   return (conv.message_count ?? 0) > 0 && !(conv.settle_verdict_at && conv.settle_verdict_at >= conv.updated_at);
 }
@@ -191,7 +191,7 @@ const totals = v.object({
   owners: v.optional(v.array(v.id("users"))),
 });
 type Totals = typeof totals.type;
-type SweepResult = Omit<Totals, "owners"> & { owners?: number; ended: "done" | "cap" | "refused" | "failed" | "continues" };
+type SweepResult = Totals & { ended: "done" | "cap" | "refused" | "failed" | "continues" };
 
 const sweepArgs = {
   since: v.number(), dry_run: v.optional(v.boolean()), cap_usd: v.optional(v.number()), so_far: v.optional(totals),
@@ -221,10 +221,8 @@ async function sweep(ctx: ActionCtx, { since, dry_run, cap_usd, so_far, pending,
   const started = Date.now();
   const t: Totals = so_far ?? { scanned: 0, due: 0, answered: 0, unanswered: 0, cost_usd: 0 };
   const end = (ended: SweepResult["ended"]): SweepResult => {
-    const { owners, ...counts } = t;
-    const out = { ...counts, ...(owners ? { owners: owners.length } : {}) };
-    console.log(`modelOutageBackfill ${how.name}${dryRun ? " (dry run)" : ""} ${ended}: ${JSON.stringify(out)}`);
-    return { ...out, ended };
+    console.log(`modelOutageBackfill ${how.name}${dryRun ? " (dry run)" : ""} ${ended}: ${JSON.stringify(t)}`);
+    return { ...t, ended };
   };
   // `queue` holds the sessions a page found and nobody has asked about yet; `step` is where the walk goes once it is empty.
   let queue: Id<"conversations">[] = pending ?? [];
