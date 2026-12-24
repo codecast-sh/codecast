@@ -6,6 +6,8 @@ import { isAskTool } from "@codecast/shared/render";
 import { failureLine } from "./modernRow";
 import { formatPlanFeedback } from "./quoteFormat";
 
+export { planPlace } from "./planPlace";
+
 export type PlanAnswer = "clear" | "keep" | "changes";
 
 /** The menu key each answer presses in the terminal; the SDK runner reads the same
@@ -71,30 +73,14 @@ export function planAnswerPayload(answer: PlanAnswer, notes = ""): string {
  * Whether a plan card offers its answers. The call is an exit with no result yet,
  * the viewer may answer the session, and nothing was sent from this card. `current`
  * is whether the plan is the last thing the agent wrote (planPlace): the keys of
- * one it moved past would land on whatever it asks now. The web does not pass it.
+ * one it moved past would land on whatever it asks now.
  */
-export function planWaiting(o: { exit: boolean; resulted: boolean; canAnswer: boolean; sent: boolean; current?: boolean }): boolean {
-  return o.exit && !o.resulted && o.canAnswer && !o.sent && (o.current ?? true);
+export function planWaiting(o: { exit: boolean; resulted: boolean; canAnswer: boolean; sent: boolean; current: boolean }): boolean {
+  return o.exit && !o.resulted && o.canAnswer && !o.sent && o.current;
 }
 
 /** Request changes needs a note once the plan can be quoted. */
 export const planCanRequestChanges = (quotable: boolean, notes: number): boolean => !quotable || notes > 0;
-
-/**
- * Where an unanswered plan stands in the session's transcript, oldest first.
- * "passed": the agent has written again since, so whatever it waits on now is
- * not this plan, and the plan's keys would answer that instead. "unknown": the
- * plan is not in these rows (an old window, a transcript still loading), so
- * nothing says it is the one being asked.
- */
-export function planPlace(messages: ReadonlyArray<{ role?: string; tool_calls?: ReadonlyArray<{ id: string }> | null }> | undefined, callId: string): "current" | "passed" | "unknown" {
-  let later = false;
-  for (let i = (messages?.length ?? 0) - 1; i >= 0; i--) {
-    if (messages![i].tool_calls?.some((c) => c.id === callId)) return later ? "passed" : "current";
-    if (messages![i].role === "assistant") later = true;
-  }
-  return "unknown";
-}
 
 /** What a plan's result says, for the folded line: the harness's first line, or
  *  "rejected" for an error with no words. Null while there is no result. */
