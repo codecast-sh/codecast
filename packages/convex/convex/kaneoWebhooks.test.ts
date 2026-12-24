@@ -516,20 +516,17 @@ describe("a delivery writes only after a read", () => {
 });
 
 describe("the fields a task has that ours does not (S14)", () => {
-  const fieldsOf = (w: Awaited<ReturnType<typeof world>>) =>
-    w.t.run(async (ctx) => (await ctx.db.query("task_tracker_fields").collect()).map((r: any) => r.fields.map((f: any) => [f.key, f.date])));
-
   test("a due date change reads the task and keeps the new date, clearing it clears the field", async () => {
     const w = await world();
+    const held = () => w.t.run(async (ctx) => (await ctx.db.query("task_tracker_fields").collect()).map((r: any) => r.fields.map((f: any) => [f.key, f.date])));
     kaneo({ task: task({ dueDate: "2026-12-24T00:00:00.000Z" }) });
     await w.deliver("task.created");
-    expect(await fieldsOf(w)).toEqual([[["due_date", "2026-12-24T00:00:00.000Z"]]]);
-    kaneo({ task: task({ dueDate: "2026-12-31T00:00:00.000Z" }) });
-    expect(await w.deliver("task.due_date_changed")).toEqual({ applied: true });
-    expect(await fieldsOf(w)).toEqual([[["due_date", "2026-12-31T00:00:00.000Z"]]]);
-    kaneo({ task: task({ dueDate: null }) });
-    expect(await w.deliver("task.due_date_changed")).toEqual({ applied: true });
-    expect(await fieldsOf(w)).toEqual([[]]);
+    expect(await held()).toEqual([[["due_date", "2026-12-24T00:00:00.000Z"]]]);
+    for (const [dueDate, want] of [["2026-12-31T00:00:00.000Z", [["due_date", "2026-12-31T00:00:00.000Z"]]], [null, []]] as const) {
+      kaneo({ task: task({ dueDate }) });
+      expect(await w.deliver("task.due_date_changed")).toEqual({ applied: true });
+      expect(await held()).toEqual([want]);
+    }
   });
 });
 
