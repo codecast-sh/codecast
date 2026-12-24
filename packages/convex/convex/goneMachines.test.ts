@@ -106,6 +106,23 @@ describe("runs on a machine that is gone", () => {
     expect(await gone.plan()).toEqual([]);
   });
 
+  test("a run whose task waits on a blocker or has a card open is left as it is, until neither holds", async () => {
+    const w = await world();
+    const blocker = await w.newRun({ status: "completed" });
+    const { short_id } = await w.get(blocker.task);
+    const parked = await w.newRun();
+    await w.t.run((ctx: any) => ctx.db.patch(parked.task, { blocked_by: [short_id] }));
+    const carded = await w.newRun();
+    const card = await w.t.run(async (ctx: any) => {
+      const conversation_id = await ctx.db.insert("conversations", { user_id: w.ids.bot, session_id: "asker", agent_type: "claude_code", status: "active", message_count: 1, started_at: T0, updated_at: T0 });
+      return ctx.db.insert("session_decisions", { user_id: w.ids.bot, conversation_id, task_id: carded.task, short_id: "sd-1", question: "Ship it?", options: [{ label: "Ship" }], blocking: true, status: "checking", created_at: T0, updated_at: T0 });
+    });
+    expect(await w.plan()).toEqual([]);
+    for (const { run } of [parked, carded]) expect([await w.end(run, true), (await w.get(run)).status]).toEqual([false, "running"]);
+    await w.t.run(async (ctx: any) => { await ctx.db.patch(card, { status: "answered" }); await ctx.db.patch(blocker.task, { status: "done" }); });
+    expect((await w.plan()).map((g) => g.run_id)).toEqual([parked.run, carded.run]);
+  });
+
   test("a pass ends a few, oldest first, and one whose branch GitHub would not say is asked about again", async () => {
     console.warn = () => {};
     const w = await world();
