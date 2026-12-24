@@ -33,7 +33,7 @@ import { commandGroup } from "./commandGroupLookup.js";
 import { placementLabel, type AnchorPlacement, type CodeAnchorText } from "@codecast/shared/comments";
 import { captureLocalAnchor, placeComments, readFileLines } from "./codeAnchorLocal.js";
 import { choiceOption } from "./argChecks.js";
-import { wakesNotTaken, wakesText, type WakeChoice } from "./prShepherdWakes.js";
+import { postShepherd, wakesNotTaken, wakesText, type WakeChoice } from "./prShepherdWakes.js";
 
 // ── locating a pull request ──────────────────────────────────────────────────
 
@@ -791,7 +791,7 @@ export function registerPrCommand(program: Command, deps: PublishDeps): void {
       if (action === "on" && !session) {
         fail("No session to bind. Pass one with --for (e.g. cast pr shepherd on 123 --for jx7c6zk)");
       }
-      const result = await apiPost(deps, "/cli/pr/shepherd", {
+      const result = await postShepherd(deps, {
         ...locator,
         action,
         bind_session: action === "status" ? undefined : session,
