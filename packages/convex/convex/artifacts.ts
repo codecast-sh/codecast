@@ -1723,7 +1723,7 @@ export const deliverPendingComments = mutation({
 // CLI-facing list/delete (api_token auth)
 // ---------------------------------------------------------------------------
 
-/** `cast publish ls` shows this many of the newest pages. */
+/** `cast publish ls` shows this many of the newest pages, and `--all` reads this many a request. */
 const CLI_LIST_LIMIT = 200;
 /** A path-suffix lookup scans at most this many of the owner's newest pages.
  * Each scanned row is one read and a query may make 4096, so a lookup stays
@@ -1732,11 +1732,11 @@ const SUFFIX_SCAN_LIMIT = 2000;
 /** An ambiguous target answers with at most this many candidates, bare. */
 const AMBIGUOUS_SHOWN = 20;
 
+const pageStats = (ctx: { db: QueryCtx["db"] }, id: Id<"artifacts">) =>
+  ctx.db.query("artifact_stats").withIndex("by_artifact", (q) => q.eq("artifact_id", id)).first();
+
 async function cliListRow(ctx: { db: QueryCtx["db"] }, row: Doc<"artifacts">) {
-  const stats = await ctx.db
-    .query("artifact_stats")
-    .withIndex("by_artifact", (q) => q.eq("artifact_id", row._id))
-    .first();
+  const stats = await pageStats(ctx, row._id);
   const comments = await ctx.db
     .query("artifact_comments")
     .withIndex("by_artifact", (q) => q.eq("artifact_id", row._id))
@@ -1749,21 +1749,67 @@ async function cliListRow(ctx: { db: QueryCtx["db"] }, row: Doc<"artifacts">) {
   };
 }
 
+/** Everything that stands between a page's URL and a stranger, joined by "+"
+ * ("password+email"), or "none". */
+function gateOf(a: Doc<"artifacts">, now: number): string {
+  const gates = [
+    a.expires_at !== undefined && a.expires_at <= now ? "expired" : null,
+    a.team_gate ? "team only" : null,
+    a.password_hash ? "password" : null,
+    a.email_gate ? "email" : null,
+  ].filter((g) => g !== null);
+  return gates.join("+") || "none";
+}
+
+/** One request's worth of every page the caller owns, oldest first, with the
+ * cursor to the rest (null once there is none). It reads by creation, which
+ * never changes: by last update, a page republished during the listing would
+ * jump over the cursor and never be listed. The links that let their holder
+ * change a page are left out unless `manageUrls`. */
+async function everyPage(ctx: { db: QueryCtx["db"] }, userId: Id<"users">, cursor: string | null, manageUrls: boolean) {
+  const user = await ctx.db.get(userId);
+  const { page, isDone, continueCursor } = await ctx.db
+    .query("artifacts")
+    .withIndex("by_user", (q) => q.eq("user_id", userId))
+    .order("asc")
+    .paginate({ cursor, numItems: CLI_LIST_LIMIT });
+  const now = Date.now();
+  const artifacts = [];
+  for (const row of page) {
+    const stats = await pageStats(ctx, row._id);
+    const { manage_url, edit_url, ...rest } = toCliRow(row);
+    artifacts.push({
+      ...rest,
+      ...(manageUrls ? { manage_url, edit_url } : {}),
+      owner: user?.email ?? user?.name ?? String(userId),
+      gate: gateOf(row, now),
+      views: stats?.view_count ?? 0,
+      last_viewed_at: stats?.last_viewed_at ?? null,
+    });
+  }
+  return { artifacts, next_cursor: isDone ? null : continueCursor };
+}
+
 /** The caller's newest 200 pages, or with `target` only the pages that slug,
  * exact path or path suffix names (`path` is the CLI's absolute path for a
  * target that exists on its disk). Every read is bounded: the whole list of a
  * busy account went over Convex's 4096-read limit. A single match comes
  * enriched; an ambiguous one comes bare, at most 20, with `matched` counting
- * them all; `scan_limited` says a suffix search stopped at the newest 2000. */
+ * them all; `scan_limited` says a suffix search stopped at the newest 2000.
+ * With `all`, every page a request at a time (everyPage). */
 export const listFromCLI = query({
   args: {
     api_token: v.string(),
     target: v.optional(v.string()),
     path: v.optional(v.string()),
+    all: v.optional(v.boolean()),
+    cursor: v.optional(v.string()),
+    manage_urls: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token);
     if (!auth) return { error: "Unauthorized" };
+    if (args.all) return await everyPage(ctx, auth.userId, args.cursor ?? null, args.manage_urls === true);
     if (args.target !== undefined || args.path !== undefined) {
       const { rows, scanLimited } = await matchOwnedArtifacts(ctx, auth.userId, args.target ?? args.path!, args.path);
       if (rows.length === 1) return { artifacts: [await cliListRow(ctx, rows[0])], matched: 1 };
