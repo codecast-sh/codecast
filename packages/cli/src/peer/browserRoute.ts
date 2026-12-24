@@ -237,16 +237,23 @@ export function isPageOpeningVerb(verb: string, argv?: readonly string[]): boole
   return false;
 }
 
+export const PAGE_OPENED_MARKER_ENV = "CAST_BROWSER_PAGE_OPENED_FILE";
+
 /**
  * Per-invocation hook armed by `runCloudBrowserPreAction` and called by
- * `cliEngine.ts` (`runFlow`/`runVerb`) and `pinnedTab.ts` (`ensurePinnedTab`)
- * when a page/tab is actually opened (settling `do -` stdin flows and runtime
- * tab opens without guessing from argv).
+ * `cliEngine.ts` (`runFlow`/`runVerb`) once a page/tab actually opens (after
+ * navigation/step success). Also stamps `CAST_BROWSER_PAGE_OPENED_FILE` when
+ * running as a relayed child on a desktop so `peer_browser_exec` reports
+ * `page_opened: true` even if a later `do` step fails.
  */
 let activePageOpenedRecorder: (() => void) | null = null;
 
 export function recordActiveBrowserPageOpened(): void {
   activePageOpenedRecorder?.();
+  const marker = process.env[PAGE_OPENED_MARKER_ENV];
+  if (marker) {
+    try { fs.writeFileSync(marker, "1", { mode: 0o600 }); } catch { /* advisory */ }
+  }
 }
 
 export function clearActiveBrowserRouteRecord(): void {
@@ -565,9 +572,10 @@ export async function resolveCloudBrowserRoute(
           sessionKey: opts.sessionKey,
         });
         if (execAttempt.mode === "executed") {
+          const opened = execAttempt.pageOpened ?? (opensPage && execAttempt.code === 0);
           if (slotKey) {
             if (isClosingVerb && execAttempt.code === 0 && (!priorSticky || priorSticky.mode === "relay")) sticky.clear(slotKey);
-            else if (opensPage && execAttempt.code === 0) sticky.write(slotKey, { mode: "relay", laptop: execAttempt.laptop, device: execAttempt.device, at: Date.now() });
+            else if (opened) sticky.write(slotKey, { mode: "relay", laptop: execAttempt.laptop, device: execAttempt.device, at: Date.now() });
           }
           return { action: "relayed", code: execAttempt.code, stdout: execAttempt.stdout, stderr: execAttempt.stderr, laptop: execAttempt.laptop };
         }

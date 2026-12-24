@@ -10,9 +10,12 @@
  * returns stdout, stderr, images, and the exit code.
  */
 
+import * as crypto from "node:crypto";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { validatePeerBrowserArgv } from "@codecast/shared/contracts/peerBrowser";
+import { PAGE_OPENED_MARKER_ENV } from "./browserRoute.js";
 import { isCloudBrowserHost } from "../browser/hostScreen.js";
 import { isLocalRealBrowserReady, isPeerBrowserOff, isPeerDeviceAllowed } from "../browser/bridge/host.js";
 import { deviceId, deviceLabel } from "../remote/device.js";
@@ -188,24 +191,35 @@ export async function handlePeerBrowserExecCommand(
     if (k === "CLAUDE_CODE_SESSION_ID" || k === "CODEX_SESSION_ID" || k === "CLAUDE_CODE_BRIDGE_SESSION_ID" || k === "TMUX_PANE" || k === "CODECAST_SESSION_ID" || k === "GROK_SESSION_ID" || k === "CODECAST_MANAGED_SESSION" || k === "CODEX_THREAD_ID") continue;
     env[k] = v;
   }
+  const pageOpenedMarker = path.join(os.tmpdir(), `cast-peer-opened-${process.pid}-${crypto.randomBytes(6).toString("hex")}`);
   env.CAST_BROWSER_NO_PEER_RELAY = "1";
   env.CAST_SESSION_ID = peerSession;
+  env[PAGE_OPENED_MARKER_ENV] = pageOpenedMarker;
+  delete env.CAST_BROWSER_TAB;
   if (a.conversationId) env.CODECAST_CONVERSATION_ID = a.conversationId;
   else delete env.CODECAST_CONVERSATION_ID;
 
   deps.log?.(`[PEER-BROWSER] exec ${a.argv[0]} for ${a.requesterDeviceId.slice(0, 8)}`);
-  const res = await deps.runCastCommand(["browser", ...a.argv], {
-    timeoutMs: PEER_BROWSER_EXEC_TIMEOUT_MS,
-    killGroup: true,
-    env,
-    inheritEnv: false,
-  });
+  let res: { code: number | null; stdout: string; stderr: string };
+  let pageOpened = false;
+  try {
+    res = await deps.runCastCommand(["browser", ...a.argv], {
+      timeoutMs: PEER_BROWSER_EXEC_TIMEOUT_MS,
+      killGroup: true,
+      env,
+      inheritEnv: false,
+    });
+    pageOpened = fs.existsSync(pageOpenedMarker);
+  } finally {
+    try { fs.rmSync(pageOpenedMarker, { force: true }); } catch { /* ignore */ }
+  }
   const code = res.code ?? 1;
   let shotsDir = "";
   try { shotsDir = (deps.shotsDir ?? (() => agentTempDir(SHOT_TEMP_KIND)))(); } catch { /* ignore */ }
   const basePayload = {
     ok: code === 0,
     code,
+    page_opened: pageOpened,
     stdout: capOutput(res.stdout, MAX_STDOUT_CHARS),
     stderr: capOutput(res.stderr, MAX_STDERR_CHARS),
     laptop: (deps.label ?? deviceLabel)(),

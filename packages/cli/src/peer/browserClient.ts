@@ -268,7 +268,7 @@ export async function tryPeerBrowserLink(opts: {
 }
 
 export type PeerExecAttempt =
-  | { mode: "executed"; code: number; stdout: string; stderr: string; laptop: string; device: string }
+  | { mode: "executed"; code: number; stdout: string; stderr: string; laptop: string; device: string; pageOpened?: boolean }
   | { mode: "queued_failed"; reason: string; mayHaveRun: boolean; laptop: string }
   | { mode: "not_queued"; reason: string; offlineMatch?: string; needsApproval?: PeerApprovalPrompt };
 
@@ -381,6 +381,7 @@ export async function tryPeerBrowserExec(opts: {
     stderr: typeof parsed.stderr === "string" ? parsed.stderr : "",
     laptop: parsed.laptop || laptop,
     device: parsed.device || asked.device_id,
+    ...(typeof parsed.page_opened === "boolean" ? { pageOpened: parsed.page_opened } : {}),
   };
 }
 

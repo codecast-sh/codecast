@@ -23,7 +23,11 @@ import { validatePeerBrowserArgv } from "@codecast/shared/contracts/peerBrowser"
 import { inlineImageMarker } from "../inlineImage.js";
 import { closePeerBrowserProxy, handlePeerBrowserLinkCommand, openPeerBrowserProxy, rewriteProxyRequestHead, rewriteProxyResponseHead } from "./browserGrant.js";
 import { collectRelayedShots, handlePeerBrowserExecCommand, MAX_RELAY_RESULT_BYTES } from "./browserExec.js";
-import { materializeRelayedImages, writePeerLinkFile } from "./browserClient.js";
+import {
+  clearActiveBrowserRouteRecord, filePeerSessionStickyStore, materializeRelayedImages,
+  recordActiveBrowserPageOpened, resolveCloudBrowserRoute, runCloudBrowserPreAction, writePeerLinkFile,
+} from "./browserClient.js";
+import { PAGE_OPENED_MARKER_ENV } from "./browserRoute.js";
 import { isolateCodecastDir, type IsolatedCodecastDir } from "../test-helpers/codecastDir.js";
 import { onPersonsMachineEachTest } from "../test-helpers/personsMachine.js";
 
@@ -616,6 +620,135 @@ describe("handlePeerBrowserExecCommand", () => {
       expect(parsed.images.length).toBeLessThanOrEqual(1);
     } finally {
       fs.rmSync(shotsDir, { recursive: true, force: true });
+    }
+  });
+
+  test("reports page_opened: true when `do` opens a page and a later step fails, and false when open fails", async () => {
+    let seenMarker = "";
+    const partial = await handlePeerBrowserExecCommand(
+      JSON.stringify({ requester_device_id: "cloud-do-1", requester_shared: false, argv: ["do", "open https://a.test", "click #e99"] }),
+      {
+        isCloudHost: () => false,
+        isPeerOff: () => false,
+        isDeviceAllowed: () => true,
+        isBridgeReady: () => true,
+        runCastCommand: async (_args, opts) => {
+          seenMarker = opts.env?.[PAGE_OPENED_MARKER_ENV] ?? "";
+          // Simulate step 1 (`open`) succeeding -> writes marker, then step 2 (`click #e99`) failing -> exit 1
+          const prev = process.env[PAGE_OPENED_MARKER_ENV];
+          process.env[PAGE_OPENED_MARKER_ENV] = seenMarker;
+          try { recordActiveBrowserPageOpened(); } finally {
+            if (prev === undefined) delete process.env[PAGE_OPENED_MARKER_ENV];
+            else process.env[PAGE_OPENED_MARKER_ENV] = prev;
+          }
+          return { code: 1, stdout: "› open https://a.test\n✗ click #e99\n", stderr: "" };
+        },
+        label: () => "Mac-Mini",
+        selfDeviceId: () => "mac-1",
+      },
+    );
+    expect(partial.error).toBeUndefined();
+    const parsedPartial = JSON.parse(partial.result!);
+    expect(parsedPartial.code).toBe(1);
+    expect(parsedPartial.page_opened).toBe(true);
+    expect(fs.existsSync(seenMarker)).toBe(false); // marker cleaned up
+
+    const failedOpen = await handlePeerBrowserExecCommand(
+      JSON.stringify({ requester_device_id: "cloud-do-1", requester_shared: false, argv: ["open", "https://nope.invalid"] }),
+      {
+        isCloudHost: () => false,
+        isPeerOff: () => false,
+        isDeviceAllowed: () => true,
+        isBridgeReady: () => true,
+        runCastCommand: async () => ({ code: 1, stdout: "", stderr: "navigation failed" }),
+        label: () => "Mac-Mini",
+        selfDeviceId: () => "mac-1",
+      },
+    );
+    expect(JSON.parse(failedOpen.result!).page_opened).toBe(false);
+
+    // Route function pins relay on partial `do` failure (pageOpened: true) from BOTH a fresh session and a host session
+    const sticky = filePeerSessionStickyStore(path.join(os.tmpdir(), `cast-sticky-r8-${process.pid}-${Date.now()}`));
+    const relayedVerbs: string[] = [];
+    const base = {
+      hostHasNoHumanChrome: () => true,
+      isCloudHost: () => true,
+      selectHostBrowser: async () => null,
+      peerEnabled: () => true,
+      tryPeerLink: async () => ({ mode: "relay" as const }),
+      stickySession: sticky,
+      tryPeerExec: async ({ argv }: { argv: string[] }) => {
+        relayedVerbs.push(argv[0]!);
+        return argv[0] === "do"
+          ? { mode: "executed" as const, code: 1, stdout: "opened then failed", stderr: "", laptop: "Mac-Mini", device: "mac-1", pageOpened: true }
+          : { mode: "executed" as const, code: 0, stdout: "snap", stderr: "", laptop: "Mac-Mini", device: "mac-1", pageOpened: false };
+      },
+    };
+
+    // Fresh session: bare `do` opens then fails -> next bare `snapshot` MUST relay to Mac
+    await resolveCloudBrowserRoute(
+      { verb: "do", on: undefined, sessionKey: "sess-fresh-partial" },
+      { ...base, rawArgv: () => ["do", "open https://a.test", "click #e99"] },
+    );
+    expect(sticky.read("sess-fresh-partial")?.mode).toBe("relay");
+    const snap1 = await resolveCloudBrowserRoute(
+      { verb: "snapshot", on: undefined, sessionKey: "sess-fresh-partial" },
+      { ...base, rawArgv: () => ["snapshot"] },
+    );
+    expect(snap1.action).toBe("relayed");
+
+    // Existing host session: `--on laptop do` opens then fails -> replaces host pin with relay, next bare `snapshot` relays to Mac
+    await resolveCloudBrowserRoute({ verb: "open", on: "host", sessionKey: "sess-host-partial" }, { ...base, rawArgv: () => ["open", "https://local.test"] });
+    expect(sticky.read("sess-host-partial")?.mode).toBe("host");
+    await resolveCloudBrowserRoute(
+      { verb: "do", on: "laptop", sessionKey: "sess-host-partial" },
+      { ...base, rawArgv: () => ["do", "open https://a.test", "click #e99"] },
+    );
+    expect(sticky.read("sess-host-partial")?.mode).toBe("relay");
+    const snap2 = await resolveCloudBrowserRoute(
+      { verb: "snapshot", on: undefined, sessionKey: "sess-host-partial" },
+      { ...base, rawArgv: () => ["snapshot"] },
+    );
+    expect(snap2.action).toBe("relayed");
+    expect(relayedVerbs).toEqual(["do", "snapshot", "do", "snapshot"]);
+  });
+
+  test("ensurePinnedTab creating a blank tab does NOT prematurely pin sticky memory before navigation succeeds", async () => {
+    const port = await freePort();
+    const host = await startBridgeHost({ port, token: TEST_TOKEN });
+    const ext = await new FakeExtension([]).connect(host.port);
+    const prevCloud = process.env.CODECAST_CLOUD;
+    const prevNoRelay = process.env.CAST_BROWSER_NO_PEER_RELAY;
+    process.env.CODECAST_CLOUD = "1";
+    delete process.env.CAST_BROWSER_NO_PEER_RELAY;
+    try {
+      const sessKey = `sess-blank-${Date.now()}`;
+      const sticky = filePeerSessionStickyStore();
+      // Start with an existing laptop link remembered for this session
+      sticky.write(sessKey, { mode: "link", laptop: "MacBook-Pro", at: Date.now() });
+      // Arm pre-action for `--on host open https://nope.invalid` (deferLocalRecord: true)
+      await runCloudBrowserPreAction({
+        verb: "open",
+        on: "host",
+        sessionKey: sessKey,
+        selectHostBrowser,
+        die: (m) => { throw new Error(m); },
+      });
+      // Real ensurePinnedTab creates a blank tab in Chrome BEFORE navigation
+      writeBridgeState({ port: host.port, token: TEST_TOKEN, hostPid: process.pid, extensionConnected: true, extensionSeenAt: Date.now(), hostChrome: true });
+      const created = await ensurePinnedTab(`${sessKey}-real`, "https://nope.invalid");
+      expect(created).toBe(true);
+      // Sticky memory MUST still be `link` because navigation has NOT succeeded yet!
+      expect(sticky.read(sessKey)?.mode).toBe("link");
+    } finally {
+      clearActiveBrowserRouteRecord();
+      delete process.env.CODECAST_CLOUD;
+      await selectHostBrowser(() => {});
+      if (prevCloud !== undefined) process.env.CODECAST_CLOUD = prevCloud;
+      if (prevNoRelay === undefined) delete process.env.CAST_BROWSER_NO_PEER_RELAY;
+      else process.env.CAST_BROWSER_NO_PEER_RELAY = prevNoRelay;
+      ext.ws.close();
+      await host.close();
     }
   });
 });
