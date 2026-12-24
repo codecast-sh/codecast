@@ -1,5 +1,5 @@
 import { commandOf, entryArgv } from "../../bunIsolation.js";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { spawnSync } from "../../proc.js";
@@ -8,7 +8,7 @@ import { isCodecastHookCommand, isCodecastOwnedHomePath } from "../../codecastOw
 import { installAllStableHooks } from "../../stableContext.js";
 import { maskPins, readHostMcpOverrides, writeHostMcpOverrides, type HostMcpOverrides, type McpSourceServer } from "../hostMcpOverrides.js";
 import { assertMirrorFileContent, assertSafePath, sha256, type ParsedBundle, type ParsedFile } from "./bundle.js";
-import { cleanTrackedFiles, matchesGitBlob, throughSymlink, trackedPaths } from "./checkoutFiles.js";
+import { CheckoutTracking, cleanTrackedFiles, hashIfRegular, judgeTracked, matchesGitBlob, readIfRegular, restoreCommitted, throughSymlink, type Restore } from "./checkoutFiles.js";
 import { heldProjects, liftHolds } from "./heldProjects.js";
 import { SNIPPET_CATALOG } from "@codecast/shared/contracts";
 import { isAgentRuntimePath, isDefaultExcluded, isHostLinkedCommand } from "./discovery.js";
@@ -79,6 +79,10 @@ export interface ApplyResult {
   retired_projects?: string[];
   /** Files in a project checkout the mirror stopped carrying and left in place, because git tracks them there. */
   released?: string[];
+  /** Tracked files the mirror stopped carrying and put back to their checkout's committed version. */
+  restored?: string[];
+  /** Files the mirror stopped carrying and left alone because git could not say what they are. Asked again on the next push. */
+  kept?: Array<{ path: string; error: string }>;
   /**
    * What this receiver does that an older one did not. `keeps-tracked`: a
    * project file the bundle stops carrying is released, never deleted, when
@@ -416,27 +420,6 @@ export function writeMirroredFile(root: string, rel: string, bytes: Buffer, mode
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }
-}
-
-function readIfRegular(abs: string): Buffer | null {
-  const st = fs.lstatSync(abs, { throwIfNoEntry: false });
-  if (!st || !st.isFile()) return null;
-  return fs.readFileSync(abs);
-}
-
-const hashChunk = Buffer.allocUnsafe(64 * 1024);
-function hashIfRegular(abs: string): string | null {
-  if (!fs.lstatSync(abs, { throwIfNoEntry: false })?.isFile()) return null;
-  const fd = fs.openSync(abs, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
-  try {
-    if (!fs.fstatSync(fd).isFile()) return null;
-    const hash = createHash("sha256");
-    for (;;) {
-      const size = fs.readSync(fd, hashChunk, 0, hashChunk.length, null);
-      if (!size) return hash.digest("hex");
-      hash.update(hashChunk.subarray(0, size));
-    }
-  } finally { fs.closeSync(fd); }
 }
 
 /**
@@ -984,7 +967,8 @@ export async function applyMirrorBundle(bundle: ParsedBundle, opts: ApplyOptions
   }
 
   if (prev) {
-    const trackedByProject = new Map<string, Set<string> | null>();
+    const tracking = new CheckoutTracking(home);
+    const restores: Restore[] = [];
     const roots = [...new Set([...bundle.header.managed_roots, ...prev.managed_roots])];
     const under = (rel: string, roots: readonly string[]) => roots.some((root) => rel === root || rel.startsWith(`${root}/`));
     // A project checkout the laptop no longer names (its registration gone, or a
@@ -1004,20 +988,41 @@ export async function applyMirrorBundle(bundle: ParsedBundle, opts: ApplyOptions
       if (carried) { stampFiles[rel] = carried; continue; }
       if (bundle.header.unmanaged_roots?.some((root) => !held.roots.includes(root) && (rel === root || rel.startsWith(`${root}/`)))) continue;
       if (releasedProject(rel)) continue;
-      // A file git tracks in a project checkout is part of that session's
-      // tree whatever the mirror or the host did to it, so an entry the
-      // bundle no longer carries is forgotten and the file left as it is:
-      // never deleted, never a conflict, whatever this stamp said about it
-      // (including "removed", after a person restored it). Dropping tracked
-      // files from the bundle deleted hundreds of them from every cloud
-      // worktree three times on 2026-09-29.
+      // A file git tracks in any checkout here, a registered project or not, is
+      // never deleted. Dropping tracked files from the bundle deleted hundreds
+      // of them from every cloud worktree three times on 2026-09-29, and 90 on
+      // 2026-12-24 from a checkout only a home file's mentions had reached.
       const project = [...projectRoots, ...(prev.project_roots ?? [])].find((r) => rel.startsWith(`${r}/`));
-      if (project) {
-        if (!trackedByProject.has(project)) trackedByProject.set(project, await trackedPaths(path.join(home, project)));
-        if (trackedByProject.get(project)?.has(path.posix.relative(project, rel))) {
-          if (!info.removed) (result.released ??= []).push(rel);
-          continue;
+      const git = await tracking.of(rel);
+      if (git.state === "unreadable") {
+        stampFiles[rel] = info;
+        if (!info.removed) (result.kept ??= []).push({ path: rel, error: git.error });
+        continue;
+      }
+      if (git.state === "linked") continue;
+      if (git.state === "tracked") {
+        // In a registered project the entry is forgotten and the file left as
+        // it is, whatever this stamp said about it (including "removed", after
+        // a person restored it): the session's seed and the folder sync own
+        // the laptop's edits there, and HEAD would undo them.
+        if (project) { if (!info.removed) (result.released ??= []).push(rel); continue; }
+        // Elsewhere nothing but the mirror brought the laptop's version, so it
+        // goes back to HEAD, unless the host's own settings are merged into it.
+        // An instruction file behind a link wrote through to the link's target,
+        // which goes back unless it has an entry of its own.
+        const kind = info.kind ?? "verbatim";
+        const target = info.alias && !manifest.has(info.alias) && !prev.files[info.alias] ? info.alias : rel;
+        const verdict = VERBATIM_KINDS.includes(kind) || kind === "claude-md" || kind === "agents-md"
+          ? judgeTracked(home, rel, target, info, target === rel ? git : await tracking.of(target)) : "release";
+        if (typeof verdict === "object") restores.push(verdict);
+        else if (verdict === "release" && !info.removed) (result.released ??= []).push(rel);
+        else if (verdict === "host-edited") {
+          stampFiles[rel] = info.removed ? info : { ...info, host_edited: true };
+          result.host_edited.push(rel);
         }
+        continue;
+      }
+      if (project) {
         // An entry reached through a symlinked folder (a repo's `convex ->
         // packages/convex/convex`) names a file the receiver never writes
         // through; it is forgotten rather than failing every later push.
@@ -1138,6 +1143,12 @@ export async function applyMirrorBundle(bundle: ParsedBundle, opts: ApplyOptions
         result.errors.push({ path: rel, error: err instanceof Error ? err.message : String(err) });
       }
     }
+    if (restores.length) {
+      const put = await restoreCommitted(restores);
+      if (put.restored.length) result.restored = put.restored;
+      for (const rel of put.changed) { stampFiles[rel] = { ...prev.files[rel]!, host_edited: true }; result.host_edited.push(rel); }
+      for (const failed of put.failed) { stampFiles[failed.path] = prev.files[failed.path]!; (result.kept ??= []).push(failed); }
+    }
   }
 
   try {
@@ -1149,8 +1160,9 @@ export async function applyMirrorBundle(bundle: ParsedBundle, opts: ApplyOptions
 
   // The post-refresh bytes are what the next apply compares against — except
   // for a host-edited file, whose `written` must stay the mirror's own sha.
+  const kept = new Set(result.kept?.map((k) => k.path));
   for (const [rel, info] of Object.entries(stampFiles)) {
-    if (info.host_edited || info.removed || info.held) continue;
+    if (info.host_edited || info.removed || info.held || kept.has(rel)) continue;
     try {
       const dest = info.satisfied_alias ? projectAliasDestination(home, rel, info.satisfied_alias.project, info.satisfied_alias.target) : destinationRelative(home, rel, info.kind, projectRoots);
       if (!stampModeMatches(info, fs.statSync(path.join(home, dest)).mode)) throw new Error("mode changed during refresh");
