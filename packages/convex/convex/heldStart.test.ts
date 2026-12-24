@@ -393,3 +393,70 @@ describe("the release that drops the old copy", () => {
     expect(await releases()).toEqual([]);
   });
 });
+
+describe("a switch that gave up while the held start was still running again", () => {
+  // What the daemon answers then (cli accountStartHold.ts startArgs): the switch is its saved start from here on.
+  const STILL_ENDING = "the session's earlier start is still ending; try again in a minute";
+  const STOPPED = "the session was stopped before it started";
+  const SPAWN = { model: "opus", effort: "high", worktree_name: "fix-login", definition: { name: "reviewer" } };
+  /** A held spawn, then a switch: a start that says nothing of how the session was spawned. */
+  const switched = async (to: Record<string, unknown>, error = STILL_ENDING) => {
+    const s = await setup();
+    await s.run((ctx) => ctx.db.patch(s.start, { args: JSON.stringify({ ...START, ...SPAWN, conversation_id: s.conv }) }));
+    await s.held();
+    const next = await s.run((ctx) => ctx.db.insert("daemon_commands", {
+      user_id: s.me, command: "start_session", args: JSON.stringify({ conversation_id: s.conv, ...to }), created_at: Date.now(), target_device_id: "old",
+    })) as Id<"daemon_commands">;
+    await s.report(next, error);
+    return { ...s, next, moved: async () => {
+      const id = await s.latest();
+      return JSON.parse((await s.run((ctx) => ctx.db.get(id))).args);
+    } };
+  };
+
+  for (const error of [STILL_ENDING, STOPPED]) test(`a move sends the new agent's start, in the spawn's worktree and definition: ${error}`, async () => {
+    const { move, moved } = await switched({ agent_type: "codex" }, error);
+    await move();
+    const args = await moved();
+    expect(args).toMatchObject({ agent_type: "codex", isolated: true, worktree_name: "fix-login", definition: { name: "reviewer" }, owner_only: true });
+    for (const key of ["model", "effort", "cc_account", "cc_account_required"]) expect(args).not.toHaveProperty(key);
+  });
+
+  test("a move after a model switch sends the new model and keeps the effort", async () => {
+    const { move, moved } = await switched({ agent_type: "claude", model: "sonnet" });
+    await move();
+    expect(await moved()).toMatchObject({ agent_type: "claude", model: "sonnet", effort: "high", definition: { name: "reviewer" } });
+  });
+
+  test("a second move sends it too", async () => {
+    const { move, moved } = await switched({ agent_type: "codex" });
+    await move();
+    await move("old");
+    expect(await moved()).toMatchObject({ agent_type: "codex", worktree_name: "fix-login" });
+  });
+
+  test("a switch refused for its own account keeps the spawn's definition on a move", async () => {
+    const { move, moved } = await switched({ agent_type: "claude", cc_account: "home", cc_account_required: true }, REFUSED);
+    await move();
+    expect(await moved()).toMatchObject({ cc_account: "home", model: "opus", worktree_name: "fix-login", definition: { name: "reviewer" } });
+  });
+
+  test("the old machine is told to drop the switch it saved once the new one is up", async () => {
+    const { start, next, move, latest, report, sent } = await switched({ agent_type: "codex" });
+    await move();
+    await report(await latest());
+    expect(await sent("drop_start")).toMatchObject([{ device: "old", ids: [start, next] }]);
+  });
+
+  test("a switch that failed for another reason leaves the held start, as on the machine", async () => {
+    const { start, row } = await switched({ agent_type: "codex" }, "worktree could not be made");
+    expect((await row()).held_start).toBe(start);
+  });
+
+  test("a switch that gave up on a machine the session has left leaves the moved start", async () => {
+    const { next, report, move, latest, row } = await switched({ agent_type: "codex" }, "worktree could not be made");
+    await move();
+    await report(next, STILL_ENDING);
+    expect((await row()).held_start).toBe(await latest());
+  });
+});

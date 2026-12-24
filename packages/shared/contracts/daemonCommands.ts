@@ -9,6 +9,8 @@
 //
 // PURE isomorphic data — safe to import from the Convex runtime, the daemon, and
 // the browser.
+import { fromConvexAgentType } from "./agentClients";
+
 export const DAEMON_COMMANDS = [
   "status",
   "restart",
@@ -338,3 +340,20 @@ export const WORK_STARTING_DAEMON_COMMANDS: ReadonlySet<string> = new Set([
 /** How long a command waits for its daemon: one not picked up by then is
  *  closed with error "expired_ttl" and never runs. */
 export const DAEMON_COMMAND_TTL_MS = 5 * 60 * 1000;
+
+/** A start_session that gave up waiting for the session's earlier start to stop running again answers with one of these.
+ *  It started nothing, but the machine saved it in the earlier one's place, so it is what a move must send. */
+export const START_STILL_ENDING = "the session's earlier start is still ending; try again in a minute";
+export const START_STOPPED = "the session was stopped before it started";
+
+/**
+ * A start with what the saved start it takes the place of says and it does not. A model, agent or project switch says
+ * nothing of how the session was spawned, so the worktree and definition carry over, and for the same agent the model and
+ * effort. What the new start names itself wins.
+ */
+export function carryStartArgs(next: Record<string, any>, old: Record<string, any>): Record<string, any> {
+  const sameAgent = fromConvexAgentType(old.agent_type) === fromConvexAgentType(next.agent_type);
+  const carried = { ...next };
+  for (const key of ["isolated", "worktree_name", "definition", ...(sameAgent ? ["model", "effort"] : [])]) carried[key] ??= old[key];
+  return carried;
+}
