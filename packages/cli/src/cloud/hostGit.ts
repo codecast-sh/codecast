@@ -341,7 +341,8 @@ wrote_email=$(git config --file "$HOST_GIT" --get codecast.identityEmail 2>/dev/
 case "$ID_EMAIL" in *${NOREPLY_SUFFIX}|"") ;; *) case "$wrote_email" in *${NOREPLY_SUFFIX}) [ -n "$REPLACE_EMAIL" ] || REPLACE_EMAIL=$wrote_email ;; esac ;; esac
 have_email=$(git config --file "$GC" --get user.email 2>/dev/null || git config --file "\${XDG_CONFIG_HOME:-$HOME/.config}/git/config" --get user.email 2>/dev/null)
 if [ "$KEEP_ID" = 1 ] && [ -n "$have_email" ] && [ "$have_email" != ${shq(PLACEHOLDER_EMAIL)} ] && [ "$have_email" != "$REPLACE_EMAIL" ]; then
-  :
+  # An address other than the one written last is the person's own now: the record goes, so a noreply address they set later is not taken for ours.
+  [ "$have_email" = "$wrote_email" ] || git config --file "$HOST_GIT" --unset-all codecast.identityEmail 2>/dev/null || true
 elif [ -n "$ID_NAME" ] || [ -n "$ID_EMAIL" ]; then
   # A half nobody gave stays the host's own, else the placeholder's.
   [ -n "$ID_NAME" ] || ID_NAME=$(git config --file "$GC" --get user.name 2>/dev/null || git config --file "\${XDG_CONFIG_HOME:-$HOME/.config}/git/config" --get user.name 2>/dev/null || echo ${shq(PLACEHOLDER_NAME)})
