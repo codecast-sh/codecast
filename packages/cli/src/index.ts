@@ -20384,7 +20384,7 @@ plan.command("pointer").argument("<plan_id>", "Plan short ID").argument("<label>
 
 plan
   .command("review")
-  .description("Put a plan file of this session's folder up for review, then end your turn: the answer (approved, or the notes with file:line) wakes you. --check: is the file the approved text?")
+  .description("Put a plan file from one of this session's folders up for review, then end your turn: the answer (approved, or the notes with file:line, and any comment on the whole plan) wakes you. An approval carries the notes written with it. --check: is the file the approved text?")
   .argument("<file>", "A file inside the session's folder")
   .option("--check", "Exit 0 only when the file is exactly the text a person approved")
   .option("--json", "Print the server's answer as JSON")

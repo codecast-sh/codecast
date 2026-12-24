@@ -112,7 +112,10 @@ surface: the human approves it in the dashboard, and `/codecast-orchestrate`
 executes it. Do not start implementing.
 
 A plan kept in a file of the repository is reviewed the same way: `cast plan
-review <file>`, then end the turn. The answer wakes you, approved or with the
-notes (each with its quote and `file:line`): edit the file and run it again for
-the next round. Before you start on an approved plan, `cast plan review <file>
+review <file>`, then end the turn. The file must sit inside a folder this
+session was started in. The answer wakes you, approved or with the notes (each
+with its quote and `file:line`, and a comment on the whole plan first, when
+the person wrote one): edit the file and run it again for the next round. An
+approval carries any notes the person had written too: read them before you
+start. Before you start on an approved plan, `cast plan review <file>
 --check` must exit 0.
