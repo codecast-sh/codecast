@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { ANA_TOKEN, finishBackends, seed } from "./originator.testkit";
 import { CALLER_SESSION_HEADER } from "@codecast/shared/contracts/memoryCaller";
 import { collectOrgSessions } from "./org";
+import { MEMORY_ROUTES, takesAgentRead } from "./lib/noMemory";
 
 afterEach(finishBackends);
 
@@ -42,69 +43,136 @@ async function world() {
   return { ...w, hidden, open, agent, call, leavesOut, message };
 }
 
-describe("a listing for an agent leaves out a session without memory", () => {
-  test("the inbox", async () => {
-    const w = await world();
-    await w.leavesOut("/cli/inbox", { show_all: true }, { hidden: HIDDEN, open: OPEN });
-  });
+type World = Awaited<ReturnType<typeof world>>;
 
-  test("what the person typed (typed)", async () => {
-    const w = await world();
+/** What each route that leaves them out through its handler lists: seeds what that route reads, then asks as an ordinary agent and as a person. */
+const inTeam = async (w: World) =>
+  w.t.run(async (ctx: any) => {
+    const team = await ctx.db.insert("teams", { name: "Acme", created_at: Date.now(), features: { org: true } });
+    await ctx.db.insert("team_memberships", { user_id: w.ana, team_id: team, role: "member", joined_at: Date.now() });
+    for (const c of [w.hidden, w.open, w.agent]) await ctx.db.patch(c, { team_id: team, is_private: false, team_visibility: "full" });
+    return team;
+  });
+const shortIdOf = (w: World, c: any) => w.t.run(async (ctx: any) => (await ctx.db.get(c)).short_id);
+const inProject = async (w: World) => w.t.run(async (ctx: any) => {
+  const project = await ctx.db.insert("projects", { user_id: w.ana, title: "Atlas", project_path: "/repo", created_at: Date.now(), updated_at: Date.now(), workspace: `user:${w.ana}` });
+  for (const c of [w.hidden, w.open]) await ctx.db.patch(c, { project_id: project });
+  return project;
+});
+const touch = (w: World) => w.t.run(async (ctx: any) => {
+  for (const c of [w.hidden, w.open]) await ctx.db.insert("file_touches", { user_id: w.ana, conversation_id: c, file_path: "src/zebra.ts", operation: "edit", timestamp: Date.now() - 1500, message_index: 0 });
+});
+
+const CASES: Record<string, (w: World) => Promise<void>> = {
+  "/cli/search": async (w) => {
+    await w.t.run(async (ctx: any) => {
+      for (const c of [w.hidden, w.open]) await ctx.db.insert("messages", { conversation_id: c, role: "assistant", content: "the zebra migration plan", timestamp: Date.now() - 2000 });
+    });
+    await w.leavesOut("/cli/search", { query: "zebra" }, { hidden: HIDDEN, open: OPEN });
+  },
+  "/cli/feed": async (w) => w.leavesOut("/cli/feed", { limit: 30, offset: 0 }, { hidden: HIDDEN, open: OPEN }),
+  "/cli/similar": async (w) => {
+    await touch(w);
+    await w.leavesOut("/cli/similar", { file_path: "src/zebra.ts" }, { hidden: HIDDEN, open: OPEN });
+  },
+  "/cli/blame": async (w) => {
+    await touch(w);
+    await w.leavesOut("/cli/blame", { file_path: "src/zebra.ts" }, { hidden: HIDDEN, open: OPEN });
+  },
+  "/cli/inbox": async (w) => w.leavesOut("/cli/inbox", { show_all: true }, { hidden: HIDDEN, open: OPEN }),
+  "/cli/typed": async (w) => {
     for (const [conv, text] of [[w.hidden, "typed in hidden"], [w.open, "typed in open"]] as const) {
       const messageId = await w.message(conv, text);
       await w.t.run((ctx: any) => ctx.db.insert("user_sends", { user_id: w.ana, conversation_id: conv, message_id: messageId, timestamp: Date.now(), words: 3, text, clipped: false }));
     }
-    const sessionOf = async (c: any) => (await w.t.run((ctx: any) => ctx.db.get(c))).short_id;
-    await w.leavesOut("/cli/typed", { since: 0 }, { hidden: await sessionOf(w.hidden), open: await sessionOf(w.open) });
-  });
-
-  test("what the person viewed (viewed)", async () => {
-    const w = await world();
+    await w.leavesOut("/cli/typed", { since: 0 }, { hidden: await shortIdOf(w, w.hidden), open: await shortIdOf(w, w.open) });
+  },
+  "/cli/viewed": async (w) => {
     for (const conv of [w.hidden, w.open]) {
       await w.t.run((ctx: any) => ctx.db.insert("session_views", { user_id: w.ana, surface: "web", client_id: "c1", conversation_id: conv, since: Date.now(), seen_at: Date.now() }));
     }
-    const sessionOf = async (c: any) => (await w.t.run((ctx: any) => ctx.db.get(c))).short_id;
-    await w.leavesOut("/cli/viewed", { since: 0 }, { hidden: await sessionOf(w.hidden), open: await sessionOf(w.open) });
-  });
-
-  test("bookmarks", async () => {
-    const w = await world();
+    await w.leavesOut("/cli/viewed", { since: 0 }, { hidden: await shortIdOf(w, w.hidden), open: await shortIdOf(w, w.open) });
+  },
+  "/cli/bookmark/list": async (w) => {
     for (const conv of [w.hidden, w.open]) {
       const messageId = await w.message(conv, "bookmarked line");
       await w.t.run((ctx: any) => ctx.db.insert("bookmarks", { user_id: w.ana, conversation_id: conv, message_id: messageId, created_at: Date.now() }));
     }
     await w.leavesOut("/cli/bookmark/list", {}, { hidden: HIDDEN, open: OPEN });
-  });
-
-  test("decisions and patterns taken from a session", async () => {
-    const w = await world();
-    for (const [conv, name] of [[w.hidden, "hiddenrule"], [w.open, "openrule"]] as const) {
-      const now = Date.now();
-      await w.t.run((ctx: any) => ctx.db.insert("decisions", { user_id: w.ana, workspace: `user:${w.ana}`, title: `decision ${name}`, rationale: "why", conversation_id: conv, created_at: now, updated_at: now }));
-      await w.t.run((ctx: any) => ctx.db.insert("patterns", { user_id: w.ana, name, description: `pattern ${name}`, content: "c", source_conversation_id: conv, usage_count: 0, created_at: now, updated_at: now }));
-    }
+  },
+  "/cli/decisions": async (w) => {
+    await decisionsAndPatterns(w);
     await w.leavesOut("/cli/decisions", {}, { hidden: "hiddenrule", open: "openrule" });
-    await w.leavesOut("/cli/patterns", {}, { hidden: "hiddenrule", open: "openrule" });
     // The decisions that bear on a change, and one decision by its id.
     await w.leavesOut("/cli/decisions", { touching: { files: [], conversation_ids: [String(w.hidden), String(w.open)] } }, { hidden: "hiddenrule", open: "openrule" });
     const ids = await w.t.run(async (ctx: any) => (await ctx.db.query("decisions").collect()).filter((d: any) => d.title.includes("hiddenrule")).map((d: any) => String(d._id)));
     expect((await w.call("/cli/decisions", { id: ids[0] }, "sess-agent")).text).not.toContain("hiddenrule");
     expect((await w.call("/cli/decisions", { id: ids[0] })).text).toContain("hiddenrule");
+  },
+  "/cli/patterns": async (w) => {
+    await decisionsAndPatterns(w);
+    await w.leavesOut("/cli/patterns", {}, { hidden: "hiddenrule", open: "openrule" });
+  },
+  "/cli/patterns/show": async (w) => {
+    await decisionsAndPatterns(w);
     // One pattern by name: the agent is told there is none.
     expect((await w.call("/cli/patterns/show", { name: "hiddenrule" }, "sess-agent")).text).toContain("not found");
+    expect((await w.call("/cli/patterns/show", { name: "openrule" }, "sess-agent")).text).toContain("openrule");
     expect((await w.call("/cli/patterns/show", { name: "hiddenrule" })).text).toContain("hiddenrule");
-  });
-
-  test("the sessions under a person in the org", async () => {
-    const w = await world();
-    // The org is a team feature: the sessions are the team's, shared with its members.
-    const team = await w.t.run(async (ctx: any) => {
-      const team = await ctx.db.insert("teams", { name: "Acme", created_at: Date.now(), features: { org: true } });
-      await ctx.db.insert("team_memberships", { user_id: w.ana, team_id: team, role: "member", joined_at: Date.now() });
-      for (const c of [w.hidden, w.open, w.agent]) await ctx.db.patch(c, { team_id: team, is_private: false, team_visibility: "full" });
-      return team;
-    });
+  },
+  "/cli/org/sessions-under": async (w) => {
+    const team = await inTeam(w);
     await w.leavesOut("/cli/org/sessions-under", { parent: { kind: "user", user_id: w.ana }, team_id: team }, { hidden: HIDDEN, open: OPEN });
+  },
+  "/cli/org/scope-feed": async (w) => {
+    const project = await inProject(w);
+    await w.leavesOut("/cli/org/scope-feed", { scope: { project_ids: [project], plan_ids: [] } }, { hidden: HIDDEN, open: OPEN });
+  },
+  "/cli/org/scope-summary": async (w) => {
+    const project = await inProject(w);
+    const sessions = async (session?: string) => JSON.parse((await w.call("/cli/org/scope-summary", { scope: { project_ids: [project], plan_ids: [] } }, session)).text).sessions.total;
+    // The count leaves it out too.
+    expect(await sessions("sess-agent")).toBe(1);
+    expect(await sessions()).toBe(2);
+  },
+  "/cli/org/tree": async (w) => {
+    const team = await inTeam(w);
+    await w.leavesOut("/cli/org/tree", { team_id: team }, { hidden: HIDDEN, open: OPEN });
+  },
+  "/cli/org/loose": async (w) => {
+    const team = await inTeam(w);
+    await w.leavesOut("/cli/org/loose", { team_id: team }, { hidden: HIDDEN, open: OPEN });
+  },
+  "/cli/org/health": async (w) => {
+    const team = await inTeam(w);
+    // The sessions a role's seat answers for are the ones its area lists.
+    await w.t.run(async (ctx: any) => {
+      const role = await ctx.db.insert("org_roles", { name: "Release", handle: "release", host_user_id: w.ana, team_id: team, scope: { project_ids: [], plan_ids: [] }, status: "active", created_at: Date.now(), updated_at: Date.now() });
+      for (const c of [w.hidden, w.open]) await ctx.db.patch(c, { org_role_id: role });
+    });
+    await w.leavesOut("/cli/org/health", { team_id: team }, { hidden: HIDDEN, open: OPEN });
+  },
+  "/cli/sharing/sessions": async (w) => {
+    await w.leavesOut("/cli/sharing/sessions", { path_prefixes: ["/repo"] }, { hidden: HIDDEN, open: OPEN });
+  },
+};
+
+async function decisionsAndPatterns(w: World) {
+  for (const [conv, name] of [[w.hidden, "hiddenrule"], [w.open, "openrule"]] as const) {
+    const now = Date.now();
+    await w.t.run((ctx: any) => ctx.db.insert("decisions", { user_id: w.ana, workspace: `user:${w.ana}`, title: `decision ${name}`, rationale: "why", conversation_id: conv, created_at: now, updated_at: now }));
+    await w.t.run((ctx: any) => ctx.db.insert("patterns", { user_id: w.ana, name, description: `pattern ${name}`, content: "c", source_conversation_id: conv, usage_count: 0, created_at: now, updated_at: now }));
+  }
+}
+
+describe("a listing for an agent leaves out a session without memory", () => {
+  for (const [route, run] of Object.entries(CASES)) {
+    test(route, async () => run(await world()));
+  }
+
+  test("every route that leaves them out through its handler has a case here", () => {
+    const handled = Object.entries(MEMORY_ROUTES).filter(([, rule]) => takesAgentRead(rule)).map(([route]) => route).sort();
+    expect(Object.keys(CASES).sort()).toEqual(handled);
   });
 
   test("the org scan every scope read goes through", async () => {

@@ -62,11 +62,11 @@ export function newSinceLook<T extends { started_at: number | null; last_active_
 }
 
 export const loose = query({
-  args: { api_token: v.optional(v.string()), team_id: v.optional(v.id("teams")) },
+  args: { api_token: v.optional(v.string()), team_id: v.optional(v.id("teams")), agent_read: v.optional(v.boolean()) },
   handler: async (ctx, args) => {
     const userId = await requireWorkspaceCaller(ctx, args.api_token, args.team_id);
     if (!userId) return null;
-    const scan = await collectOrgSessions(ctx as any, userId, args.team_id, Date.now());
+    const scan = await collectOrgSessions(ctx as any, userId, args.team_id, Date.now(), args.agent_read);
     const found = await looseSessionsOf(ctx, scan, userId);
     const last = await lastLookAt(ctx, scan);
     return { ...found, last_look_at: last, new: newSinceLook(found.rows, last).map((r) => r.short_id) };

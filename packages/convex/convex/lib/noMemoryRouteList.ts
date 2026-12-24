@@ -81,26 +81,25 @@ GET:/cli/share/call/video GET:/cli/v1/team/sessions /cli/accounts/continue-block
 /cli/moments/rejudge /cli/moments/retry /cli/moments/rulings /cli/oauth/register /cli/oauth/token
 /cli/objects/create /cli/objects/get /cli/objects/kinds /cli/objects/list /cli/objects/update
 /cli/orchestration/emit /cli/orchestration/events /cli/org/apply-decision /cli/org/assistant /cli/org/create
-/cli/org/health /cli/org/loose /cli/org/person /cli/org/person/set /cli/org/proposal
-/cli/org/proposal/accept-all /cli/org/proposal/decide /cli/org/proposal/decide-ask /cli/org/proposal/hire
-/cli/org/proposal/revise /cli/org/proposal/withdraw /cli/org/proposals /cli/org/propose /cli/org/reparent
-/cli/org/reparent-person /cli/org/reparent-session /cli/org/reset /cli/org/retire /cli/org/role-managers
-/cli/org/roles /cli/org/scope /cli/org/staff /cli/org/template/activate /cli/org/template/catalog
-/cli/org/template/charter /cli/org/template/evidence /cli/org/template/get /cli/org/template/instance
-/cli/org/template/instance-status /cli/org/template/instances /cli/org/template/learn/due
-/cli/org/template/learn/pass /cli/org/template/learn/promote /cli/org/template/learn/rollout
-/cli/org/template/learn/status /cli/org/template/learning /cli/org/template/learning/set
-/cli/org/template/lesson /cli/org/template/lesson-status /cli/org/template/lessons /cli/org/template/publish
-/cli/org/template/release /cli/org/template/report /cli/org/template/retire /cli/org/template/setup
-/cli/org/template/yank /cli/org/tree /cli/org/update /cli/org/where /cli/patterns/delete /cli/pipelines
-/cli/pipelines/publish /cli/plans/bind /cli/plans/comment /cli/plans/create /cli/plans/decide
-/cli/plans/discover /cli/plans/drive-findings /cli/plans/drive-state /cli/plans/escalation /cli/plans/get
-/cli/plans/list /cli/plans/log /cli/plans/log/unread /cli/plans/orchestration-status /cli/plans/pointer
-/cli/plans/recalc /cli/plans/save-retro /cli/plans/share /cli/plans/snippet /cli/plans/status
-/cli/plans/telemetry /cli/plans/template-remove /cli/plans/template-save /cli/plans/templates
-/cli/plans/unbind /cli/plans/unshare /cli/plans/update /cli/pr/auto-merge /cli/pr/close /cli/pr/comment
-/cli/pr/draft /cli/pr/edit /cli/pr/events /cli/pr/ls /cli/pr/merge /cli/pr/notes /cli/pr/reopen
-/cli/pr/resolve /cli/pr/review /cli/pr/reviewers /cli/pr/shepherd /cli/pr/show /cli/pr/threads
+/cli/org/person /cli/org/person/set /cli/org/proposal /cli/org/proposal/accept-all /cli/org/proposal/decide
+/cli/org/proposal/decide-ask /cli/org/proposal/hire /cli/org/proposal/revise /cli/org/proposal/withdraw
+/cli/org/proposals /cli/org/propose /cli/org/reparent /cli/org/reparent-person /cli/org/reparent-session
+/cli/org/reset /cli/org/retire /cli/org/role-managers /cli/org/roles /cli/org/scope /cli/org/staff
+/cli/org/template/activate /cli/org/template/catalog /cli/org/template/charter /cli/org/template/evidence
+/cli/org/template/get /cli/org/template/instance /cli/org/template/instance-status /cli/org/template/instances
+/cli/org/template/learn/due /cli/org/template/learn/pass /cli/org/template/learn/promote
+/cli/org/template/learn/rollout /cli/org/template/learn/status /cli/org/template/learning
+/cli/org/template/learning/set /cli/org/template/lesson /cli/org/template/lesson-status
+/cli/org/template/lessons /cli/org/template/publish /cli/org/template/release /cli/org/template/report
+/cli/org/template/retire /cli/org/template/setup /cli/org/template/yank /cli/org/update /cli/org/where
+/cli/patterns/delete /cli/pipelines /cli/pipelines/publish /cli/plans/bind /cli/plans/comment
+/cli/plans/create /cli/plans/decide /cli/plans/discover /cli/plans/drive-findings /cli/plans/drive-state
+/cli/plans/escalation /cli/plans/get /cli/plans/list /cli/plans/log /cli/plans/log/unread
+/cli/plans/orchestration-status /cli/plans/pointer /cli/plans/recalc /cli/plans/save-retro /cli/plans/share
+/cli/plans/snippet /cli/plans/status /cli/plans/telemetry /cli/plans/template-remove /cli/plans/template-save
+/cli/plans/templates /cli/plans/unbind /cli/plans/unshare /cli/plans/update /cli/pr/auto-merge /cli/pr/close
+/cli/pr/comment /cli/pr/draft /cli/pr/edit /cli/pr/events /cli/pr/ls /cli/pr/merge /cli/pr/notes
+/cli/pr/reopen /cli/pr/resolve /cli/pr/review /cli/pr/reviewers /cli/pr/shepherd /cli/pr/show /cli/pr/threads
 /cli/pr/threads/resolve /cli/pr/threads/unresolve /cli/pr/update-branch /cli/priorities/check
 /cli/priorities/close /cli/priorities/correct /cli/priorities/correction-delete /cli/priorities/create
 /cli/priorities/done /cli/priorities/history /cli/priorities/link /cli/priorities/list /cli/priorities/merge
@@ -124,32 +123,32 @@ GET:/cli/share/call/video GET:/cli/v1/team/sessions /cli/accounts/continue-block
 /cli/role/self /cli/role/split /cli/role/trust /cli/role/tune /cli/role/unfollow /cli/role/update
 /cli/role/wake /cli/route /cli/screen-recordings/begin /cli/screen-recordings/uploaded /cli/session/ack
 /cli/session/unread /cli/sessions/advise /cli/sessions/command-results /cli/sessions/dim /cli/sessions/dismiss
-/cli/sessions/disown /cli/sessions/hibernate /cli/sessions/kill /cli/sessions/originator /cli/sessions/own
-/cli/sessions/owners /cli/sessions/owners/apply /cli/sessions/owners/set /cli/sessions/pass-up
-/cli/sessions/phone-handoff /cli/sessions/pin /cli/sessions/queue /cli/sessions/rename /cli/sessions/reparent
-/cli/sessions/restart /cli/sessions/resume /cli/sessions/retire /cli/sessions/share /cli/sessions/state/set
-/cli/sessions/switch /cli/sessions/undismiss /cli/sessions/unpin /cli/sharing/delete /cli/sharing/impact
-/cli/sharing/overview /cli/sharing/rule /cli/sharing/rule/remove /cli/sharing/session
-/cli/sharing/session/level /cli/sharing/sessions /cli/sharing/stats /cli/sharing/sync /cli/sharing/team
-/cli/ship/run /cli/signal/add /cli/signal/diagnosis /cli/signal/judge-defects /cli/signal/ls /cli/signal/merge
-/cli/signal/move /cli/signal/show /cli/signal/split /cli/sources/create /cli/sources/get /cli/sources/list
-/cli/sources/remove /cli/sources/rotate-key /cli/sources/update /cli/spawn /cli/stable-context /cli/stack/add
-/cli/stack/create /cli/stack/ls /cli/stack/policy /cli/stack/remove /cli/stack/reorder /cli/stack/show
-/cli/suggestion-profile /cli/sync-settings /cli/sync-settings/update /cli/tasks/cancel /cli/tasks/claim
-/cli/tasks/complete /cli/tasks/create /cli/tasks/due /cli/tasks/fail /cli/tasks/history /cli/tasks/list
-/cli/tasks/pause /cli/tasks/renew-lease /cli/tasks/resolve /cli/tasks/resume /cli/tasks/run /cli/tasks/update
+/cli/sessions/disown /cli/sessions/hibernate /cli/sessions/kill /cli/sessions/own /cli/sessions/owners
+/cli/sessions/owners/apply /cli/sessions/owners/set /cli/sessions/pass-up /cli/sessions/phone-handoff
+/cli/sessions/pin /cli/sessions/queue /cli/sessions/rename /cli/sessions/reparent /cli/sessions/restart
+/cli/sessions/resume /cli/sessions/retire /cli/sessions/share /cli/sessions/state/set /cli/sessions/switch
+/cli/sessions/undismiss /cli/sessions/unpin /cli/sharing/delete /cli/sharing/impact /cli/sharing/overview
+/cli/sharing/rule /cli/sharing/rule/remove /cli/sharing/session /cli/sharing/session/level /cli/sharing/stats
+/cli/sharing/sync /cli/sharing/team /cli/ship/run /cli/signal/add /cli/signal/diagnosis
+/cli/signal/judge-defects /cli/signal/ls /cli/signal/merge /cli/signal/move /cli/signal/show /cli/signal/split
+/cli/sources/create /cli/sources/get /cli/sources/list /cli/sources/remove /cli/sources/rotate-key
+/cli/sources/update /cli/spawn /cli/stable-context /cli/stack/add /cli/stack/create /cli/stack/ls
+/cli/stack/policy /cli/stack/remove /cli/stack/reorder /cli/stack/show /cli/suggestion-profile
+/cli/sync-settings /cli/sync-settings/update /cli/tasks/cancel /cli/tasks/claim /cli/tasks/complete
+/cli/tasks/create /cli/tasks/due /cli/tasks/fail /cli/tasks/history /cli/tasks/list /cli/tasks/pause
+/cli/tasks/renew-lease /cli/tasks/resolve /cli/tasks/resume /cli/tasks/run /cli/tasks/update
 /cli/team-cli-floor/fleet /cli/team-cli-floor/forced /cli/team-cli-floor/lower /cli/team-cli-floor/set
 /cli/team-cli-floor/tell-other-teams /cli/team-cli-floor/tell-release /cli/team/focus /cli/teams
-/cli/teams/mappings /cli/teams/mappings/update /cli/teams/projects /cli/terminal/clipboard /cli/terminal/input
-/cli/text/me /cli/text/send /cli/vault/ask-first /cli/vault/create /cli/vault/events /cli/vault/fulfill
-/cli/vault/list /cli/vault/read /cli/vault/redaction-values /cli/vault/redaction-version /cli/vault/refresh
-/cli/vault/register /cli/vault/request /cli/vault/restore /cli/vault/rm /cli/vault/rotate /cli/vault/show
-/cli/vault/touch-id /cli/vault/update /cli/vault/upload /cli/vault/upload-url /cli/vault/upsert
-/cli/vault/versions /cli/whoami /cli/work/claim /cli/work/comment /cli/work/context /cli/work/create
-/cli/work/dep /cli/work/evidence /cli/work/get /cli/work/heartbeat /cli/work/list /cli/work/page
-/cli/work/promote /cli/work/relate /cli/work/resume /cli/work/snippet /cli/work/spawn /cli/work/stranded
-/cli/work/supersede /cli/work/undep /cli/work/unrelate /cli/work/unwait /cli/work/update /cli/work/wait
-/cli/workflow-runs/admit /cli/workflow-runs/by-external /cli/workflow-runs/cancel
+/cli/teams/mappings /cli/teams/mappings/update /cli/teams/projects /cli/terminal/clipboard /cli/terminal/frame
+/cli/terminal/input /cli/text/me /cli/text/send /cli/vault/ask-first /cli/vault/create /cli/vault/events
+/cli/vault/fulfill /cli/vault/list /cli/vault/read /cli/vault/redaction-values /cli/vault/redaction-version
+/cli/vault/refresh /cli/vault/register /cli/vault/request /cli/vault/restore /cli/vault/rm /cli/vault/rotate
+/cli/vault/show /cli/vault/touch-id /cli/vault/update /cli/vault/upload /cli/vault/upload-url
+/cli/vault/upsert /cli/vault/versions /cli/whoami /cli/work/claim /cli/work/comment /cli/work/context
+/cli/work/create /cli/work/dep /cli/work/evidence /cli/work/get /cli/work/heartbeat /cli/work/list
+/cli/work/page /cli/work/promote /cli/work/relate /cli/work/resume /cli/work/snippet /cli/work/spawn
+/cli/work/stranded /cli/work/supersede /cli/work/undep /cli/work/unrelate /cli/work/unwait /cli/work/update
+/cli/work/wait /cli/workflow-runs/admit /cli/workflow-runs/by-external /cli/workflow-runs/cancel
 /cli/workflow-runs/ci-verdict /cli/workflow-runs/clear /cli/workflow-runs/create /cli/workflow-runs/gate
 /cli/workflow-runs/get /cli/workflow-runs/graph /cli/workflow-runs/ingest /cli/workflow-runs/landing
 /cli/workflow-runs/list /cli/workflow-runs/live-on-device /cli/workflow-runs/merge-proof

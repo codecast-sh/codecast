@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { ANA_TOKEN, finishBackends, seed } from "./originator.testkit";
 import { CALLER_CONVERSATION_HEADER, CALLER_SESSION_HEADER } from "@codecast/shared/contracts/memoryCaller";
+import { withBody } from "./lib/noMemoryGate";
 import { NO_MEMORY_CALLER_REFUSAL, NO_MEMORY_TARGET_REFUSAL, NO_MEMORY_WRITE_REFUSAL } from "./lib/noMemory";
 
 afterEach(finishBackends);
@@ -205,15 +206,37 @@ describe("a reference is judged as the handlers rank it", () => {
   });
 });
 
+describe("a managed session's own id names the session it runs", () => {
+  test("it opens no session a caller could not open by the session's uuid, in both directions", async () => {
+    const w = await world();
+    await w.t.run(async (ctx: any) => {
+      for (const [sid, conv] of [["managed-quiet", w.quiet], ["managed-other", w.other]] as const) {
+        await ctx.db.insert("managed_sessions", { session_id: sid, conversation_id: conv, user_id: w.ana, pid: 1, started_at: Date.now(), last_heartbeat: Date.now() });
+      }
+    });
+    // A session without memory is refused an ordinary session reached by its managed id.
+    const outside = await w.call("/cli/sessions", { session_ids: ["managed-other"] }, { session: "sess-quiet" });
+    expect(outside.status).toBe(403);
+    expect(outside.body.error).toBe(NO_MEMORY_CALLER_REFUSAL);
+    // Another agent is refused a session without memory reached by its managed id.
+    const hidden = await w.call("/cli/sessions", { session_ids: ["managed-quiet"] }, { session: "sess-other" });
+    expect(hidden.status).toBe(403);
+    expect(hidden.body.error).toBe(NO_MEMORY_TARGET_REFUSAL);
+    // A session without memory still reads itself that way, and a person reads both.
+    expect((await w.call("/cli/sessions", { session_ids: ["managed-quiet"] }, { session: "sess-quiet" })).status).toBe(200);
+    expect((await w.call("/cli/sessions", { session_ids: ["managed-quiet", "managed-other"] })).status).toBe(200);
+  });
+});
+
 describe("routes that open a session by another name", () => {
-  test("fork, terminal pane, terminal watch, terminal frame and a session's state are gated as targets", async () => {
+  test("fork, terminal pane, terminal watch, a session's state and its originator are gated as targets", async () => {
     const w = await world();
     const named: Array<[string, Record<string, unknown>]> = [
       ["/cli/fork", { conversation_id: String(w.other) }],
       ["/cli/terminal/pane", { conversation_id: String(w.other), device_id: "d", target: "cc-1" }],
       ["/cli/terminal/watch", { conversation_id: String(w.other), device_id: "d", target: "cc-1" }],
-      ["/cli/terminal/frame", { conversation_id: String(w.other), device_id: "d", target: "cc-1" }],
       ["/cli/sessions/state/get", { session: "sess-other" }],
+      ["/cli/sessions/originator", { conversation_id: String(w.other) }],
     ];
     for (const [path, body] of named) {
       // A session without memory outside its tree is refused.
@@ -226,6 +249,7 @@ describe("routes that open a session by another name", () => {
       ["/cli/fork", { conversation_id: String(w.quiet) }],
       ["/cli/terminal/pane", { conversation_id: String(w.quiet), device_id: "d", target: "cc-1" }],
       ["/cli/sessions/state/get", { session: "sess-quiet" }],
+      ["/cli/sessions/originator", { conversation_id: String(w.quiet) }],
     ];
     for (const [path, body] of hiddenTargets) {
       const r = await w.call(path, body, { session: "sess-other" });
@@ -234,5 +258,18 @@ describe("routes that open a session by another name", () => {
     }
     // It may fork itself and read its own state.
     expect((await w.call("/cli/sessions/state/get", { session: "sess-quiet" }, { session: "sess-quiet" })).status).not.toBe(403);
+  });
+});
+
+describe("the request the gate forwards", () => {
+  test("carries the original headers except the length of the body it replaced", async () => {
+    const body = { api_token: "t", query: "x" };
+    const sent = JSON.stringify(body);
+    const request = new Request("https://x/cli/search", { method: "POST", headers: { "content-type": "application/json", "content-length": String(sent.length), [CALLER_SESSION_HEADER]: "sess-1" }, body: sent });
+    const forwarded = withBody(request, body, { agent_read: true });
+    expect(forwarded.headers.has("content-length")).toBe(false);
+    expect(forwarded.headers.get("content-type")).toBe("application/json");
+    expect(forwarded.headers.get(CALLER_SESSION_HEADER)).toBe("sess-1");
+    expect(await forwarded.json()).toEqual({ ...body, agent_read: true });
   });
 });

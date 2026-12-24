@@ -386,8 +386,8 @@ function orgWorkspaceOf(userId: Id<"users">, teamId: Id<"teams"> | undefined, te
     : { kind: "user" as const, id: userId.toString(), name: caller?.name ?? "" };
 }
 
-export async function computeOrgTree(ctx: Ctx, userId: Id<"users">, teamId: Id<"teams"> | undefined, now: number) {
-  const scan = await collectOrgSessions(ctx, userId, teamId, now);
+export async function computeOrgTree(ctx: Ctx, userId: Id<"users">, teamId: Id<"teams"> | undefined, now: number, leaveOutNoMemory?: boolean) {
+  const scan = await collectOrgSessions(ctx, userId, teamId, now, leaveOutNoMemory);
   const team = teamId ? await ctx.db.get(teamId) : null;
   const caller = await ctx.db.get(userId);
   const membershipById = new Map<string, any>(scan.memberships.map((m: any) => [m.user_id.toString(), m]));
@@ -448,11 +448,11 @@ export async function requireWorkspaceCaller(ctx: any, apiToken: string | undefi
 }
 
 export const tree = query({
-  args: { api_token: v.optional(v.string()), team_id: v.optional(v.id("teams")) },
+  args: { api_token: v.optional(v.string()), team_id: v.optional(v.id("teams")), agent_read: v.optional(v.boolean()) },
   handler: async (ctx, args) => {
     const userId = await requireWorkspaceCaller(ctx, args.api_token, args.team_id);
     if (!userId) return null;
-    return computeOrgTree(ctx, userId, args.team_id, Date.now());
+    return computeOrgTree(ctx, userId, args.team_id, Date.now(), args.agent_read);
   },
 });
 

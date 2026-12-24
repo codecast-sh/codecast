@@ -61,6 +61,10 @@ export const MEMORY_ROUTES: Record<string, RouteRule> = {
   "/cli/org/sessions-under": L(HANDLER),
   "/cli/org/scope-feed": L(HANDLER),
   "/cli/org/scope-summary": L(HANDLER),
+  "/cli/org/tree": L(HANDLER),
+  "/cli/org/loose": L(HANDLER),
+  "/cli/org/health": L(HANDLER),
+  "/cli/sharing/sessions": L(HANDLER),
   "/cli/org/analysis-inputs": L("it does not yet: another agent's answer still counts and lists them (docs/architecture/no-memory.md names it as a limit)"),
   "/cli/reviews/transcript": L("a review keeps its own transcript, and holds no conversation row"),
   "/cli/moments/ls": L("a moment is an event another product posted, and holds no conversation row"),
@@ -70,6 +74,7 @@ export const MEMORY_ROUTES: Record<string, RouteRule> = {
   "/cli/inbox": { reads: "targets", fields: ["session_ids"], listing: true, leaves: HANDLER },
   "/cli/sessions": T("session_ids"),
   "/cli/sessions/state/get": T("session"),
+  "/cli/sessions/originator": T("conversation_id"),
   "/cli/read": T("conversation_id"),
   "/cli/read/ask": T("conversation_id"),
   "/cli/export": T("conversation_id"),
@@ -78,7 +83,6 @@ export const MEMORY_ROUTES: Record<string, RouteRule> = {
   "/cli/fork": T("conversation_id"),
   "/cli/terminal/pane": T("conversation_id"),
   "/cli/terminal/watch": T("conversation_id"),
-  "/cli/terminal/frame": T("conversation_id"),
   "/cli/session-links": T("session_id"),
   "/cli/projects/context": { reads: "withheld" },
   "/cli/decisions/add": { writes: "always" },
@@ -92,11 +96,6 @@ export const MEMORY_ROUTES: Record<string, RouteRule> = {
 export function takesAgentRead(rule: RouteRule): boolean {
   if ("writes" in rule || rule.reads === "withheld") return false;
   return rule.leaves === HANDLER;
-}
-
-/** Whether a request is an agent's read because it names a session in its headers. A body that says `agent_read` itself (the stable-context reads, which run before any session does) needs nothing from the gate: the handlers read it from the body. */
-export function isAgentRead(headers: { get(name: string): string | null }): boolean {
-  return callerFromHeaders(headers) !== null;
 }
 
 /** The sessions a body names for a targets rule; empty when it names none. */

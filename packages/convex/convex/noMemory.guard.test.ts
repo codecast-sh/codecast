@@ -49,15 +49,7 @@ describe("every listing says how it leaves them out", () => {
     for (const [path, rule] of listings) expect(takesAgentRead(rule), path).toBe((rule as any).leaves === HANDLER);
   });
 
-  test("the files behind those routes apply the rule", () => {
-    // Each function that takes `agent_read` reads it somewhere in its own file: a route that declared the arg and dropped the rule fails here.
-    const files = ["conversations.ts", "fileTouches.ts", "userSends.ts", "sessionViews.ts", "decisions.ts", "patterns.ts", "bookmarks.ts", "org.ts"];
-    for (const f of files) {
-      const text = readFileSync(join(DIR, f), "utf8");
-      expect(/agent_read/.test(text), `${f} takes agent_read`).toBe(true);
-      expect(/leavesNoMemory|withoutNoMemorySources|leaveOutNoMemory/.test(text), `${f} applies it`).toBe(true);
-    }
-  });
+  // That each such route really leaves them out is checked by behaviour, one case per route, in noMemory.listing.test.ts (it fails on a route with no case).
 });
 
 describe("every gated route is behind the gate", () => {
@@ -105,7 +97,7 @@ describe("the rule for staying out of memory has a list of users", () => {
     "decisions.ts": "a decision from a session without memory",
     "patterns.ts": "a pattern from a session without memory",
     "bookmarks.ts": "a bookmark in a session without memory",
-    "org.ts": "the org scan behind sessions-under, the scope feed and the scope summary",
+    "org.ts": "the org scan behind the org tree, sessions-under, the scope feed and the scope summary",
     "lib/sessionCard.ts": "the MCP session cards an outside agent reads",
     "lib/noMemoryDecide.ts": "the gate: the target of a read, and the sessions a caller runs under",
     "lib/noMemory.ts": "the table of routes, which names the rule",
@@ -114,6 +106,9 @@ describe("the rule for staying out of memory has a list of users", () => {
   };
   test("exactly these files use it", () => {
     expect(Object.keys(countIn(/\b(leavesNoMemory|inheritNoMemory|withoutNoMemorySources)\b/g)).sort()).toEqual(Object.keys(USERS).sort());
+  });
+  test("the folder listing, which has no room for the import, writes the rule out", () => {
+    expect(readFileSync(join(DIR, "users.ts"), "utf8")).toContain("leaveOutNoMemory && conv.no_memory === true");
   });
   test("the project's memory is told to no session without it", () => {
     expect(readFileSync(join(DIR, "projectContext.ts"), "utf8")).toContain("no_memory === true");

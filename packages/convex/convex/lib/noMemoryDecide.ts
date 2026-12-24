@@ -17,7 +17,7 @@
 // answered nothing here: the handler's own 404 or refusal says that.
 import type { Doc, Id } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
-import { resolveConversationRefRanked } from "../conversationSessionLookup";
+import { findConversationBySessionReference, resolveConversationRefRanked } from "../conversationSessionLookup";
 import { canAccessConversation } from "./access";
 import { leavesNoMemory, resolveSearchSelf, searchParentLookup } from "./searchSelf";
 import { NO_MEMORY_CALLER_REFUSAL, NO_MEMORY_TARGET_REFUSAL, type Caller } from "./noMemory";
@@ -87,7 +87,8 @@ export async function memoryVerdict(ctx: QueryCtx, userId: Id<"users">, caller: 
   const without_memory = top !== null;
   if (access.listing && without_memory) return { error: NO_MEMORY_CALLER_REFUSAL, without_memory };
   for (const ref of access.targets) {
-    const target = (await resolveConversationRefRanked(ctx, ref, userId, (c) => canAccessConversation(ctx, userId, c))) as Doc<"conversations"> | null;
+    // The ranked lookup, then the one `/cli/sessions` and its kin use, which also follows a managed session's own id to the conversation it runs.
+    const target = ((await resolveConversationRefRanked(ctx, ref, userId, (c) => canAccessConversation(ctx, userId, c))) ?? (await findConversationBySessionReference(ctx, ref, userId))) as Doc<"conversations"> | null;
     // A reference that names nothing, or a session the caller may not read, is the handler's own answer.
     if (!target || !(await canAccessConversation(ctx, userId, target))) continue;
     if (without_memory) {

@@ -2956,6 +2956,7 @@ export async function listConversationsForPathInternal(
   userId: any,
   pathPrefix: string,
   limit: number,
+  leaveOutNoMemory?: boolean,
 ): Promise<{ rows: PathSessionRow[]; total: number; truncated: boolean }> {
   // Newest first without reading the whole folder: each index range holds its
   // rows by creation time within one path, so the newest `limit` of the
@@ -2977,6 +2978,8 @@ export async function listConversationsForPathInternal(
       for (const conv of page) {
         if (source === "project_path" && conv.git_root) continue;
         if (!matchesPathPrefix(getConversationProjectPath(conv), pathPrefix)) continue;
+        // The rule for staying out of memory (lib/searchSelf.ts), written out: this module's static closure has no room for one more file.
+        if (leaveOutNoMemory && conv.no_memory === true) continue;
         rows.push({
           _id: conv._id,
           title: conv.title ?? null,
@@ -3001,6 +3004,8 @@ export const listConversationsForPath = query({
     // Every checkout of the repository under review; the rows merge, newest first.
     path_prefixes: v.array(v.string()),
     limit: v.optional(v.number()),
+    // An agent is asking (the request names its session): a session without memory is left out (lib/noMemory.ts).
+    agent_read: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const userId = await getUserOrToken(ctx, args.api_token);
@@ -3010,7 +3015,7 @@ export const listConversationsForPath = query({
     let total = 0;
     let truncated = false;
     for (const prefix of args.path_prefixes.slice(0, 12)) {
-      const part = await listConversationsForPathInternal(ctx, userId, prefix, limit);
+      const part = await listConversationsForPathInternal(ctx, userId, prefix, limit, args.agent_read);
       rows.push(...part.rows);
       total += part.total;
       truncated = truncated || part.truncated;
