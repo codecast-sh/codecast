@@ -17,7 +17,8 @@ describe('an issue address in a message', () => {
 
   test('a bare address and a link node both go through runOrLink, which draws the issue', () => {
     expect(source.match(/runOrLink\(url, link, k\)/g)?.length).toBe(1);
-    expect(source.match(/runOrLink\(node\.url, link, k\)/g)?.length).toBe(1);
+    // A named link hands over its plain words, so a screen reader hears them and not only the tracker.
+    expect(source.match(/runOrLink\(node\.url, link, k, plainText\(node\)\)/g)?.length).toBe(1);
     expect(readFileSync(join(import.meta.dir, '../components/DeployRunRefs.tsx'), 'utf8')).toContain('parseIssueLink(url)');
   });
 });

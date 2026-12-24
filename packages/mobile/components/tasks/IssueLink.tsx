@@ -16,18 +16,21 @@ const MARK = 12;
  * own logo and the issue's name, opening the issue in its tracker the way an
  * outside page opens (links.openLink). It needs only the tracker, the name and
  * the address. It names its tracker and its issue to a screen reader once, as
- * one link.
+ * one link: `words` is the plain text of a label drawn as nodes.
  *
  * `row` stands alone (a task's head) and is a 44pt target; `inline` sits in a
  * line of prose like the other pills, as tall as its text. With no address (a
  * Kaneo task has none: its base address is a secret) it is the same mark and
  * name, and not pressable.
  */
-export function IssueLink({ provider, label, url, variant = 'inline' }: { provider: string; label: ReactNode; url: string; variant?: 'inline' | 'row' }) {
+export function IssueLink({ provider, label, words, url, variant = 'inline' }: { provider: string; label: ReactNode; words?: string; url: string; variant?: 'inline' | 'row' }) {
   const color = useWebColor(TRACKER_LOOK[provider]?.accent ?? 'var(--sol-green)');
   const onLongPress = useLinkLongPress(url);
   const name = trackerName(provider);
-  const spoken = typeof label === 'string' ? `${name}: ${label}` : name;
+  // A label of nodes (a named link with code or bold in it) is drawn as they are,
+  // and spoken as the words the author wrote, so the tracker is said once and not instead of them.
+  const said = typeof label === 'string' ? label : words;
+  const spoken = said ? `${name}: ${said}` : name;
   const open = url ? () => { void openLink(url); } : undefined;
   if (variant === 'inline') {
     return (

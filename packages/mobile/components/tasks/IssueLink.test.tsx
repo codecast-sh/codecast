@@ -109,6 +109,21 @@ describe('an address in a message', () => {
     expect(textOf(root)).not.toContain('ENG-42');
   });
 
+  test('a named link drawn as nodes is spoken as its tracker and its words', () => {
+    // As MarkdownRenderer hands it: the label is renderInline's array of nodes
+    // (a code span, bold text) and `words` is the link's plain text.
+    const nodes = [React.createElement('Text', { key: 'a' }, 'ENG-42'), ' is ', React.createElement('Text', { key: 'b' }, 'broken')];
+    const root = draw(runOrLink('https://linear.app/a/issue/ENG-42', plainLink({ label: nodes }), 'k', 'ENG-42 is broken'));
+    const link = root.findByProps({ testID: 'issue-link-linear' });
+    expect(link.props.accessibilityLabel).toBe('Linear: ENG-42 is broken');
+    expect(textOf(root)).toContain('broken');
+  });
+
+  test('a label of nodes with no words is still spoken as its tracker', () => {
+    const root = draw(<issue.IssueLink provider="github" label={[React.createElement('Text', { key: 'a' }, 'x')]} url="https://github.com/a/b/issues/1" />);
+    expect(root.findByProps({ testID: 'issue-link-github' }).props.accessibilityLabel).toBe('GitHub');
+  });
+
   test('an address we do not recognise stays the plain link it was', () => {
     for (const url of ['https://jira.example.com/browse/PROJ-7', 'https://github.com.evil.example/a/b/issues/1', 'http://github.com/a/b/issues/1', 'https://github.com/a/b/pull/1']) {
       const link = plainLink();

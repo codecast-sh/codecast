@@ -216,7 +216,7 @@ function renderInlineNode(node: Nodes, ctx: MdCtx, k: string): React.ReactNode {
       // An autolink (<https://…>) reads as its shortened URL.
       const label = plainText(node) === node.url ? undefined : renderInline(node.children, ctx, k);
       const link = <LinkText key={k} url={node.url} label={label} isUser={ctx.isUser} />;
-      return runOrLink(node.url, link, k);
+      return runOrLink(node.url, link, k, plainText(node));
     }
     case 'image':
       // Inline among text, or from a source that is not ours: a link, never an
