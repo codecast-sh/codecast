@@ -70,8 +70,8 @@ digraph personal {
   // keep_subject: the session the change came from stays for what is left to a person (runner.ts subjectKept).
   left [label="Left for you", shape=parallelogram, timeout=120, fold=true, keep_subject=true,
     script="cast task comment \"$task_id\" \"One step left for you: $deploy.json.left_for_you\" -t review >/dev/null 2>&1; echo \"One step left for you: $deploy.json.left_for_you\""]
-  // Live only on what Deploy saw: the landed commit running.
-  exit [shape=Msquare, label="Live"]
+  // Live only on what Deploy saw: the landed commit running. Keep the subject so it wakes to validate in production.
+  exit [shape=Msquare, label="Live", keep_subject=true]
   unverified [shape=Msquare, label="Deployed, unverified", keep_subject=true]
   nodeploy [shape=Msquare, label="Landed", keep_subject=true]
 

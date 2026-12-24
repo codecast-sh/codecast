@@ -109,7 +109,7 @@ export function runShip(run: Run, viewer: string | null = null, decision: GateDe
   if (live) return { words: run.current_node_label ?? "Shipping", tone: "working", run: run._id };
   if (run.status === "completed") {
     // A run is live only past a Deploy station of its own; a flow that ends at Land leaves its change on main for a deploy.
-    if (deployedBy(run)) return { words: "Live", tone: "ok", run: run._id };
+    if (deployedBy(run)) return { words: "Live", tone: "ok", run: run._id, ...(sha ? { sha, team: runTeam(run) } : {}) };
     // A finished run with no merge on it (a merge nobody recorded) says it finished, never that it did not land.
     return sha ? { words: "Merged", tone: "ok", run: run._id, sha, team: runTeam(run) } : { words: "Done", tone: "ok", run: run._id };
   }

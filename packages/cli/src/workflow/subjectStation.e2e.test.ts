@@ -758,9 +758,9 @@ describe("runEndMessage", () => {
     expect(runEndMessage(g, { taskId: "ct-1", endLabel: "Deploy failed", failed: true, failReason: "Stopped: The deploy that carried abc failed: web dp-2 (exit 1).", landed: true }))
       .toBe("The Checked run on ct-1 stopped at Deploy failed: The deploy that carried abc failed: web dp-2 (exit 1). The change is on the default branch; nothing after this stage ran.");
   });
-  test("an end whose last words open with its own name says it once", () => {
+  test("an end whose last words open with its own name says it once, and Live wakes the session to validate in production", () => {
     expect(runEndMessage(g, { taskId: "ct-1", endLabel: "Live", failed: false, lastOutput: "Live: e180ae0 on backend dp-1, web dp-2." }))
-      .toBe("The Checked run on ct-1 is over: Live: e180ae0 on backend dp-1, web dp-2. Nothing more is waiting on this session for it.");
+      .toBe("The Checked run on ct-1 is over: Live: e180ae0 on backend dp-1, web dp-2. Monitor and validate the change in production (check the live surface, logs, events, or arm a trigger if validation needs a soak window), then pin done once validated.");
     expect(runEndMessage(g, { taskId: "ct-1", endLabel: "Merged", failed: false, lastOutput: "4a6e413" }))
       .toBe("The Checked run on ct-1 is over: Merged. 4a6e413 Nothing more is waiting on this session for it.");
   });
