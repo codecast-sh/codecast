@@ -4,8 +4,12 @@
  * CDP came up. It lands on the host's Xvfb when that is up, else headless.
  */
 
-import { describe, expect, test } from "bun:test";
-import { linuxDisplayPlan, SCREEN_DISPLAY, xSocketPath } from "./hostScreen.js";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { isCloudBrowserHost, isScreenlessLinux, linuxDisplayPlan, SCREEN_DISPLAY, xSocketPath } from "./hostScreen.js";
+import { BRIDGE_DEFAULT_PORT } from "./bridge/protocol.js";
+import { ensureBridgeConfig, REMOTE_BRIDGE_PORT_BASE, REMOTE_BRIDGE_PORT_SPAN, writeBridgeState } from "./bridge/host.js";
+import { hostOwnsBrowser, realModeHint } from "./bridge/real.js";
+import { isolateCodecastDir, type IsolatedCodecastDir } from "../test-helpers/codecastDir.js";
 
 const xvfbUp = (p: string) => p === "/tmp/.X11-unix/X99";
 const noX = () => false;
@@ -27,5 +31,57 @@ describe("linuxDisplayPlan", () => {
   test("the socket path drops the colon and any screen number", () => {
     expect(xSocketPath(":99")).toBe("/tmp/.X11-unix/X99");
     expect(xSocketPath(":1.0")).toBe("/tmp/.X11-unix/X1");
+  });
+});
+
+describe("isCloudBrowserHost / shared & screenless Linux hosts (ct-111228, ct-112196)", () => {
+  let codecastDir: IsolatedCodecastDir;
+  let prevCloud: string | undefined;
+  let prevBridgePort: string | undefined;
+
+  beforeEach(() => {
+    codecastDir = isolateCodecastDir("cast-hostscreen-");
+    prevCloud = process.env.CODECAST_CLOUD;
+    prevBridgePort = process.env.CAST_BRIDGE_PORT;
+    delete process.env.CODECAST_CLOUD;
+    delete process.env.CAST_BRIDGE_PORT;
+  });
+
+  afterEach(() => {
+    if (prevCloud === undefined) delete process.env.CODECAST_CLOUD;
+    else process.env.CODECAST_CLOUD = prevCloud;
+    if (prevBridgePort === undefined) delete process.env.CAST_BRIDGE_PORT;
+    else process.env.CAST_BRIDGE_PORT = prevBridgePort;
+    codecastDir.restore();
+  });
+
+  test("recognises remote devices, CODECAST_CLOUD=1, shared Linux hosts, and screenless Linux", () => {
+    expect(isScreenlessLinux({}, "linux")).toBe(true);
+    expect(isScreenlessLinux({ DISPLAY: ":0" }, "linux")).toBe(false);
+    expect(isScreenlessLinux({}, "darwin")).toBe(false);
+
+    expect(isCloudBrowserHost({}, { isRemote: true, platform: "darwin", sharedMarker: false })).toBe(true);
+    expect(isCloudBrowserHost({ CODECAST_CLOUD: "1" }, { isRemote: false, platform: "linux", sharedMarker: false })).toBe(true);
+    expect(isCloudBrowserHost({ DISPLAY: ":0" }, { isRemote: false, platform: "linux", sharedMarker: true })).toBe(true);
+    expect(isCloudBrowserHost({}, { isRemote: false, platform: "linux", sharedMarker: false })).toBe(true);
+    expect(isCloudBrowserHost({ DISPLAY: ":0" }, { isRemote: false, platform: "linux", sharedMarker: false })).toBe(false);
+    expect(isCloudBrowserHost({}, { isRemote: false, platform: "darwin", sharedMarker: false })).toBe(false);
+  });
+
+  test("a shared cloud host (CODECAST_CLOUD=1, not is_remote) owns its browser, suppresses realModeHint, and relocates stuck port 41729", () => {
+    process.env.CODECAST_CLOUD = "1";
+    // Simulate a stuck bridge.json written by an earlier CLI on Union AWS 128GB
+    writeBridgeState({ port: BRIDGE_DEFAULT_PORT, token: "t".repeat(64) });
+    expect(hostOwnsBrowser()).toBe(true);
+    expect(realModeHint("s-shared")).toBeNull();
+
+    const cfg = ensureBridgeConfig();
+    expect(cfg.port).not.toBe(BRIDGE_DEFAULT_PORT);
+    expect(cfg.port).toBeGreaterThanOrEqual(REMOTE_BRIDGE_PORT_BASE);
+    expect(cfg.port).toBeLessThan(REMOTE_BRIDGE_PORT_BASE + REMOTE_BRIDGE_PORT_SPAN);
+
+    // Explicit CAST_BRIDGE_PORT override also relocates an unpaired config
+    process.env.CAST_BRIDGE_PORT = "41234";
+    expect(ensureBridgeConfig().port).toBe(41234);
   });
 });

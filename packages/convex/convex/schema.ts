@@ -3297,6 +3297,13 @@ export default defineSchema({
     })),
     // "Accept direct links" off: folderSync never asks this machine for a direct grant.
     direct_links_off: v.optional(v.boolean()),
+    // True while this desktop machine's Chrome bridge host holds a connected real
+    // Chrome extension (not a cloud host's own Chrome). Lets cloud/team boxes
+    // route `cast browser` to an online signed-in Mac without SSH setup.
+    browser_bridge_ready: v.optional(v.boolean()),
+    // Turned off on this machine (`cast browser extension peer off`):
+    // other devices of the same user may not drive this machine's Chrome.
+    peer_browser_off: v.optional(v.boolean()),
     // When this machine asked for folders (folderSync rate limit), inside the window only.
     folder_export_at: v.optional(v.array(v.number())),
   })

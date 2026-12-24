@@ -97,6 +97,7 @@
     "./contracts/moments": "./contracts/moments.ts",
     "./contracts/judges": "./contracts/judges.ts",
     "./contracts/peerTransport": "./contracts/peerTransport.ts",
+    "./contracts/peerBrowser": "./contracts/peerBrowser.ts",
     "./contracts/permissionRules": "./contracts/permissionRules.ts",
     "./contracts/dataSync": "./contracts/dataSync.ts",
     "./contracts/weeklyCard": "./contracts/weeklyCard.ts",

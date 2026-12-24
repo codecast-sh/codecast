@@ -583,6 +583,8 @@ export const daemonHeartbeat = mutation({
         ...(args.update_available !== undefined ? { update_available: args.update_available || undefined } : {}),
         ...selfUpdateBeatPatch(existingDevice, args),
         ...heartbeatTailnetPatch(existingDevice?.tailnet, args.tailnet),
+        ...(args.browser_bridge_ready !== undefined ? { browser_bridge_ready: args.browser_bridge_ready } : {}),
+        ...(args.peer_browser_off !== undefined ? { peer_browser_off: args.peer_browser_off } : {}),
         // Hash-gated: the daemon only attaches this when it changed, but guard
         // against a resend loop (e.g. a failed-ack daemon) rewriting the ~10KB
         // field every beat anyway.

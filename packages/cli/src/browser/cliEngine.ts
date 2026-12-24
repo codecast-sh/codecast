@@ -78,7 +78,7 @@ import { connectToTab, grantPermissions, type PageCtx } from "./pageEval.js";
 import { ownerKey } from "./owner.js";
 import { runBrowserSync, DEFAULT_SYNC_WAIT_S } from "./sync.js";
 import { cloudHostSignInHint } from "../cloud/browserSync.js";
-import { isRemoteDevice } from "../remote/device.js";
+import { isCloudBrowserHost } from "./hostScreen.js";
 import { inlineImageMarker } from "../inlineImage.js";
 import { defaultShotPath, imageSize, shotJson } from "./shotFile.js";
 import { secureTempFile } from "../tempFiles.js";
@@ -1040,7 +1040,7 @@ async function checkChallenge(verb: string, o: Ctx, started: number): Promise<Ch
 export async function carryLogins(
   rawUrl: string,
   deps: { isRemote: () => boolean; readState: () => ReturnType<typeof readState>; provision: typeof provisionLocalLogins } =
-    { isRemote: isRemoteDevice, readState, provision: provisionLocalLogins },
+    { isRemote: isCloudBrowserHost, readState, provision: provisionLocalLogins },
 ): Promise<void> {
   if (deps.isRemote()) return;
   const state = deps.readState();
@@ -1080,7 +1080,7 @@ export async function useVaultSignin(url: string, conversation: () => string | n
 export function landingSignInNote(url: string, o: { real: boolean; owner: string | null; signin: SecretMeta | null }): string | null {
   if (!url) return null;
   if (o.signin) return savedSigninFailedNote(url, o.signin);
-  return isRemoteDevice() ? cloudHostSignInHint(url) : signInLandingNote(url, keepsOwnLogin, { real: o.real, realHint: realModeHint(o.owner) });
+  return isCloudBrowserHost() ? cloudHostSignInHint(url) : signInLandingNote(url, keepsOwnLogin, { real: o.real, realHint: realModeHint(o.owner) });
 }
 
 /** The budget each verb, and each `do` step, gets (deadline.ts). */
@@ -1918,7 +1918,7 @@ frames are superseded before anyone reads them.`,
     .option("--wait <seconds>", "On the cloud host: how long to wait for the laptop; 0 returns at once", String(DEFAULT_SYNC_WAIT_S))
     .action(async (url: string | undefined, o: { all?: boolean; via?: string; wait: string } & TargetChoice) => {
       const c = await ctxFor("sync", o);
-      process.exit(await runBrowserSync(url, o, { ensureBrowser: () => ensureBrowser(c), me: auditOwner, isRemote: isRemoteDevice }));
+      process.exit(await runBrowserSync(url, o, { ensureBrowser: () => ensureBrowser(c), me: auditOwner, isRemote: isCloudBrowserHost }));
     });
 
   targetFlags(br.command("tabs"))

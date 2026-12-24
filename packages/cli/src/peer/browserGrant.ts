@@ -1,0 +1,311 @@
+/**
+ * Desktop side of a direct Tailscale peer browser link (`peer_browser_link`).
+ *
+ * A cloud or shared Linux machine sends ONLY `token_hash = sha256(token)` and
+ * its tailnet address through Convex. This module verifies the requester is on
+ * the same Tailscale user (peer/identity.ts), registers `token_hash` as a
+ * host-scoped client on this machine's Chrome bridge (hostClients.ts), and
+ * opens a Tailscale-bound TCP proxy accepting ONLY `requester.ip` that
+ * forwards HTTP + WebSocket CDP traffic to `127.0.0.1:<bridgePort>`.
+ *
+ * Security invariants:
+ * - Binds strictly to Self's Tailscale IPv4 (`bindIp`, never 0.0.0.0).
+ * - Rejects any socket whose remoteAddress !== requester.ip before reading.
+ * - Validates the HTTP `Host:` header equals `<bindIp>:<proxyPort>` (blocks
+ *   DNS rebinding) and rewrites it to `127.0.0.1:<bridgePort>` for the bridge.
+ * - Forces `Connection: close` on non-Upgrade HTTP requests so every request
+ *   passes the header check; WebSocket upgrades stream bidirectionally.
+ * - Idle TTL (30 min, refreshed on traffic) + instant cleanup on revoke/shutdown.
+ */
+
+import * as net from "node:net";
+import { acceptGrantSocket } from "./grant.js";
+import { firewallBlocksIncoming, grantBindAddress, verifyOwnerPeer } from "./identity.js";
+import { localTailnetAsync, selfTailnet, type TailnetStatus } from "../cloud/tailnet.js";
+import { isCloudBrowserHost } from "../browser/hostScreen.js";
+import { isLocalRealBrowserReady, isPeerBrowserOff, readBridgeState, registerHostClientHash, revokeHostClient } from "../browser/bridge/host.js";
+import { deviceId, deviceLabel } from "../remote/device.js";
+
+export const PEER_BROWSER_PROXY_IDLE_MS = 30 * 60 * 1000;
+const HEADER_LIMIT_BYTES = 16 * 1024;
+const HEADER_TIMEOUT_MS = 10_000;
+
+export interface PeerBrowserProxy {
+  port: number;
+  bindIp: string;
+  allowFrom: string;
+  close(): void;
+}
+
+/**
+ * Rewrite an initial HTTP/1.x request header block so `Host:` targets the local
+ * bridge (`127.0.0.1:<targetPort>`). Refuses any request whose `Host:` does not
+ * match the expected `<bindIp>:<proxyPort>` (DNS rebinding guard).
+ */
+export function rewriteProxyRequestHead(
+  head: string,
+  expectedHost: string,
+  targetPort: number,
+): { ok: true; rewritten: string } | { ok: false; reason: string } {
+  const lines = head.split("\r\n");
+  if (lines.length < 2 || !/^(?:GET|POST|HEAD|OPTIONS)\s+\/\S*\s+HTTP\/1\.[01]$/.test(lines[0]!)) {
+    return { ok: false, reason: "invalid HTTP request line" };
+  }
+  let hostFound = false;
+  let isUpgrade = false;
+  const out: string[] = [lines[0]!];
+  for (let i = 1; i < lines.length; i++) {
+    const line = lines[i]!;
+    const colon = line.indexOf(":");
+    if (colon < 0) return { ok: false, reason: "malformed header" };
+    const name = line.slice(0, colon).trim().toLowerCase();
+    const value = line.slice(colon + 1).trim();
+    if (name === "host") {
+      if (hostFound) return { ok: false, reason: "duplicate Host header" };
+      if (value.toLowerCase() !== expectedHost.toLowerCase()) {
+        return { ok: false, reason: `unexpected Host header '${value}'` };
+      }
+      hostFound = true;
+      out.push(`Host: 127.0.0.1:${targetPort}`);
+      continue;
+    }
+    if (name === "upgrade" && value.toLowerCase() === "websocket") {
+      isUpgrade = true;
+    }
+    if (name === "connection") {
+      // Non-upgrade HTTP requests are closed after one response so every
+      // request passes through this header check.
+      if (value.toLowerCase().includes("upgrade")) out.push(line);
+      continue;
+    }
+    out.push(line);
+  }
+  if (!hostFound) return { ok: false, reason: "missing Host header" };
+  if (!isUpgrade) out.push("Connection: close");
+  return { ok: true, rewritten: out.join("\r\n") };
+}
+
+export async function openPeerBrowserProxy(opts: {
+  bindIp: string;
+  allowFrom: string;
+  targetPort: number;
+  idleTimeoutMs?: number;
+  onClose?: () => void;
+}): Promise<PeerBrowserProxy> {
+  if (!opts.bindIp || opts.bindIp === "0.0.0.0" || opts.bindIp === "::") {
+    throw new Error(`refusing to bind peer browser proxy to "${opts.bindIp}"`);
+  }
+  const sockets = new Set<net.Socket>();
+  let closed = false;
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
+  const idleMs = opts.idleTimeoutMs ?? PEER_BROWSER_PROXY_IDLE_MS;
+
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    clearTimeout(idleTimer);
+    for (const s of sockets) s.destroy();
+    sockets.clear();
+    server.close();
+    opts.onClose?.();
+  };
+
+  const touch = () => {
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(close, idleMs);
+  };
+
+  let proxyPort = 0;
+  const server = net.createServer((client) => {
+    if (closed || !acceptGrantSocket(client, opts.bindIp, opts.allowFrom)) {
+      client.destroy();
+      return;
+    }
+    touch();
+    sockets.add(client);
+    client.on("close", () => sockets.delete(client));
+    client.on("error", () => client.destroy());
+
+    let buf: Buffer = Buffer.alloc(0);
+    let piped = false;
+    const headTimer = setTimeout(() => { if (!piped) client.destroy(); }, HEADER_TIMEOUT_MS);
+
+    const onData = (chunk: Buffer) => {
+      if (piped) return;
+      buf = buf.length ? Buffer.concat([buf, chunk]) : chunk;
+      const sep = buf.indexOf("\r\n\r\n");
+      if (sep < 0) {
+        if (buf.length > HEADER_LIMIT_BYTES) {
+          clearTimeout(headTimer);
+          client.end("HTTP/1.1 431 Request Header Fields Too Large\r\nConnection: close\r\n\r\n");
+        }
+        return;
+      }
+      clearTimeout(headTimer);
+      piped = true;
+      client.off("data", onData);
+      const head = buf.subarray(0, sep).toString("latin1");
+      const rest = buf.subarray(sep + 4);
+      const rewritten = rewriteProxyRequestHead(head, `${opts.bindIp}:${proxyPort}`, opts.targetPort);
+      if (!rewritten.ok) {
+        client.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+        return;
+      }
+      const upstream = net.createConnection({ host: "127.0.0.1", port: opts.targetPort });
+      sockets.add(upstream);
+      upstream.on("close", () => { sockets.delete(upstream); client.destroy(); });
+      upstream.on("error", () => client.destroy());
+      client.on("close", () => upstream.destroy());
+      client.on("data", () => touch());
+      upstream.on("data", () => touch());
+      upstream.write(Buffer.from(`${rewritten.rewritten}\r\n\r\n`, "latin1"));
+      if (rest.length) upstream.write(rest);
+      client.pipe(upstream);
+      upstream.pipe(client);
+    };
+    client.on("data", onData);
+  });
+
+  return new Promise((resolve, reject) => {
+    server.once("error", (err) => { close(); reject(err); });
+    server.listen(0, opts.bindIp, () => {
+      const addr = server.address();
+      proxyPort = typeof addr === "object" && addr ? addr.port : 0;
+      if (!proxyPort) { close(); reject(new Error("peer browser proxy failed to bind a port")); return; }
+      touch();
+      resolve({ port: proxyPort, bindIp: opts.bindIp, allowFrom: opts.allowFrom, close });
+    });
+  });
+}
+
+// Live proxies owned by this daemon, keyed by requester device id.
+const activeProxies = new Map<string, { proxy: PeerBrowserProxy; hostId: string; hash: string }>();
+
+/** Close every active peer browser proxy and revoke its ephemeral host client token (daemon shutdown or revoke). */
+export function closeAllPeerBrowserProxies(): void {
+  for (const [id, entry] of [...activeProxies]) {
+    activeProxies.delete(id);
+    entry.proxy.close();
+    revokeHostClient(entry.hostId, entry.hash);
+  }
+}
+
+export interface PeerBrowserLinkArgs {
+  requesterDeviceId: string;
+  tokenHash: string;
+  tailnet: { ip: string; name: string };
+  conversationId?: string;
+}
+
+export function parsePeerBrowserLinkArgs(json: string | undefined): PeerBrowserLinkArgs {
+  let parsed: any;
+  try { parsed = json ? JSON.parse(json) : {}; } catch { throw new Error("args are not JSON"); }
+  const requesterDeviceId = parsed.requester_device_id;
+  if (typeof requesterDeviceId !== "string" || !/^[A-Za-z0-9_-]{4,64}$/.test(requesterDeviceId)) {
+    throw new Error("missing or invalid requester_device_id");
+  }
+  const tokenHash = parsed.token_hash;
+  if (typeof tokenHash !== "string" || !/^[0-9a-f]{64}$/.test(tokenHash)) {
+    throw new Error("token_hash must be 64 hex characters");
+  }
+  const t = parsed.tailnet;
+  if (!t || typeof t.ip !== "string" || typeof t.name !== "string" || !/^\d+\.\d+\.\d+\.\d+$/.test(t.ip) || !t.name) {
+    throw new Error("missing or invalid tailnet");
+  }
+  const conversationId = typeof parsed.conversation_id === "string" && parsed.conversation_id ? parsed.conversation_id : undefined;
+  return { requesterDeviceId, tokenHash, tailnet: { ip: t.ip, name: t.name }, ...(conversationId ? { conversationId } : {}) };
+}
+
+export interface PeerBrowserLinkDeps {
+  isCloudHost?: () => boolean;
+  isPeerOff?: () => boolean;
+  isBridgeReady?: () => boolean;
+  bridgePort?: () => number | null;
+  tailnetStatus?: () => Promise<TailnetStatus | null>;
+  firewallBlocks?: () => Promise<boolean>;
+  bindAddress?: (status: TailnetStatus | null) => { ok: true; ip: string } | { ok: false; reason: string };
+  registerHash?: (hostId: string, label: string, hash: string) => void;
+  revokeHash?: (hostId: string, hash: string) => void;
+  openProxy?: typeof openPeerBrowserProxy;
+  label?: () => string;
+  selfDeviceId?: () => string;
+  log?: (msg: string, level?: "info" | "warn" | "error") => void;
+}
+
+/**
+ * Daemon handler for `peer_browser_link`: verify same Tailscale user, register
+ * the caller's token hash in bridge.json, and open a tailnet-bound proxy to
+ * this machine's local Chrome bridge.
+ */
+export async function handlePeerBrowserLinkCommand(
+  commandArgs: string | undefined,
+  deps: PeerBrowserLinkDeps = {},
+): Promise<{ result?: string; error?: string }> {
+  if ((deps.isCloudHost ?? isCloudBrowserHost)()) {
+    return { error: "peer_browser_link: a cloud host has no human Chrome to share" };
+  }
+  if ((deps.isPeerOff ?? isPeerBrowserOff)()) {
+    return { error: "peer_browser_link: remote peer browser access is turned off on this machine" };
+  }
+  if (!(deps.isBridgeReady ?? isLocalRealBrowserReady)()) {
+    return { error: "peer_browser_link: this machine's Chrome extension is not connected" };
+  }
+  let a: PeerBrowserLinkArgs;
+  try {
+    a = parsePeerBrowserLinkArgs(commandArgs);
+  } catch (err) {
+    return { error: `peer_browser_link: ${(err as Error).message}` };
+  }
+  const bridgePort = (deps.bridgePort ?? (() => readBridgeState()?.port ?? null))();
+  if (!bridgePort) return { error: "peer_browser_link: bridge host port is unavailable" };
+
+  const status = await (deps.tailnetStatus ?? localTailnetAsync)();
+  const verified = verifyOwnerPeer(status, a.tailnet);
+  if (!verified.ok) {
+    return { result: JSON.stringify({ ok: false, direct_unavailable: true, reason: verified.reason }) };
+  }
+  const bind = (deps.bindAddress ?? grantBindAddress)(status);
+  if (!bind.ok) {
+    return { result: JSON.stringify({ ok: false, direct_unavailable: true, reason: bind.reason }) };
+  }
+  if (await (deps.firewallBlocks ?? firewallBlocksIncoming)()) {
+    return { result: JSON.stringify({ ok: false, direct_unavailable: true, reason: "firewall: macOS firewall blocks incoming connections" }) };
+  }
+  const self = selfTailnet(status);
+  if (!self) {
+    return { result: JSON.stringify({ ok: false, direct_unavailable: true, reason: "not_on_tailnet" }) };
+  }
+
+  const hostId = `peer-${a.requesterDeviceId}`;
+  const prev = activeProxies.get(a.requesterDeviceId);
+  if (prev) {
+    activeProxies.delete(a.requesterDeviceId);
+    prev.proxy.close();
+  }
+  (deps.registerHash ?? registerHostClientHash)(hostId, `peer ${a.requesterDeviceId.slice(0, 8)} (${a.tailnet.name})`, a.tokenHash);
+  const proxy = await (deps.openProxy ?? openPeerBrowserProxy)({
+    bindIp: bind.ip,
+    allowFrom: a.tailnet.ip,
+    targetPort: bridgePort,
+    onClose: () => {
+      const cur = activeProxies.get(a.requesterDeviceId);
+      if (cur?.hash === a.tokenHash) {
+        activeProxies.delete(a.requesterDeviceId);
+        (deps.revokeHash ?? revokeHostClient)(hostId, a.tokenHash);
+      }
+    },
+  });
+  activeProxies.set(a.requesterDeviceId, { proxy, hostId, hash: a.tokenHash });
+  deps.log?.(`[PEER-BROWSER] direct proxy for ${a.requesterDeviceId.slice(0, 8)} (${a.tailnet.ip}) on ${bind.ip}:${proxy.port} -> 127.0.0.1:${bridgePort}`);
+  return {
+    result: JSON.stringify({
+      ok: true,
+      ip: bind.ip,
+      name: self.name,
+      port: proxy.port,
+      host_id: hostId,
+      laptop: (deps.label ?? deviceLabel)(),
+      device: (deps.selfDeviceId ?? deviceId)(),
+    }),
+  };
+}

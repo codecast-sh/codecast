@@ -107,6 +107,10 @@ export const daemonHeartbeatArgs = {
   team_host: v.optional(v.object({ key: v.string(), linux_user: v.string() })),
   // This machine's place on a running tailnet; null when it is on none.
   tailnet: v.optional(v.union(v.null(), tailnetValidator)),
+  // True when this desktop's local Chrome extension bridge is live and paired.
+  browser_bridge_ready: v.optional(v.boolean()),
+  // True when the user turned off peer browser driving on this desktop.
+  peer_browser_off: v.optional(v.boolean()),
 };
 
 /**

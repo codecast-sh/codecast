@@ -23,7 +23,8 @@ import { loadSitePolicy } from "./policy.js";
 import { keepsOwnLogin } from "./profile.js";
 import { refuseNavigation, withScheme } from "./siteGuard.js";
 import { DATACENTER_IP_NOTE, explainSyncFailure } from "../cloud/browserSync.js";
-import { deviceId, isRemoteDevice } from "../remote/device.js";
+import { deviceId } from "../remote/device.js";
+import { isCloudBrowserHost } from "./hostScreen.js";
 import { convexClient } from "../remote/cli.js";
 import { fmt, icons } from "../colors.js";
 import { serverErrorLine } from "../serverError.js";
@@ -89,7 +90,7 @@ export async function runBrowserSync(url: string | undefined, o: SyncOptions, de
     if (hint) err(`  ${fmt.muted(hint)}`);
     return 1;
   };
-  const isRemote = deps.isRemote ?? isRemoteDevice;
+  const isRemote = deps.isRemote ?? isCloudBrowserHost;
   const state = deps.readState ?? readState;
 
   if (!isRemote()) {

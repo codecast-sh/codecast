@@ -62,7 +62,7 @@ import { serveBridge, type BridgeSocket } from "./transport.js";
 import { spawnSync } from "../../proc.js";
 import { isPidAlive } from "../../workspace/chrome.js";
 import { browserHome } from "../profile.js";
-import { isRemoteDevice } from "../../remote/device.js";
+import { isCloudBrowserHost } from "../hostScreen.js";
 import { withSession, type CdpEndpoint } from "../cdp.js";
 import {
   BRIDGE_DEFAULT_PORT, BRIDGE_PROTOCOL, LINK_HOST_PORT_BASE, LINK_HOST_PORT_SPAN, BRIDGE_STORE_URL, bridgeProof, CLOSE_BAD_TOKEN, CLOSE_EXTENSION_STANDBY, CLOSE_HANDSHAKE_TIMEOUT, CLOSE_SESSIONS_DROPPED, isNonce, isWebAuthnMethod, randomNonce, secretMatches, tabIdOfTarget,
@@ -88,6 +88,8 @@ import {
 // ---------------------------------------------------------------------------
 
 export interface BridgeState {
+  /** Loopback by default; a Tailscale peer link sets the peer's tailnet IPv4. */
+  host?: string;
   port: number;
   token: string;
   hostPid?: number;
@@ -100,6 +102,8 @@ export interface BridgeState {
   /** The paired extension lives in this cloud host's own Chrome, which cast
    *  launched and paired itself (hostExtension.ts), not in a human's Chrome. */
   hostChrome?: boolean;
+  /** When true, other devices of this user may not drive this machine's Chrome via peer browser commands. */
+  peerBrowserOff?: boolean;
   /** The Chrome profile directory ("Default", "Profile 2") the extension was
    *  last paired in. Pages for the extension and Chrome launches name it
    *  (chromeProfiles.ts), so they never land in a profile without it. */
@@ -172,20 +176,47 @@ export function updateBridgeHostState(
  * user gets their own, from their uid. A host's extension is paired with its
  * port explicitly (hostExtension.ts), so it needs no default to find it.
  */
-export function defaultPort(env: NodeJS.ProcessEnv = process.env, remote = isRemoteDevice(), uid = process.getuid?.() ?? 0): number {
+export function defaultPort(env: NodeJS.ProcessEnv = process.env, remote = isCloudBrowserHost(env), uid = process.getuid?.() ?? 0): number {
   const fromEnv = parseInt(env.CAST_BRIDGE_PORT ?? "", 10);
   if (Number.isFinite(fromEnv) && fromEnv > 0) return fromEnv;
   return remote ? REMOTE_BRIDGE_PORT_BASE + (uid % REMOTE_BRIDGE_PORT_SPAN) : BRIDGE_DEFAULT_PORT;
 }
 
-/** Per-user bridge ports on a remote device: below the shared default and the laptop links' range (laptopLink.ts LINK_HOST_PORT_BASE). */
+/** Per-user bridge ports on a remote/shared host: below the shared default and the laptop links' range (laptopLink.ts LINK_HOST_PORT_BASE). */
 export const REMOTE_BRIDGE_PORT_BASE = 40_000;
 export const REMOTE_BRIDGE_PORT_SPAN = 1_700;
 
-/** Create the token+port config on first use; never regenerates an existing token. */
+/**
+ * Create the token+port config on first use; never regenerates an existing token.
+ *
+ * Healing for shared/screenless Linux boxes (ct-112196): an earlier CLI that
+ * only recognized `isRemoteDevice()` wrote the shared default port (41729) into
+ * each user's bridge.json, causing every teammate on a shared host to collide
+ * with whoever bound 41729 first. When the config is unpaired (or hostChrome)
+ * and sits on 41729 on a cloud/shared host, migrate it to this user's own
+ * defaultPort() — and honor an explicit CAST_BRIDGE_PORT override too.
+ */
 export function ensureBridgeConfig(): BridgeState {
   const existing = readBridgeState();
-  if (existing?.token) return existing;
+  if (existing?.token) {
+    const envPort = parseInt(process.env.CAST_BRIDGE_PORT ?? "", 10);
+    const hasEnvPort = Number.isFinite(envPort) && envPort > 0;
+    const canRelocate = !existing.extensionSeenAt || !!existing.hostChrome;
+    if (canRelocate && hasEnvPort && existing.port !== envPort) {
+      const moved = { ...existing, port: envPort, hostPid: undefined, extensionConnected: undefined };
+      writeBridgeState(moved);
+      return moved;
+    }
+    if (canRelocate && isCloudBrowserHost() && existing.port === BRIDGE_DEFAULT_PORT) {
+      const target = defaultPort();
+      if (target !== existing.port) {
+        const moved = { ...existing, port: target, hostPid: undefined, extensionConnected: undefined };
+        writeBridgeState(moved);
+        return moved;
+      }
+    }
+    return existing;
+  }
   const state: BridgeState = {
     port: existing?.port ?? defaultPort(),
     token: crypto.randomBytes(32).toString("hex"),
@@ -215,6 +246,39 @@ export function mintHostClientToken(hostId: string, label: string, holder = proc
   const { token, record } = newHostClient(label, Date.now(), holder);
   writeBridgeState({ ...state, hostClients: { ...(state.hostClients ?? {}), [hostId]: record } });
   return { token };
+}
+
+/**
+ * Register a caller-supplied sha256 token hash for a peer device (peer_browser_link).
+ * Unlike mintHostClientToken, the raw token never crosses Convex or touches this disk.
+ */
+export function registerHostClientHash(hostId: string, label: string, hash: string, holder = process.pid): void {
+  const state = ensureBridgeConfig();
+  writeBridgeState({
+    ...state,
+    hostClients: {
+      ...(state.hostClients ?? {}),
+      [hostId]: { hash, label, mintedAt: Date.now(), holder },
+    },
+  });
+}
+
+/** True when this machine is a desktop with a live, paired real Chrome extension right now (for daemon heartbeat). */
+export function isLocalRealBrowserReady(): boolean {
+  if (isCloudBrowserHost()) return false;
+  const st = readBridgeState();
+  return !!st?.token && !st.hostChrome && !!st.hostPid && isPidAlive(st.hostPid) && st.extensionConnected === true;
+}
+
+/** True when the user turned off peer browser driving on this machine. */
+export function isPeerBrowserOff(): boolean {
+  return readBridgeState()?.peerBrowserOff === true;
+}
+
+/** Toggle peer browser driving on this desktop and persist in bridge.json. */
+export function setPeerBrowserOff(off: boolean): void {
+  const state = ensureBridgeConfig();
+  writeBridgeState({ ...state, peerBrowserOff: off });
 }
 
 /** Forget one host's token (only if it is still `hash`, when given); the running bridge host drops its sockets within seconds. */
@@ -255,7 +319,7 @@ export function requestBrowserProfile(id: string | null | undefined): void {
 
 /** The CDP HTTP face of the bridge, for listTargets/CdpConnection.fromPort. */
 export function bridgeEndpoint(state: ProvenBridge, session?: string | null): Exclude<CdpEndpoint, number> {
-  return { port: state.port, token: state.token, ...(session ? { session } : {}), ...(requestedProfile ? { profile: requestedProfile } : {}) };
+  return { ...(state.host ? { host: state.host } : {}), port: state.port, token: state.token, ...(session ? { session } : {}), ...(requestedProfile ? { profile: requestedProfile } : {}) };
 }
 
 /**
@@ -266,12 +330,12 @@ export function bridgeEndpoint(state: ProvenBridge, session?: string | null): Ex
  * how a session finds its tab again after the host was restarted.
  */
 export async function grantTab(
-  state: { port: number; token: string },
+  state: { host?: string; port: number; token: string },
   session: string,
   targetId: string,
   opts: { own?: boolean } = {},
 ): Promise<boolean> {
-  const url = new URL(`http://127.0.0.1:${state.port}/grant`);
+  const url = new URL(`http://${state.host || "127.0.0.1"}:${state.port}/grant`);
   url.searchParams.set("token", state.token);
   url.searchParams.set("session", session);
   url.searchParams.set("target", targetId);
@@ -323,7 +387,7 @@ export class TabTakenBackError extends Error {
 
 /** The browser-level CDP socket, for any client that takes a URL (agent-browser's cdp option). */
 export function bridgeWsUrl(state: ProvenBridge): string {
-  return `ws://127.0.0.1:${state.port}/devtools/browser/${state.token}`;
+  return `ws://${state.host || "127.0.0.1"}:${state.port}/devtools/browser/${state.token}`;
 }
 
 /**
@@ -627,7 +691,7 @@ export interface BridgeProfileStatus {
 
 /** Ask a running host whether the extension is connected. */
 export async function bridgeStatus(state: ProvenBridge): Promise<BridgeHostStatus> {
-  const res = await fetchBridge(`http://127.0.0.1:${state.port}/status?token=${encodeURIComponent(state.token)}`, {
+  const res = await fetchBridge(`http://${state.host || "127.0.0.1"}:${state.port}/status?token=${encodeURIComponent(state.token)}`, {
     signal: AbortSignal.timeout(3000),
   });
   if (!res.ok) throw new Error(`bridge host answered ${res.status} — token mismatch? re-run \`cast browser extension setup\``);

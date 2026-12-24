@@ -68,7 +68,7 @@ import {
 } from "./bridge/real.js";
 import { DEADLINE_ENV, DEFAULT_DEADLINE_S } from "./deadline.js";
 import { runBrowserSync, parseWaitSeconds, DEFAULT_SYNC_WAIT_S } from "./sync.js";
-import { isRemoteDevice } from "../remote/device.js";
+import { isCloudBrowserHost } from "./hostScreen.js";
 import { buildHostsCommand } from "../hosts/cli.js";
 import { uploadOne } from "../imageCommand.js";
 import { inlineImageMarker } from "../inlineImage.js";
@@ -270,7 +270,7 @@ export function registerBrowserCommand(program: Command, deps: PublishDeps): voi
     const on = _br.opts().on as string | undefined;
     // The engine arms its timer in the next hook. Leave the ordinary setup
     // budget intact in addition to the wait for the laptop's answer.
-    if (action.name() === "sync" && action.parent === _br && isRemoteDevice() &&
+    if (action.name() === "sync" && action.parent === _br && isCloudBrowserHost() &&
         _br.opts().deadline === undefined && !process.env[DEADLINE_ENV]) {
       const wait = parseWaitSeconds(action.opts().wait);
       if (wait !== null) _br.setOptionValue("deadline", String(DEFAULT_DEADLINE_S + wait));
@@ -278,16 +278,66 @@ export function registerBrowserCommand(program: Command, deps: PublishDeps): voi
     if (on !== undefined && (action.opts().pane || action.args.includes("--pane") || action.opts().real || action.args.includes("--real"))) {
       return die("Choose one browser destination. Use --on without --pane or --real.");
     }
-    try {
-      const choice = await selectHostBrowser(undefined, on);
-      setBrowserDestination(on === undefined ? undefined : choice?.mode === "laptop" ? `link-${choice.bridge.port}` : "host");
-      if (choice?.mode === "laptop" && action.parent === _br && action.name() === "sync") return die("Laptop Chrome uses its own logins. Use cast browser --on host sync <site> to copy one to this box.");
-    } catch (err) {
-      return die((err as Error).message);
-    }
     // The verb directly under `browser` (`extension` for `extension status`).
     let verb = action;
     while (verb.parent && verb.parent !== _br) verb = verb.parent;
+
+    let choice: Awaited<ReturnType<typeof selectHostBrowser>> = null;
+    let selectErr: Error | null = null;
+    try {
+      choice = await selectHostBrowser(undefined, on);
+    } catch (err) {
+      selectErr = err as Error;
+    }
+
+    // On a cloud or shared Linux host where no local SSH/peer link is live yet,
+    // try connecting to the user's online desktop Chrome via peer transport
+    // (direct Tailscale proxy first, then Convex relay exec for shared team
+    // boxes with no SSH / Tailscale). Never runs when `--on host` was asked.
+    if (isCloudBrowserHost() && on !== "host" && choice?.mode !== "laptop" && process.env.CAST_BROWSER_NO_PEER_RELAY !== "1") {
+      const [{ PEER_BROWSER_SAFE_VERBS, validatePeerBrowserArgv }, { peerBrowserEnabled, rawBrowserArgv, tryPeerBrowserExec, tryPeerBrowserLink }] =
+        await Promise.all([
+          import("@codecast/shared/contracts/peerBrowser"),
+          import("../peer/browserClient.js"),
+        ]);
+      const canRelayVerb = PEER_BROWSER_SAFE_VERBS.has(verb.name());
+      if (canRelayVerb && peerBrowserEnabled()) {
+        const conversationId = process.env.CODECAST_CONVERSATION_ID || undefined;
+        const linkAttempt = await tryPeerBrowserLink({ selector: on, conversationId });
+        if (linkAttempt.mode === "direct") {
+          try {
+            choice = await selectHostBrowser(undefined, on);
+            selectErr = null;
+          } catch (err) {
+            selectErr = err as Error;
+          }
+        }
+        if (choice?.mode !== "laptop" && linkAttempt.mode === "relay") {
+          const argv = rawBrowserArgv();
+          if (validatePeerBrowserArgv(argv).ok) {
+            const execAttempt = await tryPeerBrowserExec({
+              argv,
+              selector: on,
+              conversationId,
+              sessionKey: me() ?? undefined,
+            });
+            if (execAttempt.mode === "executed") {
+              console.error(fmt.muted(`browser: using ${execAttempt.laptop}'s Chrome (via peer relay)`));
+              if (execAttempt.stdout) process.stdout.write(execAttempt.stdout);
+              if (execAttempt.stderr) process.stderr.write(execAttempt.stderr);
+              process.exit(execAttempt.code);
+            }
+            if (on !== undefined) return die(execAttempt.reason);
+          }
+        } else if (choice?.mode !== "laptop" && on !== undefined) {
+          return die(linkAttempt.mode === "none" ? linkAttempt.reason : selectErr?.message ?? "no linked laptop available");
+        }
+      }
+    }
+
+    if (selectErr) return die(selectErr.message);
+    setBrowserDestination(on === undefined ? undefined : choice?.mode === "laptop" ? `link-${choice.bridge.port}` : "host");
+    if (choice?.mode === "laptop" && action.parent === _br && action.name() === "sync") return die("Laptop Chrome uses its own logins. Use cast browser --on host sync <site> to copy one to this box.");
     await prepareHostChrome(verb.name());
     // `--browser <id>`: the Chrome profile this session's new tabs open in (bridge/host.ts).
     const browser = (action.opts() as { browser?: string }).browser;
@@ -404,7 +454,7 @@ export function registerBrowserCommand(program: Command, deps: PublishDeps): voi
       // The driver's own ensure: a stale instance.json is replaced and the
       // LIVE port is what goes in the request.
       const ensureBrowser = async () => { (await ensureDriver()).close(); };
-      process.exit(await runBrowserSync(url, o, { ensureBrowser, me, isRemote: isRemoteDevice }));
+      process.exit(await runBrowserSync(url, o, { ensureBrowser, me, isRemote: isCloudBrowserHost }));
     });
 
   targetFlags(br.command("stop"))

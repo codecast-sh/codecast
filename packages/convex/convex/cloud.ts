@@ -30,6 +30,8 @@ import { resolveConversationRefRanked } from "./conversationSessionLookup";
 import { cloudHostReportValidator, cloudPlacementProgressValidator, hostReadinessValidator, localMirrorFields } from "./lib/cloudHostValidators";
 import { cloudSeedArg, cloudWorkspaceValidator, findSharedCheckoutOccupant } from "./cloudPlacement";
 import { githubAccessAdvice, githubAccessGap, githubTokenFor } from "@codecast/shared/contracts/githubScopes";
+import { pickPeerBrowserDevice, validatePeerBrowserArgv } from "@codecast/shared/contracts/peerBrowser";
+import { normalizePeerTailnet } from "@codecast/shared/contracts/peerTransport";
 
 // The park/prepare logic moved to cloudPlacement.ts (a leaf every creator can
 // import); re-exported here for older importers.
@@ -525,10 +527,152 @@ export const requestBrowserSync = mutation({
   },
 });
 
+const PEER_BROWSER_EXEC_PENDING_CAP = 8;
+const PEER_BROWSER_WINDOW_MS = 5 * 60 * 1000;
+
 /**
- * The outcome of one browser-sync request, for the host CLI's poll. The
- * host authenticates with its api token (users.getCommandResult is session
- * only), and the query exposes only this feature's rows.
+ * Ask one of the caller's online desktops (with a live Chrome extension) to
+ * open a Tailscale-bound direct proxy to its bridge host. The raw token never
+ * touches Convex — only its sha256 `token_hash`.
+ */
+export const requestPeerBrowserLink = mutation({
+  args: {
+    api_token: v.optional(v.string()),
+    device_id: v.string(),
+    token_hash: v.string(),
+    tailnet: v.object({ ip: v.string(), name: v.string() }),
+    selector: v.optional(v.string()),
+    conversation_id: v.optional(v.id("conversations")),
+  },
+  handler: async (ctx, args) => {
+    const userId = await getAuthenticatedUserId(ctx, args.api_token);
+    if (!userId) throw new Error("Authentication required");
+    if (!/^[0-9a-f]{64}$/.test(args.token_hash)) throw new Error("token_hash must be 64 hex characters");
+    const tailnet = normalizePeerTailnet(args.tailnet);
+    if (!tailnet) throw new Error("tailnet must be an IPv4 address and a node name");
+    const requester = await ctx.db
+      .query("devices")
+      .withIndex("by_user_device", (q: any) => q.eq("user_id", userId).eq("device_id", args.device_id))
+      .first();
+    if (!requester) throw new Error(`device ${args.device_id.slice(0, 8)} is not one of your devices`);
+    let conversationId = args.conversation_id;
+    if (conversationId) {
+      const conv = await ctx.db.get(conversationId);
+      if (!conv || conv.user_id.toString() !== userId.toString()) throw new Error("not your conversation");
+      if (conv.owner_device_id !== args.device_id) conversationId = undefined;
+    }
+    const now = Date.now();
+    const devices = await ctx.db
+      .query("devices")
+      .withIndex("by_user_id", (q: any) => q.eq("user_id", userId))
+      .collect();
+    const picked = pickPeerBrowserDevice(devices as any, now, {
+      onlineWindowMs: DEVICE_ONLINE_MS,
+      excludeDeviceId: args.device_id,
+      selector: args.selector,
+      requesterTailnet: requester.tailnet ?? undefined,
+      requireDirect: true,
+    });
+    if (!picked.ok) return { ok: false as const, reason: picked.reason, ...(picked.offlineMatch ? { offline_match: picked.offlineMatch } : {}) };
+    if (!picked.sameTailnet) {
+      return {
+        ok: false as const,
+        reason: `${picked.device.label} is not on the same Tailscale user as this machine`,
+        relay_available: true as const,
+        device_id: picked.device.device_id,
+        label: picked.device.label,
+      };
+    }
+    const commandId = await ctx.db.insert("daemon_commands", {
+      user_id: userId,
+      command: "peer_browser_link" as const,
+      args: JSON.stringify({
+        requester_device_id: args.device_id,
+        token_hash: args.token_hash,
+        tailnet,
+        ...(conversationId ? { conversation_id: conversationId } : {}),
+      }),
+      created_at: now,
+      target_device_id: picked.device.device_id,
+    });
+    return { ok: true as const, command_id: commandId, device_id: picked.device.device_id, label: picked.device.label };
+  },
+});
+
+/**
+ * Ask one of the caller's online desktops (with a live Chrome extension) to
+ * run a strictly validated page-driving `cast browser` verb in its real Chrome
+ * when neither an SSH laptop link nor a direct Tailscale link connects them
+ * (e.g. a shared team Linux box reaching the member's Mac mini).
+ */
+export const requestPeerBrowserExec = mutation({
+  args: {
+    api_token: v.optional(v.string()),
+    device_id: v.string(),
+    argv: v.array(v.string()),
+    selector: v.optional(v.string()),
+    conversation_id: v.optional(v.id("conversations")),
+    session_key: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    const userId = await getAuthenticatedUserId(ctx, args.api_token);
+    if (!userId) throw new Error("Authentication required");
+    const valid = validatePeerBrowserArgv(args.argv);
+    if (!valid.ok) throw new Error(valid.reason);
+    const requester = await ctx.db
+      .query("devices")
+      .withIndex("by_user_device", (q: any) => q.eq("user_id", userId).eq("device_id", args.device_id))
+      .first();
+    if (!requester) throw new Error(`device ${args.device_id.slice(0, 8)} is not one of your devices`);
+    let conversationId = args.conversation_id;
+    if (conversationId) {
+      const conv = await ctx.db.get(conversationId);
+      if (!conv || conv.user_id.toString() !== userId.toString()) throw new Error("not your conversation");
+      if (conv.owner_device_id !== args.device_id) conversationId = undefined;
+    }
+    const now = Date.now();
+    const unanswered = await ctx.db
+      .query("daemon_commands")
+      .withIndex("by_user_pending", (q: any) => q.eq("user_id", userId).eq("executed_at", undefined))
+      .filter((q: any) => q.and(q.eq(q.field("command"), "peer_browser_exec"), q.gt(q.field("created_at"), now - PEER_BROWSER_WINDOW_MS)))
+      .take(PEER_BROWSER_EXEC_PENDING_CAP);
+    if (unanswered.length >= PEER_BROWSER_EXEC_PENDING_CAP) {
+      throw new Error(`${PEER_BROWSER_EXEC_PENDING_CAP} peer browser commands are already in flight — wait for them to finish and retry`);
+    }
+    const devices = await ctx.db
+      .query("devices")
+      .withIndex("by_user_id", (q: any) => q.eq("user_id", userId))
+      .collect();
+    const picked = pickPeerBrowserDevice(devices as any, now, {
+      onlineWindowMs: DEVICE_ONLINE_MS,
+      excludeDeviceId: args.device_id,
+      selector: args.selector,
+      requesterTailnet: requester.tailnet ?? undefined,
+    });
+    if (!picked.ok) return { ok: false as const, reason: picked.reason, ...(picked.offlineMatch ? { offline_match: picked.offlineMatch } : {}) };
+    const sessionKey = typeof args.session_key === "string" && /^[A-Za-z0-9:_-]{1,128}$/.test(args.session_key) ? args.session_key : undefined;
+    const commandId = await ctx.db.insert("daemon_commands", {
+      user_id: userId,
+      command: "peer_browser_exec" as const,
+      args: JSON.stringify({
+        requester_device_id: args.device_id,
+        argv: args.argv,
+        ...(conversationId ? { conversation_id: conversationId } : {}),
+        ...(sessionKey ? { session_key: sessionKey } : {}),
+      }),
+      created_at: now,
+      target_device_id: picked.device.device_id,
+    });
+    return { ok: true as const, command_id: commandId, device_id: picked.device.device_id, label: picked.device.label };
+  },
+});
+
+const OUTCOME_COMMANDS = new Set(["cloud_browser_sync", "cloud_live_sync", "peer_browser_link", "peer_browser_exec"]);
+
+/**
+ * The outcome of one browser-sync or peer-browser request, for the host CLI's
+ * poll. The host authenticates with its api token (users.getCommandResult is
+ * session only), and the query exposes only this feature's rows.
  */
 export const commandOutcome = query({
   args: { api_token: v.optional(v.string()), command_id: v.id("daemon_commands") },
@@ -536,7 +680,7 @@ export const commandOutcome = query({
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!userId) return null;
     const cmd = await ctx.db.get(args.command_id);
-    if (!cmd || cmd.user_id.toString() !== userId.toString() || (cmd.command !== "cloud_browser_sync" && cmd.command !== "cloud_live_sync")) return null;
+    if (!cmd || cmd.user_id.toString() !== userId.toString() || !OUTCOME_COMMANDS.has(cmd.command)) return null;
     return {
       executed_at: cmd.executed_at ?? null,
       result: cmd.result ?? null,

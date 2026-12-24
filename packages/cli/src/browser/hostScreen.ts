@@ -7,6 +7,8 @@
 
 import * as fs from "node:fs";
 import { HOST_NOVNC_PORT } from "@codecast/shared/contracts";
+import { isRemoteDevice } from "../remote/device.js";
+import { SHARED_HOST_MARKER } from "../remote/sharedHostGuard.js";
 
 /** The Xvfb display everything on the box shares. */
 export const SCREEN_DISPLAY = ":99";
@@ -21,6 +23,60 @@ export const NOVNC_PORT = HOST_NOVNC_PORT;
 /** The X server's unix socket for a display: its existence means the server is up. */
 export function xSocketPath(display: string): string {
   return `/tmp/.X11-unix/X${display.replace(/^:/, "").split(".")[0]}`;
+}
+
+export const SHARED_HOST_MARKER_PIN_KEY = Symbol.for("codecast.sharedHostMarkerTestPin");
+let cachedSharedHostMarker: boolean | null = null;
+
+export function setSharedHostMarkerForTests(marker: boolean | null): void {
+  cachedSharedHostMarker = marker;
+}
+
+/** True when this machine carries `/etc/codecast/shared-host` (shared/team Linux box). */
+export function hasSharedHostMarker(): boolean {
+  if (cachedSharedHostMarker !== null) return cachedSharedHostMarker;
+  const pin = (globalThis as Record<symbol, unknown>)[SHARED_HOST_MARKER_PIN_KEY];
+  if (typeof pin === "boolean") return pin;
+  try {
+    cachedSharedHostMarker = fs.existsSync(SHARED_HOST_MARKER);
+  } catch {
+    cachedSharedHostMarker = false;
+  }
+  return cachedSharedHostMarker;
+}
+
+/**
+ * A Linux box nobody sits at: no X or Wayland display in this environment. A
+ * server sessions are started on directly (never marked remote) is one, and
+ * no person's Chrome can be paired there, so its browser is its own.
+ */
+export function isScreenlessLinux(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): boolean {
+  return platform === "linux" && !env.DISPLAY && !env.WAYLAND_DISPLAY;
+}
+
+/**
+ * True when this machine is a headless/cloud browser host (no human sits at a
+ * desktop Chrome here): a single-owner remote device (`isRemoteDevice()`), a
+ * cloud environment (`CODECAST_CLOUD=1`), a shared/team Linux host
+ * (`/etc/codecast/shared-host`), or a screenless Linux server.
+ *
+ * Kept distinct from `isRemoteDevice()`: shared/team Linux boxes intentionally
+ * run peer daemons (`is_remote: false`) yet still have no human's Chrome, need
+ * per-user bridge ports (avoiding 41729 collisions), and route to linked/peer
+ * Mac Chrome or their own managed Chrome.
+ */
+export function isCloudBrowserHost(
+  env: NodeJS.ProcessEnv = process.env,
+  opts: { isRemote?: boolean; sharedMarker?: boolean; platform?: NodeJS.Platform } = {},
+): boolean {
+  if (opts.isRemote ?? isRemoteDevice()) return true;
+  if (env.CODECAST_CLOUD === "1") return true;
+  const platform = opts.platform ?? process.platform;
+  if (platform === "linux") {
+    if (isScreenlessLinux(env, platform)) return true;
+    if (opts.sharedMarker ?? hasSharedHostMarker()) return true;
+  }
+  return false;
 }
 
 /**
