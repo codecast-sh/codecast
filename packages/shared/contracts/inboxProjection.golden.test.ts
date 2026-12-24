@@ -165,6 +165,10 @@ const GOLDEN_HASH_BY_VERSION: Record<number, string> = {
   // v43 (ct-116717): a session its machine does not serve keeps its dormant or
   // done pin while only machines wait on it (machine-away.json, new). No older fixture moved.
   43: "84a372bf43286f1b",
+  // v44 (ct-117726): a standing session is out of hidden while a person's
+  // message waits in its queue (anchor_person_waiting, new); a machine's
+  // leaves it hidden (anchor_machine_waiting, new). No older row moved.
+  44: "8baa2012dcca6d8c",
 };
 
 type Expected = {

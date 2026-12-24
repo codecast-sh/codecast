@@ -9,8 +9,8 @@
 // Credentials and endpoint come from AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and R2_ENDPOINT. Files go up in parallel
 // as application/octet-stream. --if-absent leaves an object that already exists with the file's size as it is and
 // refuses one with another size (a content-addressed key, such as imsg/<sha256>/imsg, is never overwritten).
-// --zstd uploads each file zstd-compressed (level 9), under a key the caller ends in .zst: a compiled CLI shrinks to
-// about 43%, and the release Mac's uplink, not the CPU, sets how long its staging upload takes.
+// Compress off the event loop so the two staging files can overlap preparation and upload.
+// Level 9 keeps the pair about 9 MB smaller on the signing Mac's uplink (ct-116620).
 
 import { S3Client } from "bun";
 
@@ -41,11 +41,12 @@ async function put(key: string, file: string): Promise<string> {
     if (size !== local.size) throw new Error(`${key} already exists with ${size} bytes, expected ${local.size}; refusing to overwrite it`);
     return `${key} already uploaded, left as is`;
   }
-  const body = zstd ? Bun.zstdCompressSync(await local.bytes(), { level: 9 }) : local;
+  const started = Date.now();
+  const body = zstd ? await Bun.zstdCompress(await local.bytes(), { level: 9 }) : local;
   const t = Date.now();
   await remote.write(body, { type: "application/octet-stream" });
-  const size = zstd ? `${(body as Uint8Array).length} bytes from ${local.size}` : `${local.size} bytes`;
-  return `uploaded ${key} (${size}, ${((Date.now() - t) / 1000).toFixed(1)}s)`;
+  const size = zstd ? `${(body as Uint8Array).length} bytes from ${local.size}, prepared in ${((t - started) / 1000).toFixed(1)}s` : `${local.size} bytes`;
+  return `uploaded ${key} (${size}, transferred in ${((Date.now() - t) / 1000).toFixed(1)}s)`;
 }
 
 const results = await Promise.allSettled(pairs.map((p) => {

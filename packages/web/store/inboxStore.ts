@@ -1687,6 +1687,9 @@ export type SessionDecisionItem = {
   /** A line decision's problem: the worst finding's severity, 1 to 10, when a judge scored one. */
   problem_severity?: number | null;
   asked_user_ids?: string[];
+  /** Shown to its people without its readers' pass, and what they found (convex cardRescue.ts). */
+  unpassed?: import("@codecast/shared/contracts/decisionChecking").Unpassed;
+  checks?: Array<{ angle: string; verdict: string; findings: string }>;
   hops?: DecisionHop[];
   answered_by?: DecisionParty;
   grant_id?: string;
@@ -4676,6 +4679,11 @@ export function placeInboxRows(
       bucket = "working";
       work_state = "working";
     } else if (bucket === "new" && deps.pendingSendIds.has(s._id)) {
+      bucket = "working";
+      work_state = "working";
+    } else if (bucket === "hidden" && deps.pendingSendIds.has(s._id)) {
+      // A person just sent into a standing role's thread: it leaves hidden for
+      // working until the server's person_waiting_since echo lands.
       bucket = "working";
       work_state = "working";
     }
@@ -7985,7 +7993,7 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   updateNotificationSettings: (patch: { notifications_enabled?: boolean; notification_preferences?: Record<string, any>; muted_members?: string[]; muted_projects?: string[]; muted_folders?: string[]; machine_wide_presence?: boolean; sessions_read_dms?: boolean }) => void;
   /** "Only my top priorities" (convex priorityFocus.set): one workspace's line, a top N or null for All. */
   setPriorityFocus: (workspace: string, top: number | null) => void;
-  setAgentPermissionModes: (modes: { claude?: string; codex?: string; gemini?: string; muse?: string }) => void;
+  setAgentPermissionModes: (modes: { claude?: string; codex?: string; gemini?: string; muse?: string; antigravity?: string }) => void;
   setClaudeBackend: (backend: "sdk" | "tmux") => void;
   setAgentDefaultParams: (agent: string, params: Record<string, string>) => void;
   setPinnedAgents: (agents: string[]) => void;

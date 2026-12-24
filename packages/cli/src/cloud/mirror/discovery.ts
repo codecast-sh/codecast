@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { CODEX_HOOK_APPROVAL_REL, isCodecastHookCommand, isCodecastOwnedHomePath } from "../../codecastOwned.js";
+import { ANTIGRAVITY_CLI_MIRROR_EXCLUDES } from "../../antigravityPaths.js";
 import type { Config } from "../../config/types.js";
 import type { TouchLedger } from "./ledger.js";
 import { INSTALLABLE_CLIENTS } from "../../remote/agentAuth.js";
@@ -174,7 +175,7 @@ export const CONTEXT_DENYLIST: readonly string[] = [
   ".gemini/oauth_creds.json", ".gemini/google_accounts.json", ".gemini/tmp", ".gemini/history",
   ".gemini/antigravity/brain", ".gemini/antigravity/code_tracker", ".gemini/antigravity/conversations", ".gemini/antigravity/implicit",
   ".gemini/antigravity/installation_id", ".gemini/antigravity/user_settings.pb", ".gemini/antigravity/browserAllowlist.txt",
-  ...CREDENTIAL_STORE_PATHS,
+  ...ANTIGRAVITY_CLI_MIRROR_EXCLUDES, ...CREDENTIAL_STORE_PATHS,
   ".fig", ".vimrc", ".vim", ".config/nvim", ".config/fish/fish_variables", ...HOST_OWNED_LOCAL_BIN,
   "Dropbox", "OneDrive", "Google Drive", "GoogleDrive", ".dropbox", ".dropbox-dist",
   "Library", "Applications", ".Trash", ".mozilla", ".config/google-chrome", ".config/chromium",

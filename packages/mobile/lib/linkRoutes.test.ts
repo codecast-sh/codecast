@@ -170,8 +170,9 @@ describe('mobileRouteForUrl', () => {
     expect(mobileEntityRoute('call', 'cl-117')).toBe('/recording/cl-117');
     expect(mobileEntityRoute('call', 'cl-117@2:30')?.startsWith('/recording/cl-117?t=150')).toBe(true);
     expect(mobileEntityRoute('call', 'cl-117:5-9')).toBe('/recording/cl-117?turns=5-9');
-    // A pasted call page link keeps its moment.
+    // A pasted call page link keeps its moment or recap section.
     expect(mobileRouteForUrl('https://codecast.sh/calls/cl-117?t=150')?.startsWith('/recording/cl-117?t=150')).toBe(true);
+    expect(mobileRouteForUrl('https://codecast.sh/calls/cl-117?part=topic-2')).toBe('/recording/cl-117?part=topic-2');
   });
 
   test('a trigger opens its own screen, by short id or Convex id', () => {
@@ -380,6 +381,8 @@ describe('mobileNotificationRoute', () => {
     // Production still paused (deployRollback's reminder): the targets screen, which shows the pause and its Lift,
     // never the rollback deploy its entity names.
     expect(mobileNotificationRoute({ link: '/deploys', entity_type: 'deploy', entity_id: 'dp-2400' })).toBe('/deploys');
+    // A target behind main (deployBehind): the targets screen, never the deploy it still runs.
+    expect(mobileNotificationRoute({ link: '/deploys?target=box&repo=acme%2Fapp', entity_type: 'deploy', entity_id: 'dp-2401' })).toBe('/deploys');
     expect(mobileNotificationRoute({ entity_type: 'weekly_card', entity_id: '2026-W47' })).toBe('/week?w=2026-W47');
     expect(mobileNotificationRoute({ entity_type: 'passkey', entity_id: 'pk' })).toBe('/passkeys');
     expect(mobileNotificationRoute({ entity_type: 'team', entity_id: 't' })).toBe('/settings/team');

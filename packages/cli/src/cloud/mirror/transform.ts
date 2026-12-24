@@ -219,7 +219,7 @@ export function kindForPath(rel: string): MirrorKind {
   if (/^(?:claude(?:\.local)?|gemini|grok|opencode)\.md$/.test(base)) return "claude-md";
   if (/(?:^|\/)\.claude\/settings(?:\.local)?\.jsonc?$/.test(lower)) return "claude-settings";
   if (/(?:^|\/)\.codex\/config\.toml$/.test(lower)) return "codex-toml";
-  if (/(?:^|\/)\.(?:codex|cursor)\/hooks\.json$/.test(lower)) return "codex-hooks";
+  if (/(?:^|\/)\.(?:codex|cursor)\/hooks\.json$/.test(lower) || /(?:^|\/)\.gemini\/config\/hooks\.json$/.test(lower)) return "codex-hooks";
   if (/(?:^|\/)\.gemini\/settings\.json$/.test(lower)) return "gemini-settings";
   if (/opencode\.jsonc?$/.test(base)) return "opencode-json";
   if (/^(?:\.mcp|mcp)\.json$/.test(base) || /^\.(?:claude|codex|gemini|grok|opencode)\/(?:settings|user-settings|config|keybindings)\.jsonc?$/.test(lower) || /^\.pi\/agent\/(?:settings|models|keybindings)\.json$/.test(lower) || /^\.grok\/hooks\/[^/]+\.json$/.test(lower) || /^\.claude\/plugins\/(?:installed_plugins|known_marketplaces)\.json$/.test(lower)) return "json-remap";
@@ -608,11 +608,23 @@ export function transformJsonRemap(value: unknown, ctx: TransformContext): JsonT
 export const transformGeminiSettings = transformJsonRemap;
 export const transformOpencodeJson = transformJsonRemap;
 
-/** Codex hooks.json: codecast entries gone, commands remapped. */
+/** True for a top-level Antigravity hooks.json named hook table (`{ [event]: HookGroup[] }`). */
+export function isAntigravityHookSpec(value: unknown): value is Record<string, unknown> {
+  return isObject(value) && Object.entries(value).some(([k, v]) => k !== "enabled" && Array.isArray(v));
+}
+
+/** Codex/Cursor/Antigravity hooks.json: codecast entries gone, commands remapped. */
 export function transformHooksJson(value: unknown, ctx: TransformContext): JsonTransform {
   const src = value && typeof value === "object" && !Array.isArray(value) ? { ...(value as Record<string, unknown>) } : {};
   const hooks = dropCodecastHooks(src.hooks, ctx.fromHome);
   if (hooks) src.hooks = remapHooks(hooks, ctx); else delete src.hooks;
+  for (const [name, spec] of Object.entries(src)) {
+    if (name === "hooks" || !isAntigravityHookSpec(spec)) continue;
+    const kept = dropCodecastHooks(spec, ctx.fromHome);
+    if (!kept) { delete src[name]; continue; }
+    const meta = Object.fromEntries(Object.entries(spec).filter(([, v]) => !Array.isArray(v)));
+    src[name] = { ...meta, ...remapHooks(kept, ctx) };
+  }
   return transformJsonRemap(src, ctx);
 }
 

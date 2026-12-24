@@ -11,11 +11,14 @@ import { execFileAsync } from "../proc.js";
 import { repositoryKeyOfRemote } from "@codecast/shared/contracts";
 import type { DefaultBranchFlowsReport, RepoFlow, RepoFlowsReport } from "@codecast/shared/contracts/repoFlows";
 import { flowGraphAttr, flowRunAttr } from "@codecast/shared/contracts/flowPool";
-import { joinsPool, repoFlowsDir, titleOf } from "./flowPool.js";
-import { parseWorkflowSource, type ReadFile } from "./parser.js";
+import { joinsPool, titleOf } from "./flowPool.js";
+import { parseWorkflowSource, removedSteps, type ReadFile } from "./parser.js";
 import { decideStart, defaultRefAsync, safeStartFacts, safeStartFactsAsync } from "./startFacts.js";
 import { BUILTIN_WORKFLOW_TEMPLATES } from "./templates.js";
-import { flowSnapshot } from "./shippedFlows.js";
+import { codecastDir } from "../codecastDir.js";
+import { defaultFlowsCache } from "./teamFlowIndex.js";
+import { Parser, tokenize } from "./rawGraph.js";
+import { flowSnapshot, snapshotEdge } from "./shippedFlows.js";
 
 /** How often an unchanged checkout reports anyway (convex repoFlows.ts prunes one silent for two weeks). */
 export const RESEND_MS = 24 * 60 * 60 * 1000;
@@ -26,25 +29,95 @@ export const RESEND_MS = 24 * 60 * 60 * 1000;
 export function repoFlowsReport(root: string, remote: string | null, facts = safeStartFacts(root)): RepoFlowsReport | null {
   const repository = repositoryKeyOfRemote(remote);
   if (!repository) return null;
-  const dir = repoFlowsDir(root);
-  const files = (dir ? fs.readdirSync(dir) : []).map((f) => path.join(dir!, f));
-  const flows = flowsOf(files, facts);
+  const checkout = fs.realpathSync(root);
+  // A home-directory checkout must not expose CLI state. A checkout under the daemon's
+  // run directory still owns its own files, like any other checkout.
+  const config = realDirectory(codecastDir());
+  const state = config && within(checkout, config) ? config : null;
+  // A symlink in place of the cache cannot grant access to its target.
+  const cache = realDirectory(defaultFlowsCache(), false);
+  const folder = path.join(root, ".codecast", "flows");
+  const dir = realDirectory(folder);
+  const files = dir && within(checkout, dir) && !(state && within(state, dir))
+    ? fs.readdirSync(dir).map((f) => path.join(folder, f)) : [];
+  const flows = flowsOf(files, facts, checkoutReader(checkout, state, cache));
   return { root, repository, hash: hashOf({ root, repository, flows }), flows };
+}
+
+function within(root: string, file: string) {
+  const rel = path.relative(root, file);
+  return rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+}
+
+function realDirectory(dir: string, follow = true): string | null {
+  try {
+    return (follow ? fs.statSync(dir) : fs.lstatSync(dir)).isDirectory() ? fs.realpathSync(dir) : null;
+  } catch { return null; }
+}
+
+/** The report can include untracked files. Check every parser read, including bases, segments and includes.
+ * An outside file stands for empty text so an include keeps the station that names it. */
+function checkoutReader(root: string, state: string | null, cache: string | null): ReportReader {
+  return (file) => {
+    try {
+      const real = fs.realpathSync(file);
+      const local = within(root, real) && !(state && within(state, real));
+      if (!local && !(cache && within(cache, real))) return undefined;
+      const named = fs.lstatSync(real);
+      if (!named.isFile()) return null;
+      const fd = fs.openSync(real, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+      try {
+        // A directory on the way to the file could have changed between resolution and open.
+        const opened = fs.fstatSync(fd);
+        if (opened.dev !== named.dev || opened.ino !== named.ino || fs.realpathSync(real) !== real) return null;
+        return fs.readFileSync(fd, "utf8");
+      } finally { fs.closeSync(fd); }
+    } catch { return null; }
+  };
+}
+
+/** A base or segment outside the checkout cannot supply steps. Keep the ones declared here. */
+function localSteps(slug: string, src: string): RepoFlow | null {
+  try {
+    const raw = new Parser(tokenize(src)).parseRaw();
+    const removed = removedSteps(raw);
+    const nodes = [...raw.nodes].filter(([id]) => !removed.has(id)).map(([id, attrs]) => {
+      const { label, type, shape } = Parser.buildNode(id, attrs);
+      return { id, label, type, shape };
+    });
+    const edges = raw.edges.filter((e) => !removed.has(e.from) && !removed.has(e.to)).map(snapshotEdge);
+    return { ...namedOnly(slug, src), name: raw.name, nodes, edges };
+  } catch { return null; }
 }
 
 const hashOf = (x: unknown) => createHash("sha256").update(JSON.stringify(x)).digest("hex").slice(0, 16);
 
+// A file can be absent (null) or outside the report's scope (undefined).
+type ReportReader = (file: string) => string | null | undefined;
+
 /** The flows a `.codecast/flows` of these files gives, then the shipped ones `facts` decide another way. */
-function flowsOf(files: string[], facts: Record<string, string>, read: ReadFile = (f) => fs.readFileSync(f, "utf-8"), parserRead?: ReadFile, undrawn?: (slug: string, src: string) => RepoFlow): RepoFlow[] {
+function flowsOf(files: string[], facts: Record<string, string>, source: ReportReader, undrawn?: typeof namedOnly): RepoFlow[] {
   const flows: RepoFlow[] = [];
+  let blocked = false;
+  const read: ReadFile = (file) => {
+    const text = source(file);
+    if (text !== undefined) return text;
+    blocked = true;
+    return "";
+  };
   for (const file of files.filter((f) => f.endsWith(".cast")).sort()) {
-    const src = read(file);
+    blocked = false;
+    const src = source(file);
     // A draft is its session's alone (poolFlows).
-    if (src === null || flowGraphAttr(src, "draft")) continue;
+    if (src == null || flowGraphAttr(src, "draft")) continue;
     let snap: ReturnType<typeof flowSnapshot>;
     const slug = path.basename(file, ".cast");
     // A graph that does not parse has nothing to draw: `undrawn` says what stands for it.
-    try { snap = flowSnapshot(slug, src, "repo", file, facts, { words: true, read: parserRead }); } catch { if (undrawn) flows.push(undrawn(slug, src)); continue; }
+    try { snap = flowSnapshot(slug, src, "repo", file, facts, { words: true, read }); } catch {
+      const fallback = blocked ? localSteps(slug, src) : undrawn?.(slug, src);
+      if (fallback) flows.push(fallback);
+      continue;
+    }
     if (!snap.nodes.length) continue;
     flows.push({ slug: snap.slug, name: snap.name, kind: snap.kind, label: snap.label, description: snap.description, takes: snap.takes, nodes: snap.nodes as RepoFlow["nodes"], edges: snap.edges, ...(snap.extends && snap.extends !== snap.slug ? { base: snap.extends } : {}), ...(snap.cut ? { facts: { ship_mode: facts.ship_mode } } : {}) });
   }
@@ -52,9 +125,9 @@ function flowsOf(files: string[], facts: Record<string, string>, read: ReadFile 
   // picker shows it so, marked as the library's own (web flowPool buildPool).
   for (const [slug, src] of Object.entries(BUILTIN_WORKFLOW_TEMPLATES)) {
     if (flows.some((f) => f.slug === slug) || !joinsPool(slug, src)) continue;
-    const graph = parseWorkflowSource(src);
+    const graph = parseWorkflowSource(src, undefined, { read });
     if (decideStart(graph, facts) === graph) continue;
-    const snap = flowSnapshot(slug, src, "repo", null, facts);
+    const snap = flowSnapshot(slug, src, "repo", null, facts, { read });
     flows.push({ slug: snap.slug, name: snap.name, kind: snap.kind, label: snap.label, description: snap.description, takes: snap.takes, nodes: snap.nodes as RepoFlow["nodes"], edges: snap.edges, decided_from: slug, facts: { ship_mode: facts.ship_mode } });
   }
   return flows;
@@ -102,7 +175,7 @@ export async function defaultBranchFlows(root: string, remote: string | null, co
   const inputs = new Set([".codecast", ".github/workflows"]);
   const readAt = (abs: string, links: number): string | null => {
     const rel = relOf(abs);
-    if (rel === ".." || rel.startsWith("../") || path.isAbsolute(rel)) return null;
+    if (!within(root, abs)) return null;
     inputs.add(rel);
     if (!tracked.has(rel)) return null;
     const text = texts.get(rel);
@@ -116,7 +189,7 @@ export async function defaultBranchFlows(root: string, remote: string | null, co
   const facts = await safeStartFactsAsync(root);
   // The parser reads synchronously: each pass names the files it lacks, git fetches them, and the next pass reads on.
   for (let round = 0; round < READ_ROUNDS; round++) {
-    const flows = flowsOf(files, facts, read, read, namedOnly);
+    const flows = flowsOf(files, facts, read, namedOnly);
     if (!wanted.size) {
       const at = await lastTouched(root, commit, [...inputs]);
       return at && { root, repository, hash: hashOf({ repository, flows }), ...at, flows };

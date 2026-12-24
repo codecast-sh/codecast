@@ -16,7 +16,7 @@
 // notification — and expands on a click of its body:
 //   offer     [mic] FaceTime  (Record) (x)   → the full question: copy, plus
 //             Not now and Never for this app. A soft chime when it appears;
-//             left untouched it fades away after OFFER_LINGER_MS
+//             left untouched it fades away after offerLingerMs
 //             (components/calls/MeetingOfferToast, shared with the toast).
 //   recording [dot] 12:04 ▮▮▮ (stop)         → the last words heard, the
 //             open-transcript jump, proof the microphone works. The recording

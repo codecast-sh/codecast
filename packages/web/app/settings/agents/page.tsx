@@ -19,6 +19,7 @@ type ClaudeMode = "default" | "bypass";
 type CodexMode = "default" | "full_auto" | "bypass";
 type GeminiMode = "default" | "bypass";
 type MuseMode = "default" | "bypass";
+type AntigravityMode = "default" | "auto" | "bypass";
 
 const claudeOptions: { value: ClaudeMode; label: string; description: string; flag: string }[] = [
   { value: "default", label: "Default", description: "Prompts for dangerous operations", flag: "(no extra flags)" },
@@ -41,6 +42,12 @@ const museOptions: { value: MuseMode; label: string; description: string; flag: 
   { value: "bypass", label: "Yolo", description: "No approval prompts, no sandbox, workspace trusted", flag: "--yolo" },
 ];
 
+const antigravityOptions: { value: AntigravityMode; label: string; description: string; flag: string }[] = [
+  { value: "default", label: "Default", description: "Use Antigravity's own settings.json mode", flag: "(no extra flags)" },
+  { value: "auto", label: "Auto", description: "Sandboxed auto-approve for safe edits and commands", flag: "--mode auto" },
+  { value: "bypass", label: "Full access", description: "Every permission prompt is skipped", flag: "--dangerously-skip-permissions" },
+];
+
 export default function AgentsPage() {
   const { user } = useCurrentUser();
   const modes = user?.agent_permission_modes;
@@ -49,9 +56,10 @@ export default function AgentsPage() {
   const claude = modes?.claude ?? "default";
   const codex = modes?.codex ?? "default";
   const gemini = modes?.gemini ?? "default";
-  // Muse runs yolo unless explicitly set to "default" (the daemon default),
-  // so the switch shows Yolo selected when nothing is stored.
+  // Muse and Antigravity run auto-approved unless explicitly set to "default"
+  // (the daemon default), so the switch shows their live default selected.
   const muse = modes?.muse ?? "bypass";
+  const antigravity = modes?.antigravity ?? "bypass";
 
   // Both go through the store (setAgentPermissionModes / setAgentDefaultParams):
   // the choice shows now, holds over pushes, and a refusal puts it back with
@@ -61,12 +69,14 @@ export default function AgentsPage() {
     codex?: CodexMode;
     gemini?: GeminiMode;
     muse?: MuseMode;
+    antigravity?: AntigravityMode;
   }) => {
     useInboxStore.getState().setAgentPermissionModes({
       claude: updates.claude ?? claude,
       codex: updates.codex ?? codex,
       gemini: updates.gemini ?? gemini,
       muse: updates.muse ?? muse,
+      antigravity: updates.antigravity ?? antigravity,
     });
   };
 
@@ -112,6 +122,13 @@ export default function AgentsPage() {
           onChange={(v) => handleUpdate({ muse: v as MuseMode })}
           note="Yolo is on unless you pick Default: managed sessions run without a terminal to answer prompts."
         />
+        <AgentSection
+          name="Antigravity"
+          current={antigravity}
+          options={antigravityOptions}
+          onChange={(v) => handleUpdate({ antigravity: v as AntigravityMode })}
+          note="Full access is on unless you pick Auto or Default: managed sessions run without a terminal to answer prompts."
+        />
       </SettingsSection>
 
       <SettingsSection title="Direct messages" icon={MessageSquareLock}>
@@ -123,7 +140,7 @@ export default function AgentsPage() {
       <SettingsSection
         title="Default Parameters"
         icon={SlidersHorizontal}
-        description="Set default CLI flags for each agent. These are passed as --flag value when sessions start."
+        description="Set default CLI flags for each agent. Passed as --flag value (or --flag when value is empty) when sessions start."
       >
         <AgentParams
           name="Claude Code"
@@ -153,6 +170,12 @@ export default function AgentsPage() {
           name="Muse Spark"
           agent="muse"
           params={defaultParams?.muse}
+          onUpdate={updateDefaultParams}
+        />
+        <AgentParams
+          name="Antigravity"
+          agent="antigravity"
+          params={defaultParams?.antigravity}
           onUpdate={updateDefaultParams}
         />
       </SettingsSection>
@@ -263,7 +286,7 @@ function AgentParams({
   onUpdate,
 }: {
   name: string;
-  agent: "claude" | "codex" | "gemini" | "cursor" | "muse";
+  agent: "claude" | "codex" | "gemini" | "cursor" | "muse" | "antigravity";
   params?: Record<string, string>;
   onUpdate: (args: { agent: string; params: Record<string, string> }) => void;
 }) {
@@ -273,8 +296,9 @@ function AgentParams({
   const entries = Object.entries(params ?? {});
 
   const handleAdd = () => {
-    if (!newKey.trim() || !newValue.trim()) return;
+    if (!newKey.trim()) return;
     const key = newKey.replace(/^--/, "").trim();
+    if (!key) return;
     onUpdate({ agent, params: { ...(params ?? {}), [key]: newValue.trim() } });
     setNewKey("");
     setNewValue("");
@@ -294,7 +318,7 @@ function AgentParams({
           {entries.map(([k, v]) => (
             <div key={k} className="flex items-center gap-2 text-sm font-mono">
               <span className="text-sol-text-muted">--{k}</span>
-              <span className="text-sol-text">{v}</span>
+              {v && <span className="text-sol-text">{v}</span>}
               <Button
                 size="sm"
                 variant="ghost"
@@ -315,11 +339,12 @@ function AgentParams({
           placeholder="--flag"
           value={newKey}
           onChange={(e) => setNewKey(e.target.value)}
+          onKeyDown={(e) => e.key === "Enter" && handleAdd()}
           className="h-8 w-32 font-mono text-sm bg-sol-bg-alt border-sol-border text-sol-text"
         />
         <Input
           type="text"
-          placeholder="value"
+          placeholder="value (optional)"
           value={newValue}
           onChange={(e) => setNewValue(e.target.value)}
           className="h-8 w-40 font-mono text-sm bg-sol-bg-alt border-sol-border text-sol-text"

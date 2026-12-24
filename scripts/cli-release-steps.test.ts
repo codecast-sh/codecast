@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { JOB_SETUP, slowestSteps, stepDurations } from "./cli-release-steps";
+import { hostStepTimes, JOB_SETUP, slowestSteps, stepDurations } from "./cli-release-steps";
 
 describe("a release half's step times, from its job log", () => {
   const log = [
@@ -20,6 +20,16 @@ describe("a release half's step times, from its job log", () => {
       { step: "Upload the staging objects to R2", seconds: 105.4 },
     ]);
   });
+
+  test("host timing output preserves setup and the last step without copying job output", () => {
+    const result = Bun.spawnSync(["bash", "-c", `awk '${hostStepTimes}'`], { stdin: Buffer.from(log) });
+    expect(result.exitCode).toBe(0);
+    const summary = result.stdout.toString();
+    expect(summary).not.toContain("main-mac");
+    expect(summary).not.toContain("uploaded");
+    expect(summary).not.toContain("bun install");
+    expect(stepDurations(summary)).toEqual(stepDurations(log));
+  }, 30000);
 
   test("a host run's step lines alone: the last step's time is unknown, so it is left out, not 0s", () => {
     expect(stepDurations("cast: run r1 on host\n  2026-12-21T08:29:51.093Z ##[group]Run Sign latest.json\n2026-12-21T08:29:51.909Z ##[group]Run Publish latest.json last")).toEqual([

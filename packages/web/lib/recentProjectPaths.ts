@@ -1,3 +1,4 @@
+import { repoName } from "./machinePicker";
 import { checkoutRootOfPath, deepestRootHolding } from "@codecast/shared/contracts";
 
 export type RecentProjectPath = {
@@ -152,25 +153,39 @@ export function mergeRecentProjectPaths(
   server: RecentProjectPath[],
   local: RecentProjectPath[],
 ): RecentProjectPath[] {
+  if (!server.length) return local;
+  // The cache includes automated work and older sessions. Use it for discovery
+  // only when we have the person's recent session counts.
   const seen = new Set(server.map((project) => project.path));
-  return server.concat(local.filter((project) => !seen.has(project.path)));
+  const extra = local.filter((project) => !seen.has(project.path));
+  return server.concat(extra.map((project) => ({ ...project, count: 0 })));
 }
 
-/**
- * The resting chip row next to the current project: the few folders the user
- * actually uses most, capped tight. A folder with count 0 never appears here:
- * a machine-root suggestion (never used through codecast) or a folder only
- * agents started sessions in (the server counts only sessions a person
- * started). Both live behind the full picker.
- */
-export function frequentProjectChips<T extends { path: string; count: number; suggested?: boolean }>(
-  projects: T[],
-  max = 4,
-): T[] {
-  return projects
-    .filter((p) => !p.suggested && p.count > 0)
-    .sort((a, b) => b.count - a.count)
-    .slice(0, max);
+// A week of inactivity halves the weight of a project's session count.
+// In log space the current time cancels out, so ranking needs no clock.
+const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+function projectUsageScore(project: RecentProject): number {
+  return project.count > 0 ? Math.log2(project.count) + project.lastActive / WEEK_MS : -Infinity;
+}
+
+/** Keep the selected checkout visible at its usage rank alongside up to four alternatives. */
+export function frequentProjectChips(
+  projects: RecentProject[],
+  currentPath?: string | null,
+): RecentProject[] {
+  const name = currentPath && repoName(currentPath).toLowerCase();
+  const current = name ? projects.find((p) => repoName(p.path).toLowerCase() === name) : undefined;
+  const ranked = projects
+    .filter((p) => p === current || (!p.suggested && p.count > 0))
+    .sort((a, b) => projectUsageScore(b) - projectUsageScore(a));
+  const chips: RecentProject[] = [];
+  let alternatives = 0;
+  for (const project of ranked) {
+    if (project === current && currentPath) chips.push({ ...project, path: currentPath });
+    else if (alternatives++ < 4) chips.push(project);
+  }
+  if (currentPath && !current) chips.push({ path: currentPath, count: 0, lastActive: 0 });
+  return chips;
 }
 
 /**

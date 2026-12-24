@@ -67,7 +67,13 @@ describe("cast ws destroy refuses a tree that holds work", () => {
     expect(said).toEqual([]);
     expect(fs.existsSync(tree)).toBe(false);
     const [t] = trash();
-    expect(readDestroyMark(t)).toMatchObject({ name: "clean", formerPath: tree, forced: false, branch: "codecast/clean", seen: { files: {}, nested: [], pids: [], unchecked: [] } });
+    expect(readDestroyMark(t)).toMatchObject({ name: "clean", formerPath: tree, forced: false, branch: "codecast/clean", seen: { nested: [], pids: [], unchecked: [] } });
+    const mark = readDestroyMark(t)!;
+    expect(mark.v).toBe(1);
+    expect(mark.filesVersion).toBe(2);
+    expect(Object.keys(mark.seen.files)).toEqual([".env"]);
+    const envStat = fs.lstatSync(path.join(t, ".env"));
+    expect(mark.seen.files[".env"]).toBe(`${Math.round(envStat.mtimeMs)}:${envStat.size}`);
     // Its git directory went into the trash with it, HEAD pinned to its commit: git answers there, and its branch is
     // free for a new tree.
     expect(run(t, "rev-parse", "HEAD")).toBe(git("rev-parse", "codecast/clean"));
@@ -274,6 +280,47 @@ describe("the check again just before the delayed delete", () => {
     expect(await reapDestroyed(t, { tell })).toEqual({ deleted: true });
     expect(fs.existsSync(t)).toBe(false);
     expect(told).toEqual([]);
+  }, 60_000);
+
+  test("changing main's env does not restore an unchanged destroyed tree", async () => {
+    const tree = await make("env-main");
+    fs.copyFileSync(path.join(repoRoot, ".env"), path.join(tree, ".env"));
+    await destroyWorkspace(repoRoot, "env-main", { processes: async () => [] });
+    fs.writeFileSync(path.join(repoRoot, ".env"), "KEY=new-main-value\n");
+    expect(await reapDestroyed(trash()[0], { tell, processes: async () => [] })).toEqual({ deleted: true });
+    expect(told).toEqual([]);
+  }, 60_000);
+
+  test("an env edited in the trash stays protected even when main has the same new value", async () => {
+    const tree = await make("env-edited");
+    fs.copyFileSync(path.join(repoRoot, ".env"), path.join(tree, ".env"));
+    await destroyWorkspace(repoRoot, "env-edited", { processes: async () => [] });
+    const [t] = trash();
+    fs.writeFileSync(path.join(t, ".env"), "KEY=new-shared-value\n");
+    fs.copyFileSync(path.join(t, ".env"), path.join(repoRoot, ".env"));
+    expect(await reapDestroyed(t, { tell, processes: async () => [] })).toMatchObject({
+      deleted: false, keptAt: tree, changed: ["1 file written or changed in it: .env"],
+    });
+  }, 60_000);
+
+  test.each([false, true])("a legacy mark keeps its original ignored-file rule (trash edited: %s)", async (edited) => {
+    const tree = await make("legacy-env");
+    fs.copyFileSync(path.join(repoRoot, ".env"), path.join(tree, ".env"));
+    await destroyWorkspace(repoRoot, "legacy-env", { processes: async () => [] });
+    const [t] = trash();
+    const mark = readDestroyMark(t)!;
+    // The old CLI wrote v1 and omitted this env because it matched main.
+    delete mark.seen.files[".env"];
+    delete mark.filesVersion;
+    fs.writeFileSync(path.join(t, ".git", "codecast-destroy.json"), JSON.stringify({ ...mark, v: 1 }));
+    if (edited) fs.writeFileSync(path.join(t, ".env"), "KEY=edited-in-trash\n");
+    const result = await reapDestroyed(t, { tell, processes: async () => [] });
+    if (edited) {
+      expect(result).toMatchObject({ deleted: false, keptAt: tree, changed: ["1 file written or changed in it: .env"] });
+    } else {
+      expect(result).toEqual({ deleted: true });
+      expect(told).toEqual([]);
+    }
   }, 60_000);
 
   test("a forced tree that changed no further is deleted", async () => {

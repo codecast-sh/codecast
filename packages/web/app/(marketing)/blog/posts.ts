@@ -175,7 +175,7 @@ export const ALL_POSTS: BlogPost[] = [
     slug: "the-tree-at-the-end-of-every-turn",
     next: { href: "/blog/one-repository-twenty-checkouts", label: "Workspaces, the previous post" },
     title: "The tree at the end of every turn",
-    dek: "A transcript shows the edits an agent made with its editing tools. It never sees what a shell command, a formatter or a person changed. Codecast now records the whole working tree at the end of every turn, as git commits you can diff and rewind to.",
+    dek: "A transcript shows the edits an agent made with its editing tools. It never sees what a shell command, a formatter or a person changed. With Rewind turned on, codecast records the whole working tree at the end of every turn, as git commits you can diff and rewind to.",
     author: "the codecast team",
     date: "2026-10-07",
     readingMinutes: 6,

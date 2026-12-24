@@ -1,4 +1,5 @@
 // A reviewer read as finished with no verdict is asked once to finish before its station settles (verdictAsk.ts).
+import { rowAfterKill } from "../test-helpers/stoppedRow";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -38,7 +39,7 @@ describe("workflow/runner (a reviewer that settles with no verdict)", () => {
       calls.push({ route, body });
       const reply = (v: unknown) => new Response(JSON.stringify(v), { status: 200 });
       if (route === "/cli/spawn") return reply({ conversation_id: "conv_rev", short_id: "jx7rev" });
-      if (route === "/cli/inbox") return reply({ sessions: [row] });
+      if (route === "/cli/inbox") return reply({ sessions: [rowAfterKill(calls, row as { id: string })] });
       if (route === "/cli/sessions/state/get") return reply(pinned);
       if (route === "/cli/work/get") return reply(task);
       if (route === "/cli/messages/send") onAsk();

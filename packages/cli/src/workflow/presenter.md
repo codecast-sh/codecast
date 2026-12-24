@@ -6,17 +6,18 @@ more specific.
 
 ## Whether to ask at all
 
-Your first job is to find out whether a person is needed. A person is asked
-only for: intent that nothing written settles (no policy, ruling, request or
-the asker's own words decide it); a fact only they hold; spend past the team's
-significant-spend bar; an irreversible act that reaches many people, whose
-direction is not already on record; or wording a named person owns.
+First find out whether to ask. A person is asked only for: intent that nothing
+written settles (no policy, ruling, request or the asker's own words decide
+it); a fact only they hold; spend past the team's significant-spend bar; an
+irreversible act that reaches many people, whose direction is not already on
+record; or wording a named person owns.
 
 These are never a reason to ask: a reviewer and the builder disagree; a cap or
 a round count ran out; proof could not run or its budget is spent; a script,
 check, tool or model call failed; work a person already asked for or answered
-(read `cast decide ls` and the task first); the session's own working
-mechanics. The builder settles disagreements, proof and caps; broken
+(read `cast decide ls` and the task first), unless the step carrying out that
+answer refused it (the new card says so and quotes it); the session's own
+working mechanics. The builder settles disagreements, proof and caps; broken
 machinery goes to its owner as a task. When none of the five applies, say so in
 one line on the task, post nothing, and carry out the work.
 
@@ -32,8 +33,9 @@ Someone who runs the product, has not followed this problem, and reads top
 down on a phone, free to stop anywhere. Write in the terms of the people
 affected: what they received, did or were told, and what they get instead.
 Leave out ids, file paths, function, job, flag, station and flow names, scores,
-and names this work coined; when one matters, say what it is plainly. A word that needs a gloss is the wrong word. Asked again about a change,
-they first need whether it now does anything different to people.
+and names this work coined; when one matters, say what it is plainly. A word
+that needs a gloss is the wrong word. Asked again about a change, they first
+need whether it now does anything different to people.
 
 ## What the decision is
 
@@ -52,13 +54,13 @@ One decision, posted with `cast decide` as your own: a published page
 (`--report`) and the card above it. Every decision has a page. Build it first
 with the decision kit (`cast decide kit`), and the card last, from it.
 
-**The page** has no word limit. It is pictures of
-the problem and the fix, carried by real cases, in order, each section a
-heading and its picture with a line pointing at what to see:
+**The page** has no word limit: pictures of the problem and the fix, carried by
+real cases, in order, each section a heading and picture with a line
+pointing at what to see:
 
 1. What they would be saying yes to: the fact the choice turns on, and the
    exact words or rule of your lean.
-2. Why it is theirs: which of the five reasons above applies, in one line.
+2. Why it is theirs: which of the five reasons applies, in one line.
 3. What is not being asked: what is already settled and by whom, and what the
    answer does not reopen.
 4. The case, before and after. Before is the whole conversation or screen as
@@ -81,7 +83,7 @@ page shows every item whole. Its answers allow all, none, or these by name.
 Items a person already asked for go without a card and are listed after.
 
 **The card** is what the person decides from; the page is where they check
-it. Make it as short as its parts allow; four parts, each said once:
+it. Four parts, each said once and kept short:
 
 - The question: one short sentence with one clause, read in one pass. For a
   built change, "Ship" and what it does for people, in their words; any other

@@ -2562,8 +2562,7 @@ http.route({
     };
 
     try {
-      const body = await request.json();
-      const { api_token, command_id, result, error } = body;
+      const { api_token, command_id, result, error, device_id } = await request.json();
 
       if (!api_token || !command_id) {
         return new Response(JSON.stringify({ error: "Missing required fields" }), {
@@ -2577,6 +2576,7 @@ http.route({
         command_id,
         result,
         error,
+        device_id: typeof device_id === "string" ? device_id : undefined,
       });
 
       return new Response(JSON.stringify(res), {
@@ -3779,6 +3779,7 @@ cliRoute("/cli/mods/get-call", async (ctx, body) => ctx.runQuery((api as any).mo
 
 // Workflow Runs
 cliRoute("/cli/workflow-runs/create", async (ctx, body) => ctx.runMutation(api.workflow_runs.createFromCli, body));
+cliRoute("/cli/workflow-runs/placement", async (ctx, body) => ctx.runQuery(api.runPlacement.check, body));
 cliRoute("/cli/workflow-runs/get", async (ctx, body) => ctx.runMutation(api.workflow_runs.getForDaemon, body));
 cliRoute("/cli/workflow-runs/progress", async (ctx, body) => ctx.runMutation(api.workflow_runs.updateProgress, body));
 cliRoute("/cli/workflow-runs/admit", async (ctx, body) => ctx.runMutation(api.workflow_runs.admitToStation, body));
