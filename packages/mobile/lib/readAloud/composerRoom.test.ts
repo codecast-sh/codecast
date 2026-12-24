@@ -52,3 +52,8 @@ test('the composer caps its box with composerInputMax while the pill shows', () 
 test('the session screen tells the composer where the header ends', () => {
   expect(read('app/session/[id].tsx')).toContain('fit={{ headerBottom: insets.top + HEADER_BAR_HEIGHT');
 });
+test('the session screen counts the rows above the composer (the recovery banner, the tag requests) in what the box leaves room for', () => {
+  const text = read('app/session/[id].tsx');
+  expect(text).toContain('onLayout={(e) => setAboveHeight(e.nativeEvent.layout.height)}');
+  expect(text).toContain('reserve: (insets.bottom || 12) + aboveHeight');
+});
