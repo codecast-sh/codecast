@@ -12,15 +12,13 @@ import { recordExternalEvent } from "./externalEvents";
 import { foldChecksState, foldShepherdState, isTaskLinkable, prUrl } from "./lib/gitRefs";
 import { QUIET_REASONS, TERMINAL_REASONS, buildWakePrompt, isCurrentWakeReason, pickWakeReason } from "./lib/prWakePrompt";
 import { outstandingThreads } from "./lib/prOutstanding";
+import { MAX_WAKE_RETRIES, SHEPHERD_MAX_RUNTIME_MS, wakeRetryDelay } from "./lib/prWakeRetry";
 import { syncPullRequestSessions } from "./lib/prSessions";
 import { GITHUB_API_BASE, fetchMergeState, type MergeStateResult } from "./prMergeState";
 import { sweepBaseValidator, type SweepBase } from "./lib/baseSweep";
 import { getPullRequest, moveRowPartFields, splitPrPatch, withPrParts } from "./lib/prParts";
 import { installationTokenForPR } from "./lib/prAppAccess";
 
-const SHEPHERD_MAX_RUNTIME_MS = 30 * 60 * 1000;
-const WAKE_RETRY_MS = 20 * 1000;
-const MAX_WAKE_RETRIES = 5;
 // GitHub computes mergeability lazily after a push; a repository with hundreds
 // of open PRs takes minutes to answer for all of them, so each retry waits
 // twice as long as the one before (15s, 30s, 60s, 120s).
@@ -289,9 +287,14 @@ async function gatherWakeContext(ctx: Ctx, pr: PR) {
  * Hand the shepherd a fresh briefing and let it run.
  *
  * A trigger that is mid-run cannot be re-prompted without losing the run, so
- * the wake retries a few times instead. Rebuilding the prompt on the retry is
- * the point: what lands is what is true when the agent is free, not what was
- * true when the webhook arrived.
+ * the wake retries with growing waits until the run has surely ended (see
+ * lib/prWakeRetry). Rebuilding the prompt on the retry is the point: what lands
+ * is what is true when the agent is free, not what was true when the webhook
+ * arrived.
+ *
+ * One chain per pull request: a reason that arrives while others already wait
+ * joins them, and the chain's wake hands them all over at once. A retry stops
+ * when nothing waits any more (handed over, or another chain's).
  */
 export async function wakeShepherd(
   ctx: Ctx,
@@ -302,8 +305,13 @@ export async function wakeShepherd(
 ): Promise<{ woken: boolean; reason?: string }> {
   const pr = (await ctx.db.get(prId)) as PR | null;
   if (!pr) return { woken: false, reason: "no_pr" };
-  if (!pr.shepherd_enabled || !pr.shepherd_conversation_id) return { woken: false, reason: "disabled" };
-  if (pr.state !== "open") return { woken: false, reason: "terminal" };
+  // Nothing waits on a shepherd that is off or over: a reason left behind would
+  // read as a chain in flight when the shepherd comes back.
+  if (!pr.shepherd_enabled || !pr.shepherd_conversation_id || pr.state !== "open") {
+    if (pr.shepherd_pending_reasons?.length) await ctx.db.patch(prId, { shepherd_pending_reasons: [] });
+    return { woken: false, reason: !pr.shepherd_enabled || !pr.shepherd_conversation_id ? "disabled" : "terminal" };
+  }
+  if (attempt > 0 && !pr.shepherd_pending_reasons?.length) return { woken: false, reason: "delivered" };
   if (QUIET_REASONS.has(reason) || TERMINAL_REASONS.has(reason)) return { woken: false, reason: "not_actionable" };
 
   const taskId = await ensureShepherdTask(ctx, pr);
@@ -320,7 +328,9 @@ export async function wakeShepherd(
   // Remember this reason whether or not the wake lands now. A shepherd that is
   // mid-run collects several before it is free, and the newest is rarely the
   // most urgent one to lead with.
-  const pending = (pr.shepherd_pending_reasons ?? []).filter((r) => isCurrentWakeReason(pr, r));
+  const stored = pr.shepherd_pending_reasons ?? [];
+  const pending = stored.filter((r) => isCurrentWakeReason(pr, r));
+  const chainInFlight = pending.length > 0;
   if (!pending.includes(reason) && (attempt === 0 || isCurrentWakeReason(pr, reason))) pending.push(reason);
   if (pending.length === 0) {
     await ctx.db.patch(prId, { shepherd_pending_reasons: [] });
@@ -328,9 +338,18 @@ export async function wakeShepherd(
   }
 
   if (task.status === "running") {
-    await ctx.db.patch(prId, { shepherd_pending_reasons: pending });
-    if (attempt >= MAX_WAKE_RETRIES) return { woken: false, reason: "still_running" };
-    await ctx.scheduler?.runAfter(WAKE_RETRY_MS, internal.prShepherd.wake, {
+    // A write only when the list changed, not on every try.
+    if (pending.length !== stored.length || pending.some((r, i) => r !== stored[i])) {
+      await ctx.db.patch(prId, { shepherd_pending_reasons: pending });
+    }
+    // Past the run's own limit it is not coming back: let go, so a stale list
+    // never passes for a chain in flight. The next wake rebuilds from the rows.
+    if (attempt >= MAX_WAKE_RETRIES) {
+      await ctx.db.patch(prId, { shepherd_pending_reasons: [] });
+      return { woken: false, reason: "still_running" };
+    }
+    if (attempt === 0 && chainInFlight) return { woken: false, reason: "joined" };
+    await ctx.scheduler?.runAfter(wakeRetryDelay(attempt), internal.prShepherd.wake, {
       pr_id: prId,
       reason,
       detail,

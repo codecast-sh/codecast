@@ -3,7 +3,7 @@
 import { describe, expect, test } from "bun:test";
 import { armedTriggerRows, makeFakeDb } from "./testDb";
 import { processCommentWebhooks } from "./githubWebhooks";
-import { wakeShepherd } from "./prShepherd";
+import { wake, wakeShepherd } from "./prShepherd";
 
 const CONV = "conv_1" as any;
 const PR = "pr_1" as any;
@@ -47,7 +47,11 @@ function context(over: Record<string, any> = {}, seed: Record<string, any[]> = {
     tasks: [],
     ...seed,
   });
-  return { db, scheduler: { async runAfter() {}, async runAt() {} } } as any;
+  // A scheduler that remembers what was asked, with the virtual time it is due.
+  const queue: Array<{ due: number; ref: any; args: any }> = [];
+  const ctx: any = { db, _queue: queue, _now: 0 };
+  ctx.scheduler = { async runAfter(delay: number, ref: any, args: any) { queue.push({ due: ctx._now + delay, ref, args }); }, async runAt() {} };
+  return ctx;
 }
 
 const run = (ctx: any) => (processCommentWebhooks as any)._handler(ctx, { limit: 5 });
@@ -187,5 +191,38 @@ describe("what the prompt holds once the comment has woken the session", () => {
     await wakeShepherd(ctx, PR, "issue_comment_created");
     expect(prompt(ctx)).toContain("their ask");
     expect(prompt(ctx)).not.toContain("my note to myself");
+  });
+});
+
+describe("a comment that arrives during a long run", () => {
+  const runningTask = (status: string) => ({
+    _id: TASK, user_id: "user_1", title: "Shepherd PR #12", prompt: "old", status, schedule_type: "event",
+    originating_conversation_id: CONV, retry_count: 0, run_count: 0, created_at: 0, mode: "apply",
+  });
+
+  test("a comment 2 minutes into a 5 minute run wakes the session when the run ends, exactly once", async () => {
+    const ctx = context({}, { agent_tasks: [runningTask("running")] });
+    ctx._now = 120_000;
+    await run(ctx);
+    expect(ctx.db._tables.review_comments).toHaveLength(1);
+    expect(prompt(ctx)).toBe("old");
+    expect(ctx._queue).toHaveLength(1);
+
+    // Time passes. The run ends at 5 minutes; every retry before that finds it going.
+    const RUN_ENDS = 300_000;
+    let ticks = 0;
+    while (ctx._queue.length) {
+      ctx._queue.sort((a: any, b: any) => a.due - b.due);
+      const next = ctx._queue.shift();
+      ctx._now = next.due;
+      if (ctx._now >= RUN_ENDS) ctx.db._tables.agent_tasks[0].status = "scheduled";
+      else expect(prompt(ctx)).toBe("old");
+      await (wake as any)._handler(ctx, next.args);
+      ticks++;
+    }
+    expect(ticks).toBeGreaterThan(1);
+    expect(prompt(ctx)).toContain("please add a test for the retry path");
+    expect(ctx.db._tables.pull_requests[0].shepherd_wake_count).toBe(1);
+    expect(ctx.db._tables.pull_requests[0].shepherd_pending_reasons).toEqual([]);
   });
 });

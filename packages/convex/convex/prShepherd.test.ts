@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { makeFakeDb } from "./testDb";
 import { buildWakePrompt, pickWakeReason } from "./lib/prWakePrompt";
+import { MAX_WAKE_RETRIES, SHEPHERD_MAX_RUNTIME_MS, totalWakeWaitMs, wakeRetryDelay } from "./lib/prWakeRetry";
 import {
   patchPullRequest,
   recomputeReviewDecision,
@@ -242,9 +243,49 @@ describe("wakeShepherd", () => {
         { _id: TASK, user_id: "user_1", title: "t", prompt: "p", status: "running", schedule_type: "event", retry_count: 0, run_count: 0, created_at: 0, mode: "apply" },
       ],
     });
-    const result = await wakeShepherd(ctx, PR, "check_failed", undefined, 5);
+    await wakeShepherd(ctx, PR, "check_failed");
+    expect(ctx.db._tables.pull_requests[0].shepherd_pending_reasons).toEqual(["check_failed"]);
+    ctx._scheduled.length = 0;
+    const result = await wakeShepherd(ctx, PR, "check_failed", undefined, MAX_WAKE_RETRIES);
     expect(result.reason).toBe("still_running");
     expect(ctx._scheduled).toHaveLength(0);
+    // Let go, so a stale list never passes for a chain still in flight.
+    expect(ctx.db._tables.pull_requests[0].shepherd_pending_reasons).toEqual([]);
+  });
+
+  test("the retries wait out the run's own limit, with waits that grow to a ceiling", () => {
+    expect(wakeRetryDelay(0)).toBe(20_000);
+    expect(wakeRetryDelay(1)).toBeGreaterThan(wakeRetryDelay(0));
+    expect(wakeRetryDelay(MAX_WAKE_RETRIES)).toBeLessThanOrEqual(120_000);
+    expect(totalWakeWaitMs()).toBeGreaterThan(SHEPHERD_MAX_RUNTIME_MS);
+  });
+
+  test("one chain per pull request: later reasons join it, and a retry costs no write", async () => {
+    const ctx = context({
+      pull_requests: [pullRequest({ checks_state: "failure", mergeable: false })],
+      agent_tasks: [
+        { _id: TASK, user_id: "user_1", title: "t", prompt: "p", status: "running", schedule_type: "event", retry_count: 0, run_count: 0, created_at: 0, mode: "apply" },
+      ],
+    });
+    expect((await wakeShepherd(ctx, PR, "check_failed")).reason).toBe("retry_scheduled");
+    expect((await wakeShepherd(ctx, PR, "conflict")).reason).toBe("joined");
+    expect((await wakeShepherd(ctx, PR, "review_comment_created")).reason).toBe("joined");
+    expect(ctx._scheduled).toHaveLength(1);
+
+    const writes = ctx.db._patched.length;
+    for (let attempt = 1; attempt < 5; attempt++) await wakeShepherd(ctx, PR, "check_failed", undefined, attempt);
+    expect(ctx.db._patched.length).toBe(writes);
+    expect(ctx._scheduled).toHaveLength(5);
+  });
+
+  test("a retry that finds nothing waiting stops, and a shepherd turned off forgets what waited", async () => {
+    const ctx = context();
+    expect((await wakeShepherd(ctx, PR, "check_failed", undefined, 3)).reason).toBe("delivered");
+    expect(ctx._scheduled).toHaveLength(0);
+
+    const off = context({ pull_requests: [pullRequest({ shepherd_enabled: false, shepherd_pending_reasons: ["check_failed"] })] });
+    expect((await wakeShepherd(off, PR, "check_failed")).reason).toBe("disabled");
+    expect(off.db._tables.pull_requests[0].shepherd_pending_reasons).toEqual([]);
   });
 
   test("a shepherd that was turned off stays quiet", async () => {
