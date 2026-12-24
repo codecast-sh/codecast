@@ -1,7 +1,7 @@
 import { closeReturnsOnDone, isClosedSession, settleHideFields } from "@codecast/shared/contracts";
 import { resurfaceViewerClosesOnSettle } from "./lib/viewerTriage";
 import { internalMutation, internalAction, internalQuery } from "./functions";
-import { routeUpWaitingSession } from "./lib/roleRouteUp";
+import { routeUpWaitingSession, type RoutedWait } from "./lib/roleRouteUp";
 import { agentOwnerFor, routeWaitToAgentOwner } from "./lib/agentOwnerWaits";
 import { escalateWait } from "./lib/inboxOwners";
 import { deriveConversationVerdict } from "./lib/conversationVerdict";
@@ -100,16 +100,40 @@ export const setIdleSummary = internalMutation({
     conversation_id: v.id("conversations"),
     idle_summary: v.optional(v.string()),
     settle_verdict: v.optional(v.union(...SETTLE_VERDICTS.map((s) => v.literal(s)))),
+    // Correct the row and tell nobody (modelOutageBackfill).
+    silent: v.optional(v.boolean()),
   },
   handler: (ctx, args) => performSetIdleSummary(ctx, args),
 });
 
-async function placedNeedsInput(ctx: any, conv: any): Promise<boolean> {
+export async function placedNeedsInput(ctx: any, conv: any): Promise<boolean> {
   const session = await ctx.db.query("managed_sessions").withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conv._id)).first();
   return (await deriveConversationVerdict(ctx, conv, session, Date.now())).state === "needs_input";
 }
 
-export async function performSetIdleSummary(ctx: any, args: { conversation_id: any; idle_summary?: string; settle_verdict?: SettleVerdict }): Promise<void> {
+/** A turn that settled on an ask goes to the agent that reads the session first: under the owners model its agent
+ *  owner, a parent session included (lib/agentOwnerWaits), else its role. True when that agent cannot be told, so
+ *  the wait is its people's. A stall or a declared block was routed at settle time (notifications). */
+export async function routeSettledAsk(ctx: any, conv: any, reach?: RoutedWait["reach"]): Promise<boolean> {
+  if (declaredBlocked(conv)) return false;
+  const wait: RoutedWait = { why: "waiting", since: conv.updated_at ?? Date.now(), reach };
+  const model = await agentOwnerFor(ctx, conv);
+  if (model) return !!model.agent && !model.reachedPeople && (await routeWaitToAgentOwner(ctx, conv, model.agent, wait)) === "unreachable";
+  if (!conv.org_role_id && !conv.standing_role_id) return false;
+  const routed = await routeUpWaitingSession(ctx, conv, wait);
+  // Off the model a live settle's own needs-input check already took this
+  // answer to its people; only a wait told about later still needs it.
+  return !!reach && routed === "unreachable";
+}
+
+/** A done claim the verdict refutes had no push check at its settle (managedSessions schedules none for "done"), so its person was not told. */
+export async function refutedDone(ctx: any, conv: any): Promise<boolean> {
+  if (conv.settle_verdict !== "needs_input" || conv.inbox_killed_at) return false;
+  const session = await ctx.db.query("managed_sessions").withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conv._id)).first();
+  return session?.agent_status === "done";
+}
+
+export async function performSetIdleSummary(ctx: any, args: { conversation_id: any; idle_summary?: string; settle_verdict?: SettleVerdict; silent?: boolean }): Promise<void> {
   {
     const patch: Record<string, unknown> = {};
     if (args.idle_summary !== undefined) patch.idle_summary = args.idle_summary;
@@ -138,29 +162,12 @@ export async function performSetIdleSummary(ctx: any, args: { conversation_id: a
         if (back) await ctx.db.patch(conv._id, back);
         await resurfaceViewerClosesOnSettle(ctx, conv, settle);
       }
-      // Under the owners model the reader is its agent owner, a parent
-      // session included (lib/agentOwnerWaits); one that cannot be told sends
-      // the wait to its people.
-      const model = conv ? await agentOwnerFor(ctx, conv) : null;
-      if (conv && model) {
-        if (model.agent && !model.reachedPeople && !declaredBlocked(conv)) {
-          const routed = await routeWaitToAgentOwner(ctx, conv, model.agent, { why: "waiting", since: conv.updated_at ?? Date.now() });
-          // Found unreachable only now (it heard at settle time): the wait
-          // goes to its people, and the needs-input check rings them.
-          if (routed === "unreachable") {
-            await escalateWait(ctx, conv);
-            await ctx.scheduler.runAfter(0, internal.notifications.checkNeedsInput, { conversation_id: conv._id });
-          }
-        }
-      } else if (conv && (conv.org_role_id || conv.standing_role_id) && !declaredBlocked(conv)) {
-        await routeUpWaitingSession(ctx, conv, { why: "waiting", since: conv.updated_at ?? Date.now() });
-      }
-      // A done claim this verdict refutes had no push check at its settle
-      // (managedSessions schedules none for "done"): the row needs its person now.
-      if (conv && args.settle_verdict === "needs_input" && !conv.inbox_killed_at) {
-        const session = await ctx.db.query("managed_sessions").withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conv._id)).first();
-        if (session?.agent_status === "done") await ctx.scheduler.runAfter(0, internal.notifications.checkNeedsInput, { conversation_id: conv._id });
-      }
+      if (args.silent) return;
+      // Found unreachable only now (it heard at settle time): the wait goes
+      // to its people, and the needs-input check rings them.
+      const unreachable = await routeSettledAsk(ctx, conv);
+      if (unreachable) await escalateWait(ctx, conv);
+      if (unreachable || (await refutedDone(ctx, conv))) await ctx.scheduler.runAfter(0, internal.notifications.checkNeedsInput, { conversation_id: conv._id });
     }
   }
 }
@@ -291,7 +298,7 @@ export function settleRequest(tail: SettleTailMessage[]): SurfaceRequest {
   return { model: CHEAP_MODEL, max_tokens: 200, prompt: buildSettlePrompt(tail) };
 }
 
-async function classifySettledTail(ctx: any, conversationId: any): Promise<void> {
+async function classifySettledTail(ctx: any, conversationId: any, silent?: boolean): Promise<void> {
   const messages: SettleTailMessage[] = await ctx.runQuery(internal.idleSummary.getMessagesForSummary, {
     conversation_id: conversationId,
   });
@@ -312,9 +319,10 @@ async function classifySettledTail(ctx: any, conversationId: any): Promise<void>
         conversation_id: conversationId,
         idle_summary: usableSummary,
         settle_verdict: verdict ?? undefined,
+        ...(silent ? { silent } : {}),
       });
     }
-    if (usableSummary) {
+    if (usableSummary && !silent) {
       await ctx.runAction(internal.sessionInsights.generateSessionInsight, {
         conversation_id: conversationId,
         reason: "idle",
@@ -328,11 +336,12 @@ async function classifySettledTail(ctx: any, conversationId: any): Promise<void>
 export const generateIdleSummary = internalAction({
   args: {
     conversation_id: v.id("conversations"),
+    silent: v.optional(v.boolean()),
   },
   handler: async (ctx, args): Promise<void> => {
     if (!process.env.ANTHROPIC_API_KEY) return;
 
-    await classifySettledTail(ctx, args.conversation_id);
+    await classifySettledTail(ctx, args.conversation_id, args.silent);
   },
 });
 
@@ -347,32 +356,50 @@ export const generateIdleSummary = internalAction({
 // top-level settled row with content whose agent declared no park (a done
 // claim is checked, not trusted) and whose verdict does not already cover
 // this settle.
+/** Well past the live check's delay (NEEDS_INPUT_IDLE_CHECK_DELAY_MS) and its model call. */
+const LIVE_CHECK_MS = 5 * 60_000;
+
+/** Why the settle check does not run for a session now, or null when it does. */
+export async function settleCheckRefusal(ctx: any, conv: any, args: { status_ts?: number; silent?: boolean }): Promise<{ scheduled: false; reason: string } | null> {
+  if (!conv || !conv.message_count) return { scheduled: false, reason: "no_content" };
+  // A nested row speaks through its lead; one adopted into the inbox stands
+  // as its own card, so it needs a verdict of its own (ct-113549).
+  if ((conv.is_subagent || conv.is_workflow_sub) && !conv.inbox_adopted_at) return { scheduled: false, reason: "subagent" };
+  if (conv.inbox_killed_at) return { scheduled: false, reason: "killed" };
+  if (isClosedSession(conv)) return { scheduled: false, reason: "closed" };
+  const session = await ctx.db
+    .query("managed_sessions")
+    .withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conv._id))
+    .first();
+  // Scheduled off a specific status change: a newer change has its own run.
+  if (args.status_ts !== undefined && session?.agent_status_updated_at !== args.status_ts) return { scheduled: false, reason: "superseded" };
+  // A declared park outranks the classifier; don't spend the call. A done
+  // claim is checked: final words that ask, offer or hand the person an item
+  // need them whatever the pin says (shared doneClaimRefuted).
+  const st = session?.agent_status;
+  if (st === "dormant" || st === "waiting") return { scheduled: false, reason: "declared" };
+  // The daemon parks a quiet session hours after its settle; its last words
+  // still stand, so a silent check that comes that late reads them.
+  const parkedSince = !!args.silent && st === "hibernated";
+  if (st && st !== "idle" && st !== "done" && !parkedSince) return { scheduled: false, reason: `status_${st}` };
+  // A turn that just ended has its live check on the way, which tells; a
+  // silent verdict written first would read as current and swallow it.
+  if (args.silent && Date.now() - (session?.agent_status_updated_at ?? 0) < LIVE_CHECK_MS) return { scheduled: false, reason: "live_check_due" };
+  if (conv.settle_verdict_at && conv.settle_verdict_at >= conv.updated_at) return { scheduled: false, reason: "current" };
+  // A verdict can put a row that is not waiting under Needs You, and an open
+  // app chimes for a wait no agent answers (shared agentAnswersRow; one passed
+  // up to its people is theirs): that is not silent.
+  const owner = args.silent && !(await placedNeedsInput(ctx, conv)) ? await agentOwnerFor(ctx, conv) : undefined;
+  if (owner !== undefined && (!owner?.agent || owner.reachedPeople)) return { scheduled: false, reason: "would_chime" };
+  return null;
+}
+
 export const classifySettle = internalMutation({
-  args: { conversation_id: v.id("conversations"), status_ts: v.optional(v.number()) },
+  args: { conversation_id: v.id("conversations"), status_ts: v.optional(v.number()), silent: v.optional(v.boolean()) },
   handler: async (ctx, args) => {
-    const conv = await ctx.db.get(args.conversation_id);
-    if (!conv || !conv.message_count) return { scheduled: false, reason: "no_content" };
-    // A nested row speaks through its lead; one adopted into the inbox stands
-    // as its own card, so it needs a verdict of its own (ct-113549).
-    if ((conv.is_subagent || conv.is_workflow_sub) && !conv.inbox_adopted_at) return { scheduled: false, reason: "subagent" };
-    if (conv.inbox_killed_at) return { scheduled: false, reason: "killed" };
-    if (isClosedSession(conv)) return { scheduled: false, reason: "closed" };
-    const session = await ctx.db
-      .query("managed_sessions")
-      .withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", args.conversation_id))
-      .first();
-    // Scheduled off a specific status change: a newer change has its own run.
-    if (args.status_ts !== undefined && session?.agent_status_updated_at !== args.status_ts) {
-      return { scheduled: false, reason: "superseded" };
-    }
-    // A declared park outranks the classifier; don't spend the call. A done
-    // claim is checked: final words that ask, offer or hand the person an item
-    // need them whatever the pin says (shared doneClaimRefuted).
-    const st = session?.agent_status;
-    if (st === "dormant" || st === "waiting") return { scheduled: false, reason: "declared" };
-    if (st && st !== "idle" && st !== "done") return { scheduled: false, reason: `status_${st}` };
-    if (conv.settle_verdict_at && conv.settle_verdict_at >= conv.updated_at) return { scheduled: false, reason: "current" };
-    await ctx.scheduler.runAfter(0, internal.idleSummary.generateIdleSummary, { conversation_id: conv._id });
+    const refusal = await settleCheckRefusal(ctx, await ctx.db.get(args.conversation_id), args);
+    if (refusal) return refusal;
+    await ctx.scheduler.runAfter(0, internal.idleSummary.generateIdleSummary, { conversation_id: args.conversation_id, ...(args.silent ? { silent: true } : {}) });
     return { scheduled: true };
   },
 });
