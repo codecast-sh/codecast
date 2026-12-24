@@ -10,6 +10,8 @@ import { installAllStableHooks } from "../../stableContext.js";
 import { maskPins, readHostMcpOverrides, writeHostMcpOverrides, type HostMcpOverrides, type McpSourceServer } from "../hostMcpOverrides.js";
 import { assertMirrorFileContent, assertSafePath, sha256, type ParsedBundle, type ParsedFile } from "./bundle.js";
 import { CheckoutTracking, cleanTrackedFiles, hashIfRegular, judgeTracked, keptWorkSettled, matchesGitBlob, readIfRegular, restoreCommitted, throughSymlink, wroteTo, type Restore } from "./checkoutFiles.js";
+import { isKeyFileName } from "../../secretPatterns.js";
+import { keepDeleted, keepHostVersion, writeMirroredFile } from "./hostFiles.js";
 import { heldProjects, liftHolds } from "./heldProjects.js";
 import { adoptFeatureSwitches } from "./features.js";
 import { isAgentRuntimePath, isDefaultExcluded, isHostLinkedCommand } from "./discovery.js";
@@ -94,6 +96,8 @@ export interface ApplyResult {
   left?: string[];
   /** Files not brought because they are links here to a file that has other text of its own (AGENTS.md to CLAUDE.md). */
   linked?: Array<{ path: string; to: string }>;
+  /** Files this push replaced (the host's own, on a first send), deleted, or took values from, each with the copy made first. */
+  copied?: Array<{ path: string; copy: string }>;
   /** Tracked files the mirror stopped carrying and put back to their checkout's committed version. */
   restored?: string[];
   /** Files the mirror stopped carrying and left alone because git could not say what they are. Asked again on the next push. */
@@ -405,35 +409,6 @@ export function mergeGitconfig(block: string, current: string | null): string {
 // ---------------------------------------------------------------------------
 // Writes
 // ---------------------------------------------------------------------------
-
-function ensureDirChain(root: string, relDir: string): string {
-  let dir = root;
-  for (const part of relDir.split("/").filter(Boolean)) {
-    dir = path.join(dir, part);
-    const st = fs.lstatSync(dir, { throwIfNoEntry: false });
-    if (!st) fs.mkdirSync(dir, { mode: 0o700 });
-    else if (st.isSymbolicLink()) throw new Error("destination directory is a symlink");
-    else if (!st.isDirectory()) throw new Error("destination directory is not a directory");
-  }
-  return dir;
-}
-
-/** Atomic write with receiveFile's rules: no symlinked component, regular-file destination only. */
-export function writeMirroredFile(root: string, rel: string, bytes: Buffer, mode: "0600" | "0700"): void {
-  const dir = ensureDirChain(root, path.posix.dirname(rel) === "." ? "" : path.posix.dirname(rel));
-  const dest = path.join(root, rel);
-  const old = fs.lstatSync(dest, { throwIfNoEntry: false });
-  if (old && !old.isFile()) throw new Error("destination is not a regular file");
-  const temp = fs.mkdtempSync(path.join(dir, ".cast-mirror-"));
-  try {
-    const file = path.join(temp, "file");
-    fs.writeFileSync(file, bytes, { mode: mode === "0700" ? 0o700 : 0o600 });
-    fs.chmodSync(file, mode === "0700" ? 0o700 : 0o600);
-    fs.renameSync(file, dest);
-  } finally {
-    fs.rmSync(temp, { recursive: true, force: true });
-  }
-}
 
 /**
  * Whether a file's mode is the one the stamp expects. A file the mirror wrote
@@ -987,6 +962,11 @@ export async function applyMirrorBundle(bundle: ParsedBundle, opts: ApplyOptions
       }
       if (sameBytes && sameMode) result.unchanged++;
       else {
+        // Nothing of the mirror's was here, so what it replaces may exist nowhere else.
+        if (!project && !before && !ours && !takenIn && current && !sameBytes) {
+          const copy = await keepHostVersion(home, dest, file.kind, current, bytes, checkouts);
+          if (copy) (result.copied ??= []).push({ path: file.path, copy });
+        }
         writeMirroredFile(home, dest, bytes, file.mode);
         result.applied.push(file.path);
       }
@@ -1010,6 +990,10 @@ export async function applyMirrorBundle(bundle: ParsedBundle, opts: ApplyOptions
   if (prev) {
     const tracking = new CheckoutTracking(home);
     const restores: Restore[] = [];
+    const keep = (...file: [rel: string, kind: MirrorKind, current: Buffer, next: Buffer, mode: "0600" | "0700"]) => {
+      const copy = keepDeleted(home, ...file);
+      if (copy) (result.copied ??= []).push({ path: file[0], copy });
+    };
     const roots = [...new Set([...bundle.header.managed_roots, ...prev.managed_roots])];
     const under = (rel: string, roots: readonly string[]) => roots.some((root) => rel === root || rel.startsWith(`${root}/`));
     // A project checkout the laptop no longer names (its registration gone, or a
@@ -1025,6 +1009,8 @@ export async function applyMirrorBundle(bundle: ParsedBundle, opts: ApplyOptions
       // A file the laptop now leaves out by default (a cache each machine
       // rewrites for itself) was not deleted there: the host's copy is its own.
       if (isDefaultExcluded(rel)) continue;
+      // A push never deletes a file named like a key: what is here may be in use.
+      if (isKeyFileName(rel) && !info.removed) { (result.kept ??= []).push({ path: rel, error: "it is named like a key, and a push never deletes those" }); continue; }
       const carried = held.carry(rel, info);
       if (carried) { stampFiles[rel] = carried; continue; }
       if (bundle.header.unmanaged_roots?.some((root) => !held.roots.includes(root) && (rel === root || rel.startsWith(`${root}/`)))) continue;
@@ -1103,6 +1089,7 @@ export async function applyMirrorBundle(bundle: ParsedBundle, opts: ApplyOptions
             && (hashIfRegular(targetAbs) !== info.written || !stampModeMatches(info, fs.statSync(targetAbs).mode))) {
             stampFiles[rel] = info; result.host_edited.push(rel); continue;
           }
+          keep(rel, info.kind ?? "verbatim", fs.readFileSync(abs), Buffer.alloc(0), info.mode);
           fs.unlinkSync(abs);
           stampFiles[rel] = { ...info, removed: true };
           result.pruned.push(rel);
@@ -1155,6 +1142,7 @@ export async function applyMirrorBundle(bundle: ParsedBundle, opts: ApplyOptions
           if (rel === ".codex/config.toml") nextOverrides = maskPins(nextOverrides, "codex", {}).next;
           if (rel === ".claude.json") nextOverrides = maskPins(nextOverrides, "claude", {}).next;
           if (!bytes.equals(current)) {
+            keep(dest, kind, current, bytes, info.mode);
             if (bytes.toString().trim()) writeMirroredFile(home, dest, bytes, info.mode); else fs.unlinkSync(abs);
             result.pruned.push(rel);
           }
@@ -1175,6 +1163,7 @@ export async function applyMirrorBundle(bundle: ParsedBundle, opts: ApplyOptions
       if (!root) continue;
       if (sha256(current) !== info.written) { stampFiles[rel] = info; result.host_edited.push(rel); continue; }
       try {
+        keep(rel, kind, current, Buffer.alloc(0), info.mode);
         fs.unlinkSync(abs);
         result.pruned.push(rel);
         stampFiles[rel] = { ...info, removed: true };

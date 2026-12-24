@@ -23,7 +23,9 @@ import { TouchLedger, ledgerUnchanged, signLedger, type MirrorLedger } from "./l
 import { projectDestination, projectPathMappings, readProjectRegistrations, unregisterProjectContext, type ProjectRegistration } from "./projectRefresh.js";
 import { codecastHookTrustKeys, codexHookApproval } from "../../codexHookTrust.js";
 import { goneSourceRoots, noteGone } from "./heldProjects.js";
-import { AGENT_RUNTIME_ROOTS, GONE_PROJECT_REASON, collectProjectContextAsync, type ProjectContext } from "./discovery.js";
+import { AGENT_RUNTIME_ROOTS, GONE_PROJECT_REASON, collectProjectContextAsync, configPatterns, type ProjectContext } from "./discovery.js";
+import { isKeyFileName } from "../../secretPatterns.js";
+import { KEY_FILE_REASON } from "./hostFiles.js";
 import { transformByKind, type MirrorKind, type TransformContext } from "./transform.js";
 import { castMissingOrOlder, lastJsonLine, readVerifyReply, receiverKeepsTracked, unsafeReceiver, type SshReply } from "./receiver.js";
 import { CLOUD_START_RUN_MS } from "@codecast/shared/contracts";
@@ -74,6 +76,8 @@ export interface HomeMirrorSummary {
   warnings: string[];
   /** Registered project folders gone from this machine, left out of the bundle. */
   goneProjects: string[];
+  /** Files named like a key, left out of the bundle. */
+  keysLeft: string[];
 }
 
 export interface HomeMirror extends BuiltBundle {
@@ -196,11 +200,19 @@ export async function buildHomeMirror(opts: BuildHomeMirrorOptions): Promise<Hom
     byPath.set(e.path, entry);
     for (const item of transformed.scrubbed) scrubbed.push(`${e.path}: ${item}`);
   };
+  // Key files left out, by host path. The bundle names them as not managed: a
+  // host on an older cast deletes what a push stops carrying.
+  const keysLeft = new Map<string, string>();
+  const listed = configPatterns(opts.config?.cloud_mirror_include);
+  const isKey = (source: string, real: string) => !listed.includes(source) && (isKeyFileName(source) || isKeyFileName(real));
   for (const e of inv.entries) {
-    add(e);
+    const key = isKey(e.path, e.real ?? e.path);
+    if (key) keysLeft.set(e.path, e.path); else add(e);
     for (const project of projects) {
       const prefix = `.claude/projects/${claudeProjectDirName(project.sourceRoot)}/memory/`;
-      if (e.path.startsWith(prefix)) add({ ...e, path: `.claude/projects/${claudeProjectDirName(project.targetRoot)}/memory/${e.path.slice(prefix.length)}` }, { fromHome: home, toHome: opts.hostHome, pathMappings: mappings(project) });
+      if (!e.path.startsWith(prefix)) continue;
+      const dest = `.claude/projects/${claudeProjectDirName(project.targetRoot)}/memory/${e.path.slice(prefix.length)}`;
+      if (key) keysLeft.set(dest, e.path); else add({ ...e, path: dest }, { fromHome: home, toHome: opts.hostHome, pathMappings: mappings(project) });
     }
   }
   const targetRel = (project: ProjectRegistration) => path.posix.relative(opts.hostHome, project.targetRoot);
@@ -208,7 +220,8 @@ export async function buildHomeMirror(opts: BuildHomeMirrorOptions): Promise<Hom
   const namedBy: Record<string, string[]> = {};
   for (const project of present) {
     const discovered = discoveries.get(project.sourceRoot)!;
-    skipped.push(...discovered.skipped);
+    // A key file the walk refused for its text is named with the others.
+    for (const s of discovered.skipped) if (/^(?:credential|private key)/.test(s.reason) && isKey(path.relative(home, s.path), s.path)) keysLeft.set(projectDestination(s.path, project, home, opts.hostHome), path.relative(home, s.path)); else skipped.push(s);
     warnings.push(...discovered.warnings);
     const context = { fromHome: home, toHome: opts.hostHome, pathMappings: mappings(project) };
     const strandedLinks = new Set<string>();
@@ -233,10 +246,13 @@ export async function buildHomeMirror(opts: BuildHomeMirrorOptions): Promise<Hom
       }
       const scoped = file.scope === "project" || dest !== path.relative(home, file.sourcePath);
       if (!scoped && dest === ".gitconfig") continue;
+      const source = path.relative(home, file.sourcePath);
+      if (isKey(source, file.realPath)) { keysLeft.set(dest, source); continue; }
       add({ path: dest, kind: file.kind, mode: file.mode, bytes: file.bytes }, scoped ? context : ctx);
       if (!dest.startsWith(`${targetRel(project)}/`)) (namedBy[dest] ??= []).push(targetRel(project));
     }
   }
+  skipped.push(...[...new Set(keysLeft.values())].map((file) => ({ path: file, reason: KEY_FILE_REASON })));
   const approval = await codexHookApproval(home);
   if (approval) entries.push({ path: CODEX_HOOK_APPROVAL_REL, kind: "verbatim", mode: "0600", bytes: Buffer.from(JSON.stringify(approval) + "\n") });
   const staleCommands = skipped.filter((s) => s.path.startsWith(".local/bin/") && /dangling/i.test(s.reason));
@@ -259,7 +275,7 @@ export async function buildHomeMirror(opts: BuildHomeMirrorOptions): Promise<Hom
     // releases one it used to manage (the statusline hook) instead of reporting
     // its own rewrite of it as a remote edit on every push. A held target rides
     // along for a host too old to know holds: it releases it instead of pruning.
-    unmanaged_roots: [...new Set([...AGENT_RUNTIME_ROOTS, ...CODECAST_OWNED_HOME_PATHS, ...heldTargets, ...retired.flatMap((p) => [path.posix.relative(opts.hostHome, p.targetRoot), `.claude/projects/${claudeProjectDirName(p.targetRoot)}/memory`])])],
+    unmanaged_roots: [...new Set([...keysLeft.keys(), ...AGENT_RUNTIME_ROOTS, ...CODECAST_OWNED_HOME_PATHS, ...heldTargets, ...retired.flatMap((p) => [path.posix.relative(opts.hostHome, p.targetRoot), `.claude/projects/${claudeProjectDirName(p.targetRoot)}/memory`])])],
     managed_roots: [...new Set([...MIRROR_MANAGED_ROOTS, ...entries.map((e) => e.path)])],
     take_over: opts.takeOver ?? false,
     features: featureSwitches(opts.config as Record<string, unknown> | null | undefined),
@@ -279,6 +295,7 @@ export async function buildHomeMirror(opts: BuildHomeMirrorOptions): Promise<Hom
       totalBytes: built.header.files.reduce((n, f) => n + f.size, 0),
       warnings: [...new Set(warnings)],
       goneProjects: goneRoots,
+      keysLeft: [...new Set(keysLeft.values())],
     },
     ledger: await (sources.signed ??= signLedger(sources.ledger.paths)),
   };
@@ -645,6 +662,9 @@ async function mirrorUnderLock(host: RemoteHost, opts: MirrorHomeOptions, deps: 
       if (r.result?.restored?.length) say(`${r.result.restored.length} tracked file(s) no longer sent went back to their committed version on ${key}: ${r.result.restored.slice(0, 3).join(", ")}${r.result.restored.length > 3 ? ", …" : ""}`);
       for (const k of r.result?.kept?.slice(0, 3) ?? []) say(`${key} kept ${k.path}, no longer sent (${r.result!.kept!.length} such): ${k.error}`);
       if (r.result?.linked?.length) say(`${key} did not get ${r.result.linked.length} file(s) that are links there to a file with other text: ${r.result.linked.slice(0, 3).map((l) => `${l.path} (link to ${l.to})`).join(", ")}${r.result.linked.length > 3 ? ", …" : ""}. Give both the same text here, or make them separate files there`);
+      const keys = (wire as Partial<HomeMirror>).summary?.keysLeft ?? [];
+      if (keys.length) say(`${keys.length} file(s) named like a key stayed on this machine: ${keys.join(", ")}. To send one, add its exact path to cloud_mirror_include`);
+      if (r.result?.copied?.length) say(`${key} had ${r.result.copied.length} file(s) changed, replaced or deleted, each copied first: ${r.result.copied.slice(0, 3).map((k) => k.copy).join(", ")}${r.result.copied.length > 3 ? ", …" : ""}`);
       if (r.result?.left?.length) say(`${key} has uncommitted work in ${r.result.left.length} file(s) this machine also sends, and keeps its own: ${r.result.left.slice(0, 3).join(", ")}${r.result.left.length > 3 ? ", …" : ""}. To take this machine's version, commit or discard the change there`);
       const keeps = r.result ? receiverKeepsTracked(r.result) : keepsTracked;
       let retiredTargets = false;

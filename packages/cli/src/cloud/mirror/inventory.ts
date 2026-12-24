@@ -21,6 +21,7 @@ import {
   credentialContentReason, homeRelative, kindForPath, parseGitConfigList, parseJsonLoose, portableText, projectClaudeMcp, renderGitconfig, type GitConfigPair, type MirrorKind,
 } from "./transform.js";
 import { isFolderGone } from "./heldProjects.js";
+import { isKeyFileName } from "../../secretPatterns.js";
 import type { TouchLedger } from "./ledger.js";
 
 import {
@@ -42,6 +43,8 @@ export interface MirrorEntry {
   bytes: Buffer;
   /** The managed root it belongs to (first path segment(s)), for size reports. */
   root: string;
+  /** Where the file is once links are resolved, home-relative. */
+  real?: string;
 }
 
 export interface SkippedEntry {
@@ -199,7 +202,8 @@ export async function collectMirrorSources(opts: Omit<CollectOptions, "hostHome"
       bytes = await fd.readFile();
     } finally { await fd.close(); }
     if (script && !isPortableScript(bytes, home)) { totalBytes -= stat.size; skip(rel, "not a portable text script"); return; }
-    const credential = !shell && !isActiveConfig(kind) && credentialContentReason(bytes);
+    // Whether a file named like a key travels is decided by its name (buildHomeMirror), whatever is in it.
+    const credential = !shell && !isKeyFileName(rel) && !isKeyFileName(real) && !isActiveConfig(kind) && credentialContentReason(bytes);
     if (credential) { totalBytes -= stat.size; skip(rel, credential); return; }
     const hooks = await portableHooks(bytes, path.join(home, rel), home, kind);
     bytes = hooks.bytes;
@@ -207,7 +211,7 @@ export async function collectMirrorSources(opts: Omit<CollectOptions, "hostHome"
     const text = portableText(bytes);
     if (text !== null) warnings.push(...commandCompatibilityWarnings(text, rel));
     totalBytes += bytes.length - stat.size;
-    const entry = { path: rel, kind, mode: fileMode(stat), bytes, root: rootOf(rel) };
+    const entry = { path: rel, kind, mode: fileMode(stat), bytes, root: rootOf(rel), real: homeRelative(real, realHome) ?? rel };
     entries.set(rel, entry);
     if (shell) shellEnv.add(rel);
     referenceQueue.push(entry);

@@ -473,7 +473,7 @@ export async function portableHooks(bytes: Buffer, source: string, home: string,
 export const GONE_PROJECT_REASON = "no such folder on this machine; the host keeps what it has for it";
 
 export interface ProjectContextFile {
-  sourcePath: string;
+  sourcePath: string; realPath: string;
   relativePath: string;
   scope: "project" | "home";
   kind: MirrorKind;
@@ -705,7 +705,7 @@ function* projectContextSteps(opts: ProjectContextOptions): ContextSteps<Project
     const credential = !isActiveConfig(kind) && credentialContentReason(bytes);
     if (credential) { credentialPaths.add(logical).add(located); result.skipped.push({ path: logical, reason: credential }); return; }
     if (emit) {
-      files.set(`${scope}:${rel}`, { sourcePath: located, relativePath: rel, scope, kind, mode: actual.mode & 0o100 ? "0700" : "0600", bytes, ...(throughLink ? { throughLink } : {}) });
+      files.set(`${scope}:${rel}`, { sourcePath: located, realPath: real, relativePath: rel, scope, kind, mode: actual.mode & 0o100 ? "0700" : "0600", bytes, ...(throughLink ? { throughLink } : {}) });
       result.totalBytes += bytes.length;
       if (droppable) candidates.push({ path: homeRelative(logical, home) ?? logical, bytes: bytes.length });
     }
