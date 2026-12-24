@@ -1422,7 +1422,7 @@ export interface ShotOptions {
 
 /** Flags `shot` reads, with the spellings agents reach for. A value-taking
  *  flag maps to its option name; a bare one to true. */
-const SHOT_FLAGS: Record<string, { key: keyof ShotOptions; value: boolean }> = {
+export const SHOT_FLAGS: Record<string, { key: keyof ShotOptions; value: boolean }> = {
   "-o": { key: "out", value: true }, "--out": { key: "out", value: true }, "--path": { key: "out", value: true },
   "-s": { key: "selector", value: true }, "--selector": { key: "selector", value: true }, "--ref": { key: "selector", value: true },
   "--full": { key: "full", value: false }, "--full-page": { key: "full", value: false },

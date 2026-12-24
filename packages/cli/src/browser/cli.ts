@@ -283,7 +283,7 @@ export function registerBrowserCommand(program: Command, deps: PublishDeps): voi
     let verb = action;
     while (verb.parent && verb.parent !== _br) verb = verb.parent;
 
-    const { peerBrowserEnabled, rawBrowserArgv, resolveCloudBrowserRoute, tryPeerBrowserExec, tryPeerBrowserLink } =
+    const { peerBrowserEnabled, rawBrowserArgv, resolveCloudBrowserRoute, tryPeerBrowserExec, tryPeerBrowserLink, writeStreamAll } =
       await import("../peer/browserClient.js");
     const route = await resolveCloudBrowserRoute(
       {
@@ -304,9 +304,9 @@ export function registerBrowserCommand(program: Command, deps: PublishDeps): voi
     );
     if (route.action === "error") return die(route.message);
     if (route.action === "relayed") {
-      console.error(fmt.muted(`browser: using ${route.laptop}'s Chrome (via peer relay)`));
-      if (route.stdout) process.stdout.write(route.stdout);
-      if (route.stderr) process.stderr.write(route.stderr);
+      await writeStreamAll(process.stderr, `${fmt.muted(`browser: using ${route.laptop}'s Chrome (via peer relay)`)}\n`);
+      if (route.stdout) await writeStreamAll(process.stdout, route.stdout);
+      if (route.stderr) await writeStreamAll(process.stderr, route.stderr);
       process.exit(route.code);
     }
     if (route.notice) console.error(fmt.muted(route.notice));

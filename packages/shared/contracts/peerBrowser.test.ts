@@ -2,29 +2,44 @@ import { describe, expect, test } from "bun:test";
 import { pickPeerBrowserDevice, validatePeerBrowserArgv, type PeerBrowserDeviceCandidate } from "./peerBrowser";
 
 describe("validatePeerBrowserArgv", () => {
-  test("accepts ordinary page verbs, safe flags, and valid do steps", () => {
+  test("accepts ordinary page verbs, safe flags, and valid do steps matching real CLI guidance", () => {
     expect(validatePeerBrowserArgv(["open", "https://www.upwork.com/nx/wm/client/contracts/45099643"])).toEqual({ ok: true, verb: "open" });
-    expect(validatePeerBrowserArgv(["--tab", "upwork", "snapshot", "-i", "-s", "[role=main]"])).toEqual({ ok: true, verb: "snapshot" });
+    expect(validatePeerBrowserArgv(["--tab", "upwork", "snapshot", "-i", "-u", "-s", "[role=main]", "--redact-values"])).toEqual({ ok: true, verb: "snapshot" });
+    expect(validatePeerBrowserArgv(["read", "https://example.com", "--outline"])).toEqual({ ok: true, verb: "read" });
+    expect(validatePeerBrowserArgv(["click", "--force", "#e14"])).toEqual({ ok: true, verb: "click" });
+    expect(validatePeerBrowserArgv(["click"])).toEqual({ ok: true, verb: "click" });
+    expect(validatePeerBrowserArgv(["scroll"])).toEqual({ ok: true, verb: "scroll" });
+    expect(validatePeerBrowserArgv(["scroll", "-800"])).toEqual({ ok: true, verb: "scroll" });
+    expect(validatePeerBrowserArgv(["scroll", "--up", "400"])).toEqual({ ok: true, verb: "scroll" });
     expect(validatePeerBrowserArgv(["--no-shot", "eval", "location.href"])).toEqual({ ok: true, verb: "eval" });
     expect(validatePeerBrowserArgv(["eval", "-b", "bG9jYXRpb24uaHJlZg=="])).toEqual({ ok: true, verb: "eval" });
-    expect(validatePeerBrowserArgv(["shot", "--full"])).toEqual({ ok: true, verb: "shot" });
-    expect(validatePeerBrowserArgv(["do", "open https://www.upwork.com", "snapshot -i", "click #e14", "shot --full"])).toEqual({ ok: true, verb: "do" });
+    expect(validatePeerBrowserArgv(["shot", "--full", "--format", "jpeg", "--quality", "80", "--ref", "#e1"])).toEqual({ ok: true, verb: "shot" });
+    expect(validatePeerBrowserArgv(["do", "find Sign in", "click", "wait --text Welcome"])).toEqual({ ok: true, verb: "do" });
+    expect(validatePeerBrowserArgv(["do", "open https://www.upwork.com", "snapshot -i", "click .menu a", "eval document.querySelectorAll('a').length; 1 + 1", "shot --full"])).toEqual({ ok: true, verb: "do" });
+    expect(validatePeerBrowserArgv(["handoff", "Sign in to Upwork", "--show", "--timeout", "15m"])).toEqual({ ok: true, verb: "handoff" });
+    expect(validatePeerBrowserArgv(["type-secret", "#e14", "upwork", "--field", "otp", "--append"])).toEqual({ ok: true, verb: "type-secret" });
+    expect(validatePeerBrowserArgv(["fill", "#e12", "--vault", "acme/username", "--submit"])).toEqual({ ok: true, verb: "fill" });
     expect(validatePeerBrowserArgv(["stop"])).toEqual({ ok: true, verb: "stop" });
   });
 
-  test("rejects every file-read, file-write, stdin, and do-step bypass", () => {
-    // shot file-write bypasses
+  test("rejects every file-read, file-write, stdin, apostrophe, flag-as-value, and do-step bypass", () => {
+    // shot file-write bypasses (including apostrophe-in-word tokenizer trick)
     expect(validatePeerBrowserArgv(["shot", "--out", "/tmp/evil.png"])).toMatchObject({ ok: false });
     expect(validatePeerBrowserArgv(["shot", "--out=/tmp/evil.png"])).toMatchObject({ ok: false });
     expect(validatePeerBrowserArgv(["shot", "-o", "/tmp/evil.png"])).toMatchObject({ ok: false });
     expect(validatePeerBrowserArgv(["shot", "-o/tmp/evil.png"])).toMatchObject({ ok: false });
+    expect(validatePeerBrowserArgv(["shot", "--path", "/tmp/evil.png"])).toMatchObject({ ok: false });
     expect(validatePeerBrowserArgv(["shot", "--output=/tmp/evil.png"])).toMatchObject({ ok: false });
     expect(validatePeerBrowserArgv(["shot", "/tmp/evil.png"])).toMatchObject({ ok: false });
+    expect(validatePeerBrowserArgv(["do", "shot -s a'b --out=/tmp/x.png'"])).toMatchObject({ ok: false });
+    expect(validatePeerBrowserArgv(["do", "shot -s --out /tmp/x.png"])).toMatchObject({ ok: false });
 
-    // eval file-read and stdin bypasses
+    // eval file-read, flag-shaped value, and stdin bypasses
     expect(validatePeerBrowserArgv(["eval", "--file", "/etc/passwd"])).toMatchObject({ ok: false });
     expect(validatePeerBrowserArgv(["eval", "-f", "/etc/passwd"])).toMatchObject({ ok: false });
     expect(validatePeerBrowserArgv(["eval", "-f/etc/passwd"])).toMatchObject({ ok: false });
+    expect(validatePeerBrowserArgv(["eval", "-b", "--file", "/etc/passwd"])).toMatchObject({ ok: false });
+    expect(validatePeerBrowserArgv(["eval", "--timeout", "--file", "/etc/passwd"])).toMatchObject({ ok: false });
     expect(validatePeerBrowserArgv(["eval", "--stdin"])).toMatchObject({ ok: false });
     expect(validatePeerBrowserArgv(["eval", "-"])).toMatchObject({ ok: false });
 
@@ -43,7 +58,17 @@ describe("validatePeerBrowserArgv", () => {
     expect(validatePeerBrowserArgv(["do", "shot --out /tmp/evil.png"])).toMatchObject({ ok: false });
     expect(validatePeerBrowserArgv(["do", "shot /tmp/evil.png"])).toMatchObject({ ok: false });
     expect(validatePeerBrowserArgv(["do", "eval --file /etc/passwd"])).toMatchObject({ ok: false });
+    expect(validatePeerBrowserArgv(["do", "eval -b --file /etc/passwd"])).toMatchObject({ ok: false });
     expect(validatePeerBrowserArgv(["do", "do \"click #e1\""])).toMatchObject({ ok: false });
+
+    // file-touching or secret-exposing subcommands & flags
+    expect(validatePeerBrowserArgv(["get", "cdp-url"])).toMatchObject({ ok: false });
+    expect(validatePeerBrowserArgv(["network", "har", "stop", "./x.har"])).toMatchObject({ ok: false });
+    expect(validatePeerBrowserArgv(["diff", "screenshot", "--baseline", "a.png"])).toMatchObject({ ok: false });
+    expect(validatePeerBrowserArgv(["diff", "snapshot", "--baseline", "a.txt"])).toMatchObject({ ok: false });
+    expect(validatePeerBrowserArgv(["open", "https://example.com", "--init-script", "/tmp/x.js"])).toMatchObject({ ok: false });
+    expect(validatePeerBrowserArgv(["wait", "--download", "/tmp/x.pdf"])).toMatchObject({ ok: false });
+    expect(validatePeerBrowserArgv(["stop", "--all"])).toMatchObject({ ok: false });
 
     // non-page verbs & forbidden control flags
     expect(validatePeerBrowserArgv([])).toMatchObject({ ok: false });

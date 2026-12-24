@@ -43,6 +43,9 @@ const PEER_LINK_WAIT_MS = 10_000;
 const PEER_EXEC_WAIT_MS = 130_000;
 const DIRECT_NEG_CACHE_MS = 60 * 1000;
 const NO_DESKTOP_NEG_CACHE_MS = 30 * 1000;
+const APPROVAL_NEG_CACHE_MS = 60 * 1000;
+const APPROVAL_HINT_DEDUP_MS = 10 * 60 * 1000;
+const PEER_SESSION_STICKY_TTL_MS = 2 * 60 * 60 * 1000;
 
 function directNegCachePath(): string {
   return path.join(browserHome(), "peer-direct-unavailable.json");
@@ -50,6 +53,14 @@ function directNegCachePath(): string {
 
 function noDesktopNegCachePath(): string {
   return path.join(browserHome(), "peer-desktop-unavailable.json");
+}
+
+function approvalNegCachePath(): string {
+  return path.join(browserHome(), "peer-approval-needed.json");
+}
+
+function approvalHintedPath(): string {
+  return path.join(browserHome(), "peer-approval-hinted.json");
 }
 
 function isNegCached(file: string, ttlMs: number, selector?: string): boolean {
@@ -61,11 +72,96 @@ function isNegCached(file: string, ttlMs: number, selector?: string): boolean {
   }
 }
 
+function readApprovalNegCache(file = approvalNegCachePath(), ttlMs = APPROVAL_NEG_CACHE_MS): PeerApprovalPrompt | null {
+  try {
+    const raw = JSON.parse(fs.readFileSync(file, "utf-8")) as { at?: number; device_id?: string; label?: string };
+    if (typeof raw.at !== "number" || Date.now() - raw.at >= ttlMs) return null;
+    if (typeof raw.device_id !== "string" || typeof raw.label !== "string") return null;
+    return { device_id: raw.device_id, label: raw.label };
+  } catch {
+    return null;
+  }
+}
+
 function recordNegCache(file: string, selector?: string, extra: Record<string, unknown> = {}): void {
   try {
     fs.mkdirSync(browserHome(), { recursive: true, mode: 0o700 });
     fs.writeFileSync(file, JSON.stringify({ at: Date.now(), selector: selector ?? "", ...extra }), { mode: 0o600 });
   } catch { /* advisory */ }
+}
+
+export interface PeerSessionSticky {
+  laptop: string;
+  device?: string;
+  at: number;
+}
+
+export interface PeerSessionStickyStore {
+  read(sessionKey: string): PeerSessionSticky | null;
+  write(sessionKey: string, info: PeerSessionSticky): void;
+  clear(sessionKey: string): void;
+}
+
+function stickyFileFor(sessionKey: string, home = browserHome()): string {
+  const hash = crypto.createHash("sha256").update(sessionKey).digest("hex").slice(0, 16);
+  return path.join(home, "peer-sessions", `${hash}.json`);
+}
+
+export function filePeerSessionStickyStore(home = browserHome(), now = Date.now): PeerSessionStickyStore {
+  return {
+    read(sessionKey: string): PeerSessionSticky | null {
+      try {
+        const raw = JSON.parse(fs.readFileSync(stickyFileFor(sessionKey, home), "utf-8")) as Partial<PeerSessionSticky>;
+        if (typeof raw.laptop !== "string" || typeof raw.at !== "number") return null;
+        if (now() - raw.at > PEER_SESSION_STICKY_TTL_MS) return null;
+        return { laptop: raw.laptop, ...(typeof raw.device === "string" ? { device: raw.device } : {}), at: raw.at };
+      } catch {
+        return null;
+      }
+    },
+    write(sessionKey: string, info: PeerSessionSticky): void {
+      try {
+        const file = stickyFileFor(sessionKey, home);
+        fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+        fs.writeFileSync(file, JSON.stringify(info), { mode: 0o600 });
+      } catch { /* advisory */ }
+    },
+    clear(sessionKey: string): void {
+      try { fs.rmSync(stickyFileFor(sessionKey, home), { force: true }); } catch { /* ignore */ }
+    },
+  };
+}
+
+export interface ApprovalHintTracker {
+  claim(sessionKey: string, desktopDeviceId: string): boolean;
+}
+
+export function fileApprovalHintTracker(file = approvalHintedPath(), now = Date.now): ApprovalHintTracker {
+  return {
+    claim(sessionKey: string, desktopDeviceId: string): boolean {
+      const key = `${sessionKey || "default"}:${desktopDeviceId}`;
+      let entries: Record<string, number> = {};
+      try {
+        const parsed = JSON.parse(fs.readFileSync(file, "utf-8"));
+        if (parsed && typeof parsed === "object") entries = parsed as Record<string, number>;
+      } catch { /* fresh */ }
+      const ts = now();
+      if (typeof entries[key] === "number" && ts - entries[key]! < APPROVAL_HINT_DEDUP_MS) {
+        return false;
+      }
+      // Prune expired entries while recording this session's first notice.
+      const next: Record<string, number> = {};
+      for (const [k, v] of Object.entries(entries)) {
+        if (typeof v === "number" && ts - v < APPROVAL_HINT_DEDUP_MS) next[k] = v;
+      }
+      next[key] = ts;
+      try {
+        fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+        fs.writeFileSync(file, JSON.stringify(next), { mode: 0o600 });
+      } catch { /* advisory */ }
+      return true;
+    },
+  };
 }
 
 /** True when this process has a logged-in Codecast config and peer relay is enabled. */
@@ -135,8 +231,18 @@ export async function tryPeerBrowserLink(opts: {
   conversationId?: string;
 } = {}): Promise<PeerLinkAttempt> {
   if (!peerBrowserEnabled()) return { mode: "none", reason: "peer browser relay disabled or not signed in" };
-  if (!opts.selector && isNegCached(noDesktopNegCachePath(), NO_DESKTOP_NEG_CACHE_MS, "")) {
-    return { mode: "none", reason: "no eligible online desktop recently found" };
+  if (!opts.selector) {
+    const cachedApproval = readApprovalNegCache();
+    if (cachedApproval) {
+      return {
+        mode: "none",
+        reason: `${cachedApproval.label} has not opted this shared host in to drive its Chrome`,
+        needsApproval: cachedApproval,
+      };
+    }
+    if (isNegCached(noDesktopNegCachePath(), NO_DESKTOP_NEG_CACHE_MS, "")) {
+      return { mode: "none", reason: "no eligible online desktop recently found" };
+    }
   }
   if (isNegCached(directNegCachePath(), DIRECT_NEG_CACHE_MS, opts.selector)) {
     return { mode: "relay", reason: "direct tailnet recently unavailable" };
@@ -176,8 +282,15 @@ export async function tryPeerBrowserLink(opts: {
       recordNegCache(directNegCachePath(), opts.selector);
       return { mode: "relay", deviceId: asked.device_id, label: asked.label, reason: asked.reason };
     }
-    if (!opts.selector && !asked?.needs_approval) {
-      recordNegCache(noDesktopNegCachePath(), "");
+    if (!opts.selector) {
+      if (asked?.needs_approval) {
+        recordNegCache(approvalNegCachePath(), "", {
+          device_id: asked.needs_approval.device_id,
+          label: asked.needs_approval.label,
+        });
+      } else {
+        recordNegCache(noDesktopNegCachePath(), "");
+      }
     }
     return {
       mode: "none",
@@ -249,8 +362,18 @@ export async function tryPeerBrowserExec(opts: {
   sessionKey?: string;
 }): Promise<PeerExecAttempt> {
   if (!peerBrowserEnabled()) return { mode: "not_queued", reason: "peer browser relay disabled or not signed in" };
-  if (!opts.selector && isNegCached(noDesktopNegCachePath(), NO_DESKTOP_NEG_CACHE_MS, "")) {
-    return { mode: "not_queued", reason: "no eligible online desktop recently found" };
+  if (!opts.selector) {
+    const cachedApproval = readApprovalNegCache();
+    if (cachedApproval) {
+      return {
+        mode: "not_queued",
+        reason: `${cachedApproval.label} has not opted this shared host in to drive its Chrome`,
+        needsApproval: cachedApproval,
+      };
+    }
+    if (isNegCached(noDesktopNegCachePath(), NO_DESKTOP_NEG_CACHE_MS, "")) {
+      return { mode: "not_queued", reason: "no eligible online desktop recently found" };
+    }
   }
   let client: any, apiToken: string, api: any;
   try {
@@ -276,8 +399,15 @@ export async function tryPeerBrowserExec(opts: {
   }
 
   if (!asked?.ok) {
-    if (!opts.selector && !asked?.needs_approval) {
-      recordNegCache(noDesktopNegCachePath(), "");
+    if (!opts.selector) {
+      if (asked?.needs_approval) {
+        recordNegCache(approvalNegCachePath(), "", {
+          device_id: asked.needs_approval.device_id,
+          label: asked.needs_approval.label,
+        });
+      } else {
+        recordNegCache(noDesktopNegCachePath(), "");
+      }
     }
     return {
       mode: "not_queued",
@@ -335,8 +465,15 @@ export function sharedHostPeerApprovalHint(desktopLabel: string, selfDeviceId = 
   return `${desktopLabel} has not opted this shared host in to drive its Chrome. Ask your person with a Yes card: ${askToRun(`Let this shared host (${selfDeviceId.slice(0, 8)}) drive ${desktopLabel}'s Chrome?`, cmd, RUN_ON_LAPTOP)}`;
 }
 
-/**
- * Strip `--on <target>` / `--on=<target>` from raw argv after `browser`/`br`
+/** Write `text` to a stream and wait for it to drain before returning (prevents `process.exit` from truncating large piped outputs). */
+export async function writeStreamAll(stream: NodeJS.WritableStream, text: string): Promise<void> {
+  if (!text) return;
+  await new Promise<void>((resolve) => {
+    stream.write(text, () => resolve());
+  });
+}
+
+/** Strip `--on <target>` / `--on=<target>` from raw argv after `browser`/`br`
  * so the remaining args can be validated and forwarded cleanly to a peer desktop.
  */
 export function stripOnFlag(argv: readonly string[]): string[] {
@@ -369,6 +506,8 @@ export interface CloudBrowserRouteDeps {
   tryPeerExec: typeof tryPeerBrowserExec;
   rawArgv: () => string[];
   selfDeviceId?: () => string;
+  stickySession?: PeerSessionStickyStore;
+  approvalHintTracker?: ApprovalHintTracker;
 }
 
 /**
@@ -376,8 +515,9 @@ export interface CloudBrowserRouteDeps {
  *   1. Existing SSH laptop link or cached Tailscale peer link (`selectHostBrowser`).
  *   2. Direct Tailscale peer link (`tryPeerLink`), then re-select locally.
  *   3. Relayed peer exec (`tryPeerExec`) for validated page verbs.
- *   4. Host's own Chrome — ONLY when no remote command was queued AND `--on` was
- *      not explicitly targeting a laptop.
+ *   4. Host's own Chrome — ONLY when no remote command was queued, the session
+ *      is NOT already bound to a peer relay browser, AND `--on` was not
+ *      explicitly targeting a laptop.
  *
  * Extracted as a pure decision function with injectable deps so `cli.ts`'s
  * `preAction` routing is directly unit-tested across every branch.
@@ -392,6 +532,14 @@ export async function resolveCloudBrowserRoute(
   },
   deps: CloudBrowserRouteDeps,
 ): Promise<CloudBrowserRouteOutcome> {
+  const sticky = deps.stickySession ?? filePeerSessionStickyStore();
+  const hintTracker = deps.approvalHintTracker ?? fileApprovalHintTracker();
+  const stickyKey = opts.sessionKey || opts.conversationId || undefined;
+
+  if (opts.on === "host" && stickyKey) {
+    sticky.clear(stickyKey);
+  }
+
   let choice: LinkVerdict | null = null;
   let selectErr: Error | null = null;
   try {
@@ -401,8 +549,23 @@ export async function resolveCloudBrowserRoute(
   }
 
   if (deps.isCloudHost() && opts.on !== "host" && choice?.mode !== "laptop" && !opts.noPeerRelay) {
+    const priorSticky = stickyKey ? sticky.read(stickyKey) : null;
     const canRelayVerb = PEER_BROWSER_SAFE_VERBS.has(opts.verb);
-    if (canRelayVerb && deps.peerEnabled()) {
+    if (!canRelayVerb) {
+      if (priorSticky) {
+        return {
+          action: "error",
+          message: `this session is driving ${priorSticky.laptop}'s Chrome via peer relay, and '${opts.verb}' cannot run over peer relay — run it on ${priorSticky.laptop} directly, or pass --on host to switch to this host's own Chrome`,
+        };
+      }
+    } else if (!deps.peerEnabled()) {
+      if (priorSticky) {
+        return {
+          action: "error",
+          message: `this session was driving ${priorSticky.laptop}'s Chrome via peer relay, which is unavailable now — pass --on host to switch to this host's own Chrome`,
+        };
+      }
+    } else {
       const linkAttempt = await deps.tryPeerLink({ selector: opts.on, conversationId: opts.conversationId });
       if (linkAttempt.mode === "direct") {
         try {
@@ -416,14 +579,29 @@ export async function resolveCloudBrowserRoute(
         if (linkAttempt.mode === "none" && linkAttempt.needsApproval) {
           const hint = sharedHostPeerApprovalHint(linkAttempt.needsApproval.label, deps.selfDeviceId?.());
           if (opts.on !== undefined) return { action: "error", message: hint };
-          return { action: "continue", choice, notice: `browser: ${hint}; using this host's own Chrome` };
+          if (priorSticky) {
+            return {
+              action: "error",
+              message: `this session was driving ${priorSticky.laptop}'s Chrome via peer relay, which is no longer opted in (${hint}) — pass --on host to switch to this host's own Chrome`,
+            };
+          }
+          const showNotice = hintTracker.claim(stickyKey ?? "default", linkAttempt.needsApproval.device_id);
+          return showNotice
+            ? { action: "continue", choice, notice: `browser: ${hint}; using this host's own Chrome` }
+            : { action: "continue", choice };
         }
         if (linkAttempt.mode === "relay") {
           const argv = deps.rawArgv();
           const valid = validatePeerBrowserArgv(argv);
           if (!valid.ok) {
-            // Explicit `--on <laptop>` should tell the user why the flag/form can't be relayed.
+            // Explicit `--on <laptop>` or an already-relayed session must not silently switch to host Chrome.
             if (opts.on !== undefined) return { action: "error", message: valid.reason };
+            if (priorSticky) {
+              return {
+                action: "error",
+                message: `this session is driving ${priorSticky.laptop}'s Chrome via peer relay, and ${valid.reason} — pass --on host to switch to this host's own Chrome`,
+              };
+            }
             return { action: "continue", choice, notice: `browser: ${valid.reason}; using this host's own Chrome` };
           }
           const execAttempt = await deps.tryPeerExec({
@@ -433,6 +611,17 @@ export async function resolveCloudBrowserRoute(
             sessionKey: opts.sessionKey,
           });
           if (execAttempt.mode === "executed") {
+            if (stickyKey) {
+              if ((opts.verb === "stop" || opts.verb === "close") && execAttempt.code === 0) {
+                sticky.clear(stickyKey);
+              } else {
+                sticky.write(stickyKey, {
+                  laptop: execAttempt.laptop,
+                  device: execAttempt.device,
+                  at: Date.now(),
+                });
+              }
+            }
             return {
               action: "relayed",
               code: execAttempt.code,
@@ -448,11 +637,32 @@ export async function resolveCloudBrowserRoute(
           if (execAttempt.needsApproval) {
             const hint = sharedHostPeerApprovalHint(execAttempt.needsApproval.label, deps.selfDeviceId?.());
             if (opts.on !== undefined) return { action: "error", message: hint };
-            return { action: "continue", choice, notice: `browser: ${hint}; using this host's own Chrome` };
+            if (priorSticky) {
+              return {
+                action: "error",
+                message: `this session was driving ${priorSticky.laptop}'s Chrome via peer relay, which is no longer opted in (${hint}) — pass --on host to switch to this host's own Chrome`,
+              };
+            }
+            const showNotice = hintTracker.claim(stickyKey ?? "default", execAttempt.needsApproval.device_id);
+            return showNotice
+              ? { action: "continue", choice, notice: `browser: ${hint}; using this host's own Chrome` }
+              : { action: "continue", choice };
           }
           if (opts.on !== undefined) return { action: "error", message: execAttempt.reason };
+          if (priorSticky) {
+            return {
+              action: "error",
+              message: `this session was driving ${priorSticky.laptop}'s Chrome via peer relay, which is now unavailable (${execAttempt.reason}) — reconnect ${priorSticky.laptop}, or pass --on host to switch to this host's own Chrome`,
+            };
+          }
         } else if (opts.on !== undefined) {
           return { action: "error", message: linkAttempt.mode === "none" ? linkAttempt.reason : selectErr?.message ?? "no linked laptop available" };
+        } else if (priorSticky) {
+          const why = linkAttempt.mode === "none" ? linkAttempt.reason : "no linked laptop available";
+          return {
+            action: "error",
+            message: `this session was driving ${priorSticky.laptop}'s Chrome via peer relay, which is now unavailable (${why}) — reconnect ${priorSticky.laptop}, or pass --on host to switch to this host's own Chrome`,
+          };
         }
       }
     }

@@ -15,12 +15,13 @@
  * Security rule (consistent across SSH links, Tailscale peer links, and relay):
  * - Single-owner cloud hosts (where no teammate admin has root) are allowed by
  *   default unless the desktop turns peer access off (`extension peer off`).
- * - Shared team machines (`team_host` set — where the box admin has root) are
- *   REFUSED by default; the person opts a specific shared-host device in on
- *   their own desktop (`cast browser extension peer allow <device-id>`).
+ * - Shared team machines (in `team_host_members`, or any host with
+ *   `is_remote !== true` — where a teammate admin may have root) are REFUSED
+ *   by default; the person opts a specific shared-host device in on their own
+ *   desktop (`cast browser extension peer allow <device-id>`).
  */
 
-import { shellWords } from "./shellWords";
+import { parseEvalStep, tokenize } from "./stepTokenize";
 
 /** Page-driving verbs safe to forward to the owner's online desktop Chrome. */
 export const PEER_BROWSER_SAFE_VERBS: ReadonlySet<string> = new Set([
@@ -41,68 +42,129 @@ export const PEER_BROWSER_MAX_DO_STEPS = 24;
 const COMMON_BOOL_FLAGS = new Set(["--json", "--no-shot", "--no-capture", "--real"]);
 const COMMON_VALUE_FLAGS = new Set(["--tab", "--session", "--deadline", "--browser"]);
 
-interface VerbSpec {
+export interface PeerBrowserVerbSpec {
   boolFlags?: readonly string[];
   valueFlags?: readonly string[];
   minPositional?: number;
   maxPositional?: number;
   /** True when bare `-` means stdin and must be refused over relay. */
   rejectDashStdin?: boolean;
+  /** True when negative numeric positionals like `scroll -800` are allowed. */
+  allowNegativeNumericPositional?: boolean;
+  /** Restrict the first positional subcommand (e.g. blocks `get cdp-url`, `network har`, `diff screenshot`). */
+  allowedFirstPositionals?: readonly string[];
 }
 
 /**
- * Strict per-verb allowlist of flags and positional limits.
+ * Strict per-verb allowlist of flags and positional limits derived from the
+ * real CLI verb definitions and parsers (`cliEngine.ts`, `handoff.ts`,
+ * `secretInput.ts`, `stepBatch.ts`, `flowStep.ts`).
+ *
  * Anything NOT listed here is rejected — never relies on a denylist.
- * In particular: no `--out`, `-o`, `--output`, `--file`, `-f`, `--stdin`,
- * `--on`, `--remote`, `--profile`, `--channel`, `--wipe`, `--force`,
- * `--clone`, `--pane`, `--cdp`, `--user-data-dir`, `upload`, `download`,
- * `cookies`, `storage`, or positional output path on `shot`.
+ * In particular: no `--out`, `-o`, `--output`, `--path`, `--file`, `-f`,
+ * `--stdin`, `--baseline`, `--download`, `--init-script`, `--on`, `--remote`,
+ * `--profile`, `--channel`, `--wipe`, `--all` on `stop`, `--clone`, `--pane`,
+ * `--cdp`, `--user-data-dir`, `upload`, `download`, `cookies`, `storage`,
+ * `get cdp-url`, `network har`, `diff screenshot`, or positional output path on
+ * `shot`.
  */
-const VERB_SPECS: Record<string, VerbSpec> = {
-  open: { boolFlags: ["--new-tab", "--background", "--wait-idle"], valueFlags: ["--wait", "--timeout"], minPositional: 1, maxPositional: 1 },
-  snapshot: { boolFlags: ["-i", "--interactive", "-c", "--compact", "--cursor", "--show-values", "--full"], valueFlags: ["-s", "--selector", "-d", "--depth", "--max-chars", "--timeout"], maxPositional: 0 },
-  read: { boolFlags: ["--full", "--raw"], valueFlags: ["-s", "--selector", "--max-chars", "--timeout"], maxPositional: 0 },
-  click: { boolFlags: ["--double", "--right", "--new-tab"], valueFlags: ["--timeout", "--button"], minPositional: 1, maxPositional: 2 },
-  type: { boolFlags: ["--submit", "--clear"], valueFlags: ["--delay", "--timeout"], minPositional: 1, maxPositional: 2, rejectDashStdin: true },
-  fill: { boolFlags: ["--submit", "--clear"], valueFlags: ["--timeout"], minPositional: 2, maxPositional: 2, rejectDashStdin: true },
+export const PEER_BROWSER_VERB_SPECS: Record<string, PeerBrowserVerbSpec> = {
+  open: {
+    boolFlags: ["--new-tab", "--background", "--wait-idle", "--no-wait", "--reload"],
+    valueFlags: ["--wait", "--timeout", "--headers"],
+    minPositional: 0,
+    maxPositional: 1,
+  },
+  snapshot: {
+    boolFlags: ["-i", "--interactive", "-u", "--urls", "-c", "--compact", "--cursor", "--show-values", "--redact-values", "--full"],
+    valueFlags: ["-s", "--selector", "-d", "--depth", "--max-chars", "--timeout"],
+    maxPositional: 0,
+  },
+  read: {
+    boolFlags: ["--full", "--raw", "--require-md", "--outline", "--content-boundaries"],
+    valueFlags: ["-s", "--selector", "--llms", "--filter", "--headers", "--allowed-domains", "--max-output", "--max-chars", "--timeout"],
+    maxPositional: 1,
+  },
+  // Bare `click`, `hover`, `focus` use the last `find` match; multi-word selectors are joined in `do`.
+  click: { boolFlags: ["--double", "--right", "--new-tab", "--force"], valueFlags: ["--timeout", "--button"], minPositional: 0, maxPositional: 8 },
+  type: { boolFlags: ["--submit", "--clear", "--per-key"], valueFlags: ["--vault", "--delay", "--timeout"], minPositional: 1, maxPositional: 2, rejectDashStdin: true },
+  fill: { boolFlags: ["--submit", "--clear"], valueFlags: ["--vault", "--timeout"], minPositional: 1, maxPositional: 2, rejectDashStdin: true },
   press: { valueFlags: ["--timeout"], minPositional: 1, maxPositional: 2 },
-  hover: { valueFlags: ["--timeout"], minPositional: 1, maxPositional: 1 },
-  focus: { valueFlags: ["--timeout"], minPositional: 1, maxPositional: 1 },
-  select: { valueFlags: ["--timeout"], minPositional: 2, maxPositional: 3 },
-  scroll: { valueFlags: ["--timeout", "--px", "--amount"], minPositional: 1, maxPositional: 3 },
-  wait: { boolFlags: ["--idle", "--network-idle"], valueFlags: ["-s", "--selector", "--text", "--url", "--load", "--fn", "--timeout"], maxPositional: 2 },
-  text: { valueFlags: ["-s", "--selector", "--timeout"], maxPositional: 1 },
-  get: { valueFlags: ["--timeout"], minPositional: 1, maxPositional: 3 },
-  diff: { boolFlags: ["-i", "--interactive", "-c", "--compact"], valueFlags: ["-s", "--selector", "--timeout"], maxPositional: 1 },
+  hover: { valueFlags: ["--timeout"], minPositional: 0, maxPositional: 8 },
+  focus: { valueFlags: ["--timeout"], minPositional: 0, maxPositional: 8 },
+  select: { valueFlags: ["--timeout"], minPositional: 1, maxPositional: 8 },
+  scroll: {
+    boolFlags: ["--up"],
+    valueFlags: ["-s", "--selector", "--timeout", "--px", "--amount"],
+    minPositional: 0,
+    maxPositional: 3,
+    allowNegativeNumericPositional: true,
+  },
+  // `wait` NEVER accepts `--download` (which writes files on the Mac).
+  wait: {
+    boolFlags: ["--idle", "--network-idle"],
+    valueFlags: ["-s", "--selector", "--text", "--url", "--load", "--fn", "--state", "--ref", "--timeout"],
+    minPositional: 0,
+    maxPositional: 8,
+  },
+  text: { boolFlags: ["--outline", "--raw"], valueFlags: ["-s", "--selector", "--filter", "--timeout"], minPositional: 0, maxPositional: 8 },
+  // `get` NEVER allows `cdp-url`.
+  get: {
+    valueFlags: ["--timeout"],
+    minPositional: 1,
+    maxPositional: 8,
+    allowedFirstPositionals: ["text", "html", "value", "attr", "title", "url", "count", "box", "styles"],
+  },
+  // `diff` NEVER allows `screenshot` or `--baseline`/`--output`.
+  diff: {
+    boolFlags: ["-i", "--interactive", "-c", "--compact", "--full"],
+    valueFlags: ["-s", "--selector", "--timeout"],
+    minPositional: 1,
+    maxPositional: 3,
+    allowedFirstPositionals: ["snapshot", "url"],
+  },
   back: { valueFlags: ["--timeout"], maxPositional: 0 },
   forward: { valueFlags: ["--timeout"], maxPositional: 0 },
   reload: { boolFlags: ["--hard"], valueFlags: ["--timeout"], maxPositional: 0 },
-  tab: { boolFlags: ["--show", "--new", "--close"], valueFlags: ["--timeout"], maxPositional: 2 },
+  tab: { boolFlags: ["--show", "--new", "--close"], valueFlags: ["--label", "--timeout"], maxPositional: 3 },
   tabs: { boolFlags: ["--all"], maxPositional: 0 },
   console: { boolFlags: ["--clear", "--errors"], valueFlags: ["--limit", "--tail"], maxPositional: 0 },
   errors: { boolFlags: ["--clear"], valueFlags: ["--limit", "--tail"], maxPositional: 0 },
-  network: { boolFlags: ["--clear", "--failed", "--headers"], valueFlags: ["--filter", "--limit", "--tail"], maxPositional: 1 },
-  inspect: { valueFlags: ["--timeout"], minPositional: 1, maxPositional: 1 },
+  // `network` NEVER allows `har` (which writes HAR files to disk).
+  network: {
+    boolFlags: ["--clear", "--failed", "--headers", "--abort"],
+    valueFlags: ["--filter", "--type", "--method", "--status", "--body", "--limit", "--tail"],
+    maxPositional: 3,
+    allowedFirstPositionals: ["requests", "request", "route", "unroute"],
+  },
+  inspect: { valueFlags: ["--timeout"], minPositional: 0, maxPositional: 8 },
   react: { valueFlags: ["--timeout"], maxPositional: 1 },
-  vitals: { valueFlags: ["--timeout"], maxPositional: 0 },
-  a11y: { valueFlags: ["-s", "--selector", "--timeout"], maxPositional: 0 },
-  // shot NEVER takes a positional path or --out/-o (writes only to the Mac's own temp dir).
-  shot: { boolFlags: ["--full", "--jpeg", "--jpg", "--annotate", "--no-inline", "--share"], valueFlags: ["-s", "--selector", "--timeout"], maxPositional: 0 },
+  vitals: { valueFlags: ["--timeout"], maxPositional: 1 },
+  a11y: { valueFlags: ["-s", "--selector", "--tags", "--timeout"], maxPositional: 1 },
+  // `shot` matches SHOT_FLAGS in cliEngine.ts minus `-o`/`--out`/`--path` and NEVER takes a positional path.
+  shot: {
+    boolFlags: ["--full", "--full-page", "--annotate", "--share", "--no-inline"],
+    valueFlags: ["-s", "--selector", "--ref", "--alt", "--format", "--quality", "--timeout"],
+    maxPositional: 0,
+  },
   do: { boolFlags: ["--keep-going"], minPositional: 1, maxPositional: PEER_BROWSER_MAX_DO_STEPS, rejectDashStdin: true },
-  show: { maxPositional: 1 },
-  find: { boolFlags: ["--all"], valueFlags: ["--limit"], minPositional: 1, maxPositional: 8 },
-  // eval NEVER accepts --file, -f, --stdin, or bare `-`.
-  eval: { valueFlags: ["-b", "--base64", "--timeout"], maxPositional: 2, rejectDashStdin: true },
+  show: { maxPositional: 0 },
+  find: { boolFlags: ["--all"], valueFlags: ["--limit"], minPositional: 1 },
+  // `eval` NEVER accepts `--file`, `-f`, `--stdin`, or bare `-`.
+  eval: { valueFlags: ["-b", "--base64", "--timeout"], rejectDashStdin: true },
   viewport: { boolFlags: ["--reset", "--mobile"], valueFlags: ["--scale"], maxPositional: 2 },
   dialogs: { boolFlags: ["--accept", "--dismiss"], valueFlags: ["--text"], maxPositional: 1 },
   status: { maxPositional: 0 },
   stop: { maxPositional: 0 },
   close: { maxPositional: 0 },
-  handoff: { boolFlags: ["--cancel", "--status"], valueFlags: ["--reason", "--message", "--wait", "--timeout"], maxPositional: 1 },
-  "type-secret": { boolFlags: ["--submit"], valueFlags: ["--field", "--timeout"], minPositional: 2, maxPositional: 3 },
+  handoff: { boolFlags: ["--show", "--status", "--cancel"], valueFlags: ["--timeout", "--note"], minPositional: 0 },
+  "type-secret": { boolFlags: ["--append", "--submit"], valueFlags: ["--field", "--why", "--timeout"], minPositional: 2, maxPositional: 2 },
 };
 
-const STDIN_OR_FILE_FLAGS = new Set(["--stdin", "--file", "-f", "--out", "-o", "--output"]);
+const FORBIDDEN_IO_FLAGS = new Set([
+  "--stdin", "--file", "-f", "--out", "-o", "--output", "--path",
+  "--baseline", "--download", "--init-script",
+]);
 
 function parseFlagToken(arg: string): { name: string; hasInlineValue: boolean } {
   const eq = arg.indexOf("=");
@@ -121,13 +183,24 @@ function validateVerbTokens(
   if (inDoStep && verb === "do") {
     return { ok: false, reason: "nested 'do' steps are not allowed on peer browser commands" };
   }
-  const spec = VERB_SPECS[verb];
+  const spec = PEER_BROWSER_VERB_SPECS[verb];
   if (!spec) return { ok: false, reason: `browser verb '${verb}' has no peer allowlist` };
+
+  // Defense-in-depth: refuse local file/stdin flags anywhere in the token list
+  // (some downstream parsers like `readEvalScript` scan `args.findIndex(...)`
+  // linearly regardless of preceding flags).
+  for (const arg of rest) {
+    const { name } = parseFlagToken(arg);
+    if (FORBIDDEN_IO_FLAGS.has(name)) {
+      return { ok: false, reason: `flag '${name}' accesses local stdin or files and cannot run over peer relay; pass values inline or use --on host` };
+    }
+  }
 
   const bools = new Set([...COMMON_BOOL_FLAGS, ...(spec.boolFlags ?? [])]);
   const vals = new Set([...COMMON_VALUE_FLAGS, ...(spec.valueFlags ?? [])]);
   const positionals: string[] = [];
   let hasBase64Script = false;
+  let hasVaultFlag = false;
 
   for (let i = 0; i < rest.length; i++) {
     const arg = rest[i]!;
@@ -141,13 +214,17 @@ function validateVerbTokens(
     if (arg === "--") {
       return { ok: false, reason: `'--' separator is not allowed in peer '${verb}' commands` };
     }
+    if (spec.allowNegativeNumericPositional && /^-\d+(?:\.\d+)?$/.test(arg)) {
+      positionals.push(arg);
+      continue;
+    }
     if (arg.startsWith("-")) {
       // Reject joined short-flag forms like `-o/tmp/x` or `-f/etc/passwd` that don't use `=`.
       if (!arg.startsWith("--") && arg.length > 2 && !arg.includes("=")) {
         return { ok: false, reason: `flag '${arg}' is not allowed on peer browser '${verb}'` };
       }
       const { name, hasInlineValue } = parseFlagToken(arg);
-      if (STDIN_OR_FILE_FLAGS.has(name)) {
+      if (FORBIDDEN_IO_FLAGS.has(name)) {
         return { ok: false, reason: `flag '${name}' accesses local stdin or files and cannot run over peer relay; pass values inline or use --on host` };
       }
       if (bools.has(name)) {
@@ -156,8 +233,13 @@ function validateVerbTokens(
       }
       if (vals.has(name)) {
         if (name === "-b" || name === "--base64") hasBase64Script = true;
+        if (name === "--vault") hasVaultFlag = true;
         if (!hasInlineValue) {
           if (i + 1 >= rest.length) return { ok: false, reason: `missing value for flag '${name}'` };
+          const next = rest[i + 1]!;
+          if (next.startsWith("-")) {
+            return { ok: false, reason: `flag '${name}' cannot take flag-shaped value '${next}' on peer relay` };
+          }
           i++;
         }
         continue;
@@ -167,15 +249,30 @@ function validateVerbTokens(
     positionals.push(arg);
   }
 
-  const minPos = verb === "eval" && hasBase64Script ? 0 : (spec.minPositional ?? 0);
+  if (spec.allowedFirstPositionals && positionals.length > 0 && !spec.allowedFirstPositionals.includes(positionals[0]!)) {
+    return { ok: false, reason: `'${verb} ${positionals[0]}' cannot run on a peer device` };
+  }
+
+  const minPos =
+    verb === "eval" && hasBase64Script
+      ? 0
+      : (verb === "type" || verb === "fill") && hasVaultFlag
+        ? 0
+        : (spec.minPositional ?? 0);
+  const maxPos =
+    verb === "eval" && hasBase64Script
+      ? 0
+      : (verb === "type" || verb === "fill") && hasVaultFlag
+        ? 1
+        : spec.maxPositional;
   if (verb === "eval" && !hasBase64Script && positionals.length === 0) {
     return { ok: false, reason: "eval requires an inline script expression (or --base64)" };
   }
   if (positionals.length < minPos) {
     return { ok: false, reason: `'${verb}' requires at least ${minPos} argument(s)` };
   }
-  if (spec.maxPositional !== undefined && positionals.length > spec.maxPositional) {
-    return { ok: false, reason: `'${verb}' accepts at most ${spec.maxPositional} positional argument(s) on peer relay` };
+  if (maxPos !== undefined && positionals.length > maxPos) {
+    return { ok: false, reason: `'${verb}' accepts at most ${maxPos} positional argument(s) on peer relay` };
   }
 
   if (verb === "do") {
@@ -184,13 +281,22 @@ function validateVerbTokens(
       if (rawStep.trim() === "-") {
         return { ok: false, reason: "'do -' reads stdin and cannot run over peer relay; pass steps as arguments or use --on host" };
       }
-      const tokens = shellWords(rawStep);
+      // Split with the EXACT same `tokenize` that `runFlow` (`cliEngine.ts`) uses
+      // so quotes and apostrophes are parsed identically on both sides.
+      const tokens = tokenize(rawStep);
       if (!tokens.length) return { ok: false, reason: "empty step in 'do'" };
-      // Reject shell metacharacters split by shellWords (|, ;, &).
-      if (tokens.some((t) => t === "|" || t === ";" || t === "&")) {
-        return { ok: false, reason: `disallowed shell operator in 'do' step: ${rawStep}` };
-      }
       const [stepVerb, ...stepRest] = tokens;
+      if (stepVerb === "eval") {
+        // Mirror `runFlow` (`cliEngine.ts`): `parseEvalStep` extracts inline JS
+        // directly (arbitrary expressions, quotes, semicolons) without invoking
+        // `readEvalScript`; only when `step.script === null` does `runFlow` fall
+        // back to `readEvalScript(rest, null)` which we validate strictly below.
+        const evalStep = parseEvalStep(rawStep);
+        if (evalStep.script !== null) {
+          if (!evalStep.script.trim()) return { ok: false, reason: "invalid 'do' step (empty eval script)" };
+          continue;
+        }
+      }
       const stepCheck = validateVerbTokens(stepVerb!, stepRest, true);
       if (!stepCheck.ok) return { ok: false, reason: `invalid 'do' step (${stepCheck.reason})` };
     }
@@ -230,6 +336,9 @@ export function validatePeerBrowserArgv(argv: readonly string[]): { ok: true; ve
     if (COMMON_VALUE_FLAGS.has(name)) {
       if (!hasInlineValue) {
         if (i + 1 >= argv.length) return { ok: false, reason: `missing value for leading flag '${name}'` };
+        if (argv[i + 1]!.startsWith("-")) {
+          return { ok: false, reason: `leading flag '${name}' cannot take flag-shaped value '${argv[i + 1]}'` };
+        }
         i += 2;
       } else {
         i++;

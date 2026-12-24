@@ -98,6 +98,7 @@
     "./contracts/judges": "./contracts/judges.ts",
     "./contracts/peerTransport": "./contracts/peerTransport.ts",
     "./contracts/peerBrowser": "./contracts/peerBrowser.ts",
+    "./contracts/stepTokenize": "./contracts/stepTokenize.ts",
     "./contracts/permissionRules": "./contracts/permissionRules.ts",
     "./contracts/dataSync": "./contracts/dataSync.ts",
     "./contracts/weeklyCard": "./contracts/weeklyCard.ts",

@@ -24,7 +24,8 @@ import { downscaleWithSips } from "../imageDownscale.js";
 export const PEER_BROWSER_EXEC_TIMEOUT_MS = 120_000;
 const MAX_STDOUT_CHARS = 180_000;
 const MAX_STDERR_CHARS = 32_000;
-/** Keep relayed screenshots well under Convex's 1 MiB document ceiling. */
+/** Keep the entire serialized Convex `commandOutcome` result well under Convex's 1 MiB document ceiling. */
+export const MAX_RELAY_RESULT_BYTES = 700_000;
 const MAX_RELAY_IMAGES = 2;
 const MAX_RELAY_IMAGE_BYTES = 450_000;
 
@@ -92,9 +93,17 @@ function capOutput(text: string, max: number): string {
  * Collect screenshot files referenced by `stdout` (via inline image markers or
  * scratch shot paths) ONLY from this machine's own 0700 shots scratch dir so
  * arbitrary desktop files can never be read.
+ *
+ * `maxTotalEncodedBytes` budgets the serialized JSON size of the returned
+ * `images` entries (base64 + remotePath + JSON overhead) so the combined
+ * `commandOutcome` document always stays well below Convex's 1 MiB limit.
  */
-export function collectRelayedShots(stdout: string, shotsDir: string): RelayedShotImage[] {
-  if (!stdout) return [];
+export function collectRelayedShots(
+  stdout: string,
+  shotsDir: string,
+  maxTotalEncodedBytes = MAX_RELAY_RESULT_BYTES,
+): RelayedShotImage[] {
+  if (!stdout || maxTotalEncodedBytes <= 0) return [];
   const root = path.resolve(shotsDir);
   const candidates: string[] = [];
   const seen = new Set<string>();
@@ -112,22 +121,27 @@ export function collectRelayedShots(stdout: string, shotsDir: string): RelayedSh
   for (const m of stdout.matchAll(re)) add(m[0]!);
 
   const out: RelayedShotImage[] = [];
+  // Account for `,"images":[]` wrapper overhead.
+  let remaining = Math.max(0, maxTotalEncodedBytes - 32);
   for (const file of candidates) {
-    if (out.length >= MAX_RELAY_IMAGES) break;
+    if (out.length >= MAX_RELAY_IMAGES || remaining <= 0) break;
     try {
       const st = fs.lstatSync(file);
       if (!st.isFile() || st.isSymbolicLink()) continue;
       let buf: Buffer = fs.readFileSync(file);
       let ext: "png" | "jpg" = /\.jpe?g$/i.test(file) ? "jpg" : "png";
-      if (buf.length > MAX_RELAY_IMAGE_BYTES) {
+      let entry: RelayedShotImage = { remotePath: file, ext, dataBase64: buf.toString("base64") };
+      let entryBytes = Buffer.byteLength(JSON.stringify(entry), "utf8") + 1;
+      if (buf.length > MAX_RELAY_IMAGE_BYTES || entryBytes > remaining) {
         const smaller = downscaleWithSips(buf, ext === "jpg" ? "image/jpeg" : "image/png");
-        if (smaller && smaller.length <= MAX_RELAY_IMAGE_BYTES) {
-          buf = smaller;
-        } else {
-          continue;
-        }
+        if (!smaller) continue;
+        buf = smaller;
+        entry = { remotePath: file, ext, dataBase64: buf.toString("base64") };
+        entryBytes = Buffer.byteLength(JSON.stringify(entry), "utf8") + 1;
+        if (buf.length > MAX_RELAY_IMAGE_BYTES || entryBytes > remaining) continue;
       }
-      out.push({ remotePath: file, ext, dataBase64: buf.toString("base64") });
+      out.push(entry);
+      remaining -= entryBytes;
     } catch { /* missing or unreadable */ }
   }
   return out;
@@ -189,16 +203,34 @@ export async function handlePeerBrowserExecCommand(
   const code = res.code ?? 1;
   let shotsDir = "";
   try { shotsDir = (deps.shotsDir ?? (() => agentTempDir(SHOT_TEMP_KIND)))(); } catch { /* ignore */ }
-  const images = shotsDir ? collectRelayedShots(res.stdout, shotsDir) : [];
-  return {
-    result: JSON.stringify({
-      ok: code === 0,
-      code,
-      stdout: capOutput(res.stdout, MAX_STDOUT_CHARS),
-      stderr: capOutput(res.stderr, MAX_STDERR_CHARS),
-      ...(images.length ? { images } : {}),
-      laptop: (deps.label ?? deviceLabel)(),
-      device: (deps.selfDeviceId ?? deviceId)(),
-    }),
+  const basePayload = {
+    ok: code === 0,
+    code,
+    stdout: capOutput(res.stdout, MAX_STDOUT_CHARS),
+    stderr: capOutput(res.stderr, MAX_STDERR_CHARS),
+    laptop: (deps.label ?? deviceLabel)(),
+    device: (deps.selfDeviceId ?? deviceId)(),
   };
+  const baseBytes = Buffer.byteLength(JSON.stringify(basePayload), "utf8");
+  const imageBudget = Math.max(0, MAX_RELAY_RESULT_BYTES - baseBytes);
+  const images = shotsDir ? collectRelayedShots(res.stdout, shotsDir, imageBudget) : [];
+  let serialized = JSON.stringify({
+    ...basePayload,
+    ...(images.length ? { images } : {}),
+  });
+  // Belt-and-suspenders guard: never return a payload exceeding the Convex ceiling.
+  while (images.length > 0 && Buffer.byteLength(serialized, "utf8") > MAX_RELAY_RESULT_BYTES) {
+    images.pop();
+    serialized = JSON.stringify({
+      ...basePayload,
+      ...(images.length ? { images } : {}),
+    });
+  }
+  if (Buffer.byteLength(serialized, "utf8") > MAX_RELAY_RESULT_BYTES) {
+    // Non-ASCII multi-byte UTF-8 chars can exceed MAX_STDOUT_CHARS in bytes.
+    const trimmedStdout = capOutput(basePayload.stdout, Math.floor(MAX_RELAY_RESULT_BYTES / 4));
+    const trimmedStderr = capOutput(basePayload.stderr, Math.floor(MAX_RELAY_RESULT_BYTES / 16));
+    serialized = JSON.stringify({ ...basePayload, stdout: trimmedStdout, stderr: trimmedStderr });
+  }
+  return { result: serialized };
 }
