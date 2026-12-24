@@ -408,6 +408,7 @@ import { createVoiceSettingsSlice, type VoiceSettingsSliceActions, type VoiceSet
 import { createPhoneSettingsSlice, type PhoneSettingsSliceActions, type PhoneSettingsSliceState } from "./phoneSettingsSlice";
 import { createTemporarySlice, isTemporaryStub, resumePostCreateTemporary, startedTemporary, type TemporaryIntentFields, type TemporarySettingsState, type TemporarySliceActions } from "./temporarySlice";
 import { supersedePresses } from "./temporaryDelete";
+import { serverRowChanged } from "./serverRowChanged";
 import { createLineWorkflowSlice, type LineWorkflowSliceActions } from "./lineWorkflowSlice";
 import { createLineSlice, type LineSliceActions } from "./lineSlice";
 import { createPrioritiesSlice, type PrioritiesSliceActions } from "./prioritiesSlice";
@@ -8228,18 +8229,6 @@ function prunePendingEchoes(draft: any, convId: string, incoming: Message[]) {
   if (kept.length !== pending.length) {
     draft.pendingMessages[convId] = kept;
   }
-}
-
-/** Whether the server's copy of a row differs from the local one in what a
- *  transcript draws from it. */
-function serverRowChanged(local: Message, server: Message): boolean {
-  return local.content !== server.content
-    || local.thinking !== server.thinking
-    || local.subtype !== server.subtype
-    || JSON.stringify(local.tool_calls ?? null) !== JSON.stringify(server.tool_calls ?? null)
-    || JSON.stringify(local.tool_results ?? null) !== JSON.stringify(server.tool_results ?? null)
-    || JSON.stringify(local.images ?? null) !== JSON.stringify(server.images ?? null)
-    || JSON.stringify((local as any).files ?? null) !== JSON.stringify((server as any).files ?? null);
 }
 
 function dedupeReplayedMessages(messages: Message[]): Message[] {
