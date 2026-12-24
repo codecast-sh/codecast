@@ -163,6 +163,38 @@ describe("ordinary text in other scripts is not charged for what only hostile te
   });
 });
 
+describe("a word goes on across the runs of a paragraph", () => {
+  const piece = "\u0436".repeat(60);
+  const runsOf = (n: number) => para(Array.from({ length: n }, (_, i) => run(piece, i % 2 ? 'b="1"' : "")).join(""));
+  const one = (n: number) => para(run(piece.repeat(n)));
+  const only = (d: Awaited<ReturnType<typeof read>>) => d.slides[0].shapes[0] as Extract<Shape, { k: "sp" }>;
+
+  test("the weight of runs that each end inside a word is the weight of the same text in one run", async () => {
+    const split = only(await read(sp({ box: [0, 0, 10, 10], paras: runsOf(20) }))).text!.paras[0];
+    const whole = only(await read(sp({ box: [0, 0, 10, 10], paras: one(20) }))).text!.paras[0];
+    expect(split.runs).toHaveLength(20);
+    // A run is an element of its own, so the runs cost their count more and the text costs what it does in one.
+    expect(paraWeight(split) - 20).toBe(paraWeight(whole) - 1);
+  });
+
+  test("a run cut in the middle of a word it joins is cut by that word: the shape weighs no more than its cap", async () => {
+    const d = await read(sp({ box: [0, 0, 10, 10], paras: para(run(piece) + run("\u0436".repeat(50_000), 'b="1"')) }));
+    expect(d.cut).toBe(true);
+    const shape = only(d);
+    expect(textOf(shape)).toBeLessThanOrEqual(DECK_MAX_SHAPE_UNITS);
+    // And it is the whole of the room: one more letter would not fit.
+    expect(textOf(shape)).toBeGreaterThan(DECK_MAX_SHAPE_UNITS - 3);
+  });
+
+  test("what a shape keeps of text that is cut is the same, in runs of a word's length or in one", async () => {
+    const kept = async (paras: string) => only(await read(sp({ box: [0, 0, 10, 10], paras }))).text!.paras[0].runs.map((r) => r.t).join("").length;
+    const split = await kept(runsOf(1_000));
+    const whole = await kept(one(1_000));
+    expect(split).toBeLessThan(piece.length * 1_000);
+    expect(Math.abs(split - whole)).toBeLessThan(piece.length * 4);
+  });
+});
+
 describe("a tab costs a line", () => {
   const tabs = (n: number) => sp({ box: [0, 0, 10, 10], paras: para(run("a\t".repeat(n))) });
   const paraOf = (d: Awaited<ReturnType<typeof read>>) => (d.slides[0].shapes[0] as Extract<Shape, { k: "sp" }>).text!.paras[0];
