@@ -1813,6 +1813,7 @@ http.route({
       }
 
       const result = await ctx.runQuery(api.blame.resolveBlame, {
+        agent_read: body.agent_read === true ? true : undefined,
         api_token,
         shas,
         commits,

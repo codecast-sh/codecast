@@ -84,6 +84,24 @@ export function leavesNoMemory(conv: Pick<Doc<"conversations">, "no_memory">): b
   return conv.no_memory === true;
 }
 
+/** Which sessions a read that stays open (a task's context) leaves out of its answer for an agent: those that ran without memory, and all of them for a caller that runs without memory itself (`no_memory`, which the gate sets). None for a person's own shell. */
+export function sessionLeftOut(args: { agent_read?: boolean; no_memory?: boolean }): ((conv: Pick<Doc<"conversations">, "no_memory">) => boolean) | undefined {
+  return args.no_memory ? () => true : args.agent_read ? leavesNoMemory : undefined;
+}
+
+/** Whether a doc was written by a session `sessionLeftOut` names, for a read that lists or searches docs. A doc named by its id is read as ever. One read per distinct session. */
+export function docLeftOut(ctx: { db: any }, args: { agent_read?: boolean; no_memory?: boolean }): ((doc: { conversation_id?: Id<"conversations"> }) => Promise<boolean>) | null {
+  const leftOut = sessionLeftOut(args);
+  if (!leftOut) return null;
+  const left = new Map<string, boolean>();
+  return async (doc) => {
+    const id = doc.conversation_id;
+    if (!id) return false;
+    if (!left.has(String(id))) left.set(String(id), leftOut((await ctx.db.get(id)) ?? {}));
+    return left.get(String(id))!;
+  };
+}
+
 /** What a child session starts with: its parent's flag. A child can never turn it off. */
 export function inheritNoMemory(parent: { no_memory?: boolean } | null | undefined): { no_memory?: true } {
   return parent?.no_memory === true ? { no_memory: true } : {};

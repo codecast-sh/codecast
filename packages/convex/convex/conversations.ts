@@ -132,7 +132,7 @@ import { resolveWaitingOn, writeWaitingOn } from "./lib/waitingOn";
 import { dormantRailActivities, tallyInboxRows } from "./lib/sessionsTally";
 import { scheduleSessionWaiters } from "./lib/workerSettleTrigger";
 import { linkedPullRequestNumbers } from "./lib/prSessions";
-import { leavesNoMemory, noMemoryFor, resolveSearchSelf, searchParentLookup, selfFamilyTest } from "./lib/searchSelf";
+import { inheritNoMemory, leavesNoMemory, noMemoryFor, resolveSearchSelf, searchParentLookup, selfFamilyTest } from "./lib/searchSelf";
 import { patchConversationVisibility } from "./lib/conversationVisibility";
 import { isStaff } from "./lib/staff";
 import { batchScanConversations, paginateTeamFeed } from "./feedPagination";
@@ -1607,7 +1607,7 @@ export const createConversation = mutation({
 
     const conversationId = await ctx.db.insert("conversations", {
       user_id: args.user_id,
-      ...(await noMemoryFor(ctx, undefined, parentConversationId)),
+      ...(await noMemoryFor(ctx, undefined, parentConversationId, forkOrigin)),
       team_id: resolvedTeamId,
       agent_type: args.agent_type,
       session_id: args.session_id,
@@ -8165,6 +8165,7 @@ export const setParentConversation = mutation({
     await ctx.db.patch(args.conversation_id, {
       parent_conversation_id: args.parent_conversation_id,
       is_subagent: isSubagent || undefined,
+      ...inheritNoMemory(parent),
     });
   },
 });
@@ -13393,6 +13394,7 @@ export const linkSessions = mutation({
       parent_conversation_id: args.parent_conversation_id,
       is_subagent: true,
       inbox_dismissed_at: Date.now(),
+      ...inheritNoMemory(parent),
       ...(args.subagent_description && !child.subagent_description
         ? { subagent_description: args.subagent_description }
         : {}),
@@ -13430,6 +13432,7 @@ export const linkSpawnedBy = mutation({
     if (!child.spawned_by_conversation_id) {
       await ctx.db.patch(args.child_conversation_id, {
         spawned_by_conversation_id: args.parent_conversation_id,
+        ...inheritNoMemory(parent),
         ...(args.agent_team_name && !child.agent_team_name
           ? { agent_team_name: args.agent_team_name }
           : {}),
@@ -13473,6 +13476,7 @@ export const linkPlanHandoff = mutation({
     await ctx.db.patch(args.child_conversation_id, {
       parent_conversation_id: args.parent_conversation_id,
       parent_message_uuid: "plan-handoff",
+      ...inheritNoMemory(parent),
     });
   },
 });
@@ -13581,6 +13585,7 @@ export const adminLinkChildrenBySessionId = mutation({
         parent_conversation_id: parent._id,
         is_subagent: true,
         inbox_dismissed_at: Date.now(),
+        ...inheritNoMemory(parent),
       });
       results.push({ session_id: childSessionId, status: "linked", conversation_id: child._id });
     }

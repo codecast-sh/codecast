@@ -15,7 +15,7 @@ import { readableConversation } from "./conversations";
 import { resolveCallRef } from "./callReads";
 import { requireTeamAdmin } from "./lib/access";
 import { verifyApiToken } from "./apiTokens";
-import { callerRunsWithoutMemory, memoryVerdict } from "./lib/noMemoryDecide";
+import { callerRunsWithoutMemory, memoryVerdict, type MemoryVerdict } from "./lib/noMemoryDecide";
 import { NO_MEMORY_WRITE_REFUSAL } from "./lib/noMemory";
 
 const appClient = v.union(v.literal("web"), v.literal("desktop"), v.literal("mobile"));
@@ -154,11 +154,12 @@ export const noMemoryRefusal = internalQuery({
     kind: v.union(v.literal("read"), v.literal("write"), v.literal("caller")),
     targets: v.array(v.string()),
     listing: v.boolean(),
+    batch: v.optional(v.boolean()),
   },
-  handler: async (ctx, args): Promise<{ error: string | null; without_memory: boolean }> => {
+  handler: async (ctx, args): Promise<MemoryVerdict> => {
     const auth = await verifyApiToken(ctx, args.api_token, false);
     if (!auth) return { error: null, without_memory: false };
-    if (args.kind === "read") return memoryVerdict(ctx, auth.userId, args.caller, { targets: args.targets, listing: args.listing });
+    if (args.kind === "read") return memoryVerdict(ctx, auth.userId, args.caller, { targets: args.targets, listing: args.listing, batch: args.batch });
     const without_memory = await callerRunsWithoutMemory(ctx, auth.userId, args.caller);
     return { error: args.kind === "write" && without_memory ? NO_MEMORY_WRITE_REFUSAL : null, without_memory };
   },

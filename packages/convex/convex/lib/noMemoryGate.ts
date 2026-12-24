@@ -15,16 +15,33 @@
 import type { HttpRouter } from "convex/server";
 import { httpAction } from "../_generated/server";
 import { internal } from "../_generated/api";
+import type { MemoryVerdict } from "./noMemoryDecide";
 import { MEMORY_ROUTES, callerFromHeaders, memoryRefusalBody, namedSessions, takesAgentRead, type RouteRule } from "./noMemory";
 
 const JSON_HEADERS = { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "POST, OPTIONS", "Access-Control-Allow-Headers": "Content-Type" };
 
 /** The question a request puts to the refusal query, or null when this call needs none. */
-function questionFor(rule: RouteRule, body: Record<string, unknown>): { kind: "read" | "write" | "caller"; targets: string[]; listing: boolean } | null {
+function questionFor(rule: RouteRule, body: Record<string, unknown>): { kind: "read" | "write" | "caller"; targets: string[]; listing: boolean; batch?: boolean } | null {
   if ("writes" in rule) return rule.writes === "always" || body.pinned === true ? { kind: "write", targets: [], listing: false } : null;
   if (rule.reads === "withheld") return { kind: "caller", targets: [], listing: false };
+  if (rule.reads === "hides") return { kind: "caller", targets: [], listing: false };
   const targets = namedSessions(rule, body);
-  return { kind: "read", targets, listing: rule.reads === "listing" || (!targets.length && rule.listing === true) };
+  return { kind: "read", targets, listing: rule.reads === "listing" || (!targets.length && rule.listing === true), ...(rule.reads === "targets" && rule.batch ? { batch: true } : {}) };
+}
+
+/** The body without the ids of `fields` that the caller may not open (a batch rule). */
+function withoutLeftOut(rule: RouteRule, body: Record<string, unknown>, leftOut: string[]): Record<string, unknown> {
+  if ("writes" in rule || rule.reads !== "targets") return {};
+  const out = new Set(leftOut);
+  return Object.fromEntries(rule.fields.filter((f) => Array.isArray(body[f])).map((f) => [f, (body[f] as unknown[]).slice(0, rule.batch).filter((one) => !(typeof one === "string" && out.has(one.trim())))]));
+}
+
+/** The answer, with how many ids were left out. An answer that is not a JSON object goes as it is. */
+async function countLeftOut(res: Response, leftOut: number): Promise<Response> {
+  if (!res.ok || !leftOut) return res;
+  const answer = await res.clone().json().catch(() => null);
+  if (!answer || typeof answer !== "object" || Array.isArray(answer)) return res;
+  return new Response(JSON.stringify({ ...answer, left_out: leftOut }), { status: res.status, headers: res.headers });
 }
 
 type Handler = (ctx: any, request: Request) => Promise<Response>;
@@ -48,16 +65,19 @@ function gated(rule: RouteRule, inner: any) {
     try { body = await request.clone().json(); } catch { /* the route answers a body it cannot read */ }
     if (!body) return run(ctx, request);
     let fields: Record<string, unknown> | null = null;
+    let leftOut: string[] = [];
     if (typeof body.api_token === "string") {
       const question = questionFor(rule, body);
       if (question) {
-        const answer: { error: string | null; without_memory: boolean } = await ctx.runQuery(internal.accessLog.noMemoryRefusal, { api_token: body.api_token, caller, ...question });
+        const answer: MemoryVerdict = await ctx.runQuery(internal.accessLog.noMemoryRefusal, { api_token: body.api_token, caller, ...question });
         if (answer.error) return new Response(JSON.stringify(memoryRefusalBody(answer.error)), { status: 403, headers: JSON_HEADERS });
-        if (answer.without_memory && !("writes" in rule) && rule.reads === "withheld") fields = { no_memory: true };
+        if (answer.without_memory && !("writes" in rule) && (rule.reads === "withheld" || rule.reads === "hides")) fields = { no_memory: true };
+        leftOut = answer.left_out ?? [];
+        if (leftOut.length) fields = withoutLeftOut(rule, body, leftOut);
       }
     }
-    if (!("writes" in rule) && takesAgentRead(rule)) fields = { agent_read: true };
-    return run(ctx, fields ? withBody(request, body, fields) : request);
+    if (!("writes" in rule) && takesAgentRead(rule)) fields = { ...fields, agent_read: true };
+    return countLeftOut(await run(ctx, fields ? withBody(request, body, fields) : request), leftOut.length);
   });
 }
 
