@@ -33,7 +33,7 @@ import { recordExternalEvent } from "./externalEvents";
 import { recordCiRun, type CiRun } from "./ingest";
 import { JUDGING_TIMEOUT_MS, noteCiWorkflow, noteMainCiRun, notePayload } from "./mainRed";
 import { liftEndedPauses } from "./deployRollback";
-import { checkSuiteCi, deploymentStatusEventOf, recordCommitCi, recordGithubDeployStatus, noteWorkflowRunDeploy, stampMainOrder, statusEventOf, workflowRunCi } from "./deployTargetsCi";
+import { checkSuiteCi, deploymentStatusEventOf, recordCommitCi, recordGithubDeployStatus, noteWorkflowRunDeploy, mainPlaceOf, stampMainOrder, statusEventOf, workflowRunCi } from "./deployTargetsCi";
 import { markCommitDirty } from "./lib/changesDirty";
 import { claimDrain, releaseDrain, renewDrain } from "./lib/drainMarker";
 import { checkLabel } from "@codecast/shared/contracts";
@@ -70,7 +70,8 @@ import { postApprovalFromAction, repostOnJudgesPush, scheduleApprovalPost } from
 import { anchorFromDiffHunk } from "@codecast/shared/comments";
 import { mayWakeShepherd } from "./lib/prWakeAuthor";
 import { storePageComment } from "./lib/prPageComments";
-import { autoMergeFrom, mapReviewState, prMetadataFrom } from "./githubPrPayload";
+import { autoMergeFrom, mapReviewState, prMetadataFrom, pushTime } from "./githubPrPayload";
+import { landedBy, lateMadeAt } from "./lib/lateNews";
 
 export { autoMergeFrom, mapReviewState, prMetadataFrom };
 
@@ -549,6 +550,7 @@ export const processPRSynchronizeEvent = internalAction({
       ...authorFromPayloadUser(pr.user),
       actor_login: payload.sender?.login,
       actor_avatar_url: payload.sender?.avatar_url,
+      happened_at: Date.parse(pr.updated_at) || undefined,
     });
     await postApprovalFromAction(ctx, repositoryFullName, prNumber);
 
@@ -598,6 +600,7 @@ export const applyPRSynchronize = internalMutation({
     author_github_id: v.optional(v.string()),
     actor_login: v.optional(v.string()),
     actor_avatar_url: v.optional(v.string()),
+    happened_at: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
     const result = await patchPullRequest(ctx, args.pr_id, {
@@ -627,6 +630,7 @@ export const applyPRSynchronize = internalMutation({
       task_ids: pr.task_ids,
       meta: { head_ref: pr.head_ref, base_ref: pr.base_ref },
       dedupe_key: `pr_synchronize:${pr._id}:${args.head_sha ?? ""}`,
+      happened_at: args.happened_at,
     });
 
     await fireTrigger(ctx, "pr_synchronize", pr);
@@ -791,6 +795,7 @@ export const processPRMetaEvent = internalMutation({
       project_ids: links.project_ids,
       meta: { pr_state: pr.state, head_ref: pr.head_ref, base_ref: pr.base_ref },
       dedupe_key: `pr_meta:${pr._id}:${action}:${event.delivery_id}`,
+      happened_at: Date.parse(prPayload.updated_at) || undefined,
     });
     // An edit can drop a task it held; the tasks it added are read off the event above.
     await releaseHeld(ctx, [...(existing.task_ids ?? []), ...(pr.task_ids ?? [])]);
@@ -1624,10 +1629,13 @@ export const processPushEvent = internalMutation({
     const commits: any[] = payload.commits ?? [];
     const ref: string = payload.ref ?? "";
 
+    const arrivedAt = event.created_at ?? Date.now();
+    const pushedAt = pushTime(payload, arrivedAt);
+
     // A tag push usually carries no commits (they arrived on the branch), so
     // it is read before the empty-push check below.
     if (repository && ref.startsWith("refs/tags/")) {
-      return await recordTagPush(ctx, payload, repository, ref.slice("refs/tags/".length), event.created_at);
+      return await recordTagPush(ctx, payload, repository, ref.slice("refs/tags/".length), lateMadeAt(pushedAt, arrivedAt) ?? arrivedAt);
     }
     if (!repository || commits.length === 0) {
       return { success: true, reason: "No commits in push event", commits_created: 0 };
@@ -1651,6 +1659,7 @@ export const processPushEvent = internalMutation({
     let created = 0;
     let firstConversation: Id<"conversations"> | undefined;
     const onMain: Id<"commits">[] = [];
+    const place = branch === payload.repository?.default_branch ? await mainPlaceOf(ctx, repository, payload.before, pushedAt) : pushedAt;
     // Who put these commits on the default branch: GitHub authenticates the pusher, never the author.
     const pushedBy = branch === payload.repository?.default_branch ? pusher : undefined;
     for (const commit of commits) {
@@ -1724,7 +1733,7 @@ export const processPushEvent = internalMutation({
       // Landed on the default branch: the tasks it names, or that the branch it came from named, are merged there, whoever merged them (lib/taskLanded).
       if (branch === payload.repository?.default_branch) {
         const landing = [...(existing?.task_ids ?? []), ...links.task_ids, ...(await tasksOnBranch(ctx, existing?.branch, repository))];
-        await recordLanded(ctx, landing, { sha, at: event.created_at ?? Date.now(), repository, branch }, { branch: existing?.branch, message });
+        await recordLanded(ctx, landing, { sha, at: arrivedAt, repository, branch }, { branch: existing?.branch, message }, { landedAt: place, ownAt: landedBy(place, arrivedAt) });
       }
 
       await recordExternalEvent(ctx, {
@@ -1747,11 +1756,12 @@ export const processPushEvent = internalMutation({
         dedupe_key: `commit:${sha}`,
         // When the delivery came, as its landing is stamped above: a branch and main pushed together keep their order.
         created_at: event.created_at,
+        happened_at: pushedAt,
       });
     }
 
     // Main's order, for each target's waiting queue (deploys.md DP12).
-    if (onMain.length) await stampMainOrder(ctx, onMain, event.created_at ?? Date.now());
+    if (onMain.length) await stampMainOrder(ctx, onMain, place);
 
     await recordExternalEvent(ctx, {
       source: "github",
@@ -2035,6 +2045,7 @@ export const matchPRToConversation = internalMutation({
       project_ids: links.project_ids,
       meta: { pr_state: pr.state, head_ref: args.head_ref, base_ref: args.base_ref },
       dedupe_key: `pr_opened:${prId}`,
+      happened_at: args.created_at,
       // One that has ended brings no new code now: dated today, it would read as a change made after its own landing.
       ...(open ? {} : { created_at: args.created_at }),
     });
