@@ -442,7 +442,7 @@ export const planReviewFolders = query({
 });
 
 export const planReviewAnswer = mutation({
-  args: { decision_id: v.string(), action: v.union(v.literal("approve"), v.literal("changes")), hash: v.optional(v.string()) },
+  args: { decision_id: v.string(), action: v.union(v.literal("approve"), v.literal("changes")), hash: v.optional(v.string()), notes: v.optional(v.any()) },
   handler: async (ctx, args): Promise<any> => answerPlanReview(ctx, await requireUser(ctx), args),
 });
 

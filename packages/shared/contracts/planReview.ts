@@ -52,3 +52,7 @@ export function planRootRefusal(folders: string[], root: string): string | null 
   if (!root.startsWith("/") || root.includes("\0")) return "The folder the plan was read from is not an absolute path";
   return folders.some((f) => planPlaceKey(f) === planPlaceKey(root)) ? null : `${root} is not this session's folder (${folders.join(", ")})`;
 }
+
+/** A plan's overview comment is a note with no quote at this block index. One per person and round: its client id is fixed by the plan and the round. */
+export const PLAN_OVERVIEW_BLOCK = -1;
+export const overviewNoteId = (planId: string, round: number): string => `overview:${planId}:${round}`;

@@ -7,7 +7,7 @@ import schema from "./schema";
 import { api } from "./_generated/api";
 import { allModules } from "./testModules.testkit";
 import { hashToken } from "./apiTokens";
-import { PLAN_FILE_MAX_BYTES } from "./lib/planReview";
+import { PLAN_FILE_MAX_BYTES, lineOf } from "./lib/planReview";
 import { pagelessCardRefusal, readCheckApplies } from "./lib/cardReaders";
 
 setDefaultTimeout(60_000);
@@ -41,7 +41,11 @@ async function world() {
   const rows = (table: string) => t.run(async (ctx) => (await ctx.db.query(table as any).collect()) as any[]);
   const note = (planId: any, round: number, client_id: string, body: string, quote = "Do one.") => ({ client_id, round, quote, body, block_index: 1, created_at: NOW, planId });
   const writeNotes = (as: typeof asAda, planId: any, drafts: any[]) => as.mutation(api.dispatch.dispatch, { action: "savePlanNotes", args: [String(planId), drafts] });
-  const answer = (as: typeof asAda, decision: any, action: "approve" | "changes", hash?: string) => as.mutation(api.reviewNotes.planReviewAnswer, { decision_id: String(decision), action, hash });
+  // Approve names the text the screen drew, as the page does (plans.webGet's doc_round_hash): the card's own unless a test says otherwise; `null` sends none.
+  const answer = async (as: typeof asAda, decision: any, action: "approve" | "changes", hash?: string | null, notes?: any[]) => {
+    const card = await t.run(async (ctx) => ctx.db.get(decision));
+    return as.mutation(api.reviewNotes.planReviewAnswer, { decision_id: String(decision), action, ...(hash === null ? {} : { hash: hash ?? card?.plan_review?.hash }), ...(notes ? { notes } : {}) });
+  };
   const sent = async () => (await rows("pending_messages")).map((m) => m.content as string);
   return { t, ids, asAda, asBea, asCy, ask, check, rows, note, writeNotes, answer, sent };
 }
@@ -173,6 +177,13 @@ describe("approval is checked against the round", () => {
     expect((await w.rows("session_decisions")).find((c) => c.plan_review.round === 2)).toMatchObject({ status: "pending" });
   });
 
+  test("Approve without the hash of the text the screen drew is refused", async () => {
+    const w = await world();
+    const one = await w.ask(text("one"));
+    expect(await w.answer(w.asAda, one.id, "approve", null)).toMatchObject({ refused: "stale" });
+    expect(await w.sent()).toHaveLength(0);
+  });
+
   test("a screen that showed another text is refused (stale)", async () => {
     const w = await world();
     const one = await w.ask(text("one"));
@@ -271,6 +282,204 @@ describe("notes", () => {
     const one = await w.ask(text("one"));
     await w.writeNotes(w.asAda, one.plan_id, [w.note(one.plan_id, 5, "n1", "from the future")]);
     expect(await w.rows("plan_notes")).toHaveLength(0);
+  });
+});
+
+describe("the overview comment and what the press carries", () => {
+  const overview = (planId: any, round: number, body: string, over: Record<string, unknown> = {}) => ({ client_id: `overview:${planId}:${round}`, round, quote: "", body, block_index: -1, created_at: NOW, updated_at: NOW, ...over });
+
+  test("a comment on the whole plan alone allows Request changes, and leads the message without a line", async () => {
+    const w = await world();
+    const one = await w.ask(text("one"));
+    await w.writeNotes(w.asAda, one.plan_id, [overview(one.plan_id, 1, "The order of the steps is wrong")]);
+    expect(await w.answer(w.asAda, one.id, "changes")).toMatchObject({ ok: true, notes: 1 });
+    const [message] = await w.sent();
+    expect(message).toContain("round 1: a comment on the whole plan.");
+    expect(message).toContain("Comment on the whole plan:\nThe order of the steps is wrong");
+    expect(message).not.toContain(`${PATH}:`);
+  });
+
+  test("it is one per person and round: its id says whose round it is, and a quote never sits in it", async () => {
+    const w = await world();
+    const one = await w.ask(text("one"));
+    await w.writeNotes(w.asAda, one.plan_id, [overview(one.plan_id, 1, "first"), overview(one.plan_id, 1, "second", { client_id: "overview:other" }), overview(one.plan_id, 1, "quoted", { quote: "Do one.", client_id: `overview:${one.plan_id}:1x` })]);
+    await w.writeNotes(w.asAda, one.plan_id, [overview(one.plan_id, 1, "first, edited", { updated_at: NOW + 5 })]);
+    const rows = await w.rows("plan_notes");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ body: "first, edited", block_index: -1, quote: "" });
+  });
+
+  test("it survives a reload and shows on the person's other devices: planReviewState sends it", async () => {
+    const w = await world();
+    const one = await w.ask(text("one"));
+    await w.writeNotes(w.asAda, one.plan_id, [overview(one.plan_id, 1, "Overall: split it")]);
+    const state = await w.asAda.query(api.reviewNotes.planReviewState, { plan_id: one.plan_id });
+    expect(state.notes.map((n: any) => [n.block_index, n.quote, n.body])).toEqual([[-1, "", "Overall: split it"]]);
+  });
+
+  test("Approve takes the unsent notes and the comment along in the same message, and stamps them once", async () => {
+    const w = await world();
+    const one = await w.ask(text("one"));
+    await w.writeNotes(w.asAda, one.plan_id, [w.note(one.plan_id, 1, "n1", "mind the rollback"), overview(one.plan_id, 1, "Go, with care")]);
+    expect(await w.answer(w.asAda, one.id, "approve")).toMatchObject({ ok: true, answer: "approve", notes: 2 });
+    const [message] = await w.sent();
+    expect(message).toContain("Approved");
+    expect(message).toContain("Start.");
+    expect(message).toContain("1 note and a comment on the whole plan to take along:");
+    expect(message).toContain("Go, with care");
+    expect(message).toContain(`${PATH}:4\n> Do one.\nmind the rollback`);
+    expect((await w.rows("plan_notes")).every((n) => typeof n.sent_at === "number")).toBe(true);
+    expect(await w.answer(w.asAda, one.id, "approve")).toMatchObject({ already_resolved: true });
+    expect(await w.sent()).toHaveLength(1);
+  });
+
+  test("Approve with nothing to carry says only Start", async () => {
+    const w = await world();
+    const one = await w.ask(text("one"));
+    await w.answer(w.asAda, one.id, "approve");
+    expect((await w.sent())[0]).not.toContain("to take along");
+  });
+
+  test("the press carries the window's notes: a save that never arrived still goes out with it", async () => {
+    const w = await world();
+    const one = await w.ask(text("one"));
+    const carried = [w.note(one.plan_id, 1, "late", "typed a moment ago"), overview(one.plan_id, 1, "and the whole")];
+    expect(await w.answer(w.asAda, one.id, "changes", undefined, carried)).toMatchObject({ ok: true, notes: 2 });
+    const [message] = await w.sent();
+    expect(message).toContain("typed a moment ago");
+    expect(message).toContain("and the whole");
+    expect((await w.rows("plan_notes")).map((n) => n.client_id).sort()).toEqual([`overview:${one.plan_id}:1`, "late"].sort());
+  });
+
+  test("a refused press saves nothing it carried", async () => {
+    const w = await world();
+    const one = await w.ask(text("one"));
+    const two = await w.ask(text("two"));
+    expect(await w.answer(w.asAda, one.id, "changes", undefined, [w.note(one.plan_id, 1, "n1", "from the old card")])).toMatchObject({ refused: "superseded" });
+    expect(await w.rows("plan_notes")).toHaveLength(0);
+    expect(two.id).toBeTruthy();
+  });
+
+  test("a newer text of a note wins on the server, from whichever device wrote it last", async () => {
+    const w = await world();
+    const one = await w.ask(text("one"));
+    await w.writeNotes(w.asAda, one.plan_id, [w.note(one.plan_id, 1, "n1", "written on B", "Do one.")].map((n) => ({ ...n, updated_at: NOW + 50 })));
+    // Device A still holds the older copy and presses: its older text changes nothing.
+    await w.answer(w.asAda, one.id, "changes", undefined, [{ ...w.note(one.plan_id, 1, "n1", "old copy on A"), updated_at: NOW + 10 }]);
+    expect((await w.rows("plan_notes"))[0]).toMatchObject({ body: "written on B", updated_at: NOW + 50 });
+    expect((await w.sent())[0]).toContain("written on B");
+    expect((await w.sent())[0]).not.toContain("old copy on A");
+  });
+
+  test("two devices pressing at once send each note once", async () => {
+    const w = await world();
+    const one = await w.ask(text("one"));
+    const carried = [w.note(one.plan_id, 1, "n1", "same note")];
+    const [a, b] = await Promise.all([w.answer(w.asAda, one.id, "changes", undefined, carried), w.answer(w.asAda, one.id, "changes", undefined, carried)]);
+    expect([a, b].filter((r) => r.ok)).toHaveLength(1);
+    expect(await w.sent()).toHaveLength(1);
+    expect(await w.rows("plan_notes")).toHaveLength(1);
+  });
+});
+
+describe("a card is its own: the mark is on the row before anything else reads it", () => {
+  const plain = (w: Awaited<ReturnType<typeof world>>, question: string) => w.t.mutation(api.sessionDecisions.ask, { api_token: TOKEN, session_id: "s1", question, options: [{ label: "Approve" }, { label: "Request changes" }], blocking: true } as any);
+
+  test("a plain question with the card's words, asked first, is not joined: the plan card is a row of its own", async () => {
+    const w = await world();
+    const same = await plain(w, "Review plan: Rollout, round 1");
+    const one = await w.ask(text("one"));
+    expect(one.id).not.toBe(same.id);
+    const rows = await w.rows("session_decisions");
+    expect(rows).toHaveLength(2);
+    expect(rows.find((r) => r._id === same.id)?.plan_review).toBeUndefined();
+    expect(rows.find((r) => r._id === one.id)?.plan_review).toMatchObject({ round: 1 });
+  });
+
+  test("a plain question with the card's words, asked after, does not rewrite the plan card", async () => {
+    const w = await world();
+    const one = await w.ask(text("one"));
+    const same = await plain(w, "Review plan: Rollout, round 1");
+    expect(same.updated).toBe(false);
+    const card = (await w.rows("session_decisions")).find((r) => r._id === one.id);
+    expect(card?.options.map((o: any) => o.label)).toEqual(["Approve", "Request changes"]);
+    expect(card?.plan_review).toMatchObject({ round: 1 });
+  });
+
+  test("the card is the session's people's alone: no role or area owner hears it first, and nothing is held for readers", async () => {
+    const w = await world();
+    await w.ask(text("one"));
+    const [card] = await w.rows("session_decisions");
+    expect(card).toMatchObject({ addressed: true, status: "pending" });
+    expect(card.check_version).toBeUndefined();
+    expect(card.stack_id).toBeUndefined();
+    expect(card.default_option).toBeUndefined();
+    expect(card.holder).toMatchObject({ kind: "user" });
+  });
+});
+
+describe("the line a quote points at", () => {
+  const doc = [
+    "# Rollout", "", "## Step one", "Do **the bold thing** first.", "", "- a list item with `code`", "- see [the guide](https://example.com/guide) now", "1. numbered **step**", "",
+    "| Step | Owner |", "| --- | --- |", "| Migrate | Ana |", "", "```sh", "bun install", "```", "", "> a quoted remark", "", "Do it.", "", "- Do it.", "",
+  ].join("\n");
+
+  test("a heading, bold text, a bullet, a link, a numbered step, a table row, a code line and a quote each name their source line", () => {
+    expect(lineOf(doc, "Step one")).toBe(3);
+    expect(lineOf(doc, "Do the bold thing first.")).toBe(4);
+    expect(lineOf(doc, "a list item with code")).toBe(6);
+    expect(lineOf(doc, "see the guide now")).toBe(7);
+    expect(lineOf(doc, "numbered step")).toBe(8);
+    expect(lineOf(doc, "Migrate\tAna")).toBe(12);
+    expect(lineOf(doc, "Migrate | Ana")).toBe(12);
+    expect(lineOf(doc, "bun install")).toBe(15);
+    expect(lineOf(doc, "a quoted remark")).toBe(18);
+  });
+
+  test("the same words twice are told apart by the quote's second line, else the first is named", () => {
+    const twice = "# A\n\n- Do it.\n- Then rest\n\n- Do it.\n- Then ship\n";
+    expect(lineOf(twice, "Do it.\nThen ship")).toBe(6);
+    expect(lineOf(twice, "Do it.")).toBe(3);
+  });
+
+  test("a quote the text no longer holds names no line", () => {
+    expect(lineOf(doc, "gone words")).toBeNull();
+    expect(lineOf(doc, "   ")).toBeNull();
+  });
+});
+
+describe("what the page draws is what Approve names", () => {
+  test("a plan that lives in a file draws the latest round's own text and its hash, whatever the doc's copy says", async () => {
+    const w = await world();
+    const one = await w.ask(text("one"));
+    await w.t.run(async (ctx) => {
+      const doc = (await ctx.db.query("docs").collect())[0];
+      await ctx.db.patch(doc._id, { content: "# Rollout\n\nEdited by hand." });
+    });
+    const detail = await w.asAda.query(api.plans.webGet, { id: one.plan_id });
+    expect(detail.doc_content).toBe(text("one"));
+    expect(detail.doc_round_hash).toBe((await w.rows("plan_rounds"))[0].hash);
+    await w.ask(text("two"));
+    expect((await w.asAda.query(api.plans.webGet, { id: one.plan_id })).doc_content).toBe(text("two"));
+  });
+
+  test("a plan from plan mode is no file's: its page draws the doc, which a person may edit", async () => {
+    const w = await world();
+    const saved = await w.t.mutation(api.docs.create, { api_token: TOKEN, title: "", content: "# Plan\n\nFrom plan mode.", source: "plan_mode", conversation_id: "s1", project_path: FOLDER, source_file: "exitplan/conv-1/" } as any);
+    const doc = await w.t.run(async (ctx) => ctx.db.get(saved.id));
+    const detail = await w.asAda.query(api.plans.webGet, { id: doc!.plan_id as any });
+    expect(detail.doc_content).toBe("# Plan\n\nFrom plan mode.");
+    expect(detail.doc_round_hash).toBeUndefined();
+  });
+
+  test("a person who cannot read the session reads the doc's copy, not the round", async () => {
+    const w = await world();
+    const one = await w.ask(text("one"));
+    await w.t.run(async (ctx) => {
+      await ctx.db.patch(w.ids.conv, { is_private: true, team_visibility: undefined } as any);
+    });
+    const seen = await w.asBea.query(api.plans.webGet, { id: one.plan_id });
+    expect(seen?.doc_round_hash).toBeUndefined();
   });
 });
 

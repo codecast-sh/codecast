@@ -9,7 +9,7 @@ import { conversationOfSessionRef } from "../conversationSessionLookup";
 import { answerLabel } from "./decisionVerdict";
 import { optionIsShip, shipOption } from "@codecast/shared/contracts/shipAnswer";
 
-export { planReviewRefusal } from "./planReview";
+export { planReviewRefusal, sameReviewCard } from "./planReview";
 
 type DecisionRow = Doc<"session_decisions">;
 type Ctx = { db: any };

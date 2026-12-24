@@ -46,6 +46,7 @@ import { isTeamMember, teamVisibleConvTeam } from "./privacy";
 import { linkConversationToEntityBestEffort } from "./conversationLinks";
 import { cliDocWriter, docLiveState, docRevision, writeDocBody } from "./lib/docBody";
 import { mergePlanEntries, recalcProgress } from "./lib/planProgress";
+import { shownRound } from "./lib/planReview";
 import { filePlanUnderProject, sessionDefaultProject } from "./lib/planFiling";
 import { messagingPolicyValidator } from "./lib/messagingPolicyValidator";
 import { publicPersonLabel } from "./lib/personLabel";
@@ -1422,10 +1423,14 @@ export const webGet = query({
     await stampGraphStatus(ctx, tasks);
 
     let doc_content: string | undefined;
+    let doc_round_hash: string | undefined;
     if (plan.doc_id) {
       const doc = await ctx.db.get(plan.doc_id);
       if (doc && (await canReadPlanDoc(ctx, userId, plan, doc))) {
-        doc_content = doc.content;
+        // A plan that lives in a file draws the round under review, so what is read is what Approve names (lib/planReview).
+        const shown = await shownRound(ctx, userId, plan._id, doc);
+        doc_content = shown?.text ?? doc.content;
+        doc_round_hash = shown?.hash;
       }
     }
 
@@ -1466,6 +1471,7 @@ export const webGet = query({
       tasks,
       sessions,
       doc_content,
+      doc_round_hash,
       comments,
       author: author ? { name: author.name, image: author.image } : null,
     };

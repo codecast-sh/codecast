@@ -721,8 +721,8 @@ export const DECISION_THREAD_SIDE_EFFECTS: Record<string, (ctx: Ctx, userId: Id<
     return id && drafts.length ? savePlanNotes(ctx, userId, id, drafts).catch((e: Error) => ({ error: e.message })) : undefined;
   },
   // Approve or Request changes on a plan's card (the web's answerPlanReview): a refusal comes back as the result, never thrown.
-  answerPlanReview: async (ctx, userId, [decisionId, action, hash]: [string, "approve" | "changes", string | undefined]) =>
-    answerPlanReview(ctx, userId, { decision_id: decisionId, action, ...(hash ? { hash } : {}) }),
+  answerPlanReview: async (ctx, userId, [decisionId, action, hash, notes]: [string, "approve" | "changes", string | undefined, unknown]) =>
+    answerPlanReview(ctx, userId, { decision_id: decisionId, action, ...(hash ? { hash } : {}), ...(notes ? { notes } : {}) }),
   removePlanNotes: async (ctx, userId, [clientIds]: [unknown]) => removePlanNotes(ctx, userId, Array.isArray(clientIds) ? clientIds.filter((c): c is string => typeof c === "string") : []),
   // The name bundles from before the thread send under.
   discussDecision: async (ctx, userId, [decisionId, text, clientId]: [string, string, string]) =>

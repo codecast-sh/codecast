@@ -36,7 +36,7 @@ import { conversationOfSessionRef, writingSessionOfRef } from "./conversationSes
 import { roleStartsOnItsOwn } from "./lib/orgCaps";
 import { roleOfConversation } from "./lib/actor";
 import { headOfPeopleIn, routingLeadRole, userCanAccessRole, userCanAdminRole } from "./lib/orgAccess";
-import { approvalOutsideOwners, findDecision, isAskingSession, ownedDecision, planReviewRefusal, resolvedSummary, runAsksThrough, userMayRead } from "./lib/decisionAccess";
+import { approvalOutsideOwners, findDecision, isAskingSession, ownedDecision, planReviewRefusal, sameReviewCard, resolvedSummary, runAsksThrough, userMayRead } from "./lib/decisionAccess";
 import { gateMirror, gateResponseOf, optionMoves, pinnedGateChoices } from "./lib/gateChoices";
 import { ciEditStamp } from "./lib/ciApproval";
 import { categoryFor, isHumanOnlyCategory, isProtectedCategory } from "./lib/decisionCategory";
@@ -1138,6 +1138,7 @@ export type AskArgs = {
   /** Where `run` runs (`cast decide --run --on`): `laptop`, or a machine's label, name or id (runDeviceFor). Absent: the asking session's machine. */
   run_on?: string;
   blocking?: boolean;
+  plan_review?: { plan_id: Id<"plans">; round: number; hash: string };
   /** A pointer card: answering resolves it and delivers nothing into the
    *  asking session (a staffing proposal's queue card, org-staffing.md S4). */
   silent?: boolean;
@@ -1303,7 +1304,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
   // to one and left the other paused on a card it no longer held. A session's own re-ask (no run named) still updates
   // its open card, a run's station re-asking the card its gate took up included.
   const otherRuns = (r: DecisionRow) => !!args.workflow_run_id && !!r.workflow_run_id && String(r.workflow_run_id) !== String(args.workflow_run_id);
-  const existing = openRows.find((r) => r.question === args.question && !otherRuns(r));
+  const existing = openRows.find((r) => r.question === args.question && !otherRuns(r) && sameReviewCard(r.plan_review, args.plan_review));
   const vault = existing ? await vaultFiled(ctx, existing._id) : null;
   if (vault) return { error: `${vault} cannot be asked again: it is open as ${existing!.short_id}` };
   // Who may answer (D1): the run's own asks take the flow's category; a card a session of the run posts, or one a gate
@@ -1323,7 +1324,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
     : null;
   if (named && "error" in named) return named;
   // A run request is the session's people's alone, like a named card: no role hears it and no area owner takes it.
-  const addressed = named ?? (parsedRun ? { people: routed.people } : null);
+  const addressed = named ?? (parsedRun || args.plan_review ? { people: routed.people } : null);
   // An addressed card (--to) is the named people's alone: the ladder does not
   // hear it and nobody else is asked.
   const { role, ladder, people: routedPeople, hears } = addressed
@@ -1423,6 +1424,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
     report_slug: args.report_slug,
     card: args.card,
     ...(run ? { run } : {}),
+    ...(args.plan_review ? { plan_review: args.plan_review } : {}),
     blocking: args.blocking ?? true,
     silent: args.silent || undefined,
     ...(trialProject ? { trial: true } : {}),

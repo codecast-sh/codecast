@@ -38,15 +38,34 @@ export function planReviewRefusal(row: { plan_review?: unknown }, by: { plan_rev
   return row.plan_review && !by.plan_review && verdict?.status !== "dismissed" ? PLAN_ANSWER_ONLY_FROM_PLAN : null;
 }
 
-/** The 1-based line of a round's text that a quote starts on: its first non-empty line, else the whole quote. Null when the text no longer holds it. */
+/** Is this the same review card, or are both plain cards? A plan's card is joined only by a re-ask of the same plan and round, and a plain question never joins one. */
+export const sameReviewCard = (a: { plan_id: unknown; round: number } | undefined | null, b: { plan_id: unknown; round: number } | undefined | null): boolean =>
+  !a && !b ? true : !!a && !!b && String(a.plan_id) === String(b.plan_id) && a.round === b.round;
+
+/**
+ * What a source line says once its Markdown is gone, which is what the rail's quote holds: a quote is the words of a
+ * rendered block (a heading without its #, a bullet without its dash, bold without its stars, a link's text without its
+ * address, a table row's cells without their pipes), so both sides are compared in that form.
+ */
+export const plainWords = (line: string): string =>
+  line
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+)+/, "")
+    .replace(/[*_`~|]/g, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+/** The 1-based line of a round's text that a quote starts on: the line holding its first non-empty line (as words, Markdown aside), told apart by the quote's second line when several hold it. Null when the text no longer holds it. */
 export const lineOf = (text: string, quote: string): number | null => {
-  const wanted = quote.split("\n").map((l) => l.trim()).find((l) => l.length > 0);
-  if (!wanted) return null;
-  const lines = text.split("\n");
-  const at = lines.findIndex((l) => l.includes(wanted));
-  if (at >= 0) return at + 1;
-  const whole = text.indexOf(quote.trim());
-  return whole >= 0 ? text.slice(0, whole).split("\n").length : null;
+  const wanted = quote.split("\n").map(plainWords).filter((l) => l.length > 0);
+  if (wanted.length === 0) return null;
+  const lines = text.split("\n").map(plainWords);
+  const at = lines.flatMap((l, i) => (l.includes(wanted[0]) ? [i] : []));
+  if (at.length === 0) return null;
+  const next = wanted[1];
+  const follows = next ? at.find((i) => lines.slice(i + 1, i + 4).some((l) => l.includes(next))) : undefined;
+  return (follows ?? at[0]) + 1;
 };
 
 export async function latestRound(ctx: Ctx, planId: Id<"plans">): Promise<RoundRow | null> {
@@ -113,4 +132,15 @@ export async function standingOf(ctx: Ctx, planId: Id<"plans">, hash: string): P
   const answered = rows.filter((r) => r.status === "answered");
   if (answered.some((r) => r.answer_index === APPROVE)) return { state: "approved", round: latest.round, hash };
   return answered.length ? { state: "changes", round: latest.round, hash } : { state: "new", round: latest.round };
+}
+
+/**
+ * What a plan's page draws for a plan that lives in a file: the latest round's own text and its hash, for whoever reads
+ * the session. What the person reads is then the text the card asks about, and Approve names that text's hash, so
+ * nobody approves words they did not read, whatever happened to the doc's copy by hand. Null for any other doc.
+ */
+export async function shownRound(ctx: Ctx, userId: Id<"users">, planId: Id<"plans">, doc: { source_file?: string } | null): Promise<{ text: string; hash: string } | null> {
+  if (!doc?.source_file?.startsWith("planfile/") || !(await mayReadRounds(ctx, userId, planId))) return null;
+  const latest = await latestRound(ctx, planId);
+  return latest ? { text: latest.text, hash: latest.hash } : null;
 }
