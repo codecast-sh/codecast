@@ -18,7 +18,7 @@ import {
   DOC_PREVIEW_MAX_RUNS,
 } from "../limits";
 import type { Block, DocPreviewData, Inline } from "../model";
-import { ticksOf } from "../layout";
+import { ticksOf, weightOf } from "../layout";
 import { parseDocPreview } from "../parse";
 import { docxOf, imageRel, linkRel, p, picture, pngOf, pp, r, tbl, tc, tr, type DocxParts } from "./docxFixture";
 
@@ -180,6 +180,41 @@ describe("every way characters get into a paragraph", () => {
     expect(ticksIn(data)).toBeLessThanOrEqual(DOC_PREVIEW_MAX_PARA_TICKS);
     expect(textTally(data.blocks).widest).toBeLessThan(DOC_PREVIEW_MAX_PARA_CHARS / 2);
     expect(data.cut).toBe(true);
+  });
+
+  test("ordinary text in other scripts is kept whole and weighs about what English does: a Russian document of 200,000 characters, and a Greek, an Arabic and a Chinese one of 5,000", async () => {
+    const english = "The quick brown fox jumps over the lazy dog. ".repeat(4_445).slice(0, 200_000);
+    const russian = "\u0421\u044a\u0435\u0448\u044c \u0435\u0449\u0451 \u044d\u0442\u0438\u0445 \u043c\u044f\u0433\u043a\u0438\u0445 \u0444\u0440\u0430\u043d\u0446\u0443\u0437\u0441\u043a\u0438\u0445 \u0431\u0443\u043b\u043e\u043a, \u0434\u0430 \u0432\u044b\u043f\u0435\u0439 \u0447\u0430\u044e. ".repeat(4_000).slice(0, 200_000);
+    const body = (text: string) => Array.from({ length: Math.ceil(text.length / 1_000) }, (_, i) => p(r(text.slice(i * 1_000, i * 1_000 + 1_000)))).join("");
+    const weigh = (d: DocPreviewData) => d.blocks.reduce((n, b) => n + weightOf(b), 0);
+    const en = await read(body(english));
+    const ru = await read(body(russian));
+    expect(en.cut).toBe(false);
+    expect(ru.cut).toBe(false);
+    expect(textTally(ru.blocks).chars).toBe(200_000);
+    expect(weigh(ru)).toBeLessThanOrEqual(weigh(en) * 2);
+    // One paragraph of it, too.
+    const whole = await read(p(r(russian)));
+    expect(whole.cut).toBe(false);
+    expect(textTally(whole.blocks).widest).toBe(200_000);
+    const greek = "\u039f\u03b9 \u03ac\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9 \u03b5\u03af\u03bd\u03b1\u03b9 \u03b5\u03bb\u03b5\u03cd\u03b8\u03b5\u03c1\u03bf\u03b9. ".repeat(200).slice(0, 5_000);
+    const arabic = "\u064a\u0648\u0644\u062f \u062c\u0645\u064a\u0639 \u0627\u0644\u0646\u0627\u0633 \u0623\u062d\u0631\u0627\u0631\u0627 \u0645\u062a\u0633\u0627\u0648\u064a\u0646 ".repeat(200).slice(0, 5_000);
+    const chinese = "\u4eba\u4eba\u751f\u800c\u81ea\u7531\uff0c\u5728\u5c0a\u4e25\u548c\u6743\u5229\u4e0a\u4e00\u5f8b\u5e73\u7b49\u3002".repeat(300).slice(0, 5_000);
+    for (const text of [greek, arabic, chinese]) {
+      const d = await read(p(r(text)));
+      expect(d.cut).toBe(false);
+      expect(textTally(d.blocks).chars).toBe(5_000);
+    }
+  });
+
+  test("text in the same look that is cut into runs of a row each is one row: it is cut as the same text in one run is", async () => {
+    const piece = "\u0436".repeat(60);
+    const one = await read(p(r(piece.repeat(1_000))));
+    const split = await read(p(piece.repeat(1_000).match(/.{60}/g)!.map((x) => r(x, "<w:b/>")).join("")));
+    expect(split.cut).toBe(true);
+    expect(textTally(split.blocks).widest).toBeLessThan(DOC_PREVIEW_MAX_PARA_CHARS / 10);
+    expect(ticksIn(split)).toBeLessThanOrEqual(DOC_PREVIEW_MAX_PARA_TICKS);
+    expect(textTally(one.blocks).widest).toBeLessThan(DOC_PREVIEW_MAX_PARA_CHARS / 10);
   });
 
   test("a few thousand tabs and a long page of non-Latin text stay whole", async () => {

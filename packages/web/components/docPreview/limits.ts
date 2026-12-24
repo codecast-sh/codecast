@@ -35,7 +35,13 @@ export const DOC_PREVIEW_MAX_PARA_ITEMS = 5_000;
  */
 export const DOC_PREVIEW_MAX_PARA_CHARS = 500_000;
 export const DOC_PREVIEW_MAX_PARA_LINES = 10_000;
-/** What one paragraph may cost to lay out (layout.ts `ticksOf`: a plain character is a tick, a tab or a line break a hundred, a letter of another script and the like eighty). The characters and lines above cap what a plain paragraph holds, and this what text the browser takes longer over holds: 12,000 tabs, or 15,000 letters in a word. */
+/**
+ * What one paragraph may cost to lay out, in ticks (layout.ts `ticksOf`: a plain character is a tick, a letter of Cyrillic,
+ * Greek or Latin Extended two, a tab or a line break a hundred, and a character in a word past 64 characters, a mark or a
+ * private-use character eighty). The characters and lines above cap what a plain paragraph holds, and this what text the
+ * browser takes longer over holds: 12,000 tabs or 15,000 letters in one unbroken word, and the 500,000 characters of a paragraph of Russian words.
+ * Measured in Chromium, none of those is more than about 150 ms.
+ */
 export const DOC_PREVIEW_MAX_PARA_TICKS = 1_200_000;
 /** Columns a row may span in all (Word allows 63), however many cells and spans it says: a table of more is laid out again by every piece drawn after it, and 1,000 columns took 22 s where 64 took 2 s. */
 export const DOC_PREVIEW_MAX_COLS = 64;
