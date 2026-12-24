@@ -157,6 +157,27 @@ describe("applyMemberGit", () => {
     expect(email(own)).toBe(noreply);
   }, 120_000);
 
+  test("a noreply address they set themselves after setting another one stays, even when it is the one hiding wrote before", async () => {
+    const noreply = "7+ada@users.noreply.github.com";
+    const shown = { name: "Ada Member", email: "ada@example.com" };
+    const email = (home: string) => git(home, home, "config", "--global", "--get", "user.email");
+    const run = (home: string, identity: { name: string; email: string; replace_email?: string }) => applyMemberGit(deps(home, { identity: async () => identity }));
+
+    const home = tempHome();
+    await run(home, shown);
+    await run(home, { name: "Ada Member", email: noreply, replace_email: "ada@example.com" });
+    expect(email(home)).toBe(noreply);
+    // They set their own address, hiding goes off, and the setup runs while theirs is there.
+    git(home, home, "config", "--global", "user.email", "ada@work.example");
+    await run(home, shown);
+    expect(email(home)).toBe("ada@work.example");
+    // Then they set the noreply address themselves: the record of ours is gone, so it stays.
+    git(home, home, "config", "--global", "user.email", noreply);
+    await run(home, shown);
+    await run(home, shown);
+    expect(email(home)).toBe(noreply);
+  }, 120_000);
+
   test("a settled member is read again every ten minutes, and applied again only when the identity changed", async () => {
     expect(memberGitDue(false, 0, 30 * 60_000)).toBe(false);
     expect(memberGitDue(false, 0, 61 * 60_000)).toBe(true);
