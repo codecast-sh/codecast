@@ -57,6 +57,15 @@ export function planRootRefusal(folders: string[], root: string): string | null 
 export const PLAN_OVERVIEW_BLOCK = -1;
 export const overviewNoteId = (planId: string, round: number): string => `overview:${planId}:${round}`;
 
+/** The notes of one person on one plan that are not sent yet: the most the server keeps for them. Notes already sent, and other people's, take none of this room, and a press that sends the notes gives it back. */
+export const PLAN_UNSENT_NOTES_MAX = 500;
+/** The sent notes the plan's page reads: the newest ones. A plan after many rounds holds more, and the page asks for no more than it draws. */
+export const PLAN_SENT_NOTES_READ = 200;
+
+/** What a person is told when notes were not saved for want of room (on a note's save and on a press): what to do, in words. */
+export const planNotesFullWords = (over: number): string =>
+  `${over === 1 ? "1 note was" : `${over} notes were`} not saved: a plan keeps at most ${PLAN_UNSENT_NOTES_MAX} unsent notes of one person. Delete ${over === 1 ? "a note" : `${over} notes`}, then try again`;
+
 /** What the server takes of a note and sends: a note with a quote or words. A blank one is dropped, a picture is never a plan note. */
 export const planNoteTaken = (n: { quote: string; body: string }): boolean => !!(n.body.trim() || n.quote.trim());
 

@@ -13,9 +13,10 @@ import { writingSessionOfRef } from "../conversationSessionLookup";
 import { enqueuePendingMessage } from "../pendingMessages";
 import { decisionAnswerClientId, formatDecisionAnswer } from "@codecast/shared/contracts";
 import { sha256Hex } from "./hash";
-import { overviewNoteId, PLAN_OVERVIEW_BLOCK, planNoteTaken, planFolders, planPathRefusal, planRootRefusal } from "@codecast/shared/contracts/planReview";
+import { PLAN_OVERVIEW_BLOCK, PLAN_UNSENT_NOTES_MAX, planNoteTaken, planNotesFullWords, planFolders, planPathRefusal, planRootRefusal } from "@codecast/shared/contracts/planReview";
+import { notesForViewer, parsePlanNotes, unsentNotesOf, writeNotes } from "./planNotes";
 import {
-  APPROVE, CHANGES, PLAN_FILE_MAX_BYTES, PLAN_NOTES_PER_PLAN, PLAN_NOTES_PER_SAVE, PLAN_NOTE_MAX_CHARS, PLAN_NOTE_QUOTE_MAX_CHARS, PLAN_OPTIONS,
+  APPROVE, CHANGES, PLAN_FILE_MAX_BYTES, PLAN_OPTIONS,
   lineOf, latestRound, mayReadRoundText, mayReadRounds, planFileSource, recordRound, reviewRows, roundOf, roundText, standingOf, type PlanStanding,
 } from "./planReview";
 
@@ -30,10 +31,27 @@ export function planTextRefusal(text: string): string | null {
   return n > PLAN_FILE_MAX_BYTES ? `The file is ${n} bytes; a plan to review is at most ${PLAN_FILE_MAX_BYTES} bytes` : null;
 }
 
-/** The plan a session's file belongs to, if it was ever put up for review. */
-async function planOfFile(ctx: Ctx, userId: Id<"users">, conversationId: Id<"conversations">, path: string): Promise<Doc<"plans"> | null> {
+/** The plan a session's file belongs to, with its doc, if it was ever put up for review. */
+async function planOfFile(ctx: Ctx, userId: Id<"users">, conversationId: Id<"conversations">, path: string): Promise<{ plan: Doc<"plans">; doc: Doc<"docs"> } | null> {
   const doc: Doc<"docs"> | null = await ctx.db.query("docs").withIndex("by_source_file", (q: any) => q.eq("source_file", planFileSource(String(conversationId), path))).order("desc").filter((q: any) => q.eq(q.field("user_id"), userId)).first();
-  return doc?.plan_id ? (await ctx.db.get(doc.plan_id)) ?? null : null;
+  const plan: Doc<"plans"> | null = doc?.plan_id ? (await ctx.db.get(doc.plan_id)) ?? null : null;
+  return doc && plan ? { plan, doc } : null;
+}
+
+/** The text a doc holds for a file's text: a file with no heading gets its title as one (what names its plan). */
+const docTextOf = (text: string, title: string): string => (/^#+\s/m.test(text) ? text : `# ${title}\n\n${text}`);
+
+/**
+ * Has a person changed the plan's page since the text of this round? The page holds what the file said, headed or not; any
+ * other text there was written on the page by a person after the round was approved (while it waits or is revised the page
+ * is read only), and an agent that starts from the file would start from a text the person did not leave.
+ */
+async function pageEditedSince(ctx: Ctx, doc: Doc<"docs">, round: number, planId: Id<"plans">, title: string): Promise<boolean> {
+  const row = await roundOf(ctx, planId, round);
+  const text = row ? (await roundText(ctx, row))?.text : undefined;
+  if (text === undefined) return false;
+  const page = doc.content.trim();
+  return page !== text.trim() && page !== docTextOf(text, title).trim();
 }
 
 /** `cast plan review <file> --check`: is exactly this text the approved one? "new" for a file never put up, or changed since. */
@@ -43,8 +61,10 @@ export async function checkPlanReview(ctx: Ctx, auth: { userId: Id<"users"> }, a
   if (String(conversation.user_id) !== String(auth.userId)) return { error: "Unauthorized: not your session" };
   const wrong = planRootRefusal(planFolders(conversation), a.root);
   if (wrong) return { error: wrong };
-  const plan = await planOfFile(ctx, auth.userId, conversation._id, a.path);
-  return plan ? standingOf(ctx, plan._id, await sha256Hex(a.text)) : { state: "new" };
+  const found = await planOfFile(ctx, auth.userId, conversation._id, a.path);
+  if (!found) return { state: "new" };
+  const standing = await standingOf(ctx, found.plan._id, await sha256Hex(a.text));
+  return standing.state === "approved" && standing.round && (await pageEditedSince(ctx, found.doc, standing.round, found.plan._id, found.plan.title)) ? { ...standing, page_edited: true, plan: found.plan.short_id } : standing;
 }
 
 /** The folders this session recorded: the command reads a plan only from inside one of them. */
@@ -70,12 +90,22 @@ export async function askPlanReview(ctx: Ctx, auth: { userId: Id<"users"> }, a: 
   // The folder is the session's, never the shell's: what its row recorded.
   const wrong = planRootRefusal(planFolders(conversation), a.root);
   if (wrong) return { error: wrong };
-  // The plan's doc shows the current text and is found by the file, so the next round lands on the same plan. A file with
-  // no heading gets its title as one, which is what names its plan.
+  // The plan is found by the file and judged before anything is written: asking again about a text that waits, or was
+  // approved, replaces nothing (the page may hold words a person wrote since).
+  const hash = await sha256Hex(a.text);
+  const found = await planOfFile(ctx, auth.userId, conversation._id, a.path);
+  if (found) {
+    const standing = await standingOf(ctx, found.plan._id, hash);
+    const base = { plan: found.plan.short_id, title: found.plan.title, plan_id: found.plan._id };
+    if (standing.state === "waiting") return { ...base, ...standing, existing: true };
+    if (standing.state === "approved") return { ...base, ...standing, existing: true, ...(standing.round && (await pageEditedSince(ctx, found.doc, standing.round, found.plan._id, found.plan.title)) ? { page_edited: true } : {}) };
+    if (standing.state === "changes") return { ...base, ...standing, error: `The file has not changed since round ${standing.round}, which asked for changes: edit it, then ask again` };
+  }
+  // The plan's doc shows the current text, so the next round lands on the same plan.
   const saved: { id: Id<"docs"> } = await ctx.runMutation!(api.docs.create, {
     api_token: a.api_token,
     title: a.title,
-    content: /^#+\s/m.test(a.text) ? a.text : `# ${a.title}\n\n${a.text}`,
+    content: docTextOf(a.text, a.title),
     source: "plan_mode",
     source_file: planFileSource(String(conversation._id), a.path),
     conversation_id: a.session_id,
@@ -85,12 +115,7 @@ export async function askPlanReview(ctx: Ctx, auth: { userId: Id<"users"> }, a: 
   const plan: Doc<"plans"> | null = doc?.plan_id ? await ctx.db.get(doc.plan_id) : null;
   if (!doc || !plan) return { error: "The plan could not be saved from this file" };
 
-  const hash = await sha256Hex(a.text);
-  const standing = await standingOf(ctx, plan._id, hash);
   const base = { plan: plan.short_id, title: plan.title, plan_id: plan._id };
-  if (standing.state === "approved" || standing.state === "waiting") return { ...base, ...standing, existing: true };
-  if (standing.state === "changes") return { ...base, ...standing, error: `The file has not changed since round ${standing.round}, which asked for changes: edit it, then ask again` };
-
   const recorded = await recordRound(ctx, { doc, planId: plan._id, conversationId: conversation._id, text: a.text, path: a.path, kind: "agent" });
   if (!recorded) return { error: "The plan could not be saved from this file" };
   const { round } = recorded;
@@ -110,114 +135,6 @@ export async function askPlanReview(ctx: Ctx, auth: { userId: Id<"users"> }, a: 
     if (row._id !== asked.id && (row.plan_review?.round ?? 0) < round.round) await withdrawCore(ctx, row, now, undefined, `superseded by round ${round.round}`);
   }
   return { ...base, state: "waiting", round: round.round, hash, short_id: asked.short_id, id: asked.id };
-}
-
-// ── Notes ─────────────────────────────────────────────────────────────────────
-
-/** `writer` names the window that wrote the text and `rev` is the revision it was built on: they tell two windows of one person apart without comparing their clocks. */
-export type PlanNoteDraft = { client_id: string; round: number; quote: string; body: string; block_index: number; created_at?: number; updated_at?: number; writer?: string; rev?: number };
-
-/** Notes from the web's dispatch rail, which carries no validator: the well formed ones, cut to their limits. */
-export function parsePlanNotes(raw: unknown): PlanNoteDraft[] {
-  if (!Array.isArray(raw)) return [];
-  const out: PlanNoteDraft[] = [];
-  for (const item of raw.slice(0, PLAN_NOTES_PER_SAVE)) {
-    const d = item as Record<string, unknown> | null;
-    if (!d || typeof d.client_id !== "string" || !d.client_id || typeof d.round !== "number" || !Number.isInteger(d.round) || d.round < 1) continue;
-    out.push({
-      client_id: d.client_id.slice(0, 100),
-      round: d.round,
-      quote: (typeof d.quote === "string" ? d.quote : "").slice(0, PLAN_NOTE_QUOTE_MAX_CHARS),
-      body: (typeof d.body === "string" ? d.body : "").slice(0, PLAN_NOTE_MAX_CHARS),
-      block_index: typeof d.block_index === "number" && Number.isFinite(d.block_index) ? d.block_index : 0,
-      ...(typeof d.created_at === "number" ? { created_at: d.created_at } : {}),
-      ...(typeof d.updated_at === "number" ? { updated_at: d.updated_at } : {}),
-      ...(typeof d.writer === "string" && d.writer ? { writer: d.writer.slice(0, 64) } : {}),
-      ...(typeof d.rev === "number" && Number.isInteger(d.rev) && d.rev >= 0 ? { rev: d.rev } : {}),
-    });
-  }
-  return out;
-}
-
-/** Whoever may answer the plan's cards, or owns its session, writes notes on it, and reads the text. */
-async function mayWriteNotes(ctx: Ctx, userId: Id<"users">, planId: Id<"plans">): Promise<boolean> {
-  if (!(await mayReadRounds(ctx, userId, planId))) return false;
-  const latest = await latestRound(ctx, planId);
-  const conversation = latest ? await ctx.db.get(latest.conversation_id) : null;
-  if (conversation && String(conversation.user_id) === String(userId)) return true;
-  return (await reviewRows(ctx, planId)).some((r) => personMayResolve(r, userId));
-}
-
-const sameWords = (n: { quote: string; body: string }, d: { quote: string; body: string }): boolean => n.quote === d.quote && n.body === d.body;
-
-/**
- * Write the drafts, each created or updated by its batch id. Two writes of one note are told apart without a shared
- * clock. A clock is only compared with itself: the same window (or an older client that names none) wins by its newer
- * time. Another window is accepted when its text was built on the revision now held, else both texts are kept, the
- * incoming one as a note of its own beside the first (an id derived from it, so a repeated delivery makes no second
- * copy, and the same words are never copied). A note already sent changes no more: other words become a new unsent note.
- */
-async function writeNotes(ctx: Ctx, userId: Id<"users">, planId: Id<"plans">, drafts: PlanNoteDraft[]): Promise<{ saved: number }> {
-  const latest = await latestRound(ctx, planId);
-  const have: Doc<"plan_notes">[] = await ctx.db.query("plan_notes").withIndex("by_plan_round", (q: any) => q.eq("plan_id", planId)).collect();
-  const mine = (n: Doc<"plan_notes">) => String(n.author_id) === String(userId);
-  const now = Date.now();
-  let saved = 0;
-  const put = async (d: PlanNoteDraft, clientId: string, at: number) => {
-    if (have.length >= PLAN_NOTES_PER_PLAN) throw new Error(`A plan holds at most ${PLAN_NOTES_PER_PLAN} notes`);
-    const fields = { plan_id: planId, conversation_id: latest!.conversation_id, round: d.round, author_id: userId, client_id: clientId, quote: d.quote, body: d.body, block_index: d.block_index, created_at: d.created_at ?? now, updated_at: at, rev: 1, ...(d.writer ? { writer: d.writer } : {}) };
-    have.push({ ...fields, _id: await ctx.db.insert("plan_notes", fields) } as Doc<"plan_notes">);
-  };
-  const change = async (n: Doc<"plan_notes">, d: PlanNoteDraft, at: number) => {
-    const fields = { quote: d.quote, body: d.body, block_index: d.block_index, updated_at: at, rev: (n.rev ?? 0) + 1, writer: d.writer };
-    await ctx.db.patch(n._id, fields);
-    Object.assign(n, fields);
-  };
-  for (const d of drafts) {
-    if (!latest || d.round > latest.round) continue;
-    // The overview comment is one per person and round: nothing else sits at its block, and its id says whose round it is.
-    if (d.block_index === PLAN_OVERVIEW_BLOCK && (d.quote || d.client_id !== overviewNoteId(String(planId), d.round))) continue;
-    const at = Math.min(d.updated_at ?? now, now);
-    const existing = have.find((n) => mine(n) && n.client_id === d.client_id);
-    if (!existing) { await put(d, d.client_id, at); saved++; continue; }
-    if (sameWords(existing, d)) {
-      if (existing.block_index !== d.block_index && existing.sent_at === undefined && at >= existing.updated_at) await change(existing, d, at);
-      continue;
-    }
-    const oneClock = !d.writer || !existing.writer || existing.writer === d.writer;
-    if (existing.sent_at === undefined && (oneClock ? at >= existing.updated_at : (d.rev ?? 0) === (existing.rev ?? 0))) { await change(existing, d, at); saved++; continue; }
-    if (existing.sent_at === undefined && oneClock) continue;
-    // Both texts are kept: the incoming one beside the first. Words a sibling already holds are not copied again.
-    const base = existing.client_id.split("~")[0];
-    const kin = have.filter((n) => mine(n) && (n.client_id === base || n.client_id.startsWith(`${base}~`)));
-    if (kin.some((n) => sameWords(n, d))) continue;
-    const own = kin.find((n) => n.client_id !== base && n.sent_at === undefined && (n.writer ?? "") === (d.writer ?? ""));
-    if (own) { if (at >= own.updated_at) { await change(own, d, at); saved++; } continue; }
-    const tag = (d.writer ?? "w").slice(0, 8);
-    let id = `${base}~${tag}`;
-    for (let k = 2; have.some((n) => mine(n) && n.client_id === id); k++) id = `${base}~${tag}.${k}`;
-    await put(d, id, at);
-    saved++;
-  }
-  return { saved };
-}
-
-/** Save the caller's notes on a plan, each created or updated by its batch id. */
-export async function savePlanNotes(ctx: Ctx, userId: Id<"users">, planId: Id<"plans">, drafts: PlanNoteDraft[]): Promise<{ saved: number }> {
-  if (!(await mayWriteNotes(ctx, userId, planId))) throw new Error("Plan not found");
-  return writeNotes(ctx, userId, planId, drafts);
-}
-
-/** Drop the caller's unsent notes by batch id. A sent note is a record and stays. */
-export async function removePlanNotes(ctx: Ctx, userId: Id<"users">, clientIds: string[]): Promise<{ removed: number }> {
-  let removed = 0;
-  for (const clientId of clientIds.slice(0, PLAN_NOTES_PER_SAVE)) {
-    const row: Doc<"plan_notes"> | null = (await ctx.db.query("plan_notes").withIndex("by_author_client", (q: any) => q.eq("author_id", userId).eq("client_id", clientId)).first()) ?? null;
-    if (!row || row.sent_at !== undefined) continue;
-    await ctx.db.delete(row._id);
-    removed++;
-  }
-  return { removed };
 }
 
 // ── Answer ────────────────────────────────────────────────────────────────────
@@ -281,12 +198,16 @@ export async function answerPlanReview(ctx: Ctx, userId: Id<"users">, a: { decis
   if (shown.hash !== review.hash || (a.hash && a.hash !== shown.hash) || (a.action === "approve" && !a.hash)) return { refused: "stale", error: "The plan on your screen is not the one this card asks about" };
 
   // The notes this window holds go in first, in this mutation: one that was saved late or never still goes out with the press, and a newer text of one wins over an older (the writer's time).
-  const carried = parsePlanNotes(a.notes);
-  if (carried.length) await writeNotes(ctx, userId, review.plan_id, carried);
-  // The person's own notes only: another person's unsent drafts stay theirs to send, never sent under this name.
-  const unsent: Doc<"plan_notes">[] = (await ctx.db.query("plan_notes").withIndex("by_plan_round", (q: any) => q.eq("plan_id", review.plan_id)).collect())
-    .filter((n: Doc<"plan_notes">) => String(n.author_id) === String(userId) && n.sent_at === undefined && planNoteTaken(n))
-    .sort((x: Doc<"plan_notes">, y: Doc<"plan_notes">) => x.round - y.round || x.created_at - y.created_at);
+  // A press that cannot carry all of its notes goes nowhere: an answer without the notes the person wrote is not the answer they gave.
+  const carried = parsePlanNotes(a.notes, PLAN_UNSENT_NOTES_MAX);
+  const written = carried.drafts.length ? await writeNotes(ctx, userId, review.plan_id, carried.drafts) : null;
+  if (written?.over) return { refused: "too_many", over: written.over, error: planNotesFullWords(written.over) };
+  const notTaken = carried.skipped + (written?.refused.length ?? 0);
+  if (notTaken) return { refused: "not_taken", count: notTaken, error: `${notTaken} of your notes could not be saved (a round that is not open, or a note that is not valid): reload the page and try again` };
+  // The person's own notes only: another person's unsent drafts stay theirs to send, never sent under this name. Read by index, at most what the plan keeps for them.
+  const unsent = (await unsentNotesOf(ctx, userId, review.plan_id))
+    .filter((n) => planNoteTaken(n))
+    .sort((x, y) => x.round - y.round || x.created_at - y.created_at);
   if (a.action === "changes" && unsent.length === 0) return { refused: "no_notes", error: "Write a note first" };
 
   const now = Date.now();
@@ -323,9 +244,8 @@ export async function planReviewFor(ctx: Ctx, userId: Id<"users">, planId: Id<"p
   if (!(await mayReadRounds(ctx, userId, planId))) return null;
   const visible: Doc<"session_decisions">[] = [];
   for (const r of await reviewRows(ctx, planId)) if (await userMayRead(ctx, userId, r)) visible.push(r);
-  // The viewer's own notes, and every sent one (they are in the session already). Another person's unsent draft is theirs alone.
-  const notes: Doc<"plan_notes">[] = (await ctx.db.query("plan_notes").withIndex("by_plan_round", (q: any) => q.eq("plan_id", planId)).collect())
-    .filter((n: Doc<"plan_notes">) => n.sent_at !== undefined || String(n.author_id) === String(userId));
+  // The viewer's own unsent notes, and the newest sent ones (they are in the session already), read by index.
+  const notes = await notesForViewer(ctx, userId, planId);
   const rows = await decisionRowsForViewer(ctx, userId, await withLiveSession(ctx, visible), (r) => inViewerQueue(ctx, r, userId));
   // A card says its session has ended before anyone presses on it, whether or not the viewer's queue holds it.
   const ended = new Map<string, boolean>();

@@ -24,13 +24,19 @@ export interface PlanReviewOptions {
   json?: boolean;
 }
 
+/**
+ * A path as the disk spells it. `fs.realpathSync` keeps the letters it was given, so on a disk that ignores case `docs/Plan.md` and
+ * `docs/plan.md` would be two plans of one file; the native call returns the disk's own spelling, so both are one.
+ */
+const realPath = (p: string): string => fs.realpathSync.native(p);
+
 /** The file's relative path and text, or the reason it cannot go up. Opened once, without following a link at the last step, so what was judged is what is read. */
 export function readPlanFile(folder: string, file: string, cwd: string = folder): { path: string; text: string } | { error: string } {
   let real: string;
   let root: string;
   try {
-    root = fs.realpathSync(folder);
-    real = fs.realpathSync(path.resolve(cwd, file));
+    root = realPath(folder);
+    real = realPath(path.resolve(cwd, file));
   } catch {
     return { error: `${file} does not exist` };
   }
@@ -70,11 +76,11 @@ export function pickPlanRoot(folders: string[], file: string, cwd: string): { ro
   if (folders.length === 0) return { error: "This session has no folder on record, so there is no folder to read a plan from" };
   let real: string;
   try {
-    real = fs.realpathSync(path.resolve(cwd, file));
+    real = realPath(path.resolve(cwd, file));
   } catch {
     return { error: `${file} does not exist` };
   }
-  const roots = folders.flatMap((f) => { try { return [{ folder: f, real: fs.realpathSync(f) }]; } catch { return []; } });
+  const roots = folders.flatMap((f) => { try { return [{ folder: f, real: realPath(f) }]; } catch { return []; } });
   const holding = roots.filter((r) => within(r.real, real)).sort((a, b) => a.real.length - b.real.length);
   if (holding.length) return { root: holding[0].folder };
   return { error: `${file} is outside the session's folder (${folders.join(", ")}): a plan to review is a file of the folder the session runs in` };
@@ -108,7 +114,7 @@ export async function runPlanReview(deps: PlanReviewDeps, file: string, opts: Pl
     const answer = await deps.post(route, { ...base, check: true });
     if (opts.json) deps.say(JSON.stringify(answer));
     else deps.say(checkLine(answer, file));
-    return answer.state === "approved" ? 0 : 1;
+    return answer.state === "approved" && !answer.page_edited ? 0 : 1;
   }
   const answer = await deps.post(route, { ...base, title: planFileTitle(read.text, read.path), project_path: picked.root });
   if (opts.json) {
@@ -119,18 +125,22 @@ export async function runPlanReview(deps: PlanReviewDeps, file: string, opts: Pl
   return 0;
 }
 
-export function checkLine(answer: { state?: string; round?: number; short_id?: string }, file: string): string {
+/** What the agent reads when the plan's page holds words a person wrote after the approval: not a clean approval, since the file is no longer what the person left. */
+const pageEditedLine = (file: string, plan?: string): string =>
+  `the plan's page holds a newer text, written by a person after the approval. Read it first (cast plan show ${plan ?? "<plan>"} --json, doc_content), then edit ${file} to match what you will build and run cast plan review ${file} again`;
+
+export function checkLine(answer: { state?: string; round?: number; short_id?: string; page_edited?: boolean; plan?: string }, file: string): string {
   switch (answer.state) {
-    case "approved": return `approved: ${file} is the text approved in round ${answer.round}`;
+    case "approved": return answer.page_edited ? `not approved: round ${answer.round} was approved, but ${pageEditedLine(file, answer.plan)}` : `approved: ${file} is the text approved in round ${answer.round}`;
     case "waiting": return `not approved: round ${answer.round} is still waiting for its review (${answer.short_id ?? "open"})`;
     case "changes": return `not approved: changes were requested on round ${answer.round}`;
     default: return `not approved: this text of ${file} was never approved${answer.round ? ` (the last round, ${answer.round}, was another text)` : ""}. Run cast plan review ${file} and end your turn`;
   }
 }
 
-export function askedLines(answer: { state?: string; plan?: string; round?: number; short_id?: string; title?: string; existing?: boolean }, file: string): string[] {
+export function askedLines(answer: { state?: string; plan?: string; round?: number; short_id?: string; title?: string; existing?: boolean; page_edited?: boolean }, file: string): string[] {
   const named = `${answer.title ? `"${answer.title}"` : "the plan"} (${answer.plan ?? "plan"}), round ${answer.round}`;
-  if (answer.state === "approved") return [`Already approved: ${named}. Start.`];
+  if (answer.state === "approved") return answer.page_edited ? [`Round ${answer.round} of ${answer.title ? `"${answer.title}"` : "the plan"} (${answer.plan ?? "plan"}) is approved for this file, but ${pageEditedLine(file, answer.plan)}. Do not start yet.`] : [`Already approved: ${named}. Start.`];
   return [
     `${answer.existing ? "Still waiting for review" : "Review requested"}: ${named}${answer.short_id ? ` as ${answer.short_id}` : ""}.`,
     `End your turn now. The answer wakes you: approved, or each note with its quote and file:line.`,

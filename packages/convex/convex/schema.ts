@@ -5353,7 +5353,9 @@ export default defineSchema({
     // Goes up with each accepted text, and names the window that wrote it: two windows of one person are told apart by these, never by their clocks (lib/planReviewFlow writeNotes).
     rev: v.optional(v.number()),
     writer: v.optional(v.string()),
-  }).index("by_plan_round", ["plan_id", "round"]).index("by_author_client", ["author_id", "client_id"]).index("by_conversation", ["conversation_id"]),
+  }).index("by_plan_round", ["plan_id", "round"]).index("by_author_client", ["author_id", "client_id"]).index("by_conversation", ["conversation_id"])
+    // One person's unsent notes of a plan, and a plan's newest sent ones: what a save and a press count and what the page reads, never the whole plan's notes.
+    .index("by_plan_author_sent", ["plan_id", "author_id", "sent_at"]).index("by_plan_sent", ["plan_id", "sent_at"]),
 
   session_decisions: defineTable({
     conversation_id: v.id("conversations"),

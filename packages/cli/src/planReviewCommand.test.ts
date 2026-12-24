@@ -1,6 +1,6 @@
 // `cast plan review`: which files may go up (inside the session's folder after links are resolved, a regular file,
 // under the size limit), what the verb says after an ask, and what --check exits with.
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -65,6 +65,35 @@ describe("readPlanFile", () => {
     fs.writeFileSync(path.join(folder, "bin.md"), Buffer.from([0x23, 0x20, 0x00, 0x01]));
     expect(readPlanFile(folder, "empty.md")).toMatchObject({ error: "empty.md is empty" });
     expect(readPlanFile(folder, "bin.md")).toMatchObject({ error: "bin.md is not text" });
+  });
+});
+
+// A disk that ignores case spells a path its own way, and fs.realpathSync keeps the letters it was given, so docs/Plan.md and
+// docs/plan.md would be two plans. The native call returns the disk's spelling. This machine's disk is case sensitive, so
+// these tests can only show that the native function is asked, and that what it answers is what the path becomes.
+describe("the path as the disk spells it (the native realpath is asked, shown with a stand-in on a case sensitive disk)", () => {
+  test("the folder and the file are both resolved by the native call", () => {
+    const native = spyOn(fs.realpathSync, "native");
+    try {
+      expect(readPlanFile(folder, "docs/plans/rollout.md")).toMatchObject({ path: "docs/plans/rollout.md" });
+      const asked = native.mock.calls.map((c) => String(c[0]));
+      expect(asked).toContain(folder);
+      expect(asked).toContain(path.join(folder, "docs/plans/rollout.md"));
+      const picked = pickPlanRoot([folder], "docs/plans/rollout.md", folder);
+      expect(picked).toEqual({ root: folder });
+    } finally {
+      native.mockRestore();
+    }
+  });
+
+  test("the name the disk gives is the name the plan goes up under, whatever case it was typed in", () => {
+    const real = fs.realpathSync.native;
+    const native = spyOn(fs.realpathSync, "native").mockImplementation(((p: string) => real(p.toLowerCase().includes(root.toLowerCase()) ? p.replace(/Docs\/Plans\/Rollout\.md$/, "docs/plans/rollout.md") : p)) as any);
+    try {
+      expect(readPlanFile(folder, "Docs/Plans/Rollout.md")).toMatchObject({ path: "docs/plans/rollout.md" });
+    } finally {
+      native.mockRestore();
+    }
   });
 });
 
@@ -149,6 +178,18 @@ describe("runPlanReview", () => {
       expect(h.asked()[0].body).toMatchObject({ check: true, root: folder });
       expect(h.said[0]).toContain(state === "approved" ? "approved: docs/plans/rollout.md" : "not approved");
     }
+  });
+
+  test("an approved text whose page a person changed since is not a clean approval: --check exits 1, and the ask says not to start", async () => {
+    const edited = { state: "approved", round: 2, plan: "pl-7", title: "Rollout", page_edited: true };
+    const h = harness(edited);
+    expect(await runPlanReview(h.deps, "docs/plans/rollout.md", { check: true })).toBe(1);
+    expect(h.said[0]).toMatch(/^not approved: round 2 was approved, but the plan's page holds a newer text, written by a person after the approval.*cast plan show pl-7 --json/);
+    const lines = askedLines({ ...edited, existing: true }, "docs/plans/rollout.md");
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain("is approved for this file, but the plan's page holds a newer text");
+    expect(lines[0]).toContain("Do not start yet");
+    expect(lines[0]).not.toContain("Already approved");
   });
 
   test("an approved text asked again says so and starts nothing new", () => {

@@ -39,7 +39,9 @@ import { touchThread } from "./threadReads";
 import { UNREAD_CAP } from "./chatText";
 import { resolveActor } from "./lib/actor";
 import { lineFenceHint } from "@codecast/shared/contracts/lineChat";
-import { answerPlanReview, parsePlanNotes, removePlanNotes, savePlanNotes } from "./lib/planReviewFlow";
+import { answerPlanReview } from "./lib/planReviewFlow";
+import { parsePlanNotes, removePlanNotes, savePlanNotes } from "./lib/planNotes";
+import { planNotesFullWords } from "@codecast/shared/contracts/planReview";
 import { formatDecisionDiscussion, isToolResultCarrier, parseDecisionDiscussion } from "@codecast/shared/contracts";
 
 type Ctx = { db: any; scheduler?: any };
@@ -717,8 +719,10 @@ export const DECISION_THREAD_SIDE_EFFECTS: Record<string, (ctx: Ctx, userId: Id<
   // A plan review's notes, saved as they are written (lib/planReviewFlow.ts); a refusal is returned like the rest.
   savePlanNotes: async (ctx, userId, [planId, raw]: [string, unknown]) => {
     const id = ctx.db.normalizeId("plans", planId);
-    const drafts = parsePlanNotes(raw);
-    return id && drafts.length ? savePlanNotes(ctx, userId, id, drafts).catch((e: Error) => ({ error: e.message })) : undefined;
+    const { drafts, skipped } = parsePlanNotes(raw);
+    if (!id || !drafts.length) return skipped ? { skipped, error: `${skipped} notes were not valid and were not saved` } : undefined;
+    // Said back, not dropped: what found no room and what the plan could not hold (the page reads its own notes to tell the person).
+    return savePlanNotes(ctx, userId, id, drafts).then((w) => ({ ...w, skipped, ...(w.over ? { error: planNotesFullWords(w.over) } : {}) }), (e: Error) => ({ error: e.message }));
   },
   // Approve or Request changes on a plan's card (the web's answerPlanReview): a refusal comes back as the result, never thrown.
   answerPlanReview: async (ctx, userId, [decisionId, action, hash, notes]: [string, "approve" | "changes", string | undefined, unknown]) =>
