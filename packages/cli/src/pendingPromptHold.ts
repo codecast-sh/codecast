@@ -138,9 +138,21 @@ export function clearResumeFailures(conversationId: string, log: (line: string) 
 // path reads it without a new parameter on every delivery route.
 const forcedPastDialog = new Set<string>();
 
-export function setForcedPastDialog(messageId: string, forced: boolean): void {
+// The row's server time rides along (`sentAt`): an answer that names no call of the agent's is judged by
+// whether it was sent before the call that waits now opened (lateAnswer.ts). Newest 500 kept.
+const sentAtOf = new Map<string, number>();
+
+export function setForcedPastDialog(messageId: string, forced: boolean, sentAt?: number): void {
   if (forced) forcedPastDialog.add(messageId);
   else forcedPastDialog.delete(messageId);
+  if (sentAt === undefined) return;
+  sentAtOf.delete(messageId);
+  sentAtOf.set(messageId, sentAt);
+  if (sentAtOf.size > 500) sentAtOf.delete(sentAtOf.keys().next().value!);
+}
+
+export function answerSentAt(messageId: string | undefined): number | undefined {
+  return messageId ? sentAtOf.get(messageId) : undefined;
 }
 
 export function isForcedPastDialog(messageId: string | undefined): boolean {

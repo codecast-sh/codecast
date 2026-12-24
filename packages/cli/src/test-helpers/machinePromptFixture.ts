@@ -302,7 +302,7 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
     // The delivery path's resume-then-repair step (daemon.ts resumeOrRepair), minus its transfer-cancel bookkeeping.
     resumeOrRepair: async (_session: string, resume: () => Promise<boolean>, repair: () => Promise<boolean>) =>
       (await resume()) ? "resumed" : (await repair()) ? "repaired" : null,
-    restoreSuspendedAgent: async () => false,
+    restoreSuspendedAgent: async () => false, refuseLateAnswer: async () => {},
     prepareTmuxDelivery: async () => hooks.prepare(), TmuxDeliveryUncertainError, TmuxPaneHeldError, TmuxDeliveryExhaustedError,
     DELIVERY_FAILED_SUBTYPE, formatDeliveryFailedNotice,
     // No message here carries a web-attached file tag, so nothing is fetched.

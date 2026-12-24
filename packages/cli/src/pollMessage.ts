@@ -4,7 +4,9 @@
 // declining the menu (web lib/pollPayload.ts builds it). The tmux path presses
 // the keys; the Claude SDK path reads them as answers (claudeSdk/pollAnswer.ts).
 
-export type PollMessage = { keys?: string[]; steps?: Array<{ key: string; text?: string }>; text?: string; display?: string; multi?: boolean };
+// `tool_use_id`: the call of the agent's this answer answers. Cards send it where they know it; an answer from
+// an older app, or for a scraped terminal dialog, has none (lateAnswer.ts judges those by when they were sent).
+export type PollMessage = { keys?: string[]; steps?: Array<{ key: string; text?: string }>; text?: string; display?: string; multi?: boolean; tool_use_id?: string };
 
 export function parsePollMessage(content: string): PollMessage | null {
   try {
