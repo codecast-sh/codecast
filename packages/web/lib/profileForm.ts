@@ -9,6 +9,9 @@ export function changedFields<K extends string>(form: Record<K, string>, loaded:
 
 /** What the profile form saves: its fields that differ from what it loaded with, and the name only when it differs from the
  *  row as it is now (an untouched name field follows the row, so a rewrite by the server is never sent back). */
-export function profileChanges<K extends string>(form: Record<K, string>, loaded: Record<K, string>, name: string, rowName: string): Partial<Record<K | "name", string>> {
-  return { ...changedFields(form, loaded), ...(name !== rowName ? { name } : {}) };
+export function profileChanges(form: Record<string, string>, loaded: Record<string, string>, name: string, rowName: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(changedFields(form, loaded))) if (value !== undefined) out[key] = value;
+  if (name !== rowName) out.name = name;
+  return out;
 }
