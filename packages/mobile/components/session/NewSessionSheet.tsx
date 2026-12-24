@@ -45,7 +45,7 @@ import { labelHexColor } from '@/lib/labelColors';
 import { type Device, deviceDisplayName } from '@/components/DevicesSection';
 import { AgentGlyph } from '@/components/AgentLogo';
 import { mobileCreateErrorMessage } from '@/lib/durableCreatePolicy';
-import { awaitSessionLanding, closeCompose, linkedCreateArgs, useCompose, type ComposeImage, type ComposeTask } from '@/lib/compose';
+import { awaitSessionLanding, closeCompose, linkedCreateArgs, openingAgent, useCompose, type ComposeImage, type ComposeTask } from '@/lib/compose';
 import { bindComposeStart, bindComposeTask, type SessionStart } from '@codecast/web/store/composeSlice';
 
 // A sheet that throws closes itself rather than taking the app down with it
@@ -157,7 +157,8 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
   const defaultAgent = fromConvexAgentType(useDefaultAgentType());
   const onlyHosted = useOnlyHostedAgent();
   const [agentPick, setAgentId] = useState<AgentClientId | null>(null);
-  const agentId: AgentClientId = onlyHosted ? defaultAgent : agentPick ?? defaultAgent;
+  const defaultOptions = usePinnedPickerOptions(defaultAgent);
+  const agentId: AgentClientId = onlyHosted ? defaultAgent : agentPick ?? openingAgent(defaultAgent, defaultOptions, sharedImages.length > 0);
   const hosted = isHostedAgentType(agentId);
   // The pinned agents, and always the hosted assistant: the phone has no
   // palette to reach it from, and it is the one agent that needs no machine.
@@ -512,6 +513,11 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
           {hosted ? (
             <RNView style={{ marginTop: onlyHosted ? Spacing.sm : Spacing.lg }}>
               {onlyHosted ? null : agentChipsEl}
+              {images.selectedImages.length > 0 ? (
+                <RNText accessibilityRole="alert" style={{ color: Theme.text, fontSize: 13.5, lineHeight: 20, textAlign: 'center', marginBottom: Spacing.md }}>
+                  {onlyHosted ? "The assistant can't take pictures yet. Connect a computer to send them to an agent." : "The assistant can't take pictures yet. Pick another agent to send them."}
+                </RNText>
+              ) : null}
               <AssistantStart
                 key={seed ?? ''}
                 seed={seed}

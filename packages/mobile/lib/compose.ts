@@ -16,6 +16,14 @@ type ComposeState = { open: boolean; seed: string | null; images: ComposeImage[]
 
 export const useCompose = create<ComposeState>(() => ({ open: false, seed: null, images: [], start: null, task: null, opens: 0 }));
 
+/** The agent a sheet opens on. The hosted assistant takes no images, so a
+ *  sheet that opens with some starts on the first agent that does; with no
+ *  such agent it stays on the assistant, and the sheet says so. */
+export function openingAgent<Id extends string>(defaultAgent: Id, options: ReadonlyArray<{ id: Id; hosted?: boolean }>, withImages: boolean): Id {
+  if (!withImages || !options.some((o) => o.id === defaultAgent && o.hosted)) return defaultAgent;
+  return options.find((o) => !o.hosted)?.id ?? defaultAgent;
+}
+
 let landingFloor: ReturnType<typeof setTimeout> | null = null;
 
 export function openCompose(seed: string | null = null, images: ComposeImage[] = [], start: SessionStart | null = null, task: ComposeTask | null = null) {
