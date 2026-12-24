@@ -1,19 +1,15 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { JSDOM } from "jsdom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { GuestNotice } from "@codecast/shared/contracts";
+import { installModernDom } from "../../../test-helpers/modernDom";
 
 // Mounted, not rendered to a string: what is under test is a press. Putting
 // away the line about a recording that started inside is the guest agreeing
 // to it (callGuests.acceptGuestNotice keeps it, and their next reconnect is
 // let through, callGuests.test.ts), while the banner's other presses are
 // choices about the news and agree to nothing.
-const dom = new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>", { url: "https://codecast.test/meet/x", pretendToBeVisual: true });
-for (const key of ["window", "document", "navigator", "HTMLElement", "Element", "Node", "MutationObserver", "Event", "localStorage"]) {
-  Object.defineProperty(globalThis, key, { value: (dom.window as any)[key], configurable: true, writable: true });
-}
-(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+installModernDom("https://codecast.test/meet/x");
 const { GuestInCall } = await import("./GuestInCall");
 
 const fakeCall = () => {

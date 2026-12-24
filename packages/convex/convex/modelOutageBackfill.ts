@@ -11,8 +11,11 @@
 //
 //   packages/convex/run.sh modelOutageBackfill:titles '{"since": 1797796260000}'                  # dry run: counts the whole window
 //   packages/convex/run.sh modelOutageBackfill:titles '{"since": 1797796260000, "dry_run": false}' # asks, and alerts nobody
-//   packages/convex/run.sh modelOutageBackfill:checks '{"since": 1797796260000}'                  # dry run: one step
-//   packages/convex/run.sh modelOutageBackfill:checks '{"since": 1797796260000, "dry_run": false}' # schedules, pages itself, and alerts nobody
+//   packages/convex/run.sh modelOutageBackfill:checks '{"since": 1797796260000}'                  # dry run: counts the whole window
+//   packages/convex/run.sh modelOutageBackfill:checks '{"since": 1797796260000, "dry_run": false}' # asks, and alerts nobody
+//   packages/convex/run.sh modelOutageBackfill:previewChecks '{"ids": ["…"]}'                      # the verdicts for these sessions, saving nothing
+//   packages/convex/run.sh modelOutageBackfill:undoChecks '{"run": 1797800000000}'                 # dry run: what undoing that run would change
+//   packages/convex/run.sh modelOutageBackfill:undoChecks '{"run": 1797800000000, "dry_run": false}' # puts it back
 //   packages/convex/run.sh modelOutageBackfill:tell '{"since": 1797796260000}'                    # dry run: who would hear, and how much
 //   packages/convex/run.sh modelOutageBackfill:tell '{"since": 1797796260000, "dry_run": false}'   # tells them
 //
@@ -28,11 +31,16 @@
 // `checks` corrects each session's state and tells nobody. It leaves a session
 // filed done that no agent answers for, since filing it as waiting would sound
 // a person's open app: `tell` judges the new ones, and an older one stays as it
-// is. Its dry run counts one step of
-// the walk: a page of the new sessions first, then a page of one person's older
-// ones at a time. Zero counts with a `next` mean nothing in
-// that step, not nothing to do: the following step is `since` plus the latest
-// `next`'s fields alone, until it comes back null.
+// is. It runs like `titles`, short of its own `cap_usd` ($2 unless named), and
+// adds `notes`: `verdict_…` for each answer, `left_…` for each session it did
+// not change, and why. `owners` lists the people whose sessions it changed. Its
+// dry run reads every session it would ask about (`would_ask`) and calls no model.
+//
+// Each correction is saved beside what it replaced, under the `run` that
+// `checks` returns and logs; pass that `run` on, with the logged total as `so_far`,
+// to go on with a run that stopped. `undoChecks` puts a run back. A session that
+// moved on since, or that someone changed, keeps what it has. `back_to_waiting`
+// counts those that file as waiting again, which an open app may sound for.
 //
 // `tell` runs once the checks have. It takes only the sessions created since
 // `since`. It judges the ones `checks` left, then takes those that still wait on
@@ -42,41 +50,54 @@
 // needs-input check, which folds a person's alerts into one an hour unless they
 // turned that off. The dry run names each listener with the most it could hear,
 // counting a session not judged yet as if it asked something.
+// `named` (user ids) tells those people and nobody else: no agent, no watcher,
+// and none of the sessions they opened or wrote in since it stopped, test chats,
+// sessions of someone whose "session idle" alerts are off, or ones the live check
+// would stay quiet about (`live_check_` and its reason). It sends nothing
+// when it would reach more than NAMED_PEOPLE_MAX people or NAMED_EACH_MAX
+// sessions for one of them. `heard` then reads back what reached their bells,
+// from the `rung_ids` and `at` it returned.
 // A session is told once, so a second run names only what is new; leave an
 // hour between two.
 //
 // Idempotent: a session with a title pass behind it (a subtitle) is skipped,
 // and the settle classifier spends nothing when its verdict is current.
 import { v } from "convex/values";
-import { internalAction, internalMutation, internalQuery, type QueryCtx } from "./functions";
-import { formatScheduledTask, isClosedSession, isSettleVerdictCurrent } from "@codecast/shared/contracts";
+import { internalAction, internalMutation, internalQuery, type ActionCtx, type QueryCtx } from "./functions";
+import { formatScheduledTask, isClosedSession, isSettleVerdictCurrent, sessionIdleOn } from "@codecast/shared/contracts";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { CHEAP_MODEL } from "./lib/anthropic";
 import { worstCaseCost } from "./lib/teamBudget";
 import { escalateWait, inboxOwnersOf, waitAudienceOf } from "./lib/inboxOwners";
-import { ownedWaitAdvice } from "./lib/agentOwnerWaits";
+import { declaredBlocked } from "@codecast/shared/contracts/inboxPlacement";
+import { agentOwnerFor, ownedWaitAdvice, routeWaitToAgentOwner } from "./lib/agentOwnerWaits";
 import { findRoleEventTrigger, ROLE_NEEDS_INPUT_SPEC } from "./lib/orgRoutine";
-import { waitEpisode, type RoutedWait } from "./lib/roleRouteUp";
+import { routeUpWaitingSession, waitEpisode, type RoutedWait } from "./lib/roleRouteUp";
+import { focusHolds } from "./lib/priorityFocus";
+import { idleDigestOn } from "./lib/sessionNotify";
+import { performNeedsInputCheck } from "./notifications";
+import { watchersOf } from "./lib/sessionWatchers";
 import { vendorRefusalFor } from "./lib/vendorGuard";
-import { placedNeedsInput, refutedDone, routeSettledAsk, settleCheckRefusal } from "./idleSummary";
+import { placedNeedsInput, refutedDone, routeSettledAsk, settleCheckRefusal, undoCorrection, type SilentSettle } from "./idleSummary";
 import { distinctShortRef } from "./conversationSessionLookup";
 import { enqueuePendingMessage } from "./pendingMessages";
 import { listSessionPartyIds } from "./sessionOwners";
 import type { TitlePass } from "./titleGeneration";
 
 const PAGE = 200;
-/** Model calls a second this sweep schedules, kept well under the account's rate limit. */
-const PER_SECOND = 4;
 /** Users one pass looks through for the next one with activity in the window. */
 const USERS = 100;
 /** Model calls made at once. */
 const CALLS_AT_ONCE = 8;
 /** An action hands over to the next after this long, checked between groups, well inside Convex's ten minutes. */
-const TITLES_RUN_MS = 4 * 60_000;
+const SWEEP_RUN_MS = 4 * 60_000;
 export const TITLES_CAP_USD = 5;
 /** The most one title can cost: a prompt far above titleRequest's own limits, and every output token. */
 export const TITLE_WORST_USD = worstCaseCost(CHEAP_MODEL, 40_000, 400);
+export const CHECKS_CAP_USD = 2;
+/** The most one settle check can cost, reckoned the same way over settleRequest. */
+export const CHECK_WORST_USD = worstCaseCost(CHEAP_MODEL, 40_000, 200);
 /** This many groups in a row with no answer mean the provider is refusing again. */
 const REFUSED_GROUPS = 3;
 
@@ -85,7 +106,7 @@ export function needsTitle(conv: Pick<Doc<"conversations">, "subtitle" | "title_
 }
 
 export function needsSettle(conv: Pick<Doc<"conversations">, "settle_verdict_at" | "updated_at" | "message_count" | "is_subagent" | "is_workflow_sub" | "inbox_adopted_at">): boolean {
-  // classifySettle refuses a nested row; leaving it out here keeps it from taking a slot in the stagger.
+  // The settle check refuses a nested row, so it is not counted as due.
   if ((conv.is_subagent || conv.is_workflow_sub) && !conv.inbox_adopted_at) return false;
   return (conv.message_count ?? 0) > 0 && !(conv.settle_verdict_at && conv.settle_verdict_at >= conv.updated_at);
 }
@@ -144,101 +165,204 @@ async function walkStep(ctx: QueryCtx, since: number, step: Step): Promise<{ row
   return { rows, scanned: page.page.length, next };
 }
 
-export const checks = internalMutation({
-  args: {
-    since: v.number(),
-    dry_run: v.optional(v.boolean()),
-    /** Checks already scheduled by earlier pages, so the stagger continues across pages. */
-    offset: v.optional(v.number()),
-    ...stepArgs,
-  },
-  handler: async (ctx, { since, dry_run, offset: start, ...step }): Promise<{ scanned: number; settles: number; next: Step | null }> => {
-    const dryRun = dry_run !== false;
-    const { rows, scanned, next } = await walkStep(ctx, since, step);
-    const due = rows.filter(needsSettle);
-    // A dry run reads one step and reports; the real run walks the window.
-    if (!dryRun) {
-      let offset = start ?? 0;
-      for (const conv of due) await ctx.scheduler.runAfter((offset++ / PER_SECOND) * 1000, internal.idleSummary.classifySettle, { conversation_id: conv._id, silent: true });
-      if (next) await ctx.scheduler.runAfter(0, internal.modelOutageBackfill.checks, { since, dry_run: false, offset, ...next });
-    }
-    return { scanned, settles: due.length, next };
-  },
-});
+type Due = { ids: Id<"conversations">[]; scanned: number; next: Step | null };
 
 /** One step's sessions that need a title. A read: a page holds rows people are working in, and a write to them could conflict and end the sweep. */
 export const titlesDue = internalQuery({
   args: { since: v.number(), ...stepArgs },
-  handler: async (ctx, { since, ...step }): Promise<{ ids: Id<"conversations">[]; scanned: number; next: Step | null }> => {
+  handler: async (ctx, { since, ...step }): Promise<Due> => {
     const { rows, scanned, next } = await walkStep(ctx, since, step);
     return { ids: rows.filter(needsTitle).map((c) => c._id), scanned, next };
   },
 });
 
-const totals = v.object({ scanned: v.number(), due: v.number(), answered: v.number(), unanswered: v.number(), cost_usd: v.number() });
+/** One step's sessions whose last settle has no verdict. */
+export const settlesDue = internalQuery({
+  args: { since: v.number(), ...stepArgs },
+  handler: async (ctx, { since, ...step }): Promise<Due> => {
+    const { rows, scanned, next } = await walkStep(ctx, since, step);
+    return { ids: rows.filter(needsSettle).map((c) => c._id), scanned, next };
+  },
+});
+
+const totals = v.object({
+  scanned: v.number(), due: v.number(), answered: v.number(), unanswered: v.number(), cost_usd: v.number(),
+  notes: v.optional(v.record(v.string(), v.number())),
+  owners: v.optional(v.array(v.id("users"))),
+});
 type Totals = typeof totals.type;
-type TitlesResult = Totals & { ended: "done" | "cap" | "refused" | "failed" | "continues" };
+type SweepResult = Totals & { ended: "done" | "cap" | "refused" | "failed" | "continues" };
+
+const sweepArgs = {
+  since: v.number(), dry_run: v.optional(v.boolean()), cap_usd: v.optional(v.number()), so_far: v.optional(totals),
+  pending: v.optional(v.array(v.id("conversations"))), last: v.optional(v.boolean()), ...stepArgs,
+};
+type SweepArgs = { since: number; dry_run?: boolean; cap_usd?: number; so_far?: Totals; pending?: Id<"conversations">[]; last?: boolean } & Step;
+
+/** One session's pass: what it cost, whether the model answered, and what to count it under. */
+type Pass = TitlePass & { note?: string; owner?: Id<"users"> | null };
+
+/** The loop both sweeps share: page the window, ask about a few sessions at once, and stop short of the cap. */
+async function sweep(ctx: ActionCtx, { since, dry_run, cap_usd, so_far, pending, last, ...first }: SweepArgs, how: {
+  name: string;
+  cap: number;
+  /** The most one session can cost. */
+  worst: number;
+  due: (step: Step) => Promise<Due>;
+  ask: (id: Id<"conversations">) => Promise<Pass>;
+  /** What a dry run does with each session it finds: nothing, unless this is given. It must call no model. */
+  look?: (id: Id<"conversations">) => Promise<Pass>;
+  resume: (args: SweepArgs) => Promise<unknown>;
+}): Promise<SweepResult> {
+  const dryRun = dry_run !== false;
+  const cap = cap_usd ?? how.cap;
+  const ask = dryRun ? how.look : how.ask;
+  const worst = dryRun ? 0 : how.worst;
+  const started = Date.now();
+  const t: Totals = so_far ?? { scanned: 0, due: 0, answered: 0, unanswered: 0, cost_usd: 0 };
+  const end = (ended: SweepResult["ended"]): SweepResult => {
+    console.log(`modelOutageBackfill ${how.name}${dryRun ? " (dry run)" : ""} ${ended}: ${JSON.stringify(t)}`);
+    return { ...t, ended };
+  };
+  // `queue` holds the sessions a page found and nobody has asked about yet; `step` is where the walk goes once it is empty.
+  let queue: Id<"conversations">[] = pending ?? [];
+  let step: Step | null = last ? null : first;
+  let refused = 0;
+  while (queue.length || step) {
+    if (Date.now() - started > SWEEP_RUN_MS) {
+      await how.resume({ since, dry_run: dryRun, cap_usd: cap, so_far: t, pending: queue, ...(step ?? { last: true }) });
+      return end("continues");
+    }
+    if (!queue.length) {
+      let page: Due;
+      try {
+        page = await how.due(step!);
+      } catch (error) {
+        console.error(`modelOutageBackfill ${how.name}: a page failed:`, error);
+        return end("failed");
+      }
+      t.scanned += page.scanned;
+      t.due += page.ids.length;
+      step = page.next;
+      if (ask) queue = page.ids;
+      continue;
+    }
+    const ids = queue.slice(0, CALLS_AT_ONCE);
+    if (t.cost_usd + ids.length * worst > cap) return end("cap");
+    queue = queue.slice(CALLS_AT_ONCE);
+    // A pass that throws costs its own session and no other. What it spent is
+    // unknown, so it counts at the worst.
+    const passes = await Promise.all(ids.map(async (conversation_id): Promise<Pass & { threw?: true }> => {
+      try {
+        const pass = await ask!(conversation_id);
+        // Our own refusal to send a regulated team's content is not the provider's: nothing was asked.
+        if (pass.answered === false && (await vendorRefusalFor(ctx, { conversationId: conversation_id }, "anthropic"))) pass.answered = null;
+        return pass;
+      } catch (error) {
+        console.error(`modelOutageBackfill ${how.name}: ${conversation_id} failed:`, error);
+        return { cost_usd: worst, answered: false, threw: true };
+      }
+    }));
+    for (const { cost_usd, answered, note, owner } of passes) {
+      t.cost_usd += cost_usd;
+      if (answered) t.answered++;
+      else if (answered === false) t.unanswered++;
+      if (note) t.notes = { ...t.notes, [note]: (t.notes?.[note] ?? 0) + 1 };
+      if (owner && !t.owners?.includes(owner)) t.owners = [...(t.owners ?? []), owner];
+    }
+    if (passes.some((pass) => pass.answered)) refused = 0;
+    else if (passes.some((pass) => pass.answered === false && !pass.threw)) refused++;
+    if (refused >= REFUSED_GROUPS) return end("refused");
+  }
+  return end("done");
+}
 
 export const titles = internalAction({
-  args: { since: v.number(), dry_run: v.optional(v.boolean()), cap_usd: v.optional(v.number()), so_far: v.optional(totals), pending: v.optional(v.array(v.id("conversations"))), last: v.optional(v.boolean()), ...stepArgs },
-  handler: async (ctx, { since, dry_run, cap_usd, so_far, pending, last, ...first }): Promise<TitlesResult> => {
-    const dryRun = dry_run !== false;
-    const cap = cap_usd ?? TITLES_CAP_USD;
-    const started = Date.now();
-    const t: Totals = so_far ?? { scanned: 0, due: 0, answered: 0, unanswered: 0, cost_usd: 0 };
-    const end = (ended: TitlesResult["ended"]): TitlesResult => {
-      console.log(`modelOutageBackfill titles${dryRun ? " (dry run)" : ""} ${ended}: ${JSON.stringify(t)}`);
-      return { ...t, ended };
-    };
-    // `queue` holds the sessions a page found and nobody has asked about yet; `step` is where the walk goes once it is empty.
-    let queue: Id<"conversations">[] = pending ?? [];
-    let step: Step | null = last ? null : first;
-    let refused = 0;
-    while (queue.length || step) {
-      if (Date.now() - started > TITLES_RUN_MS) {
-        await ctx.scheduler.runAfter(0, internal.modelOutageBackfill.titles, { since, dry_run: dryRun, cap_usd: cap, so_far: t, pending: queue, ...(step ?? { last: true }) });
-        return end("continues");
-      }
-      if (!queue.length) {
-        let page: { ids: Id<"conversations">[]; scanned: number; next: Step | null };
-        try {
-          page = await ctx.runQuery(internal.modelOutageBackfill.titlesDue, { since, ...step });
-        } catch (error) {
-          console.error("modelOutageBackfill titles: a page failed:", error);
-          return end("failed");
-        }
-        t.scanned += page.scanned;
-        t.due += page.ids.length;
-        step = page.next;
-        if (!dryRun) queue = page.ids;
-        continue;
-      }
-      const ids = queue.slice(0, CALLS_AT_ONCE);
-      if (t.cost_usd + ids.length * TITLE_WORST_USD > cap) return end("cap");
-      queue = queue.slice(CALLS_AT_ONCE);
-      // A pass that throws costs its own title and no other. What it spent is
-      // unknown, so it counts at the worst.
-      const passes = await Promise.all(ids.map(async (conversation_id): Promise<TitlePass & { threw?: true }> => {
-        try {
-          const pass: TitlePass = await ctx.runAction(internal.titleGeneration.generateTitle, { conversation_id, skip_classifier: true });
-          // Our own refusal to send a regulated team's content is not the provider's: nothing was asked.
-          if (pass.answered === false && (await vendorRefusalFor(ctx, { conversationId: conversation_id }, "anthropic"))) pass.answered = null;
-          return pass;
-        } catch (error) {
-          console.error(`modelOutageBackfill titles: ${conversation_id} failed:`, error);
-          return { cost_usd: TITLE_WORST_USD, answered: false, threw: true };
-        }
-      }));
-      for (const pass of passes) {
-        t.cost_usd += pass.cost_usd;
-        if (pass.answered) t.answered++;
-        else if (pass.answered === false) t.unanswered++;
-      }
-      if (passes.some((pass) => pass.answered)) refused = 0;
-      else if (passes.some((pass) => pass.answered === false && !pass.threw)) refused++;
-      if (refused >= REFUSED_GROUPS) return end("refused");
+  args: sweepArgs,
+  handler: (ctx, args): Promise<SweepResult> => sweep(ctx, args, {
+    name: "titles",
+    cap: TITLES_CAP_USD,
+    worst: TITLE_WORST_USD,
+    due: (step) => ctx.runQuery(internal.modelOutageBackfill.titlesDue, { since: args.since, ...step }),
+    ask: (conversation_id) => ctx.runAction(internal.titleGeneration.generateTitle, { conversation_id, skip_classifier: true }),
+    resume: (next) => ctx.scheduler.runAfter(0, internal.modelOutageBackfill.titles, next),
+  }),
+});
+
+export const checks = internalAction({
+  args: { ...sweepArgs, run: v.optional(v.number()) },
+  handler: async (ctx, { run: given, ...args }): Promise<SweepResult & { run?: number }> => {
+    const run = given ?? Date.now();
+    const out = await sweep(ctx, args, {
+      name: `checks run ${run}`,
+      cap: CHECKS_CAP_USD,
+      worst: CHECK_WORST_USD,
+      due: (step) => ctx.runQuery(internal.modelOutageBackfill.settlesDue, { since: args.since, ...step }),
+      ask: async (conversation_id) => {
+        const { cost_usd, answered, verdict, left, owner }: SilentSettle = await ctx.runAction(internal.idleSummary.settleSilently, { conversation_id, run });
+        const written = !!verdict && !left;
+        return { cost_usd, answered, note: written ? `verdict_${verdict}` : `left_${left ?? "no_verdict"}`, owner: written ? owner : null };
+      },
+      look: async (conversation_id) => {
+        const { refusal, owner } = await ctx.runQuery(internal.idleSummary.silentCheck, { conversation_id });
+        return { cost_usd: 0, answered: null, note: refusal ? `left_${refusal}` : "would_ask", owner: refusal ? null : owner };
+      },
+      resume: (next) => ctx.scheduler.runAfter(0, internal.modelOutageBackfill.checks, { ...next, run }),
+    });
+    return args.dry_run === false ? { ...out, run } : out;
+  },
+});
+
+/** Sessions one preview asks about. */
+export const PREVIEW_MAX = 25;
+
+/** What `checks` would write for these sessions, asked the same way and saved nowhere. */
+export const previewChecks = internalAction({
+  args: { ids: v.array(v.id("conversations")) },
+  handler: async (ctx, { ids }): Promise<{ cost_usd: number; sessions: Array<{ conversation_id: Id<"conversations">; waiting: boolean; verdict?: string; summary?: string; left?: string }> }> => {
+    if (ids.length > PREVIEW_MAX) throw new Error(`previewChecks takes at most ${PREVIEW_MAX} sessions`);
+    let cost_usd = 0;
+    const sessions = await Promise.all(ids.map(async (conversation_id) => {
+      const pass: SilentSettle = await ctx.runAction(internal.idleSummary.settleSilently, { conversation_id });
+      cost_usd += pass.cost_usd;
+      return { conversation_id, waiting: pass.waiting, verdict: pass.verdict, summary: pass.summary, left: pass.left ?? (pass.verdict ? undefined : "no_verdict") };
+    }));
+    return { cost_usd, sessions };
+  },
+});
+
+const UNDO_PAGE = 50;
+
+type UndoPage = { undone: number; moved_on: number; back_to_waiting: number; next: string | null };
+
+export const undoPage = internalMutation({
+  args: { run: v.number(), dry_run: v.boolean(), cursor: v.union(v.string(), v.null()) },
+  handler: async (ctx, { run, dry_run, cursor }): Promise<UndoPage> => {
+    const page = await ctx.db.query("settle_corrections").withIndex("by_run", (q) => q.eq("run", run)).paginate({ cursor, numItems: UNDO_PAGE });
+    const out: UndoPage = { undone: 0, moved_on: 0, back_to_waiting: 0, next: page.isDone ? null : page.continueCursor };
+    for (const record of page.page) {
+      const did = await undoCorrection(ctx, record, dry_run);
+      out[did]++;
+      if (did === "undone" && record.was_waiting && !record.now_waiting) out.back_to_waiting++;
     }
-    return end("done");
+    return out;
+  },
+});
+
+export const undoChecks = internalAction({
+  args: { run: v.number(), dry_run: v.optional(v.boolean()) },
+  handler: async (ctx, { run, dry_run }): Promise<Omit<UndoPage, "next">> => {
+    const out = { undone: 0, moved_on: 0, back_to_waiting: 0 };
+    let cursor: string | null = null;
+    do {
+      const page: UndoPage = await ctx.runMutation(internal.modelOutageBackfill.undoPage, { run, dry_run: dry_run !== false, cursor });
+      out.undone += page.undone;
+      out.moved_on += page.moved_on;
+      out.back_to_waiting += page.back_to_waiting;
+      cursor = page.next;
+    } while (cursor !== null);
+    console.log(`modelOutageBackfill undoChecks run ${run}${dry_run !== false ? " (dry run)" : ""}: ${JSON.stringify(out)}`);
+    return out;
   },
 });
 
@@ -269,7 +393,80 @@ async function askReach(ctx: { db: any }, conv: Doc<"conversations"> | null): Pr
   return { agents: [...agents].map(([agent, as]) => ({ agent, as })), unreachable, rings: theirs && !told(conv.needs_input_notified_key), unjudged };
 }
 
-type Reach = { conversation_id: Id<"conversations">; episode: string; agents: Via[]; rings: boolean; unjudged: boolean; people: Id<"users">[] };
+type Reach = { conversation_id: Id<"conversations">; episode: string; agents: Via[]; rings: boolean; unjudged: boolean; people: Id<"users">[]; left_out?: string; unfolded?: Id<"users">[] };
+
+/** `tell` for named people goes back to whoever approved it when it would reach more than this. */
+export const NAMED_PEOPLE_MAX = 25;
+export const NAMED_EACH_MAX = 5;
+/** A session shorter than this is taken for a test chat ("reply ok"). */
+export const TEST_CHAT_MESSAGES = 5;
+/** A person's newest views of one session read to see whether they opened it: several clients can hold one open. */
+const VIEWS_READ = 20;
+
+/** Who the live needs-input check would ring for a session that asks something now, or why nobody. It is the live check itself, run over a database that keeps no write: an unjudged session reads as judged to ask, and the rows it would leave in people's bells are the answer. `reached` is everyone who would get one; `people` leaves out those who hold the session to their bell ("only my top priorities"), since no alert ever names it to them. */
+async function wouldRing(ctx: { db: any }, conv: Doc<"conversations">): Promise<{ people: Id<"users">[]; reached: Id<"users">[]; reason: string }> {
+  let row: Doc<"conversations"> = { ...conv, settle_verdict: "needs_input", settle_verdict_at: Math.max(Date.now(), conv.updated_at) };
+  const rows: Array<{ to: Id<"users">; quiet: boolean }> = [];
+  const keep = (to: Id<"users">, fields: any) => { if (fields.type === "session_idle") rows.push({ to, quiet: !!fields.quiet }); };
+  const db = {
+    get: (id: any) => (id === conv._id ? row : ctx.db.get(id)),
+    query: (table: any) => ctx.db.query(table),
+    normalizeId: (table: any, id: any) => ctx.db.normalizeId(table, id),
+    patch: async (id: any, fields: any) => {
+      if (id === conv._id) row = { ...row, ...fields };
+      // A quiet row takes the place of the session's earlier one.
+      else if (fields.type) keep((await ctx.db.get(id))?.recipient_user_id, fields);
+    },
+    insert: async (table: string, fields: any) => {
+      if (table === "notifications") keep(fields.recipient_user_id, fields);
+      return conv._id;
+    },
+    delete: async () => {},
+  };
+  const { reason } = await performNeedsInputCheck({ db, scheduler: { runAfter: async () => null, runAt: async () => null, cancel: async () => {} } }, { conversation_id: conv._id });
+  const people = new Set<Id<"users">>();
+  for (const { to, quiet } of rows) {
+    const user = quiet ? await ctx.db.get(to) : null;
+    if (!user || !(await focusHolds(ctx, user, row))) people.add(to);
+  }
+  return { people: [...people], reached: [...new Set(rows.map(({ to }) => to))], reason: reason ?? "held_for_the_person" };
+}
+
+/** Whether an agent over the session would hear its declared block. The settle's route leaves such a block to the live check, which takes it there. */
+async function agentHearsBlock(ctx: { db: any }, conv: Doc<"conversations">): Promise<boolean> {
+  if (!declaredBlocked(conv)) return false;
+  const reach: NonNullable<RoutedWait["reach"]> = new Map();
+  const wait: RoutedWait = { why: "blocked", since: conv.thread_state_at ?? conv.updated_at, reach };
+  const model = await agentOwnerFor(ctx, conv);
+  if (model?.agent && !model.reachedPeople) await routeWaitToAgentOwner(ctx, conv, model.agent, wait);
+  else if (!model && (conv.org_role_id || conv.standing_role_id)) await routeUpWaitingSession(ctx as any, conv, wait);
+  return reach.size > 0;
+}
+
+/** For a `tell` to named people: who would hear this session, or why it is left out. Its people's own views decide `seen` here and go no further: only counts leave this module. */
+async function namedReach(ctx: { db: any }, conv: Doc<"conversations">, audience: Id<"users">[], named: ReadonlySet<string>): Promise<{ people: Id<"users">[]; left_out?: string }> {
+  const out = (left_out: string) => ({ people: [], left_out });
+  if (!audience.length || (await agentHearsBlock(ctx, conv))) return out("agent");
+  if (!audience.some((id) => named.has(String(id)))) return out("other_person");
+  // A watcher hears every session on its own, outside the hourly fold.
+  if ((await watchersOf(ctx, conv._id, ["needs_input", "all"])).length) return out("watched");
+  if ((conv.message_count ?? 0) < TEST_CHAT_MESSAGES) return out("test_chat");
+  const users: (Doc<"users"> | null)[] = await Promise.all(audience.map((id) => ctx.db.get(id)));
+  if (!users.some((user) => sessionIdleOn(user?.notification_preferences))) return out("alerts_off");
+  // The live check's own word on who gets it, which an earlier escalation can make someone outside today's audience.
+  const ring = await wouldRing(ctx, conv);
+  if (ring.reached.some((id) => !named.has(String(id)))) return out("other_person");
+  if (!ring.people.length) return out(`live_check_${ring.reason}`);
+  // It stopped at the agent's last words: a person's message after them is their answer.
+  const last = await ctx.db.query("messages").withIndex("by_conversation_timestamp", (q: any) => q.eq("conversation_id", conv._id)).order("desc").filter((q: any) => q.eq(q.field("role"), "assistant")).first();
+  const stopped = Math.min(conv.updated_at, last?.timestamp ?? conv.updated_at);
+  if ((conv.last_person_turn_at ?? 0) > stopped) return out("seen");
+  for (const id of new Set([...audience, ...ring.reached])) {
+    const views: Doc<"session_views">[] = await ctx.db.query("session_views").withIndex("by_user_conversation", (q: any) => q.eq("user_id", id).eq("conversation_id", conv._id)).order("desc").take(VIEWS_READ);
+    if (views.some((view) => Math.max(view.seen_at, view.until ?? 0) >= stopped)) return out("seen");
+  }
+  return { people: ring.people };
+}
 
 export const waitsPage = internalQuery({
   args: { since: v.number(), cursor: v.union(v.string(), v.null()) },
@@ -281,16 +478,24 @@ export const waitsPage = internalQuery({
 });
 
 export const reachOf = internalQuery({
-  args: { ids: v.array(v.id("conversations")) },
-  handler: async (ctx, { ids }): Promise<Reach[]> => {
+  args: { ids: v.array(v.id("conversations")), named: v.optional(v.array(v.id("users"))) },
+  handler: async (ctx, { ids, named }): Promise<Reach[]> => {
     const out: Reach[] = [];
+    const only = named && new Set(named.map(String));
     for (const id of ids) {
       const conv = await ctx.db.get(id);
       const reach = await askReach(ctx, conv);
       if (!conv || !reach || (!reach.agents.length && !reach.rings)) continue;
       const audience = reach.rings ? await waitAudienceOf(ctx, conv, { agentReachable: false }) : null;
       const people = !reach.rings ? [] : audience ? audience.people : [conv.user_id, ...(conv.owner_user_id ? [conv.owner_user_id] : []), ...(await listSessionPartyIds(ctx, id))];
-      out.push({ conversation_id: id, episode: waitEpisode(conv), agents: reach.agents, rings: reach.rings, unjudged: reach.unjudged, people: [...new Set(people.map(String))] as Id<"users">[] });
+      const heard = [...new Set(people.map(String))] as Id<"users">[];
+      const row: Reach = { conversation_id: id, episode: waitEpisode(conv), agents: reach.agents, rings: reach.rings, unjudged: reach.unjudged, people: heard };
+      if (only) {
+        Object.assign(row, await namedReach(ctx, conv, heard, only));
+        const users: (Doc<"users"> | null)[] = await Promise.all(row.people.map((person) => ctx.db.get(person)));
+        row.unfolded = row.people.filter((_, i) => !idleDigestOn(users[i]?.notification_preferences));
+      }
+      out.push(row);
     }
     return out;
   },
@@ -351,11 +556,35 @@ export const tellPeople = internalMutation({
   },
 });
 
-type TellResult = { waiting: number; unjudged: number; agents: Record<string, number>; people: Record<string, number>; told: number; rung: number; failed: number };
+/** What a `tell` for named people left in their bells: the sessions that wrote a row, the people who got one, and how many of the rows alerted at once; a quiet one waits for the hourly fold, or stays in the bell for someone who hears only their top priorities. */
+export const heard = internalQuery({
+  args: { ids: v.array(v.id("conversations")), people: v.array(v.id("users")), at: v.number() },
+  handler: async (ctx, { ids, people, at }): Promise<{ sessions: number; people: number; alerted: number; quiet: number; most: number }> => {
+    const sessions = new Set<string>();
+    const per = new Map<string, number>();
+    let alerted = 0;
+    let quiet = 0;
+    for (const person of people) {
+      for (const id of ids) {
+        const rows = await ctx.db.query("notifications").withIndex("by_recipient_conversation", (q) => q.eq("recipient_user_id", person).eq("conversation_id", id)).collect();
+        for (const row of rows) {
+          if (row.type !== "session_idle" || row.created_at < at) continue;
+          sessions.add(String(id));
+          per.set(String(person), (per.get(String(person)) ?? 0) + 1);
+          if (row.quiet) quiet++; else alerted++;
+        }
+      }
+    }
+    return { sessions: sessions.size, people: per.size, alerted, quiet, most: Math.max(0, ...per.values()) };
+  },
+});
+
+type NamedTell = Partial<{ left_out: Record<string, number>; over_limit?: true; rung_ids?: Id<"conversations">[]; at?: number }>;
+type TellResult = NamedTell & { waiting: number; unjudged: number; agents: Record<string, number>; people: Record<string, number>; told: number; rung: number; failed: number };
 
 export const tell = internalAction({
-  args: { since: v.number(), dry_run: v.optional(v.boolean()) },
-  handler: async (ctx, { since, dry_run }): Promise<TellResult> => {
+  args: { since: v.number(), dry_run: v.optional(v.boolean()), named: v.optional(v.array(v.id("users"))) },
+  handler: async (ctx, { since, dry_run, named: only }): Promise<TellResult> => {
     // One failed call costs its own session, agent or batch, and a later run takes it up.
     let failed = 0;
     const attempt = async <T>(what: string, call: () => Promise<T>): Promise<T | null> => {
@@ -374,22 +603,42 @@ export const tell = internalAction({
       cursor = page.cursor;
       more = cursor !== null;
     }
+    let leftOut: Record<string, number> = {};
+    const asked = new Set<Id<"conversations">>();
     const route = async (): Promise<Reach[]> => {
       const out: Reach[] = [];
+      leftOut = {};
+      const unfolded = new Set<string>();
       for (let i = 0; i < found.length; i += ROUTED_AT_ONCE) {
-        const some: Reach[] = await ctx.runQuery(internal.modelOutageBackfill.reachOf, { ids: found.slice(i, i + ROUTED_AT_ONCE) });
-        out.push(...some);
+        const some: Reach[] = await ctx.runQuery(internal.modelOutageBackfill.reachOf, { ids: found.slice(i, i + ROUTED_AT_ONCE), ...(only ? { named: only } : {}) });
+        for (const r of some) {
+          // One the model was asked about and did not answer for is told about by nobody: a later run asks again.
+          // A person who turned the hourly fold off would hear each session on its own, so they get one.
+          const why = r.left_out ?? (r.unjudged && asked.has(r.conversation_id) ? "unanswered" : r.unfolded?.some((person) => unfolded.has(person)) ? "one_an_hour" : undefined);
+          if (why) { leftOut[why] = (leftOut[why] ?? 0) + 1; continue; }
+          for (const person of r.unfolded ?? []) unfolded.add(person);
+          out.push(only ? { ...r, agents: [] } : r);
+        }
       }
       return out;
     };
     let reaches = await route();
-    const unjudged = reaches.filter((r) => r.unjudged).map((r) => r.conversation_id);
-    if (dry_run === false && unjudged.length) {
+    const overLimit = () => {
+      if (!only) return false;
+      const each = new Map<string, number>();
+      for (const r of reaches) for (const person of r.people) each.set(person, (each.get(person) ?? 0) + 1);
+      return each.size > NAMED_PEOPLE_MAX || [...each.values()].some((n) => n > NAMED_EACH_MAX);
+    };
+    const toJudge = () => reaches.filter((r) => r.unjudged).map((r) => r.conversation_id);
+    const first = toJudge().length;
+    // A verdict moves a session in people's inboxes, so the limit comes before each round. A round that finds a
+    // person's one session done gives their place to the next, which the next round judges.
+    for (let unjudged = toJudge(); dry_run === false && unjudged.length && !overLimit(); unjudged = toJudge()) {
+      for (const id of unjudged) asked.add(id);
       for (let i = 0; i < unjudged.length; i += CALLS_AT_ONCE) {
         await Promise.all(unjudged.slice(i, i + CALLS_AT_ONCE).map((conversation_id) => attempt(`judging ${conversation_id}`, () => ctx.runAction(internal.idleSummary.generateIdleSummary, { conversation_id, silent: true }))));
       }
-      // One the model did not answer for is still unjudged, so it is told about by nobody: a later run asks again.
-      reaches = (await route()).filter((r) => !r.unjudged);
+      reaches = await route();
     }
     const agents = new Map<Id<"conversations">, Array<{ id: Id<"conversations">; episode: string; as: Via["as"] }>>();
     const people: Record<string, number> = {};
@@ -397,8 +646,9 @@ export const tell = internalAction({
       for (const { agent, as } of r.agents) agents.set(agent, [...(agents.get(agent) ?? []), { id: r.conversation_id, episode: r.episode, as }]);
       for (const person of r.people) people[person] = (people[person] ?? 0) + 1;
     }
-    const result: TellResult = { waiting: reaches.length, unjudged: unjudged.length, agents: Object.fromEntries([...agents].map(([agent, sessions]) => [agent, sessions.length])), people, told: 0, rung: 0, failed: 0 };
-    if (dry_run === false) {
+    const result: TellResult = { waiting: reaches.length, unjudged: asked.size || first, agents: Object.fromEntries([...agents].map(([agent, sessions]) => [agent, sessions.length])), people, told: 0, rung: 0, failed: 0, ...(only ? { left_out: leftOut } : {}) };
+    if (overLimit()) result.over_limit = true;
+    if (dry_run === false && !result.over_limit) {
       const named = new Set<Id<"conversations">>();
       for (const [agent, sessions] of agents) {
         const told: Id<"conversations">[] | null = await attempt(`telling ${agent}`, () => ctx.runMutation(internal.modelOutageBackfill.tellAgent, { agent, sessions: sessions.map((s) => ({ ...s, again: named.has(s.id) })) }));
@@ -406,6 +656,7 @@ export const tell = internalAction({
       }
       result.told = named.size;
       const rings = reaches.filter((r) => r.rings).map((r) => r.conversation_id);
+      if (only) Object.assign(result, { rung_ids: rings, at: Date.now() });
       for (let i = 0; i < rings.length; i += ROUTED_AT_ONCE) result.rung += (await attempt("ringing a batch of people", () => ctx.runMutation(internal.modelOutageBackfill.tellPeople, { ids: rings.slice(i, i + ROUTED_AT_ONCE) }))) ?? 0;
     }
     result.failed = failed;
