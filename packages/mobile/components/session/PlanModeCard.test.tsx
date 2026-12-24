@@ -90,10 +90,10 @@ const fresh = () => ({ ...callOf(`call-${++id}`) });
 const withNewest = (tool: { id: string }) => useInboxStore.setState({ messages: { [CONV]: [{ _id: 'm1', role: 'assistant', content: '', timestamp: 1, tool_calls: [{ id: tool.id, name: 'ExitPlanMode', input: '{}' }] }] } } as never);
 
 describe('PlanModeCard', () => {
-  test('a waiting plan shows its title and text and three answers; Request changes starts disabled', () => {
+  test('a waiting plan shows its text, with its title said once, and three answers; Request changes starts disabled', () => {
     const tool = fresh(); withNewest(tool);
     const r = render({ tool });
-    expect(textOf(r.root.findAll((x) => x.props.accessibilityRole === 'header')[0])).toBe('Retry webhooks');
+    expect(textOf(r.root.findAll((x) => x.props.accessibilityRole === 'header')[0])).toBe('Plan');
     expect(textOf(r.root.findByProps({ testID: 'plan-text' }))).toBe(PLAN);
     expect(labels(r)).toEqual(['Start, clear context', 'Start, keep context', 'Request changes']);
     expect(buttons(r)[2].props.disabled).toBe(true);
