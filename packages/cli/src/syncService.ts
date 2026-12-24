@@ -1389,6 +1389,8 @@ export class SyncService {
     sessionId: string;
     planContent: string;
     projectPath?: string;
+    /** The key the doc is found by again: a save under the same key replaces its text and answers without a plan short id. */
+    sourceFile?: string;
   }): Promise<string | null> {
     await this.throttle();
     return this.guarded(async () => {
@@ -1401,6 +1403,7 @@ export class SyncService {
           source: "plan_mode",
           conversation_id: params.sessionId,
           project_path: params.projectPath,
+          ...(params.sourceFile ? { source_file: params.sourceFile } : {}),
         }
       );
       return result?.plan_short_id || null;
