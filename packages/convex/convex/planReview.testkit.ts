@@ -38,7 +38,7 @@ export async function world() {
   // Approve names the text the screen drew, as the page does (plans.webGet's doc_round_hash): the card's own unless a test says otherwise; `null` sends none.
   const answer = async (as: typeof asAda, decision: any, action: "approve" | "changes", hash?: string | null, notes?: any[]) => {
     const card = await t.run(async (ctx) => ctx.db.get(decision));
-    return as.mutation(api.reviewNotes.planReviewAnswer, { decision_id: String(decision), action, ...(hash === null ? {} : { hash: hash ?? card?.plan_review?.hash }), ...(notes ? { notes } : {}) });
+    return as.mutation(api.reviewNotes.planReviewAnswer, { decision_id: String(decision), action, ...(hash === null ? {} : { hash: hash ?? (card as any)?.plan_review?.hash }), ...(notes ? { notes } : {}) });
   };
   const sent = async () => (await rows("pending_messages")).map((m) => m.content as string);
   return { t, ids, asAda, asBea, asCy, ask, check, rows, note, writeNotes, answer, sent };
