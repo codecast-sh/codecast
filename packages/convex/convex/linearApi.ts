@@ -23,7 +23,11 @@ const ISSUE_FIELDS = `
   createdAt
   state { id name type }
   team { id key }
-  project { id }
+  project { id name url }
+  cycle { id name number }
+  projectMilestone { id name }
+  estimate
+  dueDate
   parent { id }
   assignee { id name email }
   delegate { id name }

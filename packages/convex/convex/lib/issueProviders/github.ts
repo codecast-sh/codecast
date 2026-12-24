@@ -16,11 +16,14 @@ import {
   normalizeGithubComment,
   normalizeGithubIssue,
 } from "../issueMapping";
+import { GITHUB_FIELDS } from "@codecast/shared/contracts/trackerFields";
 import type { IssueProviderAdapter } from "./types";
 
 export const githubAdapter: IssueProviderAdapter = {
   id: "github",
   customEndpoint: false,
+  fields: GITHUB_FIELDS,
+  fieldClock: "provider",
 
   async connect(ctx, scope) {
     const { repo, teamId, userId } = scope;

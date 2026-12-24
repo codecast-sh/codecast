@@ -28,6 +28,7 @@ import { diffAgainstTask, type NormalizedComment, type NormalizedIssue } from ".
 import * as api from "./kaneoApi";
 import { reloaded, remembered, rememberedUnless } from "./kaneoCache";
 import { sweepMissing } from "./kaneoSweep";
+import { KANEO_FIELDS } from "@codecast/shared/contracts/trackerFields";
 import {
   kaneoColumnFor,
   kaneoPriorityFor,
@@ -129,6 +130,8 @@ export async function readKaneoTask(
 export const kaneoAdapter: IssueProviderAdapter = {
   id: "kaneo",
   customEndpoint: true,
+  fields: KANEO_FIELDS,
+  fieldClock: "read",
 
   async connect(ctx, scope) {
     const found = await ctx.runQuery(internal.tokenConnectors.tokenConnectionFor, {

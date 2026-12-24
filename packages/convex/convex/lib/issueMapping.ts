@@ -10,6 +10,7 @@
 // echo loop terminate (S3, S4.2).
 
 import { pushingFields } from "./pushLease";
+import { githubFields, linearFields, type NormalizedFields } from "./issueProviders/trackerFieldValues";
 
 export type IssueProvider = "linear" | "github" | "kaneo";
 
@@ -51,6 +52,11 @@ export type NormalizedIssue = {
    * value moved off the one last seen.
    */
   seen?: Record<string, string>;
+  /**
+   * The tracker's own fields (shared/contracts/trackerFields, S14), per field key: a value, null when the
+   * payload carries it empty (cleared), absent when the payload does not carry it (kept as held).
+   */
+  fields?: NormalizedFields;
 };
 
 export type NormalizedComment = {
@@ -193,6 +199,7 @@ export function normalizeLinearIssue(
     // remove webhook says `trashed`, an archive arrives as an update carrying
     // `archivedAt`. Either is the issue leaving (S6).
     deleted: opts.deleted || !!data?.trashed || !!data?.archivedAt || undefined,
+    fields: linearFields(data),
   };
 }
 
@@ -258,6 +265,7 @@ export function normalizeGithubIssue(
     remote_created_at: issue?.created_at ? ts(issue.created_at, now) : undefined,
     actor: opts.actor,
     deleted: opts.deleted || undefined,
+    fields: githubFields(issue),
   };
 }
 
