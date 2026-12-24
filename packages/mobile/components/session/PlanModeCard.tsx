@@ -105,7 +105,7 @@ export function PlanModeCard({ tool, result, conversationId, messageId, noteBatc
   if (waiting) {
     const canChange = planCanRequestChanges(quotable, notes);
     return (
-      <RNView style={styles.card} accessibilityLabel={title ? `Plan: ${title}` : 'Plan'}>
+      <RNView style={styles.card}>
         <RNView style={styles.head}>
           <FontAwesome name="map-o" size={13} color={Theme.violet} />
           <RNText style={styles.title} numberOfLines={3} accessibilityRole="header">{title ?? 'Plan'}</RNText>
