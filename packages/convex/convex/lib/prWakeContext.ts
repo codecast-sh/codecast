@@ -49,5 +49,7 @@ export async function gatherWakeContext(ctx: { db: any }, pr: PR) {
         url: r.html_url,
       })),
     tasks,
+    // When each review came and whether codecast handed it to the session itself (lib/prWakeBatch drops a reason the session already heard).
+    review_stamps: reviews.map((r: any) => ({ submitted_at: r.submitted_at ?? 0, delivered: !!r.session_delivered_at })),
   };
 }

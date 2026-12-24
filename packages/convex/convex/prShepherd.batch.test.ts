@@ -232,10 +232,18 @@ describe("the run belongs to the lead's trigger", () => {
     expect(await mayWakeShepherd(w.ctx, w.pr(1), person, "MEMBER", Date.now() + 60_000)).toBe(true);
   });
 
-  test("rebinding or closing out forgets which trigger carried the last wake", async () => {
+  test("turning it on again keeps which trigger carried the last wake; off, off and on, and a new session forget it", async () => {
     setSystemTime(T0);
     const w = world([{ number: 1, shepherd_wake_task_id: "task_9" }]);
     await bindShepherd(w.ctx, w.pr(1), CONV, true);
+    expect(w.pr(1).shepherd_wake_task_id).toBe("task_9");
+    await bindShepherd(w.ctx, w.pr(1), CONV, false);
+    expect(w.pr(1).shepherd_wake_task_id).toBeUndefined();
+    w.pr(1).shepherd_wake_task_id = "task_9";
+    await bindShepherd(w.ctx, w.pr(1), CONV, true);
+    expect(w.pr(1).shepherd_wake_task_id).toBeUndefined();
+    w.pr(1).shepherd_wake_task_id = "task_9";
+    await bindShepherd(w.ctx, w.pr(1), "conv_2" as any, true);
     expect(w.pr(1).shepherd_wake_task_id).toBeUndefined();
   });
 });

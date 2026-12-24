@@ -394,7 +394,7 @@ describe("the shepherd binding", () => {
     expect((await call(shepherd, testCtx, { ...bind, action: "on", wakes: "work" })).pull_request.shepherd.wakes).toBe("work");
   });
 
-  test("changing only what wakes it keeps the reasons that already wait, binding again does not", async () => {
+  test("turning it on again keeps the reasons that already wait, whatever the choice; off and on does not", async () => {
     const testCtx = await ctx();
     const bind = { api_token: TOKEN, number: 42, bind_session: "jx7mine", action: "on" as const };
     await call(shepherd, testCtx, bind);
@@ -403,6 +403,10 @@ describe("the shepherd binding", () => {
     await call(shepherd, testCtx, { ...bind, wakes: "everything" });
     expect(pr.shepherd_pending_reasons).toEqual(["check_failed"]);
     await call(shepherd, testCtx, bind);
+    expect(pr.shepherd_pending_reasons).toEqual(["check_failed"]);
+    await call(shepherd, testCtx, { ...bind, wakes: "everything" });
+    expect(pr.shepherd_pending_reasons).toEqual(["check_failed"]);
+    await call(shepherd, testCtx, { ...bind, action: "off" });
     expect(pr.shepherd_pending_reasons).toEqual([]);
   });
 

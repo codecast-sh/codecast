@@ -12,7 +12,8 @@ import { recordExternalEvent } from "./externalEvents";
 import { foldChecksState, foldShepherdState, prUrl } from "./lib/gitRefs";
 import { buildWakePrompt } from "./lib/prWakePrompt";
 import { SHEPHERD_MAX_RUNTIME_MS } from "./lib/prWakeRetry";
-import { wakeSession, wakeTaskId } from "./lib/prWakeBatch";
+import { wakeSession } from "./lib/prWakeBatch";
+import { returnUnreadWakes, wakeTaskId } from "./lib/prWakeUnread";
 import { cardStatus, sameCardStatus } from "./lib/prCardStatus";
 import { syncPullRequestSessions } from "./lib/prSessions";
 import { GITHUB_API_BASE, fetchMergeState, type MergeStateResult } from "./prMergeState";
@@ -187,7 +188,7 @@ export async function ensureShepherdTask(ctx: Ctx, pr: PR): Promise<Id<"agent_ta
     const existing = await ctx.db.get(pr.shepherd_task_id);
     if (existing) {
       if (existing.status !== "scheduled" && existing.status !== "running") return null;
-      await moveShepherdTask(ctx, existing, pr.shepherd_conversation_id);
+      await moveTrigger(ctx, existing, pr, pr.shepherd_conversation_id);
       return pr.shepherd_task_id;
     }
   }
@@ -210,6 +211,22 @@ export async function ensureShepherdTask(ctx: Ctx, pr: PR): Promise<Id<"agent_ta
   return id;
 }
 
+/**
+ * Move the trigger to the session that now shepherds its pull request. The message it holds was written for the
+ * session it leaves: the other pull requests that message covered get their reasons back there (lib/prWakeUnread),
+ * and the trigger starts over with a briefing of its own and no run due. A run already going is left alone.
+ */
+async function moveTrigger(ctx: Ctx, task: Doc<"agent_tasks">, pr: PR, conversationId: Id<"conversations">): Promise<void> {
+  if (String(task.originating_conversation_id) === String(conversationId)) return;
+  const waiting = task.status === "scheduled" && task.run_at != null;
+  if (waiting) await returnUnreadWakes(ctx, task, pr);
+  await moveShepherdTask(ctx, task, conversationId);
+  if (waiting) {
+    const moved = (await ctx.db.get(task._id)) as Doc<"agent_tasks">;
+    await patchTask(ctx, moved, { prompt: buildWakePrompt({ pr: await withPrParts(ctx, pr, ["merge", "checks"]), reason: "bound" }), run_at: undefined });
+  }
+}
+
 /** Stand the trigger down. Used when the PR ends and when a person turns it off. */
 export async function retireShepherdTask(ctx: Ctx, pr: PR, summary?: string): Promise<void> {
   if (!pr.shepherd_task_id) return;
@@ -217,6 +234,8 @@ export async function retireShepherdTask(ctx: Ctx, pr: PR, summary?: string): Pr
   // Standing down a trigger a kill had cancelled: restoring that session must not re-arm it.
   if (task?.canceled_on_kill_at) await patchTask(ctx, task, { canceled_on_kill_at: undefined });
   if (!task || task.status === "completed" || task.status === "cancelled") return;
+  // The followers' briefing sits on the lead's trigger: whoever else it was for hears again on its own.
+  await returnUnreadWakes(ctx, task, pr);
   await patchTask(ctx, task, {
     status: "completed", run_at: undefined, lease_holder: undefined, lease_expires_at: undefined,
     ...(summary ? { last_run_summary: summary } : {}),
@@ -310,8 +329,9 @@ export async function bindShepherd(
   enabled: boolean,
   wakes?: "work" | "everything",
 ): Promise<void> {
-  // Only changing what wakes the session it already has keeps what already waits.
-  const again = !!wakes && wakes !== (pr.shepherd_wakes ?? "work") && !!pr.shepherd_enabled && enabled && (!conversationId || String(conversationId) === String(pr.shepherd_conversation_id));
+  // Turning on what is already on, for the session it already has, keeps what waits: the reasons, the chain and the
+  // trigger that carries the last message. A skill runs this again and again, with the same choice or another.
+  const again = !!pr.shepherd_enabled && enabled && (!conversationId || String(conversationId) === String(pr.shepherd_conversation_id));
   const patch: Record<string, any> = { shepherd_enabled: enabled && pr.state === "open", ...(again ? {} : { shepherd_pending_reasons: [], shepherd_wake_chain_until: undefined, shepherd_wake_task_id: undefined }) };
   if (wakes) patch.shepherd_wakes = wakes;
   if (enabled && pr.shepherd_task_id) {

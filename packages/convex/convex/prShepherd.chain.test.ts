@@ -154,9 +154,19 @@ describe("the chain's own mark", () => {
     expect(row(off).shepherd_wake_chain_until).toBeUndefined();
   });
 
-  test("rebinding the session and closing out the pull request clear the mark too", async () => {
+  test("turning it on again keeps the mark, and turning it off and on, a new session and closing out clear it", async () => {
     setSystemTime(T0);
-    const rebound = context({ shepherd_wake_chain_until: T0 + 60_000, shepherd_pending_reasons: ["check_failed"] });
+    const again = context({ shepherd_wake_chain_until: T0 + 60_000, shepherd_pending_reasons: ["check_failed"] });
+    await bindShepherd(again, row(again), CONV, true);
+    expect(row(again).shepherd_wake_chain_until).toBe(T0 + 60_000);
+    expect(row(again).shepherd_pending_reasons).toEqual(["check_failed"]);
+    const paused = context({ shepherd_wake_chain_until: T0 + 60_000, shepherd_pending_reasons: ["check_failed"] });
+    await bindShepherd(paused, row(paused), CONV, false);
+    expect(row(paused).shepherd_wake_chain_until).toBeUndefined();
+    const moved = context({ shepherd_wake_chain_until: T0 + 60_000, shepherd_pending_reasons: ["check_failed"] });
+    await bindShepherd(moved, row(moved), "conv_2" as any, true);
+    expect(row(moved).shepherd_wake_chain_until).toBeUndefined();
+    const rebound = context({ shepherd_enabled: false, shepherd_wake_chain_until: T0 + 60_000, shepherd_pending_reasons: ["check_failed"] });
     await bindShepherd(rebound, row(rebound), CONV, true);
     expect(row(rebound).shepherd_wake_chain_until).toBeUndefined();
     const closed = context({ shepherd_wake_chain_until: T0 + 60_000, shepherd_pending_reasons: ["check_failed"] });
