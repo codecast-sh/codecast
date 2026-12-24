@@ -12,6 +12,7 @@ const restoreGlobals = replaceGlobals({ window: dom.window, document: dom.window
 const realSync = { ...(await import("../../hooks/useSyncCollection")) };
 mock.module("../../hooks/useSyncCollection", () => ({ ...realSync, useSyncCollection: () => ({ ready: true }) }));
 const { createRoot } = await import("react-dom/client");
+const { MemoryRouter } = await import("react-router");
 const { MessageLinks } = await import("../MessageLinks");
 const { useInboxStore } = await import("../../store/inboxStore");
 
@@ -32,7 +33,7 @@ test("lists this session's links newest first, and turning them off paints at on
   const box = document.createElement("div");
   document.body.appendChild(box);
   root = createRoot(box);
-  await act(() => root!.render(<MessageLinks conversationId="c1" />));
+  await act(() => root!.render(<MemoryRouter><MessageLinks conversationId="c1" /></MemoryRouter>));
   expect([...box.querySelectorAll("li")].map((li) => li.textContent)).toEqual(["text cTurn off", "text bTurn off", "text aTurn off"]);
 
   await act(() => button(box, "Turn off the link to text b").click());
@@ -41,4 +42,26 @@ test("lists this session's links newest first, and turning them off paints at on
   expect(box.textContent).toBe("");
   expect(Object.keys(useInboxStore.getState().messageLinks)).toEqual(["z"]);
   expect(sent.map((s) => s.slice(0, 3))).toEqual([["turnOffMessageLinks", "c1", ["b"]], ["turnOffMessageLinks", "c1"]] as any);
+});
+
+test("pressing a link closes the menu, jumps on a thread, and is a plain link on the session's diff page", async () => {
+  useInboxStore.setState({ messageLinks: { a: { ...row("a", "c1", 1), by: "Ada" } }, pendingNavigateId: null } as any);
+  const box = document.createElement("div");
+  document.body.appendChild(box);
+  root = createRoot(box);
+  let closed = 0;
+  await act(() => root!.render(<MemoryRouter><MessageLinks conversationId="c1" onNavigate={() => { closed++; }} /></MemoryRouter>));
+  expect(box.querySelector("li")!.textContent).toBe("text aAdaTurn off");
+  const link = box.querySelector("a")!;
+  expect(link.getAttribute("href")).toBe("/conversation/c1#msg-m-a");
+  const press = async (path: string) => {
+    dom.reconfigure({ url: `http://localhost${path}` });
+    useInboxStore.setState({ pendingNavigateId: null } as any);
+    await act(() => { link.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true, cancelable: true, button: 0 })); });
+    return useInboxStore.getState().pendingNavigateId;
+  };
+  expect(await press("/conversation/c1")).toBe("c1");
+  expect(closed).toBe(1);
+  expect(await press("/conversation/c1/diff")).toBeNull();
+  expect(closed).toBe(2);
 });

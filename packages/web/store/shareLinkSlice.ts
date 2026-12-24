@@ -5,14 +5,14 @@ import { action, asyncAction } from "./mutativeMiddleware";
 
 type Rows = { sessions: any; conversations: any; feedConversations?: any; messageLinks: Record<string, MessageLinkRow> };
 
-/** One of the viewer's links to messages of a session (convex messageLinks.forConversation). */
-export type MessageLinkRow = { _id: string; conversation_id: string; message_id: string; messages: number; preview: string; created_at: number };
+/** An open link to messages of a session the viewer owns (convex messageLinks.forConversation). `by`: the other owner who made it. */
+export type MessageLinkRow = { _id: string; conversation_id: string; message_id: string; messages: number; preview: string; by?: string; created_at: number };
 type PatchRows = (draft: Rows, id: string, apply: (row: any) => void) => void;
 
 export type ShareLinkSliceActions = {
   /** "Anyone with the link" on (a freshly minted token) or off (null). */
   setShareLink: (id: string, token: string | null) => void;
-  /** Turn off the viewer's links to single messages of a session: those named, or all of them. */
+  /** Turn off the links to single messages of a session the viewer owns: those named, or all of them. */
   turnOffMessageLinks: (id: string, linkIds?: string[]) => void;
   /** Redeem a presented share token for this viewer; awaitable so a redirect can wait on the grant. */
   redeemShareToken: (token: string) => Promise<unknown>;

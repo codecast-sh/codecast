@@ -1,4 +1,4 @@
-// The viewer's own links to single messages of a session: the per-view feeder
+// The open links to single messages of a session the viewer owns: the per-view feeder
 // (messageLinks.forConversation into the messageLinks collection) and the rows
 // read from the store, newest first.
 import { useMemo } from "react";
@@ -8,10 +8,10 @@ import { useCollectionRows } from "./useCollectionRows";
 import { entityIdArgs, useSyncCollection } from "./useSyncCollection";
 
 const api = _api as any;
-const rowSig = (r: MessageLinkRow) => `${r.messages}|${r.preview}`;
+const rowSig = (r: MessageLinkRow) => `${r.messages}|${r.preview}|${r.by ?? ""}`;
 const newestFirst = (a: MessageLinkRow, b: MessageLinkRow) => b.created_at - a.created_at;
 
-export function useMessageLinks(conversationId: string): MessageLinkRow[] {
+export function useMessageLinks(conversationId: string | undefined): MessageLinkRow[] {
   // Each answer is the session's whole list: a link it lacks is closed.
   const mine = useMemo(() => (r: MessageLinkRow) => r.conversation_id === conversationId, [conversationId]);
   const opts = useMemo(() => ({ syncOpts: { pruneAbsentScope: mine } }), [mine]);

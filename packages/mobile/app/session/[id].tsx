@@ -65,6 +65,7 @@ import { WorkflowEventBlock, parseWorkflowEventContent } from '@/components/sess
 import { MessageTickRail, MessageListButton } from '@/components/session/MessageTickRail';
 import { StickyPromptBanner, type StickyPrompt } from '@/components/session/StickyPromptBanner';
 import { useConversationMessages } from '@codecast/web/hooks/useConversationMessages';
+import { useMessageLinksItem } from '@/hooks/useMessageLinksItem';
 import { useMessageJump } from '@/hooks/useMessageJump';
 import { useRecapSessionRow } from '@/hooks/useRecapSessionRow';
 import { useJumpLanding } from '@/hooks/useJumpLanding';
@@ -3338,6 +3339,8 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   // anyone with the link can open it; everyone gets the one link to copy,
   // hand to another app through the system share sheet, or send to a chat.
   // Opening the link to anyone asks first; closing it is one press.
+  const openLinkedMessageRef = useRef<(messageId: string) => void>(() => {});
+  const messageLinksItem = useMessageLinksItem(conversation?.is_own ? (id as string) : undefined, (messageId) => openLinkedMessageRef.current(messageId));
   const handleShareConversation = useCallback(() => {
     if (!conversation || !id) return;
     const convId = id as Id<"conversations">;
@@ -3402,6 +3405,8 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
           ]);
         },
       });
+      const messageLinks = messageLinksItem();
+      if (messageLinks) items.push(messageLinks);
     }
     if (chatOn) {
       items.push({
@@ -3426,7 +3431,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
       },
     );
     showActionSheet('Sharing', items);
-  }, [conversation, id, chatOn, publicRefusal, generateShareLink, setPrivacy, setTeamVisibility, setShareLink, showToast]);
+  }, [conversation, id, chatOn, publicRefusal, generateShareLink, setPrivacy, setTeamVisibility, setShareLink, showToast, messageLinksItem]);
 
   const searchLower = searchQuery.toLowerCase();
   const searchMatchList = useMemo(() => {
@@ -3512,6 +3517,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
     setPendingScrollId,
     onUnreachable: undimList,
   });
+  useEffect(() => { openLinkedMessageRef.current = jumpToMessage; }, [jumpToMessage]);
 
   // Deep links and jumps outside the window settle here: once the target is
   // in the loaded window, scroll to it and light the highlight
