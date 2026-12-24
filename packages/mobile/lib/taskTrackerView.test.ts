@@ -89,7 +89,8 @@ describe('the chip', () => {
 
   test('one tracker names its place by the name the source gives it', () => {
     expect(trackerChipLabel({ filter: 'github', scope: 'acme/api', rows, sources })).toBe('GitHub: acme/api');
-    expect(trackerChipLabel({ filter: 'github', scope: 'x', rows, sources })).toBe('GitHub: x');
+    expect(trackerChipLabel({ filter: 'github', scope: 'gone/repo', rows, sources })).toBe('GitHub: gone/repo');
+    expect(trackerChipLabel({ filter: 'linear', scope: '0b1c2d3e-aaaa-bbbb-cccc-0123456789ab', rows, sources })).toBe('Linear: Removed project');
   });
 
   test('a place does not show beside several trackers', () => {

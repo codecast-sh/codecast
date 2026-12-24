@@ -2340,6 +2340,23 @@ export default defineSchema({
     live: v.boolean(),
   }),
 
+  // What one silent state correction replaced, so a whole run of them can be
+  // undone (idleSummary.correctSettle; modelOutageBackfill `undoChecks`).
+  settle_corrections: defineTable({
+    conversation_id: v.id("conversations"),
+    /** The run that wrote it: when it started. */
+    run: v.number(),
+    /** The session's updated_at at the write; a session that moved on since is left alone. */
+    updated_at: v.number(),
+    /** Each field written, as [before, after]; null stands for absent. */
+    fields: v.record(v.string(), v.array(v.any())),
+    viewers: v.array(v.object({ id: v.id("session_viewer_triage"), fields: v.record(v.string(), v.array(v.any())) })),
+    was_waiting: v.boolean(),
+    now_waiting: v.boolean(),
+  })
+    .index("by_run", ["run"])
+    .index("by_conversation", ["conversation_id"]),
+
   // Story & Summary densities. Both are chunked first-person retellings cached
   // as JSON. `story` is an array of beats (each spans several turns); `summary`
   // is a coarser array of phases built by grouping the beats. Each level tracks
@@ -3814,6 +3831,8 @@ export default defineSchema({
       v.literal("dismissed")
     ),
     body: v.optional(v.string()),
+    // GitHub's time for that body: an older edit that comes late does not replace it.
+    github_updated_at: v.optional(v.number()),
     submitted_at: v.number(),
     // Set when the pull request's owning session was handed this review as a
     // message (reviews.deliverSubmittedReview). The webhook's own wake for the
@@ -3901,6 +3920,8 @@ export default defineSchema({
     created_at: v.number(),
     updated_at: v.optional(v.number()),
     github_comment_id: v.optional(v.number()),
+    // GitHub's time for the text we hold: an older edit that comes late does not replace it.
+    github_edited_at: v.optional(v.number()),
     // The FIRST comment of the thread this one replies to (GitHub's
     // comment.in_reply_to_id). A review thread is a conversation, and whether it
     // is still outstanding depends on who spoke last in it, not on the comment
@@ -4101,7 +4122,9 @@ export default defineSchema({
     group_id: v.optional(v.id("event_groups")),
     data: v.optional(externalEventDataValidator),
     dedupe_key: v.string(),
+    // When we heard of it. `made_at` is when it was made, kept only for news that came late (lib/lateNews).
     created_at: v.number(),
+    made_at: v.optional(v.number()),
   })
     .index("by_team_created", ["team_id", "created_at"])
     // listForTeam and the Changes scans read source_id = undefined here, so a
@@ -5902,6 +5925,12 @@ export default defineSchema({
     .index("by_processed", ["processed"])
     .index("by_ci_pending", ["ci_repository", "processed"]),
 
+  // Pull request comments deleted on GitHub, so an older event of one that comes late does not store it again
+  // (lib/githubDeletedComments.ts). Kept a week.
+  github_deleted_comments: defineTable({
+    github_comment_id: v.number(),
+  }).index("by_github_comment_id", ["github_comment_id"]),
+
   // Whether a drain is on its way for a key (lib/drainMarker.ts): a sync
   // outbox scope ("outbox:<scope>") or a repository's CI queue ("ci:<repo>").
   drain_markers: defineTable({
@@ -6982,7 +7011,7 @@ export default defineSchema({
     // default branch (a push webhook, lib/taskLanded): a fix merged by hand or
     // committed straight to main, which no run of the line recorded. `own_at` is when the task's own change last landed
     // (0 or absent: none is known to have), which a later commit that mentions the task leaves alone. `at` is when we
-    // heard of it; `landed_at` when it landed, kept only when that was earlier.
+    // heard of it; `landed_at` its place in the branch's order (or when its pull request merged), kept when that differs.
     landed: v.optional(v.object({ sha: v.string(), at: v.number(), url: v.string(), repository: v.string(), branch: v.string(), own_at: v.optional(v.number()), landed_at: v.optional(v.number()) })),
     // Provider twin: a Linear issue or a GitHub issue backing this task.
     // Server authored only. docs/architecture/issue-sync.md S1.1.

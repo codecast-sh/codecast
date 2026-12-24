@@ -6,7 +6,7 @@ import { beforeAll, beforeEach, describe, expect, mock, test } from 'bun:test';
 import React from 'react';
 
 let sources: unknown[] = [];
-mock.module('@codecast/web/hooks/useSyncIssueSyncSources', () => ({ useIssueSyncSources: () => sources }));
+mock.module('@codecast/web/hooks/useSyncIssueSyncSources', () => ({ useTrackerSources: () => sources }));
 
 let TestRenderer: typeof import('react-test-renderer');
 let useTrackerMenu: typeof import('./useTrackerMenu').useTrackerMenu;

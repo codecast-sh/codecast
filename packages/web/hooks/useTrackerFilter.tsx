@@ -3,10 +3,10 @@ import { Folder, Plug } from "lucide-react";
 import type { ListFilterDef } from "../components/GenericListView";
 import type { KanbanLane } from "../components/tasks/KanbanView";
 import { TrackerIcon } from "../components/tasks/TrackerIcon";
-import { useIssueSyncSources } from "./useSyncIssueSyncSources";
 import { useT } from "./useI18n";
+import { useTrackerSources } from "./useSyncIssueSyncSources";
 import {
-  CODECAST_TRACKER, compareTrackers, keepsTrackerScope, parseTrackerFilter, rowTrackerMarks, trackerCounts, trackerOf, trackerScopeCounts, trackerScopeNoun, trackerScopes, usedTrackers,
+  CODECAST_TRACKER, REMOVED_PROJECT, compareTrackers, keepsTrackerScope, parseTrackerFilter, rowTrackerMarks, trackerCounts, trackerOf, trackerScopeCounts, trackerScopeNoun, trackerScopes, unlistedPlaceLabel, usedTrackers,
   type TrackerTask,
 } from "../lib/taskTracker";
 import { TRACKER_ORDER, trackerName } from "../lib/trackerLook";
@@ -42,7 +42,7 @@ export function useTrackerFilter({ rows, counted, filtered, trackerFilter, scope
   setParam: (updates: Record<string, string>) => void;
 }) {
   const t = useT();
-  const allSources = useIssueSyncSources();
+  const allSources = useTrackerSources();
   const sources = useMemo(() => (scoped ? [] : allSources), [scoped, allSources]);
   const trackers = useMemo(() => usedTrackers(rows, sources, TRACKER_ORDER), [rows, sources]);
   const picked = useMemo(() => parseTrackerFilter(trackerFilter), [trackerFilter]);
@@ -64,6 +64,7 @@ export function useTrackerFilter({ rows, counted, filtered, trackerFilter, scope
         setParam({ tracker: v, ...(keepsTrackerScope(trackerFilter, v) ? {} : { tracker_scope: "" }) });
       },
     });
+    const placeName = (label: string) => (label === REMOVED_PROJECT ? t(REMOVED_PROJECT) : label);
     const places = single ? trackerScopes(rows, sources, single) : [];
     if (single && (places.length > 0 || scope)) {
       const byPlace = trackerScopeCounts(counted, single);
@@ -73,8 +74,8 @@ export function useTrackerFilter({ rows, counted, filtered, trackerFilter, scope
         options: [
           { key: "", label: t("Any") },
           // A scope the rows no longer record still lists, so it can be cleared.
-          ...(scope && !known.has(scope) ? [{ key: scope, label: scope }] : []),
-          ...places.map((p) => ({ key: p.key, label: p.label, count: byPlace[p.key] || 0 })),
+          ...(scope && !known.has(scope) ? [{ key: scope, label: placeName(unlistedPlaceLabel(rows, single, scope)) }] : []),
+          ...places.map((p) => ({ key: p.key, label: placeName(p.label), count: byPlace[p.key] || 0 })),
         ],
         onChange: (v: string) => setParam({ tracker_scope: v }),
       });

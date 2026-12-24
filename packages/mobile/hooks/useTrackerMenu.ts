@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, type ReactNode } from 'react';
-import { useIssueSyncSources } from '@codecast/web/hooks/useSyncIssueSyncSources';
+import { useTrackerSources } from '@codecast/web/hooks/useSyncIssueSyncSources';
 import { parseTrackerFilter, rowTrackerMarks, type TrackerTask } from '@codecast/web/lib/taskTracker';
 import { showActionSheet, showPickSheet } from '@/lib/popups';
 import { scopeAfterPick, scopeChoices, toggleTracker, trackerChipLabel, trackerChoices } from '@/lib/taskTrackerView';
@@ -24,7 +24,7 @@ export function useTrackerMenu({ rows, counted, shown, pick, setPick, grouped, m
   /** Draws a tracker's mark beside its row in the sheet. */
   markOf?: (tracker: string) => ReactNode;
 }) {
-  const sources = useIssueSyncSources();
+  const sources = useTrackerSources();
   const choices = useMemo(() => trackerChoices({ rows, sources, counted, filter: pick.filter }), [rows, sources, counted, pick.filter]);
   const picked = useMemo(() => parseTrackerFilter(pick.filter), [pick.filter]);
   const marks = useMemo(() => rowTrackerMarks(shown, { grouped, picked: picked.length }), [shown, grouped, picked.length]);
