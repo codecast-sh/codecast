@@ -7,8 +7,16 @@
 // followed at all. The size is capped while it arrives, and the answer is
 // checked before the file is kept: a page where a file should be (a proxy's
 // sign-in), a size that is not the one the message named, a status that is not 200.
+//
+// The bytes are written as they come into a partial file in the open's own folder,
+// and the file takes its name only when it is whole. A download task would keep its
+// partial file in the system's tmp, where a kill leaves it and no sweep of ours
+// reaches it. Here whatever a kill leaves is inside the folder the next launch empties.
 
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 enum FileViewerFailure: String, Error {
     case tooLarge = "too_large"
@@ -51,20 +59,27 @@ enum FileViewerOrigin {
     }
 }
 
-final class FileViewerDownload: NSObject, URLSessionDownloadDelegate {
+final class FileViewerDownload: NSObject, URLSessionDataDelegate {
+    /// Lets a test change the session's configuration (a stand-in network). Nil in the app.
+    static var configure: ((URLSessionConfiguration) -> Void)?
+
     private let request: FileViewerRequest
     private let destination: URL
+    private let partial: URL
     private let finish: (Result<URL, FileViewerFailure>) -> Void
     private var session: URLSession?
-    private var task: URLSessionDownloadTask?
+    private var task: URLSessionDataTask?
     private let lock = NSLock()
     private var failure: FileViewerFailure?
-    private var moved = false
     private var done = false
+    // Touched only on the session's delegate queue (serial).
+    private var handle: FileHandle?
+    private var written: Int64 = 0
 
     init(request: FileViewerRequest, destination: URL, finish: @escaping (Result<URL, FileViewerFailure>) -> Void) {
         self.request = request
         self.destination = destination
+        partial = destination.deletingLastPathComponent().appendingPathComponent(".part-\(UUID().uuidString)", isDirectory: false)
         self.finish = finish
         super.init()
     }
@@ -77,11 +92,14 @@ final class FileViewerDownload: NSObject, URLSessionDownloadDelegate {
         config.httpShouldSetCookies = false
         config.timeoutIntervalForRequest = request.timeout
         config.timeoutIntervalForResource = max(request.timeout * 4, 120)
+        #if !os(Linux)
         config.waitsForConnectivity = false
+        #endif
+        Self.configure?(config)
         let session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
         var urlRequest = URLRequest(url: request.url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: request.timeout)
         for (name, value) in request.headers { urlRequest.setValue(value, forHTTPHeaderField: name) }
-        let task = session.downloadTask(with: urlRequest)
+        let task = session.dataTask(with: urlRequest)
         lock.lock()
         if let early = failure {
             // Cancelled before it began, or while the session was being built: nothing is sent.
@@ -114,6 +132,7 @@ final class FileViewerDownload: NSObject, URLSessionDownloadDelegate {
         self.session = nil; self.task = nil
         lock.unlock()
         session?.invalidateAndCancel()
+        if case .failure = result { discardPartial() }
         finish(result)
     }
 
@@ -132,7 +151,7 @@ final class FileViewerDownload: NSObject, URLSessionDownloadDelegate {
         return nil
     }
 
-    // MARK: URLSessionDownloadDelegate
+    // MARK: URLSessionDataDelegate
 
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         guard request.url?.scheme?.lowercased() == "https" else {
@@ -147,29 +166,58 @@ final class FileViewerDownload: NSObject, URLSessionDownloadDelegate {
         completionHandler(next)
     }
 
-    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
-        if let response = downloadTask.response as? HTTPURLResponse, let reason = problem(with: response) { return fail(reason) }
-        if totalBytesWritten > request.maxBytes { fail(.tooLarge) }
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        guard let http = response as? HTTPURLResponse else {
+            fail(.error)
+            return completionHandler(.cancel)
+        }
+        if let reason = problem(with: http) {
+            fail(reason)
+            return completionHandler(.cancel)
+        }
+        guard FileManager.default.createFile(atPath: partial.path, contents: nil),
+              let opened = try? FileHandle(forWritingTo: partial) else {
+            fail(.error)
+            return completionHandler(.cancel)
+        }
+        FileViewerFiles.protect(partial)
+        handle = opened
+        completionHandler(.allow)
     }
 
-    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
-        guard let response = downloadTask.response as? HTTPURLResponse else { return fail(.error) }
-        if let reason = problem(with: response) { return fail(reason) }
-        let size = (try? FileManager.default.attributesOfItem(atPath: location.path)[.size] as? Int64) ?? nil
-        guard let size else { return fail(.error) }
-        if size > request.maxBytes { return fail(.tooLarge) }
-        if let expected = request.expectedSize, size != expected { return fail(.mismatch) }
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard let handle else { return fail(.error) }
+        // The bytes counted are the ones written: a compressed answer is capped by what it unpacks to.
+        written += Int64(data.count)
+        if written > request.maxBytes { return fail(.tooLarge) }
+        do { try handle.write(contentsOf: data) } catch { fail(.error) }
+    }
+
+    /// Takes the finished partial file into its place, or says what is wrong with it.
+    private func keep() -> FileViewerFailure? {
+        try? handle?.close()
+        handle = nil
+        let size = (try? FileManager.default.attributesOfItem(atPath: partial.path)[.size] as? Int64) ?? nil
+        guard let size else { return .error }
+        if size > request.maxBytes { return .tooLarge }
+        if let expected = request.expectedSize, size != expected { return .mismatch }
         do {
-            try FileManager.default.moveItem(at: location, to: destination)
+            try FileManager.default.moveItem(at: partial, to: destination)
             FileViewerFiles.protect(destination)
-            lock.lock(); moved = true; lock.unlock()
+            return nil
         } catch {
-            fail(.error)
+            return .error
         }
     }
 
+    private func discardPartial() {
+        try? handle?.close()
+        handle = nil
+        try? FileManager.default.removeItem(at: partial)
+    }
+
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        lock.lock(); let reason = failure; let kept = moved; lock.unlock()
+        lock.lock(); let reason = failure; lock.unlock()
         if let reason { return complete(.failure(reason)) }
         if let error = error as? URLError {
             switch error.code {
@@ -180,7 +228,8 @@ final class FileViewerDownload: NSObject, URLSessionDownloadDelegate {
             default: return complete(.failure(.error))
             }
         }
-        if error != nil || !kept { return complete(.failure(.error)) }
+        if error != nil { return complete(.failure(.error)) }
+        if let reason = keep() { return complete(.failure(reason)) }
         complete(.success(destination))
     }
 }

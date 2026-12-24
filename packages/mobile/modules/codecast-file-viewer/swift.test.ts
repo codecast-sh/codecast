@@ -41,4 +41,7 @@ describe.skipIf(!hasSwift)('file viewer Swift units', () => {
   test('trips: the background count at a touch time', () => {
     runSwiftUnit('trips', ['FileViewerTrips.swift']);
   }, 120_000);
+  test('download: the partial file stays in the open folder, the cap holds while the bytes arrive, nothing is left on a failure', () => {
+    runSwiftUnit('download', ['FileViewerDownload.swift', 'FileViewerFiles.swift']);
+  }, 120_000);
 });
