@@ -159,14 +159,18 @@ export const browserDestination = () => selectedDevice;
  * choice changed since the last command here. A no-op off a remote device,
  * and on one with no link file or its own paired extension.
  */
-export async function selectHostBrowser(note: (line: string) => void = (l) => console.error(fmt.muted(l)), on?: string): Promise<LinkVerdict | null> {
+export async function selectHostBrowser(
+  note: (line: string) => void = (l) => console.error(fmt.muted(l)),
+  on?: string,
+  opts?: { explicitDestination?: boolean },
+): Promise<LinkVerdict | null> {
   laptopBridge = null;
   selectedDevice = undefined;
   hostBrowserVerdict = null;
   if (on !== undefined) {
     if (!hostHasNoHumanChrome()) throw new Error("--on requires a cloud host with a managed browser");
     if (on === "host") {
-      selectedDevice = on;
+      if (opts?.explicitDestination !== false) selectedDevice = on;
       return null;
     }
     if (!on.trim()) throw new Error("--on requires host, laptop, a laptop name or a device id");
@@ -174,7 +178,7 @@ export async function selectHostBrowser(note: (line: string) => void = (l) => co
     if ("error" in picked) throw new Error(picked.error);
     const verdict = await probeLaptopLink(picked.link);
     if (verdict.mode !== "laptop") throw new Error(verdict.reason);
-    selectedDevice = picked.link.device || picked.link.laptop;
+    selectedDevice = opts?.explicitDestination === false ? undefined : (picked.link.device || picked.link.laptop);
     laptopBridge = { ...verdict.bridge, laptop: verdict.laptop };
     hostBrowserVerdict = verdict;
     return verdict;

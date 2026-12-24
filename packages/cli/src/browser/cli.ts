@@ -284,7 +284,7 @@ export function registerBrowserCommand(program: Command, deps: PublishDeps): voi
     while (verb.parent && verb.parent !== _br) verb = verb.parent;
 
     const { runCloudBrowserPreAction } = await import("../peer/browserClient.js");
-    const { choice, destination } = await runCloudBrowserPreAction({ verb: verb.name(), on, sessionKey: me() ?? undefined, selectHostBrowser, die });
+    const { choice, destination } = await runCloudBrowserPreAction({ verb: verb.name(), on, sessionKey: me() ?? undefined, tabName: (_br.opts().tab ?? _br.opts().session ?? action.opts().tab ?? action.opts().session) as string | undefined, selectHostBrowser, die });
     setBrowserDestination(destination);
     if (choice?.mode === "laptop" && action.parent === _br && action.name() === "sync") return die("Laptop Chrome uses its own logins. Use cast browser --on host sync <site> to copy one to this box.");
     await prepareHostChrome(verb.name());

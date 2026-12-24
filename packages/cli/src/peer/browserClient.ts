@@ -419,11 +419,15 @@ export function rawBrowserArgv(processArgv: readonly string[] = process.argv): s
 }
 
 export {
+  clearActiveBrowserRouteRecord,
+  extractTabName,
   fileApprovalHintTracker,
   filePeerSessionStickyStore,
   isPageOpeningVerb,
+  recordActiveBrowserPageOpened,
   resolveCloudBrowserRoute,
   runCloudBrowserPreAction,
+  stickySlotKey,
   type ApprovalHintTracker,
   type CloudBrowserRouteDeps,
   type CloudBrowserRouteOutcome,

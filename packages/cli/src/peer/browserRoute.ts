@@ -1,32 +1,35 @@
 /**
- * Cloud / shared-host browser routing & per-session page memory.
+ * Cloud / shared-host browser routing & per-tab-slot page memory.
  *
- * A session remembers where its page was opened — `host`, `link` (SSH or direct
- * Tailscale bridge), or `relay` (`peer_browser_exec`) — along with its tab
- * destination key (`"host"`, `"link-<port>"`, or default `undefined`).
+ * Each tab slot (`<session>` or `<session>::tab:<name>`, matching `--tab`,
+ * `--session`, and `CAST_BROWSER_TAB`) remembers where its page was opened —
+ * `host`, `link` (SSH or direct Tailscale bridge), or `relay`
+ * (`peer_browser_exec`) — along with whether an explicit `--on` tab destination
+ * (`"host"` or `"link-<port>"`) was used.
  *
  * Rules:
- *   1. Only page-opening verbs (`open`, or `do` containing an `open` step)
- *      record or replace a session's remembered browser and tab destination.
- *      Non-page commands (`--on host sync <site>`, `--on host status`, etc.)
- *      run once on the requested target and leave the session's remembered
- *      browser untouched.
- *   2. Explicit `--on <target> open` replaces any previously remembered
- *      browser (e.g. `--on host open` then `--on laptop open` moves bare
- *      follow-ups to the laptop's tab).
- *   3. A transient link drop on a `link` session never overwrites the
- *      remembered `link` choice with `host` and never silently jumps to peer
- *      relay (different session namespace on the Mac): as soon as the link
- *      returns, bare commands resume on the laptop.
- *   4. A `host` or `link` session restores the exact `destination` key it was
- *      opened under so `setBrowserDestination` hits the same tab slot on bare
- *      follow-up verbs.
+ *   1. Only page-opening commands (`open`, `tab new`, `do` containing an `open`
+ *      or `tab new` step, or runtime `recordActiveBrowserPageOpened()` when
+ *      `do -` reads stdin or `ensurePinnedTab` creates a tab) record or replace
+ *      a tab slot's remembered browser. Non-page commands (`--on host sync`,
+ *      `--on host status`, `do -` running `"status"`) leave memory untouched.
+ *   2. Explicit `--on <target> open` (or `--on <target> tab new` / `--on <target>
+ *      do -` that opens a page) replaces what was remembered for THAT tab slot.
+ *   3. A transient link drop on a `link` slot never overwrites sticky memory
+ *      with `host` and never silently jumps to peer relay (different session
+ *      namespace on the Mac): as soon as the link returns, bare commands resume
+ *      on the laptop.
+ *   4. `browserDestination()` and `setBrowserDestination()` stay in agreement:
+ *      a bare `open` on host leaves `browserDestination()` and tab destination
+ *      `undefined` (plain `<session>` slot, quiet auto-shots), while `--on host
+ *      open` sets both to `"host"` (`<session>__h_`).
  */
 
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { browserHome } from "../browser/profile.js";
+import { BROWSER_TAB_ENV } from "../browser/engine.js";
 import { hostHasNoHumanChrome } from "../browser/bridge/real.js";
 import { isCloudBrowserHost } from "../browser/hostScreen.js";
 import { fmt } from "../colors.js";
@@ -56,21 +59,21 @@ export type PeerSessionSticky =
   | { mode: "link"; laptop: string; destination?: string; selector?: string; at: number };
 
 export interface PeerSessionStickyStore {
-  read(sessionKey: string): PeerSessionSticky | null;
-  write(sessionKey: string, info: PeerSessionSticky): void;
-  clear(sessionKey: string): void;
+  read(slotKey: string): PeerSessionSticky | null;
+  write(slotKey: string, info: PeerSessionSticky): void;
+  clear(slotKey: string): void;
 }
 
-function stickyFileFor(sessionKey: string, home = browserHome()): string {
-  const hash = crypto.createHash("sha256").update(sessionKey).digest("hex").slice(0, 16);
+function stickyFileFor(slotKey: string, home = browserHome()): string {
+  const hash = crypto.createHash("sha256").update(slotKey).digest("hex").slice(0, 16);
   return path.join(home, "peer-sessions", `${hash}.json`);
 }
 
 export function filePeerSessionStickyStore(home = browserHome(), now = Date.now): PeerSessionStickyStore {
   return {
-    read(sessionKey: string): PeerSessionSticky | null {
+    read(slotKey: string): PeerSessionSticky | null {
       try {
-        const raw = JSON.parse(fs.readFileSync(stickyFileFor(sessionKey, home), "utf-8")) as {
+        const raw = JSON.parse(fs.readFileSync(stickyFileFor(slotKey, home), "utf-8")) as {
           mode?: string;
           laptop?: string;
           device?: string;
@@ -108,27 +111,27 @@ export function filePeerSessionStickyStore(home = browserHome(), now = Date.now)
         return null;
       }
     },
-    write(sessionKey: string, info: PeerSessionSticky): void {
+    write(slotKey: string, info: PeerSessionSticky): void {
       try {
-        const file = stickyFileFor(sessionKey, home);
+        const file = stickyFileFor(slotKey, home);
         fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
         fs.writeFileSync(file, JSON.stringify(info), { mode: 0o600 });
       } catch { /* advisory */ }
     },
-    clear(sessionKey: string): void {
-      try { fs.rmSync(stickyFileFor(sessionKey, home), { force: true }); } catch { /* ignore */ }
+    clear(slotKey: string): void {
+      try { fs.rmSync(stickyFileFor(slotKey, home), { force: true }); } catch { /* ignore */ }
     },
   };
 }
 
 export interface ApprovalHintTracker {
-  claim(sessionKey: string, desktopDeviceId: string): boolean;
+  claim(slotKey: string, desktopDeviceId: string): boolean;
 }
 
 export function fileApprovalHintTracker(file = approvalHintedPath(), now = Date.now): ApprovalHintTracker {
   return {
-    claim(sessionKey: string, desktopDeviceId: string): boolean {
-      const key = `${sessionKey || "default"}:${desktopDeviceId}`;
+    claim(slotKey: string, desktopDeviceId: string): boolean {
+      const key = `${slotKey || "default"}:${desktopDeviceId}`;
       let entries: Record<string, number> = {};
       try {
         const parsed = JSON.parse(fs.readFileSync(file, "utf-8"));
@@ -152,34 +155,99 @@ export function fileApprovalHintTracker(file = approvalHintedPath(), now = Date.
   };
 }
 
-const VALUE_FLAGS_BEFORE_DO = new Set(["--tab", "--session", "--deadline", "--browser", "--on", "--remote", "--timeout", "--wait"]);
+/**
+ * Extract the named tab (`--tab`, `--session`, or `CAST_BROWSER_TAB`) from raw
+ * CLI args before the engine's later `preAction` hook runs.
+ */
+export function extractTabName(argv?: readonly string[], env: NodeJS.ProcessEnv = process.env): string | undefined {
+  let tab: string | undefined;
+  let session: string | undefined;
+  if (argv) {
+    for (let i = 0; i < argv.length; i++) {
+      const a = argv[i]!;
+      if (a === "--") break;
+      if (a === "--tab" && i + 1 < argv.length) { tab = argv[++i]; continue; }
+      if (a.startsWith("--tab=")) { tab = a.slice("--tab=".length); continue; }
+      if (a === "--session" && i + 1 < argv.length) { session = argv[++i]; continue; }
+      if (a.startsWith("--session=")) { session = a.slice("--session=".length); continue; }
+    }
+  }
+  return tab ?? session ?? env[BROWSER_TAB_ENV] ?? undefined;
+}
 
 /**
- * True when this invocation opens a page (`open`, or `do` containing an `open`
- * step). Only page-opening commands establish or replace a session's remembered
- * browser and tab destination; commands like `sync`, `status`, `tabs`, or
- * `click` never re-pin the session.
+ * Per-tab-slot sticky key: keeps a worker's `--tab w` completely isolated from
+ * its parent session's default tab (and from other named tabs).
+ */
+export function stickySlotKey(sessionKey: string | undefined, tabName?: string): string | undefined {
+  if (!sessionKey) return undefined;
+  const clean = (tabName ?? "").replace(/[^A-Za-z0-9-]+/g, "-").replace(/^-+|-+$/g, "");
+  return clean ? `${sessionKey}::tab:${clean}` : sessionKey;
+}
+
+const VALUE_FLAGS_ON_COMMAND = new Set(["--tab", "--session", "--deadline", "--browser", "--on", "--remote", "--timeout", "--wait"]);
+
+/**
+ * True when this invocation's arguments visibly open a page (`open`, `tab new`,
+ * or `do` containing an `open` / `tab new` step). For stdin flows (`do -`), the
+ * steps are unknown in `preAction`, so `recordActiveBrowserPageOpened()` records
+ * the slot once `runFlow` or `ensurePinnedTab` actually opens a page.
  */
 export function isPageOpeningVerb(verb: string, argv?: readonly string[]): boolean {
   if (verb === "open") return true;
+  if (verb === "tab" && argv?.length) {
+    let seenTab = false;
+    for (let i = 0; i < argv.length; i++) {
+      const tok = argv[i]!;
+      if (!seenTab) {
+        if (tok === "tab") { seenTab = true; continue; }
+        if (!tok.includes("=") && VALUE_FLAGS_ON_COMMAND.has(tok)) i++;
+        continue;
+      }
+      if (tok === "--") continue;
+      if (tok.startsWith("-")) {
+        if (!tok.includes("=") && VALUE_FLAGS_ON_COMMAND.has(tok)) i++;
+        continue;
+      }
+      return tok === "new";
+    }
+    return false;
+  }
   if (verb !== "do" || !argv?.length) return false;
   let seenDo = false;
   for (let i = 0; i < argv.length; i++) {
     const tok = argv[i]!;
     if (!seenDo) {
       if (tok === "do") { seenDo = true; continue; }
-      if (VALUE_FLAGS_BEFORE_DO.has(tok)) { i++; continue; }
+      if (!tok.includes("=") && VALUE_FLAGS_ON_COMMAND.has(tok)) i++;
       continue;
     }
     if (tok === "--") continue;
+    if (tok === "-") continue;
     if (tok.startsWith("-")) {
-      if (!tok.includes("=") && VALUE_FLAGS_BEFORE_DO.has(tok)) i++;
+      if (!tok.includes("=") && VALUE_FLAGS_ON_COMMAND.has(tok)) i++;
       continue;
     }
     const words = tokenize(tok);
-    if (words[0] === "open") return true;
+    if (words[0] === "open" || (words[0] === "tab" && words[1] === "new")) return true;
   }
   return false;
+}
+
+/**
+ * Per-invocation hook armed by `runCloudBrowserPreAction` and called by
+ * `cliEngine.ts` (`runFlow`/`runVerb`) and `pinnedTab.ts` (`ensurePinnedTab`)
+ * when a page/tab is actually opened (settling `do -` stdin flows and runtime
+ * tab opens without guessing from argv).
+ */
+let activePageOpenedRecorder: (() => void) | null = null;
+
+export function recordActiveBrowserPageOpened(): void {
+  activePageOpenedRecorder?.();
+}
+
+export function clearActiveBrowserRouteRecord(): void {
+  activePageOpenedRecorder = null;
 }
 
 export type CloudBrowserRouteOutcome =
@@ -192,7 +260,7 @@ export interface CloudBrowserRouteDeps {
   hostHasNoHumanChrome?: () => boolean;
   /** @deprecated Back-compat alias used when `hostHasNoHumanChrome` is omitted. */
   isCloudHost?: () => boolean;
-  selectHostBrowser: (note?: (l: string) => void, on?: string) => Promise<LinkVerdict | null>;
+  selectHostBrowser: (note?: (l: string) => void, on?: string, opts?: { explicitDestination?: boolean }) => Promise<LinkVerdict | null>;
   peerEnabled: () => boolean;
   tryPeerLink: typeof tryPeerBrowserLink;
   tryPeerExec: typeof tryPeerBrowserExec;
@@ -201,16 +269,10 @@ export interface CloudBrowserRouteDeps {
   stickySession?: PeerSessionStickyStore;
   approvalHintTracker?: ApprovalHintTracker;
   recordDirectUnavailable?: (selector?: string) => void;
+  /** Arms a callback invoked once a deferred command (e.g. `do -` from stdin) actually opens a page. */
+  onArmPageOpened?: (record: (() => void) | null) => void;
 }
 
-/**
- * Verbs that act on a page or browser profile (cookies, files, tabs, logins)
- * and are NOT in `PEER_BROWSER_SAFE_VERBS`. A session already bound to a peer
- * relay must error on these instead of silently running them against the host's
- * own Chrome — while diagnostic/management commands (`extension`, `hosts`,
- * `audit`, `target`, `chrome`, `profiles`, `shots`, `pane`, `skills`, etc.)
- * still run locally without interruption.
- */
 const PAGE_OR_PROFILE_UNSAFE_VERBS = new Set([
   "upload", "download", "cookies", "storage", "drag", "trace", "record", "raw",
   "grant", "login", "sync", "start", "subscribe",
@@ -227,37 +289,43 @@ export async function resolveCloudBrowserRoute(
     on: string | undefined;
     conversationId?: string;
     sessionKey?: string;
+    tabName?: string;
+    env?: NodeJS.ProcessEnv;
     noPeerRelay?: boolean;
   },
   deps: CloudBrowserRouteDeps,
 ): Promise<CloudBrowserRouteOutcome> {
   const sticky = deps.stickySession ?? filePeerSessionStickyStore();
   const hintTracker = deps.approvalHintTracker ?? fileApprovalHintTracker();
-  const stickyKey = opts.sessionKey || opts.conversationId || undefined;
+  const rawArgvForRoute = deps.rawArgv();
+  const baseKey = opts.sessionKey || opts.conversationId || undefined;
+  const tabName = opts.tabName ?? extractTabName(rawArgvForRoute, opts.env);
+  const slotKey = stickySlotKey(baseKey, tabName);
   const noHumanChrome = (deps.hostHasNoHumanChrome ?? deps.isCloudHost ?? hostHasNoHumanChrome)();
   const isClosingVerb = opts.verb === "stop" || opts.verb === "close";
   const peerAllowed = noHumanChrome || (opts.on !== undefined && opts.on !== "host" && (deps.isCloudHost?.() ?? isCloudBrowserHost()));
-  const opensPage = isPageOpeningVerb(opts.verb, opts.verb === "do" ? deps.rawArgv() : undefined);
+  const opensPage = isPageOpeningVerb(opts.verb, rawArgvForRoute);
 
-  const priorSticky = stickyKey && !opts.noPeerRelay ? sticky.read(stickyKey) : null;
+  const priorSticky = slotKey && !opts.noPeerRelay ? sticky.read(slotKey) : null;
+  deps.onArmPageOpened?.(null);
 
-  const rememberFreshHostPage = () => {
-    // Only record host sticky when a fresh session opens its page on host —
-    // never from non-page commands and never as a fallback over a prior choice.
-    if (stickyKey && opensPage && !priorSticky) {
-      sticky.write(stickyKey, { mode: "host", at: Date.now() });
-    }
+  const makeRecorder = (entry: Omit<PeerSessionSticky, "at">, allowOverwrite: boolean): (() => void) | undefined => {
+    if (!slotKey) return undefined;
+    if (!allowOverwrite && priorSticky) return undefined;
+    return () => { sticky.write(slotKey, { ...entry, at: Date.now() } as PeerSessionSticky); };
   };
 
-  // 1. Explicit `--on host`: run on host with destination "host". Only replace
-  //    sticky memory when opening a page (`--on host open`); non-page commands
-  //    like `--on host sync` or `--on host status` never hijack a laptop session.
+  // 1. Explicit `--on host`: run on host with destination "host". Only write
+  //    sticky memory when a page is opened (immediately for `open`/`tab new`/
+  //    known `do`, or via `onArmPageOpened` when `do -` opens a page).
   if (opts.on === "host") {
     try {
       const choice = await deps.selectHostBrowser(undefined, "host");
-      if (stickyKey) {
-        if (isClosingVerb && priorSticky?.mode === "host") sticky.clear(stickyKey);
-        else if (opensPage) sticky.write(stickyKey, { mode: "host", destination: "host", at: Date.now() });
+      const recordPageOpened = makeRecorder({ mode: "host", destination: "host" }, true);
+      deps.onArmPageOpened?.(recordPageOpened ?? null);
+      if (slotKey) {
+        if (isClosingVerb && priorSticky?.mode === "host") sticky.clear(slotKey);
+        else if (opensPage) recordPageOpened?.();
       }
       return { action: "continue", choice, destination: "host" };
     } catch (err) {
@@ -265,14 +333,19 @@ export async function resolveCloudBrowserRoute(
     }
   }
 
-  // 2. Bare command on a session whose page is on host Chrome: stay on host
-  //    with the exact tab destination it opened under, and refresh its timestamp.
+  // 2. Bare command on a slot whose page is on host Chrome: force host Chrome
+  //    while keeping `browserDestination()` and tab destination in agreement
+  //    (bare-opened host keeps both undefined; `--on host`-opened keeps "host").
   if (peerAllowed && opts.on === undefined && priorSticky?.mode === "host") {
     try {
-      const choice = await deps.selectHostBrowser(undefined, "host");
-      if (stickyKey) {
-        if (isClosingVerb) sticky.clear(stickyKey);
-        else sticky.write(stickyKey, {
+      const choice = await deps.selectHostBrowser(
+        undefined,
+        "host",
+        priorSticky.destination === "host" ? undefined : { explicitDestination: false },
+      );
+      if (slotKey) {
+        if (isClosingVerb) sticky.clear(slotKey);
+        else sticky.write(slotKey, {
           mode: "host",
           ...(priorSticky.destination ? { destination: priorSticky.destination } : {}),
           at: Date.now(),
@@ -284,15 +357,14 @@ export async function resolveCloudBrowserRoute(
     }
   }
 
-  // 3. Bare command on a session whose page is on an SSH or direct Tailscale
-  //    laptop link: keep using the link (renewing direct Tailscale if needed).
-  //    On a brief drop, never overwrite sticky with `host` and never silently
-  //    jump to peer relay (different session namespace on the Mac).
+  // 3. Bare command on a slot whose page is on an SSH or direct Tailscale link:
+  //    keep using the link (renewing direct Tailscale if needed). On a brief
+  //    drop, never overwrite sticky with `host` and never jump to peer relay.
   if (peerAllowed && opts.on === undefined && priorSticky?.mode === "link") {
     const pickLink = async (): Promise<LinkVerdict | null> => {
-      if (priorSticky.selector && priorSticky.selector !== "laptop") {
+      if (priorSticky.destination) {
         try {
-          const picked = await deps.selectHostBrowser(undefined, priorSticky.selector);
+          const picked = await deps.selectHostBrowser(undefined, priorSticky.selector ?? "laptop");
           if (picked?.mode === "laptop") return picked;
         } catch { /* link dropped; fall through to default check */ }
       }
@@ -309,9 +381,9 @@ export async function resolveCloudBrowserRoute(
       }
     }
     if (choice?.mode === "laptop") {
-      if (stickyKey) {
-        if (isClosingVerb) sticky.clear(stickyKey);
-        else sticky.write(stickyKey, {
+      if (slotKey) {
+        if (isClosingVerb) sticky.clear(slotKey);
+        else sticky.write(slotKey, {
           mode: "link",
           laptop: choice.laptop,
           ...(priorSticky.destination ? { destination: priorSticky.destination } : {}),
@@ -324,9 +396,9 @@ export async function resolveCloudBrowserRoute(
     return { action: "continue", choice, destination: undefined };
   }
 
-  // 4. Bare command on a session whose page is on peer relay: keep it on relay
-  //    (never silently jump to a direct link or host), while permitting local
-  //    non-page diagnostic commands (`extension`, `hosts`, `audit`, `target`, …).
+  // 4. Bare command on a slot whose page is on peer relay: keep it on relay
+  //    (never jump to a direct link or host), while permitting local non-page
+  //    diagnostic commands (`extension`, `hosts`, `audit`, `target`, …).
   if (peerAllowed && opts.on === undefined && priorSticky?.mode === "relay") {
     const canRelayVerb = PEER_BROWSER_SAFE_VERBS.has(opts.verb);
     if (!canRelayVerb) {
@@ -344,8 +416,7 @@ export async function resolveCloudBrowserRoute(
         message: `this session was driving ${priorSticky.laptop}'s Chrome via peer relay, which is unavailable now — pass --on host open <url> to switch to this host's own Chrome`,
       };
     }
-    const argv = deps.rawArgv();
-    const valid = validatePeerBrowserArgv(argv);
+    const valid = validatePeerBrowserArgv(rawArgvForRoute);
     if (!valid.ok) {
       return {
         action: "error",
@@ -353,15 +424,15 @@ export async function resolveCloudBrowserRoute(
       };
     }
     const execAttempt = await deps.tryPeerExec({
-      argv,
+      argv: rawArgvForRoute,
       selector: priorSticky.device || priorSticky.laptop,
       conversationId: opts.conversationId,
       sessionKey: opts.sessionKey,
     });
     if (execAttempt.mode === "executed") {
-      if (stickyKey) {
-        if (isClosingVerb && execAttempt.code === 0) sticky.clear(stickyKey);
-        else sticky.write(stickyKey, { mode: "relay", laptop: execAttempt.laptop, device: execAttempt.device, at: Date.now() });
+      if (slotKey) {
+        if (isClosingVerb && execAttempt.code === 0) sticky.clear(slotKey);
+        else sticky.write(slotKey, { mode: "relay", laptop: execAttempt.laptop, device: execAttempt.device, at: Date.now() });
       }
       return { action: "relayed", code: execAttempt.code, stdout: execAttempt.stdout, stderr: execAttempt.stderr, laptop: execAttempt.laptop };
     }
@@ -379,7 +450,7 @@ export async function resolveCloudBrowserRoute(
     };
   }
 
-  // 5. Fresh session (no prior page) or explicit `--on <laptop|device>`:
+  // 5. Fresh slot (no prior page) or explicit `--on <laptop|device>`:
   let choice: LinkVerdict | null = null;
   let selectErr: Error | null = null;
   try {
@@ -390,27 +461,41 @@ export async function resolveCloudBrowserRoute(
 
   if (choice?.mode === "laptop") {
     const dest = explicitDestination(opts.on, choice);
-    if (stickyKey) {
-      if (isClosingVerb && priorSticky?.mode === "link") sticky.clear(stickyKey);
-      else if (opensPage) {
-        sticky.write(stickyKey, {
-          mode: "link",
-          laptop: choice.laptop,
-          ...(dest ? { destination: dest } : {}),
-          ...(opts.on !== undefined ? { selector: opts.on } : {}),
-          at: Date.now(),
-        });
-      }
+    const recordPageOpened = makeRecorder(
+      {
+        mode: "link",
+        laptop: choice.laptop,
+        ...(dest ? { destination: dest } : {}),
+        ...(opts.on !== undefined ? { selector: opts.on } : {}),
+      },
+      opts.on !== undefined,
+    );
+    deps.onArmPageOpened?.(recordPageOpened ?? null);
+    if (slotKey) {
+      if (isClosingVerb && priorSticky?.mode === "link") sticky.clear(slotKey);
+      else if (opensPage) recordPageOpened?.();
     }
     return { action: "continue", choice, destination: dest };
   }
 
+  const hostFallbackOutcome = (notice?: string): CloudBrowserRouteOutcome => {
+    const recordPageOpened = makeRecorder({ mode: "host" }, false);
+    deps.onArmPageOpened?.(recordPageOpened ?? null);
+    if (opensPage) recordPageOpened?.();
+    return {
+      action: "continue",
+      choice,
+      destination: undefined,
+      ...(notice ? { notice } : {}),
+    };
+  };
+
   if (peerAllowed && opts.on !== "host" && !opts.noPeerRelay) {
     const canRelayVerb = PEER_BROWSER_SAFE_VERBS.has(opts.verb);
     if (!canRelayVerb) {
-      // Non-relayable verb on a fresh session: fall through without pinning.
+      // Non-relayable verb on a fresh slot: fall through without pinning upfront.
     } else if (!deps.peerEnabled()) {
-      rememberFreshHostPage();
+      return hostFallbackOutcome();
     } else {
       const linkAttempt = await deps.tryPeerLink({ selector: opts.on, conversationId: opts.conversationId });
       let shouldTryRelay = linkAttempt.mode === "relay";
@@ -424,15 +509,17 @@ export async function resolveCloudBrowserRoute(
         }
         if (directChoice?.mode === "laptop") {
           const dest = explicitDestination(opts.on, directChoice);
-          if (stickyKey && opensPage) {
-            sticky.write(stickyKey, {
+          const recordPageOpened = makeRecorder(
+            {
               mode: "link",
               laptop: directChoice.laptop,
               ...(dest ? { destination: dest } : {}),
               ...(opts.on !== undefined ? { selector: opts.on } : {}),
-              at: Date.now(),
-            });
-          }
+            },
+            opts.on !== undefined,
+          );
+          deps.onArmPageOpened?.(recordPageOpened ?? null);
+          if (opensPage) recordPageOpened?.();
           return { action: "continue", choice: directChoice, destination: dest };
         }
         choice = directChoice;
@@ -442,30 +529,25 @@ export async function resolveCloudBrowserRoute(
       if (linkAttempt.mode === "none" && linkAttempt.needsApproval) {
         const hint = sharedHostPeerApprovalHint(linkAttempt.needsApproval.label, deps.selfDeviceId?.());
         if (opts.on !== undefined) return { action: "error", message: hint };
-        rememberFreshHostPage();
-        const showNotice = hintTracker.claim(stickyKey ?? "default", linkAttempt.needsApproval.device_id);
-        return showNotice
-          ? { action: "continue", choice, destination: undefined, notice: `browser: ${hint}; using this host's own Chrome` }
-          : { action: "continue", choice, destination: undefined };
+        const showNotice = hintTracker.claim(slotKey ?? "default", linkAttempt.needsApproval.device_id);
+        return hostFallbackOutcome(showNotice ? `browser: ${hint}; using this host's own Chrome` : undefined);
       }
       if (shouldTryRelay) {
-        const argv = deps.rawArgv();
-        const valid = validatePeerBrowserArgv(argv);
+        const valid = validatePeerBrowserArgv(rawArgvForRoute);
         if (!valid.ok) {
           if (opts.on !== undefined) return { action: "error", message: valid.reason };
-          rememberFreshHostPage();
-          return { action: "continue", choice, destination: undefined, notice: `browser: ${valid.reason}; using this host's own Chrome` };
+          return hostFallbackOutcome(`browser: ${valid.reason}; using this host's own Chrome`);
         }
         const execAttempt = await deps.tryPeerExec({
-          argv,
+          argv: rawArgvForRoute,
           selector: opts.on,
           conversationId: opts.conversationId,
           sessionKey: opts.sessionKey,
         });
         if (execAttempt.mode === "executed") {
-          if (stickyKey) {
-            if (isClosingVerb && execAttempt.code === 0 && (!priorSticky || priorSticky.mode === "relay")) sticky.clear(stickyKey);
-            else if (opensPage) sticky.write(stickyKey, { mode: "relay", laptop: execAttempt.laptop, device: execAttempt.device, at: Date.now() });
+          if (slotKey) {
+            if (isClosingVerb && execAttempt.code === 0 && (!priorSticky || priorSticky.mode === "relay")) sticky.clear(slotKey);
+            else if (opensPage) sticky.write(slotKey, { mode: "relay", laptop: execAttempt.laptop, device: execAttempt.device, at: Date.now() });
           }
           return { action: "relayed", code: execAttempt.code, stdout: execAttempt.stdout, stderr: execAttempt.stderr, laptop: execAttempt.laptop };
         }
@@ -473,24 +555,26 @@ export async function resolveCloudBrowserRoute(
         if (execAttempt.needsApproval) {
           const hint = sharedHostPeerApprovalHint(execAttempt.needsApproval.label, deps.selfDeviceId?.());
           if (opts.on !== undefined) return { action: "error", message: hint };
-          rememberFreshHostPage();
-          const showNotice = hintTracker.claim(stickyKey ?? "default", execAttempt.needsApproval.device_id);
-          return showNotice
-            ? { action: "continue", choice, destination: undefined, notice: `browser: ${hint}; using this host's own Chrome` }
-            : { action: "continue", choice, destination: undefined };
+          const showNotice = hintTracker.claim(slotKey ?? "default", execAttempt.needsApproval.device_id);
+          return hostFallbackOutcome(showNotice ? `browser: ${hint}; using this host's own Chrome` : undefined);
         }
         if (opts.on !== undefined) return { action: "error", message: execAttempt.reason };
-        rememberFreshHostPage();
+        return hostFallbackOutcome();
       } else if (opts.on !== undefined) {
         return { action: "error", message: linkAttempt.mode === "none" ? linkAttempt.reason : selectErr?.message ?? "no linked laptop available" };
       } else {
-        rememberFreshHostPage();
+        return hostFallbackOutcome();
       }
     }
   }
 
   if (selectErr) return { action: "error", message: selectErr.message };
-  return { action: "continue", choice, destination: explicitDestination(opts.on, choice) };
+  deps.onArmPageOpened?.(peerAllowed ? (makeRecorder({ mode: "host" }, false) ?? null) : null);
+  return {
+    action: "continue",
+    choice,
+    destination: explicitDestination(opts.on, choice),
+  };
 }
 
 /** Pre-action driver called from `packages/cli/src/browser/cli.ts`. */
@@ -498,15 +582,18 @@ export async function runCloudBrowserPreAction(opts: {
   verb: string;
   on: string | undefined;
   sessionKey: string | undefined;
-  selectHostBrowser: (note?: (l: string) => void, on?: string) => Promise<LinkVerdict | null>;
+  tabName?: string;
+  selectHostBrowser: (note?: (l: string) => void, on?: string, opts?: { explicitDestination?: boolean }) => Promise<LinkVerdict | null>;
   die: (msg: string) => never;
 }): Promise<{ choice: LinkVerdict | null; destination: string | undefined }> {
+  activePageOpenedRecorder = null;
   const route = await resolveCloudBrowserRoute(
     {
       verb: opts.verb,
       on: opts.on,
       conversationId: process.env.CODECAST_CONVERSATION_ID || undefined,
       sessionKey: opts.sessionKey,
+      tabName: opts.tabName,
       noPeerRelay: process.env.CAST_BROWSER_NO_PEER_RELAY === "1",
     },
     {
@@ -517,6 +604,7 @@ export async function runCloudBrowserPreAction(opts: {
       tryPeerLink: tryPeerBrowserLink,
       tryPeerExec: tryPeerBrowserExec,
       rawArgv: rawBrowserArgv,
+      onArmPageOpened: (fn) => { activePageOpenedRecorder = fn; },
     },
   );
   if (route.action === "error") return opts.die(route.message);

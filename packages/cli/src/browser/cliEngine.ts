@@ -79,6 +79,7 @@ import { ownerKey } from "./owner.js";
 import { runBrowserSync, DEFAULT_SYNC_WAIT_S } from "./sync.js";
 import { cloudHostSignInHint } from "../cloud/browserSync.js";
 import { isCloudBrowserHost } from "./hostScreen.js";
+import { recordActiveBrowserPageOpened } from "../peer/browserRoute.js";
 import { deviceId, isRemoteDevice } from "../remote/device.js";
 import { inlineImageMarker } from "../inlineImage.js";
 import { defaultShotPath, imageSize, shotJson } from "./shotFile.js";
@@ -780,7 +781,7 @@ export async function runVerb(verb: string, args: string[], o: Ctx, run: RunOpti
   touchBoundTarget(session);
 
   if (verb === "tab") args = normalizeTabArgs(args);
-  if (verb === "tab" && opensATab(verb, args, false)) openedTab = true;
+  if (verb === "tab" && opensATab(verb, args, false)) { openedTab = true; recordActiveBrowserPageOpened(); }
   if (verb === "tab" && real) {
     const ref = args[/^(close|switch)$/.test(args[0] ?? "") ? 1 : 0];
     if (ref && /^[0-9a-f]{8}$/i.test(ref)) await grantTab(await requireRealBridge(), session, ref.toUpperCase());
@@ -812,7 +813,7 @@ export async function runVerb(verb: string, args: string[], o: Ctx, run: RunOpti
     // The pre-action hook ran before the browser existed on a cold start;
     // now that it does, bind this session's tab quietly (pinnedTab.ts).
     const created = await ensurePinnedTab(session, url && (/^[a-z]+:/i.test(url) ? url : `https://${url}`));
-    if (opensATab(verb, args, created)) openedTab = true;
+    if (opensATab(verb, args, created) || verb === "open") { if (opensATab(verb, args, created)) openedTab = true; recordActiveBrowserPageOpened(); }
     if (created) args = args.filter((arg) => arg !== "--new-tab");
     applyPendingViewport(o);
     // Your logins for this site, as your real Chrome holds them right now —
@@ -1607,6 +1608,7 @@ async function runFlow(
     const args = [...rest, ...flowFlags];
     if (i !== lastShot && !args.includes("--no-shot")) args.push("--no-shot");
     if (!verb) continue;
+    if (verb === "open" || (verb === "tab" && rest[0] === "new")) recordActiveBrowserPageOpened();
     // Each step gets the whole budget, so a long flow is bounded step by step.
     armVerbDeadline(verb, verbDeadlineS);
     let ok = true;

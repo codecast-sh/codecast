@@ -6,11 +6,12 @@ import * as path from "node:path";
 import { readLaptopLinks, revokedVerdict } from "../browser/bridge/laptopLink.js";
 import { registerBrowserCommand } from "../browser/cli.js";
 import { engineSession, setBrowserDestination } from "../browser/engine.js";
-import { selectHostBrowser } from "../browser/bridge/real.js";
+import { browserDestination, selectHostBrowser } from "../browser/bridge/real.js";
 import { runBrowserSync } from "../browser/sync.js";
 import {
-  fileApprovalHintTracker, filePeerSessionStickyStore, isPageOpeningVerb,
-  resolveCloudBrowserRoute, stripOnFlag, writePeerLinkFile, writeStreamAll,
+  clearActiveBrowserRouteRecord, extractTabName, fileApprovalHintTracker,
+  filePeerSessionStickyStore, isPageOpeningVerb, recordActiveBrowserPageOpened,
+  resolveCloudBrowserRoute, stickySlotKey, stripOnFlag, writePeerLinkFile, writeStreamAll,
 } from "./browserClient.js";
 import { isolateCodecastDir, type IsolatedCodecastDir } from "../test-helpers/codecastDir.js";
 import { onPersonsMachineEachTest } from "../test-helpers/personsMachine.js";
@@ -330,45 +331,93 @@ describe("resolveCloudBrowserRoute (cli.ts preAction routing)", () => {
     expect(bareClick).toEqual({ action: "continue", choice: liveLinkVerdict, destination: "link-48394" });
   });
 
-  test("real `cli.ts` preAction carries remembered `--on host open` destination into `engineSession()` on bare follow-up", async () => {
+  test("real `cli.ts` preAction keeps `browserDestination()` and tab slot in agreement for `--on host open`, bare `open`, `--tab` workers, and `do -`", async () => {
     const prevCloud = process.env.CODECAST_CLOUD;
     const prevLegacy = process.env.CAST_BROWSER_LEGACY;
     const prevSess = process.env.CLAUDE_CODE_SESSION_ID;
     const prevNoRelay = process.env.CAST_BROWSER_NO_PEER_RELAY;
     const prevHostExt = process.env.CAST_BROWSER_HOST_EXTENSION;
+    const prevTabEnv = process.env.CAST_BROWSER_TAB;
     process.env.CODECAST_CLOUD = "1";
     process.env.CAST_BROWSER_LEGACY = "1";
     process.env.CAST_BROWSER_HOST_EXTENSION = "0";
-    process.env.CLAUDE_CODE_SESSION_ID = "11111111-2222-3333-4444-555555555555";
     delete process.env.CAST_BROWSER_NO_PEER_RELAY;
+    delete process.env.CAST_BROWSER_TAB;
     try {
-      const seenSessions: string[] = [];
-      const runViaRealCli = async (argv: string[]) => {
+      const runViaRealCli = async (
+        sessionId: string,
+        argv: string[],
+        opts?: { simulateOpenOnDo?: boolean },
+      ): Promise<{ session: string; dest: string | undefined }> => {
+        process.env.CLAUDE_CODE_SESSION_ID = sessionId;
         const program = new Command().exitOverride();
         registerBrowserCommand(program, {
           detectCurrentSessionId: () => process.env.CLAUDE_CODE_SESSION_ID ?? null,
         } as any);
         const br = program.commands.find((c) => c.name() === "browser")!;
-        // Replace `open` and `click` actions with lightweight probes that record
-        // `engineSession()` AFTER the real `cli.ts` preAction hook has run.
-        for (const name of ["open", "click"]) {
+        // Match the engine path (`cliEngine.ts:1726`) which registers --tab/--session on `browser`.
+        br.option("--tab <name>").option("--session <name>");
+        let captured: { session: string; dest: string | undefined } | null = null;
+        for (const name of ["open", "click", "stop", "do"]) {
           const cmds = br.commands as Command[];
           const existing = cmds.find((c) => c.name() === name);
           if (existing) cmds.splice(cmds.indexOf(existing), 1);
           br.command(name).allowUnknownOption().allowExcessArguments().action(() => {
-            seenSessions.push(engineSession());
+            if (name === "do" && opts?.simulateOpenOnDo) recordActiveBrowserPageOpened();
+            const tab = (br.opts().tab ?? br.opts().session ?? process.env.CAST_BROWSER_TAB) as string | undefined;
+            const env = tab ? { ...process.env, CAST_BROWSER_TAB: tab } : process.env;
+            captured = { session: engineSession(undefined, env), dest: browserDestination() };
           });
         }
         await program.parseAsync(["node", "cast", "browser", ...argv]);
+        return captured!;
       };
 
-      await runViaRealCli(["--on", "host", "open", "https://example.com"]);
-      await runViaRealCli(["click", "#e5"]);
+      // 1. `--on host open` then bare `click`: BOTH use `__h_` slot AND browserDestination() === "host"
+      const s1 = "11111111-2222-3333-4444-555555555551";
+      const explicitOpen = await runViaRealCli(s1, ["--on", "host", "open", "https://example.com"]);
+      const explicitFollow = await runViaRealCli(s1, ["click", "#e5"]);
+      expect(explicitOpen.session).toContain("__h_");
+      expect(explicitOpen.dest).toBe("host");
+      expect(explicitFollow).toEqual(explicitOpen);
 
-      expect(seenSessions.length).toBe(2);
-      expect(seenSessions[0]).toContain("__h_");
-      expect(seenSessions[1]).toBe(seenSessions[0]);
+      // 2. Bare `open` (no laptop) then bare `click`: BOTH use plain slot (no `__h_`) AND browserDestination() === undefined
+      const s2 = "11111111-2222-3333-4444-555555555552";
+      const bareOpen = await runViaRealCli(s2, ["open", "https://example.com"]);
+      const bareFollow = await runViaRealCli(s2, ["click", "#e5"]);
+      expect(bareOpen.session).not.toContain("__h_");
+      expect(bareOpen.dest).toBeUndefined();
+      expect(bareFollow).toEqual(bareOpen);
+
+      // 3. Per-tab isolation (`--tab w` vs parent): worker `--tab w --on host open` and `--tab w stop`
+      //    never disturb parent's bare slot or destination!
+      const s3 = "11111111-2222-3333-4444-555555555553";
+      const parentOpen = await runViaRealCli(s3, ["open", "https://parent.test"]);
+      const workerOpen = await runViaRealCli(s3, ["--tab", "w", "--on", "host", "open", "https://worker.test"]);
+      const workerClick = await runViaRealCli(s3, ["--tab", "w", "click", "#e1"]);
+      const parentClick1 = await runViaRealCli(s3, ["click", "#e2"]);
+      await runViaRealCli(s3, ["--tab", "w", "stop"]);
+      const parentClick2 = await runViaRealCli(s3, ["click", "#e3"]);
+      expect(workerOpen.session).toContain("__h_w");
+      expect(workerOpen.dest).toBe("host");
+      expect(workerClick).toEqual(workerOpen);
+      expect(parentClick1).toEqual(parentOpen);
+      expect(parentClick2).toEqual(parentOpen);
+
+      // 4. `do -` (stdin): `--on host do -` opening a page pins `__h_` + "host"; bare `do -` opening a page pins plain + undefined;
+      //    `--on host do -` running a non-page step (no recordActiveBrowserPageOpened) does NOT pin!
+      const s4 = "11111111-2222-3333-4444-555555555554";
+      await runViaRealCli(s4, ["--on", "host", "do", "-"], { simulateOpenOnDo: false });
+      const afterNoPageDo = await runViaRealCli(s4, ["click", "#e1"]);
+      expect(afterNoPageDo.dest).toBeUndefined();
+      expect(afterNoPageDo.session).not.toContain("__h_");
+
+      const hostStdinOpen = await runViaRealCli(s4, ["--on", "host", "do", "-"], { simulateOpenOnDo: true });
+      const afterHostStdinOpen = await runViaRealCli(s4, ["click", "#e2"]);
+      expect(hostStdinOpen.dest).toBe("host");
+      expect(afterHostStdinOpen).toEqual(hostStdinOpen);
     } finally {
+      clearActiveBrowserRouteRecord();
       setBrowserDestination(undefined);
       delete process.env.CODECAST_CLOUD;
       await selectHostBrowser(() => {});
@@ -381,16 +430,56 @@ describe("resolveCloudBrowserRoute (cli.ts preAction routing)", () => {
       else process.env.CLAUDE_CODE_SESSION_ID = prevSess;
       if (prevNoRelay === undefined) delete process.env.CAST_BROWSER_NO_PEER_RELAY;
       else process.env.CAST_BROWSER_NO_PEER_RELAY = prevNoRelay;
+      if (prevTabEnv === undefined) delete process.env.CAST_BROWSER_TAB;
+      else process.env.CAST_BROWSER_TAB = prevTabEnv;
     }
   });
 
-  test("isPageOpeningVerb matches `open` and `do` containing an `open` step, and rejects non-page verbs", () => {
+  test("per-tab isolation in `resolveCloudBrowserRoute`: worker `--tab w` never hijacks or clears parent's laptop/host session", async () => {
+    const sticky = filePeerSessionStickyStore(path.join(os.tmpdir(), `cast-sticky-tabs-${process.pid}-${Date.now()}`));
+    const sessionKey = "sess-shared-agent";
+    const liveLinkVerdict = {
+      mode: "laptop" as const,
+      laptop: "MacBook-Pro",
+      bridge: { port: 48394, token: "t", extensionSeenAt: Date.now(), proven: true as const },
+      status: { extensionConnected: true, profiles: [] },
+    };
+    const deps = {
+      ...baseDeps(),
+      stickySession: sticky,
+      selectHostBrowser: async (_note?: (l: string) => void, on?: string) => (on === "host" ? null : liveLinkVerdict),
+    };
+
+    // Parent opens on laptop link
+    await resolveCloudBrowserRoute({ verb: "open", on: undefined, sessionKey }, deps);
+    // Worker opens `--tab w --on host open`
+    await resolveCloudBrowserRoute({ verb: "open", on: "host", sessionKey }, { ...deps, rawArgv: () => ["--tab", "w", "open", "https://local.test"] });
+    // Parent's bare `click` MUST still route to laptop link!
+    const parentClick = await resolveCloudBrowserRoute({ verb: "click", on: undefined, sessionKey }, { ...deps, rawArgv: () => ["click", "#e1"] });
+    expect(parentClick).toEqual({ action: "continue", choice: liveLinkVerdict, destination: undefined });
+    // Worker's bare `--tab w click` stays on host with destination "host"!
+    const workerClick = await resolveCloudBrowserRoute({ verb: "click", on: undefined, sessionKey }, { ...deps, rawArgv: () => ["--tab", "w", "click", "#e1"] });
+    expect(workerClick).toEqual({ action: "continue", choice: null, destination: "host" });
+    // Worker `--tab w stop` clears only `w`, leaving parent untouched!
+    await resolveCloudBrowserRoute({ verb: "stop", on: undefined, sessionKey }, { ...deps, rawArgv: () => ["--tab", "w", "stop"] });
+    expect(sticky.read(stickySlotKey(sessionKey, "w")!)).toBeNull();
+    expect(sticky.read(stickySlotKey(sessionKey)!)).toMatchObject({ mode: "link" });
+  });
+
+  test("isPageOpeningVerb and extractTabName cover `open`, `tab new`, `do` steps, and `--tab`/`--session`/env", () => {
     expect(isPageOpeningVerb("open")).toBe(true);
+    expect(isPageOpeningVerb("tab", ["tab", "new", "https://example.com"])).toBe(true);
+    expect(isPageOpeningVerb("tab", ["tab", "switch", "abcd1234"])).toBe(false);
     expect(isPageOpeningVerb("do", ["do", "open https://upwork.com", "snapshot -i"])).toBe(true);
+    expect(isPageOpeningVerb("do", ["do", "tab new https://upwork.com"])).toBe(true);
     expect(isPageOpeningVerb("do", ["--json", "do", "click #e1", "wait --text ok"])).toBe(false);
+    expect(isPageOpeningVerb("do", ["do", "-"])).toBe(false);
     expect(isPageOpeningVerb("sync")).toBe(false);
     expect(isPageOpeningVerb("status")).toBe(false);
     expect(isPageOpeningVerb("click")).toBe(false);
+    expect(extractTabName(["--tab", "worker-1", "open"], {})).toBe("worker-1");
+    expect(extractTabName(["--session=worker-2", "click"], {})).toBe("worker-2");
+    expect(extractTabName(["click"], { CAST_BROWSER_TAB: "worker-3" })).toBe("worker-3");
   });
 
   test("a relayed session stays on relay even if a direct link appears, and still permits diagnostic verbs like `extension`", async () => {

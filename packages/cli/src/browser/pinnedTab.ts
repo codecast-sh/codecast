@@ -11,6 +11,7 @@ import { bridgeEndpointIfConfigured } from "./bridge/real.js";
 import { grantTab, TabTakenBackError } from "./bridge/host.js";
 import { retryOnStall } from "./stall.js";
 import { setStage } from "./deadline.js";
+import { recordActiveBrowserPageOpened } from "../peer/browserRoute.js";
 import { CAST_TAB_GROUP } from "./bridge/protocol.js";
 import { isPidAlive } from "../workspace/chrome.js";
 import { OWNER_HARNESS_ENV } from "./owner.js";
@@ -278,6 +279,7 @@ export async function ensurePinnedTab(session = engineSession(), url?: string): 
   const r = await retryOnStall(create);
   if (!r?.targetId) throw new Error("the browser did not return the requested tab");
   writeBoundTarget(session, r.targetId, engineStateDir());
+  recordActiveBrowserPageOpened();
   return true;
 }
 
