@@ -120,6 +120,49 @@ describe("text that was cut ends with an ellipsis", () => {
 
 const s_paras = (s: Shape): Para[] => (s.k === "sp" && s.text ? s.text.paras : []);
 
+describe("ordinary text in other scripts is not charged for what only hostile text costs", () => {
+  const SAMPLES: Record<string, string> = {
+    english: "The quick brown fox jumps over the lazy dog, and the dog does not mind. ",
+    russian: "\u0421\u044a\u0435\u0448\u044c \u0435\u0449\u0451 \u044d\u0442\u0438\u0445 \u043c\u044f\u0433\u043a\u0438\u0445 \u0444\u0440\u0430\u043d\u0446\u0443\u0437\u0441\u043a\u0438\u0445 \u0431\u0443\u043b\u043e\u043a, \u0434\u0430 \u0432\u044b\u043f\u0435\u0439 \u0447\u0430\u044e. ",
+    greek: "\u039f\u03b9 \u03ac\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9 \u03b5\u03af\u03bd\u03b1\u03b9 \u03b5\u03bb\u03b5\u03cd\u03b8\u03b5\u03c1\u03bf\u03b9 \u03ba\u03b1\u03b9 \u03af\u03c3\u03bf\u03b9 \u03c3\u03c4\u03b7\u03bd \u03b1\u03be\u03b9\u03bf\u03c0\u03c1\u03ad\u03c0\u03b5\u03b9\u03b1. ",
+    arabic: "\u064a\u0648\u0644\u062f \u062c\u0645\u064a\u0639 \u0627\u0644\u0646\u0627\u0633 \u0623\u062d\u0631\u0627\u0631\u0627 \u0645\u062a\u0633\u0627\u0648\u064a\u0646 \u0641\u064a \u0627\u0644\u0643\u0631\u0627\u0645\u0629 \u0648\u0627\u0644\u062d\u0642\u0648\u0642. ",
+    chinese: "\u4eba\u4eba\u751f\u800c\u81ea\u7531\uff0c\u5728\u5c0a\u4e25\u548c\u6743\u5229\u4e0a\u4e00\u5f8b\u5e73\u7b49\u3002",
+  };
+  const text = (name: string, n: number) => SAMPLES[name].repeat(Math.ceil(n / SAMPLES[name].length)).slice(0, n);
+  const only = (d: Awaited<ReturnType<typeof read>>) => d.slides[0].shapes[0] as Extract<Shape, { k: "sp" }>;
+
+  for (const name of ["russian", "greek", "arabic", "chinese"]) {
+    test(`${name} text of 5,000 characters in a shape is kept whole and the deck is not cut`, async () => {
+      const d = await read(sp({ box: [0, 0, 10, 10], paras: para(run(text(name, 5_000))) }));
+      expect(d.cut).toBe(false);
+      expect(only(d).text!.paras[0].runs.map((r) => r.t).join("")).toBe(text(name, 5_000));
+    });
+  }
+
+  test("a Russian paragraph weighs at most about twice an English one of the same length, and a Greek one and a Chinese one as well", async () => {
+    const w = async (name: string) => paraWeight(only(await read(sp({ box: [0, 0, 10, 10], paras: para(run(text(name, 5_000))) }))).text!.paras[0]);
+    const english = await w("english");
+    for (const name of ["russian", "greek", "chinese"]) expect(await w(name)).toBeLessThanOrEqual(english * 2);
+    expect(await w("arabic")).toBeLessThanOrEqual(english * 40);
+  });
+
+  test("a word of 100,000 letters, quotes alone, and a letter and a quote in turn are still cut near the start of a shape", async () => {
+    for (const hostile of ["\u0436".repeat(100_000), "\u201c".repeat(100_000), "a\u2019".repeat(50_000), "a\u0436".repeat(50_000), "\u0436".repeat(64) + "a", "\u0627".repeat(50_000)]) {
+      const d = await read(sp({ box: [0, 0, 10, 10], paras: para(run(hostile.length > 100 ? hostile : hostile.repeat(1_500))) }));
+      const kept = only(d).text!.paras[0].runs.map((r) => r.t).join("").length;
+      expect(d.cut).toBe(true);
+      expect(kept).toBeLessThan(5_000);
+    }
+  });
+
+  test("a row of runs each just under the length of a word is one word: it is cut as one run of them is", async () => {
+    const piece = "\u0436".repeat(60);
+    const d = await read(sp({ box: [0, 0, 10, 10], paras: para(Array.from({ length: 1_000 }, (_, i) => run(piece, i % 2 ? 'b="1"' : "")).join("")) }));
+    expect(d.cut).toBe(true);
+    expect(only(d).text!.paras[0].runs.map((r) => r.t).join("").length).toBeLessThan(5_000);
+  });
+});
+
 describe("a tab costs a line", () => {
   const tabs = (n: number) => sp({ box: [0, 0, 10, 10], paras: para(run("a\t".repeat(n))) });
   const paraOf = (d: Awaited<ReturnType<typeof read>>) => (d.slides[0].shapes[0] as Extract<Shape, { k: "sp" }>).text!.paras[0];

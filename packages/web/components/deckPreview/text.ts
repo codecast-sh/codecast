@@ -9,7 +9,7 @@ import { eachChild, intAttr, Walk } from "../filePreview/walk";
 import type { Rel } from "../filePreview/parts";
 import { PREVIEW_MAX_HREF } from "../filePreview/limits";
 import type { Scanner } from "../filePreview/xml";
-import { fitTicks, ticksOf } from "../docPreview/layout";
+import { fitTicks, ticksOf, wordAfter } from "../docPreview/layout";
 import { cssColor, type ColorSpec, type Palette } from "./color";
 import { DECK_MAX_LEVEL, DECK_MAX_PARA_RUNS, DECK_MAX_RUN_CHARS, DECK_MAX_SHAPE_PARAS } from "./limits";
 import type { Bullet, Para, Run, TextBody } from "./model";
@@ -157,6 +157,8 @@ function readPara(sc: Scanner, env: TextEnv, chain: Style[], body: BodyProps, nu
   const runs: Run[] = [];
   /** The ticks of layout the text of the runs so far costs, which the units of the shape's text are spent by. */
   let ticks = 0;
+  /** The characters of the word the text so far ends in: the next text may join it (layout.ts `ticksOf`). */
+  let word = 0;
   const end: Lvl = {};
   // A color the deck does not name is the slide's text color, tx1 through its own color map: black only when the theme has none.
   const colorOf = (c: ColorSpec | undefined) => cssColor(c, pal, undefined) ?? cssColor({ base: "tx1", ops: [] }, pal, undefined) ?? "#000000";
@@ -183,14 +185,15 @@ function readPara(sc: Scanner, env: TextEnv, chain: Style[], body: BodyProps, nu
       spend.cut = true;
       return;
     }
-    const cost = ticksOf(text);
+    const cost = ticksOf(text, word);
     if (cost > room) {
       spend.cut = true;
-      text = text.slice(0, fitTicks(text, text.length, room));
+      text = text.slice(0, fitTicks(text, text.length, room, word));
       if (!text && !extra) return;
     }
     // What was cut leaves nothing for more, so the whole cost is spent.
     ticks += cost;
+    word = wordAfter(text, word);
     spend.run();
     defaults();
     const e = effOf();
