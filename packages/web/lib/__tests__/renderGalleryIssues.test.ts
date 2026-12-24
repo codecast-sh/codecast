@@ -5,7 +5,7 @@ import { describe, expect, test } from "bun:test";
 import { parseIssueLink } from "@codecast/shared/contracts/issueLinks";
 import { TRACKER_MARKS } from "@codecast/shared/render/trackerMarks";
 import { renderGalleryMessages } from "../renderGallery";
-import { GALLERY_ISSUE_ADDRESSES, GALLERY_UNKNOWN_ISSUE_ADDRESS } from "../renderGalleryIssues";
+import { GALLERY_ISSUE_ADDRESSES, GALLERY_NAMED_CODE_LINK, GALLERY_NAMED_LONG_LINK, GALLERY_UNKNOWN_ISSUE_ADDRESS } from "../renderGalleryIssues";
 
 const text = renderGalleryMessages(1_790_000_000_000).map((m: any) => String(m.content ?? "")).join("\n\n\u0000\n\n");
 const paragraphs = text.split(/\n{2,}/);
@@ -30,6 +30,17 @@ describe("the render gallery's issue links", () => {
     expect(GALLERY_ISSUE_ADDRESSES.some((u) => /issue\/[A-Z]+-\d+\/\w/.test(u))).toBe(true);
     expect(GALLERY_ISSUE_ADDRESSES.some((u) => u.includes("selectedIssue="))).toBe(true);
     expect(parseIssueLink(GALLERY_ISSUE_ADDRESSES.find((u) => u.includes("#issuecomment-"))!)?.url).toContain("#issuecomment-");
+  });
+
+  test("a named link with code inside, and a long one, are there to be drawn and wrapped", () => {
+    expect(text).toContain(GALLERY_NAMED_CODE_LINK);
+    expect(GALLERY_NAMED_CODE_LINK).toMatch(/^\[[^\]]*`[^`]+`[^\]]*\]\(/);
+    expect(text).toContain(GALLERY_NAMED_LONG_LINK);
+    // Long enough to wrap in a 360 px column at any text size we draw.
+    expect(GALLERY_NAMED_LONG_LINK.match(/^\[([^\]]*)\]/)![1].length).toBeGreaterThan(100);
+    for (const link of [GALLERY_NAMED_CODE_LINK, GALLERY_NAMED_LONG_LINK]) {
+      expect(parseIssueLink(link.match(/\]\(([^)]*)\)$/)![1]), link).not.toBeNull();
+    }
   });
 
   test("a named link and an unknown host are there too, and the unknown one is no issue", () => {

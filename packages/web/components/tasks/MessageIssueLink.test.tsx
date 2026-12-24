@@ -26,7 +26,7 @@ const md = (text: string) =>
 
 const ISSUE = "https://github.com/codecast-sh/codecast/issues/668";
 const links = (html: string) => [...html.matchAll(/<a [^>]*data-issue-link="(\w+)"[^>]*>([\s\S]*?)<\/a>/g)].map((m) => ({ provider: m[1], inner: m[0] }));
-const shown = (inner: string) => inner.replace(/<svg[\s\S]*?<\/svg>/g, "").replace(/<[^>]+>/g, "");
+const shown = (inner: string) => inner.replace(/<svg[\s\S]*?<\/svg>/g, "").replace(/<span class="sr-only">[\s\S]*?<\/span>/g, "").replace(/<[^>]+>/g, "");
 
 describe("an issue address in a message", () => {
   test("alone on a line, it is the tracker's link, with no preview card behind it", () => {
@@ -77,6 +77,48 @@ describe("an issue address in a message", () => {
     const [link] = links(md(ISSUE));
     expect(link.inner).toContain('aria-label="GitHub: codecast-sh/codecast#668"');
     expect(link.inner).toContain('aria-hidden="true"');
+  });
+
+  test("a named link keeps whatever its words hold: code, bold, an image", () => {
+    const [code] = links(md("see [`ENG-42`](https://linear.app/a/issue/ENG-42) now"));
+    expect(code.inner).toContain("<code");
+    expect(shown(code.inner)).toBe("ENG-42");
+    const [bold] = links(md(`[**the bug** report](${ISSUE})`));
+    expect(bold.inner).toContain("<strong>the bug</strong>");
+    expect(shown(bold.inner)).toBe("the bug report");
+    const [image] = links(md(`[![the screenshot](https://example.com/a.png)](${ISSUE})`));
+    expect(image.inner).toContain('<img src="https://example.com/a.png"');
+    for (const l of [code, bold, image]) {
+      expect(shown(l.inner)).not.toContain("object Object");
+      expect(l.inner).toContain("<svg");
+    }
+  });
+
+  test("a link whose words are the bare address, with or without its scheme, reads as the issue", () => {
+    for (const words of [ISSUE, ISSUE.replace("https://", "")]) {
+      const [link] = links(md(`[${words}](${ISSUE})`));
+      expect(shown(link.inner), words).toBe("codecast-sh/codecast#668");
+    }
+  });
+
+  test("a link with words of nodes names its tracker once in a hidden word, and not in an aria-label", () => {
+    const [link] = links(md(`[**the bug** report](${ISSUE})`));
+    expect(link.inner).not.toContain("aria-label");
+    expect(link.inner.match(/GitHub: /g)?.length).toBe(1);
+    expect(link.inner).toContain('<span class="sr-only">GitHub: </span>');
+  });
+
+  test("it is a reference in running text: it wraps with its sentence, however long its words", () => {
+    const long = "a very long name for the issue that goes on well past the end of a narrow column ".repeat(3).trim();
+    const [named] = links(md(`[${long}](${ISSUE})`));
+    const [bare] = links(md(ISSUE));
+    for (const l of [named, bare]) {
+      expect(l.inner).toContain("entity-ref entity-ref--flow");
+      expect(l.inner).toContain('class="entity-ref__label"');
+      expect(l.inner).toContain('class="entity-ref__icon');
+      expect(l.inner).not.toMatch(/whitespace-nowrap|truncate|inline-flex items-center gap-1 font-mono/);
+    }
+    expect(shown(named.inner)).toBe(long);
   });
 
   test("an address we do not recognise stays a plain link", () => {

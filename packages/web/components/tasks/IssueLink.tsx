@@ -1,4 +1,4 @@
-import type { CSSProperties } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import { tActive } from "@codecast/shared/i18n";
 import { TRACKER_LOOK } from "../../lib/appLook";
 import { issueSyncTitle } from "../../lib/integrations";
@@ -19,6 +19,12 @@ import { modernPill } from "../ui/modernLook";
 // surfaces are themselves clickable rows or cards. With no address (a Kaneo
 // task has none: its base address is a secret) it is the same mark and name,
 // and not a link.
+//
+// Two looks, one component. `chip` is the bordered mono chip of a task's
+// surfaces. `prose` is for a message: it is a reference in running text, so
+// it takes the look of the other references there (`.entity-ref--flow`),
+// wraps with its sentence at the size and weight of the words around it, and
+// goes quiet in minimal style as a pull request link does.
 
 export function IssueLink({
   provider,
@@ -29,10 +35,12 @@ export function IssueLink({
   icon = true,
   title,
   syncError = false,
+  variant = "chip",
 }: {
   provider: string;
-  /** What the link reads: `ENG-42`, `owner/repo#12`, or the words an author gave it. */
-  label: string;
+  /** What the link reads: `ENG-42`, `owner/repo#12`, or the words an author gave it
+   *  (text, or the nodes of a link written with code, bold or an image in it). */
+  label: ReactNode;
   url: string;
   size?: "xs" | "sm";
   className?: string;
@@ -43,11 +51,50 @@ export function IssueLink({
   title?: string;
   /** A task whose mirror failed to sync wears a red dot. */
   syncError?: boolean;
+  variant?: "chip" | "prose";
 }) {
   const look = TRACKER_LOOK[provider];
   const Icon = look?.icon ?? Plug;
   const sm = size === "sm";
   const tracker = trackerName(provider);
+  // A word label is announced whole by the link's own name. A label of nodes
+  // has no string to build one from, so the tracker is said once in a hidden
+  // word in front of it and the reader hears the nodes' own text after it.
+  const wordLabel = typeof label === "string" || typeof label === "number";
+  if (variant === "prose") {
+    const proseCls = "not-prose entity-ref entity-ref--flow px-[0.2em] rounded-[0.2em] text-[1em] font-medium bg-sol-text-dim/[0.08] text-sol-text hover:bg-sol-text-dim/[0.16] transition-colors align-baseline no-underline hover:underline decoration-current/40 underline-offset-2";
+    const proseBody = (
+      <>
+        <span className="entity-ref__icon relative flex-shrink-0 opacity-80 inline-flex items-center">
+          <Icon className="w-[1em] h-[1em]" style={look ? { color: look.accent } : undefined} />
+        </span>
+        {!wordLabel && <span className="sr-only">{tActive("{tracker}: ", { tracker })}</span>}
+        <span className="entity-ref__label">{label}</span>
+      </>
+    );
+    if (!url) {
+      return (
+        <span className={proseCls} title={title ?? tracker} data-issue-link={provider}>
+          {proseBody}
+        </span>
+      );
+    }
+    return (
+      <a
+        href={url}
+        target="_blank"
+        rel="noopener noreferrer"
+        onClick={(e) => e.stopPropagation()}
+        title={title ?? url}
+        aria-label={wordLabel ? tActive("{tracker}: {issue}", { tracker, issue: String(label) }) : undefined}
+        {...{ [COPY_REF_ATTR]: url }}
+        data-issue-link={provider}
+        className={`${proseCls} cursor-pointer`}
+      >
+        {proseBody}
+      </a>
+    );
+  }
   const body = (
     <>
       {icon && <Icon className={`${sm ? "w-3 h-3" : "w-2.5 h-2.5"} flex-shrink-0`} style={look ? { color: look.accent } : undefined} />}
@@ -73,7 +120,7 @@ export function IssueLink({
       rel="noopener noreferrer"
       onClick={(e) => e.stopPropagation()}
       title={title ?? url}
-      aria-label={tActive("{tracker}: {issue}", { tracker, issue: label })}
+      aria-label={wordLabel ? tActive("{tracker}: {issue}", { tracker, issue: String(label) }) : undefined}
       {...{ [COPY_REF_ATTR]: url }}
       data-issue-link={provider}
       className={`${cls} hover:text-sol-text hover:border-[var(--issue-accent)]`}

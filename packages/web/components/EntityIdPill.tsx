@@ -914,7 +914,7 @@ export function EntityAwareLink({ href, children, ...allProps }: any) {
   }
   // A tracker's issue (GitHub, Linear, Jira, Basecamp): its logo and its name.
   const issue = parseIssueLink(href);
-  if (issue) return <MessageIssueLink issue={issue} href={href} text={text} />;
+  if (issue) return <MessageIssueLink issue={issue} href={href}>{children}</MessageIssueLink>;
   // A dev server an agent printed: the one external link people want to LOOK
   // at rather than leave for, so it opens as a pane (lib/browserPaneLinks).
   const loopback = loopbackLinkUrl(href);
