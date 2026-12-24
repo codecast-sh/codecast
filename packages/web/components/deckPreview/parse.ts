@@ -92,6 +92,7 @@ export async function parseDeckPreview(bytes: Uint8Array, name: string): Promise
   const slideIds: string[] = [];
   /** Slides are missing: the read stopped before the last one. */
   let stopped = false;
+  let listed = false;
   // The presentation part itself: one too large to open says so (it is not "damaged"), and one that is not XML is not a deck.
   const presXml = await text(main);
   if (presXml === undefined) throw notPptx();
@@ -113,6 +114,7 @@ export async function parseDeckPreview(bytes: Uint8Array, name: string): Promise
             }
           }
         });
+        listed = true;
         return Walk.Done;
       } else if (n === "p:defaultTextStyle") {
         readListStyle(sc, defStyle);
@@ -123,8 +125,8 @@ export async function parseDeckPreview(bytes: Uint8Array, name: string): Promise
     if (e instanceof Damaged) throw notPptx();
     if (!(e instanceof Cut)) throw e;
     spend.cut = true;
-    // The list of slides was cut short: slides may be missing.
-    stopped = true;
+    // A read cut inside the list of slides may have lost some of them, and one cut after it has not.
+    if (!listed) stopped = true;
   }
 
   const layers: Shape[][] = [];

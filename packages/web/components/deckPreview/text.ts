@@ -183,13 +183,13 @@ function readPara(sc: Scanner, env: TextEnv, chain: Style[], body: BodyProps, nu
       spend.cut = true;
       return;
     }
-    let cost = ticksOf(text);
+    const cost = ticksOf(text);
     if (cost > room) {
       spend.cut = true;
       text = text.slice(0, fitTicks(text, text.length, room));
       if (!text && !extra) return;
-      cost = ticksOf(text);
     }
+    // What was cut leaves nothing for more, so the whole cost is spent.
     ticks += cost;
     spend.run();
     defaults();

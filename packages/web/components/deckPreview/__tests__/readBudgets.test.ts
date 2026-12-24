@@ -65,6 +65,20 @@ describe("the budgets of the whole deck", () => {
     expect(d.cut).toBe(true);
   });
 
+  test("a deck whose text is spent in its first slide keeps no later slide and says that slides are missing, and a deck cut inside a slide does not", async () => {
+    const each = DECK_MAX_RUN_CHARS + 90_000;
+    const shape = () => sp({ txBox: true, box: [0, 0, 1, 1], paras: para(run("x".repeat(DECK_MAX_RUN_CHARS)) + run("y".repeat(90_000), 'b="1"')) });
+    const heavy = Array.from({ length: Math.ceil(DECK_MAX_CHARS / each) + 2 }, shape).join("");
+    const late = sp({ txBox: true, box: [0, 0, 1, 1], paras: para(run("late")) });
+    const d = await parseDeckPreview(deckOf({ slides: [heavy, late, late] }), "a.pptx");
+    expect(d.slides).toHaveLength(1);
+    expect(d.cut).toBe(true);
+    expect(d.stopped).toBe(true);
+    const inside = await parseDeckPreview(deckOf({ slides: [heavy] }), "a.pptx");
+    expect(inside.cut).toBe(true);
+    expect(inside.stopped).toBeUndefined();
+  });
+
   test("the paragraphs of a deck are cut at their cap, and the runs", async () => {
     const shapes = 50;
     const empty = (n: number) => sp({ txBox: true, box: [0, 0, 1, 1], paras: "<a:p/>".repeat(n) });
