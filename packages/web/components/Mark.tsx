@@ -39,7 +39,8 @@ export function Mark({ id, labeled, quiet, tinted, action, hint, side = "top", c
     }
     return <>{children}</>;
   }
-  const box = <span data-mark={id} data-mark-labeled={labeled || undefined} data-mark-tinted={tinted || undefined} className={`inline-flex shrink-0 items-center justify-center${className && ` ${className}`}`}>{children}</span>;
+  const shrink = /\bshrink(?:-|\b)/.test(className) ? "" : " shrink-0";
+  const box = <span data-mark={id} data-mark-labeled={labeled || undefined} data-mark-tinted={tinted || undefined} className={`inline-flex${shrink} items-center justify-center${className && ` ${className}`}`}>{children}</span>;
   if (quiet) return box;
   return (
     <ShortcutTooltip side={side} action={action} hint={hint} label={<><span className="font-medium">{def.name}</span><span className="text-sol-text-muted"> · {def.meaning}</span></>}>
