@@ -36,8 +36,8 @@ async function world() {
   const asAda = t.withIdentity({ subject: `${ids.ada}|session` });
   const asBea = t.withIdentity({ subject: `${ids.bea}|session` });
   const asCy = t.withIdentity({ subject: `${ids.cy}|session` });
-  const ask = (body: string, over: Record<string, unknown> = {}) => t.mutation(api.reviewNotes.planReviewAsk, { api_token: TOKEN, session_id: "s1", title: "Rollout", text: body, path: PATH, project_path: FOLDER, ...over } as any);
-  const check = (body: string) => t.query(api.reviewNotes.planReviewCheck, { api_token: TOKEN, session_id: "s1", path: PATH, text: body });
+  const ask = (body: string, over: Record<string, unknown> = {}) => t.mutation(api.reviewNotes.planReviewAsk, { api_token: TOKEN, session_id: "s1", title: "Rollout", text: body, path: PATH, root: FOLDER, project_path: FOLDER, ...over } as any);
+  const check = (body: string, over: Record<string, unknown> = {}) => t.query(api.reviewNotes.planReviewCheck, { api_token: TOKEN, session_id: "s1", path: PATH, text: body, root: FOLDER, ...over } as any);
   const rows = (table: string) => t.run(async (ctx) => (await ctx.db.query(table as any).collect()) as any[]);
   const note = (planId: any, round: number, client_id: string, body: string, quote = "Do one.") => ({ client_id, round, quote, body, block_index: 1, created_at: NOW, planId });
   const writeNotes = (as: typeof asAda, planId: any, drafts: any[]) => as.mutation(api.dispatch.dispatch, { action: "savePlanNotes", args: [String(planId), drafts] });
@@ -45,6 +45,36 @@ async function world() {
   const sent = async () => (await rows("pending_messages")).map((m) => m.content as string);
   return { t, ids, asAda, asBea, asCy, ask, check, rows, note, writeNotes, answer, sent };
 }
+
+describe("the session's folder", () => {
+  const folders = (w: Awaited<ReturnType<typeof world>>) => w.t.query(api.reviewNotes.planReviewFolders, { api_token: TOKEN, session_id: "s1" });
+  const setRow = (w: Awaited<ReturnType<typeof world>>, patch: Record<string, unknown>) => w.t.run((ctx) => ctx.db.patch(w.ids.conv, patch as any));
+
+  test("the server names the folders its row recorded, and a root that is none of them is refused for the ask and the check", async () => {
+    const w = await world();
+    await setRow(w, { project_path: "/code/app/packages/web", worktree_path: "/work/app-t1" });
+    expect(await folders(w)).toEqual({ folders: [FOLDER, "/work/app-t1", "/code/app/packages/web"] });
+    expect(await w.ask(text("one"), { root: "/code/other" })).toMatchObject({ error: expect.stringContaining("is not this session's folder") });
+    expect(await w.check(text("one"), { root: "/code/other" })).toMatchObject({ error: expect.stringContaining("is not this session's folder") });
+    expect(await w.rows("plan_rounds")).toHaveLength(0);
+    expect(await w.ask(text("one"), { root: "/work/app-t1" })).toMatchObject({ state: "waiting" });
+    expect(await w.ask(text("one"), { root: "/code/app/packages/web" })).toMatchObject({ existing: true });
+  });
+
+  test("two names for one place are one place, as with /tmp and /private/tmp", async () => {
+    const w = await world();
+    await setRow(w, { project_path: "/tmp/app", git_root: "/tmp/app" });
+    expect(await w.ask(text("one"), { root: "/private/tmp/app" })).toMatchObject({ state: "waiting" });
+  });
+
+  test("a session with no folder on its row asks nothing", async () => {
+    const w = await world();
+    await setRow(w, { project_path: undefined, git_root: undefined });
+    expect(await folders(w)).toMatchObject({ error: expect.stringContaining("no folder on record") });
+    expect(await w.ask(text("one"))).toMatchObject({ error: expect.stringContaining("no folder on record") });
+    expect(await w.rows("plan_rounds")).toHaveLength(0);
+  });
+});
 
 describe("asking for a round", () => {
   test("records round 1 with its hash, makes the plan and posts one open card: no page, no readers", async () => {
@@ -106,7 +136,7 @@ describe("asking for a round", () => {
     const w = await world();
     const stolen = await w.t.run(async (ctx) => ctx.db.insert("api_tokens", { user_id: w.ids.bea, token_hash: await hashToken("bea-token"), name: "cli", created_at: NOW, last_used_at: NOW } as any));
     expect(stolen).toBeTruthy();
-    expect(await w.t.mutation(api.reviewNotes.planReviewAsk, { api_token: "bea-token", session_id: "s1", title: "Rollout", text: text("one"), path: PATH } as any)).toMatchObject({ error: expect.stringContaining("not your session") });
+    expect(await w.t.mutation(api.reviewNotes.planReviewAsk, { api_token: "bea-token", session_id: "s1", title: "Rollout", text: text("one"), path: PATH, root: FOLDER } as any)).toMatchObject({ error: expect.stringContaining("not your session") });
     expect(await w.rows("plan_rounds")).toHaveLength(0);
   });
 });

@@ -27,3 +27,28 @@ export function planFileRefusal(path: string, facts: PlanFileFacts): string | nu
   if (facts.text !== undefined && !facts.text.trim()) return `${path} is empty`;
   return null;
 }
+
+/** A folder as two places on one machine name it: macOS holds /tmp, /var and /etc under /private, and a trailing slash is no difference. */
+export function planPlaceKey(place: string): string {
+  const bare = place.length > 1 ? place.replace(/\/+$/, "") : place;
+  return bare.replace(/^\/private(?=\/(?:tmp|var|etc)(?:\/|$))/, "");
+}
+
+/** The folders a session recorded (its folder, its repository's root, its worktree), the only places a plan may be read from. */
+export function planFolders(conv: { project_path?: string | null; git_root?: string | null; worktree_path?: string | null }): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const p of [conv.git_root, conv.worktree_path, conv.project_path]) {
+    if (typeof p !== "string" || !p.startsWith("/") || p === "/" || seen.has(planPlaceKey(p))) continue;
+    seen.add(planPlaceKey(p));
+    out.push(p.length > 1 ? p.replace(/\/+$/, "") : p);
+  }
+  return out;
+}
+
+/** Why the folder the command read the file from is not this session's, or null. `folders` is what the session's row recorded. */
+export function planRootRefusal(folders: string[], root: string): string | null {
+  if (folders.length === 0) return "This session has no folder on record, so there is no folder to read a plan from. Start the session in the repository that holds the plan";
+  if (!root.startsWith("/") || root.includes("\0")) return "The folder the plan was read from is not an absolute path";
+  return folders.some((f) => planPlaceKey(f) === planPlaceKey(root)) ? null : `${root} is not this session's folder (${folders.join(", ")})`;
+}

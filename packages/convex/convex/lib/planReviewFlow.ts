@@ -13,7 +13,7 @@ import { writingSessionOfRef } from "../conversationSessionLookup";
 import { enqueuePendingMessage } from "../pendingMessages";
 import { decisionAnswerClientId, formatDecisionAnswer } from "@codecast/shared/contracts";
 import { sha256Hex } from "./hash";
-import { planPathRefusal } from "@codecast/shared/contracts/planReview";
+import { planFolders, planPathRefusal, planRootRefusal } from "@codecast/shared/contracts/planReview";
 import {
   APPROVE, CHANGES, PLAN_FILE_MAX_BYTES, PLAN_NOTES_PER_PLAN, PLAN_NOTES_PER_SAVE, PLAN_NOTE_MAX_CHARS, PLAN_NOTE_QUOTE_MAX_CHARS, PLAN_OPTIONS,
   lineOf, latestRound, mayReadRounds, planFileSource, recordRound, reviewRows, roundOf, standingOf, type PlanStanding,
@@ -37,12 +37,23 @@ async function planOfFile(ctx: Ctx, userId: Id<"users">, conversationId: Id<"con
 }
 
 /** `cast plan review <file> --check`: is exactly this text the approved one? "new" for a file never put up, or changed since. */
-export async function checkPlanReview(ctx: Ctx, auth: { userId: Id<"users"> }, a: { session_id: string; path: string; text: string }): Promise<PlanStanding | { error: string }> {
+export async function checkPlanReview(ctx: Ctx, auth: { userId: Id<"users"> }, a: { session_id: string; path: string; text: string; root: string }): Promise<PlanStanding | { error: string }> {
   const { conversation, error } = await writingSessionOfRef(ctx, a.session_id, auth.userId);
   if (!conversation) return { error: error ?? "Session not found" };
   if (String(conversation.user_id) !== String(auth.userId)) return { error: "Unauthorized: not your session" };
+  const wrong = planRootRefusal(planFolders(conversation), a.root);
+  if (wrong) return { error: wrong };
   const plan = await planOfFile(ctx, auth.userId, conversation._id, a.path);
   return plan ? standingOf(ctx, plan._id, await sha256Hex(a.text)) : { state: "new" };
+}
+
+/** The folders this session recorded: the command reads a plan only from inside one of them. */
+export async function planFoldersOf(ctx: Ctx, auth: { userId: Id<"users"> }, sessionId: string): Promise<{ folders: string[] } | { error: string }> {
+  const { conversation, error } = await writingSessionOfRef(ctx, sessionId, auth.userId);
+  if (!conversation) return { error: error ?? "Session not found" };
+  if (String(conversation.user_id) !== String(auth.userId)) return { error: "Unauthorized: not your session" };
+  const folders = planFolders(conversation);
+  return folders.length ? { folders } : { error: planRootRefusal([], "/") ?? "" };
 }
 
 /**
@@ -50,12 +61,15 @@ export async function checkPlanReview(ctx: Ctx, auth: { userId: Id<"users"> }, a
  * docs.create just before; this records the round and posts the card. The same text asked again changes nothing: a card
  * still open is the answer, an approved text says so, and text that was sent back needs an edit first.
  */
-export async function askPlanReview(ctx: Ctx, auth: { userId: Id<"users"> }, a: { api_token: string; session_id: string; title: string; text: string; path: string; project_path?: string }): Promise<any> {
+export async function askPlanReview(ctx: Ctx, auth: { userId: Id<"users"> }, a: { api_token: string; session_id: string; title: string; text: string; path: string; root: string; project_path?: string }): Promise<any> {
   const refused = planTextRefusal(a.text) ?? planPathRefusal(a.path);
   if (refused) return { error: refused };
   const { conversation, error } = await writingSessionOfRef(ctx, a.session_id, auth.userId);
   if (!conversation) return { error: error ?? "Session not found" };
   if (String(conversation.user_id) !== String(auth.userId)) return { error: "Unauthorized: not your session" };
+  // The folder is the session's, never the shell's: what its row recorded.
+  const wrong = planRootRefusal(planFolders(conversation), a.root);
+  if (wrong) return { error: wrong };
   // The plan's doc shows the current text and is found by the file, so the next round lands on the same plan. A file with
   // no heading gets its title as one, which is what names its plan.
   const saved: { id: Id<"docs"> } = await ctx.runMutation!(api.docs.create, {

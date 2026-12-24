@@ -6,7 +6,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { spawnSync } from "node:child_process";
 import { PLAN_FILE_MAX_BYTES } from "@codecast/shared/contracts/planReview";
-import { askedLines, checkLine, planFileTitle, readPlanFile, runPlanReview } from "./planReviewCommand";
+import { askedLines, checkLine, pickPlanRoot, planFileTitle, readPlanFile, runPlanReview } from "./planReviewCommand";
 
 let root: string;
 let folder: string;
@@ -75,33 +75,78 @@ describe("planFileTitle", () => {
   });
 });
 
+describe("the session's folder is the session's, not the shell's", () => {
+  test("a shell in another folder cannot send that folder's files", async () => {
+    fs.writeFileSync(path.join(outside, "plan.md"), "# Not this session's\n");
+    const h = (() => {
+      const posts: Array<Record<string, any>> = [];
+      return { posts, deps: { post: async (_r: string, body: Record<string, unknown>) => { posts.push(body); return body.folders ? { folders: [folder] } : {}; }, sessionId: "s", cwd: outside, say: () => {} } };
+    })();
+    expect(await runPlanReview(h.deps, "plan.md")).toBe(1);
+    expect(h.posts.filter((b) => !b.folders)).toEqual([]);
+  });
+
+  test("a session with no folder on its row refuses, and so does an error from the server", async () => {
+    expect(pickPlanRoot([], "docs/plans/rollout.md", folder)).toMatchObject({ error: expect.stringContaining("no folder on record") });
+    const said: string[] = [];
+    expect(await runPlanReview({ post: async () => ({ error: "Session not found" }), sessionId: "s", cwd: folder, say: (l) => said.push(l) }, "docs/plans/rollout.md")).toBe(1);
+  });
+
+  test("a session started in a sub folder reads the whole repository, and the plan is named from its root", () => {
+    const sub = path.join(folder, "docs");
+    const picked = pickPlanRoot([sub, folder], "plans/rollout.md", sub);
+    expect(picked).toEqual({ root: folder });
+    expect(readPlanFile(folder, "plans/rollout.md", sub)).toMatchObject({ path: "docs/plans/rollout.md" });
+  });
+
+  test("a worktree under the session's folder, and one elsewhere that the row names, are the session's", () => {
+    const under = path.join(folder, ".worktrees", "t1");
+    fs.mkdirSync(under, { recursive: true });
+    fs.writeFileSync(path.join(under, "plan.md"), "# Under\n");
+    expect(pickPlanRoot([folder], ".worktrees/t1/plan.md", folder)).toEqual({ root: folder });
+    fs.writeFileSync(path.join(outside, "plan.md"), "# Elsewhere\n");
+    expect(pickPlanRoot([folder], path.join(outside, "plan.md"), folder)).toMatchObject({ error: expect.stringContaining("outside the session's folder") });
+    expect(pickPlanRoot([folder, outside], path.join(outside, "plan.md"), folder)).toEqual({ root: outside });
+  });
+
+  test("two names for one place are one place, as with /tmp and /private/tmp", () => {
+    const alias = path.join(root, "alias");
+    fs.symlinkSync(folder, alias);
+    expect(pickPlanRoot([alias], "docs/plans/rollout.md", folder)).toEqual({ root: alias });
+    expect(readPlanFile(alias, "docs/plans/rollout.md", folder)).toMatchObject({ path: "docs/plans/rollout.md" });
+  });
+});
+
 describe("runPlanReview", () => {
-  const harness = (answer: Record<string, unknown>) => {
+  // The first post asks the server for the session's folders; every other post is the ask or the check.
+  const harness = (answer: Record<string, unknown>, folders: string[] = [folder], cwd = folder) => {
     const said: string[] = [];
     const posts: Array<{ route: string; body: Record<string, any> }> = [];
-    const deps = { post: async (route: string, body: Record<string, unknown>) => { posts.push({ route, body: body as any }); return answer; }, sessionId: "sess-1", folder, say: (l: string) => said.push(l) };
-    return { said, posts, deps };
+    const deps = { post: async (route: string, body: Record<string, unknown>) => { posts.push({ route, body: body as any }); return body.folders ? { folders } : answer; }, sessionId: "sess-1", cwd, say: (l: string) => said.push(l) };
+    return { said, posts, deps, asked: () => posts.filter((p) => !p.body.folders) };
   };
 
   test("an ask sends the text, its relative path and its title, and tells the agent to end its turn", async () => {
     const h = harness({ state: "waiting", plan: "pl-7", round: 1, short_id: "sd-9", title: "Rollout" });
     expect(await runPlanReview(h.deps, "docs/plans/rollout.md")).toBe(0);
-    expect(h.posts[0]).toMatchObject({ route: "/cli/plan/review", body: { session_id: "sess-1", path: "docs/plans/rollout.md", title: "Rollout", text: "# Rollout\n\nStep one.\n" } });
+    expect(h.posts[0].body).toMatchObject({ session_id: "sess-1", folders: true });
+    expect(h.asked()[0]).toMatchObject({ route: "/cli/plan/review", body: { session_id: "sess-1", path: "docs/plans/rollout.md", root: folder, title: "Rollout", text: "# Rollout\n\nStep one.\n" } });
     expect(h.said.join("\n")).toContain("End your turn now");
     expect(h.said[0]).toContain("Review requested");
   });
 
   test("a file that cannot go up sends nothing", async () => {
     const h = harness({});
+    fs.writeFileSync(path.join(outside, "x.md"), "# x\n");
     expect(await runPlanReview(h.deps, "../elsewhere/x.md")).toBe(1);
-    expect(h.posts).toHaveLength(0);
+    expect(h.asked()).toHaveLength(0);
   });
 
   test("--check exits 0 only for the approved text, and says why not otherwise", async () => {
     for (const [state, code] of [["approved", 0], ["new", 1], ["waiting", 1], ["changes", 1]] as const) {
       const h = harness({ state, round: 2 });
       expect(await runPlanReview(h.deps, "docs/plans/rollout.md", { check: true })).toBe(code);
-      expect(h.posts[0].body.check).toBe(true);
+      expect(h.asked()[0].body).toMatchObject({ check: true, root: folder });
       expect(h.said[0]).toContain(state === "approved" ? "approved: docs/plans/rollout.md" : "not approved");
     }
   });

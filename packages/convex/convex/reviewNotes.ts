@@ -27,7 +27,7 @@ import { canSendProductMessage, enqueuePendingMessage } from "./pendingMessages"
 import { buildReviewBatchPrompt, deliveredOutcome, type ReviewVerdict, type SendOutcome } from "@codecast/shared/comments";
 import { sessionWaiting } from "./lib/sendOutcome";
 import { codeAnchorValidator } from "./lib/codeAnchorValidator";
-import { answerPlanReview, askPlanReview, checkPlanReview, planReviewFor, planRoundText } from "./lib/planReviewFlow";
+import { answerPlanReview, askPlanReview, checkPlanReview, planFoldersOf, planReviewFor, planRoundText } from "./lib/planReviewFlow";
 import { verifyApiToken } from "./apiTokens";
 
 /** The notes one author wrote in one worktree, oldest first. */
@@ -417,7 +417,7 @@ export const get = query({
 // Request changes) and reads the cards and notes; the notes are written through dispatch (decisionThread.ts side effects).
 
 export const planReviewAsk = mutation({
-  args: { api_token: v.string(), session_id: v.string(), title: v.string(), text: v.string(), path: v.string(), project_path: v.optional(v.string()) },
+  args: { api_token: v.string(), session_id: v.string(), title: v.string(), text: v.string(), path: v.string(), root: v.string(), project_path: v.optional(v.string()) },
   handler: async (ctx, args): Promise<any> => {
     const auth = await verifyApiToken(ctx, args.api_token);
     return auth ? askPlanReview(ctx, auth, args) : { error: "Unauthorized" };
@@ -425,10 +425,19 @@ export const planReviewAsk = mutation({
 });
 
 export const planReviewCheck = query({
-  args: { api_token: v.string(), session_id: v.string(), path: v.string(), text: v.string() },
+  args: { api_token: v.string(), session_id: v.string(), path: v.string(), text: v.string(), root: v.string() },
   handler: async (ctx, args): Promise<any> => {
     const auth = await verifyApiToken(ctx, args.api_token);
     return auth ? checkPlanReview(ctx, auth, args) : { error: "Unauthorized" };
+  },
+});
+
+/** The folders the session recorded, so the command reads a plan only from one of them. */
+export const planReviewFolders = query({
+  args: { api_token: v.string(), session_id: v.string() },
+  handler: async (ctx, args): Promise<any> => {
+    const auth = await verifyApiToken(ctx, args.api_token);
+    return auth ? planFoldersOf(ctx, auth, args.session_id) : { error: "Unauthorized" };
   },
 });
 

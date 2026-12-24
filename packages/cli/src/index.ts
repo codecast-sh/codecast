@@ -20389,10 +20389,8 @@ plan
   .option("--check", "Exit 0 only when the file is exactly the text a person approved")
   .option("--json", "Print the server's answer as JSON")
   .action(async (file: string, options: { check?: boolean; json?: boolean }) => {
-    let folder = getRealCwd();
-    try { folder = execSync("git rev-parse --show-toplevel", { cwd: folder, encoding: "utf-8", stdio: ["pipe", "pipe", "ignore"] }).trim() || folder; } catch {}
     const { runPlanReview } = await import("./planReviewCommand.js");
-    process.exit(await runPlanReview({ post: cliPost, sessionId: detectCurrentSessionId(), folder, say: (line) => console.log(line) }, file, options));
+    process.exit(await runPlanReview({ post: cliPost, sessionId: detectCurrentSessionId(), cwd: getRealCwd(), say: (line) => console.log(line) }, file, options));
   });
 
 plan
