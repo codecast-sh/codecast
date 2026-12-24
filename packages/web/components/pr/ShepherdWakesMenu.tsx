@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { Check, ChevronDown } from "lucide-react";
 import { useT } from "../../hooks/useI18n";
 
@@ -22,7 +22,7 @@ const CHOICES: { value: Choice; item: string; pill: string }[] = [
  * anything that hangs out of the band's bottom.
  *
  * Focus is the whole of its keyboard and outside-click handling. Opening puts
- * focus on the checked item, so arrows, Home and End move among the items and
+ * focus on the checked item (it mounts with autoFocus), so arrows, Home and End move among the items and
  * a click anywhere else takes focus away and closes it (Safari never focuses a
  * clicked button, so nothing would otherwise leave it). A press on the button
  * or the list does not move focus by itself, or that same leaving would close
@@ -45,10 +45,6 @@ export function ShepherdWakesMenu({
   const value: Choice = !awake ? "paused" : wakes === "everything" ? "everything" : "work";
   const checked = CHOICES.findIndex((c) => c.value === value);
   const label = t(CHOICES[checked].pill);
-
-  useEffect(() => {
-    if (open) items.current[checked]?.focus();
-  }, [open]);
 
   const close = () => {
     setOpen(false);
@@ -112,6 +108,7 @@ export function ShepherdWakesMenu({
               role="menuitemradio"
               aria-checked={c.value === value}
               tabIndex={-1}
+              autoFocus={c.value === value}
               onClick={() => choose(c.value)}
               className="flex w-full items-center gap-2 rounded px-2 py-1 text-left text-meta text-sol-text hover:bg-sol-bg-highlight focus-visible:bg-sol-bg-highlight focus-visible:outline-none"
             >
