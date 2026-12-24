@@ -97,7 +97,7 @@ export const githubAdapter: IssueProviderAdapter = {
     return { ok: true, payload };
   },
 
-  async pull({ token }, source, { since, resume, maxPages }, apply) {
+  async pull({ token }, source, { since, resume, maxPages, withoutComments }, apply) {
     const repo = source.external_id;
     const firstPage = Math.max(1, resume.page ?? 1);
     let nextPage: number | undefined;
@@ -108,7 +108,7 @@ export const githubAdapter: IssueProviderAdapter = {
         const issue = normalizeGithubIssue(row, repo);
         // The comment count is free in the list payload, so an issue nobody has
         // commented on costs no extra request.
-        const comments = (row?.comments ?? 0) > 0
+        const comments = !withoutComments && (row?.comments ?? 0) > 0
           ? (await githubIssuesApi.listIssueComments(token, repo, row.number))
             .map((c: any) => normalizeGithubComment(c, issue.id))
           : [];

@@ -291,13 +291,13 @@ export const kaneoAdapter: IssueProviderAdapter = {
     return { ok: true, payload };
   },
 
-  async pull(conn, source, { resume, maxPages }, apply) {
+  async pull(conn, source, { resume, maxPages, withoutComments }, apply) {
     const projectId = source.external_id;
     const now = Date.now();
     const round = source.comment_round ?? 0;
     const firstPage = Math.max(1, resume.page ?? 1);
     let emails: Map<string, string> | undefined;
-    let commentReads = COMMENT_READS_PER_PULL;
+    let commentReads = withoutComments ? 0 : COMMENT_READS_PER_PULL;
     let boardSize = 0;
     let next: number | undefined;
     // Every id the board listed, kept while the one run can list all of it.

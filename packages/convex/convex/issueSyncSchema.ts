@@ -87,7 +87,7 @@ export const issueSyncTables = {
     last_synced_at: v.optional(v.number()),
     /** Pulls completed, counted by markSourceSynced: the step a provider that reads part of the source each time rotates by. */
     comment_round: v.optional(v.number()),
-    /** The version of the field set (lib/trackerFields FIELDS_VERSION) the last complete pull from the start read: an older one is read again from the start. */
+    /** The version of the field set (lib/trackerFields FIELDS_VERSION) an import or the one read for old tasks has filled, or is filling: an older one is read once more. */
     fields_read: v.optional(v.number()),
     last_webhook_at: v.optional(v.number()),
     last_error: v.optional(v.string()),

@@ -135,7 +135,7 @@ export const linearAdapter: IssueProviderAdapter = {
     return { ok: true, payload };
   },
 
-  async pull({ token }, source, { since, resume, maxPages }, apply) {
+  async pull({ token }, source, { since, resume, maxPages, withoutComments }, apply) {
     let after: string | undefined = resume.after;
     let more = false;
     for (let page = 0; page < maxPages; page++) {
@@ -145,7 +145,7 @@ export const linearAdapter: IssueProviderAdapter = {
         teamId: source.kind === "linear_team" ? source.external_id : undefined,
         updatedAfter: since,
         after,
-        withComments: true,
+        withComments: !withoutComments,
       });
       for (const node of result.nodes) {
         const issue = normalizeLinearIssue(node);

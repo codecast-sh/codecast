@@ -876,11 +876,16 @@ same values, is not caught. The 15 minute reconcile corrects it. A comment-only
 stand-in and a deleted issue never write fields.
 
 **S14.5 Existing tasks.** Tasks synced before this get their fields without a manual
-backfill: a source stamps `fields_read` with `FIELDS_VERSION` when a pull from the
-start finishes, and `reconcileSources` pulls from the start once while the stamp is
-older (`reconcileSince`). Bump `FIELDS_VERSION` when an adapter learns a field. The
-pull is bounded by the usual hop limit, and a source past it is stamped anyway, so its
-remaining tasks fill in when they next change.
+backfill. After a source's normal reconcile, `reconcileSources` starts one read of the
+whole source for its fields alone when `fields_read` is older than `FIELDS_VERSION`
+(`readTrackerFields`, lib/trackerFields). The read never goes through `applyRemote`, so
+it starts no agent, writes no feed row, fires no trigger and changes nothing else of a
+task, and it asks for no comments. It stamps the version as it starts, so two never run
+at once. A run that fails tries its own pages again, later each time. After eight
+failures, or when the source is paused, it gives the stamp back and a later reconcile
+starts over. It is bounded by the usual hop limit, and tasks past that fill in when they
+next change. An import fills the fields on its way and stamps too. Bump
+`FIELDS_VERSION` when an adapter learns a field.
 
 **S14.6 Screens.** The task page (web, and the inline panel through the same component)
 and the phone's task screen draw the held fields as rows, one renderer per type, only

@@ -164,7 +164,7 @@ export interface IssueProviderAdapter {
   pull(
     conn: ProviderConn,
     source: AdapterSource,
-    opts: { since?: number; resume: PullResume; maxPages: number },
+    opts: { since?: number; resume: PullResume; maxPages: number; /** Hand over the issues alone, and make no request for a comment. */ withoutComments?: boolean },
     apply: (issue: NormalizedIssue, comments: NormalizedComment[]) => Promise<void>,
   ): Promise<{ next?: PullResume; seen?: string[] }>;
 

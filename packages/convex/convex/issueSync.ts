@@ -64,7 +64,9 @@ import { teamTaskStatuses } from "@codecast/shared/tasks";
 import { mintProjectShortId } from "./lib/projectShortId";
 import { fireTriggers, maybeDelegate, recordFeedEvent } from "./lib/issueSyncDelegation";
 import { upsertComment } from "./lib/issueComments";
-import { FIELDS_VERSION, reconcileSince, writeTrackerFields } from "./lib/trackerFields";
+import { FIELDS_VERSION, claimFieldsRead, missesFields, readFieldsPages, writeFieldsRead, writeTrackerFields } from "./lib/trackerFields";
+
+const normalizedFieldsValidator = v.record(v.string(), v.union(v.null(), trackerFieldValueValidator));
 
 /** A provider issue normalized to one shape before it touches a task (S2). */
 export const normalizedIssueValidator = v.object({
@@ -94,7 +96,7 @@ export const normalizedIssueValidator = v.object({
   actor: v.optional(v.string()),
   deleted: v.optional(v.boolean()),
   seen: v.optional(v.record(v.string(), v.string())),
-  fields: v.optional(v.record(v.string(), v.union(v.null(), trackerFieldValueValidator))),
+  fields: v.optional(normalizedFieldsValidator),
 });
 
 export const normalizedCommentValidator = v.object({
@@ -1057,7 +1059,7 @@ export const markSourceSynced = internalMutation({
     auth_failed: v.optional(v.boolean()),
     /** The round the pull read (`comment_round`): pulls that read the same one step it once. */
     round: v.optional(v.number()),
-    /** The pull listed the source from the start to its end, so every task has the fields of this version (S14). */
+    /** The pull was an import, so every task has the fields of this version (S14). */
     fields_read: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
@@ -1140,9 +1142,7 @@ export async function finishPull(ctx: any, sourceId: Id<"issue_sync_sources">, s
     return;
   }
   if (next) console.error(`issueSync: ${sourceId} still had pages after ${IMPORT_MAX_HOPS} runs; stamped synced without them`);
-  // A listing that began at the start has read every task's fields (S14). One that hit the cap of runs above did not
-  // reach the rest, and is stamped anyway: read again from the start every 15 minutes, it would never end, so those
-  // tasks get their fields at their next change.
+  // An import has read every task's fields on its way (S14), so the source needs no read of its own for them.
   await ctx.runMutation(internal.issueSync.markSourceSynced, { source_id: sourceId, round, fields_read: since === undefined ? FIELDS_VERSION : undefined });
 }
 
@@ -1184,9 +1184,10 @@ export const reconcileSources = internalAction({
     const sources: any[] = await ctx.runQuery(internal.issueSync.listActiveSources, {});
     for (const source of sources) {
       try {
-        const since = reconcileSince(source, RECONCILE_OVERLAP_MS);
+        const since = source.last_synced_at ? source.last_synced_at - RECONCILE_OVERLAP_MS : undefined;
         const { next } = await pullSource(ctx, source, since);
         await finishPull(ctx, source._id, since, next, 0, roundFor(source));
+        if (missesFields(source)) await ctx.runMutation(internal.issueSync.startFieldsRead, { source_id: source._id });
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         console.error(`issueSync.reconcileSources ${source._id}: ${message}`);
@@ -1199,6 +1200,23 @@ export const reconcileSources = internalAction({
     }
     return { sources: sources.length };
   },
+});
+
+/** The one read of a source for the tracker fields of tasks synced before them (S14.5, lib/trackerFields). */
+export const startFieldsRead = internalMutation({
+  args: { source_id: v.id("issue_sync_sources"), release: v.optional(v.boolean()) },
+  handler: async (ctx, args) => await claimFieldsRead(ctx, args.source_id, args.release),
+});
+
+export const applyFieldsRead = internalMutation({
+  args: { provider: issueProviderValidator, issues: v.array(v.object({ id: v.string(), remote_updated_at: v.number(), fields: normalizedFieldsValidator })) },
+  handler: async (ctx, args) => await writeFieldsRead(ctx, args.provider, args.issues),
+});
+
+export const readTrackerFields = internalAction({
+  args: { source_id: v.id("issue_sync_sources"), page: v.optional(v.number()), after: v.optional(v.string()), hop: v.optional(v.number()), attempt: v.optional(v.number()) },
+  handler: async (ctx, args): Promise<void> =>
+    await readFieldsPages(ctx, args, (source) => connectionFor(ctx, source.provider, source.team_id, source.user_id, source.external_id)),
 });
 
 /* ---------------- Sources: shared handlers behind web + CLI (S9, S10) ---------------- */

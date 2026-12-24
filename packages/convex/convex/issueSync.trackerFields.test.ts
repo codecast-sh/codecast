@@ -2,14 +2,15 @@
 // values, what a webhook that lacks a field means, a cleared field, an older event after a newer one, a second
 // identical read, who may read them, and what deleting the task takes with it. Payload shapes follow the
 // providers' own schemas (see lib/issueProviders/trackerFieldValues).
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { makeFakeDb } from "./testDb";
 import { normalizeGithubIssue, normalizeLinearIssue } from "./lib/issueMapping";
 import { normalizeKaneoTask } from "./lib/issueProviders/kaneoMapping";
 import { COLUMNS, task as kaneoTask } from "./lib/issueProviders/kaneo.testkit";
-import { FIELDS_VERSION, mergeTrackerFields, reconcileSince, writeTrackerFields } from "./lib/trackerFields";
+import { FIELDS_VERSION, mergeTrackerFields, missesFields, writeTrackerFields } from "./lib/trackerFields";
 import { webTrackerFields } from "./taskMining";
-import { finishPull, markSourceSynced } from "./issueSync";
+import { getFunctionName } from "convex/server";
+import { applyFieldsRead, applyRemote, finishPull, markSourceSynced, readTrackerFields, reconcileSources, startFieldsRead } from "./issueSync";
 import { adminDeleteTask } from "./tasks";
 import { fetchIssuesPage } from "./linearApi";
 import { ADA, LINEAR_ISSUE_CREATE, SOURCE, TASK, apply, engineCtx, sameIssue } from "./issueSync.testkit";
@@ -185,7 +186,7 @@ describe("who reads them", () => {
   });
 });
 
-describe("the first pull after the fields exist", () => {
+describe("the stamp that says a source's fields are read", () => {
   const source = (over: Record<string, any>) => ({ ...SOURCE, last_synced_at: 1_000_000, ...over });
   test("a pull that began at the start and ended stamps the version, a window does not", async () => {
     const w = engineCtx({ issue_sync_sources: [source({})] });
@@ -205,11 +206,12 @@ describe("the first pull after the fields exist", () => {
     await (markSourceSynced as any)._handler(w.ctx, { source_id: "src_1", fields_read: FIELDS_VERSION });
     expect(w.tables.issue_sync_sources[0].fields_read).toBe(FIELDS_VERSION + 3);
   });
-  test("a reconcile reads the window once the version is read, and from the start before", () => {
-    expect(reconcileSince({ last_synced_at: 1_000_000 }, 300_000)).toBeUndefined();
-    expect(reconcileSince({ last_synced_at: 1_000_000, fields_read: FIELDS_VERSION - 1 }, 300_000)).toBeUndefined();
-    expect(reconcileSince({ last_synced_at: 1_000_000, fields_read: FIELDS_VERSION }, 300_000)).toBe(700_000);
-    expect(reconcileSince({ fields_read: FIELDS_VERSION }, 300_000)).toBeUndefined();
+  test("only an active source synced before this version misses fields", () => {
+    expect(missesFields(source({}))).toBe(true);
+    expect(missesFields(source({ fields_read: FIELDS_VERSION - 1 }))).toBe(true);
+    expect(missesFields(source({ fields_read: FIELDS_VERSION }))).toBe(false);
+    expect(missesFields(source({ last_synced_at: undefined }))).toBe(false);
+    expect(missesFields(source({ status: "paused" }))).toBe(false);
   });
   test("every adapter describes its own fields and says whose clock it reads", () => {
     for (const id of ["linear", "github", "kaneo"] as const) {
@@ -248,7 +250,7 @@ describe("a pull's end", () => {
     await finishPull(ctx, "src_1" as any, since, next, hop, 3);
     return calls;
   };
-  test("one that began at the start stamps the version, a window does not", async () => {
+  test("an import stamps the version, a window does not", async () => {
     expect(await run(undefined, undefined, 0)).toEqual([{ source_id: "src_1", round: 3, fields_read: FIELDS_VERSION }]);
     expect(await run(1_000, undefined, 0)).toEqual([{ source_id: "src_1", round: 3, fields_read: undefined }]);
   });
@@ -256,6 +258,124 @@ describe("a pull's end", () => {
     const calls = await run(undefined, { page: 11 }, 0);
     expect(calls).toHaveLength(1);
     expect(calls[0].scheduled).toMatchObject({ since: undefined, page: 11, hop: 1 });
+  });
+});
+
+describe("the one read of a source for the fields of tasks synced before them", () => {
+  const NAMES: Record<string, any> = { startFieldsRead, applyFieldsRead, applyRemote, markSourceSynced };
+  const realFetch = globalThis.fetch;
+  const realError = console.error;
+  afterEach(() => { globalThis.fetch = realFetch; console.error = realError; });
+
+  const row = (n: number, over: Record<string, any> = {}) => ({ id: n, node_id: `I_${n}`, number: n, title: `Issue ${n}`, body: "", state: "closed", comments: 3, labels: [{ name: "agent" }], assignees: [], html_url: `https://github.com/acme/w/issues/${n}`, milestone: { title: "v2", html_url: "https://github.com/acme/w/milestone/1" }, updated_at: "2026-09-01T00:00:00Z", ...over });
+  const task = (n: number, over: Record<string, any> = {}) => ({ ...structuredClone(TASK), _id: `task_${n}`, short_id: `ct-${n}`, status: "done", external: { provider: "github", id: `I_${n}`, identifier: `acme/w#${n}`, url: "", number: n, repo: "acme/w", source_id: "src_1", remote_updated_at: Date.parse("2026-09-01T00:00:00Z"), synced_at: 1, ...over } });
+
+  /** The engine over a fake GitHub of `pages`; `run` plays what was scheduled until nothing is left or `max` runs went by. */
+  function github(pages: any[][], tasks: any[], over: Record<string, any> = {}) {
+    const asked: string[] = [];
+    let failures = 0;
+    globalThis.fetch = (async (url: unknown) => {
+      asked.push(String(url));
+      if (failures > 0) { failures--; return new Response("rate limited", { status: 403 }); }
+      return new Response(JSON.stringify(pages[Number(new URL(String(url)).searchParams.get("page") ?? "1") - 1] ?? []), { status: 200 });
+    }) as unknown as typeof fetch;
+    const w = engineCtx({ tasks, issue_sync_sources: [{ ...SOURCE, provider: "github", kind: "github_repo", external_id: "acme/w", auto_spawn: true, delegate_label: "agent", last_synced_at: Date.now(), ...over }], users: [ADA], task_history: [], task_comments: [], task_tracker_fields: [] });
+    const waits: number[] = [];
+    const called: string[] = [];
+    const db = w.ctx;
+    db.scheduler.runAfter = async (ms: number, fn: any, args: any) => { waits.push(ms); w.scheduled.push({ fn, args }); };
+    const ctx: any = {
+      scheduler: db.scheduler,
+      runQuery: async (ref: any) => {
+        const name = getFunctionName(ref);
+        if (name.includes("listActiveSources")) return structuredClone(w.tables.issue_sync_sources);
+        if (name.includes("getSource")) return structuredClone(w.tables.issue_sync_sources[0]);
+        return { installation_id: 7 };
+      },
+      runAction: async () => ({ token: "tok" }),
+      runMutation: async (ref: any, args: any) => {
+        const name = getFunctionName(ref).split(":")[1]!;
+        called.push(name);
+        return await NAMES[name]._handler(db, args);
+      },
+    };
+    const reads = () => w.scheduled.filter((s) => getFunctionName(s.fn).includes("readTrackerFields"));
+    const run = async (max = 100) => {
+      for (let i = 0; i < max && reads().length > 0; i++) {
+        const next = reads()[0]!;
+        w.scheduled.splice(w.scheduled.indexOf(next), 1);
+        await (readTrackerFields as any)._handler(ctx, next.args);
+      }
+    };
+    return { w, ctx, asked, waits, called, reads, run, fail: (n: number) => { failures = n; }, stamp: () => w.tables.issue_sync_sources[0].fields_read };
+  }
+
+  test("old closed issues with the delegate label get their fields, and no agent, feed row, trigger or comment request comes of it", async () => {
+    const g = github([[row(1), row(2), row(3)]], [task(1), task(2)]);
+    await (startFieldsRead as any)._handler(g.w.ctx, { source_id: "src_1" });
+    await g.run();
+    expect(g.w.tables.task_tracker_fields.map((r: any) => [r.task_id, r.fields[0].text])).toEqual([["task_1", "v2"], ["task_2", "v2"]]);
+    expect(g.w.tables.tasks).toHaveLength(2);
+    expect(g.called).toEqual(["applyFieldsRead"]);
+    expect(g.w.scheduled).toEqual([]);
+    expect(g.w.tables.task_history).toEqual([]);
+    expect(g.asked.filter((u) => u.includes("/comments"))).toEqual([]);
+  });
+
+  test("a reconcile keeps its window and starts the read once, however many reconciles pass while it runs", async () => {
+    const g = github([[]], [task(1)]);
+    for (let i = 0; i < 3; i++) await (reconcileSources as any)._handler(g.ctx, {});
+    expect(g.asked.every((u) => u.includes("since="))).toBe(true);
+    expect(g.reads()).toHaveLength(1);
+    expect(g.stamp()).toBe(FIELDS_VERSION);
+  });
+
+  test("two reconciles that both saw the old stamp start one read", async () => {
+    const g = github([[]], []);
+    for (let i = 0; i < 2; i++) await (startFieldsRead as any)._handler(g.w.ctx, { source_id: "src_1" });
+    expect(g.reads()).toHaveLength(1);
+  });
+
+  test("a failed run tries its own pages again, later, and the read still ends", async () => {
+    console.error = () => {};
+    const full = Array.from({ length: 100 }, () => row(9));
+    const g = github([...Array.from({ length: 10 }, () => full), [row(1)]], [task(1)]);
+    await (startFieldsRead as any)._handler(g.w.ctx, { source_id: "src_1" });
+    await g.run(1);
+    g.fail(1);
+    await g.run();
+    expect(g.asked.filter((u) => /[?&]page=1(&|$)/.test(u))).toHaveLength(1);
+    expect(g.asked.filter((u) => /[?&]page=11(&|$)/.test(u))).toHaveLength(2);
+    expect(g.waits).toEqual([0, 0, 15 * 60_000]);
+    expect(g.w.tables.task_tracker_fields).toHaveLength(1);
+    expect(g.stamp()).toBe(FIELDS_VERSION);
+  });
+
+  test("a read that keeps failing gives the stamp back after eight tries, so a later reconcile takes it again", async () => {
+    console.error = () => {};
+    const g = github([[row(1)]], [task(1)]);
+    await (startFieldsRead as any)._handler(g.w.ctx, { source_id: "src_1" });
+    g.fail(1000);
+    await g.run();
+    expect(g.asked).toHaveLength(8);
+    expect(g.reads()).toEqual([]);
+    expect(g.stamp()).toBeUndefined();
+  });
+
+  test("a source paused meanwhile is not read, and is read after it is resumed", async () => {
+    const g = github([[row(1)]], [task(1)]);
+    await (startFieldsRead as any)._handler(g.w.ctx, { source_id: "src_1" });
+    g.w.tables.issue_sync_sources[0].status = "paused";
+    await g.run();
+    expect(g.asked).toEqual([]);
+    expect(g.stamp()).toBeUndefined();
+  });
+
+  test("a page read before the task heard something newer writes nothing", async () => {
+    const g = github([[row(1)]], [task(1, { remote_updated_at: Date.parse("2026-09-02T00:00:00Z") })]);
+    await (startFieldsRead as any)._handler(g.w.ctx, { source_id: "src_1" });
+    await g.run();
+    expect(g.w.tables.task_tracker_fields).toEqual([]);
   });
 });
 
