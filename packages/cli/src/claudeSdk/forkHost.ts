@@ -26,6 +26,7 @@ import type { ClaudeProfileChoice } from "../claudeProfileLaunch.js";
 import { buildLaunchArgs, claudePermissionFlagsFor, getConfiguredAgentArgs, getDefaultParamFlags } from "../launchCommand.js";
 import { latestJsonlPermissionModeFromFile } from "../resumeCommand.js";
 import type { ClaudeSdkBackend } from "./backend.js";
+import { noteForkAccount, noteForkFallback } from "./forkNotice.js";
 import { chooseClaudeBackend, type ClaudeBackend } from "./select.js";
 
 export interface SdkStartArgs {
@@ -49,6 +50,21 @@ export interface SdkResumeDeps {
   pin: (conversationId: string) => Promise<{ cc_account: string | null; cc_account_auto?: boolean } | null | undefined>;
   sanitize: (args: string[]) => string[];
   start: (o: SdkStartArgs) => Promise<void>;
+}
+
+/**
+ * The pin a launch of a conversation runs on: the server's answer (accountSwitch.pinForResume), and
+ * when that cannot be had, the one on the conversation's row, as the tmux resume falls back. Never
+ * the default account while the row names another.
+ */
+export async function pinOrRow(
+  server: { pinForResume(c: string): Promise<{ cc_account: string | null; cc_account_auto?: boolean } | null>; getProjectInfo(c: string, o?: { strict?: boolean }): Promise<{ cc_account: string | null; cc_account_auto?: boolean } | null> } | null | undefined,
+  conversationId: string,
+): Promise<{ cc_account: string | null; cc_account_auto?: boolean } | null> {
+  const pin = await server?.pinForResume(conversationId).catch(() => null);
+  if (pin) return pin;
+  const row = await server?.getProjectInfo(conversationId, { strict: true }).catch(() => null);
+  return row ? { cc_account: row.cc_account ?? null, ...(row.cc_account_auto ? { cc_account_auto: true } : {}) } : null;
 }
 
 /**
@@ -130,6 +146,7 @@ const settled = new Set<string>();
 
 /** Record the fork a command asks for, as it arrives (the batch of commands calls it before any command runs). */
 export function noteForkCommand(command: { command?: string; args?: string }, now = Date.now()): void {
+  noteForkAccount(command, now);
   if ((command.command !== "fork_session" && command.command !== "resume_session") || !command.args) return;
   let args: Record<string, unknown>;
   try { args = JSON.parse(command.args); } catch { return; }
@@ -240,6 +257,7 @@ async function runFork(d: SdkForkDeps, o: ForkStartInput, parentSessionId: strin
   const refusal = await d.refusal(binary);
   if (refusal) {
     d.log(`[claude-sdk] fork ${short} starts in tmux: ${refusal}`);
+    noteForkFallback(o.conversationId, refusal);
     return "tmux";
   }
   const guard = <T>(run: () => Promise<T>) => (d.duringTransfer ? d.duringTransfer(run) : run());
@@ -259,6 +277,7 @@ async function runFork(d: SdkForkDeps, o: ForkStartInput, parentSessionId: strin
     if (pane) return "pane";
   } catch (err) {
     d.log(`[claude-sdk] host for fork ${short} did not start: ${err instanceof Error ? err.message : String(err)}`);
+    noteForkFallback(o.conversationId, err instanceof Error ? err.message : String(err));
     // A throw skips the closing checks of the guard: ask whether the resume may go on, now.
     const may = await guard(async () => true).catch(() => undefined);
     // A throw after the host came up (the binding step) leaves a host without its binding. The tmux
@@ -270,6 +289,7 @@ async function runFork(d: SdkForkDeps, o: ForkStartInput, parentSessionId: strin
     }
     return may === true ? "tmux" : "stopped";
   }
+  noteForkFallback(o.conversationId, undefined);
   d.log(`[claude-sdk] fork ${short} (${o.sessionId.slice(0, 8)}) runs on the SDK backend, as its parent does`);
   await send();
   return "started";

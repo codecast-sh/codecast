@@ -27,7 +27,7 @@ import { enqueueCloudSpawn } from "./cloudPlacement";
 import { SHARE_HIDDEN_CONVERSATION_FIELDS } from "./lib/shareHiddenFields";
 import { codexProfileCarry, codexProfileForkTarget } from "./codexProfileLaunch";
 import { refuseOpencodeProfileFork, stampOpencodeStoreProfile } from "./opencodeProfileLaunch";
-import { claudeProfileCarry, claudeProfileForkTarget, claudeProfileModelPatch, orList, profileReconfigure, requireClaudeProfileRestart } from "./sessionLaunch";
+import { claudeAccountFork, claudeProfileCarry, claudeProfileForkTarget, claudeProfileModelPatch, orList, profileReconfigure, requireClaudeProfileRestart } from "./sessionLaunch";
 import { isConversationSafetyBlocked, safetyBlockPatch } from "./conversationSafety";
 import { onFreshApiErrorPark } from "./lib/apiErrorPark";
 import { callerFirst, findConversationBySessionReference, resolveConversationRefRanked, findConversationByAnyRefWhere, findConversationByAnyRef, otherShortIdMatches, distinctShortRef, withDistinctShortIds } from "./conversationSessionLookup";
@@ -6323,6 +6323,7 @@ export const forkFromMessage = mutation({
       ownerDeviceId: original.owner_device_id ?? null,
     });
     const forkProjectPath = args.cloud_project_path ?? original.project_path;
+    const forkAccount = isPlainFork ? claudeAccountFork(original, userId, daemonAgentType, ownerTarget ?? undefined) : { fields: {}, command: {} };
     // Fast path applies when the fork's history is the parent's transcript
     // verbatim AND the same claude binary will resume it — the daemon copies
     // the parent's JSONL instead of waiting for the server copy + rebuild.
@@ -6362,6 +6363,7 @@ export const forkFromMessage = mutation({
       model_from_default: isAgentSwitch ? undefined : original.model_from_default,
       ...claudeProfileCarry(original, userId, daemonAgentType),
       ...codexProfileCarry(original, userId, daemonAgentType),
+      ...forkAccount.fields,
       started_at: now,
       updated_at: now,
       message_count: 0,
@@ -6404,6 +6406,8 @@ export const forkFromMessage = mutation({
       // predates this reads parent_session_id as the copy-the-transcript hint and
       // attributes it to a server, and must see the command it always saw.
       ...(isPlainFork && daemonAgentType === "claude" && !fastPathEligible ? { fork_of_session_id: original.session_id } : {}),
+      // Whether the source's pinned account came along (carried on the row) or could not (another machine).
+      ...forkAccount.command,
       // Native fork (registry forkCmd): the daemon launches the client's own
       // fork of the parent; it needs the parent's session id.
       ...(isNativeFork ? { parent_session_id: original.session_id } : {}),

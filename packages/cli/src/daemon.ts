@@ -6385,7 +6385,7 @@ const sdkResumeDeps = () => ({
   config: readConfig() ?? {},
   profile: (c: string) => conversationClaudeProfile(syncServiceRef, c),
   profileModel: claudeProfileModelArgs,
-  pin: async (c: string) => syncServiceRef?.pinForResume(c).catch(() => null),
+  pin: async (c: string) => (await import("./claudeSdk/forkHost.js")).pinOrRow(syncServiceRef, c),
   sanitize: sanitizeBinaryArgs,
   start: startClaudeSdkSession,
   backend: claudeSdkBackend!, refusal: sdkBackendRefusal, findSession: findSessionFile, log, binary: () => launchBinary("claude", { warn: log }), livePane: async (c: string, s: string) => !!(await resolveLiveTmuxTarget(c, s, "claude")).tmuxTarget,
@@ -25993,7 +25993,7 @@ async function autoResumeSession(sessionId: string, content: string, titleCache:
   resumeInFlight.set(sessionId, promise);
   resumeInFlightStarted.set(sessionId, Date.now());
   try {
-    return await promise;
+    return (await import("./claudeSdk/forkNotice.js")).afterForkResume(await promise, conversationId, { server: syncServiceRef, log, taken: () => resumeInFlight.get(sessionId) !== promise, ended: () => resumeTransferCancelledAt.set(sessionId, ++resumeTransferEpoch) });
   } finally {
     if (resumeInFlight.get(sessionId) === promise) {
       lastResumeAt.set(resumedAs(sessionId, conversationId), Date.now());
@@ -26094,7 +26094,7 @@ function serializeSessionStatus(sessionId: string, write: () => Promise<boolean>
 export const hibernationConcurrencyForTests = {
   sendAgentStatus, executeCommandBatch, serializeSessionStatus, sessionStatusQueues, sessionStatusWrites,
   pendingHibernationStamps, hibernationStampWrites, hibernationStampCleared,
-  pendingOpenTaskReports, resumeInFlight, resumeInFlightStarted, autoResumeSession, accountLifecycleGate,
+  pendingOpenTaskReports, resumeInFlight, resumeInFlightStarted, autoResumeSession, repairAndResumeSession, accountLifecycleGate,
   hibernationInFlight, hibernationEvidenceJobs, abandonedEvidenceJobs, subagentActivityByParent, tmuxTargetLocks,
   freshClaims: (pid: number, registryDir: string) => hookClaimsForPid(pid, { fresh: true, registryDir }),
   setResumeInner: (fn: typeof autoResumeSessionInner | null) => { resumeInnerForTests = fn; },
