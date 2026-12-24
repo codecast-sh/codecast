@@ -852,7 +852,7 @@ http(s) only, at most 16 fields. Sources of the shapes: GitHub's REST descriptio
 GraphQL schema (`Issue.cycle`, `estimate`, `project`, `projectMilestone`, `dueDate`; the
 `IssueWebhookPayload` carries the same, with the `cycleId`-style ids beside them),
 Kaneo's task row (`startDate`, `dueDate`; `GET /task/{id}`, the board, and the
-`task.due_date_changed` event, which has a start-date counterpart nowhere). A Linear
+`task.due_date_changed` event, and there is no start-date event, so that field fills on a reconcile or any other read). A Linear
 webhook that sends only an id, with no object, says nothing. One that sends
 `cycleId: null` with no `cycle` key clears.
 
