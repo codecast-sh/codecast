@@ -47,6 +47,7 @@ case "$1" in
     echo '{"currentPage":[{"name":"production","isPaused":false},{"name":"old","isPaused":true}]}' ;;
   update)
     echo "published for $OTA_APP_VERSION" >> "${calls}"
+    echo "skip fingerprint \${EAS_SKIP_AUTO_FINGERPRINT:-no}" >> "${calls}"
     # Fails the first UPDATE_FAILS calls, ending on what UPDATE_SAYS holds.
     node -p "'limit ' + require('net').getDefaultAutoSelectFamilyAttemptTimeout()" >> "${calls}"
     if [ "$(grep -c '^eas .* update ' "${calls}")" -le "\${UPDATE_FAILS:-0}" ]; then printf '%b\\n' "$UPDATE_SAYS" >&2; exit 1; fi ;;
@@ -108,6 +109,11 @@ describe('ota.sh on a network that fails', () => {
     expect(steps(r.log)).toEqual(['update']);
   }, SLOW_MS);
 });
+
+test('ota.sh records no native fingerprint, which the publishing token may not create', () => {
+  const log = ota({ VAULT_HAS: '1' }).log.filter((l) => l.startsWith('skip fingerprint '));
+  expect(log).toEqual(['skip fingerprint 1']);
+}, SLOW_MS);
 
 describe('ota.sh publishes for every supported app version', () => {
   const commit = (files: Record<string, unknown>) => {
