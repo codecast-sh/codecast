@@ -4,15 +4,12 @@ import type { ListFilterDef } from "../components/GenericListView";
 import type { KanbanLane } from "../components/tasks/KanbanView";
 import { TrackerIcon } from "../components/tasks/TrackerIcon";
 import { useT } from "./useI18n";
-import { useWorkspaceCollection } from "./useWorkspaceCollection";
+import { useTrackerSources } from "./useSyncIssueSyncSources";
 import {
   CODECAST_TRACKER, REMOVED_PROJECT, compareTrackers, mixesTrackers, parseTrackerFilter, trackerCounts, trackerOf, trackerScopeCounts, trackerScopeNoun, trackerScopes, unlistedPlaceLabel, usedTrackers,
-  type TrackerSource, type TrackerTask,
+  type TrackerTask,
 } from "../lib/taskTracker";
 import { TRACKER_ORDER, trackerName } from "../lib/trackerLook";
-
-/** What the page reads of a source. The server stamps a source on every webhook and sync, and none of that may redraw the list. */
-const sourceSig = (s: TrackerSource) => `${s.provider}|${s.kind ?? ""}|${s.external_id}|${s.name ?? ""}`;
 
 /**
  * Everything the Tasks page knows about trackers, in one place: which ones this
@@ -45,7 +42,7 @@ export function useTrackerFilter({ rows, counted, filtered, trackerFilter, scope
   setParam: (updates: Record<string, string>) => void;
 }) {
   const t = useT();
-  const allSources = useWorkspaceCollection<TrackerSource>("issueSyncSources", sourceSig);
+  const allSources = useTrackerSources();
   const sources = useMemo(() => (scoped ? [] : allSources), [scoped, allSources]);
   const trackers = useMemo(() => usedTrackers(rows, sources, TRACKER_ORDER), [rows, sources]);
   const picked = useMemo(() => parseTrackerFilter(trackerFilter), [trackerFilter]);
