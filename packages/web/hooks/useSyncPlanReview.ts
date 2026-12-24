@@ -4,7 +4,7 @@ import { useInboxStore, type SessionDecisionItem } from "../store/inboxStore";
 import { useConvexSync } from "./useConvexSync";
 import { useQueryNoThrow } from "./useQueryNoThrow";
 import { localOnlyNotes, planNoteWire, type PlanNoteRow } from "../lib/planReviewNotes";
-import { planReviewOf, type PlanReviewView } from "../lib/planReview";
+import { planReviewOf, planReviewSig, type PlanReviewView } from "../lib/planReview";
 
 const api = _api as any;
 
@@ -34,6 +34,8 @@ export function useSyncPlanReview(planId: string | undefined, docId: string | un
 
 /** The plan's newest review card as the store holds it: what the bar and the page read. */
 export function usePlanReview(planId: string | undefined): PlanReviewView | null {
-  const rows = useInboxStore((s) => s.sessionDecisions);
-  return useMemo(() => (planId ? planReviewOf(Object.values(rows) as any, planId) : null), [rows, planId]);
+  // A signature of this plan's own cards, never the whole collection: another decision's change wakes nothing here.
+  const sig = useInboxStore((s) => (planId ? planReviewSig(s.sessionDecisions as any, planId) : ""));
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  return useMemo(() => (planId && sig ? planReviewOf(Object.values(useInboxStore.getState().sessionDecisions) as any, planId) : null), [sig, planId]);
 }
