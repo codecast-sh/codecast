@@ -9370,27 +9370,11 @@ program
         const { ConvexHttpClient } = await import("convex/browser");
         const client = new ConvexHttpClient(convexUrl);
 
-        const conversations = await client.query("conversations:listPrivateConversations" as any, {
-          api_token: config.auth_token,
-        });
-
-        if (conversations.length === 0) {
-          console.log("\nNo private conversations found.");
-          console.log("Mark conversations as private using: cast private <session-id>");
-        } else {
-          console.log(`\nPrivate conversations (${conversations.length}):\n`);
-          for (const conv of conversations) {
-            const date = new Date(conv.updated_at).toLocaleDateString();
-            console.log(`  ${conv.session_id}`);
-            console.log(`    Title: ${conv.title}`);
-            console.log(`    Updated: ${date}`);
-            console.log(`    Messages: ${conv.message_count}`);
-            if (conv.project_path) {
-              console.log(`    Project: ${conv.project_path}`);
-            }
-            console.log();
-          }
-        }
+        const { listPrivateSessions } = await import("./privateList.js");
+        await listPrivateSessions(
+          (cursor) => client.query("conversations:listPrivateConversations" as any, { api_token: config.auth_token, cursor }),
+          (line) => console.log(line),
+        );
       } catch (err) {
         console.error("Failed to list private conversations:", (err as Error).message);
         process.exit(1);
