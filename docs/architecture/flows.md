@@ -541,7 +541,16 @@ other answer starts nothing and goes to the session the change came from. A run
 with no task or branch fails, and that session and the flow's `machine_owner`
 are told.
 
-A run that completes retires its subject once the change is live. The change
+A run that completes at an exit marked `keep_subject=true` (including `Live` on
+both `change` and `personal`, plus `Deployed, unverified`, `Landed`, `Left for
+you`, and `Handed to its role`) keeps the owning session alive and wakes it via
+`tellSubject` instead of retiring it. For `Live`, the end message tells the
+session its change is live and instructs it to monitor and validate the change
+in production (checking the live surface, logs, events, or arming a soak
+trigger) before pinning `done`; once the session pins `done` with no other work
+left, the server's `retireOnLive` pass retires it. A completed run whose exit
+(and passed stations) does not set `keep_subject` still retires its subject
+once the change is live. The change
 is on the default branch (`landedCommit`, fetched and decided with git), and
 every deploy target its files touch runs a deploy that holds it, read once
 from `/cli/deploys/targets` the way `cast flow await-deploy --once` reads it

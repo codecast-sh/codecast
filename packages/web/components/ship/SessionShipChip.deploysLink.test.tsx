@@ -29,12 +29,17 @@ describe("the session ship chip's link into Deploys", () => {
     expect(hrefs(html)).toEqual([]);
     expect(html).toStartWith("<span");
     expect(html).toContain("In review");
-    expect(html).not.toContain('data-deploying="true"');
   });
 
-  test("deploying states carry data-deploying for a live dot, while Live and review states stay still", () => {
-    expect(renderToStaticMarkup(<SessionShipChip ship={{ words: "Deploying · web", tone: "working", deploy: "dp-4" }} />)).toContain('data-deploying="true"');
-    expect(renderToStaticMarkup(<SessionShipChip ship={{ words: "Deploy queued · web", tone: "working" }} />)).toContain('data-deploying="true"');
-    expect(renderToStaticMarkup(<SessionShipChip ship={{ words: "Live · web", tone: "ok", deploy: "dp-4" }} />)).not.toContain('data-deploying="true"');
+  test("deploying and live chips use a solid dot with no animation classes", () => {
+    for (const ship of [
+      { words: "Deploying · web", tone: "working" as const, deploy: "dp-4" },
+      { words: "Deploy queued · web", tone: "working" as const },
+      { words: "Live · web", tone: "ok" as const, deploy: "dp-4" },
+    ]) {
+      const html = renderToStaticMarkup(<SessionShipChip ship={ship} />);
+      expect(html).not.toMatch(/animate-(ping|pulse|spin|bounce)/);
+      expect(html).not.toContain("data-deploying");
+    }
   });
 });
