@@ -5,7 +5,7 @@ import { LOGIN_PATH_FILENAME } from "./loginShellPath.js";
 import { parsePollMessage, pollDeclineText, pollMenuSteps, selectDialogOption } from "./pollMessage.js";
 import { ClaudeSdkBackend, SdkQuestionOpenError } from "./claudeSdk/backend.js";
 import { chooseClaudeBackend, sdkBackendRefusal } from "./claudeSdk/select.js";
-import { resumeClaudeInSdk, type SdkResumeDeps } from "./claudeSdk/forkHost.js";
+import type { SdkResumeDeps } from "./claudeSdk/forkHost.js";
 import { stepTimer } from "./stepTimer.js";
 import { BackendSwitchHoldError, backendSwitchHeld, cancelBackendSwitch, switchClaudeBackend } from "./claudeSdk/switchBackend.js";
 import type { SdkLaunchSpec } from "./claudeSdk/options.js";
@@ -6489,7 +6489,7 @@ async function switchConversationBackend(conversationId: string, sessionIdHint: 
     },
     startSdk: async () => {
       if (agent === "grok") return startGrokDirectSession({ conversationId, sessionId, cwd: cwd!, ...(permissionMode && { permissionMode }) });
-      await resumeClaudeInSdk(sdkResumeDeps(), { conversationId, sessionId, cwd: cwd!, binary, permissionMode, transcriptPath: transcript?.agentType === "claude" ? transcript.path : undefined });
+      await (await import("./claudeSdk/forkHost.js")).resumeClaudeInSdk(sdkResumeDeps(), { conversationId, sessionId, cwd: cwd!, binary, permissionMode, transcriptPath: transcript?.agentType === "claude" ? transcript.path : undefined });
     },
     startTmux: () => autoResumeSession(sessionId, "", readTitleCache(), cwd, conversationId, agent, { ...USER_RESUME, duringBackendSwitch: true, ...(permissionMode && { permissionMode }) }),
     // A message injected but never echoed goes back to pending, for the backend that runs the session now.
@@ -25904,7 +25904,10 @@ async function autoResumeSession(sessionId: string, content: string, titleCache:
     return false;
   }
   if (opts?.sdkFork && conversationId && claudeSdkBackend) {
-    const forkDeps = { ...sdkResumeDeps(), backend: claudeSdkBackend, allowed: () => resumeAllowed(sessionId, conversationId, opts), binary: () => launchBinary("claude", { warn: log }), refusal: sdkBackendRefusal, findSession: findSessionFile, resolveCwd: resolveResumeCwdOrRefuse, effort: async (c: string) => (await syncServiceRef?.getProjectInfo(c).catch(() => null))?.effort ?? undefined, log };
+    const forkDeps = {
+      ...sdkResumeDeps(), backend: claudeSdkBackend, refusal: sdkBackendRefusal, findSession: findSessionFile, resolveCwd: resolveResumeCwdOrRefuse, log,
+      allowed: () => resumeAllowed(sessionId, conversationId, opts), binary: () => launchBinary("claude", { warn: log }),
+      effort: async (c: string) => (await syncServiceRef?.getProjectInfo(c).catch(() => null))?.effort ?? undefined };
     await (await import("./claudeSdk/forkHost.js")).startForkInSdk(forkDeps, { conversationId, sessionId, cwdOverride, parentSessionId: opts.sdkFork.parentSessionId });
   }
   const sdkConversation = claudeSdkBackend?.conversationForSession(sessionId)

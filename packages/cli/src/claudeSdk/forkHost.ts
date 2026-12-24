@@ -80,9 +80,9 @@ export async function resumeClaudeInSdk(
 /**
  * Where a fork runs. The parent's own binding decides (live or saved, found
  * by its session id). A parent whose transcript is on this machine and has
- * no binding runs in tmux. A fork that does not name its parent (a fork from
- * an earlier message), or whose parent is on another machine, takes this
- * machine's default.
+ * no binding runs in tmux. A fork that names no parent (another agent's
+ * session, or a server older than this), or whose parent is on another
+ * machine, takes this machine's default.
  */
 export function forkBackend(a: {
   parentSessionId: string | undefined;
