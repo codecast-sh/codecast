@@ -4122,7 +4122,9 @@ export default defineSchema({
     group_id: v.optional(v.id("event_groups")),
     data: v.optional(externalEventDataValidator),
     dedupe_key: v.string(),
+    // When we heard of it. `made_at` is when it was made, kept only for news that came late (lib/lateNews).
     created_at: v.number(),
+    made_at: v.optional(v.number()),
   })
     .index("by_team_created", ["team_id", "created_at"])
     // listForTeam and the Changes scans read source_id = undefined here, so a
@@ -7009,7 +7011,7 @@ export default defineSchema({
     // default branch (a push webhook, lib/taskLanded): a fix merged by hand or
     // committed straight to main, which no run of the line recorded. `own_at` is when the task's own change last landed
     // (0 or absent: none is known to have), which a later commit that mentions the task leaves alone. `at` is when we
-    // heard of it; `landed_at` when it landed, kept only when that was earlier.
+    // heard of it; `landed_at` its place in the branch's order (or when its pull request merged), kept when that differs.
     landed: v.optional(v.object({ sha: v.string(), at: v.number(), url: v.string(), repository: v.string(), branch: v.string(), own_at: v.optional(v.number()), landed_at: v.optional(v.number()) })),
     // Provider twin: a Linear issue or a GitHub issue backing this task.
     // Server authored only. docs/architecture/issue-sync.md S1.1.
