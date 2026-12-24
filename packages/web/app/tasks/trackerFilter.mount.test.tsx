@@ -118,6 +118,17 @@ test("filtered to one tracker the rows drop the mark, and the filter says which"
   }
 }, 120_000);
 
+test("rows that happen to share a tracker keep their mark, because nothing else names it", async () => {
+  seed([hubTask()], [source("src_hub", "github", "github_repo", "acme/api"), source("src_lin", "linear", "linear_team", "ENG")]);
+  const page = await open("/tasks");
+  try {
+    await page.waitFor(() => page.text().includes(HUB));
+    expect(glyphOf(page.container, "acme/api#12")).toBe(true);
+  } finally {
+    await page.unmount();
+  }
+}, 120_000);
+
 test("several trackers can be picked, and one narrows to its repository", async () => {
   const other = row("hub2", "Second repo issue", { provider: "github", identifier: "acme/web#3", repo: "acme/web", source_id: "src_web" });
   seed([ownTask(), hubTask(), other, linTask()], [source("src_hub", "github", "github_repo", "acme/api"), source("src_web", "github", "github_repo", "acme/web")]);

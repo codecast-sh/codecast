@@ -84,12 +84,13 @@ export function useTrackerFilter({ rows, counted, filtered, trackerFilter, scope
     return out;
   }, [trackers, picked, single, counted, rows, sources, trackerFilter, scope, setParam, t]);
 
-  // Rows name their tracker only when the list mixes them and nothing already
-  // says which one it is. Unset (no tracker in this workspace) leaves rows as
-  // they were.
+  // True: the list mixes trackers, so every row names its own. False: the group
+  // header or the one picked tracker already says it. Unset leaves rows as they
+  // always were: rows that happen to share a tracker keep a synced row's mark,
+  // because nothing else on the screen names it.
   const rowIcons = useMemo(
-    () => (trackers.length === 0 ? undefined : !grouped && picked.length !== 1 && mixesTrackers(filtered)),
-    [trackers.length, grouped, picked.length, filtered],
+    () => (grouped || picked.length === 1 ? false : mixesTrackers(filtered) || undefined),
+    [grouped, picked.length, filtered],
   );
 
   // A board grouped by tracker: one lane per tracker holding a card, in the
