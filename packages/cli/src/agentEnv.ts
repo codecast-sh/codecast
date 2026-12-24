@@ -6,6 +6,8 @@ import * as path from "path";
 import { spawnSync } from "./proc.js";
 import { isRemoteDevice } from "./remote/device.js";
 import { RUN_CONVERSATION_ENV, SESSION_ID_KEYS } from "./sessionIdentity.js";
+import { noMemorySwitches } from "@codecast/shared/contracts/noMemoryLaunch";
+import type { AgentClientId } from "@codecast/shared/contracts";
 
 // Env a daemon-launched agent must NOT inherit from whatever started it.
 //
@@ -128,6 +130,12 @@ export const SESSION_NAMING_ENV_VARS: readonly string[] = [...SESSION_ID_KEYS, "
 export function dropSessionNames<T extends Record<string, string | undefined>>(env: T): T {
   for (const v of SESSION_NAMING_ENV_VARS) delete env[v];
   return env;
+}
+
+// The switches of a session started without memory (shared/contracts/noMemoryLaunch.ts) as ` K=V` words for a launch line
+// after `env`, or "" for a session with memory. Fixed tokens, shell-safe.
+export function noMemoryEnvPrefix(agent: AgentClientId, noMemory: boolean): string {
+  return noMemory ? Object.entries(noMemorySwitches(agent).env).map(([k, v]) => ` ${k}=${v}`).join("") : "";
 }
 
 // Markers currently persisted in the tmux server's global environment.
