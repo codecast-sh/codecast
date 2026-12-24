@@ -481,7 +481,7 @@ message becomes it.
   link with its name; a named link `[text](address)` keeps its text with the
   logo in front. It is never a preview card. Pull requests and commits keep
   their own pills. Copying the message still gives the address
-  (`data-copy-ref` on web, the markdown source on the phone).
+  (`data-copy-ref` on web), and on the phone a long press offers Copy link.
 
 ## S10. CLI
 
