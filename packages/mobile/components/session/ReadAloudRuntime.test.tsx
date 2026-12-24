@@ -11,6 +11,8 @@ const setFocus = (v: boolean) => {
   focus = v;
   focusListeners.forEach((l) => l());
 };
+// Like the real one, `isFocused` is read live, when it is called.
+const navigation = { isFocused: () => focus };
 const calls: string[] = [];
 let state = { messageId: null as string | null, phase: 'idle', voice: null, error: null as string | null };
 const stateListeners = new Set<() => void>();
@@ -34,6 +36,7 @@ mock.module('react-native', () => ({
 }));
 mock.module('@react-navigation/native', () => ({
   useIsFocused: () => React.useSyncExternalStore((l) => (focusListeners.add(l), () => focusListeners.delete(l)), () => focus),
+  useNavigation: () => navigation,
 }));
 mock.module('convex/react', () => ({ useConvex: () => ({ id: 'client' }) }));
 mock.module('@expo/vector-icons', () => ({ Feather: host('Feather') }));
