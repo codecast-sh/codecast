@@ -70,7 +70,7 @@ To record every huddle without pressing anything, a team admin can turn on **Rec
 
 On the call's page the video plays beside the transcript and stays in step with it. Click a line to jump to that moment; the line being said lights up as it plays, and **Back to the moment** returns to it after you scroll away. You can copy a link to the exact second. A screen share is kept at full resolution, so code on a shared screen stays legible, and you can switch the view to it.
 
-Whoever can open the call's room can watch its video. Whoever pressed record, or a team admin, can delete the recording. A call can also get a public link; the video joins it only if someone turns on **Include the video recording**.
+Whoever can open the call's room can watch its video. Whoever pressed record, or a team admin, can delete the recording; when the team's setting started it, that is the first person in the huddle or an admin. A call can also get a public link; the video joins it only if someone turns on **Include the video recording**.
 
 ## Guests
 
