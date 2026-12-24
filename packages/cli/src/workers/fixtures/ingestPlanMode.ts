@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {SyncService} from '../../syncService.js';
-import {planModeSynced,planModeVersions,loadPlanModeCache} from '../../planMode/state.js';
+import {planModeSynced,planModeVersions,loadPlanModeCache,savePlanModeCache} from '../../planMode/state.js';
+import {backfillPlanVersions} from '../../planMode/versions.js';
 const backend=path.resolve(import.meta.dir,'../../../../convex/convex');
 const {convexTest}=await import(Bun.resolveSync('convex-test',backend));
 const {api}=await import(path.join(backend,'_generated/api.js'));
@@ -19,7 +20,7 @@ export async function planReplay({d,home,getPosition,setPosition,claudeLine}:any
     return u;
   });
   const creates:any[]=[],sent:any[]=[];
-  const planService:any={apiToken:'plan-token',throttle:async()=>{},guarded:async(run:()=>Promise<unknown>)=>run(),mutate:async(name:string,args:any)=>{
+  const planService:any={apiToken:'plan-token',client:{query:async(name:string,args:any)=>{assert.equal(name,'docs:get');return t.query(api.docs.get,args);}},throttle:async()=>{},guarded:async(run:()=>Promise<unknown>)=>run(),mutate:async(name:string,args:any)=>{
     assert.equal(name,'docs:create');creates.push(args);
     return t.mutation(api.docs.create,args);
   }};
@@ -35,11 +36,15 @@ export async function planReplay({d,home,getPosition,setPosition,claudeLine}:any
     cache[id]=conversation??await t.run((ctx:any)=>ctx.db.insert('conversations',{user_id:user,agent_type:'claude_code',session_id:id,started_at:Date.now(),updated_at:Date.now(),message_count:0,status:'active'}));
     return path.join(home,id+'.jsonl');
   };
-  const exit=(id:string,n:number,input:object)=>JSON.stringify({type:'assistant',uuid:`${id}-a${n}`,message:{role:'assistant',content:[{type:'tool_use',id:`${id}-t${n}`,name:'ExitPlanMode',input}]}})+'\n';
+  // A tool call's id belongs to the call, not the session: a copy of the transcript keeps it.
+  const exit=(tag:string,n:number,input:object)=>JSON.stringify({type:'assistant',uuid:`${tag}-a${n}`,message:{role:'assistant',content:[{type:'tool_use',id:`toolu_${tag}_${n}`,name:'ExitPlanMode',input}]}})+'\n';
   const plan=(title:string)=>`# ${title}\n\nGoal: ${title}.\n\n- step one\n- step two\n`;
   const rows=(table:string)=>t.run((ctx:any)=>ctx.db.query(table).collect());
-  const docOf=async(session:string)=>(await rows('docs')).find((x:any)=>x.source_file===`plan-mode/${cache[session]}.md`);
+  const docOf=async(session:string)=>(await rows('docs')).find((x:any)=>x.source_file===`exitplan/${cache[session]}/`);
   const review:any={};
+  // Row counts of every table and the scheduled functions: what a save may add is named, anything else (a notification, a scheduled push) would show.
+  const counts=async()=>{const out:any={};await t.run(async(ctx:any)=>{for(const n of Object.keys(schema.tables))out[n]=(await ctx.db.query(n).collect()).length;out._scheduled=(await ctx.db.system.query('_scheduled_functions').collect()).filter((x:any)=>x.name.split(':')[0]!=='syncOutbox').length;});return out;};
+  const sameCounts=(base:any,now:any,allowed:string[])=>assert.deepEqual(Object.keys(base).filter(n=>!allowed.includes(n)&&now[n]!==base[n]).map(n=>`${n} ${base[n]} -> ${now[n]}`),[]);
 
   // 1. a first version makes one doc and one plan, and tells no one
   const a=await mk('plan-a');
@@ -47,9 +52,10 @@ export async function planReplay({d,home,getPosition,setPosition,claudeLine}:any
   await run(a,'plan-a');
   assert.equal((await rows('docs')).length,1);assert.equal((await rows('plans')).length,1);
   const planId=(await rows('plans'))[0]._id,shortId=(await rows('plans'))[0].short_id;
-  assert.equal(creates.length,1);assert.equal(creates[0].source_file,`plan-mode/${cache['plan-a']}.md`);
+  assert.equal(creates.length,1);assert.equal(creates[0].source_file,`exitplan/${cache['plan-a']}/`);assert.ok(creates[0].source_file.endsWith('/'));
   assert.equal(planModeSynced.has('plan-a'),true);
   review.first=true;
+  const baseline=await counts();
 
   // 2. later versions replace the doc's text through the same plan
   for(const [n,title] of [[2,'Two'],[3,'One']] as const){
@@ -66,6 +72,10 @@ export async function planReplay({d,home,getPosition,setPosition,claudeLine}:any
   await run(a,'plan-a');
   assert.equal(creates.length,4);assert.equal((await docOf('plan-a')).content,plan('Five'));
   review.batch=true;
+  // _scheduled leaves out syncOutbox:drain, the sync log's own delivery job. Anything else a save scheduled would show.
+  // doc_snapshots: the doc's text; sync_actions and sync_heads: the log that moves an open client's copy of the doc and plan. Neither tells a person anything.
+  sameCounts(baseline,await counts(),['doc_snapshots','sync_actions','sync_heads']);
+  assert.equal(baseline._scheduled,(await counts())._scheduled);
 
   // 4. the transcript read again, in this process and after a restart, sends nothing
   setPosition(a,0);await run(a,'plan-a');
@@ -84,17 +94,17 @@ export async function planReplay({d,home,getPosition,setPosition,claudeLine}:any
 
   // 6. a remap: the same conversation under a new session id, history copied in
   const a2=await mk('plan-a2',cache['plan-a']);
-  fs.writeFileSync(a2,fs.readFileSync(a,'utf8').replaceAll('plan-a','plan-a2'));
+  fs.writeFileSync(a2,fs.readFileSync(a,'utf8'));
   await run(a2,'plan-a2');
   assert.equal(creates.length,5);assert.equal((await rows('docs')).length,1);
   review.remap=true;
 
   // 7. a fork: its copy of the history makes no plan and does not touch the parent's, its own version is its own plan
   const fork=await mk('plan-fork');
-  fs.writeFileSync(fork,fs.readFileSync(a,'utf8').replaceAll('plan-a','plan-fork'));
+  fs.writeFileSync(fork,fs.readFileSync(a,'utf8'));
   await run(fork,'plan-fork');
   assert.equal(creates.length,5);assert.equal((await rows('docs')).length,1);
-  fs.appendFileSync(fork,exit('plan-fork',9,{plan:plan('Fork own')}));
+  fs.appendFileSync(fork,exit('fork',9,{plan:plan('Fork own')}));
   await run(fork,'plan-fork');
   assert.equal((await rows('docs')).length,2);assert.equal((await rows('plans')).length,2);
   assert.equal((await docOf('plan-a')).content,plan('Five'));assert.equal((await docOf('plan-fork')).content,plan('Fork own'));
@@ -127,10 +137,64 @@ export async function planReplay({d,home,getPosition,setPosition,claudeLine}:any
   assert.equal(creates.length,before);
   review.older=true;
 
-  // the whole run made one plan per conversation that made one, and no notification
-  assert.equal((await rows('plans')).length,2);
-  assert.equal((await rows('notifications')).length,0);
+  // The sweep reads transcripts under HOME/.claude/projects; the ingest reads the same files.
+  const projects=path.join(home,'.claude','projects','-work-app');fs.mkdirSync(projects,{recursive:true});
+  const inProjects=async(id:string,conversation?:string)=>{await mk(id,conversation);return path.join(projects,id+'.jsonl');};
+  const sweep=()=>backfillPlanVersions({save:(p:any)=>sync.syncPlanFromPlanMode(p),log:()=>{},conversationIdOf:(id:string)=>cache[id],home,decodeProjectDirName:()=>'/work/app',extractCwd:()=>undefined});
+
+  // 10. a sweep that saved A then B, and an agent that then really goes back to A: A is sent
+  const sw=await inProjects('plan-sweep');
+  fs.writeFileSync(sw,exit('sw',1,{plan:plan('A')})+exit('sw',2,{plan:plan('B')}));
+  const docsBefore=(await rows('docs')).length,swCalls=creates.length;
+  await sweep();
+  assert.equal(creates.length,swCalls+1);assert.equal((await docOf('plan-sweep')).content,plan('B'));
+  await run(sw,'plan-sweep');assert.equal(creates.length,swCalls+1);
+  fs.appendFileSync(sw,exit('sw',3,{plan:plan('A')}));await run(sw,'plan-sweep');
+  assert.equal((await docOf('plan-sweep')).content,plan('A'));assert.equal((await rows('docs')).length,docsBefore+1);
+  review.sweepReturn=true;
+
+  // 11. a plan an older CLI saved, then a session id remap: the conversation gets no second plan
+  const lgOld=await inProjects('plan-lg-old');
+  fs.writeFileSync(lgOld,exit('lg',1,{plan:plan('Legacy')}));
+  planModeSynced.add('plan-lg-old');savePlanModeCache();loadPlanModeCache();
+  const lgNew=await mk('plan-lg-new',cache['plan-lg-old']);
+  fs.writeFileSync(lgNew,fs.readFileSync(lgOld,'utf8')+exit('lg',2,{plan:plan('Legacy two')}));
+  const plansBefore=(await rows('plans')).length,lgCalls=creates.length;
+  await run(lgNew,'plan-lg-new');
+  assert.equal(creates.length,lgCalls);assert.equal((await rows('plans')).length,plansBefore);
+  review.olderRemap=true;
+
+  // 12. a plan an older CLI saved, then a fork that copies its history: the copy is not the fork's plan, its own version is
+  const lp=await inProjects('plan-lp');
+  fs.writeFileSync(lp,exit('lp',1,{plan:plan('Parent')}));
+  planModeSynced.add('plan-lp');savePlanModeCache();loadPlanModeCache();
+  await sweep();
+  const lf=await mk('plan-lf');
+  fs.writeFileSync(lf,fs.readFileSync(lp,'utf8'));
+  const lfCalls=creates.length;await run(lf,'plan-lf');
+  assert.equal(creates.length,lfCalls);
+  fs.appendFileSync(lf,exit('lf',2,{plan:plan('Fork of an older plan')}));await run(lf,'plan-lf');
+  assert.equal(creates.length,lfCalls+1);assert.equal((await docOf('plan-lf')).content,plan('Fork of an older plan'));assert.equal(await docOf('plan-lp'),undefined);
+  review.olderFork=true;
+
+  // 13. a plan doc a person deleted or archived stays that way
+  const gone=await mk('plan-gone');fs.writeFileSync(gone,exit('gone',1,{plan:plan('G1')}));await run(gone,'plan-gone');
+  const archived=await mk('plan-archived');fs.writeFileSync(archived,exit('arch',1,{plan:plan('R1')}));await run(archived,'plan-archived');
+  const goneDoc=await docOf('plan-gone'),archivedDoc=await docOf('plan-archived');
+  await t.run((ctx:any)=>ctx.db.delete(goneDoc._id));
+  await t.run((ctx:any)=>ctx.db.patch(archivedDoc._id,{archived_at:Date.now()}));
+  const docsNow=(await rows('docs')).length,plansNow=(await rows('plans')).length;
+  fs.appendFileSync(gone,exit('gone',2,{plan:plan('G2')}));await run(gone,'plan-gone');
+  fs.appendFileSync(archived,exit('arch',2,{plan:plan('R2')}));await run(archived,'plan-archived');
+  assert.equal((await rows('docs')).length,docsNow);assert.equal((await rows('plans')).length,plansNow);
+  assert.equal((await rows('docs')).find((x:any)=>x._id===archivedDoc._id).content,plan('R1'));
+  assert.equal(planModeVersions.get(cache['plan-gone'])?.gone,true);assert.equal(planModeVersions.get(cache['plan-archived'])?.gone,true);
+  review.docGone=true;
+
+  // the whole run made one plan per conversation that made one, and told no one: no table but the plans' own grew, nothing was scheduled
+  const end=await counts();
   assert.equal((await rows('plans')).find((x:any)=>x._id===planId).short_id,shortId);
+  assert.equal(end._scheduled,baseline._scheduled);assert.equal(end.notifications,baseline.notifications);
   review.noNotification=true;
   return review;
 }

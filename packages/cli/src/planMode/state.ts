@@ -11,14 +11,18 @@ import { defaultConfigDir } from "../config/configDir.js";
 export interface PlanVersionState {
   /** The version the server holds now. */
   last?: string;
-  /** Every version this conversation met, newest last (bounded). A fork's copies of it are not its own. */
-  hashes: string[];
-  /** Blocks already handled, newest last (bounded): a transcript read again does not send them again. */
-  occ: string[];
+  /** The tool call ids of the ExitPlanMode blocks already handled, newest last (bounded). */
+  ids: string[];
   /** The plan's short id, kept from the save that made it (an update answers without one). */
   short?: string;
-  /** Set when the occurrences of earlier versions are not known (a backfill saved them). */
-  occUnknown?: boolean;
+  /** The doc the first save made: asked for before a later version, so a doc a person deleted or archived stays that way. */
+  docId?: string;
+  /** The doc is deleted or archived: nothing more is saved for this conversation. */
+  gone?: boolean;
+  /** An older CLI saved this conversation's plan and left no key to update it by: it stays as it is. */
+  older?: boolean;
+  /** For an older plan: its transcript's ids have been read, so a fork's copy of them is known. */
+  scanned?: boolean;
   /** A save that failed and will be tried again; the newest version only. */
   pending?: PendingPlan;
 }
@@ -40,6 +44,20 @@ export const planModePlanMap = new Map<string, string>();
 export const planModeTaskMap = new Map<string, Map<string, string>>();
 /** conversationId -> its plan's versions. */
 export const planModeVersions = new Map<string, PlanVersionState>();
+/** tool call id -> the conversation that handled it first. An id handled by another conversation is a copy of that one's history. */
+export const planIdOwner = new Map<string, string>();
+
+/** Set once the older plans have been put on their conversations (versions.ts); a restart does it again. */
+export const planAdoption = { done: false };
+
+const KEEP_IDS = 500;
+
+/** Record a handled id on a conversation, keeping its record bounded. */
+export function notePlanId(conversationId: string, st: PlanVersionState, id: string): void {
+  st.ids.push(id);
+  planIdOwner.set(id, conversationId);
+  if (st.ids.length > KEEP_IDS) for (const old of st.ids.splice(0, st.ids.length - KEEP_IDS)) if (planIdOwner.get(old) === conversationId) planIdOwner.delete(old);
+}
 
 const PLAN_MODE_CACHE_FILE = path.join(defaultConfigDir(), "plan-mode-cache.json");
 
@@ -49,6 +67,8 @@ export function loadPlanModeCache(): void {
   planModePlanMap.clear();
   planModeTaskMap.clear();
   planModeVersions.clear();
+  planIdOwner.clear();
+  planAdoption.done = false;
   try {
     if (!fs.existsSync(PLAN_MODE_CACHE_FILE)) return;
     const data = JSON.parse(fs.readFileSync(PLAN_MODE_CACHE_FILE, "utf-8"));
@@ -64,7 +84,9 @@ export function loadPlanModeCache(): void {
       }
     }
     if (data.versions) for (const [k, v] of Object.entries(data.versions as Record<string, PlanVersionState>)) {
-      if (v && Array.isArray(v.hashes) && Array.isArray(v.occ)) planModeVersions.set(k, v);
+      if (!v || !Array.isArray(v.ids)) continue;
+      planModeVersions.set(k, v);
+      for (const id of v.ids) planIdOwner.set(id, k);
     }
   } catch {}
 }
@@ -75,12 +97,15 @@ export function savePlanModeCache(): void {
     for (const [sessionId, map] of planModeTaskMap) {
       tasks[sessionId] = Object.fromEntries(map);
     }
-    fs.writeFileSync(PLAN_MODE_CACHE_FILE, JSON.stringify({
+    // Written beside and renamed over: a crash mid-write must not leave a cache that parses as nothing, which forgets every plan and task.
+    const tmp = `${PLAN_MODE_CACHE_FILE}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify({
       synced: [...planModeSynced],
       plans: Object.fromEntries(planModePlanMap),
       tasks,
       versions: Object.fromEntries(planModeVersions),
     }), { mode: 0o600 });
+    fs.renameSync(tmp, PLAN_MODE_CACHE_FILE);
   } catch {}
 }
 

@@ -13129,7 +13129,7 @@ async function processSessionFilePass(
     const planProject = planBlocks.length && planDir
       ? pickProjectPath({ decodedSlugPath: decodeProjectDirName(planDir), recordedCwd: metadata.cwd, home: process.env.HOME })
       : undefined;
-    await syncPlanVersions({ save: (p) => syncService.syncPlanFromPlanMode(p), log }, { sessionId, conversationId, blocks: planBlocks, projectPath: planProject });
+    await syncPlanVersions({ save: (p) => syncService.syncPlanFromPlanMode(p), log, conversationIdOf: (id) => conversationCache[id] }, { sessionId, conversationId, blocks: planBlocks, projectPath: planProject });
   }
 
   // Intercept plan mode tool calls (TaskCreate, TaskUpdate) and sync to Convex
@@ -31487,11 +31487,13 @@ async function main(): Promise<void> {
   }
 
   // Backfill plan_mode plans from JSONL files that the daemon missed (e.g., sessions completed before daemon started)
+  // The conversation cache is read once for the whole sweep, not once per transcript.
+  const sweepConversations = readConversationCache();
   backfillPlanVersions({
     save: (p) => syncService.syncPlanFromPlanMode(p),
     log,
+    conversationIdOf: (id) => sweepConversations[id],
     home: process.env.HOME || "",
-    conversationIdOf: (id) => readConversationCache()[id],
     decodeProjectDirName,
     extractCwd,
   }).catch(err => {

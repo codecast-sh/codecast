@@ -18,7 +18,7 @@ import { deviceId } from "./remote/device.js";
 import { hashPath } from "./hash.js";
 import { isManagedExcludedPath, POLICY_EXCLUDED_SESSION } from "./config/managedPolicy.js";
 import { currentTranscriptDeadline } from "./workers/ingestDeadline.js";
-import { AuthExpiredError, WriteBudgetBackoff, isAuthError, isWriteBudgetRefusal, gateOnTokenRejection, withNormalizedOutgoingRemotes, type TokenRejectionHooks } from "./syncRefusals.js";
+import { AuthExpiredError, PlanDocGoneError, WriteBudgetBackoff, isAuthError, isWriteBudgetRefusal, gateOnTokenRejection, withNormalizedOutgoingRemotes, type TokenRejectionHooks } from "./syncRefusals.js";
 export { AuthExpiredError, isAuthError, type TokenRejectionHooks };
 import type { OpenTaskReport, AgentStatus, LoopState, ReplyStreamPushResult, SessionBrowserReport, TriggerFiringSource, TriggerPrecheckResult } from "@codecast/shared/contracts";
 import { argumentValidationProblem, withoutDeliveryId } from "@codecast/shared/contracts";
@@ -1391,9 +1391,17 @@ export class SyncService {
     projectPath?: string;
     /** The key the doc is found by again: a save under the same key replaces its text and answers without a plan short id. */
     sourceFile?: string;
+    /** The doc an earlier save made: when it is gone or archived, nothing is saved and PlanDocGoneError says so. */
+    docId?: string;
+    /** Told the id of the doc the save wrote. */
+    onDoc?: (docId: string) => void;
   }): Promise<string | null> {
     await this.throttle();
     return this.guarded(async () => {
+      if (params.docId) {
+        const doc = await this.client.query("docs:get" as any, { api_token: this.apiToken, id: params.docId });
+        if (!doc || doc.archived_at) throw new PlanDocGoneError();
+      }
       const result = await this.mutate(
         "docs:create" as any,
         {
@@ -1406,6 +1414,7 @@ export class SyncService {
           ...(params.sourceFile ? { source_file: params.sourceFile } : {}),
         }
       );
+      if (result?.id) params.onDoc?.(String(result.id));
       return result?.plan_short_id || null;
     });
   }
