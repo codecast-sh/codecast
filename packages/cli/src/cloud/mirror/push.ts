@@ -25,6 +25,7 @@ import { codecastHookTrustKeys, codexHookApproval } from "../../codexHookTrust.j
 import { goneSourceRoots, noteGone } from "./heldProjects.js";
 import { AGENT_RUNTIME_ROOTS, GONE_PROJECT_REASON, collectProjectContextAsync, type ProjectContext } from "./discovery.js";
 import { transformByKind, type MirrorKind, type TransformContext } from "./transform.js";
+import { versionAtLeast } from "../../agentPreflight.js";
 import { CLOUD_START_RUN_MS } from "@codecast/shared/contracts";
 
 const gzipAsync = promisify(gzip);
@@ -32,6 +33,8 @@ const gzipAsync = promisify(gzip);
 export const MIRROR_APPLY_COMMAND = `${HOST_PATH_EXPORT}; cast cloud mirror-apply --stdin`;
 export const MIRROR_PUSH_TIMEOUT_MS = 5 * 60_000;
 export const OLDER_HOST_REASON = "host cast older than this laptop — cast hosts provision";
+/** The first release whose receiver never deletes a file git tracks and never overwrites work the host has not committed (ct-117886, ct-117902). */
+export const SAFE_RECEIVER_VERSION = "1.1.674";
 export const NOT_LOGGED_IN_REASON = "not logged in on this laptop — cast login";
 
 /** Ownership refusals use a longer retry delay. */
@@ -390,8 +393,10 @@ export async function pushMirrorToHostAsync(host: RemoteHost, bundle: Buffer, op
 /** How long the stamp read may take: its reply lists every mirrored file (6.4 MB for 13,759 on 2026-10-05), and 20s ran out on a loaded laptop. */
 export const MIRROR_STAMP_TIMEOUT_MS = 120_000;
 
-/** The host stamp after verification against actual bytes and modes. */
-export async function readRemoteMirrorStamp(host: RemoteHost, timeoutMs = MIRROR_STAMP_TIMEOUT_MS, signal?: AbortSignal, command = MIRROR_APPLY_COMMAND.replace("--stdin", "--verify"), strict = false): Promise<MirrorStamp | null> {
+const MIRROR_VERIFY_COMMAND = `${HOST_PATH_EXPORT}; cast --version; cast cloud mirror-apply --verify`;
+
+/** The host stamp after verification against actual bytes and modes, with the version of the cast that answered. */
+export async function readRemoteMirrorStamp(host: RemoteHost, timeoutMs = MIRROR_STAMP_TIMEOUT_MS, signal?: AbortSignal, command = MIRROR_VERIFY_COMMAND, strict = false): Promise<MirrorStamp | null> {
   const response = await mirrorSsh(host, command, { timeoutMs, signal, what: "reading the host's mirror stamp" });
   if (strict && response.code !== 0) throw new Error(response.stderr.trim() || `mirror verification failed (exit ${response.code})`);
   const out = response.code === 0 ? response.stdout : null;
@@ -399,7 +404,11 @@ export async function readRemoteMirrorStamp(host: RemoteHost, timeoutMs = MIRROR
   try {
     const parsed = lastJsonLine(out) as MirrorStamp | null;
     if (parsed === null) return null;
-    if (parsed && typeof parsed === "object" && typeof parsed.hash === "string") return parsed;
+    if (parsed && typeof parsed === "object" && typeof parsed.hash === "string") {
+      // The line that is a version and nothing else: a login banner names versions too.
+      const version = out.split("\n").map((l) => l.trim()).findLast((l) => /^\d+\.\d+\.\d+$/.test(l));
+      return version ? { ...parsed, cast_version: version } : parsed;
+    }
     if (strict) throw new Error("receiver returned an invalid mirror stamp");
     return null;
   } catch (err) {
@@ -491,6 +500,20 @@ function resolveDeps(partial: Partial<MirrorDeps> = {}, signal?: AbortSignal): M
 /** Whether a receiver's answer (a --verify read or an apply result) says it keeps tracked files. */
 function receiverKeepsTracked(answer: { capabilities?: string[] } | null | undefined): boolean {
   return !!answer?.capabilities?.includes("keeps-tracked");
+}
+
+/**
+ * Why nothing may be sent to this host, or null. The receiver is what protects
+ * the host's files, so a host on an older cast, or one that does not answer,
+ * gets no push. 1.1.674 has the protection but not yet the capability that
+ * names it, so its version speaks for it; a cast run from source has the
+ * capability, whatever version it reports.
+ */
+export function unsafeReceiver(answer: MirrorStamp | null): string | null {
+  if (answer?.capabilities?.includes("keeps-host-work")) return null;
+  const version = answer?.cast_version;
+  if (version && versionAtLeast(version, SAFE_RECEIVER_VERSION)) return null;
+  return `host cast older than ${SAFE_RECEIVER_VERSION} (${version ?? "it did not say its version"}) can delete or overwrite work there, so nothing was sent — cast hosts provision`;
 }
 
 /**
@@ -630,6 +653,11 @@ async function mirrorUnderLock(host: RemoteHost, opts: MirrorHomeOptions, deps: 
     }
     try {
       const remote = await deps.readStamp(host);
+      const unsafe = unsafeReceiver(remote);
+      if (unsafe) {
+        await saveHostStamp(deps, key, { hash: "", at, last_failure: { reason: unsafe, at, hash } }, receiverKeepsTracked(remote));
+        return { pushed: false, reason: unsafe, changed: 0 };
+      }
       // The receiver installed now decides the bundle, not one an earlier
       // push talked to: a host back on an older cast keeps the stamp a newer
       // receiver wrote, and a narrow bundle would have it delete the tracked

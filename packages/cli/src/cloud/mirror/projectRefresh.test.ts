@@ -150,7 +150,7 @@ test("temp HOME end-to-end refresh covers edits, deletions, drift, conflicts, pi
     readLocalStamps: () => structuredClone(stamps),
     writeLocalStamps: (next) => { stamps = next; },
     build: (opts) => buildHomeMirror({ ...opts, home: local, deviceId: "d", gitEnv: { GIT_CONFIG_GLOBAL: path.join(local, ".gitconfig"), GIT_CONFIG_NOSYSTEM: "1" } }),
-    readStamp: async () => verifyMirrorStamp(remote),
+    readStamp: () => mirrorVerifyAnswer(remote),
     push: async (_host, bytes) => {
       pushes++;
       const parsed = await parseMirrorBundle(bytes);

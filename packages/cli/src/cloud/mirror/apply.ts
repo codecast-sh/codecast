@@ -73,6 +73,8 @@ export interface MirrorStamp {
    * binary can say what it will do with the next bundle.
    */
   capabilities?: string[];
+  /** The version of the cast that answered a --verify read. Added by the laptop, never stored. */
+  cast_version?: string;
 }
 
 export type RefusedReason = "other_user" | "unprovisioned" | "other_device" | "other_home";
@@ -100,13 +102,15 @@ export interface ApplyResult {
    * What this receiver does that an older one did not. `keeps-tracked`: a
    * project file the bundle stops carrying is released, never deleted, when
    * git tracks it; the laptop narrows what it carries only for a host that
-   * says so (push.ts).
+   * says so (push.ts). `keeps-host-work`: a file git tracks is never deleted
+   * and work the host has not committed is never overwritten; the laptop sends
+   * nothing to a host that lacks it.
    */
   capabilities?: string[];
 }
 
 /** See ApplyResult.capabilities. */
-export const MIRROR_RECEIVER_CAPABILITIES = ["keeps-tracked"] as const;
+export const MIRROR_RECEIVER_CAPABILITIES = ["keeps-tracked", "keeps-host-work"] as const;
 
 export const MIRROR_STAMP_REL = ".codecast/mirror.json";
 
