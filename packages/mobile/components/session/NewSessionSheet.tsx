@@ -157,7 +157,8 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
   const defaultAgent = fromConvexAgentType(useDefaultAgentType());
   const onlyHosted = useOnlyHostedAgent();
   const [agentPick, setAgentId] = useState<AgentClientId | null>(null);
-  const defaultOptions = usePinnedPickerOptions(defaultAgent);
+  // Most used first, as the agent row, so a shared photo opens on the agent they usually run.
+  const defaultOptions = useAgentsByUse(usePinnedPickerOptions(defaultAgent), visible && sharedImages.length > 0);
   const agentId: AgentClientId = onlyHosted ? defaultAgent : agentPick ?? openingAgent(defaultAgent, defaultOptions, sharedImages.length > 0);
   const hosted = isHostedAgentType(agentId);
   // The pinned agents, and always the hosted assistant: the phone has no
