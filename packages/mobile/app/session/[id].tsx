@@ -43,6 +43,7 @@ import { extractSessionImages, mergeSessionImages } from '@codecast/web/lib/sess
 import { isResentCopyOfSentMessage } from '@codecast/web/lib/staleDraft';
 import { typedPollAnswerTexts } from '@codecast/web/lib/pollPayload';
 import { AskUserQuestionBlock } from '@/components/session/AskUserQuestionCard';
+import { PlanModeCard } from '@/components/session/PlanModeCard';
 import { useComposerField, nativeComposerText } from '@/lib/composerField';
 import { ImageGallery } from '@/components/ImageGallery';
 import { isTrustedImageSrc } from '@/lib/convex';
@@ -140,6 +141,7 @@ import { useRunningPermission } from '@codecast/web/hooks/useRunningPermission';
 import { ProposalBatchContext } from '@/components/org/ProposalCard';
 import { openQuestionFromMessages, usePendingDecisionItems } from '@codecast/web/hooks/useDecisionQueue';
 import { attachReviewToMessage } from '@codecast/web/lib/reviewActions';
+import { isPlanNote } from '@codecast/web/lib/planReview';
 import { hostedApprovalAnswer, hostedApprovalState, type HostedApprovalState } from '@codecast/web/lib/hostedApproval';
 import { HostedSources, HostedStep } from '@/components/hosted/Steps';
 import { ReplyChips } from '@/components/hosted/ReplyChips';
@@ -2271,15 +2273,7 @@ function MessageBubble({ message, agentType, model, showHeader = true, forkChild
               return <SkillCard key={tc.id} tool={tc} />;
             }
             if (isPlanModeTool(tc.name)) {
-              return (
-                <RNView key={tc.id} style={{ flexDirection: 'row', alignItems: 'center', gap: 4, paddingVertical: 2 }}>
-                  <FontAwesome name="map-o" size={10} color={Theme.violet} />
-                  <RNText style={{ fontSize: 11, fontFamily: 'JetBrainsMono-Regular', color: Theme.violet, fontWeight: '600' }}>Plan Mode</RNText>
-                  <RNView style={{ paddingHorizontal: 5, paddingVertical: 1, borderRadius: 4, backgroundColor: 'rgba(108, 113, 196, 0.15)', borderWidth: 0.5, borderColor: 'rgba(108, 113, 196, 0.3)' }}>
-                    <RNText style={{ fontSize: 9, color: Theme.violet, fontFamily: 'JetBrainsMono-Regular' }}>{/^exit/i.test(tc.name) ? 'exit' : 'enter'}</RNText>
-                  </RNView>
-                </RNView>
-              );
+              return <PlanModeCard key={tc.id} tool={tc} result={result} conversationId={conversationId} messageId={message._id} noteBatchId={batch?.canSend ? batch.conversationId : undefined} canAnswer={!!batch?.canSend} />;
             }
 
             // A `cast …` command reads as what it did (a message sent, a
@@ -2511,8 +2505,8 @@ function MessageInput({ conversationId, isActive, isOwner, draft, autoFocus, hos
       inputRef.current as { _lastNativeText?: unknown } | null,
       message,
     ).trim();
-    // Answers staged on a proposal card ride this send (lib/reviewActions), as on the web.
-    const staged = (useInboxStore.getState().reviewComments[conversationId] ?? []).length > 0;
+    // Answers staged on a proposal card ride this send (lib/reviewActions), as on the web; a plan's notes stay for its card.
+    const staged = (useInboxStore.getState().reviewComments[conversationId] ?? []).some((c) => !isPlanNote(c));
     if (!trimmedMessage && !images.attached && !staged) return;
     if (allowanceOut) return;
     // A file still going up holds the send, as on web.
@@ -2553,7 +2547,7 @@ function MessageInput({ conversationId, isActive, isOwner, draft, autoFocus, hos
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
   };
 
-  const stagedAnswers = useInboxStore((s) => (s.reviewComments[conversationId]?.length ?? 0) > 0);
+  const stagedAnswers = useInboxStore((s) => (s.reviewComments[conversationId] ?? []).some((c) => !isPlanNote(c)));
   const canSend = (!!message.trim() || images.attached || stagedAnswers) && !allowanceOut;
   const agentStatus = managedSession?.managed ? managedSession.agent_status : undefined;
   const agentWorking = !!agentStatus && ACTIVE_AGENT_STATUSES.has(agentStatus);
@@ -2916,7 +2910,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
     conversationId: String(id),
     canSend: !!conversation?.is_own,
     send: () => {
-      const text = attachReviewToMessage(String(id), '');
+      const text = attachReviewToMessage(String(id), '', { leave: isPlanNote });
       if (text) dispatchComposerSend(String(id), text);
     },
   }), [id, conversation?.is_own]);

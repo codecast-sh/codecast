@@ -548,6 +548,8 @@ export function renderGalleryMessages(now: number): Row[] {
   tool("Skill", { skill: "deploy", args: "web" }, "Launching skill: deploy");
   tool("EnterPlanMode", {}, "Entered plan mode");
   tool("ExitPlanMode", { plan: "Ship it" }, "User approved the plan");
+  // A plan still waiting on the person, with a real text: the card with its answers (the session's newest plan, no result).
+  asst("", { tool_calls: [{ id: `${GALLERY_ID_PREFIX}plan-waiting`, name: "ExitPlanMode", input: JSON.stringify({ plan: PLAN.replace(/^Implement the following plan:\n\n/, "") }) }] });
   tool("StructuredOutput", "{\"verdict\":\"PASS\",\"findings\":[{\"severity\":\"minor\"", "Structured output provided successfully");
   tool("StructuredOutput", {
     verdict: "NEEDS_CHANGES",
