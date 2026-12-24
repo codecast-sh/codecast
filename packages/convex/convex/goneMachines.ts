@@ -4,16 +4,19 @@
 // the death takes the path of a checkout that is gone (machineDeaths.noteMachineDeath): a line's run goes back in the
 // line's queue for another machine, anything else stops with a blocker its people are told of.
 //
-// A paused run waits on a person, not a machine, so it is left until its card is answered (it reads running then).
+// A paused run waits on a person, not a machine, so it is left until its card is answered (it reads running then). So is
+// one whose task has a card still open, or a blocker: whoever parked it says when it goes on.
 import { v } from "convex/values";
 import { deviceDisplayName } from "@codecast/shared/contracts";
 import { internalAction, internalMutation, internalQuery } from "./functions";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { installationToken } from "./deployDispatch";
+import { openDecisions } from "./lib/cardReaders";
 import { encodePath, GITHUB, rest } from "./lib/githubRest";
 import { runWorkflowOf } from "./lib/runGraph";
 import { runMachine } from "./lib/runMachine";
+import { isTaskUnblocked } from "./taskWaits";
 import { cancelCore } from "./workflow_runs";
 
 const HOUR = 60 * 60_000;
@@ -38,7 +41,10 @@ async function goneMachine(ctx: Ctx, run: Doc<"workflow_runs">, now: number): Pr
   if (!device) return null;
   const row = await ctx.db.query("devices").withIndex("by_user_device", (q: any) => q.eq("user_id", run.user_id).eq("device_id", device)).first();
   const seen = row?.last_seen ?? run.updated_at;
-  return now - seen < GONE_AFTER_MS ? null : { name: row ? deviceDisplayName(row) : device.slice(0, 8), days: Math.floor((now - seen) / (24 * HOUR)) };
+  if (now - seen < GONE_AFTER_MS) return null;
+  const task = run.task_id ? await ctx.db.get(run.task_id) : null;
+  if (task && (!(await isTaskUnblocked(ctx as any, task)) || (await openDecisions(ctx, "by_task", "task_id", task._id)).length)) return null;
+  return { name: row ? deviceDisplayName(row) : device.slice(0, 8), days: Math.floor((now - seen) / (24 * HOUR)) };
 }
 
 /** The branch a run works on: the change placed with it, else the one its flow makes for its task (cli runSlug). */
