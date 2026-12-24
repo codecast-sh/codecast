@@ -93,7 +93,7 @@ export function CollapsibleBody({ fadeColor, height = 160, labels = ['Show all',
         {clipped && <FadeGradient colors={[fadeColor + '00', fadeColor]} style={styles.fade} pointerEvents="none" />}
       </RNView>
       {overflows && (
-        <TouchableOpacity onPress={() => setExpanded((e) => !e)} style={[styles.toggle, large && styles.toggleLarge]} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+        <TouchableOpacity accessibilityRole="button" accessibilityLabel={expanded ? labels[1] : labels[0]} onPress={() => setExpanded((e) => !e)} style={[styles.toggle, large && styles.toggleLarge]} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
           <Feather name={expanded ? 'chevron-up' : 'chevron-down'} size={12} color={toggleColor ?? Theme.textDim} />
           <RNText style={[styles.toggleText, large && styles.toggleTextLarge, toggleColor ? { color: toggleColor, fontWeight: '500' } : null]}>{expanded ? labels[1] : labels[0]}</RNText>
         </TouchableOpacity>
