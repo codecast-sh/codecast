@@ -81,11 +81,6 @@ wipe_script() {
   printf 'cd %s || exit 0
 for p in %s; do for f in $p; do [ -e "$f" ] && rm -rf -- "$f" && echo "removed ~/$f"; done; done; true
 ' "$1" "$(echo $CREDENTIAL_PATHS)"
-  # Dotfiles are mirrored to a host too: the lines of a shell startup file that set a key, live or commented out.
-  cat <<'WIPE'
-re='^[#[:space:]]*(export[[:space:]]+)?[A-Za-z0-9_]*(_KEY|_TOKEN|_SECRET|_PASSWORD)='
-for f in .bash_profile .bashrc .profile .bash_aliases .zshrc .zprofile .zshenv .aliases; do grep -qE "$re" "$f" 2>/dev/null && sed -i -E "/$re/d" "$f" && echo "removed key lines from ~/$f"; done; true
-WIPE
   [ "${2:-}" = key ] && printf 'for f in .codecast/git/id_ed25519 .codecast/git/id_ed25519.pub; do [ -e "$f" ] && rm -f -- "$f" && echo "removed ~/$f"; done
 '
   return 0
