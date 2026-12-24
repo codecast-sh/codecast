@@ -128,18 +128,8 @@ export class CheckoutTracking {
    * files the repo around it does not.
    */
   async of(rel: string): Promise<Tracking> {
-    const roots: string[] = [];
-    let dir = this.home;
-    const parts = rel.split("/");
-    if (parts.some((part) => !part || part === "." || part === "..")) return { state: "untracked" };
-    for (let i = 0; ; i++) {
-      if (fs.lstatSync(path.join(dir, ".git"), { throwIfNoEntry: false })) roots.push(dir);
-      if (i === parts.length - 1) break;
-      dir = path.join(dir, parts[i]!);
-      const st = fs.lstatSync(dir, { throwIfNoEntry: false });
-      if (st?.isSymbolicLink()) return { state: roots.length ? "linked" : "untracked" };
-      if (!st?.isDirectory()) break;
-    }
+    const { roots, linked } = this.around(rel);
+    if (linked) return { state: roots.length ? "linked" : "untracked" };
     const versions: Array<CommittedFile | undefined> = [];
     for (const root of roots) {
       if (!this.checkouts.has(root)) this.checkouts.set(root, readCheckout(root).catch(failureLine));
@@ -154,6 +144,44 @@ export class CheckoutTracking {
     if (!versions.length) return { state: "untracked" };
     const last = versions[versions.length - 1];
     return { state: "tracked", ...(last && versions.every((v) => v?.hash === last.hash && v.mode === last.mode) ? { committed: last } : {}) };
+  }
+
+  /** The checkouts around a path, outermost first, and whether a folder on the way to it is a link. */
+  private around(rel: string): { roots: string[]; linked: boolean } {
+    const roots: string[] = [];
+    const parts = rel.split("/");
+    if (parts.some((part) => !part || part === "." || part === "..")) return { roots, linked: false };
+    let dir = this.home;
+    for (let i = 0; ; i++) {
+      if (fs.lstatSync(path.join(dir, ".git"), { throwIfNoEntry: false })) roots.push(dir);
+      if (i === parts.length - 1) break;
+      dir = path.join(dir, parts[i]!);
+      const st = fs.lstatSync(dir, { throwIfNoEntry: false });
+      if (st?.isSymbolicLink()) return { roots, linked: true };
+      if (!st?.isDirectory()) break;
+    }
+    return { roots, linked: false };
+  }
+
+  /**
+   * Whether `bytes`, found at a path the mirror has not written, is work only
+   * the host has: anything in a checkout that is not exactly what it has
+   * committed, a file git does not track and one it cannot answer for included.
+   * A home folder that is itself a checkout is different: most of what is in it
+   * is untracked configuration the mirror is there to bring, so only a tracked
+   * file counts, and settings files are merged as on any other host.
+   */
+  async holdsHostWork(rel: string, bytes: Buffer, merges: boolean): Promise<boolean> {
+    const { roots } = this.around(rel);
+    if (!roots.length) return false;
+    const git = await this.of(rel);
+    if (git.state === "linked") return false;
+    if (roots.every((root) => root === this.home) && (merges || git.state !== "tracked")) return false;
+    const abs = path.join(this.home, rel);
+    // Reading the checkout took a moment; an edit saved meanwhile is work too.
+    const mode = fs.lstatSync(abs, { throwIfNoEntry: false })?.mode;
+    if (mode === undefined || !readIfRegular(abs)?.equals(bytes)) return true;
+    return !matchesGitBlob(bytes, mode, git.state === "tracked" ? git.committed : undefined);
   }
 
   /** The name git has for a path, which on a disk that ignores case (a Mac's) may be spelled otherwise: `claude.md` is the tracked `CLAUDE.md`. */

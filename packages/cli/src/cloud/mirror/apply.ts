@@ -10,7 +10,7 @@ import { maskPins, readHostMcpOverrides, writeHostMcpOverrides, type HostMcpOver
 import { assertMirrorFileContent, assertSafePath, sha256, type ParsedBundle, type ParsedFile } from "./bundle.js";
 import { CheckoutTracking, cleanTrackedFiles, hashIfRegular, judgeTracked, matchesGitBlob, readIfRegular, restoreCommitted, throughSymlink, type Restore } from "./checkoutFiles.js";
 import { heldProjects, liftHolds } from "./heldProjects.js";
-import { SNIPPET_CATALOG } from "@codecast/shared/contracts";
+import { adoptFeatureSwitches } from "./features.js";
 import { isAgentRuntimePath, isDefaultExcluded, isHostLinkedCommand } from "./discovery.js";
 import {
   dropCodecastHooks, filterHookItem, findAllOwnedSections, isAntigravityHookSpec, joinTomlTables, splitTomlTables, stripOwnedSections, tableFirstSegment,
@@ -31,6 +31,8 @@ export interface StampFile {
   kind?: MirrorKind;
   /** Unresolved host edits keep the stamp incomplete. */
   host_edited?: true;
+  /** sha256 of the host's own work found where this file goes, in a checkout that is no registered project. The mirror has written nothing here. */
+  left?: string;
   source?: string;
   removed?: true;
   /** Its project's folder is gone from the laptop: carried forward as it was, neither checked nor pruned (heldProjects.ts). */
@@ -79,6 +81,8 @@ export interface ApplyResult {
   retired_projects?: string[];
   /** Files in a project checkout the mirror stopped carrying and left in place, because git tracks them there. */
   released?: string[];
+  /** The part of host_edited that is work the host has not committed, in a checkout that is no registered project. Named when found and when the laptop's version changes, not on every push. */
+  left?: string[];
   /** Tracked files the mirror stopped carrying and put back to their checkout's committed version. */
   restored?: string[];
   /** Files the mirror stopped carrying and left alone because git could not say what they are. Asked again on the next push. */
@@ -523,6 +527,7 @@ export function verifyMirrorStamp(home: string): MirrorStamp | null {
       const hash = info.kind === "claude-mcp" && info.mcp_fields
         ? claudeMcpWritten(fs.readFileSync(path.join(home, dest)), info)
         : hashIfRegular(path.join(home, dest));
+      if (info.left) { if (hashIfRegular(path.join(home, dest)) !== info.left) complete = false; continue; }
       if (info.host_edited || hash !== info.written || !stampModeMatches(info, fs.statSync(path.join(home, dest)).mode)) complete = false;
     } catch {
       complete = false;
@@ -875,6 +880,7 @@ export async function applyMirrorBundle(bundle: ParsedBundle, opts: ApplyOptions
   const gitTrees = new Map<string, Map<string, { hash: string; mode: string }>>();
   const files = [...bundle.files];
   const deferred = new Set<string>();
+  const checkouts = new CheckoutTracking(home);
 
   for (const file of files) {
     if (isCodecastOwnedHomePath(file.path)) { result.errors.push({ path: file.path, error: "codecast-owned path" }); continue; }
@@ -887,6 +893,8 @@ export async function applyMirrorBundle(bundle: ParsedBundle, opts: ApplyOptions
       // is merged again as a first copy: the host keeps its own keys, the
       // laptop's agent config its own.
       if (project && before?.host_edited && !VERBATIM_KINDS.includes(file.kind)) before = undefined;
+      const left = before?.left ? before : undefined;
+      if (left) before = undefined;
       if (file.kind === "verbatim" && project && (before?.satisfied_alias || behindProjectLink(home, file.path))) {
         const target = projectAliasDestination(home, file.path, project, before?.satisfied_alias?.target);
         if (manifest.has(target) && !stampFiles[target] && !deferred.has(file.path)) {
@@ -907,6 +915,15 @@ export async function applyMirrorBundle(bundle: ParsedBundle, opts: ApplyOptions
       if (before && before.source === undefined && !VERBATIM_KINDS.includes(file.kind) && before.sha !== file.sha256) {
         if (current && before.kind && VERBATIM_KINDS.includes(before.kind) && sha256(current) === before.written) before = { ...before, source: current.toString("utf8") };
         else throw new Error("previous mirror lacks field ownership; restore the previous source once before changing it");
+      }
+      // The mirror has written nothing here, so what differs is the host's. In
+      // a checkout it is only replaced once the host has committed it; asked
+      // again on every push, so committing or discarding it settles it.
+      const merges = !VERBATIM_KINDS.includes(file.kind) && file.kind !== "claude-md" && file.kind !== "agents-md";
+      if (!project && !before && current && !current.equals(finalBytes(file, current, home, pinned, undefined, undefined, overrides)) && await checkouts.holdsHostWork(dest, current, merges)) {
+        stampFiles[file.path] = { sha: file.sha256, written: file.sha256, mode: file.mode, kind: file.kind, host_edited: true, left: sha256(current) };
+        if (left?.sha !== file.sha256) { result.host_edited.push(file.path); (result.left ??= []).push(file.path); }
+        continue;
       }
       let cleanTracked = false;
       if (project && !before && current && !current.equals(finalBytes(file, current, home, pinned, undefined, undefined, overrides))) {
@@ -987,7 +1004,7 @@ export async function applyMirrorBundle(bundle: ParsedBundle, opts: ApplyOptions
       const carried = held.carry(rel, info);
       if (carried) { stampFiles[rel] = carried; continue; }
       if (bundle.header.unmanaged_roots?.some((root) => !held.roots.includes(root) && (rel === root || rel.startsWith(`${root}/`)))) continue;
-      if (releasedProject(rel)) continue;
+      if (releasedProject(rel) || info.left) continue;
       // A file git tracks in any checkout here, a registered project or not, is
       // never deleted. Dropping tracked files from the bundle deleted hundreds
       // of them from every cloud worktree three times on 2026-09-29, and 90 on
@@ -1205,44 +1222,6 @@ export async function applyMirrorBundle(bundle: ParsedBundle, opts: ApplyOptions
   };
   writeMirroredFile(home, MIRROR_STAMP_REL, Buffer.from(JSON.stringify(stamp, null, 2) + "\n"), "0600");
   return result;
-}
-
-/**
- * The codecast features a machine has switched on: every snippet catalog
- * switch, and the stable-context mode. The laptop's travel in the mirror
- * header, so the host's refresh installs the same instruction sections,
- * skills and hooks the laptop's agents have (2026-09-29: a host provisioned
- * with three of nineteen had no task, memory, publish or skills guidance).
- */
-export const FEATURE_KEYS: readonly string[] = [...new Set(SNIPPET_CATALOG.map((d) => d.enabledKey)), "stable_mode"];
-
-export function featureSwitches(config: Record<string, unknown> | null | undefined): Record<string, boolean | string> {
-  const out: Record<string, boolean | string> = {};
-  for (const key of FEATURE_KEYS) {
-    const value = config?.[key];
-    if (key === "stable_mode") { if (value === "solo" || value === "team" || value === "off") out[key] = value; }
-    else out[key] = value === true;
-  }
-  return out;
-}
-
-/** Take the laptop's feature switches into the host's config, keeping every other key; true when anything changed. */
-export function adoptFeatureSwitches(home: string, features: Record<string, unknown> | undefined): boolean {
-  if (!features) return false;
-  const file = path.join(home, ".codecast", "config.json");
-  let config: Record<string, unknown>;
-  try { config = JSON.parse(fs.readFileSync(file, "utf-8")); } catch { return false; }
-  let changed = false;
-  for (const [key, value] of Object.entries(featureSwitches(features))) {
-    if (!(key in features) || config[key] === value || (value === false && config[key] === undefined)) continue;
-    config[key] = value;
-    changed = true;
-  }
-  if (!changed) return false;
-  const tmp = `${file}.cast-features-${process.pid}`;
-  fs.writeFileSync(tmp, JSON.stringify(config, null, 2) + "\n", { mode: 0o600 });
-  fs.renameSync(tmp, file);
-  return true;
 }
 
 /**
