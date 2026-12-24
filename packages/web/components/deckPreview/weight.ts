@@ -1,9 +1,11 @@
 // What a thing costs to draw, in one measure for everything a slide holds: a run, a paragraph, a shape, a cell, a row, a
 // table, a slide. It is the document's measure (docPreview/layout.ts: a unit is about a run, 100 plain characters or a
-// line, and a tab, a line break or a letter the browser shapes slowly costs by its ticks), so a piece of the same number of units takes about as long to draw wherever it comes from. The reader keeps no
+// line). Ordinary text in any script costs a plain character, whatever its letters. A tab, a line break, a word longer
+// than `WORD_CHARS` and a script the browser shapes word by word (Arabic, Thai, Indic) cost by their ticks, so a piece
+// of the same number of units takes about as long to draw wherever it comes from. The reader keeps no
 // shape or row heavier than its cap in these units, the page cuts a slide into pieces of about `PIECE` of them and lets
 // the pacer give a frame no more than `FRAME_UNITS`, and the deck sizes its drawn slides by them.
-import { PIECE, TICKS_PER_UNIT, once, piecesOf, splitEnds, ticksOf } from "../docPreview/layout";
+import { PIECE, TICKS_PER_UNIT, once, piecesOf, splitEnds, ticksOf, wordAfter } from "../docPreview/layout";
 import type { Cell, Para, Row, Shape, Slide } from "./model";
 
 export { PIECE, piecesOf, splitEnds };
@@ -11,13 +13,17 @@ export { PIECE, piecesOf, splitEnds };
 /** A paragraph's own cost, before its runs and its text. */
 export const PARA_UNITS = 3;
 
-/** What text of `ticks` ticks of layout costs (`ticksOf`: a plain character is a tick, a tab or a line break a hundred). */
+/** What text of `ticks` ticks of layout costs (`ticksOf`: a plain character or a letter of ordinary text is a tick or two, a tab or a line break a hundred). */
 export const textUnits = (ticks: number): number => Math.ceil(ticks / TICKS_PER_UNIT);
 
 export function paraWeight(p: Para): number {
   return once(p, (q) => {
     let ticks = 0;
-    for (const run of q.runs) ticks += ticksOf(run.t);
+    let word = 0; // a word goes on across runs, as the reader counted it and as the browser lays it out
+    for (const run of q.runs) {
+      ticks += ticksOf(run.t, word);
+      word = wordAfter(run.t, word);
+    }
     return PARA_UNITS + q.runs.length + textUnits(ticks);
   });
 }
