@@ -24,6 +24,7 @@ import { editFromOutput } from "../line/flowEditFence";
 import { pipelineCommandRepo } from "../line/flowCommandOutput";
 import { CONVERSATION_FENCE_LANG } from "../conversationFence";
 import { DIFF_FENCE } from "../castDiff";
+import { planPlace } from "../planReview";
 
 const ROOT = join(import.meta.dir, "../../..");
 const read = (p: string) => readFileSync(join(ROOT, p), "utf8");
@@ -75,11 +76,12 @@ const toolNames = new Set(rows.flatMap((r) => r.tool_calls?.map((c) => c.name) ?
 const casts = rows.flatMap((r) => r.tool_calls ?? []).map((c) => parseCastCommand(c as any)).filter((c) => !!c);
 
 describe("render gallery", () => {
-  test("a plan waits on the person with its real text: the session's newest exit has no result", () => {
+  test("the gallery ends on a plan that waits on the person, with its real text", () => {
     const exits = rows.flatMap((r) => (r.tool_calls ?? []).filter((c) => c.name === "ExitPlanMode"));
     const newest = exits.at(-1)!;
     const results = new Set(rows.flatMap((r) => (r.tool_results ?? []).map((t) => t.tool_use_id)));
     expect(results.has(newest.id)).toBe(false);
+    expect(planPlace(rows, newest.id)).toBe("current");
     const plan = JSON.parse(newest.input).plan as string;
     expect(plan).toContain("| Step | Owner | Done when |");
     expect(plan.split("\n").length).toBeGreaterThan(8);
