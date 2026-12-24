@@ -217,6 +217,13 @@ describe("every way characters get into a paragraph", () => {
     expect(textTally(one.blocks).widest).toBeLessThan(DOC_PREVIEW_MAX_PARA_CHARS / 10);
   });
 
+  test("a page break starts the word over as well: the first letters after it are priced as a word of their own", async () => {
+    const data = await read(p(r("\u0436".repeat(60)) + run('<w:br w:type="page"/>') + r("\u0436".repeat(20_000))));
+    // 64 letters at 2 and the rest at 80 in what is left of the ticks (a break to a new page counts nothing against it).
+    const after = 64 + Math.floor((DOC_PREVIEW_MAX_PARA_TICKS - 64 * 2) / 80);
+    expect(textTally(data.blocks).chars).toBe(60 + after);
+  });
+
   test("a few thousand tabs and a long page of non-Latin text stay whole", async () => {
     const data = await read(p(r("x") + run("<w:tab/>".repeat(2_000))) + p(r("\u043f\u0440\u0438\u0432\u0435\u0442 ".repeat(1_500))));
     expect(textTally(data.blocks).chars).toBe(1 + 2_000 + 7 * 1_500);

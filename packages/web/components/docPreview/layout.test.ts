@@ -61,7 +61,9 @@ describe("what text costs to lay out", () => {
       expect(ticksOf(c + c + c)).toBe(160);
       expect(ticksOf(`${c} ${c}`)).toBe(241);
     }
-    for (const c of ["\u0301", "\u200d", "\u202e", "\ue000", "\u0378", "\ufeff", "\u{e0001}"]) expect(ticksOf(c)).toBeGreaterThanOrEqual(80);
+    // Each costs 80 by itself, with no start of a word added (a private-use character is not a letter of a fallback script).
+    for (const c of ["\u0301", "\u200d", "\u202e", "\ue000", "\u0378", "\ufeff"]) expect(ticksOf(c)).toBe(80);
+    expect(ticksOf("\u{e0001}")).toBe(81);
     expect(ticksOf("\u05b0")).toBe(80);
   });
 
