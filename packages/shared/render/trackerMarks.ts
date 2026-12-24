@@ -10,7 +10,7 @@
 //  - Kaneo: the project's own favicon (usekaneo/kaneo, apps/web/public/favicon.svg,
 //    MIT, (c) 2024 Andrej Acevski): its three bars without the square behind
 //    them, centred in a square canvas (its bars reach 24..112 across and
-//    23.4..112.6 down).
+//    23.4..112.6 down). Its licence is in trackerMarks.LICENSE-kaneo.txt.
 // A tracker not listed here keeps the plug (lucide) its caller already draws.
 
 export interface TrackerMarkShape {

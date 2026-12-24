@@ -2,10 +2,10 @@
 // alone on a line and inside a sentence, plus one unknown host. Fails when a
 // tracker or a form is added to shared/contracts/issueLinks without a row.
 import { describe, expect, test } from "bun:test";
-import { parseIssueLink } from "@codecast/shared/contracts/issueLinks";
+import { namesAnotherIssue, parseIssueLink } from "@codecast/shared/contracts/issueLinks";
 import { TRACKER_MARKS } from "@codecast/shared/render/trackerMarks";
 import { renderGalleryMessages } from "../renderGallery";
-import { GALLERY_ISSUE_ADDRESSES, GALLERY_NAMED_CODE_LINK, GALLERY_NAMED_LONG_LINK, GALLERY_UNKNOWN_ISSUE_ADDRESS } from "../renderGalleryIssues";
+import { GALLERY_ISSUE_ADDRESSES, GALLERY_MISNAMED_LINK, GALLERY_NAMED_CODE_LINK, GALLERY_NAMED_LONG_LINK, GALLERY_OWN_ID_LINK, GALLERY_UNKNOWN_ISSUE_ADDRESS } from "../renderGalleryIssues";
 
 const text = renderGalleryMessages(1_790_000_000_000).map((m: any) => String(m.content ?? "")).join("\n\n\u0000\n\n");
 const paragraphs = text.split(/\n{2,}/);
@@ -48,5 +48,13 @@ describe("the render gallery's issue links", () => {
     expect(parseIssueLink(GALLERY_UNKNOWN_ISSUE_ADDRESS)).toBeNull();
     expect(paragraphs).toContain(GALLERY_UNKNOWN_ISSUE_ADDRESS);
     expect(paragraphs.some((p) => p !== GALLERY_UNKNOWN_ISSUE_ADDRESS && p.includes(GALLERY_UNKNOWN_ISSUE_ADDRESS))).toBe(true);
+  });
+
+  test("a key that looks like our own id, and words that name another issue, are there too", () => {
+    const split = (link: string) => link.match(/^\[([^\]]*)\]\(([^)]*)\)$/)!.slice(1) as [string, string];
+    expect(paragraphs).toContain(GALLERY_OWN_ID_LINK);
+    const [words, url] = split(GALLERY_MISNAMED_LINK);
+    expect(namesAnotherIssue(words, parseIssueLink(url)!)).toBe(true);
+    expect(text).toContain(GALLERY_MISNAMED_LINK);
   });
 });

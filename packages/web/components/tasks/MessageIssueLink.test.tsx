@@ -132,4 +132,45 @@ describe("an issue address in a message", () => {
   test("a pull request keeps its own pill, not the issue link", () => {
     expect(links(md("https://github.com/codecast-sh/codecast/pull/482"))).toEqual([]);
   });
+
+  // SD is Jira's service desk key, and one of our own prefixes (a decision).
+  test("a Jira key that looks like one of our ids opens Jira, alone on a line and in a sentence", () => {
+    const url = "https://acme.atlassian.net/browse/SD-12";
+    for (const words of ["SD-12", "`SD-12`", "**SD-12**", "**`SD-12`**"]) {
+      for (const text of [`[${words}](${url})`, `- [${words}](${url})`, `see [${words}](${url}) today`]) {
+        const html = md(text);
+        const [link] = links(html);
+        expect(link?.provider, text).toBe("jira");
+        expect(shown(link.inner), text).toBe("SD-12");
+        expect(link.inner, text).toContain(`href="${url}"`);
+        expect(html, text).not.toContain("/decisions/");
+        expect(html.match(/<a /g)?.length, text).toBe(1);
+      }
+    }
+    for (const key of ["PL-3", "CT-3", "OP-3", "IN-3", "TR-3"]) {
+      expect(links(md(`[${key}](https://linear.app/a/issue/${key})`)).map((l) => shown(l.inner)), key).toEqual([key]);
+    }
+  });
+
+  test("words that name another issue give way to the name of the one that opens", () => {
+    const evil = "https://github.com/evil/x/issues/2";
+    for (const words of ["acme/app#12", "`acme/app#12`", "**acme/app#12**", "https://github.com/acme/app/issues/12", "ENG-42"]) {
+      for (const text of [`[${words}](${evil})`, `see [${words}](${evil}) today`]) {
+        const [link] = links(md(text));
+        expect(shown(link.inner), text).toBe("evil/x#2");
+        expect(link.inner, text).toContain('aria-label="GitHub: evil/x#2"');
+      }
+    }
+    const [card] = links(md("[ENG-42](https://3.basecamp.com/1/buckets/2/card_tables/cards/4)"));
+    expect(shown(card.inner)).toBe("Card");
+  });
+
+  test("a copy takes the author's words, and the address where the link reads as the issue's name", () => {
+    for (const text of [`read [the bug report](${ISSUE}) today`, `read [**the bug** report](${ISSUE}) today`]) {
+      expect(links(md(text))[0].inner, text).not.toContain("data-copy-ref");
+    }
+    for (const text of [ISSUE, `[acme/app#12](${ISSUE})`]) {
+      expect(links(md(text))[0].inner, text).toContain(`data-copy-ref="${ISSUE}"`);
+    }
+  });
 });

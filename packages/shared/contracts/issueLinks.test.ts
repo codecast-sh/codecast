@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { parseIssueLink } from "./issueLinks";
+import { parseIssueLink, namesAnotherIssue } from "./issueLinks";
 
 const read = (url: string) => parseIssueLink(url);
 
@@ -85,6 +85,9 @@ describe("an address that stays a plain link", () => {
     plain("https://user:pass@github.com/a/b/issues/1");
     plain("https://github.com@evil.example/a/b/issues/1");
     plain("https://github.com\\@evil.example/a/b/issues/1");
+    plain("https:///user@github.com/a/b/issues/1");
+    plain("https:///user:pass@github.com/a/b/issues/1");
+    plain("https:///github.com:8443/a/b/issues/1");
   });
 
   test("a port is not read", () => {
@@ -134,5 +137,46 @@ describe("an address that stays a plain link", () => {
     plain("github.com/a/b/issues/1");
     plain("javascript:alert(1)");
     plain("https://github.com/a/b/issues/1 and more");
+  });
+});
+
+describe("namesAnotherIssue", () => {
+  const asks = (words: string, url: string) => namesAnotherIssue(words, parseIssueLink(url)!);
+  const HUB = "https://github.com/acme/app/issues/12#issuecomment-5";
+  const JIRA = "https://acme.atlassian.net/browse/SD-12";
+  const LINEAR = "https://linear.app/acme/issue/ENG-42/fix-it";
+  const CARD = "https://3.basecamp.com/1/buckets/2/card_tables/cards/4";
+
+  test("the issue's own name or address, in any of its forms, stays", () => {
+    for (const words of ["acme/app#12", "Acme/App#12", "app#12", "#12", "(#12)", "https://github.com/acme/app/issues/12", "github.com/acme/app/issues/12", "http://github.com/acme/app/issues/12", "www.github.com/acme/app/issues/12", "github.com/acme/app/iss\u2026", "https://github.com/acme/app/iss..."]) {
+      expect(asks(words, HUB), words).toBe(false);
+    }
+    for (const words of ["SD-12", "sd-12", "acme.atlassian.net/browse/SD-12"]) expect(asks(words, JIRA), words).toBe(false);
+    for (const words of ["ENG-42", "https://linear.app/acme/issue/ENG-42"]) expect(asks(words, LINEAR), words).toBe(false);
+    expect(asks("3.basecamp.com/1/buckets/2/card_tables/cards/4", CARD)).toBe(false);
+  });
+
+  test("the name or address of any other issue does not", () => {
+    for (const words of [
+      "acme/app#1", "acme/app#13", "evil/app#12", "#1", "app#13", "ENG-42", "[acme/app#13]", " acme/app#13 ", "acme/app#13.",
+      "acme\u200b/app#13", "acme/app\uff0313", "\u0430cme/app#12", // zero width, fullwidth #, a Cyrillic letter
+      "https://github.com/acme/app/issues/1", "github.com/acme/app/issues/1", "https://github.com/acme/other/issues/12",
+      "https://github.com/acme/app/pull/12", "https://example.com/a", "www.example.com", "github.com/acme/oth\u2026", "HTTPS://GITHUB.COM/acme/app/issues/13",
+    ]) expect(asks(words, HUB), words).toBe(true);
+    for (const words of ["SD-1", "SD\u201113", "PROJ-12", "#12", "https://other.atlassian.net/browse/SD-12"]) expect(asks(words, JIRA), words).toBe(true);
+    for (const words of ["ENG-4", "https://linear.app/other/issue/ENG-42"]) expect(asks(words, LINEAR), words).toBe(true);
+    for (const words of ["ENG-42", "https://3.basecamp.com/1/buckets/2/card_tables/cards/5"]) expect(asks(words, CARD), words).toBe(true);
+  });
+
+  test("other words are the author's, a name inside them too", () => {
+    for (const words of ["", "the bug report", "Follow-up to acme/app#3", "UTF-8 is broken", "and/or", "v1.2", "README.md", "C#", "step 3", "12", "\u041e\u0448\u0438\u0431\u043a\u0430", "\u767b\u5f55\u95ee\u9898"]) {
+      expect(asks(words, HUB), words).toBe(false);
+    }
+  });
+
+  test("long hostile words are answered at once", () => {
+    const started = performance.now();
+    for (const c of ["a", "#", "-", "a.", "/", "(", ".", "a-", "\u200b"]) asks(c.repeat(50_000), HUB);
+    expect(performance.now() - started).toBeLessThan(1_000);
   });
 });

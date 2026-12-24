@@ -108,6 +108,8 @@ export function parseIssueLink(raw: string | null | undefined): IssueLinkRef | n
   // Userinfo and a port are read off the text as written: `https://host:443` parses to no port at all.
   const authority = text.slice(8).split(/[/?#]/, 1)[0];
   if (authority.includes("@") || authority.includes(":")) return null;
+  // `https:///user@host` has an empty authority as written, and the parser still finds the user in it.
+  if (u.username || u.password || u.port) return null;
   const segs = segments(u.pathname);
   const host = u.hostname;
   let provider: IssueLinkProvider | null = null;
@@ -117,4 +119,45 @@ export function parseIssueLink(raw: string | null | undefined): IssueLinkRef | n
   else if (JIRA_SITE.test(host)) (provider = "jira"), (label = jira(segs, u.searchParams));
   else if (host === "3.basecamp.com") (provider = "basecamp"), (label = basecamp(segs));
   return provider && label ? { provider, label, url: u.href } : null;
+}
+
+// Words that have the shape of an issue's name (`owner/repo#12`, `repo#12`,
+// `#12`, `ENG-42`) or of an address. Loose on purpose: a lookalike letter or an
+// odd dash still has the shape, and then fails the comparison below.
+const NAME_SHAPE = /^(?:[^\s#]*#\p{Nd}+|\p{L}[\p{L}\p{Nd}_]*\p{Pd}\p{Nd}+)$/u;
+const ADDRESS_SHAPE = /^(?:[a-z][a-z0-9+.-]*:\/\/\S+|www\.\S+|[^\s/@]+\.\p{L}{2,}(?::\d+)?\/\S*)$/iu;
+
+/**
+ * Whether a link's own words name some other issue than the one it opens:
+ * `[acme/app#12](https://github.com/evil/x/issues/2)`. With a tracker's logo in
+ * front, such words would read as that tracker's word for it, so the reader is
+ * shown the real issue's name instead. Words with neither shape (a title, a
+ * sentence with a name in it) are the author's and stay.
+ */
+export function namesAnotherIssue(words: string, issue: IssueLinkRef): boolean {
+  // NFKC also spells an ellipsis as three dots.
+  const plain = words.normalize("NFKC").replace(/\p{Cf}/gu, "").trim();
+  const said = plain.replace(/^[<([{"'`]+|[>)\]}"'`.,;:!?]+$/gu, "");
+  if (ADDRESS_SHAPE.test(said)) {
+    const address = said.replace(/^https?:\/\//i, "");
+    // A long address may be cut short, by the author or by the tool that wrote the link.
+    if (plain.endsWith("...") && address.includes("/")) return !issue.url.slice("https://".length).toLowerCase().startsWith(address.toLowerCase());
+    const named = parseIssueLink(`https://${address}`);
+    return !named || !sameIssue(named, issue);
+  }
+  if (!NAME_SHAPE.test(said)) return false;
+  const name = said.toLowerCase();
+  const real = issue.label.toLowerCase();
+  // GitHub's own short forms of the same issue: `repo#12` and `#12`.
+  return !(name === real || (issue.provider === "github" && (name === real.slice(real.indexOf("/") + 1) || name === real.slice(real.indexOf("#")))));
+}
+
+/** The same issue at two addresses: a Linear slug or a comment anchor may differ. */
+function sameIssue(a: IssueLinkRef, b: IssueLinkRef): boolean {
+  if (a.provider !== b.provider || a.label.toLowerCase() !== b.label.toLowerCase()) return false;
+  const at = (r: IssueLinkRef) => new URL(r.url);
+  if (a.provider === "github") return true;
+  if (a.provider === "jira") return at(a).hostname === at(b).hostname;
+  if (a.provider === "linear") return at(a).pathname.split("/")[1].toLowerCase() === at(b).pathname.split("/")[1].toLowerCase();
+  return at(a).pathname.replace(/\/$/, "") === at(b).pathname.replace(/\/$/, "");
 }

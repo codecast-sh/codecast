@@ -124,6 +124,19 @@ describe('an address in a message', () => {
     expect(textOf(root)).toContain('broken');
   });
 
+  test('words that name another issue give way to the name of the one that opens', () => {
+    const evil = 'https://github.com/evil/x/issues/2';
+    const nodes = [React.createElement('Text', { key: 'a' }, 'acme/app#12')];
+    for (const label of ['acme/app#12', nodes]) {
+      const root = draw(runOrLink(evil, plainLink({ label }), 'k', 'acme/app#12'));
+      expect(textOf(root)).toContain('evil/x#2');
+      expect(textOf(root)).not.toContain('acme/app#12');
+      expect(root.findByProps({ testID: 'issue-link-github' }).props.accessibilityLabel).toBe('GitHub: evil/x#2');
+    }
+    const same = draw(runOrLink(evil, plainLink({ label: '#2' }), 'k', '#2'));
+    expect(textOf(same)).not.toContain('evil/x');
+  });
+
   test('a label of nodes with no words is still spoken as its tracker', () => {
     const root = draw(<issue.IssueLink provider="github" label={[React.createElement('Text', { key: 'a' }, 'x')]} url="https://github.com/a/b/issues/1" />);
     expect(root.findByProps({ testID: 'issue-link-github' }).props.accessibilityLabel).toBe('GitHub');

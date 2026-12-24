@@ -766,6 +766,10 @@ export function EntityAwareLink({ href, children, ...allProps }: any) {
       </span>
     );
   }
+  // A tracker's issue (GitHub, Linear, Jira, Basecamp): its logo and its name.
+  // The address is read before the words: a Jira key (`SD-12`) can look like one of our ids.
+  const issue = parseIssueLink(href);
+  if (issue) return <MessageIssueLink issue={issue} href={href}>{children}</MessageIssueLink>;
   const text = typeof children === "string" ? children : Array.isArray(children) ? children.map(String).join("") : String(children ?? "");
   // Docs have no short id, so a doc reference carries "doc:<convexId>" in the
   // link text (the entity:// href is stripped by react-markdown's url
@@ -912,9 +916,6 @@ export function EntityAwareLink({ href, children, ...allProps }: any) {
   if (ownPath) {
     return withRoleHover(ownPath, "", <Link href={ownPath} {...props}>{children}</Link>);
   }
-  // A tracker's issue (GitHub, Linear, Jira, Basecamp): its logo and its name.
-  const issue = parseIssueLink(href);
-  if (issue) return <MessageIssueLink issue={issue} href={href}>{children}</MessageIssueLink>;
   // A dev server an agent printed: the one external link people want to LOOK
   // at rather than leave for, so it opens as a pane (lib/browserPaneLinks).
   const loopback = loopbackLinkUrl(href);

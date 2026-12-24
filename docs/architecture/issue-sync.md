@@ -490,7 +490,10 @@ message becomes it.
   address typed into a message is a plain link.
 - **In a message** a bare address (alone on its line or in a sentence) is the
   link with its name; a named link `[text](address)` keeps whatever its text
-  holds (code, bold, an image) with the logo in front. On web it is a reference
+  holds (code, bold, an image) with the logo in front, unless the text is
+  itself the name or address of some other issue (`namesAnotherIssue`): then the
+  link reads as the issue it opens. The address is read before the words, so a
+  Jira `SD-12` never opens our decision of that id. On web it is a reference
   in running text (the `prose` variant of `IssueLink`, drawn with the other
   references' `entity-ref--flow`): it wraps with its sentence, takes the size
   and weight of the words around it, and goes quiet in minimal style as a pull
@@ -498,8 +501,9 @@ message becomes it.
   nodes names its tracker once in a hidden word, a label of words in the
   link's `aria-label`; on the phone the link's plain words are what a screen
   reader says after the tracker. It is never a preview card. Pull requests and commits keep
-  their own pills. Copying the message still gives the address
-  (`data-copy-ref` on web), and on the phone a long press offers Copy link.
+  their own pills. Copying a link that reads as the issue's name gives the
+  address (`data-copy-ref` on web), copying one with the author's words gives
+  the words, and on the phone a long press offers Copy link.
 
 ## S10. CLI
 

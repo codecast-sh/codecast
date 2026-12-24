@@ -24,12 +24,20 @@ export const GALLERY_UNKNOWN_ISSUE_ADDRESS = "https://jira.example.com/browse/PR
 export const GALLERY_NAMED_CODE_LINK = `[\`COD-142\` and its \`parseIssueLink\` reader](${GALLERY_ISSUE_ADDRESSES[2]})`;
 export const GALLERY_NAMED_LONG_LINK = `[the issue that tracks every place a message names an issue by its address, so each one can read as its tracker's own link and wrap like the words around it](${GALLERY_ISSUE_ADDRESSES[0]})`;
 
+/** A Jira key that is also the shape of one of our own ids, and words that name some other issue than the one that opens. */
+export const GALLERY_OWN_ID_LINK = "[SD-12](https://acme.atlassian.net/browse/SD-12)";
+export const GALLERY_MISNAMED_LINK = `[acme/app#12](${GALLERY_ISSUE_ADDRESSES[0]})`;
+
 export const ISSUE_LINKS = [
   "An issue's address becomes its tracker's link: the tracker's logo and the issue's name, opening it in its own tracker. Alone on a line and in a sentence it is the same link.",
   ...GALLERY_ISSUE_ADDRESSES.flatMap((url) => [url, `The fix is described in ${url} if you want the details.`]),
   `A named link keeps its words, with the logo in front: [the bug report](${GALLERY_ISSUE_ADDRESSES[0]}).`,
   `A named link keeps the code in its words: see ${GALLERY_NAMED_CODE_LINK} for the details.`,
   `A long named link wraps with its sentence, ${GALLERY_NAMED_LONG_LINK}, and the sentence goes on after it.`,
+  "A Jira key that looks like one of our ids opens Jira, alone on a line and in a sentence:",
+  GALLERY_OWN_ID_LINK,
+  `The same in a sentence: ${GALLERY_OWN_ID_LINK}.`,
+  `Words that name another issue give way to the name of the one that opens: ${GALLERY_MISNAMED_LINK}.`,
   "An address we cannot tell from any other site stays a plain link:",
   GALLERY_UNKNOWN_ISSUE_ADDRESS,
   `The same in a sentence: ${GALLERY_UNKNOWN_ISSUE_ADDRESS}.`,

@@ -36,6 +36,7 @@ export function IssueLink({
   title,
   syncError = false,
   variant = "chip",
+  ownWords = false,
 }: {
   provider: string;
   /** What the link reads: `ENG-42`, `owner/repo#12`, or the words an author gave it
@@ -52,6 +53,8 @@ export function IssueLink({
   /** A task whose mirror failed to sync wears a red dot. */
   syncError?: boolean;
   variant?: "chip" | "prose";
+  /** In a message, words the author gave the link: a copy takes them, where a name stands for its address. */
+  ownWords?: boolean;
 }) {
   const look = TRACKER_LOOK[provider];
   const Icon = look?.icon ?? Plug;
@@ -87,7 +90,7 @@ export function IssueLink({
         onClick={(e) => e.stopPropagation()}
         title={title ?? url}
         aria-label={wordLabel ? tActive("{tracker}: {issue}", { tracker, issue: String(label) }) : undefined}
-        {...{ [COPY_REF_ATTR]: url }}
+        {...(ownWords ? {} : { [COPY_REF_ATTR]: url })}
         data-issue-link={provider}
         className={`${proseCls} cursor-pointer`}
       >
