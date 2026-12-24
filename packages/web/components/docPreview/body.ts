@@ -8,6 +8,7 @@ import { unescapeUpTo } from "../filePreview/unescape";
 import type { Ctx, NoteKind } from "./context";
 import { readDrawing } from "./drawing";
 import { put } from "./inline";
+import { fitTicks, ticksOf, wordAfter } from "./layout";
 import {
   DOC_PREVIEW_MAX_COLS,
   DOC_PREVIEW_MAX_FIELD_DEPTH,
@@ -16,6 +17,7 @@ import {
   DOC_PREVIEW_MAX_INSTR,
   DOC_PREVIEW_MAX_PARA_CHARS,
   DOC_PREVIEW_MAX_PARA_LINES,
+  DOC_PREVIEW_MAX_PARA_TICKS,
   DOC_PREVIEW_MAX_ROWSPAN,
   DOC_PREVIEW_MAX_RUN_CHARS,
   DOC_PREVIEW_MAX_SPAN,
@@ -43,9 +45,12 @@ export type St = {
   d: Depth;
   /** Something a person sees is in the paragraph (text that is not blank, an image, a mark): a page break before it takes nothing from the paragraph. */
   visible: boolean;
-  /** Characters and line breaks the paragraph has taken in through `addText`, against what one paragraph may hold. */
+  /** Characters, line breaks and ticks of layout the paragraph has taken in through `addText`, against what one paragraph may hold. */
   chars: number;
   lines: number;
+  ticks: number;
+  /** Characters of the word the text taken so far ends in (layout.ts `ticksOf`): the next text may join it, and the word goes on. */
+  word: number;
 };
 type RunState = { eff: RProps };
 type WalkResult = (typeof Walk)[keyof typeof Walk] | void;
@@ -233,7 +238,7 @@ function readCell(ctx: Ctx, sc: Scanner, row: Row, open: Array<Cell | undefined>
 const newPara = (like?: Para): Para => ({ k: "p", ...(like?.align ? { align: like.align } : {}), ...(like?.rtl ? { rtl: true as const } : {}), ...(like?.ind ? { ind: like.ind } : {}), runs: [] });
 
 function readParagraph(ctx: Ctx, sc: Scanner, out: Block[], d: Depth): void {
-  const st: St = { ctx, sc, out, para: newPara(), after: [], baseR: {}, d, visible: false, chars: 0, lines: 0 };
+  const st: St = { ctx, sc, out, para: newPara(), after: [], baseR: {}, d, visible: false, chars: 0, lines: 0, ticks: 0, word: 0 };
   const direct: PProps = {};
   let begun = false;
   /** Once the paragraph's own properties are read (they come first), its style, heading level, list number and layout are known. */
@@ -322,6 +327,8 @@ function breakPage(st: St): void {
   st.para = newPara(st.para);
   st.chars = 0;
   st.lines = 0;
+  st.ticks = 0;
+  st.word = 0;
   st.visible = false;
 }
 
@@ -429,12 +436,15 @@ function clip(text: string, chars: number, lines: number): number {
  */
 function take(st: St, text: string): string {
   const room = st.ctx.room();
-  const keep = clip(text, Math.min(room, DOC_PREVIEW_MAX_PARA_CHARS - st.chars), DOC_PREVIEW_MAX_PARA_LINES - st.lines);
+  let keep = clip(text, Math.min(room, DOC_PREVIEW_MAX_PARA_CHARS - st.chars), DOC_PREVIEW_MAX_PARA_LINES - st.lines);
+  keep = fitTicks(text, keep, DOC_PREVIEW_MAX_PARA_TICKS - st.ticks, st.word);
   if (keep < text.length) {
     st.ctx.cut = true;
     text = text.slice(0, keep);
   }
   st.chars += text.length;
+  st.ticks += ticksOf(text, st.word);
+  st.word = wordAfter(text, st.word);
   for (let at = text.indexOf("\n"); at >= 0; at = text.indexOf("\n", at + 1)) st.lines++;
   st.ctx.spendChars(text.length);
   return text;
