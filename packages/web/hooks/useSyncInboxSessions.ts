@@ -118,6 +118,12 @@ export function requestAnsweredSince(sessionId: string, since: number): boolean 
 
 const STATUS_CLOCK_SLACK_MS = 5_000;
 
+/** A done claim its settle check refutes starts to wait with no new turn. That check lands within a minute or two of
+ *  the settle; one that comes this much later corrects an old row (convex modelOutageBackfill), which is not news. */
+const LATE_REFUTAL_MS = 15 * 60_000;
+const lateRefutal = (session: InboxSession, now: number) =>
+  session.agent_status === "done" && !!session.agent_status_updated_at && now - session.agent_status_updated_at > LATE_REFUTAL_MS;
+
 export function shouldPlayWaitingSound(
   sessions: InboxSession[],
   queued: Set<string>,
@@ -146,9 +152,10 @@ export function shouldPlayWaitingSound(
     }
 
     if (lastKey !== key) {
+      notifiedKeys.set(id, key);
+      if (lateRefutal(session, Date.now())) continue;
       play = true;
       keys.push(key);
-      notifiedKeys.set(id, key);
     }
   }
 

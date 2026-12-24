@@ -59,6 +59,20 @@ describe("shouldPlayWaitingSound", () => {
     expect(notified.get("conv1")).toBe("conv1:5:permission_blocked");
   });
 
+  it("chimes when a fresh done claim is refuted, and stays silent when an old one is only corrected", () => {
+    for (const [minutesAgo, play] of [[1, true], [360, false]] as const) {
+      const at = Date.now() - minutesAgo * 60_000;
+      const row = { ...baseSession, updated_at: at, is_idle: true, agent_status: "done" as const, agent_status_updated_at: at, settle_verdict: "done", settle_verdict_at: at + 1 } as InboxSession;
+      const notified = new Map<string, string>();
+      const before = apply([row], null, notified);
+      expect(before.nextWaiting.get("conv1")).toBe(false);
+      const refuted = { ...row, settle_verdict: "needs_input", settle_verdict_at: Date.now() } as InboxSession;
+      const after = apply([refuted], before.nextWaiting, notified);
+      expect([minutesAgo, after.nextWaiting.get("conv1"), after.play]).toEqual([minutesAgo, true, play]);
+      expect(apply([refuted], after.nextWaiting, notified).play).toBe(false);
+    }
+  });
+
   // This sound and the server's needs-input push (convex/notifications.ts
   // checkNeedsInput) are documented mirrors. The server stands down on a killed
   // row via classifyWorkState's `killed` precedence; so must this. ct-41083.
