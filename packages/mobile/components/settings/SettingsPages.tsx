@@ -23,6 +23,7 @@ import { PRIORITY_FOCUS_TOPS, focusTopFor, focusTopLabel, type PriorityFocus } f
 import { Text as RNText, TextInput } from '@/components/Themed';
 import { Theme, Spacing, themedStyles, useTheme } from '@/constants/Theme';
 import { copyToClipboard } from '@/lib/clipboard';
+import { editedProfileValue } from '@/lib/profileEdit';
 import { webLink } from '@/lib/links';
 import { useAuth } from '@/lib/auth';
 import { appAlert, appPrompt, showActionSheet } from '@/lib/popups';
@@ -132,18 +133,21 @@ function ProfilePage() {
   const [isDeleting, setIsDeleting] = useState(false);
   const [editingField, setEditingField] = useState<string | null>(null);
   const [editValue, setEditValue] = useState('');
+  const [editStart, setEditStart] = useState('');
 
   const startEditing = useCallback((field: string, currentValue?: string | null) => {
     setEditingField(field);
     setEditValue(currentValue || '');
+    setEditStart(currentValue || '');
   }, []);
 
   const saveField = useCallback(() => {
     if (!editingField) return;
-    // An emptied field is a real edit: send "" (updateProfile skips undefined).
-    updateMyProfile({ [editingField]: editValue.trim() });
+    // An emptied field is a real edit: send "" (updateProfile skips undefined). A field left as it was shown sends nothing.
+    const value = editedProfileValue(editStart, editValue);
+    if (value !== null) updateMyProfile({ [editingField]: value });
     setEditingField(null);
-  }, [editingField, editValue, updateMyProfile]);
+  }, [editingField, editStart, editValue, updateMyProfile]);
 
   const showStatusPicker = useCallback(() => {
     showActionSheet('Set Status', STATUS_OPTIONS.map((s) => ({
