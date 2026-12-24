@@ -43,6 +43,20 @@ describe("the caller headers", () => {
     expect(seen[0].get("content-type")).toBe("application/json");
   });
 
+  test("a call to another host or another path carries no session, however it is made", async () => {
+    process.env.CLAUDE_CODE_SESSION_ID = "uuid-3";
+    process.env.CODECAST_CONVERSATION_ID = "conv-3";
+    const seen = capture();
+    await cliFetchRead("https://registry.modelcontextprotocol.io/v0/servers?limit=1", { headers: { Accept: "application/json" } });
+    await cliFetch("https://example.com/not-cli", { method: "POST" });
+    await cliFetch("not a url", { method: "POST" }).catch(() => {});
+    expect(seen.length).toBeGreaterThanOrEqual(2);
+    for (const h of seen) {
+      expect(h.has(CALLER_SESSION_HEADER)).toBe(false);
+      expect(h.has(CALLER_CONVERSATION_HEADER)).toBe(false);
+    }
+  });
+
   test("a person's own shell sends neither", async () => {
     const seen = capture();
     await cliFetch("https://x/cli/read", { method: "POST" });

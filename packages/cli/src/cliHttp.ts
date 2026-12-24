@@ -142,8 +142,11 @@ export function nonJsonError(urlPath: string, status: number, text: string, opts
 /** After this long without an answer, one line on stderr says the CLI is waiting on the backend. */
 export const WAIT_NOTE_MS = 10_000;
 
-/** Every call a session's agent makes says which session it is (shared/contracts/memoryCaller), so the server can apply the session's no-memory setting. A person's own shell has neither variable and sends nothing; so does the daemon. */
-function withCaller(init: RequestInit): RequestInit {
+/** Every call a session's agent makes to the codecast server says which session it is (shared/contracts/memoryCaller), so the server can apply the session's no-memory setting. Every route that reads it is under `/cli/`, so a call to any other path (the public MCP registry, a package index) carries no session, and a person's own shell, which has neither variable, and the daemon send nothing. */
+function withCaller(url: string, init: RequestInit): RequestInit {
+  let path = "";
+  try { path = new URL(url).pathname; } catch { /* not an absolute url: nothing to name */ }
+  if (!path.startsWith("/cli/")) return init;
   const named = callerHeaders({ session: sessionIdFromEnv(), conversation: process.env.CODECAST_CONVERSATION_ID });
   if (!Object.keys(named).length) return init;
   const headers = new Headers(init.headers);
@@ -158,7 +161,7 @@ async function fetchWithRetries(
   retries: number,
   notifyRetry: (attempt: number, reason: string) => void,
 ): Promise<Response> {
-  const init = withCaller(rawInit);
+  const init = withCaller(url, rawInit);
   let lastError: unknown;
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
