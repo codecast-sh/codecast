@@ -18,6 +18,7 @@ import { sdkHostDir, writeFileAtomic } from "./paths.js";
 import { askAnswerFromPoll, AUTO_ALLOW_TOOLS, planAnswerFromPoll, QUESTION_TOOLS } from "./pollAnswer.js";
 import type { SdkActivity, SdkImage, SdkPermissionAnswer, SdkPermissionRequest, SdkTurnError } from "./protocol.js";
 import { parsePollMessage } from "../pollMessage.js";
+import { answerSentAt } from "../pendingPromptHold.js";
 import { descendantRows, snapshotProcessTableAsync } from "../processTable.js";
 import type { LivenessVerdict } from "@codecast/shared/contracts";
 import { SDK_QUESTION_HOLD_REASON } from "@codecast/shared/contracts/deliveryHold";
@@ -449,6 +450,9 @@ export class ClaudeSdkBackend {
     if (!client) throw new Error(`no Claude SDK session for ${conversationId}`);
     const question = client.state?.pending.find((p) => QUESTION_TOOLS.has(p.toolName));
     const poll = parsePollMessage(text);
+    // An answer presses nothing unless the call it answers is the one waiting (lateAnswer.ts).
+    const late = poll && (await import("../lateAnswer.js")).lateSdkAnswer(poll, client.state?.pending ?? [], answerSentAt(messageId), this.bindings.get(conversationId)?.spec.agent);
+    if (late) throw late;
     if (question && !poll && from.machine && !from.forced) throw new SdkQuestionOpenError();
     if (question) {
       // Prose instead of an answer closes the question, as typing at the terminal does, and then goes
