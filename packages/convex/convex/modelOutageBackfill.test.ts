@@ -17,6 +17,7 @@ import { ownedWaitAdvice } from "./lib/agentOwnerWaits";
 import { ROLE_NEEDS_INPUT_PROMPT, ROLE_NEEDS_INPUT_SPEC } from "./lib/orgRoutine";
 import { ensureRoleEventTrigger } from "./lib/triggerInsert";
 import { TITLE_WORST_USD } from "./modelOutageBackfill";
+import { T0, waits } from "./modelOutageBackfill.testkit";
 import * as titleGeneration from "./titleGeneration";
 
 setDefaultTimeout(60_000);
@@ -37,31 +38,24 @@ async function world(modules = allModules) {
   return { t, ids, jobs };
 }
 
-/** Runs the real sweep to its end by hand, each pass with the arguments the last one scheduled. */
-async function walk(w: Awaited<ReturnType<typeof world>>, since: number, afterPass?: (args: any) => Promise<void>) {
-  let args: any = { since, dry_run: false };
-  for (let passes = 0; args; passes++) {
+/** The sessions the checks sweep finds, reading each step as the sweep does. */
+async function walk(w: Awaited<ReturnType<typeof world>>, since: number, afterPass?: (next: any) => Promise<void>) {
+  const found: any[] = [];
+  let step: any = {};
+  for (let passes = 0; step; passes++) {
     expect(passes).toBeLessThan(20);
-    await w.t.mutation(internal.modelOutageBackfill.checks, args);
-    args = await w.t.run(async (ctx) => {
-      const next = (await ctx.db.system.query("_scheduled_functions").collect()).filter((j: any) => /modelOutageBackfill/.test(j.name))[passes];
-      return (next?.args[0] as any) ?? null;
-    });
-    if (args) await afterPass?.(args);
+    const page: any = await w.t.query(internal.modelOutageBackfill.settlesDue, { since, ...step });
+    found.push(...page.ids);
+    step = page.next;
+    if (step) await afterPass?.(step);
   }
+  return found;
 }
 
 describe("modelOutageBackfill", () => {
-  test("a dry run counts and schedules nothing", async () => {
+  test("only what the outage missed is found", async () => {
     const w = await world();
-    expect(await w.t.mutation(internal.modelOutageBackfill.checks, { since: 0 })).toEqual({ scanned: 3, settles: 1, next: { active: true } });
-    expect(await w.jobs()).toEqual([]);
-  });
-
-  test("a real run asks again only for what the outage missed", async () => {
-    const w = await world();
-    await w.t.mutation(internal.modelOutageBackfill.checks, { since: 0, dry_run: false });
-    expect((await w.jobs()).sort()).toEqual([`idleSummary:classifySettle:${w.ids.untitled}`]);
+    expect(await walk(w, 0)).toEqual([w.ids.untitled]);
   });
 
   test("an older session that settled during the outage is judged again, once", async () => {
@@ -79,36 +73,14 @@ describe("modelOutageBackfill", () => {
       await conv("nested", { is_subagent: true });
       return { stale: await conv("stale", { settle_verdict: "done", settle_verdict_at: since - 100 }) };
     });
-    await walk(w, since);
-    expect((await w.jobs()).sort()).toEqual([`idleSummary:classifySettle:${w.ids.titled}`, `idleSummary:classifySettle:${older.stale}`].sort());
-  });
-
-  test("a dry run followed by its next step reaches older sessions behind quiet users, and schedules nothing", async () => {
-    const w = await world();
-    const since = Date.now() + 60_000;
-    await w.t.run(async (ctx) => {
-      for (let i = 0; i < 120; i++) await ctx.db.insert("users", { name: `Quiet ${i}` } as any);
-      const user = await ctx.db.insert("users", { name: "Sam" } as any);
-      await ctx.db.insert("conversations", { user_id: user, agent_type: "claude_code", session_id: "stale", started_at: 1, updated_at: since + 5, message_count: 6, status: "active", title: "t", subtitle: "s" } as any);
-    });
-    let settles = 0;
-    let next: any = {};
-    for (let steps = 0; next; steps++) {
-      expect(steps).toBeLessThan(20);
-      const out: any = await w.t.mutation(internal.modelOutageBackfill.checks, { since, ...next });
-      settles += out.settles;
-      next = out.next;
-    }
-    expect(settles).toBe(1);
-    expect(await w.jobs()).toEqual([]);
+    expect((await walk(w, since)).sort()).toEqual([w.ids.titled, older.stale].sort());
   });
 
   test("a session created in the window is asked about once, not again by the older sessions' walk", async () => {
     const w = await world();
     const since = Date.now() - 60_000;
     await w.t.run((ctx) => ctx.db.patch(w.ids.untitled, { updated_at: Date.now() }));
-    await walk(w, since);
-    expect((await w.jobs()).filter((j) => j.endsWith(w.ids.untitled)).sort()).toEqual([`idleSummary:classifySettle:${w.ids.untitled}`]);
+    expect((await walk(w, since)).filter((id) => id === w.ids.untitled)).toHaveLength(1);
   });
 
   test("a user who becomes active while another's pages are read does not take their cursor", async () => {
@@ -122,13 +94,13 @@ describe("modelOutageBackfill", () => {
       return quiet;
     });
     let woke = false;
-    await walk(w, since, async (args) => {
+    const found = await walk(w, since, async (args) => {
       if (woke || !args.cursor) return;
       woke = true;
       await w.t.run((ctx) => ctx.db.insert("conversations", row(quiet, "late")));
     });
     expect(woke).toBe(true);
-    expect(new Set((await w.jobs()).filter((j) => /classifySettle/.test(j))).size).toBe(250);
+    expect(new Set(found).size).toBe(250);
   });
 });
 
@@ -284,36 +256,7 @@ describe("modelOutageBackfill titles", () => {
 });
 
 describe("modelOutageBackfill checks and tell", () => {
-  const T0 = Date.now() - 3_600_000;
   afterEach(() => setSystemTime());
-
-  /** A role that looks after `n` sessions waiting on it, and Riley's own sessions, all judged as the silent checks leave them. */
-  async function waits(n: number, ownersModel: boolean, modules = allModules) {
-    const t = convexTest(schema, modules);
-    const ids = await t.run(async (ctx) => {
-      const user = await ctx.db.insert("users", { name: "Riley" } as any);
-      const team = await ctx.db.insert("teams", { name: "Acme", invite_code: "ACME1234", created_at: 1, features: { org: true, ...(ownersModel ? { session_owners: true } : {}) } } as any);
-      await ctx.db.insert("team_memberships", { team_id: team, user_id: user, role: "admin", joined_at: 1 } as any);
-      const conv = (sid: string, extra: Record<string, unknown> = {}) => ctx.db.insert("conversations", {
-        user_id: user, team_id: team, agent_type: "claude_code", session_id: sid, short_id: sid, title: `Title ${sid}`, subtitle: "s", idle_summary: `Answer ${sid}`,
-        started_at: 1, updated_at: T0, message_count: 6, status: "active", last_message_role: "assistant", settle_verdict: "needs_input", settle_verdict_at: T0 + 1, ...extra,
-      } as any);
-      const idle = (id: any, agent_status: string) => ctx.db.insert("managed_sessions", { user_id: user, conversation_id: id, session_id: String(id), pid: 1, started_at: 1, last_heartbeat: Date.now(), agent_status, agent_status_updated_at: T0 } as any);
-      const role = await ctx.db.insert("org_roles", { handle: "calling", name: "Calling lead", status: "active", team_id: team, workspace: `team:${team}`, reports_to: { kind: "user", user_id: user }, created_at: 1, updated_at: 1 } as any);
-      const lead = await conv("lead", { standing_role_id: role, settle_verdict: "done" });
-      const anchor = await ctx.db.insert("anchors", { conversation_id: lead, status: "active", user_id: user, created_at: 1 } as any);
-      await ctx.db.patch(role, { anchor_id: anchor } as any);
-      const hands: any[] = [];
-      for (let i = 0; i < n; i++) { const id = await conv(`hand${i}`, { org_role_id: role }); await idle(id, "idle"); hands.push(id); }
-      const refuted = await conv("refuted"); await idle(refuted, "done");
-      const moved = await conv("moved", { org_role_id: role, updated_at: T0 + 60_000 }); await idle(moved, "idle");
-      const finished = await conv("finished", { org_role_id: role, settle_verdict: "done" }); await idle(finished, "idle");
-      return { user, lead, hands, refuted };
-    });
-    const sent = () => t.run(async (ctx) => (await ctx.db.query("pending_messages").collect()) as any[]);
-    const checks = () => t.run(async (ctx) => (await ctx.db.system.query("_scheduled_functions").collect()).filter((j: any) => /checkNeedsInput/.test(j.name)).map((j: any) => j.args[0].conversation_id));
-    return { t, ...ids, sent, checks };
-  }
 
   for (const model of [false, true]) {
     test(`tell sends one agent one message naming every session, once (owners model ${model ? "on" : "off"})`, async () => {
@@ -389,9 +332,8 @@ describe("modelOutageBackfill checks and tell", () => {
       const session = (await ctx.db.query("managed_sessions").collect()).find((s) => s.conversation_id === w.hands[0])!;
       await ctx.db.patch(session._id, { agent_status_updated_at: settled });
     });
-    const classify = (args: object) => w.t.mutation(internal.idleSummary.classifySettle, { conversation_id: w.hands[0], ...args });
-    expect(await classify({ silent: true })).toEqual({ scheduled: false, reason: "live_check_due" });
-    expect(await classify({ status_ts: settled })).toEqual({ scheduled: true });
+    expect(await w.t.query(internal.idleSummary.silentCheck, { conversation_id: w.hands[0] })).toMatchObject({ refusal: "live_check_due" });
+    expect(await w.t.mutation(internal.idleSummary.classifySettle, { conversation_id: w.hands[0], status_ts: settled })).toEqual({ scheduled: true });
   });
 
   test("the silent checks leave a done session no agent answers for, which tell then judges and rings once", async () => {
@@ -411,10 +353,11 @@ describe("modelOutageBackfill checks and tell", () => {
           // A hand nobody judged that already files as waiting is corrected in silence.
           await ctx.db.patch(w.hands[1], { settle_verdict: undefined, settle_verdict_at: undefined });
         });
-        const classify = (conversation_id: any) => w.t.mutation(internal.idleSummary.classifySettle, { conversation_id, silent: true });
-        expect([status, await classify(w.refuted)]).toEqual([status, { scheduled: false, reason: "would_chime" }]);
-        expect(await classify(w.hands[1])).toEqual({ scheduled: true });
-        await w.t.finishInProgressScheduledFunctions();
+        const settle = (conversation_id: any) => w.t.action(internal.idleSummary.settleSilently, { conversation_id, run: 1 });
+        expect([status, (await settle(w.refuted)).left]).toEqual([status, "would_chime"]);
+        const corrected = await settle(w.hands[1]);
+        // Nothing to read in it, so nothing was asked.
+        expect(corrected).toMatchObject({ answered: null, cost_usd: 0 });
 
         expect(await w.t.action(internal.modelOutageBackfill.tell, { since: 0 })).toMatchObject({ unjudged: 1, people: { [w.user]: 1 }, rung: 0 });
         expect(((await w.t.run((ctx) => ctx.db.get(w.refuted))) as any).settle_verdict).toBeUndefined();
@@ -481,10 +424,10 @@ describe("modelOutageBackfill checks and tell", () => {
       const session = (await ctx.db.query("managed_sessions").collect()).find((s) => s.conversation_id === w.hands[0])!;
       await ctx.db.patch(session._id, { agent_status: "hibernated" });
     });
-    const classify = (args: object) => w.t.mutation(internal.idleSummary.classifySettle, { conversation_id: w.hands[0], ...args });
-    expect(await classify({})).toEqual({ scheduled: false, reason: "status_hibernated" });
-    expect(await classify({ silent: true })).toEqual({ scheduled: true });
-    await w.t.finishInProgressScheduledFunctions();
+    expect(await w.t.mutation(internal.idleSummary.classifySettle, { conversation_id: w.hands[0] })).toEqual({ scheduled: false, reason: "status_hibernated" });
+    const { refusal, updated_at } = await w.t.query(internal.idleSummary.silentCheck, { conversation_id: w.hands[0] });
+    expect(refusal).toBeNull();
+    expect(await w.t.mutation(internal.idleSummary.correctSettle, { conversation_id: w.hands[0], run: 1, updated_at, settle_verdict: "needs_input" })).toBeNull();
     expect(await w.sent()).toEqual([]);
   });
 
@@ -495,13 +438,242 @@ describe("modelOutageBackfill checks and tell", () => {
       const session = (await ctx.db.query("managed_sessions").collect()).find((s) => s.conversation_id === w.hands[0])!;
       await ctx.db.patch(session._id, { agent_status: "done" });
     });
-    const classify = () => w.t.mutation(internal.idleSummary.classifySettle, { conversation_id: w.hands[0], silent: true });
+    const refusal = async () => (await w.t.query(internal.idleSummary.silentCheck, { conversation_id: w.hands[0] })).refusal;
     await w.t.run((ctx) => ctx.db.patch(w.hands[0], { wait_up_at: T0 + 1, wait_up_count: 6 } as any));
-    expect(await classify()).toEqual({ scheduled: false, reason: "would_chime" });
+    expect(await refusal()).toBe("would_chime");
     expect(await w.t.action(internal.modelOutageBackfill.tell, { since: 0 })).toMatchObject({ unjudged: 1, agents: {}, people: { [w.user]: 2 } });
     await w.t.run((ctx) => ctx.db.patch(w.hands[0], { wait_up_at: undefined, wait_up_count: undefined }));
-    expect(await classify()).toEqual({ scheduled: true });
-    await w.t.finishInProgressScheduledFunctions();
+    expect(await refusal()).toBeNull();
+  });
+
+  describe("for named people", () => {
+    /** Riley's own waiting session, ready to be told about, with their alerts on. */
+    async function named(prefs: Record<string, unknown> = { session_idle: true }, modules = allModules) {
+      const w = await waits(0, false, modules);
+      const dana = await w.t.run(async (ctx) => {
+        await ctx.db.patch(w.user, { notification_preferences: prefs } as any);
+        await ctx.db.patch(w.refuted, { message_count: 8 });
+        return ctx.db.insert("users", { name: "Dana", notification_preferences: { session_idle: true } } as any);
+      });
+      const tell = (dry_run: boolean, people = [w.user]) => w.t.action(internal.modelOutageBackfill.tell, { since: 0, dry_run, named: people });
+      const more = (n: number, user = w.user) => w.t.run(async (ctx) => {
+        const { _id, _creationTime, ...row } = (await ctx.db.get(w.refuted))! as any;
+        const session = (await ctx.db.query("managed_sessions").collect()).find((s) => s.conversation_id === w.refuted)! as any;
+        const { _id: _s, _creationTime: _c, ...managed } = session;
+        for (let i = 0; i < n; i++) {
+          const id = await ctx.db.insert("conversations", { ...row, user_id: user, session_id: `more-${user}-${i}`, short_id: `more${i}` });
+          await ctx.db.insert("managed_sessions", { ...managed, user_id: user, session_id: `more-${user}-${i}`, conversation_id: id });
+        }
+      });
+      return { ...w, dana, tell, more };
+    }
+
+    test("tells the person once, and reads back what reached their bell", async () => {
+      const w = await named();
+      expect(await w.tell(true)).toMatchObject({ people: { [w.user]: 1 }, agents: {}, left_out: {}, rung: 0 });
+      const out = await w.tell(false);
+      expect(out).toMatchObject({ rung: 1, told: 0, rung_ids: [w.refuted] });
+      await new Promise((done) => setTimeout(done, 5));
+      await w.t.finishInProgressScheduledFunctions();
+      expect(await w.t.query(internal.modelOutageBackfill.heard, { ids: out.rung_ids!, people: [w.user, w.dana], at: out.at! })).toEqual({ sessions: 1, people: 1, alerted: 1, quiet: 0, most: 1 });
+      expect(await w.tell(false)).toMatchObject({ rung: 0 });
+    });
+
+    test("leaves out what they opened or wrote in since it stopped, a test chat, a watched session, someone else's, and alerts that are off", async () => {
+      const cases: Array<[string, (w: Awaited<ReturnType<typeof named>>) => Promise<unknown>]> = [
+        ["seen", (w) => w.t.run(async (ctx) => { const at = ((await ctx.db.get(w.refuted)) as any).updated_at; await ctx.db.insert("session_views", { user_id: w.user, surface: "web", client_id: "c", conversation_id: w.refuted, since: at - 50, seen_at: at + 1 }); })],
+        ["seen", (w) => w.t.run(async (ctx) => {
+          const at = ((await ctx.db.get(w.refuted)) as any).updated_at;
+          // As messages.ts writes them: the person's reply is the newest message, and the turn's time is that message's own.
+          await ctx.db.insert("messages", { conversation_id: w.refuted, role: "assistant", content: "Which band?", timestamp: at - 60_000 } as any);
+          await ctx.db.insert("messages", { conversation_id: w.refuted, role: "user", content: "The first", timestamp: at } as any);
+          await ctx.db.patch(w.refuted, { last_person_turn_at: at });
+        })],
+        ["test_chat", (w) => w.t.run((ctx) => ctx.db.patch(w.refuted, { message_count: 4 }))],
+        ["watched", (w) => w.t.run((ctx) => ctx.db.insert("entity_subscriptions", { user_id: w.dana, entity_type: "conversation", entity_id: String(w.refuted), notify: "needs_input", reason: "manual", muted: false, created_at: 1 } as any))],
+        ["other_person", (w) => w.t.run((ctx) => ctx.db.patch(w.refuted, { user_id: w.dana }))],
+        ["alerts_off", (w) => w.t.run((ctx) => ctx.db.patch(w.user, { notification_preferences: {} } as any))],
+      ];
+      for (const [why, set] of cases) {
+        const w = await named();
+        await set(w);
+        expect([why, await w.tell(false)]).toMatchObject([why, { left_out: { [why]: 1 }, people: {}, rung: 0 }]);
+        expect(await w.checks()).toEqual([]);
+      }
+      const before = await named();
+      await before.t.run(async (ctx) => { const at = ((await ctx.db.get(before.refuted)) as any).updated_at; await ctx.db.insert("session_views", { user_id: before.user, surface: "web", client_id: "c", conversation_id: before.refuted, since: at - 50, seen_at: at - 10, until: at - 10 }); });
+      expect(await before.tell(false)).toMatchObject({ rung: 1 });
+    });
+
+    test("messages no agent, gives someone without the hourly fold one session, and sends nothing past the limits", async () => {
+      const team = await waits(2, false);
+      expect(await team.t.action(internal.modelOutageBackfill.tell, { since: 0, dry_run: false, named: [team.user] })).toMatchObject({ agents: {}, told: 0, left_out: { agent: 2 } });
+      expect(await team.sent()).toEqual([]);
+      // A declared block is the live check's to route, so the settle's own route names no agent for it.
+      for (const model of [false, true]) {
+        const blocked = await waits(1, model);
+        await blocked.t.run(async (ctx) => {
+          await ctx.db.patch(blocked.user, { notification_preferences: { session_idle: true } } as any);
+          await ctx.db.patch(blocked.hands[0], { message_count: 8, thread_state: "Needs a key", thread_state_status: "blocked", thread_state_at: T0 } as any);
+          const session = (await ctx.db.query("managed_sessions").collect()).find((s) => s.conversation_id === blocked.hands[0])!;
+          await ctx.db.patch(session._id, { agent_status: "done" });
+        });
+        expect([model, await blocked.t.action(internal.modelOutageBackfill.tell, { since: 0, dry_run: false, named: [blocked.user] })]).toMatchObject([model, { agents: {}, left_out: { agent: 1 } }]);
+        expect(await blocked.checks()).not.toContain(blocked.hands[0]);
+        expect(await blocked.sent()).toEqual([]);
+      }
+      const unfolded = await named({ session_idle: true, session_idle_digest: false });
+      await unfolded.more(2);
+      expect(await unfolded.tell(false)).toMatchObject({ rung: 1, left_out: { one_an_hour: 2 } });
+      const busy = await named();
+      await busy.more(5);
+      expect(await busy.tell(false)).toMatchObject({ people: { [busy.user]: 6 }, over_limit: true, rung: 0 });
+      expect(await busy.checks()).toEqual([]);
+      const many = await named();
+      const people = await many.t.run((ctx) => Promise.all(Array.from({ length: 25 }, (_, i) => ctx.db.insert("users", { name: `P${i}`, notification_preferences: { session_idle: true } } as any))));
+      for (const person of people) await many.more(1, person);
+      expect(await many.tell(false, [many.user, ...people])).toMatchObject({ over_limit: true, rung: 0 });
+      expect(await many.tell(false, people)).toMatchObject({ rung: 25 });
+    });
+
+    test("leaves out a session the live check would stay quiet about, so it takes no place and no limit", async () => {
+      const quiet: Array<[string, (ctx: any, w: Awaited<ReturnType<typeof named>>) => Promise<unknown>]> = [
+        ["live_check_pinned", (ctx, w) => ctx.db.patch(w.refuted, { inbox_pinned_at: 1 })],
+        ["live_check_hidden", (ctx, w) => ctx.db.patch(w.refuted, { inbox_stashed_at: 1 })],
+        ["live_check_hidden", (ctx, w) => ctx.db.patch(w.refuted, { inbox_dismissed_at: 1 })],
+        ["live_check_agent_spawned", (ctx, w) => ctx.db.patch(w.refuted, { spawned_by_conversation_id: w.lead })],
+        ["live_check_hosted", (ctx, w) => ctx.db.patch(w.refuted, { agent_type: "codecast" })],
+        ["live_check_machine_turn", (ctx, w) => ctx.db.insert("messages", { conversation_id: w.refuted, role: "user", content: '<session-message from="x">go</session-message>', timestamp: 1 })],
+        ["live_check_held_for_the_person", (ctx, w) => ctx.db.insert("entity_subscriptions", { user_id: w.user, entity_type: "conversation", entity_id: String(w.refuted), notify: "muted", reason: "manual", muted: true, created_at: 1 })],
+      ];
+      for (const [why, set] of quiet) {
+        const w = await named({ session_idle: true, session_idle_digest: false });
+        await w.more(1);
+        await w.t.run((ctx) => set(ctx, w));
+        const before = await w.t.run((ctx) => ctx.db.get(w.refuted));
+        expect([why, await w.tell(true)]).toMatchObject([why, { people: { [w.user]: 1 }, left_out: { [why]: 1 } }]);
+        const out = await w.tell(false);
+        expect([why, out]).toMatchObject([why, { rung: 1, left_out: { [why]: 1 } }]);
+        await new Promise((done) => setTimeout(done, 5));
+        await w.t.finishInProgressScheduledFunctions();
+        expect([why, await w.t.query(internal.modelOutageBackfill.heard, { ids: out.rung_ids!, people: [w.user], at: out.at! })]).toMatchObject([why, { sessions: 1, alerted: 1 }]);
+        // Asking the live check wrote nothing.
+        expect(await w.t.run((ctx) => ctx.db.get(w.refuted))).toEqual(before);
+      }
+      const busy = await named();
+      await busy.more(6);
+      await busy.t.run(async (ctx) => { for (const c of (await ctx.db.query("conversations").collect()).filter((c) => c.session_id.startsWith("more-"))) await ctx.db.patch(c._id, { spawned_by_conversation_id: busy.lead }); });
+      expect(await busy.tell(false)).toMatchObject({ rung: 1, left_out: { live_check_agent_spawned: 6 } });
+    });
+
+    test("a wait already passed to someone who was not named is left out", async () => {
+      const w = await waits(1, true);
+      await w.t.run(async (ctx) => {
+        await ctx.db.patch(w.user, { notification_preferences: { session_idle: true } } as any);
+        const team = (await ctx.db.query("teams").first())!._id;
+        const dana = await ctx.db.insert("users", { name: "Dana", notification_preferences: { session_idle: true } } as any);
+        await ctx.db.insert("team_memberships", { team_id: team, user_id: dana, role: "admin", joined_at: 1 } as any);
+        const bot = await ctx.db.insert("users", { name: "Agent", is_bot: true } as any);
+        // Dana's when it was passed up; the role reports to Riley now.
+        await ctx.db.patch(w.hands[0], { user_id: bot, team_visibility: "full", is_private: false, message_count: 8, wait_up_at: T0 + 1, wait_up_count: 8, wait_up_person: dana } as any);
+        const session = (await ctx.db.query("managed_sessions").collect()).find((s) => s.conversation_id === w.hands[0])!;
+        await ctx.db.patch(session._id, { agent_status: "done" });
+      });
+      for (const dry_run of [true, false]) {
+        const out = await w.t.action(internal.modelOutageBackfill.tell, { since: 0, dry_run, named: [w.user] });
+        expect([dry_run, Object.keys(out.people).filter((id) => id !== w.user), out.left_out]).toMatchObject([dry_run, [], { other_person: 1 }]);
+      }
+      expect(await w.checks()).not.toContain(w.hands[0]);
+    });
+
+    test("a declared block whose role cannot hear it reaches its person, and no agent", async () => {
+      for (const model of [false, true]) {
+        const w = await waits(1, model);
+        await w.t.run(async (ctx) => {
+          await ctx.db.patch(w.user, { notification_preferences: { session_idle: true } } as any);
+          const lead = (await ctx.db.get(w.lead))! as any;
+          const { id } = await ensureRoleEventTrigger(ctx as any, { _id: lead.standing_role_id }, lead, ROLE_NEEDS_INPUT_SPEC);
+          await ctx.db.patch(id, { status: "paused" } as any);
+          await ctx.db.patch(w.hands[0], { message_count: 8, thread_state: "Needs a key", thread_state_status: "blocked", thread_state_at: T0 } as any);
+          const session = (await ctx.db.query("managed_sessions").collect()).find((s) => s.conversation_id === w.hands[0])!;
+          await ctx.db.patch(session._id, { agent_status: "done" });
+        });
+        const out = await w.t.action(internal.modelOutageBackfill.tell, { since: 0, dry_run: false, named: [w.user] });
+        expect([model, out.rung_ids?.includes(w.hands[0]), out.left_out?.agent]).toEqual([model, true, undefined]);
+        await new Promise((done) => setTimeout(done, 5));
+        await w.t.finishInProgressScheduledFunctions();
+        expect(await w.t.query(internal.modelOutageBackfill.heard, { ids: [w.hands[0]], people: [w.user], at: out.at! })).toMatchObject({ sessions: 1 });
+        expect(await w.sent()).toEqual([]);
+      }
+    });
+
+    test("sessions held by \"only my top priorities\" count toward no limit, with the hourly fold on or off", async () => {
+      for (const session_idle_digest of [true, false]) {
+        const w = await named({ session_idle: true, session_idle_digest });
+        await w.more(6);
+        await w.t.run(async (ctx) => {
+          const team = (await ctx.db.query("teams").first())!._id;
+          await ctx.db.patch(w.user, { priority_focus: [{ workspace: `team:${team}`, top: 1 }, { workspace: `user:${w.user}`, top: 1 }] } as any);
+          // One they set to ring whatever its priority.
+          await ctx.db.insert("entity_subscriptions", { user_id: w.user, entity_type: "conversation", entity_id: String(w.refuted), notify: "default", reason: "manual", muted: false, created_at: 1 } as any);
+        });
+        const out = await w.tell(false);
+        expect([session_idle_digest, out.over_limit, out.people]).toEqual([session_idle_digest, undefined, { [w.user]: 1 }]);
+        expect(out.left_out).toEqual({ live_check_held_for_the_person: 6 });
+      }
+    });
+
+    test("a co-owner whose alerts are off takes nobody's place", async () => {
+      const w = await named();
+      await w.t.run(async (ctx) => {
+        await ctx.db.patch(w.dana, { notification_preferences: { session_idle: false, session_idle_digest: false } } as any);
+        for (const user_id of [w.user, w.dana]) await ctx.db.insert("session_owners", { conversation_id: w.refuted, user_id, added_by: w.user, added_at: 1 } as any);
+      });
+      await w.more(1);
+      expect(await w.tell(false, [w.user, w.dana])).toMatchObject({ people: { [w.user]: 2 }, rung: 2, left_out: {} });
+    });
+
+    describe("judging first", () => {
+      /** Riley's sessions with no verdict yet, and a model that answers what `verdict` says for each. */
+      async function unjudged(n: number, verdict: (id: string, order: number) => "needs_input" | "done" | null, prefs?: Record<string, unknown>) {
+        const judged: string[] = [];
+        const generateIdleSummary = internalAction({
+          args: { conversation_id: v.id("conversations"), silent: v.optional(v.boolean()) },
+          handler: async (ctx, args): Promise<void> => {
+            judged.push(args.conversation_id);
+            const settle_verdict = verdict(args.conversation_id, judged.length);
+            if (settle_verdict) await ctx.runMutation(internal.idleSummary.setIdleSummary, { ...args, settle_verdict });
+          },
+        });
+        const at = Object.keys(allModules).find((k) => k === "./idleSummary.ts")!;
+        const w = await named(prefs, { ...allModules, [at]: async () => ({ ...idleSummary, generateIdleSummary }) } as any);
+        await w.t.run((ctx) => ctx.db.patch(w.refuted, { settle_verdict: undefined, settle_verdict_at: undefined, thread_state: "Shipped it", thread_state_status: "done", thread_state_at: T0 } as any));
+        await w.more(n - 1);
+        return { ...w, judged };
+      }
+
+      test("counts what was left out the same in the dry run and the real one", async () => {
+        const w = await unjudged(3, () => "needs_input");
+        await w.t.run(async (ctx) => { for (const c of (await ctx.db.query("conversations").collect()).filter((c) => c.session_id.startsWith("more-"))) await ctx.db.patch(c._id, { message_count: 3 }); });
+        expect(await w.tell(true)).toMatchObject({ unjudged: 1, left_out: { test_chat: 2 } });
+        expect(await w.tell(false)).toMatchObject({ unjudged: 1, rung: 1, left_out: { test_chat: 2 } });
+        expect(w.judged).toEqual([w.refuted]);
+      });
+
+      test("past the limit, judges nothing", async () => {
+        const w = await unjudged(6, () => "needs_input");
+        expect(await w.tell(false)).toMatchObject({ over_limit: true, rung: 0 });
+        expect(w.judged).toEqual([]);
+      });
+
+      test("someone without the hourly fold hears the next session when the first asks nothing, and one the model did not answer for is counted", async () => {
+        const w = await unjudged(3, (_, order) => (order === 1 ? "done" : "needs_input"), { session_idle: true, session_idle_digest: false });
+        expect(await w.tell(false)).toMatchObject({ rung: 1, unjudged: 2, left_out: { one_an_hour: 1 } });
+        expect(w.judged.length).toBe(2);
+        const silent = await unjudged(1, () => null);
+        expect(await silent.tell(false)).toMatchObject({ rung: 0, left_out: { unanswered: 1 } });
+      });
+    });
   });
 
   test("a session from before the window is never told about", async () => {
@@ -517,38 +689,6 @@ describe("modelOutageBackfill checks and tell", () => {
       for (const conversation_id of [w.hands[0], w.refuted]) await w.t.mutation(internal.idleSummary.setIdleSummary, { conversation_id, settle_verdict: "needs_input", ...(silent ? { silent } : {}) });
       expect((await w.t.run((ctx) => ctx.db.get(w.hands[0])) as any).settle_verdict).toBe("needs_input");
       expect([(await w.sent()).length, (await w.checks()).length]).toEqual([messages, messages]);
-    }
-  });
-
-  test("the checks sweep passes its silence all the way to the verdict", async () => {
-    const realFetch = globalThis.fetch;
-    const realKey = process.env.ANTHROPIC_API_KEY;
-    process.env.ANTHROPIC_API_KEY = "test-key";
-    let calls = 0;
-    // Only the settle's own call counts: a job another file left running may ask the model too.
-    globalThis.fetch = (async (_url: unknown, init: { body: string }) => { if (init.body.includes("VERDICT: <needs_input")) calls++; return Response.json({ content: [{ type: "text", text: "VERDICT: needs_input\nSUMMARY: Choose a price band" }], usage: { input_tokens: 1, output_tokens: 1 } }); }) as any;
-    try {
-      const w = await waits(1, false);
-      await w.t.run(async (ctx) => {
-        await ctx.db.patch(w.hands[0], { settle_verdict: undefined, settle_verdict_at: undefined });
-        await ctx.db.insert("messages", { conversation_id: w.hands[0], role: "assistant", content: "Which price band?", timestamp: 1 } as any);
-      });
-      await w.t.mutation(internal.idleSummary.classifySettle, { conversation_id: w.hands[0], silent: true });
-      const verdict = async () => ((await w.t.run((ctx) => ctx.db.get(w.hands[0]))) as any).settle_verdict;
-      for (let i = 0; i < 50 && !(await verdict()); i++) { await new Promise((r) => setTimeout(r, 5)); await w.t.finishInProgressScheduledFunctions(); }
-      expect([await verdict(), calls, (await w.sent()).length]).toEqual(["needs_input", 1, 0]);
-      const scheduled = await waits(1, false);
-      await scheduled.t.run((ctx) => ctx.db.patch(scheduled.hands[0], { settle_verdict_at: undefined }));
-      await scheduled.t.mutation(internal.modelOutageBackfill.checks, { since: 0, dry_run: false });
-      const jobs = await scheduled.t.run(async (ctx) => (await ctx.db.system.query("_scheduled_functions").collect()).filter((j: any) => /classifySettle/.test(j.name)));
-      expect(jobs.length).toBeGreaterThan(0);
-      expect(jobs.every((j: any) => j.args[0].silent === true)).toBe(true);
-      // Its call goes out here, while the provider is still the test's.
-      for (let i = 0; i < 50 && calls < 2; i++) { await new Promise((r) => setTimeout(r, 5)); await scheduled.t.finishInProgressScheduledFunctions(); }
-      await scheduled.t.finishInProgressScheduledFunctions();
-    } finally {
-      globalThis.fetch = realFetch;
-      if (realKey === undefined) delete process.env.ANTHROPIC_API_KEY; else process.env.ANTHROPIC_API_KEY = realKey;
     }
   });
 });
