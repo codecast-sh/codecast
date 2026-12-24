@@ -31,6 +31,7 @@ const restoreGlobals = replaceGlobals({
   IS_REACT_ACT_ENVIRONMENT: true,
 });
 const { createRoot } = await import("react-dom/client");
+const { MemoryRouter } = await import("react-router");
 const { DecisionAnswerControls } = await import("../components/decisions/DecisionAnswerControls");
 const { MaskedField } = await import("../components/secrets/parts");
 const { AskFirst } = await import("../components/secrets/SecretDetail");
@@ -44,7 +45,8 @@ async function mount(ui: React.ReactNode) {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
-  await act(() => root.render(ui));
+  // A decision's answer can open a page (a plan review card opens its plan), so its hook reads the router.
+  await act(() => root.render(<MemoryRouter>{ui}</MemoryRouter>));
   return { container, unmount: () => act(() => root.unmount()) };
 }
 
