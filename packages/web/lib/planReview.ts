@@ -2,6 +2,7 @@
 // (components/conversation/blocks) and the phone's (mobile PlanModeCard): which
 // key answers what, the poll payload, the plan's title, the key its notes sit
 // under, and when the card is live. Pure: no store, no React.
+import { isAskTool } from "@codecast/shared/render";
 import { failureLine } from "./modernRow";
 import { formatPlanFeedback } from "./quoteFormat";
 
@@ -29,6 +30,9 @@ const PLAN_NOTES_SUFFIX = "#plan";
 
 export const isExitPlanTool = (name: string): boolean => name === "ExitPlanMode" || name === "exit_plan_mode";
 export const isEnterPlanTool = (name: string): boolean => name === "EnterPlanMode" || name === "enter_plan_mode";
+
+/** Whether a message carries a question or a plan, whose answers are pressed inside it. */
+export const holdsAnswers = (calls: ReadonlyArray<{ name: string }> | null | undefined): boolean => !!calls?.some((c) => isExitPlanTool(c.name) || isAskTool(c.name));
 
 /** The review batch key a plan's notes sit under. It is the message's own id plus a
  *  suffix, so the notes never mix with the notes on that message's prose. */

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
-  PLAN_CHOICE, isPlanNote, planAnswerPayload, planCanRequestChanges, planNotesKey, planOfInput,
+  PLAN_CHOICE, holdsAnswers, isPlanNote, planAnswerPayload, planCanRequestChanges, planNotesKey, planOfInput,
   planOutcome, planPlace, planTitle, planWaiting,
 } from "../planReview";
 import { formatPlanFeedback } from "../quoteFormat";
@@ -27,6 +27,13 @@ describe("a plan's notes", () => {
     expect(isPlanNote({ messageId: "m1" })).toBe(false);
     expect(isPlanNote({ messageId: "" })).toBe(false);
   });
+});
+
+test("holdsAnswers: a row with a plan or a question is pressed inside, any other is one element", () => {
+  expect(holdsAnswers([{ name: "Bash" }, { name: "ExitPlanMode" }])).toBe(true);
+  expect(holdsAnswers([{ name: "AskUserQuestion" }])).toBe(true);
+  expect(holdsAnswers([{ name: "EnterPlanMode" }, { name: "Bash" }])).toBe(false);
+  expect(holdsAnswers(undefined)).toBe(false);
 });
 
 describe("planWaiting", () => {

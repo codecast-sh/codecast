@@ -110,7 +110,7 @@ export function PlanModeCard({ tool, result, conversationId, messageId, noteBatc
       <RNView style={styles.card}>
         <RNView style={styles.head}>
           <FontAwesome name="map-o" size={13} color={Theme.violet} />
-          <RNText style={styles.title} numberOfLines={3} accessibilityRole="header">{title ?? 'Plan'}</RNText>
+          <RNText style={styles.title} accessibilityRole="header">Plan</RNText>
         </RNView>
         {body ?? <RNText style={styles.noText}>No plan text</RNText>}
         <RNView style={styles.actions}>
@@ -194,7 +194,7 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   primaryText: { color: '#fff' },
   fold: { marginVertical: 2 },
   foldRow: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 44 },
-  foldTitle: { flexShrink: 1, fontSize: 14, color: Theme.textMuted },
-  foldMeta: { flexShrink: 2, fontSize: 13, color: Theme.textDim },
+  foldTitle: { flex: 1, fontSize: 14, color: Theme.textMuted },
+  foldMeta: { maxWidth: '60%', fontSize: 13, color: Theme.textDim },
   foldBody: { paddingLeft: 12, borderLeftWidth: 2, borderLeftColor: Theme.violet + '40' },
 }));

@@ -141,7 +141,7 @@ import { useRunningPermission } from '@codecast/web/hooks/useRunningPermission';
 import { ProposalBatchContext } from '@/components/org/ProposalCard';
 import { openQuestionFromMessages, usePendingDecisionItems } from '@codecast/web/hooks/useDecisionQueue';
 import { attachReviewToMessage } from '@codecast/web/lib/reviewActions';
-import { isPlanNote } from '@codecast/web/lib/planReview';
+import { holdsAnswers, isPlanNote } from '@codecast/web/lib/planReview';
 import { hostedApprovalAnswer, hostedApprovalState, type HostedApprovalState } from '@codecast/web/lib/hostedApproval';
 import { HostedSources, HostedStep } from '@/components/hosted/Steps';
 import { ReplyChips } from '@/components/hosted/ReplyChips';
@@ -2091,7 +2091,8 @@ function MessageBubble({ message, agentType, model, showHeader = true, forkChild
     <MessageLongPressContext.Provider value={handleLongPress}>
     <MessageTapContext.Provider value={rowTap}>
     <MessageIdentity.Provider value={identity}>
-    <Pressable onLongPress={() => handleLongPress()} onPress={globalCollapsed && !localExpanded ? handleTapToExpand : Keyboard.dismiss}>
+    {/* A row with a question or a plan is not one element to a screen reader: its answers are buttons of their own. */}
+    <Pressable accessible={!holdsAnswers(message.tool_calls)} onLongPress={() => handleLongPress()} onPress={rowTap}>
       {isUser && sender ? <RNText style={styles.userBubbleSender} numberOfLines={1}>{sender}</RNText> : null}
       <RNView
         style={[styles.messageBubble, isUser ? styles.userBubble : styles.assistantBubble, showHeader && !isUser && styles.assistantBubbleFirst, isToolCallOnly && styles.toolCallOnlyBubble]}>
