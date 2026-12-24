@@ -3939,6 +3939,7 @@ export default defineSchema({
     pending_review: v.optional(v.boolean()),
     codecast_origin: v.optional(v.boolean()),
     author_github_username: v.optional(v.string()),
+    author_github_id: v.optional(v.string()), // the account behind that login, which survives a rename
     // GitHub's author_association for a comment that arrived by webhook; see reviews.
     author_association: v.optional(v.string()),
     // When a shepherd wake first listed this page comment to its session; GitHub edits clear it (prOutstanding).

@@ -6,6 +6,7 @@ import {
   patchPullRequest,
   recomputeReviewDecision,
   refreshConversationPrStatus,
+  wakeLimits,
   wakeShepherd,
 } from "./prShepherd";
 
@@ -543,5 +544,30 @@ describe("a patch that changes nothing writes nothing", () => {
     expect(prRows()).toHaveLength(1);
     expect(prRows()[0].patch).not.toHaveProperty("state");
     expect((await ctx.db.get(PR)).head_sha).toBe("9999999999999999999999999999999999999999");
+  });
+});
+
+describe("what keeps reviewers from waking it", () => {
+  const ask = (viewer: string, owner: Record<string, any>, pr: Record<string, any> = {}) => {
+    const ctx: any = context({
+      pull_requests: [pullRequest(pr)],
+      users: [{ _id: "user_1", ...owner }, { _id: "user_2" }, { _id: "user_3" }],
+      team_memberships: [{ _id: "m1", user_id: "user_1", team_id: TEAM }, { _id: "m2", user_id: "user_2", team_id: TEAM }],
+    });
+    ctx.auth = { getUserIdentity: async () => ({ subject: `${viewer}|session` }) };
+    return (wakeLimits as any)._handler(ctx, { pr_id: PR });
+  };
+
+  test("an owner with no linked GitHub account, told apart from a teammate", async () => {
+    expect(await ask("user_1", {})).toEqual({ owner_unlinked: true, mine: true });
+    expect(await ask("user_2", {})).toEqual({ owner_unlinked: true, mine: false });
+  });
+
+  test("nothing for a linked owner, a shepherd that is off, an ended pull request or someone outside the team", async () => {
+    expect(await ask("user_1", { github_username: "a" })).toBeNull();
+    expect(await ask("user_1", { github_id: "1" })).toBeNull();
+    expect(await ask("user_1", {}, { shepherd_enabled: false })).toBeNull();
+    expect(await ask("user_1", {}, { state: "merged" })).toBeNull();
+    expect(await ask("user_3", {})).toBeNull();
   });
 });

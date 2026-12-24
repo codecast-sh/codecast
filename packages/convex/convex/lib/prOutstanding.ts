@@ -5,7 +5,7 @@
 import type { CommentLine } from "./prWakePrompt";
 
 /** The person who owns the shepherding session, as far as the rows can say. */
-export type SessionOwner = { login?: string; userId?: string };
+export type SessionOwner = { login?: string; githubId?: string; userId?: string };
 
 type Options = {
   prAuthor?: string;
@@ -44,6 +44,7 @@ export function outstandingThreads(comments: any[], { prAuthor, owner }: Options
   const isOwnWords = (c: any) =>
     same(c.author_github_username, prAuthor)
     || same(c.author_github_username, owner?.login)
+    || (!!owner?.githubId && c.author_github_id === owner.githubId)
     || (!!owner?.userId && !!c.author_user_id && String(c.author_user_id) === owner.userId);
   // A reply mirrored to GitHub from codecast is the author speaking in a line
   // thread, whatever GitHub calls the account it went out under.

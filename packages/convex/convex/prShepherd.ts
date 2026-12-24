@@ -1,5 +1,5 @@
 import { v } from "convex/values";
-import { internalMutation, internalQuery, internalAction, mutation } from "./functions";
+import { internalMutation, internalQuery, internalAction, mutation, query } from "./functions";
 import { internal } from "./_generated/api";
 import { Doc, Id } from "./_generated/dataModel";
 import { requireUser } from "./lib/auth";
@@ -9,9 +9,11 @@ import { insertTask } from "./lib/triggerInsert";
 import { moveShepherdTask, triggerSpent } from "./lib/agentTaskRows";
 import { scheduleTriggerMatch } from "./lib/triggerMatch";
 import { recordExternalEvent } from "./externalEvents";
-import { foldChecksState, foldShepherdState, isTaskLinkable, prUrl } from "./lib/gitRefs";
+import { foldChecksState, foldShepherdState, prUrl } from "./lib/gitRefs";
 import { MAX_COMMENTS, QUIET_REASONS, TERMINAL_REASONS, buildWakePrompt, isCurrentWakeReason, pickWakeReason } from "./lib/prWakePrompt";
-import { outstandingThreads } from "./lib/prOutstanding";
+import { gatherWakeContext } from "./lib/prWakeContext";
+import { isLinked, shepherdOwner } from "./lib/prWakeAuthor";
+import { holdsUnread } from "./lib/prWakeUnread";
 import { MAX_WAKE_RETRIES, SHEPHERD_MAX_RUNTIME_MS, chainLive, newChainMark, wakeRetryDelay } from "./lib/prWakeRetry";
 import { syncPullRequestSessions } from "./lib/prSessions";
 import { GITHUB_API_BASE, fetchMergeState, type MergeStateResult } from "./prMergeState";
@@ -241,47 +243,6 @@ export async function retireShepherdTask(ctx: Ctx, pr: PR, summary?: string): Pr
   });
 }
 
-async function gatherWakeContext(ctx: Ctx, pr: PR) {
-  // A note still pending in someone's review has not been said; the agent
-  // hears it when the review goes out, not before.
-  const comments = (await ctx.db
-    .query("review_comments")
-    .withIndex("by_pull_request", (q: any) => q.eq("pull_request_id", pr._id))
-    .collect()).filter((c: any) => !c.pending_review);
-
-  const reviews = await ctx.db
-    .query("reviews")
-    .withIndex("by_pull_request", (q: any) => q.eq("pull_request_id", pr._id))
-    .collect();
-
-  // Only tasks the PR's team or its shepherd's owner may link reach the prompt.
-  const shepherd: any = pr.shepherd_conversation_id ? await ctx.db.get(pr.shepherd_conversation_id) : null;
-  const ownerUser: any = shepherd?.user_id ? await ctx.db.get(shepherd.user_id) : null;
-  const tasks: Array<{ short_id: string; title: string }> = [];
-  for (const taskId of pr.task_ids ?? []) {
-    const task = await ctx.db.get(taskId);
-    if (task && (await isTaskLinkable(ctx, task, { userId: shepherd?.user_id, teamId: pr.team_id }))) tasks.push({ short_id: task.short_id, title: task.title });
-  }
-
-  return {
-    comments: outstandingThreads(comments, {
-      prAuthor: pr.author_github_username,
-      owner: { login: ownerUser?.github_username, userId: shepherd?.user_id ? String(shepherd.user_id) : undefined },
-    }),
-    reviews: reviews
-      .sort((a: any, b: any) => (a.submitted_at ?? 0) - (b.submitted_at ?? 0))
-      .map((r: any) => ({
-        author: r.author_github_username ?? "a reviewer",
-        association: r.author_association,
-        teammate: !!r.reviewer_user_id,
-        state: r.state,
-        body: r.body,
-        url: r.html_url,
-      })),
-    tasks,
-  };
-}
-
 /**
  * Hand the shepherd a fresh briefing and let it run.
  *
@@ -326,6 +287,8 @@ export async function wakeShepherd(
     // Finished without the pull request hearing of it: stop showing it as watched.
     const spent = pr.shepherd_task_id ? await ctx.db.get(pr.shepherd_task_id) : null;
     if (spent && triggerSpent(spent.status)) await ctx.db.patch(prId, { shepherd_enabled: false });
+    // A paused trigger ends this chain here: its mark must not pass for a live one after the resume.
+    if (attempt > 0) await ctx.db.patch(prId, { shepherd_wake_chain_until: undefined });
     return { woken: false, reason: "no_task" };
   }
 
@@ -374,7 +337,7 @@ export async function wakeShepherd(
   // the row, and a prompt that describes a head commit the branch has already
   // moved past sends the shepherd after the wrong commit.
   const fresh = ((await getPullRequest(ctx, prId, ["merge", "checks"])) as PR | null) ?? pr;
-  const context = await gatherWakeContext(ctx, fresh);
+  const context = await gatherWakeContext(ctx, fresh, holdsUnread(fresh, task) ? fresh.shepherd_last_wake_at : undefined);
   const prompt = buildWakePrompt({
     pr: fresh,
     ...context,
@@ -393,9 +356,14 @@ export async function wakeShepherd(
 
   // Stamp the page comments this wake listed for the first time: only a word
   // spoken after this moment can have answered them (lib/prOutstanding).
+  const stamped = new Set<string>();
   for (const c of context.comments.slice(-MAX_COMMENTS)) {
-    if (c.id && !c.file_path && !c.listed) await ctx.db.patch(c.id as Id<"review_comments">, { shepherd_listed_at: now });
+    if (!c.id || c.file_path || c.listed) continue;
+    await ctx.db.patch(c.id as Id<"review_comments">, { shepherd_listed_at: now });
+    stamped.add(c.id);
   }
+  // The message this one replaces was never read: what it listed and this one does not is not listed any more.
+  for (const id of context.unlisted) if (!stamped.has(String(id))) await ctx.db.patch(id, { shepherd_listed_at: undefined });
 
   await ctx.db.patch(prId, {
     shepherd_last_wake_at: now,
@@ -410,6 +378,21 @@ export async function wakeShepherd(
   await refreshConversationPrStatus(ctx, pr.shepherd_conversation_id);
   return { woken: true };
 }
+
+/**
+ * What keeps people from waking this shepherd, for its line on the page: its owner has no linked GitHub account, so
+ * only teammates with one wake it (lib/prWakeAuthor). Null when nothing does, or the pull request is not the caller's to see.
+ */
+export const wakeLimits = query({
+  args: { pr_id: v.id("pull_requests") },
+  handler: async (ctx, args): Promise<{ owner_unlinked: true; mine: boolean } | null> => {
+    const userId = await requireUser(ctx);
+    const pr = await ctx.db.get(args.pr_id);
+    if (!pr?.shepherd_enabled || pr.state !== "open" || !(await canAccessPullRequest(ctx, userId, pr))) return null;
+    const owner = await shepherdOwner(ctx, pr);
+    return owner && !isLinked(owner) ? { owner_unlinked: true, mine: owner.userId === String(userId) } : null;
+  },
+});
 
 export const wake = internalMutation({
   args: {

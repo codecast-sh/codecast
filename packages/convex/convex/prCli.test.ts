@@ -380,6 +380,15 @@ describe("the shepherd binding", () => {
     expect(retired).toHaveLength(1);
   });
 
+  test("an owner with no linked GitHub account is named, and only then", async () => {
+    const seed = await tables();
+    const linked = await call(shepherd, await ctx(), { api_token: TOKEN, number: 42, action: "on", bind_session: "jx7mine" });
+    expect(linked.pull_request.shepherd.owner_unlinked).toBe(false);
+    const unlinked = await ctx({ users: seed.users.map((u: any) => (u._id === MEMBER ? { ...u, github_username: undefined } : u)) });
+    const on = await call(shepherd, unlinked, { api_token: TOKEN, number: 42, action: "on", bind_session: "jx7mine" });
+    expect(on.pull_request.shepherd.owner_unlinked).toBe(true);
+  });
+
   test("status reads without writing", async () => {
     const testCtx = await ctx();
     const result = await call(shepherd, testCtx, { api_token: TOKEN, number: 42, action: "status" });

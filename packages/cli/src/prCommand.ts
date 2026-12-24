@@ -153,6 +153,12 @@ export interface PrWatchEvent {
   to: string | null;
 }
 
+/** Who can wake a shepherd whose owner has no linked GitHub account, and how to change that. Null when anyone with a role can, or it is off. */
+export const wakeLimit = (shepherd: { enabled?: boolean; owner_unlinked?: boolean } | null | undefined): string | null =>
+  shepherd?.enabled && shepherd.owner_unlinked
+    ? "teammates with a linked GitHub account only. Link GitHub in Settings > Accounts to let other reviewers wake it"
+    : null;
+
 /** The fields a change of which is worth a line. */
 const WATCHED_FIELDS = [
   "state",
@@ -415,6 +421,7 @@ export function formatPrShow(data: any, now: number = Date.now()): string {
       ...([
         line("session", `${c.magenta}${shepherd.session_short_id}${c.reset}${shepherd.session_title ? ` ${fmt.muted(shepherd.session_title)}` : ""}`),
         line("enabled", shepherd.enabled ? "yes" : "no"),
+        line("woken by", wakeLimit(shepherd)),
         line("state", color(shepherd.state ?? "", SHEPHERD_COLOR[shepherd.state ?? ""])),
         line("last wake", wake),
         line("wakes", shepherd.wake_count ? String(shepherd.wake_count) : null),
@@ -807,6 +814,7 @@ export function registerPrCommand(program: Command, deps: PublishDeps): void {
           (shepherd.state ? ` ${color(shepherd.state, SHEPHERD_COLOR[shepherd.state])}` : "") +
           (shepherd.trigger_short_id ? ` ${fmt.muted(shepherd.trigger_short_id)}` : ""),
         );
+        if (wakeLimit(shepherd)) console.log(fmt.muted(`woken by ${wakeLimit(shepherd)}`));
         return;
       }
       console.log(
@@ -815,6 +823,7 @@ export function registerPrCommand(program: Command, deps: PublishDeps): void {
             (shepherd.trigger_short_id ? ` ${fmt.muted(`via ${shepherd.trigger_short_id}`)}` : "")
           : `${c.green}ok${c.reset} ${target} is no longer shepherded`,
       );
+      if (wakeLimit(shepherd)) console.log(fmt.muted(`woken by ${wakeLimit(shepherd)}`));
     });
 
   // ── open ──

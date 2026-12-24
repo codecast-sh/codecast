@@ -164,6 +164,19 @@ describe("the chain's own mark", () => {
     expect(row(off).shepherd_wake_chain_until).toBeUndefined();
   });
 
+  test("a retry that finds the trigger paused lets the chain go, so the next wake can start one", async () => {
+    setSystemTime(T0);
+    const ctx = context();
+    await wakeShepherd(ctx, PR, "check_failed");
+    expect(row(ctx).shepherd_wake_chain_until).toBeGreaterThan(T0);
+    task(ctx).status = "paused";
+    expect(await step(ctx)).toMatchObject({ woken: false, reason: "no_task" });
+    expect(row(ctx).shepherd_wake_chain_until).toBeUndefined();
+    task(ctx).status = "running";
+    await wakeShepherd(ctx, PR, "check_failed");
+    expect(ctx._queue).toHaveLength(1);
+  });
+
   test("rebinding the session and closing out the pull request clear the mark too", async () => {
     setSystemTime(T0);
     const rebound = context({ shepherd_wake_chain_until: T0 + 60_000, shepherd_pending_reasons: ["check_failed"] });

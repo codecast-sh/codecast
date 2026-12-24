@@ -65,6 +65,7 @@ function context(payload: any, action: string | undefined, eventType: string, se
     commits: [],
     file_changes: [],
     tasks: [],
+    users: [{ _id: "user_1", github_username: "owner-login" }],
     ...seed,
   });
   return {
@@ -250,31 +251,30 @@ describe("pull_request_review_comment", () => {
     expect(ctx.db._tables.agent_tasks[0].prompt).toBe("old");
   });
 
-  test("with an owner who has no linked GitHub account, a line comment or review from inside a run is stored and starts nothing", async () => {
-    const T0 = Date.parse("2026-09-03T10:00:00Z");
-    const insideRun = (ctx: any) => {
-      ctx.db._tables.agent_tasks[0].status = "running";
-      ctx.db._tables.pull_requests[0].shepherd_last_wake_at = T0 - 1000;
+  test("with an owner who has no linked GitHub account, only a linked teammate's line comment or review wakes it", async () => {
+    const handlers = {
+      line: async (seed: Record<string, any[]>) => {
+        const ctx = context(commentPayload(), "created", "pull_request_review_comment", seed);
+        await (processReviewCommentEvent as any)._handler(ctx, { event_id: "event_1" });
+        expect(ctx.db._tables.review_comments).toHaveLength(1);
+        return ctx;
+      },
+      review: async (seed: Record<string, any[]>) => {
+        const ctx = context(reviewPayload("changes_requested", "needs a test"), "submitted", "pull_request_review", seed);
+        await (processReviewEvent as any)._handler(ctx, { event_id: "event_1" });
+        expect(ctx.db._tables.reviews).toHaveLength(1);
+        return ctx;
+      },
     };
-    const line = context(commentPayload(), "created", "pull_request_review_comment", { users: [{ _id: "user_1" }] });
-    insideRun(line);
-    await (processReviewCommentEvent as any)._handler(line, { event_id: "event_1" });
-    expect(line.db._tables.review_comments).toHaveLength(1);
-    expect(line.db._tables.pull_requests[0].shepherd_pending_reasons ?? []).toEqual([]);
-    expect(line._scheduled.filter((x: any) => x.args?.reason)).toHaveLength(0);
-
-    const review = context(reviewPayload("changes_requested", "needs a test"), "submitted", "pull_request_review", { users: [{ _id: "user_1" }] });
-    insideRun(review);
-    await (processReviewEvent as any)._handler(review, { event_id: "event_1" });
-    expect(review.db._tables.reviews).toHaveLength(1);
-    expect(review.db._tables.pull_requests[0].shepherd_pending_reasons ?? []).toEqual([]);
-    expect(review._scheduled.filter((x: any) => x.args?.reason)).toHaveLength(0);
-
-    // The same events with an owner whose account is linked wait their turn.
-    const linked = context(commentPayload(), "created", "pull_request_review_comment", { users: [{ _id: "user_1", github_username: "owner-login" }] });
-    insideRun(linked);
-    await (processReviewCommentEvent as any)._handler(linked, { event_id: "event_1" });
-    expect(linked.db._tables.pull_requests[0].shepherd_pending_reasons).toEqual(["review_comment_created"]);
+    const wakes = (ctx: any) => ctx.db._tables.agent_tasks[0].prompt !== "old" || ctx._scheduled.some((x: any) => x.args?.reason);
+    const samvit = { _id: "user_2", name: "Sam", github_username: "samvit" };
+    const member = [{ _id: "m1", user_id: "user_2", team_id: TEAM }];
+    for (const handle of Object.values(handlers)) {
+      expect(wakes(await handle({ users: [{ _id: "user_1" }] }))).toBe(false);
+      expect(wakes(await handle({ users: [{ _id: "user_1" }, samvit] }))).toBe(false);
+      expect(wakes(await handle({ users: [{ _id: "user_1" }, samvit], team_memberships: member }))).toBe(true);
+      expect(wakes(await handle({ users: [{ _id: "user_1", github_username: "owner-login" }] }))).toBe(true);
+    }
   });
 
   test("the echo of a note codecast submitted in a review is adopted, not stored twice", async () => {
@@ -579,7 +579,7 @@ describe("a review comment on a range of lines", () => {
 // reviews.deliverSubmittedReview. GitHub's webhook for the same review can land
 // before that delivery is recorded, so its wake waits and then stands down.
 describe("a review whose author can submit through codecast", () => {
-  const codecastUser = { users: [{ _id: "user_2", name: "Sam", github_username: "samvit" }] };
+  const codecastUser = { users: [{ _id: "user_1", github_username: "owner-login" }, { _id: "user_2", name: "Sam", github_username: "samvit" }] };
 
   test("the webhook wake waits for the direct delivery instead of firing at once", async () => {
     const ctx = context(reviewPayload("changes_requested", "needs a test"), "submitted", "pull_request_review", codecastUser);

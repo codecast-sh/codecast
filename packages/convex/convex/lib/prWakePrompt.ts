@@ -66,6 +66,8 @@ export type WakePromptInput = {
   };
   reviews?: ReviewLine[];
   comments?: CommentLine[];
+  /** The pull request has more comments than were read, so the count of the hidden ones is a floor. */
+  more_comments?: boolean;
   tasks?: Array<{ short_id: string; title: string }>;
   reason: string;
   detail?: string;
@@ -205,12 +207,15 @@ export function buildWakePrompt(input: WakePromptInput): string {
   // Oldest first, and the newest are the ones that matter: the comment that
   // woke the session is the last of them, so the cut falls on the old end.
   const comments = input.comments ?? [];
-  if (comments.length) {
+  if (comments.length || input.more_comments) {
     const shown = comments.slice(-MAX_COMMENTS);
+    const hidden = comments.length - shown.length;
     lines.push("");
     lines.push("## Comments waiting for an answer");
-    if (shown.length < comments.length) {
-      lines.push(`${comments.length - shown.length} older comment${comments.length - shown.length === 1 ? " is" : "s are"} not shown. Read the rest on the pull request: ${url}`);
+    if (hidden > 0) {
+      lines.push(`${input.more_comments ? "At least " : ""}${hidden} older comment${hidden === 1 ? " is" : "s are"} not shown. Read the rest on the pull request: ${url}`);
+    } else if (input.more_comments) {
+      lines.push(`Older comments were not read and are not shown. Read the rest on the pull request: ${url}`);
     }
     for (const comment of shown) {
       const where = comment.file_path
