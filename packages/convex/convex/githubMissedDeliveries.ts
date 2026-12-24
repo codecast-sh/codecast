@@ -9,9 +9,10 @@
 import { v } from "convex/values";
 import { internalAction, internalQuery } from "./functions";
 import { internal } from "./_generated/api";
-import type { Id } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import { isStoredAppEvent } from "./lib/githubAppEvents";
-import { prByNumber } from "./lib/gitRefs";
+import { normalizeRepository, prByNumber } from "./lib/gitRefs";
+import { armedTriggers } from "./lib/triggerMatch";
 import { tasksOnBranch } from "./lib/unlandedChange";
 
 const PAGES_MAX = 100;
@@ -25,6 +26,7 @@ const SAFE_LATE = new Set(["pull_request.closed", "pull_request_review_comment.c
 
 type Listed = { id: string; guid: string; delivered_at: string; status: string; status_code: number; event: string; action: string | null };
 const kindOf = (d: Listed) => (d.action ? `${d.event}.${d.action}` : d.event);
+const ageOf = (d: Listed) => ["under 24h", "24h to 48h"][Math.floor((Date.now() - Date.parse(d.delivered_at)) / 86_400_000)] ?? "over 48h";
 
 /** The ids among `guids` that are not stored. A stored id is kept 7 days, longer than GitHub keeps the delivery. */
 export const notStored = internalQuery({
@@ -39,25 +41,37 @@ export const notStored = internalQuery({
   },
 });
 
+type Verdict = { verdict: string; triggers: Id<"agent_tasks">[]; sessions: Id<"conversations">[]; waiting: Id<"tasks">[] };
+
 /**
  * "send" when the delivery is still news here, else why not. What it tells may have been learned another way (a
  * backfill reads pull requests from GitHub), and telling it again would fire triggers and stamp landings a second time.
+ * With "send" comes whom it reaches, each at most once: triggers armed on it, the session watching the pull request,
+ * and tasks waiting on the merge. The most it can be, since a trigger's owner may not see the repository.
  */
 export const verdict = internalQuery({
   args: { repository: v.string(), number: v.number(), comment_id: v.optional(v.number()), merged_at: v.optional(v.number()) },
-  handler: async (ctx, args): Promise<string> => {
+  handler: async (ctx, args): Promise<Verdict> => {
+    const skip = (why: string): Verdict => ({ verdict: why, triggers: [], sessions: [], waiting: [] });
     const pr = await prByNumber(ctx, args.repository, args.number);
-    if (!pr) return "its pull request is not stored";
+    if (!pr) return skip("its pull request is not stored");
+    const armed = async (eventType: string, action?: string): Promise<Id<"agent_tasks">[]> => {
+      const rows: Doc<"agent_tasks">[] = await armedTriggers(ctx, "scheduled", eventType).collect();
+      return rows.filter(({ event_filter: f }) => f && (!f.action || f.action === action) && (f.pr_number == null || f.pr_number === pr.number)
+        && (!f.repository || normalizeRepository(f.repository) === normalizeRepository(pr.repository))).map((t) => t._id);
+    };
     if (args.comment_id != null) {
       const stored = await ctx.db.query("review_comments").withIndex("by_github_comment_id", (q) => q.eq("github_comment_id", args.comment_id)).first();
-      return stored ? "already recorded" : "send";
+      if (stored) return skip("already recorded");
+      const watching = pr.state === "open" && pr.shepherd_enabled ? pr.shepherd_conversation_id : undefined;
+      return { verdict: "send", triggers: await armed("pull_request_review_comment", "created"), sessions: watching ? [watching] : [], waiting: [] };
     }
-    if (args.merged_at == null) return "closed without merging, and may be open again";
-    if (pr.state !== "open") return "already recorded";
+    if (args.merged_at == null) return skip("closed without merging, and may be open again");
+    if (pr.state !== "open") return skip("already recorded");
     // The merge is stamped on its tasks as landed when it arrives, which would replace a landing made since.
     const tasks: Id<"tasks">[] = [...(pr.task_ids ?? []), ...(await tasksOnBranch(ctx, pr.head_ref, pr.repository))];
-    for (const id of tasks) if (((await ctx.db.get(id))?.landed?.at ?? 0) > args.merged_at) return "its task has landed again since";
-    return "send";
+    for (const id of tasks) if (((await ctx.db.get(id))?.landed?.at ?? 0) > args.merged_at) return skip("its task has landed again since");
+    return { verdict: "send", triggers: [...(await armed("pull_request", "closed")), ...(await armed("pr_merged"))], sessions: [], waiting: pr.waiting_task_ids ?? [] };
   },
 });
 
@@ -114,30 +128,34 @@ export const run = internalAction({
       path = next ? next[1] : null;
     }
 
-    const byKind: Record<string, number> = {};
-    for (const d of missed.values()) byKind[kindOf(d)] = (byKind[kindOf(d)] ?? 0) + 1;
+    const byKind: Record<string, Record<string, number>> = {};
+    for (const d of missed.values()) {
+      const ages = (byKind[kindOf(d)] ??= {});
+      ages[ageOf(d)] = (ages[ageOf(d)] ?? 0) + 1;
+    }
 
-    const judge = async (d: Listed): Promise<{ about: string; verdict: string }> => {
+    const judge = async (d: Listed): Promise<Verdict & { about: string }> => {
       const { payload } = (await (await read(`/app/hook/deliveries/${d.id}`)).json()).request;
       const pull = payload.pull_request;
       const repository: string = payload.repository.full_name;
       return {
         about: `${repository}#${pull.number}`,
-        verdict: await ctx.runQuery(internal.githubMissedDeliveries.verdict, {
+        ...(await ctx.runQuery(internal.githubMissedDeliveries.verdict, {
           repository, number: pull.number,
           ...(payload.comment ? { comment_id: payload.comment.id } : {}),
           ...(pull.merged_at ? { merged_at: Date.parse(pull.merged_at) } : {}),
-        }),
+        })),
       };
     };
     const candidates = [...missed.values()].filter((d) => SAFE_LATE.has(kindOf(d))).sort((a, b) => Date.parse(a.delivered_at) - Date.parse(b.delivered_at));
     const verdicts: Record<string, number> = {};
+    const reach = { firings: 0, triggers: new Set<string>(), sessions: new Set<string>(), waiting: new Set<string>() };
     const list: string[] = [];
     const sent: string[] = [];
     let stopped: string | undefined;
     for (const d of candidates.slice(0, LISTED_MAX)) {
       if (send && sent.length === send) break;
-      let judged: { about: string; verdict: string };
+      let judged: Verdict & { about: string };
       try { judged = await judge(d); } catch (error) {
         stopped = `${d.guid} could not be read: ${String(error).slice(0, 300)}`;
         break;
@@ -145,6 +163,8 @@ export const run = internalAction({
       const { about, verdict } = judged;
       const key = `${kindOf(d)}: ${verdict}`;
       verdicts[key] = (verdicts[key] ?? 0) + 1;
+      reach.firings += judged.triggers.length;
+      for (const who of ["triggers", "sessions", "waiting"] as const) for (const id of judged[who]) reach[who].add(id);
       if (!send) list.push(`${d.delivered_at} ${about} ${key}`);
       if (!send || verdict !== "send") continue;
       const { status } = await github(`/app/hook/deliveries/${d.id}/attempts`, "POST");
@@ -161,6 +181,7 @@ export const run = internalAction({
     }
     return {
       pages, outcomes, missed: missed.size, by_kind: byKind, candidates: candidates.length, verdicts,
+      at_most: { trigger_firings: reach.firings, triggers: reach.triggers.size, sessions_woken: reach.sessions.size, waiting_tasks_settled: reach.waiting.size },
       // False when the page limit came first: count a narrower window.
       whole_window: !path || reached < since,
       read_back_to: new Date(reached).toISOString(),

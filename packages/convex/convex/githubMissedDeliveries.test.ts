@@ -1,5 +1,5 @@
 // Finding failed GitHub App deliveries in GitHub's record and sending again the ones that are still news.
-import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, beforeEach, expect, setDefaultTimeout, setSystemTime, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
 import { convexTest } from "convex-test";
 import schema from "./schema";
@@ -13,6 +13,7 @@ const env = { id: process.env.GITHUB_APP_ID, key: process.env.GITHUB_APP_PRIVATE
 const restore = (name: string, value: string | undefined) => { if (value === undefined) delete process.env[name]; else process.env[name] = value; };
 let worlds: Array<ReturnType<typeof convexTest>> = [];
 beforeEach(() => {
+  setSystemTime(Date.parse("2026-12-25T12:00:00Z"));
   process.env.GITHUB_APP_ID = "1";
   process.env.GITHUB_APP_PRIVATE_KEY = btoa(generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" }) as string);
 });
@@ -20,6 +21,7 @@ afterEach(async () => {
   for (const t of worlds.splice(0)) await t.run(async (ctx) => {
     for (const job of await ctx.db.system.query("_scheduled_functions").collect()) if (job.state.kind === "pending") await ctx.scheduler.cancel(job._id);
   });
+  setSystemTime();
   globalThis.fetch = realFetch;
   restore("GITHUB_APP_ID", env.id);
   restore("GITHUB_APP_PRIVATE_KEY", env.key);
@@ -62,6 +64,9 @@ async function world({ answer = 202, arrives = true } = {}) {
     for (const event_type of ["pr_merged", "pull_request"]) await ctx.db.insert("agent_tasks", {
       user_id: ana, team_id: team, title: "Watch", prompt: "Watch", status: "scheduled", schedule_type: "event", event_filter: { event_type, repository: REPO }, created_at: 1, updated_at: 1,
     });
+    await ctx.db.insert("agent_tasks", {
+      user_id: ana, team_id: team, title: "Another repository", prompt: "Watch", status: "scheduled", schedule_type: "event", event_filter: { event_type: "pr_merged", repository: "acme/other" }, created_at: 1, updated_at: 1,
+    });
     const task = await ctx.db.insert("tasks", {
       user_id: ana, team_id: team, workspace: `team:${team}`, short_id: "ct-5", title: "T", status: "open", priority: "medium", task_type: "task", source: "human", created_at: 1, updated_at: 1,
       landed: { sha: "d".repeat(40), at: Date.parse(at(35)), url: "u", repository: REPO, branch: "main" },
@@ -70,7 +75,8 @@ async function world({ answer = 202, arrives = true } = {}) {
       team_id: team, github_pr_id: 1000 + number, repository: REPO, number, title: `PR ${number}`, body: "", state: "open", head_sha: "h", head_ref: `f${number}`, base_ref: "main",
       author_github_username: "ana", linked_session_ids: [], created_at: 1, updated_at: 1, ...extra,
     });
-    const one = await row(1);
+    const watching = await ctx.db.insert("conversations", { user_id: ana, team_id: team, agent_type: "claude_code", session_id: "s", status: "active", started_at: 1, updated_at: 1, message_count: 0, is_private: false });
+    const one = await row(1, { shepherd_enabled: true, shepherd_conversation_id: watching, waiting_task_ids: [task] });
     await row(2, { state: "merged" });
     await row(5, { task_ids: [task] });
     await ctx.db.insert("review_comments", { pull_request_id: one, repository: REPO, github_comment_id: 70, content: "why?", resolved: false, created_at: 1, updated_at: 1 });
@@ -107,7 +113,9 @@ test("by default it counts by kind, lists what could be sent and why the rest is
   const report = await w.run();
   expect(report).toMatchObject({
     pages: 2, whole_window: true, missed: 8, candidates: 7, outcomes: { "503 Service Unavailable": 10 },
-    by_kind: { push: 1, "pull_request_review_comment.created": 2, "pull_request.closed": 5 },
+    by_kind: { push: { "over 48h": 1 }, "pull_request_review_comment.created": { "over 48h": 2 }, "pull_request.closed": { "over 48h": 5 } },
+    // The merge fires both armed triggers and settles a waiting task; the comment wakes the session watching #1.
+    at_most: { trigger_firings: 2, triggers: 2, sessions_woken: 1, waiting_tasks_settled: 1 },
     verdicts: {
       "pull_request.closed: send": 1,
       "pull_request.closed: already recorded": 1,
