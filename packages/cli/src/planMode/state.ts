@@ -23,6 +23,8 @@ export interface PlanVersionState {
   older?: boolean;
   /** For an older plan: its transcript's ids have been read, so a fork's copy of them is known. */
   scanned?: boolean;
+  /** The newest version in the transcript never reached the server (a sweep that failed, a live version given up): the next start's sweep reads the transcript again. Holds no plan text. */
+  unsaved?: boolean;
   /** A save that failed and will be tried again; the newest version only. */
   pending?: PendingPlan;
 }

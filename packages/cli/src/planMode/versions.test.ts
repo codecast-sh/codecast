@@ -1,4 +1,4 @@
-import { afterAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -475,5 +475,133 @@ describe("a plan doc a person deleted or archived", () => {
     const calls = s.calls.length;
     await send(s, "s", "c1", [block("# Three", "t3")]);
     expect(s.calls).toHaveLength(calls);
+  });
+});
+
+describe("a start with the server out of reach", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "plan-offline-"));
+  afterAll(() => fs.rmSync(home, { recursive: true, force: true }));
+  const projectDir = path.join(home, ".claude", "projects", "-work-app");
+  fs.mkdirSync(projectDir, { recursive: true });
+  const transcript = (id: string, plans: [string, string][], at: number) => {
+    const file = path.join(projectDir, `${id}.jsonl`);
+    fs.writeFileSync(file, plans.map(([toolId, plan], i) => JSON.stringify({ type: "assistant", uuid: `${id}-${i}`, message: { role: "assistant", content: [{ type: "tool_use", id: toolId, name: "ExitPlanMode", input: { plan } }] } })).join("\n") + "\n");
+    fs.utimesSync(file, at, at);
+  };
+  const sweep = (s: ReturnType<typeof fakeServer>, limit?: number) => backfillPlanVersions({ ...s.deps, limit, home, decodeProjectDirName: () => "/work/app", extractCwd: () => "/work/app" });
+  const many = (n: number, prefix = "o") => {
+    const conversations: Record<string, string> = {};
+    for (let i = 0; i < n; i++) { transcript(`${prefix}${i}`, [[`t${prefix}${i}`, `# Plan ${prefix}${i} with some text`]], 5000 + i); conversations[`${prefix}${i}`] = `c${prefix}${i}`; }
+    return conversations;
+  };
+  const down = () => new Error("fetch failed");
+  const forbidden = () => Object.assign(new Error("Uncaught ConvexError"), { data: { code: "FORBIDDEN", message: "Not yours" } });
+  const cacheText = () => fs.readFileSync(path.join(dir, "plan-mode-cache.json"), "utf-8");
+  beforeEach(() => { for (const f of fs.readdirSync(projectDir)) fs.rmSync(path.join(projectDir, f)); });
+
+  test("a sweep over many transcripts stops after three failures, keeps no plan text and sets no timer", async () => {
+    const s = fakeServer(many(8));
+    s.failWith(down);
+    await sweep(s, 5);
+    expect(s.calls).toHaveLength(3);
+    expect([...state.planModeVersions.values()].filter((v) => v.pending)).toHaveLength(0);
+    expect(cacheText()).not.toContain("with some text");
+    expect(s.liveTimers()).toHaveLength(0);
+    expect(s.logs.filter((l) => l.startsWith("Failed to sync plan_mode"))).toHaveLength(0);
+  });
+
+  test("a sweep counts every attempt, a failed one too, against its limit", async () => {
+    const s = fakeServer(many(8));
+    s.failWith((n) => (n % 2 ? down() : undefined));
+    await sweep(s, 4);
+    expect(s.calls).toHaveLength(4);
+  });
+
+  test("a failed save leaves its conversation's ids and a flag, and the next start saves it", async () => {
+    const conversations = many(5);
+    const s = fakeServer(conversations);
+    s.failWith(down);
+    await sweep(s, 5);
+    const failed = [...state.planModeVersions.entries()].filter(([, v]) => v.unsaved);
+    expect(failed).toHaveLength(3);
+    for (const [, v] of failed) expect(v.ids).toHaveLength(1);
+    state.loadPlanModeCache();
+    s.failWith(() => undefined);
+    await sweep(s, 5);
+    expect(Object.keys(conversations).every((id) => s.textOf(conversations[id]) !== undefined)).toBe(true);
+    expect(s.plans).toHaveLength(5);
+    expect([...state.planModeVersions.values()].some((v) => v.unsaved)).toBe(false);
+    const calls = s.calls.length;
+    await sweep(s, 5);
+    expect(s.calls).toHaveLength(calls);
+  });
+
+  test("a fork's copy of a parent's history is still a copy while the parent is unsaved", async () => {
+    transcript("parent", [["tp1", "# Parent plan"]], 6000);
+    const s = fakeServer({ parent: "cparent", fork: "cfork" });
+    s.failWith(down);
+    await sweep(s);
+    expect(state.planModeVersions.get("cparent")).toMatchObject({ unsaved: true, ids: ["tp1"] });
+    transcript("fork", [["tp1", "# Parent plan"]], 6001);
+    state.loadPlanModeCache();
+    s.failWith(() => undefined);
+    await sweep(s);
+    expect(s.calls.map((c) => c.sessionId)).toEqual(["parent", "parent"]);
+    expect(s.textOf("cparent")).toBe("# Parent plan");
+    expect(s.textOf("cfork")).toBeUndefined();
+  });
+
+  test("a version given up after the last wait is saved by the next start", async () => {
+    const s = fakeServer({ live: "clive" });
+    s.failWith(down);
+    await send(s, "live", "clive", [block("# Live plan with text", "tl1")]);
+    for (const wait of PLAN_RETRY_WAITS_MS) { s.advance(wait); await retryPendingPlans(s.deps); }
+    expect(state.planModeVersions.get("clive")).toMatchObject({ unsaved: true, pending: undefined });
+    expect(cacheText()).not.toContain("Live plan with text");
+    transcript("live", [["tl1", "# Live plan with text"]], 6100);
+    state.loadPlanModeCache();
+    s.failWith(() => undefined);
+    await sweep(s);
+    expect(s.textOf("clive")).toBe("# Live plan with text");
+    expect(state.planModeVersions.get("clive")?.unsaved).toBeUndefined();
+  });
+
+  test("a new live version on a flagged conversation goes as usual, and its success clears the flag", async () => {
+    const s = fakeServer({ live: "clive" });
+    state.planModeVersions.set("clive", { ids: ["tl1"], unsaved: true });
+    await send(s, "live", "clive", [block("# Newer", "tl2")]);
+    expect(s.textOf("clive")).toBe("# Newer");
+    expect(state.planModeVersions.get("clive")?.unsaved).toBeUndefined();
+  });
+
+  test("a refusal that will not pass sets no flag, is not retried by the next start and does not count toward stopping", async () => {
+    const s = fakeServer(many(5, "r"));
+    s.failWith(forbidden);
+    await sweep(s, 10);
+    expect(s.calls).toHaveLength(5);
+    expect([...state.planModeVersions.values()].some((v) => v.unsaved)).toBe(false);
+    state.loadPlanModeCache();
+    s.failWith(() => undefined);
+    await sweep(s, 10);
+    expect(s.calls).toHaveLength(5);
+  });
+
+  test("a plan doc that is gone sets no flag", async () => {
+    const s = fakeServer({ g: "cg" });
+    await send(s, "g", "cg", [block("# One", "tg1")]);
+    s.docs.get(planSourceFile("cg"))!.gone = true;
+    await send(s, "g", "cg", [block("# Two", "tg2")]);
+    expect(state.planModeVersions.get("cg")).toMatchObject({ gone: true });
+    expect(state.planModeVersions.get("cg")?.unsaved).toBeUndefined();
+  });
+
+  test("the cache is written at most once for each transcript the sweep saves or fails", async () => {
+    const s = fakeServer(many(3, "w"));
+    s.failWith(down);
+    const renames = spyOn(fs, "renameSync");
+    try {
+      await sweep(s, 5);
+      expect(renames.mock.calls.length).toBeLessThanOrEqual(3);
+    } finally { renames.mockRestore(); }
   });
 });

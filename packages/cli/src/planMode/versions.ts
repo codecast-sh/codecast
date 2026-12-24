@@ -15,9 +15,11 @@
 //  - an id another conversation handled is a copy of that one's history;
 //  - of several new blocks in one read, only the newest is sent;
 //  - a version equal to the one the server holds is not sent again.
-// A save that fails is kept, tried again after a wait (a timer, because the
-// session is idle after ExitPlanMode and no pass comes), and never holds the
-// transcript back.
+// A live save that fails is kept, tried again after a wait (a timer, because
+// the session is idle after ExitPlanMode and no pass comes), and never holds
+// the transcript back. When the last wait is spent, or when it was the boot
+// sweep that failed, the conversation is flagged `unsaved` instead, with no
+// plan text: the next start's sweep reads the transcript again.
 
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
@@ -57,8 +59,10 @@ export const PLAN_RETRY_WAITS_MS = [30_000, 120_000, 600_000, 1_800_000, 7_200_0
 export const PLAN_AUTH_WAIT_MS = 120_000;
 /** The timer never fires sooner than this after it was set. */
 const MIN_TIMER_MS = 1_000;
-/** A boot sweep saves at most this many plans; the rest wait for the next boot. */
+/** A boot sweep makes at most this many save attempts, failed ones too; the rest wait for the next boot. */
 export const BACKFILL_SAVE_LIMIT = 100;
+/** A boot sweep stops after this many failures in a row (a refusal that will not pass is not one): the server is out of reach. */
+const BACKFILL_FAILURES_IN_A_ROW = 3;
 /** What the server answers with, in a ConvexError's data, when no later try will change it. */
 const REFUSED_FOR_GOOD = new Set(["FORBIDDEN", "NOT_FOUND", "INVALID_SCOPE"]);
 
@@ -107,15 +111,19 @@ export function armPlanRetry(deps: PlanVersionDeps): void {
 /** Try again every save that failed and whose wait is over, and set the timer for the rest. */
 export async function retryPendingPlans(deps: PlanVersionDeps): Promise<void> {
   for (const [conversationId, st] of [...planModeVersions]) {
-    if (st.pending) await serial(conversationId, () => attempt(deps, conversationId, st)).catch(() => {});
+    if (st.pending) await serial(conversationId, async () => { if (await attempt(deps, conversationId, st) !== "idle") savePlanModeCache(); }).catch(() => {});
   }
   armPlanRetry(deps);
 }
 
-async function attempt(deps: PlanVersionDeps, conversationId: string, st: PlanVersionState): Promise<void> {
+/** What an attempt came to: nothing to send, saved, failed (a later try may pass), refused for good, or the doc is gone. */
+export type PlanAttempt = "idle" | "saved" | "failed" | "refused" | "gone";
+
+/** One try at the pending version. The caller writes the cache after it. In a sweep a failure is not kept: it is flagged `unsaved` and the next start reads the transcript again. */
+async function attempt(deps: PlanVersionDeps, conversationId: string, st: PlanVersionState, sweep = false): Promise<PlanAttempt> {
   const p = st.pending;
   const now = (deps.now ?? Date.now)();
-  if (!p || p.notBefore > now) return;
+  if (!p || p.notBefore > now) return "idle";
   let answer: unknown;
   try {
     answer = await deps.save({ sessionId: p.sessionId, planContent: p.plan, projectPath: p.projectPath, sourceFile: planSourceFile(conversationId), docId: st.docId, onDoc: (id) => { st.docId = id; } });
@@ -127,29 +135,38 @@ async function attempt(deps: PlanVersionDeps, conversationId: string, st: PlanVe
       st.gone = true;
       st.pending = undefined;
       deps.log(`Plan doc of session ${p.sessionId.slice(0, 8)} was deleted or archived: nothing more is saved for it`);
-    } else if (err instanceof AuthExpiredError) {
-      p.notBefore = now + PLAN_AUTH_WAIT_MS;
-    } else if (REFUSED_FOR_GOOD.has(code)) {
+      return "gone";
+    }
+    if (REFUSED_FOR_GOOD.has(code)) {
       st.pending = undefined;
       deps.log(`Plan for session ${p.sessionId.slice(0, 8)} not saved, refused (${code}): ${message}`);
+      return "refused";
+    }
+    if (sweep) {
+      st.pending = undefined;
+      st.unsaved = true;
+      deps.log(`Plan for session ${p.sessionId.slice(0, 8)} not saved by the sweep, the next start tries again: ${message}`);
+    } else if (err instanceof AuthExpiredError) {
+      p.notBefore = now + PLAN_AUTH_WAIT_MS;
     } else if (++p.attempts > PLAN_RETRY_WAITS_MS.length) {
       st.pending = undefined;
-      deps.log(`Gave up saving plan_mode plan for session ${p.sessionId.slice(0, 8)} after ${p.attempts} tries: ${message}`);
+      st.unsaved = true;
+      deps.log(`Gave up saving plan_mode plan for session ${p.sessionId.slice(0, 8)} after ${p.attempts} tries, the next start tries again: ${message}`);
     } else {
       p.notBefore = now + PLAN_RETRY_WAITS_MS[p.attempts - 1];
       deps.log(`Failed to sync plan_mode (try ${p.attempts}): ${message}`);
     }
-    savePlanModeCache();
-    return;
+    return "failed";
   }
   const short = typeof answer === "string" && answer ? answer : undefined;
   if (short) st.short = short;
   st.last = p.hash;
   st.pending = undefined;
+  st.unsaved = undefined;
   planModeSynced.add(p.sessionId);
   if (st.short) planModePlanMap.set(p.sessionId, st.short);
-  savePlanModeCache();
   deps.log(`Synced plan_mode plan ${st.short ?? "(update)"} for session ${p.sessionId.slice(0, 8)} (${p.plan.length} chars)`);
+  return "saved";
 }
 
 /**
@@ -174,39 +191,50 @@ export interface PlanVersionsOpts {
   conversationId: string;
   blocks: PlanBlock[];
   projectPath?: string;
+  /** Read by the boot sweep: a failure is flagged, not kept, and a conversation flagged `unsaved` sends its newest block again. */
+  sweep?: boolean;
 }
 
 /** Take what a pass saw of a session's plan, and send the newest version when the server does not hold it. Never throws. */
-export function syncPlanVersions(deps: PlanVersionDeps, o: PlanVersionsOpts): Promise<void> {
-  return serial(o.conversationId, async () => {
+export function syncPlanVersions(deps: PlanVersionDeps, o: PlanVersionsOpts): Promise<PlanAttempt> {
+  return serial(o.conversationId, async (): Promise<PlanAttempt> => {
     if (!planAdoption.done) adoptOlderPlans(deps.conversationIdOf);
     let st = planModeVersions.get(o.conversationId);
-    if (!st && !o.blocks.length) return;
+    if (!st && !o.blocks.length) return "idle";
     if (!st && planModeSynced.has(o.sessionId)) st = { ids: [], older: true };
     // A session id the plan was not made under (a remap) reads its plan's short id here, for the tasks it makes.
     if (st?.short && !planModePlanMap.has(o.sessionId)) planModePlanMap.set(o.sessionId, st.short);
+    const again = o.sweep && st?.unsaved === true;
     let candidate: PlanBlock | undefined;
     let touched = false;
     for (const b of o.blocks) {
       const id = b.toolUseId ?? b.occurrence;
       const owner = planIdOwner.get(id);
-      if (owner && owner !== o.conversationId || st?.ids.includes(id)) continue;
+      if (owner && owner !== o.conversationId) continue;
+      if (st?.ids.includes(id)) {
+        if (again) candidate = b;
+        continue;
+      }
       st ??= { ids: [] };
       planModeVersions.set(o.conversationId, st);
       notePlanId(o.conversationId, st, id);
       touched = true;
       candidate = b;
     }
-    if (!st) return;
+    if (!st) return "idle";
     if (candidate && !st.older && !st.gone) {
       // The newest version wins over one still waiting for a retry; equal to what the server holds, nothing is left to send.
       const hash = hashOf(candidate.plan);
       st.pending = hash === st.last ? undefined : { sessionId: o.sessionId, plan: candidate.plan, hash, projectPath: o.projectPath, attempts: 0, notBefore: 0 };
+      if (hash === st.last) { touched ||= st.unsaved === true; st.unsaved = undefined; }
     }
-    if (touched) savePlanModeCache();
-    await attempt(deps, o.conversationId, st);
+    // A sweep writes the cache once per transcript, after the attempt; a live pass records the ids first, so a crash mid-save loses neither.
+    if (touched && !o.sweep) savePlanModeCache();
+    const result = await attempt(deps, o.conversationId, st, o.sweep);
+    if (touched || result !== "idle") savePlanModeCache();
     armPlanRetry(deps);
-  }).catch((err) => deps.log(`Plan versions failed for session ${o.sessionId.slice(0, 8)}: ${err instanceof Error ? err.message : String(err)}`));
+    return result;
+  }).catch((err) => { deps.log(`Plan versions failed for session ${o.sessionId.slice(0, 8)}: ${err instanceof Error ? err.message : String(err)}`); return "idle"; });
 }
 
 export interface PlanBackfillDeps extends PlanVersionDeps {
@@ -228,6 +256,8 @@ export async function backfillPlanVersions(deps: PlanBackfillDeps): Promise<void
   const projects = path.join(deps.home, ".claude", "projects");
   if (!fs.existsSync(projects)) return;
   let saved = 0;
+  let tried = 0;
+  let failed = 0;
   for (const dir of fs.readdirSync(projects, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name)) {
     const dirPath = path.join(projects, dir);
     let files: { file: string; born: number; at: number }[];
@@ -245,8 +275,9 @@ export async function backfillPlanVersions(deps: PlanBackfillDeps): Promise<void
       const conversationId = deps.conversationIdOf(sessionId);
       const known = conversationId ? planModeVersions.get(conversationId) : undefined;
       const readIds = known?.older === true && !known.scanned;
-      if (!conversationId || (known && !readIds)) continue;
-      if (!readIds && saved >= (deps.limit ?? BACKFILL_SAVE_LIMIT)) { deps.log(`Plan backfill stopped at ${saved} plans; the rest wait for the next start`); return; }
+      const again = known?.unsaved === true && !known.gone;
+      if (!conversationId || (known && !readIds && !again)) continue;
+      if (!readIds && tried >= (deps.limit ?? BACKFILL_SAVE_LIMIT)) { deps.log(`Plan backfill stopped after ${tried} tries; the rest wait for the next start`); return; }
       try {
         // Async read + a yield per file: this walks every transcript (gigabytes here) at boot.
         await new Promise((resolve) => setImmediate(resolve));
@@ -274,8 +305,11 @@ export async function backfillPlanVersions(deps: PlanBackfillDeps): Promise<void
         if (!blocks.length) continue;
         // Trust the transcript cwd over a slug that only resolves to $HOME (a stray $HOME-fallback dir); undefined when nothing resolves.
         const projectPath = decodedPath && decodedPath !== deps.home && fs.existsSync(decodedPath) ? decodedPath : (deps.extractCwd(content) || undefined);
-        await syncPlanVersions(deps, { sessionId, conversationId, blocks, projectPath });
-        if (planModeVersions.get(conversationId)?.last) saved++;
+        const result = await syncPlanVersions(deps, { sessionId, conversationId, blocks, projectPath, sweep: true });
+        if (result === "idle" || result === "gone") continue;
+        tried++;
+        if (result === "saved") { saved++; failed = 0; }
+        else if (result === "failed" && ++failed >= BACKFILL_FAILURES_IN_A_ROW) { deps.log(`Plan backfill stopped after ${failed} failed saves in a row; the rest wait for the next start`); return; }
       } catch {
         // Skip individual failures silently
       }
