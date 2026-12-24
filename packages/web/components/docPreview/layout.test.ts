@@ -38,9 +38,9 @@ describe("startsFor", () => {
 describe("what text costs to lay out", () => {
   test("a plain character is a tick, and a hundred of them a unit", () => {
     expect(ticksOf("abc")).toBe(3);
-    expect(ticksOf("é€ж".slice(0, 2))).toBe(2);
-    expect(ticksOf("字あア한")).toBe(4);
-    expect(ticksOf("😀")).toBe(2);
+    expect(ticksOf("\u00e9\u20ac")).toBe(2);
+    expect(ticksOf("\u5b57\u3042\u30a2\ud55c")).toBe(4);
+    expect(ticksOf("\ud83d\ude00")).toBe(2);
   });
 
   test("a tab, a line break and the other controls cost a line, as a unit", () => {
@@ -52,7 +52,7 @@ describe("what text costs to lay out", () => {
   });
 
   test("a character the browser shapes or breaks around costs more than a plain one, and less than a line", () => {
-    for (const c of ["ж", "\u0301", "\u200d", "\u202e", "\ue000", "\u0e01", "\u0627", "\u2192"]) {
+    for (const c of ["\u0436", "\u0301", "\u200d", "\u202e", "\ue000", "\u0e01", "\u0627", "\u2192"]) {
       expect(ticksOf(c)).toBeGreaterThan(1);
       expect(ticksOf(c)).toBeLessThan(100);
     }
@@ -71,6 +71,6 @@ describe("what text costs to lay out", () => {
     expect(fitTicks("a\t\tb", 4, 101)).toBe(2);
     expect(fitTicks("a\t\tb", 4, 100)).toBe(1);
     expect(fitTicks("ab\u{e0001}c", 5, 30)).toBe(2);
-    expect(fitTicks("ab😀c", 5, 3)).toBe(2);
+    expect(fitTicks("ab\ud83d\ude00c", 5, 3)).toBe(2);
   });
 });
