@@ -546,7 +546,8 @@ async function recordFallbackCut(ctx: any, t: Doc<"deploy_targets">, r: Workflow
   if (cut && d.dispatch.then) return null;
   const now = Date.now();
   const { passed_at: _p, ...dispatch } = d.dispatch;
-  const passedAt = r.status !== "live" ? undefined : d.workflow_run === r.run && d.dispatch.passed_at ? d.dispatch.passed_at : now;
+  const previousPass = d.workflow_run === r.run ? d.dispatch.passed_at : undefined;
+  const passedAt = r.status === "live" ? previousPass ?? now : undefined;
   const patch: Partial<Doc<"deploys">> = {
     url: r.url,
     workflow_run: r.run,
@@ -557,6 +558,11 @@ async function recordFallbackCut(ctx: any, t: Doc<"deploy_targets">, r: Workflow
   else if (r.status === "live") {
     patch.status = "running";
     patch.note = `${r.name} passed: live once ${t.name}'s release is published`;
+    // Finalize has published. Check the manifest now so the next send needn't wait for the five-minute poll.
+    // A duplicate completion keeps the original passed_at and needs no second read.
+    if (!cut && t.live.kind === "json" && !previousPass) {
+      await ctx.scheduler.runAfter(0, internal.deployTargets.pollLiveReaders, { workspace: t.workspace });
+    }
   } else Object.assign(patch, { status: r.status, finished_at: now, note: r.status === "failed" ? failedRunNote(r, noRunner) : `${r.name} run ended ${r.conclusion ?? r.status}.`, ...(r.status === "failed" && noRunner ? { no_runner: true } : {}) });
   await ctx.db.patch(d._id, patch);
   if (patch.status !== d.status) await onDeployStatus(ctx, d._id);

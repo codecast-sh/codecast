@@ -17,7 +17,7 @@ import {
 } from "../../../components/calls/stageHost";
 import { DeviceSelect, NoticePills } from "./MeetChrome";
 import { LogoMark } from "../../../components/Logo";
-import { PLACE, RecordingMark, RecordingStopControl, STOP_RECORDING_ASK } from "../../../components/calls/RecordingMark";
+import { RecordingMark, RecordingStopControl, STOP_RECORDING_ASK } from "../../../components/calls/RecordingMark";
 import { guestNoticeLines, humanizeConvexError, noticeNews, type GuestNotice } from "@codecast/shared/contracts";
 import { Button } from "../../../components/ui/button";
 
@@ -537,9 +537,8 @@ function DevicesButton({ call, disabled }: { call: GuestCall; disabled?: boolean
       {open && (
         // On a phone the button is off the bar's centre and a popover hung
         // from it runs off one edge, so there it is pinned to the screen's
-        // sides, just above the bar, instead (PLACE, the recording
-        // questions' placement, which carries that rule).
-        <div className={`absolute z-20 flex w-[min(320px,calc(100vw-24px))] flex-col gap-2 rounded-xl bg-sol-bg-alt p-3 shadow-2xl ring-1 ring-white/[0.08] animate-in fade-in slide-in-from-bottom-1 duration-150 motion-reduce:animate-none ${PLACE.above}`}>
+        // sides, just above the bar, instead.
+        <div className="absolute z-20 flex w-[min(320px,calc(100vw-24px))] flex-col gap-2 rounded-xl bg-sol-bg-alt p-3 shadow-2xl ring-1 ring-white/[0.08] animate-in fade-in slide-in-from-bottom-1 duration-150 motion-reduce:animate-none bottom-full left-1/2 mb-3 -translate-x-1/2 max-sm:fixed max-sm:inset-x-3 max-sm:bottom-[calc(76px+env(safe-area-inset-bottom))] max-sm:top-auto max-sm:mb-0 max-sm:w-auto max-sm:translate-x-0">
           <DeviceSelect kind="mic" devices={devices.mic} choice={c.choice} onChoose={choose} />
           <DeviceSelect kind="camera" devices={devices.camera} choice={c.choice} onChoose={choose} />
           {canPickSpeaker() && devices.speaker.length > 0 && <DeviceSelect kind="speaker" devices={devices.speaker} choice={c.choice} onChoose={choose} />}

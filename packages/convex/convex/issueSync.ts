@@ -33,7 +33,7 @@ import { linkedFieldTs, pushedAfterCreate } from "./lib/issueCreate";
 import { patchExternal, patchWithDigests, saveDigests, splitDigests, withDigests } from "./lib/issueDigests";
 import { createdOwn, keepReplaced, levelIsNews, ownOf, readWrote, redactRestricted, restrictionAfter, shownAsOurs } from "./lib/issueRestricted";
 import {
-  kindFromDiff,
+  kindFromDiff, overtakenIssue, provenNewer, staleRead,
   normalizeGithubComment,
   normalizeGithubIssue,
   normalizeLinearComment,
@@ -69,6 +69,7 @@ import { teamTaskStatuses } from "@codecast/shared/tasks";
 import { mintProjectShortId } from "./lib/projectShortId";
 import { fireTriggers, maybeDelegate, recordFeedEvent } from "./lib/issueSyncDelegation";
 import { finishPull, importWaits, recordSynced } from "./lib/issueImport";
+import { upsertComment } from "./lib/issueComments";
 
 /** A provider issue normalized to one shape before it touches a task (S2). */
 export const normalizedIssueValidator = v.object({
@@ -417,8 +418,8 @@ function isOwnBotEvent(payload: any): boolean {
 
 /**
  * GitHub webhook rows are SHARED with githubWebhooks.ts (a PR comment is an
- * issue_comment too), so these handlers never claim the `processed` flag and
- * never gate on it. They do not need it: applyRemote is idempotent by
+ * issue_comment too), so these handlers never claim the `processed` flag, which
+ * its sweep (processCommentWebhooks) sets for both kinds, and never gate on it. They do not need it: applyRemote is idempotent by
  * construction — a replay maps to values equal to ours and diffs to nothing.
  */
 async function githubEventPayload(ctx: any, eventId: Id<"github_webhook_events">) {
@@ -546,15 +547,15 @@ export async function applyRemoteInner(ctx: any, args: ApplyArgs) {
     if (task && levelIsNews(task.external, issue.remote_updated_at)) await redactRestricted(ctx, task, issue.remote_updated_at, now);
     return { skipped: "restricted" };
   }
-  // A read that was fetched before the level was set (or at that same time) is older news than what was taken out.
-  if (task?.external?.restricted && !issue.deleted && issue.remote_updated_at <= (task.external.restricted_at ?? 0)) return { skipped: "stale" };
+  if (staleRead(task, issue)) return { skipped: "stale" };
+  // Still told below (a feed row, a trigger); only what it says of the issue is out of date. GitHub's times are whole
+  // seconds, and `opened` comes before anything else a task can know.
+  const late = overtakenIssue(task, issue);
+  const overtaken = late || (!!task && args.github_action === "opened");
   let created = false;
   let diff: TaskDiff = {};
   // A comment on a task whose level this read no longer finds is the first news of the lift: the read takes the issue in whole (a
   // comment-only read leaves the task marked, and what it wrote would then outlive the next level, which finds the mark set).
-  // A Jira read older than the one the task already holds (two fetches landing out of order) brings nothing, a comment included: the
-  // newer one saw the issue as it is, and what only the older one saw (a comment limited since) is not the team's. Equal times apply.
-  if (issue.provider === "jira" && !issue.deleted && task?.external && issue.remote_updated_at < (task.external.remote_updated_at ?? 0)) return { skipped: "stale" };
   const commentOnly = args.comment_only && !task?.external?.restricted;
 
   if (!task) {
@@ -562,14 +563,14 @@ export async function applyRemoteInner(ctx: any, args: ApplyArgs) {
     if (commentOnly || issue.deleted || !source) return { skipped: "no_task" };
     task = await createTaskFromIssue(ctx, source, issue, now);
     created = true;
-  } else if (!commentOnly) {
+  } else if (!commentOnly && !overtaken) {
     diff = await updateTaskFromIssue(ctx, source, task, issue, now);
     task = await ctx.db.get(task._id);
   }
   if (!task) return { skipped: "no_task" };
 
   let parentPending = false;
-  if (!commentOnly) {
+  if (!commentOnly && !overtaken) {
     const link = await linkParent(ctx, task, issue);
     parentPending = link === "pending";
     if (link === "moved") {
@@ -580,7 +581,7 @@ export async function applyRemoteInner(ctx: any, args: ApplyArgs) {
 
   let landed = 0;
   for (const comment of args.comments ?? []) {
-    if (await upsertComment(ctx, task._id, comment)) landed++;
+    if (await upsertComment(ctx, task._id, comment, args.github_action === "created")) landed++;
   }
 
   // A webhook names its kind. A pull (import, reconcile) does not, so the
@@ -591,7 +592,7 @@ export async function applyRemoteInner(ctx: any, args: ApplyArgs) {
     ?? kindFromDiff(diff, created, task.status)
     ?? (landed > 0 ? "issue_commented" : undefined);
 
-  await maybeDelegate(ctx, source, task, issue);
+  if (!late) await maybeDelegate(ctx, source, task, issue);
   if (kind) {
     await recordFeedEvent(ctx, source, task, issue, kind, now);
     await fireTriggers(ctx, source, issue, kind, args.github_action, kind === "issue_commented");
@@ -715,8 +716,7 @@ async function updateTaskFromIssue(
     ...optional("from_jira", readWrote(issue.provider, task.external?.from_jira, { title: diff.title, description: diff.description, labels: diff.labels }, task.labels ?? [], { title: ours.has("title") && news("title") && issue.title !== task.title ? issue.title : undefined, description: ours.has("description") && news("description") && issue.description !== task.description ? issue.description : undefined }, ownOf(task.external))),
   };
   if (Object.keys(diff).length === 0 && externalFacts(external) === externalFacts(task.external)) {
-    // The clock of the newest read moves though nothing changed, or an older read that lands later would not be known for one.
-    if (issue.provider === "jira" && external.remote_updated_at > (task.external?.remote_updated_at ?? 0)) await patchWithDigests(ctx, task._id, { external });
+    if (provenNewer(task, issue)) await patchWithDigests(ctx, task._id, { external });
     return diff;
   }
 

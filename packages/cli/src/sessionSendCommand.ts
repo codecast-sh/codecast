@@ -12,8 +12,9 @@ type SendIo = {
   hold?(target: string, body: string): string;
 };
 
-/** The server's refusal of a killed target (pendingMessages.killedSendMessage). */
+/** The server's refusal of a killed target (pendingMessages.killedSendMessage), or of an id several sessions share. */
 const REFUSED = /^Not sent\./;
+const SHARED_ID = /^Not sent\. \S+ names \d+ sessions/;
 
 export function registerSessionSendCommand(program: Command, io: SendIo): void {
   program
@@ -34,7 +35,8 @@ export function registerSessionSendCommand(program: Command, io: SendIo): void {
       "A send to a killed session stops and says what restarting it would cost,\n" +
       "unless it is your own worker; pass --wake when it truly has to act. The\n" +
       "refused message is kept in a file, and the refusal prints the one command\n" +
-      "that sends it. Every other session takes the message, however long it idled.\n\n" +
+      "that sends it. Every other session takes the message, however long it idled.\n" +
+      "An id that several sessions share stops too, and lists each by a longer id.\n\n" +
       "Detached scripts must pass --from <your session id> if the calling\n" +
       "session cannot be detected. An unattributed message is not queued.\n\n" +
       "The receipt says when the message arrives: now (the target is idle), at\n" +
@@ -126,8 +128,12 @@ export function registerSessionSendCommand(program: Command, io: SendIo): void {
         // The sender decides with the cost in front of it; the body waits in a
         // file so sending it after all never means typing it again.
         const kept = io.hold(sessionId, body);
-        const intentFlag = options.done ? " --done" : options.fyi ? " --fyi" : "";
-        throw new Error(`${message}\nYour message is kept. To send it after all: cast send --wake${intentFlag} ${sessionId} - < ${kept}`);
+        const flags = [options.done && "--done", options.fyi && "--fyi", options.raw && "--raw", options.from && `--from ${options.from}`]
+          .filter(Boolean).map((flag) => ` ${flag}`).join("");
+        const resend = SHARED_ID.test(message)
+          ? `To send it: cast send${options.wake ? " --wake" : ""}${flags} <longer id> - < ${kept}`
+          : `To send it after all: cast send --wake${flags} ${sessionId} - < ${kept}`;
+        throw new Error(`${message}\nYour message is kept. ${resend}`);
       }
       printSendResult(result, io.print, { target: sessionId, fromSession: !options.raw });
     });

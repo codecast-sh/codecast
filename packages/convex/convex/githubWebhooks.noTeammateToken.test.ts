@@ -95,7 +95,7 @@ const payload = {
   pull_request: {
     id: 555, number: 12, title: "t", body: "", draft: false, user: { login: "author" },
     head: { sha: "abc", ref: "fix" }, base: { sha: "def", ref: "main" },
-    created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z",
+    created_at: new Date().toISOString(), updated_at: new Date().toISOString(),
   },
 };
 const syncEvent = (f: ReturnType<typeof setup>) => call(processPRSynchronizeEvent, f.ctx, { event_id: "event_1" });

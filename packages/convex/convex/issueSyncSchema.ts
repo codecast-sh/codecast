@@ -72,6 +72,8 @@ export const taskCommentExternalValidator = v.object({
   answer_lost: v.optional(v.boolean()),
   /** Posted from here: a provider that reads it back as restricted (Jira's internal comments) must not take it away again. */
   ours: v.optional(v.boolean()),
+  /** When the provider last changed the text we hold, so an older edit that comes late does not replace it. */
+  updated_at: v.optional(v.number()),
 });
 
 export const issueSyncSourceKindValidator = v.union(

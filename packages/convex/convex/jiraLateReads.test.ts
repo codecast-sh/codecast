@@ -210,3 +210,28 @@ test("a read of the same time as one fetched before the push ended, that still s
   await w.apply(a.source, open({ summary: SECRET, updated: j.f.updated }));
   expect((await row()).title).toBe("New title");
 });
+
+test("an older text of a comment does not replace the newer one, and a newer time alone keeps it", async () => {
+  const { w, a } = await held();
+  const say = async (body: string, updated: number) => { await w.apply(a.source, open({ updated: jt(Date.now()) }), [C(body, { updated: jt(updated) })]); return (await w.comments())[0]; };
+  const t = Date.now();
+  expect((await say("first", t)).text).toBe("first");
+  expect((await say("second", t + 60_000)).text).toBe("second");
+  expect((await say("first", t)).text).toBe("second");
+  const kept = await say("second", t + 120_000);
+  expect(kept.text).toBe("second");
+  expect(kept.external.updated_at).toBe(t + 120_000);
+});
+
+test("a comment of ours stays ours while Jira shows it back unchanged, and is Jira's once its text was edited there", async () => {
+  const { w, a, row } = await held(); tick(); jira({ summary: SECRET, description: adf("The details"), labels: ["hr"] });
+  const task_id = (await row())._id;
+  await w.t.run(async (ctx: any) => { await ctx.db.insert("task_comments", { task_id, author: "me", text: "Hello", comment_type: "note", created_at: Date.now() }); });
+  const say = async (body: string, updated: number) => { await w.apply(a.source, open({ updated: jt(Date.now()) }), [C(body, { created: jt(Date.now()), updated: jt(updated) })]); const all = await w.comments(); expect(all).toHaveLength(1); return all[0]; };
+  const t = Date.now();
+  expect((await say("Hello", t)).external.ours).toBe(true);
+  expect((await say("Hello", t + 60_000)).external).toMatchObject({ ours: true, updated_at: t + 60_000 });
+  const theirs = await say("Hello there", t + 120_000);
+  expect(theirs.text).toBe("Hello there");
+  expect(theirs.external.ours).toBeUndefined();
+});

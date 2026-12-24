@@ -6,7 +6,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { isRefusalProse } from "./lib/summaryProse";
 import { isHostedAgentType, isToolResultCarrier, parseWorkflowHarnessFrame } from "@codecast/shared/contracts";
 import { withoutNewSessionPreamble } from "@codecast/shared/contracts/priorityNewSession";
-import { callModel, CHEAP_MODEL, type SurfaceRequest } from "./lib/anthropic";
+import { callModel, callModelMetered, cheapModelCost, CHEAP_MODEL, estimatedUsage, type SurfaceRequest } from "./lib/anthropic";
 import { earlierTitlesAfter } from "./searchCore";
 import { redactSecrets } from "./redact";
 import { askClassifier } from "./lib/priorityClassifierHook";
@@ -36,6 +36,8 @@ export const setTitleAndSubtitle = internalMutation({
     // The session's short name, generated alongside the title. Optional so a
     // model response without one leaves the last good name in place.
     short_title: v.optional(v.string()),
+    // Write the title and leave the session's priority alone (modelOutageBackfill).
+    skip_classifier: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const conv = await ctx.db.get(args.conversation_id);
@@ -54,7 +56,7 @@ export const setTitleAndSubtitle = internalMutation({
     if (Object.keys(patch).length === 0) return;
     await ctx.db.patch(args.conversation_id, patch);
     // A first title places the session under a milestone (lib/priorityClassifierHook).
-    if (patch.title) await askClassifier(ctx, { ...conv, ...patch }, "title");
+    if (patch.title && !args.skip_classifier) await askClassifier(ctx, { ...conv, ...patch }, "title");
     // A project named after this session (started with the new project
     // switch) takes the session's title until a person renames it.
     if (patch.title && conv.project_id) {
@@ -66,14 +68,22 @@ export const setTitleAndSubtitle = internalMutation({
   },
 });
 
+/** A stalled call gives up here, so it cannot hold its action to Convex's ten minutes. */
+const TITLE_TIMEOUT_MS = 60_000;
+
+/** What one title pass cost, and whether the model answered it (null: there was nothing to ask). */
+export type TitlePass = { cost_usd: number; answered: boolean | null };
+
 export const generateTitle = internalAction({
   args: {
     conversation_id: v.id("conversations"),
+    skip_classifier: v.optional(v.boolean()),
   },
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<TitlePass> => {
+    const pass: TitlePass = { cost_usd: 0, answered: null };
     if (!process.env.ANTHROPIC_API_KEY) {
       console.error("ANTHROPIC_API_KEY not configured");
-      return;
+      return pass;
     }
 
     const conversation = await ctx.runQuery(internal.titleGeneration.getConversationForTitle, {
@@ -81,12 +91,17 @@ export const generateTitle = internalAction({
     });
 
     if (!conversation || (conversation.spine.length === 0 && conversation.recent.length === 0)) {
-      return;
+      return pass;
     }
 
     try {
-      const reply = await callModel({ ...titleRequest(conversation), label: "Title generation", gate: { ctx, scope: { conversationId: args.conversation_id } } });
-      if (!reply) return;
+      const request = titleRequest(conversation);
+      const { reply, usage, transient } = await callModelMetered({ ...request, label: "Title generation", timeout_ms: TITLE_TIMEOUT_MS, gate: { ctx, scope: { conversationId: args.conversation_id } } });
+      // A call that timed out may still have been billed: count its prompt.
+      const billed = usage ?? (transient ? estimatedUsage(request.system, request.prompt) : null);
+      if (billed) pass.cost_usd = cheapModelCost(billed);
+      pass.answered = !!reply;
+      if (!reply) return pass;
       const text = reply.text;
 
       const parsed = extractTitleJson(text);
@@ -106,6 +121,7 @@ export const generateTitle = internalAction({
           title,
           ...(subtitle !== undefined ? { subtitle } : {}),
           ...(shortTitle ? { short_title: shortTitle } : {}),
+          ...(args.skip_classifier ? { skip_classifier: true } : {}),
         });
       } else {
         console.error("Title generation returned no usable JSON:", text.slice(0, 120));
@@ -113,6 +129,7 @@ export const generateTitle = internalAction({
     } catch (error) {
       console.error("Failed to generate title:", error);
     }
+    return pass;
   },
 });
 

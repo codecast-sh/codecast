@@ -140,6 +140,23 @@ describe("a refused send", () => {
       .rejects.toThrow("cast send --wake --done jx7c6zk - < /tmp/held/jx7c6zk-2.txt");
   });
 
+  test("an id several sessions share asks for the longer id, with the options the send had", async () => {
+    const refusal = async (...args: string[]) => {
+      const program = new Command();
+      registerSessionSendCommand(program, {
+        currentSession: () => "jx7abcd",
+        post: async () => { throw new Error("Not sent. jx73fq8 names 2 sessions you can message: jx73fq8n (Triage), jx73fq81 (Release Captain). Use the longer id of the one you mean."); },
+        print: () => {},
+        hold: () => "/tmp/held/jx73fq8-1.txt",
+      });
+      return ((await program.parseAsync(["send", "jx73fq8", ...args], { from: "user" }).catch((e: Error) => e)) as Error).message;
+    };
+    expect(await refusal("--fyi", "main is red")).toContain("cast send --fyi <longer id> - < /tmp/held/jx73fq8-1.txt");
+    expect(await refusal("--wake", "main is red")).toContain("cast send --wake <longer id> - < /tmp/held/jx73fq8-1.txt");
+    // Without --raw the slash command would arrive as an ordinary message.
+    expect(await refusal("--raw", "--from", "jx7pen0", "/model opus")).toContain("cast send --raw --from jx7pen0 <longer id> - < /tmp/held/jx73fq8-1.txt");
+  });
+
   test("other failures pass through and keep nothing", async () => {
     let kept = false;
     const program = new Command();

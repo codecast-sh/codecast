@@ -12,6 +12,18 @@ export type PrAppAccess = "none" | "failing";
 
 type ActionCtx = { runQuery: (ref: any, args: any) => Promise<any>; runMutation: (ref: any, args: any) => Promise<any>; runAction: (ref: any, args: any) => Promise<any> };
 
+type Installation = { installation_id: number };
+const installationOfTeam = (ctx: ActionCtx, repository: string, team_id: Id<"teams">): Promise<Installation | null> =>
+  ctx.runQuery(internal.githubApp.getInstallationForRepoInTeam, { repository, team_id });
+const mint = async (ctx: ActionCtx, { installation_id }: Installation): Promise<string> =>
+  (await ctx.runAction(internal.githubApp.getInstallationToken, { installation_id })).token;
+
+/** The same token for a pull request that has no row yet. Null when the team has no installation; a failed mint throws. */
+export async function installationTokenForNewPR(ctx: ActionCtx, repository: string, teamId: Id<"teams">): Promise<string | null> {
+  const installation = await installationOfTeam(ctx, repository, teamId);
+  return installation ? await mint(ctx, installation) : null;
+}
+
 /** An installation token for the pull request's repository, or null with the reason recorded on the row. `current` is the row's present state: the write is skipped when it already says so. */
 export async function installationTokenForPR(
   ctx: ActionCtx,
@@ -27,13 +39,13 @@ export async function installationTokenForPR(
       console.error("Failed to record GitHub App access:", error);
     }
   };
-  const installation = await ctx.runQuery(internal.githubApp.getInstallationForRepoInTeam, { repository: pr.repository, team_id: pr.team_id });
+  const installation = await installationOfTeam(ctx, pr.repository, pr.team_id);
   if (!installation) {
     await record("none");
     return null;
   }
   try {
-    const { token }: { token: string } = await ctx.runAction(internal.githubApp.getInstallationToken, { installation_id: installation.installation_id });
+    const token = await mint(ctx, installation);
     await record(undefined);
     return token;
   } catch (error) {

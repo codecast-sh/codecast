@@ -6,6 +6,7 @@
 // through callChat:list. Mobile's Metro reaches this file, so imports stay relative.
 
 import { formatHuddleDigest } from "@codecast/shared/contracts";
+import { roomRecordingFields } from "../calls/roomRecordingFields";
 import type { AcmePart } from "./parts";
 import { DECISION_SESSIONS, openableOnly } from "./decisions";
 import { CAPTIONS, HOUR, HUDDLE_ROOM, MIN, PEOPLE, TEAM_ID, cid, session } from "./world";
@@ -236,12 +237,18 @@ const liveDetail = (now: number) => ({
   segments: liveSegments(now),
 });
 
+/** Whether the live huddle is being recorded (__acmeScene.recordedHuddle): its run, filed under
+ *  the first seat, as a team that records every huddle has it (callRecordingStart). */
+let filming = false;
+const LIVE_RUN = { status: "recording" as const, run_id: cid("liverun"), started_by: { id: PEOPLE.sarah._id, name: PEOPLE.sarah.name } };
+
 /** The live room's thread: Alex asks the Webhook retries session, it answers as an agent. */
 const liveThread = (now: number) =>
   [
+    ...(filming ? [{ _id: cid("livechat0"), user_id: PEOPLE.sarah._id, user_name: PEOPLE.sarah.name, text: "", at: now - LIVE_STARTED + 4_000, mine: false, agent: null, event: "record_on", event_reason: "default", event_run_id: LIVE_RUN.run_id }] : []),
     { _id: cid("livechat1"), user_id: PEOPLE.me._id, user_name: PEOPLE.me.name, user_image: PEOPLE.me.image, text: `@${RETRIES.short_id} what's left before the retry queue can ship?`, at: now - 3 * MIN, mine: true, agent: null },
     { _id: cid("livechat2"), user_id: PEOPLE.me._id, user_name: AGENT.name, text: "Two tests on the five-attempt limit, then review. PR #482 is up; I'll post in #eng when it merges.", at: now - 2 * MIN - 30_000, mine: false, agent: AGENT },
-  ].map((r) => ({ ...r, transcript_id: LIVE_ID, attachments: undefined, event: null, event_reason: null, event_guest_name: null, event_run_id: null, event_span: null }));
+  ].map((r) => ({ transcript_id: LIVE_ID, attachments: undefined, event: null, event_reason: null, event_guest_name: null, event_run_id: null, event_span: null, ...r }));
 
 const seat = (p: { _id: string; name: string; image: string }, joinedAgo: number, now: number) => ({ user_id: p._id, user_name: p.name, user_image: p.image, muted: false, joined_at: now - joinedAgo });
 
@@ -256,6 +263,17 @@ export const CALLS_PART: AcmePart = {
         const t = Date.now();
         st.syncTable("callOccupancy", { [HUDDLE_ROOM]: [seat(PEOPLE.sarah, LIVE_STARTED, t), seat(PEOPLE.me, 4 * MIN, t), seat(PEOPLE.maya, 5 * MIN, t)] });
         st.setCallState({ phase: "connected", roomKey: HUDDLE_ROOM, muted: false, micDenied: false });
+      },
+      /** The same huddle in a team that records every one: the room filming since its first seat. */
+      recordedHuddle() {
+        const st = (globalThis as any).__inboxStore?.getState?.() ?? s;
+        const t = Date.now();
+        filming = true;
+        const run = { ...LIVE_RUN, requested_at: t - LIVE_STARTED + 4_000, started_at: t - LIVE_STARTED + 6_000 };
+        st.syncTable("callRooms", [
+          { _id: HUDDLE_ROOM, locked: false, transcribe_off: false, transcribe_off_at: null, ...roomRecordingFields({ recording: true, recording_configured: true, recording_run: run }) },
+        ]);
+        (globalThis as any).__acmeScene.huddle();
       },
     };
     openableOnly(s, [session(now, RECAP_SESSION, { ago: 2 * MIN, waiting: "done", project: "~/src/billing", messages: 2, state: "Answered what the retry huddle agreed" })]);
