@@ -1,4 +1,4 @@
-import { StyleSheet, TouchableOpacity, View as RNView, useWindowDimensions } from 'react-native';
+import { StyleSheet, TouchableOpacity, View as RNView } from 'react-native';
 import { Text as RNText } from '@/components/Themed';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
@@ -36,7 +36,6 @@ const SEGMENTS: { key: Segment; label: string }[] = [
 export default function ChatScreen() {
   const Theme = useTheme();
   const router = useRouter();
-  const { width } = useWindowDimensions();
 
   // Everything here reads the store (the sync bridge feeds it, and it is
   // persisted), so the tab paints the cached team, rooms and people at once.
@@ -108,7 +107,7 @@ export default function ChatScreen() {
             ) : (
               <FontAwesome name="users" size={11} color={Theme.textMuted} />
             )}
-            <RNText style={[styles.teamName, { maxWidth: Math.max(80, width - 250) }]} numberOfLines={1}>{teamName}</RNText>
+            <RNText style={styles.teamName} numberOfLines={1}>{teamName}</RNText>
             {validTeams.length > 1 && <FontAwesome name="angle-down" size={14} color={Theme.textMuted} />}
           </TouchableOpacity>
         )}
@@ -233,7 +232,9 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   },
   segmentText: { fontSize: 13.5, fontWeight: '600', color: Theme.textMuted },
   segmentTextActive: { color: Theme.text },
+  // Takes what the title and the buttons leave: a long team name is cut short, never the buttons.
   teamPill: {
+    flexShrink: 1,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
@@ -243,7 +244,7 @@ const styles = themedStyles((Theme) => StyleSheet.create({
     backgroundColor: Theme.bgHighlight,
   },
   teamIcon: { fontSize: 14 },
-  teamName: { fontSize: 13.5, fontWeight: '600', color: Theme.textSecondary },
+  teamName: { flexShrink: 1, fontSize: 13.5, fontWeight: '600', color: Theme.textSecondary },
   iconBtn: {
     width: 40,
     height: 40,
