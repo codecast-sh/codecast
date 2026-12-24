@@ -129,7 +129,7 @@ describe("the record of peaks", () => {
     for (const gb of [2, 3, 4]) recordPeak("/src/codecast", "web", { at: 100, bytes: gb * GB, outcome: "clean" });
     recordPeak("/src/codecast", "cli", { at: 100, bytes: 1 * GB, outcome: "clean" });
     recordPeak("/src/codecast", "cli", { at: 101, bytes: 1 * GB, outcome: "oom" });
-    const sizes = learnedSizes(10 * GB);
+    const sizes = learnedSizes(() => 10 * GB);
     expect(sizes.map((s) => [s.project, s.samples, s.warm, s.reservationBytes / GB, s.ooms])).toEqual([
       ["cli", 0, false, 10, 1],
       ["web", 3, true, 5, 0],

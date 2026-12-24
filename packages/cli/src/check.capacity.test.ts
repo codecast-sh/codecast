@@ -409,6 +409,18 @@ describe("the 128 GB machine the first version throttled (MacBook-Pro-182, 2026-
     expect(concurrent({ env: { CAST_CHECK_RESERVE_GB: "127" }, use: () => 8 * GB })).toBe(1);
   });
 
+  test("a project given a larger heap is counted by it: what it reserves, and what its running watcher holds", () => {
+    const big = [1, 2, 3].map((at) => ({ at, bytes: 11 * GB, outcome: "clean" as const }));
+    const cap = (heapMb: number | undefined, peaks: Array<Peak>) => capacityFor({ totalBytes: 128 * GB, maxWatchers: 16, env: {}, heapMb, needPeaks: () => peaks, peaksOf: () => big, learnedP95s: [], measure: () => 0 });
+    expect(cap(undefined, big).needBytes).toBe(10 * GB);
+    expect(cap(12288, big).needBytes).toBe(13.75 * GB);
+    expect(cap(12288, [{ at: 1, bytes: 11 * GB, outcome: "oom" }]).needBytes).toBe(15 * GB);
+    // Another project's ask (no larger heap of its own) still counts a first pass that has one by what it reaches.
+    const running = { pid: 1, project: "web", tsconfig: "x", root: "/wt", dir: "/d", startedAt: 1, inProgress: true };
+    expect(cap(undefined, big).holdOf!(running)).toBe(10 * GB);
+    expect(cap(undefined, big).holdOf!({ ...running, heapMb: 12288 })).toBe(11 * GB);
+  });
+
   test("the numbers check-status showed then are now a machine with room", () => {
     const cap = capacityFor({ totalBytes: 128 * GB, maxWatchers: 16, env: {}, needPeaks: () => [], peaksOf: (w) => peaksFor(w.project), learnedP95s: Object.values(learned).map((g) => g * GB), measure: () => 0 });
     expect(cap.budgetBytes).toBe(Math.round(128 * GB * 0.8));

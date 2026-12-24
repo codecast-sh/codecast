@@ -9,7 +9,8 @@ import { installCommandFor } from "./proc.js";
  * A big program needs more heap than node's default. A watch pass holds the
  * old program beside the new one, so it needs well over a full pass: web's
  * full pass reached ~4.1 GB and its incremental passes aborted at 6 GB
- * (2026-11-05). The cap only bites when tsc would otherwise crash.
+ * (2026-11-05). The cap only bites when tsc would otherwise crash. A project
+ * that outgrows it gets a larger one in `[heap_gb]` of `.codecast/check.toml`.
  */
 export const TSC_HEAP_MB = 8192;
 /**
