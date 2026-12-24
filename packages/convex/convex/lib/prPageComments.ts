@@ -84,3 +84,38 @@ export async function findPageEcho(
   }
   return null;
 }
+
+/**
+ * Keep an inbound page comment the store has no row for by its GitHub id. False
+ * when it is the echo of a codecast row: that row is adopted, as a line comment's
+ * echo is, and `recordMirror` landing later writes the same id and link again,
+ * which changes nothing. True when a new row was stored.
+ */
+export async function storePageComment(ctx: { db: any }, pr: Doc<"pull_requests">, comment: any): Promise<boolean> {
+  const echo = await findPageEcho(ctx, pr, comment);
+  if (echo) {
+    await ctx.db.patch(echo._id, {
+      github_comment_id: comment.id,
+      html_url: comment.html_url,
+      author_avatar_url: comment.user?.avatar_url,
+    });
+    return false;
+  }
+  await ctx.db.insert("review_comments", {
+    pull_request_id: pr._id,
+    github_comment_id: comment.id,
+    content: comment.body,
+    resolved: false,
+    created_at: new Date(comment.created_at).getTime(),
+    updated_at: new Date(comment.updated_at).getTime(),
+    // The link and the face, as a line comment keeps them. Not author_kind:
+    // "github" rows cannot be edited or deleted through codeComments.update and
+    // remove, a change for these rows that this ingest has no business making.
+    html_url: comment.html_url,
+    author_github_username: comment.user.login,
+    author_avatar_url: comment.user?.avatar_url,
+    author_association: comment.author_association ?? undefined,
+    codecast_origin: false,
+  });
+  return true;
+}

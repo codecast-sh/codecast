@@ -2348,6 +2348,23 @@ export default defineSchema({
     live: v.boolean(),
   }),
 
+  // What one silent state correction replaced, so a whole run of them can be
+  // undone (idleSummary.correctSettle; modelOutageBackfill `undoChecks`).
+  settle_corrections: defineTable({
+    conversation_id: v.id("conversations"),
+    /** The run that wrote it: when it started. */
+    run: v.number(),
+    /** The session's updated_at at the write; a session that moved on since is left alone. */
+    updated_at: v.number(),
+    /** Each field written, as [before, after]; null stands for absent. */
+    fields: v.record(v.string(), v.array(v.any())),
+    viewers: v.array(v.object({ id: v.id("session_viewer_triage"), fields: v.record(v.string(), v.array(v.any())) })),
+    was_waiting: v.boolean(),
+    now_waiting: v.boolean(),
+  })
+    .index("by_run", ["run"])
+    .index("by_conversation", ["conversation_id"]),
+
   // Story & Summary densities. Both are chunked first-person retellings cached
   // as JSON. `story` is an array of beats (each spans several turns); `summary`
   // is a coarser array of phases built by grouping the beats. Each level tracks

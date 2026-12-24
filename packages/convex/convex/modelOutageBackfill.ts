@@ -11,8 +11,11 @@
 //
 //   packages/convex/run.sh modelOutageBackfill:titles '{"since": 1797796260000}'                  # dry run: counts the whole window
 //   packages/convex/run.sh modelOutageBackfill:titles '{"since": 1797796260000, "dry_run": false}' # asks, and alerts nobody
-//   packages/convex/run.sh modelOutageBackfill:checks '{"since": 1797796260000}'                  # dry run: one step
-//   packages/convex/run.sh modelOutageBackfill:checks '{"since": 1797796260000, "dry_run": false}' # schedules, pages itself, and alerts nobody
+//   packages/convex/run.sh modelOutageBackfill:checks '{"since": 1797796260000}'                  # dry run: counts the whole window
+//   packages/convex/run.sh modelOutageBackfill:checks '{"since": 1797796260000, "dry_run": false}' # asks, and alerts nobody
+//   packages/convex/run.sh modelOutageBackfill:previewChecks '{"ids": ["…"]}'                      # the verdicts for these sessions, saving nothing
+//   packages/convex/run.sh modelOutageBackfill:undoChecks '{"run": 1797800000000}'                 # dry run: what undoing that run would change
+//   packages/convex/run.sh modelOutageBackfill:undoChecks '{"run": 1797800000000, "dry_run": false}' # puts it back
 //   packages/convex/run.sh modelOutageBackfill:tell '{"since": 1797796260000}'                    # dry run: who would hear, and how much
 //   packages/convex/run.sh modelOutageBackfill:tell '{"since": 1797796260000, "dry_run": false}'   # tells them
 //
@@ -28,11 +31,16 @@
 // `checks` corrects each session's state and tells nobody. It leaves a session
 // filed done that no agent answers for, since filing it as waiting would sound
 // a person's open app: `tell` judges the new ones, and an older one stays as it
-// is. Its dry run counts one step of
-// the walk: a page of the new sessions first, then a page of one person's older
-// ones at a time. Zero counts with a `next` mean nothing in
-// that step, not nothing to do: the following step is `since` plus the latest
-// `next`'s fields alone, until it comes back null.
+// is. It runs like `titles`, short of its own `cap_usd` ($2 unless named), and
+// adds `notes`: `verdict_…` for each answer, `left_…` for each session it did
+// not change, and why. `owners` lists the people whose sessions it changed. Its
+// dry run reads every session it would ask about (`would_ask`) and calls no model.
+//
+// Each correction is saved beside what it replaced, under the `run` that
+// `checks` returns and logs; pass that `run` on, with the logged total as `so_far`,
+// to go on with a run that stopped. `undoChecks` puts a run back. A session that
+// moved on since, or that someone changed, keeps what it has. `back_to_waiting`
+// counts those that file as waiting again, which an open app may sound for.
 //
 // `tell` runs once the checks have. It takes only the sessions created since
 // `since`. It judges the ones `checks` left, then takes those that still wait on
@@ -55,7 +63,7 @@
 // Idempotent: a session with a title pass behind it (a subtitle) is skipped,
 // and the settle classifier spends nothing when its verdict is current.
 import { v } from "convex/values";
-import { internalAction, internalMutation, internalQuery, type QueryCtx } from "./functions";
+import { internalAction, internalMutation, internalQuery, type ActionCtx, type QueryCtx } from "./functions";
 import { formatScheduledTask, isClosedSession, isSettleVerdictCurrent, sessionIdleOn } from "@codecast/shared/contracts";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -71,24 +79,25 @@ import { idleDigestOn } from "./lib/sessionNotify";
 import { performNeedsInputCheck } from "./notifications";
 import { watchersOf } from "./lib/sessionWatchers";
 import { vendorRefusalFor } from "./lib/vendorGuard";
-import { placedNeedsInput, refutedDone, routeSettledAsk, settleCheckRefusal } from "./idleSummary";
+import { placedNeedsInput, refutedDone, routeSettledAsk, settleCheckRefusal, undoCorrection, type SilentSettle } from "./idleSummary";
 import { distinctShortRef } from "./conversationSessionLookup";
 import { enqueuePendingMessage } from "./pendingMessages";
 import { listSessionPartyIds } from "./sessionOwners";
 import type { TitlePass } from "./titleGeneration";
 
 const PAGE = 200;
-/** Model calls a second this sweep schedules, kept well under the account's rate limit. */
-const PER_SECOND = 4;
 /** Users one pass looks through for the next one with activity in the window. */
 const USERS = 100;
 /** Model calls made at once. */
 const CALLS_AT_ONCE = 8;
 /** An action hands over to the next after this long, checked between groups, well inside Convex's ten minutes. */
-const TITLES_RUN_MS = 4 * 60_000;
+const SWEEP_RUN_MS = 4 * 60_000;
 export const TITLES_CAP_USD = 5;
 /** The most one title can cost: a prompt far above titleRequest's own limits, and every output token. */
 export const TITLE_WORST_USD = worstCaseCost(CHEAP_MODEL, 40_000, 400);
+export const CHECKS_CAP_USD = 2;
+/** The most one settle check can cost, reckoned the same way over settleRequest. */
+export const CHECK_WORST_USD = worstCaseCost(CHEAP_MODEL, 40_000, 200);
 /** This many groups in a row with no answer mean the provider is refusing again. */
 const REFUSED_GROUPS = 3;
 
@@ -97,7 +106,7 @@ export function needsTitle(conv: Pick<Doc<"conversations">, "subtitle" | "title_
 }
 
 export function needsSettle(conv: Pick<Doc<"conversations">, "settle_verdict_at" | "updated_at" | "message_count" | "is_subagent" | "is_workflow_sub" | "inbox_adopted_at">): boolean {
-  // classifySettle refuses a nested row; leaving it out here keeps it from taking a slot in the stagger.
+  // The settle check refuses a nested row, so it is not counted as due.
   if ((conv.is_subagent || conv.is_workflow_sub) && !conv.inbox_adopted_at) return false;
   return (conv.message_count ?? 0) > 0 && !(conv.settle_verdict_at && conv.settle_verdict_at >= conv.updated_at);
 }
@@ -156,101 +165,204 @@ async function walkStep(ctx: QueryCtx, since: number, step: Step): Promise<{ row
   return { rows, scanned: page.page.length, next };
 }
 
-export const checks = internalMutation({
-  args: {
-    since: v.number(),
-    dry_run: v.optional(v.boolean()),
-    /** Checks already scheduled by earlier pages, so the stagger continues across pages. */
-    offset: v.optional(v.number()),
-    ...stepArgs,
-  },
-  handler: async (ctx, { since, dry_run, offset: start, ...step }): Promise<{ scanned: number; settles: number; next: Step | null }> => {
-    const dryRun = dry_run !== false;
-    const { rows, scanned, next } = await walkStep(ctx, since, step);
-    const due = rows.filter(needsSettle);
-    // A dry run reads one step and reports; the real run walks the window.
-    if (!dryRun) {
-      let offset = start ?? 0;
-      for (const conv of due) await ctx.scheduler.runAfter((offset++ / PER_SECOND) * 1000, internal.idleSummary.classifySettle, { conversation_id: conv._id, silent: true });
-      if (next) await ctx.scheduler.runAfter(0, internal.modelOutageBackfill.checks, { since, dry_run: false, offset, ...next });
-    }
-    return { scanned, settles: due.length, next };
-  },
-});
+type Due = { ids: Id<"conversations">[]; scanned: number; next: Step | null };
 
 /** One step's sessions that need a title. A read: a page holds rows people are working in, and a write to them could conflict and end the sweep. */
 export const titlesDue = internalQuery({
   args: { since: v.number(), ...stepArgs },
-  handler: async (ctx, { since, ...step }): Promise<{ ids: Id<"conversations">[]; scanned: number; next: Step | null }> => {
+  handler: async (ctx, { since, ...step }): Promise<Due> => {
     const { rows, scanned, next } = await walkStep(ctx, since, step);
     return { ids: rows.filter(needsTitle).map((c) => c._id), scanned, next };
   },
 });
 
-const totals = v.object({ scanned: v.number(), due: v.number(), answered: v.number(), unanswered: v.number(), cost_usd: v.number() });
+/** One step's sessions whose last settle has no verdict. */
+export const settlesDue = internalQuery({
+  args: { since: v.number(), ...stepArgs },
+  handler: async (ctx, { since, ...step }): Promise<Due> => {
+    const { rows, scanned, next } = await walkStep(ctx, since, step);
+    return { ids: rows.filter(needsSettle).map((c) => c._id), scanned, next };
+  },
+});
+
+const totals = v.object({
+  scanned: v.number(), due: v.number(), answered: v.number(), unanswered: v.number(), cost_usd: v.number(),
+  notes: v.optional(v.record(v.string(), v.number())),
+  owners: v.optional(v.array(v.id("users"))),
+});
 type Totals = typeof totals.type;
-type TitlesResult = Totals & { ended: "done" | "cap" | "refused" | "failed" | "continues" };
+type SweepResult = Totals & { ended: "done" | "cap" | "refused" | "failed" | "continues" };
+
+const sweepArgs = {
+  since: v.number(), dry_run: v.optional(v.boolean()), cap_usd: v.optional(v.number()), so_far: v.optional(totals),
+  pending: v.optional(v.array(v.id("conversations"))), last: v.optional(v.boolean()), ...stepArgs,
+};
+type SweepArgs = { since: number; dry_run?: boolean; cap_usd?: number; so_far?: Totals; pending?: Id<"conversations">[]; last?: boolean } & Step;
+
+/** One session's pass: what it cost, whether the model answered, and what to count it under. */
+type Pass = TitlePass & { note?: string; owner?: Id<"users"> | null };
+
+/** The loop both sweeps share: page the window, ask about a few sessions at once, and stop short of the cap. */
+async function sweep(ctx: ActionCtx, { since, dry_run, cap_usd, so_far, pending, last, ...first }: SweepArgs, how: {
+  name: string;
+  cap: number;
+  /** The most one session can cost. */
+  worst: number;
+  due: (step: Step) => Promise<Due>;
+  ask: (id: Id<"conversations">) => Promise<Pass>;
+  /** What a dry run does with each session it finds: nothing, unless this is given. It must call no model. */
+  look?: (id: Id<"conversations">) => Promise<Pass>;
+  resume: (args: SweepArgs) => Promise<unknown>;
+}): Promise<SweepResult> {
+  const dryRun = dry_run !== false;
+  const cap = cap_usd ?? how.cap;
+  const ask = dryRun ? how.look : how.ask;
+  const worst = dryRun ? 0 : how.worst;
+  const started = Date.now();
+  const t: Totals = so_far ?? { scanned: 0, due: 0, answered: 0, unanswered: 0, cost_usd: 0 };
+  const end = (ended: SweepResult["ended"]): SweepResult => {
+    console.log(`modelOutageBackfill ${how.name}${dryRun ? " (dry run)" : ""} ${ended}: ${JSON.stringify(t)}`);
+    return { ...t, ended };
+  };
+  // `queue` holds the sessions a page found and nobody has asked about yet; `step` is where the walk goes once it is empty.
+  let queue: Id<"conversations">[] = pending ?? [];
+  let step: Step | null = last ? null : first;
+  let refused = 0;
+  while (queue.length || step) {
+    if (Date.now() - started > SWEEP_RUN_MS) {
+      await how.resume({ since, dry_run: dryRun, cap_usd: cap, so_far: t, pending: queue, ...(step ?? { last: true }) });
+      return end("continues");
+    }
+    if (!queue.length) {
+      let page: Due;
+      try {
+        page = await how.due(step!);
+      } catch (error) {
+        console.error(`modelOutageBackfill ${how.name}: a page failed:`, error);
+        return end("failed");
+      }
+      t.scanned += page.scanned;
+      t.due += page.ids.length;
+      step = page.next;
+      if (ask) queue = page.ids;
+      continue;
+    }
+    const ids = queue.slice(0, CALLS_AT_ONCE);
+    if (t.cost_usd + ids.length * worst > cap) return end("cap");
+    queue = queue.slice(CALLS_AT_ONCE);
+    // A pass that throws costs its own session and no other. What it spent is
+    // unknown, so it counts at the worst.
+    const passes = await Promise.all(ids.map(async (conversation_id): Promise<Pass & { threw?: true }> => {
+      try {
+        const pass = await ask!(conversation_id);
+        // Our own refusal to send a regulated team's content is not the provider's: nothing was asked.
+        if (pass.answered === false && (await vendorRefusalFor(ctx, { conversationId: conversation_id }, "anthropic"))) pass.answered = null;
+        return pass;
+      } catch (error) {
+        console.error(`modelOutageBackfill ${how.name}: ${conversation_id} failed:`, error);
+        return { cost_usd: worst, answered: false, threw: true };
+      }
+    }));
+    for (const { cost_usd, answered, note, owner } of passes) {
+      t.cost_usd += cost_usd;
+      if (answered) t.answered++;
+      else if (answered === false) t.unanswered++;
+      if (note) t.notes = { ...t.notes, [note]: (t.notes?.[note] ?? 0) + 1 };
+      if (owner && !t.owners?.includes(owner)) t.owners = [...(t.owners ?? []), owner];
+    }
+    if (passes.some((pass) => pass.answered)) refused = 0;
+    else if (passes.some((pass) => pass.answered === false && !pass.threw)) refused++;
+    if (refused >= REFUSED_GROUPS) return end("refused");
+  }
+  return end("done");
+}
 
 export const titles = internalAction({
-  args: { since: v.number(), dry_run: v.optional(v.boolean()), cap_usd: v.optional(v.number()), so_far: v.optional(totals), pending: v.optional(v.array(v.id("conversations"))), last: v.optional(v.boolean()), ...stepArgs },
-  handler: async (ctx, { since, dry_run, cap_usd, so_far, pending, last, ...first }): Promise<TitlesResult> => {
-    const dryRun = dry_run !== false;
-    const cap = cap_usd ?? TITLES_CAP_USD;
-    const started = Date.now();
-    const t: Totals = so_far ?? { scanned: 0, due: 0, answered: 0, unanswered: 0, cost_usd: 0 };
-    const end = (ended: TitlesResult["ended"]): TitlesResult => {
-      console.log(`modelOutageBackfill titles${dryRun ? " (dry run)" : ""} ${ended}: ${JSON.stringify(t)}`);
-      return { ...t, ended };
-    };
-    // `queue` holds the sessions a page found and nobody has asked about yet; `step` is where the walk goes once it is empty.
-    let queue: Id<"conversations">[] = pending ?? [];
-    let step: Step | null = last ? null : first;
-    let refused = 0;
-    while (queue.length || step) {
-      if (Date.now() - started > TITLES_RUN_MS) {
-        await ctx.scheduler.runAfter(0, internal.modelOutageBackfill.titles, { since, dry_run: dryRun, cap_usd: cap, so_far: t, pending: queue, ...(step ?? { last: true }) });
-        return end("continues");
-      }
-      if (!queue.length) {
-        let page: { ids: Id<"conversations">[]; scanned: number; next: Step | null };
-        try {
-          page = await ctx.runQuery(internal.modelOutageBackfill.titlesDue, { since, ...step });
-        } catch (error) {
-          console.error("modelOutageBackfill titles: a page failed:", error);
-          return end("failed");
-        }
-        t.scanned += page.scanned;
-        t.due += page.ids.length;
-        step = page.next;
-        if (!dryRun) queue = page.ids;
-        continue;
-      }
-      const ids = queue.slice(0, CALLS_AT_ONCE);
-      if (t.cost_usd + ids.length * TITLE_WORST_USD > cap) return end("cap");
-      queue = queue.slice(CALLS_AT_ONCE);
-      // A pass that throws costs its own title and no other. What it spent is
-      // unknown, so it counts at the worst.
-      const passes = await Promise.all(ids.map(async (conversation_id): Promise<TitlePass & { threw?: true }> => {
-        try {
-          const pass: TitlePass = await ctx.runAction(internal.titleGeneration.generateTitle, { conversation_id, skip_classifier: true });
-          // Our own refusal to send a regulated team's content is not the provider's: nothing was asked.
-          if (pass.answered === false && (await vendorRefusalFor(ctx, { conversationId: conversation_id }, "anthropic"))) pass.answered = null;
-          return pass;
-        } catch (error) {
-          console.error(`modelOutageBackfill titles: ${conversation_id} failed:`, error);
-          return { cost_usd: TITLE_WORST_USD, answered: false, threw: true };
-        }
-      }));
-      for (const pass of passes) {
-        t.cost_usd += pass.cost_usd;
-        if (pass.answered) t.answered++;
-        else if (pass.answered === false) t.unanswered++;
-      }
-      if (passes.some((pass) => pass.answered)) refused = 0;
-      else if (passes.some((pass) => pass.answered === false && !pass.threw)) refused++;
-      if (refused >= REFUSED_GROUPS) return end("refused");
+  args: sweepArgs,
+  handler: (ctx, args): Promise<SweepResult> => sweep(ctx, args, {
+    name: "titles",
+    cap: TITLES_CAP_USD,
+    worst: TITLE_WORST_USD,
+    due: (step) => ctx.runQuery(internal.modelOutageBackfill.titlesDue, { since: args.since, ...step }),
+    ask: (conversation_id) => ctx.runAction(internal.titleGeneration.generateTitle, { conversation_id, skip_classifier: true }),
+    resume: (next) => ctx.scheduler.runAfter(0, internal.modelOutageBackfill.titles, next),
+  }),
+});
+
+export const checks = internalAction({
+  args: { ...sweepArgs, run: v.optional(v.number()) },
+  handler: async (ctx, { run: given, ...args }): Promise<SweepResult & { run?: number }> => {
+    const run = given ?? Date.now();
+    const out = await sweep(ctx, args, {
+      name: `checks run ${run}`,
+      cap: CHECKS_CAP_USD,
+      worst: CHECK_WORST_USD,
+      due: (step) => ctx.runQuery(internal.modelOutageBackfill.settlesDue, { since: args.since, ...step }),
+      ask: async (conversation_id) => {
+        const { cost_usd, answered, verdict, left, owner }: SilentSettle = await ctx.runAction(internal.idleSummary.settleSilently, { conversation_id, run });
+        const written = !!verdict && !left;
+        return { cost_usd, answered, note: written ? `verdict_${verdict}` : `left_${left ?? "no_verdict"}`, owner: written ? owner : null };
+      },
+      look: async (conversation_id) => {
+        const { refusal, owner } = await ctx.runQuery(internal.idleSummary.silentCheck, { conversation_id });
+        return { cost_usd: 0, answered: null, note: refusal ? `left_${refusal}` : "would_ask", owner: refusal ? null : owner };
+      },
+      resume: (next) => ctx.scheduler.runAfter(0, internal.modelOutageBackfill.checks, { ...next, run }),
+    });
+    return args.dry_run === false ? { ...out, run } : out;
+  },
+});
+
+/** Sessions one preview asks about. */
+export const PREVIEW_MAX = 25;
+
+/** What `checks` would write for these sessions, asked the same way and saved nowhere. */
+export const previewChecks = internalAction({
+  args: { ids: v.array(v.id("conversations")) },
+  handler: async (ctx, { ids }): Promise<{ cost_usd: number; sessions: Array<{ conversation_id: Id<"conversations">; waiting: boolean; verdict?: string; summary?: string; left?: string }> }> => {
+    if (ids.length > PREVIEW_MAX) throw new Error(`previewChecks takes at most ${PREVIEW_MAX} sessions`);
+    let cost_usd = 0;
+    const sessions = await Promise.all(ids.map(async (conversation_id) => {
+      const pass: SilentSettle = await ctx.runAction(internal.idleSummary.settleSilently, { conversation_id });
+      cost_usd += pass.cost_usd;
+      return { conversation_id, waiting: pass.waiting, verdict: pass.verdict, summary: pass.summary, left: pass.left ?? (pass.verdict ? undefined : "no_verdict") };
+    }));
+    return { cost_usd, sessions };
+  },
+});
+
+const UNDO_PAGE = 50;
+
+type UndoPage = { undone: number; moved_on: number; back_to_waiting: number; next: string | null };
+
+export const undoPage = internalMutation({
+  args: { run: v.number(), dry_run: v.boolean(), cursor: v.union(v.string(), v.null()) },
+  handler: async (ctx, { run, dry_run, cursor }): Promise<UndoPage> => {
+    const page = await ctx.db.query("settle_corrections").withIndex("by_run", (q) => q.eq("run", run)).paginate({ cursor, numItems: UNDO_PAGE });
+    const out: UndoPage = { undone: 0, moved_on: 0, back_to_waiting: 0, next: page.isDone ? null : page.continueCursor };
+    for (const record of page.page) {
+      const did = await undoCorrection(ctx, record, dry_run);
+      out[did]++;
+      if (did === "undone" && record.was_waiting && !record.now_waiting) out.back_to_waiting++;
     }
-    return end("done");
+    return out;
+  },
+});
+
+export const undoChecks = internalAction({
+  args: { run: v.number(), dry_run: v.optional(v.boolean()) },
+  handler: async (ctx, { run, dry_run }): Promise<Omit<UndoPage, "next">> => {
+    const out = { undone: 0, moved_on: 0, back_to_waiting: 0 };
+    let cursor: string | null = null;
+    do {
+      const page: UndoPage = await ctx.runMutation(internal.modelOutageBackfill.undoPage, { run, dry_run: dry_run !== false, cursor });
+      out.undone += page.undone;
+      out.moved_on += page.moved_on;
+      out.back_to_waiting += page.back_to_waiting;
+      cursor = page.next;
+    } while (cursor !== null);
+    console.log(`modelOutageBackfill undoChecks run ${run}${dry_run !== false ? " (dry run)" : ""}: ${JSON.stringify(out)}`);
+    return out;
   },
 });
 
