@@ -10,7 +10,7 @@ import { allModules } from "./testModules.testkit";
 
 setDefaultTimeout(120_000);
 
-test("getProjectInfo says whether the session runs without memory, and only its owner can ask", async () => {
+test("getProjectInfo says whether the session runs without memory, and a person with no access to the session gets no row", async () => {
   const t = convexTest(schema, allModules);
   const [me, other] = await t.run(async (ctx: any) => [
     await ctx.db.insert("users", { name: "D", email: "d@x.dev" }),

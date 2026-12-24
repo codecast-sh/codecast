@@ -2270,7 +2270,7 @@ export const getProjectInfo = query({
       // Lets the daemon refuse a legacy start_session that was enqueued before
       // this conversation crossed onto the fenced execution rail.
       execution_protocol_state: conv.execution_protocol_state ?? null,
-      // Fixed at birth (lib/noMemory.ts): every launch of the session asks again, so a resume, a revive and a fork keep it.
+      // Set at birth, and it only ever turns on (a row learns its parent within its first sync, lib/noMemory.ts). Every launch of the session asks again, so a resume, a revive and a fork keep it.
       no_memory: conv.no_memory === true,
     };
   },
