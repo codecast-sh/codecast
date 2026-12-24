@@ -3,6 +3,7 @@
 // The store is read through a mounted tree (a server render would read its initial state).
 import { afterAll, beforeAll, beforeEach, expect, mock, test } from "bun:test";
 import { closeDomWindow } from "../../test-helpers/domGlobals";
+import { isDetailPinned } from "../../lib/detailRows";
 
 const feeder = { ...(await import("../../hooks/useSyncCollection")) };
 mock.module("../../hooks/useSyncCollection", () => ({ ...feeder, useSyncCollection: () => ({ ready: true, error: undefined }) }));
@@ -93,4 +94,13 @@ test("a field or a type from a newer server is skipped, the rest still draw", ()
   const out = html({ _id: "t1", external: { provider: "github" } });
   expect(out).not.toContain("newer");
   expect(out).toContain("Bug");
+});
+
+test("an open task pins its row so the cap never evicts it, and lets go when it closes", () => {
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  act(() => root.render(React.createElement(TrackerFields, { task: { _id: "t9", external: { provider: "github" } } })));
+  expect(isDetailPinned("trackerFields", "t9")).toBe(true);
+  act(() => root.unmount());
+  expect(isDetailPinned("trackerFields", "t9")).toBe(false);
 });

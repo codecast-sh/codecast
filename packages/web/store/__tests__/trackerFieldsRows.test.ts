@@ -13,7 +13,10 @@ import { DETAIL_ROW_CAPS, pinDetailRows, resetDetailPins } from "../../lib/detai
 const state = () => useInboxStore.getState() as any;
 const id = (n: number) => `task${n}`;
 const fields = [{ key: "cycle", type: "choice", text: "#12" }];
-const feed = (n: number, answer: unknown) => applyCollectionFeed("trackerFields", answer, trackerFieldsFeed(id(n)).select as any);
+const feed = (n: number, answer: unknown) => {
+  const opts = trackerFieldsFeed(id(n));
+  applyCollectionFeed("trackerFields", answer, opts.select as any, undefined, opts.dropAbsent);
+};
 
 beforeEach(() => {
   useInboxStore.setState({ trackerFields: {}, tasks: {}, pending: {}, syncRole: "host" } as any);
@@ -30,11 +33,12 @@ describe("a taskMining.webTrackerFields answer lands one row under the task's id
     feed(1, { _id: id(1), fields: [] });
     expect(state().trackerFields[id(1)].fields).toEqual([]);
   });
-  it("a null answer (no access, not loaded) changes nothing", () => {
+  it("a null answer (no access) drops the held row, so a task nobody may open shows nothing from the cache", () => {
     feed(1, { _id: id(1), fields });
-    const before = state().trackerFields;
+    feed(2, { _id: id(2), fields });
     feed(1, null);
-    expect(state().trackerFields).toBe(before);
+    expect(state().trackerFields[id(1)]).toBeUndefined();
+    expect(state().trackerFields[id(2)]).toBeDefined();
   });
   it("an unchanged answer keeps the row's stamp, so a push does not rewrite it", () => {
     feed(1, { _id: id(1), fields });
