@@ -21,7 +21,7 @@ import { parseShotArgs, readEvalScript, SHOT_FLAGS } from "../browser/cliEngine.
 import { tokenize } from "../stepBatch.js";
 import { validatePeerBrowserArgv } from "@codecast/shared/contracts/peerBrowser";
 import { inlineImageMarker } from "../inlineImage.js";
-import { closePeerBrowserProxy, handlePeerBrowserLinkCommand, openPeerBrowserProxy, rewriteProxyRequestHead } from "./browserGrant.js";
+import { closePeerBrowserProxy, handlePeerBrowserLinkCommand, openPeerBrowserProxy, rewriteProxyRequestHead, rewriteProxyResponseHead } from "./browserGrant.js";
 import { collectRelayedShots, handlePeerBrowserExecCommand, MAX_RELAY_RESULT_BYTES } from "./browserExec.js";
 import { materializeRelayedImages, writePeerLinkFile } from "./browserClient.js";
 import { isolateCodecastDir, type IsolatedCodecastDir } from "../test-helpers/codecastDir.js";
@@ -44,7 +44,17 @@ describe("rewriteProxyRequestHead", () => {
     if (r.ok) {
       expect(r.rewritten).toContain("Host: 127.0.0.1:41729");
       expect(r.rewritten).toContain("Connection: close");
+      expect(r.isUpgrade).toBe(false);
     }
+  });
+
+  test("rewriteProxyResponseHead enforces Connection: close on HTTP responses and preserves 101 upgrades", () => {
+    const ok200 = rewriteProxyResponseHead("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: keep-alive");
+    expect(ok200).not.toContain("keep-alive");
+    expect(ok200).toContain("Connection: close");
+    const upg101 = rewriteProxyResponseHead("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade");
+    expect(upg101).toContain("Connection: Upgrade");
+    expect(upg101).not.toContain("Connection: close");
   });
 
   test("preserves Upgrade: websocket without adding Connection: close", () => {

@@ -58,6 +58,9 @@ export type PeerSessionSticky =
   | { mode: "host"; destination?: string; at: number }
   | { mode: "link"; laptop: string; destination?: string; selector?: string; at: number };
 
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
+type PeerSessionStickyInput = DistributiveOmit<PeerSessionSticky, "at">;
+
 export interface PeerSessionStickyStore {
   read(slotKey: string): PeerSessionSticky | null;
   write(slotKey: string, info: PeerSessionSticky): void;
@@ -292,6 +295,8 @@ export async function resolveCloudBrowserRoute(
     tabName?: string;
     env?: NodeJS.ProcessEnv;
     noPeerRelay?: boolean;
+    /** When true (CLI preAction), defer local sticky writes until the verb actually opens a page (`recordActiveBrowserPageOpened`). */
+    deferLocalRecord?: boolean;
   },
   deps: CloudBrowserRouteDeps,
 ): Promise<CloudBrowserRouteOutcome> {
@@ -300,24 +305,32 @@ export async function resolveCloudBrowserRoute(
   const rawArgvForRoute = deps.rawArgv();
   const baseKey = opts.sessionKey || opts.conversationId || undefined;
   const tabName = opts.tabName ?? extractTabName(rawArgvForRoute, opts.env);
+  const cleanTabName = (tabName ?? "").replace(/[^A-Za-z0-9-]+/g, "-").replace(/^-+|-+$/g, "");
   const slotKey = stickySlotKey(baseKey, tabName);
+  // If the tab name came from CAST_BROWSER_TAB (or opts.tabName) rather than
+  // argv flags, inject `--tab <name>` into the relayed argv so the Mac isolates
+  // the worker's tab instead of overwriting the parent session's tab.
+  const relayedArgv = cleanTabName && !extractTabName(rawArgvForRoute, {})
+    ? ["--tab", cleanTabName, ...rawArgvForRoute]
+    : rawArgvForRoute;
   const noHumanChrome = (deps.hostHasNoHumanChrome ?? deps.isCloudHost ?? hostHasNoHumanChrome)();
   const isClosingVerb = opts.verb === "stop" || opts.verb === "close";
   const peerAllowed = noHumanChrome || (opts.on !== undefined && opts.on !== "host" && (deps.isCloudHost?.() ?? isCloudBrowserHost()));
   const opensPage = isPageOpeningVerb(opts.verb, rawArgvForRoute);
+  const recordUpfront = opensPage && !opts.deferLocalRecord;
 
   const priorSticky = slotKey && !opts.noPeerRelay ? sticky.read(slotKey) : null;
   deps.onArmPageOpened?.(null);
 
-  const makeRecorder = (entry: Omit<PeerSessionSticky, "at">, allowOverwrite: boolean): (() => void) | undefined => {
+  const makeRecorder = (entry: PeerSessionStickyInput, allowOverwrite: boolean): (() => void) | undefined => {
     if (!slotKey) return undefined;
     if (!allowOverwrite && priorSticky) return undefined;
     return () => { sticky.write(slotKey, { ...entry, at: Date.now() } as PeerSessionSticky); };
   };
 
   // 1. Explicit `--on host`: run on host with destination "host". Only write
-  //    sticky memory when a page is opened (immediately for `open`/`tab new`/
-  //    known `do`, or via `onArmPageOpened` when `do -` opens a page).
+  //    sticky memory when a page is opened (immediately for standalone calls,
+  //    or via `onArmPageOpened` once the command succeeds in the CLI).
   if (opts.on === "host") {
     try {
       const choice = await deps.selectHostBrowser(undefined, "host");
@@ -325,7 +338,7 @@ export async function resolveCloudBrowserRoute(
       deps.onArmPageOpened?.(recordPageOpened ?? null);
       if (slotKey) {
         if (isClosingVerb && priorSticky?.mode === "host") sticky.clear(slotKey);
-        else if (opensPage) recordPageOpened?.();
+        else if (recordUpfront) recordPageOpened?.();
       }
       return { action: "continue", choice, destination: "host" };
     } catch (err) {
@@ -393,6 +406,13 @@ export async function resolveCloudBrowserRoute(
       }
       return { action: "continue", choice, destination: priorSticky.destination };
     }
+    // Link is down: keep `link` memory for non-page verbs (so a transient drop
+    // resumes on the laptop), but if the user opens a NEW page in host Chrome
+    // while the link is down, record `{ mode: "host" }` so follow-up commands
+    // stay on the new host page instead of jumping back to the old laptop page.
+    const recordHostPage = makeRecorder({ mode: "host" }, true);
+    deps.onArmPageOpened?.(recordHostPage ?? null);
+    if (recordUpfront) recordHostPage?.();
     return { action: "continue", choice, destination: undefined };
   }
 
@@ -416,7 +436,7 @@ export async function resolveCloudBrowserRoute(
         message: `this session was driving ${priorSticky.laptop}'s Chrome via peer relay, which is unavailable now — pass --on host open <url> to switch to this host's own Chrome`,
       };
     }
-    const valid = validatePeerBrowserArgv(rawArgvForRoute);
+    const valid = validatePeerBrowserArgv(relayedArgv);
     if (!valid.ok) {
       return {
         action: "error",
@@ -424,7 +444,7 @@ export async function resolveCloudBrowserRoute(
       };
     }
     const execAttempt = await deps.tryPeerExec({
-      argv: rawArgvForRoute,
+      argv: relayedArgv,
       selector: priorSticky.device || priorSticky.laptop,
       conversationId: opts.conversationId,
       sessionKey: opts.sessionKey,
@@ -473,7 +493,7 @@ export async function resolveCloudBrowserRoute(
     deps.onArmPageOpened?.(recordPageOpened ?? null);
     if (slotKey) {
       if (isClosingVerb && priorSticky?.mode === "link") sticky.clear(slotKey);
-      else if (opensPage) recordPageOpened?.();
+      else if (recordUpfront) recordPageOpened?.();
     }
     return { action: "continue", choice, destination: dest };
   }
@@ -481,7 +501,7 @@ export async function resolveCloudBrowserRoute(
   const hostFallbackOutcome = (notice?: string): CloudBrowserRouteOutcome => {
     const recordPageOpened = makeRecorder({ mode: "host" }, false);
     deps.onArmPageOpened?.(recordPageOpened ?? null);
-    if (opensPage) recordPageOpened?.();
+    if (recordUpfront) recordPageOpened?.();
     return {
       action: "continue",
       choice,
@@ -519,7 +539,7 @@ export async function resolveCloudBrowserRoute(
             opts.on !== undefined,
           );
           deps.onArmPageOpened?.(recordPageOpened ?? null);
-          if (opensPage) recordPageOpened?.();
+          if (recordUpfront) recordPageOpened?.();
           return { action: "continue", choice: directChoice, destination: dest };
         }
         choice = directChoice;
@@ -533,13 +553,13 @@ export async function resolveCloudBrowserRoute(
         return hostFallbackOutcome(showNotice ? `browser: ${hint}; using this host's own Chrome` : undefined);
       }
       if (shouldTryRelay) {
-        const valid = validatePeerBrowserArgv(rawArgvForRoute);
+        const valid = validatePeerBrowserArgv(relayedArgv);
         if (!valid.ok) {
           if (opts.on !== undefined) return { action: "error", message: valid.reason };
           return hostFallbackOutcome(`browser: ${valid.reason}; using this host's own Chrome`);
         }
         const execAttempt = await deps.tryPeerExec({
-          argv: rawArgvForRoute,
+          argv: relayedArgv,
           selector: opts.on,
           conversationId: opts.conversationId,
           sessionKey: opts.sessionKey,
@@ -547,7 +567,7 @@ export async function resolveCloudBrowserRoute(
         if (execAttempt.mode === "executed") {
           if (slotKey) {
             if (isClosingVerb && execAttempt.code === 0 && (!priorSticky || priorSticky.mode === "relay")) sticky.clear(slotKey);
-            else if (opensPage) sticky.write(slotKey, { mode: "relay", laptop: execAttempt.laptop, device: execAttempt.device, at: Date.now() });
+            else if (opensPage && execAttempt.code === 0) sticky.write(slotKey, { mode: "relay", laptop: execAttempt.laptop, device: execAttempt.device, at: Date.now() });
           }
           return { action: "relayed", code: execAttempt.code, stdout: execAttempt.stdout, stderr: execAttempt.stderr, laptop: execAttempt.laptop };
         }
@@ -595,6 +615,7 @@ export async function runCloudBrowserPreAction(opts: {
       sessionKey: opts.sessionKey,
       tabName: opts.tabName,
       noPeerRelay: process.env.CAST_BROWSER_NO_PEER_RELAY === "1",
+      deferLocalRecord: true,
     },
     {
       hostHasNoHumanChrome,

@@ -781,7 +781,7 @@ export async function runVerb(verb: string, args: string[], o: Ctx, run: RunOpti
   touchBoundTarget(session);
 
   if (verb === "tab") args = normalizeTabArgs(args);
-  if (verb === "tab" && opensATab(verb, args, false)) { openedTab = true; recordActiveBrowserPageOpened(); }
+  if (verb === "tab" && opensATab(verb, args, false)) openedTab = true;
   if (verb === "tab" && real) {
     const ref = args[/^(close|switch)$/.test(args[0] ?? "") ? 1 : 0];
     if (ref && /^[0-9a-f]{8}$/i.test(ref)) await grantTab(await requireRealBridge(), session, ref.toUpperCase());
@@ -813,7 +813,7 @@ export async function runVerb(verb: string, args: string[], o: Ctx, run: RunOpti
     // The pre-action hook ran before the browser existed on a cold start;
     // now that it does, bind this session's tab quietly (pinnedTab.ts).
     const created = await ensurePinnedTab(session, url && (/^[a-z]+:/i.test(url) ? url : `https://${url}`));
-    if (opensATab(verb, args, created) || verb === "open") { if (opensATab(verb, args, created)) openedTab = true; recordActiveBrowserPageOpened(); }
+    if (opensATab(verb, args, created)) openedTab = true;
     if (created) args = args.filter((arg) => arg !== "--new-tab");
     applyPendingViewport(o);
     // Your logins for this site, as your real Chrome holds them right now —
@@ -974,6 +974,7 @@ export async function runVerb(verb: string, args: string[], o: Ctx, run: RunOpti
     }
   }
 
+  if (verb === "open" || (verb === "tab" && args[0] === "new")) recordActiveBrowserPageOpened();
   // `tab new <url>`, `read <url>`, `pushstate`: loads the footer's landing audit never sees.
   auditExplicitLoads(verb, args, `engine:${o.session}`, owner, () => tabUrl(o));
 
@@ -1608,7 +1609,6 @@ async function runFlow(
     const args = [...rest, ...flowFlags];
     if (i !== lastShot && !args.includes("--no-shot")) args.push("--no-shot");
     if (!verb) continue;
-    if (verb === "open" || (verb === "tab" && rest[0] === "new")) recordActiveBrowserPageOpened();
     // Each step gets the whole budget, so a long flow is bounded step by step.
     armVerbDeadline(verb, verbDeadlineS);
     let ok = true;
@@ -1655,6 +1655,8 @@ async function runFlow(
     if (!ok) {
       failed++;
       if (!o.keepGoing) break;
+    } else if (verb === "open" || (verb === "tab" && rest[0] === "new")) {
+      recordActiveBrowserPageOpened();
     }
   }
   if (!failed) printFooter(c, "batch", auditOwner());

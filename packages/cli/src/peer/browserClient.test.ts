@@ -347,7 +347,7 @@ describe("resolveCloudBrowserRoute (cli.ts preAction routing)", () => {
       const runViaRealCli = async (
         sessionId: string,
         argv: string[],
-        opts?: { simulateOpenOnDo?: boolean },
+        opts?: { simulateOpenOnDo?: boolean; failOpen?: boolean },
       ): Promise<{ session: string; dest: string | undefined }> => {
         process.env.CLAUDE_CODE_SESSION_ID = sessionId;
         const program = new Command().exitOverride();
@@ -363,7 +363,9 @@ describe("resolveCloudBrowserRoute (cli.ts preAction routing)", () => {
           const existing = cmds.find((c) => c.name() === name);
           if (existing) cmds.splice(cmds.indexOf(existing), 1);
           br.command(name).allowUnknownOption().allowExcessArguments().action(() => {
-            if (name === "do" && opts?.simulateOpenOnDo) recordActiveBrowserPageOpened();
+            if ((name === "open" && !opts?.failOpen) || (name === "do" && opts?.simulateOpenOnDo)) {
+              recordActiveBrowserPageOpened();
+            }
             const tab = (br.opts().tab ?? br.opts().session ?? process.env.CAST_BROWSER_TAB) as string | undefined;
             const env = tab ? { ...process.env, CAST_BROWSER_TAB: tab } : process.env;
             captured = { session: engineSession(undefined, env), dest: browserDestination() };
@@ -372,6 +374,13 @@ describe("resolveCloudBrowserRoute (cli.ts preAction routing)", () => {
         await program.parseAsync(["node", "cast", "browser", ...argv]);
         return captured!;
       };
+
+      // 0. Failed `--on host open` (never calls recordActiveBrowserPageOpened) must NOT pin the session!
+      const s0 = "11111111-2222-3333-4444-555555555550";
+      await runViaRealCli(s0, ["--on", "host", "open", "https://blocked.test"], { failOpen: true });
+      const afterFailedOpen = await runViaRealCli(s0, ["click", "#e1"]);
+      expect(afterFailedOpen.dest).toBeUndefined();
+      expect(afterFailedOpen.session).not.toContain("__h_");
 
       // 1. `--on host open` then bare `click`: BOTH use `__h_` slot AND browserDestination() === "host"
       const s1 = "11111111-2222-3333-4444-555555555551";
@@ -464,6 +473,74 @@ describe("resolveCloudBrowserRoute (cli.ts preAction routing)", () => {
     await resolveCloudBrowserRoute({ verb: "stop", on: undefined, sessionKey }, { ...deps, rawArgv: () => ["--tab", "w", "stop"] });
     expect(sticky.read(stickySlotKey(sessionKey, "w")!)).toBeNull();
     expect(sticky.read(stickySlotKey(sessionKey)!)).toMatchObject({ mode: "link" });
+  });
+
+  test("relayed commands forward CAST_BROWSER_TAB via --tab, failed relayed open is not pinned, and opening a page while link is down switches to host", async () => {
+    const sticky = filePeerSessionStickyStore(path.join(os.tmpdir(), `cast-sticky-r7-${process.pid}-${Date.now()}`));
+    const sentArgvs: string[][] = [];
+    // 1. Failed relayed open (code 1) does NOT pin sticky memory
+    const failRes = await resolveCloudBrowserRoute(
+      { verb: "open", on: undefined, sessionKey: "sess-fail-open", env: { CAST_BROWSER_TAB: "w1" } },
+      {
+        ...baseDeps(),
+        stickySession: sticky,
+        tryPeerExec: async ({ argv }) => {
+          sentArgvs.push([...argv]);
+          return { mode: "executed", code: 1, stdout: "", stderr: "err", laptop: "Mac", device: "m1" };
+        },
+      },
+    );
+    expect(failRes.action).toBe("relayed");
+    expect(sentArgvs[0]).toEqual(["--tab", "w1", "open", "https://www.upwork.com"]);
+    expect(sticky.read(stickySlotKey("sess-fail-open", "w1")!)).toBeNull();
+
+    // 2. Successful relayed open with CAST_BROWSER_TAB=w1 pins slot and forwards --tab w1 on follow-up click
+    await resolveCloudBrowserRoute(
+      { verb: "open", on: undefined, sessionKey: "sess-tab-relay", env: { CAST_BROWSER_TAB: "w1" } },
+      {
+        ...baseDeps(),
+        stickySession: sticky,
+        tryPeerExec: async ({ argv }) => {
+          sentArgvs.push([...argv]);
+          return { mode: "executed", code: 0, stdout: "ok", stderr: "", laptop: "Mac", device: "m1" };
+        },
+      },
+    );
+    await resolveCloudBrowserRoute(
+      { verb: "click", on: undefined, sessionKey: "sess-tab-relay", env: { CAST_BROWSER_TAB: "w1" } },
+      {
+        ...baseDeps(),
+        stickySession: sticky,
+        rawArgv: () => ["click", "#e5"],
+        tryPeerExec: async ({ argv }) => {
+          sentArgvs.push([...argv]);
+          return { mode: "executed", code: 0, stdout: "ok", stderr: "", laptop: "Mac", device: "m1" };
+        },
+      },
+    );
+    expect(sentArgvs[2]).toEqual(["--tab", "w1", "click", "#e5"]);
+
+    // 3. `open A` on laptop -> link drops -> `open B` on host -> link returns -> bare `click` stays on host's page B!
+    const liveLinkVerdict = {
+      mode: "laptop" as const,
+      laptop: "MacBook-Pro",
+      bridge: { port: 48394, token: "t", extensionSeenAt: Date.now(), proven: true as const },
+      status: { extensionConnected: true, profiles: [] },
+    };
+    const droppedVerdict = { mode: "host" as const, laptop: "MacBook-Pro", reason: "closed" };
+    let linkUp = true;
+    const linkDeps = {
+      ...baseDeps(),
+      stickySession: sticky,
+      selectHostBrowser: async (_n?: (l: string) => void, on?: string) => (on === "host" ? null : linkUp ? liveLinkVerdict : droppedVerdict),
+    };
+    await resolveCloudBrowserRoute({ verb: "open", on: undefined, sessionKey: "sess-drop-open" }, linkDeps);
+    linkUp = false;
+    await resolveCloudBrowserRoute({ verb: "open", on: undefined, sessionKey: "sess-drop-open" }, { ...linkDeps, rawArgv: () => ["open", "https://b.test"] });
+    expect(sticky.read("sess-drop-open")?.mode).toBe("host");
+    linkUp = true;
+    const afterReturn = await resolveCloudBrowserRoute({ verb: "click", on: undefined, sessionKey: "sess-drop-open" }, { ...linkDeps, rawArgv: () => ["click", "#e5"] });
+    expect(afterReturn).toEqual({ action: "continue", choice: null, destination: undefined });
   });
 
   test("isPageOpeningVerb and extractTabName cover `open`, `tab new`, `do` steps, and `--tab`/`--session`/env", () => {

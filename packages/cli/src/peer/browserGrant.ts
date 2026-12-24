@@ -48,7 +48,7 @@ export function rewriteProxyRequestHead(
   head: string,
   expectedHost: string,
   targetPort: number,
-): { ok: true; rewritten: string } | { ok: false; reason: string } {
+): { ok: true; rewritten: string; isUpgrade: boolean } | { ok: false; reason: string } {
   const lines = head.split("\r\n");
   if (lines.length < 2 || !/^(?:GET|POST|HEAD|OPTIONS)\s+\/\S*\s+HTTP\/1\.[01]$/.test(lines[0]!)) {
     return { ok: false, reason: "invalid HTTP request line" };
@@ -84,7 +84,26 @@ export function rewriteProxyRequestHead(
   }
   if (!hostFound) return { ok: false, reason: "missing Host header" };
   if (!isUpgrade) out.push("Connection: close");
-  return { ok: true, rewritten: out.join("\r\n") };
+  return { ok: true, rewritten: out.join("\r\n"), isUpgrade };
+}
+
+/**
+ * Ensure every non-101 HTTP response through the single-request proxy carries
+ * `Connection: close`, so clients never pool and reuse a socket the proxy is
+ * closing (which otherwise causes `ECONNRESET` on the next POST).
+ */
+export function rewriteProxyResponseHead(head: string): string {
+  const lines = head.split("\r\n");
+  if (!lines.length || /^HTTP\/1\.[01]\s+101\b/.test(lines[0]!)) return head;
+  const out: string[] = [lines[0]!];
+  for (let i = 1; i < lines.length; i++) {
+    const line = lines[i]!;
+    const colon = line.indexOf(":");
+    if (colon > 0 && line.slice(0, colon).trim().toLowerCase() === "connection") continue;
+    out.push(line);
+  }
+  out.push("Connection: close");
+  return out.join("\r\n");
 }
 
 export async function openPeerBrowserProxy(opts: {
@@ -167,7 +186,11 @@ export async function openPeerBrowserProxy(opts: {
       }
       const upstream = net.createConnection({ host: "127.0.0.1", port: opts.targetPort });
       sockets.add(upstream);
-      upstream.on("close", () => { sockets.delete(upstream); client.destroy(); });
+      upstream.on("close", (hadError) => {
+        sockets.delete(upstream);
+        if (hadError) client.destroy();
+        else client.end();
+      });
       upstream.on("error", () => client.destroy());
       client.on("close", () => upstream.destroy());
       client.on("data", () => touch());
@@ -175,7 +198,36 @@ export async function openPeerBrowserProxy(opts: {
       upstream.write(Buffer.from(`${rewritten.rewritten}\r\n\r\n`, "latin1"));
       if (rest.length) upstream.write(rest);
       client.pipe(upstream);
-      upstream.pipe(client);
+      if (rewritten.isUpgrade) {
+        upstream.pipe(client);
+      } else {
+        // Rewrite the upstream HTTP response head to advertise `Connection: close`
+        // so HTTP keep-alive clients never try to reuse this socket.
+        let resBuf: Buffer = Buffer.alloc(0);
+        let resPiped = false;
+        const onResData = (resChunk: Buffer) => {
+          if (resPiped) return;
+          resBuf = resBuf.length ? Buffer.concat([resBuf, resChunk]) : resChunk;
+          const resSep = resBuf.indexOf("\r\n\r\n");
+          if (resSep < 0) {
+            if (resBuf.length > HEADER_LIMIT_BYTES) {
+              resPiped = true;
+              upstream.off("data", onResData);
+              client.write(resBuf);
+              upstream.pipe(client);
+            }
+            return;
+          }
+          resPiped = true;
+          upstream.off("data", onResData);
+          const resHead = resBuf.subarray(0, resSep).toString("latin1");
+          const resRest = resBuf.subarray(resSep + 4);
+          client.write(Buffer.from(`${rewriteProxyResponseHead(resHead)}\r\n\r\n`, "latin1"));
+          if (resRest.length) client.write(resRest);
+          upstream.pipe(client);
+        };
+        upstream.on("data", onResData);
+      }
     };
     client.on("data", onData);
   });
