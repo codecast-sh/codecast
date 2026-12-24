@@ -34,6 +34,7 @@ import { placementLabel, type AnchorPlacement, type CodeAnchorText } from "@code
 import { captureLocalAnchor, placeComments, readFileLines } from "./codeAnchorLocal.js";
 import { choiceOption } from "./argChecks.js";
 import { postShepherd, wakesNotTaken, wakesText, type WakeChoice } from "./prShepherdWakes.js";
+import { pollingCommand, shepherdWithoutApp } from "./shepherdWatch.js";
 
 // ── locating a pull request ──────────────────────────────────────────────────
 
@@ -766,23 +767,25 @@ export function registerPrCommand(program: Command, deps: PublishDeps): void {
 
   // ── shepherd ──
   pr.command("shepherd")
-    .argument("<action>", "on | off | status")
-    .argument("[ref]", "PR reference")
+    .argument("<action>", "on | off | status | polling")
+    .argument("[ref]", "PR reference (for polling: on | off | status)")
     .description(
       "Bind a session to a pull request until it merges\n\n" +
       "A shepherded PR wakes its session when it needs work: a review or comment\n" +
       "from a person with a role on the repository lands (not a bot, the author or\n" +
       "the session itself), CI turns red, the branch conflicts. `off` releases it.\n" +
       "With --wake everything it also wakes on checks going green, an approval without\n" +
-      "text, bots, and edited comments, at most 6 such wakes an hour per session.",
+      "text, bots, and edited comments, at most 6 such wakes an hour per session.\n" +
+      "`polling on` lets this machine's gh watch PRs in repositories without the GitHub App.",
     )
     .option("--wake <what>", "What wakes it: work (default) or everything. Left out keeps what is set", choiceOption(["work", "everything"]))
     .option("--for <session>", "Bind another session of yours (default: this one)")
     .option("--repo <owner/name>", "Repository to resolve the reference in")
     .option("--json", "Machine-readable output")
     .action(async (action: string, ref: string | undefined, options) => {
+      if (action === "polling") return console.log(pollingCommand(ref, fail));
       if (!["on", "off", "status"].includes(action)) {
-        fail(`Unknown action "${action}". Use on, off, or status.`);
+        fail(`Unknown action "${action}". Use on, off, status, or polling.`);
       }
       const locator = await locate(deps, ref, options).catch((error: Error) => fail(error.message));
       const session = options.for ?? deps.detectCurrentSessionId() ?? undefined;
@@ -791,12 +794,16 @@ export function registerPrCommand(program: Command, deps: PublishDeps): void {
       if (action === "on" && !session) {
         fail("No session to bind. Pass one with --for (e.g. cast pr shepherd on 123 --for jx7c6zk)");
       }
-      const result = await postShepherd(deps, {
+      let result = await postShepherd(deps, {
         ...locator,
         action,
         bind_session: action === "status" ? undefined : session,
         wakes,
       });
+      // No row of the App's: a repository it does not serve may still be read through this machine's gh.
+      if (!result.pull_request && locator.number != null && locator.repository) {
+        result = await shepherdWithoutApp(deps, { action: action as "on" | "off" | "status", locator, session, wakes }).catch((error: Error) => fail(error.message));
+      }
       // An older server drops an option it does not know and still says ok.
       const untaken = wakesNotTaken(wakes, result.pull_request?.shepherd);
       if (options.json) {
