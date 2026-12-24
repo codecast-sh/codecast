@@ -11,6 +11,7 @@
 // bundle and tests import it.
 import { formatTextReply } from "@codecast/shared/contracts/textArrival";
 import { MARKDOWN, REFS, HANDOFF, PLAN } from "./renderGalleryTexts";
+import { ISSUE_LINKS } from "./renderGalleryIssues";
 import { buildThreadHandoff } from "@codecast/convex/convex/chatWakePrompts";
 import { RUN_OPTION, runResultText } from "@codecast/shared/contracts/commandRun";
 import { formatGoalMessage } from "@codecast/shared/contracts/sessionGoal";
@@ -398,6 +399,7 @@ export function renderGalleryMessages(now: number): Row[] {
   asst(MARKDOWN, { thinking: "Weighing grid against cards for the pans table: four columns of prose will not fit a phone." });
   user("> Replays your commits on top of main\n\nCan we rebase instead of merging here?");
   asst(REFS);
+  asst(ISSUE_LINKS);
   asst(`A proposal and a decision alone on their lines draw with their answers, and one change of a proposal is its pill.\n\n${GALLERY_ORG.proposalShort}\n\n${GALLERY_ORG.decisionShort}\n\nThe role in ${GALLERY_ORG.proposalShort}#1 is new.\n\n${GALLERY_ORG.proposalShort}#2`);
   asst(`A priority in a sentence is its pill, with its critical meter: can you pick up ${GALLERY_PRIORITY.short} next? Alone on its line in a transcript it is still the pill (team chat draws its card):\n\n${GALLERY_PRIORITY.short}`);
   asst(`A message naming two open decisions gets one review under it: ${GALLERY_ORG.decisionShort} first, then ${GALLERY_ORG.decision2Short}.`);
