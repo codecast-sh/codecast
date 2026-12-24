@@ -71,7 +71,7 @@ describe("pickPeerBrowserDevice", () => {
 
   test("skips remote devices, team hosts, offline devices, and devices without connected Chrome", () => {
     const devices = [
-      mk({ device_id: "aws-team", label: "Union AWS 128GB", platform: "linux", team_host: { key: "k", linux_user: "cam" } }),
+      mk({ device_id: "aws-team", label: "Union AWS 128GB", platform: "linux", is_team_host: true }),
       mk({ device_id: "aws-remote", label: "Cloud Linux", platform: "linux", is_remote: true }),
       mk({ device_id: "mac-off", label: "Old Mac", last_seen: now - 300_000 }),
       mk({ device_id: "mac-no-ext", label: "No Ext Mac", browser_bridge_ready: false }),

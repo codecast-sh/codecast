@@ -18,6 +18,20 @@ function makeCtx(devices: any[], pendingCommands: any[] = []) {
             filter: () => ({ take: async (n: number) => pendingCommands.slice(0, n) }),
           };
         }
+        if (table === "team_memberships") {
+          return { collect: async () => [{ team_id: "team_1", user_id: "user_1" }] };
+        }
+        if (table === "team_hosts") {
+          return { collect: async () => [{ _id: "th_1", team_id: "team_1" }] };
+        }
+        if (table === "team_host_members") {
+          return {
+            collect: async () =>
+              devices
+                .filter((d) => d._teamMember)
+                .map((d) => ({ host_id: "th_1", user_id: "user_1", device_id: d.device_id, status: "ready" })),
+          };
+        }
         return { first: async () => null, collect: async () => [] };
       },
     }),
@@ -51,7 +65,7 @@ describe("peer browser mutations (requestPeerBrowserLink / requestPeerBrowserExe
         label: "Union AWS 128GB",
         platform: "linux",
         last_seen: now - 1_000,
-        team_host: { key: "k1", linux_user: "cam" },
+        _teamMember: true,
         _matchFirst: true,
       },
       {
@@ -111,7 +125,7 @@ describe("peer browser mutations (requestPeerBrowserLink / requestPeerBrowserExe
         label: "Union AWS 128GB",
         platform: "linux",
         last_seen: now - 1_000,
-        team_host: { key: "k1", linux_user: "cam" },
+        _teamMember: true,
         tailnet: { ip: "100.64.0.9", name: "aws.ts.net", ts_user_id: "u-admin", bindable: true },
         _matchFirst: true,
       },

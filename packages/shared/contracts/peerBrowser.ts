@@ -271,7 +271,8 @@ export interface PeerBrowserDeviceCandidate {
   platform: string;
   last_seen: number;
   is_remote?: boolean;
-  team_host?: { key: string; linux_user: string };
+  /** True when this device belongs to a shared/team machine (from team_host_members). */
+  is_team_host?: boolean;
   browser_bridge_ready?: boolean;
   peer_browser_off?: boolean;
   /** Shared/team host device ids this desktop's owner explicitly allowed (`cast browser extension peer allow <id>`). */
@@ -317,7 +318,7 @@ export function pickPeerBrowserDevice(
   },
 ): PeerBrowserPick {
   const isDesktop = (d: PeerBrowserDeviceCandidate) =>
-    d.device_id !== opts.excludeDeviceId && d.is_remote !== true && !d.team_host;
+    d.device_id !== opts.excludeDeviceId && d.is_remote !== true && d.is_team_host !== true;
   const isOnline = (d: PeerBrowserDeviceCandidate) => now - d.last_seen < opts.onlineWindowMs;
   const matchesSelector = (d: PeerBrowserDeviceCandidate, raw: string) => {
     const s = raw.trim().toLowerCase();

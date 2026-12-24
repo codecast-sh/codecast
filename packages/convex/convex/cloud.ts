@@ -566,8 +566,13 @@ export const requestPeerBrowserLink = mutation({
       .query("devices")
       .withIndex("by_user_id", (q: any) => q.eq("user_id", userId))
       .collect();
-    const requesterShared = !!requester.team_host;
-    const picked = pickPeerBrowserDevice(devices as any, now, {
+    const teamDevices = await teamMachineDeviceIds(ctx, userId);
+    // Fail-safe: only single-owner remote hosts (`is_remote === true` and not
+    // on a team machine) are allowed automatically; every shared/peer host
+    // requires explicit opt-in on the person's desktop.
+    const requesterShared = requester.is_remote !== true || teamDevices.has(args.device_id);
+    const candidates = devices.map((d: any) => ({ ...d, is_team_host: teamDevices.has(d.device_id) }));
+    const picked = pickPeerBrowserDevice(candidates, now, {
       onlineWindowMs: DEVICE_ONLINE_MS,
       excludeDeviceId: args.device_id,
       requesterIsSharedHost: requesterShared,
@@ -653,8 +658,10 @@ export const requestPeerBrowserExec = mutation({
       .query("devices")
       .withIndex("by_user_id", (q: any) => q.eq("user_id", userId))
       .collect();
-    const requesterShared = !!requester.team_host;
-    const picked = pickPeerBrowserDevice(devices as any, now, {
+    const teamDevices = await teamMachineDeviceIds(ctx, userId);
+    const requesterShared = requester.is_remote !== true || teamDevices.has(args.device_id);
+    const candidates = devices.map((d: any) => ({ ...d, is_team_host: teamDevices.has(d.device_id) }));
+    const picked = pickPeerBrowserDevice(candidates, now, {
       onlineWindowMs: DEVICE_ONLINE_MS,
       excludeDeviceId: args.device_id,
       requesterIsSharedHost: requesterShared,
@@ -816,6 +823,23 @@ export async function hostGitInstallationFor(
  * peer, not a remote device, yet it is a box with no human GitHub login on it
  * just like a cloud host, so the App token is how it clones and pushes.
  */
+/** Every device_id of this user that lives on a registered team machine. */
+async function teamMachineDeviceIds(ctx: { db: any }, userId: Id<"users">): Promise<Set<string>> {
+  const ids = new Set<string>();
+  const teams = await ctx.db.query("team_memberships").withIndex("by_user_team", (q: any) => q.eq("user_id", userId)).collect();
+  for (const t of teams) {
+    const hosts = await ctx.db.query("team_hosts").withIndex("by_team", (q: any) => q.eq("team_id", t.team_id)).collect();
+    for (const host of hosts) {
+      if (host.admin_user_id === userId && host.admin_device_id) ids.add(host.admin_device_id);
+      const members = await ctx.db.query("team_host_members").withIndex("by_host", (q: any) => q.eq("host_id", host._id)).collect();
+      for (const m of members) {
+        if (m.user_id === userId && m.device_id) ids.add(m.device_id);
+      }
+    }
+  }
+  return ids;
+}
+
 async function isTeamMachineMemberDevice(ctx: { db: any }, userId: Id<"users">, deviceId: string): Promise<boolean> {
   const teams = await ctx.db.query("team_memberships").withIndex("by_user_team", (q: any) => q.eq("user_id", userId)).collect();
   for (const t of teams) {
