@@ -6,7 +6,7 @@
 // (lib/dictationHost).
 import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { ActivityIndicator, StyleSheet, TouchableOpacity, View as RNView } from 'react-native';
-import { useIsFocused } from '@react-navigation/native';
+import { useIsFocused, useNavigation } from '@react-navigation/native';
 import { useConvex } from 'convex/react';
 import { Feather } from '@expo/vector-icons';
 import { READ_ALOUD_IDLE } from '@codecast/shared/contracts/readAloudPlayer';
@@ -31,10 +31,18 @@ const subscribeMic = (cb: () => void) => {
 };
 const micBusy = () => readAloudBusy() !== null;
 
+/** The voice of a conversation this screen shows: held under its id, or under the real one a fork's temporary id has become. */
+function stopForScreen(conversationId: string) {
+  stopReadAloudFor(conversationId);
+  const real = useInboxStore.getState().resolveLiveSessionId(conversationId);
+  if (real !== conversationId) stopReadAloudFor(real);
+}
+
 export function ReadAloudRuntime({ conversationId }: { conversationId: string }) {
   const convex = useConvex();
   const on = useInboxStore((s) => (s.currentUser as { read_aloud?: 'on' } | null | undefined)?.read_aloud === 'on');
   const focused = useIsFocused();
+  const navigation = useNavigation();
   const state = useSyncExternalStore(subscribeReadAloud, readAloudState, () => READ_ALOUD_IDLE);
   const busy = useSyncExternalStore(subscribeMic, micBusy, micBusy);
   // The styles are themed sheets and the icons read the palette live: a light or dark switch repaints both.
@@ -45,19 +53,22 @@ export function ReadAloudRuntime({ conversationId }: { conversationId: string })
   // What covers the screen (a drawer, a full-screen view) stops the voice through this.
   useEffect(() => bindReadAloudCover(stopReadAloud), []);
 
-  // Leaving the conversation stops its voice: popping the screen, or another one coming over it.
+  // Leaving the conversation stops its voice: popping the screen, or another one coming over it. A fork's read is held
+  // under the real id once the server has answered, while this screen still carries the temporary one: both are stopped.
   useEffect(() => {
-    if (!focused) stopReadAloudFor(conversationId);
+    if (!focused) stopForScreen(conversationId);
   }, [focused, conversationId]);
   // The screen is keyed by its id, so a fork's temporary id becoming the real one unmounts it and mounts the next
   // under the real id. That is the same conversation: the read goes on, now for the real id. Any other way out
-  // (a pick of another session, leaving) stops it. A screen leaving is no longer focused by the time it unmounts.
-  const stillHere = useRef(focused);
-  stillHere.current = focused;
+  // (a pick of another session, leaving) stops it. The `focused` this render saw is no use here: a screen that is
+  // popped still has it true when it unmounts, so the navigation is asked, and it knows the screen is gone.
+  // The navigation object is kept in a ref: a new one must not run this cleanup, which stops the voice.
+  const nav = useRef(navigation);
+  nav.current = navigation;
   useEffect(() => () => {
     const real = useInboxStore.getState().resolveLiveSessionId(conversationId);
-    if (stillHere.current && real !== conversationId) handReadAloudOver(conversationId, real);
-    else stopReadAloudFor(conversationId);
+    if (nav.current.isFocused() && real !== conversationId) handReadAloudOver(conversationId, real);
+    else stopForScreen(conversationId);
   }, [conversationId]);
 
   useEffect(() => {
