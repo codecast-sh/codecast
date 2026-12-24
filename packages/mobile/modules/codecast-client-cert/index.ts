@@ -20,7 +20,7 @@ export type ClientCertNative = {
   discard(handle: string): void;
   /** Deletes a file the picker made (a copy in its own folders only). */
   discardFile(uri: string): Promise<void>;
-  /** Deletes the .p12 and .pfx files an earlier run's picker left behind; the count. */
+  /** Empties the picker's tmp `*-Inbox` folders of what an earlier run left there, whatever it is named; the count. */
   cleanPicked(): number;
   /** Writes a staged identity to the keychain under `key`, kept for `origin` (an https origin), in place. The handle stays valid. */
   keep(handle: string, key: string, origin: string): CertInfo;
