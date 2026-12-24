@@ -1,6 +1,6 @@
 import { test, expect, describe, beforeEach } from "bun:test";
 import { useInboxStore } from "../store/inboxStore";
-import { takeReviewBatch, attachReviewToMessage, createReviewComment, addImagePin, quotedImages, composerMarkers, dropComposerPins, answerProposalCard, pendingAnswerOf, proposalAnswersOf, replyItemsOf, takeProposalAnswers, submitReview, cancelReview, batchSendWords, setBlockVerdict, undoLastVerdict } from "./reviewActions";
+import { takeReviewBatch, peekReviewBatch, attachReviewToMessage, createReviewComment, addImagePin, quotedImages, composerMarkers, dropComposerPins, answerProposalCard, pendingAnswerOf, proposalAnswersOf, replyItemsOf, takeProposalAnswers, submitReview, cancelReview, batchSendWords, setBlockVerdict, undoLastVerdict } from "./reviewActions";
 import { formatPlanFeedback, formatDocFeedback, formatPendingComments, sortPendingComments, type PendingComment } from "./quoteFormat";
 
 const CONV = "conv-test";
@@ -577,5 +577,26 @@ describe("a plan's notes wait for their card", () => {
     seed([mk("1", 0, "q1", "n1"), planNote("p1")]);
     expect(takeReviewBatch(CONV, "m9#plan")).toContain("split it");
     expect(useInboxStore.getState().reviewComments[CONV]?.map((c) => c.id)).toEqual(["1"]);
+  });
+});
+
+describe("peekReviewBatch and moveReviewComments", () => {
+  test("peek gives the text of one message's comments and takes none of them", () => {
+    seed([{ ...mk("1", 0, "q1", "n1"), messageId: "m1#plan" }, mk("2", 1, "q2", "n2")]);
+    expect(peekReviewBatch(CONV, "m1#plan")).toBe("> q1\n\nn1");
+    expect(useInboxStore.getState().reviewComments[CONV]?.map((c) => c.id)).toEqual(["1", "2"]);
+    expect(peekReviewBatch(CONV, "none")).toBe("");
+  });
+
+  test("move re-files one key's comments under another in one write, each keeping its id and words", () => {
+    seed([{ ...mk("1", 0, "q1", "n1"), messageId: "m1#plan" }, { ...mk("2", 1, "q2", "n2"), messageId: "m2#plan" }]);
+    const seen: unknown[] = [];
+    const unsub = useInboxStore.subscribe((st) => seen.push(st.reviewComments));
+    useInboxStore.getState().moveReviewComments(CONV, "m1#plan", "m1");
+    unsub();
+    expect(seen).toHaveLength(1);
+    expect(useInboxStore.getState().reviewComments[CONV]?.map((c) => [c.id, c.messageId, c.body])).toEqual([["1", "m1", "n1"], ["2", "m2#plan", "n2"]]);
+    useInboxStore.getState().moveReviewComments(CONV, "m9#plan", "m9");
+    expect(useInboxStore.getState().reviewComments[CONV]?.map((c) => c.messageId)).toEqual(["m1", "m2#plan"]);
   });
 });

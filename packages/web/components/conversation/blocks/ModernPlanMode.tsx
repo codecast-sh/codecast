@@ -5,7 +5,7 @@ import { MessageReview } from "../../MessageReview";
 import { renderAssistantBody } from "../../../lib/renderAssistantBody";
 import { ModernAnsweredRow, ModernAskCard } from "../ModernAsk";
 import { ModernClamp } from "./ModernQuietBlock";
-import { PLAN_CHOICE, planCanRequestChanges, planOutcome, planTitle } from "../../../lib/planReview";
+import { PLAN_CHOICE, planCanRequestChanges, planHasText, planOutcome, planTitle } from "../../../lib/planReview";
 import type { ToolResult } from "../types";
 
 /**
@@ -32,7 +32,7 @@ export function ModernPlanMode({ enter, plan, result, waiting, sent, reviewKey, 
   const [choice, setChoice] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
   const title = planTitle(plan);
-  const body = plan ? (
+  const body = planHasText(plan) ? (
     <div data-cc-prose className="text-sol-text prose prose-invert prose-sm max-w-none">
       {waiting && reviewKey && conversationId ? (
         <MessageReview conversationId={conversationId} messageId={reviewKey} content={plan} renderBlock={renderAssistantBody} />
@@ -42,6 +42,8 @@ export function ModernPlanMode({ enter, plan, result, waiting, sent, reviewKey, 
 
   if (waiting) {
     const quotable = !!reviewKey && !!conversationId && !!plan;
+    // A plan with no text to read cannot be approved, only sent back.
+    const readable = planHasText(plan);
     const start = (keep: boolean) => { setChoice(PLAN_CHOICE[keep ? "keep" : "clear"]); onStart(keep); };
     return (
       <ModernAskCard kicker="Plan" question={title ? `Start on “${title}”?` : "Start on this plan?"} data-cc-plan-approval>
@@ -51,8 +53,8 @@ export function ModernPlanMode({ enter, plan, result, waiting, sent, reviewKey, 
           </div>
         )}
         <div className="mt-3 flex flex-wrap items-center gap-2">
-          <Button type="button" size="md" variant="primary" onClick={() => start(false)}>Start, clear context</Button>
-          <Button type="button" size="md" variant="outline" onClick={() => start(true)}>Start, keep context</Button>
+          {readable && <Button type="button" size="md" variant="primary" onClick={() => start(false)}>Start, clear context</Button>}
+          {readable && <Button type="button" size="md" variant="outline" onClick={() => start(true)}>Start, keep context</Button>}
           <Button
             type="button"
             size="md"

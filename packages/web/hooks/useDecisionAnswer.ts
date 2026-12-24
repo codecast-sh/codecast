@@ -92,7 +92,7 @@ export function useDecisionAnswer(item: QueueItem | null) {
       }
       return gatedAnswer(index, (presence) => answerDecision(id, { index, presence }));
     } else if (poll) {
-      sendToSession(item.conversationId, buildSingleAnswerPayload(poll.question, index));
+      sendToSession(item.conversationId, buildSingleAnswerPayload(poll.question, index, poll.toolUseId));
     }
   }, [item, poll, planId, router, answerDecision, gatedAnswer, held]);
 
@@ -106,10 +106,10 @@ export function useDecisionAnswer(item: QueueItem | null) {
       // No parsed poll needed: the free-text payload is the decline-then-type
       // form, which the daemon can drive at any AskUserQuestion menu — this is
       // how a buffered question (present in no transcript yet) gets answered.
-      sendToSession(item.conversationId, buildFreeTextPayload(trimmed));
+      sendToSession(item.conversationId, buildFreeTextPayload(trimmed, poll?.toolUseId));
     }
     return true;
-  }, [item, answerDecision, takesWords]);
+  }, [item, poll, answerDecision, takesWords]);
 
   // "I am not going to answer this." A `cast decide` row resolves as dismissed
   // (the agent is not told); a poll/permission card is marked resolved in the

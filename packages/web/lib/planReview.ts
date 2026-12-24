@@ -5,6 +5,7 @@
 import { isAskTool } from "@codecast/shared/render";
 import { failureLine } from "./modernRow";
 import { planLookOf, planUnderRevision, type PlanLook } from "@codecast/shared/contracts/planReview";
+import { buildKeysPayload } from "./pollPayload";
 import { formatPlanFeedback } from "./quoteFormat";
 
 export { planPlace } from "./planPlace";
@@ -45,15 +46,19 @@ export const planNotesKey = (messageId: string): string => `${messageId}${PLAN_N
 /** Whether a pending comment is a note on a plan. */
 export const isPlanNote = (c: { messageId?: string | null }): boolean => !!c.messageId && c.messageId.endsWith(PLAN_NOTES_SUFFIX);
 
-/** The plan markdown an ExitPlanMode call carries. */
+/** The plan markdown an ExitPlanMode call carries; "" when the input is cut off, has none, or only blanks. */
 export function planOfInput(input: string): string {
   try {
     const plan = JSON.parse(input)?.plan;
-    return typeof plan === "string" ? plan : "";
+    return typeof plan === "string" && plan.trim() ? plan : "";
   } catch {
     return "";
   }
 }
+
+/** Whether there is a plan to read. A call whose input is empty or cut off has none, and
+ *  nobody can approve what they cannot read: it takes only a request for changes. */
+export const planHasText = (plan: string): boolean => plan.trim().length > 0;
 
 /** A plan's title: its first heading, else its first line. */
 export function planTitle(plan: string): string | undefined {
@@ -61,14 +66,10 @@ export function planTitle(plan: string): string | undefined {
 }
 
 /** The poll message that answers a waiting plan. `notes` is the compiled batch of the
- *  plan's notes, for a request for changes. */
-export function planAnswerPayload(answer: PlanAnswer, notes = ""): string {
-  return JSON.stringify({
-    __cc_poll: true,
-    keys: [PLAN_KEYS[answer]],
-    ...(answer === "changes" ? { text: formatPlanFeedback(notes) } : {}),
-    display: PLAN_DISPLAY[answer],
-  });
+ *  plan's notes, for a request for changes. `toolUseId` is the plan's own call: the
+ *  daemon presses the key only while that call waits (cli/lateAnswer). */
+export function planAnswerPayload(answer: PlanAnswer, notes = "", toolUseId?: string): string {
+  return buildKeysPayload([PLAN_KEYS[answer]], PLAN_DISPLAY[answer], toolUseId, answer === "changes" ? formatPlanFeedback(notes) : undefined);
 }
 
 /**
@@ -161,4 +162,79 @@ export function planAnswerRefusal(result: unknown): { refused: PlanAnswerRefusal
   const refused = r?.refused;
   if (refused !== "superseded" && refused !== "stale" && refused !== "no_notes" && refused !== "gone") return null;
   return { refused, ...(typeof r?.round === "number" ? { round: r.round } : {}), ...(typeof r?.error === "string" ? { error: r.error } : {}) };
+}
+
+/** The poll a message carries, or null when it is not one. */
+function pollOf(content: string | null | undefined): { keys?: unknown; display?: unknown; tool_use_id?: unknown } | null {
+  const text = (content ?? "").trim();
+  if (!text.startsWith("{") || !text.includes("__cc_poll")) return null;
+  try {
+    const poll = JSON.parse(text);
+    return poll?.__cc_poll ? poll : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Which answer a message sent from a plan card is, or null when it is not one. The
+ *  display line names it, so a row read back from the queue or the store says the same. */
+export function planAnswerOf(content: string | null | undefined): PlanAnswer | null {
+  const poll = pollOf(content);
+  const key = Array.isArray(poll?.keys) ? poll.keys[0] : undefined;
+  return (Object.keys(PLAN_DISPLAY) as PlanAnswer[]).find((a) => PLAN_DISPLAY[a] === poll?.display && key === PLAN_KEYS[a]) ?? null;
+}
+
+type PlanRow = { _id: string; _clientId?: string; role?: string; content?: string; timestamp: number; _isFailed?: true; _isSettled?: true; tool_calls?: ReadonlyArray<{ id: string }> | null };
+
+/** A send from a plan card may be stamped a little before the plan's own row (two clocks). */
+const PLAN_ANSWER_SLACK_MS = 3000;
+
+/** Whether these rows hold the plan's own call. */
+export const planHeld = (messages: ReadonlyArray<Pick<PlanRow, "tool_calls">> | undefined, callId: string): boolean =>
+  !!messages?.some((m) => m.tool_calls?.some((c) => c.id === callId));
+
+/**
+ * The queued answer this plan was sent, found among the conversation's unsent and
+ * not yet echoed messages: the newest plan answer that names this call. One that
+ * names no call (an older app sent it) counts when it was written after the plan,
+ * which takes the plan's own row. It outlives the card's memory, so a card drawn
+ * again after the app restarts reads "answered" from the saved queue and does not
+ * offer a second answer.
+ */
+export function planAnswerRow<R extends PlanRow>(messages: ReadonlyArray<PlanRow> | undefined, pending: ReadonlyArray<R> | undefined, callId: string): R | undefined {
+  const plan = messages?.find((m) => m.tool_calls?.some((c) => c.id === callId));
+  for (let i = (pending?.length ?? 0) - 1; i >= 0; i--) {
+    const row = pending![i];
+    if (row.role !== "user" || !planAnswerOf(row.content)) continue;
+    const names = pollOf(row.content)?.tool_use_id;
+    if (names ? names === callId : !!plan && row.timestamp >= plan.timestamp - PLAN_ANSWER_SLACK_MS) return row;
+  }
+  return undefined;
+}
+
+/** Where a plan's queued answer stands: not sent, on its way, refused (it can be sent
+ *  again), or delivered (the server holds it, or the queue has dropped it). */
+export type PlanSendState = "none" | "flight" | "failed" | "delivered";
+
+export function planSendState(row: { _isFailed?: true; _isSettled?: true } | undefined, remembered: boolean): PlanSendState {
+  if (row?._isFailed) return "failed";
+  if (row?._isSettled) return "delivered";
+  if (row) return "flight";
+  return remembered ? "delivered" : "none";
+}
+
+/**
+ * What becomes of a plan's notes (the quotes on its text, kept in the batch under its
+ * own key). They are the person's words, so none is ever dropped unsent:
+ *  - "drop": a Request changes that went out carried them.
+ *  - "move": the plan can no longer take them (answered elsewhere, passed by, or
+ *    started without them), so they join the message's ordinary comments, which the
+ *    next message carries.
+ *  - "keep": the plan still waits, or its answer is on its way or can be sent again.
+ */
+export function planNotesFate(o: { exit: boolean; stale: boolean; sent: PlanAnswer | null; state: PlanSendState }): "keep" | "drop" | "move" {
+  if (!o.exit) return "keep";
+  if (o.state === "delivered") return o.sent === "changes" ? "drop" : "move";
+  if (o.state === "flight") return "keep";
+  return o.stale ? "move" : "keep";
 }

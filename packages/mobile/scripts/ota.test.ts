@@ -32,7 +32,7 @@ beforeEach(() => {
   git(dir, 'init', '-q', '--bare', 'origin.git');
   clone = path.join(dir, 'clone');
   git(dir, 'clone', '-q', 'origin.git', 'clone');
-  write(path.join(clone, 'packages/mobile/app.json'), JSON.stringify({ expo: { platforms: ['ios'] } }));
+  write(path.join(clone, 'packages/mobile/app.json'), JSON.stringify({ expo: { version: '1.0.6', platforms: ['ios'] } }));
   git(clone, 'add', '.');
   git(clone, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', 'Ship it');
   git(clone, 'push', '-q', 'origin', 'HEAD');
@@ -46,6 +46,8 @@ case "$1" in
     if [ -n "\${LIST_FAILS:-}" ]; then echo "An Expo user account is required to proceed." >&2; exit 1; fi
     echo '{"currentPage":[{"name":"production","isPaused":false},{"name":"old","isPaused":true}]}' ;;
   update)
+    echo "published for $OTA_APP_VERSION" >> "${calls}"
+    echo "skip fingerprint \${EAS_SKIP_AUTO_FINGERPRINT:-no}" >> "${calls}"
     # Fails the first UPDATE_FAILS calls, ending on what UPDATE_SAYS holds.
     node -p "'limit ' + require('net').getDefaultAutoSelectFamilyAttemptTimeout()" >> "${calls}"
     if [ "$(grep -c '^eas .* update ' "${calls}")" -le "\${UPDATE_FAILS:-0}" ]; then printf '%b\\n' "$UPDATE_SAYS" >&2; exit 1; fi ;;
@@ -106,6 +108,57 @@ describe('ota.sh on a network that fails', () => {
     expect(r.code).toBe(1);
     expect(steps(r.log)).toEqual(['update']);
   }, SLOW_MS);
+});
+
+test('ota.sh records no native fingerprint, which the publishing token may not create', () => {
+  const log = ota({ VAULT_HAS: '1' }).log.filter((l) => l.startsWith('skip fingerprint '));
+  expect(log).toEqual(['skip fingerprint 1']);
+}, SLOW_MS);
+
+describe('ota.sh publishes for every supported app version', () => {
+  const commit = (files: Record<string, unknown>) => {
+    for (const [f, v] of Object.entries(files)) write(path.join(clone, 'packages/mobile', f), JSON.stringify(v));
+    git(clone, 'add', '.');
+    git(clone, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', 'Versions');
+    git(clone, 'push', '-q', 'origin', 'HEAD');
+    sha = git(clone, 'rev-parse', 'HEAD');
+  };
+  const published = (log: string[]) => log.filter((l) => l.startsWith('published for ')).map((l) => l.slice(14));
+
+  test('the listed versions, on every platform', () => {
+    commit({ 'app.json': { expo: { version: '1.0.6', platforms: ['ios', 'android'] } }, 'ota-versions.json': ['1.0.5', '1.0.6'] });
+    const r = ota({ VAULT_HAS: '1' });
+    expect(r.code).toBe(0);
+    expect(published(r.log)).toEqual(['1.0.5', '1.0.6', '1.0.5', '1.0.6']);
+    expect(r.log.filter((l) => /^eas .* update /.test(l)).map((l) => l.match(/--platform (\w+)/)![1])).toEqual(['ios', 'ios', 'android', 'android']);
+  }, SLOW_MS);
+
+  test("app.json's own version when the list leaves it out", () => {
+    commit({ 'ota-versions.json': ['1.0.5'] });
+    expect(published(ota({ VAULT_HAS: '1' }).log)).toEqual(['1.0.5', '1.0.6']);
+  }, SLOW_MS);
+
+  test("only app.json's version for a commit older than the list", () => {
+    expect(published(ota({ VAULT_HAS: '1' }).log)).toEqual(['1.0.6']);
+  }, SLOW_MS);
+
+  test("this app's list holds its own version, and the config publishes as the version asked for", () => {
+    const app = require('../app.json').expo;
+    expect(require('../ota-versions.json')).toContain(app.version);
+    // runtimeVersion must follow the version, or the override below reaches no phone.
+    expect(app.runtimeVersion).toEqual({ policy: 'appVersion' });
+    const config = require('../app.config.js');
+    const before = process.env.OTA_APP_VERSION;
+    try {
+      process.env.OTA_APP_VERSION = '1.0.5';
+      expect(config({ config: { ...app, version: '9.9.9' } }).version).toBe('1.0.5');
+      delete process.env.OTA_APP_VERSION;
+      expect(config({ config: { ...app, version: '9.9.9' } }).version).toBe('9.9.9');
+    } finally {
+      if (before === undefined) delete process.env.OTA_APP_VERSION;
+      else process.env.OTA_APP_VERSION = before;
+    }
+  });
 });
 
 describe('ota.sh signs in to Expo', () => {

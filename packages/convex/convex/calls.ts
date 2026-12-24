@@ -16,6 +16,7 @@ import {
   CALL_INVITE_TTL_MS,
   CALL_KNOCK_TTL_MS,
   CALL_MEMBER_STALE_MS,
+  MAX_OCCUPANCY_ROOMS,
   MAX_ROOM_MEMBERS,
   isRecRoomKey,
   parseRoomKey,
@@ -88,7 +89,7 @@ export const getRoomOccupancy = query({
     const userId = await getAuthUserId(ctx);
     if (!userId) return {};
     const now = Date.now();
-    const keys = [...new Set(args.room_keys)].slice(0, 50);
+    const keys = [...new Set(args.room_keys)].slice(0, MAX_OCCUPANCY_ROOMS);
     const out: Record<string, ReturnType<typeof projectMember>[]> = {};
     for (const key of keys) {
       const auth = await authorizeRoom(ctx, userId, key);

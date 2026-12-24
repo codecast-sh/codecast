@@ -17,4 +17,18 @@ describe("planPlace", () => {
     expect(planPlace([asst("a"), asst("b")], "plan")).toBe("unknown");
     expect(planPlace(undefined, "plan")).toBe("unknown");
   });
+  test("a question in the plan's own message with no result leaves the plan unknown, whatever its order", () => {
+    const both = (...calls: Array<{ id: string; name: string }>) => [{ role: "assistant", tool_calls: calls }];
+    const plan = { id: "plan", name: "ExitPlanMode" };
+    const ask = { id: "ask", name: "AskUserQuestion" };
+    expect(planPlace(both(ask, plan), "plan")).toBe("unknown");
+    expect(planPlace(both(plan, ask), "plan")).toBe("unknown");
+    expect(planPlace(both(plan, { id: "plan-2", name: "ExitPlanMode" }), "plan")).toBe("unknown");
+  });
+  test("a question in the same message that was answered, and calls that take no keys, do not", () => {
+    const plan = { id: "plan", name: "ExitPlanMode" };
+    const rows = [{ role: "assistant", tool_calls: [{ id: "ask", name: "AskUserQuestion" }, plan] }, { role: "user", tool_results: [{ tool_use_id: "ask" }] }];
+    expect(planPlace(rows, "plan")).toBe("current");
+    expect(planPlace([{ role: "assistant", tool_calls: [{ id: "b", name: "Bash" }, plan] }], "plan")).toBe("current");
+  });
 });

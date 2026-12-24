@@ -12,6 +12,7 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { QueryCtx } from "./_generated/server";
 import { isStoredAppEvent } from "./lib/githubAppEvents";
+import { wasDeletedOnGithub } from "./lib/githubDeletedComments";
 import { openedPullNow } from "./lib/openedPull";
 import { outsideMergeRun } from "./deployCarries";
 import { linkableSessionsOnBranch, normalizeRepository, prByNumber, resolveTaskLinksFromText } from "./lib/gitRefs";
@@ -117,6 +118,7 @@ export const verdict = internalQuery({
     if (args.comment_id != null) {
       const stored = await ctx.db.query("review_comments").withIndex("by_github_comment_id", (q) => q.eq("github_comment_id", args.comment_id)).first();
       if (stored) return skip("already recorded");
+      if (await wasDeletedOnGithub(ctx, args.comment_id)) return skip("deleted since");
       const watching = pr.state === "open" && pr.shepherd_enabled ? pr.shepherd_conversation_id : undefined;
       return { verdict: "send", reach: { triggers_fired: await armed("pull_request_review_comment", "created"), sessions_woken: watching ? [String(watching)] : [] } };
     }

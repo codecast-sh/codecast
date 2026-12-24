@@ -17,6 +17,7 @@
 //     forever and every catch-up sweep pays for it again.
 
 import { fitWebhookPayload } from "./lib/webhookPayload";
+import { noteDeletedOnGithub, wasDeletedOnGithub } from "./lib/githubDeletedComments";
 import { recordLanded, releaseHeld } from "./lib/taskLanded";
 import { tasksOnBranch } from "./lib/unlandedChange";
 import { v } from "convex/values";
@@ -32,7 +33,7 @@ import { recordExternalEvent } from "./externalEvents";
 import { recordCiRun, type CiRun } from "./ingest";
 import { JUDGING_TIMEOUT_MS, noteCiWorkflow, noteMainCiRun, notePayload } from "./mainRed";
 import { liftEndedPauses } from "./deployRollback";
-import { checkSuiteCi, deploymentStatusEventOf, recordCommitCi, recordGithubDeployStatus, noteWorkflowRunDeploy, stampMainOrder, statusEventOf, workflowRunCi } from "./deployTargetsCi";
+import { checkSuiteCi, deploymentStatusEventOf, recordCommitCi, recordGithubDeployStatus, noteWorkflowRunDeploy, mainPlaceOf, stampMainOrder, statusEventOf, workflowRunCi } from "./deployTargetsCi";
 import { markCommitDirty } from "./lib/changesDirty";
 import { claimDrain, releaseDrain, renewDrain } from "./lib/drainMarker";
 import { checkLabel } from "@codecast/shared/contracts";
@@ -67,7 +68,8 @@ import { withPrParts } from "./lib/prParts";
 import { endWasHeard, landMerged, pullRequestEnded } from "./lib/pullRequestEnded";
 import { postApprovalFromAction, repostOnJudgesPush, scheduleApprovalPost } from "./lib/changeApprovalRows";
 import { anchorFromDiffHunk } from "@codecast/shared/comments";
-import { autoMergeFrom, mapReviewState, prMetadataFrom } from "./githubPrPayload";
+import { autoMergeFrom, mapReviewState, prMetadataFrom, pushTime } from "./githubPrPayload";
+import { landedBy, lateMadeAt } from "./lib/lateNews";
 
 export { autoMergeFrom, mapReviewState, prMetadataFrom };
 
@@ -550,6 +552,7 @@ export const processPRSynchronizeEvent = internalAction({
       ...authorFromPayloadUser(pr.user),
       actor_login: payload.sender?.login,
       actor_avatar_url: payload.sender?.avatar_url,
+      happened_at: Date.parse(pr.updated_at) || undefined,
     });
     await postApprovalFromAction(ctx, repositoryFullName, prNumber);
 
@@ -599,6 +602,7 @@ export const applyPRSynchronize = internalMutation({
     author_github_id: v.optional(v.string()),
     actor_login: v.optional(v.string()),
     actor_avatar_url: v.optional(v.string()),
+    happened_at: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
     const result = await patchPullRequest(ctx, args.pr_id, {
@@ -628,6 +632,7 @@ export const applyPRSynchronize = internalMutation({
       task_ids: pr.task_ids,
       meta: { head_ref: pr.head_ref, base_ref: pr.base_ref },
       dedupe_key: `pr_synchronize:${pr._id}:${args.head_sha ?? ""}`,
+      happened_at: args.happened_at,
     });
 
     await fireTrigger(ctx, "pr_synchronize", pr);
@@ -792,6 +797,7 @@ export const processPRMetaEvent = internalMutation({
       project_ids: links.project_ids,
       meta: { pr_state: pr.state, head_ref: pr.head_ref, base_ref: pr.base_ref },
       dedupe_key: `pr_meta:${pr._id}:${action}:${event.delivery_id}`,
+      happened_at: Date.parse(prPayload.updated_at) || undefined,
     });
     // An edit can drop a task it held; the tasks it added are read off the event above.
     await releaseHeld(ctx, [...(existing.task_ids ?? []), ...(pr.task_ids ?? [])]);
@@ -835,12 +841,22 @@ export const processReviewEvent = internalMutation({
       .query("reviews")
       .withIndex("by_github_review_id", (q) => q.eq("github_review_id", review.id))
       .first();
-    const changed = !existing || existing.state !== state || (existing.body ?? "") !== (review.body ?? "");
+    // A dismissal is final: any other state is this review's older news.
+    if (existing?.state === "dismissed" && state !== "dismissed") return { success: true, reason: "Dismissed since" };
+    const updatedAt = Date.parse(review.updated_at) || undefined;
+    const had = existing?.github_updated_at;
+    // Older than the text we hold: an edit that came late, or the first text (GitHub's times are whole seconds).
+    const older = event.action === "submitted" || (!!had && !!updatedAt && updatedAt < had);
+    const body: string | undefined = older && existing?.body !== undefined
+      ? existing.body
+      : review.body ?? (event.action === "edited" ? "" : undefined);
+    const changed = !existing || existing.state !== state || (existing.body ?? "") !== (body ?? "");
 
     if (existing) {
       await ctx.db.patch(existing._id, {
         state,
-        body: review.body ?? undefined,
+        body,
+        github_updated_at: Math.max(updatedAt ?? 0, had ?? 0) || undefined,
         submitted_at: submittedAt,
         commit_sha: review.commit_id,
         html_url: review.html_url,
@@ -855,7 +871,8 @@ export const processReviewEvent = internalMutation({
         commit_sha: review.commit_id,
         html_url: review.html_url,
         state,
-        body: review.body ?? undefined,
+        body,
+        github_updated_at: Math.max(updatedAt ?? 0, had ?? 0) || undefined,
         submitted_at: submittedAt,
       });
     }
@@ -878,7 +895,7 @@ export const processReviewEvent = internalMutation({
       actor_login: author,
       actor_avatar_url: review.user?.avatar_url,
       title: `Review: ${stateWords} by ${author} on PR #${updated.number}`,
-      summary: review.body ? String(review.body).slice(0, 400) : undefined,
+      summary: body ? body.slice(0, 400) : undefined,
       url: review.html_url ?? prUrl(updated.repository, updated.number),
       sha: review.commit_id,
       branch: updated.head_ref,
@@ -894,7 +911,7 @@ export const processReviewEvent = internalMutation({
     if (state === "approved") await fireTrigger(ctx, "pr_approved", updated);
     if (state === "changes_requested") await fireTrigger(ctx, "pr_changes_requested", updated);
 
-    const worthWaking = state === "changes_requested" || ((state === "commented" || state === "approved") && !!review.body?.trim());
+    const worthWaking = state === "changes_requested" || ((state === "commented" || state === "approved") && !!body?.trim());
     if (worthWaking && changed && isHumanReviewer(review.user, pr) && event.action !== "dismissed") {
       const reason = state === "changes_requested" ? "changes_requested" : "review_submitted";
       const detail = `${author} ${stateWords}`;
@@ -946,7 +963,7 @@ async function ingestReviewComment(ctx: any, payload: any): Promise<boolean> {
     .query("review_comments")
     .withIndex("by_github_comment_id", (q: any) => q.eq("github_comment_id", comment.id))
     .first();
-  if (existing) return false;
+  if (existing || await wasDeletedOnGithub(ctx, comment.id)) return false;
 
   const rangeEnd: number | undefined = comment.line ?? comment.original_line;
   const rangeStart: number | undefined = comment.start_line ?? comment.original_start_line;
@@ -1000,6 +1017,7 @@ async function ingestReviewComment(ctx: any, payload: any): Promise<boolean> {
     resolved: false,
     created_at: new Date(comment.created_at).getTime(),
     updated_at: new Date(comment.updated_at).getTime(),
+    github_edited_at: new Date(comment.updated_at).getTime(),
     author_github_username: comment.user?.login,
     author_association: comment.author_association ?? undefined,
     author_kind: "github" as const,
@@ -1051,8 +1069,8 @@ export const processReviewCommentEvent = internalMutation({
     const payload = JSON.parse(event.payload) as any;
     let handled = false;
     if (event.action === "created") handled = await ingestReviewComment(ctx, payload);
-    else if (event.action === "edited") handled = await handleReviewCommentEdited(ctx, payload);
-    else if (event.action === "deleted") handled = await handleReviewCommentDeleted(ctx, payload);
+    else if (event.action === "edited") handled = await handleCommentEdited(ctx, payload);
+    else if (event.action === "deleted") handled = await handleCommentDeleted(ctx, payload);
 
     await ctx.db.patch(args.event_id, { processed: true });
     return { success: true, handled };
@@ -1613,10 +1631,13 @@ export const processPushEvent = internalMutation({
     const commits: any[] = payload.commits ?? [];
     const ref: string = payload.ref ?? "";
 
+    const arrivedAt = event.created_at ?? Date.now();
+    const pushedAt = pushTime(payload, arrivedAt);
+
     // A tag push usually carries no commits (they arrived on the branch), so
     // it is read before the empty-push check below.
     if (repository && ref.startsWith("refs/tags/")) {
-      return await recordTagPush(ctx, payload, repository, ref.slice("refs/tags/".length), event.created_at);
+      return await recordTagPush(ctx, payload, repository, ref.slice("refs/tags/".length), lateMadeAt(pushedAt, arrivedAt) ?? arrivedAt);
     }
     if (!repository || commits.length === 0) {
       return { success: true, reason: "No commits in push event", commits_created: 0 };
@@ -1640,6 +1661,7 @@ export const processPushEvent = internalMutation({
     let created = 0;
     let firstConversation: Id<"conversations"> | undefined;
     const onMain: Id<"commits">[] = [];
+    const place = branch === payload.repository?.default_branch ? await mainPlaceOf(ctx, repository, payload.before, pushedAt) : pushedAt;
     // Who put these commits on the default branch: GitHub authenticates the pusher, never the author.
     const pushedBy = branch === payload.repository?.default_branch ? pusher : undefined;
     for (const commit of commits) {
@@ -1713,7 +1735,7 @@ export const processPushEvent = internalMutation({
       // Landed on the default branch: the tasks it names, or that the branch it came from named, are merged there, whoever merged them (lib/taskLanded).
       if (branch === payload.repository?.default_branch) {
         const landing = [...(existing?.task_ids ?? []), ...links.task_ids, ...(await tasksOnBranch(ctx, existing?.branch, repository))];
-        await recordLanded(ctx, landing, { sha, at: event.created_at ?? Date.now(), repository, branch }, { branch: existing?.branch, message });
+        await recordLanded(ctx, landing, { sha, at: arrivedAt, repository, branch }, { branch: existing?.branch, message }, { landedAt: place, ownAt: landedBy(place, arrivedAt) });
       }
 
       await recordExternalEvent(ctx, {
@@ -1736,11 +1758,12 @@ export const processPushEvent = internalMutation({
         dedupe_key: `commit:${sha}`,
         // When the delivery came, as its landing is stamped above: a branch and main pushed together keep their order.
         created_at: event.created_at,
+        happened_at: pushedAt,
       });
     }
 
     // Main's order, for each target's waiting queue (deploys.md DP12).
-    if (onMain.length) await stampMainOrder(ctx, onMain, event.created_at ?? Date.now());
+    if (onMain.length) await stampMainOrder(ctx, onMain, place);
 
     await recordExternalEvent(ctx, {
       source: "github",
@@ -2024,6 +2047,7 @@ export const matchPRToConversation = internalMutation({
       project_ids: links.project_ids,
       meta: { pr_state: pr.state, head_ref: args.head_ref, base_ref: args.base_ref },
       dedupe_key: `pr_opened:${prId}`,
+      happened_at: args.created_at,
       // One that has ended brings no new code now: dated today, it would read as a change made after its own landing.
       ...(open ? {} : { created_at: args.created_at }),
     });
@@ -2103,11 +2127,11 @@ export const postPRCommentIfNeeded = internalMutation({
 
 const COMMENT_HANDLERS: Record<string, (ctx: any, payload: any) => Promise<boolean>> = {
   "pull_request_review_comment.created": ingestReviewComment,
-  "pull_request_review_comment.edited": handleReviewCommentEdited,
-  "pull_request_review_comment.deleted": handleReviewCommentDeleted,
+  "pull_request_review_comment.edited": handleCommentEdited,
+  "pull_request_review_comment.deleted": handleCommentDeleted,
   "issue_comment.created": handleIssueCommentCreated,
-  "issue_comment.edited": handleIssueCommentEdited,
-  "issue_comment.deleted": handleIssueCommentDeleted,
+  "issue_comment.edited": handleCommentEdited,
+  "issue_comment.deleted": handleCommentDeleted,
 };
 
 /**
@@ -2139,6 +2163,14 @@ export const processCommentWebhooks = internalMutation({
           continue;
         }
 
+        // issueSync's handler was scheduled when it was stored, and neither sets this flag nor reads it. A week of
+        // these held the whole head of the queue (2026-12-24), and no pull request comment was read.
+        if (event.event_type === "issues") {
+          await ctx.db.patch(event._id, { processed: true });
+          results.push({ event_id: event._id, status: "handled" });
+          continue;
+        }
+
         const payload = JSON.parse(event.payload);
         const handler = COMMENT_HANDLERS[`${event.event_type}.${event.action}`];
         // Other handled kinds are flipped by their own processors.
@@ -2148,8 +2180,8 @@ export const processCommentWebhooks = internalMutation({
         }
 
         // A comment delivery is done once handled, whether or not it changed a
-        // row: an untracked pull request, our own echo, or an edit to a comment
-        // never stored stays that way on every retry. Left unprocessed, such
+        // row: an untracked pull request or our own echo stays that way on every
+        // retry. Left unprocessed, such
         // rows filled the head of by_processed (a bot editing its PR comments,
         // 2026-10-16) and this sweep never reached a comment behind them.
         const applied = await handler(ctx, payload);
@@ -2168,7 +2200,7 @@ export const processCommentWebhooks = internalMutation({
   },
 });
 
-async function handleReviewCommentEdited(ctx: any, payload: any): Promise<boolean> {
+async function handleCommentEdited(ctx: any, payload: any): Promise<boolean> {
   const comment = payload.comment;
 
   const existing = await ctx.db
@@ -2176,20 +2208,27 @@ async function handleReviewCommentEdited(ctx: any, payload: any): Promise<boolea
     .withIndex("by_github_comment_id", (q: any) => q.eq("github_comment_id", comment.id))
     .first();
 
-  if (!existing) {
+  // Its `created` was lost or is still to come: this text is the newer one, so the comment is stored with it.
+  if (!existing) return await (payload.pull_request ? ingestReviewComment : handleIssueCommentCreated)(ctx, payload);
+
+  const editedAt = new Date(comment.updated_at).getTime();
+  // Compared with GitHub's own last edit: `updated_at` moves here too, when a thread is resolved.
+  if (editedAt < (existing.github_edited_at ?? 0)) {
     return false;
   }
 
   await ctx.db.patch(existing._id, {
     content: comment.body,
-    updated_at: new Date(comment.updated_at).getTime(),
+    updated_at: editedAt,
+    github_edited_at: editedAt,
   });
 
   return true;
 }
 
-async function handleReviewCommentDeleted(ctx: any, payload: any): Promise<boolean> {
+async function handleCommentDeleted(ctx: any, payload: any): Promise<boolean> {
   const comment = payload.comment;
+  await noteDeletedOnGithub(ctx, comment.id);
 
   const existing = await ctx.db
     .query("review_comments")
@@ -2231,7 +2270,7 @@ async function handleIssueCommentCreated(ctx: any, payload: any): Promise<boolea
     .withIndex("by_github_comment_id", (q: any) => q.eq("github_comment_id", comment.id))
     .first();
 
-  if (existing) {
+  if (existing || await wasDeletedOnGithub(ctx, comment.id)) {
     return false;
   }
 
@@ -2242,47 +2281,11 @@ async function handleIssueCommentCreated(ctx: any, payload: any): Promise<boolea
     resolved: false,
     created_at: new Date(comment.created_at).getTime(),
     updated_at: new Date(comment.updated_at).getTime(),
+    github_edited_at: new Date(comment.updated_at).getTime(),
     author_github_username: comment.user.login,
     author_association: comment.author_association ?? undefined,
     codecast_origin: false,
   });
-
-  return true;
-}
-
-async function handleIssueCommentEdited(ctx: any, payload: any): Promise<boolean> {
-  const comment = payload.comment;
-
-  const existing = await ctx.db
-    .query("review_comments")
-    .withIndex("by_github_comment_id", (q: any) => q.eq("github_comment_id", comment.id))
-    .first();
-
-  if (!existing) {
-    return false;
-  }
-
-  await ctx.db.patch(existing._id, {
-    content: comment.body,
-    updated_at: new Date(comment.updated_at).getTime(),
-  });
-
-  return true;
-}
-
-async function handleIssueCommentDeleted(ctx: any, payload: any): Promise<boolean> {
-  const comment = payload.comment;
-
-  const existing = await ctx.db
-    .query("review_comments")
-    .withIndex("by_github_comment_id", (q: any) => q.eq("github_comment_id", comment.id))
-    .first();
-
-  if (!existing) {
-    return false;
-  }
-
-  await ctx.db.delete(existing._id);
 
   return true;
 }

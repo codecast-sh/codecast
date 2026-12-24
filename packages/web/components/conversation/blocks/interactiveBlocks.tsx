@@ -7,13 +7,13 @@ import { hasDecodedSrc, markSrcDecoded } from "../../../hooks/useStorageImageUrl
 import { useCoarseNow } from "../../../hooks/useCoarseNow";
 import { ShortcutTooltip } from "../../KeyboardShortcutsHelp";
 import { LivePulseDot } from "../../SessionActivityLine";
-import { isEnterPlanTool, isExitPlanTool, planAnswerPayload, planCanRequestChanges, planNotesKey, planOfInput, planWaiting } from "../../../lib/planReview";
+import { isEnterPlanTool, isExitPlanTool, planAnswerPayload, planCanRequestChanges, planHasText, planNotesKey, planOfInput, planWaiting } from "../../../lib/planReview";
 import { takeReviewBatch } from "../../../lib/reviewActions";
 import { MessageReview } from "../../MessageReview";
 import { fmtDuration } from "../../triggerCadence";
 import { monitorRowsFor, effectiveMonitorStatus, isWatchHostDead, reportSaysDead, type MonitorStatus } from "../../monitorRows";
 import { OptionPreview } from "../../tools/AskUserQuestionToolView";
-import { buildPollPayload, pollCardAnswers, pollClosedLabel, pollDeadline, pollKeyForOption, pollTakesWords, POLL_TIMED_OUT, SYNTHETIC_POLL_OPTION } from "../../../lib/pollPayload";
+import { buildKeysPayload, buildPollPayload, pollCardAnswers, pollClosedLabel, pollDeadline, pollKeyForOption, pollTakesWords, POLL_TIMED_OUT, SYNTHETIC_POLL_OPTION } from "../../../lib/pollPayload";
 import { useImageGallery, useGalleryMessageId } from "../../ImageGallery";
 import { useInboxStore } from "../../../store/inboxStore";
 import { Radar, Terminal } from "lucide-react";
@@ -182,10 +182,9 @@ export function PlanModeBlock({ tool, result, conversationId, messageId, onSendM
   const requestChanges = () => {
     const batch = reviewKey ? takeReviewBatch(conversationId!, reviewKey) : "";
     setSent(true);
-    onSendMessage!(planAnswerPayload("changes", batch));
+    onSendMessage!(planAnswerPayload("changes", batch, tool.id));
   };
-  // Starting leaves no notes behind: they were for a request for changes, and a message would take them no more.
-  const start = (keep: boolean) => { if (reviewKey) takeReviewBatch(conversationId!, reviewKey); setSent(true); onSendMessage!(planAnswerPayload(keep ? "keep" : "clear")); };
+  const start = (keep: boolean) => { setSent(true); onSendMessage!(planAnswerPayload(keep ? "keep" : "clear", "", tool.id)); };
   if (modern) return <ModernPlanMode enter={isEnter} plan={plan} result={result} waiting={isWaitingForApproval && !sent} sent={sent} reviewKey={canReview ? reviewKey : undefined} conversationId={conversationId} pendingCount={pendingCount} onStart={start} onRequestChanges={requestChanges} />;
 
   return (
@@ -212,6 +211,7 @@ export function PlanModeBlock({ tool, result, conversationId, messageId, onSendM
       {isWaitingForApproval && !sent && (
         <>
           <div className="flex items-center gap-1.5 mt-2 ml-0.5 flex-wrap">
+            {planHasText(plan) && (<>
             <button
               onClick={() => start(false)}
               className="text-meta px-2.5 py-1 rounded border border-sol-border/40 bg-sol-bg-alt text-sol-text hover:border-sol-green/40 hover:bg-sol-green/10 hover:text-sol-green transition-colors cursor-pointer"
@@ -224,6 +224,7 @@ export function PlanModeBlock({ tool, result, conversationId, messageId, onSendM
             >
               Start (keep context)
             </button>
+            </>)}
             <button
               onClick={requestChanges}
               disabled={!planCanRequestChanges(canReview, pendingCount)}
@@ -360,7 +361,7 @@ function AskUserQuestionCard({ tool, result, onSendMessage, parsedInput, deadlin
   const closedLabel = expired ? POLL_TIMED_OUT : pollClosedLabel(result, answers);
   const allAnswered = needsSubmit && questions.every((_, i) => (selections[i]?.length ?? 0) > 0);
 
-  const buildPayload = (sels: typeof selections) => buildPollPayload(questions, sels);
+  const buildPayload = (sels: typeof selections) => buildPollPayload(questions, sels, tool.id);
 
   const handleSubmitAll = () => {
     if (!onSendMessage || !allAnswered) return;
@@ -449,7 +450,7 @@ function AskUserQuestionCard({ tool, result, onSendMessage, parsedInput, deadlin
                     _askUserSentState.set(tool.id, newSels);
                     setSelections(newSels);
                     setSent(true);
-                    onSendMessage!(JSON.stringify({ __cc_poll: true, keys: [pollKey], display: cleanLabel }));
+                    onSendMessage!(buildKeysPayload([pollKey], cleanLabel, tool.id));
                   }
                 };
                 // Rich row: a numbered index slot (becomes a check when chosen) plus the

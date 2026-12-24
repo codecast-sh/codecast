@@ -212,7 +212,10 @@ session stays bypass; requesting changes sends the feedback and keeps planning).
 is open closes the question and then goes in as the person's own message, as
 typing at the terminal does, so the transcript holds it and its pending row is
 acknowledged. The transcript check was made on a single-question
-AskUserQuestion; a multi-question form was not checked.
+AskUserQuestion; a multi-question form was not checked. An answer names the
+call it answers (`tool_use_id`) and is taken only while that call is among the
+host's pending requests; a late one is refused and said so in the session
+(`late-answers.md`).
 
 A card that expires (the card's own one hour bound) or could not be created
 denies the call: an SDK session has no terminal dialog to fall back on, and

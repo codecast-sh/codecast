@@ -32,7 +32,9 @@ import { DecisionCompactCard } from "../../decisions/DecisionCompactCard";
 import { MessageSquare, Users, Hash, AtSign, ChevronDown, ChevronRight, CornerDownRight, Workflow, Zap, Radar, Bot, PhoneCall, ArrowUpRight, RefreshCw, Cloud, Info, CircleSlash } from "lucide-react";
 import { PlanBlock } from "./planBlock";
 import { DeliveryFailedBlock } from "./deliveryFailedBlock";
+import { LateAnswerBlock } from "./lateAnswerBlock";
 import { DELIVERY_FAILED_SUBTYPE, parseDeliveryFailedNotice } from "@codecast/shared/contracts/deliveryFailed";
+import { ANSWER_TOO_LATE_SUBTYPE, parseLateAnswerNotice } from "@codecast/shared/contracts/lateAnswer";
 import { UserIcon } from "./shared";
 import { agentBorderMap, agentColorMap, agentTextMap } from "../../../lib/conversationBlockStyles";
 import { cleanCommandExpansion, cleanStickyContent, parseCommandInvocation, parseTaskNotification, parseTeammateMessages } from "../classify";
@@ -1139,6 +1141,11 @@ function SystemBlockImpl({ content, subtype, timestamp, messageUuid, messageId, 
   if (subtype === DELIVERY_FAILED_SUBTYPE) {
     const notice = parseDeliveryFailedNotice(content);
     if (notice) return <DeliveryFailedBlock notice={notice} conversationId={conversationId} timestamp={timestamp} />;
+  }
+
+  if (subtype === ANSWER_TOO_LATE_SUBTYPE) {
+    const late = parseLateAnswerNotice(content);
+    if (late) return <LateAnswerBlock notice={late} conversationId={conversationId} timestamp={timestamp} />;
   }
 
   if (subtype === "scheduled_task_prompt" && content) {
