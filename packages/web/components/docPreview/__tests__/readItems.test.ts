@@ -13,10 +13,12 @@ import {
   DOC_PREVIEW_MAX_PARA_CHARS,
   DOC_PREVIEW_MAX_PARA_ITEMS,
   DOC_PREVIEW_MAX_PARA_LINES,
+  DOC_PREVIEW_MAX_PARA_TICKS,
   DOC_PREVIEW_MAX_RUNS,
   DOC_PREVIEW_MAX_TAG_CHARS,
 } from "../limits";
 import type { Block, DocPreviewData, Inline } from "../model";
+import { ticksOf, weightOf } from "../layout";
 import { parseDocPreview } from "../parse";
 import { docxOf, imageRel, linkRel, p, picture, pngOf, pp, r, tbl, tc, tr, type DocxParts } from "./docxFixture";
 
@@ -153,6 +155,79 @@ describe("every way characters get into a paragraph", () => {
     const t = textTally(data.blocks);
     expect(t.longest).toBe(DOC_PREVIEW_MAX_PARA_LINES);
     expect(data.cut).toBe(true);
+  });
+
+  const ticksIn = (data: DocPreviewData) => {
+    let most = 0;
+    for (const b of data.blocks) {
+      if (b.k !== "p") continue;
+      let n = 0;
+      for (const i of b.runs) if (i.k === "t") n += ticksOf(i.text);
+      most = Math.max(most, n);
+    }
+    return most;
+  };
+
+  test("tabs cost a line each: a paragraph of them stops at the ticks it may hold", async () => {
+    const data = await read(p(r("x") + run("<w:tab/>".repeat(DOC_PREVIEW_MAX_PARA_TICKS / 100 + 500))));
+    expect(ticksIn(data)).toBeLessThanOrEqual(DOC_PREVIEW_MAX_PARA_TICKS);
+    expect(ticksIn(data)).toBeGreaterThan(DOC_PREVIEW_MAX_PARA_TICKS / 2);
+    expect(data.cut).toBe(true);
+  });
+
+  test("text the browser lays out slowly (another script's letters) stops at the same ticks, long before the characters do", async () => {
+    const data = await read(p(r("\u0436".repeat(DOC_PREVIEW_MAX_PARA_CHARS / 2))));
+    expect(ticksIn(data)).toBeLessThanOrEqual(DOC_PREVIEW_MAX_PARA_TICKS);
+    expect(textTally(data.blocks).widest).toBeLessThan(DOC_PREVIEW_MAX_PARA_CHARS / 2);
+    expect(data.cut).toBe(true);
+  });
+
+  test("ordinary text in other scripts is kept whole and weighs about what English does: a Russian document of 200,000 characters, and a Greek, an Arabic and a Chinese one of 5,000", async () => {
+    const english = "The quick brown fox jumps over the lazy dog. ".repeat(4_445).slice(0, 200_000);
+    const russian = "\u0421\u044a\u0435\u0448\u044c \u0435\u0449\u0451 \u044d\u0442\u0438\u0445 \u043c\u044f\u0433\u043a\u0438\u0445 \u0444\u0440\u0430\u043d\u0446\u0443\u0437\u0441\u043a\u0438\u0445 \u0431\u0443\u043b\u043e\u043a, \u0434\u0430 \u0432\u044b\u043f\u0435\u0439 \u0447\u0430\u044e. ".repeat(4_000).slice(0, 200_000);
+    const body = (text: string) => Array.from({ length: Math.ceil(text.length / 1_000) }, (_, i) => p(r(text.slice(i * 1_000, i * 1_000 + 1_000)))).join("");
+    const weigh = (d: DocPreviewData) => d.blocks.reduce((n, b) => n + weightOf(b), 0);
+    const en = await read(body(english));
+    const ru = await read(body(russian));
+    expect(en.cut).toBe(false);
+    expect(ru.cut).toBe(false);
+    expect(textTally(ru.blocks).chars).toBe(200_000);
+    expect(weigh(ru)).toBeLessThanOrEqual(weigh(en) * 2);
+    // One paragraph of it, too.
+    const whole = await read(p(r(russian)));
+    expect(whole.cut).toBe(false);
+    expect(textTally(whole.blocks).widest).toBe(200_000);
+    const greek = "\u039f\u03b9 \u03ac\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9 \u03b5\u03af\u03bd\u03b1\u03b9 \u03b5\u03bb\u03b5\u03cd\u03b8\u03b5\u03c1\u03bf\u03b9. ".repeat(200).slice(0, 5_000);
+    const arabic = "\u064a\u0648\u0644\u062f \u062c\u0645\u064a\u0639 \u0627\u0644\u0646\u0627\u0633 \u0623\u062d\u0631\u0627\u0631\u0627 \u0645\u062a\u0633\u0627\u0648\u064a\u0646 ".repeat(200).slice(0, 5_000);
+    const chinese = "\u4eba\u4eba\u751f\u800c\u81ea\u7531\uff0c\u5728\u5c0a\u4e25\u548c\u6743\u5229\u4e0a\u4e00\u5f8b\u5e73\u7b49\u3002".repeat(300).slice(0, 5_000);
+    for (const text of [greek, arabic, chinese]) {
+      const d = await read(p(r(text)));
+      expect(d.cut).toBe(false);
+      expect(textTally(d.blocks).chars).toBe(5_000);
+    }
+  });
+
+  test("text in the same look that is cut into runs of a row each is one row: it is cut as the same text in one run is", async () => {
+    const piece = "\u0436".repeat(60);
+    const one = await read(p(r(piece.repeat(1_000))));
+    const split = await read(p(piece.repeat(1_000).match(/.{60}/g)!.map((x) => r(x, "<w:b/>")).join("")));
+    expect(split.cut).toBe(true);
+    expect(textTally(split.blocks).widest).toBeLessThan(DOC_PREVIEW_MAX_PARA_CHARS / 10);
+    expect(ticksIn(split)).toBeLessThanOrEqual(DOC_PREVIEW_MAX_PARA_TICKS);
+    expect(textTally(one.blocks).widest).toBeLessThan(DOC_PREVIEW_MAX_PARA_CHARS / 10);
+  });
+
+  test("a page break starts the word over as well: the first letters after it are priced as a word of their own", async () => {
+    const data = await read(p(r("\u0436".repeat(60)) + run('<w:br w:type="page"/>') + r("\u0436".repeat(20_000))));
+    // 64 letters at 2 and the rest at 80 in what is left of the ticks (a break to a new page counts nothing against it).
+    const after = 64 + Math.floor((DOC_PREVIEW_MAX_PARA_TICKS - 64 * 2) / 80);
+    expect(textTally(data.blocks).chars).toBe(60 + after);
+  });
+
+  test("a few thousand tabs and a long page of non-Latin text stay whole", async () => {
+    const data = await read(p(r("x") + run("<w:tab/>".repeat(2_000))) + p(r("\u043f\u0440\u0438\u0432\u0435\u0442 ".repeat(1_500))));
+    expect(textTally(data.blocks).chars).toBe(1 + 2_000 + 7 * 1_500);
+    expect(data.cut).toBe(false);
   });
 
   test("a page break starts a paragraph of its own: what came before is not counted against it", async () => {

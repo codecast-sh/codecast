@@ -46,17 +46,111 @@ export function groupBlocks(blocks: Block[]): Group[] {
 const CHARS_PER_UNIT = 100;
 const LINES_PER_UNIT = 1;
 
-/** What the text of a paragraph costs to draw: its characters, and its line breaks as lines. */
-function textWeight(p: Para): number {
-  let chars = 0;
-  let lines = 0;
-  for (const run of p.runs) {
-    if (run.k !== "t") continue;
-    chars += run.text.length;
-    // A plain loop: a run of millions of line breaks is counted in a few milliseconds, where one `indexOf` call for each took a quarter of a second.
-    for (let i = 0; i < run.text.length; i++) if (run.text.charCodeAt(i) === 10) lines++;
+/**
+ * What text costs the page to lay out, in ticks (a hundredth of a unit). Measured in Chromium (60,000 characters in a 600 px
+ * box), text the page lays out from its cache of words costs next to nothing, whatever the script: Latin, Cyrillic, Greek and
+ * Latin Extended words took 3 to 4 ms, Chinese with its punctuation 8, Hebrew 17. What costs is a long word, a stretch with no
+ * break opportunity in it, once it holds a character the cache does not serve: one unbroken Cyrillic word took 74 ms, quotes
+ * alone 930, and `a` with a curly quote or a Cyrillic letter in turn, with no space, 400 to 1,100 ms for 188,000 characters,
+ * though Latin alone costs nothing. A tab or a line break is laid out as a line. The scripts the browser draws through a
+ * fallback font (Arabic, Thai, the Indic scripts) cost 300 to 500 ms even in words with spaces, and one word at a time:
+ * a space and an Arabic letter in turn took 3.4 s.
+ * So a character has a price by its class, and past `WORD_CHARS` characters in a word (a space, a hyphen, an ideograph, a
+ * kana, a hangul syllable, an emoji or a control ends the word) every costly one costs `OTHER_TICKS`:
+ *   plain (Latin, Latin-1, CJK, kana, hangul, emoji, the spaces): 1
+ *   Latin Extended, Cyrillic, Greek, Armenian, Georgian, punctuation, arrows, symbols, CJK punctuation: 2
+ *   Hebrew letters: 6
+ *   Arabic, Thai, the Indic scripts and the other scripts drawn through a fallback font: 20, and `WORD_TICKS` more for the first letter of a word
+ *   a combining mark, a joiner, a bidi control, a private-use or unassigned code point: 80, always
+ *   a tab, a line break, NEL and the other controls: a line, 100
+ */
+export const TICKS_PER_UNIT = CHARS_PER_UNIT;
+const LINE_TICKS = TICKS_PER_UNIT / LINES_PER_UNIT;
+const OTHER_TICKS = 80;
+/** Characters in a word that keep their own price. */
+export const WORD_CHARS = 64;
+/** What a word of a fallback-font script costs to start. */
+const WORD_TICKS = 100;
+const FALLBACK = 20;
+
+/** Plain characters: one that ends a word (a space, a hyphen, a CJK character, an emoji), and one that does not (a Latin letter, a digit, a mark of punctuation). Both cost a tick. */
+const BREAK = 1;
+const LETTER = 101;
+/** The price of the low half of a pair: one tick, and it leaves the word as the high half had it. */
+const PAIR_END = 0;
+
+/** The price of each code unit, by class. Built once: a table read is the whole cost of a character. */
+const PRICE = (() => {
+  const t = new Uint8Array(0x10000).fill(FALLBACK);
+  const set = (price: number, ...ranges: Array<number | [number, number]>) => {
+    for (const r of ranges) {
+      const [from, to] = typeof r === "number" ? [r, r] : r;
+      t.fill(price, from, to + 1);
+    }
+  };
+  set(2, [0x100, 0x2ff], [0x370, 0x3ff], [0x400, 0x52f], [0x530, 0x58f], [0x10a0, 0x10ff], [0x1d00, 0x1dbf], [0x1e00, 0x1fff], [0x2010, 0x205e], [0x2070, 0x20cf], [0x2100, 0x24ff], [0x2580, 0x27bf], [0x2900, 0x2bff], [0x3001, 0x303f]);
+  set(6, [0x590, 0x5ff]);
+  set(80, [0x300, 0x36f], [0x378, 0x379], [0x380, 0x383], 0x38b, 0x38d, 0x3a2, [0x483, 0x489], [0x591, 0x5bd], 0x5bf, [0x5c1, 0x5c2], [0x5c4, 0x5c5], 0x5c7, [0x1ab0, 0x1aff], [0x1dc0, 0x1dff], [0x200b, 0x200f], [0x202a, 0x202e], [0x2060, 0x206f], [0x20d0, 0x20ff], [0xd800, 0xd83b], [0xd83f, 0xdbff], [0xe000, 0xf8ff], [0xfe00, 0xfe0f], [0xfe20, 0xfe2f], 0xfeff, [0xfff0, 0xffff]);
+  set(LETTER, [0x21, 0x2c], [0x2e, 0x7e], [0xa0, 0xff], 0x20ac, [0x2500, 0x257f]);
+  // What ends a word: the spaces, the hyphen, the ideographs, the kana, the hangul, the fullwidth forms, and the first half of an emoji.
+  set(BREAK, 0x20, 0x2d, [0x2000, 0x200a], 0x3000, [0x3040, 0x30ff], [0x3400, 0x4dbf], [0x4e00, 0x9fff], [0xac00, 0xd7a3], [0xf900, 0xfaff], [0xff00, 0xffef], [0xd83c, 0xd83e]);
+  set(PAIR_END, [0xdc00, 0xdfff]);
+  set(LINE_TICKS, [0, 0x1f], [0x7f, 0x9f]);
+  return t;
+})();
+
+/** Where the last `scan` stopped, and the characters of the word it ended in. */
+let stoppedAt = 0;
+let endWord = 0;
+/** The ticks of the first `end` code units of `text`, from `word` characters into a word, up to the first that does not fit in `room`. */
+function scan(text: string, end: number, word: number, room: number): number {
+  let ticks = 0;
+  let w = word;
+  let i = 0;
+  for (; i < end; i++) {
+    const price = PRICE[text.charCodeAt(i)];
+    let cost: number;
+    if (price === BREAK || price === LINE_TICKS) {
+      cost = price;
+      w = 0;
+    } else if (price === PAIR_END) cost = 1;
+    else {
+      if (price === LETTER) cost = 1;
+      else if (w >= WORD_CHARS) cost = OTHER_TICKS;
+      else cost = price === FALLBACK && w === 0 ? price + WORD_TICKS : price;
+      if (w < WORD_CHARS) w++;
+    }
+    if (ticks + cost > room) break;
+    ticks += cost;
   }
-  return Math.ceil(chars / CHARS_PER_UNIT) + Math.ceil(lines / LINES_PER_UNIT);
+  stoppedAt = i;
+  endWord = w;
+  return ticks;
+}
+
+/** What `text` costs to lay out, in ticks, after `word` characters of a word (the end of the text before it, when it joins it). */
+export function ticksOf(text: string, word = 0): number {
+  return scan(text, text.length, word, Infinity);
+}
+
+/** The characters of a word `text` ends in, after `word` before it (a word longer than `WORD_CHARS` counts as that many). */
+export function wordAfter(text: string, word = 0): number {
+  scan(text, text.length, word, Infinity);
+  return endWord;
+}
+
+/** How much of the first `end` characters of `text` fits in `ticks` ticks (after `word` characters of a word), never ending between the halves of a pair. */
+export function fitTicks(text: string, end: number, ticks: number, word = 0): number {
+  scan(text, end, word, ticks);
+  const last = text.charCodeAt(stoppedAt - 1);
+  return stoppedAt < text.length && last >= 0xd800 && last <= 0xdbff ? stoppedAt - 1 : stoppedAt;
+}
+
+/** What the text of a paragraph costs to draw, in units: the ticks of its text. */
+function textWeight(p: Para): number {
+  let ticks = 0;
+  for (const run of p.runs) if (run.k === "t") ticks += ticksOf(run.text);
+  return Math.ceil(ticks / TICKS_PER_UNIT);
 }
 
 /**
