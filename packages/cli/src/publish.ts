@@ -247,6 +247,19 @@ function accessFromOptions(options: {
   return built.payload;
 }
 
+/** --password-stdin keeps the secret out of argv (and out of `ps`). */
+async function readPasswordStdin(options: PublishOptions): Promise<void> {
+  if (!options.passwordStdin) return;
+  const chunks: Buffer[] = [];
+  for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
+  const value = Buffer.concat(chunks).toString("utf8").replace(/\r?\n$/, "");
+  if (!value) {
+    console.error(fmt.error("--password-stdin was set but stdin was empty"));
+    process.exit(1);
+  }
+  options.passwordValue = value;
+}
+
 // ── subcommand actions ───────────────────────────────────────────────────────
 
 async function runLs(deps: PublishDeps, json: boolean): Promise<void> {
@@ -565,6 +578,7 @@ interface PublishOptions {
   url?: boolean;
   watch?: boolean;
   password?: string | boolean;
+  passwordStdin?: boolean;
   passwordValue?: string;
   emailGate?: boolean;
   expires?: string;
@@ -896,6 +910,7 @@ export function registerPublishCommand(program: Command, deps: PublishDeps): voi
           const o = options as PublishOptions & { resolve?: string; resolveAll?: boolean };
           return runComments(deps, sub, { resolveId: o.resolve, resolveAll: !!o.resolveAll, json });
         }
+        await readPasswordStdin(options);
         return runSet(deps, sub, options, json);
       }
       if (target === "data" && !fs.existsSync(target)) {
@@ -950,17 +965,7 @@ export function registerPublishCommand(program: Command, deps: PublishDeps): voi
         }
         return runOpen(deps, args[0], json);
       }
-      // --password-stdin keeps the secret out of argv (and out of `ps`).
-      if ((options as { passwordStdin?: boolean }).passwordStdin) {
-        const chunks: Buffer[] = [];
-        for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
-        const value = Buffer.concat(chunks).toString("utf8").replace(/\r?\n$/, "");
-        if (!value) {
-          console.error(fmt.error("--password-stdin was set but stdin was empty"));
-          process.exit(1);
-        }
-        options.passwordValue = value;
-      }
+      await readPasswordStdin(options);
       return runPublish(deps, target, options);
     });
 }

@@ -1,5 +1,6 @@
-// `cast publish ls --all` run as a real process against a fake server: it
-// follows the cursor to the end and says so, or prints no pages and fails.
+// `cast publish` run as a real process against a fake server. `ls --all`
+// follows the cursor to the end and says so, or prints no pages and fails;
+// `set --password-stdin` sends the password it is piped.
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -12,6 +13,7 @@ type Answer = { status?: number; body: unknown };
 let home: string;
 let server: http.Server;
 let seen: any[] = [];
+let managed: any[] = [];
 let answer: (body: any) => Answer;
 
 const row = (i: number) => ({
@@ -30,6 +32,10 @@ beforeAll(async () => {
     req.on("data", (c) => (text += c));
     req.on("end", () => {
       res.setHeader("Content-Type", "application/json");
+      if (req.url === "/cli/artifacts/manage") {
+        managed.push(JSON.parse(text));
+        return res.end(JSON.stringify({ access: { has_password: true } }));
+      }
       if (req.url !== "/cli/artifacts/list") return res.end("{}");
       const body = JSON.parse(text);
       seen.push(body);
@@ -53,12 +59,15 @@ afterAll(() => {
   fs.rmSync(home, { recursive: true, force: true });
 });
 
-function castLs(...flags: string[]): Promise<{ code: number | null; out: string; err: string }> {
+const castLs = (...flags: string[]) => castPublish(["ls", ...flags]);
+
+function castPublish(args: string[], stdin?: string): Promise<{ code: number | null; out: string; err: string }> {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [path.join(import.meta.dir, "main.ts"), "publish", "ls", ...flags], {
+    const child = spawn(process.execPath, [path.join(import.meta.dir, "main.ts"), "publish", ...args], {
       env: { ...process.env, HOME: home, CODECAST_DIR: path.join(home, ".codecast"), NO_COLOR: "1" },
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: ["pipe", "pipe", "pipe"],
     });
+    child.stdin.end(stdin);
     let out = "", err = "";
     child.stdout.on("data", (c) => (out += c));
     child.stderr.on("data", (c) => (err += c));
@@ -110,4 +119,14 @@ test("a server older than the CLI is named, and the plain list says on stderr th
   const plain = await castLs("--json");
   expect(JSON.parse(plain.out).truncated).toBe(true);
   expect(plain.err).toContain("cast publish ls --all lists every page");
+}, 30_000);
+
+test("set --password-stdin sends the piped password without its newline, and an empty pipe changes nothing", async () => {
+  answer = () => ({ body: { artifacts: [{ ...row(1), manage_url: "https://codecast.sh/a/slug-1#o=owner-key" }], matched: 1 } });
+  managed = [];
+  expect((await castPublish(["set", "slug-1", "--password-stdin"], "open sesame\n")).code).toBe(0);
+  expect(managed).toMatchObject([{ slug: "slug-1", set: { password: "open sesame" } }]);
+  const empty = await castPublish(["set", "slug-1", "--password-stdin"], "");
+  expect([empty.code, managed.length]).toEqual([1, 1]);
+  expect(empty.err).toContain("stdin was empty");
 }, 30_000);
