@@ -1,0 +1,109 @@
+import { useMemo } from "react";
+import { Folder, Plug } from "lucide-react";
+import type { ListFilterDef } from "../components/GenericListView";
+import type { KanbanLane } from "../components/tasks/KanbanView";
+import { TrackerIcon } from "../components/tasks/TrackerIcon";
+import { useIssueSyncSources } from "./useSyncIssueSyncSources";
+import { useT } from "./useI18n";
+import {
+  CODECAST_TRACKER, compareTrackers, mixesTrackers, parseTrackerFilter, trackerCounts, trackerOf, trackerScopeNoun, trackerScopeOf, trackerScopes, usedTrackers,
+  type TrackerTask,
+} from "../lib/taskTracker";
+import { TRACKER_ORDER, trackerName } from "../lib/trackerLook";
+
+/**
+ * Everything the Tasks page knows about trackers, in one place: which ones this
+ * workspace uses, the Tracker filter (and the scope filter that narrows one
+ * tracker to a repository, team or project), whether rows name their tracker,
+ * and the lanes a board grouped by tracker draws.
+ *
+ * Which trackers are offered is decided from what the workspace holds: a
+ * source of that provider (paused included) or any task that still carries it.
+ * Both come from the active workspace's own collections, so a switch changes
+ * the answer with the workspace, a disconnected source whose tasks remain keeps
+ * its tracker, and a cold cache offers nothing until rows or sources arrive. A
+ * list scoped to one project or role reads its rows alone, because a source
+ * belongs to a project and another project's source is no place to look here.
+ * A value already chosen (a saved view, a link) is always listed and shown,
+ * used or not, so it can be cleared.
+ */
+export function useTrackerFilter({ rows, counted, filtered, trackerFilter, scope, grouped, scoped, setParam }: {
+  /** The list's rows before any filter: what decides which trackers exist. */
+  rows: TrackerTask[];
+  /** The rows after Source but before the tracker choice: what the counts count. */
+  counted: TrackerTask[];
+  /** The rows the list shows (after every filter): what decides whether they mix. */
+  filtered: TrackerTask[];
+  trackerFilter: string;
+  scope: string;
+  /** The list or board is grouped by tracker. */
+  grouped: boolean;
+  scoped: boolean;
+  setParam: (updates: Record<string, string>) => void;
+}) {
+  const t = useT();
+  const allSources = useIssueSyncSources();
+  const sources = useMemo(() => (scoped ? [] : allSources), [scoped, allSources]);
+  const trackers = useMemo(() => usedTrackers(rows, sources, TRACKER_ORDER), [rows, sources]);
+  const picked = useMemo(() => parseTrackerFilter(trackerFilter), [trackerFilter]);
+  const single = picked.length === 1 ? picked[0] : "";
+
+  const defs = useMemo<ListFilterDef[]>(() => {
+    const out: ListFilterDef[] = [];
+    if (trackers.length === 0 && picked.length === 0) return out;
+    const counts = trackerCounts(counted);
+    const ids = [...new Set([...trackers, ...picked])].sort((a, b) => compareTrackers(TRACKER_ORDER, a, b));
+    out.push({
+      key: "tracker", label: t("Tracker"), icon: <Plug className="w-3 h-3" />, value: trackerFilter, multi: true,
+      options: [
+        { key: "", label: t("Any") },
+        ...ids.map((id) => ({ key: id, label: trackerName(id), face: <TrackerIcon id={id} className="w-3.5 h-3.5" />, count: counts[id] || 0 })),
+      ],
+      onChange: (v: string) => {
+        const next = parseTrackerFilter(v);
+        // The scope belongs to one tracker: it stays only while that one is the only pick.
+        setParam({ tracker: v, ...(next.length === 1 && next[0] === single ? {} : { tracker_scope: "" }) });
+      },
+    });
+    const places = single ? trackerScopes(rows, sources, single) : [];
+    if (single && (places.length > 0 || scope)) {
+      const byPlace: Record<string, number> = {};
+      for (const row of counted) if (trackerOf(row) === single) byPlace[trackerScopeOf(row)] = (byPlace[trackerScopeOf(row)] ?? 0) + 1;
+      const known = new Set(places.map((p) => p.key));
+      out.push({
+        key: "tracker_scope", label: t(trackerScopeNoun(sources, single)), icon: <Folder className="w-3 h-3" />, value: scope,
+        options: [
+          { key: "", label: t("Any") },
+          // A scope the rows no longer record still lists, so it can be cleared.
+          ...(scope && !known.has(scope) ? [{ key: scope, label: scope }] : []),
+          ...places.map((p) => ({ key: p.key, label: p.label, count: byPlace[p.key] || 0 })),
+        ],
+        onChange: (v: string) => setParam({ tracker_scope: v }),
+      });
+    }
+    return out;
+  }, [trackers, picked, single, counted, rows, sources, trackerFilter, scope, setParam, t]);
+
+  // Rows name their tracker only when the list mixes them and nothing already
+  // says which one it is. Unset (no tracker in this workspace) leaves rows as
+  // they were.
+  const rowIcons = useMemo(
+    () => (trackers.length === 0 ? undefined : !grouped && picked.length !== 1 && mixesTrackers(filtered)),
+    [trackers.length, grouped, picked.length, filtered],
+  );
+
+  // A board grouped by tracker: one lane per tracker holding a card, in the
+  // shared provider order. Only codecast's own lane can start a task.
+  const lanes = useMemo<KanbanLane[] | undefined>(() => {
+    if (!grouped) return undefined;
+    const present = [...new Set(filtered.map(trackerOf))].sort((a, b) => compareTrackers(TRACKER_ORDER, a, b));
+    return present.map((id) => ({
+      key: id,
+      label: trackerName(id),
+      icon: <TrackerIcon id={id} className="w-3.5 h-3.5" />,
+      canAdd: id === CODECAST_TRACKER,
+    }));
+  }, [grouped, filtered]);
+
+  return { trackers, defs, rowIcons, lanes };
+}
