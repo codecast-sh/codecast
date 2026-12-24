@@ -15,9 +15,11 @@ const CHOICES: { value: Choice; label: string }[] = [
 /**
  * The three states of one pull request's shepherd: `awake` and `wakes` as the
  * row holds them (no `wakes` is "work"). The list opens in place and closes
- * when focus leaves it: it listens on its own element only and portals
- * nowhere, so the product film's PR header, which sits inside a sandbox that
- * lets nothing reach the document, can draw it.
+ * when focus leaves it. It listens on its own element only and portals nowhere,
+ * so the product film's PR header, which sits inside a sandbox that lets
+ * nothing reach the document, can draw it. It opens upward over the strip it
+ * sits in: the tab bar under the header band is sticky and paints over
+ * anything that hangs out of the band's bottom.
  */
 export function ShepherdWakesMenu({
   awake,
@@ -60,7 +62,7 @@ export function ShepherdWakesMenu({
         <ChevronDown aria-hidden className="h-3 w-3 shrink-0 opacity-70" />
       </button>
       {open && (
-        <div role="menu" className="absolute right-0 top-full z-30 mt-1 min-w-[10.5rem] rounded-md border border-sol-border bg-sol-bg p-1 shadow-lg">
+        <div role="menu" className="absolute right-0 bottom-full z-30 mb-1 min-w-[10.5rem] rounded-md border border-sol-border bg-sol-bg p-1 shadow-lg">
           {CHOICES.map((c) => (
             <button
               key={c.value}
