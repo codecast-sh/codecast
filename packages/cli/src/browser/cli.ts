@@ -51,6 +51,7 @@ import { autoShotsEnabled, cdpAutoShotSource, clearAutoShots, maybeAutoShot, pru
 import { ownerKey } from "./owner.js";
 import { DesktopPaneUnavailable, withDesktopPanePage } from "./desktopPane.js";
 import { landingSignInNote, registerEngineCommands, useVaultSignin } from "./cliEngine.js";
+import { recordActiveBrowserPageOpened } from "../peer/browserRoute.js";
 import { hideCloneControls, registerAdvancedClone } from "./advanced.js";
 import { startLocalBrowser, startManagedBrowser, stopRemoteManagedBrowser } from "./managedBrowser.js";
 import { resolveEngine, setBrowserDestination } from "./engine.js";
@@ -542,6 +543,7 @@ export function registerBrowserCommand(program: Command, deps: PublishDeps): voi
         if (!r.settled) console.log(fmt.muted(`  (did not fully settle: ${r.reason})`));
       }
       const snap = await narrated("reading the page", snapshotPage(page, { maxChars: 1 }));
+      recordActiveBrowserPageOpened();
       console.log(pageLine(snap.url, snap.title));
       console.log(fmt.muted(`  real tab ${shortTabId(targetId)} — Chrome shows its debugging banner while cast drives it`));
       const signIn = landingSignInNote(snap.url, { real: true, owner: sessionKey, signin });
@@ -626,19 +628,11 @@ export function registerBrowserCommand(program: Command, deps: PublishDeps): voi
         // Then a sign-in the team saved in the Vault, where this browser has none for the site.
         const signin = await useVaultSignin(url, me);
 
-        // Don't reload a page we are already on.
-        //
-        // `open` reads as "get me to this URL", and an agent re-running it to
-        // re-orient — or a batch that opens before acting — should not throw
-        // away a loaded page. Reloading costs seconds, discards scroll position
-        // and any state the agent just built up, and on a heavy app it is the
-        // difference between instant and unusable. `--reload` forces it.
+        // Don't reload a page we are already on unless `--reload` is passed.
         const already = await currentUrl(page);
         const lastNav = s.navByTab?.[targetId];
         // Either we are already on the page asked for, or this exact request
-        // has already run in this tab and the page has not moved since — in
-        // which case running it again would land in the same place at the cost
-        // of a full load.
+        // already ran in this tab and the page has not moved since.
         const requestAlreadyRan =
           !!lastNav && already !== null && sameDocument(lastNav.requested, url) && sameDocument(lastNav.landed, already);
         const sameUrl = !o.reload && already !== null && (sameDocument(already, url) || requestAlreadyRan);
@@ -655,6 +649,7 @@ export function registerBrowserCommand(program: Command, deps: PublishDeps): voi
           if (!r.settled) console.log(fmt.muted(`  (did not fully settle: ${r.reason})`));
         }
         const snap = await narrated("reading the page", snapshotPage(page, { maxChars: 1 }));
+        recordActiveBrowserPageOpened();
         if (!sameUrl) recordNavigation(targetId, url, snap.url);
         console.log(pageLine(snap.url, snap.title));
         // Audit where the tab actually LANDED — a redirect can differ from
@@ -1315,11 +1310,13 @@ A step with no ref uses whatever the last \`find\` matched.`,
             const already = await currentUrl(page);
             if (already !== null && sameDocument(already, target)) {
               const snap = await snapshotPage(page, { maxChars: 1 });
+              recordActiveBrowserPageOpened();
               return `already on ${hideInTitle(snap.title || snap.url)}`;
             }
             await conn.send("Page.navigate", { url: target }, page.sessionId);
             await settle(page);
             const snap = await snapshotPage(page, { maxChars: 1 });
+            recordActiveBrowserPageOpened();
             const landed = auditLanding({ url: snap.url, tab: page.targetId, session: me(), via: "batch", policy });
             return `${hideInTitle(snap.title || "(untitled)")} — ${hideUrlFields(snap.url)}${landed ? `\n! ${landed}` : ""}`;
           },

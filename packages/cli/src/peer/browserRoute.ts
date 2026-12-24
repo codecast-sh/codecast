@@ -9,8 +9,8 @@
  *
  * Rules:
  *   1. Only page-opening commands (`open`, `tab new`, `do` containing an `open`
- *      or `tab new` step, or runtime `recordActiveBrowserPageOpened()` when
- *      `do -` reads stdin or `ensurePinnedTab` creates a tab) record or replace
+ *      or `tab new` step, or runtime `recordActiveBrowserPageOpened()` once
+ *      `cliEngine.ts` or `cli.ts` finishes opening a page) record or replace
  *      a tab slot's remembered browser. Non-page commands (`--on host sync`,
  *      `--on host status`, `do -` running `"status"`) leave memory untouched.
  *   2. Explicit `--on <target> open` (or `--on <target> tab new` / `--on <target>
@@ -194,7 +194,7 @@ const VALUE_FLAGS_ON_COMMAND = new Set(["--tab", "--session", "--deadline", "--b
  * True when this invocation's arguments visibly open a page (`open`, `tab new`,
  * or `do` containing an `open` / `tab new` step). For stdin flows (`do -`), the
  * steps are unknown in `preAction`, so `recordActiveBrowserPageOpened()` records
- * the slot once `runFlow` or `ensurePinnedTab` actually opens a page.
+ * the slot once `cliEngine.ts` or `cli.ts` actually finishes opening a page.
  */
 export function isPageOpeningVerb(verb: string, argv?: readonly string[]): boolean {
   if (verb === "open") return true;
