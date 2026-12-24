@@ -74,6 +74,11 @@ describe('IssueLink', () => {
     }
   });
 
+  test('the logo stays on the line its words start on', () => {
+    const root = draw(<issue.IssueLink provider="github" label="the bug report" url="https://github.com/a/b/issues/1" />);
+    expect(textOf(root)).toBe('\u00A0the bug report');
+  });
+
   test('the standalone link is a 44pt target', () => {
     const root = draw(<issue.IssueLink provider="github" label="a/b#1" url="https://github.com/a/b/issues/1" variant="row" />);
     const style = root.findByProps({ testID: 'issue-link-github' }).props.style;

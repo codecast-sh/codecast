@@ -44,7 +44,8 @@ export function IssueLink({ provider, label, words, url, variant = 'inline' }: {
         testID={`issue-link-${provider}`}
       >
         <TrackerMark id={provider} size={MARK} silent />
-        {' '}{label}
+        {/* NBSP so the logo never strands on the previous line when the link wraps */}
+        {'\u00A0'}{label}
       </RNText>
     );
   }
