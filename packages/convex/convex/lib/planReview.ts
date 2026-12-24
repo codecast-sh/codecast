@@ -9,7 +9,7 @@
 // answer chokepoint (decisionAccess) can import it.
 import type { Doc, Id } from "../_generated/dataModel";
 import { canAccessConversation, canAccessPlan } from "./access";
-import { insertPlanVersion } from "./docBody";
+import { insertPlanVersion, versionWithHash } from "./docBody";
 import { sha256Hex } from "./hash";
 import { PLAN_FILE_MAX_BYTES, planLookOf, planUnderRevision, type PlanLook } from "@codecast/shared/contracts/planReview";
 
@@ -142,13 +142,13 @@ export async function roundOf(ctx: Ctx, planId: Id<"plans">, round: number): Pro
 
 /**
  * The version row that holds this text for the plan's doc: the newest one with the same hash (whatever sent it), else a
-  * new row written by the function that writes every version (docBody insertPlanVersion), when `kind` asks for one: a file
+ * new row written by the function that writes every version (docBody insertPlanVersion), when `kind` asks for one: a file
  * asked for review is an agent version with no tool call. With no kind only a row that is already there counts, as for a
  * plan-mode save, whose version row is written (or not, for a call that names no id) by docs.create. Never changes a row.
  */
 export async function versionOfRound(ctx: Ctx, o: { doc: Doc<"docs">; planId: Id<"plans">; conversationId: Id<"conversations">; text: string; kind: "agent" | null; now?: number }): Promise<Id<"plan_versions"> | null> {
   const hash = await sha256Hex(o.text);
-  const held = await ctx.db.query("plan_versions").withIndex("by_doc_called", (q: any) => q.eq("doc_id", o.doc._id)).order("desc").filter((q: any) => q.eq(q.field("hash"), hash)).first();
+  const held = await versionWithHash(ctx as any, o.doc._id, hash);
   if (held && String(held.plan_id) === String(o.planId)) return held._id;
   if (!o.kind) return null;
   return await insertPlanVersion(ctx as any, { userId: o.doc.user_id, docId: o.doc._id, planId: o.planId, conversationId: o.conversationId, calledAt: o.now ?? Date.now(), content: o.text, kind: o.kind });
