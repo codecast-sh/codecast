@@ -14,6 +14,8 @@ import { BATCH_FIRST_WAIT_MS, PICKUP_GRACE_MS, chainLive, newChainMark } from ".
 
 type PR = Doc<"pull_requests">;
 type Task = Pick<Doc<"agent_tasks">, "status" | "run_at" | "last_run_at" | "firing_claimed_at">;
+/** What a give-back reads of the trigger: its row as it was before the write that ended or paused it. */
+export type HeldTrigger = Pick<Doc<"agent_tasks">, "_id" | "originating_conversation_id" | "status" | "run_at" | "last_run_at" | "firing_claimed_at">;
 type Ctx = { db: any; scheduler?: any };
 
 /** The trigger that carried this pull request's last wake: the lead's when one message covered several. */
@@ -69,7 +71,7 @@ async function startChain(ctx: Ctx, p: Pick<PR, "_id" | "shepherd_wake_chain_unt
  * never heard is not dropped; a review it did read may be named a second time, which is the cheaper mistake).
  * `asleep` lets a pull request that is turned off for now (its session was killed) take its reasons too. Returns how many.
  */
-export async function giveBackWakes(ctx: Ctx, task: Doc<"agent_tasks">, opts: { except?: Id<"pull_requests">; asleep?: boolean } = {}): Promise<number> {
+export async function giveBackWakes(ctx: Ctx, task: HeldTrigger, opts: { except?: Id<"pull_requests">; asleep?: boolean } = {}): Promise<number> {
   const home = task.originating_conversation_id;
   if (!home) return 0;
   const prs: PR[] = await ctx.db
@@ -105,7 +107,7 @@ export async function releaseFollower(ctx: Ctx, pr: PR): Promise<void> {
 }
 
 /** Resumed after a pause: the owner's reasons, given back at the pause, start their chain again. */
-export async function wakeOwnerAgain(ctx: Ctx, task: Doc<"agent_tasks">): Promise<void> {
+export async function wakeOwnerAgain(ctx: Ctx, task: HeldTrigger): Promise<void> {
   const home = task.originating_conversation_id;
   if (!home) return;
   const prs: PR[] = await ctx.db.query("pull_requests").withIndex("by_shepherd_conversation", (q: any) => q.eq("shepherd_conversation_id", home)).collect();

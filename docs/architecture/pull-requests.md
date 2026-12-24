@@ -137,7 +137,12 @@ Two rules keep the inbound side honest:
   that trigger can end or change gives the others their reasons back, and
   all of them are decided in one place, `followShepherdTrigger`
   (`lib/agentTaskRows.ts`, called by `patchTask` with the row as it was before
-  the write; the give-back itself is `giveBackWakes`, `lib/prWakeUnread.ts`).
+  the write). It does not import the give-back, because that file is imported
+  by about twenty modules and the prompt and chain code would join every one
+  of their closures. It schedules `prShepherd.handBack` with a snapshot of the
+  trigger, which runs a moment after the write and calls `giveBackWakes`
+  (`lib/prWakeUnread.ts`). The pause clears the trigger's `run_at` in the same
+  write, so a message never goes out in the gap.
   What is given back is each pull request's last reason (if still true) and
   what waits, with a chain to ride on its own trigger, and its stamps of that
   wake (`shepherd_wake_task_id`, `_last_wake_at`, `_last_wake_reason`) are

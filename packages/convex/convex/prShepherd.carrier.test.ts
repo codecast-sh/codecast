@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { armedTriggerRows, makeFakeDb } from "./testDb";
 import { pickupWait } from "./lib/prWakeRetry";
-import { recordingScheduler, settleWakes, stepWake, type Scheduled } from "./prWake.testkit";
+import { flushHandBacks, recordingScheduler, settleWakes, stepWake, type Scheduled } from "./prWake.testkit";
 import { bindShepherd, closeOutShepherd, wakeShepherd } from "./prShepherd";
 import { applyCancel, applyPause, applyResume } from "./agentTasks";
 import { cancelTasksBoundToConversation, reactivateTasksCanceledOnKill } from "./lib/agentTaskRows";
@@ -77,6 +77,7 @@ describe("a carrier paused by a person, cancelled or left", () => {
     pausedHolding(w);
     Object.assign(w.pr(2), { state: "merged" });
     await closeOutShepherd(w.ctx, w.pr(2), "merged");
+    await flushHandBacks(w.ctx, w.scheduled);
     for (const n of [1, 3]) expect(w.pr(n).shepherd_pending_reasons.length).toBeGreaterThan(0);
     await settleWakes(w.ctx, w.scheduled);
     expect(told(w)).toEqual([1, 3]);
@@ -88,7 +89,9 @@ describe("a carrier paused by a person, cancelled or left", () => {
       pausedHolding(w);
       setSystemTime(T0 + MIN);
       await bindShepherd(w.ctx, w.pr(2), CONV, false);
+      await flushHandBacks(w.ctx, w.scheduled);
       if (again) await bindShepherd(w.ctx, w.pr(2), CONV, true);
+      await flushHandBacks(w.ctx, w.scheduled);
       for (const n of [1, 3]) expect(w.pr(n).shepherd_pending_reasons.length).toBeGreaterThan(0);
       await settleWakes(w.ctx, w.scheduled);
       expect(told(w).filter((n) => n !== 2)).toEqual([1, 3]);
@@ -99,6 +102,7 @@ describe("a carrier paused by a person, cancelled or left", () => {
     const w = await handedOver();
     setSystemTime(T0 + MIN);
     await applyCancel(w.ctx, w.trig(2));
+    await flushHandBacks(w.ctx, w.scheduled);
     expect(w.pr(2).shepherd_enabled).toBe(false);
     for (const n of [1, 3]) expect(w.pr(n).shepherd_pending_reasons.length).toBeGreaterThan(0);
     await settleWakes(w.ctx, w.scheduled);
@@ -109,6 +113,7 @@ describe("a carrier paused by a person, cancelled or left", () => {
     const w = await handedOver();
     setSystemTime(T0 + MIN);
     await applyPause(w.ctx, w.trig(2));
+    await flushHandBacks(w.ctx, w.scheduled);
     expect(w.trig(2).run_at).toBeUndefined();
     expect(w.armed()).toEqual([]);
     for (const n of [1, 2, 3]) expect(w.pr(n).shepherd_pending_reasons.length).toBeGreaterThan(0);
@@ -120,6 +125,7 @@ describe("a carrier paused by a person, cancelled or left", () => {
     // Resuming does not deliver the old message about the followers again: it holds nothing, and the owner's chain starts.
     w.scheduled.length = 0;
     await applyResume(w.ctx, w.trig(2));
+    await flushHandBacks(w.ctx, w.scheduled);
     expect(w.armed()).toEqual([carrier]);
     expect(w.scheduled.some((s) => s.args.pr_id === "pr_2")).toBe(true);
   });
@@ -131,6 +137,7 @@ describe("a carrier paused by a person, cancelled or left", () => {
       if (how === "other session") await bindShepherd(w.ctx, w.pr(3), "conv_2" as any, true);
       else if (how === "off") await bindShepherd(w.ctx, w.pr(3), CONV, false);
       else { Object.assign(w.pr(3), { state: "merged" }); await closeOutShepherd(w.ctx, w.pr(3), "merged"); }
+      await flushHandBacks(w.ctx, w.scheduled);
       // The old message never goes out as it stands, and the lead and the other follower hear again.
       expect(w.armed()).toEqual([]);
       for (const n of [1, 2]) expect(w.pr(n).shepherd_pending_reasons.length).toBeGreaterThan(0);
@@ -149,11 +156,13 @@ describe("a kill cancels every trigger of the session and the undo brings them b
       const w = await handedOver();
       setSystemTime(T0 + MIN);
       expect(await kill(w)).toBe(3);
+      await flushHandBacks(w.ctx, w.scheduled);
       expect(w.armed()).toEqual([]);
       for (const n of [1, 2, 3]) expect(w.pr(n).shepherd_enabled).toBe(false);
       setSystemTime(T0 + MIN + wait);
       await settleWakes(w.ctx, w.scheduled);
       expect(await undo(w)).toBe(3);
+      await flushHandBacks(w.ctx, w.scheduled);
       for (const n of [1, 2, 3]) expect(w.pr(n).shepherd_enabled).toBe(true);
       // The trigger that held it comes back with no run due, so the old text cannot go out; all three are heard again, once.
       expect(w.armed()).toEqual([]);
@@ -185,6 +194,7 @@ describe("a review nobody told the session about", () => {
     const w = await handedOver();
     setSystemTime(T0 + MIN);
     await bindShepherd(w.ctx, w.pr(3), CONV, false);
+    await flushHandBacks(w.ctx, w.scheduled);
     for (const n of [1, 2]) {
       expect(w.pr(n).shepherd_last_wake_at).toBeUndefined();
       expect(w.pr(n).shepherd_last_wake_reason).toBeUndefined();

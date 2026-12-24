@@ -10,7 +10,6 @@ import { runParentOf, triggerPrecheckErrored } from "@codecast/shared/contracts"
 import { hostedHomeStamp } from "../assistant/routines";
 import { makePermanent } from "./accessKeys";
 import { nextCadenceRun } from "@platform/assistant/cadence";
-import { giveBackWakes, wakeOwnerAgain } from "./prWakeUnread";
 
 export type TaskCtx = { db: any; scheduler?: { runAfter: (delayMs: number, fn: any, args: any) => Promise<unknown> } };
 
@@ -73,6 +72,9 @@ export function triggerSpent(status: string): boolean {
 //     the message could not go out as it was anyway);
 //   - paused: everyone on it gets their reasons back and its run_at goes, so a resume never delivers a message that
 //     names pull requests which were told on their own meanwhile. Resuming starts the owner's chain again.
+// The give-back itself is a mutation of its own (prShepherd.handBack, lib/prWakeUnread) that this schedules with the
+// row as it was: this file is imported by half the backend, and the prompt and chain code it would otherwise load
+// are not worth that closure (entryClosure.test.ts).
 async function followShepherdTrigger(ctx: TaskCtx, task: Doc<"agent_tasks">, status: string, patch: Record<string, any>): Promise<void> {
   const home = task.originating_conversation_id;
   if (!home || task.event_filter?.event_type !== "pr_shepherd") return;
@@ -81,13 +83,16 @@ async function followShepherdTrigger(ctx: TaskCtx, task: Doc<"agent_tasks">, sta
   const owner = async (): Promise<Doc<"pull_requests"> | undefined> =>
     (await ctx.db.query("pull_requests").withIndex("by_shepherd_conversation", (q: any) => q.eq("shepherd_conversation_id", home)).collect())
       .find((row: Doc<"pull_requests">) => row.shepherd_task_id === task._id);
+  const held = { _id: task._id, originating_conversation_id: home, status: task.status, run_at: task.run_at, last_run_at: task.last_run_at, firing_claimed_at: task.firing_claimed_at };
+  const handBack = (mode: "spent" | "rearm" | "pause" | "resume", except?: Id<"pull_requests">) =>
+    ctx.scheduler?.runAfter(0, internal.prShepherd.handBack, { task: held, mode, ...(except ? { except } : {}) });
 
-  if (!wasSpent && isSpent && !killed) await giveBackWakes(ctx, task, { except: (await owner())?._id });
-  else if (wasSpent && !isSpent && task.canceled_on_kill_at) await giveBackWakes(ctx, task, { asleep: true });
+  if (!wasSpent && isSpent && !killed) await handBack("spent", (await owner())?._id);
+  else if (wasSpent && !isSpent && task.canceled_on_kill_at) await handBack("rearm");
   else if (task.status !== "paused" && status === "paused") {
-    await giveBackWakes(ctx, task);
+    await handBack("pause");
     if (task.run_at != null) await ctx.db.patch(task._id, { run_at: undefined });
-  } else if (task.status === "paused" && status === "scheduled") await wakeOwnerAgain(ctx, task);
+  } else if (task.status === "paused" && status === "scheduled") await handBack("resume");
 
   if (wasSpent === isSpent) return;
   const pr = await owner();

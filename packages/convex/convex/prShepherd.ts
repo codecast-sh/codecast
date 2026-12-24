@@ -13,7 +13,7 @@ import { foldChecksState, foldShepherdState, prUrl } from "./lib/gitRefs";
 import { buildWakePrompt } from "./lib/prWakePrompt";
 import { SHEPHERD_MAX_RUNTIME_MS } from "./lib/prWakeRetry";
 import { wakeSession } from "./lib/prWakeBatch";
-import { giveBackWakes, releaseFollower, wakeTaskId } from "./lib/prWakeUnread";
+import { giveBackWakes, releaseFollower, wakeOwnerAgain, wakeTaskId } from "./lib/prWakeUnread";
 import { isCurrentWakeReason } from "./lib/prWakeReasons";
 import { cardStatus, sameCardStatus } from "./lib/prCardStatus";
 import { syncPullRequestSessions } from "./lib/prSessions";
@@ -319,6 +319,30 @@ export const retire = internalMutation({
 
     await retireShepherdTask(ctx, pr);
     return { retired: true };
+  },
+});
+
+/**
+ * A trigger that held a message for several pull requests stopped holding it (lib/agentTaskRows followShepherdTrigger
+ * schedules this with the row as it was): the others hear again on their own triggers (lib/prWakeUnread).
+ */
+export const handBack = internalMutation({
+  args: {
+    task: v.object({
+      _id: v.id("agent_tasks"),
+      originating_conversation_id: v.optional(v.id("conversations")),
+      status: v.string(),
+      run_at: v.optional(v.number()),
+      last_run_at: v.optional(v.number()),
+      firing_claimed_at: v.optional(v.number()),
+    }),
+    mode: v.union(v.literal("spent"), v.literal("rearm"), v.literal("pause"), v.literal("resume")),
+    except: v.optional(v.id("pull_requests")),
+  },
+  handler: async (ctx, args): Promise<void> => {
+    const task = args.task as any;
+    if (args.mode === "resume") await wakeOwnerAgain(ctx, task);
+    else await giveBackWakes(ctx, task, args.mode === "spent" ? { except: args.except } : args.mode === "rearm" ? { asleep: true } : {});
   },
 });
 

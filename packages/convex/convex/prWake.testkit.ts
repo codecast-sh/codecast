@@ -4,7 +4,7 @@
 
 import { setSystemTime } from "bun:test";
 import { getFunctionName } from "convex/server";
-import { wake } from "./prShepherd";
+import { handBack, wake } from "./prShepherd";
 
 export type Scheduled = { delay: number; due: number; reference: unknown; args: any };
 
@@ -23,8 +23,24 @@ const isWake = (s: Scheduled) => {
   try { return getFunctionName(s.reference as any) === "prShepherd:wake"; } catch { return false; }
 };
 
+const isHandBack = (s: Scheduled) => {
+  try { return getFunctionName(s.reference as any) === "prShepherd:handBack"; } catch { return false; }
+};
+
+/** Run the give-backs a trigger's write scheduled (lib/agentTaskRows followShepherdTrigger), as the scheduler does the moment after. */
+export async function flushHandBacks(ctx: any, scheduled: Scheduled[]): Promise<number> {
+  let ran = 0;
+  for (let at = scheduled.findIndex(isHandBack); at >= 0; at = scheduled.findIndex(isHandBack)) {
+    const [item] = scheduled.splice(at, 1);
+    await (handBack as any)._handler(ctx, item.args);
+    ran++;
+  }
+  return ran;
+}
+
 /** Run the next scheduled wake at its own time. Undefined when none is left. */
 export async function stepWake(ctx: any, scheduled: Scheduled[]): Promise<{ woken: boolean; reason?: string } | undefined> {
+  await flushHandBacks(ctx, scheduled);
   const at = scheduled.findIndex(isWake);
   if (at < 0) return undefined;
   const next = scheduled.reduce((best, s, i) => (isWake(s) && s.due < scheduled[best].due ? i : best), at);

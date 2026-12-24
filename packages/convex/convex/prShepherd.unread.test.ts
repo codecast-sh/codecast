@@ -4,7 +4,7 @@ import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { armedTriggerRows, makeFakeDb } from "./testDb";
 import { PICKUP_GRACE_MS } from "./lib/prWakeRetry";
 import { unreadWake } from "./lib/prWakeUnread";
-import { recordingScheduler, settleWakes, type Scheduled } from "./prWake.testkit";
+import { flushHandBacks, recordingScheduler, settleWakes, type Scheduled } from "./prWake.testkit";
 import { bindShepherd, closeOutShepherd, wakeShepherd } from "./prShepherd";
 
 const CONV = "conv_1" as any;
@@ -258,7 +258,7 @@ describe("the carrier and the lead of a rebuilt message", () => {
 describe("the pull request that carries the message ends, pauses or moves before anyone read it", () => {
   const mergeLead = (w: ReturnType<typeof world>) => {
     Object.assign(w.pr(2), { state: "merged" });
-    return closeOutShepherd(w.ctx, w.pr(2), "merged");
+    return closeOutShepherd(w.ctx, w.pr(2), "merged").then(() => flushHandBacks(w.ctx, w.scheduled));
   };
 
   test("the lead merging gives the followers their reasons back on their own triggers", async () => {
@@ -285,6 +285,7 @@ describe("the pull request that carries the message ends, pauses or moves before
     const w = await handedOver();
     setSystemTime(T0 + MIN);
     await bindShepherd(w.ctx, w.pr(2), CONV, false);
+    await flushHandBacks(w.ctx, w.scheduled);
     expect(w.trig(2).status).toBe("completed");
     expect(w.armed()).toEqual([]);
     await settleWakes(w.ctx, w.scheduled);
