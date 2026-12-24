@@ -3,6 +3,8 @@
 // keystrokes included, and the cost grew with the number of agents running.
 // Rows show their state with a solid dot; only a single indicator (the open
 // conversation's status, a section header) may move.
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { CardStatusSignals } from "../inbox/SessionCardParts";
@@ -101,6 +103,8 @@ test("a Modern card holds still in every state, mid-send, mid-restart and nested
     ["done", modernCard(settled(), { sectionStatus: "done" })],
     ["dormant", modernCard(settled(), { sectionStatus: "dormant" })],
     ["shipping", modernCard(settled(), { variant: "shipping", sectionStatus: "dormant" })],
+    // A deploying chip on the right of line 1 holds still too (no pulsing dot per list row).
+    ["shipping", modernCard(settled(), { variant: "shipping", sectionStatus: "dormant", ship: { words: "Deploying · web", tone: "working", deploy: "dp-1" } })],
     ["idle", modernCard(settled({ message_count: 0, started_at: Date.now() - 600_000, updated_at: Date.now() - 600_000 }))],
     ["stashed", modernCard(settled(), { variant: "stashed", ...aside })],
     ["killed", modernCard(settled(), { variant: "dismissed", ...aside })],
@@ -156,4 +160,8 @@ test("every status mark, the Modern section header, board tiles and the other Mo
   expect(sessionsRow).toContain('data-mc-status="working"');
   expect(sessionsRow).not.toMatch(STILL);
   expect(renderToStaticMarkup(<ModernWindowRow session={working} now={Date.now()} onOpen={noop} />)).not.toMatch(STILL);
+  // SessionShipChip sits on every list row that has a deploy state; its CSS must never run an infinite animation.
+  const shipCss = readFileSync(resolve(import.meta.dir, "../ship/ship.css"), "utf-8");
+  const sscRules = shipCss.split("\n").filter((l) => l.trimStart().startsWith(".ssc")).join("\n");
+  expect(sscRules).not.toMatch(/\banimation\s*:/);
 });

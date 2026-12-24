@@ -764,9 +764,13 @@ describe("runEndMessage", () => {
     expect(runEndMessage(g, { taskId: "ct-1", endLabel: "Merged", failed: false, lastOutput: "4a6e413" }))
       .toBe("The Checked run on ct-1 is over: Merged. 4a6e413 Nothing more is waiting on this session for it.");
   });
-  test("an end whose words leave a command for someone does not say nothing more is waiting", () => {
+  test("an end whose words leave a command for someone does not say nothing more is waiting, and Live still asks for production validation", () => {
     const said = "Live: e180ae0 on cli dp-1. The line profile and deploy targets it changed were not republished: a worktree of e180ae0 could not be made (x). `cast line profile --publish` in a checkout at e180ae0 publishes them.";
-    expect(runEndMessage(g, { taskId: "ct-1", endLabel: "Live", failed: false, lastOutput: said })).toBe(`The Checked run on ct-1 is over: ${said}`);
+    expect(runEndMessage(g, { taskId: "ct-1", endLabel: "Live", failed: false, lastOutput: said }))
+      .toBe(`The Checked run on ct-1 is over: ${said} Monitor and validate the change in production (check the live surface, logs, events, or arm a trigger if validation needs a soak window), then pin done once validated.`);
+    const mergedCmd = "Merged: e180ae0. Run `cast line profile --publish` in a checkout at e180ae0.";
+    expect(runEndMessage(g, { taskId: "ct-1", endLabel: "Merged", failed: false, lastOutput: mergedCmd }))
+      .toBe(`The Checked run on ct-1 is over: ${mergedCmd}`);
   });
 });
 
