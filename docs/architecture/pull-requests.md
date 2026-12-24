@@ -161,7 +161,7 @@ Two rules keep the inbound side honest:
   or a lost scheduled call cannot pass for a live chain, and an old chain's end
   cannot clear a newer chain's reasons. The handover clears the mark, giving up
   clears it with the reasons (its own chain only), and turning the shepherd off,
-  closing out and rebinding clear it where they clear the reasons. A retry
+  closing out, binding to another session and turning it on after off clear it where they clear the reasons (turning on what is already on keeps both). A retry
   scheduled before the mark existed carries no `chain` and counts as a new
   wake. A retry writes only when the list changed.
 - What the wake prompt lists (`lib/prOutstanding.ts`): line threads whose last

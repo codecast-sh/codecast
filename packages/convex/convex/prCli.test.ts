@@ -410,6 +410,24 @@ describe("the shepherd binding", () => {
     expect(pr.shepherd_pending_reasons).toEqual([]);
   });
 
+  test("moving one pull request to another session leaves the card it left drawn from what that session still shepherds", async () => {
+    const testCtx = await ctx();
+    const tables = testCtx.db._tables;
+    tables.conversations.push({ _id: "conv_two", user_id: MEMBER, short_id: "jx7two", title: "Second session", team_id: TEAM });
+    tables.pull_requests.push({ ...tables.pull_requests[0], _id: "pr_43", number: 43, github_pr_id: 902, title: "Second change", created_at: 2, updated_at: 90 });
+    await call(shepherd, testCtx, { api_token: TOKEN, number: 42, bind_session: "jx7mine", action: "on" });
+    await call(shepherd, testCtx, { api_token: TOKEN, number: 43, bind_session: "jx7mine", action: "on" });
+    expect(tables.conversations.find((c: any) => c._id === "conv_mine").pr_status.others).toHaveLength(1);
+    await call(shepherd, testCtx, { api_token: TOKEN, number: 42, bind_session: "jx7two", action: "on" });
+    // The session that kept #43 still shows it; the one that took #42 shows #42.
+    expect(tables.conversations.find((c: any) => c._id === "conv_mine").pr_status).toMatchObject({ number: 43 });
+    expect(tables.conversations.find((c: any) => c._id === "conv_mine").pr_status.others).toBeUndefined();
+    expect(tables.conversations.find((c: any) => c._id === "conv_two").pr_status).toMatchObject({ number: 42 });
+    // A session left with nothing shepherded shows no card.
+    await call(shepherd, testCtx, { api_token: TOKEN, number: 43, bind_session: "jx7two", action: "on" });
+    expect(tables.conversations.find((c: any) => c._id === "conv_mine").pr_status).toBeUndefined();
+  });
+
   test("status reads without writing", async () => {
     const testCtx = await ctx();
     const result = await call(shepherd, testCtx, { api_token: TOKEN, number: 42, action: "status" });
