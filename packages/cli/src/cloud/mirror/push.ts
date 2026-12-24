@@ -406,7 +406,7 @@ export async function readRemoteMirrorStamp(host: RemoteHost, timeoutMs = MIRROR
     if (parsed === null) return null;
     if (parsed && typeof parsed === "object" && typeof parsed.hash === "string") {
       // The line that is a version and nothing else: a login banner names versions too.
-      const version = out.split("\n").map((l) => l.trim()).findLast((l) => /^\d+\.\d+\.\d+$/.test(l));
+      const version = out.split("\n").map((l) => l.trim()).reverse().find((l) => /^\d+\.\d+\.\d+$/.test(l));
       return version ? { ...parsed, cast_version: version } : parsed;
     }
     if (strict) throw new Error("receiver returned an invalid mirror stamp");
