@@ -17,7 +17,7 @@ import { wakeForNoise } from "./prWakeWords";
 type Watched = Doc<"watched_pull_requests">;
 type Note = NonNullable<Watched["notes"]>[number];
 type Read = Infer<typeof watchedReadValidator>;
-export type WatchedReport = { id: Id<"watched_pull_requests">; read_at: number; read?: Read; notes?: Note[]; truncated?: boolean; problem?: Watched["problem"] };
+export type WatchedReport = { id: Id<"watched_pull_requests">; read_at: number; read?: Read; notes?: Note[]; problem?: Watched["problem"] };
 type Ctx = { db: any; scheduler?: any };
 
 // Everything a machine sends is untrusted text: each field and each list has a size, kept here and not on the machine.
@@ -32,6 +32,8 @@ export const LIMITS = {
   /** Things already counted, remembered so a second look or machine is not a second wake. */
   seen: 300,
   checks: 40,
+  /** GitHub accounts remembered as the person's own. */
+  readers: 5,
   body: NOTE_BODY_MAX,
   text: 300,
   short: 100,
@@ -71,6 +73,7 @@ export const clampNote = (n: Note): Note => ({
   ...(n.file_path ? { file_path: n.file_path.slice(0, LIMITS.text) } : {}),
   ...(n.line_number != null ? { line_number: n.line_number } : {}),
   ...(n.in_reply_to_id != null ? { in_reply_to_id: n.in_reply_to_id } : {}),
+  ...(n.review_id != null ? { review_id: n.review_id } : {}),
   ...(n.review_state ? { review_state: n.review_state.slice(0, 32) } : {}),
 });
 
@@ -83,11 +86,21 @@ const seenAt = (key: string) => Number(key.slice(key.indexOf("@") + 1));
 export const sinceOf = (row: Pick<Watched, "notes" | "created_at">): number =>
   (row.notes ?? []).reduce((at, n) => Math.max(at, n.edited_at ?? n.created_at), row.created_at);
 
+/** The accounts the person's machines read with, this look's last. Two machines may be signed in to different ones, and each posts for the session. */
+export function readersWith(known: Watched["readers"], login: string | undefined, id: string | undefined): NonNullable<Watched["readers"]> {
+  const list = known ?? [];
+  if (!login || list.some((r) => r.login === login && r.id === id)) return list;
+  return [...list.filter((r) => (id ? r.id !== id : r.login !== login)), { login, ...(id ? { id } : {}) }].slice(-LIMITS.readers);
+}
+
 /** The scalar fields of a read, as a row holds them. */
-export function rowFields(read: NonNullable<ReturnType<typeof clampRead>>) {
-  const { author_login, author_id, reader_login, reader_id, checks, ...rest } = read;
-  // A look whose gh did not say who it is leaves the account known from an earlier one.
-  return { ...rest, ...(reader_login ? { reader_login, reader_id } : {}), author_github_username: author_login, ...(author_id ? { author_github_id: author_id } : {}), ...(checks ? { checks, checks_state: foldChecksState(checks as any) } : {}) };
+export function rowFields(read: NonNullable<ReturnType<typeof clampRead>>, known?: Pick<Watched, "readers"> | null) {
+  const { author_login, author_id, reader_login, reader_id, checks, mergeable, mergeable_state, ...rest } = read;
+  // GitHub answers "unknown" for a while after every push to the base branch. That is no answer, so what it last said
+  // stays (prShepherd.applyMergeState): written down, it would end a conflict and start it again, a wake each time.
+  const merge = { ...(typeof mergeable === "boolean" ? { mergeable } : {}), ...(mergeable_state && mergeable_state !== "unknown" ? { mergeable_state } : {}) };
+  const readers = readersWith(known?.readers, reader_login, reader_id);
+  return { ...rest, ...merge, ...(readers.length ? { readers } : {}), author_github_username: author_login, ...(author_id ? { author_github_id: author_id } : {}), ...(checks ? { checks, checks_state: foldChecksState(checks as any) } : {}) };
 }
 
 const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
@@ -154,7 +167,7 @@ export async function applyReport(ctx: Ctx, row: Watched, report: WatchedReport,
   }
   fresh.sort((a, b) => (a.note.edited_at ?? a.note.created_at) - (b.note.edited_at ?? b.note.created_at));
 
-  const fields = rowFields(read);
+  const fields = rowFields(read, row);
   const checks = (fields.checks ?? row.checks ?? []) as NonNullable<Watched["checks"]>;
   const merged = { ...row, ...fields } as any;
   const shepherdState = foldShepherdState(merged);
@@ -183,6 +196,8 @@ export async function applyReport(ctx: Ctx, row: Watched, report: WatchedReport,
   if (updated.checks_state === "success" && row.checks_state !== "success") await wakeShepherd(ctx, row._id, "checks_green");
   if (shepherdState === "conflicts" && row.shepherd_state !== "conflicts") await wakeShepherd(ctx, row._id, "conflict", read.base_ref ? `against ${read.base_ref}` : undefined);
 
+  // The trigger behind it was cancelled, so the first wake took the row away (lib/prWakeBatch).
+  if (!(await ctx.db.get(row._id))) return "gone";
   if (updated.state !== "open") await endWatch(ctx, updated, updated.state);
   else if (updated.shepherd_conversation_id) await refreshConversationPrStatus(ctx, updated.shepherd_conversation_id);
   return "applied";

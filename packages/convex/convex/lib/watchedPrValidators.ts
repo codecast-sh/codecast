@@ -25,6 +25,8 @@ export const watchedNoteValidator = v.object({
   line_number: v.optional(v.number()),
   // The first comment of the line thread this one answers.
   in_reply_to_id: v.optional(v.number()),
+  // The review a line comment came with.
+  review_id: v.optional(v.number()),
   // A review's verdict: approved, changes_requested, commented or dismissed.
   review_state: v.optional(v.string()),
   // When a briefing first listed this page comment (the same stamp review_comments.shepherd_listed_at is).
@@ -32,10 +34,10 @@ export const watchedNoteValidator = v.object({
 });
 
 /**
- * The GitHub account the machine's gh is signed in with. The session posts through that gh, so these words are its own
- * whether or not the person linked GitHub to their codecast account.
+ * The GitHub accounts the person's machines are signed in with (gh). The session posts through one of them, so their
+ * words are its own whether or not the person linked GitHub to their codecast account.
  */
-export const watchedReaderFields = { reader_login: v.optional(v.string()), reader_id: v.optional(v.string()) };
+export const watchedReadersValidator = v.array(v.object({ login: v.string(), id: v.optional(v.string()) }));
 
 /** What the machine read of the pull request itself on one look. */
 export const watchedReadValidator = v.object({
@@ -50,7 +52,9 @@ export const watchedReadValidator = v.object({
   review_decision: v.optional(v.string()),
   author_login: v.string(),
   author_id: v.optional(v.string()),
-  ...watchedReaderFields,
+  // The account this machine's gh is signed in with.
+  reader_login: v.optional(v.string()),
+  reader_id: v.optional(v.string()),
   // GitHub's own times for the pull request.
   created_at: v.number(),
   updated_at: v.number(),
@@ -64,8 +68,6 @@ export const watchedReportValidator = v.object({
   read_at: v.number(),
   read: v.optional(watchedReadValidator),
   notes: v.optional(v.array(watchedNoteValidator)),
-  // The machine stopped paging back before it reached what the server already holds.
-  truncated: v.optional(v.boolean()),
   problem: v.optional(v.union(v.literal("signed_out"), v.literal("no_access"), v.literal("not_found"), v.literal("rate_limited"))),
 });
 

@@ -8,7 +8,7 @@
 //
 // Paging: a pull request's newest 50 comments and newest 20 reviews (30 line comments each) come in the first
 // request. When more than that arrived since `since`, up to 3 more pages per pull request are read backwards, and when
-// that is still not enough the report says `truncated`, so the server knows older words may be missing.
+// that is still not enough the look says `truncated` and the daemon logs that older words were not read.
 
 import { NOTE_BODY_MAX } from "@codecast/shared/contracts";
 import { agentSpawnPath } from "./agentSpawnPath.js";
@@ -32,6 +32,8 @@ export type ReportNote = {
   file_path?: string;
   line_number?: number;
   in_reply_to_id?: number;
+  /** The review a line comment came with. */
+  review_id?: number;
   review_state?: string;
 };
 
@@ -202,7 +204,7 @@ function review(n: any): ReportNote[] {
     kind: "review", github_id: n.databaseId, created_at: at, ...(edited !== undefined ? { edited_at: edited } : {}),
     ...author(n), author_association: n.authorAssociation, body: words(n), html_url: n.url, review_state: state,
   };
-  const lines = (n.comments?.nodes ?? []).map((c: any) => comment(c, "line")).filter(Boolean) as ReportNote[];
+  const lines = (n.comments?.nodes ?? []).map((c: any) => comment(c, "line")).filter(Boolean).map((l: ReportNote) => ({ ...l, review_id: n.databaseId })) as ReportNote[];
   return [own, ...lines];
 }
 

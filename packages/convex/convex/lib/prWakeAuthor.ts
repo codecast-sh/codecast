@@ -61,6 +61,9 @@ export function isOwnerAuthor(author: WakeAuthor, owner: { login?: string; githu
   return author.id != null && !!owner.githubId && String(author.id) === owner.githubId;
 }
 
+/** Did an account the owner's own machines read and post with write this? Known for a watched pull request (lib/watchedPrValidators). */
+export const isReaderAuthor = (author: WakeAuthor, readers: WakeRow["readers"]): boolean => (readers ?? []).some((r) => isOwnerAuthor(author, { login: r.login, githubId: r.id }));
+
 /**
  * May this comment or review wake the pull request's shepherd?
  *
@@ -87,10 +90,8 @@ export async function mayWakeShepherd(
   const conversation: any = pr.shepherd_conversation_id ? await ctx.db.get(pr.shepherd_conversation_id) : null;
   const owner: any = conversation?.user_id ? await ctx.db.get(conversation.user_id) : null;
   const identity = owner ? { login: owner.github_username, githubId: owner.github_id } : null;
-  // The account the owner's own machine reads and posts with, known for a watched pull request (lib/watchedPrValidators).
-  const reader = pr.reader_login || pr.reader_id ? { login: pr.reader_login, githubId: pr.reader_id } : null;
-  if (isOwnerAuthor(author, identity) || isOwnerAuthor(author, reader)) return false;
-  if (!identity?.login && !identity?.githubId && !reader && at != null && (await duringRun(ctx, pr, at))) return false;
+  if (isOwnerAuthor(author, identity) || isReaderAuthor(author, pr.readers)) return false;
+  if (!identity?.login && !identity?.githubId && !pr.readers?.length && at != null && (await duringRun(ctx, pr, at))) return false;
   // A pull request read by its owner's own machine has no team: there only GitHub's own word, the association, makes a role.
   return hasRole(association) || (pr.team_id != null && (await isTeamMember(ctx, pr as WakeRow & { team_id: NonNullable<WakeRow["team_id"]> }, author!)));
 }

@@ -2,8 +2,8 @@
 // stopped. The server and every client read the same two numbers and the same words, so the chip and the row agree.
 // docs/architecture/pull-requests.md S7.
 
-/** A quiet look rewrites the row at most this often: 1440 looks a day are not 1440 writes. */
-export const LOOK_REFRESH_MS = 5 * 60 * 1000;
+/** A quiet look rewrites the row, and the session's card, at most this often: 1440 looks a day are 144 writes. */
+export const LOOK_REFRESH_MS = 10 * 60 * 1000;
 /** A machine that has not looked for this long is off, asleep or no longer polling, and the chip says so. */
 export const LOOK_STALE_MS = 3 * LOOK_REFRESH_MS;
 /** Reports the server takes in one call. The machine sends no more, or the rest would be dropped unheard. */

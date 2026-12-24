@@ -80,7 +80,7 @@ export async function watchCommand(ctx: Ctx, args: WatchCommand) {
   }
   const now = Date.now();
   const notes = (args.notes ?? []).slice(-LIMITS.notesPerReport).map(clampNote).sort((a, b) => a.created_at - b.created_at);
-  const fields = rowFields(read);
+  const fields = rowFields(read, row);
   const base = {
     ...fields,
     shepherd_state: foldShepherdState({ ...(row ?? {}), ...fields } as any),

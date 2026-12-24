@@ -34,6 +34,6 @@ test("each reason polling stopped is said in the chip", () => {
 });
 
 test("a machine that has not looked for fifteen minutes is said to be off, and one that looked a moment ago is not", () => {
-  expect(html({ ...base, watch: { looked_at: now - 16 * 60_000 } })).toContain("Not checked lately");
-  expect(html({ ...base, watch: { looked_at: now - 14 * 60_000 } })).not.toContain("Not checked lately");
+  expect(html({ ...base, watch: { looked_at: now - 31 * 60_000 } })).toContain("Not checked lately");
+  expect(html({ ...base, watch: { looked_at: now - 29 * 60_000 } })).not.toContain("Not checked lately");
 });

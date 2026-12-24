@@ -107,7 +107,52 @@ describe("who may wake it", () => {
     expect(prompt).not.toContain("why this?");
     // A look whose gh did not name itself does not forget the account.
     await w.look("ada", { read_at: 6_002, read: read({ title: "Renamed" }) });
-    expect(await w.row("ada")).toMatchObject({ title: "Renamed", reader_login: "ada-gh", reader_id: "900" });
+    expect(await w.row("ada")).toMatchObject({ title: "Renamed", readers: [{ login: "ada-gh", id: "900" }] });
+  });
+
+  test("two machines signed in to different gh accounts: the words of either are the session's, whichever looked last", async () => {
+    const w = await world();
+    await w.t.run((ctx: any) => ctx.db.patch(w.ids.ada.user_id, { github_username: undefined, github_id: undefined }));
+    await w.on("ada", { read: read({ reader_login: "ada-work", reader_id: "901" }) });
+    await w.look("ada", { read: read({ reader_login: "ada-home", reader_id: "902" }) });
+    await w.look("ada", { read_at: 6_001, read: read({ reader_login: "ada-home", reader_id: "902" }), notes: [note(2, { author_login: "ada-work", author_id: "901" }), note(3, { author_login: "ada-home", author_id: "902" })] });
+    await w.settle("ada");
+    expect((await w.row("ada")).shepherd_wake_count ?? 0).toBe(0);
+    // A renamed account takes its old place, and the list has an end.
+    await w.look("ada", { read_at: 6_002, read: read({ reader_login: "ada-new", reader_id: "901" }) });
+    expect((await w.row("ada")).readers).toEqual([{ login: "ada-home", id: "902" }, { login: "ada-new", id: "901" }]);
+    for (let i = 0; i < 6; i++) await w.look("ada", { read_at: 6_010 + i, read: read({ reader_login: `other-${i}`, reader_id: String(i) }) });
+    expect((await w.row("ada")).readers).toHaveLength(5);
+  });
+
+  test("one conflict is one wake, though GitHub says unknown after every push to the base branch", async () => {
+    const w = await world();
+    await w.on("ada");
+    const conflicts = () => w.row("ada").then((r: any) => r.shepherd_state);
+    await w.look("ada", { read: read({ mergeable: false, mergeable_state: "dirty" }) });
+    await w.settle("ada");
+    expect((await w.row("ada")).shepherd_wake_count).toBe(1);
+    expect(await conflicts()).toBe("conflicts");
+    await w.look("ada", { read_at: 6_001, read: read({ mergeable: null, mergeable_state: "unknown" }) });
+    expect(await conflicts()).toBe("conflicts");
+    await w.look("ada", { read_at: 6_002, read: read({ mergeable: false, mergeable_state: "dirty" }) });
+    expect((await w.row("ada")).shepherd_pending_reasons ?? []).toEqual([]);
+    // A real answer ends it, and the next conflict is news again.
+    await w.look("ada", { read_at: 6_003, read: read({ mergeable: true, mergeable_state: "clean" }) });
+    expect(await conflicts()).not.toBe("conflicts");
+    await w.look("ada", { read_at: 6_004, read: read({ mergeable: false, mergeable_state: "dirty" }) });
+    expect((await w.row("ada")).shepherd_pending_reasons).toEqual(["conflict"]);
+  });
+
+  test("once the person cancelled the trigger, the next event takes the row and its card away", async () => {
+    const w = await world();
+    await w.on("ada");
+    await w.t.run(async (ctx: any) => ctx.db.patch((await ctx.db.query("watched_pull_requests").first()).shepherd_task_id, { status: "cancelled" }));
+    // Two things at once: the first one ends it, the second finds nothing to do.
+    const out = await w.look("ada", { notes: [note(2), note(3)] });
+    expect(out.results[0].result).toBe("gone");
+    expect(await w.rows()).toHaveLength(0);
+    expect(await w.t.run((ctx: any) => ctx.db.get(w.ids.ada.conversation).then((c: any) => c.pr_status ?? null))).toBeNull();
   });
 
   test("a bot's comment wakes only a shepherd that hears everything", async () => {
@@ -210,7 +255,7 @@ describe("two machines, restarts and old looks", () => {
     const out = await w.look("ada");
     expect(out.results[0].result).toBe("unchanged");
     expect((await w.row("ada")).looked_at).toBe(first.looked_at);
-    await w.t.run((ctx: any) => ctx.db.patch(first._id, { looked_at: Date.now() - 6 * 60_000 }));
+    await w.t.run((ctx: any) => ctx.db.patch(first._id, { looked_at: Date.now() - 11 * 60_000 }));
     expect((await w.look("ada", { read_at: 7_000 })).results[0].result).toBe("applied");
     expect(Date.now() - (await w.row("ada")).looked_at).toBeLessThan(5_000);
   });
@@ -381,6 +426,8 @@ describe("the App takes over", () => {
     expect(row.shepherd_wake_chain_until).toBeGreaterThan(Date.now());
     const comments = await w.t.run((ctx: any) => ctx.db.query("review_comments").collect());
     expect(comments.map((c: any) => c.github_comment_id).sort()).toEqual([1, 2]);
+    // A page comment is stored as its webhook stores it: not among the session's own comments, and open to an edit.
+    for (const c of comments) { expect(c.conversation_id).toBeUndefined(); expect(c.author_kind).toBeUndefined(); }
     const card = await w.t.run((ctx: any) => ctx.db.get(w.ids.ada.conversation).then((c: any) => c.pr_status));
     expect(card.pr_id).toBe(pr);
     expect(card.watch).toBeUndefined();

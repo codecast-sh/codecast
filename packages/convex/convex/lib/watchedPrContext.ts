@@ -3,7 +3,7 @@
 
 import type { Doc } from "../_generated/dataModel";
 import { outstandingThreads } from "./prOutstanding";
-import { isOwnerAuthor } from "./prWakeAuthor";
+import { isReaderAuthor } from "./prWakeAuthor";
 
 type Watched = Doc<"watched_pull_requests">;
 type Note = NonNullable<Watched["notes"]>[number];
@@ -15,7 +15,6 @@ export async function watchedWakeContext(ctx: { db: any }, row: Watched) {
   const notes = row.notes ?? [];
   const owner: any = row.shepherd_conversation_id ? await ctx.db.get(row.shepherd_conversation_id) : null;
   const ownerUser: any = owner?.user_id ? await ctx.db.get(owner.user_id) : null;
-  const reader = { login: row.reader_login, githubId: row.reader_id };
   const comments = notes.filter((n) => n.kind !== "review").map((n) => ({
     _id: noteRef(n),
     github_comment_id: n.github_id,
@@ -29,8 +28,8 @@ export async function watchedWakeContext(ctx: { db: any }, row: Watched) {
     created_at: n.created_at,
     shepherd_listed_at: n.listed_at,
     codecast_origin: false,
-    // What the machine's own gh account wrote is the session's, so it answers a thread as the owner's words do.
-    ...(owner?.user_id && isOwnerAuthor({ login: n.author_login, id: n.author_id }, reader) ? { author_user_id: String(owner.user_id) } : {}),
+    // What an account of the person's own machines wrote is the session's, so it answers a thread as the owner's words do.
+    ...(owner?.user_id && isReaderAuthor({ login: n.author_login, id: n.author_id }, row.readers) ? { author_user_id: String(owner.user_id) } : {}),
   }));
   const reviews = notes.filter((n) => n.kind === "review").sort((a, b) => a.created_at - b.created_at);
   return {

@@ -65,7 +65,13 @@ export async function wakeSession(
   if (!taskId) {
     // Finished without the pull request hearing of it: stop showing it as watched.
     const spent = pr.shepherd_task_id ? await ctx.db.get(pr.shepherd_task_id) : null;
-    if (spent && ["completed", "failed", "cancelled"].includes(spent.status)) await ctx.db.patch(prId, { shepherd_enabled: false });
+    if (spent && ["completed", "failed", "cancelled"].includes(spent.status)) {
+      // A watched row is there only while it is shepherded: nobody reads it any more, so it goes.
+      if (isWatched(pr as any)) {
+        await ctx.db.delete(prId);
+        if (pr.shepherd_conversation_id) await deps.refresh(ctx, pr.shepherd_conversation_id);
+      } else await ctx.db.patch(prId, { shepherd_enabled: false });
+    }
     return { woken: false, reason: "no_task" };
   }
 

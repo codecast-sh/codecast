@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { OTHERS_MAX, cardStatus, sameCardStatus } from "./prCardStatus";
+import { OTHERS_MAX, cardStatus, sameCardStatus, withoutWatched } from "./prCardStatus";
+import { conversationForAccess } from "../conversations";
 
 const pr = (n: number, over: Record<string, any> = {}): any => ({
   _id: `pr_${n}`, repository: "codecast-sh/codecast", number: n, title: `Change ${n}`, state: "open", created_at: n, updated_at: n * 10, shepherd_state: "review_pending", ...over,
@@ -66,5 +67,22 @@ describe("sameCardStatus", () => {
     expect(sameCardStatus(base(), cardStatus([pr(1), pr(2, { title: "Renamed" }), pr(3)], 6)!)).toBe(false);
     expect(sameCardStatus(base(), cardStatus([pr(1), pr(2, { state: "merged" }), pr(3)], 6)!)).toBe(false);
     expect(sameCardStatus(base(), cardStatus(prs.slice(1), 6)!)).toBe(false);
+  });
+});
+
+describe("the card for a viewer who does not read the session's content", () => {
+  const app = (n: number) => ({ pr_id: `p${n}` as any, repository: "acme/web", number: n, title: `App ${n}`, state: "open" });
+  const watched = (n: number) => ({ ...app(n), pr_id: `w${n}` as any, repository: "ada/private", watch: { looked_at: 1 } });
+
+  test("leaves out what the owner's own machine watches, and the next one leads", () => {
+    expect(withoutWatched({ ...watched(1), at: 5, others: [watched(2), app(3), app(4)] })).toEqual({ ...app(3), at: 5, others: [app(4)] });
+    expect(withoutWatched({ ...app(3), at: 5, others: [watched(2)] })).toEqual({ ...app(3), at: 5 });
+    expect(withoutWatched({ ...watched(1), at: 5, others: [watched(2)] })).toBeUndefined();
+  });
+
+  test("a share link and a summary get that card, the people who read the session get the whole one", () => {
+    const conversation = { _id: "c", title: "t", pr_status: { ...watched(1), at: 5, others: [app(3)] } };
+    for (const access of ["shared", "summary"] as const) expect(JSON.stringify(conversationForAccess(conversation, access))).not.toContain("ada/private");
+    for (const access of ["owner", "team"] as const) expect(conversationForAccess(conversation, access).pr_status).toEqual(conversation.pr_status);
   });
 });

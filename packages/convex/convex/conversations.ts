@@ -25,6 +25,7 @@ import { cloudPlacementFor,
 } from "@codecast/shared/contracts";
 import { enqueueCloudSpawn } from "./cloudPlacement";
 import { SHARE_HIDDEN_CONVERSATION_FIELDS } from "./lib/shareHiddenFields";
+import { withoutWatched } from "./lib/prCardStatus";
 import { codexProfileCarry, codexProfileForkTarget } from "./codexProfileLaunch";
 import { refuseOpencodeProfileFork, stampOpencodeStoreProfile } from "./opencodeProfileLaunch";
 import { claudeProfileCarry, claudeProfileForkTarget, claudeProfileModelPatch, orList, profileReconfigure, requireClaudeProfileRestart } from "./sessionLaunch";
@@ -1155,6 +1156,7 @@ export function conversationForAccess<T extends Record<string, any>>(
   }
   const publicConversation: Record<string, any> = { ...conversation };
   for (const key of SHARE_HIDDEN_CONVERSATION_FIELDS) delete publicConversation[key];
+  if (publicConversation.pr_status) publicConversation.pr_status = withoutWatched(publicConversation.pr_status);
   return withNormalizedRemotes(publicConversation) as T;
 }
 

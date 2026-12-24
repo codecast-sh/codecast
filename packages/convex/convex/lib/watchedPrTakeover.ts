@@ -33,7 +33,9 @@ async function adopt(ctx: Ctx, pr: Doc<"pull_requests">, w: Doc<"watched_pull_re
     await ctx.db.insert("review_comments", {
       pull_request_id: pr._id, repository: pr.repository, content: n.body, resolved: false, created_at: n.created_at, updated_at: n.edited_at ?? n.created_at,
       github_comment_id: n.github_id, html_url: n.html_url, file_path: n.file_path, line_number: n.line_number, github_in_reply_to_id: n.in_reply_to_id,
-      author_github_username: n.author_login, author_association: n.author_association, author_kind: "github", conversation_id: w.shepherd_conversation_id,
+      author_github_username: n.author_login, author_association: n.author_association,
+      // As the webhooks store them: a line comment belongs to the session and its review, a page comment names neither (lib/prPageComments).
+      ...(n.kind === "line" ? { author_kind: "github" as const, conversation_id: w.shepherd_conversation_id, github_review_id: n.review_id } : {}),
       codecast_origin: false, ...(n.listed_at != null ? { shepherd_listed_at: n.listed_at } : {}),
     });
   }

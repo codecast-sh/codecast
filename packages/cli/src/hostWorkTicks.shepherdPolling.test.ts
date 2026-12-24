@@ -47,9 +47,14 @@ describe("the watched pull request tick", () => {
   });
 
   test("turned off again, it stops", async () => {
-    fs.writeFileSync(path.join(dir, "config.json"), JSON.stringify({ shepherd_polling: false }));
+    fs.writeFileSync(path.join(dir, "config.json"), JSON.stringify({ shepherd_polling: true }));
     await fire();
-    expect(watchRequests()).toHaveLength(0);
+    expect(watchRequests()).toHaveLength(1);
+    fs.writeFileSync(path.join(dir, "config.json"), JSON.stringify({ shepherd_polling: false }));
+    // The poller would ask at once if it were called: it holds no list.
+    resetPoll();
+    await fire();
+    expect(watchRequests()).toHaveLength(1);
   });
 
   test("the setting is read before the poller is imported", () => {

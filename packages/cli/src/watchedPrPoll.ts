@@ -4,10 +4,10 @@
 //
 // One cycle: ask codecast what to look at (a list that comes back with every report, and is asked for alone only
 // every few minutes), read it from GitHub ten pull requests to a gh request (watchedPr.ts), and report what changed. A quiet
-// pull request is reported once every 4 minutes so the chip can tell "nothing new" from "the machine is off".
+// pull request is reported once every 9 minutes so the chip can tell "nothing new" from "the machine is off".
 // Failures back off, a rate-limit answer is waited out, and an empty list is asked about only every 5 minutes.
 
-import { REPORTS_PER_CALL } from "@codecast/shared/contracts";
+import { LOOK_REFRESH_MS, REPORTS_PER_CALL } from "@codecast/shared/contracts";
 import { lookAt, runGh, type Look, type LookDeps, type WatchProblem, type WatchTarget } from "./watchedPr.js";
 
 export type PollOptions = { siteUrl: string | null; token: string | null; deviceId?: string; log: (line: string) => void };
@@ -16,8 +16,8 @@ export type PollDeps = LookDeps & { post: (url: string, body: Record<string, unk
 type Listed = { id: string; repository: string; number: number; since: number; looked_at: number };
 type Sent = { fingerprint: string; at: number };
 
-/** A quiet look is reported at least this often (the server rewrites a row at most every 5 minutes). */
-export const HEARTBEAT_MS = 4 * 60_000;
+/** A quiet look is reported at least this often: just under the time after which the server writes it down. */
+export const HEARTBEAT_MS = LOOK_REFRESH_MS - 60_000;
 /** How long a list stays good when nothing was reported. */
 export const LIST_MS = 5 * 60_000;
 export const EMPTY_MS = 5 * 60_000;
@@ -40,12 +40,12 @@ const defaultDeps: PollDeps = {
 
 const fingerprint = (look: Look): string =>
   look.ok
-    ? JSON.stringify([look.read, look.notes.map((n) => [n.kind, n.github_id, n.edited_at ?? 0, n.body.length]), look.truncated])
+    ? JSON.stringify([look.read, look.notes.map((n) => [n.kind, n.github_id, n.edited_at ?? 0, n.body.length])])
     : `problem:${look.problem}`;
 
 const reportOf = (target: Listed, look: Look, now: number) =>
   look.ok
-    ? { id: target.id, read_at: now, read: look.read, notes: look.notes, ...(look.truncated ? { truncated: true } : {}) }
+    ? { id: target.id, read_at: now, read: look.read, notes: look.notes }
     : { id: target.id, read_at: now, problem: look.problem };
 
 function fail(now: number, why: string, opts: PollOptions) {
@@ -129,6 +129,7 @@ async function lookAndReport(opts: PollOptions, deps: PollDeps, list: Listed[], 
   const sent = await exchange(opts, deps, due.map(({ target, look }) => reportOf(target, look, now)), now);
   if (!sent) return null;
   for (const { target, look } of due) {
+    if (look.ok && look.truncated) opts.log(`watched pull requests: ${target.repository}#${target.number} had more new comments than one look reads, the oldest of them were left out`);
     const result = sent.results.find((r) => r.id === target.id)?.result;
     if (result === "gone") state.sent.delete(target.id);
     else state.sent.set(target.id, { fingerprint: fingerprint(look), at: now });
