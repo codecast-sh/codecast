@@ -68,7 +68,7 @@ import { endWasHeard, landMerged, pullRequestEnded } from "./lib/pullRequestEnde
 import { postApprovalFromAction, repostOnJudgesPush, scheduleApprovalPost } from "./lib/changeApprovalRows";
 import { anchorFromDiffHunk } from "@codecast/shared/comments";
 import { mayWakeShepherd } from "./lib/prWakeAuthor";
-import { findPageEcho } from "./lib/prPageComments";
+import { storePageComment } from "./lib/prPageComments";
 import { autoMergeFrom, mapReviewState, prMetadataFrom } from "./githubPrPayload";
 
 export { autoMergeFrom, mapReviewState, prMetadataFrom };
@@ -2233,35 +2233,7 @@ async function handleIssueCommentCreated(ctx: any, payload: any): Promise<boolea
     return false;
   }
 
-  // A comment written in codecast and mirrored here: adopt the row the mirror
-  // has not stamped yet, as a line comment's echo is. recordMirror landing
-  // later writes the same id and link again, which changes nothing.
-  const echo = await findPageEcho(ctx, pr, comment);
-  if (echo) {
-    await ctx.db.patch(echo._id, {
-      github_comment_id: comment.id,
-      html_url: comment.html_url,
-      author_avatar_url: comment.user?.avatar_url,
-    });
-    return false;
-  }
-
-  await ctx.db.insert("review_comments", {
-    pull_request_id: pr._id,
-    github_comment_id: comment.id,
-    content: comment.body,
-    resolved: false,
-    created_at: new Date(comment.created_at).getTime(),
-    updated_at: new Date(comment.updated_at).getTime(),
-    // The link and the face, as a line comment keeps them. Not author_kind:
-    // "github" rows cannot be edited or deleted through codeComments.update and
-    // remove, a change for these rows that this ingest has no business making.
-    html_url: comment.html_url,
-    author_github_username: comment.user.login,
-    author_avatar_url: comment.user?.avatar_url,
-    author_association: comment.author_association ?? undefined,
-    codecast_origin: false,
-  });
+  if (!(await storePageComment(ctx, pr, comment))) return false;
 
   // Stored for everyone, woken on only for a person with a role who is not the
   // author or the session itself. A redelivery stops at the existing row above.
