@@ -106,6 +106,17 @@ test.skipIf(!Bun.which("tmux"))("a late answer to an earlier question does not p
   }
 }, 60_000);
 
+test.skipIf(!Bun.which("tmux"))("a plan the transcript still shows open is not answered on another menu's screen", async () => {
+  const { pane, state, target, done } = sessionWithDialog([call("plan", "ExitPlanMode", Date.now() - 5000)]);
+  try {
+    await waitFor(() => pane.capturePane().includes("Esc to cancel"));
+    await expect(injectViaTmux(target, answer({ tool_use_id: "plan" }), "claude")).rejects.toMatchObject({ reason: "another-waits" });
+    expect(state()).toEqual(UNTOUCHED);
+  } finally {
+    done();
+  }
+}, 60_000);
+
 test.skipIf(!Bun.which("tmux"))("an answer in time still picks its option, with its id and without one", async () => {
   for (const withId of [true, false]) {
     const { pane, state, target, done } = sessionWithDialog([call("q2", "AskUserQuestion", Date.now() - 5000)]);

@@ -151,6 +151,16 @@ export function setForcedPastDialog(messageId: string, forced: boolean, sentAt?:
   if (sentAtOf.size > 500) sentAtOf.delete(sentAtOf.keys().next().value!);
 }
 
+/**
+ * When a pending row's message was written. `created_at` is when the server took it, and a phone that was
+ * offline hands its answers over on reconnect, all of them "just now". The apps name a message after the
+ * moment it was written (`optimistic_<ms>_...`, appendOptimisticMessage), so the earlier of the two counts.
+ */
+export function rowSentAt(row: { created_at: number; client_id?: string }): number {
+  const written = /^optimistic_(\d{13})_/.exec(row.client_id ?? "")?.[1];
+  return written ? Math.min(Number(written), row.created_at) : row.created_at;
+}
+
 export function answerSentAt(messageId: string | undefined): number | undefined {
   return messageId ? sentAtOf.get(messageId) : undefined;
 }
