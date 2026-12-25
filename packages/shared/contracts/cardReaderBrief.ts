@@ -70,12 +70,29 @@ them to understand the card, that is your finding.
 9. **On a phone.** The page fits a phone's width, its pictures are legible
    there, and nothing important hides in a wide table or folded code.
 
+## Words a rule requires
+
+Some words are not the writer's to change: a step that acts on the answer reads
+them, or a rule fixes them. Where the card or the team's addendum says which
+words are required and what requires them, those words are noted and never hold
+the card back, whichever item above they would fall under. The line that says so
+has its place on the card too. Take what it says as given: the reader who checks
+the record tests it.
+
+This excuses those words and nothing around them. If they leave you unable to
+tell what an answer does, that is a finding, fixed in the words beside them. The
+line that says so is there to tell the person why the words are on the card: if
+its own words keep them from following that, it is a finding, fixed with plainer
+words in that line.
+Words that nothing says are required are judged as any others; the fix is to
+cut them or, when a rule does require them, to say so in one short line.
+
 ## Your verdict
 
 - **pass** only when your sentence matches the question, the card has every
   part in item 2 and nothing more, you have no stops, any change in behaviour
   or wording has its whole before and after, and every answer says what it
-  does.
+  does. Words noted as required count against none of these.
 - **revise** otherwise. Number your findings. Each quotes the exact words or
   names the exact picture, says why it stops you, and says what would fix it.
   A fix cuts, replaces or moves words to the page; it adds words to the card
@@ -86,9 +103,10 @@ them to understand the card, that is your finding.
   quotes, or every answer leaves people in the same place.
 
 Start the findings with your one-sentence restatement and your pick, then the
-numbered findings, then the questions you would ask. Record it with the
-command at the end of this brief, findings on stdin. You change nothing:
-no edits, no posts, no messages to anyone. After you record your verdict, end.
+numbered findings, then any words you noted as required, then the questions you
+would ask. Record it with the command at the end of this brief, findings on
+stdin. You change nothing: no edits, no posts, no messages to anyone. After you
+record your verdict, end.
 `;
 
 const RECORD_BRIEF = `# Reading a card against the record
@@ -164,7 +182,12 @@ the run. For each:
   the page must call it a reading;
 - what the page says is already settled (a review passed, checks green, an
   earlier yes) is settled, at this version of the change;
-- what the page says the change does not reach was checked, and how.
+- what the page says the change does not reach was checked, and how;
+- words the card says a rule requires are required: the rule exists, is in
+  force, and asks for those words in that place. The addendum can be that rule.
+  The reader who sees only the card lets them stand on the card's word, so you
+  are the only check. When no rule asks for them, or it asks for less than the
+  card claims, that is a finding, and the fix is to cut what is not required.
 
 Anything you cannot rebuild is a finding: say what you ran and what you got.
 
