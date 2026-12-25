@@ -131,9 +131,28 @@ test("a release refused with the tree whole leaves no archive behind, however of
   git(repo, "worktree", "lock", t.path);
   for (let n = 0; n < 3; n++) await expect(pruneTree(t, repo)).rejects.toThrow("locked");
   expect(saved()).toEqual([]);
-  expect(refs(repo)).toEqual([`${ARCHIVE_REF_PREFIX}fix`]);
+  expect(refs(repo)).toEqual([]);
   git(repo, "worktree", "unlock", t.path);
   expectWhole(repo, t, (await pruneTree(t, repo)).archived, "kept");
+});
+
+for (const earlier of [false, true]) test(`a tree that moves on between refused releases can still be pruned${earlier ? ", an earlier version's archive of its branch kept throughout" : ""}`, async () => {
+  const repo = makeRepo("app");
+  const t = makeTree(repo, path.join(home, "wt", "fix"), "fix", "kept");
+  const old = git(repo, "commit-tree", "-m", "old", `${t.base}^{tree}`);
+  if (earlier) git(repo, "update-ref", `${ARCHIVE_REF_PREFIX}fix`, old);
+  const start = git(repo, "for-each-ref", "refs/codecast/");
+  git(repo, "worktree", "lock", t.path);
+  for (let n = 0; n < 3; n++) {
+    git(t.path, "commit", "-q", "--allow-empty", "-m", `more ${n}`);
+    t.head = git(t.path, "rev-parse", "HEAD");
+    await expect(pruneTree(t, repo)).rejects.toThrow("locked");
+    expect(git(repo, "for-each-ref", "refs/codecast/")).toBe(start);
+  }
+  git(repo, "worktree", "unlock", t.path);
+  expectWhole(repo, t, (await pruneTree(t, repo)).archived, "kept");
+  expect(git(repo, "rev-parse", `${ARCHIVE_REF_PREFIX}fix`)).toBe(t.head!);
+  if (earlier) expect(git(repo, "rev-parse", `${ARCHIVE_REF_PREFIX}${archiveName(t)}-before`)).toBe(old);
 });
 
 test("a release that fails with part of the tree gone keeps the archive", async () => {
