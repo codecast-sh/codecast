@@ -43,8 +43,15 @@ export type InstalledApp = {
   platform: "darwin" | "win32" | string;
   /** Whether a window or tray item of the app is open now; absent from a host that does not say. */
   running?: boolean;
-  /** The gate keys stored with the install, so the facts feed can read a gated page. */
+  /** The gate keys stored with the install, so the facts feed can read a gated page. Absent for an app that is `elsewhere`. */
   gate?: GateKeys;
+  /**
+   * The app belongs to another server than the one this window is signed in to
+   * (a codecast.sh install while a self-hosted server is chosen, or the other way
+   * round). Its keys are not handed over and the facts feed asks nothing for it:
+   * the desktop asks the app's own page itself.
+   */
+  elsewhere?: boolean;
   /** macOS: the app's notification authorization ("authorized", "denied", "notDetermined", …), when its shim reported one. */
   notifications?: string | null;
   /** macOS: System Settings › Notifications for this app. */
@@ -322,6 +329,9 @@ export function parseInstallDeepLink(url: string): { slug: string; gate: GateKey
 // ── Shared words and args ──
 
 export const INSTALL_AS_APP = "Install as app";
+
+/** The installs this window's server answers for: an app of another server is left to the desktop. */
+export const feedableApps = (apps: InstalledApp[]): InstalledApp[] => apps.filter((a) => !a.elsewhere);
 
 /** The gate keys as plain query args: only the keys the install holds, so an ungated page asks with its slug alone. */
 export function factsArgs(slug: string, gate: GateKeys | undefined): { slug: string } & GateKeys {
