@@ -17,7 +17,7 @@ import { fmt, icons } from "../../colors.js";
 import { realChromePid } from "../localChrome.js";
 import type { StartOptions } from "../managedBrowser.js";
 import {
-  allowPeerBrowserDevice, bridgeHostLogPath, bridgeStatePath, bridgeStatus, bridgeWsUrl, disallowPeerBrowserDevice, ensureBridgeConfig, ensureBridgeHost, isPeerBrowserOff, peerBrowserAllowedDevices, probeHost, readBridgeState,
+  allowPeerBrowserDevice, bridgeHostLogPath, bridgeStatePath, bridgeStatus, bridgeWsUrl, clearHostChromeFlag, disallowPeerBrowserDevice, ensureBridgeConfig, ensureBridgeHost, isPeerBrowserOff, peerBrowserAllowedDevices, probeHost, readBridgeState,
   reloadExtension, revokeHostClient, revokePeerDeviceClients, rotateBridgeToken, runBridgeHost, setPeerBrowserOff, stopBridgeHost, waitForExtension, waitForPairedProfile, writeBridgeState, type BridgeHostStatus, type BridgeState,
 } from "./host.js";
 import { findProfile, mintPairingCode, PAIRING_CODE_TTL_MS, readPairing, revokeAllProfiles, revokeProfile } from "./pairing.js";
@@ -292,7 +292,9 @@ export function registerBridgeCommands(br: Command, deps: BridgeCommandDeps): vo
       if (!o.profile && isLive(chosen)) chosen = unconnectedLastUsed(found, isLive) ?? chosen;
       const live = chosen ? before?.profiles?.find((p) => p.dir === profileRef(chosen!)) : undefined;
       if (live && !o.showCode && !o.json) {
-        writeBridgeState({ ...(readBridgeState() ?? state), profile: profileRef(chosen!) });
+        const next = { ...(readBridgeState() ?? state), profile: profileRef(chosen!) };
+        delete next.hostChrome;
+        writeBridgeState(next);
         console.log(`${OK} ${fmt.highlight(live.id)} is paired and connected; new sessions use it by default`);
         printProfileLines(found, chosen, true);
         return;
@@ -328,7 +330,13 @@ export function registerBridgeCommands(br: Command, deps: BridgeCommandDeps): vo
         });
         settlePairingPage(!!paired);
         if (paired) {
-          if (chosen) writeBridgeState({ ...(readBridgeState() ?? state), profile: profileRef(chosen) });
+          if (chosen) {
+            const next = { ...(readBridgeState() ?? state), profile: profileRef(chosen) };
+            delete next.hostChrome;
+            writeBridgeState(next);
+          } else {
+            clearHostChromeFlag();
+          }
           console.log(`${OK} paired ${fmt.highlight(paired.id)}${paired.version ? ` (v${paired.version}, protocol ${paired.protocol})` : ""}; new sessions use it by default`);
           console.log(fmt.muted("  sessions use your Chrome by default; no separate browser is started"));
           return;

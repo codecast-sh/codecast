@@ -153,6 +153,15 @@ export function readBridgeState(): BridgeState | null {
   }
 }
 
+/** Clear `hostChrome` once a person pairs their own Chrome profile on this machine. */
+export function clearHostChromeFlag(): void {
+  const cur = readBridgeState();
+  if (!cur?.hostChrome) return;
+  const next = { ...cur };
+  delete next.hostChrome;
+  writeBridgeState(next);
+}
+
 /** Atomic for the same reason as instance.json: concurrent CLI readers. */
 export function writeBridgeState(state: BridgeState): void {
   fs.mkdirSync(browserHome(), { recursive: true, mode: 0o700 });
@@ -2063,6 +2072,7 @@ export async function startBridgeHost(opts: {
       }
       consumePairingCode(match.code.key);
       const { secret, record } = issueProfileKey(msg.key, { name: match.code.name, dir: match.code.dir, via: "code" });
+      if (!match.code.hostChrome) clearHostChromeFlag();
       return {
         key: msg.key, id: record.id, name: record.name, dir: record.dir, hash: record.hash,
         welcome: { proof: hmacHex(match.session, "host"), issue: xorHex(secret, hmacHex(match.session, "wrap")), profile: record.id },

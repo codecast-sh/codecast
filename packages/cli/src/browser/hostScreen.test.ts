@@ -5,12 +5,17 @@
  */
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { isCloudBrowserHost, isScreenlessLinux, linuxDisplayPlan, SCREEN_DISPLAY, xSocketPath } from "./hostScreen.js";
+import * as fs from "node:fs";
+import * as net from "node:net";
+import * as os from "node:os";
+import * as path from "node:path";
+import { hasLinuxDesktopDisplay, isCloudBrowserHost, isScreenlessLinux, linuxDisplayPlan, SCREEN_DISPLAY, xSocketPath } from "./hostScreen.js";
 import { BRIDGE_DEFAULT_PORT } from "./bridge/protocol.js";
-import { ensureBridgeConfig, isLocalRealBrowserReady, REMOTE_BRIDGE_PORT_BASE, REMOTE_BRIDGE_PORT_SPAN, startBridgeHost, writeBridgeState } from "./bridge/host.js";
+import { ensureBridgeConfig, isLocalRealBrowserReady, readBridgeState, REMOTE_BRIDGE_PORT_BASE, REMOTE_BRIDGE_PORT_SPAN, startBridgeHost, writeBridgeState } from "./bridge/host.js";
 import { FakeExtension, TEST_TOKEN } from "./bridge/host.testutil.js";
 import { hashHostToken } from "./bridge/hostClients.js";
-import { hostHasNoHumanChrome, hostOwnsBrowser, realModeHint, selectHostBrowser } from "./bridge/real.js";
+import { mintPairingCode } from "./bridge/pairing.js";
+import { hostHasNoHumanChrome, hostOwnsBrowser, realModeHint, selectHostBrowser, stickyTarget } from "./bridge/real.js";
 import { freePort } from "./instance.js";
 import { writePeerLinkFile } from "../peer/browserClient.js";
 import { landingSignInNote } from "./cliEngine.js";
@@ -60,21 +65,100 @@ describe("isCloudBrowserHost / shared & screenless Linux hosts (ct-111228, ct-11
     codecastDir.restore();
   });
 
-  test("recognises remote devices, CODECAST_CLOUD=1, shared Linux hosts, and screenless Linux (excluding WSL)", () => {
-    expect(isScreenlessLinux({}, "linux", false)).toBe(true);
-    expect(isScreenlessLinux({ DISPLAY: ":0" }, "linux", false)).toBe(false);
-    expect(isScreenlessLinux({ WSL_DISTRO_NAME: "Ubuntu" }, "linux")).toBe(false);
-    expect(isScreenlessLinux({ WSL_INTEROP: "/run/WSL/1_interop" }, "linux")).toBe(false);
-    expect(isScreenlessLinux({}, "linux", true)).toBe(false);
+  test("recognises remote devices, CODECAST_CLOUD=1, shared Linux hosts, and screenless Linux (excluding WSL and live Linux desktops)", () => {
+    expect(isScreenlessLinux({}, "linux", false, false)).toBe(true);
+    expect(isScreenlessLinux({}, "linux", false, true)).toBe(false);
+    expect(isScreenlessLinux({ DISPLAY: ":0" }, "linux", false, false)).toBe(false);
+    expect(isScreenlessLinux({ WSL_DISTRO_NAME: "Ubuntu" }, "linux", undefined, false)).toBe(false);
+    expect(isScreenlessLinux({ WSL_INTEROP: "/run/WSL/1_interop" }, "linux", undefined, false)).toBe(false);
+    expect(isScreenlessLinux({}, "linux", true, false)).toBe(false);
     expect(isScreenlessLinux({}, "darwin")).toBe(false);
 
     expect(isCloudBrowserHost({}, { isRemote: true, platform: "darwin", sharedMarker: false })).toBe(true);
-    expect(isCloudBrowserHost({ CODECAST_CLOUD: "1" }, { isRemote: false, platform: "linux", sharedMarker: false })).toBe(true);
+    expect(isCloudBrowserHost({ CODECAST_CLOUD: "1" }, { isRemote: false, platform: "linux", sharedMarker: false, desktopDisplay: true })).toBe(true);
     expect(isCloudBrowserHost({ DISPLAY: ":0" }, { isRemote: false, platform: "linux", sharedMarker: true })).toBe(true);
-    expect(isCloudBrowserHost({}, { isRemote: false, platform: "linux", sharedMarker: false })).toBe(true);
-    expect(isCloudBrowserHost({ WSL_DISTRO_NAME: "Ubuntu" }, { isRemote: false, platform: "linux", sharedMarker: false })).toBe(false);
-    expect(isCloudBrowserHost({ DISPLAY: ":0" }, { isRemote: false, platform: "linux", sharedMarker: false })).toBe(false);
+    expect(isCloudBrowserHost({}, { isRemote: false, platform: "linux", sharedMarker: false, desktopDisplay: false })).toBe(true);
+    expect(isCloudBrowserHost({}, { isRemote: false, platform: "linux", sharedMarker: false, desktopDisplay: true })).toBe(false);
+    expect(isCloudBrowserHost({ WSL_DISTRO_NAME: "Ubuntu" }, { isRemote: false, platform: "linux", sharedMarker: false, desktopDisplay: false })).toBe(false);
+    expect(isCloudBrowserHost({ DISPLAY: ":0" }, { isRemote: false, platform: "linux", sharedMarker: false, desktopDisplay: false })).toBe(false);
     expect(isCloudBrowserHost({}, { isRemote: false, platform: "darwin", sharedMarker: false })).toBe(false);
+  });
+
+  test("unpaired Linux desktop without DISPLAY is detected via live X11/Wayland sockets (ignoring cloud Xvfb :99)", async () => {
+    const empty = () => [] as string[];
+    expect(hasLinuxDesktopDisplay({}, empty, 1000)).toBe(false);
+    // Cloud Xvfb :99 alone is NOT a desktop display
+    expect(hasLinuxDesktopDisplay({}, (d) => (d === "/tmp/.X11-unix" ? ["X99"] : []), 1000)).toBe(false);
+    // Live X11 desktop socket (:0 or :1) IS a desktop display even without DISPLAY in env
+    expect(hasLinuxDesktopDisplay({}, (d) => (d === "/tmp/.X11-unix" ? ["X99", "X0"] : []), 1000)).toBe(true);
+    // Live Wayland socket in XDG_RUNTIME_DIR or /run/user/<uid> IS a desktop display; lock files are ignored
+    expect(hasLinuxDesktopDisplay({}, (d) => (d === "/run/user/1000" ? ["wayland-0.lock", "bus"] : []), 1000)).toBe(false);
+    expect(hasLinuxDesktopDisplay({}, (d) => (d === "/run/user/1000" ? ["wayland-0"] : []), 1000)).toBe(true);
+    expect(hasLinuxDesktopDisplay({ XDG_RUNTIME_DIR: "/run/custom" }, (d) => (d === "/run/custom" ? ["wayland-1"] : []), 1000)).toBe(true);
+
+    // Real unix domain socket check (fs.lstatSync().isSocket()): regular files and Xvfb :99 do not match, live desktop sockets do
+    const tmpRuntime = fs.mkdtempSync(path.join(os.tmpdir(), "cast-wl-"));
+    const x11Dir = path.join(tmpRuntime, "x11");
+    fs.mkdirSync(x11Dir, { recursive: true });
+    const sockPath = path.join(tmpRuntime, "wayland-0");
+    const xvfbSock = path.join(x11Dir, "X99");
+    const desktopX11Sock = path.join(x11Dir, "X0");
+    const listen = (p: string) => new Promise<net.Server>((resolve, reject) => {
+      const s = net.createServer();
+      s.once("error", reject);
+      s.listen(p, () => resolve(s));
+    });
+    const servers: net.Server[] = [];
+    try {
+      fs.writeFileSync(sockPath, "not-a-socket");
+      servers.push(await listen(xvfbSock));
+      expect(hasLinuxDesktopDisplay({ XDG_RUNTIME_DIR: tmpRuntime }, undefined, null, x11Dir)).toBe(false);
+      fs.rmSync(sockPath);
+      servers.push(await listen(sockPath));
+      expect(hasLinuxDesktopDisplay({ XDG_RUNTIME_DIR: tmpRuntime }, undefined, null, x11Dir)).toBe(true);
+      await new Promise<void>((r) => servers.pop()!.close(() => r()));
+      expect(hasLinuxDesktopDisplay({ XDG_RUNTIME_DIR: tmpRuntime }, undefined, null, x11Dir)).toBe(false);
+      servers.push(await listen(desktopX11Sock));
+      expect(hasLinuxDesktopDisplay({ XDG_RUNTIME_DIR: tmpRuntime }, undefined, null, x11Dir)).toBe(true);
+    } finally {
+      for (const s of servers) await new Promise<void>((r) => s.close(() => r()));
+      fs.rmSync(tmpRuntime, { recursive: true, force: true });
+    }
+  });
+
+  test("pairing a human Chrome profile clears stale hostChrome flag so target and peer readiness recover", async () => {
+    process.env.CODECAST_CLOUD = "1";
+    const port = await freePort();
+    const host = await startBridgeHost({ port, token: TEST_TOKEN });
+    let extHost: FakeExtension | null = null;
+    let extHuman: FakeExtension | null = null;
+    try {
+      // Simulate a stale hostChrome: true left in bridge.json
+      writeBridgeState({ port, token: TEST_TOKEN, hostPid: process.pid, extensionConnected: true, extensionSeenAt: Date.now(), hostChrome: true });
+      expect(hostHasNoHumanChrome()).toBe(true);
+      expect(hostOwnsBrowser()).toBe(true);
+      expect(isLocalRealBrowserReady()).toBe(false);
+
+      // A hostExtension.ts code (hostChrome: true) keeps hostChrome set
+      const hostCode = mintPairingCode(null, Date.now(), { hostChrome: true });
+      extHost = await new FakeExtension([]).connect(port, {}, { mode: "code", key: "host_managed_profile_key_01", code: hostCode });
+      expect(readBridgeState()?.hostChrome).toBe(true);
+      expect(hostHasNoHumanChrome()).toBe(true);
+      expect(isLocalRealBrowserReady()).toBe(false);
+
+      // A human setup code clears hostChrome immediately on pairing exchange
+      const humanCode = mintPairingCode({ dir: "Default", name: "Ashot" });
+      extHuman = await new FakeExtension([]).connect(port, {}, { mode: "code", key: "human_desktop_profile_key_01", code: humanCode });
+      expect(readBridgeState()?.hostChrome).toBeUndefined();
+      expect(hostHasNoHumanChrome()).toBe(false);
+      expect(hostOwnsBrowser()).toBe(false);
+      expect(stickyTarget("s-desktop")).toBe("real");
+      expect(isLocalRealBrowserReady()).toBe(true);
+    } finally {
+      extHost?.ws.close();
+      extHuman?.ws.close();
+      await host.close();
+    }
   });
 
   test("paired human Chrome on a cloud/headless box keeps human sign-in advice and reports isLocalRealBrowserReady()", () => {
