@@ -35,7 +35,6 @@ const KEEP_PLANNING_LINE = /^no,\s+keep planning\b/i;
 const OTHER_START_LINE = /^yes,\s+(?:auto-accept edits|resume auto mode|and (?:use auto mode|bypass permissions))\b/i;
 const ULTRAPLAN_LINE = /^no,\s+refine with ultraplan\b/i;
 
-
 // What each button of the card says it does, as it sends it today (web
 // interactiveBlocks and the phone's plan card share these words).
 const DISPLAY_INTENT: Record<string, PlanIntent> = {
