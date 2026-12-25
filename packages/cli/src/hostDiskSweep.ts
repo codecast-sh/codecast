@@ -217,8 +217,8 @@ function archiving(): { idleMs: number } | null {
 
 /**
  * Archive the unused worktrees inside `parent`, itself an unused worktree: a flow run started from a session's tree
- * makes its own there, and nothing ever released it, or then the tree around it. They are always recorded, never judged
- * by releaseSessionWorktree, which reads a nested path as the outermost worktree's.
+ * makes its own there, and nothing ever released it, or then the tree around it. They are always recorded, so what
+ * they held can be brought back after the tree around them is gone.
  */
 async function archiveNested(parent: string, opts: SweepOpts, result: SweepResult, startedAt: number, usedNow: (repo: string, wt: string) => Promise<string | null>): Promise<void> {
   const root = path.join(parent, ".codecast", "worktrees");

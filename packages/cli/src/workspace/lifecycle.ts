@@ -458,9 +458,13 @@ function refreshRootBranch(repoRoot: string, state: PersistedWorkspaceState, opt
   return next;
 }
 
-/** Release (tear down) a workspace: stop its Chrome if one runs, run teardown, remove worktree, drop state. */
+/** Release (tear down) a workspace: stop its Chrome if one runs, run teardown, remove worktree, drop state. Refused while a worktree inside it holds something. */
 export async function releaseWorkspace(repoRoot: string, name: string, hooks?: TrashHooks): Promise<void> {
-  return withWorkspaceOperation(repoRoot, name, () => releaseWorkspaceUnlocked(repoRoot, name, hooks));
+  return withWorkspaceOperation(repoRoot, name, async () => {
+    const state = readState(repoRoot, name);
+    if (state && !isRootState(repoRoot, state)) await (await import("./nestedTrees.js")).refuseNested(state.path, repoRoot);
+    await releaseWorkspaceUnlocked(repoRoot, name, hooks);
+  });
 }
 
 /**
