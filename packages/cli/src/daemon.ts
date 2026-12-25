@@ -140,6 +140,7 @@ import { repoRootFor, sweepGitPlane, type RepoPlaneState } from "./gitPlane.js";
 import { GitPlaneReporter } from "./gitPlaneReport.js";
 import { buildWorktreeMirror, mainRootFor, workspaceStatesFor, worktreeFingerprint } from "./worktreeMirror.js";
 import { recordWorkspaceSession } from "./workspace/contract.js";
+import { startHeldTrashRestorer } from "./workspace/heldTrash.js";
 import { answerLocalRead, buildRepoMirror, mayAnswerLocalRead, refsFingerprint, repositoryKeyFor, shouldSendDecline, type LocalReadRequest } from "./repoMirror.js";
 import { GitActivityPass, GitActivityTailer } from "./gitActivity.js";
 import { deviceGitPubkey, ensureDeviceGitKey, gitEnvFor } from "./gitIdentity.js";
@@ -31677,6 +31678,7 @@ async function main(): Promise<void> {
   // Claude Code's bash-edit-diff fsmonitor daemons, on their own clock
   // (shadowFsmonitorReap.ts): the shared reap block runs too seldom under load.
   startShadowFsmonitorReaper((line, mirror) => reaperLog(line, mirror));
+  startHeldTrashRestorer(log);
 
   setInterval(() => {
     logHealthSummary().catch(() => {});

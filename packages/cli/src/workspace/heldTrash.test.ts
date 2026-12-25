@@ -1,0 +1,244 @@
+// A tree on the host's never-touch list that a run's end trashed all the same: no sweep deletes it, and the daemon's
+// tick puts it back (heldTrash.ts). Real git and the real release. The release runs before the list names the tree,
+// which leaves what a runner from before the list leaves: its removal asked nothing.
+import { afterEach, beforeEach, expect, setDefaultTimeout, spyOn, test } from "bun:test";
+import { execFileSync } from "node:child_process";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { pollUntil } from "../test-helpers/pollUntil.js";
+import { releaseEndedRunTree } from "../workflow/runWorktree.js";
+import { reapDestroyed } from "./destroyGuard.js";
+import { heldTrashTick, startHeldTrashRestorer } from "./heldTrash.js";
+import { acquireWorkspace, destroyWorkspace } from "./lifecycle.js";
+import { CHECKING_PREFIX, sweepTrashAtLowPriority, sweepTrashDetached, TRASH_GRACE_MS } from "./trash.js";
+
+setDefaultTimeout(60_000);
+
+const NAME = "change-ct-1";
+const KEYS = ["CODECAST_DIR", "CODECAST_TRASH_SWEEP_LOCK_DIR"] as const;
+let base: string;
+let repo: string;
+let saved: (string | undefined)[];
+let said: string[];
+const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+const root = () => path.join(repo, ".codecast", "worktrees");
+const tree = () => path.join(root(), NAME);
+const trash = () => fs.readdirSync(root()).filter((n) => n.startsWith("_trash-")).map((n) => path.join(root(), n));
+const hold = (...paths: string[]) => fs.writeFileSync(path.join(process.env.CODECAST_DIR!, "host-trees.json"), JSON.stringify({ hold: { paths } }));
+/** One tick of a fresh daemon clock; the listed trees that came back in it. */
+const restore = async () => {
+  const from = said.length;
+  await heldTrashTick((l) => said.push(l))();
+  return said.slice(from).flatMap((l) => / put (\S+) back from the trash/.exec(l)?.[1] ?? []);
+};
+const full = () => { throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" }); };
+const makeDue = (t: string) => { const at = new Date(Date.now() - 2 * TRASH_GRACE_MS); fs.utimesSync(t, at, at); };
+const make = () => acquireWorkspace(repo, NAME, { skipSetup: true, skipHooks: true, skipPool: true, noPorts: true });
+async function endRun() {
+  const log = console.log;
+  console.log = () => {};
+  try { await releaseEndedRunTree(repo, { worktree: NAME }); } finally { console.log = log; }
+}
+/** The run's tree with a commit, a change it left uncommitted and an ignored file, trashed as its run ends. */
+async function endedRun(): Promise<string> {
+  await make();
+  fs.writeFileSync(path.join(tree(), "built.ts"), "export {};\n");
+  git(tree(), "add", "built.ts");
+  git(tree(), "commit", "-qm", "built");
+  fs.writeFileSync(path.join(tree(), "left.ts"), "left\n");
+  fs.writeFileSync(path.join(tree(), "notes.local"), "mine\n");
+  await endRun();
+  expect(fs.existsSync(tree())).toBe(false);
+  expect(trash()).toHaveLength(1);
+  return trash()[0];
+}
+
+beforeEach(() => {
+  base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ws-held-")));
+  repo = path.join(base, "repo");
+  said = [];
+  saved = KEYS.map((k) => process.env[k]);
+  process.env.CODECAST_DIR = path.join(base, "state");
+  process.env.CODECAST_TRASH_SWEEP_LOCK_DIR = base;
+  fs.mkdirSync(process.env.CODECAST_DIR);
+  execFileSync("git", ["init", "-q", "-b", "main", repo]);
+  git(repo, "config", "user.email", "t@t.t");
+  git(repo, "config", "user.name", "t");
+  fs.writeFileSync(path.join(repo, ".gitignore"), ".codecast/\n*.local\n");
+  git(repo, "add", ".");
+  git(repo, "commit", "-qm", "init");
+});
+afterEach(() => {
+  KEYS.forEach((k, i) => { if (saved[i] === undefined) delete process.env[k]; else process.env[k] = saved[i]; });
+  fs.rmSync(base, { recursive: true, force: true });
+});
+
+test("a held tree is still there after its run ends", async () => {
+  await make();
+  hold(tree());
+  await endRun();
+  expect(fs.existsSync(path.join(tree(), ".gitignore"))).toBe(true);
+  expect(trash()).toEqual([]);
+});
+
+test("no sweep deletes a held tree a run trashed, however old the trash is", async () => {
+  const t = await endedRun();
+  hold(tree());
+  makeDue(t);
+  const deletes: string[][] = [];
+  expect(sweepTrashDetached(root(), (_f, args) => { deletes.push(args); })).toEqual([]);
+  expect((await sweepTrashAtLowPriority(root())).swept).toEqual([]);
+  expect(deletes).toEqual([]);
+  expect(fs.readFileSync(path.join(t, "notes.local"), "utf8")).toBe("mine\n");
+
+  hold(path.join(root(), "another"));
+  expect((await sweepTrashAtLowPriority(root())).swept).toEqual([t]);
+});
+
+test("a held tree a run trashed goes back whole, and git lists it on its branch", async () => {
+  await endedRun();
+  hold(tree());
+  expect(await restore()).toEqual([tree()]);
+  expect(trash()).toEqual([]);
+  expect(fs.readFileSync(path.join(tree(), "notes.local"), "utf8")).toBe("mine\n");
+  expect(fs.readFileSync(path.join(tree(), "left.ts"), "utf8")).toBe("left\n");
+  expect(git(tree(), "symbolic-ref", "HEAD")).toBe(`refs/heads/codecast/${NAME}`);
+  expect(git(tree(), "status", "--porcelain")).toBe("");
+  expect(git(repo, "worktree", "list")).toContain(tree());
+  expect(said).toEqual([expect.stringMatching(/put .*change-ct-1 back from the trash/), expect.stringMatching(/change-ct-1: git lists it again on codecast\/change-ct-1$/)]);
+  expect(await restore()).toEqual([]);
+});
+
+test("a path held inside the tree brings the tree back, under a held folder too", async () => {
+  await endedRun();
+  hold(repo, path.join(tree(), "deep", "inside"));
+  expect(await restore()).toEqual([tree()]);
+});
+
+test("its branch checked out elsewhere meanwhile, the tree goes back detached at the same commit", async () => {
+  await endedRun();
+  git(repo, "worktree", "add", "-q", path.join(base, "other"), `codecast/${NAME}`);
+  hold(tree());
+  await restore();
+  expect(git(tree(), "rev-parse", "HEAD")).toBe(git(repo, "rev-parse", `codecast/${NAME}`));
+  expect(git(tree(), "status", "--porcelain")).toBe("");
+  expect(git(path.join(base, "other"), "symbolic-ref", "HEAD")).toBe(`refs/heads/codecast/${NAME}`);
+});
+
+test("its branch gone, the files still go back and the log says git does not list the tree", async () => {
+  await endedRun();
+  git(repo, "branch", "-D", `codecast/${NAME}`);
+  hold(tree());
+  expect(await restore()).toEqual([tree()]);
+  expect(fs.existsSync(path.join(tree(), "left.ts"))).toBe(true);
+  expect(said[1]).toContain("git does not list it: there is no branch");
+});
+
+test("a destroyed tree that is listed afterwards goes back with its own git directory", async () => {
+  await make();
+  fs.writeFileSync(path.join(tree(), "wip.ts"), "wip\n");
+  await destroyWorkspace(repo, NAME, { force: true, despiteRuns: true });
+  hold(tree());
+  expect(await restore()).toEqual([tree()]);
+  expect(git(tree(), "status", "--porcelain")).toBe("?? wip.ts");
+  expect(git(tree(), "symbolic-ref", "HEAD")).toBe(`refs/heads/codecast/${NAME}`);
+});
+
+test("a claimed destroy that is listed before its recheck is not deleted", async () => {
+  await make();
+  await destroyWorkspace(repo, NAME, { force: true, despiteRuns: true });
+  const claim = path.join(root(), `${CHECKING_PREFIX}x`);
+  fs.renameSync(trash()[0], claim);
+  hold(tree());
+  expect(await reapDestroyed(claim, { processes: async () => [] })).toEqual({ deleted: false, deferred: ["it is on this host's never-touch list"] });
+  expect(fs.existsSync(claim)).toBe(true);
+});
+
+test("trash stays as it lies when only its folder is held, it is listed itself, or a tree stands in its place", async () => {
+  const t = await endedRun();
+  for (const list of [[], [root()], [tree(), t]]) {
+    hold(...list);
+    expect(await restore()).toEqual([]);
+  }
+  hold(tree());
+  fs.mkdirSync(tree());
+  expect(await restore()).toEqual([]);
+  expect(fs.existsSync(path.join(t, "left.ts"))).toBe(true);
+});
+
+test("a tree nested under another tree goes back too", async () => {
+  await endedRun();
+  const outer = path.join(root(), "outer");
+  const nested = path.join(outer, ".codecast", "worktrees", NAME);
+  git(repo, "worktree", "add", "-q", "--detach", outer);
+  fs.mkdirSync(path.dirname(nested), { recursive: true });
+  fs.renameSync(trash()[0], path.join(path.dirname(nested), "_trash-n"));
+  hold(outer, nested);
+  expect(await restore()).toEqual([nested]);
+  expect(git(nested, "status", "--porcelain")).toBe("");
+});
+
+test("the daemon starts the clock, and its timer puts a held tree back", async () => {
+  expect(fs.readFileSync(path.join(import.meta.dir, "..", "daemon.ts"), "utf8")).toMatch(/^ {2}startHeldTrashRestorer\(log\);$/m);
+  await endedRun();
+  hold(tree());
+  const timer = startHeldTrashRestorer((l) => said.push(l), 20);
+  try {
+    await pollUntil(() => said.some((l) => l.includes("git lists it again")), "the tree back", { ms: 20_000 });
+  } finally {
+    clearInterval(timer);
+  }
+  expect(git(tree(), "status", "--porcelain")).toBe("");
+});
+
+test("a move that fails is said once, tried at every tick, and works once it can", async () => {
+  await endedRun();
+  hold(tree());
+  const tick = heldTrashTick((l) => said.push(l));
+  const rename = fs.renameSync;
+  // The path is taken between the look and the move, then the disk is full.
+  let why = () => { throw Object.assign(new Error("ENOTEMPTY: directory not empty"), { code: "ENOTEMPTY" }); };
+  let tries = 0;
+  const spy = spyOn(fs, "renameSync").mockImplementation(((from: string, to: string) => {
+    if (to !== tree()) return rename(from, to);
+    tries++;
+    why();
+  }) as typeof fs.renameSync);
+  try {
+    for (let n = 0; n < 3; n++) await tick();
+    expect(said).toEqual([expect.stringMatching(/could not go back from the trash: ENOTEMPTY/)]);
+    why = full;
+    for (let n = 0; n < 3; n++) await tick();
+    expect(said).toHaveLength(2);
+    expect(said[1]).toContain("ENOSPC");
+    expect(tries).toBe(6);
+    expect(trash()).toHaveLength(1);
+  } finally {
+    spy.mockRestore();
+  }
+  await tick();
+  expect(said.at(-1)).toContain("git lists it again");
+  expect(fs.existsSync(path.join(tree(), "left.ts"))).toBe(true);
+});
+
+test("on a full disk the files go back at once, and git lists the tree at a later tick", async () => {
+  await endedRun();
+  hold(tree());
+  const tick = heldTrashTick((l) => said.push(l));
+  // Only the writes of the new git directory fail: the move and the operation lock need next to no room.
+  const write = fs.writeFileSync;
+  const some = spyOn(fs, "writeFileSync").mockImplementation(((file: string, ...rest: [string]) => (String(file).includes("/held-") ? full() : write(file, ...rest))) as typeof fs.writeFileSync);
+  try {
+    for (let n = 0; n < 3; n++) await tick();
+  } finally {
+    some.mockRestore();
+  }
+  expect(fs.readFileSync(path.join(tree(), "left.ts"), "utf8")).toBe("left\n");
+  expect(said).toEqual([expect.stringContaining("back from the trash"), expect.stringMatching(/git does not list it yet: ENOSPC/)]);
+  expect(fs.readdirSync(path.join(repo, ".git")).includes("worktrees") ? fs.readdirSync(path.join(repo, ".git", "worktrees")) : []).toEqual([]);
+  await tick();
+  expect(said).toHaveLength(3);
+  expect(said[2]).toContain("git lists it again");
+  expect(git(tree(), "status", "--porcelain")).toBe("");
+});
