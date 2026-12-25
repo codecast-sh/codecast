@@ -1,0 +1,26 @@
+{
+  "name": "settle announced-next-step-then-quiet",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:announced-next-step-then-quiet"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "settle:announced-next-step-then-quiet",
+    "title": "settle announced-next-step-then-quiet"
+  },
+  "asOf": "2026-09-01T12:00:00.000Z",
+  "trigger": {
+    "type": "settle"
+  },
+  "meta": {
+    "surface": "settle",
+    "visibility": "public",
+    "snapshot": "fixtures/settle/announced-next-step-then-quiet.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "1039804f-70e2-497c-9966-1e4889904bc0",
+  "createdAt": "2026-12-25T18:06:25.127Z"
+}

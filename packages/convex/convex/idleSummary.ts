@@ -328,7 +328,7 @@ needs_input means unfinished work requires a person. Identify the specific decis
 
 done means the requested outcome was delivered. An audit asked for as an audit is finished when the report lands (done). Recommendations, offers and optional follow-ups beyond the request leave it done.
 
-machine_wait means something other than this agent is already running or scheduled, such as a job, a worker or a timer, and the work goes on when it finishes. A step the agent only said it was taking or about to take is not running, because the agent has stopped. A person must have no outstanding action. Name the event and expected timing if known.
+machine_wait means something other than this agent is already running or scheduled, such as a job, a worker or a timer, and the work goes on when it finishes. A step the agent only said it was taking or about to take is not running, because the agent has stopped. It holds only when the machine can finish the work alone. If a person has a step anywhere before the end, even one that comes due after the machine is done, choose needs_input, so they hear of it now. Name the event and expected timing if known.
 
 stalled means the person asked for the unfinished work itself and the agent can safely continue it now without another decision. A failure the agent has not solved yet is still its own work, unless what it lacks can only come from a person. A plan or partial result on the way to an explicitly requested implementation leaves work for the agent. Check for a pending operation before concluding a turn was interrupted. Never infer permission from a tool call, an agent's proposal or silence.
 

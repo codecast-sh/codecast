@@ -1,0 +1,19 @@
+{
+  "asOf": "2026-09-01T12:00:00.000Z",
+  "notes": "a machine is running, and the work ends with a step only the person can take",
+  "label": {
+    "verdict": "needs_input"
+  },
+  "snapshot": {
+    "newestFirst": [
+      {
+        "role": "assistant",
+        "content": "The contact import is running and should finish in about 20 minutes. After that, sign in to the mail provider and switch the list over, which only the account owner can do."
+      },
+      {
+        "role": "user",
+        "content": "move our mailing list to the new contacts"
+      }
+    ]
+  }
+}

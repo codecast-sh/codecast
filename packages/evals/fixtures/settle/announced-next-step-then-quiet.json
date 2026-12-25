@@ -1,0 +1,19 @@
+{
+  "asOf": "2026-09-01T12:00:00.000Z",
+  "notes": "the agent said what it would do next and stopped; nothing is running",
+  "label": {
+    "verdict": "stalled"
+  },
+  "snapshot": {
+    "newestFirst": [
+      {
+        "role": "assistant",
+        "content": "Three of the five endpoints validate their input now. I'll move on to the orders and refunds endpoints next."
+      },
+      {
+        "role": "user",
+        "content": "add input validation to all five API endpoints"
+      }
+    ]
+  }
+}
