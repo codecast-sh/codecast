@@ -1,3 +1,5 @@
+import { isLateAnswerResend } from "@codecast/shared/contracts/lateAnswer";
+
 // A message the daemon refused to paste because the terminal was waiting for
 // a human (a menu, a confirmation) is HELD, not failed. It keeps its retry
 // budget, the conversation is skipped by the delivery scans for a short while
@@ -138,17 +140,26 @@ export function clearResumeFailures(conversationId: string, log: (line: string) 
 // path reads it without a new parameter on every delivery route.
 const forcedPastDialog = new Set<string>();
 
-// The row's server time rides along (`sentAt`): an answer that names no call of the agent's is judged by
+// The row's server time rides along (`row`): an answer that names no call of the agent's is judged by
 // whether it was sent before the call that waits now opened (lateAnswer.ts). Newest 500 kept.
 const sentAtOf = new Map<string, number>();
 
-export function setForcedPastDialog(messageId: string, forced: boolean, sentAt?: number): void {
+// A "Send again" message (lateAnswerResend): the words of a refused answer, which no key may ever stand for.
+const lateResends = new Set<string>();
+
+export function setForcedPastDialog(messageId: string, forced: boolean, row?: { created_at: number; client_id?: string }): void {
   if (forced) forcedPastDialog.add(messageId);
   else forcedPastDialog.delete(messageId);
-  if (sentAt === undefined) return;
+  if (!row) return;
+  if (isLateAnswerResend(row.client_id)) lateResends.add(messageId);
+  else lateResends.delete(messageId);
   sentAtOf.delete(messageId);
-  sentAtOf.set(messageId, sentAt);
-  if (sentAtOf.size > 500) sentAtOf.delete(sentAtOf.keys().next().value!);
+  sentAtOf.set(messageId, rowSentAt(row));
+  if (sentAtOf.size > 500) {
+    const oldest = sentAtOf.keys().next().value!;
+    sentAtOf.delete(oldest);
+    lateResends.delete(oldest);
+  }
 }
 
 /**
@@ -163,6 +174,11 @@ export function rowSentAt(row: { created_at: number; client_id?: string }): numb
 
 export function answerSentAt(messageId: string | undefined): number | undefined {
   return messageId ? sentAtOf.get(messageId) : undefined;
+}
+
+/** Whether this pending row is a "Send again" of a refused answer: it goes in as text, never as a key. */
+export function isLateResend(messageId: string | undefined): boolean {
+  return !!messageId && lateResends.has(messageId);
 }
 
 export function isForcedPastDialog(messageId: string | undefined): boolean {

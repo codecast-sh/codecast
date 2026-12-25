@@ -7,6 +7,7 @@ import { buildKeysPayload, buildPollPayload, pollCardAnswers, pollClosedLabel, p
 import { ModernAnsweredRow, ModernAskCard } from "../ModernAsk";
 import type { ToolCall, ToolResult } from "../types";
 import { sentByCall } from "../../../lib/modernAskSent";
+import { noteCallSent, useRefusedAfterSend } from "../../../lib/lateRefusals";
 
 // An agent's AskUserQuestion in the Modern style (interactiveBlocks branches
 // here). Open, it is the loud card: the question, the options as Buttons (the
@@ -31,7 +32,9 @@ export function ModernAskUserQuestion({ tool, result, onSendMessage, parsedInput
   deadline?: Deadline;
 }) {
   const [selections, setSelections] = useState<PollSelections>(() => sentByCall.get(tool.id) ?? {});
-  const [sent, setSent] = useState(() => sentByCall.has(tool.id));
+  const [sentState, setSent] = useState(() => sentByCall.has(tool.id));
+  const refused = useRefusedAfterSend(tool.id);
+  const sent = sentState && !refused;
   const [texts, setTexts] = useState<Record<number, string>>({});
 
   const questions: PollQuestion[] = (parsedInput.questions ?? []).map((q) => ({ ...q, multiSelect: q.multiSelect ?? q.multi_select }));
@@ -47,6 +50,7 @@ export function ModernAskUserQuestion({ tool, result, onSendMessage, parsedInput
 
   const send = (sels: PollSelections, payload = buildPollPayload(questions, sels, tool.id)) => {
     sentByCall.set(tool.id, sels);
+    noteCallSent(tool.id);
     setSelections(sels);
     setSent(true);
     onSendMessage!(payload);

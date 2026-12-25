@@ -29,6 +29,7 @@ import { planPlace } from "../../../lib/planPlace";
 import { LiveTailContext } from "../../../lib/conversationBlockContexts";
 import { ModernAskUserQuestion } from "./ModernAskUserQuestion";
 import { forgetModernAskSent, markModernAskSent } from "../../../lib/modernAskSent";
+import { noteCallSent, useRefusedAfterSend } from "../../../lib/lateRefusals";
 import { AnswerProposals, MyProposalStatus } from "../teamProposals";
 import { newProposalKey, proposeOrExplain, useMyName, useMyProposalFor, useTeamProposalRole } from "../../../hooks/useTeamProposals";
 import { MarkerNotes } from "../../MarkerNotes";
@@ -165,7 +166,11 @@ export function PlanModeBlock({ tool, result, conversationId, messageId, onSendM
   const liveTail = useContext(LiveTailContext);
   const current = useInboxStore((s) => !conversationId || (liveTail && isExit && !result && planPlace(s.messages[conversationId], tool.id) === "current"));
   const isWaitingForApproval = planWaiting({ exit: isExit, resulted: !!result, canAnswer: !!onSendMessage, sent: false, current });
-  const [sent, setSent] = useState(false);
+  const [sentState, setSentState] = useState(false);
+  // The daemon refused the answer this card sent (the plan menu has no line for it, or it came too late): open again.
+  const refused = useRefusedAfterSend(tool.id);
+  const sent = sentState && !refused;
+  const setSent = (_sent: true) => { noteCallSent(tool.id); setSentState(true); };
   const modern = useIsModernStyle();
 
   // The plan markdown the agent submitted. Rendered as an annotatable document
@@ -335,7 +340,11 @@ function TimedAskUserQuestion({ deniesAt, ...props }: AskUserQuestionProps & { p
 }
 
 function AskUserQuestionCard({ tool, result, onSendMessage, parsedInput, deadline }: AskUserQuestionProps & { parsedInput: AskUserQuestionInput; deadline?: ReturnType<typeof pollDeadline> }) {
-  const [sent, setSent] = useState(() => _askUserSentState.has(tool.id));
+  const [sentState, setSentState] = useState(() => _askUserSentState.has(tool.id));
+  // The daemon refused the answer this card sent (it came too late, or another dialog covered the question): open again.
+  const refused = useRefusedAfterSend(tool.id);
+  const sent = sentState && !refused;
+  const setSent = (_sent: true) => { noteCallSent(tool.id); setSentState(true); };
   // Per-question selections. multiSelect questions hold several entries (checkbox
   // semantics); single-select questions hold at most one.
   const [selections, setSelections] = useState<Record<number, Array<{ key: string; label: string; text?: string }>>>(() => _askUserSentState.get(tool.id) ?? {});

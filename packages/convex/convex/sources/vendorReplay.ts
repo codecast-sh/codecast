@@ -162,6 +162,13 @@ async function storeDomCapture(input: { source_id: Id<"event_sources">; external
 /** The adapter's words for a recording the vendor no longer has (past retention, deleted). */
 const VENDOR_GONE = /answered 4(?:04|10)\b|has nothing at|has no snapshots for recording/;
 
+/** How long a rate limited call was told to wait: its Retry-After, or PostHog's "Expected available in N seconds" once the error crossed an action and kept only its message. */
+export function vendorRetryAfterMs(err: unknown): number {
+  if (err instanceof VendorCallError && err.retry_after_ms !== undefined) return err.retry_after_ms;
+  const said = /available in (\d+) seconds?/i.exec(err instanceof Error ? err.message : String(err));
+  return said ? Number(said[1]) * 1000 : 0;
+}
+
 /**
  * When a failed refresh may ask the vendor again: a month once it says the
  * recording is gone, else an hour or its Retry-After. The adapter runs as its
@@ -177,7 +184,7 @@ export function vendorRefreshHold(err: unknown, now: number): { retry_at: number
   const status = err instanceof VendorCallError ? err.status : undefined;
   const message = err instanceof Error ? err.message : String(err);
   if (status === 404 || status === 410 || VENDOR_GONE.test(message)) return { retry_at: now + VENDOR_REFRESH_RETRY.gone_ms, why: "gone" };
-  const after = err instanceof VendorCallError ? (err.retry_after_ms ?? 0) : 0;
+  const after = vendorRetryAfterMs(err);
   const limited = status === 429 || /answered 429\b|rate.?limit|throttl/i.test(message);
   return { retry_at: now + Math.max(VENDOR_REFRESH_RETRY.failed_ms, after), why: limited ? "rate_limit" : "failed" };
 }
