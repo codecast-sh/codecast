@@ -532,6 +532,18 @@ describe("applySnapshotFastForward (cast remote back)", () => {
     }
   });
 
+  test("files that are not UTF-8 come home byte for byte", async () => {
+    const { local, remoteRepo, ref } = await remoteWithWork();
+    const held: Record<string, Buffer> = {
+      "tracked.txt": Buffer.from("caf\xe9\n \n", "latin1"), "new.txt": Buffer.from("gar\xe7on", "latin1"), "logo.bin": Buffer.from([0, 255, 254, 1, 10]),
+    };
+    for (const [file, bytes] of Object.entries(held)) fs.writeFileSync(path.join(remoteRepo, file), bytes);
+    runRemoteScript(remoteRepo, ref);
+    git(local, ["fetch", "--force", remoteRepo, `${ref}:${ref}`]);
+    expect(await applySnapshotFastForward(local, ref)).toMatchObject({ ok: true, appliedWork: true, conflicts: [] });
+    for (const [file, bytes] of Object.entries(held)) expect(fs.readFileSync(path.join(local, file)).equals(bytes)).toBe(true);
+  });
+
   test("an overlap alongside a file only the host has: both land, the overlap is named", async () => {
     const { local, remoteRepo, ref } = await remoteWithWork();
     fs.writeFileSync(path.join(remoteRepo, "tracked.txt"), "mac line\n");

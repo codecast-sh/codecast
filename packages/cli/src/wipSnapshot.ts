@@ -634,10 +634,13 @@ export async function applySnapshotFastForward(
     }
     return differing;
   };
-  const patch = await gitTry(cwd, ["diff", "--binary", "--full-index", from, snap, "--", ".", ...settled.map((rel) => `:(exclude,top,literal)${rel}`)]);
-  if (!patch) return { ok: true, base: from, branch, appliedWork: differing.length > 0, conflicts: await mergeDiffering() };
+  // Bytes, never text: decoding a file that is not UTF-8 loses it. The flags keep a person's diff settings out of a patch that must apply.
+  const patch = await execFileAsync("git", ["-C", cwd, "diff", "--binary", "--full-index", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", from, snap, "--", ".", ...settled.map((rel) => `:(exclude,top,literal)${rel}`)], { encoding: "buffer", maxBuffer: 1024 * 1024 * 1024 })
+    .then((r) => r.stdout as Buffer, () => null);
+  if (!patch) return { ok: false, reason: "the host's changes could not be read; nothing was changed here" };
+  if (!patch.length) return { ok: true, base: from, branch, appliedWork: differing.length > 0, conflicts: await mergeDiffering() };
   const file = path.join(os.tmpdir(), `codecast-back-${process.pid}-${Date.now()}.patch`);
-  fs.writeFileSync(file, patch + "\n");
+  fs.writeFileSync(file, patch);
   try {
     if ((await gitTry(cwd, ["apply", "--whitespace=nowarn", file])) !== null) {
       return { ok: true, base: from, branch, appliedWork: true, conflicts: await mergeDiffering() };

@@ -32,6 +32,7 @@
  * never changes what a session has staged.
  */
 
+import { isUtf8 } from "node:buffer";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -117,9 +118,9 @@ export interface TreeReport {
   overlaps?: Array<{ path: string; files: string[] }>;
 }
 
-async function git(cwd: string, args: string[], opts: { env?: NodeJS.ProcessEnv; timeoutMs?: number } = {}): Promise<string> {
+async function git(cwd: string, args: string[], opts: { env?: NodeJS.ProcessEnv; timeoutMs?: number; encoding?: "utf-8" | "latin1" } = {}): Promise<string> {
   const { stdout } = await execFileAsync("git", ["-C", cwd, ...args], {
-    encoding: "utf-8",
+    encoding: opts.encoding ?? "utf-8",
     timeout: opts.timeoutMs ?? 120_000,
     maxBuffer: 256 * 1024 * 1024,
     env: { ...process.env, GIT_TERMINAL_PROMPT: "0", ...opts.env },
@@ -192,13 +193,13 @@ async function mergeCommits(cwd: string, ours: string, theirs: string, mergeBase
   return commitBase(cwd, tree, [ours, theirs], conflicted, theirs);
 }
 
-/** What the non-merge commits in `range` add and remove in each file, whatever their ids, messages and line numbers: a replayed commit's changes read as the original's, a revised file's do not. A path git must quote is left out. */
+/** What the non-merge commits in `range` add and remove in each file, whatever their ids, messages and line numbers: a replayed commit's changes read as the original's, a revised file's do not. Read byte for byte, so two edits in another encoding never look alike. A path git must quote is left out. */
 async function changesOf(cwd: string, range: string[]): Promise<Array<{ file: string; change: string }>> {
-  const log = await git(cwd, ["-c", "core.quotePath=false", "log", "--no-merges", "--format=%x00", "--patch", "--unified=0", "--binary", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", ...range]);
+  const log = await git(cwd, ["-c", "core.quotePath=false", "log", "--no-merges", "--format=%x00", "--patch", "--unified=0", "--binary", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", ...range], { encoding: "latin1" });
   return log.split(/\0|^(?=diff --git )/m).filter((p) => p.startsWith("diff --git a/")).map((patch) => {
     // `a/<path> b/<path>`, the same path twice.
     const names = patch.slice("diff --git ".length, patch.indexOf("\n"));
-    return { file: names.slice(2, (names.length - 1) / 2), change: patch.replace(/^(@@ |index ).*$/gm, "").trim() };
+    return { file: Buffer.from(names.slice(2, (names.length - 1) / 2), "latin1").toString("utf-8"), change: patch.replace(/^(@@ |index ).*$/gm, "").trim() };
   });
 }
 
@@ -399,8 +400,8 @@ export function absorbedInto(base: string, tree: string, main: string): boolean 
 /** Blobs larger than this are not read; their file stays "both". */
 const MAX_BLOB = 2 * 1024 * 1024;
 
-/** Read blobs by sha with one `git cat-file --batch`. Missing, binary or oversized ones are left out. */
-export async function readBlobs(cwd: string, shas: string[]): Promise<Map<string, string>> {
+/** Read blobs by sha with one `git cat-file --batch`. Missing, binary or oversized ones are left out; with `exact`, so are those that are not UTF-8, whose text here has lost bytes: a caller that compares or writes back must not have it. */
+export async function readBlobs(cwd: string, shas: string[], o: { exact?: boolean } = {}): Promise<Map<string, string>> {
   const wanted = [...new Set(shas.filter((s) => s && !ZERO.test(s)))];
   const out = new Map<string, string>();
   if (wanted.length === 0) return out;
@@ -420,7 +421,7 @@ export async function readBlobs(cwd: string, shas: string[]): Promise<Map<string
     if (!m) { at = nl + 1; continue; } // "<sha> missing"
     const size = Number(m[3]);
     const body = buf.subarray(nl + 1, nl + 1 + size);
-    if (m[2] === "blob" && size <= MAX_BLOB && !body.subarray(0, 8000).includes(0)) out.set(m[1], body.toString("utf-8"));
+    if (m[2] === "blob" && size <= MAX_BLOB && !body.subarray(0, 8000).includes(0) && (!o.exact || isUtf8(body))) out.set(m[1], body.toString("utf-8"));
     at = nl + 1 + size + 1;
   }
   return out;
@@ -539,7 +540,7 @@ export async function scanTree(entry: WorktreeEntry, ctx: ScanContext): Promise<
   if (entry.primary || (!inUseReason(vf) && ctx.now - lastActivity < STALE_MS)) {
     // A file both sides changed is absorbed when main already holds the tree's change.
     const contested = rows.map((r, i) => ({ ...r, i })).filter((r) => files[r.i].verdict === "both" && !ZERO.test(r.dst) && ctx.mainBlobs.has(r.path));
-    const blobs = await readBlobs(entry.path, contested.flatMap((r) => [r.src, r.dst, ctx.mainBlobs.get(r.path)!]));
+    const blobs = await readBlobs(entry.path, contested.flatMap((r) => [r.src, r.dst, ctx.mainBlobs.get(r.path)!]), { exact: true });
     for (const r of contested) {
       const tree = blobs.get(r.dst);
       const main = blobs.get(ctx.mainBlobs.get(r.path)!);
@@ -667,7 +668,7 @@ export async function scanRepo(root: string, opts: { roster: RosterRow[] | null;
   // Only the files a landable tree would land are compared, so read just those.
   const contested = new Set(trees.filter((t) => !t.primary && LANDABLE.has(t.verdict)).flatMap((t) => t.files.filter((f) => f.verdict === "only" || f.verdict === "both").map((f) => f.path)));
   const shas = trees.flatMap((t) => t.files.filter((f) => contested.has(f.path)).flatMap((f) => [f.src, f.dst])).filter((sha): sha is string => !!sha && !ZERO.test(sha));
-  relateTrees(trees, await readBlobs(root, [...new Set(shas)]));
+  relateTrees(trees, await readBlobs(root, [...new Set(shas)], { exact: true }));
   return { repo, root, origin, mainRef, trees, errors };
 }
 
