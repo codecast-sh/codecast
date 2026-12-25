@@ -97,8 +97,19 @@ const failureLine = (err: unknown) => {
   return (e.stderr?.trim() || e.message || String(err)).split("\n")[0]!.slice(0, 200);
 };
 
+/** The tree HEAD names. A repository with no commit yet has none, which is an answer; any other failure is not. */
+async function headTree(root: string): Promise<{ stdout: string }> {
+  try {
+    return await checkoutGit(root, ["ls-tree", "-r", "-z", "HEAD"]);
+  } catch (err) {
+    const { stdout } = await checkoutGit(root, ["status", "--porcelain=v2", "--branch", "--untracked-files=no"]);
+    if (/^# branch\.oid \(initial\)$/m.test(stdout) && !/^# branch\.head \(unknown\)$/m.test(stdout)) return { stdout: "" };
+    throw err;
+  }
+}
+
 async function readCheckout(root: string): Promise<CheckoutIndex> {
-  const [tree, staged] = await Promise.all([checkoutGit(root, ["ls-tree", "-r", "-z", "HEAD"]), checkoutGit(root, ["ls-files", "--stage", "-z"])]);
+  const [tree, staged] = await Promise.all([headTree(root), checkoutGit(root, ["ls-files", "--stage", "-z"])]);
   const head: CheckoutIndex["head"] = new Map();
   const index: CheckoutIndex["index"] = new Map();
   for (const row of tree.stdout.split("\0")) {
@@ -128,18 +139,8 @@ export class CheckoutTracking {
    * files the repo around it does not.
    */
   async of(rel: string): Promise<Tracking> {
-    const roots: string[] = [];
-    let dir = this.home;
-    const parts = rel.split("/");
-    if (parts.some((part) => !part || part === "." || part === "..")) return { state: "untracked" };
-    for (let i = 0; ; i++) {
-      if (fs.lstatSync(path.join(dir, ".git"), { throwIfNoEntry: false })) roots.push(dir);
-      if (i === parts.length - 1) break;
-      dir = path.join(dir, parts[i]!);
-      const st = fs.lstatSync(dir, { throwIfNoEntry: false });
-      if (st?.isSymbolicLink()) return { state: roots.length ? "linked" : "untracked" };
-      if (!st?.isDirectory()) break;
-    }
+    const { roots, linked } = this.around(rel);
+    if (linked) return { state: roots.length ? "linked" : "untracked" };
     const versions: Array<CommittedFile | undefined> = [];
     for (const root of roots) {
       if (!this.checkouts.has(root)) this.checkouts.set(root, readCheckout(root).catch(failureLine));
@@ -156,6 +157,45 @@ export class CheckoutTracking {
     return { state: "tracked", ...(last && versions.every((v) => v?.hash === last.hash && v.mode === last.mode) ? { committed: last } : {}) };
   }
 
+  /** The checkouts around a path, outermost first, and whether a folder on the way to it is a link. */
+  private around(rel: string): { roots: string[]; linked: boolean } {
+    const roots: string[] = [];
+    const parts = rel.split("/");
+    if (parts.some((part) => !part || part === "." || part === "..")) return { roots, linked: false };
+    let dir = this.home;
+    for (let i = 0; ; i++) {
+      if (fs.lstatSync(path.join(dir, ".git"), { throwIfNoEntry: false })) roots.push(dir);
+      if (i === parts.length - 1) break;
+      dir = path.join(dir, parts[i]!);
+      const st = fs.lstatSync(dir, { throwIfNoEntry: false });
+      if (st?.isSymbolicLink()) return { roots, linked: true };
+      if (!st?.isDirectory()) break;
+    }
+    return { roots, linked: false };
+  }
+
+  /**
+   * Whether `bytes`, found at a path the mirror has not written, is work only
+   * the host has: anything in a checkout that is not exactly what it has
+   * committed, a file git does not track and one it cannot answer for included.
+   * A home folder that is itself a checkout is different: most of what is in it
+   * is untracked configuration the mirror is there to bring, so a file git says
+   * it does not track does not count, and settings files are merged as on any
+   * other host.
+   */
+  async holdsHostWork(rel: string, bytes: Buffer, merges: boolean): Promise<boolean> {
+    const { roots } = this.around(rel);
+    if (!roots.length) return false;
+    const git = await this.of(rel);
+    if (git.state === "linked") return false;
+    if (roots.every((root) => root === this.home) && (merges || git.state === "untracked")) return false;
+    const abs = path.join(this.home, rel);
+    // Reading the checkout took a moment; an edit saved meanwhile is work too.
+    const mode = fs.lstatSync(abs, { throwIfNoEntry: false })?.mode;
+    if (mode === undefined || !readIfRegular(abs)?.equals(bytes)) return true;
+    return !matchesGitBlob(bytes, mode, git.state === "tracked" ? git.committed : undefined);
+  }
+
   /** The name git has for a path, which on a disk that ignores case (a Mac's) may be spelled otherwise: `claude.md` is the tracked `CLAUDE.md`. */
   private nameIn(root: string, read: CheckoutIndex, name: string): string | null {
     if (read.index.has(name) || read.head.has(name)) return name;
@@ -170,6 +210,24 @@ export class CheckoutTracking {
       return mine ? theirs?.ino === mine.ino && theirs.dev === mine.dev : false;
     }) ?? null;
   }
+}
+
+/** Whether the mirror wrote what is at `dest`, by the entries of its last stamp. */
+export function wroteTo(dest: string, bytes: Buffer, mode: number, entries: Record<string, StampFile> = {}): boolean {
+  const sha = createHash("sha256").update(bytes).digest("hex");
+  return Object.entries(entries).some(([rel, e]) => (e.alias ?? rel) === dest && !e.left && !e.removed && e.written === sha && !!(mode & 0o111) === (e.mode === "0700"));
+}
+
+/** Whether a file kept as the host's work no longer is: committing it, or undoing a chmod, changes no byte. */
+export async function keptWorkSettled(home: string, entries: Record<string, StampFile>, destOf: (rel: string, kind: StampFile["kind"]) => string, merges: (kind: StampFile["kind"]) => boolean): Promise<boolean> {
+  const checkouts = new CheckoutTracking(home);
+  for (const [rel, info] of Object.entries(entries)) {
+    if (!info.left?.work || info.held) continue;
+    const dest = destOf(rel, info.kind);
+    const now = readIfRegular(path.join(home, dest));
+    if (!now || !await checkouts.holdsHostWork(dest, now, merges(info.kind))) return true;
+  }
+  return false;
 }
 
 /** A file to put back, and whether it still is what the caller judged: asked again just before it is replaced. */

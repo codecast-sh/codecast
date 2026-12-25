@@ -6,7 +6,7 @@ import { listSessionPartyIds } from "./sessionOwners";
 import { DELIVERED_ECHO_ADOPTION_WINDOW_MS, findEchoedPendingMessage, imageEchoMatchesPending, injectedImageRefs, injectedImageStorageIds, pendingImageStorageIds, resolveEchoImages, verifiedEchoImages } from "./lib/echoMatch";
 import { identityFieldsOf } from "./lib/sessionIdentityFields";
 import { clipText } from "./lib/wellFormed";
-import { claimShareToken } from "./lib/shareToken";
+import { claimShareToken, messageLinkOpens, recordMessageLink } from "./lib/shareToken";
 import { policyWorkspaceOf, requireTeamPolicyAllows } from "./lib/teamPolicyGuard";
 import { mutation, query, internalMutation, type MutationCtx, type QueryCtx } from "./functions";
 import { addRoleTokens } from "./lib/orgCaps";
@@ -2405,7 +2405,8 @@ export const generateMessageShareLink = mutation({
     const shareToken = generateShareToken();
     await requireTeamPolicyAllows(ctx, { workspace: policyWorkspaceOf("conversations", conversation) }, "public_sharing_disabled");
     await makePermanent(ctx, conversation._id, "share");
-    await ctx.db.insert("message_shares", {
+    const shareId = await ctx.db.insert("message_shares", {
+      conversation_id: conversation._id,
       share_token: shareToken,
       message_id: args.message_id,
       user_id: authUserId,
@@ -2416,6 +2417,7 @@ export const generateMessageShareLink = mutation({
       include_conversation_link: includeConversationLink || undefined,
       created_at: Date.now(),
     });
+    await recordMessageLink(ctx, "share_link_minted", authUserId, conversation, { _id: shareId, share_token: shareToken });
 
     return shareToken;
   },
@@ -2569,13 +2571,6 @@ export const findMessageByContentPublic = query({
   },
 });
 
-// A message link serves only while the person who made it still owns the
-// session. Links a teammate minted before minting became owner-only stop
-// serving, as does a link whose maker has since lost ownership.
-async function messageShareHolds(ctx: any, share: { user_id: Id<"users"> }, conversation: Doc<"conversations">): Promise<boolean> {
-  return await isConversationOwner(ctx, share.user_id, conversation);
-}
-
 export const getSharedMessage = query({
   args: {
     share_token: v.string(),
@@ -2596,7 +2591,7 @@ export const getSharedMessage = query({
     }
 
     const conversation = await ctx.db.get(message.conversation_id);
-    if (!conversation || !(await messageShareHolds(ctx, share, conversation))) {
+    if (!conversation || !(await messageLinkOpens(ctx, share, conversation))) {
       return null;
     }
 
@@ -2741,7 +2736,7 @@ export const getSharedMessageMeta = query({
     if (!message) return null;
 
     const conversation = await ctx.db.get(message.conversation_id);
-    if (!conversation || !(await messageShareHolds(ctx, share, conversation))) return null;
+    if (!conversation || !(await messageLinkOpens(ctx, share, conversation))) return null;
 
     const user = await ctx.db.get(conversation.user_id);
     const author = publicPersonName(user);

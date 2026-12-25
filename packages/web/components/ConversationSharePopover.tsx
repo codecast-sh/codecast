@@ -9,6 +9,7 @@ import { SharePopover } from "./SharePopover";
 import { policyTeamOf } from "@codecast/shared/contracts";
 import { usePolicyRefusal } from "../lib/managedPolicy";
 import { Switch } from "./ui/switch";
+import { MessageLinks } from "./MessageLinks";
 
 export function ConversationSharePopover({ conversation, canManage }: { conversation: any; canManage: boolean }) {
   const convId = conversation._id as Id<"conversations">;
@@ -47,7 +48,7 @@ export function ConversationSharePopover({ conversation, canManage }: { conversa
       sharedVia={conversation.auto_shared ? (conversation.git_root || conversation.project_path || null) : null}
       // Guests without an account can suggest messages; each one waits above
       // the owner's composer until they send it (convex guestSuggestions.ts).
-      linkExtra={conversation.share_token ? (
+      linkExtra={(close) => <>{conversation.share_token ? (
         <label className="flex items-center justify-between gap-3 pt-1 cursor-pointer">
           <span className="text-xs text-sol-text-secondary">Guests can suggest messages</span>
           <Switch
@@ -56,7 +57,7 @@ export function ConversationSharePopover({ conversation, canManage }: { conversa
             aria-label="Guests can suggest messages"
           />
         </label>
-      ) : null}
+      ) : null}<MessageLinks conversationId={convId} onNavigate={close} /></>}
     />
   );
 }

@@ -680,3 +680,143 @@ test("the float asked for again while visible stays where it is and takes no foc
   assert.equal(win.did("showInactive").length + win.did("show").length, before);
   assert.equal(win.did("focus").length, focused);
 });
+
+// A page that stopped answering (ct-118197): the window reloaded itself for a
+// web deploy, the load failed where nobody could see it, and the shell went on
+// answering "taken" to every Start and Join for 22 hours.
+
+/** A host that is up, with the shell's timers in the test's hands. */
+function hostUnderMockTimers(t) {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const rig = loadShell();
+  const { win, sender } = bootVoiceWindow(rig);
+  declareHost(rig, sender);
+  const reports = [];
+  rig.mainWindow.webContents.send = (channel, payload) => {
+    if (channel === "shell-process-gone") reports.push(payload);
+  };
+  return {
+    rig, win, sender, reports,
+    join: () => rig.handlers.get("voice-command")(rig.event(), "joinCall", ["dm:a:b", {}]),
+    loads: () => win.did("loadURL").length,
+    navigate: () => win.webContents.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false }),
+  };
+}
+
+test("a reload the page never comes back from stops being a host, and is loaded again until it is", (t) => {
+  const h = hostUnderMockTimers(t);
+  assert.equal(h.join(), true);
+  h.navigate();
+  t.mock.timers.tick(19_000);
+  assert.equal(h.join(), true, "an ordinary reload is not a dead host");
+  t.mock.timers.tick(1_000);
+  assert.equal(h.join(), false, "a press is answered in the window it was made in");
+  assert.deepEqual(h.reports.map((r) => [r.process, r.reason, r.window]), [["voice-host", "no-answer", "call-panel"]]);
+
+  const before = h.loads();
+  t.mock.timers.tick(20_000);
+  assert.equal(h.loads(), before + 1);
+  assert.match(h.win.last("loadURL")[0], /\/call-panel$/);
+  // The retry fails as well: another one follows, later, and is not reported.
+  h.navigate();
+  t.mock.timers.tick(20_000);
+  t.mock.timers.tick(40_000);
+  assert.equal(h.loads(), before + 2);
+  assert.equal(h.reports.length, 1);
+
+  h.navigate();
+  declareHost(h.rig, h.sender);
+  assert.equal(h.join(), true, "back without restarting the app");
+  t.mock.timers.tick(10 * 60_000);
+  assert.equal(h.loads(), before + 2, "a page that answered is left alone");
+});
+
+test("a page that is only slow to load is not cut short", (t) => {
+  const h = hostUnderMockTimers(t);
+  h.navigate();
+  const before = h.loads();
+  t.mock.timers.tick(20_000);
+  t.mock.timers.tick(15_000);
+  declareHost(h.rig, h.sender);
+  t.mock.timers.tick(10 * 60_000);
+  assert.equal(h.loads(), before);
+  assert.equal(h.join(), true);
+});
+
+for (const [name, fail, reason] of [
+  ["a load that fails", (wc) => wc.emit("did-fail-load", {}, -106, "ERR_INTERNET_DISCONNECTED", "https://codecast.sh/call-panel", true), "load-106"],
+  ["an error answer from the server", (wc) => wc.emit("did-navigate", {}, "https://codecast.sh/call-panel", 502), "http-502"],
+]) {
+  test(`${name} is no host from that moment, and loads again`, (t) => {
+    const h = hostUnderMockTimers(t);
+    h.navigate();
+    fail(h.win.webContents);
+    assert.equal(h.join(), false);
+    assert.equal(h.reports[0].reason, reason);
+    const before = h.loads();
+    t.mock.timers.tick(2_000);
+    assert.equal(h.loads(), before + 1);
+  });
+}
+
+test("a second crash inside the quiet cooldown still brings the window back", (t) => {
+  const h = hostUnderMockTimers(t);
+  const crash = () => h.win.webContents.emit("render-process-gone", {}, { reason: "crashed" });
+  crash();
+  h.navigate();
+  crash();
+  const before = h.loads();
+  t.mock.timers.tick(4_000);
+  assert.equal(h.loads(), before + 1);
+});
+
+test("a window that heard nothing back gets the page reloaded, unless it holds a call", (t) => {
+  const h = hostUnderMockTimers(t);
+  const silent = () => h.rig.handlers.get("voice-host-silent")(h.rig.event());
+  h.rig.handlers.get("report-call-panel-state")(h.sender, { room: "dm:a:b", mic: true });
+  const before = h.loads();
+  assert.equal(silent(), false);
+  t.mock.timers.tick(60_000);
+  assert.equal(h.loads(), before);
+  h.rig.handlers.get("report-call-panel-state")(h.sender, { room: null });
+  assert.equal(silent(), true);
+  assert.equal(h.join(), false);
+  t.mock.timers.tick(2_000);
+  assert.equal(h.loads(), before + 1);
+});
+
+test("a press during a slow reload does not start the load over", (t) => {
+  const h = hostUnderMockTimers(t);
+  h.navigate();
+  const before = h.loads();
+  t.mock.timers.tick(3_000);
+  assert.equal(h.rig.handlers.get("voice-host-silent")(h.rig.event()), false);
+  t.mock.timers.tick(10_000);
+  assert.equal(h.loads(), before);
+});
+
+test("a page that keeps reloading itself is written off, though it held a call", (t) => {
+  const h = hostUnderMockTimers(t);
+  h.rig.handlers.get("report-call-panel-state")(h.sender, { room: "dm:a:b", mic: true });
+  h.navigate();
+  t.mock.timers.tick(15_000);
+  h.navigate();
+  t.mock.timers.tick(6_000);
+  assert.equal(h.join(), false);
+  assert.deepEqual(h.reports.map((r) => r.reason), ["no-answer"]);
+  // Still trying: the page that comes up is the host again.
+  h.navigate();
+  h.rig.handlers.get("voice-host-ready")(h.sender);
+  assert.equal(h.join(), true);
+});
+
+test("an older page that reports its call is alive, though it never declares itself", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const rig = loadShell();
+  const { win, sender } = openCallWindow(rig);
+  win.webContents.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false });
+  rig.handlers.get("report-call-panel-state")(sender, { room: "dm:a:b", mic: true });
+  const before = win.did("loadURL").length;
+  t.mock.timers.tick(5 * 60_000);
+  assert.equal(win.did("loadURL").length, before);
+});

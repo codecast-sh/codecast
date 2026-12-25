@@ -39,6 +39,7 @@ import { publishedKeys } from "./lib/codecastSigning";
 import { CODECAST_KEYS_PATH } from "@codecast/shared/contracts/codecastSignature";
 import { ENROLL_PATH, enrollHttp } from "./lib/enrollHttp";
 import { TEAM_SESSIONS_PATH, teamSessionsHttp } from "./lib/teamReadKeyHttp";
+import { isStoredAppEvent } from "./lib/githubAppEvents";
 import { verifyGithubSignature } from "./lib/hmac";
 import { slackWebhook } from "./lib/slackHttp";
 import { realtimeWebhook as recallRealtimeWebhook, statusWebhook as recallStatusWebhook } from "./meetingBotsHttp";
@@ -302,22 +303,7 @@ http.route({
       });
     }
 
-    // Every kind a processor in githubWebhooks.ts consumes. The check events
-    // need the App's "checks" permission; until it is granted GitHub simply
-    // never sends them, and nothing here changes.
-    if ([
-      "pull_request",
-      "push",
-      "issues",
-      "issue_comment",
-      "pull_request_review",
-      "pull_request_review_comment",
-      "pull_request_review_thread",
-      "check_run",
-      "check_suite",
-      "status",
-      "workflow_run",
-    ].includes(eventType)) {
+    if (isStoredAppEvent(eventType)) {
       const action = payload.action;
       const result = await ctx.runMutation(internal.githubWebhooks.storeWebhookEvent, {
         delivery_id: deliveryId,
