@@ -21,31 +21,45 @@ import { rerouteEscalatedWait } from "./inboxOwners";
 // team (sessionOwnership.resolveOwnerRef). The row holds while that grant
 // still does. Another team the two people happen to share grants nothing
 // here: it would not let them start a session on that machine either.
-export async function ownerGrantHolds(ctx: { db: any }, userId: Id<"users">, conv: any): Promise<boolean> {
+// `boxTeam` is the team a box stood for before it lost its own: without it a
+// box with no team reads as somebody's personal one.
+export async function ownerGrantHolds(ctx: { db: any }, userId: Id<"users">, conv: any, boxTeam?: Id<"teams">): Promise<boolean> {
   const runner = await ctx.db.get(conv.user_id);
   if (!runner) return false;
-  if (runner.is_bot) return !runner.team_id || (await isTeamMember(ctx, userId, runner.team_id));
+  if (runner.is_bot) {
+    const team = runner.team_id ?? boxTeam;
+    return !team || (await isTeamMember(ctx, userId, team));
+  }
   if (conv.team_id && (await isTeamMember(ctx, userId, conv.team_id))) return true;
   const device = await runnerDeviceOf(ctx, conv);
   return !!device && (await isTeamMachineFor(ctx, userId, device));
 }
 
-// Whether `teamId` is one a grant on this session could have come through.
-// `machines` are the ones shared with the team when the membership ended.
-async function grantRunsThrough(ctx: { db: any }, conv: any, teamId: Id<"teams">, machines: Set<string>): Promise<boolean> {
-  const runner = await ctx.db.get(conv.user_id);
-  if (runner?.is_bot) return String(runner.team_id ?? "") === String(teamId);
-  if (String(conv.team_id ?? "") === String(teamId)) return true;
-  return !!conv.owner_device_id && machines.has(machineKey(conv.user_id, conv.owner_device_id));
-}
+// What a team lends its members: the machines shared with it and its agent
+// boxes. Read before any membership ends, because the release pages run after:
+// deleting a team clears its boxes' own team, and a regulated delete removes
+// its machine shares.
+export type TeamGrants = { machines: string[]; boxes: Id<"users">[] };
 
 const machineKey = (userId: Id<"users">, deviceId: string) => `${userId}/${deviceId}`;
 
-// The team's shared machines, read in the leave itself: deleting a regulated
-// team removes its shares, maybe before the release pages run.
-async function teamMachineKeys(ctx: { db: any }, teamId: Id<"teams">): Promise<string[]> {
+export async function teamGrants(ctx: { db: any }, teamId: Id<"teams">): Promise<TeamGrants> {
   const shares = await ctx.db.query("device_shares").withIndex("by_team", (q: any) => q.eq("team_id", teamId)).collect();
-  return shares.map((sh: any) => machineKey(sh.user_id, sh.device_id));
+  const seats = await ctx.db.query("team_memberships").withIndex("by_team_id", (q: any) => q.eq("team_id", teamId)).collect();
+  const users = await Promise.all(seats.map((m: any) => ctx.db.get(m.user_id)));
+  return {
+    machines: shares.map((sh: any) => machineKey(sh.user_id, sh.device_id)),
+    boxes: users.filter((u: any) => u?.is_bot && String(u.team_id ?? "") === String(teamId)).map((u: any) => u._id),
+  };
+}
+
+// Whether `teamId` is one a grant on this session could have come through.
+async function grantRunsThrough(ctx: { db: any }, conv: any, teamId: Id<"teams">, grants: TeamGrants): Promise<boolean> {
+  if (grants.boxes.includes(conv.user_id)) return true;
+  const runner = await ctx.db.get(conv.user_id);
+  if (runner?.is_bot) return String(runner.team_id ?? "") === String(teamId);
+  if (String(conv.team_id ?? "") === String(teamId)) return true;
+  return !!conv.owner_device_id && grants.machines.includes(machineKey(conv.user_id, conv.owner_device_id));
 }
 
 export async function dropOwnerRow(ctx: { db: any }, row: any): Promise<void> {
@@ -64,9 +78,8 @@ const OWNER_ROWS_PER_RUN = 100;
 // someone who rejoins before the last page keeps what is left.
 export async function releaseStrandedOwnersPage(
   ctx: { db: any; scheduler: any },
-  args: { user_id: Id<"users">; team_id: Id<"teams">; machines: string[]; cursor: string | null },
+  args: { user_id: Id<"users">; team_id: Id<"teams">; grants: TeamGrants; cursor: string | null },
 ): Promise<void> {
-  const machines = new Set(args.machines);
   const page = await ctx.db
     .query("session_owners")
     .withIndex("by_user", (q: any) => q.eq("user_id", args.user_id))
@@ -74,8 +87,8 @@ export async function releaseStrandedOwnersPage(
   for (const row of page.page) {
     const conv = await ctx.db.get(row.conversation_id);
     if (!conv || String(conv.user_id) === String(args.user_id)) continue;
-    if (!(await grantRunsThrough(ctx, conv, args.team_id, machines))) continue;
-    if (await ownerGrantHolds(ctx, args.user_id, conv)) continue;
+    if (!(await grantRunsThrough(ctx, conv, args.team_id, args.grants))) continue;
+    if (await ownerGrantHolds(ctx, args.user_id, conv, args.grants.boxes.includes(conv.user_id) ? args.team_id : undefined)) continue;
     await dropOwnerRow(ctx, row);
   }
   if (!page.isDone) {
@@ -116,7 +129,8 @@ export async function endMembership(
   teamId: Id<"teams">,
   actor: Id<"users"> = userId,
   // The whole team is going: the Vault records no per-secret change and tells nobody (vault.md, Leaving and rejoining).
-  opts: { teamDeleted?: boolean } = {},
+  // It also passes the team's grants, read before the first member (its boxes are members too) went.
+  opts: { teamDeleted?: boolean; grants?: TeamGrants } = {},
 ): Promise<void> {
   const rows = await ctx.db
     .query("team_memberships")
@@ -152,7 +166,7 @@ export async function endMembership(
   await withdrawMember(ctx, userId, teamId);
   if (rows.length) {
     await ctx.scheduler.runAfter(0, internal.teamOwnerRelease.releaseStrandedOwners, {
-      user_id: userId, team_id: teamId, machines: await teamMachineKeys(ctx, teamId), cursor: null,
+      user_id: userId, team_id: teamId, grants: opts.grants ?? await teamGrants(ctx, teamId), cursor: null,
     });
   }
   await handOnEscalatedWaits(ctx, userId, teamId);
