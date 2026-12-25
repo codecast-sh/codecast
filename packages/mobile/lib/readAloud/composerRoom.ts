@@ -21,7 +21,7 @@ export type InputRoom = {
   /** The box's own cap without a voice: a third of the window. */
   base: number;
   windowHeight: number;
-  /** Where the header ends, from the top of the window. */
+  /** Where the header ends, from the top of the window: the title bar and the rows floating under it (the chips, the pinned prompt, a handoff). */
   headerBottom: number;
   /** The keyboard's height, 0 when it is down. */
   keyboardHeight: number;

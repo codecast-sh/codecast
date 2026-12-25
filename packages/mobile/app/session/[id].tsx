@@ -2403,7 +2403,7 @@ function seedComposerDraft(conversationId: string, draftProp?: string | null): s
   return persisted;
 }
 
-function MessageInput({ conversationId, isActive, isOwner, draft, autoFocus, hosted = false, waitsOnAnswer = false }: {
+function MessageInput({ conversationId, isActive, isOwner, draft, autoFocus, hosted = false, waitsOnAnswer = false, floatingRows }: {
   conversationId: Id<"conversations">;
   isActive: boolean;
   isOwner: boolean;
@@ -2415,6 +2415,8 @@ function MessageInput({ conversationId, isActive, isOwner, draft, autoFocus, hos
   hosted?: boolean;
   /** An approval is open, so typing is the other way to answer it. */
   waitsOnAnswer?: boolean;
+  /** How tall the rows floating under the title bar are (the chips, the pinned prompt, a handoff): the Stop pill must stay below them. */
+  floatingRows: number;
 }) {
   const Theme = useTheme();
   // The box has focus: the owners strip shows while it does or while it holds text.
@@ -2611,7 +2613,7 @@ function MessageInput({ conversationId, isActive, isOwner, draft, autoFocus, hos
       </RNView>
       <MessageComposer
         field={field}
-        fit={{ headerBottom: insets.top + HEADER_BAR_HEIGHT, reserve: (insets.bottom || 12) + aboveHeight }}
+        fit={{ headerBottom: insets.top + HEADER_BAR_HEIGHT + floatingRows, reserve: (insets.bottom || 12) + aboveHeight }}
         images={images}
         placeholder={placeholder}
         canSend={canSend}
@@ -2816,6 +2818,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   const [navSheetVisible, setNavSheetVisible] = useState(false);
   const [stickyActive, setStickyActive] = useState<{ id: string; hidden: boolean } | null>(null);
   const [stickyBannerHeight, setStickyBannerHeight] = useState(0);
+  const [handoffHeight, setHandoffHeight] = useState(0);
   // Every prompt the reader dismissed the pill for (web keeps the same Set);
   // the version counter re-runs the memo below when the Set changes. The
   // per conversation reset below clears it.
@@ -4802,6 +4805,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
         />
         <Animated.View
           pointerEvents="box-none"
+          onLayout={(e) => setHandoffHeight(e.nativeEvent.layout.height)}
           style={{ position: 'absolute', top: insets.top + HEADER_BAR_HEIGHT + floatingHeaderHeight, left: 0, right: 0, zIndex: 55, transform: [{ translateY: stickyOffsetY }] }}
         >
           <AssignedToYouBanner conversationId={isConvexId(conversation._id) ? conversation._id : null} />
@@ -5085,6 +5089,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
             autoFocus={focusParam === '1'}
             hosted={hosted}
             waitsOnAnswer={hostedApprovals.length > 0}
+            floatingRows={floatingHeaderHeight + stickyBannerHeight + handoffHeight}
           />
         </RNView>
         </RNView>
