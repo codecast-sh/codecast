@@ -18,6 +18,11 @@ describe("the plan answer payload", () => {
     );
     expect(JSON.parse(planAnswerPayload("changes")).text).toContain("Plan changes requested.");
   });
+
+  test("names the plan's call, so a late answer presses nothing", () => {
+    expect(planAnswerPayload("keep", "", "toolu_1")).toBe('{"__cc_poll":true,"keys":["3"],"display":"Start (keep context)","tool_use_id":"toolu_1"}');
+    expect(JSON.parse(planAnswerPayload("changes", "n", "toolu_1"))).toEqual({ __cc_poll: true, keys: ["4"], text: formatPlanFeedback("n"), display: "Requested changes", tool_use_id: "toolu_1" });
+  });
 });
 
 describe("a plan's notes", () => {
@@ -37,7 +42,7 @@ test("holdsAnswers: a row with a plan or a question is pressed inside, any other
 });
 
 describe("planWaiting", () => {
-  const live = { exit: true, resulted: false, canAnswer: true, sent: false };
+  const live = { exit: true, resulted: false, canAnswer: true, sent: false, current: true };
   test("an exit with no result that the viewer may answer is waiting", () => {
     expect(planWaiting(live)).toBe(true);
   });
@@ -47,9 +52,8 @@ describe("planWaiting", () => {
     expect(planWaiting({ ...live, canAnswer: false })).toBe(false);
     expect(planWaiting({ ...live, sent: true })).toBe(false);
   });
-  test("a plan the session moved past is not waiting; the web, which does not say, keeps it so", () => {
+  test("a plan the session moved past is not waiting", () => {
     expect(planWaiting({ ...live, current: false })).toBe(false);
-    expect(planWaiting({ ...live, current: true })).toBe(true);
   });
 });
 
@@ -69,24 +73,6 @@ describe("planOfInput and planTitle", () => {
     expect(planTitle("intro\n\n## Retry webhooks\n\nx")).toBe("Retry webhooks");
     expect(planTitle("\n  first line\nsecond")).toBe("first line");
     expect(planTitle("")).toBeUndefined();
-  });
-});
-
-describe("planPlace", () => {
-  const asst = (id?: string) => ({ role: "assistant", tool_calls: id ? [{ id }] : null });
-  const user = { role: "user" };
-  test("the last thing the agent wrote is current, whatever the person or the system wrote after it", () => {
-    expect(planPlace([asst("a"), asst("plan")], "plan")).toBe("current");
-    expect(planPlace([asst("plan"), user, { role: "system" }], "plan")).toBe("current");
-  });
-  test("a plan is passed once the agent writes again: another plan, a question, or only words", () => {
-    expect(planPlace([asst("plan"), asst("plan-2")], "plan")).toBe("passed");
-    expect(planPlace([asst("plan"), user, asst("question")], "plan")).toBe("passed");
-    expect(planPlace([asst("plan"), asst()], "plan")).toBe("passed");
-  });
-  test("a plan these rows do not hold is unknown", () => {
-    expect(planPlace([asst("a"), asst("b")], "plan")).toBe("unknown");
-    expect(planPlace(undefined, "plan")).toBe("unknown");
   });
 });
 
@@ -125,6 +111,13 @@ describe("planAnswerRow", () => {
   test("is the newest queued answer written after the plan", () => {
     const rows = [sent("changes", 150_000), sent("keep", 200_000)];
     expect(planAnswerRow([plan], rows, "call")).toBe(rows[1]);
+  });
+  test("one that names its call is matched by that, whatever the clocks say and whichever rows are loaded", () => {
+    const named = (id: string, timestamp: number) => ({ ...sent("keep", timestamp), content: planAnswerPayload("keep", "", id) });
+    const mine = named("call", 90_000);
+    expect(planAnswerRow([plan], [mine, named("newer", 200_000)], "call")).toBe(mine);
+    expect(planAnswerRow([plan], [named("older", 200_000)], "call")).toBeUndefined();
+    expect(planAnswerRow(undefined, [mine], "call")).toBe(mine);
   });
   test("ignores one written before the plan (an earlier round), other messages, and a plan these rows do not hold", () => {
     expect(planAnswerRow([plan], [sent("changes", 90_000)], "call")).toBeUndefined();

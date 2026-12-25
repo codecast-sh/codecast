@@ -2,9 +2,13 @@
 // (components/conversation/blocks) and the phone's (mobile PlanModeCard): which
 // key answers what, the poll payload, the plan's title, the key its notes sit
 // under, and when the card is live. Pure: no store, no React.
-import { isAskTool } from "@codecast/shared/render";
+import { isAskTool, isExitPlanTool } from "@codecast/shared/render";
 import { failureLine } from "./modernRow";
+import { buildKeysPayload } from "./pollPayload";
 import { formatPlanFeedback } from "./quoteFormat";
+
+export { isExitPlanTool };
+export { planPlace } from "./planPlace";
 
 export type PlanAnswer = "clear" | "keep" | "changes";
 
@@ -28,7 +32,6 @@ export const PLAN_CHOICE: Record<PlanAnswer, string> = {
 
 const PLAN_NOTES_SUFFIX = "#plan";
 
-export const isExitPlanTool = (name: string): boolean => name === "ExitPlanMode" || name === "exit_plan_mode";
 export const isEnterPlanTool = (name: string): boolean => name === "EnterPlanMode" || name === "enter_plan_mode";
 
 /** Whether a message carries a question or a plan, whose answers are pressed inside it. */
@@ -61,44 +64,24 @@ export function planTitle(plan: string): string | undefined {
 }
 
 /** The poll message that answers a waiting plan. `notes` is the compiled batch of the
- *  plan's notes, for a request for changes. */
-export function planAnswerPayload(answer: PlanAnswer, notes = ""): string {
-  return JSON.stringify({
-    __cc_poll: true,
-    keys: [PLAN_KEYS[answer]],
-    ...(answer === "changes" ? { text: formatPlanFeedback(notes) } : {}),
-    display: PLAN_DISPLAY[answer],
-  });
+ *  plan's notes, for a request for changes. `toolUseId` is the plan's own call: the
+ *  daemon presses the key only while that call waits (cli/lateAnswer). */
+export function planAnswerPayload(answer: PlanAnswer, notes = "", toolUseId?: string): string {
+  return buildKeysPayload([PLAN_KEYS[answer]], PLAN_DISPLAY[answer], toolUseId, answer === "changes" ? formatPlanFeedback(notes) : undefined);
 }
 
 /**
  * Whether a plan card offers its answers. The call is an exit with no result yet,
  * the viewer may answer the session, and nothing was sent from this card. `current`
  * is whether the plan is the last thing the agent wrote (planPlace): the keys of
- * one it moved past would land on whatever it asks now. The web does not pass it.
+ * one it moved past would land on whatever it asks now.
  */
-export function planWaiting(o: { exit: boolean; resulted: boolean; canAnswer: boolean; sent: boolean; current?: boolean }): boolean {
-  return o.exit && !o.resulted && o.canAnswer && !o.sent && (o.current ?? true);
+export function planWaiting(o: { exit: boolean; resulted: boolean; canAnswer: boolean; sent: boolean; current: boolean }): boolean {
+  return o.exit && !o.resulted && o.canAnswer && !o.sent && o.current;
 }
 
 /** Request changes needs a note once the plan can be quoted. */
 export const planCanRequestChanges = (quotable: boolean, notes: number): boolean => !quotable || notes > 0;
-
-/**
- * Where an unanswered plan stands in the session's transcript, oldest first.
- * "passed": the agent has written again since, so whatever it waits on now is
- * not this plan, and the plan's keys would answer that instead. "unknown": the
- * plan is not in these rows (an old window, a transcript still loading), so
- * nothing says it is the one being asked.
- */
-export function planPlace(messages: ReadonlyArray<{ role?: string; tool_calls?: ReadonlyArray<{ id: string }> | null }> | undefined, callId: string): "current" | "passed" | "unknown" {
-  let later = false;
-  for (let i = (messages?.length ?? 0) - 1; i >= 0; i--) {
-    if (messages![i].tool_calls?.some((c) => c.id === callId)) return later ? "passed" : "current";
-    if (messages![i].role === "assistant") later = true;
-  }
-  return "unknown";
-}
 
 /** What a plan's result says, for the folded line: the harness's first line, or
  *  "rejected" for an error with no words. Null while there is no result. */
@@ -120,12 +103,18 @@ function pollOf(content: string | null | undefined): { keys?: unknown; display?:
   if (!text.startsWith("{") || !text.includes("__cc_poll")) return null;
   try {
     const poll = JSON.parse(text);
-    if (!poll?.__cc_poll) return null;
-    const answer = (Object.keys(PLAN_DISPLAY) as PlanAnswer[]).find((a) => PLAN_DISPLAY[a] === poll.display && Array.isArray(poll.keys) && poll.keys[0] === PLAN_KEYS[a]);
-    return answer ?? null;
+    return poll?.__cc_poll ? poll : null;
   } catch {
     return null;
   }
+}
+
+/** Which answer a message sent from a plan card is, or null when it is not one. The
+ *  display line names it, so a row read back from the queue or the store says the same. */
+export function planAnswerOf(content: string | null | undefined): PlanAnswer | null {
+  const poll = pollOf(content);
+  const key = Array.isArray(poll?.keys) ? poll.keys[0] : undefined;
+  return (Object.keys(PLAN_DISPLAY) as PlanAnswer[]).find((a) => PLAN_DISPLAY[a] === poll?.display && key === PLAN_KEYS[a]) ?? null;
 }
 
 type PlanRow = { _id: string; _clientId?: string; role?: string; content?: string; timestamp: number; _isFailed?: true; _isSettled?: true; tool_calls?: ReadonlyArray<{ id: string }> | null };
@@ -139,17 +128,19 @@ export const planHeld = (messages: ReadonlyArray<Pick<PlanRow, "tool_calls">> | 
 
 /**
  * The queued answer this plan was sent, found among the conversation's unsent and
- * not yet echoed messages: the newest plan answer written after the plan did. It
- * outlives the card's memory, so a card drawn again after the app restarts reads
- * "answered" from the saved queue and does not offer a second answer. Null when
- * the plan is not in the loaded rows or nothing of the kind is queued.
+ * not yet echoed messages: the newest plan answer that names this call. One that
+ * names no call (an older app sent it) counts when it was written after the plan,
+ * which takes the plan's own row. It outlives the card's memory, so a card drawn
+ * again after the app restarts reads "answered" from the saved queue and does not
+ * offer a second answer.
  */
 export function planAnswerRow<R extends PlanRow>(messages: ReadonlyArray<PlanRow> | undefined, pending: ReadonlyArray<R> | undefined, callId: string): R | undefined {
   const plan = messages?.find((m) => m.tool_calls?.some((c) => c.id === callId));
-  if (!plan || !pending?.length) return undefined;
-  for (let i = pending.length - 1; i >= 0; i--) {
-    const row = pending[i];
-    if (row.role === "user" && row.timestamp >= plan.timestamp - PLAN_ANSWER_SLACK_MS && planAnswerOf(row.content)) return row;
+  for (let i = (pending?.length ?? 0) - 1; i >= 0; i--) {
+    const row = pending![i];
+    if (row.role !== "user" || !planAnswerOf(row.content)) continue;
+    const names = pollOf(row.content)?.tool_use_id;
+    if (names ? names === callId : !!plan && row.timestamp >= plan.timestamp - PLAN_ANSWER_SLACK_MS) return row;
   }
   return undefined;
 }

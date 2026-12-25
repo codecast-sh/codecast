@@ -190,7 +190,7 @@ function AskUserQuestionCard({ tool, result, conversationId, parsedInput, deadli
       {needsSubmit && isInteractive && (
         <Pressable
           accessibilityRole="button"
-          onPress={() => send(selections, buildPollPayload(questions, selections))}
+          onPress={() => send(selections, buildPollPayload(questions, selections, tool.id))}
           disabled={!allAnswered}
           style={[styles.auqSubmit, !allAnswered && styles.auqSubmitDisabled]}
         >

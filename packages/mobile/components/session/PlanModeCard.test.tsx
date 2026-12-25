@@ -88,11 +88,11 @@ afterEach(() => { mounted.splice(0).forEach((r) => TestRenderer.act(() => r.unmo
 
 type Props = Partial<React.ComponentProps<typeof import('./PlanModeCard').PlanModeCard>>;
 let id = 0;
-function render(props: Props = {}, Card: typeof PlanModeCard = PlanModeCard) {
+function render(props: Props = {}, Card: typeof PlanModeCard = PlanModeCard, liveTail = true) {
   const tool = props.tool ?? callOf('call-new');
   let r!: import('react-test-renderer').ReactTestRenderer;
   TestRenderer.act(() => {
-    r = TestRenderer.create(<Card tool={tool} conversationId={CONV} messageId="m1" noteBatchId={CONV} canAnswer {...props} />);
+    r = TestRenderer.create(<LiveTailContext.Provider value={liveTail}><Card tool={tool} conversationId={CONV} messageId="m1" noteBatchId={CONV} canAnswer {...props} /></LiveTailContext.Provider>);
   });
   mounted.push(r);
   return r;
@@ -113,6 +113,15 @@ const setStore = (patch: unknown) => TestRenderer.act(() => { useInboxStore.setS
 const withNewest = (tool: { id: string }) => setStore({ messages: { [CONV]: [{ _id: 'm1', role: 'assistant', content: '', timestamp: 1, tool_calls: [{ id: tool.id, name: 'ExitPlanMode', input: '{}' }] }] } } as never);
 
 describe('PlanModeCard', () => {
+  test('in a window around a jump a plan the store still ends on offers no answers, and its notes stay', () => {
+    const tool = fresh();
+    withNewest(tool);
+    setStore({ reviewComments: { [CONV]: [note('a', 'one')] } });
+    expect(labels(render({ tool }, PlanModeCard, false)).filter((l) => /Start|Request changes/.test(l))).toEqual([]);
+    expect(batch()).toEqual(['a@m1#plan']);
+    expect(labels(render({ tool })).filter((l) => /Start|Request changes/.test(l))).toHaveLength(3);
+  });
+
   test('a waiting plan shows its text, with its title said once, and three answers; Request changes starts disabled', () => {
     const tool = fresh(); withNewest(tool);
     const r = render({ tool });
@@ -122,11 +131,11 @@ describe('PlanModeCard', () => {
     expect(buttons(r)[2].props.disabled).toBe(true);
   });
 
-  test('one tap on Start sends the web\'s payload once, and the card folds', () => {
+  test('one tap on Start sends the web\'s payload, naming the plan\'s call, once, and the card folds', () => {
     const tool = fresh(); withNewest(tool);
     const r = render({ tool });
     press(buttons(r)[0]);
-    expect(sends).toEqual(['{"__cc_poll":true,"keys":["1"],"display":"Start (clear context)"}']);
+    expect(sends).toEqual([`{"__cc_poll":true,"keys":["1"],"display":"Start (clear context)","tool_use_id":"${tool.id}"}`]);
     expect(buttons(r).map((b) => textOf(b))[0]).toContain('Retry webhooks');
     expect(textOf(r.root)).toContain('Start, clear context');
     // A second render of the same call (a remount) offers nothing to press again.

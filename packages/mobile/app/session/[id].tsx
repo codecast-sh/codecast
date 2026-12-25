@@ -101,7 +101,7 @@ import { AskSessionSheet } from '@/components/session/AskSessionSheet';
 import { invertedIndexOf } from '@/lib/scrollToMessage';
 import { appAlert, showActionSheet, type SheetItem } from '@/lib/popups';
 import { mutePatch, NOTIFY_LEVELS, useSessionNotify } from '@codecast/web/lib/sessionNotify';
-import { MessageIdentity } from '@codecast/web/lib/conversationBlockContexts';
+import { LiveTailContext, MessageIdentity } from '@codecast/web/lib/conversationBlockContexts';
 import { MessageLongPressContext, MessageTapContext, OutsideMessage, useMessageLongPress, type BlockCopy } from '@/components/MessageLongPress';
 import { CommentAnchorContext } from '@/components/comments/CommentBubble';
 import { CommentTray } from '@/components/comments/CommentTray';
@@ -2859,6 +2859,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
     isLoadingOlder: hookIsLoadingOlder,
     loadOlder: hookLoadOlder,
     hasMoreBelow,
+    targetMode,
     isLoadingNewer,
     loadNewer,
     jumpToStart: hookJumpToStart,
@@ -2866,6 +2867,8 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
     jumpToTimestamp: hookJumpToTimestamp,
     abandonJump: hookAbandonJump,
   } = useConversationMessages(id as string, highlightMessageParam || undefined);
+  // In a window around a jump nothing new arrives and a waiting plan takes no answer, so the way back to the live end stays even when the window reaches the last message.
+  const endIsElsewhere = hasMoreBelow || targetMode;
 
   // A session the store does not hold (a deep link, a teammate's, one outside
   // the inbox window) is looked up as an inbox row and seeded, the same as
@@ -4535,7 +4538,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   const stoppedRowAt = stoppedHere ? stoppedListIndex(stoppedHereAt, allMessages.length, (i) => renderRow(invertedMessages[i], i)) : -1;
 
   return (
-    <ProposalBatchContext.Provider value={proposalBatch}>
+    <LiveTailContext.Provider value={!targetMode}><ProposalBatchContext.Provider value={proposalBatch}>
     {/* A branch a message names draws as its change, read from this session's repository (changes.md CH4). */}
     <ChangesProvider repository={conversation ? sessionRepository(conversation as any) : null}>
       <Stack.Screen options={SCREEN_NO_HEADER} />
@@ -4994,7 +4997,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
 
         {/* Jump arrows. Unmount when empty: an absolute box-none layer with
             zIndex still intercepts taps on some RN builds. */}
-        {(userScrolled || hasMoreAbove || hasMoreBelow || (!isNearTop && allMessages.length > 0)) && (
+        {(userScrolled || hasMoreAbove || endIsElsewhere || (!isNearTop && allMessages.length > 0)) && (
         <RNView style={styles.jumpButtonsOverlay} pointerEvents="box-none">
           {scrollProgressShown && <ScrollProgressTrack fill={scrollProgressFill} />}
           {((!isNearTop && allMessages.length > 0) || hasMoreAbove) && (
@@ -5031,7 +5034,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
               </TouchableOpacity>
             </Animated.View>
           )}
-          {(userScrolled || hasMoreBelow) && (
+          {(userScrolled || endIsElsewhere) && (
             <RNView style={styles.jumpBottomButtonWrap} pointerEvents="box-none">
               <TouchableOpacity
                 onPress={handleJumpToEnd}
@@ -5178,7 +5181,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
         comments={galleryComments}
       />
     </ChangesProvider>
-    </ProposalBatchContext.Provider>
+    </ProposalBatchContext.Provider></LiveTailContext.Provider>
   );
 }
 

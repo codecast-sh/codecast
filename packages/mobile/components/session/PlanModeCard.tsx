@@ -5,7 +5,7 @@
 // web's (web/lib/planReview); the answer rides the outbox as the ask card's does.
 // Notes on the plan stay in the batch until the answer is known to have gone: a
 // refused one offers Try again, and a plan that moved on hands them to the tray.
-import { useEffect, useMemo, useState } from 'react';
+import { useContext, useEffect, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, View as RNView } from 'react-native';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import * as Haptics from 'expo-haptics';
@@ -55,7 +55,10 @@ export function PlanModeCard({ tool, result, conversationId, messageId, noteBatc
   const plan = planOfInput(tool.input);
   const key = planNotesKey(messageId);
   // An older plan with no result was passed by (stopped, or answered in the terminal).
-  const place = useInboxStore((s) => (exit && !result && conversationId ? planPlace(s.messages[conversationId], tool.id) : 'unknown'));
+  const kept = useInboxStore((s) => (exit && !result && conversationId ? planPlace(s.messages[conversationId], tool.id) : 'unknown'));
+  // Off the live tail the store may be behind the agent, so nothing there says the plan is still the one being asked.
+  const liveTail = useContext(LiveTailContext);
+  const place = kept === 'current' && !liveTail ? 'unknown' : kept;
   // The answer sent from this card that the queue still holds (saved with it, so it
   // survives a relaunch): on its way, refused, or settled with the server.
   const row = useInboxStore((s) => (exit && conversationId ? planAnswerRow(s.messages[conversationId], s.pendingMessages[conversationId], tool.id) : undefined));
@@ -136,7 +139,7 @@ export function PlanModeCard({ tool, result, conversationId, messageId, noteBatc
     _planSent.set(sentKey, a);
     setRemembered(a);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    const content = planAnswerPayload(a, batch);
+    const content = planAnswerPayload(a, batch, tool.id);
     const store = useInboxStore.getState();
     const clientId = store.addOptimisticMessage(conversationId, content);
     store.sendMessageWhenReady(conversationId, content, undefined, clientId);
