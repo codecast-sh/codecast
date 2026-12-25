@@ -157,16 +157,38 @@ export async function trashWhile(tree: string, finish: () => Promise<unknown>, h
   return trash;
 }
 
-/** Whether the never-touch list covers this trash: where it lies, or where the tree stood. */
-function trashHeld(trash: string): boolean {
-  if (heldReason(trash)) return true;
+/**
+ * Where the tree in `trash` stood: what a destroy's mark says, else the folder beside it that its `.git` link names.
+ * A run's end trashes with no mark, and a runner that started on an older codecast never asks the never-touch list, so
+ * that link is all such trash says of itself. Null when it has neither.
+ */
+export function formerPathOf(trash: string): string | null {
   for (const inGitDir of [true, false]) {
     try {
       const former = JSON.parse(fs.readFileSync(destroyMarkOf(trash, inGitDir), "utf-8"))?.formerPath;
-      if (typeof former === "string" && heldReason(former)) return true;
+      if (typeof former === "string") return former;
     } catch { /* no mark here */ }
   }
-  return false;
+  const gitDir = linkedGitDir(trash);
+  return gitDir && path.join(path.dirname(trash), path.basename(gitDir));
+}
+
+/** The git directory (`<common>/worktrees/<id>`) a linked worktree's `.git` file names, there or not; null when `tree` has no such file. */
+export function linkedGitDir(tree: string): string | null {
+  try {
+    const dir = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(path.join(tree, ".git"), "utf-8"))?.[1].trim();
+    const full = dir && path.resolve(tree, dir);
+    return full && path.basename(path.dirname(full)) === "worktrees" ? full : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether the never-touch list covers this trash: where it lies, or where the tree stood. */
+export function trashHeld(trash: string): boolean {
+  if (heldReason(trash)) return true;
+  const former = formerPathOf(trash);
+  return !!former && !!heldReason(former);
 }
 
 function trashIn(dir: string, now = Date.now()): { due: string[]; young: string[] } {
