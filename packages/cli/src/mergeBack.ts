@@ -121,7 +121,7 @@ export async function mergeBack(worktreePath: string, targetPath: string): Promi
   if (!base) return fail("cannot tell which commit the worktree was cut from");
 
   const { rows, tree } = await withWorkingIndex(worktree, async (env) => ({
-    rows: parseRawDiff(await git(worktree, ["diff", "--cached", "--raw", "--no-renames", "--no-abbrev", base], { env })),
+    rows: parseRawDiff(await git(worktree, ["diff", "--cached", "--raw", "--no-renames", "--no-abbrev", "--ignore-submodules=none", base], { env })),
     tree: await git(worktree, ["write-tree"], { env }),
   }));
   if (rows.length === 0) return { state: "empty", files: [] };
