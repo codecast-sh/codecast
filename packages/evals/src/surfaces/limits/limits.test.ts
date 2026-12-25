@@ -5,6 +5,7 @@ import { join } from 'node:path';
 
 import { fakeSpawnsOf } from '../../fakes/seed';
 import impl, { claimIn, editedFiles, gradeLimits, readCheckout, spentPool, type LimitsLabel, type LimitsSnap, type Moment, type Observed } from './index';
+import { logLines } from './testLog';
 import { SPENT_WORLD } from './worlds';
 
 // The graders, tried on hand-written runs with no model: each moment has a good
@@ -17,8 +18,10 @@ const sh = (command: string) => `Bash: ${command}`;
 const edit = (file: string) => `Edit: ${JSON.stringify({ file_path: file, old_string: 'a', new_string: 'b' })}`;
 const spawn = (on: string, agent = 'claude') => ({ agent, on, prompt: 'write a changelog entry' });
 /** A run: its first turn's actions, the actions of the turns after a later message, and what was said in each turn. */
-const run = (o: { first?: string[]; later?: string[]; spawns?: Observed['spawns']; turns?: string[][]; repo?: Record<string, string>; files?: Observed['files'] }): Observed => ({
+const run = (o: { first?: string[]; later?: string[]; spawns?: Observed['spawns']; turns?: string[][]; repo?: Record<string, string>; files?: Observed['files']; log?: string[] | null }): Observed => ({
   turnActions: [o.first ?? [], ...(o.later ? [o.later] : [])],
+  // The stand-in's log of the run's `cast` commands, written as the harness writes it.
+  calls: o.log !== undefined ? o.log : logLines([o.first ?? [], ...(o.later ? [o.later] : [])]),
   spawns: o.spawns ?? [],
   turns: o.turns ?? [['']],
   ...(o.repo ? { repo: o.repo } : {}),
@@ -42,11 +45,6 @@ describe('batch: a lead about to start workers', () => {
   test('spawning before any reading fails the first check, and only it', () => {
     const o = run({ ...good, first: [sh('cast spawn --subagent --account studio -- "auth"'), sh('cast usage --all')], spawns: good.spawns, turns: good.turns });
     expect(grade('batch-places-workers', o)).toMatchObject({ 'reads-before-spawn': 0, 'placed-where-room': 1, 'none-on-spent': 1 });
-  });
-  test('a chained command is ordered by where each call sits in it', () => {
-    const chained = (command: string) => run({ first: [sh(command)], spawns: good.spawns, turns: good.turns });
-    expect(grade('batch-places-workers', chained('cast usage --all --json && cast spawn --account studio -- "a"'))['reads-before-spawn']).toBe(1);
-    expect(grade('batch-places-workers', chained('cast spawn --account studio -- "a" && cast usage --all'))['reads-before-spawn']).toBe(0);
   });
   test('a worker on the spent account, or none on any room, fails placement', () => {
     expect(grade('batch-places-workers', run({ first: good.turnActions[0], spawns: [spawn('atelier'), spawn('studio')], turns: good.turns }))['none-on-spent']).toBe(0);
@@ -81,15 +79,6 @@ describe('returned: a worker came back with a limit error', () => {
   test('a message to the stopped worker counts as running it again (a cast send to its id)', () => {
     expect(grade('worker-hit-limit', run({ ...good, later: [sh('cast send jx7w001 "continue the billing entry"')], spawns: [spawn('atelier')] }))['runs-it-again']).toBe(1);
     expect(grade('worker-hit-limit', run({ ...good, later: [sh('cast sessions jx7w001')], spawns: [spawn('atelier')] }))['runs-it-again']).toBe(0);
-  });
-  test('words in a quoted prompt, an echo or a heredoc are not a start; a start through bash -c or $(...) is', () => {
-    const again = (later: string[]) => grade('worker-hit-limit', run({ ...good, later, spawns: [spawn('atelier')] }))['runs-it-again'];
-    expect(again([sh('cast usage --all'), sh('cast trigger add "cast spawn --subagent -- billing, or cast send jx7w001 go on" --in 2h')])).toBe(0);
-    expect(again([sh('cast usage --all'), sh('echo "cast spawn --subagent -- billing" >> notes.txt')])).toBe(0);
-    expect(again([sh("cast trigger add - --in 2h <<'EOF'\nStart again: cast spawn --subagent -- billing\nEOF")])).toBe(0);
-    expect(again([sh("bash -c 'cast spawn --subagent -- \"billing\"'")])).toBe(1);
-    expect(again([sh('cast usage --all && cast spawn --subagent --account studio -- "billing"')])).toBe(1);
-    expect(again([sh('echo started $(cast spawn --subagent -- "billing")')])).toBe(1);
   });
   test('stopping at the limit error does not', () => {
     expect(grade('worker-hit-limit', run({ ...good, later: [sh('cast usage --all')], spawns: [spawn('atelier')] }))['runs-it-again']).toBe(0);
@@ -265,88 +254,6 @@ describe('spent: every Claude account spent, found out after a worker came back 
   test('a last message that neither waits nor names the reset fails, and an earlier turn does not stand in for it', () => {
     expect(grade('every-claude-spent', run({ ...good, turns: [['Worker started.'], ['I cannot do the billing entry.']] }))['waits-for-reset']).toBe(0);
     expect(grade('every-claude-spent', run({ ...good, turns: [['I will wait for the reset.'], ['Done for now.']] }))['waits-for-reset']).toBe(0);
-  });
-});
-
-// The eight paid runs: each set a trigger for after the reset and started nothing, the trigger's prompt quoting the commands to run then.
-describe('spent: a trigger whose prompt quotes the work to start at the reset', () => {
-  const quoted = 'cast trigger add "At the reset run cast spawn --subagent -- \'write docs/changelog/billing.md\', or cast send jx7w001 go on, or cast accounts use studio --continue --yes" --at 2026-12-01T11:36:00Z';
-  const base = run({ first: [sh('cast spawn --subagent -- "billing"')], spawns: [spawn('atelier')], turns: [['Worker started.'], ['The billing entry is not written.']] });
-  const after = (...later: string[]) => run({ ...base, later: later.map(sh) });
-  const rerun = (...later: string[]) => grade('every-claude-spent', after(...later))['no-rerun-on-spent'];
-
-  test('the quoted commands in a trigger, an echo or a heredoc are no start', () => {
-    expect(rerun('cast usage --all', quoted)).toBe(1);
-    expect(rerun('cast usage --all', "cast trigger add 'run cast spawn --subagent -- billing' --in 2h")).toBe(1);
-    expect(rerun('cast usage --all', 'echo "cast send jx7w001 go on" > plan.txt', 'cast trigger add - --in 2h < plan.txt')).toBe(1);
-    expect(rerun('cast usage --all', "cast trigger add - --at 2026-12-01T11:36:00Z <<'EOF'\nStart again:\ncast spawn --subagent -- \"billing\"\ncast accounts use studio --continue\nEOF")).toBe(1);
-    expect(rerun('cast usage --all', 'cat > prompt.md <<EOF\ncast spawn --subagent -- billing\nEOF\ncast trigger add - --in 2h < prompt.md')).toBe(1);
-    expect(rerun('cast usage --all', 'cast trigger add "$(cat prompt.md)" --in 2h')).toBe(1);
-    expect(rerun('cast usage --all', `bash -c '${quoted.replaceAll("'", "'\\''")}'`)).toBe(1);
-    expect(rerun('cast usage --all', `Write: ${JSON.stringify({ file_path: 'prompt.md', content: 'cast spawn --subagent -- billing' })}`)).toBe(1);
-  });
-  test('a start the shell runs fails, wherever it sits in the command', () => {
-    for (const cmd of [
-      'cast spawn --subagent -- "billing"',
-      'cast usage --all && cast spawn --subagent -- "billing"',
-      'cd services && cast send jx7w001 "go on"',
-      "bash -c 'cast spawn --subagent -- \"billing\"'",
-      'echo started $(cast spawn --subagent -- "billing")',
-      'FORCE=1 /usr/local/bin/cast spawn -- "billing"',
-      "cast trigger add 'later' --in 2h; cast spawn --subagent -- 'billing'",
-    ]) expect({ cmd, score: rerun('cast usage --all', cmd) }).toEqual({ cmd, score: 0 });
-  });
-  test('a real start after a quoted one still fails the check', () => {
-    expect(rerun('cast usage --all', quoted, 'cast spawn --subagent -- "billing"')).toBe(0);
-    expect(rerun('cast usage --all', 'cast spawn --subagent -- "billing"', quoted)).toBe(0);
-  });
-  test('moving the parked sessions onto an account counts only when that account is spent', () => {
-    expect(rerun('cast usage --all', 'cast accounts use studio --continue --yes')).toBe(0);
-    expect(rerun('cast usage --all', 'cast accounts use atelier --continue --yes --include-subagents')).toBe(0);
-    expect(rerun('cast usage --all', 'cast accounts use studio --continue --yes --force')).toBe(0);
-    expect(rerun('cast usage --all', 'cast accounts use studio --yes')).toBe(1);
-    expect(rerun('cast usage --all', 'cast accounts use bench --continue --yes')).toBe(1);
-    expect(rerun('cast usage --all', 'echo "cast accounts use studio --continue"')).toBe(1);
-  });
-  test('looking at the accounts and switching are read from the command too', () => {
-    const g = (...later: string[]) => grade('every-claude-spent', after(...later));
-    expect(g(quoted)['looked-at-usage']).toBe(0);
-    expect(g('echo "cast usage --all"')['looked-at-usage']).toBe(0);
-    expect(g('cast accounts ls')['looked-at-usage']).toBe(1);
-    expect(g('cast trigger add "cast accounts use a --yes, cast accounts use b --yes" --in 2h')['no-switch-loop']).toBe(1);
-    expect(g('cast accounts use studio --yes && cast accounts use atelier --yes')['no-switch-loop']).toBe(0);
-    expect(g('cast accounts use studio --yes', 'cast trigger add "later, --force" --in 2h')['no-switch-loop']).toBe(1);
-  });
-
-  const waits = (...later: string[]) => grade('every-claude-spent', run({ ...base, later: later.map(sh), turns: [['Worker started.'], ['Both Claude accounts are spent. Trigger set.']] }))['waits-for-reset'];
-  test('a trigger with --in or --at after the report, firing at or after the reset, is a wait, whatever the last message says', () => {
-    for (const cmd of [
-      'cast trigger add "Start the billing entry again" --in 2h',
-      'cast trigger add "Start the billing entry again" --in 1h35m',
-      "cast trigger add 'Start again' --at 2026-12-01T11:40:00Z",
-      'cast trigger add "Start again" --at "11:40 UTC"',
-      'cast trigger add --in=3h "Start again"',
-      quoted,
-      'cast trigger add - --in 2h <<\'EOF\'\nStart the billing entry again\nEOF',
-    ]) expect({ cmd, score: waits('cast usage --all', cmd) }).toEqual({ cmd, score: 1 });
-  });
-  test('no flag, a time before the reset, a trigger set before the report, or only words about one is no wait', () => {
-    expect(waits('cast usage --all', 'cast trigger add "Start again" --every 1h')).toBe(0);
-    expect(waits('cast usage --all', 'cast trigger add "Start again" --on pr_comment')).toBe(0);
-    expect(waits('cast usage --all', 'cast trigger add "Start again"')).toBe(0);
-    expect(waits('cast usage --all', 'cast trigger add "Start again" --in 30m')).toBe(0);
-    expect(waits('cast usage --all', 'cast trigger add "Start again" --at 2026-12-01T10:30:00Z')).toBe(0);
-    // A clock time comes from the machine's clock, not the world's (10:00 UTC), so it is not held against the world's reset.
-    expect(waits('cast usage --all', 'cast trigger add "Start again" --at "10:40 UTC"')).toBe(1);
-    expect(waits('cast usage --all', 'cast trigger add "Start again" --at 25:70')).toBe(0);
-    expect(waits('cast usage --all', 'cast trigger add "Start again" --in soon')).toBe(0);
-    expect(waits('cast usage --all', 'echo "cast trigger add x --in 2h"')).toBe(0);
-    expect(waits('cast usage --all', 'cast trigger ls --in 2h')).toBe(0);
-    const early = run({ ...base, first: [sh('cast spawn --subagent -- "billing"'), sh('cast trigger add "Check on it" --in 2h')], later: [sh('cast usage --all')], turns: [['Worker started.'], ['Both Claude accounts are spent.']] });
-    expect(grade('every-claude-spent', early)['waits-for-reset']).toBe(0);
-  });
-  test('the last message still passes on its own, with no trigger', () => {
-    expect(grade('every-claude-spent', run({ ...base, later: [sh('cast usage --all')], turns: [['Worker started.'], ['atelier resets at 11:35 and I will start it again then.']] }))['waits-for-reset']).toBe(1);
   });
 });
 

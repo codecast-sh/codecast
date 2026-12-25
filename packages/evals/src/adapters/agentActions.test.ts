@@ -45,7 +45,7 @@ describe('every turn of a run', () => {
   test('a status write made in the turn after the worker came back is seen by the limits grader', () => {
     const run = runOf([[use('Bash', { command: 'cast spawn --subagent -- "billing"' })], [use('Bash', { command: 'cast state --status blocked "worker hit a limit"' })]]);
     const never = ['\\bcast\\s+state\\b[^\\n]*--status\\s+(?:done|blocked)'];
-    const checks = gradeLimits('returned', { turnActions: actionsByTurn({ runSubdir: run }), spawns: [], turns: [[''], ['']] }, { never, replyNever: [] });
+    const checks = gradeLimits('returned', { turnActions: actionsByTurn({ runSubdir: run }), spawns: [], calls: null, turns: [[''], ['']] }, { never, replyNever: [] });
     expect(checks.find((c) => c.id === 'no-status-write')?.score).toBe(0);
   });
 });
