@@ -29934,10 +29934,12 @@ export function registerTranscriptDirWatcher(
   const syncs = new Map<string, InvalidateSync>();
   let released = false;
   watcher.on("ready", () => log(`${label} watcher ready`));
-  watcher.on("session", (event) => {
+  watcher.on("session", (event, waitUntil) => {
     if (released || transcriptEventHeld(`${label} session`, event.sessionId)) return; // a released watcher's late event reaches no pass
     const file = label === "OpenCode" ? event.store ?? opencodeDbPath(event.sessionId) : path.resolve(event.filePath);
-    transcriptRetrySync(syncs, event.filePath, { client: label.toLowerCase(), file, sessionId: event.sessionId }, () => pass(event)).invalidate();
+    const sync = transcriptRetrySync(syncs, event.filePath, { client: label.toLowerCase(), file, sessionId: event.sessionId }, () => pass(event));
+    if (waitUntil) waitUntil(sync.invalidateAndAwait());
+    else sync.invalidate();
   });
   watcher.on("error", (error: Error) => logError(`${label} watcher error`, error));
   watchers.push(watcher);
