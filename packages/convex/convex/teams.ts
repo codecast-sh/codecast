@@ -7,7 +7,7 @@ import { api, internal } from "./_generated/api";
 import { ownersModelOnMemo } from "./lib/inboxOwners";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { isTeamAdmin, shareATeam } from "./privacy";
-import { dropOwnerRow, endMembership, ownerGrantHolds } from "./lib/teamMembershipEnd";
+import { dropOwnerRow, endMembership, ownerGrantHolds, releaseStrandedOwnersPage } from "./lib/teamMembershipEnd";
 import { INVITE_CODE_TTL_MS, recordAdminRemoval, removedSinceCodeIssued } from "./lib/teamInvites";
 import {
   currentMembershipVisibility,
@@ -697,6 +697,13 @@ export const getTeamMembersV2 = query({
       memberships: projected,
     });
   },
+});
+
+// The owner rows a finished membership leaves behind, a page per run
+// (lib/teamMembershipEnd endMembership schedules it).
+export const releaseStrandedOwners = internalMutation({
+  args: { user_id: v.id("users"), team_id: v.id("teams"), cursor: v.union(v.string(), v.null()) },
+  handler: async (ctx, args) => releaseStrandedOwnersPage(ctx, args),
 });
 
 // One-off cleanup, run once after the deploy that added the owner-row release

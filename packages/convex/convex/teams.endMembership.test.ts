@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { getFunctionName } from "convex/server";
 import { makeFakeDb } from "./testDb";
-import { sweepStaleSessionOwners } from "./teams";
+import { releaseStrandedOwners, sweepStaleSessionOwners } from "./teams";
 import { endMembership } from "./lib/teamMembershipEnd";
 
 // F26: an owner row on a session another account runs steers that account's
@@ -43,10 +44,26 @@ function fixtures(extraMemberships: any[] = []) {
 const owners = (db: any) => db._tables.session_owners.map((r: any) => r._id).sort();
 const conv = (db: any, id: string) => db._tables.conversations.find((c: any) => c._id === id);
 
+// End the membership, then run each owner release page it scheduled, as the
+// scheduler would. Returns how many pages ran.
+async function leave(db: any, user: string, team: string, actor: string) {
+  const pages: any[] = [];
+  const scheduler = {
+    async runAfter(_ms: number, fn: any, args: any) {
+      if (getFunctionName(fn) === "teams:releaseStrandedOwners") pages.push(args);
+    },
+  };
+  const ctx = { db, scheduler } as any;
+  await endMembership(ctx, user as any, team as any, actor as any);
+  let ran = 0;
+  for (; pages.length; ran++) await (releaseStrandedOwners as any)._handler(ctx, pages.shift());
+  return ran;
+}
+
 describe("endMembership releases owner rows on sessions others run", () => {
   test("a removed member loses ownership of a teammate's and the team box's sessions", async () => {
     const db = fixtures();
-    await endMembership({ db } as any, ANA as any, TEAM as any, BEN as any);
+    await leave(db, ANA, TEAM, BEN);
     expect(owners(db)).toEqual(["o3", "o4"]);
     expect(conv(db, "c-ben").owner_user_id).toBeUndefined();
     expect(conv(db, "c-box").owner_user_id).toBe(BEN);
@@ -61,7 +78,7 @@ describe("endMembership releases owner rows on sessions others run", () => {
       { _id: "m3", user_id: ANA, team_id: OTHER, role: "member" },
       { _id: "m4", user_id: BEN, team_id: OTHER, role: "member" },
     ]);
-    await endMembership({ db } as any, ANA as any, TEAM as any, BEN as any);
+    await leave(db, ANA, TEAM, BEN);
     expect(owners(db)).toEqual(["o3", "o4"]);
   });
 
@@ -76,14 +93,30 @@ describe("endMembership releases owner rows on sessions others run", () => {
       { _id: "s1", user_id: BEN, device_id: "ben-mini", team_id: TEAM },
       { _id: "s2", user_id: BEN, device_id: "ben-mini", team_id: OTHER },
     ];
-    await endMembership({ db } as any, ANA as any, TEAM as any, BEN as any);
+    await leave(db, ANA, TEAM, BEN);
     expect(owners(db)).toEqual(["o1", "o3", "o4"]);
     expect(conv(db, "c-ben").owner_user_id).toBe(ANA);
   });
 
+  // Reading every owner row in the leave itself failed past Convex's 4,096
+  // reads, so nobody who owned that many sessions could leave any team.
+  test("someone who owns thousands of sessions leaves, a bounded page at a time", async () => {
+    const db = fixtures();
+    for (let i = 0; i < 5000; i++) {
+      db._tables.conversations.push({ _id: `c-own-${i}`, user_id: ANA, owner_user_id: ANA });
+      db._tables.session_owners.push({ _id: `own-${i}`, conversation_id: `c-own-${i}`, user_id: ANA, added_by: ANA, added_at: 10 + i });
+    }
+    // The last row of all is one the team granted.
+    db._tables.conversations.push({ _id: "c-last", user_id: BEN, owner_user_id: ANA, team_id: TEAM });
+    db._tables.session_owners.push({ _id: "o-last", conversation_id: "c-last", user_id: ANA, added_by: ANA, added_at: 9999 });
+    expect(await leave(db, ANA, TEAM, BEN)).toBeGreaterThan(50);
+    expect(owners(db).filter((id: string) => !id.startsWith("own-"))).toEqual(["o3", "o4"]);
+    expect(owners(db)).toHaveLength(5002);
+  });
+
   test("leaving an unrelated team touches nothing", async () => {
     const db = fixtures([{ _id: "m3", user_id: ANA, team_id: OTHER, role: "member" }]);
-    await endMembership({ db } as any, ANA as any, OTHER as any, ANA as any);
+    await leave(db, ANA, OTHER, ANA);
     expect(owners(db)).toEqual(["o1", "o2", "o3", "o4"]);
   });
 });

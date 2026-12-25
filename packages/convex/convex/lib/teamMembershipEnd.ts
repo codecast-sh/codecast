@@ -47,19 +47,32 @@ export async function dropOwnerRow(ctx: { db: any }, row: any): Promise<void> {
   await syncPrimaryOwnerCache(ctx, row.conversation_id);
 }
 
+// Owner rows one releaseStrandedOwners run checks. Each costs several reads, and
+// one transaction may make 4,096.
+const OWNER_ROWS_PER_RUN = 100;
+
 // When a membership ends, drop the person's owner rows on sessions others run
-// whose grant came through that team and no longer holds.
-async function releaseStrandedSessionOwnership(ctx: { db: any }, userId: Id<"users">, teamId: Id<"teams">): Promise<void> {
-  const rows = await ctx.db
+// whose grant came through that team and no longer holds. One page per run
+// (teams.releaseStrandedOwners): a person can own thousands of sessions, more
+// than the leave itself could read. Membership is read afresh for every row, so
+// someone who rejoins before the last page keeps what is left.
+export async function releaseStrandedOwnersPage(
+  ctx: { db: any; scheduler: any },
+  args: { user_id: Id<"users">; team_id: Id<"teams">; cursor: string | null },
+): Promise<void> {
+  const page = await ctx.db
     .query("session_owners")
-    .withIndex("by_user", (q: any) => q.eq("user_id", userId))
-    .collect();
-  for (const row of rows) {
+    .withIndex("by_user", (q: any) => q.eq("user_id", args.user_id))
+    .paginate({ numItems: OWNER_ROWS_PER_RUN, cursor: args.cursor });
+  for (const row of page.page) {
     const conv = await ctx.db.get(row.conversation_id);
-    if (!conv || String(conv.user_id) === String(userId)) continue;
-    if (!(await grantRunsThrough(ctx, conv, teamId))) continue;
-    if (await ownerGrantHolds(ctx, userId, conv)) continue;
+    if (!conv || String(conv.user_id) === String(args.user_id)) continue;
+    if (!(await grantRunsThrough(ctx, conv, args.team_id))) continue;
+    if (await ownerGrantHolds(ctx, args.user_id, conv)) continue;
     await dropOwnerRow(ctx, row);
+  }
+  if (!page.isDone) {
+    await ctx.scheduler.runAfter(0, internal.teams.releaseStrandedOwners, { ...args, cursor: page.continueCursor });
   }
 }
 
@@ -83,14 +96,15 @@ const ESCALATIONS_PER_LEAVE = 200;
 // End one user's membership in one team, and everything that rides on it:
 // the roster row, chat state (reads, follows, room seats, queued pushes), the
 // directory mappings that would keep stamping new conversations with the team,
-// owner rows on sessions others run whose grant came through this team,
+// owner rows on sessions others run whose grant came through this team (in
+// pages right after, releaseStrandedOwnersPage),
 // and the user's own pointers when they name this team. The fallback pointer is
 // the user's oldest remaining team (never index order), else no team. Every
 // path that ends a membership goes through here: admin removal, self leave,
 // team deletion and test cleanup, so none of them can diverge on what "gone"
 // means.
 export async function endMembership(
-  ctx: { db: any; runMutation: any },
+  ctx: { db: any; runMutation: any; scheduler: any },
   userId: Id<"users">,
   teamId: Id<"teams">,
   actor: Id<"users"> = userId,
@@ -113,7 +127,7 @@ export async function endMembership(
     for (const m of await ctx.db.query("team_group_members").withIndex("by_team_user", (q: any) => q.eq("team_id", teamId).eq("user_id", userId)).collect()) await ctx.db.delete(m._id);
   }
   if (vaultWork) await ctx.runMutation(internal.vaultAccess.afterLeave, { user_id: userId, team_id: teamId, snapshot: vault, actor });
-  if (rows.length && "scheduler" in ctx) await scheduleSeatSync(ctx as any, teamId, "member_left");
+  if (rows.length) await scheduleSeatSync(ctx as any, teamId, "member_left");
   if (rows.length) {
     await recordAuthorityEvent(ctx, {
       kind: "team_member_removed", actor_user_id: actor, team_id: teamId, target_user_id: userId,
@@ -129,7 +143,7 @@ export async function endMembership(
     .collect();
   for (const dm of mappings) await ctx.db.delete(dm._id);
   await withdrawMember(ctx, userId, teamId);
-  await releaseStrandedSessionOwnership(ctx, userId, teamId);
+  await ctx.scheduler.runAfter(0, internal.teams.releaseStrandedOwners, { user_id: userId, team_id: teamId, cursor: null });
   await handOnEscalatedWaits(ctx, userId, teamId);
 
   const user = await ctx.db.get(userId);
