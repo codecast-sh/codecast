@@ -29,6 +29,7 @@ import {
 } from "./artifactPages";
 import { editorPage } from "./artifactEditorPage";
 import { renderMarkdownDocument, restyleMarkdownDocument } from "./artifactMarkdown";
+import { injectBase, keyedFolder, readKeyedPath } from "./lib/pageKeyPath";
 import { mediaBucketFromEnv, r2Presign } from "./lib/r2";
 import { CAST_PLAYER_JS } from "./lib/castPlayer";
 import { CAST_MOTION_JS } from "./lib/castMotion";
@@ -183,11 +184,11 @@ function contentTypeFor(path: string): string {
 }
 
 /** Normalize a bundle-relative path; null = rejected. Blocks traversal,
- * absolute paths, our reserved `_v/` versioned-asset namespace, and the
- * page's `_data` route. */
+ * absolute paths, our reserved `_v/` versioned-asset and `_k/` key
+ * namespaces, and the page's `_data` route. */
 export function normalizeAssetPath(raw: string): string | null {
   const path = raw.replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/{2,}/g, "/");
-  if (!path || path.startsWith("/") || path.startsWith("_v/") || path === "_data" || path.startsWith("_data/") || path.includes("..") || path.includes("\0")) return null;
+  if (!path || path.startsWith("/") || path.startsWith("_v/") || path.startsWith("_k/") || path === "_data" || path.startsWith("_data/") || path.includes("..") || path.includes("\0")) return null;
   if (path.length > 512) return null;
   return path;
 }
@@ -199,16 +200,6 @@ function b64ToBytes(b64: string): Uint8Array {
   return bytes;
 }
 
-
-/** Inject <base> right after <head> for bundle docs so relative asset URLs
- * resolve under the slug (and under _v/N/ for past versions). */
-function injectBase(html: string, href: string): string {
-  if (/<base\s/i.test(html)) return html;
-  const headMatch = html.match(/<head[^>]*>/i);
-  if (!headMatch) return `<base href="${href}">` + html;
-  const at = html.indexOf(headMatch[0]) + headMatch[0].length;
-  return html.slice(0, at) + `<base href="${href}">` + html.slice(at);
-}
 
 type AccessInput = {
   password?: string | null;
@@ -1215,10 +1206,17 @@ export const serve = httpAction(async (ctx, request) => {
   const url = new URL(request.url);
   const rest = url.pathname.replace(/^\/cli\/a\//, "");
   const [slug, ...tailParts] = rest.split("/");
-  const tail = tailParts.join("/");
+  const keyed = readKeyedPath(tailParts.join("/"));
+  const tail = keyed ? keyed.tail : tailParts.join("/");
   if (!slug) return notFound("Page not found");
   const apiBase = apiBaseFrom(request);
   const q = url.searchParams;
+  // Keys in the path meet the same gates as keys in the query, and win over one: a file's own query is its author's.
+  for (const [name, token] of keyed?.keys ?? []) q.set(name, token);
+  // The page itself has one address, keys in its query: a link back to it from its own files lands there.
+  if (keyed && !tail) {
+    return new Response(null, { status: 302, headers: { Location: `/cli/a/${slug}/?${q}`, "Cache-Control": CACHE_PROTECTED, "Referrer-Policy": "no-referrer" } });
+  }
   // An installed app hosting this page (see HOST_HEADERS for why only a host).
   const host = isPageHost(request.headers.get("User-Agent"), slug);
 
@@ -1402,9 +1400,11 @@ export const serve = httpAction(async (ctx, request) => {
       }
       return new Response(null, { status: 302, headers: { Location: mediaUrl, "Cache-Control": cachePolicy(artifact), "Access-Control-Allow-Origin": "*" } });
     }
-    let body: Blob | string = blob;
+    let body: Blob | ArrayBuffer | string = blob;
     if (canNamePictures(path) && asset.size <= MAX_DOCUMENT_BYTES) {
-      const text = await blob.text();
+      // A stored blob can be read once in production, so what was read is what is sent.
+      body = await blob.arrayBuffer();
+      const text = new TextDecoder().decode(body);
       const address = /\.(html?|svg)$/i.test(path) ? addressMarkupPictures : addressPagePictures;
       // SVG is XML, where a bare & is an error that hides the whole image.
       const shown = address(text, pictureBase(version), /\.svg$/i.test(path) ? gateQuery.replaceAll("&", "&amp;") : gateQuery);
@@ -1539,7 +1539,7 @@ export const serve = httpAction(async (ctx, request) => {
   if (raw === null) return notFound("Artifact content missing");
   let html = kind === "markdown" ? restyleMarkdownDocument(raw, doc.title) : raw;
   if (kind === "bundle") {
-    html = injectBase(html, doc.version < artifact.version ? `_v/${doc.version}/` : "./");
+    html = injectBase(html, `./${keyedFolder(gate)}${doc.version < artifact.version ? `_v/${doc.version}/` : ""}`);
   }
   if (kind !== "markdown") html = injectPageTheme(html);
   html = addressMarkupPictures(html, pictureBase(doc.version), gateQuery);

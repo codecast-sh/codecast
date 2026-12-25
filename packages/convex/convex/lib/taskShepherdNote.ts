@@ -80,8 +80,12 @@ export async function shepherdNoteWrite(ctx: Ctx, task: any, updates: Record<str
   await shepherdNote(ctx, task._id, { ...(changes?.length ? { changes } : {}), ...(closed ? { closed } : {}), ...who });
 }
 
-/** A task goes (support delete): its shepherd rows go with it, and a session that shepherded nothing else stands its trigger down. */
+/** A task goes (support delete): its comments, history and shepherd rows go with it, and a session that shepherded nothing else stands its trigger down. */
 export async function deleteTaskAndShepherds(ctx: Ctx, taskId: Id<"tasks">): Promise<void> {
+  for (const table of ["task_comments", "task_history"] as const) {
+    const rows = await ctx.db.query(table).withIndex("by_task_id", (q: any) => q.eq("task_id", taskId)).collect();
+    for (const row of rows) await ctx.db.delete(row._id);
+  }
   for (const row of await ctx.db.query("task_shepherds").withIndex("by_task", (q: any) => q.eq("task_id", taskId)).collect()) {
     await ctx.db.delete(row._id);
     await ctx.scheduler?.runAfter(0, (internal as any).taskShepherd.rowsGone, { conversation_id: row.conversation_id });

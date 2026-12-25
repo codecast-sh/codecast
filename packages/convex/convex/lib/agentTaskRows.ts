@@ -5,7 +5,7 @@
 // importing agentTasks, which reaches the big import cycle (ct-92432).
 import type { Doc, Id } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
-import { armedTriggerKindFor } from "../dormancy";
+import { armedTriggerKindFor, type ArmedTriggerKind } from "../dormancy";
 import { runParentOf, triggerPrecheckErrored } from "@codecast/shared/contracts";
 import { hostedHomeStamp } from "../assistant/routines";
 import { makePermanent } from "./accessKeys";
@@ -15,10 +15,12 @@ export type TaskCtx = { db: any; scheduler?: { runAfter: (delayMs: number, fn: a
 
 // Recompute conversations.armed_trigger_kind for one home from EVERY trigger
 // that injects into it (several can), and write it only when it changed — the
-// field is semantic, so each write is a sync-log action. This is the single
-// writer; every lifecycle transition below routes its patch through patchTask
-// so the denormalized answer can never lag the agent_tasks rows the inbox no
-// longer reads (sync-convergence C1).
+// field is semantic, so each write is a sync-log action. Two functions write the
+// field: this one, when a trigger ends, weakens or is deleted, and
+// followArmedTrigger, when one trigger's own change settles the answer. Every
+// lifecycle transition below routes its patch through patchTask, which picks
+// between them, so the denormalized answer can never lag the agent_tasks rows
+// the inbox no longer reads (sync-convergence C1).
 export async function refreshArmedTriggerKind(
   ctx: TaskCtx,
   conversationId: Id<"conversations">,
@@ -30,10 +32,28 @@ export async function refreshArmedTriggerKind(
   await ctx.db.patch(conversationId, { armed_trigger_kind: kind });
 }
 
-// Patch a trigger and keep its home's armed_trigger_kind in step.
+const ARMED_RANK: Record<ArmedTriggerKind, number> = { none: 0, once: 1, standing: 2 };
+
+// Keep a home's armed_trigger_kind true after ONE of its triggers moved from
+// `before` to `after`, reading the home's other triggers only when they can
+// matter. The home's kind is the strongest of its triggers', so an unchanged
+// trigger changes nothing and a stronger one can only raise it; only a weaker
+// one needs the others. A claim and a precheck skip leave a trigger armed, and
+// a busy session holds hundreds of triggers: reading them all made every claim
+// and skip on that session conflict with every other (Dec 25).
+export async function followArmedTrigger(ctx: TaskCtx, conversationId: Id<"conversations">, before: ArmedTriggerKind, after: ArmedTriggerKind): Promise<void> {
+  if (before === after) return;
+  if (ARMED_RANK[after] < ARMED_RANK[before]) return await refreshArmedTriggerKind(ctx, conversationId);
+  const conv = await ctx.db.get(conversationId);
+  if (!conv || ARMED_RANK[(conv.armed_trigger_kind ?? "none") as ArmedTriggerKind] >= ARMED_RANK[after]) return;
+  await ctx.db.patch(conversationId, { armed_trigger_kind: after });
+}
+
+// Patch a trigger and keep its home's armed_trigger_kind in step, and its new
+// home's when the patch moves it.
 export async function patchTask(ctx: TaskCtx, task: Doc<"agent_tasks">, patch: Record<string, any>) {
   // The row as it was before this write, for what judges the change after it (a fake db hands back the row it then mutates).
-  const before = { ...task };
+  const rowBefore = { ...task };
   if ("originating_conversation_id" in patch) {
     patch = { ...patch, hosted_home: await hostedHomeStamp(ctx, patch.originating_conversation_id) };
   }
@@ -46,11 +66,26 @@ export async function patchTask(ctx: TaskCtx, task: Doc<"agent_tasks">, patch: R
     if (alert && !alert.read) await ctx.db.patch(alert._id, { read: true });
     patch = { ...patch, watch_alert_id: undefined };
   }
+  // The stored row, not the caller's copy: an earlier write in this transaction may have moved it.
+  const stored = (await ctx.db.get(task._id)) ?? task;
+  const home = stored.originating_conversation_id;
+  const before = armedTriggerKindFor([stored]);
+  const moved = { ...stored, ...patch };
+  const newHome = moved.originating_conversation_id;
+  const after = armedTriggerKindFor([moved]);
+  const ends = triggerSpent(moved.status) && !triggerSpent(stored.status);
   await ctx.db.patch(task._id, patch);
-  if (task.originating_conversation_id) await refreshArmedTriggerKind(ctx, task.originating_conversation_id);
+  if (String(home) === String(newHome)) {
+    // A trigger that ends recomputes its home outright: it may be the last to write there, so nothing later would correct a wrong stamp.
+    if (home && ends) await refreshArmedTriggerKind(ctx, home);
+    else if (home) await followArmedTrigger(ctx, home, before, after);
+  } else {
+    if (home) await followArmedTrigger(ctx, home, before, "none");
+    if (newHome) await followArmedTrigger(ctx, newHome, "none", after);
+  }
   // A run session the schedule now names as its last: the schedule's link must never dangle (a temporary session is made permanent).
   if (patch.last_run_conversation_id) await makePermanent(ctx, patch.last_run_conversation_id, triggerSpent(next.status) ? "task" : "schedule");
-  await followShepherdTrigger(ctx, before, next.status, patch);
+  await followShepherdTrigger(ctx, rowBefore, next.status, patch);
   if (("run_at" in patch || "status" in patch) && next.status === "scheduled") await scheduleProjectFire(ctx, next, next.run_at);
 }
 
@@ -136,7 +171,6 @@ export async function moveShepherdTask(ctx: TaskCtx, task: Doc<"agent_tasks">, c
     user_id: conversation.user_id,
     project_path: conversation.project_path,
   });
-  await refreshArmedTriggerKind(ctx, conversationId);
 }
 
 /** A project trigger whose runs are turns in the project's main session: the

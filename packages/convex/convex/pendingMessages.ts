@@ -1,3 +1,4 @@
+import { publicPersonName } from "./lib/personNaming";
 import { isClosedSession } from "@codecast/shared/contracts";
 import { recordOutsideInput } from "./lib/outsideInput";
 import { UNCONFIRMED_DELIVERY_REASON, isReservedDevice } from "@codecast/shared/contracts";
@@ -55,7 +56,7 @@ import { cancelRows, claimView, isUnconfirmedRow, SEND_HISTORY_READ_LIMIT, sendR
 import { byQueueOrder, headOfEachQueue, isControlMessage, isWaitingInQueue, queueAtBefore } from "./lib/sessionQueue";
 export { headOfEachQueue, isControlMessage };
 import { formatJointMessage, jointPartsOf } from "@codecast/shared/contracts/jointMessage";
-import { composerSendContent, jointTurnVouched, pendingAuthors, publicTranscriptOf, SYSTEM_SENDER } from "./sendAttribution";
+import { composerSendContent, jointTurnBody, pendingAuthors, publicTranscriptOf, SYSTEM_SENDER } from "./sendAttribution";
 import { isBriefOf, withTaskBrief } from "./lib/taskBrief";
 import { quotesWaiting, stampQuotesSent } from "./quoteDrafts";
 
@@ -1133,14 +1134,14 @@ export async function performSessionSend(
   // attributed by its own session pill. A send from no session into the caller's
   // own (the daemon's checkout sweep) may name its source; across users the
   // person's own name stands, so a caller cannot speak as someone else.
-  const senderName = senderUser?.name || senderUser?.github_username || senderUser?.email?.split("@")[0] || undefined;
+  const senderName = publicPersonName(senderUser) ?? undefined;
   const fromName = isCrossUser ? senderName : !fromRef ? args.name?.trim() || undefined : undefined;
 
   const messageId = await enqueuePendingMessage(ctx, target, authUserId, {
     content: args.raw
       ? body
       : args.direct
-      ? (await jointTurnVouched(ctx, target._id, senderName, body) ? body : formatUserMessage(senderName ?? "a teammate", body))
+      ? ((await jointTurnBody(ctx, target._id, senderUser, body)) ?? formatUserMessage(senderName ?? "a teammate", body))
       : formatSessionMessage(fromShortId, body, { name: fromName, intent: args.intent }),
     image_storage_ids: args.image_storage_ids?.length ? args.image_storage_ids : undefined,
     client_id: args.client_id,
@@ -1475,7 +1476,7 @@ export async function mergeQueuedForUser(
   const [keep, absorb] = [...pair].sort(byQueueOrder) as any[];
   const nameOf = async (m: any) => {
     const u: any = await ctx.db.get(m.from_user_id);
-    return u?.name || u?.github_username || u?.email?.split("@")[0] || "Someone";
+    return publicPersonName(u) ?? "Someone";
   };
   const parts = [
     ...jointPartsOf(keep.content, await nameOf(keep)),
@@ -1881,7 +1882,7 @@ export const cliQueue = query({
       .withIndex("by_conversation_id", (q) => q.eq("conversation_id", conv._id))
       .collect();
     const level = await checkConversationAccess(ctx, userId, conv as any);
-    const names = await pendingAuthors(ctx, rows, level);
+    const names = await pendingAuthors(ctx, rows, level, userId);
     const readAs = await publicTranscriptOf(ctx, conv, level, rows.map((m) => m.content), rows.map((m) => m.from_user_id));
     const shown = (m: (typeof rows)[number]) => ({
       message_id: m._id, created_at: m.created_at, status: m.status as string, content: readAs(m.content),
@@ -1935,7 +1936,7 @@ export const getConversationPendingMessage = query({
     // message the transcript does not hold yet, and each must render. A
     // session that stays down queues several; showing only the oldest hid
     // the rest for 33 hours on 2026-09-30.
-    const authors = await pendingAuthors(ctx, msgs, level);
+    const authors = await pendingAuthors(ctx, msgs, level, authUserId);
     const readAs = conversation ? await publicTranscriptOf(ctx, conversation, level, msgs.map((m) => m.content), msgs.map((m) => m.from_user_id)) : (t: any) => t;
     const shown = (m: (typeof msgs)[number]) => ({
       message_id: m._id, client_id: m.client_id, created_at: m.created_at, delivered_at: m.delivered_at, queue_at: m.queue_at, retry_count: m.retry_count,

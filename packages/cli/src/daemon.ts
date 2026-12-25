@@ -4,6 +4,7 @@ import { reportMemoryKill, scopePane } from "./memoryScope.js";
 import { LOGIN_PATH_FILENAME } from "./loginShellPath.js";
 import { parsePollMessage, pollDeclineText, pollMenuSteps, selectDialogOption } from "./pollMessage.js";
 import { ClaudeSdkBackend, SdkQuestionOpenError } from "./claudeSdk/backend.js";
+import { claudeTooOld, SdkStartError } from "./claudeSdk/startFailure.js";
 import { chooseClaudeBackend, sdkBackendRefusal } from "./claudeSdk/select.js";
 import { stepTimer } from "./stepTimer.js";
 import { BackendSwitchHoldError, backendSwitchHeld, cancelBackendSwitch, switchClaudeBackend } from "./claudeSdk/switchBackend.js";
@@ -23,7 +24,7 @@ import { DELIVERY_FAILED_SUBTYPE, formatDeliveryFailedNotice } from "@codecast/s
 import { isClosedSession, materializeFileTags } from "@codecast/shared/contracts";
 import { downloadAttachedFile } from "./attachedFileDownload.js";
 import { mapLimit } from "@codecast/shared/async";
-import { holdConversationForPrompt, isForcedPastDialog, isMachineSent, promptHoldRemainingMs, releasePromptHold, setForcedPastDialog, setMachineSent, setPendingRedrive, noteResumeFailure, resumeParkRemainingMs, clearResumeFailures, explainParkedRow, isLateResend } from "./pendingPromptHold.js";
+import { holdConversationForPrompt, isForcedPastDialog, isMachineSent, promptHoldRemainingMs, releasePromptHold, setForcedPastDialog, setMachineSent, setPendingRedrive, noteResumeFailure, resumeParkRemainingMs, clearResumeFailures, endResumeParks, explainParkedRow, isLateResend } from "./pendingPromptHold.js";
 import { newlyAsked, typedMenuReply, typedPollAnswer } from "./typedPollAnswer.js";
 import { planMenuSteps, tellContextKept } from "./planMenu.js";
 import { closeOwnCommandPanel, confirmModelSwitch, mayOpenPanel, paneDialogQuestion, rememberCommandPanel } from "./commandPanel.js";
@@ -140,6 +141,7 @@ import { repoRootFor, sweepGitPlane, type RepoPlaneState } from "./gitPlane.js";
 import { GitPlaneReporter } from "./gitPlaneReport.js";
 import { buildWorktreeMirror, mainRootFor, workspaceStatesFor, worktreeFingerprint } from "./worktreeMirror.js";
 import { recordWorkspaceSession } from "./workspace/contract.js";
+import { startHeldTrashRestorer } from "./workspace/heldTrash.js";
 import { answerLocalRead, buildRepoMirror, mayAnswerLocalRead, refsFingerprint, repositoryKeyFor, shouldSendDecline, type LocalReadRequest } from "./repoMirror.js";
 import { GitActivityPass, GitActivityTailer } from "./gitActivity.js";
 import { deviceGitPubkey, ensureDeviceGitKey, gitEnvFor } from "./gitIdentity.js";
@@ -916,7 +918,7 @@ async function refuseResumeNoLocalCheckout(
   // a migration) learns the session did not resume here.
   const peerFailure = folderFetchFailure(conversationId, recordedCwd);
   const cantTravel = recordedCwd ? await (await import("./folderSync.js")).folderCantTravel(recordedCwd, process.env.HOME || "") : null;
-  const refused = (peerFailure || cantTravel) && recordedCwd ? missingResumeFolderError(recordedCwd, peerFailure, cantTravel) : `no checkout here for ${recordedCwd ?? "the session's project"}`;
+  const refused = (peerFailure || cantTravel) && recordedCwd ? missingResumeFolderError(recordedCwd, peerFailure, cantTravel) : `The session's folder${recordedCwd ? ` ${recordedCwd}` : ""} isn't on this machine.`;
   if (conversationId && syncServiceRef) {
     const owner = await syncServiceRef.getConversationOwner(conversationId).catch(() => null);
     if (owner && owner !== deviceId()) {
@@ -938,7 +940,8 @@ async function refuseResumeNoLocalCheckout(
         log(`[REMOTE] resume refused for ${short}: ${err}`);
         return err;
       }
-      syncServiceRef.setSessionError(conversationId).catch(() => {});
+      // Waited for: a person's Resume shows the refusal next, and this must not clear it.
+      await syncServiceRef.setSessionError(conversationId).catch(() => {});
       log(`[REMOTE] resume ${short}: no local checkout and no remote/path to act on — staying silent (cleared any stale banner)`);
       return refused;
     }
@@ -5113,6 +5116,7 @@ async function watchLoginFlow(
         return finishRejected(err instanceof Error ? err.message : String(err));
       }
       log(`[LOGIN-FLOW] confirmed — profile "${profile}" signed in again${identity.email ? ` as ${identity.email}` : ""}`);
+      endResumeParks();
       await killTmuxSessionAndTree(LOGIN_FLOW_TMUX).catch(() => {});
       sendHeartbeat().catch(() => {});
       await syncServiceRef?.completeLoginFlow("confirmed", identity.email ?? requestedEmail, undefined, profile).catch((err) => {
@@ -5123,6 +5127,7 @@ async function watchLoginFlow(
     }
     const email = activeAccountSummary()?.email ?? requestedEmail;
     log(`[LOGIN-FLOW] confirmed${email ? ` — signed in as ${email}` : ""}`);
+    endResumeParks();
     await killTmuxSessionAndTree(LOGIN_FLOW_TMUX).catch(() => {});
     // Fold the fresh login into its saved profile + the web's inventory now,
     // not on the next beat.
@@ -8991,7 +8996,7 @@ async function executeRemoteCommand(
               result = JSON.stringify({ sdk_session: sdkSession });
             } else error = `No Claude SDK session for ${conversationId}`;
           } catch (err) {
-            error = `Could not resume the Claude SDK session: ${err instanceof Error ? err.message : String(err)}`;
+            error = err instanceof SdkStartError ? err.told : `Could not resume the Claude SDK session: ${err instanceof Error ? err.message : String(err)}`;
             syncServiceRef?.setSessionError(conversationId, error).catch(() => {});
           }
           break;
@@ -31677,6 +31682,7 @@ async function main(): Promise<void> {
   // Claude Code's bash-edit-diff fsmonitor daemons, on their own clock
   // (shadowFsmonitorReap.ts): the shared reap block runs too seldom under load.
   startShadowFsmonitorReaper((line, mirror) => reaperLog(line, mirror));
+  startHeldTrashRestorer(log);
 
   setInterval(() => {
     logHealthSummary().catch(() => {});
@@ -33186,8 +33192,10 @@ async function main(): Promise<void> {
       const cwd = claudeSdkBackend?.specFor(convId)?.cwd;
       if (cwd) void bindSdkSession(convId, next, cwd).catch((err) => log(`[claude-sdk] rebind failed: ${err instanceof Error ? err.message : String(err)}`));
     },
+    unableToStart: (convId, told) => void syncService.setSessionError(convId, told, { force: true }).catch(logConvexFailure),
     resumed: (convId, sessionId) => {
       noteSdkResume(sessionId);
+      syncService.setSessionError(convId).catch(logConvexFailure);
       const cwd = claudeSdkBackend?.specFor(convId)?.cwd;
       if (cwd) void bindSdkSession(convId, sessionId, cwd).catch((err) => log(`[claude-sdk] rebind after resume failed: ${err instanceof Error ? err.message : String(err)}`));
     },
@@ -33203,8 +33211,7 @@ async function main(): Promise<void> {
     stopped: (convId, sessionId, reason, abandonedCards) => sdkHostStopped(syncService, convId, sessionId, reason, abandonedCards),
     questionClosed: (convId) => void releasePromptHold(convId),
     tooOld: (convId, sessionId, version, minimum) => {
-      const message = `Claude Code ${version ?? "(unknown)"} is older than ${minimum}, which the SDK backend needs. Update Claude Code (claude update); the next message runs this session in tmux.`;
-      syncService.setSessionError(convId, message).catch(logConvexFailure);
+      syncService.setSessionError(convId, claudeTooOld(version, minimum), { force: true }).catch(logConvexFailure);
       sendAgentStatus(syncService, convId, sessionId, "stopped");
     },
   });
@@ -34232,7 +34239,9 @@ async function main(): Promise<void> {
         const forced = msg.delivery_force === true;
         setForcedPastDialog(msg._id, forced, msg);
         // Parked (noteResumeFailure): the park was logged once.
-        if (!forced && resumeParkRemainingMs(msg.conversation_id) > 0) {
+        // A person's new message to an SDK session is tried once all the same; if that fails it waits like the rest.
+        const personsFirstTry = msg.human === true && !msg.retry_count && !msg.delivery_disposition_reason && claudeSdkBackend?.owns(msg.conversation_id);
+        if (!forced && !personsFirstTry && resumeParkRemainingMs(msg.conversation_id) > 0) {
           explainParkedRow(msg, messagesInFlight.has(msg._id), (holdReason) => rependAfterAttempt(syncService, msg._id, { holdReason }).catch(logConvexFailure));
           continue;
         }
@@ -34523,8 +34532,8 @@ async function main(): Promise<void> {
             logDelivery(`HELD: msg=${msg._id.slice(0, 8)} ${hold.holdReason} in conv=${msg.conversation_id.slice(0, 12)}; retrying when the screen changes`);
             holdConversationForPrompt(msg.conversation_id);
             rependAfterAttempt(syncService, msg._id, hold).catch(logConvexFailure);
-          } else if (err instanceof ForeignWriterHoldError && resumeParkRemainingMs(msg.conversation_id) > 0) {
-            rependAfterAttempt(syncService, msg._id, { holdReason: err.holdReason, holdScreen: err.holdScreen }).catch(logConvexFailure);
+          } else if ((err instanceof ForeignWriterHoldError || err instanceof SdkStartError) && resumeParkRemainingMs(msg.conversation_id) > 0) {
+            rependAfterAttempt(syncService, msg._id, { holdReason: err.holdReason, ...(err instanceof ForeignWriterHoldError ? { holdScreen: err.holdScreen } : {}) }).catch(logConvexFailure);
           } else if (err instanceof CloudAgentHoldError || err instanceof SwapHeldError || err instanceof RunLimitHoldError || err instanceof ForeignWriterHoldError || err instanceof BlankStartHoldError || err instanceof PromotionHoldError || err instanceof TerminalHoldError || err instanceof BackendSwitchHoldError) {
             // A cloud agent that cannot take the message yet (its setup is
             // missing, or a turn is still running): held with its reason,

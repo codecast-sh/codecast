@@ -25,6 +25,7 @@ import { useIsModernStyle } from "../../../hooks/useVisualStyle";
 import { ModernImage } from "./ModernImage";
 import { ModernMonitorRow, ModernThinking } from "./ModernEventRows";
 import { ModernPlanMode } from "./ModernPlanMode";
+import { isExitPlanTool } from "@codecast/shared/render";
 import { planPlace } from "../../../lib/planPlace";
 import { LiveTailContext } from "../../../lib/conversationBlockContexts";
 import { ModernAskUserQuestion } from "./ModernAskUserQuestion";
@@ -160,7 +161,7 @@ export function MonitorBlock({ tool, conversationId }: { tool: ToolCall; convers
 
 export function PlanModeBlock({ tool, result, conversationId, messageId, onSendMessage }: { tool: ToolCall; result?: ToolResult; conversationId?: string; messageId?: string; onSendMessage?: (content: string) => void }) {
   const isEnter = tool.name === "EnterPlanMode" || tool.name === "enter_plan_mode";
-  const isExit = tool.name === "ExitPlanMode" || tool.name === "exit_plan_mode";
+  const isExit = isExitPlanTool(tool.name);
   // The answers press a menu key in the session, so an older plan with no result has none: its key would answer what the agent asks now.
   // Off the live tail the store may be behind the agent, so nothing there says the plan is still the one being asked.
   const liveTail = useContext(LiveTailContext);

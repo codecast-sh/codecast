@@ -23,6 +23,9 @@ export const PENDING_INPUT_PREFIX = "pendingInput:v1:";
 // against the server's hash, so a stale or foreign row only costs that fetch.
 export const SPLIT_PREFIX = "split:v1:";
 
+// Settings kept on this device alone (idbCache.native deviceStorage).
+export const DEVICE_PREFIX = "device:";
+
 // conversations is registered as a meta blob (one JSON object) so web Dexie
 // can store it in the meta table. On native that blob is the sessions twin:
 // creating a session stringified the whole map on the JS thread and froze
@@ -142,7 +145,7 @@ export function collectReadKeys(allKeys: string[], wanted: Set<string> | null): 
 // The kv-store database is shared (the push catch-up watermark lives in it
 // too), so ownership checks and purges cover only the keys idbCache.native writes.
 function ownedKeyPrefixes(): string[] {
-  return [COLLECTION_PREFIX, META_PREFIX, CONVMSG_PREFIX, CONVUSERMSG_PREFIX, SPLIT_PREFIX, PENDING_INPUT_PREFIX, PENDING_JOURNAL_PREFIX];
+  return [COLLECTION_PREFIX, META_PREFIX, CONVMSG_PREFIX, CONVUSERMSG_PREFIX, SPLIT_PREFIX, DEVICE_PREFIX, PENDING_INPUT_PREFIX, PENDING_JOURNAL_PREFIX];
 }
 
 /** A key the native cache wrote, outside `keepPrefix`. */

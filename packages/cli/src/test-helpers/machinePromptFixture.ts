@@ -12,6 +12,7 @@ import { deadStartedPaneShell } from "../paneLaunch";
 import { LaunchPromptCarriedError, transcriptHasUserPrompt } from "../launchPrompt";
 import { clearPromptHolds, clearResumeFailures, explainParkedRow, holdConversationForPrompt, isForcedPastDialog, isLateResend, isMachineSent, noteResumeFailure, promptHoldRemainingMs, releasePromptHold, resumeParkRemainingMs, setForcedPastDialog, setMachineSent, setPendingRedrive } from "../pendingPromptHold";
 import { SdkQuestionOpenError } from "../claudeSdk/backend";
+import { SdkStartError } from "../claudeSdk/startFailure";
 import { deliveryRecordUuid } from "../deliveryEchoLedger";
 import { clientAcceptsBracketedPaste, deliverTextIntoPane, deliveryTimeoutMsFor, pasteAndSubmitText, prepareInjectedContent, stripComposerChrome, typedNewlineKey, PASTE_START, PASTE_END } from "../tmuxPaste";
 import { blockAt, functionBlock } from "./sourceRegion";
@@ -321,7 +322,7 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
     messageRetryTimers: new Map(), injectedMarkWrites, syncService, conversationCache: cached ? { sid: "conv" } : {}, titleCache: {},
     sendAgentStatus: () => {}, awaitDeliveryEcho: () => {}, recentSessionInjections: new Map(), resetReconnectDelay: () => {},
     checkForInteractivePrompt: async () => {},
-    claudeSdkBackend: sdk, SdkQuestionOpenError, isMachineSent, setMachineSent, deliveryRecordUuid, ensureManagedSessionHeartbeat: () => {}, isAccountCopyDialog,
+    claudeSdkBackend: sdk, SdkQuestionOpenError, SdkStartError, isMachineSent, setMachineSent, deliveryRecordUuid, ensureManagedSessionHeartbeat: () => {}, isAccountCopyDialog,
     CLAUDE_ONBOARDING_HOLD_REASON, isClaudeOnboardingScreen, noteOnboardingRelaunch, ONBOARDING_PANE_ERROR, markClaudeOnboarded: async () => [],
   };
   if (!fixtureFactory) {

@@ -115,6 +115,7 @@ import { ComposeButton } from '@/components/session/ComposeButton';
 import { ScreenRecordingCard } from '@/components/ScreenRecordingCard';
 import { ComposerOwnerStrip } from '@/components/session/OwnerComposerLines';
 import { useSyncSessionOwners } from '@codecast/web/hooks/useSyncSessionOwners';
+import { useSyncOpenSessionLiveness } from '@codecast/web/hooks/useSyncOpenSessionLiveness';
 import { MessageComposer, dispatchComposerSend, useComposerImages, IMAGE_ONLY_CONTENT, type ComposerStatus } from '@/components/session/MessageComposer';
 import { sessionLanded } from '@/lib/compose';
 import { mobileEntityRoute } from '@/lib/linkRoutes';
@@ -1135,15 +1136,15 @@ function ScheduledTaskBlock({ content: rawContent, timestamp }: { content: strin
   );
 }
 
-// Mobile twin of web's WorkflowTaskBlock: a Workflow-tool agent's brief from
-// the workflow script, authored markdown in the trigger card's shape.
-function WorkflowTaskBlock({ body, timestamp }: { body: string; timestamp?: number }) {
+// Mobile twin of web's AutomationBlock: markdown a machine wrote (a workflow
+// agent's brief, an automatic task update) in the trigger card's shape.
+function AutomationBlock({ label, body, timestamp }: { label: string; body: string; timestamp?: number }) {
   const Theme = useTheme();
   return (
     <RNView style={[styles.sessionMessageBlock, { borderLeftColor: Theme.cyan + '99', backgroundColor: Theme.cyan + '0d' }]}>
       <RNView style={styles.sessionMessageHeader}>
         <Feather name="git-merge" size={13} color={Theme.cyan + 'b3'} />
-        <RNText style={[styles.sessionMessageLabel, { color: Theme.cyan + 'b3' }]}>Workflow task</RNText>
+        <RNText style={[styles.sessionMessageLabel, { color: Theme.cyan + 'b3' }]}>{label}</RNText>
         {timestamp != null && timestamp > 0 && (
           <RNText style={styles.sessionMessageTime}>{formatRelativeTime(timestamp)}</RNText>
         )}
@@ -2787,6 +2788,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   useReportSessionView(typeof id === "string" ? id : null);
   // The owners read under the owners model (session_owners).
   useSyncSessionOwners(typeof id === "string" && isConvexId(id) ? id : "");
+  useSyncOpenSessionLiveness(typeof id === "string" ? id : null);
 
   const flatListRef = useRef<FlatList>(null);
   const pendingStartScrollRef = useRef(false);
@@ -4357,7 +4359,9 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
         // Web draws the same two frames: the launching session's ask folded,
         // the agent's computed task as a brief card from the workflow.
         if (kind.frame === 'user request') return <FoldedPromptRow icon="corner-down-right" label="Request" detail={kind.body.split('\n')[0]} body={kind.body} timestamp={item.timestamp} />;
-        return <WorkflowTaskBlock body={kind.body} timestamp={item.timestamp} />;
+        return <AutomationBlock label="Workflow task" body={kind.body} timestamp={item.timestamp} />;
+      case 'task_wait':
+        return <AutomationBlock label="Automatic task update" body={kind.body} timestamp={item.timestamp} />;
       case 'goal_round': {
         const line = goalFrameLine(kind.frame);
         return <FoldedPromptRow icon="target" label={line.label} detail={line.detail} body={goalMessageBody(item.content || '')} timestamp={item.timestamp} />;
