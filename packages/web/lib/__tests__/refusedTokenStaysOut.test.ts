@@ -95,8 +95,15 @@ function openWindow(id: string) {
 async function settle(ms: number) {
   for (const until = Date.now() + ms; Date.now() < until;) await act(async () => { await new Promise((r) => setTimeout(r, 2)); });
 }
+// A loaded runner takes far longer than a fixed wait to answer a refresh, so a
+// step that depends on the answer waits for what it causes. Past the deadline
+// the test's own expectations say what is missing.
+async function settleUntil(done: () => boolean) {
+  for (const deadline = Date.now() + 4000; !done() && Date.now() < deadline;) await settle(5);
+}
 
 let left = 0;
+const signedOut = () => left > 0 && localStorage.getItem(REFRESH) === null;
 const stop = authPrincipal.subscribe(({ previous }) => { if (previous !== null) left++; });
 beforeEach(async () => {
   refused = true;
@@ -128,6 +135,8 @@ test("two windows sign out once, though one reads the backup before it is delete
   const stopSibling = siblingReadsDuringSignOut();
   openWindow("one");
   openWindow("two");
+  await settleUntil(signedOut);
+  // Long enough for a window that restored the token to offer it again.
   await settle(400);
   stopSibling();
   expect(offered.length).toBeLessThanOrEqual(2);
@@ -137,6 +146,7 @@ test("two windows sign out once, though one reads the backup before it is delete
 
 test("a refused refresh token is gone from every copy", async () => {
   openWindow("one");
+  await settleUntil(signedOut);
   await settle(100);
   expect(await durableAuthStorage.getItem(REFRESH)).toBeNull();
   expect(await readDurableAuthValue(REFRESH)).toBeNull();
@@ -144,6 +154,7 @@ test("a refused refresh token is gone from every copy", async () => {
 
 test("signing in again after a refusal works, and its tokens survive a wiped localStorage", async () => {
   openWindow("one");
+  await settleUntil(signedOut);
   await settle(100);
   expect(shown.one).toBeNull();
   refused = false;
@@ -151,6 +162,7 @@ test("signing in again after a refusal works, and its tokens survive a wiped loc
     durableAuthStorage.setItem(REFRESH, "live");
     durableAuthStorage.setItem(JWT, issue("s1"));
   });
+  await settleUntil(() => shown.one !== null && localStorage.getItem(REFRESH) !== "live");
   await settle(100);
   expect(shown.one).not.toBeNull();
   const kept = localStorage.getItem(REFRESH);
