@@ -242,3 +242,37 @@ describe("a teammate or co-owner reads a session on somebody else's machine", ()
     }
   });
 });
+
+// The web asks for 500 rows a page. Convex stops a call at 4,096 reads, and a reader whose page stops asks for it again forever.
+describe("a full catch-up page of sessions on pooled accounts", () => {
+  test("builds the labels once per person, whatever the rows name", async () => {
+    const w = await world();
+    const key = `team:${w.team}`;
+    const ROWS = 500;
+    const names = ["pool-max.second", "pool-teammate", "pool-gone", "pool-gone-too", "pool-mia.cole-2"];
+    await w.t.run(async (c: any) => {
+      for (let m = 0; m < 22; m++) await setDeviceAccountNames(c, w.max as any, `mac-${m}`, { cc_accounts: accounts([{ name: "pool-max.second", email: "max.second@example.dev", pool_share_id: w.mine }, { name: "pool-teammate", email: "kai.lund@example.dev", pool_share_id: w.kais }]) });
+      for (let k = 0; k < 4; k++) await c.db.insert("team_memberships", { user_id: w.max, team_id: await c.db.insert("teams", { name: `T${k}`, created_at: 1 }), role: "member", joined_at: 1, visibility: "full" });
+      for (let i = 0; i < ROWS; i++) {
+        const id = await c.db.insert("conversations", { user_id: w.max, team_id: w.team, session_id: `page-${i}`, started_at: 1, updated_at: 1, message_count: 1, status: "active", agent_type: "claude_code", owner_device_id: "mac-1" });
+        const cc_account = names[i % names.length];
+        await c.db.insert("sync_actions", { scope_key: key, position: i + 1, entity_type: "conversations", entity_id: String(id), op: "upsert", ts: 1, patch: { cc_account, ...(i % 2 ? { owner_device_id: "mac-1" } : {}), cc_account_model_pin: { family: "fable", profile: cc_account, at: 1, tried: [{ profile: names[(i + 1) % names.length], at: 1 }] } }, access_owner: String(w.max), access_key: key });
+      }
+    });
+    for (const reader of [w.max, w.ada]) {
+      const { reads, tables, page } = await w.t.run(async (c: any) => {
+        let reads = 0;
+        const tables: Record<string, number> = {};
+        const db = new Proxy(c.db, { get: (o: any, k: string) => k === "query" ? (t: string) => { reads++; tables[t] = (tables[t] ?? 0) + 1; return o.query(t); } : k === "get" ? (id: any) => { reads++; return o.get(id); } : typeof o[k] === "function" ? o[k].bind(o) : o[k] });
+        const page: any = await readRangePage(db, key as any, 0, ROWS, { userId: String(reader), heldKeys: new Set([key]) }, { cargo: true });
+        return { reads, tables, page };
+      });
+      expect(page.actions.length).toBe(ROWS);
+      expect(JSON.stringify(page.actions)).not.toMatch(/mia\.cole|kai\.lund/i);
+      expect(page.actions[2].patch.cc_account).toBe("pool-removed");
+      expect(tables.device_account_names).toBe(1);
+      // One pending check a row, one session read for each row that does not name its machine, and a fixed few for the labels.
+      expect(reads).toBeLessThan(ROWS + ROWS / 2 + 40);
+    }
+  });
+});

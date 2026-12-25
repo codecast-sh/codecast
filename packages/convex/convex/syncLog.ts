@@ -17,7 +17,7 @@ import { query } from "./_generated/server";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import type { ChangeEntity, ChangeScope } from "./changeLog";
 import { accessStampFromDoc, authorizedFor, heldKeysFor, isUserGrant, type AccessStamp } from "./lib/accessKeys";
-import { accountNamesOf, livePoolMasks, namesPooledCopy, readsSessionAccount, SESSION_ACCOUNT_FIELDS } from "./lib/poolLogins";
+import { accountNamesOf, livePoolMasks, namesPooledCopy, readsSessionAccount, SESSION_ACCOUNT_FIELDS, type PoolMasks } from "./lib/poolLogins";
 import type { Id } from "./_generated/dataModel";
 export { accessStampFromDoc, authorizedFor, type AccessStamp };
 
@@ -720,6 +720,22 @@ export async function readRangePage(
   const actions: RangeAction[] = [];
   let bytes = 0;
   const owners = new Map<string, { hide_email?: boolean | null } | null>();
+  // The labels are built once per session's person, for every account the page names under them, and a session's machine is
+  // read once: a page of 500 rows must stay far from Convex's 4,096 reads per call, or its reader asks for it forever.
+  const masks = new Map<string, Promise<PoolMasks>>();
+  const masksFor = (runner: string) => {
+    const hit = masks.get(runner) ?? livePoolMasks({ db }, viewer!.userId as Id<"users">, runner as Id<"users">, [...new Set<string | null | undefined>(rows
+      .filter((r: any) => r.entity_type === "conversations" && r.patch && String(r.access_owner ?? viewer!.userId) === runner)
+      .flatMap((r: any) => accountNamesOf(typeof r.patch.cc_account === "string" ? r.patch.cc_account : undefined, r.patch.cc_account_model_pin)))]);
+    masks.set(runner, hit);
+    return hit;
+  };
+  const machines = new Map<string, Promise<string | undefined>>();
+  const machineOf = (id: string) => {
+    const hit = machines.get(id) ?? Promise.resolve(db.get(id as Id<"conversations">)).then((c: any) => c?.owner_device_id as string | undefined);
+    machines.set(id, hit);
+    return hit;
+  };
   for (let i = 0; i < page.length; i++) {
     const row = page[i];
     const pending = isLifecycleEntity(row.entity_type) ? null : await db
@@ -750,10 +766,9 @@ export async function readRangePage(
     if (pin && namesPooledCopy(typeof pin.cc_account === "string" ? pin.cc_account : undefined, pin.cc_account_model_pin)) {
       const held = pin.cc_account_model_pin;
       // Two machines can give one copy name to two people's accounts, so the session's machine decides, as on its other reads.
-      const conv = await db.get(a.entity_id as Id<"conversations">);
-      const device = (typeof pin.owner_device_id === "string" ? pin.owner_device_id : conv?.owner_device_id) as string | undefined;
-      const masks = await livePoolMasks({ db }, viewer!.userId as Id<"users">, (conv?.user_id ?? row.access_owner ?? viewer!.userId) as Id<"users">, accountNamesOf(typeof pin.cc_account === "string" ? pin.cc_account : undefined, held));
-      actions.push({ ...a, patch: { ...pin, ...(typeof pin.cc_account === "string" ? { cc_account: masks.account(pin.cc_account, device) } : {}), ...(held ? { cc_account_model_pin: masks.pin(held, device) } : {}) } });
+      const device = typeof pin.owner_device_id === "string" ? pin.owner_device_id : await machineOf(a.entity_id);
+      const label = await masksFor(String(row.access_owner ?? viewer!.userId));
+      actions.push({ ...a, patch: { ...pin, ...(typeof pin.cc_account === "string" ? { cc_account: label.account(pin.cc_account, device) } : {}), ...(held ? { cc_account_model_pin: label.pin(held, device) } : {}) } });
       continue;
     }
     actions.push(a);
