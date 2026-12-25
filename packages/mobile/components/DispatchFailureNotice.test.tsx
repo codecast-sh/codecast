@@ -145,6 +145,44 @@ describe('the line on the phone', () => {
   });
 });
 
+describe('one failure after another', () => {
+  const OTHER = `Rename session didn't go through`;
+  const shownNow = () => undoBar.useUndoBar.getState().item;
+  const drop = () => TestRenderer.act(() => { undoBar.dismissUndoBar(shownNow()!.key); });
+
+  test('a write that keeps being refused is one bar, not one for every try', () => {
+    mount();
+    for (let i = 0; i < 4; i++) { refuse(); wait(); }
+    expect(announced).toHaveLength(1);
+    drop();
+    expect(lines()).toEqual([]);
+  });
+
+  test('the same failure waiting behind an Undo waits once', () => {
+    mount();
+    undoBar.showUndo('Closed “First”', 'h2');
+    for (let i = 0; i < 3; i++) { refuse(); wait(); }
+    drop();
+    expect(lines()).toEqual([{ text: WORDS, lines: 4 }]);
+    drop();
+    expect(lines()).toEqual([]);
+  });
+
+  test('a different failure waits its turn and is then shown once', () => {
+    mount();
+    refuse();
+    wait();
+    refuse('renameSession', ['a', 'x']);
+    wait();
+    expect(lines()).toEqual([{ text: WORDS, lines: 4 }]);
+    drop();
+    expect(lines()).toHaveLength(1);
+    expect(lines()[0]!.text).toStartWith(OTHER);
+    drop();
+    expect(lines()).toEqual([]);
+  });
+});
+
 describe('signed in and signed out', () => {
   test('shows nothing before the person is signed in', () => {
     mount(false);

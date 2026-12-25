@@ -159,10 +159,17 @@ export function showNotice(title: string) {
  * A write the server refused (lib/dispatchFailureNotice): a notice of its own,
  * wrapped, held longer. It waits behind a bar that is still inside its undo
  * window or showing a card, so a failure never costs a gesture its Undo, and
- * an account change drops it with the rest of the queue.
+ * an account change drops it with the rest of the queue. Failures take turns,
+ * and one already on the bar or waiting is not said again: a write that keeps
+ * being refused must not queue a bar for every try.
  */
 export function showFailure(title: string) {
-  offerCard({ item: { title, durationMs: FAILURE_MS, tone: 'quiet', lines: FAILURE_LINES }, alive: () => true });
+  const item = useUndoBar.getState().item;
+  const waiting = queued.some((c) => c.item.lines && c.item.title === title);
+  if (waiting || (item?.lines && item.title === title)) return;
+  const card: Card = { item: { title, durationMs: FAILURE_MS, tone: 'quiet', lines: FAILURE_LINES }, alive: () => true };
+  if (item?.lines) queued.push(card);
+  else offerCard(card);
 }
 
 /** The bar showing `key` starts to leave on its own (its life ran out, a
