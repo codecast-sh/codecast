@@ -30,7 +30,8 @@ import { useTriageActions } from "../components/triage/useTriageActions";
 import { toggleTriageBarCompact } from "../components/triage/graduation";
 import { checkMilestone } from "../tips/useTips";
 import { menuVerb, noteKeyboardNavigation, noteRowVerbActed, rowVerbIds, watchHoverTarget } from "../lib/hoverTarget";
-import { animatedCloseSessions, animatedHideSessions, fileSessionsAsRest, toggleSessionsLikeFirst } from "../store/undoActions";
+import { requestDone } from "../components/inbox/SessionActions";
+import { animatedHideSessions, fileSessionsAsRest, toggleSessionsLikeFirst } from "../store/undoActions";
 import { switchToWorkbench, sortedWorkbenches } from "../lib/workbenchSwitch";
 import { nextInPinnedStage, openSessionInPinnedStage, pinnedStageTarget } from "../lib/stage";
 
@@ -279,7 +280,7 @@ export function useGlobalShortcutActions() {
 
   useShortcutAction('session.close', useCallback(() => {
     runVerb(true, (id, advance) => triage.hide(id, "close", "key", advance),
-      (ids) => { const own = menuVerb("close"); if (own) own(ids); else void animatedCloseSessions(ids); });
+      requestDone);
   }, [runVerb, triage]));
 
   useShortcutAction('session.deferAdvance', useCallback(() => {

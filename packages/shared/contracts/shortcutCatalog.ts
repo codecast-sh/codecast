@@ -236,11 +236,11 @@ export const SHORTCUTS: ShortcutDef[] = [
   // they fire from an empty composer (the keyboard triage flow) but defer to
   // the editor whenever there is text to delete. Stash sets the session aside
   // with the agent still running; dismiss retires it AND kills the agent.
-  { key: 'ctrl+backspace', action: 'session.stash', skipInputCheck: 'whenEmpty', description: 'Stash session (keep agent running)' },
+  { key: 'ctrl+backspace', action: 'session.stash', skipInputCheck: 'whenEmpty', description: 'Hide session and keep working' },
   // Dim: the lighter set-aside. The row stays where it is, quieted until its
   // next turn or pin. One modifier up from stash, same as dormant sits above defer.
   { key: 'ctrl+alt+backspace', action: 'session.dim', skipInputCheck: 'whenEmpty', description: 'Dim session until something happens' },
-  { key: 'ctrl+shift+backspace', action: 'session.close', skipInputCheck: 'whenEmpty', description: 'Close session (sets it aside if it is mid-turn)' },
+  { key: 'ctrl+shift+backspace', action: 'session.close', skipInputCheck: 'whenEmpty', description: 'Done (stop work and keep the transcript)' },
   { key: 'shift+backspace', action: 'session.deferAdvance', skipInputCheck: 'whenEmpty', description: 'Defer and advance' },
   // Dormant joins the backspace triage family one modifier up from defer, its
   // nearest verb (both park a row that returns on its own; defer on activity,

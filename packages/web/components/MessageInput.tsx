@@ -1026,7 +1026,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   // composer attaches: a comment composer inside the same view never does.
   const reviewComposer = useReviewComposer();
   const attachSend = reviewComposer?.conversationId === conversationId ? reviewComposer.attachSend : undefined;
-  const handleSubmitRef = useRef<((e: React.FormEvent, forkTail?: boolean) => Promise<unknown>) | null>(null);
+  const handleSubmitRef = useRef<((e: React.FormEvent, forkTail?: boolean, afterSend?: () => void) => Promise<unknown>) | null>(null);
   const handleKeyDownRef = useRef<((e: React.KeyboardEvent<HTMLTextAreaElement>) => void) | null>(null);
   const sendFormRef = useRef<((e: React.FormEvent) => void) | null>(null);
   useWatchEffect(() => {
@@ -1493,10 +1493,10 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     return true;
   };
 
-  const handleSubmit = async (e: React.FormEvent, forkTail = false): Promise<unknown> => {
+  const handleSubmit = async (e: React.FormEvent, forkTail = false, afterSend?: () => void): Promise<unknown> => {
     e.preventDefault();
     // Every send (Send and stash, fork, the review panel's) waits for a recording's last words, then runs as pressed.
-    if (dictation.running()) return new Promise((sent) => dictation.finishThen(() => sent(handleSubmitRef.current?.(e, forkTail))));
+    if (dictation.running()) return new Promise((sent) => dictation.finishThen(() => sent(handleSubmitRef.current?.(e, forkTail, afterSend))));
     if (sendHeldReason) { setHeldPressIn(conversationId); submitRefusedRef.current = true; return false; }
     // No one is signed in: nothing is emptied or painted, the words stay here.
     if (refuseSignedOutSend()) { submitRefusedRef.current = true; return false; }
@@ -1508,7 +1508,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
       : messageRef.current;
     if (onGoalCommand?.(message)) return false;
     if (holdForCredential(message, () => {
-      void handleSubmitRef.current?.({ preventDefault: () => {} } as unknown as React.FormEvent, forkTail);
+      void handleSubmitRef.current?.({ preventDefault: () => {} } as unknown as React.FormEvent, forkTail, afterSend);
       if (!submitRefusedRef.current) onSubmitWithIntent?.(false);
     })) return false;
     if (takeSideQuestion(message)) {
@@ -1742,7 +1742,11 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
         }
         toast.error(error instanceof Error ? error.message : "Failed to send message");
         useInboxStore.getState().markOptimisticAsFailed(targetConvId, clientId);
+        return;
       }
+      // A human send clears a stash. Queue it first, even when uploads
+      // outlive the form submission. A fork leaves the original session alone.
+      if (!forking) afterSend?.();
     };
 
     if (hasUploadingImages) {
@@ -1850,9 +1854,10 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   // the Cmd/Ctrl+Shift+Enter combo and the fork button beside the send arrow.
   // "Send and stash": deliver, then set the session aside with the agent
   // still running. Same handler the Alt+Shift+Enter chord fires.
-  const handleSendAndStash = () => {
-    if (!onSendAndDismiss) return;
-    void handleSubmit({ preventDefault: () => {} } as unknown as React.FormEvent).then(saved => { if (saved !== false) onSendAndDismiss(); });
+  const canStashAfterSend = onSendAndDismiss && !onGateSend && !onWorkflowLaunch && !isSelectionActive;
+  const handleSendAndStash = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (canStashAfterSend) void handleSubmit(e, false, onSendAndDismiss);
   };
 
   const handleForkSend = () => {
@@ -2254,8 +2259,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
       return;
     }
     if (e.key === "Enter" && e.altKey && e.shiftKey && onSendAndDismiss) {
-      e.preventDefault();
-      handleSubmit(e).then(saved => { if (saved !== false) onSendAndDismiss(); });
+      handleSendAndStash(e);
       return;
     }
     if (e.key === "Enter" && e.altKey && !e.shiftKey && onSendAndAdvance) {
@@ -2350,15 +2354,16 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
           </button>
         </ShortcutTooltip>
       )}
-      {onSendAndDismiss && canSubmit && !onGateSend && !onWorkflowLaunch && (
-        <ShortcutTooltip label={t("Send and stash")} action="msg.sendDismiss" hint={t("the agent keeps running out of the inbox")} side="top">
+      {canStashAfterSend && canSubmit && (
+        <ShortcutTooltip label={t("Send and stash")} action="msg.sendDismiss" hint={t("The agent keeps working and only comes back if it needs you")} side="top">
           <button
             type="button"
             onClick={handleSendAndStash}
-            className="w-7 h-7 rounded-full transition-colors flex items-center justify-center text-[color-mix(in_srgb,var(--sol-text-dim)_40%,transparent)] hover:text-sol-yellow hover:bg-sol-yellow/10"
+            className="h-7 min-w-7 sm:px-2 gap-1 rounded-full transition-colors flex items-center justify-center text-sol-text-muted hover:text-sol-yellow hover:bg-sol-yellow/10"
             aria-label={t("Send and stash")}
           >
             <Archive className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline whitespace-nowrap text-xs">{t("Send and stash")}</span>
           </button>
         </ShortcutTooltip>
       )}

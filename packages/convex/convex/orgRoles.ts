@@ -2220,12 +2220,12 @@ async function performSetAuthorityCore(ctx: any, userId: Id<"users">, args: { ro
 // standing session (org-staffing.md S25), delivered exactly as `cast send`
 // delivers it, so the role knows who wrote and can answer with `cast send`.
 // From a terminal with no session it carries the person's name.
-export async function performWakeRole(ctx: any, userId: Id<"users">, args: { role_id: string; message: string; from_session?: string }): Promise<any> {
+export async function performWakeRole(ctx: any, userId: Id<"users">, args: { role_id: string; message: string; from_session?: string; automated?: boolean }): Promise<any> {
   const role = await requireRole(ctx, userId, args.role_id, "access");
   const conv = await standingConversationOf(ctx, role);
   if (!conv) throw new Error("This role has no standing session yet");
   const from = args.from_session?.trim() || undefined;
-  const sent = await performSessionSend(ctx, userId, { to: String(conv._id), target: conv, from, body: args.message, direct: !from });
+  const sent = await performSessionSend(ctx, userId, { to: String(conv._id), target: conv, from, body: args.message, direct: !from && !args.automated, automated: args.automated });
   return { role_id: role._id, conversation_id: conv._id, short_id: conv.short_id, pending_message_id: sent.message_id, ...sent };
 }
 
@@ -2514,7 +2514,7 @@ export const setCaps = mutation({
   handler: async (ctx, { api_token, ...args }) => performSetCaps(ctx, await requireCaller(ctx, api_token), { ...args, api_token }),
 });
 export const wake = mutation({
-  args: { api_token: v.optional(v.string()), role_id: v.string(), message: v.string(), from_session: v.optional(v.string()) },
+  args: { api_token: v.optional(v.string()), role_id: v.string(), message: v.string(), from_session: v.optional(v.string()), automated: v.optional(v.boolean()) },
   handler: async (ctx, { api_token, ...args }) => performWakeRole(ctx, await requireCaller(ctx, api_token), args),
 });
 // Who reports to a role (org-roles-run-work.md R6). A person may add or
