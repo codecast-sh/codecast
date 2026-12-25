@@ -1,10 +1,11 @@
 // Which sessions a search's caller is, and which sessions are its workers.
 // Shared by searchForCLI and findSimilar (cast search, cast context, cast ask),
 // so "leave out the caller" means the same thing on every path. It also holds
-// the rule for what an agent's search leaves out, and what a new session takes
-// from its parents, for sessions started without memory (lib/noMemory.ts):
-// here and not in a file of their own because conversations.ts loads this one
-// already, and its closure budget (entryClosure.test.ts) has no room for another.
+// the rule for what an agent's search leaves out for sessions started without
+// memory (lib/noMemory.ts): here and not in a file of its own because
+// conversations.ts loads this one already, and its closure budget
+// (entryClosure.test.ts) has no room for another. What a new session takes from
+// its parents is in lib/sessionStarts.ts.
 import type { Doc, Id } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
 
@@ -100,24 +101,6 @@ export function docLeftOut(ctx: { db: any }, args: { agent_read?: boolean; no_me
     if (!left.has(String(id))) left.set(String(id), leftOut((await ctx.db.get(id)) ?? {}));
     return left.get(String(id))!;
   };
-}
-
-/** What a child session starts with: its parent's flag. A child can never turn it off. */
-export function inheritNoMemory(parent: { no_memory?: boolean } | null | undefined): { no_memory?: true } {
-  return parent?.no_memory === true ? { no_memory: true } : {};
-}
-
-type MemoryRef = Id<"conversations"> | Pick<Doc<"conversations">, "no_memory"> | null | undefined;
-
-/** `{ no_memory: true }` when `requested`, or when any session a new one comes from runs without memory (a parent, the session it forks, the one that spawned it, the one it continues); else nothing, so a row without the flag stays without it. A reference is an id (read here) or a row already read. Every place that creates a conversation calls this once, and the flag is written in the insert, never patched after (but for a parent learned later). */
-export async function noMemoryFor(ctx: { db: any }, requested: boolean | undefined, ...from: MemoryRef[]): Promise<{ no_memory?: true }> {
-  if (requested === true) return { no_memory: true };
-  for (const ref of from) {
-    if (!ref) continue;
-    const row = typeof ref === "string" ? await ctx.db.get(ref) : ref;
-    if (inheritNoMemory(row).no_memory) return { no_memory: true };
-  }
-  return {};
 }
 
 /** `rows` without those whose source session ran without memory, for a read that hands rows to an agent and holds only the source's id (a decision, a pattern). One read per distinct source, only for a row that names one. */

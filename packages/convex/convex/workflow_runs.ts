@@ -63,7 +63,7 @@ import { workspaceOfArgs } from "./lib/workspaceArg";
 import { checkVerdictOf, shipTrackOf } from "./lib/shipTrack";
 import { followUpFailure, prUnseen, type WithScheduler } from "./flowStops";
 import { runRepository } from "./runRepository";
-import { noMemoryFor } from "./lib/searchSelf";
+import { noMemoryFor } from "./lib/sessionStarts";
 
 export { withAgentSessions };
 

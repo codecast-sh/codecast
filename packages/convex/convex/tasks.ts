@@ -106,7 +106,8 @@ import { boundSessionsOf, changeSessionOf, claimTaskOwnership, isSessionWorking,
 import { changeGuideInputValidator } from "./lib/changeGuideValidator";
 import { runWorkflowOf } from "./lib/runGraph";
 import { nobodyAnswersMessage } from "./lib/assigneeRefusal";
-import { noMemoryFor, sessionLeftOut } from "./lib/searchSelf";
+import { noMemoryFor } from "./lib/sessionStarts";
+import { sessionLeftOut } from "./lib/searchSelf";
 import { relatedDocsOf } from "./lib/taskRelatedDocs";
 export { canAccessTask };
 

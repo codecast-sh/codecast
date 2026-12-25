@@ -132,7 +132,7 @@ import { DISPATCHABLE_CONVERSATION_FIELDS, CLOUD_SESSION_SOURCES, type CloudSess
 import { claimProjectDefaultSession, readableProject } from "./sessionProjects";
 import { insertProject } from "./projects";
 import { provisionalTitle } from "./lib/provisionalTitle";
-import { noMemoryFor } from "./lib/searchSelf";
+import { noMemoryFor } from "./lib/sessionStarts";
 
 type TableConfig =
   | {

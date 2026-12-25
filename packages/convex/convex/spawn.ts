@@ -30,7 +30,7 @@ import { enqueuePendingMessage } from "./pendingMessages";
 import { provisionalTitle } from "./lib/provisionalTitle";
 import { resolveDeviceSelector, type DeviceSelectorRow } from "./lib/deviceSelector";
 import { ownDevice } from "./lib/startQueue";
-import { noMemoryFor } from "./lib/searchSelf";
+import { noMemoryFor } from "./lib/sessionStarts";
 import { accountSpawnProblem } from "./ccAccountsShared";
 import { poolMasks } from "./lib/poolLogins";
 
