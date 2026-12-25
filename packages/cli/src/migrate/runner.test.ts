@@ -43,7 +43,7 @@ function world(opts: {
   rows?: RunnerRow[];
   begin?: Record<string, BeginResult>;
   statuses?: string[];
-  quiesceResults?: Array<{ quiesced: boolean; reason?: string; had_pane?: boolean; outside?: Array<{ pid: number; name: string; via?: string }> } | { error: string }>;
+  quiesceResults?: Array<{ quiesced: boolean; reason?: string; had_pane?: boolean; status?: string | null; outside?: Array<{ pid: number; name: string; via?: string }> } | { error: string }>;
   resumeError?: string | null;
   resumeNeverExecutes?: boolean;
   transferError?: string;
@@ -226,6 +226,20 @@ describe("migrateRow — a session to the cloud", () => {
     await migrateRow(w.io, w.batch, row(), new SharedTreeLedger());
     expect(w.calls.filter((c) => c[0] === "facts")).toHaveLength(0);
     expect(w.calls.find((c) => c[0] === "quiesce")).toEqual(["quiesce", "m1", "force"]);
+  });
+
+  test("the server is told whether the stop cut a turn, by what the source read, and nothing when it read none", async () => {
+    const told = async (opts: Parameters<typeof world>[0]) => {
+      const w = world(opts);
+      expect((await migrateRow(w.io, w.batch, row(), new SharedTreeLedger())).outcome).toBe("done");
+      return (w.calls.find((c) => c[0] === "finish")![2] as { interrupted?: boolean }).interrupted;
+    };
+    expect(await told({ statuses: ["idle"], quiesceResults: [{ quiesced: true, status: "dormant" }] })).toBe(false);
+    const forced = { batch: { wait_for_idle_ms: 0 }, statuses: ["working"] };
+    expect(await told({ ...forced, quiesceResults: [{ quiesced: true, status: "working" }] })).toBe(true);
+    // The server's row said working; the turn had ended by the time of the stop.
+    expect(await told({ ...forced, quiesceResults: [{ quiesced: true, status: "idle" }] })).toBe(false);
+    expect(await told({ statuses: ["idle"], quiesceResults: [{ quiesced: true, status: null }] })).toBeUndefined();
   });
 
   test("a permission prompt is not waited on — the answer could never arrive through the fence", async () => {

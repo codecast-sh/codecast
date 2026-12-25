@@ -5,7 +5,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { execFileSync } from "child_process";
-import { readersFromRoster, readersSpawnInput, repoAddendum } from "./decideCheck";
+import { cardToRead, readersFromRoster, readersSpawnInput, repoAddendum } from "./decideCheck";
 import { READER_ANGLES, readerBrief, withAddendum, type CardToRead } from "@codecast/shared/contracts/cardReaderBrief";
 import { describeRead, formatDecisionList, pickDecisionTarget, type DecisionRow } from "./decideCommand";
 
@@ -59,6 +59,31 @@ describe("each reader's brief", () => {
     expect(cold).toContain("1. The question names a test.");
     expect(cold).toContain("1. Reworded in terms of customers.");
     expect(readerBrief("record", again, null)).not.toContain("The question names a test.");
+  });
+
+  test("a form's every field reaches both readers as the person sees it: label, choices, what it starts on, whether it is required", () => {
+    const form = { fields: [
+      { key: "k_scope", label: "Which orders?", type: "select" as const, options: ["All late orders", "Only the first"] },
+      { key: "k_cap", label: "Most to refund", type: "number" as const },
+      { key: "k_note", label: "Words for the customer", type: "text" as const },
+      { key: "k_tell", label: "Email them?", type: "bool" as const },
+    ] };
+    const shown = { decision: { short_id: "sd-42", question: "How are late orders refunded?", kind: "form", form, read: { version: 1, passed: 0, of: 2, started: 0, verdicts: [] } } };
+    const lines = [
+      `1. "Which orders?": a menu of "All late orders", "Only the first"; required, starts on "All late orders"`,
+      `2. "Most to refund": a number; required, starts empty`,
+      `3. "Words for the customer": a line of text; required, starts empty`,
+      `4. "Email them?": yes or no; starts on No`,
+    ];
+    for (const angle of READER_ANGLES) {
+      const brief = readerBrief(angle, cardToRead(shown, "sd-42"), null);
+      expect(brief).toContain(lines.join("\n"));
+      expect(brief).not.toContain("k_scope");
+    }
+    const listed = formatDecisionList([{ id: "x", options: [], blocking: true, status: "checking", created_at: 0, ...shown.decision } as any]);
+    for (const line of lines) expect(listed).toContain(line);
+    // A card edited from a form to a choice keeps the old form on its row; nobody sees it.
+    expect(readerBrief("cold", cardToRead({ decision: { ...shown.decision, kind: "single" } }, "sd-42"), null)).not.toContain("Which orders?");
   });
 
   test("a card with no page says so as a finding", () => {

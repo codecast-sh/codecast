@@ -1,3 +1,4 @@
+import { personNameFor } from "./lib/personNaming";
 import { v } from "convex/values";
 import { internalMutation, internalQuery } from "./functions";
 import type { Id } from "./_generated/dataModel";
@@ -45,7 +46,7 @@ export type AutonomyDefaultRow = {
 async function workspaceOf(ctx: { db: any }, role: any): Promise<string> {
   if (role.team_id) return (await ctx.db.get(role.team_id))?.name ?? String(role.team_id);
   const u = role.scope_user_id ? await ctx.db.get(role.scope_user_id) : null;
-  return `${u?.name || u?.github_username || u?.email || String(role.scope_user_id ?? "?")} (personal)`;
+  return `${u ? personNameFor(u, null) : String(role.scope_user_id ?? "?")} (personal)`;
 }
 
 function dailyLimitsOf(role: any): RoleDailyCaps | undefined {

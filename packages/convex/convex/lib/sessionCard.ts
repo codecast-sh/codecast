@@ -17,6 +17,7 @@ import {
 import { effectiveMembershipVisibility } from "../teamVisibility";
 import { redactSecrets } from "../redact";
 import { leavesNoMemory } from "./searchSelf";
+import { personNamer } from "./personNaming";
 
 export type SessionCard = {
   id: string;
@@ -81,5 +82,5 @@ export async function sessionCardFor(
   const mode = await sessionVisibilityFor(ctx, viewerId, conv);
   if (!mode) return null;
   const author = await ctx.db.get(conv.user_id);
-  return sessionCard(conv, mode, author?.name || author?.email?.split("@")[0] || "Unknown");
+  return sessionCard(conv, mode, author ? await personNamer(ctx, viewerId).name(author) : "Unknown");
 }

@@ -1325,6 +1325,7 @@ http.route({
                 stack: body.stack,
                 category: body.category,
                 card: body.card, ...decisionImpactOf(body),
+                ...(body.check === true ? { check: true } : {}),
                 ...(typeof body.check_reply === "string" ? { check_reply: body.check_reply } : {}), // the presenter's answer to the last readers (cast decide edit --reply)
               });
       } else {
