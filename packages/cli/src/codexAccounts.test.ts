@@ -125,8 +125,9 @@ describe("codexAccounts", () => {
     reserveCodexProfile("first", "reviews");
     expect(() => switchCodexAccount("first", expected)).toThrow("reserved");
     expect(getCodexAccountsHeartbeatPayload()?.profiles[0]?.reserved_for).toBe("reviews");
+    // The person who reserved it may still pick it.
+    switchCodexAccount("first", { ...expected, by_hand: true });
     reserveCodexProfile("first");
-    switchCodexAccount("first", expected);
     expect(getCodexAccountsHeartbeatPayload()?.active_uuid).toBe("acct-1");
     expect(() => switchCodexAccount("first", expected)).toThrow();
     switchCodexAccount("second");

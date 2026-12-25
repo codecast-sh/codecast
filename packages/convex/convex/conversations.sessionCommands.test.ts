@@ -97,6 +97,7 @@ describe("getConversationLifecycle", () => {
       closed: false,
       inbox_closed_at: null,
       loop_state: null,
+      limited_session: null,
     });
   });
 
@@ -113,6 +114,7 @@ describe("getConversationLifecycle", () => {
       closed: false,
       inbox_closed_at: null,
       loop_state: null,
+      limited_session: null,
     });
   });
 
@@ -169,6 +171,7 @@ describe("getConversationLifecycle", () => {
         closed: false,
         inbox_closed_at: null,
         loop_state: null,
+        limited_session: null,
       });
     });
 

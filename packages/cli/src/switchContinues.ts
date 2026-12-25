@@ -23,6 +23,9 @@
 //   - the queue is kept on disk, so a restarted daemon picks up where it was,
 //     one at a time against room, never as a burst. An entry older than
 //     QUEUE_ENTRY_MAX_AGE_MS is dropped: the switch that queued it is history;
+//   - a session whose process still holds a timer or running work is not
+//     killed by the switch. It waits here marked `held`, on the old account,
+//     and is restarted and continued once that work ends (HELD_RECHECK_MS);
 //   - the queue never holds the fleet on an account. A switch while it drains
 //     moves the fleet, and each waiting entry resumes on whatever account the
 //     fleet is on when it goes out. The account gate (accountLifecycleGate)
@@ -39,6 +42,8 @@ export type SwitchContinueOffer = {
   conversationId: string;
   sessionId?: string;
   clientId: string;
+  /** Its process still runs on the old account, with work a restart would cut. */
+  held?: boolean;
 };
 
 type Entry = SwitchContinueOffer & { offeredAt: number };
@@ -49,6 +54,8 @@ type Saved = { queue: Entry[]; continued: Record<string, Continued>; lastStartAt
 export const CONTINUED_HOLD_MS = 6 * 60 * 60_000;
 /** A waiting entry older than this is dropped, not sent: the park it was queued for is that old. */
 export const QUEUE_ENTRY_MAX_AGE_MS = CONTINUED_HOLD_MS;
+/** How often a held session is asked again whether its work has ended. Each check reads its whole transcript. */
+export const HELD_RECHECK_MS = 2 * 60_000;
 /** How often a non-empty queue checks whether the next start is due. It samples memory only when one is. */
 export const SWITCH_DRAIN_INTERVAL_MS = 5_000;
 
@@ -58,6 +65,8 @@ export interface SwitchContinueDeps {
   /** A memory sample taken now, or null when this machine cannot read one. */
   sample(): Promise<QueueSample | null>;
   parkOf(conversationId: string, sessionId?: string): SwitchPark;
+  /** Stop a held session's process so its next start reads the new account. Null once stopped, else what still holds it. */
+  restart(conversationId: string, sessionId?: string): Promise<string | null>;
   /** Queue the "continue" on the server; true when it was taken. */
   enqueue(conversationId: string, clientId: string): Promise<boolean>;
   log(line: string): void;
@@ -71,6 +80,7 @@ export class SwitchContinueQueue {
   private queue: Entry[] = [];
   private continued = new Map<string, Continued>();
   private lastStartAt: number | undefined;
+  private heldCheckedAt = new Map<string, number>();
   private draining: Promise<number> | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
 
@@ -146,6 +156,10 @@ export class SwitchContinueQueue {
         this.deps.log(`[SWITCH-CONTINUE] ${entry.conversationId.slice(0, 12)} dropped from the queue: waited past ${QUEUE_ENTRY_MAX_AGE_MS / 3_600_000}h`);
         continue;
       }
+      if (entry.held && now - (this.heldCheckedAt.get(entry.conversationId) ?? entry.offeredAt) < HELD_RECHECK_MS) {
+        i++;
+        continue;
+      }
       // Read again: the session may have been answered, or continued by hand, while it waited.
       const park = this.deps.parkOf(entry.conversationId, entry.sessionId);
       if (!park.owed || this.sentFor(entry.conversationId, park.mark)) {
@@ -153,6 +167,17 @@ export class SwitchContinueQueue {
         this.save();
         this.deps.log(`[SWITCH-CONTINUE] ${entry.conversationId.slice(0, 12)} dropped from the queue: ${park.owed ? "already continued" : park.why}`);
         continue;
+      }
+      if (entry.held) {
+        this.heldCheckedAt.set(entry.conversationId, now);
+        if (await this.deps.restart(entry.conversationId, entry.sessionId).catch((err) => String(err))) {
+          i++;
+          continue;
+        }
+        this.heldCheckedAt.delete(entry.conversationId);
+        delete entry.held;
+        this.save();
+        this.deps.log(`[SWITCH-CONTINUE] ${entry.conversationId.slice(0, 12)} finished its work and stopped; its continue resumes it on the new account`);
       }
       // The last start's memory shows only in a sample taken after it has had time to load.
       if (this.lastStartAt !== undefined && now - this.lastStartAt < RESUME_BURST_SPACING_MS) return sent;

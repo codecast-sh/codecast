@@ -490,6 +490,39 @@ describe("reclassifyParkedApiErrorFlags", () => {
 // A session's own card acts on itself: the revive is scoped to the named
 // conversation, and the rest of the blocked fleet — including workers the
 // fleet banner would dismiss on the same click — is left exactly as it was.
+describe("a person's Codex switch", () => {
+  const auth = { getUserIdentity: async () => ({ subject: "users_owner|session" }) };
+  const setup = (patch: object = {}) => {
+    const f = fixture();
+    (f.device as any).codex_accounts = { active_email: "one@example.com", can_switch: true, profiles: [
+      { name: "one", email: "one@example.com" }, { name: "two", email: "two@example.com", reserved_for: "evals" },
+    ], ...patch };
+    const request = (args: object = {}) => (requestAccountSwitch as any)._handler({ db: f.db, auth }, { provider: "codex", profile: "two", device_id: "mac", continue_blocked: false, request_id: "r1", ...args });
+    return { f, request };
+  };
+
+  test("sends that machine one command naming both logins, once per request", async () => {
+    const { f, request } = setup();
+    const first = await request();
+    expect(first.command_ids).toHaveLength(1);
+    expect(await request()).toMatchObject({ replayed: true });
+    expect(f.tables.daemon_commands).toHaveLength(1);
+    expect(f.tables.daemon_commands[0]).toMatchObject({ target_device_id: "mac", command: "switch_account", request_id: "r1" });
+    expect(JSON.parse(f.tables.daemon_commands[0].args)).toEqual({
+      codex_switch: { profile: "two", from: "one@example.com", to: "two@example.com", by_hand: true }, continue_blocked: false,
+    });
+  });
+
+  test("refuses a machine that cannot do it, an unsaved account and a machine that is away", async () => {
+    await expect(setup({ can_switch: undefined }).request()).rejects.toThrow("cannot switch Codex");
+    await expect(setup({ active_email: undefined }).request()).rejects.toThrow("Sign in to Codex");
+    const { f, request } = setup();
+    await expect(request({ profile: "gone" })).rejects.toThrow("not saved");
+    await expect(request({ device_id: "elsewhere" })).rejects.toThrow("offline");
+    expect(f.tables.daemon_commands).toHaveLength(0);
+  });
+});
+
 describe("requestAccountSwitch scoped to conversation ids", () => {
   const auth = { async getUserIdentity() { return { subject: "users_owner|session" }; } };
   test("continues only the named session and dismisses nothing else", async () => {

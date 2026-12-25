@@ -7,6 +7,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { createGitCapabilityStore } from "./gitCapability";
+import { functionBlock } from "./test-helpers/sourceRegion";
 import { keepReason, lockHolds, probeWorktree, releaseSessionMadeWorktrees, releaseSessionWorktree, releaseTree, runTreesInUseVia, type WorktreeProbe } from "./worktreeGc";
 import { sweepLockPath, sweepTrashDetached, TRASH_PREFIX, worktreeRoots, WORKTREES_DIR } from "./workspace/trash";
 import { acquireWorkspace } from "./workspace/lifecycle";
@@ -35,7 +36,11 @@ test("daemon GC is opt-in for retirement, never account or agent recycling", () 
   expect(source.match(/killConversationBackends\(\w+, [\w("]+\)?"?, \w+, [^\n]*?\)(?=;)/g)).toEqual([
     "killConversationBackends(conversationId, fateOfKill(parsed), sessionIdHint, parsed.keep_workspace !== true)",
   ]);
-  expect(source).toContain('killConversationBackends(convId, "continues", sessionIds[convId])');
+  // An account switch stops a session to resume it: neither of its two ways out asks for retirement.
+  const recycle = functionBlock(source, "restartForAccountSwitch").text;
+  expect(recycle).toContain("killConversationBackends(conversationId, \"continues\", sessionId)");
+  expect(recycle).not.toMatch(/retire|releaseSession/);
+  expect(source).toContain("restartForAccountSwitch(convId, sessionIds[convId])");
 });
 
 describe("keepReason", () => {

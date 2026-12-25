@@ -1,6 +1,6 @@
 "use client";
 
-// Machine-wide Claude account switch. The store action paints the switch's
+// Machine-wide account switch (Claude, or Codex with `provider`). The store action paints the switch's
 // sessionCommands row on the click; the daemon's report settles the command,
 // and the heartbeat's active_email confirms the account actually moved. Every
 // surface (the header chip, Settings) reads the same row, so neither can toast
@@ -21,7 +21,7 @@ export { machineSwitchStatus, type MachineSwitchOutcome } from "./useMachineSwit
 // first.
 const announced = new Set<string>();
 
-export function useMachineAccountSwitch(opts: { deviceId?: string; activeEmail?: string; launchProfile?: string }): {
+export function useMachineAccountSwitch(opts: { deviceId?: string; provider?: "codex"; activeEmail?: string; launchProfile?: string }): {
   switchTo: (profile: string, email?: string) => Promise<void>;
   switching: string | null;
   /** The account being switched to, as a person reads it (its email). */
@@ -33,7 +33,7 @@ export function useMachineAccountSwitch(opts: { deviceId?: string; activeEmail?:
   const deviceId = opts.deviceId ?? "";
   const state = useMachineSwitchState(opts);
   const { row, resolved, pending, label } = state;
-  const toastId = `acct-switch-${deviceId}`;
+  const toastId = `acct-switch-${opts.provider ?? "claude"}-${deviceId}`;
 
   useWatchEffect(() => {
     if (!row) return;

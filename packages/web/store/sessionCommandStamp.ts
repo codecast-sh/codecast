@@ -23,7 +23,8 @@ function sameTarget(prev: Record<string, any>, row: Record<string, any>): boolea
   }
   // A stop, a backend switch, a restart and each kind of rewind step of one conversation are separate gestures; none replaces another.
   if (row.conversation_id) return prev.conversation_id === row.conversation_id && laneOf(prev) === laneOf(row);
-  return prev.kind === row.kind && prev.device_id === row.device_id;
+  // A machine's Claude and Codex logins move separately.
+  return prev.kind === row.kind && prev.device_id === row.device_id && prev.provider === row.provider;
 }
 
 // Each rewind step stands beside the others: a put back in flight must not

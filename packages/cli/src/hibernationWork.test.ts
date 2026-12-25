@@ -430,3 +430,26 @@ test("only a successful stop releases a loop, and a separate cron still holds", 
   scan.consume(result("stopped", "stop2"));
   expect(scan.reason()).toBe("local-timer");
 });
+
+test("a wakeup that fired is over, an undue or cron-shared one still holds", () => {
+  const at = (ms: number) => ({ timestamp: new Date(ms).toISOString() });
+  const fire = (ms: number) => ({ type: "system", subtype: "scheduled_task_fire", ...at(ms) });
+  const armed = () => {
+    const scan = new HibernationWorkScan(sid, 0);
+    scan.consume({ ...call("ScheduleWakeup", { delaySeconds: 600 }), ...at(1_000_000) });
+    scan.consume({ ...result("scheduled"), ...at(1_000_100) });
+    return scan;
+  };
+  const undue = armed();
+  undue.consume(fire(1_300_000));
+  expect(undue.reason()).toBe("local-timer");
+  const fired = armed();
+  fired.consume(fire(1_600_500));
+  expect(fired.reason()).toBeNull();
+  fired.consume({ ...call("ScheduleWakeup", { delaySeconds: 600 }, "again"), ...at(1_700_000) });
+  expect(fired.reason()).toBe("local-timer");
+  const shared = armed();
+  shared.consume({ ...call("CronCreate", {}, "cron"), ...at(1_000_200) });
+  shared.consume(fire(1_600_500));
+  expect(shared.reason()).toBe("local-timer");
+});
