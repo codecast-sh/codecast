@@ -5,10 +5,37 @@ Infrastructure first** (Head of Infrastructure, 2026-12-23).
 
 For whoever watches `switch.sh` change the production backend. Codecast is down
 while it works, so nothing here needs codecast: save this file on the machine you
-watch from, `readings.sh` beside it, and have a plain terminal open there before `go`.
+watch from, `switch.sh`, `readings.sh` and `settings.sh` beside it, and have a plain terminal open
+there before `go`.
 
-This switch also turns on two settings that make Convex delete replaced document
-versions faster (ct-117591). They go in just before `go`, below.
+The restart turns on two settings that make Convex delete replaced document versions
+faster (ct-117591). They go in just before `go`, below. It either keeps the version that
+runs or moves to the new one too; the Head of Infrastructure says which. Set it in every
+terminal you use on the watching machine:
+
+```bash
+IMG=settings-only   # the version that runs now, under a second name; for the new version: 157eb19-p1
+```
+
+For `settings-only`, give the running version that name first. This restarts nothing:
+
+```bash
+ssh convex-prod 'sudo docker tag "$(sudo docker inspect -f "{{.Image}}" convex-backend-1)" codecast/convex-backend:settings-only'
+```
+
+## Who is there at 3 AM
+
+While codecast is down no session can message another, and no trigger or message can wake
+one. A session goes on only while its turn stays open.
+
+- **The watcher**, a session on Ashot's Main Mac, does everything here. It holds the only
+  ssh key to the server and keeps one turn open from the last checks until codecast serves.
+- **The Infra lead and the Head of Infrastructure** give their go before the restart. From
+  the `switching` line until codecast serves they cannot reach the watcher, so the watcher
+  decides alone, by this page.
+- **Ashot is asleep, and no other person is named for the night.** Only the watcher can reach them, with
+  `imsg` on that Mac, which needs nothing from codecast. That is why the test text has to
+  ring. If they answer, the reply is in Messages: `imsg read <who>` shows it.
 
 ## Before
 
@@ -18,9 +45,20 @@ taken later.
 
 All of these from the watching machine, which holds the host's ssh key:
 
+First copy main's current `switch.sh` to the server. The rescue and the way back need it, and
+both refuse with an older one, which `check` and `go` would not show. This restarts nothing,
+and the two hashes must be the same:
+
+```bash
+scp switch.sh convex-prod:switch.sh
+sha256sum switch.sh; ssh convex-prod 'sha256sum switch.sh; grep -c AGAIN switch.sh'   # the count must not be 0
+```
+
+Then:
+
 ```bash
 ssh convex-prod 'systemctl show docker -p ActiveEnterTimestamp; docker inspect -f "{{.State.StartedAt}}" convex-backend-1'
-ssh convex-prod 'sudo bash switch.sh check codecast/convex-backend:157eb19-p1'   # must end READY, with no DRIFT line
+ssh convex-prod "sudo bash switch.sh check codecast/convex-backend:$IMG"   # must end READY, with no DRIFT line
 ssh convex-prod 'sudo bash -s backup' < readings.sh   # must end BACKUP OK, for today's or yesterday's date
 ```
 
@@ -28,8 +66,9 @@ A DRIFT line here means something else changed since the backend started, and th
 no `go` until someone knows what. `check` names changed environment values only, so once
 the two settings are in, any other kind of change would go unnamed.
 
-On 2026-12-23 the backend's start time was 2026-12-22T23:04:32Z, with a memory limit of
-256 GiB. A later start means someone restarted it: ask the Head of Infrastructure first.
+The backend last started at 2026-12-24T16:22:27Z, with a memory limit of 256 GiB. A later start
+means someone restarted it: ask the Head of Infrastructure first. Whatever `.env` held at that
+start is already running, so any value `check` names was changed after it.
 
 The data disk needs a finished snapshot from the last day, because deleted versions do not
 come back. The first line must say `completed`:
@@ -69,8 +108,8 @@ imsg send <Ashot's number> "Test before the codecast restart. Did this ring? Ple
 The text goes out from Ashot's own account, so it may arrive without a sound: the
 reply has to say that it rang. Without that reply there is no `go` tonight.
 
-Stop if either start time is not the one you expect, `check` ends REFUSED or prints a DRIFT
-line, the backup check does not end BACKUP OK, no snapshot from the last day is `completed`,
+Stop if the server's `switch.sh` has another hash than yours, either start time is not the
+one you expect, `check` ends REFUSED or prints a DRIFT line, the backup check does not end BACKUP OK, no snapshot from the last day is `completed`,
 the Infra lead has not said go, the dry run says anything else, or one of those is missing.
 
 Open the watch in one terminal and leave it. It reconnects by itself:
@@ -88,10 +127,10 @@ ssh convex-prod 'sudo bash -s' <<'E'
 cp -p /srv/convex/.env /root/convex-env.before
 printf '\nDOCUMENT_RETENTION_RATE_LIMIT=1024\nDOCUMENT_RETENTION_BATCH_INTERVAL_SECONDS=5\n' >> /srv/convex/.env
 E
-ssh convex-prod 'sudo bash switch.sh check codecast/convex-backend:157eb19-p1'
+ssh convex-prod "sudo bash switch.sh check codecast/convex-backend:$IMG"
 ```
 
-Then, once: `ssh convex-prod 'sudo ACCEPT_DRIFT=1 bash switch.sh go codecast/convex-backend:157eb19-p1'`
+Then, once: `ssh convex-prod "sudo ACCEPT_DRIFT=1 bash switch.sh go codecast/convex-backend:$IMG"`
 It must print `running detached`, and the first terminal must show new lines within
 a few seconds. `NOT STARTED` means nothing was touched.
 
@@ -104,19 +143,44 @@ ssh convex-prod 'sudo sed -i "/^DOCUMENT_RETENTION_RATE_LIMIT=1024$/d;/^DOCUMENT
 
 ## What the log says, and what you do
 
+This table is for the log of `go`. After a `back` or a rescue, `undo:` is expected and means
+wait, and `DONE` means the old version serves without the settings. Do not run either a second
+time while one is under way.
+
 | Line | Meaning | You |
 |---|---|---|
-| `DONE` | the new image serves and passed every check | the readings under After DONE |
+| `DONE` | the backend serves with the settings on and passed every check | the readings under After DONE |
 | `REFUSED` | nothing was stopped | take the settings out, read the reason, try another night |
+| `undo:` after `go` | the start failed and the script puts the old image back, with the settings still on | `settings-only`: run the rescue below at once. New version: only at `STILL DOWN` |
 | `UNDONE` | the old image serves again, with the faster clean-up on | watch the load, as after DONE |
 | `… left alone, but a person should look at that check` | the old image serves, one check fails | look, but do not restart |
 | `Docker has not let go of the old container` | normal: about 2 minutes in December | wait |
 | `waited N s; process … holds X GiB` | X falling means it is still exiting | wait |
 | `killed the container's shim` | after 4 minutes on one container, old or new, the script forced Docker to let go | wait one minute |
-| `STILL DOWN` | the old image is not back 3 minutes into the undo | the steps below |
-| `STUCK` | the script has given up | the steps below |
+| `STILL DOWN` | the old image is not back 3 minutes into the undo | the rescue, then the steps below |
+| `STUCK` | the script has given up | the rescue, then the steps below |
 
 Expect about 2.5 minutes without an answer, counted from the `switching` line.
+
+## The rescue: the settings stop the start
+
+An undo keeps the settings, so if they are what stops the backend from starting, it fails the
+same way until they are out. One command removes both, starts the old image without them and
+says when codecast answers:
+
+```bash
+ssh convex-prod 'sudo bash -s rescue' < settings.sh
+```
+
+In rehearsal on 2026-12-23, on a test machine with made-up data, codecast answered 1 second
+after the command when the settings made the backend crash, and 11 seconds after it when they
+made it hang. Production holds far more data and may take longer. A crash shows as `undo:`
+within seconds of the start; a hang only after the script's 3 minutes, so that case is
+about 5 to 6 minutes down in all (an estimate).
+
+The command does nothing while codecast answers, or while a start has not failed yet. If it
+ends STOPPED with no answer after 6 minutes, the settings are not the only cause: go on with
+STILL DOWN, or STUCK.
 
 ## After DONE
 
@@ -153,27 +217,29 @@ speed number. Judge the new image by the 4:40 PM ET hour of a day after that.
 
 ### Going back
 
-One more restart, about 2.5 minutes without an answer. It undoes both changes, because in
-the first hours nobody can tell which one is to blame. Take the settings out first, with
-the command above, then:
+One more restart, about 2.5 minutes without an answer. The same command after a DONE and
+after an UNDONE, for `settings-only` and for the new version. It puts back the version from
+before the night and takes the settings out, because in the first hours nobody can tell which
+change is to blame:
 
 ```bash
-ssh convex-prod 'sudo bash switch.sh back'
-ssh convex-prod 'docker exec convex-backend-1 env | grep -c ^DOCUMENT_RETENTION_[RB]'   # after DONE; must print 0
+ssh convex-prod 'sudo bash -s back' < settings.sh
 ```
 
-After an UNDONE, `back` says DONE but leaves the settings on, because the old image already
-serves. To be rid of them then, take them out of `.env` and restart the same image under
-its other name:
+It prints `exactly these differ:` and the two names, then `running detached`, and ends with
+`codecast answers, on the old version, without the settings`. It has then checked all three
+on the running container. If the connection drops, the restart goes on; follow the log.
 
-```bash
-ssh convex-prod 'sudo ACCEPT_DRIFT=1 bash switch.sh go codecast/convex-backend:before-switch'
-```
+`STOPPED` before `running detached` means nothing was restarted and `.env` is as it was: something
+else changed since the backend started. Tell the Head of Infrastructure what it names. If it
+stops for any other reason, or prints `NOT STARTED`, run the same command again: it goes by
+what the running backend has. Do not wait for another night.
 
-Its DRIFT line reads `no environment value`, because `check` does not name a setting that
-was removed. The Head of Infrastructure allowed ACCEPT_DRIFT here for removing those two
-names only. What the clean-up has deleted
-stays deleted: only versions already replaced for more than 5 days.
+The Head of Infrastructure allowed this once, only when a load or memory limit above says
+go back, and only for those two names (2026-12-23). `switch.sh back` alone is not the way
+here: it leaves the settings on whenever the old version already serves.
+
+What the clean-up has deleted stays deleted: only versions already replaced for more than 5 days.
 
 ## STILL DOWN, or STUCK
 
@@ -296,6 +362,11 @@ after the shim was killed. With the shim killed first it took 11 s. That machine
 ran no Postgres.
 
 ## What happened before
+
+On 2026-12-24 `docker compose up -d` met an old process that could not be killed yet ("PID … is
+zombie") and codecast was down 45 seconds. That can leave the container named
+`<id>_convex-backend-1`. `switch.sh` removes the old container before compose runs, so in
+rehearsal the same error only made it wait, and the new container got the plain name again.
 
 On 2026-12-09 and 2026-12-15 nobody had to force anything. The old server exited
 by itself, within about 2 minutes, and the site stayed down until someone ran the

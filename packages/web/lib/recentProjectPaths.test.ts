@@ -36,6 +36,14 @@ describe("recentProjectPathsFromSessions", () => {
 });
 
 describe("mergeRecentProjectPaths", () => {
+  test("local sessions including workers cannot outrank personal counts", () => {
+    const local = [{ path: "/local/worker", count: 50, lastActive: 30 }];
+    const merged = mergeRecentProjectPaths([{ path: "/server/mine", count: 6, lastActive: 20 }], local);
+    expect(merged.map((p) => p.path)).toEqual(["/server/mine", "/local/worker"]);
+    expect(frequentProjectChips(merged).map((p) => p.path)).toEqual(["/server/mine"]);
+    expect(mergeRecentProjectPaths([], local)).toEqual(local);
+  });
+
   test("preserves server ranking and appends missing local paths", () => {
     expect(mergeRecentProjectPaths(
       [{ path: "/server/a", count: 2, lastActive: 20 }],
@@ -64,6 +72,28 @@ describe("frequentProjectChips", () => {
       "/dev/weekly",
       "/dev/sometimes",
     ]);
+  });
+
+  test("ranks the selected checkout with the four most used alternatives", () => {
+    expect(frequentProjectChips(projects, "/local/weekly").map((p) => p.path)).toEqual([
+      "/dev/daily", "/dev/often", "/local/weekly", "/dev/sometimes", "/dev/rarely",
+    ]);
+    expect(frequentProjectChips(projects, "/local/new").map((p) => p.path)).toEqual([
+      "/dev/daily", "/dev/often", "/dev/weekly", "/dev/sometimes", "/local/new",
+    ]);
+  });
+
+  test("selection preserves the order of equal counts", () => {
+    const tied = projects.slice(0, 2).map((p) => ({ ...p, count: 16 }));
+    expect(frequentProjectChips(tied, tied[0].path)).toEqual(tied);
+  });
+
+  test("recent activity outweighs a small usage gap while frequent projects beat one-offs", () => {
+    const week = 7 * 24 * 60 * 60 * 1000;
+    const older = { path: "/dev/older", count: 10, lastActive: week };
+    const active = { path: "/dev/active", count: 6, lastActive: 2 * week };
+    const once = { path: "/dev/once", count: 1, lastActive: 2 * week + 1000 };
+    expect(frequentProjectChips([older, once, active], older.path)).toEqual([active, older, once]);
   });
 
   test("returns fewer chips when there is less real usage", () => {

@@ -149,6 +149,6 @@ export async function settleGoneStation(run: GoneRun, deps: GoneDeps): Promise<v
   if (taskId) await deps.comment("blocker", text);
   if (run.session) await deps.tell(run.session, text);
   if (run.graph.machine_owner) {
-    await fileMachineStop(deps.call, { owner: run.graph.machine_owner, flow: run.graph.name, flowLabel: run.graph.label, stopId: "station_gone", stopLabel: "a waiting run's step is gone", why, taskId, projectPath: run.projectPath, runUrl: run.runUrl });
+    await fileMachineStop(deps.call, { owner: run.graph.machine_owner, flow: run.graph.name, flowLabel: run.graph.label, stopId: "station_gone", stopLabel: "a waiting run's step is gone", why, taskId, projectPath: run.projectPath, workspace: row.workspace, runUrl: run.runUrl });
   }
 }

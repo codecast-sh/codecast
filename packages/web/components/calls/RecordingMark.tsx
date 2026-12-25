@@ -1,15 +1,11 @@
-import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
+import { useRef, useState, type ReactNode, type RefObject } from "react";
 import { Button } from "../ui/button";
 import { Loader2 } from "lucide-react";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
-import { BELOW_SM } from "../../hooks/useIsPhone";
-import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
-import { usePressOutside } from "../../hooks/usePressOutside";
-import { useMountEffect } from "../../hooks/useMountEffect";
-import { useRoomToEdge } from "../../hooks/useRoomToEdge";
 import { formatCallTime } from "@codecast/shared/entities";
 import { KeyCap } from "../KeyCap";
+import { AnchoredPanel } from "./AnchoredPanel";
 import { RECORDING_SHARED_WORDS, STOP_RECORDING_ASK } from "../../lib/calls/roomRecordingEnd";
 import "./recorder.css";
 import { modernButton, modernPill } from "../ui/modernLook";
@@ -203,68 +199,29 @@ export function StopRecordingQuestion({
   );
 }
 
-// On a phone a box hung from its control runs off an edge whenever the
-// control is off the screen's centre (the guest's REC pill sits near the
-// right, the stage's badge near the left), so below `sm` every placement is
-// pinned to the screen's sides instead: under the guest's bar for a control
-// at the top, over the stage's control bar for one at the bottom. The same
-// rule the guest's devices popover uses. Each placement's own width gives way
-// to the screen's (`max-sm:w-auto`). The offsets here are the guest page's
-// bars; a question opened from a control measures where that control sits
-// (usePhonePin) and lands just past it, since the member's stage header and
-// the strip under the app's header put theirs at other heights.
-const PHONE_BELOW = "max-sm:fixed max-sm:inset-x-3 max-sm:top-[calc(env(safe-area-inset-top)+56px)] max-sm:mt-0 max-sm:w-auto";
-const PHONE_ABOVE =
-  "max-sm:fixed max-sm:inset-x-3 max-sm:bottom-[calc(76px+env(safe-area-inset-bottom))] max-sm:top-auto max-sm:mb-0 max-sm:w-auto max-sm:translate-x-0";
-
-export const PLACE = {
-  /** Under the control, its right edge on the control's. */
-  below: `right-0 top-full mt-2 ${PHONE_BELOW}`,
-  /** Under the control, its left edge on the control's. */
-  "below-start": `left-0 top-full mt-2 ${PHONE_BELOW}`,
-  /** Over the control, centred on it (a control bar at the bottom). */
-  above: `bottom-full left-1/2 mb-3 -translate-x-1/2 ${PHONE_ABOVE}`,
+/** Where a question opens from its control: under it with their right edges
+ *  level (`below`) or their left edges (`below-start`), or over it and
+ *  centred (`above`, for a control bar at the bottom). */
+const QUESTION_PLACES = {
+  below: { side: "bottom", align: "end", sideOffset: 8 },
+  "below-start": { side: "bottom", align: "start", sideOffset: 8 },
+  above: { side: "top", align: "center", sideOffset: 12 },
 } as const;
 
-/**
- * Where a question pinned to the screen's sides (PLACE's phone classes) sits
- * on a phone: just past the control it opened from, under it for a `below`
- * placement and over it for `above`, with PLACE's own gap. Measured before
- * paint while the question is open (and again on a resize or rotation), so
- * one control at the top of the guest's bar, the stage's header or the strip
- * under the app's header each get a question at their own edge rather than
- * at one height that covered some of them. Nothing above `sm`, where the box
- * hangs from its control.
- */
-function usePhonePin(anchorRef: RefObject<HTMLElement | null>, place: keyof typeof PLACE, open: boolean): CSSProperties | undefined {
-  const phone = useMediaQuery(BELOW_SM);
-  const [edge, setEdge] = useState<number | null>(null);
-  const above = place === "above";
-  useLayoutEffect(() => {
-    if (!open || !phone) return setEdge(null);
-    const measure = () => {
-      const r = anchorRef.current?.getBoundingClientRect();
-      if (r) setEdge(above ? window.innerHeight - r.top + 12 : r.bottom + 8);
-    };
-    measure();
-    window.addEventListener("resize", measure);
-    return () => window.removeEventListener("resize", measure);
-  }, [open, phone, above, anchorRef]);
-  if (!phone || edge === null) return undefined;
-  return above ? { bottom: edge } : { top: edge };
-}
+export type QuestionPlace = keyof typeof QUESTION_PLACES;
 
 /**
  * The box both questions about the room's recording open in (Record's first
- * press, RoomRecording's RecordConfirm, and Stop): hung from its control at
- * `place` (pinned to the screen's sides on a phone), one width, one look,
- * rising from its control's side. Focus lands on the box, never on a
- * button, so a stray Space answers nothing. Esc closes it (and only it: a
- * stage collapses on Esc), and so does a press outside `insideRef` (the
- * control and the box together). `onEnter` makes Enter on the box itself an
- * answer, for a question whose deliberate second step is its default
- * (Record); without it Enter does nothing, so Stop is never a stray Enter.
- * A held Enter (the press that opened it, repeating) is not an answer.
+ * press, RoomRecording's RecordConfirm, and Stop): one width, one look, in the
+ * panel every call control opens (AnchoredPanel), at `place`. On a phone it is
+ * as wide as the screen less its margins, so holding it inside the window pins
+ * it to both sides wherever its control sits.
+ *
+ * Focus lands on the box, so a stray Space answers nothing. `onEnter` makes
+ * Enter on the box itself an answer, for a question whose deliberate second
+ * step is its default (Record); without it Enter does nothing, so Stop is
+ * never a stray Enter. A held Enter (the press that opened it, repeating) is
+ * not an answer.
  */
 export function RecordingQuestionBox({
   label,
@@ -276,26 +233,21 @@ export function RecordingQuestionBox({
 }: {
   /** The question, for screen readers. */
   label: string;
-  place: keyof typeof PLACE;
+  place: QuestionPlace;
+  /** The control the question opens from. */
   insideRef: RefObject<HTMLElement | null>;
   onClose: () => void;
   onEnter?: () => void;
   children: ReactNode;
 }) {
-  const boxRef = useRef<HTMLDivElement>(null);
-  const pin = usePhonePin(insideRef, place, true);
-  // Never taller than the room between its control and the window's edge:
-  // from a stage's control bar, under the captions and a notice, a short
-  // call window had the question's top cut off (cl-240:106). It scrolls.
-  const room = useRoomToEdge(insideRef, true, place === "above" ? "above" : "below", place === "above" ? 12 : 8);
-  useMountEffect(() => boxRef.current?.focus());
-  usePressOutside(insideRef, true, onClose, { escape: true });
   return (
-    <div
-      ref={boxRef}
-      role="dialog"
-      aria-label={label}
-      tabIndex={-1}
+    <AnchoredPanel
+      open
+      onClose={onClose}
+      anchorRef={insideRef}
+      label={label}
+      {...QUESTION_PLACES[place]}
+      collisionPadding={12}
       onKeyDown={(e) => {
         if (onEnter && e.key === "Enter" && !e.repeat && e.target === e.currentTarget) {
           e.preventDefault();
@@ -303,20 +255,10 @@ export function RecordingQuestionBox({
           onEnter();
         }
       }}
-      className={`absolute z-20 w-[min(300px,calc(100vw-24px))] outline-none ${PLACE[place]}`}
-      style={pin}
+      className="w-[300px] p-3.5 max-sm:w-[calc(100vw-24px)]"
     >
-      {/* The rise is on an inner box: the enter animation writes
-          `transform`, which would drop a centring translate above. */}
-      <div
-        style={room === undefined ? undefined : { maxHeight: room }}
-        className={`overflow-y-auto overscroll-contain rounded-xl bg-sol-bg-alt p-3.5 text-left shadow-2xl ring-1 ring-sol-border/40 animate-in fade-in ${
-          place === "above" ? "slide-in-from-bottom-1" : "slide-in-from-top-1"
-        } duration-150 motion-reduce:animate-none`}
-      >
-        {children}
-      </div>
-    </div>
+      {children}
+    </AnchoredPanel>
   );
 }
 
@@ -347,7 +289,7 @@ export function RecordingStopControl({
   children: ReactNode;
   asking?: boolean;
   onAsk?: (asking: boolean) => void;
-  place?: keyof typeof PLACE;
+  place?: QuestionPlace;
   label?: string;
   title?: string;
   disabled?: boolean;

@@ -98,7 +98,7 @@ packages/convex/convex/docs.ts 2550
 packages/convex/convex/executionBindings.test.ts 1550
 packages/convex/convex/executionBindings.ts 3300
 packages/convex/convex/githubApi.ts 1800
-packages/convex/convex/githubApp.ts 1200
+packages/convex/convex/githubApp.ts 1000
 packages/convex/convex/githubWebhooks.checks.test.ts 850
 packages/convex/convex/githubWebhooks.ts 2350
 packages/convex/convex/googleOAuth.test.ts 1100

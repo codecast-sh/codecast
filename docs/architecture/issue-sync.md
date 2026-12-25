@@ -220,6 +220,13 @@ the same issue again does not bump `updated_at` or push the row through the
 sync log. `external.last_error` is the last push's verdict and only the next
 push clears it; an inbound never does.
 
+GitHub's events can arrive out of order: sent again by hand, or held back
+while the backend was full. One older than `external.remote_updated_at` moves
+no field and starts no session, but is still told (its feed row and trigger).
+So that this holds, a GitHub event that changes no fact but is newer writes its
+time to `external`, without moving the task's `updated_at`. A comment keeps the
+time of its text the same way (`task_comments.external.updated_at`).
+
 A field in `external.held_fields` (S5) is ours until it is sent: no inbound
 event or reconcile writes it, whatever its time. The other fields, and inbound
 comments, keep following the issue.
@@ -318,7 +325,7 @@ nothing about whose pair is newer, so an expired claimant's late success is
 refused like its late failure. A refused write never hands out the pair it
 fetched: the caller waits for the current owner's write and returns what the
 row holds then, and a disconnected connection yields no credentials at all.
-GitHub via `githubApp.getInstallationToken` for the installation covering
+GitHub via `getInstallationToken` (`lib/githubAppToken.ts`) for the installation covering
 the repo. The reconcile retries parked sources every tick, and a successful
 sync flips a parked source back to active.
 

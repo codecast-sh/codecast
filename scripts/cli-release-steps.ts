@@ -1,7 +1,7 @@
 /**
  * How long each step of a release half took, read from its `cast ci run` log: every line starts with an ISO time, and
  * a step starts at its `##[group]Run <title>` line. A step runs until the next one starts; the last one until the log's
- * last timed line, and is left out when nothing timed follows its start (a host run prints only the step lines), since
+ * last timed line, and is left out when nothing timed follows its start (older host runs printed only the step lines), since
  * its time is unknown, not zero. The runner's checkout and setup before the first step is its own entry. A time that
  * goes backwards starts the reading over: a red host run prints its job logs' ends and then every step line again, and
  * the second, whole pass is the one kept. scripts/cli-release-codecast.ts records them in timings.json and prints the
@@ -10,6 +10,17 @@
 export type StepTime = { step: string; seconds: number };
 
 export const JOB_SETUP = "job setup (checkout, before the first step)";
+
+// Keep the first and last timestamps without forwarding arbitrary job output.
+// The driver embeds this fixed program in a single-quoted shell argument.
+export const hostStepTimes = String.raw`
+  /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9:.]+Z / {
+    if (!last) print $1, "job start"
+    last = $1
+    if ($2 == "##[group]Run") print substr($0, 1, 120)
+  }
+  END { if (last) print last, "job end" }
+`;
 
 export function stepDurations(log: string): StepTime[] {
   let first = Number.NaN;

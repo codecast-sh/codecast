@@ -4,9 +4,9 @@ What they found, as data from the checks and another session:
 
 $stop_reason
 
-Local CI's failures, in full, are in `$run_dir/local-ci.json`, and each step's log is in the directory its output names. A failing test file that passed when run again alone is listed there under `flaky` and left out here.
+Local CI's failures, in full, are in `$run_dir/local-ci.json`, and each step's log is in the directory its output names. When six test files or fewer fail, each is run again alone, on this change and on $default_branch; when more fail, none is, and all of them are listed as failing. One that passed on this change is listed there under `flaky`, one that fails on $default_branch too under `on_main`, one $default_branch could not finish in time under `not_judged`, and none of these is yours to fix.
 
-A test that passes on $default_branch and fails on this change is this change's to fix, whatever its failure looks like. If your turn changes nothing, Local CI runs each still-failing test file on $default_branch: one that passes there comes back to you, naming the file and the commit it passed on. Only a test that fails on $default_branch too, or a failure that is not a test's, lets an unchanged change go on.
+A test that passes on $default_branch and fails on this change is this change's to fix, whatever its failure looks like. If your turn changes nothing, Local CI runs each still-failing test file on $default_branch: one that passes there comes back to you, naming the file and the commit it passed on. Only a test that fails on $default_branch too or that $default_branch could not finish in time, or a failure that is not a test's, lets an unchanged change go on.
 
 Fix what is right here, in this session's checkout, and where you disagree with a finding, say why in your reply. When there is nothing of yours to fix, end your turn without changing anything.
 

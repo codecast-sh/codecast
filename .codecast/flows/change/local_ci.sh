@@ -3,6 +3,9 @@
 #   exit 0  green; or no verdict (a step hung or timed out, the run has no worktree here, the disk is short of room), carried on, since CI on main
 #           judges the change once it lands; or back from a fix that changed nothing, when no test that failed is shown
 #           to be the change's (scripts/ci/local-main-check.ts asks main's CI, then runs each failing file on main)
+#           Or a red that is not the change's: each failing file runs again alone, on the change and on main, and passes
+#           on the change (flaky under load), fails on main too, or runs out of time on main twice (not judged); the
+#           output names and counts them (ct-113737)
 #   exit 1  red: the session the change came from fixes it, and Local CI runs again; back from a fix that changed
 #           nothing, red again when a failing test passes on main (ct-112846: the session's word no longer carries it),
 #           while main is where that round ran it; on a newer main, or when that round was killed before its verdict,
@@ -29,11 +32,12 @@ main_head="$(git rev-parse "origin/$default_branch" 2>/dev/null)"
 # A round killed as it ran (out of memory, past the station's timeout) leaves its local-ci.head with no local-ci.json, or
 # half of one: no test judged the change, so Local CI runs again in full. That is told here and not in the check, which
 # is the change's own copy and may be older. A run that finished with no verdict wrote its file, and is still carried.
-judged() { LAST="$run_dir/local-ci.json" bun -e 'process.exit(Array.isArray(JSON.parse(require("node:fs").readFileSync(process.env.LAST, "utf8")).failing) ? 0 : 1)' 2>/dev/null; }
+# The error is caught because `bun -e` exits 0 when code that uses require() throws (bun 1.3.14).
+judged() { LAST="$run_dir/local-ci.json" bun -e 'let ok = false; try { ok = Array.isArray(JSON.parse(require("node:fs").readFileSync(process.env.LAST, "utf8")).failing) } catch {} process.exit(ok ? 0 : 1)' 2>/dev/null; }
 if [ "$sent_back_from" = checks_fix ] && [ "$checks_fix.moved" = false ] && [ -n "${change_head}" ] \
   && [ "$(cat "$run_dir/local-ci.head" 2>/dev/null)" = "${change_head}" ] && judged; then
   [ -f scripts/ci/local-main-check.ts ] || carry "The fix changed nothing in the change, and its tree predates the check against main, so Local CI does not hold the change, and CI on main judges it once it lands."
-  bun scripts/ci/local-main-check.ts --json "$run_dir/local-ci.json" --onto "origin/$default_branch" --scratch "localci-main-${wt##*/}" --task "$task_id"
+  bun scripts/ci/local-main-check.ts --json "$run_dir/local-ci.json" --onto "origin/$default_branch" --scratch "localci-main-${wt##*/}" --task "$task_id" --until "$(( $(date +%s) + 2340 - SECONDS ))"
   checked=$?
   [ "${checked}" -eq 0 ] && carry ""
   [ "${checked}" -eq 1 ] && [ "$(cat "$run_dir/local-ci.main" 2>/dev/null)" = "${main_head}" ] && exit 1
@@ -90,8 +94,15 @@ if ! git merge-base --is-ancestor "${onto}" HEAD 2>/dev/null; then
   fi
 fi
 
-bun scripts/ci/local.ts --no-typecheck --committed --base "${onto}" --budget 20 --json "$run_dir/local-ci.json"
+# The station is killed at 40 minutes: a slow tree and install come off the run's 20, so its reds can still run again.
+budget=$(( SECONDS < 900 ? 20 - SECONDS / 60 : 5 ))
+bun scripts/ci/local.ts --no-typecheck --committed --base "${onto}" --budget "${budget}" --json "$run_dir/local-ci.json"
 code=$?
 [ "$code" -eq 1 ] && [ ! -s "$run_dir/local-ci.json" ] && code=2
-[ "$code" -eq 2 ] && carry "Local CI gave no verdict (a step hung, timed out or crashed), so the change goes on; CI on main judges it once it lands."
+# A tree that predates --tree would read the check as the one after an unchanged fix, which lets more through.
+if [ "$code" -eq 1 ] && grep -q -- '"--tree"' scripts/ci/local-main-check.ts 2>/dev/null; then
+  bun scripts/ci/local-main-check.ts --json "$run_dir/local-ci.json" --onto "origin/$default_branch" --scratch "localci-main-${wt##*/}" --task "$task_id" --tree "$(pwd)" --until "$(( $(date +%s) + 2340 - SECONDS ))"
+  [ $? -eq 0 ] && carry ""
+fi
+[ "$code" -eq 2 ] && carry "Local CI did not finish (a step hung, timed out or crashed) and found no failing test, so the change goes on; CI judges it in full before it lands."
 exit "$code"

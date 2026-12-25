@@ -22,6 +22,7 @@ import { performGoalControl, performSetGoal } from "./sessionGoals";
 import { DECISION_THREAD_SIDE_EFFECTS } from "./decisionThread";
 import { sendLineChatCore } from "./lineChat";
 import { askCore as askSideQuestionCore } from "./sideAnswers";
+import { turnOffMessageLinksFor } from "./messageLinks";
 import { REEXPLAIN_SIDE_EFFECTS } from "./decisionReexplain";
 import { SESSION_TAG_SIDE_EFFECTS } from "./sessionTags";
 import { clearHoldCore, libraryFlowId, moveLiveFlowCore, setOnCore, startLiveFlowCore, type LibraryFlowRef } from "./liveFlows";
@@ -584,7 +585,7 @@ export async function applyPatches(
         if (table === "conversations" && ((finalSafe as any).inbox_dismissed_at || (finalSafe as any).inbox_stashed_at)) {
           // A close is a forced close on every rail (the gesture, a stub's re-key flush,
           // an undo replay): its cascade stops the members the aside check scanned.
-          await applyHideTransition(ctx, doc, finalSafe as any, { forceKill: opts?.forceKill || close, close, cause: opts?.cause });
+          await applyHideTransition(ctx, doc, finalSafe as any, { forceKill: opts?.forceKill || close, close, cause: opts?.cause, by: { user_id: userId } });
         }
         // The un-kill mirror: a patch CLEARING either hide stamp on a row that
         // had it is the restore/undo gesture (web restoreSession, the /sessions
@@ -1784,9 +1785,9 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   moveSessionToWorkspace: (ctx, userId, [convId, teamId]: [string, string | null]) => moveConversationToWorkspace(ctx, userId, convId, teamId),
   // "Anyone with the link" on (a client-minted token) or off (null). share_token
   // is not a dispatchable field, so this is its only web write path.
-  setShareLink: async (ctx, userId, [convId, token]: [string, string | null]) => {
-    await writeShareLink(ctx, userId, convId, token ?? null);
-  },
+  setShareLink: (ctx, userId, [convId, token]: [string, string | null]) => writeShareLink(ctx, userId, convId, token ?? null),
+  // An owner's session: its links to single messages, those named or all of them.
+  turnOffMessageLinks: (ctx, userId, [convId, linkIds]: [string, string[] | null | undefined]) => turnOffMessageLinksFor(ctx, userId, convId, linkIds),
   // A signed-in viewer trades a presented share token for a durable redemption.
   redeemShareToken: async (ctx, userId, [token]: [string]) => redeemShareTokenFor(ctx, userId, token),
 

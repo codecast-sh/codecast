@@ -59,7 +59,7 @@ describe("a round restarted during its checks reads the verdicts of its own roun
       calls.push({ route, body });
       const reply = (v: unknown) => new Response(JSON.stringify(v), { status: 200 });
       if (route === "/cli/spawn") return reply({ conversation_id: `conv_${++spawned}`, short_id: `jx${spawned}` });
-      if (route === "/cli/inbox") return hangHand && body.session_ids?.[0] === hangHand ? new Promise<Response>(() => {}) : reply({ sessions: [{ id: body.session_ids[0], work_state: "done", is_live: false }] });
+      if (route === "/cli/inbox") return hangHand && body.session_ids?.[0] === hangHand ? new Promise<Response>(() => {}) : reply({ sessions: [{ id: body.session_ids[0], work_state: "done", thread_state_status: "done", is_live: false }] });
       if (route === "/cli/sessions/state/get") return reply({ state: "done", status: "done" });
       if (route === "/cli/work/get") return reply(task());
       return reply({ ok: true });

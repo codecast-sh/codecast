@@ -1,6 +1,7 @@
 // The independent read of a decision card (lib/cardReaders.ts): the asker names the readers it started, each reader
 // records its verdict, and a card both pass reaches people. Kept out of sessionDecisions.ts, which may not grow.
 import { mutation } from "./functions";
+import { internal } from "./_generated/api";
 import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { verifyApiToken } from "./apiTokens";
@@ -11,7 +12,7 @@ import { findDecision, ownedDecision, resolvedSummary } from "./lib/decisionAcce
 import { syncDecisionInbox } from "./lib/decisionInbox";
 import { noticeAreaOwner } from "./decisionRouting";
 import { escalateIfWaitedOn } from "./lib/cardWaiters";
-import { READER_ANGLES, READER_VERDICTS, type HeldDelivery } from "./lib/cardReaders";
+import { askerCanAct, READER_ANGLES, READER_VERDICTS, type HeldDelivery } from "./lib/cardReaders";
 import { refreshHolder, tellHearingRole } from "./sessionDecisions";
 
 type DecisionRow = Doc<"session_decisions">;
@@ -33,6 +34,28 @@ export async function deliverCard(
   if (d.area_owner && woken.length === 0) await noticeAreaOwner(ctx, d.area_owner, row, row.user_id);
   if (row.task_id) await escalateIfWaitedOn(ctx, row._id, now);
   return woken;
+}
+
+/** A card still with its readers goes to the people it asks: both passed it, or nobody is left who could make it pass
+ *  (cardRescue.ts), which `unpassed` says on it. */
+export async function releaseToPeople(ctx: Ctx, row: DecisionRow, now: number, unpassed?: DecisionRow["unpassed"]): Promise<void> {
+  await ctx.db.patch(row._id, { status: "pending", held_delivery: undefined, updated_at: now, ...(unpassed ? { unpassed } : {}) });
+  const promoted = (await ctx.db.get(row._id)) as DecisionRow;
+  await refreshHolder(ctx, promoted, now);
+  await deliverCard(ctx, promoted, promoted.asked_user_ids ?? [promoted.user_id], row.held_delivery ?? { queue: true, announce: true, carried: false }, now);
+}
+
+/** Every verdict on the card's current version with its findings, as the session that acts on them reads it. */
+export const findingsText = (checks: NonNullable<DecisionRow["checks"]>): string =>
+  checks.map((c) => `## ${c.angle} reader: ${c.verdict}\n${c.findings || "(no findings written)"}`).join("\n\n");
+
+/** What the asker reads when its card did not pass. */
+export function notPassedText(row: DecisionRow, checks: NonNullable<DecisionRow["checks"]>): string {
+  const handle = row.short_id ?? String(row._id);
+  const next = checks.some((c) => c.verdict === "stand_down")
+    ? `A reader says no person needs to be asked. If you agree, take it back (cast decide cancel ${handle} --note "<why>"), settle it yourself and say what you chose on the task. If the record shows otherwise, make the page show it and edit the card.`
+    : `Fix the card and its page, then cast decide edit ${handle} with the changes and --reply - answering each finding; that is a new version and fresh readers read it.`;
+  return `Your card ${handle} ("${row.question}") did not pass its readers on version ${row.check_version}. Nobody has been asked.\n\n${findingsText(checks)}\n\n${next}`;
 }
 
 // `cast decide check` (cli decideCheck.ts): the asker names the reader sessions it started for the card's current
@@ -58,7 +81,7 @@ export async function registerReadersCore(
     if (String((conv as any).parent_conversation_id ?? "") !== String(row.conversation_id)) return { error: `${r.session} is not a reader this session started (cast spawn --subagent)` };
     readers.push({ angle: r.angle, conversation_id: conv._id });
   }
-  await ctx.db.patch(row._id, { readers, checks: [], updated_at: Date.now() });
+  await ctx.db.patch(row._id, { readers, checks: [], read_rescue: undefined, updated_at: Date.now() });
   return { id: row._id, short_id: row.short_id, check_version: row.check_version, readers: readers.length };
 }
 
@@ -78,9 +101,27 @@ export const registerReaders = mutation({
   },
 });
 
+/** Tells a card's asker, once, what its readers found when all have answered and one did not pass. A gate that takes up
+ *  a card read before it paused calls this too: until then a presenter whose step had ended could not be told. */
+export async function tellAskerRefused(ctx: Ctx, cardId: Id<"session_decisions">, now: number): Promise<void> {
+  const row: DecisionRow | null = await ctx.db.get(cardId);
+  const checks = row?.checks ?? [];
+  if (!row || row.status !== "checking" || row.read_rescue?.told || !READER_ANGLES.every((a) => checks.some((c) => c.angle === a)) || checks.every((c) => c.verdict === "pass")) return;
+  const asker = await ctx.db.get(row.conversation_id);
+  if (!asker || !(await askerCanAct(ctx, row, asker))) return;
+  const last = checks[checks.length - 1].conversation_id;
+  await ctx.db.patch(row._id, { read_rescue: { ...(row.read_rescue ?? { starts: 0 }), told: { to: "asker", id: String(asker._id), at: now } } });
+  await enqueuePendingMessage(ctx, asker, row.user_id, {
+    content: formatSessionMessage((await ctx.db.get(last))?.short_id ?? String(last), notPassedText(row, checks)),
+    client_id: `decision-read:${row._id}:${row.check_version}`,
+    human: false,
+  });
+}
+
 // `cast decide read`: a reader records its verdict on the version it read. Only that version's readers may. When every
 // angle has passed, the card reaches people (deliverCard, with what was held at ask time); when every angle has
-// answered and one did not pass, the asker is told once, with all the findings, and fixes the card with
+// answered and one did not pass, the asker is told once, with all the findings (an asker that is gone is not: the sweep
+// in cardRescue.ts finds the card another owner), and fixes the card with
 // `cast decide edit` (a new version) or takes it back with `cast decide cancel`.
 export async function readVerdictCore(
   ctx: Ctx,
@@ -99,31 +140,23 @@ export async function readVerdictCore(
   const checks = [...(row.checks ?? []).filter((c) => c.angle !== seat.angle), { angle: seat.angle, conversation_id: reader._id, verdict: args.verdict, findings: args.findings.trim().slice(0, 20_000), at: now }];
   const passed = READER_ANGLES.every((a) => checks.some((c) => c.angle === a && c.verdict === "pass"));
   const complete = READER_ANGLES.every((a) => checks.some((c) => c.angle === a));
-  await ctx.db.patch(row._id, { checks, updated_at: now, ...(passed ? { status: "pending" as const, held_delivery: undefined } : {}) });
+  await ctx.db.patch(row._id, { checks, updated_at: now });
   const asker = await ctx.db.get(row.conversation_id);
   const handle = row.short_id ?? String(row._id);
+  // With its asker gone, nobody is left to stop this reader; it gets a moment to end its turn.
+  if (asker?.inbox_killed_at) await ctx.scheduler?.runAfter(2 * 60_000, internal.cardRescue.stopReader, { conversation_id: reader._id });
   if (passed) {
-    const promoted = (await ctx.db.get(row._id)) as DecisionRow;
-    await refreshHolder(ctx, promoted, now);
-    await deliverCard(ctx, promoted, promoted.asked_user_ids ?? [promoted.user_id], row.held_delivery ?? { queue: true, announce: true, carried: false }, now);
-    if (asker) {
+    await releaseToPeople(ctx, row, now);
+    // Nothing to do but wait, so a session that has ended is not brought back for it.
+    if (asker && !asker.inbox_killed_at && !asker.ended_at) {
       await enqueuePendingMessage(ctx, asker, row.user_id, {
         content: formatSessionMessage(reader.short_id ?? args.session_id, `${handle} ("${row.question}") passed both readers on version ${row.check_version} and is now with the people it asks. Wait for the answer.`, { intent: "inform" }),
         client_id: `decision-read:${row._id}:${row.check_version}`,
         human: false,
       });
     }
-  } else if (complete && asker) {
-    const lines = checks.map((c) => `## ${c.angle} reader: ${c.verdict}\n${c.findings || "(no findings written)"}`).join("\n\n");
-    const standDown = checks.some((c) => c.verdict === "stand_down");
-    const next = standDown
-      ? `A reader says no person needs to be asked. If you agree, take it back (cast decide cancel ${handle} --note "<why>"), settle it yourself and say what you chose on the task. If the record shows otherwise, make the page show it and edit the card.`
-      : `Fix the card and its page, then cast decide edit ${handle} with the changes and --reply - answering each finding; that is a new version and fresh readers read it.`;
-    await enqueuePendingMessage(ctx, asker, row.user_id, {
-      content: formatSessionMessage(reader.short_id ?? args.session_id, `Your card ${handle} ("${row.question}") did not pass its readers on version ${row.check_version}. Nobody has been asked.\n\n${lines}\n\n${next}`),
-      client_id: `decision-read:${row._id}:${row.check_version}`,
-      human: false,
-    });
+  } else {
+    await tellAskerRefused(ctx, row._id, now);
   }
   return { id: row._id, short_id: row.short_id, check_version: row.check_version, recorded: seat.angle, passed, complete };
 }

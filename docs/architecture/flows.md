@@ -541,7 +541,20 @@ other answer starts nothing and goes to the session the change came from. A run
 with no task or branch fails, and that session and the flow's `machine_owner`
 are told.
 
-A run that completes retires its subject once the change is live. The change
+A run that completes at an exit marked `keep_subject=true` (including `Live` on
+both `change` and `personal`, plus `Deployed, unverified`, `Landed`, `Left for
+you`, and `Handed to its role`) keeps the owning session alive and wakes it via
+`tellSubject` instead of retiring it. For `Live`, the end message tells the
+session its change is live and instructs it to monitor and validate the change
+in production (checking the live surface, logs, events, or arming a soak
+trigger) before pinning `done`. Because `keep_subject=true` skips runner-side
+`retireSubject` and server-side `retireOnLive` is only scheduled when a deploy
+goes live (at which point the session has not yet validated and pinned `done`,
+and only when the team's `retire_on_live` flag is on), a session that finishes
+validation and pins `done` stays until a person closes it or another pass
+retires it. A completed run whose exit
+(and passed stations) does not set `keep_subject` still retires its subject
+once the change is live. The change
 is on the default branch (`landedCommit`, fetched and decided with git), and
 every deploy target its files touch runs a deploy that holds it, read once
 from `/cli/deploys/targets` the way `cast flow await-deploy --once` reads it
@@ -1326,7 +1339,14 @@ runs the station as before. A station that is a branch of a fan-out needs no
 edges decide whether the round goes on without it. Codecast's `change` runs
 Local CI that way, beside its check and the review (`direct_checks`): a round
 whose Local CI never got a place lands once the check passes and the review
-approves, and CI on main judges the change.
+approves, and CI on main judges the change. A Local CI its timeout killed is
+no finding either. One that ends red first runs each failing test file again
+alone, on the change and at once on main (`scripts/ci/local-main-check.ts
+--tree`), and the session is sent only what fails on the change and not on
+main, or what no test run could judge. The station's output names and counts
+the rest: flaky under load, failing on main too, or not judged, when main
+could not finish the file, in a second, longer run too when there is time
+for one.
 The place is released when the station ends or the runner exits; the runner
 takes it without the lock's own signal handlers, so a Ctrl-C still records
 the run stopped before the runner exits.

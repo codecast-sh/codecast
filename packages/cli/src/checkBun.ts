@@ -299,7 +299,7 @@ export async function runBunCheck(root: string, project: string, tsconfig: strin
 // The ask
 // ---------------------------------------------------------------------------
 
-type AskOpts = { budgetMs?: number; fresh?: boolean; protect?: ReadonlySet<string>; note?: (line: string) => void };
+type AskOpts = { budgetMs?: number; fresh?: boolean; protect?: ReadonlySet<string>; note?: (line: string) => void; onUp?: () => void };
 
 /** One project's answer from whichever checker the tree's config names. */
 export function askCheck(target: CheckProject, root: string, opts: AskOpts): Promise<CheckResult> {
@@ -318,7 +318,7 @@ export function runCheckProcess(root: string, project: string, tsconfig: string,
 export async function checkWithBun(
   target: CheckProject,
   root: string,
-  opts: { budgetMs?: number; fresh?: boolean; note?: (line: string) => void; kill?: (pid: number) => void; protect?: ReadonlySet<string>; queueWaitMs?: number; bin?: string | null; start?: (root: string, project: CheckProject, bin: string, runId: string) => void; signature?: (root: string) => string | null } = {},
+  opts: { budgetMs?: number; fresh?: boolean; note?: (line: string) => void; onUp?: () => void; kill?: (pid: number) => void; protect?: ReadonlySet<string>; queueWaitMs?: number; bin?: string | null; start?: (root: string, project: CheckProject, bin: string, runId: string) => void; signature?: (root: string) => string | null } = {},
 ): Promise<CheckResult> {
   const bin = opts.bin === undefined ? bunBinary() : opts.bin;
   const unavailable = opts.bin === undefined ? bunCheckUnavailable(bin) : bin ? null : bunCheckUnavailable(null);
@@ -382,6 +382,7 @@ export async function checkWithBun(
     } else {
       note(`sharing the ${project} bun check another ask started on this tree`);
     }
+    opts.onUp?.();
     return await waitForRun(target, root, runId, started, { deadline, note, elapsed });
   }
 }

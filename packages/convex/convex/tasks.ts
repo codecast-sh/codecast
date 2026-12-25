@@ -5,6 +5,7 @@ import { paginationOptsValidator } from "convex/server";
 import { internalMutation, mutation, query, type MutationCtx, type QueryCtx } from "./functions";
 import { verifyApiToken } from "./apiTokens";
 import { patchTask } from "./lib/taskWrite";
+import { unlandedChange } from "./lib/unlandedChange";
 import { releaseEndedRun, type RunEnd } from "./lib/runHold";
 import { projectFromPlan, sessionDefaultProject } from "./lib/planFiling";
 import { resolveActor, roleOfConversation } from "./lib/actor";
@@ -414,7 +415,7 @@ export async function notifyTaskStatus(
 }
 
 /** The task's bound run, while it is still going, whatever its graph. */
-async function liveRun(ctx: any, task: any): Promise<any | null> {
+export async function liveRun(ctx: any, task: any): Promise<any | null> {
   const run = task.workflow_run_id ? await ctx.db.get(task.workflow_run_id) : null;
   return run && (run.status === "pending" || run.status === "running" || run.status === "paused") ? run : null;
 }
@@ -2207,10 +2208,10 @@ export const update = mutation({
     // A review approve inside a live run is one station, not the end: the
     // run decides when the task is done (LE16, runEndStatus), so it stays in
     // review. An approve that closed the task left it done after Land then
-    // stopped the run at Not shipped (ct-98836).
-    if (args.review_verdict === "approve" && statusWrite.status === "done" && (await liveRun(ctx, task))) {
-      statusWrite.status = "in_review";
-    }
+    // stopped the run at Not shipped (ct-98836). With no run going, approve
+    // is still not landed: a change off the default branch waits in review.
+    const approveWaits = args.review_verdict === "approve" && statusWrite.status === "done" && ((await liveRun(ctx, task)) || (!isTerminalTaskStatus(task.status) && (await unlandedChange(ctx, task))));
+    if (approveWaits) statusWrite.status = "in_review";
     const nextStatus = statusWrite.status;
 
     const now = Date.now();
@@ -2337,7 +2338,7 @@ export const update = mutation({
     let startedForRole: any | null = null;
     let releasedOwners: TaskOwnerRef[] = [];
     if (args.review_verdict) {
-      updates.review_verdict = await reviewVerdictOf(ctx, args.review_verdict, args.review_note, conv, now);
+      updates.review_verdict = { ...(await reviewVerdictOf(ctx, args.review_verdict, args.review_note, conv, now)), ...(approveWaits ? { waits: true } : {}) };
     }
     // The hold (the-line.md L5): a session is refused; a person moves past it
     // and the note below names the decision.
@@ -4292,8 +4293,8 @@ export const webCreate = mutation({
 
 /** Create a task as `userId`, the way the web's create does: the hosted
  *  assistant's create_task runs this same path for the person it works for. */
-/** `source`: a task the priority pass made for the person (priorityPassLinkWrite writeLinks), not one they made; every other caller is a person's create. */
-export async function createTaskAs(ctx: MutationCtx, userId: Id<"users">, args: ObjectType<typeof webCreateArgs>, { source }: { source?: "priority_pass" } = {}) {
+/** `source`: a task the priority pass made for the person (priorityPassLinkWrite writeLinks), not one they made; "agent": one the server files for a role (cardRescue.ts); every other caller is a person's create. */
+export async function createTaskAs(ctx: MutationCtx, userId: Id<"users">, args: ObjectType<typeof webCreateArgs>, { source }: { source?: "priority_pass" | "agent" } = {}) {
   // Idempotency: a retried or replayed create carries the same client_key,
   // so return the row it already made instead of inserting a duplicate.
   if (args.client_key) {

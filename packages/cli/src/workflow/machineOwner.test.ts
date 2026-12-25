@@ -62,6 +62,7 @@ describe("a run that stops", () => {
   let origFetch: typeof fetch;
   let origLog: typeof console.log;
   let calls: Array<{ route: string; body: any }>;
+  let task: Record<string, any>;
 
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cast-wf-machine-"));
@@ -69,13 +70,16 @@ describe("a run that stops", () => {
     origLog = console.log;
     console.log = () => {};
     calls = [];
+    task = { short_id: "ct-7", status: "in_progress" };
     globalThis.fetch = (async (url: any, init: any) => {
       const route = String(url).replace(/^https?:\/\/[^/]+/, "");
       const body = JSON.parse(init?.body || "{}");
       calls.push({ route, body });
       const reply = (v: unknown) => new Response(JSON.stringify(v), { status: 200 });
-      if (route === "/cli/work/get") return reply({ short_id: "ct-7", status: "in_progress" });
+      if (route === "/cli/work/get") return reply(task);
       if (route === "/cli/work/list") return reply([]);
+      // As the server answers on an account that never mapped the folder: no team, so no such role (seen Dec 23).
+      if (route === "/cli/work/create" && body.team_id !== "team1") return new Response(JSON.stringify({ error: "Uncaught Error: Nobody answers to @release in your personal workspace: only you and your own roles answer there.\n    at resolveAssigneeStr (../../convex/tasks.ts:367:18)" }), { status: 500 });
       if (route === "/cli/work/create") return reply({ short_id: "ct-90" });
       return reply({ ok: true });
     }) as typeof fetch;
@@ -88,8 +92,7 @@ describe("a run that stops", () => {
 
   const options = (): RunOptions => ({ cwd: tmpDir, runId: `run-${Date.now()}`, taskId: "ct-7", spawnerSession: "conv_spawner", runSession: "conv_run", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1 } as RunOptions);
 
-  test("at a machine stop, files the flow's machine owner a task and posts no card", async () => {
-    const g = parseWorkflowSource(`digraph land {
+  const LAND = `digraph land {
       graph [label="Land", machine_owner="@release"]
       start [shape=Mdiamond]
       check [shape=parallelogram, script="exit 1"]
@@ -98,12 +101,28 @@ describe("a run that stops", () => {
       start -> check
       check -> exit [condition="outcome = success"]
       check -> unread [condition="outcome = failure"]
-    }`);
+    }`;
+
+  test("at a machine stop, files the flow's machine owner a task in the stopped task's team and posts no card", async () => {
+    task.workspace = "team:team1";
+    const g = parseWorkflowSource(LAND);
     expect(g.machine_owner).toBe("@release");
     await runWorkflow(g, options());
-    expect(calls.find((c) => c.route === "/cli/work/create")?.body).toMatchObject({ assignee: "@release", title: "Land: Panel unread" });
+    expect(calls.find((c) => c.route === "/cli/work/create")?.body).toMatchObject({ assignee: "@release", title: "Land: Panel unread", workspace: "team", team_id: "team1" });
+    expect(calls.find((c) => c.route === "/cli/work/list")?.body).toMatchObject({ workspace: "team", team_id: "team1" });
     expect(calls.find((c) => c.route === "/cli/work/dep")?.body).toEqual({ api_token: "tok", short_id: "ct-7", blocked_by: "ct-90" });
     expect(calls.filter((c) => c.route === "/cli/decide")).toHaveLength(0);
+  });
+
+  test("a filing the server refuses says why on the task", async () => {
+    task.workspace = "user:u1";
+    await runWorkflow(parseWorkflowSource(LAND), options());
+    const said = calls.find((c) => c.route === "/cli/work/comment")!.body.text;
+    expect(said).toContain("could not be found or filed (");
+    expect(said).toContain("Nobody answers to @release in your personal workspace");
+    // Said outright: a private task's folder may be mapped to a team, which would read the stop.
+    expect(calls.find((c) => c.route === "/cli/work/create")?.body).toMatchObject({ workspace: "personal" });
+    expect(calls.some((c) => c.route === "/cli/work/dep")).toBe(false);
   });
 
   test("a run out of rounds leaves a blocker and posts no card", async () => {

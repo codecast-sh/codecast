@@ -1,6 +1,7 @@
 /**
  * `.codecast/check.toml`: which programs a tree carries (`[projects]`, name =
- * tsconfig path) and what checks them (top-level `checker`). check.ts
+ * tsconfig path), the heap a big one needs (`[heap_gb]`) and what checks them
+ * (top-level `checker`). check.ts
  * re-exports all of it.
  */
 
@@ -41,7 +42,28 @@ export function readCheckConfig(root: string): CheckProject[] | null {
     if (!/^[A-Za-z0-9._-]+$/.test(name)) throw new Error(`${CHECK_CONFIG_REL_PATH}: project name '${name}' may use letters, digits, dot, dash and underscore only`);
     out.push({ name, tsconfig });
   }
+  const heap = raw.heap_gb ?? {};
+  if (typeof heap !== "object" || Array.isArray(heap)) throw new Error(`${CHECK_CONFIG_REL_PATH}: expected a [heap_gb] table of project = gigabytes`);
+  for (const [name, gb] of Object.entries(heap as Record<string, unknown>)) {
+    if (!out.some((p) => p.name === name)) throw new Error(`${CHECK_CONFIG_REL_PATH}: heap_gb.${name} names no project in [projects]`);
+    if (!isHeapGb(gb)) throw new Error(`${CHECK_CONFIG_REL_PATH}: heap_gb.${name} must be a number of gigabytes`);
+  }
   return out;
+}
+
+const isHeapGb = (gb: unknown): gb is number => typeof gb === "number" && Number.isFinite(gb) && gb > 0;
+
+/**
+ * The heap cap, in MB, the tree's `[heap_gb]` gives a project's tsc; undefined when it gives none. Admission also asks
+ * this of other trees, whose broken config is theirs to report (readCheckConfig), not this ask's.
+ */
+export function projectHeapMb(root: string, project: string): number | undefined {
+  try {
+    const gb = (readCheckToml(root)?.heap_gb as Record<string, unknown> | undefined)?.[project];
+    return isHeapGb(gb) ? Math.round(gb * 1024) : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** What checks the tree: a tsc watcher per project, or, with top-level `checker = "bun"`, one `bun check` per ask (checkBun.ts). */
