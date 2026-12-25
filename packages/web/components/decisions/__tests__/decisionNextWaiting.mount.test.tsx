@@ -119,3 +119,17 @@ test("with nothing waiting, the button says so instead of opening settled histor
   expect(btn!.disabled).toBe(true);
   await unmount();
 }, 30_000);
+
+test("N opens the waiting decision and ignores typing and repeats", async () => {
+  queue = [waiting(9)];
+  const { host, unmount } = await mount();
+  const input = host.appendChild(document.createElement("input"));
+  await act(async () => {
+    input.dispatchEvent(new window.KeyboardEvent("keydown", { key: "n", bubbles: true }));
+    window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "n", repeat: true }));
+  });
+  expect(navigated).toEqual([]);
+  await act(async () => { window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "n" })); });
+  expect(navigated).toEqual(["/decisions/sd-9"]);
+  await unmount();
+}, 30_000);

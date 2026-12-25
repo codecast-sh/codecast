@@ -96,9 +96,10 @@ test("an advisory card in a session view starts folded to one badge: the questio
   unmount();
 });
 
-test("a blocking card owns the pane and reads the reasoning whole, in the document page's type", async () => {
+test("a blocking card without messages owns the pane and reads the reasoning whole, in the document page's type", async () => {
   const { pane, unmount } = await mount(<SessionDecisionCard item={item(true)} stepper={null} />);
   const root = pane.firstElementChild!;
+  expect(root.hasAttribute("data-with-thread")).toBe(false);
   expect(root.classList.contains("decision-doc")).toBe(true);
   expect(root.classList.contains("decision-sheet")).toBe(true);
   const body = readingOrder(pane);
@@ -209,6 +210,7 @@ test("scrolling up off the top of the sheet folds it and puts the thread on the 
   const scrolled: string[] = [];
   const { pane, unmount } = await mount(<SessionDecisionCard item={item(true)} stepper={null} scrollToMessage={(id) => scrolled.push(id)} />);
   const sheet = pane.firstElementChild!;
+  expect(sheet.hasAttribute("data-with-thread")).toBe(true);
   await act(() => { sheet.dispatchEvent(new dom.window.WheelEvent("wheel", { deltaY: -40, bubbles: true })); });
   expect(pane.firstElementChild!.classList.contains("decision-fold")).toBe(true);
   expect(scrolled).toEqual(["m2"]);

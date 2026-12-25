@@ -233,12 +233,12 @@ export function DecisionCard({ decisionRef, docked = false }: { decisionRef: str
         <>
           {isCheckingDecision(row) ? <Text style={styles.muted}>{`${CHECKING_LABEL}. ${CHECKING_YOURS}`}</Text> : null}
           {row.unpassed ? <Text style={[styles.muted, { color: Theme.yellow }]}>{`${UNPASSED_LABEL}. ${unpassedNote(row.unpassed)}`}</Text> : null}
-          {words ? (
+          {words && !row.report_slug ? (
             <CollapsibleBody fadeColor={fade} height={docked ? 72 : 110} labels={['Read the whole decision', 'Show less']} toggleColor={Theme.blue}>
               <MarkdownContent text={words} baseStyle={styles.context} />
             </CollapsibleBody>
           ) : null}
-          {row.report_slug ? <PageEmbed slug={row.report_slug} decision={row._id} kicker="Report" height={220} /> : null}
+          {row.report_slug ? <PageEmbed slug={row.report_slug} decision={row._id} whole fallback={words ? <MarkdownContent text={words} baseStyle={styles.context} /> : null} /> : null}
           {/* The person's own words lead; the options are shortcuts under them (CC-design-5). */}
           <AnswerControls
             decisionId={decisionId}

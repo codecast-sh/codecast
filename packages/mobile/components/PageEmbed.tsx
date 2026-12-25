@@ -7,7 +7,7 @@
 //
 // The preview does not take touches: a page that scrolls inside a scrolling
 // transcript fights it, so reading the whole page is the page screen's job.
-import { useMemo } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import Feather from '@expo/vector-icons/Feather';
@@ -25,7 +25,7 @@ import { serverWebNavigationAllowed, serverWebSource } from '@/lib/serverSources
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const WebViewComp: any = optionalNative('RNCWebViewModule', () => require('react-native-webview').WebView);
 
-export function PageEmbed({ slug, decision, caption, kicker = 'Page', height = 280 }: {
+export function PageEmbed({ slug, decision, caption, kicker = 'Page', height = 280, whole = false, fallback }: {
   slug: string;
   /** The decision the page is attached to: a report gated to the decision's readers opens for them through it. */
   decision?: string;
@@ -33,7 +33,11 @@ export function PageEmbed({ slug, decision, caption, kicker = 'Page', height = 2
   caption?: string;
   kicker?: string;
   height?: number;
+  whole?: boolean;
+  fallback?: ReactNode;
 }) {
+  const [measured, setMeasured] = useState<{ src: string; height: number }>();
+  const [failed, setFailed] = useState<string>();
   const Theme = useTheme();
   const router = useRouter();
   const { isAuthenticated } = useConvexAuth();
@@ -44,6 +48,35 @@ export function PageEmbed({ slug, decision, caption, kicker = 'Page', height = 2
   // Nothing to frame: a binary without the WebView, a page this viewer cannot open, or one that is gone.
   const framed = !!WebViewComp && !!info && !info.missing && !info.locked;
   const src = framed ? pageEmbedUrl(CONVEX_ORIGIN, slug, getActiveScheme(), pageGateKeys(info), info!.version, true) : null;
+
+  if (whole) {
+    if (!src || failed === src) return <View>{fallback}</View>;
+    return <View testID="decision-html" style={{ height: measured?.src === src ? measured.height : height }}>
+      <WebViewComp
+        key={src}
+        source={serverWebSource(src)}
+        onShouldStartLoadWithRequest={(req: { url: string; isTopFrame?: boolean }) => serverWebNavigationAllowed(src, req)}
+        scrollEnabled={false}
+        javaScriptEnabled
+        injectedJavaScript={`(function(){
+          document.querySelectorAll('dk-answers,[data-decision-answers]').forEach(function(node){node.remove();});
+          var previous=0;
+          function measure(){var height=Math.ceil(document.body.getBoundingClientRect().height);if(height>0&&height!==previous){previous=height;window.ReactNativeWebView.postMessage(JSON.stringify({type:'decision-height',height:height}));}}
+          new ResizeObserver(measure).observe(document.body);measure();
+        })();true;`}
+        onMessage={(event: { nativeEvent: { data: string } }) => {
+          try {
+            const value = JSON.parse(event.nativeEvent.data);
+            if (value.type === 'decision-height' && typeof value.height === 'number' && Number.isFinite(value.height) && value.height > 0) setMeasured({ src, height: value.height });
+          } catch { /* Other page messages do not change layout. */ }
+        }}
+        onError={() => setFailed(src)}
+        onHttpError={() => setFailed(src)}
+        setSupportMultipleWindows={false}
+        style={{ backgroundColor: Theme.bg }}
+      />
+    </View>;
+  }
 
   return (
     <Pressable onPress={open} accessibilityRole="button" accessibilityLabel={`${kicker}: ${title}`} accessibilityHint="Opens the page" style={({ pressed }) => [styles.card, pressed && { opacity: 0.85 }]} testID="page-embed">
