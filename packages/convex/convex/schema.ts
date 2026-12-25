@@ -7545,6 +7545,7 @@ export default defineSchema({
     archived_at: v.optional(v.number()),
   })
     .index("by_user_id", ["user_id"])
+    .index("by_user_type_updated", ["user_id", "doc_type", "updated_at"])
     .index("by_user_updated", ["user_id", "updated_at"])
     // A doc-level write a client made under the placeholder id (a rename before the create answered).
     .index("by_client_key", ["client_key"])

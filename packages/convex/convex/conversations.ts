@@ -31,7 +31,7 @@ import { refuseOpencodeProfileFork, stampOpencodeStoreProfile } from "./opencode
 import { claudeProfileCarry, claudeProfileForkTarget, claudeProfileModelPatch, orList, profileReconfigure, requireClaudeProfileRestart } from "./sessionLaunch";
 import { isConversationSafetyBlocked, safetyBlockPatch } from "./conversationSafety";
 import { onFreshApiErrorPark } from "./lib/apiErrorPark";
-import { callerFirst, findConversationBySessionReference, resolveConversationRefRanked, findConversationByAnyRefWhere, findConversationByAnyRef, otherShortIdMatches, distinctShortRef, withDistinctShortIds } from "./conversationSessionLookup";
+import { callerFirst, findConversationBySessionReference, resolveConversationRefRanked, findConversationByAnyRefWhere, findConversationByAnyRef, otherShortIdMatches, nameTwins, distinctShortRef, withDistinctShortIds } from "./conversationSessionLookup";
 import { applyHideTransition, cascadeHideToNestedChildren } from "./cleanup";
 import { paginationOptsValidator } from "convex/server";
 import { getAuthUserId } from "@convex-dev/auth/server";
@@ -4189,6 +4189,9 @@ export const setPrivacyBySessionId = mutation({
     if (!conversation) {
       throw new Error(`Conversation not found: ${args.session_id}`);
     }
+    // A short id two of the caller's sessions share could open the wrong one to the team.
+    const twins = (await otherShortIdMatches(ctx, args.session_id, conversation)).filter((c) => String(c.user_id) === String(authUserId));
+    if (twins.length) throw new Error(`${args.session_id} names ${twins.length + 1} of your sessions: ${(await nameTwins(ctx, args.session_id, [conversation, ...twins])).join(", ")}. Pass the longer id.`);
 
     // Same contract as setPrivacy: sharing must guarantee a team_id
     // (buildShareUpdate), locking forces the private visibility marker. A raw

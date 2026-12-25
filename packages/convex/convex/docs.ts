@@ -544,8 +544,10 @@ export const list = query({
     // Newest first, streamed, and stopped at the limit. A user's docs carry
     // bodies, entries and embeddings, and collecting the whole set to sort it
     // in memory blew the query's budget at ~5k docs (2026-09-12: "ran out of
-    // memory (maximum memory usage: 64 MB)" on `cast doc ls`). Filters that
-    // are not index keys (doc_type, pinned, archived) apply to the stream.
+    // memory (maximum memory usage: 64 MB)" on `cast doc ls`). A type has its
+    // own index, since a rare one (brief, charter) read every other doc on the
+    // way and passed the 100 MB a query may read. Filters that are not index
+    // keys (pinned, archived, a project's doc_type) apply to the stream.
     // The by_project_id index is global: a client-supplied project_id could
     // surface another user's/team's docs, so that branch routes each row
     // through canAccessDoc (owner or effective-team member) rather than a
@@ -556,10 +558,15 @@ export const list = query({
           .query("docs")
           .withIndex("by_project_id", (q) => q.eq("project_id", args.project_id as any))
           .order("desc")
-      : ctx.db
-          .query("docs")
-          .withIndex("by_user_updated", (q) => q.eq("user_id", auth.userId))
-          .order("desc");
+      : args.doc_type
+        ? ctx.db
+            .query("docs")
+            .withIndex("by_user_type_updated", (q) => q.eq("user_id", auth.userId).eq("doc_type", args.doc_type as any))
+            .order("desc")
+        : ctx.db
+            .query("docs")
+            .withIndex("by_user_updated", (q) => q.eq("user_id", auth.userId))
+            .order("desc");
 
     const limit = args.limit || 50;
     const out: any[] = [];

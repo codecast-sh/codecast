@@ -30,7 +30,11 @@ async function setup() {
   const setPrivate = (ref: string, is_private = true) =>
     t.mutation(api.conversations.setPrivacyBySessionId, { session_id: ref, is_private, api_token: TOKEN });
   const isPrivate = (id: any) => t.run(async (ctx) => ((await ctx.db.get(id)) as any).is_private);
-  return { ...ids, setPrivate, isPrivate };
+  const addMine = (session: string, short: string) => t.run(async (ctx) => {
+    const { _id, _creationTime, ...row } = (await ctx.db.get(ids.mine)) as any;
+    return ctx.db.insert("conversations", { ...row, session_id: session, short_id: short });
+  });
+  return { t, ...ids, setPrivate, isPrivate, addMine };
 }
 
 test("a short id marks the caller's session private, and --remove shares it again", async () => {
@@ -47,6 +51,26 @@ test("the full conversation id and the session uuid name it too", async () => {
     await s.setPrivate(ref(s));
     expect(await s.isPrivate(s.mine)).toBe(true);
   }
+});
+
+test("a short id two of the caller's sessions share is refused with both named, and the longer id picks one", async () => {
+  const s = await setup();
+  const twin = await s.addMine("second-uuid", "jx7mine");
+  await expect(s.setPrivate("jx7mine")).rejects.toThrow("jx7mine names 2 of your sessions");
+  expect([await s.isPrivate(s.mine), await s.isPrivate(twin)]).toEqual([false, false]);
+  await s.setPrivate(String(twin));
+  expect([await s.isPrivate(s.mine), await s.isPrivate(twin)]).toEqual([false, true]);
+});
+
+test("`cast sharing session` takes a short id over HTTP", async () => {
+  const s = await setup();
+  const res = await s.t.fetch("/cli/sharing/session", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ api_token: TOKEN, conversation_id: "jx7mine", is_private: true }),
+  });
+  expect(await res.text()).not.toContain("error");
+  expect(await s.isPrivate(s.mine)).toBe(true);
 });
 
 test("a teammate's short id is refused and their session stays shared", async () => {

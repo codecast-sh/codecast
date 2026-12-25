@@ -2747,7 +2747,8 @@ cliRoute("/cli/sharing/sync", async (ctx, body) => ctx.runMutation(api.users.upd
 cliRoute("/cli/sharing/rule", async (ctx, body) => ctx.runMutation(api.users.updateDirectoryTeamMapping, body));
 cliRoute("/cli/sharing/rule/remove", async (ctx, body) => ctx.runMutation(api.users.removeDirectoryTeamMapping, body));
 cliRoute("/cli/sharing/delete", async (ctx, body) => ctx.runMutation(api.users.deleteConversationsForPath, body));
-cliRoute("/cli/sharing/session", async (ctx, body) => ctx.runMutation(api.conversations.setPrivacy, body));
+// By any reference a listing prints, as `cast private` takes it: a short id, a full id, a session uuid.
+cliRoute("/cli/sharing/session", async (ctx, body) => ctx.runMutation(api.conversations.setPrivacyBySessionId, { api_token: body.api_token, session_id: String(body.conversation_id ?? ""), is_private: body.is_private }));
 cliRoute("/cli/sharing/session/level", async (ctx, body) => ctx.runMutation(api.conversations.setTeamVisibility, body));
 cliRoute("/cli/sharing/team", async (ctx, body) => ctx.runMutation(api.teams.setTeamVisibility, body));
 
