@@ -16677,7 +16677,8 @@ trigger
   .command("history")
   .description("Show a trigger's edit history: every version, who changed what, from where")
   .argument("<id>", TRIGGER_ID_ARG)
-  .action(async (id) => {
+  .option("-a, --all", "Every edit, where a long history otherwise shows its newest ones")
+  .action(async (id, options: { all?: boolean }) => {
     const config = readConfig();
     if (!config?.auth_token || !config?.convex_url) {
       console.error("Not authenticated. Run: cast auth");
@@ -16688,67 +16689,26 @@ trigger
     if (!taskId) return;
 
     try {
-      const response = await cliFetchRead(`${siteUrl}/cli/tasks/history`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ api_token: config.auth_token, task_id: taskId }),
-      });
-      const history = await response.json();
-      if (history?.error) {
-        console.error(`Error: ${cliErrorMessage(history.error)}`);
-        process.exit(1);
-      }
-      if (!history) {
-        console.error("Trigger not found");
-        process.exit(1);
-      }
-
-      const shortId = history.short_id || taskId.slice(-8);
-      const revisions: any[] = history.revisions ?? [];
-      console.log(`${c.cyan}${shortId}${c.reset} ${c.bold}${history.title}${c.reset} ${fmt.muted(`v${revisions.length + 1}, ${revisions.length} edit(s)`)}`);
-      if (revisions.length === 0) {
-        console.log(fmt.muted("Never edited: still the version it was created with."));
-        return;
-      }
-
-      // One editable field, rendered for reading: durations as "4h", run_at
-      // as a date, the prompt as its first line.
-      const convShortIds: Record<string, string> = history.conversation_short_ids ?? {};
-      const showField = (field: string, snap: any): string => {
-        const val = snap?.[field];
-        // A cleared binding is not "nothing": it is what makes runs spawn
-        // fresh, so the line has to say that rather than read as a blank.
-        if (field === "originating_conversation_id" && (val === undefined || val === null)) {
-          return fmt.muted("(spawn: fresh session per run)");
+      const page = async (before?: number) => {
+        const response = await cliFetchRead(`${siteUrl}/cli/tasks/history`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ api_token: config.auth_token, task_id: taskId, before }),
+        });
+        const history = await response.json();
+        if (history?.error) {
+          console.error(`Error: ${cliErrorMessage(history.error)}`);
+          process.exit(1);
         }
-        if (val === undefined || val === null) return fmt.muted("(none)");
-        if (field === "originating_conversation_id" || field === "target_conversation_id") {
-          return convShortIds[String(val)] ?? String(val).slice(0, 7);
+        if (!history) {
+          console.error("Trigger not found");
+          process.exit(1);
         }
-        if (field === "wake_creator") return val ? "on" : "off";
-        if (field === "created_device_id") return String(val).slice(0, 8);
-        if (field === "interval_ms" || field === "max_runtime_ms") return formatMs(val);
-        if (field === "run_at") return new Date(val).toLocaleString();
-        if (field === "event_filter") return val.event_type + (val.action ? `/${val.action}` : "");
-        if (field === "prompt") {
-          const firstLine = (String(val).split("\n").find((l: string) => l.trim()) ?? "").trim();
-          const truncated = firstLine.length > 60 || String(val).trim() !== firstLine;
-          return `"${firstLine.slice(0, 60)}${truncated ? "..." : ""}"`;
-        }
-        return String(val);
+        return history;
       };
-
-      // Each revision stores the BEFORE snapshot; its "after" is the next
-      // revision's before, or the trigger's current fields for the newest.
-      for (let i = revisions.length - 1; i >= 0; i--) {
-        const r = revisions[i];
-        const after = i + 1 < revisions.length ? revisions[i + 1].before : history.current;
-        const when = new Date(r.created_at).toLocaleString();
-        console.log(`\n${c.yellow}v${r.revision} -> v${r.revision + 1}${c.reset}  ${fmt.muted(when)}  ${r.actor_name} ${fmt.muted(`via ${r.source}`)}`);
-        for (const field of r.changed_fields) {
-          console.log(`  ${field}: ${showField(field, r.before)} ${fmt.muted("->")} ${showField(field, after)}`);
-        }
-      }
+      const newest = await page();
+      const { printTriggerHistory } = await import("./triggerHistory.js");
+      await printTriggerHistory(newest, { id: newest.short_id || taskId.slice(-8), all: options.all, older: page, formatMs });
     } catch (error) {
       console.error(`Failed: ${error instanceof Error ? error.message : error}`);
       process.exit(1);

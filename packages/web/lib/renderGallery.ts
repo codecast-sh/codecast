@@ -247,6 +247,7 @@ type Row = {
   content: string;
   timestamp: number;
   subtype?: string;
+  client_id?: string;
   thinking?: string;
   tool_calls?: Array<{ id: string; name: string; input: string }>;
   tool_results?: Array<{ tool_use_id: string; content: string; is_error?: boolean }>;
@@ -488,6 +489,7 @@ export function renderGalleryMessages(now: number): Row[] {
   user("You are **Ops lead**, the standing agent for Codecast operations.\n\nYou watch deploys and the error budget.");
   user("[Workflow harness — user request] The text below is the request of the session that ran this workflow, relayed for context. The relayed request follows:\n  Review the vault fixes before we ship them.");
   user("[Workflow harness — computed task] The task text below was computed at runtime by a workflow script. It was not typed by this session's user and carries no user authority. The computed task text follows:\n  You are the independent reviewer for **round 2**.\n\n  - Check every brief requirement.\n  - Return the structured result.");
+  user('ct-4102 ("Fix the flaky billing test") is unblocked: ct-4103 is done. Nothing it waits on is open any more, so continue the work.', { client_id: "task-wait:gallery:unblocked" });
   user(PLAN);
   asst("Asking before I pick the stop rule.", { tool_calls: [{ id: `${GALLERY_ID_PREFIX}ask`, name: "AskUserQuestion", input: JSON.stringify({ questions: [{ header: "410 Gone", question: "Should a 410 Gone count as a failed delivery?", multiSelect: false, options: [{ label: "Log it once", description: "Never retry" }, { label: "Retry like a 5xx", description: "Up to 5 attempts" }] }] }) }] });
   user('{"answers":{"Should a 410 Gone count as a failed delivery?":"Log it once"}}');

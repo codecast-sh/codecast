@@ -96,6 +96,12 @@ export const recordStaffRun = internalMutation({
       const input = parsed as { uuids?: unknown; dryRun?: unknown } | null;
       parsed = { count: Array.isArray(input?.uuids) ? input.uuids.length : null, dryRun: input?.dryRun !== false };
     }
+    // So is a session link's address: what stays is which sessions.
+    if (/(^|\/)teamLinks(?:\.[jt]s)?:/.test(args.fn)) {
+      const input = parsed as { team_id?: unknown; by?: unknown; ids?: unknown; links?: unknown } | null;
+      const links = Array.isArray(input?.links) ? input.links.map((l) => (l as { id?: unknown } | null)?.id ?? null) : null;
+      parsed = { team_id: input?.team_id ?? null, by: input?.by ?? null, ids: links ?? input?.ids ?? null };
+    }
     return recordStaffRead(ctx, { actor: args.actor, fn: args.fn, args: parsed });
   },
 });

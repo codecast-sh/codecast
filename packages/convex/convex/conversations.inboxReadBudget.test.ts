@@ -289,6 +289,34 @@ describe("listInboxSessions read budget on a full account", () => {
     }
   });
 
+  // A heartbeat rewrites a machine's `devices` row about every 45 seconds and a person's `users` row about as often. The
+  // live list leaves liveness to the overlay so that no beat re-runs it, and naming the account a session runs under
+  // must not bring the read back.
+  test("the live list reads no device row, whatever account its sessions run under", async () => {
+    for (const cc_account of [undefined, "work", "pool-me", "pool-mia", "pool-teammate", "pool-gone"]) {
+      const fixture = light();
+      const owned = fixture.data.conversations.filter((c: any) => c.user_id === ME);
+      for (const c of owned) Object.assign(c, { cc_account, owner_device_id: "mac" });
+      Object.assign(fixture.data, {
+        users: [...fixture.data.users, { _id: "users_mia", email: "mia@example.com", hide_email: true }],
+        team_memberships: [ME, "users_mia"].map((u, i) => ({ _id: `team_memberships_${i}`, user_id: u, team_id: TEAM, role: "member", joined_at: 1, visibility: "full" })),
+        account_shares: [["me", ME], ["mia", "users_mia"]].map(([n, user_id]) => ({ _id: `account_shares_${n}`, user_id, team_id: TEAM, provider: "claude", email: `${n}@example.com`, shared_at: 1 })),
+        devices: [{ _id: "devices_1", user_id: ME, device_id: "mac", last_seen: Date.now(), cc_accounts: { profiles: [{ name: "pool-teammate", email: "mia@example.com", pool_share_id: "account_shares_mia" }] } }],
+        device_account_names: [{ _id: "device_account_names_1", user_id: ME, device_id: "mac", profiles: [{ name: "pool-me", email: "me@example.com", pool_share_id: "account_shares_me" }, { name: "pool-teammate", email: "mia@example.com", pool_share_id: "account_shares_mia" }] }],
+      });
+      const { result, queriesOf } = await run(fixture, WEB);
+      const pooled = !!cc_account?.startsWith("pool-");
+      expect({ cc_account, devices: queriesOf("devices"), names: queriesOf("device_account_names") }).toEqual({ cc_account, devices: 0, names: pooled ? 1 : 0 });
+      const shown = new Set(result.sessions.filter((r: any) => r.user_id === ME).map((r: any) => r.cc_account));
+      expect(shown.size).toBe(1);
+      const [label] = [...shown];
+      if (!pooled) expect(label).toBe(cc_account ?? null);
+      else if (cc_account === "pool-me") expect(label).toBe("pool-me");
+      else if (cc_account === "pool-gone") expect(label).toBe("pool-removed");
+      else expect(label).toMatch(/^pool-teammate-[a-z0-9]{6}$/);
+    }
+  });
+
   test("no row a window admits goes missing without its window in truncated, and the rows match the pre-change code", async () => {
     const fixture = full();
     expectNoSilentDrop(fixture, (await run(fixture, { ...WEB, show_all: true })).result);

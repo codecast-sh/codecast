@@ -119,17 +119,20 @@ export const INBOX_ROW_FIELDS = [
   "owned_by_me", "team_session", "author_name", "author_email", "assigned_ping", "owner_name", "owner_email",
 ] as const;
 
-// The fields only the session's OWNER's row carries (stampInboxViewerFields):
-// the Claude provider profile and its model are the owner's machine-local
-// setup, so a teammate's row for the same session has neither. The same goes
-// for the Claude and Codex account the session runs on: a profile is often
-// named for the login's address. They are not
-// INBOX_ROW_FIELDS on purpose: sync-log cargo fans a raw column change out to
-// everyone who can see the session, and would land them on a teammate's row.
-// The server strips both from a non-owner's cargo (syncLog.projectAction), and
-// the client is a second layer: a change to either refetches the row instead
-// (planSessions), which is viewer-aware.
-export const INBOX_OWNER_ROW_FIELDS = ["claude_profile", "claude_profile_model", "codex_profile", "codex_profile_model", "opencode_profile", "opencode_profile_model", "cc_account", "codex_account"] as const;
+// The Claude and Codex account a session runs on. A profile is often named for the
+// login's address, so a row carries them for the session's own person, and for anyone
+// else who may read the session only while that person hides no email, as that reader may
+// read them (readsSessionAccount, stampInboxViewerFields).
+export const INBOX_ACCOUNT_ROW_FIELDS = ["cc_account", "codex_account"] as const;
+
+// The fields whose presence on a row depends on who reads it (stampInboxViewerFields):
+// the accounts above, and the provider profiles with their models, which are the owner's
+// machine-local setup and on the owner's row alone. They are not INBOX_ROW_FIELDS on
+// purpose: sync-log cargo fans a raw column change out to everyone who can see the
+// session. The server strips from each reader's cargo what they may not read
+// (syncLog.projectAction), and the client never lands one: a change refetches the
+// viewer-aware row instead (planSessions).
+export const INBOX_OWNER_ROW_FIELDS = ["claude_profile", "claude_profile_model", "codex_profile", "codex_profile_model", "opencode_profile", "opencode_profile_model", ...INBOX_ACCOUNT_ROW_FIELDS] as const;
 
 // The row fields only a row under the owners model carries (underOwnersModel),
 // so an un-flagged row has exactly the shape it had before the model: the

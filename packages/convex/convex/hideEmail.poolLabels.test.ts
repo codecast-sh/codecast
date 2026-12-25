@@ -268,7 +268,8 @@ describe("the model pin and everything it remembers", () => {
     expect(await reads("own")).toEqual({});
     expect(await reads("own", { family: "fable", profile: "own", at: 1, tried: [{ profile: "work", at: 1 }] })).toEqual({});
     const pooledRead = await reads("own", { family: "fable", profile: "own", at: 1, tried: [{ profile: "pool-mia.cole", at: 1 }] });
-    expect(pooledRead.devices).toBe(1);
+    expect(pooledRead.devices).toBeUndefined(); // a heartbeat rewrites that row: an open conversation reads device_account_names
+    expect(pooledRead.device_account_names).toBe(1);
     expect((await reads("pool-mia.cole")).account_shares).toBeGreaterThan(0);
   });
 });

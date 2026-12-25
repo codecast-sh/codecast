@@ -17,6 +17,7 @@ import { Id, Doc } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { getAuthenticatedUserId, enqueuePendingMessage } from "./pendingMessages";
 import { findSessionCommandByRequest } from "./daemonCommandUtils";
+import { setDeviceAccountNames } from "./lib/deviceAccountNames";
 import { classifyApiErrorBanner, CONTINUE_BANNER_KINDS, newestSignificantMessage, isBannerTurn } from "./inboxFilters";
 import {
   actedBlockedConversations,
@@ -1055,6 +1056,7 @@ export const removeAccountProfile = mutation({
         profiles: accounts.profiles.filter((p) => p.name !== name),
       },
     });
+    await setDeviceAccountNames(ctx, userId, target.device_id, { ...target, cc_accounts: { profiles: accounts.profiles.filter((p) => p.name !== name) } });
     return { command_id: commandId, device_id: target.device_id };
   },
 });
@@ -1082,6 +1084,7 @@ export const publishDeviceAccounts = mutation({
     // The command that publishes has no restart queue; only the daemon's heartbeat says what waits.
     const waiting = device.cc_accounts?.waiting_for_restart;
     await ctx.db.patch(device._id, { cc_accounts: { ...normalizeCcAccounts(args.cc_accounts), ...(waiting ? { waiting_for_restart: waiting } : {}) } });
+    await setDeviceAccountNames(ctx, userId, args.device_id, { ...device, cc_accounts: normalizeCcAccounts(args.cc_accounts) });
     return { published: true };
   },
 });
@@ -2194,11 +2197,8 @@ export const pinForResume = mutation({
       .first();
     // A provider profile session has its own credentials, so no Claude account applies to it.
     const pin = conv.claude_profile ? undefined : resumePinFor(conv, device ?? undefined, Date.now());
-    // Only the session's runner corrects the stored pin: the pin names an
-    // account on the runner's machines, and a teammate who can merely read the
-    // session gets the answer for their own device without rewriting it.
     const rewritten = (conv.cc_account ?? undefined) !== pin;
-    if (rewritten && String(conv.user_id) === String(userId)) {
+    if (rewritten) {
       await ctx.db.patch(conv._id, { cc_account: pin, cc_account_auto: true });
       console.log(
         `pinForResume: ${conv._id} parked (${conv.pending_api_error_kind}) on pin "${conv.cc_account}" — resuming under ${pin ? `"${pin}"` : "the keychain login"}`,

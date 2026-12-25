@@ -38,6 +38,7 @@ import { hostedHomeStamp, hostedOwnerRefusal, hostedRoutineRefusal, hostedWallCa
 import { workspaceOrgEnabledBefore } from "./lib/teamFeatureGuard";
 import { HOSTED_TITLE_MAX_CHARS } from "@codecast/shared/contracts/assistant";
 import { type TaskCtx, recordPrecheckSkip, rewriterOf, roleTriggerRunnerOf, handRoleTriggersToRunner, refreshArmedTriggerKind, patchTask, nextRecurringRun, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, tasksOriginatedBy, cancelTasksOriginatingFrom, reactivateTasksCanceledOnKill, projectRunsInline, scheduleProjectFire } from "./lib/agentTaskRows";
+import { appendRevision, eraseHistoryPage, revisionPage } from "./lib/triggerRevisions";
 import { claimRunSourceFields, triggerFrameFor, completedTaskRunFields, nextArmingAfterRun } from "./lib/roleRouteUp";
 import { DEFAULT_MAX_RETRIES, assertRoutineAllowed, HostedThreads, NewTaskArgs, insertTask, ensureRoleEventTrigger, assertWatchFits, assertPrecheckModeFits, triggerWorkspaceKey, storedEventFilter, requireProjectMayWatch } from "./lib/triggerInsert";
 export { refreshArmedTriggerKind, patchTask, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, cancelTasksOriginatingFrom, reactivateTasksCanceledOnKill }; // 10 min
@@ -448,7 +449,7 @@ const precheckModeValidator = v.union(v.literal("changes"), v.literal("state"));
 export async function logVerb(ctx: TaskCtx, task: Doc<"agent_tasks">, actor: { userId: Id<"users">; source: "cli" | "web" }, apply: (ctx: TaskCtx, task: Doc<"agent_tasks">) => Promise<boolean>): Promise<boolean> {
   const ok = await apply(ctx, task);
   const after = await ctx.db.get(task._id);
-  if (after && after.status !== task.status) await appendRevision(ctx, task, actor, ["status"]);
+  if (after && after.status !== task.status) await appendRevision(ctx, task._id, snapshotEditable(task), actor, ["status"]);
   return ok;
 }
 
@@ -2032,6 +2033,15 @@ export const webRunNow = mutation({
 });
 export const webCancel = webTaskAction(applyCancel, getManageableTask);
 
+export const eraseHistoryRest = internalMutation({
+  args: { task_id: v.id("agent_tasks") },
+  handler: async (ctx, args): Promise<void> => {
+    // Only a trigger that is gone loses its history.
+    if (await ctx.db.get(args.task_id)) return;
+    if (await eraseHistoryPage(ctx, args.task_id)) await ctx.scheduler.runAfter(0, internal.agentTasks.eraseHistoryRest, args);
+  },
+});
+
 // Delete a trigger row with its revision history, then restamp the old home:
 // deleting an armed trigger is a lifecycle transition like cancel, and the
 // home's denormalized armed_trigger_kind must not keep parking a session whose
@@ -2039,17 +2049,9 @@ export const webCancel = webTaskAction(applyCancel, getManageableTask);
 // delete contract is unit-testable without the mutation wrapper.
 export async function deleteTaskCascade(ctx: TaskCtx, task: Doc<"agent_tasks">): Promise<void> {
   // Delete erases history (see getManageableTask's note) — the edit log
-  // goes with the row rather than orphaning.
-  const revisions = await ctx.db
-    .query("agent_task_revisions")
-    .withIndex("by_task", (q: any) => q.eq("task_id", task._id))
-    .collect();
-  for (const r of revisions) await ctx.db.delete(r._id);
-  const skips = await ctx.db
-    .query("agent_task_precheck_skips")
-    .withIndex("by_task", (q: any) => q.eq("task_id", task._id))
-    .collect();
-  for (const skip of skips) await ctx.db.delete(skip._id);
+  // and the skipped firings go with the row rather than orphaning. What one
+  // mutation cannot hold follows in batches of its own.
+  if (await eraseHistoryPage(ctx, task._id)) await ctx.scheduler!.runAfter(0, internal.agentTasks.eraseHistoryRest, { task_id: task._id });
   await ctx.db.delete(task._id);
   if (task.originating_conversation_id) await refreshArmedTriggerKind(ctx, task.originating_conversation_id);
 }
@@ -2372,7 +2374,7 @@ export async function applyTaskUpdate(
     await assertRoutineAllowed(ctx, { ...task, ...patch } as HostedRoutine & HostedThreads);
   }
 
-  await appendRevision(ctx, task, actor, changed);
+  await appendRevision(ctx, task._id, snapshotEditable(task), actor, changed);
 
   await patchTask(ctx, task, patch);
   if (promptChanged) {
@@ -2463,18 +2465,17 @@ export const updateTask = mutation({
   },
 });
 
-// Full edit history of one trigger, oldest first, with actor names resolved
+// One page of a trigger's edit history, oldest first, with actor names resolved
 // and the task's current editable fields appended — revision N's "after" is
-// revision N+1's before, or `current` for the newest. Shared by the CLI
+// revision N+1's before, or `current` for the newest. Without `before` it is
+// the newest page; `next_before` asks for the page older than this one, and
+// `edit_count` is how many edits there are in all. Shared by the CLI
 // (`cast trigger history`, via /cli/tasks/history) and the web.
-async function listTaskRevisions(ctx: { db: any }, userId: Id<"users">, taskId: Id<"agent_tasks">) {
+async function listTaskRevisions(ctx: { db: any }, userId: Id<"users">, taskId: Id<"agent_tasks">, before?: number) {
   const task = await getManageableTask(ctx, taskId, userId);
   if (!task) return null;
-  const revisions = await ctx.db
-    .query("agent_task_revisions")
-    .withIndex("by_task", (q: any) => q.eq("task_id", taskId))
-    .collect();
-  revisions.sort((a: any, b: any) => a.revision - b.revision);
+  const { rows, more } = await revisionPage(ctx, taskId, before);
+  const revisions = rows.reverse();
   const actorNames = new Map<string, string>();
   await Promise.all(
     [...new Set(revisions.map((r: any) => r.actor_user_id.toString()))].map(async (id) => {
@@ -2506,6 +2507,9 @@ async function listTaskRevisions(ctx: { db: any }, userId: Id<"users">, taskId: 
     status: task.status,
     conversation_short_ids: conversationShortIds,
     current: snapshotEditable(task),
+    // Revisions number from 1 without gaps, so the newest one's number is the count.
+    ...(before === undefined ? { edit_count: revisions.at(-1)?.revision ?? 0 } : {}),
+    ...(more ? { next_before: revisions[0]!.revision } : {}),
     revisions: revisions.map((r: any) => ({
       revision: r.revision,
       actor_user_id: r.actor_user_id,
@@ -2519,20 +2523,20 @@ async function listTaskRevisions(ctx: { db: any }, userId: Id<"users">, taskId: 
 }
 
 export const listRevisions = query({
-  args: { api_token: v.string(), task_id: v.id("agent_tasks") },
+  args: { api_token: v.string(), task_id: v.id("agent_tasks"), before: v.optional(v.number()) },
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token);
     if (!auth) throw new Error("Unauthorized");
-    return await listTaskRevisions(ctx, auth.userId, args.task_id);
+    return await listTaskRevisions(ctx, auth.userId, args.task_id, args.before);
   },
 });
 
 export const webListRevisions = query({
-  args: { task_id: v.id("agent_tasks") },
+  args: { task_id: v.id("agent_tasks"), before: v.optional(v.number()) },
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) return null;
-    return await listTaskRevisions(ctx, userId, args.task_id);
+    return await listTaskRevisions(ctx, userId, args.task_id, args.before);
   },
 });
 
@@ -2921,24 +2925,3 @@ export const backfillHostedRoutineSummaries = internalMutation({
     return { scheduled };
   },
 });
-
-// One history row: who changed which fields of the trigger, from where, with
-// the editable surface as it stood before. Edits and the verbs (pause,
-// resume, run now, cancel) both write it, so a trigger never changes state
-// without the history saying who did it.
-async function appendRevision(ctx: TaskCtx, task: Doc<"agent_tasks">, actor: { userId: Id<"users">; source: "cli" | "web" }, changed: string[]) {
-  const prior = await ctx.db
-    .query("agent_task_revisions")
-    .withIndex("by_task", (q: any) => q.eq("task_id", task._id))
-    .collect();
-  const revision = prior.reduce((max: number, r: any) => Math.max(max, r.revision), 0) + 1;
-  await ctx.db.insert("agent_task_revisions", {
-    task_id: task._id,
-    revision,
-    actor_user_id: actor.userId,
-    source: actor.source,
-    changed_fields: changed,
-    before: snapshotEditable(task),
-    created_at: Date.now(),
-  });
-}

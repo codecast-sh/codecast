@@ -96,7 +96,7 @@ import { scheduleLiveActivityRefresh } from "./lib/liveActivityRefresh";
 import { nestParentIdOf, subagentLinkFields } from "./ccAccountsShared";
 import { isSessionOwner, ownerRowsForUser, ownPeerByItsSpawnersHuman, sessionOwnerRow, teamOwnerRowsForUser } from "./sessionOwners";
 import { isTeamOwnedConversation, overlayViewerTriage, recordViewerTriage, refuseHidingTeamSession } from "./lib/viewerTriage";
-import { ownerPinOverlay, poolMasks, poolMasksOnce, readsSessionAccount } from "./lib/poolLogins";
+import { liveAccountLabel, ownerPinOverlay, readsSessionAccount } from "./lib/poolLogins";
 import { beforeOrNamed, emailHidden, findMemberByName, inboxNamer, namerFor, personNameFor, personNamer, withCtx, type MemoGet } from "./lib/personNaming";
 import { inboxMemoGet, inboxOwnersOf, ownersModelOnMemo, userMembershipsMemo, withInboxOwners } from "./lib/inboxOwners";
 import { CHILDREN_HORIZON, nestedOnParentCard, parentOwnedChildFields, sentOnParentCard, withAdoptedChildren } from "./lib/ownedChildRows";
@@ -2258,7 +2258,7 @@ export const getProjectInfo = query({
       : await recordedRepoForFolder(ctx, conv.user_id, conv.git_root ?? conv.project_path ?? null);
     // Its person reads the account as the machine stores it (a resume re-sources the token from it), anyone else who may read the session only the label they may read.
     const ccAccountForReader = conv.user_id === userId ? conv.cc_account ?? null
-      : readsSessionAccount(userId, conv.user_id, await ctx.db.get(conv.user_id)) ? (conv.cc_account ? (await poolMasks(ctx, userId)).account(conv.cc_account) : null) : undefined;
+      : readsSessionAccount(userId, conv.user_id, await ctx.db.get(conv.user_id)) ? (conv.cc_account ? await liveAccountLabel(makeMemoGet(ctx), userId, conv) : null) : undefined;
     return {
       project_path: conv.project_path ?? null,
       git_root: conv.git_root ?? repo?.git_root ?? null,
@@ -3464,7 +3464,8 @@ export const generateShareLink = mutation({
 // write lands at once (dispatch setShareLink). Clearing the token kills every
 // copy of the link, guests and past signed-in redeemers alike (a redemption
 // counts only while its token matches), and turning it back on takes a new
-// token, so an old link never comes back to life. A profile pin is served by
+// token, so an old link never comes back to life, except by hand from the list
+// a team's links were turned off with (teamLinks.ts). A profile pin is served by
 // that same token, so turning the link off also takes it off the profile.
 export async function writeShareLink(ctx: Pick<MutationCtx, "db">, userId: Id<"users">, conversationId: string, token: string | null) {
   const id = ctx.db.normalizeId("conversations", conversationId);
@@ -8620,7 +8621,7 @@ export async function stampInboxViewerFields(
   if (conv.codex_profile && conv.user_id.toString() === viewerId.toString()) Object.assign(row, { codex_profile: conv.codex_profile, codex_profile_model: conv.codex_profile_model ?? null });
   if (conv.opencode_profile && conv.user_id.toString() === viewerId.toString()) Object.assign(row, { opencode_profile: conv.opencode_profile, opencode_profile_model: conv.opencode_profile_model ?? null });
   // The Claude account a session is pinned to (its setup-token) and the Codex account its process is signed in as (null when it never recorded one, which is not the machine's current login). A profile is often named for the login's address, so only the session's own person gets them, and the others only when that person hides none (a pooled copy reads as this viewer may read it). Explicitly null so a cleared pin clears in an open tab.
-  if (readsSessionAccount(viewerId, conv.user_id, author)) Object.assign(row, { cc_account: conv.cc_account ? (await poolMasksOnce(getDoc, viewerId)).account(conv.cc_account) : null, codex_account: conv.codex_account ?? null });
+  if (readsSessionAccount(viewerId, conv.user_id, author)) Object.assign(row, { cc_account: await liveAccountLabel(getDoc, viewerId, conv), codex_account: conv.codex_account ?? null });
   // A team session (the team owns it): this viewer's own triage replaces the
   // row's stamps, and the row says so.
   row.team_session = !!myOwnerRow?.team_id;
