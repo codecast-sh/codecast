@@ -234,6 +234,8 @@ export interface WorkStateInput {
   startQueued?: boolean;
   /** The pin is dormant or done, answers the latest turn, and only machines wait on the session, within the bound (rowMachineWaitHeld). Its machine not serving it is then the machine's problem (machineWaits), and the row files as declared (keepsPinUnserved). Computed by rowWakeInputs. */
   machineWaitHeld?: boolean;
+  /** A queued message is held on a terminal screen nobody has answered (a sign-in, a dialog) and no turn is running: the machine cannot type it in, so the session waits on the person, its first message included. Computed by rowWakeInputs. */
+  sendHeld?: boolean;
 }
 
 // A single, coarse "who acts next on this session" label for CLI discovery,
@@ -392,6 +394,11 @@ export function classifyWorkState(input: WorkStateInput): WorkState {
   // is just startup noise, so gate on having real content.
   if (awaitingInput && hasMsgs) return "needs_input";
   if (agentStatus === "permission_blocked" && hasMsgs) return "needs_input";
+  // Before the active set: a session stuck at its agent's sign-in still reports
+  // "starting", and its queued message would read as work in flight below. An
+  // empty session counts, since the held message is its content (jx72p2qh sat
+  // a day at Antigravity's sign-in reading as working).
+  if (input.sendHeld) return "needs_input";
 
   // Actively producing, or carrying deliverable queued work on a live daemon.
   if (agentStatus && ACTIVE_AGENT_STATUSES.has(agentStatus)) return "working";
@@ -507,9 +514,9 @@ export function keepsPinUnserved(input: Pick<WorkStateInput, "agentStatus" | "de
 // agent's own declared block. The one condition that surfaces an anchor row out
 // of `hidden`, and what keeps a standing trigger's home from collapsing under
 // its schedule row.
-export function isHardBlocked(input: Pick<WorkStateInput, "awaitingInput" | "pendingApiError" | "agentStatus" | "messageCount" | "isUnresponsive" | "declaredStatus" | "hasPending" | "armedTriggerHome" | "armedLoopHome" | "verifiedWake" | "pinPredatesTurn" | "machineWaitHeld" | "settleVerdict">): boolean {
+export function isHardBlocked(input: Pick<WorkStateInput, "awaitingInput" | "sendHeld" | "pendingApiError" | "agentStatus" | "messageCount" | "isUnresponsive" | "declaredStatus" | "hasPending" | "armedTriggerHome" | "armedLoopHome" | "verifiedWake" | "pinPredatesTurn" | "machineWaitHeld" | "settleVerdict">): boolean {
   const hasMsgs = input.messageCount > 0;
-  if (input.awaitingInput) return true;
+  if (input.awaitingInput || input.sendHeld) return true;
   if (input.pendingApiError && hasMsgs) return true;
   if (input.agentStatus === "permission_blocked") return true;
   if (keepsPinUnserved(input)) return false;
@@ -546,7 +553,7 @@ export function placeInboxRow(input: InboxPlacementInput): InboxPlacement {
   // the ask surfaces again.
   else if (input.asking && !input.killed && !input.userRest) bucket = "questions";
   else if (input.pinned) bucket = "pinned";
-  else if (input.messageCount === 0 && !input.startQueued) bucket = "new"; // a queued row files as dormant, its card in every window
+  else if (input.messageCount === 0 && !input.startQueued && !input.sendHeld) bucket = "new"; // a queued row files as dormant, its card in every window
   // A wait an agent owner answers is the agent's: it files under dormant (nothing
   // produces), "With <owner>", keeping its work state. The person's filing wins.
   else if (input.agentAnswers && work_state === "needs_input" && !input.userRest) bucket = "dormant";

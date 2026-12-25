@@ -2462,14 +2462,14 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
                     awaitsOk={hostedAwaitsOk}
                     stopInDisc={!!hostedStop && !bareComposer}
                   />
+                ) : pendingRowHoldReason(existingPending) ? (
+                  // Held on purpose: the message's bubble says why, and nothing is being processed.
+                  null
                 ) : ((isSessionStarting && !agentStatus) || isAgentStarting) && !showStuckBanner ? (
                   <span className="flex items-center gap-1.5">
                     <span className="w-2 h-2 rounded-full bg-sol-cyan/50 animate-pulse" />
                     {queuedToStart ? "Waiting to start" : "Starting session..."}
                   </span>
-                ) : pendingRowHoldReason(existingPending) ? (
-                  // Held on purpose: the message's bubble says why, and nothing is being processed.
-                  null
                 ) : (pendingMessageId || existingPending) && !showStuckBanner && (isAgentStarting || isAgentDelivering) ? (
                   <span className="flex items-center gap-1.5">
                     <span className="w-2 h-2 rounded-full bg-sol-cyan/50 animate-pulse" />

@@ -28,6 +28,7 @@ export function liveFactsOf(s: {
   activity?: { at: number } | null;
   pending_since?: number | null;
   person_waiting_since?: number | null;
+  send_held?: string | null;
   thread_state_at?: number | null;
   last_turn_at?: number | null;
 }): LiveFactsRow {
@@ -55,6 +56,7 @@ export function liveFactsOf(s: {
     activity: s.activity ?? null,
     pending_since: s.pending_since ?? null,
     person_waiting_since: s.person_waiting_since ?? null,
+    send_held: s.send_held ?? null,
     thread_state_at: s.thread_state_at ?? null,
     last_turn_at: s.last_turn_at ?? null,
   };

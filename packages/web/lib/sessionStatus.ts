@@ -38,6 +38,7 @@ import type { PlanState } from "@codecast/shared/tasks";
 import { agentStatusAt, liveFactsOf } from "./liveness";
 import { apiErrorBadge } from "./apiErrorBadge";
 import { keepsPinAt, undeliveredLine } from "./machineWait";
+import { sendIsHeld } from "../store/inboxOverlays";
 import { sessionStartupState } from "./sessionLifecycle";
 
 export const SESSION_STATUSES = ["needs_you", "error", "working", "starting", "done", "shipping", "dormant", "idle", "stashed", "killed"] as const;
@@ -157,6 +158,7 @@ export type StatusRow = {
   has_pending?: boolean | null;
   pending_since?: number | null;
   person_waiting_since?: number | null;
+  send_held?: string | null;
   // What the server holds a queued message back for (shared queueWaitSince).
   start_queue_key?: number | null;
   cloud_placement?: string | null;
@@ -336,7 +338,9 @@ function overlaidBucket(bucket: string, row: StatusRow, now: number, live: Statu
 }
 
 /** The one state a session shows. */
-export function sessionStatusOf({ row, section, placement, now, live = {}, hosted = false, nested = false, activity = null }: SessionStatusInput): SessionStatus {
+export function sessionStatusOf({ row, section, placement, now, live: given = {}, hosted = false, nested = false, activity = null }: SessionStatusInput): SessionStatus {
+  const held = sendIsHeld(row, now);
+  const live = held ? { ...given, pendingSend: false } : given;
   const where = section ?? (placement ? sectionOfBucket(overlaidBucket(placement.bucket, row, now, live)) : null);
   // A Claude Code subagent drawn under its parent (the server's rule: the
   // flag, or a parent pointer with no parent message; an agent-switch
@@ -383,6 +387,7 @@ export function sessionStatusOf({ row, section, placement, now, live = {}, hoste
   if (live.stopped) return "error";
   if (live.pendingSend) return "working";
   if (live.asking) return "needs_you";
+  if (held) return "needs_you";
   if ((row.message_count ?? 0) === 0) return statusStarting(row, now, live, hosted) ? "starting" : "idle";
   // As a person reads it, the same rule the sections file by (shared
   // personStateOf): a wait its agent owner answers is dormant, except in

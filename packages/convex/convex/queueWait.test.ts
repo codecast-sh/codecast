@@ -297,5 +297,70 @@ describe("a delayed send reaches its target before its warning reaches the sende
     await s.write((db) => db.patch(s.notice, { status: "injected", paste_verified_at: NOW }));
     await s.settle(s.id);
     await s.write(async (db) => expect((await db.get(s.notice)).status).toBe("injected"));
+    });
+  });
+});
+
+// ct-118693: the inbox reads why a message is held off the conversation.
+describe("send_held says why a queued message waits on a terminal screen", () => {
+  const SIGN_IN = "agy is signed out on this machine (Test Box): run `agy login` there, then restart the session";
+  const hold = (s: any, id: any, reason = SIGN_IN, screen: string | null = "Select login method:") =>
+    s.write((db: any) => db.patch(id, { status: "pending", claimed_at: undefined, paste_verified_at: undefined, delivery_disposition_reason: reason, delivery_hold_screen: screen ?? undefined }));
+  const held = (s: any) => s.t.run(async (ctx: any) => (await ctx.db.get(s.conv)).send_held ?? null);
+
+  test("set by the first hold, and steady through each later look", async () => {
+    const s = await setup();
+    const id = await s.send(NOW, true);
+    expect(await held(s)).toBeNull();
+    await hold(s, id);
+    expect(await held(s)).toBe(SIGN_IN);
+    // Each retry claims the row and marks it injected before it reads the pane.
+    await s.write((db) => db.patch(id, { claimed_at: NOW }));
+    await s.settle(id, "injected");
+    expect(await held(s)).toBe(SIGN_IN);
+    await hold(s, id);
+    expect(await held(s)).toBe(SIGN_IN);
+  });
+
+  test("cleared by a paste the pane took, a delivery, a cancel, a retry past it and an emptied queue", async () => {
+    const release: Array<(s: any, id: any) => Promise<any>> = [
+      (s, id) => s.write((db: any) => db.patch(id, { status: "injected", paste_verified_at: NOW })),
+      (s, id) => s.settle(id, "delivered"),
+      (s, id) => s.settle(id, "cancelled"),
+      (s, id) => s.write((db: any) => db.patch(id, { status: "pending", delivery_disposition_reason: undefined, delivery_hold_screen: undefined, delivery_force: true })),
+      // The healer drops a hold whose pane is gone without touching the status.
+      (s, id) => s.write((db: any) => db.patch(id, { delivery_disposition_reason: undefined, delivery_hold_screen: undefined })),
+      (s) => s.flag(false),
+    ];
+    for (const let_go of release) {
+      const s = await setup();
+      const id = await s.send(NOW);
+      await hold(s, id);
+      await let_go(s, id);
+      expect(await held(s)).toBeNull();
+    }
+  });
+
+  test("one held row let go leaves the other's reason", async () => {
+    const s = await setup();
+    const [a, b] = [await s.send(NOW), await s.send(NOW + 1)];
+    await hold(s, a);
+    await hold(s, b);
+    await s.settle(a, "cancelled");
+    expect(await held(s)).toBe(SIGN_IN);
+  });
+
+  test("a hold with no screen is not the terminal's, and an unreadable screen counts from the second look", async () => {
+    const s = await setup();
+    const id = await s.send(NOW);
+    await hold(s, id, "waiting for the agent's turn to end", null);
+    expect(await held(s)).toBeNull();
+    const UNREADABLE = "the terminal shows a screen Codecast can't read";
+    await hold(s, id, UNREADABLE);
+    expect(await held(s)).toBeNull();
+    await s.settle(id, "injected");
+    expect(await held(s)).toBeNull();
+    await hold(s, id, UNREADABLE);
+    expect(await held(s)).toBe(UNREADABLE);
   });
 });

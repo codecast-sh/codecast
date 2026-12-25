@@ -33,7 +33,8 @@ const DISCONNECTED: StatusPillSpec = { tone: "text-sol-text-dim/60", dot: "bg-so
  * A waiting or dormant status reads Sleeping, which says who acts next: where
  * the inbox places the row in another state (`placed`: a pinned block over
  * open background work is Needs you, jx78b43), it shows nothing rather than
- * contradict the rail and the pin.
+ * contradict the rail and the pin. A booting status the inbox places under
+ * Needs you is stuck on a screen, and says so.
  */
 export function agentStatusPillSpec(
   agentStatus: string | undefined,
@@ -42,6 +43,8 @@ export function agentStatusPillSpec(
   if (agentStatus === "hibernated") return null;
   if (disconnected) return (agentStatus && DELIVERING[agentStatus]) || DISCONNECTED;
   if ((agentStatus === "waiting" || agentStatus === "dormant") && placed && placed !== "dormant") return null;
+  // Stuck on its way up (its first message held at a sign-in): the person moves next.
+  if (placed === "needs_input" && agentStatus && DELIVERING[agentStatus]) return LIVE_TONES.permission_blocked;
   if (agentStatus) return LIVE_TONES[agentStatus as keyof typeof LIVE_TONES] ?? null;
   return live ? LIVE_TONES.working : null;
 }

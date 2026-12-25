@@ -34,7 +34,7 @@ import { ForeignWriterHoldError } from "../foreignSessionWriter";
 import { BackendSwitchHoldError } from "../claudeSdk/switchBackend";
 import { ghosttyPane } from "../ghostty";
 import { orcaPane } from "../orca";
-import { unreachableTerminalOf } from "../../../shared/contracts/deliveryHold";
+import { unreachableTerminalOf, UNREADABLE_SCREEN_HOLD_REASON } from "../../../shared/contracts/deliveryHold";
 import { isAccountCopyDialog } from "../accountCopyResume.js";
 import { CLAUDE_ONBOARDING_HOLD_REASON, isClaudeOnboardingScreen, noteOnboardingRelaunch, ONBOARDING_PANE_ERROR } from "../tmuxPaneState.js";
 import { CLAUDE_COMPOSER_SCROLLED_ABOVE, CLAUDE_COMPOSER_SCROLLED_BELOW, CLAUDE_OVERPAINTED_RULE, CLAUDE_TURN_STATUS_LINE, CODEX_RESUMING_LINE, composerScrolledPastCaret, isClaudeRewindDialog } from "../tmuxPaneState.js";
@@ -323,11 +323,11 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
     sendAgentStatus: () => {}, awaitDeliveryEcho: () => {}, recentSessionInjections: new Map(), resetReconnectDelay: () => {},
     checkForInteractivePrompt: async () => {},
     claudeSdkBackend: sdk, SdkQuestionOpenError, SdkStartError, isMachineSent, setMachineSent, deliveryRecordUuid, ensureManagedSessionHeartbeat: () => {}, isAccountCopyDialog,
-    CLAUDE_ONBOARDING_HOLD_REASON, isClaudeOnboardingScreen, noteOnboardingRelaunch, ONBOARDING_PANE_ERROR, markClaudeOnboarded: async () => [],
+    UNREADABLE_SCREEN_HOLD_REASON, deviceLabel: () => "test-box", CLAUDE_ONBOARDING_HOLD_REASON, isClaudeOnboardingScreen, noteOnboardingRelaunch, ONBOARDING_PANE_ERROR, markClaudeOnboarded: async () => [],
   };
   if (!fixtureFactory) {
     const names = [
-      "parsePollMessage", "pollDeclineText", "pollMenuSteps", "selectDialogOption", "extractTmuxLiveRegion", "newestPaintedFrame", "isCodexTrustDialog", "isCodexUpdateDialog", "codexHoldsMessageForStartup", "isCursorLoginScreen", "isCodexLoginScreen", "isGrokLoginScreen", "agentAtLoginScreen", "isAgentLoginScreen", "signedOutError", "composerReadHeight", "isClaudeBypassWarning",
+      "parsePollMessage", "pollDeclineText", "pollMenuSteps", "selectDialogOption", "extractTmuxLiveRegion", "newestPaintedFrame", "isCodexTrustDialog", "isCodexUpdateDialog", "codexHoldsMessageForStartup", "isCursorLoginScreen", "isCodexLoginScreen", "isGrokLoginScreen", "isAntigravityLoginScreen", "agentAtLoginScreen", "isAgentLoginScreen", "signedOutError", "composerReadHeight", "isClaudeBypassWarning",
       "classifyTmuxLiveState", "backgroundAgentPanelOnPane", "claudeTurnRunningOnPane", "livenessFromTmuxState", "isResumeCwdPicker", "turnStartedAtFor", "paneTextAfterLastMatch",
       "isDeliveryVerdict", "assertPromptAbsent", "inputGuard", "captureTmuxLiveState", "autoContinueArmedOnPane", "ensureTmuxReady", "withTmuxLock", "drainTmuxComposer", "tmuxComposerText", "tmuxComposerDraft",
       "tmuxWatchablePrefix", "promptIsOwnText", "holdScreen", "surfaceHeldDialog", "tmuxComposerPayloadMatcher", "tmuxComposerHoldsPayload", "composerShowsOnlyPayloadTail", "matchAtFullWindowSize", "awaitTmuxComposerPayload", "normalizePromptText",
@@ -342,7 +342,7 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
       "autoResumeSessionInner", "probeStartedPane", "classifyStartedPane", "paneContentAfterLaunchEcho", "heldFatal",
     ];
     const constants = [
-      "RESUME_CWD_PICKER_RE", "COMPOSER_RULE", "HOLD_SCREEN_ROWS", "UNREADABLE_SCREEN_HOLD_REASON", "MID_TURN_COMMAND_HOLD_REASON", "TURN_SPINNER_OR_INTERRUPT", "DRAIN_MAX_CYCLES", "TMUX_WINDOW_WIDTH", "TMUX_WINDOW_HEIGHT", "TMUX_SIZE_ARGS", "INJECTABLE_TERMINALS", "DELIVERY_TIMEOUT_MS", "IN_FLIGHT_GRACE_MS", "TRUST_PROMPT_RE",
+      "RESUME_CWD_PICKER_RE", "COMPOSER_RULE", "HOLD_SCREEN_ROWS", "MID_TURN_COMMAND_HOLD_REASON", "TURN_SPINNER_OR_INTERRUPT", "DRAIN_MAX_CYCLES", "TMUX_WINDOW_WIDTH", "TMUX_WINDOW_HEIGHT", "TMUX_SIZE_ARGS", "INJECTABLE_TERMINALS", "DELIVERY_TIMEOUT_MS", "IN_FLIGHT_GRACE_MS", "TRUST_PROMPT_RE",
       "PANE_TITLE_WORKING", "PANE_REBUILD_THRESHOLD", "PANE_REBUILD_WINDOW_MS", "PANE_REBUILD_MIN_GAP_MS", "unresolvablePanes", "PANE_REBUILD_CAP", "paneRebuilds", "UNRESOLVABLE_PANE_ERRORS", "highlightFailures", "highlightPane", "HIGHLIGHT_HOLD_AFTER_FAILURES", "HIGHLIGHT_HOLD_REASON", "SUBMIT_VERDICT_TTL_MS", "submitVerdicts", "INJECTED_MARK_SETTLE_CAP_MS",
       "ANSI_ESCAPE_RE", "MACHINE_WAKE_IDLE_RESUME_CHOICE", "LAUNCH_PROMPT_CARRY_MS", "LAUNCH_PROMPT_SETTLE_MS", "LAUNCH_SCRIPTS_DIRNAME", "STARTED_FATAL_CONFIRM_MS", "fatalPaneSince",
     ].map(name => {

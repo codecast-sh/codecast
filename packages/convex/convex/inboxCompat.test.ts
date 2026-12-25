@@ -124,7 +124,7 @@ describe("un-flagged listInboxSessions payload — golden shape", () => {
       "open_comment_threads", "open_tasks", "open_tasks_at", "org_role_id", "owned_by_me", "owner_device_id",
       "owner_told", "owner_user_id", "parent_conversation_id", "parent_message_uuid", "parent_released_at", "parked_wake_kind", "pending_api_error",
       "pending_api_error_at", "pending_api_error_kind", "pending_since", "permission_mode", "person_waiting_since", "pin_predates_user_message", "pr_status", "priority_id", "priority_step_key", "producing_until",
-      "project_id", "project_path", "project_via_link", "rewind_staged", "role", "runs_in_parent", "session_error", "session_id", "settle_verdict", "spawned_by_conversation_id",
+      "project_id", "project_path", "project_via_link", "rewind_staged", "role", "runs_in_parent", "send_held", "session_error", "session_id", "settle_verdict", "spawned_by_conversation_id",
       "standing_role_id", "start_queue_key", "started_at", "status", "subagent_caps", "subagent_slot", "subagent_slot_at", "subagent_slot_device", "subtitle", "team_answered_at", "team_answered_by", "team_id", "team_session", "team_visibility", "temporary_expired_at", "thread_state", "thread_state_at",
       "thread_state_msg_count", "thread_state_status", "title", "tmux_session", "tool_blocker",
       "transcript_revision", "turn_completed_at", "updated_at", "user_id", "user_rest", "waiting_on", "workflow_run_activity",

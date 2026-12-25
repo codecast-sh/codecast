@@ -177,6 +177,7 @@ import {
   collectInboxOverlayDeps,
   overlaysAffecting,
   answerHeldSince,
+  sendIsHeld,
   convHasPendingSend,
   pendingRowsUnsettled,
   isInterruptControlMessage,
@@ -1008,6 +1009,7 @@ export type InboxSession = ToolBlockerRow & {
   // When the oldest undelivered message was queued, and the oldest a person wrote (contracts/machineWait).
   pending_since?: number | null;
   person_waiting_since?: number | null;
+  send_held?: string | null; // Why its queued message waits on a terminal screen (contracts sendHeldReason).
   // Its current settle reached the session it reports to, answered by the
   // server (shared ownerToldThisEpisode): a worker its lead was told about.
   owner_told?: boolean | null;
@@ -3775,7 +3777,7 @@ export function sessionStructuralSig(s: InboxSession): string {
     rowPinStale(s) ? 1 : 0,
     s.last_turn_at != null && !rowPinStale(s) ? 1 : 0,
     // Who waits on an undelivered message and since when (rowMachineWaitHeld): each moves as a message is delivered.
-    s.pending_since ?? 0, s.person_waiting_since ?? 0,
+    s.pending_since ?? 0, s.person_waiting_since ?? 0, s.send_held ?? "",
     // The PR chip on the card: its state is what the reader acts on, so a
     // change of state must wake the card. The rest of pr_status cannot change
     // without it (a new PR carries a new number and a new state).
@@ -4048,6 +4050,7 @@ function projectableRowOf(s: InboxSession, live: LiveFacts): ProjectableInboxRow
     pin_predates_user_message: s.pin_predates_user_message ?? null,
     pending_since: s.pending_since ?? null,
     person_waiting_since: s.person_waiting_since ?? null,
+    send_held: s.send_held ?? null,
     thread_state_at: s.thread_state_at ?? null,
     loop_state: s.loop_state ?? null,
     settle_verdict: s.settle_verdict ?? null,
@@ -5978,7 +5981,7 @@ export type SubagentLiveState = {
  *  from `state`, the store's own state unless given. */
 export function subagentLiveOf(session: InboxSession, now: number, state: SubagentLiveState = useInboxStore.getState()): StatusLive {
   const id = String(session._id);
-  const pendingSend = convHasPendingSend(state.pendingMessages?.[id] as any);
+  const pendingSend = convHasPendingSend(state.pendingMessages?.[id] as any) && !sendIsHeld(session, now);
   return {
     pendingSend,
     blocked: showsBlockedBadge(session.pending_api_error, pendingSend, reviveStampsOf(state)[id], now),
@@ -12667,6 +12670,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
       if (!row || !((ref.messageId && row.message_id === ref.messageId) || (ref.clientId && row.client_id === ref.clientId))) continue;
       delete row.hold_reason;
       delete row.hold_screen;
+      if (this.sessions[convId]) this.sessions[convId].send_held = null;
     }
   }),
 

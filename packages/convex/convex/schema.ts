@@ -1408,6 +1408,9 @@ export default defineSchema({
     // the fields has neither.
     pending_since: v.optional(v.number()),
     person_waiting_since: v.optional(v.number()),
+    // Why a queued message is held on a terminal screen only a person can clear:
+    // its delivery_disposition_reason (lib/queueWait.ts). Unset while none is.
+    send_held: v.optional(v.string()),
     // When messages already waiting last became this machine's to deliver: the
     // session left the start queue, finished a move, or changed machine. No
     // message counts as waiting on the machine before it (lib/queueWait.ts).

@@ -39,6 +39,8 @@ export type MachineWaitRow = {
   pending_since?: number | null;
   /** The same for the oldest one a person wrote. */
   person_waiting_since?: number | null;
+  /** Why a queued message is held on a screen only a person can clear (convex lib/queueWait.ts). Unset while none is. */
+  send_held?: string | null;
   thread_state_at?: number | null;
   last_turn_at?: number | null;
 };

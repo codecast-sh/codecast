@@ -25,7 +25,13 @@
 //   - a person's message joining the queue stamps person_waiting_since;
 //   - a message leaving the queue while others wait moves both on, so a busy
 //     queue that keeps draining never reads as one long wait.
+//
+// conversations.send_held rides beside them: why the daemon holds a queued
+// message on a screen only a person can clear (an agent's sign-in, a dialog).
+// The reason lives on the pending row, which the inbox does not read, so a
+// first message held at a sign-in read as working for a day (ct-118693).
 import { UNCONFIRMED_DELIVERY_REASON } from "@codecast/shared/contracts";
+import { UNREADABLE_SCREEN_HOLD_REASON } from "@codecast/shared/contracts/deliveryHold";
 import type { Id } from "../_generated/dataModel";
 import { isConversationSafetyBlocked } from "../conversationSafety";
 
@@ -51,13 +57,24 @@ const wasParked = (row: any): boolean =>
 
 const waitingFrom = (row: any, conv: any): number => Math.max(row.deliverable_at ?? row.created_at, conv.queue_opened_at ?? 0);
 
+/** The messages still in flight, oldest rows first in each status. */
+const queueOf = async (db: any, conv: any): Promise<any[]> =>
+  (await Promise.all(WAITING_STATUSES.map((status) =>
+    db.query("pending_messages").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conv._id as Id<"conversations">).eq("status", status)).take(QUEUE_SCAN)))).flat();
+
 /** Both stamps, read from the queue. */
 async function waitsOf(db: any, conv: any): Promise<{ pending_since?: number; person_waiting_since?: number }> {
-  const rows: any[] = (await Promise.all(WAITING_STATUSES.map((status) =>
-    db.query("pending_messages").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conv._id as Id<"conversations">).eq("status", status)).take(QUEUE_SCAN)))).flat();
+  const rows = await queueOf(db, conv);
   const oldest = (of: any[]) => (of.length ? Math.min(...of.map((r) => waitingFrom(r, conv))) : undefined);
   return { pending_since: oldest(rows), person_waiting_since: oldest(rows.filter((r) => r.human === true)) };
 }
+
+/** Why the row waits on a screen the daemon read and will not type into. A hold
+ *  with no screen (a turn's end, a cloud key) is not the terminal's. Every look
+ *  the daemon takes marks the row injected before it pastes, so the hold stands
+ *  until a paste is seen in the pane. */
+const heldOnScreen = (row: any): string | undefined =>
+  row && (WAITING_STATUSES as readonly string[]).includes(row.status) && row.paste_verified_at === undefined && row.delivery_hold_screen ? row.delivery_disposition_reason : undefined;
 
 export function makeQueueWaitDb(db: any, rawDb: any): any {
   if (typeof rawDb?.normalizeId !== "function") return db;
@@ -80,8 +97,20 @@ export function makeQueueWaitDb(db: any, rawDb: any): any {
     if (Object.keys(next).length) await db.patch(conv._id, next);
   };
 
+  // Another row may still be held when this one is let go, so the queue answers.
+  const holdMoved = async (row: any, before?: string) => {
+    const reason = heldOnScreen(row);
+    if (!reason && !before) return;
+    // A screen mid-repaint or mid-boot reads as unreadable once; the second look counts.
+    if (reason === UNREADABLE_SCREEN_HOLD_REASON && (before !== reason || row.status !== "pending")) return;
+    const conv = await rawDb.get(row.conversation_id);
+    if (!conv) return;
+    const send_held = reason ?? (await queueOf(rawDb, conv)).map(heldOnScreen).find(Boolean);
+    if (conv.send_held !== send_held) await db.patch(conv._id, { send_held });
+  };
+
   const patchConversation = async (id: any, fields: any) => {
-    if (fields.has_pending_messages === false) return db.patch(id, { ...fields, pending_since: undefined, person_waiting_since: undefined });
+    if (fields.has_pending_messages === false) return db.patch(id, { ...fields, pending_since: undefined, person_waiting_since: undefined, send_held: undefined });
     const conv = await rawDb.get(id);
     if (!conv || !(fields.has_pending_messages ?? conv.has_pending_messages)) return db.patch(id, fields);
     const opened = opensQueue(conv, { ...conv, ...fields }) ? { queue_opened_at: Date.now() } : {};
@@ -115,6 +144,8 @@ export function makeQueueWaitDb(db: any, rawDb: any): any {
     }
     if (moved) await left(before);
     const row = await rawDb.get(id);
+    if (moved) await holdMoved({ ...before, status: "moved" }, heldOnScreen(before));
+    if (row) await holdMoved(row, heldOnScreen(before));
     if (row?.status === "pending" && (moved || fields.status === "pending")) await personJoined(row);
     // A kill cancels a queue row by row and then clears the flag, so a
     // cancelled machine message moves nothing on its own.
@@ -136,7 +167,7 @@ export function makeQueueWaitDb(db: any, rawDb: any): any {
     async patch(id: any, fields: any) {
       const queueMoves = !!fields && (typeof fields.has_pending_messages === "boolean" || QUEUE_FIELDS.some((f) => f in fields));
       if (queueMoves && is("conversations", id)) return patchConversation(id, fields);
-      const messageMoves = !!fields && (["pending", "delivered", "cancelled"].includes(fields.status) || fields.conversation_id !== undefined);
+      const messageMoves = !!fields && (typeof fields.status === "string" || "delivery_hold_screen" in fields || fields.conversation_id !== undefined);
       if (messageMoves && is("pending_messages", id)) return patchMessage(id, fields);
       return db.patch(id, fields);
     },

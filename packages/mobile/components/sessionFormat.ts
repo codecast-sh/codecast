@@ -3,6 +3,7 @@
 import { Theme } from '@/constants/Theme';
 import { agentStatusAt } from '@codecast/web/lib/liveness';
 import { keepsPinAt, undeliveredLine } from '@codecast/web/lib/machineWait';
+import { sendIsHeld } from '@codecast/web/store/inboxOverlays';
 import { threadStateView } from '@codecast/web/lib/threadState';
 import { agentDisplayName, isHostedAgentType, worktreeOfPath } from '@codecast/shared/contracts';
 import { MOBILE_AGENT_TINT } from '@codecast/shared/render/mobileSessionStyle';
@@ -78,6 +79,7 @@ export const isProducingStatus = (status: string | undefined) => status === "wor
 export function statusColor(session: SessionData, now = Date.now()): string {
   if (session.session_error) return Theme.red;
   if (session.is_unresponsive) return Theme.orange;
+  if (sendIsHeld(session, now)) return Theme.orange;
   if (session.has_pending) return Theme.accent;
   const status = agentStatusAt(session, now);
   if (isProducingStatus(status)) return Theme.greenBright;

@@ -88,6 +88,7 @@ function genMachineAway(tag: string, row: Record<string, unknown>, epoch: number
   row.has_pending_messages = true;
   if (chance(rng, 0.85)) row.pending_since = since;
   if (chance(rng, 0.2)) row.person_waiting_since = since;
+  if (chance(rng, 0.1)) row.send_held = "waiting for a human answer in the terminal";
   row.thread_state_status = pick(rng, ["dormant", "dormant", "done", "blocked", null]);
   row.thread_state_at = since - GEN_HOUR;
   row.last_turn_at = row.thread_state_at as number + (chance(rng, 0.7) ? -GEN_MIN : GEN_MIN);

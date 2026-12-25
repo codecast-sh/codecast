@@ -10,6 +10,7 @@ import { rowPinStale } from "@codecast/shared/contracts/inboxPlacement";
 import { OVERLOADED_HOUR_MS } from "./daemonHealthThresholds";
 import { liveFactsOf } from "./liveness";
 import { compactAge } from "./threadState";
+import { sendIsHeld } from "../store/inboxOverlays";
 
 type LiveRow = Parameters<typeof liveFactsOf>[0];
 export type PinRow = LiveRow & {
@@ -78,8 +79,10 @@ export function undeliveredSince(row: WaitRow, now: number): number | null {
   return live.is_unresponsive || (!!live.agent_status && DEAD_AGENT_STATUSES.has(live.agent_status)) ? since : null;
 }
 
-/** That row's card line: "Message not delivered · 5h". */
+/** That row's card line: "Message not delivered · 5h", or the reason the
+ *  machine gave for holding it on a screen only the person can clear. */
 export function undeliveredLine(row: WaitRow, now: number): string | null {
+  if (sendIsHeld(row, now)) return `Message held: ${row.send_held}`;
   const since = undeliveredSince(row, now);
   return since == null ? null : `Message not delivered · ${compactAge(now - since)}`;
 }

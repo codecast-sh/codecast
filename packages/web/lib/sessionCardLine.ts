@@ -11,6 +11,7 @@ import { isConvexId } from "@codecast/shared/entities";
 import { NOTICE_ROW_WORD } from "./hostedNotice";
 import { sessionStartupState } from "./sessionLifecycle";
 import { undeliveredLine } from "./machineWait";
+import { sendIsHeld } from "../store/inboxOverlays";
 import { statusFailure, type SessionStatus, type StatusLive, type StatusRow } from "./sessionStatus";
 
 export type CardLineRow = StatusRow & {
@@ -84,7 +85,7 @@ type Reason = { reason: string | null; reasonTitle?: string; queuedPlace?: numbe
 
 function reasonOf(input: CardLineInput): Reason {
   const { row, status, now } = input;
-  const live = input.live ?? {};
+  const live = sendIsHeld(row, now) ? { ...input.live, pendingSend: false } : input.live ?? {};
   // The person's own move in flight outranks whatever the row last said: the
   // section re-files it the moment the agent confirms.
   if (status !== "stashed" && status !== "killed") {
@@ -106,7 +107,7 @@ function reasonOf(input: CardLineInput): Reason {
       if (row.awaiting_input) return { reason: "Question" };
       if (live.asking) return { reason: "Decision" };
       const undelivered = undeliveredLine(row, now);
-      if (undelivered) return { reason: undelivered };
+      if (undelivered) return { reason: undelivered, reasonTitle: undelivered };
       if (row.user_rest === "needs_input") return { reason: "Filed by you", reasonTitle: "Filed under Needs You until the next wake" };
       return { reason: null };
     }
