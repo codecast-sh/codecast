@@ -58,7 +58,7 @@ import { UsageDisplay } from "./UsageDisplay";
 import { StableContextCards } from "./StableContextCards";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { cssZoomOf } from "../lib/cssZoom";
-import { RevealAncestryCtx, RevealInBandCtx, useHostsReveal, useOpenReveal, useRevealAncestryWith } from "../lib/revealHost";
+import { RevealAncestryCtx, RevealInBandCtx, useHostsReveal, useRevealAncestryWith } from "../lib/revealHost";
 import { useTranscriptShows } from "../lib/readAloud/useTranscriptShows";
 import { useBandComposer } from "./conversation/useBandComposer";
 import { MenuKeyCaps, ShortcutTooltip } from "./KeyboardShortcutsHelp";
