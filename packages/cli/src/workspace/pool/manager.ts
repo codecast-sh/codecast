@@ -31,6 +31,7 @@ import {
   acquireWorkspace,
 } from "../lifecycle.js";
 import { deleteState, readState, stateToWorkspace, writeState } from "../contract.js";
+import { heldReason } from "../treePolicy.js";
 import {
   POOL_MAX_AGE_MS,
   initPool,
@@ -409,6 +410,7 @@ async function teardownSlotArtifacts(
   // A rename into the trash, then the bytes at background IO priority (trash.ts): `git worktree remove --force` would
   // unlink the slot's node_modules file by file at full priority, inside the daemon that warms the pool.
   if (fs.existsSync(state.path)) {
+    if (heldReason(state.path)) return; // the fallback below deletes in place
     try {
       deleteInBackground(moveToTrash(state.path), repoRoot);
     } catch {

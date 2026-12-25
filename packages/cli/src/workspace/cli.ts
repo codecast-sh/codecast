@@ -29,6 +29,7 @@ import { readVerifyCommand, runVerifyCommand } from "./verify.js";
 import { locateWorkspace, readState, recordWorkspaceSession } from "./contract.js";
 import { DISK_FULL_EXIT, DiskFullError } from "../diskFull.js";
 import { DestroyRefused, takeKeptNotices } from "./destroyGuard.js";
+import { registerArchiveCommands } from "./archiveCli.js";
 import { publishWorktrees } from "../worktreeMirror.js";
 import { sessionIdFromEnv } from "../sessionIdentity.js";
 import { defaultRegistry } from "./backends/registry.js";
@@ -59,6 +60,15 @@ function findRepoRoot(): string {
     }).trim();
   } catch {
     return process.cwd();
+  }
+}
+
+/** The checkout a worktree belongs to: records name it, and it outlives every worktree. */
+function mainCheckoutOf(repoRoot: string): string {
+  try {
+    return execSync("git worktree list --porcelain", { cwd: repoRoot, encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] }).split("\n")[0].replace(/^worktree /, "") || repoRoot;
+  } catch {
+    return repoRoot;
   }
 }
 
@@ -406,6 +416,7 @@ export function registerWorkspaceCommand(program: Command): void {
     });
 
   registerPoolCommands(ws);
+  registerArchiveCommands(ws, () => mainCheckoutOf(findRepoRoot()));
 
   // -----------------------------------------------------------------------
   // cast workspace ls
