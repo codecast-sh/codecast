@@ -197,7 +197,14 @@ export function rowVerifiedWake(
 // (convex/workQueue.ts). Only the wake inputs read it.
 export type QueueRow = { start_queue_key?: number | null };
 
-export type WakeInputs = Pick<WorkStateInput, "verifiedWake" | "parkedWakeLive" | "prioritySleep" | "pinPredatesTurn" | "pinSpeaks" | "dormantClaimExpired" | "startQueued" | "machineWaitHeld">;
+/** Why the row's queued message waits on a screen only the person can clear, or
+ *  null. A running turn outranks it: the screen the hold read has moved on. */
+export function sendHeldReason(row: Pick<MachineWaitRow, "has_pending_messages" | "send_held">, trustedStatus: string | null | undefined): string | null {
+  if (!row.has_pending_messages || !row.send_held) return null;
+  return trustedStatus === "working" || trustedStatus === "thinking" || trustedStatus === "compacting" ? null : row.send_held;
+}
+
+export type WakeInputs = Pick<WorkStateInput, "verifiedWake" | "parkedWakeLive" | "prioritySleep" | "pinPredatesTurn" | "pinSpeaks" | "dormantClaimExpired" | "startQueued" | "machineWaitHeld" | "sendHeld">;
 
 // The wake and pin inputs of classifyWorkState, from the row. Every caller
 // (placeProjectableRow, cast sessions, the needs-input push) takes them from
@@ -234,6 +241,7 @@ export function rowWakeInputs(
     // Waiting in the work queue: no process yet, and the queue's drain starts it.
     startQueued: row.start_queue_key != null,
     machineWaitHeld: rowMachineWaitHeld(row, pinPredatesTurn, epoch),
+    sendHeld: sendHeldReason(row, status.trusted) !== null,
   };
 }
 

@@ -139,6 +139,7 @@ function projectableRow(f: Facts): ProjectableInboxRow {
     // (lib/queueWait.ts): a pin never holds over it.
     pending_since: f.queued ? f.updatedAt : null,
     person_waiting_since: f.queued ? f.updatedAt : null,
+    send_held: null,
     inbox_stashed_at: f.stashedAt,
     inbox_pinned_at: f.pinnedAt,
     inbox_snoozed_until: f.snoozedUntil,
