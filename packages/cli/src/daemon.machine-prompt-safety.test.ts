@@ -17,10 +17,10 @@ afterEach(cleanupFixtures);
 
 // An SDK session whose agent asked the person a question: a machine's message (no `human` on its row) is held, as a terminal dialog holds one. The backend's own decision is tested in claudeSdk/backend.test.ts.
 function sdkSession(questionOpen: boolean) {
-  const delivered: Array<{ id: string; machine?: boolean; forced?: boolean }> = [];
+  const delivered: Array<{ id: string; machine?: boolean; lateResend?: boolean; forced?: boolean }> = [];
   const backend = {
     owns: () => true, specFor: () => ({}), sessionFor: () => undefined, isRunning: () => true,
-    deliver: async (_conv: string, id: string, text: string, _uuid: string, from: { machine?: boolean; forced?: boolean }) => {
+    deliver: async (_conv: string, id: string, text: string, _uuid: string, from: { machine?: boolean; lateResend?: boolean; forced?: boolean }) => {
       if (questionOpen && from.machine && !from.forced && !text.includes("__cc_poll")) throw new SdkQuestionOpenError();
       return delivered.push({ id, ...from }) && "sent";
     },
