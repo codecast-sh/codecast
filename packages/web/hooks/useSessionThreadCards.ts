@@ -8,7 +8,7 @@ import {
   useTrackedStore,
 } from "../store/inboxStore";
 import { sessionCards, type ThreadCardModel } from "../lib/threadCards";
-import { useCoarseNow } from "./useCoarseNow";
+import { INBOX_CLOCK_MS, useCoarseNow } from "./useCoarseNow";
 
 // The Threads page's session cards: the sessions waiting on the viewer, read
 // from the Inbox's own placement (placeInboxRows forced to "mine") with the
@@ -30,10 +30,10 @@ export function useSessionThreadCards(enabled: boolean): ThreadCardModel[] {
   const meId = s.currentUser?._id;
   // The chokepoint's time-driven flips (trust TTL, revive expiry, the epoch)
   // ride its deadline signature; a coarse clock keeps them honest.
-  const coarseNow = useCoarseNow(15_000);
+  const coarseNow = useCoarseNow(INBOX_CLOCK_MS);
   return useMemo(() => {
     if (!enabled) return [];
-    const placed = placeInboxRows(s as any, { scope: "mine", now: coarseNow });
+    const placed = placeInboxRows(s as any, { scope: "mine", now: Math.max(coarseNow, Date.now()) });
     return sessionCards(placed.needsInput);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [enabled, sessionsWakeSig(s.sessions), meId, s.sessionsWithQueuedMessages, reviveStampsOf(s), pendingSendWakeSig(s.pendingMessages), resolveShowOld(s.clientState.ui), coarseNow]);
