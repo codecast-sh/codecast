@@ -384,7 +384,7 @@ import { DEFAULT_SETTINGS_SECTION, type SettingsSectionId } from "../lib/setting
 import { activeWorkspaceKey } from "../lib/workspaceScope";
 import type { AgentChainSpec, AgentDefinitionSpec } from "@codecast/shared/contracts";
 import type { PendingComment } from "../lib/quoteFormat";
-import { isRecordedQuote, mirrorQuoteBatch, type QuoteDraftWire } from "../lib/quoteDraftWire";
+import { isRecordedQuote, mirrorQuoteBatch, refileComments, type QuoteDraftWire } from "../lib/quoteDraftWire";
 import type { Comment as CommentRow } from "../lib/commentThread";
 import { pushInboxViewHistory, sameInboxView, type InboxViewSnapshot } from "../lib/inboxViewHistory";
 import { recordVisitInDraft, type RecentVisit } from "./recentVisitsList";
@@ -10843,11 +10843,8 @@ const inboxStoreConfig = (set: any, get: any) => ({
     }
   }),
   moveReviewComments: sync(function (this: Draft, conversationId: string, from: string, to: string) {
-    const moved = (this.reviewComments[conversationId] ?? []).filter((c) => c.messageId === from);
-    if (!moved.length || from === to) return;
-    const ids = moved.map((c) => c.id);
-    moved.forEach((c) => { c.messageId = to; });
-    afterCommit(() => mirrorQuoteBatch(get(), conversationId, ids));
+    const ids = refileComments(this.reviewComments[conversationId], from, to);
+    if (ids.length) afterCommit(() => mirrorQuoteBatch(get(), conversationId, ids));
   }),
   clearReviewComments: sync(function (this: Draft, conversationId: string, sent?: string[]) {
     const list = this.reviewComments[conversationId];
