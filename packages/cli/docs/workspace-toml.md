@@ -49,9 +49,9 @@ qualify and no `install`, `generate` or `migrate` command may fill them.
 
 A setup command that installs into a shared directory writes through the link,
 into the main checkout's packages. So detection offers a directory only beside
-commands known to leave it alone: `true`, `pip install`, `cargo fetch` and
-`go mod download`. Any other command withholds them all, `bun install` and
-`uv sync` included, since those also run the project's own scripts. Listing a directory in `share` links
+commands known to leave it alone: `true`, `cargo fetch` and `go mod download`.
+Any other command withholds them all, `bun install`, `uv sync` and `pip install`
+included, since an install also runs the project's own scripts. Listing a directory in `share` links
 it regardless: do that only when setup leaves it alone, or when you want setup
 to write into the main checkout.
 

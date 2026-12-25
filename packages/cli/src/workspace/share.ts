@@ -44,11 +44,11 @@ export const SHARE_CANDIDATES: readonly string[] = [
 ];
 
 /**
- * The setup commands known to leave every shareable directory alone, each matched whole: a no-op, a download into the
- * user's own cache, and pip, which installs into whichever Python runs it, never the repo's .venv. The installs that
- * fill one (npm, uv, bundle) are not here for the others either: they also run the project's own scripts and builds.
+ * The setup commands known to leave every shareable directory alone, each matched whole: a no-op, or a download into
+ * the user's own cache. No package install is here, whichever directory it fills: it also runs the project's own
+ * scripts and builds, which can write into any of them.
  */
-const SPARES_SHARED = /^(true|:|(pip install|cargo fetch|go mod download)( [\w@./:=-]+)*)$/;
+const SPARES_SHARED = /^(true|:|(cargo fetch|go mod download)( [\w@./:=-]+)*)$/;
 
 /**
  * Whether these setup commands may write into `rel`: true unless every one is known not to, and none names it.
