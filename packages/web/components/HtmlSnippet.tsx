@@ -84,8 +84,8 @@ function useDebounced(value: string, ms: number): string {
 /** What a canvas element marked `data-press` or `data-change` hands its owner: the name, the element's other data-* values, and an input's value. */
 export type CanvasEvent = { kind: "press" | "change"; name: string; data: Record<string, string>; value?: string };
 
-/** Renders sanitized HTML into a Shadow DOM so its styles are encapsulated. `onEvent` makes it interactive: the markup carries no handlers, only names. */
-export function ShadowCanvas({ html, className = "", onEvent, children }: { html: string; className?: string; onEvent?: (e: CanvasEvent) => void; children?: ReactNode }) {
+/** Renders sanitized HTML into a Shadow DOM so its styles are encapsulated. `onEvent` makes it interactive: the markup carries no handlers, only names. `onDraw` runs our own code over the tree each time it is filled; `children` are the light elements its slots take. */
+export function ShadowCanvas({ html, className = "", onEvent, onDraw, children }: { html: string; className?: string; onEvent?: (e: CanvasEvent) => void; onDraw?: (root: ShadowRoot) => void; children?: ReactNode }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const rootRef = useRef<ShadowRoot | null>(null);
   const router = useRouter();
@@ -93,6 +93,8 @@ export function ShadowCanvas({ html, className = "", onEvent, children }: { html
   routerRef.current = router;
   const onEventRef = useRef(onEvent);
   onEventRef.current = onEvent;
+  const onDrawRef = useRef(onDraw);
+  onDrawRef.current = onDraw;
 
   useWatchEffect(() => {
     const host = hostRef.current;
@@ -108,7 +110,14 @@ export function ShadowCanvas({ html, className = "", onEvent, children }: { html
         const me = e as MouseEvent;
         if (me.defaultPrevented || me.button !== 0 || me.metaKey || me.ctrlKey || me.shiftKey || me.altKey) return;
         const anchor = (me.target as Element | null)?.closest?.("a[href]");
-        const route = canvasHrefToRoute(anchor?.getAttribute("href"));
+        const href = anchor?.getAttribute("href");
+        // A link to a part of this same content: the address bar's fragment never reaches into a shadow tree.
+        if (href?.startsWith("#")) {
+          me.preventDefault();
+          rootRef.current?.getElementById(href.slice(1))?.scrollIntoView({ behavior: "smooth", block: "start" });
+          return;
+        }
+        const route = canvasHrefToRoute(href);
         if (route) {
           me.preventDefault();
           routerRef.current.push(route);
@@ -131,6 +140,7 @@ export function ShadowCanvas({ html, className = "", onEvent, children }: { html
     }
     const root = rootRef.current;
     root.innerHTML = `<style>${SHADOW_BASE}</style>${html}`;
+    onDrawRef.current?.(root);
     // Widgets (tabs, sortable tables) get their behavior from OUR code — the
     // sanitized markup carries no handlers. Synchronous and cheap (querySelector
     // misses when the canvas has none).

@@ -25,7 +25,7 @@ import { serverWebNavigationAllowed, serverWebSource } from '@/lib/serverSources
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const WebViewComp: any = optionalNative('RNCWebViewModule', () => require('react-native-webview').WebView);
 
-export function PageEmbed({ slug, decision, caption, kicker = 'Page', height = 280, whole = false, fallback }: {
+export function PageEmbed({ slug, decision, caption, kicker = 'Page', height = 280, whole = false, words }: {
   slug: string;
   /** The decision the page is attached to: a report gated to the decision's readers opens for them through it. */
   decision?: string;
@@ -33,8 +33,11 @@ export function PageEmbed({ slug, decision, caption, kicker = 'Page', height = 2
   caption?: string;
   kicker?: string;
   height?: number;
+  /** The page is the decision's own content: drawn at its full height in the reader's scroll, with no card around it. */
   whole?: boolean;
-  fallback?: ReactNode;
+  /** With `whole`, what the asker wrote on the decision itself: one tap away beside the page, read whole when the page
+   *  cannot be shown (the page's card then says why and opens it). */
+  words?: ReactNode;
 }) {
   const [measured, setMeasured] = useState<{ src: string; height: number }>();
   const [failed, setFailed] = useState<string>();
@@ -49,9 +52,9 @@ export function PageEmbed({ slug, decision, caption, kicker = 'Page', height = 2
   const framed = !!WebViewComp && !!info && !info.missing && !info.locked;
   const src = framed ? pageEmbedUrl(CONVEX_ORIGIN, slug, getActiveScheme(), pageGateKeys(info), info!.version, true) : null;
 
-  if (whole) {
-    if (!src || failed === src) return <View>{fallback}</View>;
-    return <View testID="decision-html" style={{ height: measured?.src === src ? measured.height : height }}>
+  if (whole && src && failed !== src) return (
+    <View>
+      <View testID="decision-html" style={{ height: measured?.src === src ? measured.height : height }}>
       <WebViewComp
         key={src}
         source={serverWebSource(src)}
@@ -60,6 +63,7 @@ export function PageEmbed({ slug, decision, caption, kicker = 'Page', height = 2
         javaScriptEnabled
         injectedJavaScript={`(function(){
           document.querySelectorAll('dk-answers,[data-decision-answers]').forEach(function(node){node.remove();});
+          if(window.__decisionKit)document.querySelectorAll('main > h1, main > header > h1').forEach(function(node){node.style.display='none';});
           var previous=0;
           function measure(){var height=Math.ceil(document.body.getBoundingClientRect().height);if(height>0&&height!==previous){previous=height;window.ReactNativeWebView.postMessage(JSON.stringify({type:'decision-height',height:height}));}}
           new ResizeObserver(measure).observe(document.body);measure();
@@ -75,10 +79,12 @@ export function PageEmbed({ slug, decision, caption, kicker = 'Page', height = 2
         setSupportMultipleWindows={false}
         style={{ backgroundColor: Theme.bg }}
       />
-    </View>;
-  }
+      </View>
+      {words ? <AskersWords>{words}</AskersWords> : null}
+    </View>
+  );
 
-  return (
+  const card = (
     <Pressable onPress={open} accessibilityRole="button" accessibilityLabel={`${kicker}: ${title}`} accessibilityHint="Opens the page" style={({ pressed }) => [styles.card, pressed && { opacity: 0.85 }]} testID="page-embed">
       <View style={styles.head}>
         <Feather name="layout" size={13} color={Theme.cyan} />
@@ -91,7 +97,7 @@ export function PageEmbed({ slug, decision, caption, kicker = 'Page', height = 2
           <Feather name="maximize-2" size={11} color={Theme.text} />
         </View>
       </View>
-      {src ? (
+      {src && !whole ? (
         <View style={[styles.frame, { height }]} pointerEvents="none">
           <WebViewComp
             key={src}
@@ -108,12 +114,29 @@ export function PageEmbed({ slug, decision, caption, kicker = 'Page', height = 2
         </View>
       ) : info?.locked ? (
         <View style={styles.note}><Feather name="lock" size={12} color={Theme.textMuted0} /><Text style={styles.noteText}>Locked for this account</Text></View>
+      ) : whole && src ? (
+        <View style={styles.note}><Text style={styles.noteText}>The page did not load here</Text></View>
       ) : info?.missing ? (
         <View style={styles.note}><Text style={styles.noteText}>This page is gone</Text></View>
       ) : !info && isAuthenticated ? (
         <View style={[styles.frame, styles.loading, { height: 72 }]}><ActivityIndicator color={Theme.textMuted} /></View>
       ) : null}
     </Pressable>
+  );
+  return whole ? <View style={{ gap: 12 }}>{words}{card}</View> : card;
+}
+
+function AskersWords({ children }: { children: ReactNode }) {
+  const Theme = useTheme();
+  const [open, setOpen] = useState(false);
+  return (
+    <View style={{ gap: 8 }}>
+      <Pressable onPress={() => setOpen((o) => !o)} hitSlop={10} accessibilityRole="button" accessibilityState={{ expanded: open }} style={styles.words} testID="decision-words">
+        <Feather name={open ? 'chevron-up' : 'chevron-down'} size={12} color={Theme.textMuted0} />
+        <Text style={styles.noteText}>{"The asker's summary"}</Text>
+      </Pressable>
+      {open ? children : null}
+    </View>
   );
 }
 
@@ -130,6 +153,7 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   title: { fontSize: 13.5, fontWeight: '600', color: Theme.text, marginTop: 1 },
   openPill: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 9, paddingVertical: 5, borderRadius: 7, backgroundColor: Theme.bgAlt },
   openText: { fontSize: 12, fontWeight: '500', color: Theme.text },
+  words: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingVertical: 6 },
   frame: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: Theme.borderLight, backgroundColor: Theme.bg },
   fade: { position: 'absolute', left: 0, right: 0, bottom: 0, height: 40 },
   loading: { alignItems: 'center', justifyContent: 'center' },

@@ -114,7 +114,7 @@ import { ChatPrefetchFeeder } from "../hooks/useChatPrefetch";
 import { AddressedPrefetchFeeder } from "../hooks/useAddressedPrefetch";
 import { useSyncLineDecisionsEverywhere } from "../hooks/useSyncSessionDecisions";
 import { useSyncOpenDecisionDetails } from "../hooks/useSyncDecisionDetail";
-import { DecisionPagesFeeder, DecisionFramesPreload } from "./decisions/DecisionPagePrefetch";
+import { DecisionPagesFeeder, DecisionPagesPreload } from "./decisions/DecisionPagePrefetch";
 import { useSyncCallsAhead } from "../hooks/useSyncCalls";
 import { useSyncPlanDetailsAhead } from "../hooks/useSyncPlans";
 import { useSyncDocs } from "../hooks/useSyncDocs";
@@ -537,7 +537,7 @@ const PlanDetailsAheadFeeder = memo(function PlanDetailsAheadFeeder() {
  *  do not replicate): open pull requests' diffs, the leading decisions' reports. */
 const WindowPrefetch = memo(function WindowPrefetch() {
   usePrefetchOpenPullRequestDetails();
-  return <DecisionFramesPreload />;
+  return <DecisionPagesPreload />;
 });
 
 /** The store's feeders and write wiring for one window. An embedded pane

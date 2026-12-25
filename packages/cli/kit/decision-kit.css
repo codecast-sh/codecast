@@ -23,7 +23,7 @@
   --dk-yellow: var(--sol-yellow, #b58900);
 
   --dk-display: "Fraunces", "Iowan Old Style", "Palatino Linotype", Georgia, serif;
-  --dk-text: "Instrument Sans", "Avenir Next", "Segoe UI", system-ui, sans-serif;
+  --dk-text: "Instrument Sans", "Instrument Sans Variable", "Avenir Next", "Segoe UI", system-ui, sans-serif;
   --dk-mono: "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace;
 
   --dk-measure: 41rem;
@@ -233,10 +233,11 @@ dk-event[long] { display: block; text-align: left; font-size: 0.97rem; line-heig
 dk-event[long]::before, dk-event[long]::after { content: none; }
 dk-event[long] time, dk-event[long] .dk-time { margin-left: 0; }
 
-/* Framed in a decision, the card above already asks the question the page's
-   headline carries, so the page opens on the thing itself. */
-html.dk-framed main > :is(h1, header) { display: none; }
-html.dk-framed main > :is(h1, header) + * { margin-top: 0; }
+/* Inside a decision, the card already asks the question the page's headline
+   carries, so the page opens on its bottom line. */
+html.dk-framed main > h1, html.dk-framed main > header > h1 { display: none; }
+html.dk-framed main > h1 + *, html.dk-framed main > header > h1 + p { margin-top: 0; }
+html.dk-framed main > header:not(:has(> :not(h1))) + * { margin-top: 0; }
 /* A page read on its own opens on its header: the question and the bottom line. */
 main > header { max-width: var(--dk-measure); }
 header > h1 + p { margin-top: 1.1rem; }

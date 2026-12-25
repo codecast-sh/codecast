@@ -625,7 +625,9 @@
 
   // ── The product's own view of the thing ──────────────────────────────────
   // Where codecast runs: the app framing this page, or the public one.
+  var host = null;
   function appOrigin() {
+    if (host) return host;
     var meta = document.querySelector('meta[name="codecast-app"]');
     if (meta && /^https?:\/\//i.test(meta.content)) return meta.content.replace(/\/+$/, "");
     try {
@@ -954,24 +956,28 @@
     g.setAttribute("data-dk", "");
   }
 
-  function draw() {
-    try { if (window.self !== window.top) document.documentElement.classList.add("dk-framed"); } catch (e) { document.documentElement.classList.add("dk-framed"); }
-    [].forEach.call(document.querySelectorAll("mark[note]"), drawMarkNote);
-    [].forEach.call(document.querySelectorAll("dk-event"), drawEvent);
-    [].forEach.call(document.querySelectorAll("dk-msg"), drawMessage);
-    [].forEach.call(document.querySelectorAll("dk-thread"), drawThread);
-    [].forEach.call(document.querySelectorAll("dk-shot"), drawShot);
-    [].forEach.call(document.querySelectorAll("dk-shots"), drawShots);
-    [].forEach.call(document.querySelectorAll("dk-examples"), drawExamples);
-    [].forEach.call(document.querySelectorAll("dk-fact"), drawFact);
-    [].forEach.call(document.querySelectorAll("dk-board"), drawBoard);
-    [].forEach.call(document.querySelectorAll("dk-timeline"), drawTimeline);
-    [].forEach.call(document.querySelectorAll("dk-measures"), drawMeasures);
-    [].forEach.call(document.querySelectorAll("dk-diff"), drawDiff);
-    [].forEach.call(document.querySelectorAll("dk-view"), drawView);
-    [].forEach.call(document.querySelectorAll("dk-tally"), drawTally);
-    [].forEach.call(document.querySelectorAll("dk-cells"), drawCells);
-    [].forEach.call(document.querySelectorAll("table"), drawTable);
+  // Draws the page, or, when codecast draws the page itself (its decision card,
+  // packages/web/lib/decisionKit.ts), the root it put the page's content in.
+  function draw(root, app) {
+    host = app || null;
+    if (!root) try { if (window.self !== window.top) document.documentElement.classList.add("dk-framed"); } catch (e) { document.documentElement.classList.add("dk-framed"); }
+    root = root || document;
+    [].forEach.call(root.querySelectorAll("mark[note]"), drawMarkNote);
+    [].forEach.call(root.querySelectorAll("dk-event"), drawEvent);
+    [].forEach.call(root.querySelectorAll("dk-msg"), drawMessage);
+    [].forEach.call(root.querySelectorAll("dk-thread"), drawThread);
+    [].forEach.call(root.querySelectorAll("dk-shot"), drawShot);
+    [].forEach.call(root.querySelectorAll("dk-shots"), drawShots);
+    [].forEach.call(root.querySelectorAll("dk-examples"), drawExamples);
+    [].forEach.call(root.querySelectorAll("dk-fact"), drawFact);
+    [].forEach.call(root.querySelectorAll("dk-board"), drawBoard);
+    [].forEach.call(root.querySelectorAll("dk-timeline"), drawTimeline);
+    [].forEach.call(root.querySelectorAll("dk-measures"), drawMeasures);
+    [].forEach.call(root.querySelectorAll("dk-diff"), drawDiff);
+    [].forEach.call(root.querySelectorAll("dk-view"), drawView);
+    [].forEach.call(root.querySelectorAll("dk-tally"), drawTally);
+    [].forEach.call(root.querySelectorAll("dk-cells"), drawCells);
+    [].forEach.call(root.querySelectorAll("table"), drawTable);
   }
 
   // A grid of results as a screen draws it: each row's letters become cells
@@ -1040,6 +1046,9 @@
     if (heads.length > 2) t.setAttribute("data-stack", "");
     t.setAttribute("data-dk", "");
   }
-  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", draw); else draw();
+  // A page's own script draws the page. Imported as a module there is no page to draw until draw(root) names it.
+  if (document.currentScript) {
+    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", function () { draw(); }); else draw();
+  }
   window.decisionKit = { draw: draw, parseUnified: parseUnified, wordDiff: wordDiff, segments: segments, outOf: outOf, timelineScale: timelineScale };
 })();

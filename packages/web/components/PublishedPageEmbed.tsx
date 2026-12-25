@@ -625,17 +625,7 @@ function PublishedPageFrame({ slug, caption, height, decision, whole = false, fi
   if (info?.missing || locked) {
     return (
       <ReadyNow onReady={onReady}>
-      <span className="not-prose my-3 flex max-w-md flex-col gap-1 rounded-md border border-dashed border-sol-border bg-sol-bg-alt px-3 py-2 text-xs" data-page-embed-note={locked ? "locked" : "missing"}>
-        <span className="text-sol-text-dim">{locked ? "Protected page: open it to enter its password" : "Published page unavailable"}</span>
-        <a
-          href={pageOpenUrl(slug)}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="break-all modern:font-mono text-sol-text-dim hover:text-sol-blue"
-        >
-          {pageShareUrl(slug)}
-        </a>
-      </span>
+        <PageNote slug={slug} state={locked ? "locked" : "missing"} />
       </ReadyNow>
     );
   }
@@ -669,6 +659,29 @@ function PublishedPageFrame({ slug, caption, height, decision, whole = false, fi
     >
       <PooledFrame key={src} src={src} poolKey={confirmed ? frameKey(src, meta?.version) : null} title={title} frameRef={frameRef} onLoad={onLoad} onHeight={replayHeight} />
     </FramelessPage>
+  );
+}
+
+const PAGE_NOTE = {
+  locked: "Protected page: open it to enter its password",
+  missing: "Published page unavailable",
+  failed: "The page did not load here",
+};
+
+/** Where a page that cannot be shown would be: what is wrong with it, and its link. */
+export function PageNote({ slug, state }: { slug: string; state: keyof typeof PAGE_NOTE }) {
+  return (
+    <span className="not-prose my-3 flex max-w-md flex-col gap-1 rounded-md border border-dashed border-sol-border bg-sol-bg-alt px-3 py-2 text-xs" data-page-embed-note={state}>
+      <span className="text-sol-text-dim">{PAGE_NOTE[state]}</span>
+      <a
+        href={pageOpenUrl(slug)}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="break-all modern:font-mono text-sol-text-dim hover:text-sol-blue"
+      >
+        {pageShareUrl(slug)}
+      </a>
+    </span>
   );
 }
 

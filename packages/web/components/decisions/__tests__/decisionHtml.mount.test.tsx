@@ -1,76 +1,170 @@
-import { afterAll, expect, mock, test } from "bun:test";
+import { afterAll, beforeEach, expect, mock, test } from "bun:test";
 import { act } from "react";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { JSDOM } from "jsdom";
 import { replaceGlobals } from "../../../test-helpers/globals";
 import { closeDomWindow } from "../../../test-helpers/domGlobals";
+import { previewDecisionPage } from "../../../../cli/src/decisionKit";
+import { pageServingOrigin } from "@codecast/shared/contracts";
+import { getConvexUrl } from "../../../lib/convexUrl";
 
-mock.module("../../../hooks/usePageInfo", () => ({ usePageInfo: () => ({ info: { version: 2 }, keys: "" }) }));
-mock.module("../../../lib/publishedPageUrls", () => ({ pageMetaUrl: (slug: string) => `https://pages.test/cli/a/${slug}?meta=1` }));
+let info: Record<string, unknown> | undefined;
+let error: Error | undefined;
+mock.module("../../../hooks/usePageInfo", () => ({ usePageInfo: () => ({ info, keys: "", error }) }));
+mock.module("../../PublishedPageEmbed", () => ({
+  PublishedPageEmbed: ({ slug }: { slug: string }) => <iframe title={slug} />,
+  PreloadPublishedPage: () => null,
+  PageNote: ({ slug, state }: { slug: string; state: string }) => <a data-page-embed-note={state} href={`/a/${slug}`}>open</a>,
+}));
 const navigation = await import("next/navigation");
 mock.module("next/navigation", () => ({ ...navigation, useRouter: () => ({ push() {} }) }));
+
 const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "https://codecast.sh" });
+let source = "";
 let fail = false;
 let fetched = "";
+const w = dom.window;
 const restore = replaceGlobals({
-  window: dom.window, document: dom.window.document, DOMParser: dom.window.DOMParser,
-  Element: dom.window.Element, navigator: dom.window.navigator, HTMLElement: dom.window.HTMLElement, Node: dom.window.Node, IS_REACT_ACT_ENVIRONMENT: true,
+  window: w, document: w.document, DOMParser: w.DOMParser, NodeFilter: w.NodeFilter, getComputedStyle: w.getComputedStyle.bind(w),
+  Element: w.Element, navigator: w.navigator, HTMLElement: w.HTMLElement, Node: w.Node, IS_REACT_ACT_ENVIRONMENT: true,
   fetch: async (url: string) => {
     fetched = url;
-    return new Response('<html><head><style>body{padding:12px}:root{--accent:red} .x{font-family:body}</style></head><body><h2>One explanation</h2><button data-press="answer">Choose</button></body></html>', { status: fail ? 503 : 200, headers: { "X-Cast-Version": "2" } });
+    return new Response(source, { status: fail ? 503 : 200, headers: { "X-Cast-Version": "2" } });
   },
 });
 const { createRoot } = await import("react-dom/client");
-const { DecisionHtml, DecisionHtmlLayout, DecisionHtmlAnswers, decisionHtmlFragment } = await import("../DecisionHtml");
+const { DecisionHtml, DecisionHtmlLayout, DecisionHtmlAnswers } = await import("../DecisionHtml");
+const { loadDecisionKit } = await import("../../../lib/decisionKit");
+await loadDecisionKit();
 afterAll(() => { restore(); closeDomWindow(dom); });
+beforeEach(() => { info = { version: 2 }; error = undefined; fail = false; });
 
-test("full documents retain content and scoped styles", () => {
-  const html = decisionHtmlFragment('<html><head><style>body{padding:12px}.x{font-family:body}</style></head><body><h1>Decision</h1></body></html>');
-  expect(html).toContain('.decision-html-body{padding:12px}');
-  expect(html).toContain('font-family:body');
-  expect(html).toContain('<h1>Decision</h1>');
-});
+const KIT_PAGE = readFileSync(join(import.meta.dir, "../../../../../docs/line/decision-kit/example.html"), "utf8");
+let pages = 0;
 
-test("report renders in native DOM and replaces the context", async () => {
-  const pane = document.createElement("div"); document.body.append(pane);
+async function show(html: string, ui: (slug: string) => React.ReactNode = (slug) => <DecisionHtml slug={slug} decision="d1" words={<p>The asker's words</p>} />) {
+  source = html;
+  const pane = document.createElement("div");
+  document.body.append(pane);
   const root = createRoot(pane);
-  await act(async () => { root.render(<DecisionHtml slug="report" decision="d1" fallback={<p>Duplicate context</p>} />); });
+  await act(async () => { root.render(ui(`page-${++pages}`)); });
+  await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+  const page = Array.from(pane.querySelectorAll("div")).map((el) => el.shadowRoot).find(Boolean) as ShadowRoot;
+  return { pane, page, async close() { await act(() => root.unmount()); pane.remove(); } };
+}
+const plain = (body: string, head = "") => `<html><head>${head}</head><body>${body}</body></html>`;
+
+test("the kit's example page keeps every sender, side, time, fault, diff and count", async () => {
+  const { pane, page, close } = await show(previewDecisionPage(KIT_PAGE));
   expect(fetched).toContain("?preview=1&r=v2");
-  expect(pane.textContent).not.toContain("Duplicate context");
   expect(pane.querySelector("iframe")).toBeNull();
-  const shadows = Array.from(pane.querySelectorAll("div")).map(el => el.shadowRoot).filter(Boolean);
-  expect(shadows[0]?.textContent).toContain("One explanation");
-  await act(() => root.unmount()); pane.remove();
+
+  const source = new w.DOMParser().parseFromString(KIT_PAGE, "text/html");
+  const messages = Array.from(source.querySelectorAll("dk-msg"));
+  expect(messages.length).toBeGreaterThan(8);
+  expect(Array.from(page.querySelectorAll("dk-msg"), (m) => ["from", "channel", "time"].map((a) => m.getAttribute(a)).join("|")))
+    .toEqual(messages.map((m) => ["from", "channel", "time"].map((a) => m.getAttribute(a)).join("|")));
+  expect(page.querySelectorAll("dk-msg .dk-meta b").length).toBe(messages.length);
+  expect(page.querySelectorAll("dk-msg[us]").length).toBe(source.querySelectorAll("dk-msg[us]").length);
+  expect(page.querySelector("dk-msg[miss] .dk-note")?.textContent).toContain("Sent 58 minutes after the reading began");
+  expect(page.querySelector(".dk-who")?.textContent).toContain("Ines Okafor");
+  expect(page.querySelector(".dk-subject")?.textContent).toContain("You're booked");
+
+  const [code, prose] = Array.from(page.querySelectorAll("dk-diff"));
+  expect(code.querySelector(".dk-minus")?.textContent).toContain("doorsClose");
+  expect(code.querySelector(".dk-plus")?.textContent).toContain("doorsOpen");
+  expect(prose.querySelector("ins")?.textContent).toContain("{{ author }}");
+  expect(page.querySelector("dk-view a")?.getAttribute("href")).toStartWith("https://codecast.sh/view?ref=shop");
+  await close();
 });
 
-test("failed report keeps the decision readable", async () => {
-  fail = true;
-  const pane = document.createElement("div"); document.body.append(pane);
-  const root = createRoot(pane);
-  await act(async () => { root.render(<DecisionHtml slug="unavailable" fallback={<p>Original context</p>} />); });
-  expect(pane.textContent).toContain("Original context");
-  expect(pane.querySelector('[aria-busy="false"]')).not.toBeNull();
-  await act(() => root.unmount()); pane.remove();
+test("the page's headline gives way to the card's question; its bottom line stays", async () => {
+  const { page, close } = await show(previewDecisionPage(KIT_PAGE));
+  const css = Array.from(page.querySelectorAll("style"), (s) => s.textContent).join("");
+  expect(css).toContain("page-html.dk-framed main>header>h1{display:none}");
+  expect(page.querySelector("page-html.dk-framed main > header > p")?.textContent).toContain("I would ship the timing now");
+  // The kit's stylesheet is the app's own, so its labels drawn from attributes survive.
+  expect(css).toContain("content:attr(label)");
+  await close();
 });
 
+// The flip between shots, and the tally, select with `:scope >`, which jsdom matches nothing for inside a shadow tree.
+test("a screenshot from our own storage is drawn", async () => {
+  // Where `cast publish` serves a page's own pictures from.
+  const shot = `${pageServingOrigin(new URL(getConvexUrl()).origin)}/cli/a/report/_v/1/_pic/abc`;
+  const { page, close } = await show(previewDecisionPage(`<html><head><link rel="stylesheet" href="cast:decision-kit"></head><body><main><dk-shots><dk-shot label="Today" src="${shot}" alt="Before"></dk-shot><dk-shot label="With the change" src="${shot}2" alt="After"></dk-shot></dk-shots></main></body></html>`));
+  expect(Array.from(page.querySelectorAll("dk-shot img"), (i) => i.getAttribute("src"))).toEqual([shot, `${shot}2`]);
+  await close();
+});
 
-test("answer controls move into the native card once and keep their click handler", async () => {
-  fail = false;
+test("kit elements carry no script: a handler or a script address never reaches the page", async () => {
+  const { page, close } = await show(previewDecisionPage(`<html><head><link rel="stylesheet" href="cast:decision-kit"></head><body><main><dk-board><dk-finding href="javascript:alert(1)" count="1 of 2">Late</dk-finding></dk-board><dk-view href="javascript:alert(1)">Open</dk-view></main></body></html>`));
+  expect(page.innerHTML).not.toContain("javascript:");
+  expect(page.textContent).toContain("Late");
+  await close();
+});
+
+test("a page with something of its own to run or load is shown whole in its frame", async () => {
+  for (const html of [
+    plain("<div id=x></div><script>x.textContent='Built here'</script>"),
+    plain('<button onclick="go()">Go</button>'),
+    plain('<img src="https://elsewhere.example/a.png">'),
+    plain("<p>Styled</p>", '<link rel="stylesheet" href="https://elsewhere.example/a.css">'),
+    previewDecisionPage(KIT_PAGE).replace("</main>", "</main><script>own()</script>"),
+  ]) {
+    const { pane, page, close } = await show(html);
+    expect(pane.querySelector("iframe")).not.toBeNull();
+    expect(page).toBeUndefined();
+    expect(pane.querySelector("[data-decision-words]")).not.toBeNull();
+    await close();
+  }
+});
+
+test("a plain page keeps its styles, and the app's colours stand in for the publish route's", async () => {
+  const { page, close } = await show(previewDecisionPage(plain("<h1>Decision</h1><p class=card-body>One</p>", "<style>body{padding:12px}.card-body{color:red}</style>")));
+  const css = Array.from(page.querySelectorAll("style"), (s) => s.textContent).join("");
+  expect(css).toContain("page-body{padding:12px}");
+  expect(css).toContain(".card-body{color:red}");
+  expect(css).not.toContain("--sol-bg:");
+  expect(page.querySelector("page-body h1")?.textContent).toBe("Decision");
+  await close();
+});
+
+test("what the asker wrote waits behind one press beside the page", async () => {
+  const { pane, close } = await show(plain("<h2>One explanation</h2>"));
+  expect(pane.textContent).not.toContain("The asker's words");
+  const fold = pane.querySelector<HTMLDetailsElement>("[data-decision-words]")!;
+  await act(async () => { fold.open = true; fold.dispatchEvent(new w.Event("toggle")); });
+  expect(pane.textContent).toContain("The asker's words");
+  await close();
+});
+
+test("a page that failed, is locked or is gone says so with its link, over the asker's words", async () => {
+  for (const [state, unread] of [["failed", false], ["failed", true], ["locked", false], ["missing", false]] as const) {
+    fail = state === "failed" && !unread;
+    info = { version: 2, ...(state !== "failed" ? { [state]: true } : {}) };
+    if (unread) { info = undefined; error = new Error("no answer"); }
+    const { pane, close } = await show(plain("<p>Hidden</p>"));
+    expect(pane.textContent).toContain("The asker's words");
+    expect(pane.querySelector(`[data-page-embed-note=${state}]`)?.getAttribute("href")).toContain("/a/page-");
+    expect(pane.querySelector('[aria-busy="false"]')).not.toBeNull();
+    await close();
+  }
+});
+
+test("answer controls move into the page once, where it asks for them, and keep their click handler", async () => {
   let answers = 0;
-  const pane = document.createElement("div"); document.body.append(pane);
-  const root = createRoot(pane);
-  await act(async () => root.render(<DecisionHtmlLayout><DecisionHtml slug="interactive" /><DecisionHtmlAnswers><button data-answer onClick={() => answers++}>Answer</button></DecisionHtmlAnswers></DecisionHtmlLayout>));
+  const { pane, page, close } = await show(plain("<div data-decision-answers><p>Static choices</p></div><footer>End</footer>"), (slug) => (
+    <DecisionHtmlLayout><DecisionHtml slug={slug} /><DecisionHtmlAnswers><button data-answer onClick={() => answers++}>Answer</button></DecisionHtmlAnswers></DecisionHtmlLayout>
+  ));
+  expect(page.querySelectorAll("slot").length).toBe(1);
+  expect(page.querySelector("[data-decision-answers] > slot")).not.toBeNull();
+  expect(page.textContent).not.toContain("Static choices");
   expect(pane.querySelectorAll("[data-answer]").length).toBe(1);
   const button = pane.querySelector<HTMLButtonElement>("[data-answer]")!;
   expect(button.closest('[slot="decision-answers"]')).not.toBeNull();
   await act(() => button.click());
   expect(answers).toBe(1);
-  await act(() => root.unmount()); pane.remove();
-});
-
-
-test("decision kit layout and app theme survive native rendering", () => {
-  const html = decisionHtmlFragment('<style>:root{--sol-text:red}</style><dk-pair><dk-before>Before</dk-before><dk-after>After</dk-after></dk-pair><div data-decision-answers></div>');
-  expect(html).toContain("<dk-pair>");
-  expect(html).toContain("--sol-text:inherit");
-  expect(html.match(/<slot/g)?.length).toBe(1);
+  await close();
 });

@@ -145,7 +145,7 @@ test("a settled row renders its record: the server's outcome wins over the picke
 test("the decision page draws the card in place of its question, options and answer footer", () => {
   const doc = readFileSync(join(import.meta.dir, "..", "DecisionDocument.tsx"), "utf8");
   expect(doc).toContain("<PriorityCardDecision decision={decision} card={priorityCard} onAnswer={onAnswer} />");
-  expect(doc).toContain("!verdictBar && !outcome && !priorityCard && <section");
+  expect(doc).toContain("!verdictBar && !outcome && !priorityCard && <DecisionHtmlAnswers><section");
   expect(doc).toContain("a.answerSection && !priorityCard && <section");
   // The card is its person's alone, acted on only through the card: no way into its session and no box to talk to one.
   expect(doc).toContain("{!priorityCard && (\n          <section className=\"mt-5\" id=\"discuss\" data-decision-discuss-section>");

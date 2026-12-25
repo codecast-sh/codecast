@@ -36,7 +36,7 @@ Nothing is cut. The text the decision turns on (the message at fault, every befo
 </main>
 ```
 
-The page continues the decision card above it: the card carries the question, the recommendation and the answers, and the page holds what the card could not, without telling it again. Its `<header>` is for the page read on its own: the headline that opens the decision's context, short enough to take in at once (also the `<title>`), and the bottom line in a sentence or two. The question belongs to the card. Framed under the card, the kit hides the header, so the first section is where the founder lands: it holds what they would be saying yes to (the fact the decision turns on, and the exact words or rule of the course you lean to), and the evidence follows. Each `<section>` opens with an `<h2>` that says what the section shows; a rule and a breath separate sections. Paragraphs keep to the reading column; threads, pairs, diffs, cases, facts and answers run wider on their own.
+The page is what the person reads between the decision's question and its answers. The card around it draws those two and nothing else of the asker's: the context written on the card (`--context`) waits behind one press beside the page, and reads in full only where there is no page (a notification, a page that did not load). So the page carries everything the choice needs, the recommendation and the main downside included, and never repeats the question. Its `<header>` holds the headline, short enough to take in at once (also the `<title>`), and the bottom line in a sentence or two: what you would do, and what could make you wrong. Inside a decision the headline is hidden, since the question stands there, and the bottom line is the first thing the person reads. The first section holds what they would be saying yes to (the fact the decision turns on, and the exact words or rule of the course you lean to), and the evidence follows. Each `<section>` opens with an `<h2>` that says what the section shows; a rule and a breath separate sections. Paragraphs keep to the reading column; threads, pairs, diffs, cases, facts and answers run wider on their own.
 
 ## The pieces
 
@@ -225,7 +225,7 @@ A number written as a count out of a whole (`57 of 300`) draws its share as a ba
 </dk-tally>
 ```
 
-**Answers.** The decision's options are drawn once, by the decision card around the page, so a page posted with `cast decide --report` ends on what makes the question open and what you would do, and carries no answers of its own. `<dk-answers>` is for a page read on its own: the decision's options in the same order, `lean` on the one you would pick.
+**Answers.** The decision's options are drawn once, live, by the decision itself: after the page's last section, or, on the web, in place of an element carrying `data-decision-answers` when the choice belongs somewhere else in the page. So a page posted with `cast decide --report` ends on what makes the question open and what you would do, and carries no answers of its own. `<dk-answers>` is for a page read on its own: the decision's options in the same order, `lean` on the one you would pick.
 
 ```html
 <dk-answers>
@@ -233,6 +233,10 @@ A number written as a count out of a whole (`57 of 300`) draws its share as a ba
   <dk-answer><h3>Something else</h3> Tell me what, and I rework it.</dk-answer>
 </dk-answers>
 ```
+
+## A page of your own code
+
+A decision draws a kit page as part of itself, with its own copy of the kit, in the reader's theme and at the width of the pane it sits in. A page that brings anything of its own to run or load (a script, a form, an embed, a picture or stylesheet from another site) is shown whole in a frame instead, and its answers follow it.
 
 ## Real data
 
