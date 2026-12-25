@@ -532,10 +532,11 @@ describe("applySnapshotFastForward (cast remote back)", () => {
     }
   });
 
-  test("files that are not UTF-8 come home byte for byte", async () => {
+  test("files that are not UTF-8 come home byte for byte, whatever the person's diff settings", async () => {
     const { local, remoteRepo, ref } = await remoteWithWork();
+    git(local, ["config", "diff.context", "0"]);
     const held: Record<string, Buffer> = {
-      "tracked.txt": Buffer.from("caf\xe9\n \n", "latin1"), "new.txt": Buffer.from("gar\xe7on", "latin1"), "logo.bin": Buffer.from([0, 255, 254, 1, 10]),
+      "tracked.txt": Buffer.from("caf\xe9\n \n", "latin1"), "new.txt": Buffer.from("gar\xe7on\r\n", "latin1"), "logo.bin": Buffer.from([0, 255, 254, 1, 10]),
     };
     for (const [file, bytes] of Object.entries(held)) fs.writeFileSync(path.join(remoteRepo, file), bytes);
     runRemoteScript(remoteRepo, ref);

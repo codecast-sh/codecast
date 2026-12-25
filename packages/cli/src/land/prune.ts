@@ -16,6 +16,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { codecastPath } from "../codecastDir.js";
+import { PATCH_FLAGS } from "../gitPatch.js";
 import { execFileAsync } from "../proc.js";
 import { nestedKeepReason } from "../workspace/nestedTrees.js";
 import { heldReason } from "../workspace/treePolicy.js";
@@ -44,14 +45,12 @@ async function git(cwd: string, args: string[], env: NodeJS.ProcessEnv = {}): Pr
 
 /**
  * The tree's change as a binary patch from its base, limited to files of the
- * given verdicts (all of them when `only` is omitted). Bytes, never text: git
- * prints a file in any encoding as it is, and decoding one that is not UTF-8
- * loses it. The flags keep a person's diff settings out of a patch that must apply.
+ * given verdicts (all of them when `only` is omitted).
  */
 export async function treePatch(tree: TreeReport, only?: FileVerdict[]): Promise<Buffer> {
   const files = new Set(tree.files.filter((f) => !only || only.includes(f.verdict)).map((f) => f.path));
   if (files.size === 0) return Buffer.alloc(0);
-  const whole = await withWorkingIndex(tree.path, async (env) => (await execFileAsync("git", ["-C", tree.path, "-c", "core.quotePath=false", "diff", "--cached", "--binary", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", tree.base], {
+  const whole = await withWorkingIndex(tree.path, async (env) => (await execFileAsync("git", ["-C", tree.path, "-c", "core.quotePath=false", "diff", "--cached", ...PATCH_FLAGS, "--no-renames", tree.base], {
     encoding: "buffer", timeout: 300_000, maxBuffer: 1024 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: "0", ...env },
   })).stdout as Buffer);
   return only ? filterPatch(whole, files) : whole;

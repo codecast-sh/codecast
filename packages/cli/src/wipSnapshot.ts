@@ -38,6 +38,7 @@
  * needs nothing from the database.
  */
 
+import { PATCH_FLAGS } from "./gitPatch.js";
 import { GIT_PUSH } from "./gitPush.js";
 import { countingSemaphore } from "./semaphore.js";
 import { execFile } from "./proc.js";
@@ -634,8 +635,7 @@ export async function applySnapshotFastForward(
     }
     return differing;
   };
-  // Bytes, never text: decoding a file that is not UTF-8 loses it. The flags keep a person's diff settings out of a patch that must apply.
-  const patch = await execFileAsync("git", ["-C", cwd, "diff", "--binary", "--full-index", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", from, snap, "--", ".", ...settled.map((rel) => `:(exclude,top,literal)${rel}`)], { encoding: "buffer", maxBuffer: 1024 * 1024 * 1024 })
+  const patch = await execFileAsync("git", ["-C", cwd, "diff", ...PATCH_FLAGS, "--full-index", from, snap, "--", ".", ...settled.map((rel) => `:(exclude,top,literal)${rel}`)], { encoding: "buffer", maxBuffer: 1024 * 1024 * 1024 })
     .then((r) => r.stdout as Buffer, () => null);
   if (!patch) return { ok: false, reason: "the host's changes could not be read; nothing was changed here" };
   if (!patch.length) return { ok: true, base: from, branch, appliedWork: differing.length > 0, conflicts: await mergeDiffering() };

@@ -37,6 +37,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { isUnsupportedMergeTreeWriteTreeError } from "../gitCapability.js";
+import { PATCH_FLAGS } from "../gitPatch.js";
 import { execFileAsync, spawn } from "../proc.js";
 import { procCwds } from "../processCwds.js";
 import { readHold } from "./hold.js";
@@ -195,7 +196,7 @@ async function mergeCommits(cwd: string, ours: string, theirs: string, mergeBase
 
 /** What the non-merge commits in `range` add and remove in each file, whatever their ids, messages and line numbers: a replayed commit's changes read as the original's, a revised file's do not. Read byte for byte, so two edits in another encoding never look alike. A path git must quote is left out. */
 async function changesOf(cwd: string, range: string[]): Promise<Array<{ file: string; change: string }>> {
-  const log = await git(cwd, ["-c", "core.quotePath=false", "log", "--no-merges", "--format=%x00", "--patch", "--unified=0", "--binary", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", ...range], { encoding: "latin1" });
+  const log = await git(cwd, ["-c", "core.quotePath=false", "log", "--no-merges", "--format=%x00", "--patch", ...PATCH_FLAGS, "--unified=0", "--no-renames", ...range], { encoding: "latin1" });
   return log.split(/\0|^(?=diff --git )/m).filter((p) => p.startsWith("diff --git a/")).map((patch) => {
     // `a/<path> b/<path>`, the same path twice.
     const names = patch.slice("diff --git ".length, patch.indexOf("\n"));
@@ -369,7 +370,7 @@ export async function withWorkingIndex<T>(tree: string, fn: (env: NodeJS.Process
 /** The tree's own changes as raw diff rows, base to working state. */
 export async function treeChanges(tree: string, base: string) {
   return withWorkingIndex(tree, async (env) =>
-    parseRawDiff(await git(tree, ["diff", "--cached", "--raw", "--no-renames", "--no-abbrev", base], { env })),
+    parseRawDiff(await git(tree, ["diff", "--cached", "--raw", "--no-renames", "--no-abbrev", "--ignore-submodules=none", base], { env })),
   );
 }
 
