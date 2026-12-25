@@ -101,10 +101,6 @@ describe("ProcessLineage + reapTargets", () => {
   });
 });
 
-// A background tool shell (`npm run dev`, 400) was seen under the agent with
-// npm (410) in its group. Between two samples npm forked the server (420), and
-// then the shell, npm and the agent all exited. The server was never seen under
-// anyone; what it kept is the shell's group.
 // Codex 0.180: the first Codex terminal opened starts the server every other one connects to. Closing that pane when it
 // went idle took the server, and three other sessions stopped on "Couldn't reconnect to the app server" (Dec 25).
 describe("Codex's shared server", () => {
@@ -137,6 +133,10 @@ describe("Codex's shared server", () => {
   });
 });
 
+// A background tool shell (`npm run dev`, 400) was seen under the agent with
+// npm (410) in its group. Between two samples npm forked the server (420), and
+// then the shell, npm and the agent all exited. The server was never seen under
+// anyone; what it kept is the shell's group.
 describe("a group outlives the members the lineage saw", () => {
   const seen = new Map([
     info(200, 1, 200, "??", at(0), "tmux"),

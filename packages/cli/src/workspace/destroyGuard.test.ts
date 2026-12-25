@@ -197,8 +197,7 @@ describe("cast ws destroy refuses a tree that holds work", () => {
     };
     fs.mkdirSync(path.join(tree, "node_modules"));
     for (let i = 0; i < 40; i++) fs.writeFileSync(path.join(tree, "node_modules", `${i}`), "x");
-    const search = await holder(`fs.openSync(t, "r"); let n = 0, fd; const walk = setInterval(() => { if (fd) fs.closeSync(fd); try { fd = fs.openSync(t + "/node_modules/" + (n++ % 40), "r"); } catch { clearInterval(walk); } }, 100)`);
-    await new Promise((r) => setTimeout(r, 400));
+    const search = await holder(`fs.openSync(t, "r"); let n = 0, fd, walk; const step = () => { if (fd) fs.closeSync(fd); try { fd = fs.openSync(t + "/node_modules/" + (n++ % 40), "r"); } catch { clearInterval(walk); } }; step(); walk = setInterval(step, 100)`);
     expect(await readTreeProcesses([tree])).toEqual([]);
     const reader = await holder(`fs.openSync(t + "/README.md", "r")`);
     expect((await readTreeProcesses([tree]))!.map((p) => p.pid)).toEqual([reader.pid!]);
@@ -213,12 +212,12 @@ describe("cast ws destroy refuses a tree that holds work", () => {
   }, 60_000);
 
   // What the leniency above must never let through: someone at work in the tree.
-  test("an agent in one of its folders, or an editor with a file open from outside it, still stops it", async () => {
+  test("an agent in one of its folders, an editor with a file open from outside, or a program run from it still stops it", async () => {
     const tree = await make("worked");
     const folder = path.join(tree, "node_modules", "dep"); // git ignores it, so only the process is in the way
     fs.mkdirSync(folder, { recursive: true });
-    const start = async (cwd: string, body: string) => {
-      const child = spawn("bun", ["-e", `const fs = require("fs"); ${body}; console.log("up"); setInterval(() => {}, 1000);`, folder], { cwd, stdio: ["ignore", "pipe", "inherit"] });
+    const start = async (cwd: string, body: string, program = "bun") => {
+      const child = spawn(program, ["-e", `const fs = require("fs"); ${body}; console.log("up"); setInterval(() => {}, 1000);`, folder], { cwd, stdio: ["ignore", "pipe", "inherit"] });
       children.push(child);
       await new Promise((r) => child.stdout!.once("data", r));
       return child;
@@ -234,7 +233,32 @@ describe("cast ws destroy refuses a tree that holds work", () => {
     const editor = await start(base, `fs.openSync(process.argv[1], "r"); fs.openSync(process.argv[1] + "/.index.js.swp", "w+")`);
     await stops(editor);
     await stop(editor);
+    // A program that lives in the tree, run from elsewhere.
+    const program = path.join(folder, "tool");
+    fs.copyFileSync(process.execPath, program, fs.constants.COPYFILE_FICLONE);
+    const tool = await start(base, "", program);
+    await stops(tool);
+    await stop(tool);
     expect(await destroyWorkspace(repoRoot, "worked")).toBe("released");
+  }, 60_000);
+
+  test("a process that starts work in the tree while a reader is looked at again is named too", async () => {
+    const tree = await make("joined");
+    const reader = spawn("tail", ["-f", path.join(tree, "README.md")], { cwd: base, stdio: ["ignore", "pipe", "ignore"] });
+    children.push(reader);
+    await new Promise((r) => reader.stdout!.once("data", r)); // it prints the file once it has it open
+    let joined: ChildProcess | undefined;
+    const real = globalThis.setTimeout;
+    // The wait between the two readings is the one timer of a second.
+    const timer = spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void, ms?: number) => {
+      if (ms === 1_000 && !joined) children.push((joined = spawn("sleep", ["60"], { cwd: tree, stdio: "ignore" })));
+      return real(fn, ms);
+    }) as typeof setTimeout);
+    try {
+      const pids = (await readTreeProcesses([tree]))!.map((p) => p.pid);
+      expect(joined).toBeDefined();
+      expect(pids.sort()).toEqual([reader.pid!, joined!.pid!].sort());
+    } finally { timer.mockRestore(); }
   }, 60_000);
 
   // The reading Macs use, run on any machine: there it outlasted the tests' waits looking up each connection's host name.

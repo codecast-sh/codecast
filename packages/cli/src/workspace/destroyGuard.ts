@@ -171,9 +171,9 @@ async function contentOnDefault(tree: string): Promise<string | null> {
 const under = (p: string, roots: readonly string[]) => roots.some((r) => p === r || p.startsWith(`${r}/`));
 
 /**
- * What one reading found of a process: `reading` is null when it works in the tree (its working directory, a program or
- * library loaded from it, a file open for writing), else the files it only has open for reading. An open directory is
- * left out: a search from the main checkout (`find .`) holds the directories it is inside, in every worktree on its
+ * What one reading found of a process: `reading` is null when it works in the tree (its working directory, the program
+ * it runs, a file open for writing; with lsof a loaded library too), else the files it only has open for reading. An open
+ * directory is left out: a search from the main checkout (`find .`) holds the directories it is inside, in every worktree on its
  * way, and nine finished trees were refused for two such searches in half an hour (Dec 25).
  */
 type Seen = TreeProcess & { reading: Set<string> | null };
@@ -182,7 +182,7 @@ type Seen = TreeProcess & { reading: Set<string> | null };
  *  script running from the tree or a log being followed keeps its file. */
 const READER_RECHECK_MS = 1_000;
 
-/** Linux: every process's working directory and open files, from /proc. Only its short name is read, never its arguments. */
+/** Linux: every process's working directory, program and open files, from /proc. Only its short name is read, never its arguments. */
 function procProcesses(roots: readonly string[]): Seen[] | null {
   let pids: string[];
   try {
@@ -196,7 +196,9 @@ function procProcesses(roots: readonly string[]): Seen[] | null {
     if (pid === process.pid) continue;
     let works = false;
     const reading = new Set<string>();
-    try { works = under(fs.readlinkSync(`/proc/${d}/cwd`), roots); } catch { /* gone, or another user's */ }
+    for (const link of ["cwd", "exe"]) {
+      try { works ||= under(fs.readlinkSync(`/proc/${d}/${link}`), roots); } catch { /* gone, or another user's */ }
+    }
     if (!works) {
       let fds: string[] = [];
       try { fds = fs.readdirSync(`/proc/${d}/fd`); } catch { /* gone, or another user's */ }
@@ -262,15 +264,16 @@ export const readTreeProcesses: ReadProcesses = async (roots) => {
   const read = async () => (procReading.available() && fs.existsSync("/proc/self/fd") ? procProcesses(roots) : lsofProcesses(roots));
   const first = await read();
   if (!first) return null;
-  let stays = (_: Seen) => true;
-  if (first.some((p) => p.reading)) {
+  const holding = new Map(first.filter((p) => !p.reading).map((p) => [p.pid, p]));
+  if (holding.size < first.length) {
     await new Promise((r) => setTimeout(r, READER_RECHECK_MS));
     const again = await read();
     if (!again) return null;
-    const later = new Map(again.map((p) => [p.pid, p]));
-    stays = (p) => !p.reading || later.get(p.pid)?.reading === null || [...p.reading].some((f) => later.get(p.pid)?.reading?.has(f));
+    const before = new Map(first.map((p) => [p.pid, p.reading]));
+    // Whoever works in the tree by now counts, seen the first time or not, and so does a reader still on the same file.
+    for (const p of again) if (!p.reading || [...p.reading].some((f) => before.get(p.pid)?.has(f))) holding.set(p.pid, p);
   }
-  return first.filter(stays).map(({ pid, command }) => ({ pid, command }));
+  return [...holding.values()].map(({ pid, command }) => ({ pid, command }));
 };
 
 // ---------------------------------------------------------------------------
