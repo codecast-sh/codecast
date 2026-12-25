@@ -272,6 +272,7 @@ export const NEVER_UNDO_POLICY: UndoPolicy = {
   adoptSession: never("internal: stamps a nested session the person talked to so it stands alone in their inbox; a side effect of sending, never a gesture"),
   setCloudSharedCheckout: SETTINGS,
   setDefaultModel: SETTINGS,
+  setModelPreference: SETTINGS,
   setDeviceShares: SETTINGS,
   setDeviceReservation: SETTINGS,
   setDeviceDirectLinks: SETTINGS,

@@ -17,10 +17,10 @@ afterEach(cleanupFixtures);
 
 // An SDK session whose agent asked the person a question: a machine's message (no `human` on its row) is held, as a terminal dialog holds one. The backend's own decision is tested in claudeSdk/backend.test.ts.
 function sdkSession(questionOpen: boolean) {
-  const delivered: Array<{ id: string; machine?: boolean; forced?: boolean }> = [];
+  const delivered: Array<{ id: string; machine?: boolean; lateResend?: boolean; forced?: boolean }> = [];
   const backend = {
     owns: () => true, specFor: () => ({}), sessionFor: () => undefined, isRunning: () => true,
-    deliver: async (_conv: string, id: string, text: string, _uuid: string, from: { machine?: boolean; forced?: boolean }) => {
+    deliver: async (_conv: string, id: string, text: string, _uuid: string, from: { machine?: boolean; lateResend?: boolean; forced?: boolean }) => {
       if (questionOpen && from.machine && !from.forced && !text.includes("__cc_poll")) throw new SdkQuestionOpenError();
       return delivered.push({ id, ...from }) && "sent";
     },
@@ -40,7 +40,7 @@ describe("a machine's message and an open question on the SDK backend", () => {
     await f.scan([{ _id: "second", content: "cast send note" }]);
     expect(f.events).toEqual(["hold:wake"]);
     await f.scan([{ _id: "typed", content: "do it later", human: true }]);
-    expect(sdk.delivered).toEqual([{ id: "typed", machine: false, forced: false }]);
+    expect(sdk.delivered).toEqual([{ id: "typed", machine: false, lateResend: false, forced: false }]);
     const redrive = { n: 0 };
     setPendingRedrive(() => { redrive.n++; });
     expect([releasePromptHold("conv"), redrive.n]).toEqual([true, 1]);
