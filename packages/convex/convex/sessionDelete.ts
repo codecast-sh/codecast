@@ -4,6 +4,7 @@ import { internalMutation, mutation, query } from "./functions";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { killConversation } from "./conversations";
+import { dropHeldStart } from "./daemonCommandUtils";
 import { priorityOfOwnSession } from "./lib/prioritySessionRow";
 import { cancelNextLooks } from "./prioritySessions";
 import { CONVERSATION_ROW_TABLES, conversationRowEffects } from "./lib/conversationRows";
@@ -93,6 +94,7 @@ export async function deleteSessionAsOwner(ctx: any, userId: Id<"users">, conver
     // (lib/conversationRows) takes any other (a commit stamp, an active one the sweep has not reached).
     const state = await temporaryRowOf(ctx, row._id);
     if (state?.phase === "permanent") await ctx.db.delete(state._id);
+    await dropHeldStart(ctx, row);
     await ctx.db.delete(row._id);
     purged.push(String(row._id));
   }

@@ -158,6 +158,13 @@ export async function killAccountStart(conversationId: string, cause: unknown): 
   return (await stopReplay(conversationId)) || replay?.opening ? undefined : STILL_ENDING;
 }
 
+/** The session is up elsewhere: forget the saved start if it is one of `ids`, and open nothing from it. A newer one stays. */
+export function dropAccountStart(conversationId: string, ids: string[]): void {
+  const replay = replaying.get(conversationId);
+  if (replay && ids.includes(replay.id)) replay.stopped = true;
+  if (ids.includes(refusedStart(conversationId)?.id as string)) save(conversationId, null);
+}
+
 /** Read as a delivery begins, for releaseAccountStart to see a kill that came since. */
 export function accountStartKills(conversationId: string): number {
   return kills.get(conversationId) ?? 0;
@@ -196,7 +203,7 @@ export async function releaseAccountStart(conversationId: string, sync: SessionE
     // result replaces the refusal, and stamps the worktree on the conversation.
     daemon.forgetProcessedCommand(start.id);
     daemon.primedClaims.set(start.id, Promise.resolve(null));
-    if (config) await daemon.executeCommandBatch([{ id: start.id, command: "start_session", args: start.args }], config, "REFUSED START");
+    if (config) await daemon.executeCommandBatch([{ id: start.id, command: "start_session", args: JSON.stringify({ ...JSON.parse(start.args), owner_only: true }) }], config, "REFUSED START");
   } finally {
     daemon.primedClaims.delete(start.id);
     replaying.delete(conversationId);

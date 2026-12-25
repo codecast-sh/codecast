@@ -13,7 +13,7 @@ import { canAccessConversation } from "./lib/access";
 import { runnerDeviceOf } from "./lib/runnerDevice";
 import { templateMoveRefusal } from "./lib/templateHost";
 import { resolveOwnerDeviceView } from "./lib/ownerDevice";
-import { canReadSessionCommand, requireSessionCommandTarget, findSessionCommandByRequest } from "./daemonCommandUtils";
+import { canReadSessionCommand, requireSessionCommandTarget, findSessionCommandByRequest, sendHeldStart } from "./daemonCommandUtils";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import {
   DEVICE_ONLINE_MS,
@@ -284,11 +284,12 @@ export async function performMoveSessionToDevice(
 
   let commandId: string | undefined;
   const queued = await startQueuedOnMove(ctx, conv, args.owner_device_id, args.resume, args.project_path);
+  const held = !queued && args.resume !== false && priorDeviceId !== args.owner_device_id ? await sendHeldStart(ctx, conv, { userId, deviceId: args.owner_device_id, projectPath: args.project_path }) : null;
   if (queued) {
     commandId = queued.commandId ?? undefined;
   } else if (args.resume !== false) {
-    commandId = await enqueueTargetedResume(ctx, userId, conv, args.owner_device_id, args.project_path);
-    if (priorDeviceId !== args.owner_device_id) await queueMoveContinueIfMidTurn(ctx, args.conversation_id, userId);
+    commandId = held ?? await enqueueTargetedResume(ctx, userId, conv, args.owner_device_id, args.project_path);
+    if (!held && priorDeviceId !== args.owner_device_id) await queueMoveContinueIfMidTurn(ctx, args.conversation_id, userId);
   }
   await releasePreviousOwner(ctx, {
     queueUserId: userId,
@@ -369,6 +370,7 @@ export const moveToRemote = mutation({
     // A row still waiting in the work queue starts there now (startQueuedOn).
     const queued = await startQueuedOn(ctx, conv._id, dest.device_id, { requestId: args.request_id });
     if (queued) return { command_id: queued.commandId, source: null, dest: dest.device_id };
+    if (conv.held_start) throw new Error("This session can't move with its files: it has not started. Sign in to its account where it is, or start a new session");
 
     const ownerOnline = (conv as any).owner_device_id && online.some((d: any) => d.device_id === (conv as any).owner_device_id);
     const source = ownerOnline ? (conv as any).owner_device_id : (online.find((d: any) => !d.is_remote)?.device_id ?? null);
@@ -454,8 +456,9 @@ export async function performReassignToDevice(
     await insertMachineSwitchDivider(ctx, conv, { to: device, from });
   }
 
+  const held = prevOwner !== args.device_id ? await sendHeldStart(ctx, conv, { userId, deviceId: args.device_id, projectPath: conv.project_path, requestId: args.request_id }) : null;
   const agentType = localAgentTypeOf(conv.agent_type);
-  const commandId = await ctx.db.insert("daemon_commands", {
+  const commandId = held ?? await ctx.db.insert("daemon_commands", {
     user_id: userId,
     command: "resume_session" as const,
     request_id: args.request_id,
@@ -616,6 +619,8 @@ export async function performReparentSessionToDevice(
 
   const crossUser = conv.user_id.toString() !== runnerId.toString(); // account actually changes hands
   const previousConversation = { ...conv };
+  // The refused start names its runner's account and definition, so it cannot be handed to another one.
+  if (crossUser && conv.held_start) throw new Error("This session can't move: it has not started. Its start was refused for an account only its own runner can sign in to, so sign in there or start a new session");
 
   // Facts for the destination's reorientation notice (sessionMoveNotice.ts).
   // The destination composes that notice from what it can verify locally — its
@@ -707,8 +712,9 @@ export async function performReparentSessionToDevice(
   // daemon can clone without depending on the conversation's own (often
   // missing) git_remote_url — see resolveRemoteForReparent.
   const queued = await startQueuedOn(ctx, conv._id, args.device_id, { requestId: args.request_id });
-  const remoteUrl = queued ? undefined : await resolveRemoteForReparent(ctx, conv, args.remote_url);
-  const commandId = queued ? queued.commandId : await ctx.db.insert("daemon_commands", {
+  const held = !queued && deviceChanged ? await sendHeldStart(ctx, conv, { userId: runnerId, deviceId: args.device_id, projectPath: conv.project_path, requestId: args.request_id }) : null;
+  const remoteUrl = queued || held ? undefined : await resolveRemoteForReparent(ctx, conv, args.remote_url);
+  const commandId = queued ? queued.commandId : held ?? await ctx.db.insert("daemon_commands", {
     user_id: runnerId,
     command: "resume_session" as const,
     request_id: args.request_id,

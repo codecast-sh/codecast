@@ -95,6 +95,7 @@ const EVERY_KIND: LaneCommand[] = [
   cmd("k-backend", "switch_claude_backend", { conversation_id: CONV_W }),
   cmd("k-quiesce", "quiesce_session", { conversation_id: CONV_W }),
   cmd("k-release", "release_session", { conversation_id: CONV_W }),
+  cmd("k-drop", "drop_start", { conversation_id: CONV_W, ids: [] }),
   cmd("k-retire", "retire_on_live", { conversation_id: CONV_W }),
   cmd("k-restart", "restart_daemon"),
   cmd("k-export", "export_folder", { path: "/w/x" }),

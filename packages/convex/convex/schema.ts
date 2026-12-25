@@ -563,6 +563,7 @@ export default defineSchema({
     // (device-agnostic commands like status/restart, or sessions whose owner
     // can't be resolved yet).
     target_device_id: v.optional(v.string()),
+    waits_for_device: v.optional(v.boolean()), // no TTL: a held spawn's start and delete kill (daemonCommandUtils.ts)
     // Exclusive lease, held by one daemon PROCESS on one DEVICE. Two daemons
     // can share a device (a launchd instance and a self spawned one, or both
     // sides of an upgrade) and both poll this queue, so without a claim both
@@ -1456,6 +1457,7 @@ export default defineSchema({
     // alone, without its transcript loaded.
     hosted_stop: v.optional(v.string()),
     session_error: v.optional(v.string()),
+    held_start: v.optional(v.id("daemon_commands")), // the start_session refused for its account, while none has come up (daemonCommandUtils.ts)
     active_plan_id: v.optional(v.id("plans")),
     active_task_id: v.optional(v.id("tasks")),
     // Started to do that task, from a composer opened on it (createSession task_start): its first message carries

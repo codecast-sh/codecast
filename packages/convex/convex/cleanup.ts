@@ -3,7 +3,7 @@ import { internalMutation, mutation } from "./functions";
 import { v } from "convex/values";
 import { isStaff } from "./lib/staff";
 import { internal } from "./_generated/api";
-import { hasRecentPendingDaemonCommand } from "./daemonCommandUtils";
+import { hasRecentPendingDaemonCommand, dropHeldStart } from "./daemonCommandUtils";
 import { cancelTasksBoundToConversation } from "./lib/agentTaskRows";
 import { cancelQueuedMessagesOnKill } from "./pendingMessages";
 import { releaseSubagentSlot, subagentEnded } from "./subagentFleet";
@@ -240,6 +240,7 @@ export async function reapEmptyConversation(
     .withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conv._id))
     .collect();
   for (const d of diffs) await ctx.db.delete(d._id);
+  await dropHeldStart(ctx, conv);
   await ctx.db.delete(conv._id);
   return "deleted";
 }
@@ -717,6 +718,7 @@ export async function deleteConversationBySessionIdCore(
   const done = msgs.length < 500;
   if (done) {
     await releaseDeadParentChildrenLater(ctx as any, conv);
+    await dropHeldStart(ctx, conv);
     await ctx.db.delete(conv._id);
   }
   return { found: true, deleted: msgs.length, done };
@@ -766,9 +768,9 @@ export const deleteCursorConversationsWithMessages = mutation({
         await ctx.db.delete(msg._id);
         messagesDeleted++;
       }
+      await dropHeldStart(ctx, conv);
       await ctx.db.delete(conv._id);
     }
-
     return { conversationsDeleted: convos.length, messagesDeleted };
   },
 });

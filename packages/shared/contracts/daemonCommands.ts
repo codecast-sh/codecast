@@ -188,6 +188,10 @@ export const DAEMON_COMMANDS = [
   // session_id, root, since, commits: [{ sha, main_at }] newest first }.
   // Old daemons: "Unknown command" (the session stays).
   "retire_on_live",
+  // A refused start this machine saved has run elsewhere, or been replaced by one that did (daemonCommandUtils.ts):
+  // forget the named saved copies and touch nothing else. args: { conversation_id, ids }. Old daemons:
+  // "Unknown command" (the copy stays, and no session is touched).
+  "drop_start",
   // Bulk local<->cloud migration (sessionMigrations.ts). Targeted at the
   // batch's EXECUTOR daemon — an online local machine: the source for a move
   // to the cloud, the destination for a move back. The daemon starts a
