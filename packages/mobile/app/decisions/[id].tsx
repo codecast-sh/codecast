@@ -182,7 +182,7 @@ export default function DecisionScreen() {
             </CollapsibleBody>
           ) : null}
           {row && !row.card && !isPriorityCard(row) && !reportSlug ? <DecisionReexplain row={row} state={reexplain} /> : null}
-          {reportSlug ? <PageEmbed slug={reportSlug} decision={decisionId} whole fallback={words ? <MarkdownContent text={words} baseStyle={styles.context} /> : null} /> : null}
+          {reportSlug ? <PageEmbed slug={reportSlug} decision={decisionId} whole words={words ? <MarkdownContent text={words} baseStyle={styles.context} /> : null} /> : null}
 
           {/* The person's own words lead; the options are shortcuts under them (CC-design-5). */}
           <AnswerControls decisionId={decisionId} decision={{ options, form: source.form, kind, workflow_run_id: row?.workflow_run_id ?? item?.runId, card: row?.card }} onAnswer={answer} look={look} proceedingWith={blocking ? undefined : defaultOption} guarded={(i) => approveNeedsPresence(source, i)} ownWords />

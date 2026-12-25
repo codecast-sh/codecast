@@ -588,7 +588,7 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
       )}
       {body}
       {card && facts}
-      {item.reportSlug && !card && !detail && <DecisionHtml slug={item.reportSlug} decision={decideId} fallback={item.contextMd ? <MarkdownRenderer content={item.contextMd} /> : null} />}
+      {item.reportSlug && !card && !detail && <DecisionHtml slug={item.reportSlug} decision={decideId} words={item.contextMd ? <MarkdownRenderer content={item.contextMd} /> : null} />}
       {cardBar && ladderBlock}
       {showUnreadable && (
         <div className="text-sm text-sol-text-dim">

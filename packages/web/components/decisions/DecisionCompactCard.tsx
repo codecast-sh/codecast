@@ -361,7 +361,7 @@ export function DecisionCompactCardView({
             page. Clipped like the context: a page is taller than a card. */}
         {decision.report_slug && !decision.card && (
           <div className="mt-1" data-decision-report={decision.report_slug}>
-            <DecisionHtml slug={decision.report_slug} decision={decision._id} fallback={words ? <DecisionWordsPreview words={words} /> : null} />
+            <DecisionHtml slug={decision.report_slug} decision={decision._id} words={words ? <DecisionWordsPreview words={words} /> : null} />
           </div>
         )}
         {pageCount > 0 && (

@@ -13,20 +13,36 @@ mock.module('@/lib/convex', () => ({ CONVEX_ORIGIN: 'https://convex.test' }));
 mock.module('@/lib/optionalNative', () => ({ optionalNative: () => 'WebView' }));
 mock.module('@/lib/serverSources', () => ({ serverWebSource: (uri: string) => ({ uri }), serverWebNavigationAllowed: () => true }));
 mock.module('@codecast/web/hooks/pageEmbedQuery', () => ({ pageGateKeys: () => '', usePageEmbedQuery() {} }));
-mock.module('@codecast/web/store/inboxStore', () => ({ useInboxStore: (select: any) => select({ pageEmbeds: { report: { version: 1, title: 'Report' } } }) }));
+mock.module('@codecast/web/store/inboxStore', () => ({ useInboxStore: (select: any) => select({ pageEmbeds: { report: pageInfo } }) }));
+let pageInfo: Record<string, unknown> = { version: 1, title: 'Report' };
 const { PageEmbed } = await import('./PageEmbed');
-test('whole report follows content height and falls back on failure', () => {
+test('whole report follows content height, keeps the asker\'s words a tap away, and says when it did not load', () => {
   let tree: any;
-  act(() => { tree = create(<PageEmbed slug="report" whole fallback={<React.Fragment>Context</React.Fragment>} />); });
+  act(() => { tree = create(<PageEmbed slug="report" whole words={<React.Fragment>Context</React.Fragment>} />); });
   const web = () => tree.root.findByType('WebView');
   expect(web().props.scrollEnabled).toBe(false);
-  expect(tree.root.findAllByType('Pressable')).toHaveLength(0);
+  const shown = () => JSON.stringify(tree.toJSON());
+  expect(shown()).not.toContain('Context');
+  act(() => tree.root.findByProps({ testID: 'decision-words' }).props.onPress());
+  expect(shown()).toContain('Context');
   act(() => web().props.onMessage({ nativeEvent: { data: '{"type":"decision-height","height":1400}' } }));
   expect(tree.root.findByProps({ testID: 'decision-html' }).props.style.height).toBe(1400);
   act(() => web().props.onMessage({ nativeEvent: { data: '{"type":"decision-height","height":-1}' } }));
   expect(tree.root.findByProps({ testID: 'decision-html' }).props.style.height).toBe(1400);
   act(() => web().props.onError());
   expect(tree.root.findAllByType('WebView')).toHaveLength(0);
-  expect(tree.toJSON().children).toEqual(['Context']);
+  expect(shown()).toContain('Context');
+  expect(shown()).toContain('The page did not load here');
+  expect(tree.root.findByProps({ testID: 'page-embed' }).props.accessibilityHint).toBe('Opens the page');
+  act(() => tree.unmount());
+});
+
+test('a report this account cannot open says so over the asker\'s words', () => {
+  pageInfo = { locked: true };
+  let tree: any;
+  act(() => { tree = create(<PageEmbed slug="report" whole words={<React.Fragment>Context</React.Fragment>} />); });
+  expect(tree.root.findAllByType('WebView')).toHaveLength(0);
+  expect(JSON.stringify(tree.toJSON())).toContain('Context');
+  expect(JSON.stringify(tree.toJSON())).toContain('Locked for this account');
   act(() => tree.unmount());
 });

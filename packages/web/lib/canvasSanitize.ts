@@ -114,8 +114,22 @@ function getPurify() {
   return purify;
 }
 
-export function sanitizeCanvasHtml(code: string, decisionKit = false): string {
-  return getPurify().sanitize(code, { ...PURIFY_CONFIG, ...(decisionKit ? { CUSTOM_ELEMENT_HANDLING: { tagNameCheck: /^dk-[a-z-]+$/, attributeNameCheck: /^(data-|aria-)/, allowCustomizedBuiltInElements: false } } : {}) });
+export function sanitizeCanvasHtml(code: string): string {
+  return getPurify().sanitize(code, PURIFY_CONFIG);
+}
+
+// A decision's page (lib/decisionPage.ts) says what it shows in the decision
+// kit's elements and their attributes (who wrote a message, when, which one is
+// at fault), so those stay whole. The rest of the policy is a canvas's: links
+// and image addresses are checked on these elements as on any other.
+const PAGE_CONFIG = {
+  ...PURIFY_CONFIG,
+  ADD_ATTR: [...PURIFY_CONFIG.ADD_ATTR, "note"],
+  CUSTOM_ELEMENT_HANDLING: { tagNameCheck: /^(dk-[a-z-]+|page-html|page-body)$/, attributeNameCheck: /^(?!on)[a-z][a-z-]*$/, allowCustomizedBuiltInElements: false },
+};
+
+export function sanitizePageHtml(code: string): string {
+  return getPurify().sanitize(code, PAGE_CONFIG);
 }
 
 export function sanitizeCanvasElement(element: Element): void {

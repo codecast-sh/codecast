@@ -7,7 +7,8 @@
 // visitors with zero interaction (the EchoLeak / CamoLeak class).
 //
 // Our own web origin, our Convex storage origin (where pasted/uploaded
-// transcript images and `cast image` uploads live) and our media origin (where
+// transcript images and `cast image` uploads live), the edge in front of it (where
+// a published page's own pictures are served) and our media origin (where
 // `cast image` puts videos) are not third parties: a
 // GET there leaks viewer IP and timing only to our own infrastructure. Those
 // render immediately; every other http(s) origin is untrusted and callers gate
@@ -22,6 +23,7 @@
 // every image in our own storage behind click-to-load.
 
 import { MEDIA_ORIGIN } from "@codecast/shared/contracts/castPlayer";
+import { pageServingOrigin } from "@codecast/shared/contracts";
 import { getConvexUrl } from "./convexUrl";
 
 let trustedOrigins: Set<string> | null = null;
@@ -30,7 +32,10 @@ export function getTrustedImageOrigins(): Set<string> {
   if (trustedOrigins) return trustedOrigins;
   const origins = new Set<string>();
   try { origins.add(window.location.origin); } catch { /* non-browser */ }
-  try { origins.add(new URL(getConvexUrl()).origin); } catch { /* malformed */ }
+  try {
+    const convex = new URL(getConvexUrl()).origin;
+    origins.add(convex).add(pageServingOrigin(convex));
+  } catch { /* malformed */ }
   origins.add(MEDIA_ORIGIN);
   trustedOrigins = origins;
   return origins;

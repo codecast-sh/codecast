@@ -238,7 +238,7 @@ export function DecisionCard({ decisionRef, docked = false }: { decisionRef: str
               <MarkdownContent text={words} baseStyle={styles.context} />
             </CollapsibleBody>
           ) : null}
-          {row.report_slug ? <PageEmbed slug={row.report_slug} decision={row._id} whole fallback={words ? <MarkdownContent text={words} baseStyle={styles.context} /> : null} /> : null}
+          {row.report_slug ? <PageEmbed slug={row.report_slug} decision={row._id} whole words={words ? <MarkdownContent text={words} baseStyle={styles.context} /> : null} /> : null}
           {/* The person's own words lead; the options are shortcuts under them (CC-design-5). */}
           <AnswerControls
             decisionId={decisionId}
