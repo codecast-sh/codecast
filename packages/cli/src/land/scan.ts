@@ -39,6 +39,7 @@ import * as path from "node:path";
 import { isUnsupportedMergeTreeWriteTreeError } from "../gitCapability.js";
 import { PATCH_FLAGS } from "../gitPatch.js";
 import { execFileAsync, spawn } from "../proc.js";
+import { fetchRemote, waitAtMost } from "../gitFetch.js";
 import { procCwds } from "../processCwds.js";
 import { readHold } from "./hold.js";
 import type { RunTreesInUse } from "../worktreeGc.js";
@@ -645,7 +646,7 @@ export interface RepoScan {
 /** Scan every worktree of one repo. `roster` null means the owner roster could not be read. */
 export async function scanRepo(root: string, opts: { roster: RosterRow[] | null; processCwds: string[]; runTreesInUse?: RunTreesInUse; concurrency?: number; fetch?: boolean; now?: number; only?: string[] }): Promise<RepoScan> {
   const origin = await tryGit(root, ["remote", "get-url", "origin"]);
-  if (opts.fetch !== false && origin) await tryGit(root, ["fetch", "--quiet", "origin"], { timeoutMs: 60_000 });
+  if (opts.fetch !== false && origin) await waitAtMost(fetchRemote(root, ["--quiet", "origin"]), 60_000);
   const mainRef = await mainRefOf(root);
   const repo = path.basename(root);
   const now = opts.now ?? Date.now();

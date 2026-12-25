@@ -1305,7 +1305,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
     ? { people: [areaOwner], covering_for: undefined }
     : await coverPeople(ctx, routedPeople, { conversation, task, category, team_id, addressed: !!addressed, trial: routed.trial, workflow_run_id: args.workflow_run_id, now });
   // Held for its readers: a card asked with them, or a re-ask of a card already in their hands or read before.
-  const checked = readCheckApplies({ check: args.check || existing?.check_version !== undefined, report_slug: args.report_slug, run: !!parsedRun, kind, trial: !!trialProject }) || existing?.status === "checking";
+  const checked = readCheckApplies({ check: args.check || existing?.check_version !== undefined, report_slug: args.report_slug, run: !!parsedRun, trial: !!trialProject }) || existing?.status === "checking";
   if (existing) {
     // A question a person gave to a teammate or escalated (decisionHandoff.ts) stays theirs when it is asked again.
     const given = existing.passed_to?.kind === "user" ? existing.asked_user_ids ?? [existing.passed_to.id as Id<"users">] : null;
@@ -1532,6 +1532,8 @@ export const edit = mutation({
     impact_reason: v.optional(v.string()),
     // `cast decide edit --reply -`: the presenter's answer to the last readers' findings, handed to the next ones.
     check_reply: v.optional(v.string()),
+    // The editor starts the card's readers when the edit needs them, as for `ask`.
+    check: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token);

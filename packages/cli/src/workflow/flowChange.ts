@@ -34,7 +34,7 @@ import { LOCKFILES } from "../land/scriptRuns.js";
 import { readBlobs, type RosterRow } from "../land/scan.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { execFileAsync } from "../proc.js";
+import { fetchRemote, MAIN_WAIT_MS, waitAtMost } from "../gitFetch.js";
 import { git, gitTry } from "../wipSnapshot.js";
 import { requireOwnCheckout } from "../worktreeLegacy.js";
 import { BRIEF_TREE, branchChangePaths, claimedByOtherRuns, leftOutWhy, NO_BRANCH, restoreHeld, sessionMatches, setHeldAside, UNPROVEN, type FrozenChange } from "./flowChangeFile.js";
@@ -59,16 +59,12 @@ export class NoSessionChange extends Error {
 }
 
 /**
- * Fetched first, as a ship plan fetches, so the stale-copy guard and the replay read upstream as it is now. Offline,
- * slow or asking for credentials, it gives up and upstream reads as last fetched.
+ * Fetched first, as a ship plan fetches, so the stale-copy guard and the replay read upstream as it is now. Offline or
+ * refused, upstream reads as last fetched; so does one MAIN_WAIT_MS does not finish, whose download goes on by itself.
  */
 async function fetchUpstream(root: string, upstream: string): Promise<void> {
-  if (upstream !== "HEAD") await fetchRef(root, upstream.split("/")[0], upstream.split("/").slice(1).join("/")).catch(() => {});
-}
-
-/** A fetch that gives up after a minute and never prompts for credentials. */
-function fetchRef(root: string, remote: string, refspec: string) {
-  return execFileAsync("git", ["-C", root, "fetch", "--quiet", remote, refspec], { encoding: "utf-8", timeout: 60_000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+  const [remote, ...branch] = upstream.split("/");
+  if (upstream !== "HEAD") await waitAtMost(fetchRemote(root, ["--quiet", remote, branch.join("/")]), MAIN_WAIT_MS);
 }
 
 /** Each of `paths` that `commit` holds, with its blob; a path it lacks is absent. */
