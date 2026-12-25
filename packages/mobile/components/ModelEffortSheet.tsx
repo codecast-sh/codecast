@@ -64,6 +64,7 @@ export function ModelEffortSheet({
   const measured = useRef<number | null>(null);
   const [held, setHeld] = useState<number | null>(null);
   const list = useSheetScroll();
+  const profileList = useSheetScroll();
   const hiddenOpen = showHidden || manage;
   const win = useWindowDimensions();
   const insets = useSafeAreaInsets();
@@ -80,6 +81,7 @@ export function ModelEffortSheet({
     setHeld(null);
     setShowHidden(false);
     list.reset();
+    profileList.reset();
   }, [visible]);
   const toggleManage = () => {
     // Taller rows would push the list back under the finger: the row at the top edge stays where it is.
@@ -110,10 +112,11 @@ export function ModelEffortSheet({
         onLayout={(e) => { measured.current = e.nativeEvent.layout.height; }}
       >
       {profileScope && (
-        <ScrollView style={[styles.profiles, { maxHeight: profilesMaxHeight(cap) }]} keyboardShouldPersistTaps="handled">
-          <DragArea><ClaudeProfileSheetRows scope={profileScope} /></DragArea>
+        <ScrollView {...profileList.scrollProps} style={[styles.profiles, { maxHeight: profilesMaxHeight(cap) }]} keyboardShouldPersistTaps="handled">
+          <DragArea onLayout={profileList.onContent}><ClaudeProfileSheetRows scope={profileScope} /></DragArea>
         </ScrollView>
       )}
+      {profileScope && profileList.moreBelow && <FadeGradient colors={[Theme.cardBg + '00', Theme.cardBg]} style={styles.listFade} pointerEvents="none" />}
       {!profileScope?.profile && (
         <View style={styles.headingRow}>
           <Text style={styles.sectionLabel} maxFontSizeMultiplier={CHROME_FONT_CAP}>Model</Text>
@@ -266,7 +269,7 @@ const styles = themedStyles((Theme) => StyleSheet.create({
     flexGrow: 1,
     flexShrink: 1,
   },
-  // The fade over the rows' lower edge: laid after them, pulled up over them by its own height.
+  // The fade over a list's lower edge: laid after its rows, pulled up over them by its own height.
   listFade: {
     height: LIST_FADE_HEIGHT,
     marginTop: -LIST_FADE_HEIGHT,

@@ -585,6 +585,39 @@ test('the fade is painted in the sheet\'s own colour, from clear to solid, in bo
   expect(layers.at(-1)).toBe(hex(palette.Theme.cardBg));
 });
 
+test('the profile list above the models has the same fade over its own edge, and each list fades on its own', () => {
+  const profileScope = { profiles: [], profile: null, model: null, onPick: () => {} } as any;
+  let tree!: Tree;
+  TestRenderer.act(() => {
+    tree = TestRenderer.create(React.createElement(sheet.ModelEffortSheet, { visible: true, onClose: () => {}, models: [{ key: 'default', label: 'Default' }], hidden: [], agentType: 'claude_code', efforts: [], modelKey: 'default', effortKey: null, onSelect: () => {}, profileScope } as any));
+  });
+  mounted.push(tree);
+  const lists = tree.root.findAllByType('ScrollView' as never);
+  expect(lists.length).toBe(2);
+  const [profiles, models] = lists as [typeof lists[number], typeof lists[number]];
+  const report = (list: typeof lists[number], content: number, viewport: number, offset = 0) => TestRenderer.act(() => {
+    list.findAll((n) => (n.type as unknown) === 'View')[0]!.props.onLayout({ nativeEvent: { layout: { height: content } } });
+    list.props.onLayout({ nativeEvent: { layout: { height: viewport } } });
+    list.props.onScroll({ nativeEvent: { contentOffset: { y: offset } } });
+  });
+  /** Which lists a fade lies right after. */
+  const faded = () => {
+    const kids = profiles.parent!.children.filter((c) => typeof c !== 'string') as import('react-test-renderer').ReactTestInstance[];
+    const at = (n: import('react-test-renderer').ReactTestInstance) => kids.findIndex((k) => k === n || k.findAll((x) => x === n).length > 0);
+    const after = fadeOf(tree).map((f) => at(f) - 1);
+    return [profiles, models].map((l) => after.includes(at(l)));
+  };
+  report(profiles, 200, 200);
+  report(models, 100, 100);
+  expect(faded()).toEqual([false, false]);
+  report(profiles, 300, 200);
+  expect(faded()).toEqual([true, false]);
+  report(models, 300, 100);
+  expect(faded()).toEqual([true, true]);
+  report(profiles, 300, 200, 100);
+  expect(faded()).toEqual([false, true]);
+});
+
 // ---- The largest text size ----
 
 test('the sheet\'s text holds to a cap, so the Effort labels stay whole words and the models keep room', () => {
