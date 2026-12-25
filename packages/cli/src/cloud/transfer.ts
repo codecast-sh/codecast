@@ -11,6 +11,7 @@ import { kindForPath, transformForHost } from "./mirror/transform.js";
 import { collectProjectContext } from "./mirror/discovery.js";
 import { readLocalConfig } from "../config/readLocalConfig.js";
 import { HOST_PATH_EXPORT, runSide, type Skipped, type SnapshotResult } from "./syncSide.js";
+import { GIT_PUSH } from "../gitPush.js";
 import { readSyncScope } from "./syncScope.js";
 
 function checked(result: SpawnSyncReturns<string>, operation: string): string {
@@ -191,7 +192,7 @@ export function refreshRemoteCheckout(
     if (fetch.error || fetch.status !== 0) {
       onProgress("host cannot fetch origin — fetching fresh origin/main on laptop before transfer");
       withFreshMain(origin, (repo) => {
-        checked(spawnSync("git", ["-C", repo, "push", "-q", "--force", "--",
+        checked(spawnSync("git", ["-C", repo, ...GIT_PUSH, "-q", "--force", "--",
           gitSshUrl(host, repoPath), "refs/heads/main:refs/remotes/origin/main"], {
           encoding: "utf-8", stdio: "pipe", timeout: 300_000,
           env: { ...process.env, GIT_SSH_COMMAND: sshShell(sshBase(host)) },
@@ -323,7 +324,7 @@ export function pushLaptopSeed(host: RemoteHost, seedCwd: string, repoPath: stri
   absoluteRemotePath(repoPath);
   const ref = cloudSeedRef(name);
   if (!seed.snapshot || !SHA_RE.test(seed.snapshot)) throw new Error("seed has no snapshot to push");
-  checked(spawnSync("git", ["-C", seedCwd, "push", "-q", "--force", "--", gitSshUrl(host, repoPath), `${seed.snapshot}:${ref}`], {
+  checked(spawnSync("git", ["-C", seedCwd, ...GIT_PUSH, "-q", "--force", "--", gitSshUrl(host, repoPath), `${seed.snapshot}:${ref}`], {
     encoding: "utf-8", stdio: "pipe", timeout: 300_000,
     env: { ...process.env, GIT_SSH_COMMAND: sshShell(sshBase(host)) },
   }), `push laptop seed for ${name} to cloud checkout`);

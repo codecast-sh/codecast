@@ -50,6 +50,7 @@ import { MANIFEST_REL_PATH, resolveManifest } from "./resolver.js";
 import { linkSharedDirectories, unlinkSharedDirectories } from "./share.js";
 import { runSetup } from "./setup.js";
 import { moveToTrash, sweepTrashDetached, trashWhile, worktreeRoots, WORKTREES_DIR, type TrashHooks } from "./trash.js";
+import { refuseHeld } from "./treePolicy.js";
 import { withWorktreeAdd } from "./worktreeAdd.js";
 import { branchExists, branchTip, clearLeftover, dropRecord, dropSeed, firstStderrLine, gitArgv, gitFailure, leftoverOf, pruneWorktrees, removeMade, resolveCommit } from "./acquireLeftovers.js";
 import type {
@@ -458,8 +459,8 @@ function refreshRootBranch(repoRoot: string, state: PersistedWorkspaceState, opt
 }
 
 /** Release (tear down) a workspace: stop its Chrome if one runs, run teardown, remove worktree, drop state. */
-export async function releaseWorkspace(repoRoot: string, name: string): Promise<void> {
-  return withWorkspaceOperation(repoRoot, name, () => releaseWorkspaceUnlocked(repoRoot, name));
+export async function releaseWorkspace(repoRoot: string, name: string, hooks?: TrashHooks): Promise<void> {
+  return withWorkspaceOperation(repoRoot, name, () => releaseWorkspaceUnlocked(repoRoot, name, hooks));
 }
 
 /**
@@ -479,6 +480,7 @@ export async function destroyWorkspace(repoRoot: string, name: string, opts: imp
       if (path.dirname(tree) !== root || name.startsWith("_")) throw new Error(`'${name}' is not a workspace name`);
       if (!fs.existsSync(tree)) throw new Error(`no workspace record for '${name}', and no folder at ${tree}`);
     }
+    refuseHeld(tree);
     // What the tree holds is judged before anything of it stops or moves (destroyGuard.ts); the root record removes no files.
     const hooks = state && (isRootState(repoRoot, state) || !fs.existsSync(tree)) ? undefined : await (await import("./destroyGuard.js")).guardDestroy(repoRoot, name, tree, state?.manifest.setup.share, opts);
     if (state) return releaseWorkspaceUnlocked(repoRoot, name, hooks).then(() => "released" as const);
@@ -489,6 +491,8 @@ export async function destroyWorkspace(repoRoot: string, name: string, opts: imp
 }
 
 async function releaseWorkspaceUnlocked(repoRoot: string, name: string, hooks?: TrashHooks): Promise<void> {
+  const held = readState(repoRoot, name);
+  if (held && !isRootState(repoRoot, held)) refuseHeld(held.path);
   const state = setState(repoRoot, name, "destroying");
   if (!state) return; // nothing to release
 

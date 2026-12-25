@@ -3253,6 +3253,7 @@ registerSessionParkingCommands(program, { post: cliPost, print: text => console.
 
 import { promptHiddenSecret } from "./hiddenSecret.js";
 import { ACCOUNT_COPY_AUTO_WARNING } from "./accountCopyAutoWarning.js";
+import { GIT_PUSH } from "./gitPush.js";
 import { writeFdSync } from "./syncStdio.js";
 
 const keysCmd = program
@@ -4488,12 +4489,10 @@ accountsCmd
       await verifyActiveIdentity();
       const meta = saveProfile(name);
       console.log(`${c.green}✓${c.reset} saved ${c.cyan}${name}${c.reset} (${meta.email ?? "unknown email"})`);
-      // With a second account saved, the usage-limits guidance is worth
+      // A saved account is a usage reading, so the usage-limits guidance is worth
       // having. It is the user's to turn on, so offer it rather than install it.
-      const config = readConfig() || {};
-      if (config.limits_enabled === undefined && listProfiles().length >= 2) {
-        console.log(`${c.dim}  tip: cast install limits tells your agents to keep working through usage limits${c.reset}`);
-      }
+      const tip = (await import("./limitsTip.js")).limitsGuidanceTip(readConfig());
+      if (tip) console.log(`${c.dim}  ${tip}${c.reset}`);
     } catch (err) {
       console.error(err instanceof CcAccountError ? err.message : String(err));
       process.exit(1);
@@ -20935,7 +20934,7 @@ plan
               console.log(`  ${c.green}merge${c.reset} ${c.cyan}${branch}${c.reset}`);
               totalMerged++;
               await emitOrchEvent(planId, "merge_succeeded", shortId, branch);
-              spawnSync("git", ["push", "origin", "main"], { stdio: ["pipe", "pipe", "pipe"], cwd: getRealCwd() });
+              spawnSync("git", [...GIT_PUSH, "origin", "main"], { stdio: ["pipe", "pipe", "pipe"], cwd: getRealCwd() });
             } else {
               console.log(`  ${c.yellow}merge-conflict${c.reset} ${c.cyan}${branch}${c.reset} -- needs manual resolution`);
               await emitOrchEvent(planId, "merge_failed", shortId, `Conflict on ${branch}`);

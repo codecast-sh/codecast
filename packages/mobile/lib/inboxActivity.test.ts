@@ -116,7 +116,7 @@ describe('the under-lines say what web says', () => {
     const held = parked(id('held'), { owner_device_id: 'desk', has_pending: true, pending_since: NOW - 5 * HOUR, updated_at: NOW - 5 * HOUR });
     const roster = { ...state, sessions: { [held._id]: held }, machineRoster: [{ device_id: 'desk', label: 'macOS - desk', display_name: 'Studio Mac' }] };
     const activity = splitDormant(roster, [held], NOW).activity.get(held._id)!;
-    expect(activityLineParts(activity, NOW)).toMatchObject({ label: 'What wakes this session', words: "Studio Mac isn't delivering", right: 'for 5h', warn: false, alert: false });
+    expect(activityLineParts(activity, NOW)).toMatchObject({ label: 'What wakes this session', words: "Studio Mac isn't responding", right: 'for 5h', warn: false, alert: false });
   });
 
   test('a message just queued is on its way, and a row left on screen changes when its machine reads as stuck', () => {
@@ -124,7 +124,7 @@ describe('the under-lines say what web says', () => {
     const roster = { ...state, sessions: { [fresh._id]: fresh }, machineRoster: [{ device_id: 'desk', label: 'macOS - desk', display_name: 'Studio Mac' }] };
     const at = (now: number) => activityLineParts(splitDormant(roster, [fresh], now).activity.get(fresh._id)!, now);
     expect(at(NOW)).toMatchObject({ words: 'a message on its way', right: 'when it arrives', warn: false, alert: false });
-    expect(at(NOW + 20 * 60_000)).toMatchObject({ words: "Studio Mac isn't delivering", right: 'for 20m' });
+    expect(at(NOW + 20 * 60_000)).toMatchObject({ words: "Studio Mac isn't responding", right: 'for 20m' });
     // Both apps redraw on this signature alone, so the clock has to move it.
     expect(dormantSplitSig(roster as never, [fresh], NOW + 60_000)).toBe(dormantSplitSig(roster as never, [fresh], NOW));
     expect(dormantSplitSig(roster as never, [fresh], NOW + 20 * 60_000)).not.toBe(dormantSplitSig(roster as never, [fresh], NOW));
@@ -133,7 +133,7 @@ describe('the under-lines say what web says', () => {
   for (const [why, extra] of notTheMachine(NOW)) test(`neither the machine nor the message is blamed when ${why}`, () => {
     const held = parked(id('held'), { owner_device_id: 'desk', has_pending: true, pending_since: NOW - 5 * HOUR, updated_at: NOW - 5 * HOUR, ...extra });
     const roster = { ...state, sessions: { [held._id]: held }, machineRoster: [{ device_id: 'desk', label: 'macOS - desk', display_name: 'Studio Mac' }] };
-    expect(activityLineParts(splitDormant(roster, [held], NOW).activity.get(held._id)!, NOW).words).not.toContain('delivering');
+    expect(activityLineParts(splitDormant(roster, [held], NOW).activity.get(held._id)!, NOW).words).not.toContain('responding');
   });
 
   test('nothing visible to wake it is the stalled line, in the warning colour with the alert glyph', () => {

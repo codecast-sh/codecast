@@ -49,7 +49,7 @@ interface SharePopoverProps {
   access?: React.ReactNode;
   /** What else the public link carries, decided per object (a call's video),
    *  shown under link access for whoever manages it. */
-  linkExtra?: React.ReactNode;
+  linkExtra?: React.ReactNode | ((close: () => void) => React.ReactNode);
   /** Under the team level, while the team can see it. */
   teamExtra?: React.ReactNode;
   /** Why this viewer may close the public link but not open it (a call they
@@ -250,7 +250,7 @@ export function SharePopover({
                     ? `Only people who can already see it can open the link. ${openRefusal}`
                     : "Only people who can already see it can open the link."}
               </p>
-              {linkExtra}
+              {typeof linkExtra === "function" ? linkExtra(() => setIsOpen(false)) : linkExtra}
             </div>
           )}
         </div>
