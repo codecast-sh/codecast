@@ -43,11 +43,10 @@ export function registerHostClientHash(hostId: string, label: string, hash: stri
   });
 }
 
-/** True when this machine is a desktop with a live, paired real Chrome extension right now (for daemon heartbeat). */
+/** True when this machine has a live, paired human Chrome extension right now (for daemon heartbeat). */
 export function isLocalRealBrowserReady(): boolean {
-  if (isCloudBrowserHost()) return false;
   const st = readBridgeState();
-  return !!st?.token && !st.hostChrome && !!st.hostPid && isPidAlive(st.hostPid) && st.extensionConnected === true;
+  return !!st?.token && !st.hostChrome && !!st.extensionSeenAt && !!st.hostPid && isPidAlive(st.hostPid) && st.extensionConnected === true;
 }
 
 /** True when the user turned off peer browser driving on this machine. */

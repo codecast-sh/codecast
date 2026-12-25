@@ -7,7 +7,7 @@
  */
 
 import type { Id } from "../_generated/dataModel";
-import { verifyApiToken } from "../apiTokens";
+import { deviceTokenCaller } from "../apiTokens";
 import { DEVICE_ONLINE_MS } from "../deviceRouting";
 import { normalizePeerTailnet } from "@codecast/shared/contracts/peerTransport";
 import {
@@ -51,14 +51,12 @@ async function authenticatePeerRequester(
   fallbackUserId: (ctx: { db: any }, apiToken?: string) => Promise<Id<"users"> | null>,
 ): Promise<Id<"users">> {
   if (apiToken) {
-    const result = await verifyApiToken(ctx as any, apiToken);
-    if (!result) throw new Error("Authentication required");
-    const row = await ctx.db.get(result.tokenId);
-    const boundDeviceId: string | undefined = row?.device_id ?? undefined;
-    if (boundDeviceId && boundDeviceId !== deviceId) {
+    const caller = await deviceTokenCaller(ctx, apiToken);
+    if (!caller) throw new Error("Authentication required");
+    if (caller.boundDeviceId && caller.boundDeviceId !== deviceId) {
       throw new Error("This token is bound to a different machine");
     }
-    return result.userId;
+    return caller.userId;
   }
   const userId = await fallbackUserId(ctx, apiToken);
   if (!userId) throw new Error("Authentication required");

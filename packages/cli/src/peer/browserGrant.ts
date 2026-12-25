@@ -22,7 +22,7 @@ import * as net from "node:net";
 import { acceptGrantSocket } from "./grant.js";
 import { firewallBlocksIncoming, grantBindAddress, verifyOwnerPeer } from "./identity.js";
 import { localTailnetAsync, selfTailnet, type TailnetStatus } from "../cloud/tailnet.js";
-import { isCloudBrowserHost } from "../browser/hostScreen.js";
+import { hostHasNoHumanChrome } from "../browser/bridge/real.js";
 import { isLocalRealBrowserReady, isPeerBrowserOff, isPeerDeviceAllowed, readBridgeState, registerHostClientHash, revokeHostClient } from "../browser/bridge/host.js";
 import { deviceId, deviceLabel } from "../remote/device.js";
 
@@ -329,7 +329,7 @@ export async function handlePeerBrowserLinkCommand(
   commandArgs: string | undefined,
   deps: PeerBrowserLinkDeps = {},
 ): Promise<{ result?: string; error?: string }> {
-  if ((deps.isCloudHost ?? isCloudBrowserHost)()) {
+  if ((deps.isCloudHost ?? hostHasNoHumanChrome)()) {
     return { error: "peer_browser_link: a cloud host has no human Chrome to share" };
   }
   if ((deps.isPeerOff ?? isPeerBrowserOff)()) {

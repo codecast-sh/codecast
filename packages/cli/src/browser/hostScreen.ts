@@ -9,6 +9,7 @@ import * as fs from "node:fs";
 import { HOST_NOVNC_PORT } from "@codecast/shared/contracts";
 import { isRemoteDevice } from "../remote/device.js";
 import { SHARED_HOST_MARKER } from "../remote/sharedHostGuard.js";
+import { isWSL } from "../windowsSupport.js";
 
 /** The Xvfb display everything on the box shares. */
 export const SCREEN_DISPLAY = ":99";
@@ -46,12 +47,20 @@ export function hasSharedHostMarker(): boolean {
 }
 
 /**
- * A Linux box nobody sits at: no X or Wayland display in this environment. A
- * server sessions are started on directly (never marked remote) is one, and
- * no person's Chrome can be paired there, so its browser is its own.
+ * A Linux box nobody sits at: no X or Wayland display in this environment,
+ * excluding WSL (where cast pairs with the person's Windows Chrome even when
+ * DISPLAY is unset). A server sessions are started on directly (never marked
+ * remote) is one, and no person's Chrome can be paired there, so its browser
+ * is its own.
  */
-export function isScreenlessLinux(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): boolean {
-  return platform === "linux" && !env.DISPLAY && !env.WAYLAND_DISPLAY;
+export function isScreenlessLinux(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  wsl?: boolean,
+): boolean {
+  if (platform !== "linux" || env.DISPLAY || env.WAYLAND_DISPLAY) return false;
+  const inWsl = wsl ?? (!!env.WSL_DISTRO_NAME || !!env.WSL_INTEROP || (platform === process.platform && isWSL()));
+  return !inWsl;
 }
 
 /**

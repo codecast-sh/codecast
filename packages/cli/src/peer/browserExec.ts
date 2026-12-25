@@ -16,7 +16,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { validatePeerBrowserArgv } from "@codecast/shared/contracts/peerBrowser";
 import { PAGE_OPENED_MARKER_ENV } from "./browserRoute.js";
-import { isCloudBrowserHost } from "../browser/hostScreen.js";
+import { hostHasNoHumanChrome } from "../browser/bridge/real.js";
 import { isLocalRealBrowserReady, isPeerBrowserOff, isPeerDeviceAllowed } from "../browser/bridge/host.js";
 import { deviceId, deviceLabel } from "../remote/device.js";
 import { extractInlineImages } from "../inlineImage.js";
@@ -159,7 +159,7 @@ export async function handlePeerBrowserExecCommand(
   commandArgs: string | undefined,
   deps: PeerBrowserExecDeps,
 ): Promise<{ result?: string; error?: string }> {
-  if ((deps.isCloudHost ?? isCloudBrowserHost)()) {
+  if ((deps.isCloudHost ?? hostHasNoHumanChrome)()) {
     return { error: "peer_browser_exec: a cloud host has no human Chrome to drive" };
   }
   if ((deps.isPeerOff ?? isPeerBrowserOff)()) {

@@ -33,7 +33,7 @@ import {
   ENGINE_PACKAGE, engineHelpText, engineHome, engineSession, ownerOfSessionKey, requestTabName, routedTab, tabNameOf, engineTabs, engineVersion, ensureEngine, findEngine, isPaneSession, isRealSession,
   parseEngineJson, realSessionKey, runEngine, runEngineJson, type EngineRun,
 } from "./engine.js";
-import { engineBrowserFor, isPaneMode, isRealMode, realModeHint, requireRealBridge, splitTargetFlags, walledOffFromExtension } from "./bridge/real.js";
+import { engineBrowserFor, hostHasNoHumanChrome, isPaneMode, isRealMode, realModeHint, requireRealBridge, splitTargetFlags, walledOffFromExtension } from "./bridge/real.js";
 import { desktopPaneCtx, DesktopPaneUnavailable, PANE_TAB_NOTE } from "./desktopPane.js";
 import { modelJudge, registerBrowserSubscriptions, subscriptionSession, type BrowserSubDeps } from "./subscribe.js";
 import { registerHandoffCommand } from "./handoff.js";
@@ -1083,8 +1083,8 @@ export async function useVaultSignin(url: string, conversation: () => string | n
 export function landingSignInNote(url: string, o: { real: boolean; owner: string | null; signin: SecretMeta | null }): string | null {
   if (!url) return null;
   if (o.signin) return savedSigninFailedNote(url, o.signin);
-  if (isRemoteDevice()) return cloudHostSignInHint(url);
-  if (isCloudBrowserHost()) {
+  if (hostHasNoHumanChrome()) {
+    if (isRemoteDevice()) return cloudHostSignInHint(url);
     let host = url;
     try { host = new URL(url.includes("://") ? url : `https://${url}`).hostname; } catch { /* keep raw */ }
     const id = deviceId();

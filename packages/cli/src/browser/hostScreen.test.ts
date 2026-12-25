@@ -7,8 +7,9 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { isCloudBrowserHost, isScreenlessLinux, linuxDisplayPlan, SCREEN_DISPLAY, xSocketPath } from "./hostScreen.js";
 import { BRIDGE_DEFAULT_PORT } from "./bridge/protocol.js";
-import { ensureBridgeConfig, REMOTE_BRIDGE_PORT_BASE, REMOTE_BRIDGE_PORT_SPAN, writeBridgeState } from "./bridge/host.js";
-import { hostOwnsBrowser, realModeHint } from "./bridge/real.js";
+import { ensureBridgeConfig, isLocalRealBrowserReady, REMOTE_BRIDGE_PORT_BASE, REMOTE_BRIDGE_PORT_SPAN, writeBridgeState } from "./bridge/host.js";
+import { hostHasNoHumanChrome, hostOwnsBrowser, realModeHint } from "./bridge/real.js";
+import { landingSignInNote } from "./cliEngine.js";
 import { isolateCodecastDir, type IsolatedCodecastDir } from "../test-helpers/codecastDir.js";
 
 const xvfbUp = (p: string) => p === "/tmp/.X11-unix/X99";
@@ -55,17 +56,42 @@ describe("isCloudBrowserHost / shared & screenless Linux hosts (ct-111228, ct-11
     codecastDir.restore();
   });
 
-  test("recognises remote devices, CODECAST_CLOUD=1, shared Linux hosts, and screenless Linux", () => {
-    expect(isScreenlessLinux({}, "linux")).toBe(true);
-    expect(isScreenlessLinux({ DISPLAY: ":0" }, "linux")).toBe(false);
+  test("recognises remote devices, CODECAST_CLOUD=1, shared Linux hosts, and screenless Linux (excluding WSL)", () => {
+    expect(isScreenlessLinux({}, "linux", false)).toBe(true);
+    expect(isScreenlessLinux({ DISPLAY: ":0" }, "linux", false)).toBe(false);
+    expect(isScreenlessLinux({ WSL_DISTRO_NAME: "Ubuntu" }, "linux")).toBe(false);
+    expect(isScreenlessLinux({ WSL_INTEROP: "/run/WSL/1_interop" }, "linux")).toBe(false);
+    expect(isScreenlessLinux({}, "linux", true)).toBe(false);
     expect(isScreenlessLinux({}, "darwin")).toBe(false);
 
     expect(isCloudBrowserHost({}, { isRemote: true, platform: "darwin", sharedMarker: false })).toBe(true);
     expect(isCloudBrowserHost({ CODECAST_CLOUD: "1" }, { isRemote: false, platform: "linux", sharedMarker: false })).toBe(true);
     expect(isCloudBrowserHost({ DISPLAY: ":0" }, { isRemote: false, platform: "linux", sharedMarker: true })).toBe(true);
     expect(isCloudBrowserHost({}, { isRemote: false, platform: "linux", sharedMarker: false })).toBe(true);
+    expect(isCloudBrowserHost({ WSL_DISTRO_NAME: "Ubuntu" }, { isRemote: false, platform: "linux", sharedMarker: false })).toBe(false);
     expect(isCloudBrowserHost({ DISPLAY: ":0" }, { isRemote: false, platform: "linux", sharedMarker: false })).toBe(false);
     expect(isCloudBrowserHost({}, { isRemote: false, platform: "darwin", sharedMarker: false })).toBe(false);
+  });
+
+  test("paired human Chrome on a cloud/headless box keeps human sign-in advice and reports isLocalRealBrowserReady()", () => {
+    process.env.CODECAST_CLOUD = "1";
+    // Unpaired box -> has no human Chrome, not ready as a peer desktop, shows shared-host sign-in hint
+    expect(hostHasNoHumanChrome()).toBe(true);
+    expect(isLocalRealBrowserReady()).toBe(false);
+    expect(landingSignInNote("https://upwork.com/ab/account-security/login", { real: false, owner: "s-1", signin: null })).toContain("shared host's browser");
+
+    // Paired human Chrome (no hostChrome flag, live hostPid, extensionConnected: true) -> keeps human advice & reports ready
+    writeBridgeState({ port: BRIDGE_DEFAULT_PORT, token: "t".repeat(64), hostPid: process.pid, extensionConnected: true, extensionSeenAt: Date.now() });
+    expect(hostHasNoHumanChrome()).toBe(false);
+    expect(isLocalRealBrowserReady()).toBe(true);
+    const note = landingSignInNote("https://upwork.com/ab/account-security/login", { real: true, owner: "s-1", signin: null });
+    expect(note).toContain("human's own Chrome");
+    expect(note).not.toContain("shared host's browser");
+
+    // Host-managed Chrome (hostChrome: true) is NOT a human's desktop browser
+    writeBridgeState({ port: 41234, token: "t".repeat(64), hostPid: process.pid, extensionConnected: true, extensionSeenAt: Date.now(), hostChrome: true });
+    expect(hostHasNoHumanChrome()).toBe(true);
+    expect(isLocalRealBrowserReady()).toBe(false);
   });
 
   test("a shared cloud host (CODECAST_CLOUD=1, not is_remote) owns its browser, suppresses realModeHint, and relocates stuck port 41729", () => {
