@@ -125,3 +125,40 @@ export async function pageForRef(page: PageSession, ref: number): Promise<{ page
   if (!frame) throw new Error(`the frame holding #e${ref} is gone from the page; take a fresh snapshot`);
   return { page: { conn: page.conn, sessionId: frame.sessionId, targetId: frame.targetId }, ref: node, frame };
 }
+
+/** One document of a tab: the session that can run script in it, and its frame there. */
+export interface TabFrame<F = { id: string; url: string }> {
+  sessionId: string;
+  frame: F;
+  /** The tab's own top document. */
+  top: boolean;
+}
+
+interface FrameNode<F> {
+  frame: F;
+  childFrames?: FrameNode<F>[];
+}
+
+/**
+ * Every document of a tab, the top one first, then frames in its own renderer,
+ * then out-of-process ones and whatever they nest, each through its own
+ * session. `missed` says a frame session gave no tree, so its documents are
+ * not in the list.
+ */
+export async function tabFrames<F extends { id: string }>(page: Pick<PageSession, "conn" | "sessionId">): Promise<{ frames: TabFrame<F>[]; missed: boolean }> {
+  const treeOf = async (sid: string) => (await page.conn.send<{ frameTree: FrameNode<F> }>("Page.getFrameTree", {}, sid)).frameTree;
+  const flat = (t: FrameNode<F>): F[] => [t.frame, ...(t.childFrames ?? []).flatMap(flat)];
+  const top = flat(await treeOf(page.sessionId));
+  let missed = false;
+  const children = await childFrames({ ...page, targetId: "" } as PageSession).catch(() => ((missed = true), [] as ChildFrame[]));
+  // An out-of-process frame shows in the tab's tree too, but only its own session can run script in it.
+  const remote = new Set(children.map((c) => c.targetId));
+  const frames: TabFrame<F>[] = top
+    .map((frame, i) => ({ sessionId: page.sessionId, frame, top: i === 0 }))
+    .filter((f) => f.top || !remote.has(f.frame.id));
+  const nested = await Promise.all(children.map((c) => treeOf(c.sessionId).then(flat).catch(() => ((missed = true), [] as F[]))));
+  children.forEach((c, i) => {
+    for (const frame of nested[i]) if (frame.id === c.targetId || !remote.has(frame.id)) frames.push({ sessionId: c.sessionId, frame, top: false });
+  });
+  return { frames, missed };
+}

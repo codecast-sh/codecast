@@ -1,4 +1,4 @@
-import type { ComponentProps } from 'react';
+import type { ComponentProps, ReactNode } from 'react';
 import type Feather from '@expo/vector-icons/Feather';
 import { create } from 'zustand';
 
@@ -22,6 +22,8 @@ export type SheetItem = {
   detail?: string;
   /** A Feather glyph before the label. Give every row of a sheet one, or none. */
   icon?: ComponentProps<typeof Feather>['name'];
+  /** A drawn mark in the glyph's place, for a choice that has its own. */
+  mark?: ReactNode;
   onPress: () => void;
   /** Renders a check beside the label: the current pick in a picker sheet. */
   selected?: boolean;
@@ -37,7 +39,15 @@ export type AlertButton = {
 };
 
 export type Popup =
-  | { kind: 'sheet'; title?: string; items: SheetItem[]; onCancel?: () => void }
+  | {
+      kind: 'sheet';
+      title?: string;
+      items: SheetItem[];
+      onCancel?: () => void;
+      /** Set on a sheet that picks several: a tap runs at once, the sheet stays
+       *  up and draws these rows again, and Done takes it down. */
+      redraw?: () => SheetItem[];
+    }
   | { kind: 'alert'; title: string; message?: string; buttons: AlertButton[] }
   | {
       kind: 'prompt';
@@ -90,6 +100,12 @@ export function closePopup(id: number, then?: () => void) {
 /** A menu of choices. Cancel is drawn by the sheet, so callers list only real choices. */
 export function showActionSheet(title: string | undefined, items: SheetItem[], opts?: { onCancel?: () => void }) {
   push({ kind: 'sheet', title, items, onCancel: opts?.onCancel });
+}
+
+/** A menu that picks several. A tap acts at once and `items` is read again for
+ *  the new checks; the sheet stays until Done, a tap outside or a drag down. */
+export function showPickSheet(title: string | undefined, items: () => SheetItem[]) {
+  push({ kind: 'sheet', title, items: items(), redraw: items });
 }
 
 /** A dialog. With no buttons it is a notice with one OK. */

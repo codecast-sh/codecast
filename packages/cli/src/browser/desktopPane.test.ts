@@ -18,6 +18,9 @@ import { explicitTarget, isPaneMode, isRealMode, rememberedDesktopPane, setStick
 import { baseSessionKey, engineSessionKey, isPaneSession, isRealSession, paneSessionKey, realSessionKey } from "./engine.js";
 import { readBoundTarget } from "./pinnedTab.js";
 import type { CdpTarget } from "./cdp.js";
+import { onPersonsMachineEachTest } from "../test-helpers/personsMachine.js";
+
+onPersonsMachineEachTest();
 
 const UUID = "509b4b48-c521-4352-bf19-eafa153745bb";
 const OWNER = `session:${UUID}`;

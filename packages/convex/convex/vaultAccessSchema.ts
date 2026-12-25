@@ -76,5 +76,6 @@ export const vaultAccessTables = {
     declined_at: v.optional(v.number()),
   })
     .index("by_secret_user", ["secret_id", "user_id"])
+    .index("by_user", ["user_id"])
     .index("by_decision", ["decision_id"]),
 };

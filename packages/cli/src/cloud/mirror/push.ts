@@ -14,7 +14,8 @@ import { isCloudMirrorEnabled, type Config } from "../../config/types.js";
 import { deviceId as localDeviceId } from "../../remote/device.js";
 import { claudeProjectDirName } from "../../projectPathResolver.js";
 import { remoteHome, sshBase, sshDestination, type RemoteHost } from "../../remote/session-move.js";
-import { featureSwitches, withMirrorLock, type ApplyResult, type MirrorStamp } from "./apply.js";
+import { withMirrorLock, type ApplyResult, type MirrorStamp } from "./apply.js";
+import { featureSwitches } from "./features.js";
 import { pullHostMemory, sshMemoryReader, type PulledMemory } from "./memoryBack.js";
 import { buildMirrorBundle, sha256, type BuiltBundle } from "./bundle.js";
 import { MIRROR_MANAGED_ROOTS, collectMirrorSources, renderInventoryForHost, type Inventory, type MirrorSources } from "./inventory.js";
@@ -24,6 +25,7 @@ import { codecastHookTrustKeys, codexHookApproval } from "../../codexHookTrust.j
 import { goneSourceRoots, noteGone } from "./heldProjects.js";
 import { AGENT_RUNTIME_ROOTS, GONE_PROJECT_REASON, collectProjectContextAsync, type ProjectContext } from "./discovery.js";
 import { transformByKind, type MirrorKind, type TransformContext } from "./transform.js";
+import { castMissingOrOlder, lastJsonLine, readVerifyReply, receiverKeepsTracked, unsafeReceiver, type SshReply } from "./receiver.js";
 import { CLOUD_START_RUN_MS } from "@codecast/shared/contracts";
 
 const gzipAsync = promisify(gzip);
@@ -294,12 +296,6 @@ export interface MirrorPushOutcome {
   reason?: string;
 }
 
-function lastJsonLine(out: string): unknown {
-  const line = out.trim().split("\n").reverse().find((l) => l.trimStart().startsWith("{"));
-  if (!line) return null;
-  try { return JSON.parse(line); } catch { return null; }
-}
-
 function isApplyResult(value: unknown): value is ApplyResult {
   const r = value as ApplyResult | null;
   return !!r && typeof r.hash === "string" && Array.isArray(r.applied) && Array.isArray(r.errors)
@@ -316,7 +312,7 @@ function applyFailure(r: ApplyResult): string {
  * `unknown command` reply is an older host. Neither the bundle nor the
  * host's stdout ever appears in an error message.
  */
-async function mirrorSsh(host: RemoteHost, command: string, opts: { input?: Buffer; timeoutMs: number; signal?: AbortSignal; what?: string }): Promise<{ code: number | null; stdout: string; stderr: string }> {
+async function mirrorSsh(host: RemoteHost, command: string, opts: { input?: Buffer; timeoutMs: number; signal?: AbortSignal; what?: string }): Promise<SshReply> {
   opts.signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
     const child = spawn("ssh", [...sshBase(host), hostKey(host), command], { stdio: ["pipe", "pipe", "pipe"] });
@@ -379,9 +375,7 @@ export async function pushMirrorToHostAsync(host: RemoteHost, bundle: Buffer, op
   }
   if (!reply && stdout.trim().startsWith("{")) throw new Error("host returned an incomplete config mirror reply — update Codecast on the host and retry");
   if (code !== 0 && /unsupported mirror bundle version|not a mirror bundle \(bad magic\)/.test(String((reply as unknown as { error?: string })?.error ?? ""))) return { pushed: false, reason: OLDER_HOST_REASON };
-  // An older cast answers `unknown command`; a box with no cast on PATH at all
-  // answers `not found` / exit 127. Both are cured by provisioning.
-  if (code === 127 || /unknown command|error: unknown|not found/i.test(stderr)) return { pushed: false, reason: OLDER_HOST_REASON };
+  if (castMissingOrOlder({ code, stdout, stderr })) return { pushed: false, reason: OLDER_HOST_REASON };
   const brief = stderr.trim().split("\n").filter(Boolean).pop()?.slice(0, 160);
   throw new Error(`mirror push failed (exit ${code ?? "signal"})${brief ? `: ${brief}` : ""}`);
 }
@@ -389,22 +383,11 @@ export async function pushMirrorToHostAsync(host: RemoteHost, bundle: Buffer, op
 /** How long the stamp read may take: its reply lists every mirrored file (6.4 MB for 13,759 on 2026-10-05), and 20s ran out on a loaded laptop. */
 export const MIRROR_STAMP_TIMEOUT_MS = 120_000;
 
-/** The host stamp after verification against actual bytes and modes. */
-export async function readRemoteMirrorStamp(host: RemoteHost, timeoutMs = MIRROR_STAMP_TIMEOUT_MS, signal?: AbortSignal, command = MIRROR_APPLY_COMMAND.replace("--stdin", "--verify"), strict = false): Promise<MirrorStamp | null> {
-  const response = await mirrorSsh(host, command, { timeoutMs, signal, what: "reading the host's mirror stamp" });
-  if (strict && response.code !== 0) throw new Error(response.stderr.trim() || `mirror verification failed (exit ${response.code})`);
-  const out = response.code === 0 ? response.stdout : null;
-  if (!out) return null;
-  try {
-    const parsed = lastJsonLine(out) as MirrorStamp | null;
-    if (parsed === null) return null;
-    if (parsed && typeof parsed === "object" && typeof parsed.hash === "string") return parsed;
-    if (strict) throw new Error("receiver returned an invalid mirror stamp");
-    return null;
-  } catch (err) {
-    if (strict) throw err;
-    return null;
-  }
+const MIRROR_VERIFY_COMMAND = `${HOST_PATH_EXPORT}; cast --version; cast cloud mirror-apply --verify`;
+
+/** The host stamp after verification against actual bytes and modes, with the version of the cast that answered. */
+export async function readRemoteMirrorStamp(host: RemoteHost, timeoutMs = MIRROR_STAMP_TIMEOUT_MS, signal?: AbortSignal, command = MIRROR_VERIFY_COMMAND, strict = false): Promise<MirrorStamp | null> {
+  return readVerifyReply(await mirrorSsh(host, command, { timeoutMs, signal, what: "reading the host's mirror stamp" }), strict);
 }
 
 // ---------------------------------------------------------------------------
@@ -487,11 +470,6 @@ function resolveDeps(partial: Partial<MirrorDeps> = {}, signal?: AbortSignal): M
   };
 }
 
-/** Whether a receiver's answer (a --verify read or an apply result) says it keeps tracked files. */
-function receiverKeepsTracked(answer: { capabilities?: string[] } | null | undefined): boolean {
-  return !!answer?.capabilities?.includes("keeps-tracked");
-}
-
 /**
  * `keepsTracked` is what the receiver said this time; undefined when nothing
  * answered (a build or transport failure), which keeps the last answer.
@@ -566,9 +544,9 @@ async function mirrorUnderLock(host: RemoteHost, opts: MirrorHomeOptions, deps: 
     const say = opts.onProgress ?? deps.log;
     const projects = deps.readProjects(host);
     // Inside a repo, carry only agent context when the host's receiver
-    // releases tracked files instead of deleting them; an older receiver gets
-    // the wider bundle. The last answer picks the bundle the fast tick hashes;
-    // the --verify read below decides what is sent.
+    // releases tracked files instead of deleting them. The last answer picks
+    // the bundle the fast tick hashes; the --verify read below decides whether
+    // anything is sent, and which bundle.
     const buildOpts: BuildHomeMirrorOptions & { hostHome: string } = { config, hostHome: remoteHome(host), takeOver: opts.takeOver, localGitRoot: opts.localGitRoot, projects, sources: opts.sources, narrowProjects: !!deps.readLocalStamps()[key]?.keeps_tracked };
     const cacheKeyFor = () => JSON.stringify([key, buildOpts.hostHome, opts.takeOver ?? false, opts.localGitRoot ?? "", projects, config.cloud_mirror_include ?? "", config.cloud_mirror_exclude ?? "", buildOpts.narrowProjects]);
     let cacheKey = cacheKeyFor();
@@ -629,6 +607,11 @@ async function mirrorUnderLock(host: RemoteHost, opts: MirrorHomeOptions, deps: 
     }
     try {
       const remote = await deps.readStamp(host);
+      const unsafe = unsafeReceiver(remote);
+      if (unsafe) {
+        await saveHostStamp(deps, key, { hash: "", at, last_failure: { reason: unsafe, at, hash } }, receiverKeepsTracked(remote));
+        return { pushed: false, reason: unsafe, changed: 0 };
+      }
       // The receiver installed now decides the bundle, not one an earlier
       // push talked to: a host back on an older cast keeps the stamp a newer
       // receiver wrote, and a narrow bundle would have it delete the tracked
@@ -659,6 +642,10 @@ async function mirrorUnderLock(host: RemoteHost, opts: MirrorHomeOptions, deps: 
       const wire = await bundle();
       opts.onProgress?.(`syncing ${wire.header.files.length} configuration files (${(wire.bytes.length / 1024 / 1024).toFixed(1)} MiB)…`);
       let r = await deps.push(host, wire.bytes);
+      if (r.result?.restored?.length) say(`${r.result.restored.length} tracked file(s) no longer sent went back to their committed version on ${key}: ${r.result.restored.slice(0, 3).join(", ")}${r.result.restored.length > 3 ? ", …" : ""}`);
+      for (const k of r.result?.kept?.slice(0, 3) ?? []) say(`${key} kept ${k.path}, no longer sent (${r.result!.kept!.length} such): ${k.error}`);
+      if (r.result?.linked?.length) say(`${key} did not get ${r.result.linked.length} file(s) that are links there to a file with other text: ${r.result.linked.slice(0, 3).map((l) => `${l.path} (link to ${l.to})`).join(", ")}${r.result.linked.length > 3 ? ", …" : ""}. Give both the same text here, or make them separate files there`);
+      if (r.result?.left?.length) say(`${key} has uncommitted work in ${r.result.left.length} file(s) this machine also sends, and keeps its own: ${r.result.left.slice(0, 3).join(", ")}${r.result.left.length > 3 ? ", …" : ""}. To take this machine's version, commit or discard the change there`);
       const keeps = r.result ? receiverKeepsTracked(r.result) : keepsTracked;
       let retiredTargets = false;
       if (r.result?.retired_projects?.length) {

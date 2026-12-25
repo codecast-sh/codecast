@@ -34,7 +34,14 @@ import { callModelMetered } from "./lib/anthropic";
 import { isNonEmptyMessage } from "./lib/conversationBasics";
 import { toAskLine, type AskLine, type AskMessage } from "./lib/sessionAsk";
 import { RECAP_REFRESH_MESSAGES, RECAP_SCAN_ROWS, RECAP_TAIL_ROWS, groundBullets, recapRequest, type RecapEntry, type RecapSource } from "./lib/sessionRecap";
+import { workspaceHasFeature } from "./lib/teamFeatureGuard";
 import { approxMessageBytes, MESSAGE_SCAN_BYTE_LIMIT } from "./userMessagesFilter";
+
+export const FEATURE = "session_recap" as const;
+
+/** Whether the "Since you looked" recap feature is on for this conversation's workspace. */
+export const recapFeatureOn = (ctx: QueryCtx, conv: Pick<Doc<"conversations">, "team_id" | "user_id">) =>
+  workspaceHasFeature(ctx, { team_id: conv.team_id, user_id: conv.user_id }, FEATURE);
 
 /** A pending row that never settled (a timeout, a restart) fails after this. */
 export const PENDING_EXPIRE_MS = 5 * 60 * 1000;
@@ -92,7 +99,7 @@ export const forVisit = query({
   args: { conversation_id: v.id("conversations"), point: v.number() },
   handler: async (ctx, args): Promise<RecapView | null> => {
     const reader = await readerOf(ctx, args.conversation_id);
-    if (!reader) return null;
+    if (!reader || !(await recapFeatureOn(ctx, reader.conversation))) return null;
     const start = await startMessage(ctx, args.conversation_id, args.point);
     if (!start) return null;
     const row = await rowFor(ctx, reader.userId, args.conversation_id, start._id);

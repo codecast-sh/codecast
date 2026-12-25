@@ -25,8 +25,6 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { enqueuePendingMessage, getAuthenticatedUserId } from "./pendingMessages";
 import { canAccessConversation, heldKeysFor, requireTeamMembership, workspaceKey } from "./lib/access";
-import { decryptRefreshToken, encryptRefreshToken } from "./googleOAuth";
-import { connectionKey } from "./tokenConnectors";
 import { nextShortId } from "./counters";
 import { withdrawCore } from "./sessionDecisions";
 import { approvalHolds } from "./lib/secretAskFirst";
@@ -35,9 +33,10 @@ import { dropAccessAsks, fileAccessAsk } from "./lib/secretAccessAsks";
 import { bumpRedaction, recordSecretEvent, redactionCounter, refreshApprovalDecision } from "./lib/secretApprovals";
 import { renewalOf } from "./lib/secretRenewal";
 import { notifyAsked } from "./lib/secretAskNotice";
-import { valueDigest } from "./lib/secretDigest";
+import { decryptSecret, encryptSecret, previousDigestOf, secretDigestOf } from "./lib/secretCrypto";
 import { consumePresence } from "./lib/presence";
 import { displayName } from "./lib/displayNames";
+import { pageRedactionFeed, type PagedRedactionFeed } from "./lib/redactionPages";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { isConversationOwner } from "./privacy";
 import { pickOnlineLocalDevice } from "./cloud";
@@ -87,23 +86,9 @@ const purposeValidator = v.union(v.literal("get"), v.literal("run"), v.literal("
 /** Where a write lands: a team (membership checked) or the caller's personal workspace. Exactly one. */
 const workspaceArgs = { team_id: v.optional(v.id("teams")), personal: v.optional(v.boolean()) };
 
-const HKDF_PREFIX = "codecast-secret-v1:";
 const MAX_NOTE = 2000;
 const MAX_LIST = 32;
 const EVENTS_SHOWN = 50;
-
-const deploymentKey = () => connectionKey("Vault");
-export const secretDigestOf = (kind: SecretKind, payload: SecretPayload) => valueDigest(kind, payload, deploymentKey());
-
-export async function encryptSecret(payload: SecretPayload, workspace: string): Promise<string> {
-  return encryptRefreshToken(JSON.stringify(payload), deploymentKey(), HKDF_PREFIX + workspace);
-}
-
-/** The payload, or null when the ciphertext does not belong to this workspace (or the key changed). */
-export async function decryptSecret(enc: string, workspace: string): Promise<SecretPayload | null> {
-  const json = await decryptRefreshToken(enc, deploymentKey(), HKDF_PREFIX + workspace);
-  return json === null ? null : JSON.parse(json);
-}
 
 const undecryptable = (row: { name: string }) =>
   `${row.name} no longer decrypts in its workspace (it was moved, or the deployment key changed): store its value again with cast vault rotate ${row.name}`;
@@ -631,6 +616,7 @@ export const storeValue = internalMutation({
     workspace: v.string(),
     value_enc: v.string(),
     ...valueFieldValidators,
+    previous_digest: v.optional(v.string()), // previousDigestOf: compared, never stored
     event: v.union(v.literal("rotated"), v.literal("fulfilled"), v.literal("refreshed")),
     need: v.union(v.literal("use"), v.literal("manage")),
     person: v.boolean(),
@@ -687,7 +673,8 @@ export const storeValue = internalMutation({
       access = set.access;
     }
     // Exposure belongs to the value: only a different one clears it; a cookie refresh never does.
-    const clearsExposure = args.event !== "refreshed" && (!args.value_digest || args.value_digest !== row.value_digest);
+    const sameValue = !!row.value_digest && (row.value_digest === args.value_digest || row.value_digest === args.previous_digest);
+    const clearsExposure = args.event !== "refreshed" && !sameValue;
     // A sign-in's cookie refresh replaces in place; every other value write
     // keeps the one it replaces, and ends the approvals given for it.
     let value_id = row.value_id;
@@ -832,6 +819,7 @@ async function writeValue(
       value_enc: await encryptSecret(checked.payload, target.workspace),
       ...valueFields(target.kind, checked.payload),
       value_digest: await secretDigestOf(target.kind as SecretKind, checked.payload),
+      previous_digest: await previousDigestOf(target.kind as SecretKind, checked.payload),
       event,
       need,
       person: await isPerson(ctx),
@@ -1490,11 +1478,11 @@ export const recordRedactionSync = internalMutation({
  * Every value the caller can read, current and kept (redactionRows), flattened for the daemon's
  * known-value redaction (memory only), with the version it matches. Not an
  * agent's read (no use is counted), but each value's first copy to this user
- * is recorded before it leaves (recordRedactionSync).
+ * is recorded before it leaves (recordRedactionSync). Paged (lib/redactionPages.ts).
  */
 export const redactionValues = action({
   args: { api_token: v.string() },
-  handler: async (ctx, args): Promise<{ version: string; values: { name: string; value: string }[] } | { error: string }> => {
+  handler: async (ctx, args): Promise<PagedRedactionFeed | { error: string }> => {
     const userId = await ctx.runQuery(internal.secrets.callerOf, { api_token: args.api_token });
     if (!userId) return { error: "Unauthorized: run `cast auth` on this machine" };
     const got = await ctx.runQuery(internal.secrets.redactionRows, { user_id: userId });
@@ -1521,7 +1509,7 @@ export const redactionValues = action({
       if (!opened) continue;
       for (const value of found) values.push({ name: row.name, value });
     }
-    return { version: got.version, values };
+    return pageRedactionFeed({ version: got.version, values });
   },
 });
 

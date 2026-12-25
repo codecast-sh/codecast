@@ -38,7 +38,7 @@ import { useStartFolderPath } from '@/hooks/useStartFolderPath';
 import { AssistantStart } from '@/components/hosted/AssistantStart';
 import { RecentScreenshots } from '@/components/session/RecentScreenshots';
 import { folderChipList } from '@/lib/folderSearch';
-import { MessageComposer, dispatchComposerSend, useComposerImages, IMAGE_ONLY_CONTENT } from '@/components/session/MessageComposer';
+import { AttachmentStrip, MessageComposer, dispatchComposerSend, useComposerImages, IMAGE_ONLY_CONTENT } from '@/components/session/MessageComposer';
 import { useComposerField, nativeComposerText } from '@/lib/composerField';
 import { GestureHandlerRootView } from '@/lib/gestureHandler';
 import { useNewSessionProjects } from '@codecast/web/hooks/useNewSessionProjects';
@@ -46,7 +46,7 @@ import { labelHexColor } from '@/lib/labelColors';
 import { type Device, deviceDisplayName } from '@/components/DevicesSection';
 import { AgentGlyph } from '@/components/AgentLogo';
 import { mobileCreateErrorMessage } from '@/lib/durableCreatePolicy';
-import { awaitSessionLanding, closeCompose, linkedCreateArgs, useCompose, type ComposeImage, type ComposeTask } from '@/lib/compose';
+import { awaitSessionLanding, closeCompose, hostedAttachmentRefusal, linkedCreateArgs, openingAgent, useCompose, type ComposeImage, type ComposeTask } from '@/lib/compose';
 import { bindComposeStart, bindComposeTask, type SessionStart } from '@codecast/web/store/composeSlice';
 
 // A sheet that throws closes itself rather than taking the app down with it
@@ -158,7 +158,9 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
   const defaultAgent = fromConvexAgentType(useDefaultAgentType());
   const onlyHosted = useOnlyHostedAgent();
   const [agentPick, setAgentId] = useState<AgentClientId | null>(null);
-  const agentId: AgentClientId = onlyHosted ? defaultAgent : agentPick ?? defaultAgent;
+  // Most used first, as the agent row, so a shared photo opens on the agent they usually run.
+  const defaultOptions = useAgentsByUse(usePinnedPickerOptions(defaultAgent), visible && sharedImages.length > 0);
+  const agentId: AgentClientId = onlyHosted ? defaultAgent : agentPick ?? openingAgent(defaultAgent, defaultOptions, sharedImages.length > 0);
   const hosted = isHostedAgentType(agentId);
   // The pinned agents, and always the hosted assistant: the phone has no
   // palette to reach it from, and it is the one agent that needs no machine.
@@ -517,6 +519,8 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
                 key={seed ?? ''}
                 seed={seed}
                 onStart={startHosted}
+                attachments={<AttachmentStrip images={images} />}
+                refusal={hostedAttachmentRefusal(images)}
                 // The sheet is a native modal: close it first, so the Plan
                 // page opens in front rather than under it.
                 onOpenPlan={() => { onClose(); appRouter.push('/settings/plan' as never); }}

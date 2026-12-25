@@ -219,6 +219,32 @@ base = 9222
 range = 100
 ```
 
+## Old worktrees on a cloud host
+
+A cloud host's disk sweep releases a worktree nobody uses once main holds everything in it. One that holds anything else stays, unless the host turns archiving on. Both settings live in one file on that host, `~/.codecast/host-trees.json`; it is not part of any repository.
+
+```json
+{
+  "archive": { "on": true, "idle_days": 3 },
+  "hold": { "host": false, "paths": [{ "path": "/srv/material", "reason": "why" }] }
+}
+```
+
+`hold` is the never-touch list: a worktree, or a folder with everything under it. Codecast removes nothing it covers, a clean worktree and a forced `cast ws destroy` included. `"host": "why"` covers the machine. With no file nothing is held and archiving is off. A file that cannot be read, or has a key it should not, holds everything.
+
+With archiving on, a worktree with no live session, process or run, unused for `idle_days`, is recorded and then removed. The record is a commit under `refs/codecast/kept/` in the repository (its HEAD, what was staged, the working files, and commits only its reflog named). Files git ignores, and files that look like credentials, never go into git: they are copied to `~/.codecast/kept-trees/`, readable by the owner alone; a worktree where such a file is already staged or committed stays. Installs and caches are left out. The record is compared with the worktree file by file before the removal and once more after it is moved to the trash. `[teardown]` commands run after the first comparison; a file they remove is in the record, and one they write (other than codecast's own setup log), or a git command that moves the worktree, counts as a change and keeps it. When a removal fails, what is missing is put back from the record, and the record is dropped only once every file in it stands again. Whatever cannot be recorded or compared keeps the worktree, and the daemon's log says why.
+
+```bash
+cast ws archive                      # what this host would archive, and which files go outside git; changes nothing
+cast ws archive --on --idle-days 3   # let the disk sweep do it here (--off stops it)
+cast ws archived                     # this repository's records
+cast ws unarchive fix-auth           # bring one back, with its branch and staged changes
+cast ws hold /srv/material --reason "why"
+cast ws unhold /srv/material
+```
+
+A record stays until someone deletes it, and a restored worktree needs its install again (`cast ws acquire <name>`).
+
 ## `[host]`
 
 Machine-level setup for a cloud host: what the repo needs installed and running there beyond the tools codecast installs itself. Every wake and placement applies it once per change (the host stamps a hash of it in `~/.codecast/host-setup.json`), before any worktree is acquired, so a new host and a changed spec both converge. A person's own needs go in the same table in `~/.codecast/host.toml` and merge with the repo's.
@@ -243,6 +269,8 @@ never = ["data/local.db", "*.sqlite"]                  # stay on their own machi
 ```
 
 A pattern with no `/` matches a name at any depth; `**` crosses folders. A person's own patterns go in `cast config sync_always` and `cast config sync_never` (comma-separated) and add to the repo's. Anything that stayed behind can still be fetched on request: `cast sync pull <path>`.
+
+Moving a session to another machine (`cast migrate`, `cast remote push`) copies the `[setup] copy` files with the checkout, except a short built-in list of credential files such as `packages/convex/.env.local`, which stay on this machine. `cast config move_leave_behind "path/one,path/two"` names more files or folders by exact path, relative to the repository. The move prints what it left. It refuses before copying anything when it cannot keep one here: git tracks or does not ignore the file, an unpushed commit holds it, it is reached through a symlink, or the config cannot be read.
 
 ## `backend`
 

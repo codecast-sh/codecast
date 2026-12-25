@@ -3253,6 +3253,7 @@ registerSessionParkingCommands(program, { post: cliPost, print: text => console.
 
 import { promptHiddenSecret } from "./hiddenSecret.js";
 import { ACCOUNT_COPY_AUTO_WARNING } from "./accountCopyAutoWarning.js";
+import { GIT_PUSH } from "./gitPush.js";
 import { writeFdSync } from "./syncStdio.js";
 
 const keysCmd = program
@@ -4488,12 +4489,10 @@ accountsCmd
       await verifyActiveIdentity();
       const meta = saveProfile(name);
       console.log(`${c.green}✓${c.reset} saved ${c.cyan}${name}${c.reset} (${meta.email ?? "unknown email"})`);
-      // With a second account saved, the usage-limits guidance is worth
+      // A saved account is a usage reading, so the usage-limits guidance is worth
       // having. It is the user's to turn on, so offer it rather than install it.
-      const config = readConfig() || {};
-      if (config.limits_enabled === undefined && listProfiles().length >= 2) {
-        console.log(`${c.dim}  tip: cast install limits tells your agents to keep working through usage limits${c.reset}`);
-      }
+      const tip = (await import("./limitsTip.js")).limitsGuidanceTip(readConfig());
+      if (tip) console.log(`${c.dim}  ${tip}${c.reset}`);
     } catch (err) {
       console.error(err instanceof CcAccountError ? err.message : String(err));
       process.exit(1);
@@ -5961,7 +5960,7 @@ registerSyncVerbs(syncCommand);
 // Every key `cast config` reads and writes: the plain settable ones, then the
 // ones with their own setter below. The help and the unknown-key error both
 // read this list, so they cannot disagree.
-const CONFIG_SETTABLE_KEYS = ["auth_token", "web_url", "user_id", "convex_url", "team_id", "excluded_paths", "claude_args", "codex_args", "browser_capture", "vault_sites", "cloud_mirror_enabled", "cloud_mirror_exclude", "cloud_mirror_include", "sync_always", "sync_never", "session_trailer", "tmux_server_per_session", "level_checkouts_enabled", "messaging_only", "claude_account_copy_auto"] as const;
+const CONFIG_SETTABLE_KEYS = ["auth_token", "web_url", "user_id", "convex_url", "team_id", "excluded_paths", "claude_args", "codex_args", "browser_capture", "vault_sites", "cloud_mirror_enabled", "cloud_mirror_exclude", "cloud_mirror_include", "sync_always", "sync_never", "move_leave_behind", "session_trailer", "tmux_server_per_session", "level_checkouts_enabled", "wip_snapshots_enabled", "messaging_only", "claude_account_copy_auto"] as const;
 const CONFIG_ALL_KEYS: readonly string[] = [...CONFIG_SETTABLE_KEYS, "claude_backend", "subagents.per_session", "subagents.per_machine", "check.per_machine", "check.reserve_gb", "interactive_jobs.per_machine", "local_ci.per_machine", "worktree.per_machine", "materialize.per_machine", "flow.device", "agent"];
 
 program
@@ -6017,7 +6016,9 @@ program
         if (config.cloud_mirror_exclude) console.log(`  cloud_mirror_exclude: ${config.cloud_mirror_exclude}`);
         if (config.sync_always) console.log(`  sync_always: ${config.sync_always}`);
         if (config.sync_never) console.log(`  sync_never: ${config.sync_never}`);
+        if (config.move_leave_behind) console.log(`  move_leave_behind: ${config.move_leave_behind}`);
         if (config.cloud_mirror_include) console.log(`  cloud_mirror_include: ${config.cloud_mirror_include}`);
+        console.log(`  wip_snapshots_enabled: ${config.wip_snapshots_enabled === true}`);
         console.log(`  session_trailer: ${config.session_trailer !== false}`);
         console.log(`  messaging_only: ${messagingOnly(config)}`);
         const fleet = normalizeSubagentCaps(config.subagents);
@@ -6253,7 +6254,7 @@ program
     const settableKeys = CONFIG_SETTABLE_KEYS;
     const sensitiveKeys = ["auth_token"];
     // Keys stored as booleans: the setter takes true/false/1/0 and rejects the rest.
-    const BOOLEAN_CONFIG_KEYS = new Set<string>(["cloud_mirror_enabled", "session_trailer", "tmux_server_per_session", "level_checkouts_enabled", "messaging_only", "claude_account_copy_auto"]);
+    const BOOLEAN_CONFIG_KEYS = new Set<string>(["cloud_mirror_enabled", "session_trailer", "tmux_server_per_session", "level_checkouts_enabled", "wip_snapshots_enabled", "messaging_only", "claude_account_copy_auto"]);
     type SettableKey = (typeof settableKeys)[number];
 
     if (!settableKeys.includes(key as SettableKey)) {
@@ -11397,6 +11398,8 @@ program
     console.log();
   });
 
+const PUBLIC_BOOKMARK_NOTE = "(public: anyone with this link can read the whole session)";
+
 program
   .command("bookmark")
   .description(
@@ -11405,6 +11408,7 @@ program
     "  cast bookmark jx7c6zk 42                    # bookmark message 42\n" +
     "  cast bookmark jx7c6zk 42 --name auth-fix    # with a name\n" +
     "  cast bookmark jx7c6zk 42 --note \"key insight\" # with a note\n" +
+    "  cast bookmark jx7c6zk 42 --share            # and make the whole session readable by anyone with the link\n" +
     "  cast bookmark --list                        # list all bookmarks\n" +
     "  cast bookmark --delete auth-fix             # delete by name"
   )
@@ -11412,6 +11416,7 @@ program
   .argument("[message-index]", "Message number to bookmark, as `cast read` numbers them (1-indexed)")
   .option("--name <name>", "Name for the bookmark (must be unique)")
   .option("--note <note>", "Optional note for the bookmark")
+  .option("--share", "Also turn on the session's public link: anyone with it can read the whole session")
   .option("--list", "List all bookmarks")
   .option("--delete <name>", "Delete bookmark by name")
   .option("-n, --limit <n>", "Number of bookmarks to list", countOption, 20)
@@ -11459,6 +11464,7 @@ program
           console.log(`    ${bm.message_role}: ${bm.message_preview}...`);
           if (bm.note) console.log(`    Note: ${bm.note}`);
           console.log(`    ${bm.url}`);
+          if (bm.public) console.log(`    ${PUBLIC_BOOKMARK_NOTE}`);
           console.log();
         }
       } catch (error) {
@@ -11516,6 +11522,7 @@ program
           message_index: msgIdx,
           name: options.name,
           note: options.note,
+          share: options.share === true,
         }),
       });
 
@@ -11530,6 +11537,7 @@ program
       const short = result.conversation_id ? String(result.conversation_id).slice(0, 7) : sessionId;
       console.log(`Bookmark created: ${displayName} (${short} msg ${result.message_index})`);
       console.log(result.url);
+      if (result.public) console.log(PUBLIC_BOOKMARK_NOTE);
     } catch (error) {
       console.error("Bookmark failed:", error instanceof Error ? error.message : error);
       process.exit(1);
@@ -20933,7 +20941,7 @@ plan
               console.log(`  ${c.green}merge${c.reset} ${c.cyan}${branch}${c.reset}`);
               totalMerged++;
               await emitOrchEvent(planId, "merge_succeeded", shortId, branch);
-              spawnSync("git", ["push", "origin", "main"], { stdio: ["pipe", "pipe", "pipe"], cwd: getRealCwd() });
+              spawnSync("git", [...GIT_PUSH, "origin", "main"], { stdio: ["pipe", "pipe", "pipe"], cwd: getRealCwd() });
             } else {
               console.log(`  ${c.yellow}merge-conflict${c.reset} ${c.cyan}${branch}${c.reset} -- needs manual resolution`);
               await emitOrchEvent(planId, "merge_failed", shortId, `Conflict on ${branch}`);
@@ -22645,7 +22653,9 @@ workflow
       process.exit(1);
     }
     const { daemonRunGraph, publishDaemonGraph } = await import("./workflow/daemonGraph.js");
-    const { graph, file: graphFile } = daemonRunGraph(run, wf, projectPath, deviceId(), resume);
+    // A step today's flow no longer has is never taken up on the older graph the run holds: runWorkflow settles it (goneStation.ts).
+    const rewritten = resume ? (await import("./workflow/goneStation.js")).flowWithoutStation(run, wf, projectPath) : null;
+    const { graph, file: graphFile } = rewritten ? { graph: rewritten, file: null } : daemonRunGraph(run, wf, projectPath, deviceId(), resume);
     if (graphFile) {
       await publishDaemonGraph(graphFile, wf, deviceId(), (route, body) => cliPost(route, body, { throwOnError: true }))
         .catch((err) => console.error(`Could not publish ${graphFile}: ${err instanceof Error ? err.message : err}`));

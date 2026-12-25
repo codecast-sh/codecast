@@ -45,6 +45,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { defaultConfigDir } from "../config/configDir.js";
+import { antigravitySessionIdFromPath } from "../antigravityPaths.js";
+import { extractAntigravityNormalizedCalls } from "../antigravityTranscript.js";
 import { claudeProjectDirName } from "../projectPathResolver.js";
 import { getAllSyncRecords } from "../syncLedger.js";
 import { readLocalConversationMap } from "../localConversationMap.js";
@@ -86,18 +88,12 @@ const MID_TURN = new Set(["working", "thinking", "compacting", "permission_block
 const STATUS_TRUST_MS = 15 * 60_000;
 const TAIL_BYTES = 256 * 1024;
 /**
- * Bumped whenever what a transcript line is read as changes: the cache keeps each transcript's writes as read and
- * reads only what was appended since, so a fix to the reading reaches lines already read only through a new version.
- * 4: only the paths a command writes, each from the cd in effect (shellWrites.ts).
- * 5: the spans of time a session's shell commands in this checkout ran (the header).
- * 6: the script runs among those commands, and the paths their output says they wrote (scriptRuns.ts).
+ * Bumped whenever what a transcript line is read as changes (4: shellWrites;
+ * 5: command spans; 6: scriptRuns; 7: Antigravity PLANNER_RESPONSE tool_calls).
  */
-export const CACHE_VERSION = 6;
-/**
- * The hash of the code that decides what a cached line credits (attributeCacheRules.test.ts). A change that moves it
- * bumps CACHE_VERSION, or, when it cannot change a credit, only this pin.
- */
-export const CACHE_RULES_HASH = "0013e9f6d1171934";
+export const CACHE_VERSION = 7;
+/** Pinned hash of the attribution rules (attributeCacheRules.test.ts). */
+export const CACHE_RULES_HASH = "2654400da06fc300";
 
 export function isMidTurn(s: Pick<SessionEdits, "status">): boolean {
   return !!s.status && MID_TURN.has(s.status);
@@ -339,7 +335,7 @@ export function scanChunk(chunk: string, root: string, state: ScanState): void {
       }
     }
     // Cheap gates before JSON.parse: most lines are messages, reads and results.
-    const hasCall = line.includes("\"tool_use\"") || line.includes("function_call") || line.includes("custom_tool_call");
+    const hasCall = line.includes("\"tool_use\"") || line.includes("function_call") || line.includes("custom_tool_call") || line.includes("\"tool_calls\"");
     const hasPatch = line.includes("*** ");
     if (!state.cwd && line.includes("\"cwd\"")) {
       const m = /"cwd":"((?:[^"\\]|\\.)*)"/.exec(line);
@@ -348,7 +344,7 @@ export function scanChunk(chunk: string, root: string, state: ScanState): void {
     if (!hasCall && !hasPatch) continue;
     let obj: any;
     try { obj = JSON.parse(line); } catch { continue; }
-    const at = Date.parse(obj?.timestamp) || 0;
+    const at = Date.parse(obj?.timestamp ?? obj?.created_at) || 0;
     const cwd = (typeof obj?.cwd === "string" && obj.cwd) || state.cwd || root;
 
     // Claude: tool_use blocks in an assistant message.
@@ -363,6 +359,12 @@ export function scanChunk(chunk: string, root: string, state: ScanState): void {
         // A command left running in the background ends long after its result: its span says nothing.
         if (!input.run_in_background) opened(block.id, input.command, cwd, at);
       }
+    }
+
+    // Antigravity: PLANNER_RESPONSE tool_calls.
+    for (const norm of extractAntigravityNormalizedCalls(obj)) {
+      if (EDIT_TOOLS.has(norm.name) && typeof norm.input.file_path === "string") note(relIn(root, path.resolve(cwd, norm.input.file_path), cwd), at);
+      else if (SHELL_TOOLS.has(norm.name) && typeof norm.input.command === "string") for (const rel of shellWrites(norm.input.command, cwd, root)) note(rel, at);
     }
 
     // Codex: function calls carrying a shell command or a patch.
@@ -560,7 +562,7 @@ function lastAssistantText(file: string, size: number): string | null {
     const buf = Buffer.alloc(len);
     fs.readSync(fd, buf, 0, len, size - len);
     for (const line of buf.toString("utf-8").split("\n").reverse()) {
-      if (!line.includes("assistant") && !line.includes("agent_message")) continue;
+      if (!line.includes("assistant") && !line.includes("agent_message") && !line.includes("PLANNER_RESPONSE")) continue;
       let obj: any;
       try { obj = JSON.parse(line); } catch { continue; }
       const blocks = obj?.message?.role === "assistant" ? obj.message.content : null;
@@ -568,7 +570,7 @@ function lastAssistantText(file: string, size: number): string | null {
         const text = blocks.filter((b: any) => b?.type === "text" && b.text?.trim()).map((b: any) => b.text).join("\n").trim();
         if (text) return text;
       }
-      const codex = obj?.payload?.type === "agent_message" ? obj.payload.message : null;
+      const codex = obj?.payload?.type === "agent_message" ? obj.payload.message : obj?.type === "PLANNER_RESPONSE" ? obj.content : null;
       if (typeof codex === "string" && codex.trim()) return codex.trim();
     }
   } catch {} finally {
@@ -669,8 +671,9 @@ export function* attributionSteps(root: string, paths: Iterable<string>, opts: A
 
   const sources: Array<{ file: string; sessionId: string; conversationId: string | null; client: string }> = [];
   for (const [file, record] of Object.entries(getAllSyncRecords())) {
-    const sessionId = record.sourceGeneration?.sessionId ?? path.basename(file).replace(/\.jsonl$/, "");
-    const client = record.sourceGeneration?.client ?? (file.includes("/.codex/") ? "codex" : "claude");
+    const agyId = antigravitySessionIdFromPath(file);
+    const sessionId = record.sourceGeneration?.sessionId ?? agyId ?? path.basename(file).replace(/\.jsonl$/, "");
+    const client = record.sourceGeneration?.client ?? (agyId ? "antigravity" : file.includes("/.codex/") ? "codex" : "claude");
     sources.push({ file, sessionId, conversationId: record.conversationId ?? null, client });
   }
   yield;

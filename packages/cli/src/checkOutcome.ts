@@ -128,7 +128,7 @@ export function phantomErrors(diagnostics: string, cwd: string, resolve: ModuleR
 // ---------------------------------------------------------------------------
 
 export type ProjectOutcome =
-  | { project: string; errors: number; phantom?: number; globalTsc?: boolean }
+  | { project: string; errors: number; phantom?: number; globalTsc?: boolean; /** The host that judged it; none when this machine did. */ machine?: string }
   | { project: string; failure: CheckFailure };
 
 // no-room first: with no verdict anywhere, a machine that could not hold a program decides the exit, so a flow reads the run as the machine's.

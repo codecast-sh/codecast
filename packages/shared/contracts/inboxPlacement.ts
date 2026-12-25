@@ -289,7 +289,9 @@ export function placeProjectableRow(
     pinned: !!row.inbox_pinned_at,
     closed: isClosedRow(row),
     isAnchor: !!row.anchor_id,
-    personTurn: row.last_turn_origin === "person",
+    // A person's send still in the queue counts already: the turn's own stamp
+    // waits for the transcript, since it names who the running turn acts for.
+    personTurn: row.last_turn_origin === "person" || row.person_waiting_since != null,
     asking,
     agentAnswers: agentAnswersRow(row),
     ownerHanded: agentAnswersRow(row) && row.owner_told === true,

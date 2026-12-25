@@ -44,6 +44,7 @@ import { useRunFlow } from '@codecast/web/hooks/useFlowObject';
 import type { JourneyTone } from '@codecast/web/lib/ship/journeyWords';
 import { ResumeAtAction } from '@/components/session/ResumeAtAction';
 import { LeasePlaceText } from '@/components/flow/LeasePlaceText';
+import { RunFlowLink } from '@/components/flow/RunFlowLink';
 import { compactAge } from '@codecast/web/lib/threadState';
 import { Text as RNText, TextInput } from '@/components/Themed';
 import { optionIsShip } from '@codecast/shared/contracts/shipAnswer';
@@ -206,7 +207,6 @@ export default function RunScreen() {
   const flow = flowName({ label: workflow?.label ?? run.workflow_label, name: workflow?.name ?? run.workflow_name });
   const title = run.task_title ?? task?.title ?? flow;
   const taskRef = task?.short_id ?? run.task_short_id;
-  const flowSlug = workflow?.slug ?? run.workflow_slug;
   const hostId = run.primary_conversation_id ?? run.primary_session_id;
 
   const decision = detail?.decision;
@@ -257,9 +257,7 @@ export default function RunScreen() {
         ]}
       />
       <ScrollView style={objectStyles.container} contentContainerStyle={objectStyles.content} testID="run-screen">
-        <TouchableOpacity disabled={!flowSlug} onPress={() => go(`/flow/${flowSlug}`)} activeOpacity={0.6} testID="run-flow">
-          <RNText style={[styles.flow, flowSlug ? { color: Theme.blue } : null]} numberOfLines={1}>{flow}</RNText>
-        </TouchableOpacity>
+        <RunFlowLink run={run} flow={runFlow} label={flow} />
         <RNText style={objectStyles.title}>{title}</RNText>
         <RNView style={objectStyles.chips}>
           {/* A change run says its state in its head below, as the web's run page does. */}
@@ -488,7 +486,6 @@ function StepRow({ step: s, onOpen, dim }: { step: ReportStep; onOpen: (href: st
 }
 
 const styles = themedStyles((Theme) => StyleSheet.create({
-  flow: { ...codeFont, fontSize: 12, color: Theme.textMuted, marginBottom: 6 },
   outcome: { fontSize: 16, lineHeight: 22, fontWeight: '600', marginBottom: Spacing.lg },
   changeHead: { marginBottom: Spacing.lg, gap: 6 },
   changeWordsRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },

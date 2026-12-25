@@ -6,6 +6,7 @@ import { useSyncOrgTreeFeeder } from "@codecast/web/hooks/useSyncOrgTree";
 import { useSyncViewerRoles } from "@codecast/web/hooks/useSyncViewerRoles";
 import { useSyncUserRepoIcons } from "@codecast/web/hooks/useSyncUserRepoIcons";
 import { useSyncProjectRepoLinks } from "@codecast/web/hooks/useSyncProjectRepoLinks";
+import { useSyncIssueSyncSources } from "@codecast/web/hooks/useSyncIssueSyncSources";
 import { workspaceStamp } from "@codecast/web/hooks/useWorkspaceArgs";
 import { useSyncTasks } from "./useSyncTasks";
 import { useSyncPlans } from "./useSyncPlans";
@@ -36,6 +37,8 @@ export function useSyncWorkspaceData(): void {
   // The viewer's repo icons and the teammates' they may see (a row's lead mark).
   useSyncUserRepoIcons();
   useSyncProjectRepoLinks();
+  // The connected issue trackers (a few rows): the Tasks tab offers a tracker only while the workspace uses one.
+  useSyncIssueSyncSources();
   // The viewer's mods and what their local halves publish, through web's own
   // queries (lib/mods/useMods): an enabled mod's priority handicaps weight the
   // inbox's tags, sort and Top N and the Priorities list as they do on web

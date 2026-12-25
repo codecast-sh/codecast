@@ -28,6 +28,7 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { screenshot } from "./actions.js";
+import { UNMASKABLE, withFieldsMasked } from "./fieldValues.js";
 import { browserDestination } from "./bridge/real.js";
 import { ownerKey } from "./owner.js";
 import { browserHome } from "./profile.js";
@@ -159,11 +160,14 @@ export interface AutoShotSource {
 export function cdpAutoShotSource(page: PageSession): AutoShotSource {
   return {
     tabKey: page.targetId,
-    capture: () => screenshot(page, {
-      format: "jpeg",
-      quality: AUTO_SHOT_JPEG_QUALITY,
-      maxWidth: AUTO_SHOT_MAX_WIDTH,
-      timeoutMs: AUTO_SHOT_TIMEOUT_MS,
+    capture: () => withFieldsMasked(page, (masked) => {
+      if (!masked) throw new Error(UNMASKABLE);
+      return screenshot(page, {
+        format: "jpeg",
+        quality: AUTO_SHOT_JPEG_QUALITY,
+        maxWidth: AUTO_SHOT_MAX_WIDTH,
+        timeoutMs: AUTO_SHOT_TIMEOUT_MS,
+      });
     }),
   };
 }

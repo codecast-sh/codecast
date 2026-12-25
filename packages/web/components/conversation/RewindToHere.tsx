@@ -3,6 +3,7 @@
 // session's files would do, its diff on demand, and the header chip that puts
 // a staged rewind back. Each step's state is its sessionCommands row; this
 // component holds only which rows it asked for.
+import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { History } from "lucide-react";
 import { toast } from "sonner";
@@ -30,6 +31,7 @@ export function RewindReview({ planId: firstPlanId, conversationId, messageTs, s
   onClose: () => void;
 }) {
   // A new plan once a staged rewind is settled from here; the first came with the press.
+  const router = useRouter();
   const [planId, setPlanId] = useState(firstPlanId);
   const [settleId, setSettleId] = useState<string | null>(null);
   const [confirmKeep, setConfirmKeep] = useState(false);
@@ -63,6 +65,11 @@ export function RewindReview({ planId: firstPlanId, conversationId, messageTs, s
   const overwrite = !!shownFingerprint && overwriteFor === shownFingerprint;
   const ledger = rewindLedger({
     subject, plan, stage: stage ?? undefined, overwrite, now,
+    onSettings: () => {
+      const id = plan?.device_id ?? useInboxStore.getState().conversations[conversationId]?.owner_device_id;
+      onClose();
+      router.push("/settings/daemon" + (id ? "?device=" + encodeURIComponent(id) : ""));
+    },
     onDiff: () => setDiffId(requestRewind(conversationId, "diff", { message_ts: messageTs })),
     onOpen: (id) => { onClose(); useInboxStore.getState().requestNavigate(id); },
     conversationId,

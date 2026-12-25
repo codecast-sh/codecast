@@ -95,6 +95,18 @@ export type PoolFlowSummary = FoldedFlow & {
 
 export const segmentTopOf = (id: string) => id.split(SEGMENT_SEP)[0];
 
+/** A graph with its start sent one way only: that edge, and what it reaches. A run whose facts decide the start carries
+ *  this (cli workflow/startFacts.ts), and so does a repository's report of its flow. */
+export function sentOneWay<N extends { id: string }, E extends { from: string; to: string }>(graph: { nodes: ReadonlyArray<N>; edges: ReadonlyArray<E> }, edge: E): { nodes: N[]; edges: E[] } {
+  const edges = graph.edges.filter((e) => e.from !== edge.from || e === edge);
+  const kept = new Set([edge.from]);
+  for (let frontier = [edge.from]; frontier.length; ) {
+    frontier = edges.filter((e) => frontier.includes(e.from) && !kept.has(e.to)).map((e) => e.to);
+    frontier.forEach((id) => kept.add(id));
+  }
+  return { nodes: graph.nodes.filter((n) => kept.has(n.id)), edges: edges.filter((e) => kept.has(e.from) && kept.has(e.to)) };
+}
+
 /** One attribute of a DOT source's `graph [...]` line, quoted or bare, for the few a pool reads without parsing. */
 export function flowGraphAttr(source: string | null | undefined, key: string): string | null {
   const m = source?.match(new RegExp(`graph\\s*\\[[^\\]]*\\b${key}\\s*=\\s*(?:"([^"]*)"|([\\w.-]+))`));
@@ -307,9 +319,9 @@ export const retiredFlowLine = (slug: string): string | null =>
 /** A pool without the flows its team retired (teams.retired_flows, `cast flow retire`): what `cast flow ls`, session
  *  start's <flows> line and the Flows page list. A repository's own flow of that name stays, since its checkout names
  *  it; a run already on a retired flow is untouched. */
-export function unretired<F extends { slug: string; where?: string }>(pool: ReadonlyArray<F>, retired: ReadonlyArray<string> | null | undefined): F[] {
+export function unretired<F extends { slug: string; where?: string; /** Its name where `slug` sets it apart (web flowPool AppFlow). */ runs_as?: string }>(pool: ReadonlyArray<F>, retired: ReadonlyArray<string> | null | undefined): F[] {
   const out = new Set(retired ?? []);
-  return out.size ? pool.filter((f) => f.where === "repo" || !out.has(f.slug)) : pool.slice();
+  return out.size ? pool.filter((f) => f.where === "repo" || !out.has(f.runs_as ?? f.slug)) : pool.slice();
 }
 
 /** Can a session's own change run through it? A flow that takes a branch can (the run freezes the session's edits onto one). */

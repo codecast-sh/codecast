@@ -12,7 +12,7 @@ import type { FlowEdit } from "@codecast/shared/contracts/flowEdit";
 import { FlowDiagram } from "./FlowDiagram";
 import { InlineDiff } from "../../InlineDiff";
 import { JourneyView } from "../../ship/Journey";
-import { useNamedFlow, useRunFlow } from "../../../hooks/useFlowObject";
+import { useCardSession, useEditBase, useRunFlow } from "../../../hooks/useFlowObject";
 import { useSessionFlowRuns } from "../../../hooks/useSyncWorkflows";
 import { useCoarseNow } from "../../../hooks/useCoarseNow";
 import { useJourneyViewer } from "../../../hooks/useJourneyViewer";
@@ -49,7 +49,7 @@ function FlowEditState({ live, dp, ship }: { live: boolean; dp: string | null; s
  *  `dryRun`: `--dry-run` wrote nothing, so nothing ships; the card is the preview. */
 export const FlowEditCard = memo(function FlowEditCard({ edit, diff = null, conversationId: convProp, madeBy = null, dryRun = false }: { edit: FlowEdit; diff?: string | null; conversationId?: string | null; madeBy?: string | null; dryRun?: boolean }) {
   const identity = useContext(MessageIdentity);
-  const conversationId = convProp ?? identity?.conversationId ?? null;
+  const conversationId = useCardSession(convProp);
   const madeAt = useMadeAt(conversationId, madeBy ?? identity?.messageId ?? null);
   const runs = useSessionFlowRuns(conversationId);
   const run = useMemo(() => (dryRun ? null : editRun(edit, runs ?? [], madeAt)), [edit, runs, madeAt, dryRun]);
@@ -57,9 +57,8 @@ export const FlowEditCard = memo(function FlowEditCard({ edit, diff = null, conv
   const viewer = useJourneyViewer(run);
   const journey = useMemo(() => (run && runFlow ? journeyOf(runFlow, run, [], viewer) : null), [run, runFlow, viewer]);
   const live = journey?.now.kind === "live";
-  // An older fence carries no graph: it draws over the library's backbone.
-  const { flow: base } = useNamedFlow(edit.graph ? null : edit.base);
-  const drawing = useMemo(() => editDrawing(edit, { base: base ?? null, live }), [edit, base, live]);
+  const base = useEditBase(edit, conversationId);
+  const drawing = useMemo(() => editDrawing(edit, { base, live }), [edit, base, live]);
   const lines = useMemo(() => editLines(edit), [edit]);
   const now = useCoarseNow(15_000);
   const [fileOpen, setFileOpen] = useState(false);

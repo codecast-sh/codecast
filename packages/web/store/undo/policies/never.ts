@@ -407,6 +407,7 @@ export const NEVER_UNDO_POLICY: UndoPolicy = {
   deleteCallFrameShare: SHARING,
   setObjectShareLink: SHARING,
   setShareLink: SHARING,
+  turnOffMessageLinks: SHARING,
   redeemShareToken: SHARING,
   setGuestSuggestions: SHARING,
   setTeamMembershipVisibility: SHARING,

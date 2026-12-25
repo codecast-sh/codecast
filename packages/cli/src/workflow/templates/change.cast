@@ -89,7 +89,7 @@ digraph change {
   // Named for the runner (runner.ts, the run's end): a stop past here tells the session its change is on main.
   landed [label="Merged", shape=parallelogram, timeout=60, fold=true, script="echo \"$merge.json.sha\""]
   deploy [flow="deploy"]
-  exit [shape=Msquare, label="Live"]
+  exit [shape=Msquare, label="Live", keep_subject=true]
 
   brief [label="Fix findings", backend=subject, max_visits=3, max_free_visits=3,
     prompt="@change/brief.md"]

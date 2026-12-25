@@ -4,6 +4,7 @@ import { hashToken } from "./apiTokens";
 import { publish } from "./deployTargets";
 import { stampMainOrder } from "./deployTargetsCi";
 import { recordDeployMarker } from "./deploys";
+import { takeLateCommits } from "./deploysBackfill";
 import { HANDED_EXIT, completeRunsOnLive, healOutsideMerges, liveExitOf, recordOutsideMergeOnPr } from "./deployCarries";
 import { deployStopOf } from "@codecast/shared/contracts/deployStop";
 
@@ -102,8 +103,8 @@ async function world() {
     { ...stoppedAtDeploy("run_d", 1, "The deploy that carried a failed: cli dp-1 (Stopped at Send.).", "task_c"), resume_queued: { at: "deploy", by: ME, since: NOW } },
   );
   t.tasks[0].execution_concerns = t.workflow_runs[0].fail_reason;
-  const mark = (target: string, n: number, status: "live" | "failed" = "live") =>
-    recordDeployMarker(ctx, { workspace: WS, team_id: TEAM, target, sha: sha(n), repository: REPO, source: "m", status, at: NOW });
+  const mark = (target: string, n: number, status: "live" | "failed" = "live", at = NOW) =>
+    recordDeployMarker(ctx, { workspace: WS, team_id: TEAM, target, sha: sha(n), repository: REPO, source: "m", status, at });
   // What a live deploy scheduled, run as the scheduler would.
   const drain = async () => {
     const out: string[][] = [];
@@ -116,7 +117,7 @@ async function world() {
     return (await (recordOutsideMergeOnPr as any)._handler(ctx, { pr: `pr_${number}`, ...(by ? { by } : {}) })).run;
   };
   const heal = async (dry: boolean) => (await (healOutsideMerges as any)._handler(ctx, { dry })).healed;
-  return { t, ctx, mark, drain, mergedOnGitHub, heal };
+  return { t, ctx, mark, drain, scheduled, mergedOnGitHub, heal };
 }
 
 /** A change run on pull request #n that ended before its own merge: stopped at Not merged, or handed to its role. */
@@ -216,6 +217,41 @@ describe("a run stopped at Deploy reads Live once a later deploy carries its cha
     await mark("cli", 2, "live");
     expect((await drain()).sort()).toEqual(["run_a", "run_old"]);
     expect(run(t, "run_old")).toMatchObject({ status: "completed", current_node_id: "exit" });
+  });
+
+  test("a merge whose push is heard after a deploy took it live ends its run, and only the first deploy to hold it", async () => {
+    const { t, ctx, mark, drain, scheduled } = await world();
+    for (const n of [1, 2, 4]) await mark("cli", n, "live", NOW - 5_000 + n);
+    await drain();
+    // Pushed between sha(1) and sha(2), heard now.
+    t.commits.push({ _id: "commit_9", sha: sha(9), message: "change 9", author_name: "Ana", author_email: "a@x", timestamp: NOW, files_changed: 1, insertions: 0, deletions: 0, repository: REPO, team_id: TEAM, branch: "main", files: [file("cli/z.ts")], conversation_id: "conv_subject" });
+    t.workflow_runs.push(stoppedAtDeploy("run_late", 9, "Deploy stuck: cli is not live after 60m.", "task_c"));
+    await stampMainOrder(ctx, ["commit_9" as any], NOW - 10_000 + 1.5);
+    const late = scheduled.splice(0).filter((s) => s.args?.commits);
+    expect(late.map((s) => s.args)).toEqual([{ repository: REPO, commits: ["commit_9"] }]);
+    for (let again = 0; again < 2; again++) {
+      const [, first, second] = t.deploys;
+      expect(await (takeLateCommits as any)._handler(ctx, late[0]!.args)).toEqual({ deploys: [first._id] });
+      expect(first.commits.map((c: any) => c.sha)).toEqual([sha(2), sha(9)]);
+      expect(second.commits.map((c: any) => c.sha)).toEqual([sha(4)]);
+      expect(scheduled.filter((s) => s.args.shas).map((s) => s.args)).toEqual([{ deploy: first._id, shas: [sha(9)] }]);
+      scheduled.splice(0, scheduled.length, ...scheduled.filter((s) => !s.args.shas));
+      expect(await drain()).toEqual(again ? [] : ["run_late"]);
+    }
+    expect(run(t, "run_late")).toMatchObject({ status: "completed", current_node_id: "exit" });
+  });
+
+  test("a merge that is main's newest, its push heard after the deploy made at it went live, ends its run", async () => {
+    const { t, ctx, mark, drain, scheduled } = await world();
+    t.commits.push({ _id: "commit_9", sha: sha(9), message: "change 9", author_name: "Ana", author_email: "a@x", timestamp: NOW, files_changed: 1, insertions: 0, deletions: 0, repository: REPO, team_id: TEAM, branch: "main", files: [file("cli/z.ts")] });
+    t.workflow_runs.push(stoppedAtDeploy("run_late", 9, "Deploy stuck: cli is not live after 60m.", "task_c"));
+    await mark("cli", 9);
+    expect(await drain()).toEqual([]);
+    await stampMainOrder(ctx, ["commit_9" as any], NOW - 9_000);
+    const [late] = scheduled.splice(0).filter((s) => s.args?.commits);
+    await (takeLateCommits as any)._handler(ctx, late!.args);
+    expect(await drain()).toContain("run_late");
+    expect(run(t, "run_late")).toMatchObject({ status: "completed", current_node_id: "exit" });
   });
 
   test("a deploy that does not hold the change completes nothing", async () => {

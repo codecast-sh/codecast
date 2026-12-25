@@ -14,7 +14,7 @@ import { queueTier, messagesSinceAsk, optionPageSlugs, findDecisionAnchorMessage
 import { isOnThreadRoute } from "../lib/openSessionAtMessage";
 import { decisionHref, ladderRecommendation, ladderRecommenders } from "../lib/decisionLinks";
 import { DecisionAnswerControls } from "./decisions/DecisionAnswerControls";
-import { heldForWords, reviseAnswer, takesReviseNote } from "../lib/decisionAnswer";
+import { heldForWords, isOwnWordsTalk, reviseAnswer, takesReviseNote } from "../lib/decisionAnswer";
 import { RunFallbackLine } from "./decisions/RunFallbackLine";
 import { DecisionSourceLines } from "./decisions/DecisionSource";
 import { DecisionPlace } from "./decisions/DecisionPlace";
@@ -30,6 +30,7 @@ import { GateRunChip } from "./decisions/DecisionCompactCard";
 import { useSyncDecisionDetail, useDecisionDetail } from "../hooks/useSyncDecisionDetail";
 import { useJumpToDecisionAsk } from "../hooks/useJumpToDecisionAsk";
 import { useOpenSession } from "../hooks/useOpenSession";
+import { putSessionInInbox } from "../lib/putSessionInInbox";
 import { formatTimeAgo } from "../lib/messageNavigator";
 import { useCoarseNow } from "../hooks/useCoarseNow";
 import { MarkdownRenderer } from "./tools/MarkdownRenderer";
@@ -285,8 +286,12 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
     const trimmed = text.trim();
     if (!trimmed || !answerItemFreeText(trimmed)) return;
     toast.success("Answer sent", { description: trimmed.length > 140 ? `${trimmed.slice(0, 140)}…` : trimmed });
+    // Talking to the session puts it in the inbox, unless the words never reach
+    // it (a silent decide row, a priority card). This card is drawn in the
+    // session's own pane, so nothing opens and it moves on like a pick.
+    if (item.source !== "decide" || isOwnWordsTalk(decisionRow, { text: trimmed })) putSessionInInbox(item.conversationId);
     onDone();
-  }, [answerItemFreeText, onDone]);
+  }, [answerItemFreeText, onDone, decisionRow, item.source, item.conversationId]);
   const dismiss = useCallback(() => { dismissItem(); onDone(); }, [dismissItem, onDone]);
   // A `cast decide` row can be handed on; a terminal prompt and a hosted
   // assistant's ask (only its owner answers) cannot. A trial's stays put, and so does a priority card (THE RULE on isPriorityCard).
@@ -382,8 +387,9 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
   const answerRich = useCallback((input: Parameters<typeof answerDecision>[1]) => {
     if (!item.decisionId) return;
     answerDecision(item.decisionId, input);
+    if (isOwnWordsTalk(decisionRow, input)) putSessionInInbox(item.conversationId);
     onDone();
-  }, [item.decisionId, answerDecision, onDone]);
+  }, [item.decisionId, item.conversationId, decisionRow, answerDecision, onDone]);
   const sendNote = useCallback((text: string) => { const input = reviseAnswer(noteRevise, text); if (input) answerRich(input); }, [noteRevise, answerRich]);
 
   // Where this ask sits among its own session's open asks, when there are

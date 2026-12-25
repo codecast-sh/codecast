@@ -68,6 +68,9 @@ export function hostActionArgs(action: CloudHostAction, hostId: string, imageId?
   }
 }
 
+/** Room for an SSH timeout on a pinned host whole: its reason and the two commands that change the rule (hosts/providers/ec2Start.ts sshBlock). */
+const TAIL_MAX = 1_000;
+
 /** At most one report per this while a wake passes its phases: a phase the web misses is replaced by the next one within it. */
 export const PHASE_REPORT_MIN_MS = 3_000;
 
@@ -149,7 +152,7 @@ export class HostReports {
     done = true;
     if (pending) clearTimeout(pending);
     const out = r.stdout.split("\n").filter((l) => !parseWakePhaseLine(l)).join("\n");
-    const tail = `${out}\n${r.stderr}`.trim().split("\n").filter(Boolean).slice(-2).join(" · ").replace(/\x1b\[[0-9;]*m/g, "").slice(0, 400);
+    const tail = `${out}\n${r.stderr}`.trim().split("\n").filter(Boolean).slice(-2).join(" · ").replace(/\x1b\[[0-9;]*m/g, "").slice(0, TAIL_MAX);
     this.lastAction.set(hostDeviceId, { action, status: r.code === 0 ? "ok" : "failed", ...(tail ? { detail: tail } : {}), at: Date.now() });
     await this.refresh();
     return { ok: r.code === 0, code: r.code, tail };

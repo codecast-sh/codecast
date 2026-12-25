@@ -68,6 +68,18 @@ export function antigravityDataDirFromTranscript(filePath: string): string | nul
   return parts.slice(0, parts.length - 5).join("/") || null;
 }
 
+/** Runtime state under ~/.gemini/antigravity-cli that must never mirror to cloud hosts. */
+export const ANTIGRAVITY_CLI_MIRROR_EXCLUDES: readonly string[] = [
+  ".gemini/antigravity-unified-session",
+  ".gemini/antigravity-cli/annotations", ".gemini/antigravity-cli/bin", ".gemini/antigravity-cli/brain", ".gemini/antigravity-cli/builtin",
+  ".gemini/antigravity-cli/cache", ".gemini/antigravity-cli/cli.log", ".gemini/antigravity-cli/conversations", ".gemini/antigravity-cli/crashes",
+  ".gemini/antigravity-cli/daemon", ".gemini/antigravity-cli/history.jsonl", ".gemini/antigravity-cli/implicit", ".gemini/antigravity-cli/installation_id",
+  ".gemini/antigravity-cli/jetbox_summaries_proto.pb", ".gemini/antigravity-cli/jetski_state.pbtxt", ".gemini/antigravity-cli/last_check.timestamp",
+  ".gemini/antigravity-cli/log", ".gemini/antigravity-cli/media_cas", ".gemini/antigravity-cli/persistent_terminals",
+  ".gemini/antigravity-cli/plugin_cli_shims", ".gemini/antigravity-cli/presence", ".gemini/antigravity-cli/telemetry_force_disabled",
+  ".gemini/antigravity-cli/updater",
+];
+
 /** A workspace_uris value (`["file:///Users/a/My%20Dir"]`) → its first local path. */
 export function antigravityCwdFromWorkspaceUris(raw: unknown): string | undefined {
   if (typeof raw !== "string" || !raw.trim()) return undefined;
@@ -86,4 +98,28 @@ export function antigravityCwdFromWorkspaceUris(raw: unknown): string | undefine
     } catch {}
   }
   return undefined;
+}
+
+/** Extract `(event, command)` pairs from a parsed Antigravity `~/.gemini/config/hooks.json`
+ *  document (named top-level hook map -> flat or `{ matcher, hooks }` event arrays). */
+export function parseAntigravityHooksDoc(doc: unknown): Array<{ event: string; command: string }> {
+  const out: Array<{ event: string; command: string }> = [];
+  if (!doc || typeof doc !== "object" || Array.isArray(doc)) return out;
+  for (const [, spec] of Object.entries(doc as Record<string, unknown>)) {
+    if (!spec || typeof spec !== "object" || Array.isArray(spec) || (spec as Record<string, unknown>).enabled === false) continue;
+    for (const [event, entries] of Object.entries(spec as Record<string, unknown>)) {
+      if (event === "enabled" || !Array.isArray(entries)) continue;
+      for (const entry of entries) {
+        if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+        const rawHooks = (entry as Record<string, unknown>).hooks;
+        const handlers = Array.isArray(rawHooks) ? rawHooks : [entry];
+        for (const hook of handlers) {
+          if (hook && typeof hook === "object" && typeof (hook as Record<string, unknown>).command === "string") {
+            out.push({ event, command: (hook as Record<string, unknown>).command as string });
+          }
+        }
+      }
+    }
+  }
+  return out;
 }

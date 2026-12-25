@@ -163,13 +163,21 @@ else
       timeout 8 watchman version >/dev/null 2>&1 && echo "   watchman recovered" || echo "   WARNING: watchman still wedged; OTA may hang"
     fi
   fi
+  # A phone takes only updates made for its own app version, so each supported one gets its own.
+  # As ota.sh: phones match an update by app version, and a publish-only login may not record a fingerprint.
+  export EAS_SKIP_AUTO_FINGERPRINT=1
+  OTA_VERSIONS="$(node -p "require('./ota-versions.json').join(' ')")"
   if $PREVIEW_ONLY; then
     echo "   Pushing to preview branch..."
-    eas update --branch preview --message "$COMMIT_MSG" --non-interactive
+    for version in $OTA_VERSIONS; do
+      OTA_APP_VERSION="$version" eas update --branch preview --message "$COMMIT_MSG" --non-interactive
+    done
     echo "   ✓ OTA pushed to preview"
   else
     echo "   Pushing to production branch..."
-    eas update --branch production --message "$COMMIT_MSG" --non-interactive
+    for version in $OTA_VERSIONS; do
+      OTA_APP_VERSION="$version" eas update --branch production --message "$COMMIT_MSG" --non-interactive
+    done
     echo "   ✓ OTA pushed to production"
     # The mobile target's deploy (deploys.md DP11); a mark that fails never fails the release.
     cast ship mark --surface mobile --sha "$(git rev-parse HEAD)" || echo "   ! mobile deploy not recorded in codecast"

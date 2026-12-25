@@ -4,6 +4,7 @@ import { UnlistedBranch } from "./changes/UnlistedBranch";
 import { ChangeChip } from "./changes/ChangeChip";
 import { changeRowOf } from "../lib/changes/rows";
 import { useChangeReach, type RepoChange } from "../hooks/useRepoChanges";
+import { callPartDeepHref } from "@codecast/shared/contracts";
 import { repoObjectDeepHref } from "../lib/repoView";
 import { ShortId } from "./ShortId";
 import Link from "next/link";
@@ -98,7 +99,7 @@ import { WorktreePill } from "./worktree/WorktreePill";
 import { ClaudeArtifactEmbed, ClaudeArtifactPill, LinkPreviewCard, PublishedPageEmbed, PublishedPagePill } from "./PublishedPageEmbed";
 import { useOpenLinkedSession } from "../hooks/useOpenLinkedSession";
 import { REF_NTH_ATTR, REF_NAMED_ATTR, REF_SUFFIX_ATTR } from "../lib/remarkEntityIds";
-import { REF_CERTAIN_ATTR } from "../lib/remarkEntityCards";
+import { CALL_PART_ATTR, REF_CERTAIN_ATTR } from "../lib/remarkEntityCards";
 import { useIsEstablishedRef } from "../hooks/entityMentionScope";
 import { describeTaskCadence, taskStateLabel } from "./triggerCadence";
 import { chosenOptions } from "../lib/decisionLinks";
@@ -116,6 +117,8 @@ import { replayFacts, replayTitle } from "./ops/opsModel";
 import { ModPaneEmbed } from "./mods/ModPaneEmbed";
 import { OBJECT_REF_PREFIX } from "@codecast/shared/contracts/mods";
 import { actionsRunKey } from "@codecast/shared/contracts/deploys";
+import { parseIssueLink } from "@codecast/shared/contracts/issueLinks";
+import { MessageIssueLink } from "./tasks/MessageIssueLink";
 import { DeployPillSuffix } from "./deploys/deployRefLook";
 import { OwnerFace, PriorityPill, RankMark } from "./priorities/PriorityRef";
 import { useTaskPriority } from "../hooks/useTaskPriority";
@@ -663,7 +666,9 @@ function safeDecode(text: string): string {
 }
 
 export function EntityAwareLink({ href, children, ...allProps }: any) {
-  const { mention, rest: props } = takeMentionProps(allProps);
+  const { mention, rest } = takeMentionProps(allProps);
+  // The part of a call a pasted link named (remarkEntityCards): its pill and card open there.
+  const { [CALL_PART_ATTR]: callPart, ...props } = rest as Record<string, any>;
   // The conversation this link sits in, when there is one: its repository is
   // what a bare `#3263` refers to.
   const pathCtx = useContext(FilePathContext);
@@ -704,6 +709,7 @@ export function EntityAwareLink({ href, children, ...allProps }: any) {
         <EntityObjectCard
           refId={cardMatch[2]}
           count={count}
+          to={callPart}
           unresolved={certainRef ? <EntityIdPill type={certainRef.type} id={cardMatch[2]} certain /> : undefined}
         />
       );
@@ -760,6 +766,10 @@ export function EntityAwareLink({ href, children, ...allProps }: any) {
       </span>
     );
   }
+  // A tracker's issue (GitHub, Linear, Jira, Basecamp): its logo and its name.
+  // The address is read before the words: a Jira key (`SD-12`) can look like one of our ids.
+  const issue = parseIssueLink(href);
+  if (issue) return <MessageIssueLink issue={issue} href={href}>{children}</MessageIssueLink>;
   const text = typeof children === "string" ? children : Array.isArray(children) ? children.map(String).join("") : String(children ?? "");
   // Docs have no short id, so a doc reference carries "doc:<convexId>" in the
   // link text (the entity:// href is stripped by react-markdown's url
@@ -806,6 +816,8 @@ export function EntityAwareLink({ href, children, ...allProps }: any) {
       <EntityIdPill
         shortId={text}
         mention={mention}
+        to={callPart}
+        copyAs={callPart ? publicUrl(callPart) : undefined}
         fallback={href ? <a href={href} target="_blank" rel="noopener noreferrer" {...props}>{children}</a> : <>{children}</>}
       />
     );
@@ -840,7 +852,8 @@ export function EntityAwareLink({ href, children, ...allProps }: any) {
     // text, or the `owner/repo#N` reference, and the page it opens offers the
     // GitHub link when the row is missing.
     const repoObject = entityRef.type === "pr" || entityRef.type === "commit";
-    const to = repoObject ? repoObjectDeepHref(href) ?? undefined : entityRef.to;
+    const part = entityRef.type === "call" ? callPartDeepHref(href, entityRef.id) : null;
+    const to = repoObject ? repoObjectDeepHref(href) ?? undefined : part ?? entityRef.to;
     return (
       <EntityIdPill
         type={entityRef.type}

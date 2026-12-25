@@ -28,6 +28,8 @@
  * no text, so not even the length gets out.
  */
 
+import { SENSITIVE_FIELD_SOURCE } from "./sensitiveField.js";
+
 /** Bumped when the server sends something an older viewer would not expect.
  *  Viewers ignore frame types they do not know, so a bump never breaks one. */
 export const WATCH_PROTOCOL_VERSION = 2;
@@ -97,8 +99,7 @@ export function actionObserverSource(): string {
     if (typeof fn === "function") { try { fn(JSON.stringify(a)); } catch {} }
   };
   const raw = (kind, x, y, extra) => Object.assign({ kind, x, y, w: W.innerWidth, h: W.innerHeight, at: Date.now() }, extra || {});
-  const attr = (el, name) => (el && typeof el.getAttribute === "function" ? el.getAttribute(name) || "" : "").toLowerCase();
-  const sensitive = (el) => attr(el, "type") === "password" || /password|one-time-code|cc-|security-code/.test(attr(el, "autocomplete"));
+${SENSITIVE_FIELD_SOURCE}
   const center = (el) => {
     const r = el && typeof el.getBoundingClientRect === "function" ? el.getBoundingClientRect() : null;
     return r && r.width ? [r.left + r.width / 2, r.top + r.height / 2] : null;

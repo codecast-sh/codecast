@@ -84,6 +84,7 @@ export function rewindLedger(r: {
   overwrite: boolean;
   now: number;
   onDiff: () => void;
+  onSettings: () => void;
   /** Open the session whose rewind is staged in this checkout. */
   onOpen: (conversationId: string) => void;
   /** The conversation the review is for. */
@@ -133,7 +134,10 @@ export function rewindLedger(r: {
     };
   }
   if (reply.refused && !reply.counts) {
-    return { ...base, alert: reply.refused, figures: pendingFigures, rows: [], confirm: "Rewind", blocked: "Can't rewind" };
+    const rows: SwitchRow[] = reply.snapshots_off
+      ? [{ k: "Future turns", v: "Automatic snapshots", act: { label: "Daemon settings", press: r.onSettings } }]
+      : [];
+    return { ...base, alert: reply.refused, figures: pendingFigures, rows, confirm: "Rewind", blocked: "Can't rewind" };
   }
 
   const c = reply.counts ?? { restore: 0, delete: 0, recreate: 0, conflict: 0, total: 0 };

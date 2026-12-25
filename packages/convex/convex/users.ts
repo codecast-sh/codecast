@@ -44,6 +44,7 @@ import { stampDeployClaim } from "./lib/deployClaim";
 import { claimBroadcastCommand, heldByOtherDaemons } from "./lib/daemonCommandDeviceClaims";
 import { fetchUserSendDays, isProgramLaunched } from "./lib/userSend";
 import { bucketActivityDays, loadUserActivity } from "./lib/profileActivity";
+import { noteStopDone } from "./lib/seatKill";
 import { canSeeMemberSpend, fetchUserUsageDays } from "./lib/usageDaily";
 import { bucketPunchcardRows } from "./lib/activityPunchcard";
 import { normalizeCcAccounts } from "./ccAccountsShared";
@@ -582,6 +583,9 @@ export const daemonHeartbeat = mutation({
         ...(args.update_available !== undefined ? { update_available: args.update_available || undefined } : {}),
         ...selfUpdateBeatPatch(existingDevice, args),
         ...heartbeatTailnetPatch(existingDevice?.tailnet, args.tailnet),
+        ...(args.browser_bridge_ready !== undefined ? { browser_bridge_ready: args.browser_bridge_ready } : {}),
+        ...(args.peer_browser_off !== undefined ? { peer_browser_off: args.peer_browser_off } : {}),
+        ...(args.peer_browser_allowed_devices !== undefined ? { peer_browser_allowed_devices: args.peer_browser_allowed_devices } : {}),
         // Hash-gated: the daemon only attaches this when it changed, but guard
         // against a resend loop (e.g. a failed-ack daemon) rewriting the ~10KB
         // field every beat anyway.
@@ -851,6 +855,7 @@ export const reportCommandResult = mutation({
     command_id: v.id("daemon_commands"),
     result: v.optional(v.string()),
     error: v.optional(v.string()),
+    device_id: v.optional(v.string()), // the machine answering
   },
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token, false);
@@ -876,6 +881,7 @@ export const reportCommandResult = mutation({
     });
     if (command.command === "start_session" && !args.error) await stampStartedWorktree(ctx, command.args, args.result);
     if (command.command === "resume_session" && !args.error) await settleLateResume(ctx, command);
+    await noteStopDone(ctx, command, args);
     // A `cast decide --run` the machine could not take fails its card and tells the session.
     if (command.command === "run_cast" && args.error) {
       const decision_id = (() => { try { return String(JSON.parse(command.args ?? "{}").decision_id ?? ""); } catch { return ""; } })();
@@ -3849,6 +3855,7 @@ export const updateAgentPermissionModes = mutation({
     codex: v.optional(v.union(v.literal("default"), v.literal("full_auto"), v.literal("bypass"))),
     gemini: v.optional(v.union(v.literal("default"), v.literal("bypass"))),
     muse: v.optional(v.union(v.literal("default"), v.literal("bypass"))),
+    antigravity: v.optional(v.union(v.literal("default"), v.literal("auto"), v.literal("bypass"))),
   },
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
@@ -3859,6 +3866,7 @@ export const updateAgentPermissionModes = mutation({
         codex: args.codex,
         gemini: args.gemini,
         muse: args.muse,
+        antigravity: args.antigravity,
       },
     });
     return userId;
@@ -3892,7 +3900,7 @@ export const getAgentDefaultParams = query({
 export const updateAgentDefaultParams = mutation({
   args: {
     api_token: v.optional(v.string()),
-    agent: v.union(v.literal("claude"), v.literal("codex"), v.literal("gemini"), v.literal("cursor"), v.literal("muse")),
+    agent: v.union(v.literal("claude"), v.literal("codex"), v.literal("gemini"), v.literal("cursor"), v.literal("muse"), v.literal("antigravity")),
     params: v.record(v.string(), v.string()),
   },
   handler: async (ctx, args) => {

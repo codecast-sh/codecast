@@ -24,17 +24,17 @@ describe("eligibilityFor", () => {
     expect(eligibilityFor(c({ owner_device_id: null }), box, devices)).toEqual({ ok: true, direction: "to_cloud" });
   });
 
-  test("refusals name their reason", () => {
-    expect(eligibilityFor(c(), undefined, devices)).toEqual({ ok: false, reason: "pick a destination" });
-    expect(eligibilityFor(c({ owner_device_id: "box" }), box, devices)).toEqual({ ok: false, reason: "already here" });
-    expect(eligibilityFor(c({ migration: { batch_id: "mg-1", migration_id: "m" } }), box, devices).ok).toBe(false);
-    expect(eligibilityFor(c({ cloud_placement: "pending" }), box, devices).ok).toBe(false);
-    expect(eligibilityFor(c({ agent_type: "codex" }), box, devices)).toEqual({ ok: false, reason: "only Claude Code sessions can be transferred" });
-    expect(eligibilityFor(c(), laptopOff, devices)).toEqual({ ok: false, reason: "not on a cloud host (use Run on this device instead)" });
-    expect(eligibilityFor(c({ owner_device_id: "box" }), laptopOff, devices)).toEqual({ ok: false, reason: "Desk is offline" });
-    expect(eligibilityFor(c(), box, [laptopOff, box]).ok).toBe(false);
-    expect(eligibilityFor(c({ owner_device_id: "desk" }), box, devices)).toEqual({ ok: false, reason: "Desk is offline" });
-    expect(eligibilityFor(c({ owner_device_id: null }), box, [laptopOff, box])).toEqual({ ok: false, reason: "no online laptop can run the transfer" });
+  test("refusals name their code and reason", () => {
+    expect(eligibilityFor(c(), undefined, devices)).toEqual({ ok: false, code: "no_target", reason: "pick a destination" });
+    expect(eligibilityFor(c({ owner_device_id: "box" }), box, devices)).toEqual({ ok: false, code: "same_device", reason: "already here" });
+    expect(eligibilityFor(c({ migration: { batch_id: "mg-1", migration_id: "m" } }), box, devices)).toMatchObject({ ok: false, code: "migrating" });
+    expect(eligibilityFor(c({ cloud_placement: "pending" }), box, devices)).toMatchObject({ ok: false, code: "placing" });
+    expect(eligibilityFor(c({ agent_type: "codex" }), box, devices)).toEqual({ ok: false, code: "not_claude", reason: "only Claude Code sessions can be transferred" });
+    expect(eligibilityFor(c(), laptopOff, devices)).toEqual({ ok: false, code: "not_on_cloud", reason: "not on a cloud host (use Run on this device instead)" });
+    expect(eligibilityFor(c({ owner_device_id: "box" }), laptopOff, devices)).toEqual({ ok: false, code: "target_offline", reason: "Desk is offline" });
+    expect(eligibilityFor(c(), box, [laptopOff, box])).toMatchObject({ ok: false, code: "no_online_laptop" });
+    expect(eligibilityFor(c({ owner_device_id: "desk" }), box, devices)).toEqual({ ok: false, code: "source_offline", reason: "Desk is offline" });
+    expect(eligibilityFor(c({ owner_device_id: null }), box, [laptopOff, box])).toEqual({ ok: false, code: "no_online_laptop", reason: "no online laptop can run the transfer" });
   });
 });
 

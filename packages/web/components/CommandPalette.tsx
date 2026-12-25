@@ -69,6 +69,8 @@ import { chatAuthorLookupsNow } from "../hooks/useChatSync";
 import { memberAvatarUrl, memberDisplayName } from "../lib/liveEntities";
 import { useOrgRoles } from "../hooks/useOrgRoles";
 import { useRolesAndPeopleOptions } from "../hooks/useRolesAndPeopleOptions";
+import { usePickWhoRows } from "../hooks/usePickWhoRows";
+import { PalettePickWho } from "./PalettePickWho";
 import { isPerson } from "@codecast/shared/team/memberKind";
 import { lazyNamed } from "../lib/lazyNamed";
 
@@ -229,7 +231,7 @@ import { applyRelationPick, relationItems, reportRelationPick, type RelationTask
 import { taskVisual } from "./TaskStatusBadge";
 import { WAIT_STATE_STYLE } from "./tasks/TaskBlockedMark";
 import { RelationQueryHint, relationQueryError } from "./tasks/TaskRelations";
-import { pickWhoRows, type PalettePickExtra, type PalettePickKind, type PalettePickTarget } from "../lib/palettePick";
+import { type PalettePickExtra, type PalettePickKind, type PalettePickTarget } from "../lib/palettePick";
 
 import { Button } from "./ui/button";
 
@@ -1862,7 +1864,6 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
   // A pick's exclusions (a session already in the call) leave the recents
   // too, and so does a role's standing agent while the role has its own row.
   const { roles: orgRoles } = useOrgRoles();
-  const { people: pickPeople, roles: pickRoles } = useRolesAndPeopleOptions(teamMembers ?? NO_MEMBERS);
   const recentPool = useMemo(() => {
     const skip = new Set(pick?.exclude ?? []);
     if (picking && pickAllows("role")) for (const r of orgRoles) if (r.standing?.conversation_id) skip.add(r.standing.conversation_id);
@@ -2012,22 +2013,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
     return ranked.sort((a, b) => a.s - b.s || b.t - a.t).slice(0, pickingChannels ? 12 : 5);
   }, [chatCandidates, rankQuery, pickingChannels]);
 
-  // Person and role pick (e.g. "add to the call"): the one people and roles
-  // list every assignee picker shares, less the caller's exclusions. A role
-  // is offered only when it has a standing agent, and its row's id is that
-  // agent's session.
-  const whoRows = useMemo(() => {
-    const allow = (k: PalettePickKind) => picking && pickAllows(k);
-    if (!open || (!allow("person") && !allow("role"))) return [];
-    const viewerId = String((useInboxStore.getState() as any).currentUser?._id ?? "");
-    return pickWhoRows({
-      people: allow("person") ? pickPeople : null,
-      roles: allow("role") ? pickRoles : null,
-      standing: new Map(orgRoles.map((r) => [String(r._id), r.standing?.conversation_id])),
-      skip: new Set([viewerId, ...(pick?.exclude ?? [])]),
-      query: rankQuery,
-    });
-  }, [open, rankQuery, picking, pick, pickAllows, pickPeople, pickRoles, orgRoles]);
+  const whoRows = usePickWhoRows(pick, open, rankQuery, teamMembers ?? NO_MEMBERS);
 
   // Where each teammate is, from the roster SNAPSHOT (getState): the roster
   // re-pushes on every teammate heartbeat and the palette must not re-render
@@ -3228,25 +3214,7 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
           </CommandPrimitive.Group>
         )}
 
-        {(["person", "role"] as const).map((kind) => {
-          const rows = whoRows.filter((r) => r.kind === kind);
-          return rows.length > 0 && (
-            <CommandPrimitive.Group key={kind} heading={kind === "person" ? t("People") : t("Roles")} className={groupClass}>
-              {rows.map((r) => (
-                <CommandPrimitive.Item
-                  key={`pickwho-${r.kind}-${r.id}`}
-                  value={`__pick__ ${r.o.label}|||${r.kind}:${r.id}`}
-                  onSelect={() => finishPick({ kind: r.kind, id: r.id, label: r.o.label })}
-                  className={itemClass}
-                >
-                  <span className="flex w-4 flex-shrink-0 justify-center">{r.o.face}</span>
-                  <span className="truncate flex-1">{r.o.label}</span>
-                  {r.o.hint && <span className="text-meta text-sol-text-dim flex-shrink-0">{r.o.hint}</span>}
-                </CommandPrimitive.Item>
-              ))}
-            </CommandPrimitive.Group>
-          );
-        })}
+        <PalettePickWho rows={whoRows} onPick={finishPick} groupClass={groupClass} itemClass={itemClass} />
 
         {pick && (pick.extras ?? []).some((x) => !x.lead && (!x.needsQuery || query.trim())) && (
           <CommandPrimitive.Group heading={whoRows.length ? "Agents" : undefined} className={groupClass}>

@@ -14,13 +14,14 @@ import { roundsOnOwnResults } from "../../../../../lib/ship/ownRound";
 /** The run-state tone the pill styles know, for a journey's tone. */
 const JOURNEY_TONE: Record<string, string> = { idle: "running", working: "running", agent: "running", session: "waiting", you: "waiting", wait: "waiting", ok: "passed", bad: "stopped" };
 import Link from "next/link";
-import { useSyncWorkflowRun, useTeamDefaultFlowSlug } from "../../../../../hooks/useSyncWorkflows";
+import { useSyncWorkflowRun } from "../../../../../hooks/useSyncWorkflows";
+import { useWorkspaceFlowPool } from "../../../../../hooks/useRepoFlows";
 import { useFlowLibrary, type FlowRun as Run } from "../../../../../hooks/useFlowLibrary";
 import { useOwnedFlows } from "../../../../../hooks/useOwnedFlows";
 import { useSessionFlows, type LiveFlow, type SessionFlow } from "../../../../../hooks/useLiveFlow";
 import { useInboxStore } from "../../../../../store/inboxStore";
-import { appPool, flowBySlug, flowRowPath, pushedFlow, type AppFlow } from "../../../../../lib/line/flowPool";
-import { CHANGE_FLOW_SLUG, defaultFlowOf, takesSessionChange } from "@codecast/shared/contracts/flowPool";
+import { appPool, flowBySlug, flowRowPath, flowRunSlug, libraryFlowNamed, pushedFlow, repoShortName, type AppFlow } from "../../../../../lib/line/flowPool";
+import { CHANGE_FLOW_SLUG, takesSessionChange } from "@codecast/shared/contracts/flowPool";
 import { changesAnything, libraryEntry, libraryFlows, type FlowLibrary, type LibraryEntry, type VariantChange } from "../../../../../lib/line/flowLibrary";
 import { liveFlowLedger, liveQueue, moveFlowLedger, startFlowLedger, type LiveQueueRow } from "../../../../../lib/line/liveFlow";
 import { scoreBand } from "../../../../../lib/line/problemScore";
@@ -50,9 +51,8 @@ export function FlowsView(props: LineViewProps) {
 
 function FlowsHome(props: LineViewProps) {
   const { select, space } = props;
-  const { lib, live, runsOf } = useFlowLibrary(space);
+  const { lib, live, runsOf, defaults } = useFlowLibrary(space);
   const sessions = useSessionFlows(space);
-  const defaultSlug = useDefaultFlowSlug(space, lib);
   const open = (slug: string) => select({ item: slug, run: null });
   return (
     <div className="flh" data-flows-home>
@@ -62,7 +62,7 @@ function FlowsHome(props: LineViewProps) {
       <section data-flows-library>
         <h2 className="flv-h">Library<span className="lw-num">{libraryFlows({ lines: lib.lines, segments: [] }).length}</span></h2>
         <ul className="fll-tree">
-          {lib.lines.map((e) => <LibraryBranch key={e.flow.slug} entry={e} runsOf={runsOf} picked={null} onPick={open} depth={0} defaultSlug={defaultSlug} />)}
+          {lib.lines.map((e) => <LibraryBranch key={e.flow.slug} entry={e} runsOf={runsOf} picked={null} onPick={open} depth={0} defaults={defaults} />)}
         </ul>
       </section>
       {/* The flows the team's sessions ran (Claude Code workflows, `cast flow run`), each one Save from the library. */}
@@ -71,7 +71,7 @@ function FlowsHome(props: LineViewProps) {
         <h2 className="flv-h">Segments<span className="lw-num">{lib.segments.length}</span></h2>
         <ul className="fll-shelf">
           {lib.segments.map((f) => (
-            <li key={f.slug}><button type="button" className="fll-seg" onClick={() => open(f.slug)} data-flow-row={f.slug}><b>{f.label}</b>{f.slug === defaultSlug ? <DefaultTag /> : null}{f.stations.length > 1 ? <span>{f.stations.length} steps</span> : null}</button></li>
+            <li key={f.slug}><button type="button" className="fll-seg" onClick={() => open(f.slug)} data-flow-row={f.slug}><b>{f.label}</b>{defaults.has(f.slug) ? <DefaultTag /> : null}<RepoTag flow={f} />{f.stations.length > 1 ? <span>{f.stations.length} steps</span> : null}</button></li>
           ))}
         </ul>
       </section>
@@ -93,7 +93,7 @@ function useLiveQueue(live: LiveFlow): LiveQueueRow[] {
 function NoLiveFlow({ lines, space }: { lines: LibraryEntry[]; space: string | null }) {
   const team = space?.startsWith("team:") ? space.slice(5) : null;
   const admin = useInboxStore((s) => !!team && ((s.teams || []) as Array<{ _id: string; role?: string }>).some((t) => String(t._id) === team && (t.role === "admin" || t.role === "owner")));
-  const runnable = lines.filter((e) => e.flow.workflowId);
+  const runnable = lines.filter((e) => e.live_id);
   return (
     <section className="fll-live" data-no-live-flow="">
       <header className="fll-live-head">
@@ -111,7 +111,7 @@ function NoLiveFlow({ lines, space }: { lines: LibraryEntry[]; space: string | n
                 <ConsequentialSwitch
                   on={false}
                   ledger={startFlowLedger(e.flow.label, e.flow.stations.length)}
-                  onTurnOn={() => useInboxStore.getState().startLiveFlow(team, { id: e.flow.workflowId!, slug: e.flow.slug, label: e.flow.label }, `lf_${crypto.randomUUID()}`)}
+                  onTurnOn={() => useInboxStore.getState().startLiveFlow(team, { id: e.live_id!, slug: flowRunSlug(e.flow), label: e.flow.label }, `lf_${crypto.randomUUID()}`)}
                   onTurnOff={() => {}}
                   label="Make live"
                   className="flv-steps"
@@ -131,7 +131,7 @@ function NoLiveFlow({ lines, space }: { lines: LibraryEntry[]; space: string | n
 function MoveLiveFlow({ live, lines }: { live: LiveFlow; lines: LibraryEntry[] }) {
   const admin = useInboxStore((s) => ((s.teams || []) as Array<{ _id: string; role?: string }>).some((t) => String(t._id) === live.team_id && (t.role === "admin" || t.role === "owner")));
   const queued = useLiveQueue(live).length;
-  const others = lines.filter((e) => e.flow.workflowId && e.flow.workflowId !== live.flow.id);
+  const others = lines.filter((e) => e.live_id && e.live_id !== live.flow.id);
   if (!admin || !others.length) return null;
   return (
     <section className="fll-live" data-live-flow-move="">
@@ -148,7 +148,7 @@ function MoveLiveFlow({ live, lines }: { live: LiveFlow; lines: LibraryEntry[] }
             <ConsequentialSwitch
               on={false}
               ledger={moveFlowLedger(live.flow.label, e.flow.label, e.flow.stations.length, queued)}
-              onTurnOn={() => useInboxStore.getState().moveLiveFlow(live._id, { id: e.flow.workflowId!, slug: e.flow.slug, label: e.flow.label })}
+              onTurnOn={() => useInboxStore.getState().moveLiveFlow(live._id, { id: e.live_id!, slug: flowRunSlug(e.flow), label: e.flow.label })}
               onTurnOff={() => {}}
               label="Make live"
               className="flv-steps"
@@ -270,7 +270,7 @@ function QueueRow({ row: r, n, area, href }: { row: LiveQueueRow; n: number; are
 }
 
 /** One flow of the library and, under it, the flows that extend it, each with what it changes. */
-function LibraryBranch({ entry: e, runsOf, picked, onPick, depth, defaultSlug }: { entry: LibraryEntry; runsOf: Map<string, Run[]>; picked: string | null; onPick: (slug: string) => void; depth: number; defaultSlug: string | null }) {
+function LibraryBranch({ entry: e, runsOf, picked, onPick, depth, defaults }: { entry: LibraryEntry; runsOf: Map<string, Run[]>; picked: string | null; onPick: (slug: string) => void; depth: number; defaults: ReadonlySet<string> }) {
   const all = runsOf.get(e.flow.slug) ?? [];
   const live = all.filter((r) => r.status === "running").length;
   return (
@@ -280,7 +280,8 @@ function LibraryBranch({ entry: e, runsOf, picked, onPick, depth, defaultSlug }:
           {e.flow.label}
           {e.spine ? <span className="fll-tag" data-tag="spine">Spine</span> : null}
           {e.base ? <span className="fll-tag">Variant</span> : null}
-          {e.flow.slug === defaultSlug ? <DefaultTag /> : null}
+          {defaults.has(e.flow.slug) ? <DefaultTag /> : null}
+          <RepoTag flow={e.flow} />
         </span>
         {e.change ? <ChangeChips change={e.change} /> : flowRowPath(e.flow) ? <span className="flv-row-path">{flowRowPath(e.flow)}</span> : null}
         <span className="flv-row-n">
@@ -288,7 +289,7 @@ function LibraryBranch({ entry: e, runsOf, picked, onPick, depth, defaultSlug }:
           {all.length ? <span>{all.length} {all.length === 1 ? "run" : "runs"}</span> : null}
         </span>
       </button>
-      {e.variants.length ? <ul className="fll-branch">{e.variants.map((v) => <LibraryBranch key={v.flow.slug} entry={v} runsOf={runsOf} picked={picked} onPick={onPick} depth={depth + 1} defaultSlug={defaultSlug} />)}</ul> : null}
+      {e.variants.length ? <ul className="fll-branch">{e.variants.map((v) => <LibraryBranch key={v.flow.slug} entry={v} runsOf={runsOf} picked={picked} onPick={onPick} depth={depth + 1} defaults={defaults} />)}</ul> : null}
     </li>
   );
 }
@@ -310,6 +311,7 @@ function ChangeChips({ change: c }: { change: VariantChange }) {
  *  library. */
 function SessionShelf({ flows, library, names }: { flows: SessionFlow[]; library: FlowLibrary; names: ReadonlyMap<string, string> }) {
   const now = Date.now();
+  const lines = libraryFlows({ lines: library.lines, segments: [] });
   return (
     <section data-flows-sessions>
       <h2 className="flv-h">From sessions<span className="lw-num">{flows.length}</span></h2>
@@ -320,7 +322,9 @@ function SessionShelf({ flows, library, names }: { flows: SessionFlow[]; library
           {flows.map((f) => {
             const steps = pushedFlow({ _id: f._id, slug: f.name, name: f.name, nodes: f.nodes, edges: f.edges }).stations.length;
             const who = f.by.map((id) => names.get(id)).filter((n): n is string => !!n);
-            const base = f.base ? libraryEntry(library, f.base)?.flow.label ?? f.base : null;
+            // The session's repository is not known here: a name several flows have is said as it is.
+            const named = f.base ? lines.filter((x) => flowRunSlug(x) === f.base) : [];
+            const base = named.length === 1 ? named[0].label : f.base;
             return (
               <tr key={f._id} data-session-flow={f._id}>
                 <td className="flh-name"><b>{f.label || f.name}</b>{base ? <span>extends {base}</span> : null}</td>
@@ -346,9 +350,8 @@ function SessionShelf({ flows, library, names }: { flows: SessionFlow[]; library
 /** One flow of the library: drawn, what it changes against its base, the segments it is made of, the flows it is part
  *  of, and the changes that ran through it. */
 function PoolFlow({ selection, select, workspace, space }: LineViewProps) {
-  const { lib, flows, runsOf } = useFlowLibrary(space);
-  const defaultSlug = useDefaultFlowSlug(space, lib);
-  const picked = flowBySlug(flows, selection.item) ?? flowBySlug(flows, defaultSlug ?? CHANGE_FLOW_SLUG) ?? flows[0];
+  const { lib, flows, runsOf, defaults } = useFlowLibrary(space);
+  const picked = flowBySlug(flows, selection.item) ?? flowBySlug(flows, [...defaults][0] ?? CHANGE_FLOW_SLUG) ?? flows[0];
   const entry = libraryEntry(lib, picked.slug);
   const usedBy = flows.filter((f) => f.uses.includes(picked.slug));
   const pickedRuns = (runsOf.get(picked.slug) ?? []).slice().sort((a, b) => b.created_at - a.created_at);
@@ -380,13 +383,13 @@ function PoolFlow({ selection, select, workspace, space }: LineViewProps) {
         <button type="button" className="flv-back" onClick={() => select({ item: null, run: null })} data-flows-back>All flows</button>
         <section>
           <h2 className="flv-h">Library</h2>
-          <ul className="fll-tree">{lib.lines.map((e) => <LibraryBranch key={e.flow.slug} entry={e} runsOf={runsOf} picked={picked.slug} onPick={pick} depth={0} defaultSlug={defaultSlug} />)}</ul>
+          <ul className="fll-tree">{lib.lines.map((e) => <LibraryBranch key={e.flow.slug} entry={e} runsOf={runsOf} picked={picked.slug} onPick={pick} depth={0} defaults={defaults} />)}</ul>
         </section>
         <section>
           <h2 className="flv-h">Segments<span className="lw-num">{lib.segments.length}</span></h2>
           <ul>
             {lib.segments.map((f) => (
-              <li key={f.slug}><button type="button" className="flv-row" aria-current={f.slug === picked.slug ? "true" : undefined} onClick={() => pick(f.slug)} data-flow-row={f.slug}><span className="flv-row-name">{f.label}{f.slug === defaultSlug ? <DefaultTag /> : null}</span></button></li>
+              <li key={f.slug}><button type="button" className="flv-row" aria-current={f.slug === picked.slug ? "true" : undefined} onClick={() => pick(f.slug)} data-flow-row={f.slug}><span className="flv-row-name">{f.label}{defaults.has(f.slug) ? <DefaultTag /> : null}<RepoTag flow={f} /></span></button></li>
             ))}
           </ul>
         </section>
@@ -396,14 +399,13 @@ function PoolFlow({ selection, select, workspace, space }: LineViewProps) {
         <header className="flv-head">
           <span className="lw-flow-kind" data-kind={picked.kind}>{entry?.spine ? "Spine" : entry?.base ? "Variant" : picked.kind === "line" ? "Flow" : "Segment"}</span>
           <h1>{picked.label}</h1>
-          <span className="flv-where">{picked.where === "shipped" ? "ships with codecast" : "in the team's library"}</span>
-          <DefaultFlowControl flow={picked} space={space ?? null} isDefault={picked.slug === defaultSlug} />
+          <span className="flv-where">{picked.repository ? `in ${picked.repository}` : picked.where === "shipped" ? "ships with codecast" : "in the team's library"}</span>
+          <DefaultFlowControl flow={picked} space={space ?? null} isDefault={defaults.has(picked.slug)} />
           {pickedRuns.length > 0 && (
-            <button type="button" className="flv-steps" onClick={() => select({ view: "line", graph: picked.slug })} title="Each step's prompt, its decisions on past runs, and how often it sent work each way" data-flow-steps={picked.slug}>Steps</button>
+            <button type="button" className="flv-steps" onClick={() => select({ view: "line", graph: flowRunSlug(picked) })} title="Each step's prompt, its decisions on past runs, and how often it sent work each way" data-flow-steps={picked.slug}>Steps</button>
           )}
         </header>
-        {picked.description ? <p className="flv-desc">{picked.description}</p> : null}
-        <FlowReader key={picked.slug} flow={picked} pool={flows} />
+        <FlowReader key={picked.slug} flow={picked} pool={flows} described />
 
         <div className="flv-facts">
           {entry?.base ? <Fact label="Extends"><FlowChip flow={flowBySlug(flows, entry.base)} slug={entry.base} onPick={pick} /></Fact> : null}
@@ -461,10 +463,13 @@ function FlowOverview({ owner, workspace, select, href, space }: LineViewProps &
   const flows = useOwnedFlows(workspace);
   const flow = flowOf(flows, owner);
   const counts = useFlowCounts(workspace, flow ? [flow] : []).get(owner);
-  const pool = useMemo(() => appPool([]), []);
+  // A line runs the team's library version of its flow, whatever a repository keeps under the name.
+  const { rows } = useWorkspaceFlowPool(space);
+  const pool = useMemo(() => appPool(rows), [rows]);
   const { flows: library } = useFlowLibrary(space);
   if (!flow) return <p className="flv-none" data-flow-missing={owner}>{flows.length ? `No flow is owned by @${owner}` : "Loading the flow"}</p>;
-  const steps = flowBySlug(library, flow.steps) ?? flowBySlug(pool, flow.steps);
+  const listed = libraryFlowNamed(library, flow.steps);
+  const steps = listed ?? flowBySlug(pool, flow.steps);
   return (
     <article className="flv-main flo" data-flow-overview={owner}>
       <div className="flo-counts">
@@ -485,7 +490,7 @@ function FlowOverview({ owner, workspace, select, href, space }: LineViewProps &
         <span className="flv-where">{steps?.label ?? flow.steps}</span>
         <button type="button" className="flv-steps" onClick={() => select({ view: "line", graph: flow.steps })} data-flow-steps={flow.steps}>Open steps</button>
       </header>
-      {steps ? <FlowReader key={steps.slug} flow={steps} pool={library} /> : null}
+      {steps ? <FlowReader key={steps.slug} flow={steps} pool={listed ? library : pool} /> : null}
     </article>
   );
 }
@@ -497,12 +502,8 @@ function Count({ n, label, tone, to }: { n: number; label: string; tone?: "ask";
 
 const DefaultTag = () => <span className="fll-tag" data-tag="default" data-flow-default="">Default</span>;
 
-/** The team's default flow, resolved against its library: what sessions are offered first (RunThroughFlow). */
-function useDefaultFlowSlug(space: string | null | undefined, lib: FlowLibrary): string | null {
-  const team = space?.startsWith("team:") ? space.slice(5) : null;
-  const set = useTeamDefaultFlowSlug(team);
-  return useMemo(() => defaultFlowOf(libraryFlows(lib), set)?.slug ?? null, [lib, set]);
-}
+/** The repository whose own flow it is: the flow its runs take, in place of the library's of that name. */
+const RepoTag = ({ flow }: { flow: AppFlow }) => (flow.repository ? <span className="fll-tag" data-tag="repo" title={flow.repository} data-flow-repository={flow.repository}>{repoShortName(flow.repository)}</span> : null);
 
 /** Default on a flow's page: the tag when it is the team's default; Make default for a team admin on a flow that can
  *  take a session's change. One press, undoable, so no confirm. */
@@ -511,7 +512,7 @@ function DefaultFlowControl({ flow, space, isDefault }: { flow: AppFlow; space: 
   const admin = useInboxStore((s) => !!team && ((s.teams || []) as Array<{ _id: string; role?: string }>).some((t) => String(t._id) === team && (t.role === "admin" || t.role === "owner")));
   if (isDefault) return <DefaultTag />;
   if (!team || !admin || !takesSessionChange(flow)) return null;
-  return <button type="button" className="flv-steps" onClick={() => useInboxStore.getState().setTeamDefaultFlow(team, flow.slug)} data-flow-make-default={flow.slug}>Make default</button>;
+  return <button type="button" className="flv-steps" onClick={() => useInboxStore.getState().setTeamDefaultFlow(team, flowRunSlug(flow))} data-flow-make-default={flow.slug}>Make default</button>;
 }
 
 function Fact({ label, children }: { label: string; children: React.ReactNode }) {
