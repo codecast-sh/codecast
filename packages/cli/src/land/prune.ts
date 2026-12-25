@@ -115,18 +115,34 @@ const refAt = (repoRoot: string, ref: string) => gitTry(repoRoot, ["rev-parse", 
 
 /**
  * Point the branch's archive ref at `head`, where a branch is restored from. A head it held before that no other archive
- * ref holds (archives made before each had a ref of its own) is kept as `<name>-before`.
+ * ref holds (archives made before each had a ref of its own) is kept as `<name>-before`. `undo` puts both back as they
+ * were, for when the tree stays.
  */
-async function keepBranch(repoRoot: string, branch: string, head: string, name: string): Promise<string> {
+async function keepBranch(repoRoot: string, branch: string, head: string, name: string): Promise<{ ref: string; undo: () => Promise<void> }> {
   const ref = `${ARCHIVE_REF_PREFIX}${branch}`;
   const before = await refAt(repoRoot, ref);
+  let kept: string | null = null;
   if (before && before !== head) {
     const holders = (await gitIn(repoRoot, ["for-each-ref", "--format=%(refname)", "--points-at", before, ARCHIVE_REF_PREFIX])).split("\n").filter((r) => r && r !== ref);
-    if (!holders.length) await gitIn(repoRoot, ["update-ref", `${ARCHIVE_REF_PREFIX}${name}-before`, before, ""]);
+    if (!holders.length) await gitIn(repoRoot, ["update-ref", (kept = `${ARCHIVE_REF_PREFIX}${name}-before`), before, ""]);
   }
   // Only from the value just read: another prune's head is never replaced unseen.
-  await gitIn(repoRoot, ["update-ref", ref, head, before ?? ""]);
-  return ref;
+  const dropKept = async () => { if (kept) await gitTry(repoRoot, ["update-ref", "-d", kept, before!]); };
+  try {
+    await gitIn(repoRoot, ["update-ref", ref, head, before ?? ""]);
+  } catch (err) {
+    await dropKept();
+    throw err;
+  }
+  return {
+    ref,
+    undo: async () => {
+      // The older head goes back under the branch's name before its other ref goes, so it is never without one.
+      if (before === head) return;
+      await gitIn(repoRoot, before ? ["update-ref", ref, before, head] : ["update-ref", "-d", ref, head]);
+      await dropKept();
+    },
+  };
 }
 
 /** Does the tree still hold everything its archive does: the same commit, and the same change to the byte? */
@@ -151,6 +167,7 @@ export async function pruneTree(tree: TreeReport, repoRoot: string): Promise<Pru
   const { name, release } = await claimArchive(tree, repoRoot);
   let archived: string | null = null;
   let branchRef: string | null = null;
+  let undoBranch = async () => {};
   try {
     if (tree.files.length > 0) {
       archived = path.join(archiveDir(), `${name}.patch`);
@@ -161,7 +178,8 @@ export async function pruneTree(tree: TreeReport, repoRoot: string): Promise<Pru
         lastActivity: new Date(tree.lastActivity).toISOString(), prunedAt: new Date().toISOString(),
       }, null, 2));
     }
-    if (tree.head) branchRef = tree.branch ? await keepBranch(repoRoot, tree.branch, tree.head, name) : `${ARCHIVE_REF_PREFIX}${name}`;
+    if (tree.head) branchRef = `${ARCHIVE_REF_PREFIX}${name}`;
+    if (tree.head && tree.branch) ({ ref: branchRef, undo: undoBranch } = await keepBranch(repoRoot, tree.branch, tree.head, name));
   } catch (err) {
     await release();
     throw err;
@@ -171,7 +189,10 @@ export async function pruneTree(tree: TreeReport, repoRoot: string): Promise<Pru
     await releaseTree(repoRoot, tree.path);
   } catch (err) {
     // Still all there: the next prune archives it again, so this copy would only pile up. In any doubt it stays.
-    if (await stillWhole(tree, archived).catch(() => false)) await release();
+    if (await stillWhole(tree, archived).catch(() => false)) {
+      await undoBranch().catch(() => {});
+      await release();
+    }
     throw err;
   }
   if (tree.branch) await git(repoRoot, ["branch", "-D", tree.branch]).catch(() => "");
