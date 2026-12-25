@@ -7014,7 +7014,7 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   /** Answer a workflow run's open gate (a choice key or free text). */
   respondToGate: (runId: string, response: string) => void;
   setMyStatus: (status: "available" | "busy" | "away") => void;
-  updateMyProfile: (patch: MyProfilePatch) => void;
+  updateMyProfile: (patch: MyProfilePatch) => Promise<unknown>;
   setActiveTeamPointer: (teamId: string | null) => void;
   setWalkiePref: (pref: "team" | "off") => void;
   adoptTimezone: (timezone: string) => void;
@@ -12564,9 +12564,9 @@ const inboxStoreConfig = (set: any, get: any) => ({
   }),
   // The identity fields (name, title, bio, timezone, status), same two rows
   // and same authority: the updateMyProfile side effect runs users.updateProfile.
-  updateMyProfile: action(function (this: Draft, patch: MyProfilePatch) {
+  updateMyProfile: asyncAction(function (this: Draft, patch: MyProfilePatch) {
     patchMyProfileInDraft(this, patch);
-  }),
+  }) as any,
 
   // The walkie door. Local-first for the same reason as the status above, and
   // one more: useWalkieSync reads walkie_pref straight off currentUser to

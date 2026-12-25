@@ -8,6 +8,7 @@ import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { api } from '@codecast/convex/convex/_generated/api';
 import type { Id } from '@codecast/convex/convex/_generated/dataModel';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
+import { isParkedDispatchError } from '@codecast/web/store/mutativeMiddleware';
 import { resolveImageThumbs, resolveShowCharacters } from '@codecast/web/lib/uiPrefDefaults';
 import { useSettingsData } from '@codecast/web/hooks/useSyncSettings';
 import { LANE_COPY } from '@codecast/web/components/simple/lane';
@@ -145,7 +146,11 @@ function ProfilePage() {
     if (!editingField) return;
     // An emptied field is a real edit: send "" (updateProfile skips undefined). A field left as it was shown sends nothing.
     const value = editedProfileValue(editStart, editValue);
-    if (value !== null) updateMyProfile({ [editingField]: value });
+    if (value !== null) {
+      updateMyProfile({ [editingField]: value }).catch((e: unknown) => {
+        if (!isParkedDispatchError(e)) showNotice("Couldn't save. Try again");
+      });
+    }
     setEditingField(null);
   }, [editingField, editStart, editValue, updateMyProfile]);
 

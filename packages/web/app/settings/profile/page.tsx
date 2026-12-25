@@ -1,5 +1,6 @@
 import { useCurrentUser } from "../../../hooks/useCurrentUser";
 import { useCoarseNow } from "../../../hooks/useCoarseNow";
+import { useProfileForm } from "../../../hooks/useProfileForm";
 import { useState, type CSSProperties, type ReactNode } from "react";
 import { useQuery, useMutation } from "convex/react";
 import { useShallow } from "zustand/react/shallow";
@@ -17,8 +18,7 @@ import { Button } from "../../../components/ui/button";
 import { Textarea } from "../../../components/ui/textarea";
 import { Switch } from "../../../components/ui/switch";
 import { SelectBox } from "../../../components/ui/select-box";
-import { changedFields } from "../../../lib/profileForm";
-import { useInboxStore, type MyProfilePatch, resolveSimpleView, resolveInboxCompact, resolveVisualStyle, type ClientUI } from "../../../store/inboxStore";
+import { useInboxStore, resolveSimpleView, resolveInboxCompact, resolveVisualStyle, type ClientUI } from "../../../store/inboxStore";
 import { BUBBLE_HUE_VAR, BUBBLE_PRESETS, DEFAULT_BUBBLE_PRESET, isCustomBubbleColor, resolveBubbleHue } from "../../../lib/bubbleColor";
 import { useTheme, type VisualStyle } from "../../../components/ThemeProvider";
 import { ThemePicker } from "../../../components/theme/ThemePicker";
@@ -53,26 +53,9 @@ export default function ProfilePage() {
  *  real value only as hint text below each input. */
 function ProfileSection({ user }: { user: any }) {
   const t = useT();
-  const updateMyProfile = useInboxStore((s) => s.updateMyProfile);
-  const [form, setForm] = useState({
-    name: user.name ?? "", bio: user.bio ?? "", title: user.title ?? "",
-    status: user.status ?? "available", timezone: user.timezone ?? "",
-  });
-  // What the form held when it loaded, and after each save: only what differs from it is saved. The row can change under
-  // an open form (hiding an address renames a person, turning it off puts the name back), and a form that sent every field
-  // would write the old name over the new one.
-  const [loaded, setLoaded] = useState(form);
-
-  const set = (key: keyof typeof form) => (value: string) => setForm((f) => ({ ...f, [key]: value }));
-  const changed = changedFields(form, loaded);
-  const dirty = Object.keys(changed).length > 0;
-
-  // Local-first: the store patches the user and roster rows now (a refusal
-  // rolls back with the standard dispatch toast). A cleared field is sent as
-  // an empty string: clearing is a real edit, and updateProfile skips only undefined.
+  const { form, set, dirty, save } = useProfileForm(user);
   const handleSave = () => {
-    updateMyProfile(changed as MyProfilePatch);
-    setLoaded(form);
+    save();
     toast.success(t("Profile saved"));
   };
 
