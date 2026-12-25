@@ -243,6 +243,27 @@ describe("a page published with a card", () => {
     expect(await w.as(w.outsider).query(api.artifacts.ownerUnlock, { slug, decision: String(theirs.id) })).toBeNull();
     await refused(w, slug, w.outsider);
   });
+
+  test("a run's card through another account's session opens the closed pages of the run's own account alone", async () => {
+    const w = await world();
+    const conv = await w.session("private");
+    const { slug: hers } = await w.publish(conv);
+    const { slug: his } = await w.publish(conv, { source_path: "/w/run.html" });
+    const { askCore } = await import("./sessionDecisions");
+    const asked = await w.t.run(async (ctx: any) => {
+      await ctx.db.patch((await ctx.db.query("artifacts").withIndex("by_slug", (q: any) => q.eq("slug", his)).first())._id, { user_id: w.mate });
+      const workflow_run_id = await ctx.db.insert("workflow_runs", { user_id: w.mate, spawner_conversation_id: conv, status: "running", node_statuses: [], created_at: 1, updated_at: 1 });
+      return await askCore(ctx, { userId: w.mate }, { session_id: String(conv), workflow_run_id, question: "Which one?", options: [{ ...OPTIONS[0], page_slug: his }, OPTIONS[1]], report_slug: hers });
+    });
+    expect(asked.error).toBeUndefined();
+    const readers = (ids: User[]) => w.t.run((ctx: any) => ctx.db.patch(asked.id, { asked_user_ids: ids }));
+    await readers([w.owner, w.mate]);
+    expect([await w.opens(w.mate, hers), await w.opens(w.mate, his), await w.opens(w.owner, his)]).toEqual([false, true, true]);
+    expect((await w.page(hers)).card_gate).toEqual([]);
+    // The session's account editing the card in passing does not vouch for what the run named.
+    expect((await w.post("/cli/decide", { action: "edit", decision_id: String(asked.id), question: "Which one, then?" })).body.error).toBeUndefined();
+    expect(await w.opens(w.mate, hers)).toBe(false);
+  });
 });
 
 describe("pages that already exist", () => {

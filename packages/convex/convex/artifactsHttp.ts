@@ -22,12 +22,11 @@ import {
   brandArtifactHtml,
   passwordGatePage,
   emailGatePage,
-  expiredPage,
-  memberGatePage,
   sourcePage,
   diffPage,
 } from "./artifactPages";
 import { editorPage } from "./artifactEditorPage";
+import { expiredPage, memberGatePage } from "./artifactGatePages";
 import { renderMarkdownDocument, restyleMarkdownDocument } from "./artifactMarkdown";
 import { injectBase, keyedFolder, readKeyedPath } from "./lib/pageKeyPath";
 import { mediaBucketFromEnv, r2Presign } from "./lib/r2";

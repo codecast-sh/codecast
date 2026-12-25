@@ -117,3 +117,7 @@ export function topRow(title: string, shareUrl: string, backLabel = "← Back to
   <a class="back" href="${escAttr(shareUrl)}">${escHtml(backLabel)}</a>
 </div>`;
 }
+
+/** What a closed page's own page is drawn with. */
+export const GATE_ICON = { sw: 1.8, stroke: "#e86c5d" };
+export const LOCK_SVG = iconSvg(22, `<rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>`, GATE_ICON);

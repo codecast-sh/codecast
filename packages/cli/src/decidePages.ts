@@ -1,0 +1,105 @@
+// The pages a decision command publishes with its card or attaches to it, and what it says about who can open them.
+import * as fs from "fs";
+import * as path from "path";
+import { pageShareUrl } from "@codecast/shared/entities";
+import { apiPost, type PublishDeps } from "./castApi.js";
+import { fail, type DecideOption } from "./decideCommand.js";
+import { parseOptionPageArg } from "./decideOptions";
+import { buildPublishPayload, sendFiles } from "./publish.js";
+
+// An option page reference that is already published: a codecast page url
+// (…/a/<slug>) or a bare slug. Anything else is a file to publish. A path
+// that exists on disk is always a file, so a file named like a slug still
+// publishes.
+export function pageRefToSlug(ref: string): string | null {
+  if (fs.existsSync(path.resolve(ref))) return null;
+  const fromUrl = ref.match(/^https?:\/\/[^/]+\/a\/([A-Za-z0-9_-]+)(?:[?#].*)?$/);
+  if (fromUrl) return fromUrl[1];
+  if (/^[A-Za-z0-9_-]{6,}$/.test(ref) && !/\.(html?|md|markdown|txt)$/i.test(ref)) return ref;
+  return null;
+}
+
+// Option pages (the-line.md L6): `--option-page n=file` flags and `page` on
+// spec options. A file publishes through the same path --report uses (one
+// publish per option, session_ref set); an existing slug or url is kept as
+// its slug. Returns the urls to print, by option index; the options are
+// patched in place with page_slug and stripped of `page` so the wire shape
+// matches the server validator.
+export async function attachOptionPages(
+  optionList: DecideOption[],
+  pageArgs: string[],
+  publish: (file: string) => Promise<{ slug?: string; url?: string }>,
+): Promise<Record<number, string | undefined>> {
+  const refs = new Map<number, string>();
+  optionList.forEach((o, i) => {
+    if (o.page) refs.set(i, o.page);
+  });
+  for (const raw of pageArgs) {
+    const { index, file } = parseOptionPageArg(raw);
+    if (index < 0 || index >= optionList.length) throw new Error(`--option-page ${raw}: no option ${index + 1}.`);
+    refs.set(index, file);
+  }
+  const urls: Record<number, string | undefined> = {};
+  for (const [index, ref] of refs) {
+    const slug = pageRefToSlug(ref);
+    let pageSlug: string | undefined = slug ?? undefined;
+    if (!slug) {
+      if (!fs.existsSync(path.resolve(ref))) throw new Error(`--option-page: no such file or page: ${ref}`);
+      const published = await publish(ref);
+      pageSlug = published.slug;
+      urls[index] = published.url;
+    }
+    const { page: _page, ...rest } = optionList[index];
+    optionList[index] = { ...rest, page_slug: pageSlug };
+  }
+  return urls;
+}
+
+// A report is a file to publish, or a page already published (its codecast
+// url or slug), attached as it is, the way --option-page attaches one.
+//
+// A page this creates opens only for the people who may read the card. One
+// that was published from this path before keeps the access it has, and
+// `open` (--public) opens either to anyone with the link.
+export async function publishReport(deps: PublishDeps, file: string, sessionId: string, open: boolean): Promise<{ slug?: string; url?: string; card_only?: boolean }> {
+  const existing = pageRefToSlug(file);
+  if (existing) return { slug: existing, url: /^https?:\/\//.test(file) ? file : undefined };
+  const absPath = path.resolve(file);
+  if (!fs.existsSync(absPath)) fail(`No such report file: ${file}`);
+  const payload = buildPublishPayload(absPath);
+  await sendFiles(deps, payload);
+  const result = await apiPost(
+    deps,
+    "/cli/artifacts/publish",
+    {
+      title: payload.title,
+      source_path: payload.source_path,
+      ...(payload.kind ? { kind: payload.kind } : {}),
+      ...(payload.content !== undefined ? { content: payload.content } : {}),
+      ...(payload.files ? { files: payload.files } : {}),
+      session_ref: sessionId,
+      access: { card_only: !open },
+    },
+    { exitOnError: false }
+  ).catch((err) => fail(`Report publish failed: ${err instanceof Error ? err.message : err}`));
+  return { slug: result?.slug, url: result?.url, card_only: result?.card_only };
+}
+
+/** Who the card's pages open for: a line for the ones just published from a file, and one for each kind attached by link
+ *  or slug that the server says is open (`open`). Null when there is nothing to say. */
+export function pageAccessLine(published: Array<{ url?: string; card_only?: boolean }>, asked: boolean, open: string[] = []): string | null {
+  const files = published.filter((p) => p.card_only !== undefined);
+  const kept = files.filter((p) => !p.card_only);
+  const lines: string[] = [];
+  if (files.length && !kept.length) lines.push("  Page opens for: you and the people who can read this card, signed in. For anyone else: --public.");
+  else if (files.length && asked) lines.push("  Page opens for: anyone with the link (--public), unless it carries another lock.");
+  else if (files.length) lines.push(`  Page access unchanged: ${kept.map((p) => p.url).join(", ")} was published from this file before, so it keeps the access it had, which may be anyone with the link. For a page only this card's readers can open, save it under a new file name and attach that.`);
+  if (open.length && !asked) lines.push(`  Page stays open to anyone with the link, later versions too: ${open.map(pageShareUrl).join(", ")}. For a page only this card's readers can open, attach the file itself, not a link, under a file name never published before.`);
+  return lines.join("\n") || null;
+}
+
+/** The pages this command attached by link or slug that anyone with the link can open. */
+export function openAttached(result: { open_pages?: string[] }, given: Array<string | undefined>, published: Array<{ slug?: string; card_only?: boolean }>): string[] {
+  const fromFile = new Set(published.filter((p) => p.card_only !== undefined).map((p) => p.slug));
+  return (result.open_pages ?? []).filter((slug) => given.includes(slug) && !fromFile.has(slug));
+}

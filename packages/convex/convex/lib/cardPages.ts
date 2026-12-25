@@ -14,7 +14,7 @@ import type { QueryCtx } from "../_generated/server";
 import { isTeamMember } from "../privacy";
 import { eTokenFor, isExpired, isGated, isMemberGated, kTokenFor, mTokenFor } from "./artifactGates";
 import { artifactUrl } from "./artifactRules";
-import { decisionPageSlugs, userMayRead } from "./decisionAccess";
+import { cardFilesPage, decisionPageSlugs, userMayRead } from "./decisionAccess";
 
 type Ctx = { db: any };
 type Artifact = Doc<"artifacts">;
@@ -49,17 +49,17 @@ export async function gateKeysFor(artifact: Artifact, holder: string): Promise<{
   };
 }
 
-/** After a card is asked or edited: its closed pages open for its readers. Only pages of `owners` (the account that
- *  asks) are bound, since a card can name any slug, and an open page is left open. Returns the slugs of its pages
- *  that anyone with the link can open, for `cast decide` to say so. */
-export async function bindCardPages(ctx: Ctx, cardId: Id<"session_decisions">, owners: Array<Id<"users">>): Promise<string[]> {
+/** After a card is asked or edited: its closed pages open for its readers, the ones it may open (cardFilesPage), since
+ *  a card can name any slug. An open page is left open. Returns the slugs of its pages that anyone with the link can
+ *  open, for `cast decide` to say so. */
+export async function bindCardPages(ctx: Ctx, cardId: Id<"session_decisions">): Promise<string[]> {
   const card: Card | null = await ctx.db.get(cardId);
   const open: string[] = [];
   if (!card) return open;
   for (const slug of new Set(decisionPageSlugs(card))) {
     const page = await pageBySlug(ctx, slug);
     if (page && !isGated(page)) open.push(slug);
-    if (!page?.card_gate || !owners.some((id) => String(id) === String(page.user_id))) continue;
+    if (!page?.card_gate || !cardFilesPage(card, page)) continue;
     if (page.card_gate.some((id) => String(id) === String(cardId))) continue;
     await ctx.db.patch(page._id, { card_gate: [...page.card_gate, cardId].slice(-MAX_CARDS) });
   }
