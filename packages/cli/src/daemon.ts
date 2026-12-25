@@ -4,7 +4,7 @@ import { reportMemoryKill, scopePane } from "./memoryScope.js";
 import { LOGIN_PATH_FILENAME } from "./loginShellPath.js";
 import { parsePollMessage, pollDeclineText, pollMenuSteps, selectDialogOption } from "./pollMessage.js";
 import { ClaudeSdkBackend, SdkQuestionOpenError } from "./claudeSdk/backend.js";
-import { SdkStartError } from "./claudeSdk/startFailure.js";
+import { claudeTooOld, SdkStartError } from "./claudeSdk/startFailure.js";
 import { chooseClaudeBackend, sdkBackendRefusal } from "./claudeSdk/select.js";
 import { stepTimer } from "./stepTimer.js";
 import { BackendSwitchHoldError, backendSwitchHeld, cancelBackendSwitch, switchClaudeBackend } from "./claudeSdk/switchBackend.js";
@@ -918,7 +918,7 @@ async function refuseResumeNoLocalCheckout(
   // a migration) learns the session did not resume here.
   const peerFailure = folderFetchFailure(conversationId, recordedCwd);
   const cantTravel = recordedCwd ? await (await import("./folderSync.js")).folderCantTravel(recordedCwd, process.env.HOME || "") : null;
-  const refused = (peerFailure || cantTravel) && recordedCwd ? missingResumeFolderError(recordedCwd, peerFailure, cantTravel) : `no checkout here for ${recordedCwd ?? "the session's project"}`;
+  const refused = (peerFailure || cantTravel) && recordedCwd ? missingResumeFolderError(recordedCwd, peerFailure, cantTravel) : `The session's folder${recordedCwd ? ` ${recordedCwd}` : ""} isn't on this machine.`;
   if (conversationId && syncServiceRef) {
     const owner = await syncServiceRef.getConversationOwner(conversationId).catch(() => null);
     if (owner && owner !== deviceId()) {
@@ -940,7 +940,8 @@ async function refuseResumeNoLocalCheckout(
         log(`[REMOTE] resume refused for ${short}: ${err}`);
         return err;
       }
-      syncServiceRef.setSessionError(conversationId).catch(() => {});
+      // Waited for: a person's Resume shows the refusal next, and this must not clear it.
+      await syncServiceRef.setSessionError(conversationId).catch(() => {});
       log(`[REMOTE] resume ${short}: no local checkout and no remote/path to act on — staying silent (cleared any stale banner)`);
       return refused;
     }
@@ -8995,9 +8996,7 @@ async function executeRemoteCommand(
               result = JSON.stringify({ sdk_session: sdkSession });
             } else error = `No Claude SDK session for ${conversationId}`;
           } catch (err) {
-            // The backend has already shown why a start failed, in plain words.
-            if (err instanceof SdkStartError) { error = err.told; break; }
-            error = `Could not resume the Claude SDK session: ${err instanceof Error ? err.message : String(err)}`;
+            error = err instanceof SdkStartError ? err.told : `Could not resume the Claude SDK session: ${err instanceof Error ? err.message : String(err)}`;
             syncServiceRef?.setSessionError(conversationId, error).catch(() => {});
           }
           break;
@@ -33212,8 +33211,7 @@ async function main(): Promise<void> {
     stopped: (convId, sessionId, reason, abandonedCards) => sdkHostStopped(syncService, convId, sessionId, reason, abandonedCards),
     questionClosed: (convId) => void releasePromptHold(convId),
     tooOld: (convId, sessionId, version, minimum) => {
-      const message = `Claude Code ${version ?? "(unknown)"} is older than ${minimum}, which the SDK backend needs. Update Claude Code (claude update); the next message runs this session in tmux.`;
-      syncService.setSessionError(convId, message).catch(logConvexFailure);
+      syncService.setSessionError(convId, claudeTooOld(version, minimum), { force: true }).catch(logConvexFailure);
       sendAgentStatus(syncService, convId, sessionId, "stopped");
     },
   });

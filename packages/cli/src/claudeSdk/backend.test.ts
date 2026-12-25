@@ -8,7 +8,8 @@ import { ClaudeSdkBackend, START_PAUSE_MAX_MS, imagesFromTags, SdkQuestionOpenEr
 import { fakeWorld, until, type FakeWorld } from "./testing/harness.js";
 import { sdkHostPaths } from "./paths.js";
 import { LateAnswerError, lateAnswerNotice } from "../lateAnswer.js";
-import { cannotStart, plainStartTrouble } from "./startFailure.js";
+import { MINIMUM_CLAUDE_VERSION } from "./session.js";
+import { cannotStart, claudeTooOld, plainStartTrouble } from "./startFailure.js";
 import { clearPromptHolds, endResumeParks, RESUME_PARK_AFTER, resumeParkRemainingMs, setForcedPastDialog } from "../pendingPromptHold.js";
 import type { SdkActivity, SdkPermissionAnswer, SdkPermissionRequest } from "./protocol.js";
 
@@ -602,6 +603,25 @@ describe("a session that keeps failing to start", () => {
     const { backend, seen } = broken();
     await expect(backend.ensure("conv1", { userInitiated: true })).rejects.toMatchObject({ told: cannotStart(TOLD) });
     expect(seen.shown).toEqual([cannotStart(TOLD)]);
+    expect(resumeParkRemainingMs("conv1")).toBe(0);
+  }, T);
+
+  test.each(["Resume", "a typed message", "a new start"])("a Claude Code too old for this backend is told as that, once, on %s, and the session leaves the backend", async (by) => {
+    const world = fakeWorld(["text"], { FAKE_CLAUDE_VERSION: "2.1.100" });
+    worlds.push(world);
+    const spec = world.spec({ resume: true });
+    if (by !== "a new start") fs.writeFileSync(path.join(world.hostDir, "conversations.json"), JSON.stringify({ conv1: { sessionId: spec.sessionId, hostId: spec.sessionId, spec } }));
+    const said: string[] = [];
+    const { backend } = makeBackend(world, undefined, {
+      tooOld: (_c, _s, version, minimum) => said.push(claudeTooOld(version, minimum)),
+      unableToStart: (_c, told) => said.push(told),
+      resumed: () => said.push("resumed"),
+    });
+    const told = claudeTooOld("2.1.100", MINIMUM_CLAUDE_VERSION);
+    if (by === "a new start") await expect(backend.start("conv1", spec)).rejects.toThrow(told);
+    else await expect(by === "Resume" ? backend.ensure("conv1", { userInitiated: true }) : backend.deliver("conv1", "m1", "hi")).rejects.toMatchObject({ told });
+    expect(said).toEqual([told]);
+    expect(backend.owns("conv1")).toBe(false);
     expect(resumeParkRemainingMs("conv1")).toBe(0);
   }, T);
 

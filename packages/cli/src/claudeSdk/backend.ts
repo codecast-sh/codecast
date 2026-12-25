@@ -17,7 +17,8 @@ import type { SdkLaunchSpec } from "./options.js";
 import { sdkHostDir, writeFileAtomic } from "./paths.js";
 import { askAnswerFromPoll, AUTO_ALLOW_TOOLS, planAnswerFromPoll, QUESTION_TOOLS } from "./pollAnswer.js";
 import type { SdkActivity, SdkImage, SdkPermissionAnswer, SdkPermissionRequest, SdkTurnError } from "./protocol.js";
-import { plainStartTrouble, SdkStartError } from "./startFailure.js";
+import { MINIMUM_CLAUDE_VERSION, versionAtLeast } from "./session.js";
+import { claudeTooOld, plainStartTrouble, SdkStartError } from "./startFailure.js";
 import { parsePollMessage } from "../pollMessage.js";
 import { answerSentAt, clearResumeFailures, noteResumeFailure, resumeFailureCause, resumeParkRemainingMs } from "../pendingPromptHold.js";
 import { descendantRows, snapshotProcessTableAsync } from "../processTable.js";
@@ -197,6 +198,7 @@ export class ClaudeSdkBackend {
   private readonly locks = new Map<string, Promise<unknown>>();
   /** Conversations whose start is queued or running: the SDK owns them before their binding exists. */
   private readonly starting = new Set<string>();
+  private readonly tooOldHosts = new WeakSet<SdkHostClient>();
   private readonly registry: string;
 
   constructor(private readonly deps: ClaudeSdkBackendDeps, private readonly dir: string = sdkHostDir(), private readonly launchOpts: { noLaunchd?: boolean; startTimeoutMs?: number; initTimeoutMs?: number } = {}) {
@@ -325,6 +327,14 @@ export class ClaudeSdkBackend {
     // wait) is a failed start, so the caller falls back to tmux or retries, instead of every
     // delivery waiting on it forever.
     const ready = await initialized(client, this.launchOpts.initTimeoutMs ?? 180_000);
+    // The host reports its Claude before it stops an old one, and that report can be the last this client hears.
+    const version = client.state?.init?.version ?? null;
+    if (spec.agent !== "grok" && (client.goneReason === "too_old" || (version && !versionAtLeast(version, MINIMUM_CLAUDE_VERSION)))) {
+      this.refuseTooOld(conversationId, client, version, MINIMUM_CLAUDE_VERSION);
+      await this.stopHost(conversationId);
+      this.forget(conversationId);
+      throw new Error(claudeTooOld(version, MINIMUM_CLAUDE_VERSION));
+    }
     if (!ready) {
       const reason = client.goneReason;
       await this.stopHost(conversationId);
@@ -335,6 +345,16 @@ export class ClaudeSdkBackend {
     const snapshot = client.state?.activity;
     if (live && !live.heard && snapshot) this.deps.activity(conversationId, this.bindings.get(conversationId)?.sessionId ?? client.sessionId, snapshot, spec.env.CODECAST_LAUNCH_TOKEN);
     return client;
+  }
+
+  /** Claude Code is older than this backend needs: drop the session from it and say so, once a host. */
+  private refuseTooOld(conversationId: string, client: SdkHostClient, version: string | null, minimum: string): void {
+    if (this.tooOldHosts.has(client)) return;
+    this.tooOldHosts.add(client);
+    this.deps.log(`[claude-sdk] Claude Code ${version ?? "?"} is older than ${minimum}; ${conversationId.slice(0, 12)} falls back to tmux`);
+    const sessionId = this.bindings.get(conversationId)?.sessionId ?? client.sessionId;
+    void this.stop(conversationId, { forget: true });
+    this.deps.tooOld(conversationId, sessionId, version, minimum);
   }
 
   /** Wire a connected host's events into the daemon. */
@@ -388,12 +408,7 @@ export class ClaudeSdkBackend {
     client.on("result", (r) => {
       if (r.isError && r.error) this.deps.turnError(conversationId, current(), r.error);
     });
-    client.on("too_old", (version, minimum) => {
-      this.deps.log(`[claude-sdk] Claude Code ${version ?? "?"} is older than ${minimum}; ${conversationId.slice(0, 12)} falls back to tmux`);
-      const sessionId = current();
-      void this.stop(conversationId, { forget: true });
-      this.deps.tooOld(conversationId, sessionId, version, minimum);
-    });
+    client.on("too_old", (version, minimum) => this.refuseTooOld(conversationId, client, version, minimum));
     client.on("gone", (reason) => {
       for (const c of prompts.values()) c.abort();
       prompts.clear();

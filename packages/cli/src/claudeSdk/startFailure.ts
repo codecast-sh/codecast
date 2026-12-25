@@ -18,6 +18,9 @@ export function plainStartTrouble(raw: string, agent: "claude" | "grok" = "claud
 /** What a session that cannot start says. No promise of a try on its own: machines make one only while a message waits. */
 export const cannotStart = (reason: string) => `This session can't start: ${reason}. It is tried again as soon as you send a message or press Resume.`;
 
+/** What a session says when this machine's Claude Code cannot run it here: starting it again changes nothing, an update does. */
+export const claudeTooOld = (version: string | null, minimum: string) => `Claude Code ${version ?? "(unknown)"} is older than ${minimum}, which the SDK backend needs. Update Claude Code (claude update); the next message runs this session in tmux.`;
+
 /**
  * A session that could not be started, or is waiting after too many failed starts. `holdReason` is why, on a message that
  * waits; `told` is the whole answer to a person who asked for the start. The message holds the raw reason, for the log.

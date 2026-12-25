@@ -195,7 +195,7 @@ describe("delivery into an SDK session that cannot start", () => {
   }, 30_000);
 });
 
-test("Resume and Restart of an SDK session that cannot start leave the plain reason on it, never the raw one", async () => {
+test("Resume and Restart of an SDK session that cannot start leave what the person is told on it, never the raw reason", async () => {
   const shown: string[] = [];
   const answers: Array<string | undefined> = [];
   let fails: () => Error = () => new SdkStartError("Claude is signed out on this machine", "exited with code 1\nInvalid API key");
@@ -204,7 +204,6 @@ test("Resume and Restart of an SDK session that cannot start leave the plain rea
     folderFetchFailures: { forgetConversation: () => {} }, markLaunched: () => {}, backendSwitchHeld: () => false,
     cloudAgents: { forConversation: () => null }, log: () => {}, commandLogContext: () => "", processedCommandIds: new Set(), OUTCOME_LOGGED_COMMANDS: new Set(),
     takePrimedClaim: async () => ({ claimed: true }), dropClaim: () => {}, holdClaim: () => {}, logConvexFailure: () => {}, clearConversationDeliveryAndResumeState: async () => {},
-    // The real backend shows its own failed starts (claudeSdk/backend.test.ts).
     claudeSdkBackend: { ownsIn: async () => true, ensure: async () => { throw fails(); } },
     syncServiceRef: { setSessionError: async (_: string, error: string) => { shown.push(error); } },
     postCommandResult: async (_site: string, _token: string, _id: string, _result?: string, error?: string) => { answers.push(error); },
@@ -212,12 +211,13 @@ test("Resume and Restart of an SDK session that cannot start leave the plain rea
   const press = () => cut.executeRemoteCommand("cmd", "resume_session", { convex_url: "https://x.convex.cloud", auth_token: "t" },
     JSON.stringify({ session_id: "sid", conversation_id: "conv", agent_type: "claude_code", project_path: "/w" }));
   await press();
-  expect(shown).toEqual([]);
-  expect(answers).toEqual([cannotStart("Claude is signed out on this machine")]);
-  // Any other refusal is shown here, since nothing else has.
+  // A missing folder's refusal is not always shown by the lookup that made it.
+  fails = () => new SdkStartError("its folder /w is not on this machine", "no folder", "The session's folder /w isn't on this machine.");
+  await press();
   fails = () => new Error("may not be resumed now");
   await press();
-  expect(shown).toEqual(["Could not resume the Claude SDK session: may not be resumed now"]);
+  expect(shown).toEqual([cannotStart("Claude is signed out on this machine"), "The session's folder /w isn't on this machine.", "Could not resume the Claude SDK session: may not be resumed now"]);
+  expect(answers).toEqual(shown);
 });
 
 describe("a resume a person asked for", () => {
