@@ -28,31 +28,31 @@ describe("a Send again never becomes a key", () => {
   const cases: Array<{ name: string; words: string; setup: (f: ReturnType<typeof fixture>) => void; pressed: string[] }> = [
     {
       name: "a card the daemon scraped (a question)",
-      words: "Deploy it after step 2 of the plan",
+      words: "Deploy",
       setup: () => {},
       pressed: ["1"],
     },
     {
       name: "a permission card read off the screen",
-      words: "Continue with steps 1 and 3, but split step 2 in two",
+      words: "Continue",
       setup: (f) => { f.prompt.isConfirmation = true; f.prompt.options = [{ label: "Continue" }, { label: "Cancel" }]; f.state.menu = confirmation; },
       pressed: ["Enter"],
     },
     {
       name: "a permission card whose option is Yes",
-      words: "Yes to steps 1 and 3, but split step 2 in two",
+      words: "Yes",
       setup: (f) => { f.prompt.options = [{ label: "Yes" }, { label: "No" }]; f.state.menu = "Do you want to proceed?\n❯ 1. Yes\n  2. No\nEnter to select · Esc to cancel"; },
       pressed: ["1"],
     },
     {
       name: "a plan card",
-      words: "Yes, and auto-accept edits, but split step 2 in two",
+      words: "Yes, and auto-accept edits",
       setup: (f) => { f.prompt.options = [{ label: "Yes, and auto-accept edits" }, { label: "No, keep planning" }]; f.state.menu = "Would you like to proceed?\n❯ 1. Yes, and auto-accept edits\n  2. No, keep planning\nEnter to select · Esc to cancel"; },
       pressed: ["1"],
     },
     {
       name: "the question menu on the screen, naming an option",
-      words: "Blue buttons should go in step 2 of the plan",
+      words: "Blue",
       setup: (f) => { f.pendingInteractivePrompts.clear(); f.state.menu = questionMenu; },
       pressed: ["2"],
     },

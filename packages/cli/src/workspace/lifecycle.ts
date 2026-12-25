@@ -481,6 +481,7 @@ export async function destroyWorkspace(repoRoot: string, name: string, opts: imp
       if (!fs.existsSync(tree)) throw new Error(`no workspace record for '${name}', and no folder at ${tree}`);
     }
     refuseHeld(tree);
+    if (path.resolve(tree) !== path.resolve(repoRoot)) await (await import("../launchPaths.js")).requireUnusedLaunchPaths(tree, opts.say);
     // What the tree holds is judged before anything of it stops or moves (destroyGuard.ts); the root record removes no files.
     const hooks = state && (isRootState(repoRoot, state) || !fs.existsSync(tree)) ? undefined : await (await import("./destroyGuard.js")).guardDestroy(repoRoot, name, tree, state?.manifest.setup.share, opts);
     if (state) return releaseWorkspaceUnlocked(repoRoot, name, hooks).then(() => "released" as const);
@@ -491,8 +492,11 @@ export async function destroyWorkspace(repoRoot: string, name: string, opts: imp
 }
 
 async function releaseWorkspaceUnlocked(repoRoot: string, name: string, hooks?: TrashHooks): Promise<void> {
-  const held = readState(repoRoot, name);
-  if (held && !isRootState(repoRoot, held)) refuseHeld(held.path);
+  const before = readState(repoRoot, name);
+  if (before && !isRootState(repoRoot, before)) {
+    refuseHeld(before.path);
+    await (await import("../launchPaths.js")).requireUnusedLaunchPaths(before.path);
+  }
   const state = setState(repoRoot, name, "destroying");
   if (!state) return; // nothing to release
 

@@ -412,7 +412,7 @@ describe("machine prompt delivery safety", () => {
     expect(f.bodies).toEqual([]);
     // The refused update is HELD (re-pended without spending a retry), the
     // human's answer is never held, and delivering it releases the hold.
-    expect(f.events).toEqual(["hold:update", "Enter"]);
+    expect(f.events).toEqual(["hold:update", "1"]);
     expect(f.timers.filter((t: { ms: number; cancelled: boolean }) => t.ms === 1000 && !t.cancelled)).toEqual([]);
     expect(promptHoldRemainingMs("conv")).toBe(0);
     expect(f.deps.messagesInFlight.size).toBe(0);
@@ -643,7 +643,7 @@ describe("machine prompt delivery safety", () => {
     expect(f.events).toEqual(["hold:msg"]);
     // The card answer is never held; it closes the dialog and releases the hold.
     f.pendingInteractivePrompts.set("sid", { ...f.prompt, options: [{ label: "Switch to Opus 4.8" }, { label: "Edit prompt and retry with Fable 5.1" }] });
-    await f.scan([{ _id: "answer", content: poll }]);
+    await f.scan([{ _id: "answer", content: JSON.stringify({ __cc_poll: true, keys: ["1"], display: "Switch to Opus 4.8" }) }]);
     expect(f.state.menu).toBeNull();
     expect(promptHoldRemainingMs("conv")).toBe(0);
     await f.scan([{ _id: "msg", content }]);

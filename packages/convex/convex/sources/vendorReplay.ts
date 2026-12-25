@@ -134,7 +134,11 @@ export async function importVendorRecording(
     ...(rec.read_to && dom ? { read_to: { ...rec.read_to, ...(carry_key ? { carry_key } : {}), at: Date.now() } } : {}),
   });
   // The copy already held more than this read (replays.importShrinks): it stays as it was.
-  if (!imported.saved) return { replay_id: imported.replay_id, short_id: imported.short_id, imported: false, truncated: false };
+  if (!imported.saved) {
+    // And it is held: left as it was, it is the first recording the sweep wants again, every time, and nothing behind it is ever read. One PostHog is still writing has more in minutes; for any other, the same read is refused again.
+    if (existing?.imported) await ctx.runMutation(internal.replays.deferVendorRefresh, { replay_id: imported.replay_id, ...(rec.realtime ? { retry_at: Date.now() + VENDOR_REFRESH_RETRY.realtime_ms, why: "realtime" } : { retry_at: Date.now() + REST_STALLED_HOLD_MS, why: "failed" }) });
+    return { replay_id: imported.replay_id, short_id: imported.short_id, imported: false, truncated: false };
+  }
   if (opts.rest && (rec.truncated || rec.realtime)) {
     if (rec.rest && capture.carry && dom) await beginImportRest(ctx, { replay_id: imported.replay_id, source_id: input.source_id, external_id: input.external_id, carry: capture.carry, rest: rec.rest });
     // A start whose rest cannot be read part by part: a recording PostHog is still writing (its parts exist in minutes), or a mobile capture. Opening it again must not read the start again before then.
@@ -227,6 +231,15 @@ export const importLinked = action({
 /** How long a chain may go without a step before it is taken for dead (shared REPLAY_REST). */
 export const REST_STALL_MS = REPLAY_REST.stall_ms;
 export const REACH_UNKNOWN_MS = REPLAY_REST.reach_unknown_ms;
+/**
+ * How long a recording is held when the next try would end as this one did: a
+ * chain that stalled (the same part runs out of memory again), or a read from
+ * the start that the longer copy refused. The hour a failure waits
+ * (VENDOR_REFRESH_RETRY.failed_ms) only re-ran the same step every hour for
+ * the recording's 30 days at PostHog. A week still lets a later deploy that
+ * reads parts in less memory finish it.
+ */
+export const REST_STALLED_HOLD_MS = 7 * 86_400_000;
 export { needsRest };
 
 /** Why importLinked read nothing for a copy it was asked about. */

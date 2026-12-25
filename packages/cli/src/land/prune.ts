@@ -74,6 +74,8 @@ export async function pruneTree(tree: TreeReport, repoRoot: string): Promise<Pru
   if (tree.primary) return { path: tree.path, archived: null, branchRef: null, error: "a main checkout is never pruned" };
   const held = heldReason(tree.path);
   if (held) return { path: tree.path, archived: null, branchRef: null, error: held };
+  const needed = await (await import("../launchPaths.js")).launchPathKeepReason(tree.path);
+  if (needed) return { path: tree.path, archived: null, branchRef: null, error: `kept: ${needed}` };
   let archived: string | null = null;
   if (tree.files.length > 0) {
     const dir = archiveDir();

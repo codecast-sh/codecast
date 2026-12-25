@@ -22,6 +22,8 @@ export const SETTINGS_SIDE_EFFECTS: Record<string, (ctx: Ctx, userId: unknown, a
     ctx.runMutation!((api as any).taskShepherd.set, { task_id: taskId, ...(conversationId ? { conversation_id: conversationId } : {}), enabled: !!enabled }),
   // The press that sends what the shepherd kept (store tellTaskShepherd): only the person whose shepherd it is.
   tellTaskShepherd: async (ctx, _userId, [taskId]: [string]) => ctx.runMutation!((api as any).taskShepherd.tell, { task_id: taskId }),
+  // The Read aloud switch (store setReadAloud).
+  setReadAloud: async (ctx, _userId, [enabled]: [boolean]) => ctx.runMutation!(api.dictation.setReadAloud, { enabled: !!enabled }),
   // Older tabs may still send these actions.
   setAskObserverEnabled: async () => undefined,
   dismissObserverSuggestion: async () => ({ ok: false }),
