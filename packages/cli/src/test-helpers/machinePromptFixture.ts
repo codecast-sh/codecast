@@ -10,7 +10,7 @@ import { isClaudeAutoContinueLine, isRecoveryContinueClientId, isUsageLimitDialo
 import { PendingDeliveryHeldError, RetiredConversationHoldError, createDeliveryAdmission } from "../pendingDeliveryAdmission";
 import { deadStartedPaneShell } from "../paneLaunch";
 import { LaunchPromptCarriedError, transcriptHasUserPrompt } from "../launchPrompt";
-import { clearPromptHolds, clearResumeFailures, explainParkedRow, holdConversationForPrompt, isForcedPastDialog, isMachineSent, noteResumeFailure, promptHoldRemainingMs, releasePromptHold, resumeParkRemainingMs, rowSentAt, setForcedPastDialog, setMachineSent, setPendingRedrive } from "../pendingPromptHold";
+import { clearPromptHolds, clearResumeFailures, explainParkedRow, holdConversationForPrompt, isForcedPastDialog, isLateResend, isMachineSent, noteResumeFailure, promptHoldRemainingMs, releasePromptHold, resumeParkRemainingMs, setForcedPastDialog, setMachineSent, setPendingRedrive } from "../pendingPromptHold";
 import { SdkQuestionOpenError } from "../claudeSdk/backend";
 import { deliveryRecordUuid } from "../deliveryEchoLedger";
 import { clientAcceptsBracketedPaste, deliverTextIntoPane, deliveryTimeoutMsFor, pasteAndSubmitText, prepareInjectedContent, stripComposerChrome, typedNewlineKey, PASTE_START, PASTE_END } from "../tmuxPaste";
@@ -190,7 +190,7 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
     fs, os, path, randomUUID, CONFIG_DIR: directory, EXEC_TIMEOUT_MS: 1000,
     isMachineDeliveredMessage, AGENT_CLIENTS, localAgentClient, authorizesTeardown, PendingDeliveryHeldError, createDeliveryAdmission, deadStartedPaneShell,
     LaunchPromptCarriedError, transcriptHasUserPrompt, launchPromptCarries,
-    holdConversationForPrompt, promptHoldRemainingMs, releasePromptHold, noteResumeFailure, resumeParkRemainingMs, clearResumeFailures, explainParkedRow, typedPollAnswer, typedMenuReply, isForcedPastDialog, setForcedPastDialog, rowSentAt,
+    holdConversationForPrompt, promptHoldRemainingMs, releasePromptHold, noteResumeFailure, resumeParkRemainingMs, clearResumeFailures, explainParkedRow, typedPollAnswer, typedMenuReply, isForcedPastDialog, isLateResend, setForcedPastDialog,
     closeOwnCommandPanel, mayOpenPanel, paneDialogQuestion, rememberCommandPanel, settleCopyDialog: async (target: string, skip: boolean) => hooks.settled(target, skip),
     clientAcceptsBracketedPaste, deliverTextIntoPane, deliveryTimeoutMsFor, pasteAndSubmitText, prepareInjectedContent, stripComposerChrome, typedNewlineKey, PASTE_START, PASTE_END,
     tmuxExec, execAsync, redactSecrets, stepTimer,
@@ -302,7 +302,7 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
     // The delivery path's resume-then-repair step (daemon.ts resumeOrRepair), minus its transfer-cancel bookkeeping.
     resumeOrRepair: async (_session: string, resume: () => Promise<boolean>, repair: () => Promise<boolean>) =>
       (await resume()) ? "resumed" : (await repair()) ? "repaired" : null,
-    restoreSuspendedAgent: async () => false, refuseLateAnswer: async () => {},
+    restoreSuspendedAgent: async () => false, refuseLateAnswer: async (_target: string, _poll: unknown, _agent: unknown, _delivery: unknown, screen: unknown) => screen,
     prepareTmuxDelivery: async () => hooks.prepare(), TmuxDeliveryUncertainError, TmuxPaneHeldError, TmuxDeliveryExhaustedError,
     DELIVERY_FAILED_SUBTYPE, formatDeliveryFailedNotice,
     // No message here carries a web-attached file tag, so nothing is fetched.
