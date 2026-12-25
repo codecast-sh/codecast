@@ -8,7 +8,7 @@ import { useState } from "react";
 import type { AppPermission } from "@codecast/shared/contracts/pageApp";
 import { pageShareUrl } from "@codecast/shared/entities";
 import { SwitchReview } from "../consequential/ConsequentialSwitch";
-import { consentGrants, consentLedger, consentToggles, currentPlatform, installBlocked, madeBy, pageAddress, type ConsentRequest } from "../../lib/installedApps";
+import { consentGrants, consentLedger, consentToggles, currentPlatform, installBlocked, madeBy, shownAddress, type ConsentRequest } from "../../lib/installedApps";
 import { AppIcon } from "./AppIcon";
 import { PermissionToggles } from "./PermissionToggles";
 
@@ -22,7 +22,7 @@ export function ConsentSheet({ req, onAnswer, fill = true }: {
   const [chosen, setChosen] = useState<Set<AppPermission>>(() => new Set(toggles.filter((t) => t.on).map((t) => t.perm)));
   const { info } = req;
   const platform = currentPlatform();
-  const ledger = consentLedger(req, chosen, pageAddress(pageShareUrl(info.slug)), platform);
+  const ledger = consentLedger(req, chosen, shownAddress(req, pageShareUrl(info.slug)), platform);
   const rows = toggles.map((t) => ({ ...t, on: chosen.has(t.perm) }));
   const flip = (perm: AppPermission, on: boolean) => setChosen((prev) => {
     const next = new Set(prev);
