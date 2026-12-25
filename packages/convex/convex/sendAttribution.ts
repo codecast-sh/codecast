@@ -1,7 +1,7 @@
 import type { Id } from "./_generated/dataModel";
 import { cleanFrameLabel, formatUserMessage, neutralizeFrameTags, restoreFrameTags } from "@codecast/shared/contracts";
 import { formatJointMessage, parseJointMessage } from "@codecast/shared/contracts/jointMessage";
-import { withUnconfirmedNote } from "./lib/decisionFormAnswer";
+import { withUnconfirmedNote } from "./lib/decisionVerdict";
 import type { AccessLevel } from "./privacy";
 import { NEUTRAL_TEAMMATE, personNamer, publicPersonName, type Namer } from "./lib/personNaming";
 

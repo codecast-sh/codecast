@@ -1669,7 +1669,7 @@ export type SessionDecisionItem = {
   category_proposed?: string;
   doc_id?: string;
   form?: import("@codecast/shared/contracts/decisionForm").DecisionForm;
-  answer_unconfirmed?: string[]; // keys of the form fields an older app may have sent untouched (convex lib/decisionFormAnswer)
+  answer_unconfirmed?: string[]; // keys of the form fields an older app may have sent untouched (convex lib/decisionVerdict)
   task_id?: string;
   station?: string;
   stack_id?: string;

@@ -5474,7 +5474,7 @@ export default defineSchema({
     // multi: number[] (indexes); rank: number[] (ordered); form: Record<key, value>.
     answer_json: v.optional(v.any()),
     // Keys of a form's fields its answer may hold untouched: an older app filled them in and the person never said so
-    // (lib/decisionFormAnswer).
+    // (lib/decisionVerdict).
     answer_unconfirmed: v.optional(v.array(v.string())),
     // The task this decision blocks or informs, and the station (task status
     // category or team status id) the task is held at.

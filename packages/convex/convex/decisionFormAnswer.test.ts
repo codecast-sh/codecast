@@ -7,7 +7,7 @@ import { decisionAnswerLabel, formatDecisionAnswer } from "@codecast/shared/cont
 import schema from "./schema";
 import { allModules } from "./testModules.testkit";
 import { api } from "./_generated/api";
-import { waitNoteOf } from "./lib/decisionFormAnswer";
+import { waitNoteOf } from "./lib/decisionVerdict";
 
 setDefaultTimeout(60_000);
 

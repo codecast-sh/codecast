@@ -1,4 +1,4 @@
-// What an app shows when the server refuses its answer to a run's form (convex lib/decisionFormAnswer): the answer is
+// What an app shows when the server refuses its answer to a run's form (convex lib/decisionVerdict): the answer is
 // painted at once, and the refusal opens the card again with nothing sent to the session, so it waits for an answer
 // rather than reading as given.
 import { afterAll, beforeAll, expect, test } from "bun:test";

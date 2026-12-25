@@ -22,7 +22,7 @@ export function answerPresence(action: string, args: any): string | undefined {
   return typeof presence === "string" ? presence : undefined;
 }
 
-/** Whether the app says the person chose every field of the form this answers (lib/decisionFormAnswer). It rides the arguments as the passkey grant does. */
+/** Whether the app says the person chose every field of the form this answers (lib/decisionVerdict). It rides the arguments as the passkey grant does. */
 export const answerChosen = (action: string, args: any): boolean => action === "answerDecision" && args?.[1]?.chosen === true;
 
 // A Convex document id is 32 base32 characters. The store's optimistic rows are

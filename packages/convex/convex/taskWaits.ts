@@ -59,7 +59,7 @@ import { tellTaskWaiters } from "./lib/waitingOn";
 import { insertTaskComment } from "./tasks";
 import { settleIncidentRuns } from "./flowStops";
 import { answerLabel, userMayRead, verdictOfRow, type Verdict } from "./sessionDecisions";
-import { waitNoteOf } from "./lib/decisionFormAnswer";
+import { waitNoteOf } from "./lib/decisionVerdict";
 import {
   isTerminalTaskStatus,
   isUnblocked,
