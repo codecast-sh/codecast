@@ -292,6 +292,7 @@ export const ALLOWED = new Map<string, Allowed>([
   ["mcpTools.ts:whoami", server(1, "the signed-in person's own account")],
   ["meetingBots.ts:speakerOf", tracked(1)],
   ["meetingBotsHttp.ts:realtimeWebhook", tracked(2)],
+  ["messageLinks.ts:forConversation", named(1)],
   ["messages.ts:getSharedMessage", read(1, "message rows")],
   ["migrations.ts:setStaff", server(4, "an internal migration")],
   ["modLocal.ts:callerOf", named(1)],

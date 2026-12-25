@@ -129,6 +129,11 @@ export function publicPersonName(u: PersonRow): string | null {
   return (name && foldedText(name).replace(/[\s@]/g, "") && !holdsAddress(u, name) ? name : null) || u?.github_username || null;
 }
 
+/** A teammate as somebody outside the team sees them: a chosen name only. */
+export function publicPersonLabel(u: PersonRow): string {
+  return publicPersonName(u) ?? "A teammate";
+}
+
 /** What a page showed before the setting existed (`before`) for a person who hides nothing: their name, or a part of their
  *  address when this reader may read it. Else the name the namer gives. */
 export async function beforeOrNamed(namer: Namer, person: PersonRow, before: string | null | undefined): Promise<string> {

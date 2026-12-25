@@ -69,8 +69,7 @@ import { releaseDeadParentChildrenLater } from "./lib/deadParentRelease";
 import { provisionalTitle } from "./lib/provisionalTitle";
 import { daemonHeartbeatArgs, deviceBeatChanged } from "./lib/deviceBeat";
 import { normalizeUsername } from "./lib/username";
-import { refusesName, settleName } from "./lib/personNaming";
-import { publicPersonLabel } from "./lib/personLabel";
+import { publicPersonLabel, refusesName, settleName } from "./lib/personNaming";
 import { rowOptedOut, schedulePurgePage } from "./lib/telemetryOptOut";
 import {
   CURRENT_USER_GRANT_KEY,
