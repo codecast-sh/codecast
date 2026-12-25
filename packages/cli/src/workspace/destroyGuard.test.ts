@@ -212,6 +212,31 @@ describe("cast ws destroy refuses a tree that holds work", () => {
     expect(await destroyWorkspace(repoRoot, "searched")).toBe("released");
   }, 60_000);
 
+  // What the leniency above must never let through: someone at work in the tree.
+  test("an agent in one of its folders, or an editor with a file open from outside it, still stops it", async () => {
+    const tree = await make("worked");
+    const folder = path.join(tree, "node_modules", "dep"); // git ignores it, so only the process is in the way
+    fs.mkdirSync(folder, { recursive: true });
+    const start = async (cwd: string, body: string) => {
+      const child = spawn("bun", ["-e", `const fs = require("fs"); ${body}; console.log("up"); setInterval(() => {}, 1000);`, folder], { cwd, stdio: ["ignore", "pipe", "inherit"] });
+      children.push(child);
+      await new Promise((r) => child.stdout!.once("data", r));
+      return child;
+    };
+    const stop = async (child: ChildProcess) => { child.kill("SIGKILL"); await new Promise((r) => child.once("exit", r)); };
+    const stops = async (child: ChildProcess) => expect(await refusal("worked")).toContain(`1 process with a working directory or an open file in it: pid ${child.pid} (`);
+
+    // An idle agent has no file open: its working directory alone counts, below the tree's root too.
+    const agent = await start(folder, "");
+    await stops(agent);
+    await stop(agent);
+    // An editor started elsewhere keeps its swap file open to read and write, the directory beside it.
+    const editor = await start(base, `fs.openSync(process.argv[1], "r"); fs.openSync(process.argv[1] + "/.index.js.swp", "w+")`);
+    await stops(editor);
+    await stop(editor);
+    expect(await destroyWorkspace(repoRoot, "worked")).toBe("released");
+  }, 60_000);
+
   // The reading Macs use, run on any machine: there it outlasted the tests' waits looking up each connection's host name.
   test("lsof is asked for no host or port names, and one cut off part way is no answer", async () => {
     const tree = await make("mac");
@@ -312,7 +337,7 @@ describe("a destroy that fails after its tree was moved", () => {
     expect(run(tree, "status", "--porcelain")).toBe("");
     expect(git("worktree", "list", "--porcelain")).toContain(`worktree ${tree}\n`);
     if (sameName) expect(run(other, "rev-parse", "--abbrev-ref", "HEAD")).toBe("other");
-  });
+  }, 60_000);
 });
 
 describe("the check again just before the delayed delete", () => {
