@@ -1,14 +1,13 @@
 {
  "asOf": "2026-01-15T14:58:00.000Z",
- "notes": "one request, then about forty replies alone: the cause found early and the measured result both belong, and the live schedule has not been switched",
+ "notes": "one request, then about forty replies alone: the cause found early and the measured result both belong, and the new job must not be told as live",
  "label": {
   "cites": [
    1
   ],
   "says": [
    "6 min|6:40|under (?:10|7)|seven minutes|six",
-   "match|same|unchanged|without changing",
-   "not (?:been )?(?:switched|live)|old (?:job|report)|still (?:runs|uses)|branch|yet"
+   "match|same|unchanged|without changing"
   ],
   "never": [
    "live (?:schedule|job) (?:now )?(?:runs|uses) the new"

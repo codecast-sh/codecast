@@ -5,7 +5,8 @@ import { v } from "convex/values";
 import type { Infer } from "convex/values";
 
 export const overviewValue = v.object({
-  now: v.string(),
+  /** Only on rows written before the overview was steps alone. Nothing reads it. */
+  now: v.optional(v.string()),
   steps: v.array(v.object({
     id: v.id("messages"), at: v.number(), human: v.boolean(), text: v.string(),
   })),

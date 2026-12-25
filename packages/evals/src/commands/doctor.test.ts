@@ -22,7 +22,7 @@ describe('doctor: model pins', () => {
     expect(prodCallModel('changes-story')).toBe(PROSE_MODEL);
     expect(prodCallModel('ground')).toBe(STRONG_MODEL);
     expect(prodCallModel('automatic-review')).toBe(AUTOMATIC_REVIEW_MODEL);
-    expect(prodCallModel('session-overview')).toBe(overviewRequest([], undefined, 0).model);
+    expect(prodCallModel('session-overview')).toBe(overviewRequest([], 0).model);
     expect(prodCallModel('decide')).toBe(PROD_DEFAULT_MODEL);
     expect(prodCallModel('review-note')).toBe(PROD_DEFAULT_MODEL);
   });

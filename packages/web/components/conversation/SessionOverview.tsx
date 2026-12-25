@@ -31,9 +31,6 @@ export function SessionOverview({ conversation, close, jump }: {
   }, [cached, conversation.messages, overview]);
   const state = threadStateView(conversation, conversation.message_count ?? conversation.messages?.length ?? 0, now);
   const status = state?.status && THREAD_STATE_STATUS_META[state.status];
-  const pending = steps.some(s => overview && s.at > overview.through);
-  const headline = state?.cardLine || (!pending && overview?.now);
-  const detail = headline && overview?.now !== headline && !pending ? overview?.now : null;
   const first = steps.find(s => s.human);
   // English follows the reader's own region, as the transcript's stamps do.
   const [day, clock] = useMemo(() => {
@@ -43,27 +40,30 @@ export function SessionOverview({ conversation, close, jump }: {
       new Intl.DateTimeFormat(region, { hour: "numeric", minute: "2-digit" }),
     ];
   }, [locale]);
-  const eyebrow = status?.label ?? (busy ? t("Updating") : pending ? t("New request") : headline ? t("Latest update") : t("Session"));
   return (
     <aside aria-label={t("Session overview")} className="flex h-full min-w-0 flex-col bg-sol-bg-alt text-sol-text">
       <div className="flex items-center justify-between px-5 pt-3 pb-2">
         <h2 className="text-ui font-semibold">{t("Session overview")}</h2>
+        {busy && steps.length > 0 && <span className="ml-auto mr-2 text-meta text-sol-text-dim">{t("Updating")}</span>}
         <button type="button" className="p-1 rounded text-sol-text-dim hover:text-sol-text hover:bg-sol-bg-highlight" onClick={close} aria-label={t("Dismiss overview")}><X size={16} /></button>
       </div>
       <div className="overflow-y-auto min-h-0 px-5 pb-6 [overflow-wrap:anywhere]" data-session-narrative>
-        <div className="pt-4 pb-5 border-b border-sol-border/40">
-          <div className="flex gap-2 items-center text-mark font-semibold uppercase tracking-wider" style={{ color: status?.color ?? "var(--sol-text-muted)" }}>
-            <span className="w-2 h-2 rounded-full bg-current" />{eyebrow}
+        {state?.cardLine && (
+          <div className="pt-4 pb-5 border-b border-sol-border/40">
+            {status && (
+              <div className="mb-2 flex gap-2 items-center text-mark font-semibold uppercase tracking-wider" style={{ color: status.color }}>
+                <span className="w-2 h-2 rounded-full bg-current" />{status.label}
+              </div>
+            )}
+            <h3 className="text-title font-semibold tracking-tight text-balance">{state.cardLine}</h3>
           </div>
-          <h3 className="mt-2 text-title font-semibold tracking-tight text-balance">{headline || conversation.title || t("New session")}</h3>
-          {detail && <p className="mt-2 text-ui leading-relaxed text-sol-text-muted">{detail}</p>}
-          {failed && (
-            <p role="status" className="mt-3 flex items-baseline gap-2 text-meta text-sol-text-muted">
-              {overview ? t("The summary could not be updated.") : t("The summary could not be written.")}
-              <button type="button" className="font-medium text-sol-blue hover:underline" onClick={retry}>{t("Try again")}</button>
-            </p>
-          )}
-        </div>
+        )}
+        {failed && (
+          <p role="status" className="pt-4 flex items-baseline gap-2 text-meta text-sol-text-muted">
+            {overview ? t("The summary could not be updated.") : t("The summary could not be written.")}
+            <button type="button" className="font-medium text-sol-blue hover:underline" onClick={retry}>{t("Try again")}</button>
+          </p>
+        )}
         <ol className="pt-5">
           {steps.map((step, index) => (
             <TimelineStep key={step.id + index} step={step}

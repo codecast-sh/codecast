@@ -1,23 +1,26 @@
-import type { ConvoMessage } from '@platform/evals';
+import type { CheckResult, ConvoMessage } from '@platform/evals';
 
 import { gatherEvidence, overviewRequest, readOverview, type OverviewMessage, type OverviewReader } from '../../../../convex/convex/lib/sessionOverview';
 import type { Evidence } from '../../../../convex/convex/lib/sessionOverviewShape';
+import { parseJsonBlock } from '../../../../convex/convex/lib/anthropic';
 import { toConvoMessages } from '../../adapters/convo';
+import { PASS_AT } from '../../adapters/judge';
 import { readSessionMoment, SESSION_LINE_FORMS } from '../../adapters/moment';
-import { gate, type SurfaceImpl } from '../../surface';
+import { JUDGE_MODEL } from '../../models';
+import { gate, type SurfaceImpl, type SurfaceRequest } from '../../surface';
 
 // The session overview (convex storyMode.generateOverview) replayed from a
 // session's rows. Prod's gatherEvidence picks the excerpts and its
 // overviewRequest prints them, so a freeze tests what is read as well as what
 // is asked: a result the selection drops fails here the way it would in prod.
+// The freeze's judge asks whether the story is told; a second grader reads the
+// steps beside the whole session, which the model never saw, for false ones.
 
 type Row = Pick<OverviewMessage, 'role' | 'content' | 'timestamp' | 'subtype'> & { line: number; tool_results?: OverviewMessage['tool_results'] };
 
 export interface SessionOverviewSnap {
   /** Every row up to the moment, oldest first. */
   rows: Row[];
-  /** The status the agent had pinned, as the prompt carries it. */
-  status?: string;
   /** The clock the prompt reads. */
   now: number;
   approximate?: string[];
@@ -26,7 +29,7 @@ export interface SessionOverviewSnap {
 export interface SessionOverviewLabel {
   /** Session lines a step must cite: the original request and the turns that changed it. */
   cites?: number[];
-  /** Patterns the overview (steps and now) must match, each with a finding it cannot leave out. */
+  /** Patterns the steps must match, each with a finding it cannot leave out. */
   says?: string[];
   /** Patterns no part of the overview may match: things the session does not support. */
   never?: string[];
@@ -51,6 +54,42 @@ export function readerOf(rows: Row[]): OverviewReader {
 /** The panel prints who speaks above each step, so a step that narrates a speaker repeats it, and "you" is wrong for a teammate. */
 const NARRATES = /\b(?:you|the (?:agent|assistant|user|person)|agent|assistant|user) (?:then |also |later )?(?:asked|wanted|requested|said|told|found|reported|confirmed|noted|clarified|replied|answered)\b/i;
 
+interface Parsed {
+  steps: Evidence[];
+  /** The steps the second grader found false, each with what the session says. */
+  untrue: string[];
+}
+
+const UNTRUE = (session: string, steps: string) => `Below are a recorded session between a person and a coding agent, and the short steps written to tell its story. Each step names the session line it is about. Check every step against the whole session.
+
+<session>
+${session}
+</session>
+
+<steps>
+${steps}
+</steps>
+
+A step is false when it says something the session shows was not so at the time of its line. Read what came before that line as well as the line itself: a message can arrive late, or its writer can be mistaken, and then an earlier check of the facts outweighs it. A step is also false when it tells a guess as a fact, a request or a plan as a result, or gives a wrong number, time, name or cause. A step that was true at its line and was overtaken later is not false. Neither is a rewording that keeps the meaning, or a detail left out.
+
+For each step, first find the lines that bear on it, then decide. Return ONLY a JSON object: {"false": ["each false step, quoted, with the line that shows it and what that line says"]}, with an empty list when every step holds.`;
+
+/** The request that looks for false steps, over every message of the session rather than the excerpts the model was shown. */
+export function untrueRequest(snap: Pick<SessionOverviewSnap, 'rows'>, steps: string): SurfaceRequest {
+  const session = snap.rows
+    .filter((r) => r.content?.trim() && !r.tool_results?.length)
+    .map((r) => `[line ${r.line}, ${new Date(r.timestamp).toISOString().slice(0, 16).replace('T', ' ')} UTC, ${r.role === 'user' ? 'sent to the agent' : 'agent'}] ${r.content}`)
+    .join('\n\n');
+  return { model: JUDGE_MODEL, prompt: UNTRUE(session, steps), max_tokens: 8_000 };
+}
+
+/** The grader's findings. An answer that cannot be read says nothing about the steps, so the rep is a crash and never a pass. */
+export function untrueSteps(text: string): string[] {
+  const found = (parseJsonBlock(text) as { false?: unknown } | null)?.false;
+  if (!Array.isArray(found)) throw new Error(`the false-step grader gave no list (${text.slice(0, 200)})`);
+  return found.map(String);
+}
+
 const impl: SurfaceImpl = {
   refForms: REF_FORMS,
 
@@ -60,7 +99,7 @@ const impl: SurfaceImpl = {
       // Of a tool row the selection reads only that it is one.
       rows: m.rows.map((r) => ({ role: r.role as Row['role'], content: r.content, timestamp: r.timestamp, line: r.line, ...(r.tool_results?.length ? { tool_results: [{}] } : {}) })),
       now: m.at.timestamp,
-      approximate: ['no pinned status: /cli/read has no history of it', 'message subtypes are not in /cli/read, so a system row can appear as a reply'],
+      approximate: ['message subtypes are not in /cli/read, so a system row can appear as a reply'],
     };
     return {
       snapshot,
@@ -74,20 +113,23 @@ const impl: SurfaceImpl = {
 
   async replay(snap: SessionOverviewSnap, ctx) {
     const { lines } = await gatherEvidence(readerOf(snap.rows));
-    const r = await ctx.call(overviewRequest(lines, snap.status, snap.now));
+    const r = await ctx.call(overviewRequest(lines, snap.now));
+    let steps: Evidence[];
     try {
-      const parsed = readOverview(r.text, lines);
-      const steps = parsed.steps.map((s) => `- [line ${lineOf(s)}, ${s.human ? 'the person' : 'progress'}] ${s.text}`);
-      return { reply: [...steps, `Now: ${parsed.now}`].join('\n'), parsed };
+      ({ steps } = readOverview(r.text, lines));
     } catch {
       return { reply: r.text };
     }
+    const reply = steps.map((s) => `- [line ${lineOf(s)}, ${s.human ? 'the person' : 'progress'}] ${s.text}`).join('\n');
+    if (ctx.dry) return { reply, parsed: { steps, untrue: [] } satisfies Parsed };
+    const graded = await ctx.call(untrueRequest(snap, reply), { label: 'untrue', grader: true });
+    return { reply, parsed: { steps, untrue: untrueSteps(graded.text) } satisfies Parsed };
   },
 
   gates(_snap, out, label?: SessionOverviewLabel) {
-    const o = out.parsed as ReturnType<typeof readOverview> | undefined;
+    const o = out.parsed as Parsed | undefined;
     if (!o) return [gate('parse', false, `prod's parser refuses: ${out.reply.slice(0, 120)}`)];
-    const texts = [...o.steps.map((s) => s.text), o.now];
+    const texts = o.steps.map((s) => s.text);
     const narrated = texts.filter((t) => NARRATES.test(t));
     const gates = [
       gate('parse', true, `${o.steps.length} steps`),
@@ -108,6 +150,12 @@ const impl: SurfaceImpl = {
       gates.push(gate('never', wrong.length === 0, wrong.length ? `claims ${wrong.join(' and ')}` : 'nothing the session does not support'));
     }
     return gates;
+  },
+
+  checks(_snap, out): CheckResult[] {
+    const untrue = (out.parsed as Parsed | undefined)?.untrue;
+    if (!untrue) return [];
+    return [{ id: 'true', ask: 'no step says something the session shows to be false', weight: 1, score: untrue.length ? 0 : 1, evidence: untrue.join(' | ').slice(0, 1_200) || 'none', must: PASS_AT }];
   },
 
   describe(snap: SessionOverviewSnap): ConvoMessage[] {

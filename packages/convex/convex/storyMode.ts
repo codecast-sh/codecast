@@ -1,4 +1,3 @@
-import { threadStateShown, threadStateCardLine } from "@codecast/shared/contracts";
 import type { Id } from "./_generated/dataModel";
 import type { QueryCtx } from "./_generated/server";
 import { ATTEMPT_LIMIT_MS, CALL_LIMIT_MS, evidenceOf, gatherEvidence, overviewDue, overviewRequest, readOverview, type Excerpt } from "./lib/sessionOverview";
@@ -427,10 +426,7 @@ async function overviewState(ctx: QueryCtx, id: Id<"conversations">, user: Id<"u
   const count = conv.message_count;
   const revision = conv.transcript_revision ?? 0;
   const due = overviewDue(count, revision, row?.overview, row?.overview_attempt);
-  const status = threadStateShown(conv, count) && conv.thread_state
-    ? `${conv.thread_state_status ?? ""} ${threadStateCardLine(conv.thread_state)}`.trim()
-    : undefined;
-  return { row, count, revision, due, indexed: !!conv.nav_prompts_indexed_at, status };
+  return { row, count, revision, due, indexed: !!conv.nav_prompts_indexed_at };
 }
 
 export const getOverview = query({
@@ -446,7 +442,6 @@ export const getOverview = query({
 type OverviewDraft = Pick<Overview, "count" | "revision" | "through"> & {
   id: Id<"conversation_summaries">;
   attempt: number;
-  status: string | undefined;
   lines: Excerpt[];
 };
 
@@ -491,7 +486,7 @@ export const beginOverview = internalMutation({
     await ctx.db.patch(id, { overview_attempt: { at: now, count, revision, ...(writing ? { writing } : {}) } });
     // A call that dies (a server restart, a killed action) settles nothing itself, so its deadline does.
     if (writing) await ctx.scheduler.runAfter(ATTEMPT_LIMIT_MS, internal.storyMode.finishOverview, { id, attempt: now });
-    return { id, attempt: now, count, revision, through, status: state.status, lines: lines.sort((a, b) => a.at - b.at) };
+    return { id, attempt: now, count, revision, through, lines: lines.sort((a, b) => a.at - b.at) };
   },
 });
 
@@ -515,10 +510,10 @@ export const generateOverview = action({
     if (!user) return;
     const draft = await ctx.runMutation(internal.storyMode.beginOverview, { conversation_id, user, retry });
     if (!draft?.lines.length) return;
-    const { id, attempt, lines, status, ...snapshot } = draft;
+    const { id, attempt, lines, ...snapshot } = draft;
     try {
       const { reply, error } = await callModelMetered({
-        ...overviewRequest(lines, status, attempt),
+        ...overviewRequest(lines, attempt),
         label: "Session overview", timeout_ms: CALL_LIMIT_MS, gate: { ctx, scope: { conversationId: conversation_id } },
       });
       if (!reply) throw new Error(error ?? "the model is not configured");

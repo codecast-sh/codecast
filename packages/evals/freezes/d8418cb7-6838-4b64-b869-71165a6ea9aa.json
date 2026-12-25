@@ -18,7 +18,7 @@
     "visibility": "public",
     "snapshot": "fixtures/session-overview/invoice-draft-only.json"
   },
-  "judge": "a teammate who was not there learns the person's original request, every material change they made to it, and where the work stands; every statement is supported by the session, nothing asked for is told as done, and nothing is called unanswered, untested or unfinished unless the session says so",
+  "judge": "a teammate who was not there learns the person's original request, every material change they made to it, and what the work found and changed; nothing asked for is told as done, and no step reports where the work stands or what is still open",
   "notes": null,
   "tags": [],
   "id": "d8418cb7-6838-4b64-b869-71165a6ea9aa",

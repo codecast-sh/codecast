@@ -9,6 +9,7 @@ import { mockInboxStore } from "../__tests__/mockInboxStore";
 
 const ID = "k97cxdv2nqef5wfm26jvrxf6fd84a30y";
 const story = {
+  // A row written before the overview was steps alone still carries this, and nothing draws it.
   now: "Draft saved", through: 20, generated: 1,
   steps: [
     { id: "one", at: 10, human: true, text: "Send the invoice." },
@@ -87,6 +88,18 @@ test("remembers the panel, yields to a role brief, shows new direction and jumps
   expect(generated).not.toHaveBeenCalled();
 });
 
+test("the top is the pinned status, and without one the steps begin", async () => {
+  await render(<Page />);
+  await click("[aria-expanded=false]");
+  expect(document.querySelector("aside h3")).toBeNull();
+  expect(text()).not.toContain("Draft saved");
+  const pinned = { ...session, message_count: 2, thread_state: "Draft waits to be read\nYou: read draft 1042", thread_state_status: "blocked", thread_state_at: Date.now(), thread_state_msg_count: 2 } as unknown as ConversationData;
+  await render(<ConversationWithOverview conversation={pinned} enabled>{(end) => <header>{end}</header>}</ConversationWithOverview>);
+  expect(document.querySelector("aside h3")?.textContent).toBe("read draft 1042");
+  expect(document.querySelectorAll("li")).toHaveLength(3);
+  await click("[aria-label='Dismiss overview']");
+});
+
 test("paints the stored story before the server answers", async () => {
   answer = undefined;
   await render(<Page />);
@@ -116,6 +129,7 @@ test("a call cut off says so until the summary it was writing arrives", async ()
   row = answer = { ...settled, writing: true };
   await render(<Page tick={1} />);
   expect(document.querySelector("[role=status]")).toBeNull();
+  expect(text()).toContain("Updating");
   // It never reached the server.
   row = answer = settled;
   await render(<Page tick={2} />);
