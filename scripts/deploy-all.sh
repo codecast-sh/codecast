@@ -164,6 +164,8 @@ else
     fi
   fi
   # A phone takes only updates made for its own app version, so each supported one gets its own.
+  # As ota.sh: phones match an update by app version, and a publish-only login may not record a fingerprint.
+  export EAS_SKIP_AUTO_FINGERPRINT=1
   OTA_VERSIONS="$(node -p "require('./ota-versions.json').join(' ')")"
   if $PREVIEW_ONLY; then
     echo "   Pushing to preview branch..."

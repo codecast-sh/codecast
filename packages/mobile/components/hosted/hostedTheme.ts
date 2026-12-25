@@ -4,7 +4,7 @@
 // Each colour here is named for what it means, once, over the app palette
 // (constants/Theme): the hosted parts never name a palette colour directly.
 import { StyleSheet, type ViewStyle } from 'react-native';
-import { BorderRadius, paletteFor, themedStyles, useActiveScheme, type ColorScheme, type Palette } from '@/constants/Theme';
+import { BorderRadius, paletteFor, themedStyles, useActiveLook, useActiveScheme, type ColorScheme, type Look, type Palette } from '@/constants/Theme';
 import { mixColor } from '@/lib/solColor';
 
 function buildHostedColors(t: Palette) {
@@ -40,9 +40,9 @@ function buildHostedColors(t: Palette) {
 
 export type HostedColors = ReturnType<typeof buildHostedColors>;
 
-const COLORS: Partial<Record<ColorScheme, HostedColors>> = {};
-function colorsFor(scheme: ColorScheme): HostedColors {
-  return (COLORS[scheme] ??= buildHostedColors(paletteFor(scheme)));
+const COLORS: Record<string, HostedColors> = {};
+function colorsFor(scheme: ColorScheme, look: Look): HostedColors {
+  return (COLORS[`${look}:${scheme}`] ??= buildHostedColors(paletteFor(scheme, look)));
 }
 
 /** The two radii the hosted parts use: buttons and drafts, cards and lists. */
@@ -79,9 +79,9 @@ export const hostedStyles = themedStyles((t) => {
   });
 });
 
-/** The hosted palette and shared styles, re-rendering on an appearance flip. */
+/** The hosted palette and shared styles, re-rendering on a look or appearance flip. */
 export function useHostedTheme(): { c: HostedColors; s: typeof hostedStyles } {
-  return { c: colorsFor(useActiveScheme()), s: hostedStyles };
+  return { c: colorsFor(useActiveScheme(), useActiveLook()), s: hostedStyles };
 }
 
 /** The hosted composer's send disc: the action colour once there is text,

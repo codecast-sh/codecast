@@ -290,9 +290,9 @@ describe("the one read of a source for the fields of tasks synced before them", 
         const name = getFunctionName(ref);
         if (name.includes("listActiveSources")) return structuredClone(w.tables.issue_sync_sources);
         if (name.includes("getSource")) return structuredClone(w.tables.issue_sync_sources[0]);
+        if (name.includes("getCachedToken")) return { token: "tok", expires_at: Date.now() + 3_600_000 };
         return { installation_id: 7 };
       },
-      runAction: async () => ({ token: "tok" }),
       runMutation: async (ref: any, args: any) => {
         const name = getFunctionName(ref).split(":")[1]!;
         called.push(name);

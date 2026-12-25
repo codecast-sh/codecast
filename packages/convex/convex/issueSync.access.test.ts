@@ -141,11 +141,11 @@ describe("a GitHub import page", () => {
         const name = getFunctionName(ref);
         if (name.includes("getSource")) return sourceIn("team_a");
         if (name.includes("getInstallationForRepoInTeam")) return { installation_id: 7 };
+        if (name.includes("getCachedToken")) return { token: "tok", expires_at: Date.now() + 3_600_000 };
         throw new Error("unexpected query " + name);
       },
       async runAction(ref: any) {
         const name = getFunctionName(ref);
-        if (name.includes("getInstallationToken")) return { token: "tok" };
         throw new Error("unexpected action " + name);
       },
       async runMutation(ref: any, a: any) {
@@ -167,8 +167,11 @@ describe("a GitHub import page", () => {
     const scheduled: any[] = [];
     const synced: any[] = [];
     const ctx = {
-      async runQuery(ref: any) { return getFunctionName(ref).includes("getSource") ? sourceIn("team_a") : { installation_id: 7 }; },
-      async runAction() { return { token: "tok" }; },
+      async runQuery(ref: any) {
+        const name = getFunctionName(ref);
+        if (name.includes("getCachedToken")) return { token: "tok", expires_at: Date.now() + 3_600_000 };
+        return name.includes("getSource") ? sourceIn("team_a") : { installation_id: 7 };
+      },
       async runMutation(ref: any, a: any) { if (getFunctionName(ref).includes("markSourceSynced")) synced.push(a); return {}; },
       scheduler: { async runAfter(_ms: number, _fn: any, a: any) { scheduled.push(a); } },
     } as any;

@@ -5,7 +5,7 @@ import { OPS_SYNC_COLLECTIONS } from "./clientSyncRegistry.ops";
 import { LIVE_SYNC_COLLECTIONS } from "./clientSyncRegistry.live";
 import { DATA_SYNC_COLLECTIONS } from "./clientSyncRegistry.data";
 import { REPO_ICON_REPLICATION, REPO_ICON_SYNC_COLLECTIONS } from "./clientSyncRegistry.repoIcons";
-import { TRACKER_FIELDS_REPLICATION, TRACKER_FIELDS_SYNC_COLLECTIONS } from "./clientSyncRegistry.trackerFields";
+import { TRACKER_REPLICATION, TRACKER_SYNC_COLLECTIONS } from "./clientSyncRegistry.trackers";
 import { ORG_SYNC_COLLECTIONS } from "./clientSyncRegistry.org";
 import { POOL_SYNC_COLLECTIONS } from "./clientSyncRegistry.pool";
 import { RECAP_SYNC_COLLECTIONS } from "./clientSyncRegistry.recap";
@@ -557,6 +557,9 @@ export const CLIENT_SYNC_REGISTRY = {
     indexes: "_id, conversation_id",
     feeds: ["sideAnswers.listForConversation"],
   },
+  // Links to single messages of the viewer's sessions, never their codes. Delta: a session's answer must not evict another's.
+  // localFirst: turning one off removes the row, and the exclude it plants keeps an answer computed before that from bringing it back.
+  messageLinks: { persistence: { kind: "collection", key: "messageLinks" }, hydration: { phase: "deferred" }, localFirst: true, sync: { isDelta: true }, indexes: "_id, conversation_id", feeds: ["messageLinks.forConversation"] },
   // Task evidence (the-line.md L6): the one object taskEvidence.get computes
   // for a task (pages by station, docs, images, files, PR, verdict), one row
   // per task viewed, keyed by the task's Convex id. Delta: each task page
@@ -987,14 +990,6 @@ export const CLIENT_SYNC_REGISTRY = {
     indexes: "_id, name",
     sync: { altKey: "client_key" },
     feeds: ["agentDefinitions.listChains"],
-  },
-  issueSyncSources: {
-    persistence: { kind: "collection", key: "issueSyncSources" },
-    hydration: { phase: "deferred" },
-    localFirst: true,
-    indexes: "_id, project_id",
-    sync: {},
-    feeds: ["issueSync.listSources"],
   },
   // A trigger's run history: one window per task (webListRuns is capped at
   // 100 rows), so a delta overlay keeps every opened trigger's runs. Rows are
@@ -1573,7 +1568,7 @@ export const CLIENT_SYNC_REGISTRY = {
     feeds: ["projectUpdates.webList"],
   },
   ...REPO_ICON_SYNC_COLLECTIONS,
-  ...TRACKER_FIELDS_SYNC_COLLECTIONS,
+  ...TRACKER_SYNC_COLLECTIONS,
   // Git activity as first class events (git_events): one row per commit,
   // push, PR change, review, check result or code comment. Every feed is a
   // window (a team page, one conversation, one PR), so the overlay is a
@@ -2530,6 +2525,7 @@ export const REPLICATION_CLASSIFICATION: Record<ClientSyncStoreKey, "shared" | "
   orgWaiting: "shared",
   decisionThreads: "shared",
   sideAnswers: "shared",
+  messageLinks: "shared",
   sessionRecaps: "shared",
   taskEvidence: "shared",
   prGuides: "shared",
@@ -2568,7 +2564,6 @@ export const REPLICATION_CLASSIFICATION: Record<ClientSyncStoreKey, "shared" | "
   foreignTriggers: "shared",
   projectTeammateSources: "shared",
   agentTaskRuns: "shared",
-  issueSyncSources: "shared",
   mcpServers: "shared", mcpServerTools: "shared",
   agentDefinitions: "shared",
   agentChains: "shared",
@@ -2656,7 +2651,7 @@ export const REPLICATION_CLASSIFICATION: Record<ClientSyncStoreKey, "shared" | "
   quoteDrafts: "shared",
   projectUpdates: "shared",
   ...REPO_ICON_REPLICATION,
-  ...TRACKER_FIELDS_REPLICATION,
+  ...TRACKER_REPLICATION,
   externalEvents: "shared",
   changeStories: "shared",
   changeEditions: "shared",

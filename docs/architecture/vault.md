@@ -199,6 +199,80 @@ inherit this.
   a first reveal and switching Ask first either way move the redaction
   version.
 
+## Replacing the key
+
+`CONNECTION_SECRETS_KEY` encrypts Vault values (kept versions included), shared
+MCP server keys, mod secrets, pasted-token connections with their endpoints, and
+Kaneo webhook secrets, and it keys the value digests. OAuth connections (Google,
+Linear, Notion, Whisk) derive from each app's own client secret and are not
+part of this.
+
+Reads try `CONNECTION_SECRETS_KEY`, then `CONNECTION_SECRETS_KEY_PREVIOUS` when
+it is set; writes use the first only. `connectionKeyRotation:run` moves what is
+stored to the first key (a dry run unless `dry` is false) and
+`connectionKeyRotation:check` counts what still needs the second. Both return
+counts only, and a long walk returns `done: false` with a `next` to pass back as
+`resume`.
+
+A running action keeps the environment it started with until it ends, for up to
+30 minutes (the backend's default; `V8_ACTION_USER_TIMEOUT_SECS` changes it).
+That is why the new key is made readable before anything is written under it,
+and why the steps wait.
+
+1. Have this code on main and deployed. A deploy without it during the steps
+   below would lose the fallback. Keep the old key, and the Convex admin key,
+   somewhere that does not depend on the Vault. Run `check` with no second key
+   set and note `unreadable`: rows lost before you began.
+2. Set `CONNECTION_SECRETS_KEY_PREVIOUS` to the **new** key. Wait 35 minutes.
+   Undo: unset it. Here and below, set even a single key from a `NAME='value'`
+   file as in step 3: `env set NAME --from-file` stores the file's trailing
+   newline as part of the key.
+3. Swap both in **one** request: `CONNECTION_SECRETS_KEY` the new key,
+   `CONNECTION_SECRETS_KEY_PREVIOUS` the old one. Two separate commands leave a
+   moment when one key is unknown. Make a file outside every checkout that only
+   you can read, `f=$(mktemp)`, never one in the repository, where a commit could
+   publish it. Write both lines there in an editor, each value in single quotes:
+   the CLI reads it as dotenv, which cuts an unquoted value at `#` and trims
+   spaces. From
+   `packages/convex`, with the CLI pointed at the deployment, confirm the file
+   holds the live key as the previous one, in single quotes. This prints `same`
+   or `DIFFERENT`, never a key (one that itself contains a single quote always
+   prints `DIFFERENT`: it cannot be sent from this file):
+
+   ```bash
+   npx convex env get CONNECTION_SECRETS_KEY | node -e '
+     const fs = require("fs"), name = "CONNECTION_SECRETS_KEY_PREVIOUS=";
+     const lines = fs.readFileSync(process.argv[1], "utf8").split(/\r?\n/).filter((l) => l.includes(name));
+     const live = fs.readFileSync(0, "utf8").replace(/\n$/, "");
+     const same = live && !/[\x27\r\n]/.test(live) && lines.length === 1 && lines[0] === name + "\x27" + live + "\x27";
+     console.log(same ? "same" : "DIFFERENT")' "$f"
+   ```
+
+   Only on `same`, send it with `npx convex env set --force --from-file "$f"`,
+   which sends every line at once. On `DIFFERENT`, fix the file and compare
+   again. Either way delete it when you are done or stop: `rm "$f"`. The undo
+   below uses a file the same way.
+   Undo: in one request again, set `CONNECTION_SECRETS_KEY` to the old key
+   kept in step 1 and `CONNECTION_SECRETS_KEY_PREVIOUS` to the new key, since
+   values may already be stored under it. Take the old key from step 1, never
+   from what `CONNECTION_SECRETS_KEY_PREVIOUS` holds now.
+4. Run `check` at once. `unreadable` must equal the count from step 1. If it is
+   higher, the previous key is wrong: set `CONNECTION_SECRETS_KEY_PREVIOUS`
+   alone to the old key kept in step 1, leave `CONNECTION_SECRETS_KEY` as it
+   is, since new values are already written under it, and run `check` again.
+   Swapping the two here would encrypt new values under the wrong key. Go on
+   only when the count matches, and wait 35 minutes.
+5. `run` dry, then `run` with `{"dry":false}`, then again: the second moves 0.
+   Undo: set the keys as in step 3's undo and run it again, which moves
+   everything to the old key.
+6. `check` until `needs_previous` is 0 and `safe_to_remove` is true. When
+   step 1 counted unreadable rows it stays false; the same `unreadable` count
+   with `needs_previous` 0 means the same thing.
+7. Unset `CONNECTION_SECRETS_KEY_PREVIOUS`. Undo: set it to the old key again.
+
+A database backup taken before step 5 holds ciphertexts under the old key, so
+restoring one needs that key as the previous one, then step 5 again.
+
 ## Names across workspaces
 
 A name may exist in a team and in personal at once. A name in more than one
