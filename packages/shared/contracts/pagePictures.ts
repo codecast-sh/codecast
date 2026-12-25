@@ -1,9 +1,10 @@
 // The pictures a published page carries as its own files. `cast image` gives a
 // picture an address that opens for anyone who holds it, so a page that shows
 // one leaves it readable after the page is locked. `cast publish` copies each
-// into the page's files under _pic/, named by its content, and the page's text
-// names that path. Serving turns the path into an address under the page, with
-// the reader's gate keys, so the picture opens for exactly who the page does.
+// into the page's files under _pic/, named by its content. The server stores the
+// page's text naming that path, and serves the path as an absolute address with
+// the reader's gate keys, so the picture opens for exactly who the page does,
+// from whichever file of a folder names it.
 // A leaf module with no imports: the CLI, the page routes and the editor share it.
 
 const DIR = "_pic";
@@ -35,12 +36,22 @@ export function storedPictureUrls(text: string, origins: readonly string[]): str
   return [...urls];
 }
 
-/** `text` naming the page's own copy of each address in `moved` (address to path). `up` climbs from a nested file to the page's root. */
-export function movePagePictures(text: string, moved: ReadonlyMap<string, string>, up = ""): string {
-  return text.replace(STORED, (whole, url: string) => (moved.has(url) ? `${up}${moved.get(url)}` : whole));
+/** A folder's files whose text can name a picture. */
+export function canNamePictures(path: string): boolean {
+  return /\.(html?|css|svg|[cm]?js|json)$/i.test(path);
 }
 
-/** The page as served: each picture path as an address under `base` (ending in a slash), `query` carrying the gate keys. */
-export function addressPagePictures(html: string, base: string, query: string): string {
-  return html.replace(new RegExp(PAGE_PICTURE_SOURCE, "g"), (path) => `${base}${path}${query ? `?${query}` : ""}`);
+/** The picture paths `text` names, each once. */
+export function pagePicturesIn(text: string): string[] {
+  return [...new Set(text.match(new RegExp(PAGE_PICTURE_SOURCE, "g")))];
+}
+
+/** `text` naming the page's own copy of each address in `moved` (address to path). */
+export function movePagePictures(text: string, moved: ReadonlyMap<string, string>): string {
+  return text.replace(STORED, (whole, url: string) => (moved.has(url) ? moved.get(url)! : whole));
+}
+
+/** A page's text as served: each picture path as an address under `base` (ending in a slash), `query` carrying the gate keys. */
+export function addressPagePictures(text: string, base: string, query: string): string {
+  return text.replace(new RegExp(PAGE_PICTURE_SOURCE, "g"), (path) => `${base}${path}${query ? `?${query}` : ""}`);
 }

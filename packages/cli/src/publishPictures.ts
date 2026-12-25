@@ -2,17 +2,13 @@
 // (a `cast image` upload) becomes a file of the page, so whatever locks the page
 // locks its pictures too (shared/contracts/pagePictures). The original stays
 // where it is. Runs for every publish, since a lock can be added later.
-import * as path from "node:path";
 import { hashImageBytes } from "./imagePayload.js";
 import { fmt } from "./colors.js";
 import type { PublishDeps } from "./castApi.js";
 import { bundleSizeError, formatBytes, PUBLISH_MAX_BYTES } from "./publishCommand.js";
 import type { PublishPayload } from "./publish.js";
-import { movePagePictures, pagePicturePath, storedPictureUrls } from "@codecast/shared/contracts/pagePictures";
-
-/** Bundle files that can name a picture. A script's or data file's relative address resolves against the page, the others' against themselves. */
-const FILE_RELATIVE = /\.(html?|css|svg)$/i;
-const PAGE_RELATIVE = /\.(m?js|json)$/i;
+import { entryPath, INLINE_BUDGET_BYTES } from "./publishBudget.js";
+import { canNamePictures, pagePicturePath, pagePicturesIn, storedPictureUrls } from "@codecast/shared/contracts/pagePictures";
 
 type Picture = { bytes: Buffer; mediaType: string };
 // A storage address never changes what it holds, so a --watch republish fetches nothing again.
@@ -34,45 +30,65 @@ async function fetchPicture(url: string): Promise<Picture> {
   return { bytes, mediaType };
 }
 
-/** Copy the page's stored pictures into its files and point the page at the
- * copies. One that cannot be copied keeps its address and is named on stderr;
- * it never stops the publish. */
-export async function takePictures(deps: PublishDeps, payload: PublishPayload): Promise<void> {
-  const origins = storageOrigins(deps.getCliEndpoint().siteUrl);
-  const bundle = (payload.files ?? []).filter((f) => f.content_b64 !== undefined).map((f) => ({ file: f, bytes: Buffer.from(f.content_b64!, "base64") }));
-  const texts = bundle.filter(({ file }) => FILE_RELATIVE.test(file.path) || PAGE_RELATIVE.test(file.path)).map(({ file, bytes }) => ({ file, text: bytes.toString("utf-8") }));
-  const urls = new Set([payload.content ?? "", ...texts.map((t) => t.text)].flatMap((text) => storedPictureUrls(text, origins)));
-  if (!urls.size) return;
+function warnKept(url: string, why: string): void {
+  process.stderr.write(fmt.warning(`picture not copied into the page: ${url} (${why}). It keeps that address, which opens for anyone who has it, also when the page is locked\n`));
+}
 
-  const sizes = bundle.map(({ file, bytes }) => ({ path: file.path, size: bytes.byteLength }));
+/** Add the page's stored pictures to its files. The text goes as written: the
+ * server points it at the copies it stored (`from`), so one too old to know
+ * them publishes the page as it was. A picture that cannot be copied keeps its
+ * address and is named on stderr; it never stops the publish. Returns the files
+ * that name a copied picture, which must be sent inline for the server to edit. */
+export async function takePictures(deps: PublishDeps, payload: PublishPayload): Promise<Set<string>> {
+  const origins = storageOrigins(deps.getCliEndpoint().siteUrl);
+  const files = (payload.files ?? []).filter((f) => f.content_b64 !== undefined).map((f) => ({ path: f.path, bytes: Buffer.from(f.content_b64!, "base64") }));
+  const texts = files.filter((f) => canNamePictures(f.path)).map((f) => ({ path: f.path, size: f.bytes.byteLength, text: f.bytes.toString("utf-8") }));
+  if (payload.content !== undefined) texts.push({ path: "", size: Buffer.byteLength(payload.content), text: payload.content });
+
+  const carried = new Set(files.map((f) => f.path));
+  for (const at of new Set(texts.flatMap((t) => pagePicturesIn(t.text)))) {
+    if (!carried.has(at)) process.stderr.write(fmt.warning(`the page names ${at}, a picture of an already published page that is not here, so it will not show. Put the picture's original address back and publish again\n`));
+  }
+
+  // The entry page is always sent inline; the others share what is left of the
+  // inline budget, smallest first.
+  const entry = entryPath(payload) ?? "";
+  const inline = new Set<string>();
+  const urls = new Set<string>();
+  let room = INLINE_BUDGET_BYTES;
+  for (const { path, size, text } of texts.sort((a, b) => Number(b.path === entry) - Number(a.path === entry) || a.size - b.size)) {
+    const named = storedPictureUrls(text, origins);
+    if (!named.length) continue;
+    if (path !== entry && size > room) {
+      for (const url of named) warnKept(url, `${path} is ${formatBytes(size)}, too large to point at a copy`);
+      continue;
+    }
+    room -= size;
+    inline.add(path);
+    for (const url of named) urls.add(url);
+  }
+
+  const sizes = files.map((f) => ({ path: f.path, size: f.bytes.byteLength }));
   if (payload.content !== undefined) sizes.push({ path: "", size: Buffer.byteLength(payload.content) });
-  const moved = new Map<string, string>();
   const added = new Map<string, { path: string; content_b64: string; from: string[] }>();
   for (const url of urls) {
     try {
       const { bytes, mediaType } = await fetchPicture(url);
       const at = pagePicturePath(hashImageBytes(bytes), mediaType);
-      const same = added.get(at);
-      if (same) same.from.push(url);
-      else if (!sizes.some((s) => s.path === at)) {
-        if (bundleSizeError([...sizes, { path: at, size: bytes.byteLength }])) {
-          throw new Error(`its ${formatBytes(bytes.byteLength)} would take the page past the ${formatBytes(PUBLISH_MAX_BYTES)} limit`);
-        }
-        sizes.push({ path: at, size: bytes.byteLength });
-        added.set(at, { path: at, content_b64: bytes.toString("base64"), from: [url] });
+      const same = added.get(at) ?? payload.files?.find((f) => f.path === at);
+      if (same) {
+        (same.from ??= []).push(url);
+        continue;
       }
-      moved.set(url, at);
+      if (bundleSizeError([...sizes, { path: at, size: bytes.byteLength }])) {
+        throw new Error(`its ${formatBytes(bytes.byteLength)} would take the page past the ${formatBytes(PUBLISH_MAX_BYTES)} limit`);
+      }
+      sizes.push({ path: at, size: bytes.byteLength });
+      added.set(at, { path: at, content_b64: bytes.toString("base64"), from: [url] });
     } catch (err) {
-      process.stderr.write(fmt.warning(`picture not copied into the page: ${url} (${err instanceof Error ? err.message : String(err)}). It keeps that address, which opens for anyone who has it, also when the page is locked\n`));
+      warnKept(url, err instanceof Error ? err.message : String(err));
     }
   }
-  if (!moved.size) return;
-  for (const { file, text } of texts) {
-    const up = FILE_RELATIVE.test(file.path) ? "../".repeat(path.posix.normalize(file.path).split("/").length - 1) : "";
-    const out = movePagePictures(text, moved, up);
-    if (out !== text) file.content_b64 = Buffer.from(out, "utf-8").toString("base64");
-  }
-  // A single page's text goes as written, and the server points it at the copies
-  // it stored (`from`): one too old to store them publishes the page as it was.
-  payload.files = [...(payload.files ?? []), ...added.values()];
+  if (added.size) payload.files = [...(payload.files ?? []), ...added.values()];
+  return inline;
 }

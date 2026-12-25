@@ -8,7 +8,8 @@ import { convexTest } from "convex-test";
 import schema from "./schema";
 import { api, internal } from "./_generated/api";
 import { allModules } from "./testModules.testkit";
-import { brandArtifactHtml, editorPage } from "./artifactPages";
+import { brandArtifactHtml } from "./artifactPages";
+import { editorPage } from "./artifactEditorPage";
 import { publicPersonLabel as personLabel } from "./lib/personLabel";
 import { publicPersonLabel, publicPersonName } from "./lib/conversationBasics";
 
