@@ -293,6 +293,6 @@ describe("tend", () => {
     const row = (await db.get("s1" as any))!;
     expect(row.replay_backfill.status).toBe("running");
     // The active PostHog source also gets its facts pass (sources/replayFacts.ts), its rest sweep and its hourly tally of cut copies (sources/replayRest.ts), its daily recount of each person's recordings (replayTallies.ts), then its tended import.
-    expect(scheduled).toEqual([{ source_id: "s1" }, { source_id: "s1" }, { source_id: "s1" }, { source_id: "s1" }, { source_id: "s1", run: row.replay_backfill.started_at }]);
+    expect(scheduled).toEqual([{ source_id: "s1" }, { source_id: "s1", gen: 1 }, { source_id: "s1" },{ source_id: "s1" }, { source_id: "s1", run: row.replay_backfill.started_at }]);
   });
 });
