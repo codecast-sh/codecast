@@ -301,8 +301,8 @@ export function hostOwnsBrowser(): boolean {
  * (selectHostBrowser). What decides how its own Chrome's profile starts
  * (managedBrowser.ts).
  */
-export function hostHasNoHumanChrome(): boolean {
-  if (!isCloudBrowserHost()) return false;
+export function hostHasNoHumanChrome(isCloud = isCloudBrowserHost()): boolean {
+  if (!isCloud) return false;
   const state = readBridgeState();
   return !state?.token || !state.extensionSeenAt || !!state.hostChrome;
 }
