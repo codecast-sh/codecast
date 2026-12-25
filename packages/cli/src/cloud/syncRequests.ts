@@ -27,6 +27,7 @@ import { mergeTrees, overlayTree, sshHostSide } from "./liveSync.js";
 import type { LiveSyncJobs } from "./liveSyncJobs.js";
 import { FETCH_EXCLUDED_NAMES, homeLoginReason } from "./mirror/discovery.js";
 import { groupSyncSkipped } from "@codecast/shared/contracts";
+import { GIT_PUSH } from "../gitPush.js";
 import { describeSkipped, runRemoteSide, runSide, type LandResult, type LsEntry, type Skipped, type SnapshotResult, type SyncScope } from "./syncSide.js";
 
 /** Nothing a single pull carries may be bigger than this; past it the answer names the size. */
@@ -313,7 +314,7 @@ async function pullRef(args: SyncRequestArgs, host: RemoteHost): Promise<SyncAns
   const ref = args.ref!;
   const sha = await git(args.local_root, ["rev-parse", "--verify", `${ref}^{commit}`]).catch(() => { throw new Error(`the laptop has no branch or commit named ${ref}`); });
   const name = /^[0-9a-f]{7,40}$/.test(ref) ? sha.slice(0, 12) : ref.replace(/^refs\/heads\//, "");
-  await git(args.local_root, ["push", "--quiet", "--force", "--no-verify", gitSshUrl(host, args.remote_cwd), `${sha}:refs/remotes/laptop/${name}`], { GIT_SSH_COMMAND: sshShell(sshBase(host)) });
+  await git(args.local_root, [...GIT_PUSH, "--quiet", "--force", "--no-verify", gitSshUrl(host, args.remote_cwd), `${sha}:refs/remotes/laptop/${name}`], { GIT_SSH_COMMAND: sshShell(sshBase(host)) });
   return { lines: [`brought ${ref} (${sha.slice(0, 10)}) from the laptop as laptop/${name}: git log laptop/${name}, git checkout laptop/${name} -- <paths>, or git merge laptop/${name}`] };
 }
 
