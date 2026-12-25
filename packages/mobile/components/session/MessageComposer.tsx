@@ -241,6 +241,85 @@ export function ComposerTool({ icon, label, onPress, on }: {
   );
 }
 
+/** What the turn carries besides text, each with its remove button: the
+ *  recording, the images and the files. `onView` opens an image, by its place
+ *  in the strip. */
+export function AttachmentStrip({ images, onView }: { images: ReturnType<typeof useComposerImages>; onView?: (index: number) => void }) {
+  const Theme = useTheme();
+  const rec = images.recording;
+  if (!images.selectedImages.length && !rec && !images.files.length) return null;
+  // 'always', as every strip in the composer: a tap here never puts the
+  // keyboard away, even on a preview between its remove buttons.
+  return (
+    <ScrollView horizontal style={styles.imagePreviewContainer} showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="always">
+      {rec && (
+        <RNView style={[styles.imagePreview, styles.recordingTile]} accessibilityLabel={`Screen recording, ${formatCallTime(rec.durationMs)}`}>
+          <Feather name="video" size={18} color={Theme.text} />
+          <RNText style={styles.recordingTileTime}>{formatCallTime(rec.durationMs)}</RNText>
+          {!rec.uploaded && (
+            <RNView style={styles.imageUploadingOverlay}>
+              <ActivityIndicator size="small" color="#fff" />
+            </RNView>
+          )}
+          <TouchableOpacity
+            style={styles.removeImageButton}
+            onPress={images.removeRecording}
+            activeOpacity={0.7}
+            hitSlop={10}
+            accessibilityRole="button"
+            accessibilityLabel="Remove recording"
+          >
+            <Feather name="x" size={12} color="#fff" />
+          </TouchableOpacity>
+        </RNView>
+      )}
+      {images.selectedImages.map((img, index) => (
+        <RNView key={index} style={styles.imagePreview}>
+          <TouchableOpacity activeOpacity={0.8} onPress={onView && (() => onView(index))} disabled={!onView} accessibilityRole="imagebutton" accessibilityLabel="View image">
+            <Image source={{ uri: img.uri }} style={styles.previewImage} />
+          </TouchableOpacity>
+          {img.uploading && (
+            <RNView style={styles.imageUploadingOverlay}>
+              <ActivityIndicator size="small" color="#fff" />
+            </RNView>
+          )}
+          <TouchableOpacity
+            style={styles.removeImageButton}
+            onPress={() => images.removeImage(img.uri)}
+            activeOpacity={0.7}
+            hitSlop={10}
+            accessibilityRole="button"
+            accessibilityLabel="Remove image"
+          >
+            <Feather name="x" size={12} color="#fff" />
+          </TouchableOpacity>
+        </RNView>
+      ))}
+      {images.files.map((file) => (
+        <RNView key={file.uri} style={[styles.imagePreview, styles.recordingTile, styles.fileTile]} accessibilityLabel={`File ${file.name}`}>
+          <Feather name="file" size={18} color={Theme.text} />
+          <RNText style={styles.fileTileName} numberOfLines={2} ellipsizeMode="middle">{file.name}</RNText>
+          {!file.storageId && (
+            <RNView style={styles.imageUploadingOverlay}>
+              <ActivityIndicator size="small" color="#fff" />
+            </RNView>
+          )}
+          <TouchableOpacity
+            style={styles.removeImageButton}
+            onPress={() => images.removeFile(file.uri)}
+            activeOpacity={0.7}
+            hitSlop={10}
+            accessibilityRole="button"
+            accessibilityLabel={`Remove ${file.name}`}
+          >
+            <Feather name="x" size={12} color="#fff" />
+          </TouchableOpacity>
+        </RNView>
+      ))}
+    </ScrollView>
+  );
+}
+
 export function MessageComposer({
   field, images, placeholder, placeholderColor, canSend, onSend, sendIcon = 'arrow-up', stop, status, attach = true,
   tools, error, onDismissError, suggestion, above, cardStyle, inputStyle, onFocusChange, maxLength,
@@ -317,77 +396,7 @@ export function MessageComposer({
     </RNView>
   ) : null;
 
-  // 'always', as every strip in the composer: a tap here never puts the
-  // keyboard away, even on a preview between its remove buttons.
-  const rec = images.recording;
-  const imageStripEl = images.selectedImages.length > 0 || rec || images.files.length > 0 ? (
-    <ScrollView horizontal style={styles.imagePreviewContainer} showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="always">
-      {rec && (
-        <RNView style={[styles.imagePreview, styles.recordingTile]} accessibilityLabel={`Screen recording, ${formatCallTime(rec.durationMs)}`}>
-          <Feather name="video" size={18} color={Theme.text} />
-          <RNText style={styles.recordingTileTime}>{formatCallTime(rec.durationMs)}</RNText>
-          {!rec.uploaded && (
-            <RNView style={styles.imageUploadingOverlay}>
-              <ActivityIndicator size="small" color="#fff" />
-            </RNView>
-          )}
-          <TouchableOpacity
-            style={styles.removeImageButton}
-            onPress={images.removeRecording}
-            activeOpacity={0.7}
-            hitSlop={10}
-            accessibilityRole="button"
-            accessibilityLabel="Remove recording"
-          >
-            <Feather name="x" size={12} color="#fff" />
-          </TouchableOpacity>
-        </RNView>
-      )}
-      {images.selectedImages.map((img, index) => (
-        <RNView key={index} style={styles.imagePreview}>
-          <TouchableOpacity activeOpacity={0.8} onPress={() => setViewing(index)} accessibilityRole="imagebutton" accessibilityLabel="View image">
-            <Image source={{ uri: img.uri }} style={styles.previewImage} />
-          </TouchableOpacity>
-          {img.uploading && (
-            <RNView style={styles.imageUploadingOverlay}>
-              <ActivityIndicator size="small" color="#fff" />
-            </RNView>
-          )}
-          <TouchableOpacity
-            style={styles.removeImageButton}
-            onPress={() => images.removeImage(img.uri)}
-            activeOpacity={0.7}
-            hitSlop={10}
-            accessibilityRole="button"
-            accessibilityLabel="Remove image"
-          >
-            <Feather name="x" size={12} color="#fff" />
-          </TouchableOpacity>
-        </RNView>
-      ))}
-      {images.files.map((file) => (
-        <RNView key={file.uri} style={[styles.imagePreview, styles.recordingTile, styles.fileTile]} accessibilityLabel={`File ${file.name}`}>
-          <Feather name="file" size={18} color={Theme.text} />
-          <RNText style={styles.fileTileName} numberOfLines={2} ellipsizeMode="middle">{file.name}</RNText>
-          {!file.storageId && (
-            <RNView style={styles.imageUploadingOverlay}>
-              <ActivityIndicator size="small" color="#fff" />
-            </RNView>
-          )}
-          <TouchableOpacity
-            style={styles.removeImageButton}
-            onPress={() => images.removeFile(file.uri)}
-            activeOpacity={0.7}
-            hitSlop={10}
-            accessibilityRole="button"
-            accessibilityLabel={`Remove ${file.name}`}
-          >
-            <Feather name="x" size={12} color="#fff" />
-          </TouchableOpacity>
-        </RNView>
-      ))}
-    </ScrollView>
-  ) : null;
+  const imageStripEl = <AttachmentStrip images={images} onView={setViewing} />;
 
   // iOS presents a modal only from the frontmost one, so the gallery opens
   // from whichever of the inline card and the fullscreen editor is showing.

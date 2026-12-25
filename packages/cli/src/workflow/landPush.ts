@@ -4,6 +4,7 @@
 // repository's https URL as that App: the token rides in an Authorization header set through GIT_CONFIG_COUNT
 // environment variables, so it is never in argv, a remote URL or a file. Every other git call keeps the machine's login.
 
+import { GIT_PUSH } from "../gitPush.js";
 import type { Exec } from "../lineMerge.js";
 
 type Ran = { status: number; stdout: string; stderr: string };
@@ -17,7 +18,7 @@ export function tokenPushEnv(token: string): Record<string, string> {
 /** Push `tip` onto `into`; a refusal says why without ever printing what the token command printed. */
 export function pushDefaultBranch(exec: Exec, at: string, o: { tip: string; into: string; repository?: string | null; tokenCommand?: string | null }): Ran {
   const ref = `${o.tip}:refs/heads/${o.into}`;
-  if (!o.tokenCommand) return exec("git", ["push", "origin", ref], at, { CODECAST_SHIP_PUSH: "1" });
+  if (!o.tokenCommand) return exec("git", [...GIT_PUSH, "origin", ref], at, { CODECAST_SHIP_PUSH: "1" });
   if (!o.repository) return { status: 2, stdout: "", stderr: "no GitHub repository is named for this checkout's origin, so there is nowhere to push with the token" };
   const minted = exec("bash", ["-c", o.tokenCommand], at);
   const token = minted.stdout.trim().split("\n").pop()?.trim() ?? "";
@@ -26,5 +27,5 @@ export function pushDefaultBranch(exec: Exec, at: string, o: { tip: string; into
     const said = minted.stderr.trim().split("\n").filter((l) => l.trim()).pop()?.trim().slice(0, 300);
     return { status: 2, stdout: "", stderr: `the push token command ${minted.status !== 0 ? `exited ${minted.status}` : "printed no token"}${said ? ` (${said})` : ""}, so nothing was pushed` };
   }
-  return exec("git", ["push", `https://github.com/${o.repository}.git`, ref], at, { CODECAST_SHIP_PUSH: "1", ...tokenPushEnv(token) });
+  return exec("git", [...GIT_PUSH, `https://github.com/${o.repository}.git`, ref], at, { CODECAST_SHIP_PUSH: "1", ...tokenPushEnv(token) });
 }
