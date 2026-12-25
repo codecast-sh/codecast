@@ -8,7 +8,7 @@ import { installedCastPath, resolveCastInvocation } from "./castInvocation.js";
 import { snapshotProcessTableAsync, type ProcRow } from "./processTable.js";
 import { whichBin } from "./proc.js";
 import { probeDaemonPid, processStartedAtMs } from "./daemonPid.js";
-import { shellWords } from "./historyPriorities.js";
+import { shellWords } from "@codecast/shared/contracts/shellWords";
 
 const real = (p: string) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
 function inside(tree: string, candidate: string): boolean {
@@ -50,7 +50,7 @@ export async function launchPathKeepReason(tree: string, deps: LaunchPathDeps = 
       let text: string;
       try { const buf = Buffer.alloc(65536); text = buf.subarray(0, fs.readSync(fd, buf)).toString("utf8"); }
       finally { fs.closeSync(fd); }
-      if (text.startsWith("#!") && shellWords(text).some(p => inside(tree, p))) return "the installed cast launcher starts from it";
+      if (text.startsWith("#!") && (text.includes(`${tree}${path.sep}`) || shellWords(text).some(p => inside(tree, p)))) return "the installed cast launcher starts from it";
     }
     const daemonPid = Number((() => { try { return fs.readFileSync(path.join(configDir, "daemon.pid"), "utf8"); } catch (err) { if ((err as NodeJS.ErrnoException).code === "ENOENT") return "0"; throw err; } })());
     let oldDaemon = false;

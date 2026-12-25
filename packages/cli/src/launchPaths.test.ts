@@ -49,6 +49,15 @@ test("an installed source launcher protects the checkout it references", async (
   deps.installedCast = () => launcher;
   expect(await launchPathKeepReason(tree, deps)).toContain("installed cast launcher");
 });
+test("a launcher protects its checkout past an apostrophe in a comment or inside a subshell", async () => {
+  const launcher = path.join(root, "cast");
+  tree = fs.realpathSync(tree);
+  deps.installedCast = () => launcher;
+  for (const body of [`# doesn't copy the source\nexec bun "${tree}/main.ts"\n`, `(exec bun '${tree}/main.ts')\n`]) {
+    fs.writeFileSync(launcher, `#!/bin/sh\n${body}`);
+    expect(await launchPathKeepReason(tree, deps), body).toContain("installed cast launcher");
+  }
+});
 test("an installed symlink protects its target", async () => {
   const target = path.join(tree, "cast");
   fs.writeFileSync(target, "binary");
