@@ -10,8 +10,11 @@ import type { Doc, Id } from "./_generated/dataModel";
 import type { QueryCtx } from "./_generated/server";
 import { sha256Hex } from "./lib/hash";
 import { claimShareToken } from "./lib/shareToken";
+import { policyWorkspaceOf, teamPolicyRefusal } from "./lib/teamPolicyGuard";
 
 export const TEAM_LINKS_BATCH = 25;
+/** Marks this tool's own changes in the audit, apart from a press by the same person. */
+const VIA = "team-links";
 const team = { team_id: v.id("teams"), since: v.optional(v.number()) };
 type Team = { team_id: Id<"teams">; since?: number };
 const inLimit = (rows: unknown[]) => { if (rows.length > TEAM_LINKS_BATCH) throw new Error(`At most ${TEAM_LINKS_BATCH} sessions a batch`); };
@@ -32,7 +35,7 @@ async function left(ctx: Reads, row: Doc<"conversations"> | null, { team_id, sin
 /** A link as the kept list has it. */
 const link = v.object({ id: v.id("conversations"), token: v.string() });
 
-/** Why a link from the list stays off, or null when it goes on again: only while its being turned off is the last thing that happened to who can read the session. */
+/** Why a link from the list stays off, or null when it goes on again: only while this tool's turning it off is the last thing that happened to who can read the session. */
 async function staysOff(ctx: Reads, id: Id<"conversations">, token: string, team_id: Id<"teams">): Promise<string | null> {
   const row = await ctx.db.get(id);
   if (!row) return "gone";
@@ -40,9 +43,10 @@ async function staysOff(ctx: Reads, id: Id<"conversations">, token: string, team
   if (row.share_token) return "already_on";
   for await (const e of ctx.db.query("authority_events").withIndex("by_conversation_created", (q) => q.eq("conversation_id", id)).order("desc")) {
     if (e.kind !== "conversation_visibility_changed" && e.share_table !== "conversations") continue;
-    if (e.kind !== "share_link_revoked" || e.share_token_hash !== (await sha256Hex(token))) return "changed_since";
+    if (e.kind !== "share_link_revoked" || e.detail.via !== VIA || e.share_token_hash !== (await sha256Hex(token))) return "changed_since";
     const taken = await ctx.db.query("conversations").withIndex("by_share_token", (q) => q.eq("share_token", token)).first();
-    return taken ? "address_in_use" : null;
+    if (taken) return "address_in_use";
+    return (await teamPolicyRefusal(ctx, { workspace: policyWorkspaceOf("conversations", row) }, "public_sharing_disabled")) ? "team_bars_public_links" : null;
   }
   return "changed_since";
 }
@@ -79,7 +83,7 @@ export const turnOff = internalMutation({
       const row = await ctx.db.get(id);
       const why = (await left(ctx, row, args)) ?? ((await sha256Hex(row!.share_token!)) === args.hashes[i] ? null : "changed_since");
       if (why || !row) { out.push({ id, result: why ?? "gone" }); continue; }
-      await claimShareToken(ctx, "conversations", row, null, args.by);
+      await claimShareToken(ctx, "conversations", row, null, args.by, undefined, VIA);
       if ((await ctx.db.get(id))?.share_token) throw new Error("A link was still on after it was turned off");
       out.push({ id, result: "done", at: Date.now() });
     }
@@ -105,7 +109,7 @@ export const turnBackOn = internalMutation({
     for (const { id, token } of args.links) {
       const why = await staysOff(ctx, id, token, args.team_id);
       if (why) { out.push({ id, result: why }); continue; }
-      await claimShareToken(ctx, "conversations", (await ctx.db.get(id))!, token, args.by);
+      await claimShareToken(ctx, "conversations", (await ctx.db.get(id))!, token, args.by, undefined, VIA);
       out.push({ id, result: "done", at: Date.now() });
     }
     return out;

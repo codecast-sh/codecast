@@ -30,9 +30,10 @@ async function setup() {
   const row = (name: string) => t.run((ctx: any) => ctx.db.get(long.get(name)));
   const files: Record<string, any[]> = {}, said: string[] = [];
   const calls: { fn: string; args: any }[] = [];
-  let lose = "";
+  let lose = "", first: [string, () => Promise<unknown>] | null = null;
   const run = async (fn: string, args: any) => {
     calls.push({ fn, args });
+    if (first?.[0] === fn) { const act = first[1]; first = null; await act(); }
     const real = { ...args, ...(args.ids ? { ids: args.ids.map((i: string) => long.get(i)) } : {}), ...(args.links ? { links: args.links.map((l: any) => ({ ...l, id: long.get(l.id) })) } : {}) };
     const f = (internal.teamLinks as any)[fn.split(":")[1]!];
     const out: any = /find|look/.test(fn) ? await t.query(f, real) : await t.mutation(f, real);
@@ -45,7 +46,7 @@ async function setup() {
   const opens = async (name: string, token: string) => t.run(async (ctx: any) => checkConversationAccess(ctx, null, await ctx.db.get(long.get(name)), token));
   const list = () => files.list!.map((l) => JSON.stringify(l)).join("\n");
   const id = (name: string) => long.get(name);
-  return { t, ...s, row, files, said, go, audit, opens, calls, list, id, loseAnswerOf: (fn: string) => { lose = fn; } };
+  return { t, ...s, row, files, said, go, audit, opens, calls, list, id, loseAnswerOf: (fn: string) => { lose = fn; }, before: (fn: string, act: () => Promise<unknown>) => { first = [fn, act]; } };
 }
 
 describe("a team's session links", () => {
@@ -135,6 +136,33 @@ describe("a team's session links", () => {
     expect(await s.go({ mode: "on", only: s.list() })).toEqual({ ...expected, done: 1 });
     expect(await s.opens(s.members, uuid(1))).toBe("denied");
     expect(await s.opens(s.admins, uuid(2))).toBe("denied");
+  });
+
+  test("a link its owner turned off stays off, after a restore or in the middle of a run, even when the owner is who decided", async () => {
+    const s = await setup();
+    await s.go({});
+    await s.go({ mode: "on", only: s.list() });
+    await s.t.run((ctx: any) => writeShareLink(ctx, s.member, s.id(s.members), null));
+    await s.t.run((ctx: any) => writeShareLink(ctx, s.admin, s.id(s.admins), null));
+    const expected = { already_on: 1, changed_since: 2 };
+    expect(await s.go({ mode: "on", only: s.list(), go: false })).toEqual({ ...expected, would: 0 });
+    expect(await s.go({ mode: "on", only: s.list() })).toEqual(expected);
+    expect(await s.opens(s.members, uuid(1))).toBe("denied");
+
+    const m = await setup();
+    m.before("teamLinks:turnOff", () => m.t.run((ctx: any) => writeShareLink(ctx, m.member, m.id(m.members), null)));
+    expect(await m.go({})).toEqual({ on_public_profile: 1, already_off: 1, done: 2 });
+    expect(await m.go({ mode: "on", only: m.list() })).toEqual({ changed_since: 1, done: 2 });
+    expect(await m.opens(m.members, uuid(1))).toBe("denied");
+  });
+
+  test("while the team bars public links none goes on, and the dry run says so", async () => {
+    const s = await setup();
+    await s.go({});
+    await s.t.run((ctx: any) => ctx.db.patch(s.team, { policy: { public_sharing_disabled: true } }));
+    expect(await s.go({ mode: "on", only: s.list(), go: false })).toEqual({ team_bars_public_links: 3, would: 0 });
+    expect(await s.go({ mode: "on", only: s.list() })).toEqual({ team_bars_public_links: 3 });
+    expect((await s.row(s.members)).share_token).toBeUndefined();
   });
 
   test("the access log names the sessions and never an address", async () => {
