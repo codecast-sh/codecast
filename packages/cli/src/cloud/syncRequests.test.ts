@@ -217,6 +217,14 @@ describe("credential files that stay on the laptop", () => {
       put("plain/dist/a.js", "1\n");
       execFileSync("git", ["init", "-q", path.join(root, "plain/repo")]);
       await expect(ask("pull", "plain")).rejects.toThrow("reached the host");
+      // A worktree inside the bare repository it belongs to is a checkout, not part of the store.
+      execFileSync("git", ["-C", path.join(root, "bare/app.git"), "worktree", "add", "-q", "--detach", "main"]);
+      put("bare/app.git/main/a.txt", "1\n");
+      for (const p of ["bare/app.git/main/a.txt", "bare/app.git/main"]) await expect(ask("pull", p)).rejects.toThrow("reached the host");
+      await expect(ask("diff", "bare/app.git/main/a.txt")).rejects.toThrow("reached the host");
+      expect(asks.splice(1)).toHaveLength(3);
+      await held("bare/app.git/worktrees/main");
+
       // The repository's files go and its store does not.
       await expect(ask("pull", "nested")).rejects.toThrow("reached the host");
       expect(asks).toEqual(["sent", "sent"]);
