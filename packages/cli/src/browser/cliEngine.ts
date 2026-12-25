@@ -1926,7 +1926,7 @@ frames are superseded before anyone reads them.`,
   targetFlags(br.command("sync [url]"))
     .description("Carry your Chrome's current logins into the running agent browser: one site, or every site with no URL (Google excepted — it signs in on its own); on the cloud host it asks your laptop to carry the login")
     .option("--all", "On the cloud host: carry every site (refused while a site allowlist is active)")
-    .option("--via <device-id>", "On the cloud host: the laptop that carries it (default: your most recently seen online laptop)")
+    .option("--via <device-id>", "On the cloud host: the laptop that carries it (default: the linked laptop, then the laptop that manages this host)")
     .option("--wait <seconds>", "On the cloud host: how long to wait for the laptop; 0 returns at once", String(DEFAULT_SYNC_WAIT_S))
     .action(async (url: string | undefined, o: { all?: boolean; via?: string; wait: string } & TargetChoice) => {
       const c = await ctxFor("sync", o);

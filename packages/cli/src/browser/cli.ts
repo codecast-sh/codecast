@@ -398,7 +398,7 @@ export function registerBrowserCommand(program: Command, deps: PublishDeps): voi
   br.command("sync [url]")
     .description("Carry your Chrome's current logins into the running agent browser (one site, or every site with no URL); on the cloud host it asks your laptop to carry the login over SSH")
     .option("--all", "On the cloud host: carry every site (refused while a site allowlist is active)")
-    .option("--via <device-id>", "On the cloud host: the laptop that carries it (defaults to the linked laptop, then the most recently seen online laptop)")
+    .option("--via <device-id>", "On the cloud host: the laptop that carries it (default: the linked laptop, then the laptop that manages this host)")
     .option("--wait <seconds>", "On the cloud host: how long to wait for the laptop; 0 returns at once", String(DEFAULT_SYNC_WAIT_S))
     .action(async (url: string | undefined, o: { all?: boolean; via?: string; wait: string }) => {
       // The driver's own ensure: a stale instance.json is replaced and the

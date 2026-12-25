@@ -559,6 +559,12 @@ describe("requestBrowserSync / commandOutcome — a cloud session asks its lapto
       expect(db._inserted.length).toBe(0);
     }
   });
+  test("a sleeping manager is named, with why it matters and what to do; its raw id is not shown", async () => {
+    const db = fixture([{ _id: "dev_sleepy", user_id: user, device_id: "76e7d3d6-long", label: "macOS - MacBook-Pro-4.local", platform: "darwin", is_remote: false, last_seen: Date.now() - DEVICE_ONLINE_MS - 1000 }]);
+    await db.patch("dev_host", { cloud_host: { managed_by: "76e7d3d6-long" } });
+    await expect(ask(db)).rejects.toThrow(/^MacBook-Pro-4 manages this host and is not one of your online laptops right now\. Wake it and retry, or name another laptop with --via <device-id>$/);
+    expect(db._inserted.length).toBe(0);
+  });
   test("inserts exactly one targeted row whose args hold only the host id, port, origin and flag", async () => {
     const db = fixture();
     const r = await ask(db);

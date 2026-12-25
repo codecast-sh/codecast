@@ -25,7 +25,7 @@ import { enqueueStartSession } from "./lib/startQueue";
 import { enqueuePendingMessage } from "./pendingMessages";
 import { releasePreviousOwner } from "./sessionRelease";
 import { requireClaudeProfileOn } from "./sessionLaunch";
-import { checkoutInUseMessage, CLOUD_AUTOSCALE_MAX_EXTRA_CHOICES, CLOUD_HOST_ACTIONS, isCloudHostSize, CLOUD_LEAVE_OUT_MAX, CLOUD_PLACEMENT_LINE_CHARS, CLOUD_PLACEMENT_LINES_MAX, CLOUD_PLACEMENT_STEPS, fromConvexAgentType, isHttpOrigin, LOCAL_MIRROR_MODES, LOCAL_MIRROR_STATUSES, mirrorLaptops, parseOwnerRepo, type CloudHostAction, type CloudWorkspaceMode, type LocalMirrorMode, type MirrorResolve } from "@codecast/shared/contracts";
+import { checkoutInUseMessage, CLOUD_AUTOSCALE_MAX_EXTRA_CHOICES, CLOUD_HOST_ACTIONS, isCloudHostSize, CLOUD_LEAVE_OUT_MAX, CLOUD_PLACEMENT_LINE_CHARS, CLOUD_PLACEMENT_LINES_MAX, CLOUD_PLACEMENT_STEPS, deviceDisplayName, fromConvexAgentType, isHttpOrigin, LOCAL_MIRROR_MODES, LOCAL_MIRROR_STATUSES, mirrorLaptops, parseOwnerRepo, type CloudHostAction, type CloudWorkspaceMode, type LocalMirrorMode, type MirrorResolve } from "@codecast/shared/contracts";
 import { resolveConversationRefRanked } from "./conversationSessionLookup";
 import { cloudHostReportValidator, cloudPlacementProgressValidator, hostReadinessValidator, localMirrorFields } from "./lib/cloudHostValidators";
 import { cloudSeedArg, cloudWorkspaceValidator, findSharedCheckoutOccupant } from "./cloudPlacement";
@@ -461,7 +461,7 @@ export const requestBrowserSync = mutation({
     all: v.optional(v.boolean()),
     /** Attribution only; must be the caller's row. Dropped (not refused) when it does not run on device_id. */
     conversation_id: v.optional(v.id("conversations")),
-    /** Carry via this laptop instead of the most recently seen one. */
+    /** Carry via this laptop instead of the one that manages the host. */
     via_device_id: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
@@ -506,10 +506,15 @@ export const requestBrowserSync = mutation({
     const sourceDevice = args.via_device_id ?? host.cloud_host?.managed_by;
     const preparer = pickOnlineLocalDevice(devices, now, sourceDevice);
     if (!preparer) {
+      // Every cast on a host knows a refusal to retry by the words "not one of
+      // your online laptops" (cli browser/sync.ts), so each sentence keeps them.
+      if (args.via_device_id) throw new Error(`device ${args.via_device_id.slice(0, 8)} is not one of your online laptops`);
+      if (!sourceDevice) throw new Error("No online laptop can carry your logins — start the codecast daemon on your laptop (or wake it) and retry");
+      const manager = devices.find((d) => d.device_id === sourceDevice && !d.is_remote);
       throw new Error(
-        sourceDevice
-          ? `device ${sourceDevice.slice(0, 8)} is not one of your online laptops`
-          : "No online laptop can carry your logins — start the codecast daemon on your laptop (or wake it) and retry",
+        manager
+          ? `${deviceDisplayName(manager)} manages this host and is not one of your online laptops right now. Wake it and retry, or name another laptop with --via <device-id>`
+          : `The laptop that manages this host (device ${sourceDevice.slice(0, 8)}) is not one of your online laptops. Name another laptop with --via <device-id>`,
       );
     }
     const commandId = await ctx.db.insert("daemon_commands", {

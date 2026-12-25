@@ -126,8 +126,10 @@ describe("mobile new-session launch options", () => {
     expect(sheetSource).toContain("devices.length > 0 &&");
 
     const builder = sourceBetween("const launchStampsForCreate", "const finishSessionCreate");
-    // A pick equal to the heuristic default is left to routing; intent is stamped.
-    expect(builder).toContain("(deviceId && deviceId !== defaultDeviceId ? deviceId : intendedDeviceId) ?? undefined");
+    // newSessionMachine decides the target from the pick and the intent; its
+    // rules (a heuristic default is left to routing) are in newSessionMachine.test.ts.
+    expect(sheetSource).toMatch(/const \{[^}]*\btargetDeviceId\b[^}]*\} = useMemo\(\s*\(\) => newSessionMachine\(rawDevices, \{ picked: deviceId, intended: intendedDeviceId, projectPath \}\)/);
+    expect(builder).toContain("target_device_id: targetDeviceId,");
     expect(builder).toContain('model: model !== "default" ? model : undefined');
     expect(builder).toContain('effort: effort !== "default" ? effort : undefined');
     expect(builder).toContain('stable_mode: stableMode !== "auto" ? stableMode : undefined');

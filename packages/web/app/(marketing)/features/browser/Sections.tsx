@@ -651,7 +651,7 @@ export function ElsewhereSection() {
       <div className="grid md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-8 items-start [&>*]:min-w-0">
         <TermShell label="what the agent runs on the host" bodyClassName="px-4 py-3.5">
           <div><span style={{ color: SOL.green }}>$</span> <span style={{ color: SOL.base1 }}>cast browser sync https://grafana.acme.dev</span></div>
-          <div style={{ color: SOL.base01 }}># your most recently seen online laptop carries it</div>
+          <div style={{ color: SOL.base01 }}># the laptop that manages this host carries it</div>
           <div><span style={{ color: SOL.green }}>$</span> <span style={{ color: SOL.base1 }}>cast browser sync --via &lt;device-id&gt; --wait 60 &lt;url&gt;</span></div>
           <div><span style={{ color: SOL.green }}>$</span> <span style={{ color: SOL.base1 }}>cast browser sync --all</span> <span style={{ color: SOL.base01 }}># every site, refused under an allowlist</span></div>
         </TermShell>
