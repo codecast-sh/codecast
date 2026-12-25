@@ -5,9 +5,7 @@
  * worktree costs minutes and gigabytes. `setup.share` names directories the
  * worktree borrows from the primary checkout through a symlink instead.
  *
- * Detection offers only directories no detected install command fills (detect.ts).
- *
- * Two rules make sharing safe:
+ * Three rules make sharing safe:
  *
  *   - Only directories that EXIST in the primary checkout and are GITIGNORED
  *     are shared. A tracked directory is already materialized by the checkout,
@@ -17,6 +15,9 @@
  *     to the PRIMARY checkout's source, so tests silently run against two
  *     trees at once (see the worktree-node-modules-symlink-escapes-tree memory,
  *     ct-49541).
+ *   - A directory the workspace's own install fills is shared only when the
+ *     project's workspace.toml asks for it: the install would run through the
+ *     link, into the owning checkout's packages (ct-118378).
  *
  * The functions are synchronous: detection is a synchronous API, the git probe
  * is one batched `check-ignore`, and linking a handful of directories is a few
@@ -26,6 +27,7 @@
 import { execFileSync } from "../proc.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { MANIFEST_REL_PATH, parseManifest } from "./manifest.js";
 
 /**
  * Directories detection offers to share when they exist and are gitignored.
@@ -40,6 +42,38 @@ export const SHARE_CANDIDATES: readonly string[] = [
   "venv",
   "vendor",
 ];
+
+/** Commands that install into a directory they do not name. */
+const FILLED_BY: Readonly<Record<string, RegExp>> = {
+  node_modules: /\b(npm|pnpm|yarn|bun)\b/,
+  ".venv": /\b(uv|poetry|pipenv)\b/,
+  vendor: /\b(bundle|composer)\b/,
+};
+
+/** Whether these install commands write into `rel`: by the tool they run, or by naming it. */
+export function installFills(install: readonly string[], rel: string): boolean {
+  const named = new RegExp(`(?<![\\w.-])${rel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w.-])`);
+  return install.some((command) => FILLED_BY[rel]?.test(command) || named.test(command));
+}
+
+/**
+ * Before an install runs in `tree`, take out the links to another checkout's directories that it would write through:
+ * those a tree made before ct-118378 still holds. A link the project's workspace.toml asks for stays, read in the tree
+ * and in the checkout that owns the directory, where the file may be untracked. Returns what was unlinked.
+ */
+export function dropLinksInstallFills(tree: string, install: readonly string[]): string[] {
+  // Only a linked worktree borrows: a link in a main checkout is its owner's.
+  if (!fs.statSync(path.join(tree, ".git"), { throwIfNoEntry: false })?.isFile()) return [];
+  const asks = (root: string, rel: string) => !!parseManifest(path.join(root, MANIFEST_REL_PATH))?.setup.share.includes(rel);
+  return SHARE_CANDIDATES.filter((rel) => {
+    const at = path.join(tree, rel);
+    if (!installFills(install, rel) || !fs.lstatSync(at, { throwIfNoEntry: false })?.isSymbolicLink()) return false;
+    const target = fs.readlinkSync(at);
+    if (!path.isAbsolute(target) || asks(tree, rel) || asks(path.dirname(target), rel)) return false;
+    fs.unlinkSync(at);
+    return true;
+  });
+}
 
 /** A Windows drive designator, including the drive-relative `C:foo` form. */
 const WINDOWS_DRIVE = /^[a-zA-Z]:/;

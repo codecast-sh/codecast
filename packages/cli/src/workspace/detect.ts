@@ -173,13 +173,10 @@ export function detectProject(repoRoot: string): WorkspaceManifest {
   // ---------------------------------------------------------------------
   // Share list: dependency directories a worktree can borrow from this
   // checkout instead of installing its own. Only what exists here, is
-  // gitignored, and holds no workspace links back into the repo; and never one
-  // an install above fills: setup would run that install through the link, into
-  // this checkout's own packages (ct-118378).
+  // gitignored, and holds no workspace links back into the repo. The merge
+  // with workspace.toml drops those the install that will run fills.
   // ---------------------------------------------------------------------
-  const installed = new Set<string>(js ? ["node_modules"] : []);
-  if (install.some((c) => /^(uv|poetry|pipenv) /.test(c))) installed.add(".venv");
-  const share = resolveSharedDirectories(repoRoot, SHARE_CANDIDATES.filter((d) => !installed.has(d)));
+  const share = resolveSharedDirectories(repoRoot, SHARE_CANDIDATES);
 
   // A web app gets a dev service, never a browser of its own: detection once
   // turned `browser.enabled` on for any web framework, and every worktree of

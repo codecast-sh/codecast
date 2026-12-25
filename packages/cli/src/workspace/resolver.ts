@@ -26,6 +26,7 @@ import { AGENT_CONTEXT_ROOTS, collectProjectContext } from "../cloud/mirror/disc
 import { readLocalConfig } from "../config/readLocalConfig.js";
 import { detectProject } from "./detect.js";
 import { DEFAULT_BROWSER, MANIFEST_REL_PATH, parseManifest } from "./manifest.js";
+import { installFills } from "./share.js";
 import type { BrowserSpec, WorkspaceManifest } from "./types.js";
 
 export { MANIFEST_REL_PATH };
@@ -75,7 +76,12 @@ export function mergeManifests(
   base: WorkspaceManifest,
   override: WorkspaceManifest | null,
 ): WorkspaceManifest {
-  if (!override) return base;
+  const replaceArrayIfNonEmpty = <T>(o: T[], b: T[]): T[] =>
+    o.length > 0 ? o : b;
+  // A detected directory is shared only when the install that will run does not fill it (share.ts); one the file lists stays.
+  const detectedShare = (install: string[]) => base.setup.share.filter((rel) => !installFills(install, rel));
+  if (!override) return { ...base, setup: { ...base.setup, share: detectedShare(base.setup.install) } };
+  const install = replaceArrayIfNonEmpty(override.setup.install, base.setup.install);
 
   // Per-field: if the override declared the field non-empty, it replaces.
   // We treat "field present and non-empty in override" as "user intends this".
@@ -90,8 +96,6 @@ export function mergeManifests(
   // "use detection's value" (i.e., treat empty as "not set"). Users who want
   // to explicitly silence a step should set it via a no-op like ["true"].
   // This is documented in resolver.test.ts.
-  const replaceArrayIfNonEmpty = <T>(o: T[], b: T[]): T[] =>
-    o.length > 0 ? o : b;
 
   const host = override.host ?? base.host;
   const ship = override.ship ?? base.ship;
@@ -104,8 +108,8 @@ export function mergeManifests(
     ...(override.vault ? { vault: override.vault } : {}),
     setup: {
       copy: replaceArrayIfNonEmpty(override.setup.copy, base.setup.copy),
-      share: replaceArrayIfNonEmpty(override.setup.share, base.setup.share),
-      install: replaceArrayIfNonEmpty(override.setup.install, base.setup.install),
+      share: replaceArrayIfNonEmpty(override.setup.share, detectedShare(install)),
+      install,
       generate: replaceArrayIfNonEmpty(override.setup.generate, base.setup.generate),
       migrate: replaceArrayIfNonEmpty(override.setup.migrate, base.setup.migrate),
     },

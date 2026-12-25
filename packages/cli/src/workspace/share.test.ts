@@ -91,6 +91,7 @@ describe("detectProject share list", () => {
   test("offers a gitignored node_modules and nothing tracked", () => {
     mkdirIn(primary, "node_modules");
     mkdirIn(primary, "vendor");
+    fs.writeFileSync(path.join(primary, "package.json"), "{}");
 
     expect(detectProject(primary).setup.share).toEqual(["node_modules"]);
   });

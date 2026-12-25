@@ -1,5 +1,4 @@
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
-import { execSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -292,28 +291,5 @@ describe("detectProject — empty repo", () => {
     expect(m.services).toEqual({});
     expect(m.env).toEqual({});
     expect(m.teardown.run).toEqual([]);
-  });
-});
-
-describe("shared directories beside an install (ct-118378)", () => {
-  const shareOf = (files: string[]) => {
-    const repo = fs.mkdtempSync(path.join(os.tmpdir(), "ws-detect-share-"));
-    try {
-      execSync("git init -q", { cwd: repo });
-      fs.writeFileSync(path.join(repo, ".gitignore"), "node_modules/\n.venv/\n");
-      for (const d of ["node_modules", ".venv"]) fs.mkdirSync(path.join(repo, d));
-      for (const f of files) fs.writeFileSync(path.join(repo, f), f.endsWith(".json") ? "{}" : "");
-      return detectProject(repo).setup.share;
-    } finally {
-      fs.rmSync(repo, { recursive: true, force: true });
-    }
-  };
-
-  test("a directory the detected install fills is not shared; the others are", () => {
-    expect(shareOf([])).toEqual(["node_modules", ".venv"]);
-    expect(shareOf(["package.json", "pnpm-lock.yaml"])).toEqual([".venv"]);
-    expect(shareOf(["uv.lock"])).toEqual(["node_modules"]);
-    // pip installs into whichever Python runs it, never the repo's .venv.
-    expect(shareOf(["requirements.txt"])).toEqual(["node_modules", ".venv"]);
   });
 });

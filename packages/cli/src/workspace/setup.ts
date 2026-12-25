@@ -15,6 +15,7 @@ import { childDone, spawn } from "../proc.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { writeInstallStamp } from "./installStamp.js";
+import { dropLinksInstallFills } from "./share.js";
 import type { WorkspaceManifest } from "./types.js";
 
 export type SetupPhase = "install" | "generate" | "migrate";
@@ -92,6 +93,9 @@ export async function runSetup(
       if (commands.length === 0) {
         logStream.write(`--- ${phase}: nothing to run ---\n\n`);
         continue;
+      }
+      if (phase === "install") {
+        for (const rel of dropLinksInstallFills(worktreePath, commands)) logStream.write(`unlinked ${rel}: this install fills it\n`);
       }
       for (const command of commands) {
         logStream.write(`--- ${phase}: ${command} ---\n`);
