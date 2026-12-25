@@ -70,7 +70,7 @@ const USER_REFS: Array<{ table: string; field: string; index: string | null }> =
   { table: "review_comments", field: "author_user_id", index: null },
   { table: "pending_permissions", field: "resolved_by", index: null },
   { table: "github_app_installations", field: "installed_by_user_id", index: null },
-  { table: "message_shares", field: "user_id", index: null },
+  { table: "message_shares", field: "user_id", index: "by_user_conversation" },
   { table: "system_config", field: "updated_by", index: null },
   { table: "plans", field: "owner_id", index: null },
   { table: "projects", field: "owner_id", index: null },

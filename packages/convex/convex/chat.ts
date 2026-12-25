@@ -49,6 +49,7 @@ import {
   tallyUnread,
   threadFaceKey,
   withThreadMuted,
+  MAX_VOICE_WATCH_ROOMS,
 } from "@codecast/shared/chat";
 import { HUDDLE_DIGEST_CLIENT_ID_PREFIX, isHostedAgentType, parseRoomKey } from "@codecast/shared/contracts";
 import { RateLimitError, checkRateLimit } from "./rateLimit";
@@ -175,10 +176,9 @@ const VOICE_STALE_MS = 2 * 60_000;
 // orphan is minutes old at most, so the head of the channel is where it is —
 // and in a room busy enough to bury it, the burst is already scrolled past.
 const VOICE_SWEEP_SCAN = 25;
-// The walkie watcher's bounds: how many of the caller's DM rooms one
-// subscription may watch, and how deep into each it looks for a live burst.
-// A burst is by construction among the newest messages in its room.
-const VOICE_WATCH_CHANNELS = 40;
+// How deep into each DM the walkie watcher looks for a live burst (it watches
+// MAX_VOICE_WATCH_ROOMS of them). A burst is by construction among the newest
+// messages in its room.
 const VOICE_WATCH_SCAN = 5;
 
 // How long a placeholder may say "thinking" before the thread is told the answer
@@ -3261,7 +3261,7 @@ export const listLiveVoiceBursts = query({
       room_key?: string;
       created_at: number;
     }> = [];
-    for (const channelId of args.channel_ids.slice(0, VOICE_WATCH_CHANNELS)) {
+    for (const channelId of args.channel_ids.slice(0, MAX_VOICE_WATCH_ROOMS)) {
       const channel = await readChannel(ctx, userId, channelId);
       if (!channel || channel.kind !== "dm" || channel.archived_at) continue;
       const recent = await ctx.db

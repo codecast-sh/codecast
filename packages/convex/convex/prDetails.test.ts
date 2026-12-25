@@ -25,23 +25,27 @@ function harness(overrides: Record<string, unknown> = {}, user: string | null = 
       const name = getFunctionName(ref);
       if (name === "reviews:callerId") return user ?? null;
       if (name === "reviews:reviewerFor") return { github_token: tokens.viewer ?? null };
+      if (name === "prShepherd:getPR") return db._tables.pull_requests[0];
+      if (name === "githubApp:getInstallationForRepoInTeam") {
+        calls.push(name);
+        return tokens.app ? { installation_id: 7 } : null;
+      }
+      if (name === "githubApp:getCachedToken") return { token: tokens.app, expires_at: Date.now() + 3_600_000 };
+      // The author's token is a merge state refresh's fallback alone: the viewer's refresh must never ask for it.
+      if (name === "githubWebhooks:getAuthorTokenForPR") return tokens.author ?? null;
       expect(name).toBe("pull_requests:webGet");
       return structuredClone(await (webGet as any)._handler(ctx, args));
     },
     runAction: async (ref: any, args: any) => {
       const name = getFunctionName(ref);
       calls.push(name);
-      if (name === "prShepherd:tokenForPR") {
-        // The author's token is reachable only through author_fallback: the viewer's refresh must never ask for it.
-        if (args.author_fallback) return tokens.app ?? tokens.author ?? null;
-        return tokens.app ?? null;
-      }
       const handlers: Record<string, any> = { "githubApi:listPRCommits": listPRCommits, "githubApi:listPRChecks": listPRChecks, "githubApi:getPull": getPull };
       const handler = handlers[name];
       if (!handler) throw new Error(`Unexpected action ${name}`);
       return (handler as any)._handler(ctx, args);
     },
     runMutation: async (ref: any, args: any) => {
+      if (getFunctionName(ref) === "pull_requests:setGithubAppAccess") return null;
       expect(getFunctionName(ref)).toBe("prDetails:apply");
       return (apply as any)._handler(ctx, args);
     },
@@ -114,7 +118,7 @@ describe("PR detail refresh through the authenticated action, GitHub reader and 
       const used = seen();
       await expect((refresh as any)._handler(ctx, { pr_id: "pr1", section: "commits" })).rejects.toThrow("Install the codecast GitHub app for this repository, or connect GitHub in Settings > Accounts");
       expect(used).toEqual([]);
-      expect(calls).toEqual(["prShepherd:tokenForPR"]);
+      expect(calls).toEqual(["githubApp:getInstallationForRepoInTeam"]);
     });
 
     test("a viewer with their own token reads as themselves", async () => {

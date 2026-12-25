@@ -14,11 +14,14 @@ import { CheckFailure, type ShortHere } from "./checkOutcome.js";
 import { WAITING_JOBS_LIMIT } from "@codecast/shared/contracts";
 import { queueMark } from "./stationQueue.js";
 import { isPidAlive } from "./workspace/chrome.js";
+import { projectHeapMb } from "./checkConfig.js";
 import { admissionBudget, coldReservationBytes, expectedBytes, floorBytes, learnedSizes, machineFor, roomBytes, wholeBytes, type FloorBasis, machineMemoryProbe, memoryMarginBytes, underPressure, watcherCeilingBytes, budgetBytes, fitsBudget, fmtGb, holdBytes, percentile, procTable, readPeaks, reservationBytes, treeRssBytes, usablePeaks, type MachineMemory, type Peak, type ProcTable } from "./watcherMemory.js";
 import { checkHome, isWanted, launchdHolds, listWatchers, lockFor, logPath, logWatcherEvent, mainCheckoutOf, readWatchState, removeOwnState, sleep, watchDir, watcherDeath, watcherLabel, type CheckProject, type WatcherStarter, type WatchState } from "./check.js";
 
 /** The line an evicted watcher's log ends with, so an asker still on it is told to ask again (75) rather than of a death (70). */
 export const EVICTED_LINE = "stopped to make room for another watcher";
+/** The line a watcher's log ends with when an ask stops it to start another in its place, so other asks still on it follow the new one. */
+export const REPLACED_LINE = "stopped for a new watcher to take its place";
 
 /**
  * What a new watcher must fit within: a count (machineCap("check"), 16 unless
@@ -114,7 +117,7 @@ export function repoOf(root: string): string {
   return repos.get(root)!;
 }
 
-export type MachineCapacity = Capacity & { ceilingBytes: number; coldBytes: number; budgetBytes: number; capBytes: number; pressure: boolean; memory: MachineMemory | null; floor: MemoryFloor | undefined };
+export type MachineCapacity = Capacity & { ceilingBytes: number; /** The ceiling of a watcher with this heap cap. */ ceilingOf: (heapMb?: number) => number; coldBytes: number; budgetBytes: number; capBytes: number; pressure: boolean; memory: MachineMemory | null; floor: MemoryFloor | undefined };
 
 /**
  * The capacity rule, from its inputs: the machine's memory (its size, and
@@ -130,6 +133,8 @@ export function capacityFor(input: {
   totalBytes: number;
   maxWatchers: number;
   env?: NodeJS.ProcessEnv;
+  /** The heap cap the project asking for a watcher is given (projectHeapMb); none is the default cap. */
+  heapMb?: number;
   /** Peaks of the project asking for a watcher. */
   needPeaks: () => Peak[];
   /** Peaks of a live watcher's project. */
@@ -148,14 +153,15 @@ export function capacityFor(input: {
   const budget = budgetBytes(input.totalBytes, env);
   // A need above the whole budget means "alone" either way; capping it there keeps one project that died of memory
   // from holding every ask queued behind it to a reservation the machine can never offer.
-  const ceiling = Math.min(watcherCeilingBytes(env), Math.max(budget, 1));
+  const ceilingOf = (heapMb?: number): number => Math.min(watcherCeilingBytes(env, heapMb), Math.max(budget, 1));
+  const ceiling = ceilingOf(input.heapMb);
   const cold = coldReservationBytes(budget, input.learnedP95s, env);
   const holdOf = (w: WatchState & { dir: string }): number => {
     const known = input.peaksOf(w);
     const measured = input.measure(w);
     // Its size unreadable (ps failed or timed out under load) is unknown, not zero: it holds what its project reaches.
-    if (measured === null) return Math.max(w.peakRssBytes ?? 0, expectedBytes(known, ceiling, cold));
-    return holdBytes(w, measured, known, ceiling, cold);
+    if (measured === null) return Math.max(w.peakRssBytes ?? 0, expectedBytes(known, ceilingOf(w.heapMb), cold));
+    return holdBytes(w, measured, known, ceilingOf(w.heapMb), cold);
   };
   // Lazy, and measured once: sizing the head of the queue needs only its reservation, never the machine.
   let memory: MachineMemory | null = null;
@@ -193,6 +199,7 @@ export function capacityFor(input: {
     get needBytes() { return reservationBytes(input.needPeaks(), ceiling, cold); },
     holdOf,
     ceilingBytes: ceiling,
+    ceilingOf,
     coldBytes: cold,
   };
 }
@@ -208,6 +215,7 @@ export function machineCapacity(root: string, project: string, maxWatchers = mac
   return capacityFor({
     totalBytes: machineMemoryProbe.totalBytes(),
     maxWatchers,
+    heapMb: projectHeapMb(root, project),
     needPeaks: () => peaks(repoOf(root), project),
     peaksOf: (w) => peaks(w.repo ?? repoOf(w.root), w.project),
     learnedP95s: learnedSizes().flatMap((l) => (l.warm && l.p95Bytes ? [l.p95Bytes] : [])),

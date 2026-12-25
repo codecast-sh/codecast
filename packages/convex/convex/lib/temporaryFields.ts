@@ -67,6 +67,7 @@ export const TRACE_FIELDS: Record<string, string> = {
   "session_decisions.checks[].conversation_id": "away: a checker is a reader, a subagent of the asking session (decisionReaders), and a subagent cannot be temporary",
   "session_decisions.discussion[].conversation_id": "away: nothing writes it any more (the thread replaced it, decisionThread), and a row from before names the session the card was routed to: the one that owns it (by_conversation_status), the run's starter (by_spawner) or a standing session (a seat, never temporary)",
   "session_decisions.answered_by.via": "found: finalizeAnswer calls makePermanent on the session that carried the answer",
+  "message_shares.conversation_id": "found: the delete's check, and generateMessageShareLink calls makePermanent",
   "chat_messages.mentions[].conversation_id": "found: the delete's check, and makePermanentFromChat",
   "chat_messages.context_session_id": "found: the delete's check, and makePermanentFromChat",
   "chat_messages.fork_conversation_id": "found: the delete's check, and makePermanentFromChat",

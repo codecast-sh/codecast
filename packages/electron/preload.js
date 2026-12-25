@@ -178,6 +178,9 @@ contextBridge.exposeInMainWorld("__CODECAST_ELECTRON__", {
   // can act locally on a shell (or in a moment) without one.
   voiceCommand: (cmd, args) => ipcRenderer.invoke("voice-command", cmd, args ?? []),
   onVoiceCommand,
+  // A command went unanswered: the shell loads the host's page again. False
+  // when it will not (the host holds a call). Absent on older builds.
+  voiceHostSilent: () => ipcRenderer.invoke("voice-host-silent"),
   // The host mirrors its walkie and call facts to every other window, and
   // every other window reads them off this.
   voiceMirror: (payload) => ipcRenderer.send("voice-mirror", payload),
