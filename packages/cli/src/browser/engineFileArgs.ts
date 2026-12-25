@@ -5,14 +5,16 @@
  * another folder entirely.
  */
 import * as path from "node:path";
+import { shellArg } from "@codecast/shared/contracts/shellWords";
+import { tokenize } from "../stepBatch.js";
 
 /** Which operands (words that are not flags or a flag's value) of a command are files, by its first words. */
 const FILE_OPERANDS: Array<{ command: string[]; isFile: (operand: string, index: number) => boolean }> = [
   { command: ["upload"], isFile: (_, i) => i >= 1 },
   { command: ["download"], isFile: (_, i) => i === 1 },
   { command: ["pdf"], isFile: (_, i) => i === 0 },
-  // `screenshot [selector] [path]`: one operand may be either.
-  { command: ["screenshot"], isFile: (operand, i) => i === 1 || /\.(png|jpe?g|webp)$/i.test(operand) },
+  // `screenshot [selector] [path]`: one operand may be either, and the engine reads one with a slash as a path unless it opens like a selector.
+  { command: ["screenshot"], isFile: (operand, i) => i === 1 || /\.(png|jpe?g|webp)$/i.test(operand) || /^(\.{0,2}\/|[^.#@[/][^[]*\/)/.test(operand) },
   { command: ["network", "har", "stop"], isFile: (_, i) => i === 0 },
   { command: ["trace", "stop"], isFile: (_, i) => i === 0 },
   { command: ["profiler", "stop"], isFile: (_, i) => i === 0 },
@@ -44,6 +46,14 @@ export function absoluteFileArgs(args: string[], from = process.cwd()): string[]
     if (isFileFlag(before)) return absolute(arg);
     if (VALUE_FLAGS.has(before)) return arg;
     const index = operand++;
+    if (words[0] === "batch" && index > 0) return absoluteStep(arg, from);
     return rule && index >= 0 && rule.isFile(arg, index) ? absolute(arg) : arg;
   });
+}
+
+/** One quoted step of `batch "<step>" "<step>"`, left as typed when it names no relative file. */
+function absoluteStep(step: string, from: string): string {
+  const words = tokenize(step);
+  const resolved = absoluteFileArgs(words, from);
+  return resolved.every((word, i) => word === words[i]) ? step : resolved.map(shellArg).join(" ");
 }

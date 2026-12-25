@@ -10,6 +10,8 @@ test.each([
   ["--session s pdf page.pdf", "--session s pdf /work/page.pdf"],
   ["screenshot shot.png --full", "screenshot /work/shot.png --full"],
   ["screenshot #main shot", "screenshot #main /work/shot"],
+  ["screenshot shots/one", "screenshot /work/shots/one"],
+  ["screenshot ./one", "screenshot /work/one"],
   ["network har stop run.har", "network har stop /work/run.har"],
   ["trace stop t.json", "trace stop /work/t.json"],
   ["profiler stop p.json", "profiler stop /work/p.json"],
@@ -25,6 +27,8 @@ test.each([
   "click #save",
   "fill #name report.pdf",
   "screenshot #main",
+  "screenshot .card/x",
+  "screenshot one",
   "screenshot",
   "network har start",
   "network requests --filter api.har",
@@ -32,3 +36,10 @@ test.each([
   "cookies set id abc --path api",
   "upload #file ~/a.pdf",
 ])("%s stays as typed", (command) => expect(resolved(command)).toBe(command));
+
+test("each step of a batch has its own files made absolute, and the others stay as typed", () => {
+  const steps = ["pdf 'my page.pdf'", "screenshot z.png", "fill #n 'x y'", "record start v.webm https://x.test/?a=1&b=2"];
+  expect(absoluteFileArgs(["batch", "--bail", ...steps], "/work")).toEqual([
+    "batch", "--bail", "pdf '/work/my page.pdf'", "screenshot /work/z.png", "fill #n 'x y'", "record start /work/v.webm 'https://x.test/?a=1&b=2'",
+  ]);
+});
