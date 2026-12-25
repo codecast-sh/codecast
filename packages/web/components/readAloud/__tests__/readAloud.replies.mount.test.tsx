@@ -459,6 +459,22 @@ test("the right to a reply goes back when this window did not read it, so the ot
   await ui.unmount();
 }, 30_000);
 
+test("a reply's right is kept for as long as another window could still take the reply for new", async () => {
+  const { REPLY_LOCK_MS } = await import("../../../lib/readAloud/crossWindow");
+  const { CLOCK_SKEW_MS, REPLY_FRESH_MS } = await import("@codecast/shared/contracts/readAloudReply");
+  expect(REPLY_LOCK_MS).toBeGreaterThanOrEqual(REPLY_FRESH_MS + CLOCK_SKEW_MS);
+});
+
+test("a read pressed while a new reply asks for its right keeps its place", async () => {
+  const { readAloudPlace, startAutoReadAloud, startReadAloud } = await import("../../../lib/readAloud/player");
+  seed(AUTO, [HISTORY]);
+  const ui = await mount(<ReadAloudRuntime />);
+  await act(async () => void startReadAloud({ conversationId: CONV, messageId: mid(1), text: "An answer from before." }));
+  expect(startAutoReadAloud({ conversationId: CONV, messageId: mid(2), text: "x" })).toBe(false);
+  expect(readAloudPlace()).toEqual({ conversationId: CONV, owner: null });
+  await ui.unmount();
+}, 30_000);
+
 test("another window's read that is playing holds a new reply back until it is over", async () => {
   seed(AUTO, [HISTORY]);
   const ui = await mount(<ReadAloudRuntime />);

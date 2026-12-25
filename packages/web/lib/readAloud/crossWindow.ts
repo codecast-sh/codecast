@@ -2,9 +2,11 @@
 // takes the voice and the others stop (a BroadcastChannel). Where there is no
 // channel each window keeps its own player.
 
+import { CLOCK_SKEW_MS, REPLY_FRESH_MS } from "@codecast/shared/contracts/readAloudReply";
+
 const CHANNEL = "codecast.readAloud";
-/** How long a window keeps a reply's lock: well past when another window's watcher could settle on it. */
-const LOCK_HOLD_MS = 120_000;
+/** How long a window keeps a reply's lock: as long as another window could still take the reply for new, or a long read would be read again there. */
+export const REPLY_LOCK_MS = REPLY_FRESH_MS + CLOCK_SKEW_MS;
 /** A read elsewhere that never said it ended (a closed window) is forgotten after this. */
 const HELD_MS = 10 * 60_000;
 
@@ -88,7 +90,7 @@ export function claimReply(messageId: string): Promise<(() => void) | null> {
           return undefined;
         }
         return new Promise<void>((release) => {
-          const timer = setTimeout(release, LOCK_HOLD_MS);
+          const timer = setTimeout(release, REPLY_LOCK_MS);
           resolve(() => {
             clearTimeout(timer);
             release();

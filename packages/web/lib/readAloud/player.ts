@@ -121,6 +121,8 @@ export function startReadAloud(req: Asked): string | null {
  */
 export function startAutoReadAloud(req: Asked): boolean {
   if (readAloudBusy() || voiceHeldElsewhere()) return false;
+  // A read pressed while this one asked for its right keeps its own place.
+  if (player().state.phase !== "idle") return false;
   const { conversationId, idNow, owner, ...rest } = req;
   slot.place = { idNow: idNow ?? (() => conversationId), owner: owner ?? null };
   if (!player().startAuto({ ...rest, scope: conversationId })) {
