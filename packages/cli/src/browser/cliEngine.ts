@@ -33,7 +33,7 @@ import {
   ENGINE_PACKAGE, engineHelpText, engineHome, engineSession, ownerOfSessionKey, requestTabName, routedTab, tabNameOf, engineTabs, engineVersion, ensureEngine, findEngine, isPaneSession, isRealSession,
   parseEngineJson, realSessionKey, runEngine, runEngineJson, type EngineRun,
 } from "./engine.js";
-import { engineBrowserFor, hostHasNoHumanChrome, isPaneMode, isRealMode, realModeHint, requireRealBridge, splitTargetFlags, walledOffFromExtension } from "./bridge/real.js";
+import { engineBrowserFor, hostOwnsBrowser, isPaneMode, isRealMode, realModeHint, requireRealBridge, splitTargetFlags, walledOffFromExtension } from "./bridge/real.js";
 import { desktopPaneCtx, DesktopPaneUnavailable, PANE_TAB_NOTE } from "./desktopPane.js";
 import { modelJudge, registerBrowserSubscriptions, subscriptionSession, type BrowserSubDeps } from "./subscribe.js";
 import { registerHandoffCommand } from "./handoff.js";
@@ -1083,10 +1083,10 @@ export async function useVaultSignin(url: string, conversation: () => string | n
 export function landingSignInNote(url: string, o: { real: boolean; owner: string | null; signin: SecretMeta | null }): string | null {
   if (!url) return null;
   if (o.signin) return savedSigninFailedNote(url, o.signin);
-  if (hostHasNoHumanChrome()) {
+  if (hostOwnsBrowser()) {
     if (isRemoteDevice()) return cloudHostSignInHint(url);
-    let host = url;
-    try { host = new URL(url.includes("://") ? url : `https://${url}`).hostname; } catch { /* keep raw */ }
+    const host = signInHost(url);
+    if (!host) return null;
     const id = deviceId();
     return `landed on a sign-in page (${host}) in this shared host's browser. Request a Vault saved sign-in (\`cast vault request ${host}-signin --kind signin --site ${host}\`), or ask your person to opt this host into their Mac's signed-in Chrome (\`cast browser extension peer allow ${id}\` on their Mac, then retry \`cast browser open\`).`;
   }
