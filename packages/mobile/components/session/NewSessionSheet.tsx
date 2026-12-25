@@ -234,7 +234,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
   const savedProject = savedDefaultProject({ default_project: ui.defaultProject }, rawDevices);
   // The machine intent names, judged against the folder the person chose or
   // saved.
-  const intendedDeviceId = deviceId ? null : intendedMachineId(rawDevices, {
+  const intendedDeviceId = intendedMachineId(rawDevices, {
     projectPath: (pathPick ?? savedProject ?? "").trim() || null,
     defaultDevice: ui.defaultDevice,
     lastPicked: ui.lastPicked,
@@ -246,7 +246,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
   const projectPath = pathPick ?? startPath ?? savedProject ?? fittingProject?.path ?? "";
   const shareSummary = sharesSummary(sharePressedFor, projectPath, deviceId);
   const currentProject = useMemo(() => projectOfPath(projectPath, recentProjects), [projectPath, recentProjects]);
-  const { devices, selectedDevice, selectedDeviceId, targetDeviceId } = useMemo(
+  const { defaultDeviceId, devices, selectedDevice, selectedDeviceId, targetDeviceId } = useMemo(
     () => newSessionMachine(rawDevices, { picked: deviceId, intended: intendedDeviceId, projectPath }),
     [rawDevices, deviceId, intendedDeviceId, projectPath],
   );

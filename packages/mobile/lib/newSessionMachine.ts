@@ -19,6 +19,7 @@ export function newSessionMachine<T extends SheetMachine>(
   // listDevices is last_seen-sorted; chips hold still instead.
   const devices = everydayMachines(roster, [selectedDeviceId, defaultDeviceId]).sort(compareMachineChips);
   return {
+    defaultDeviceId,
     devices,
     selectedDeviceId,
     selectedDevice: devices.find((d) => d.device_id === selectedDeviceId),
