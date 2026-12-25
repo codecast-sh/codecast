@@ -31,6 +31,7 @@ import { resolveConversationRefRanked } from "./conversationSessionLookup";
 import { cloudHostReportValidator, cloudPlacementProgressValidator, hostReadinessValidator, localMirrorFields } from "./lib/cloudHostValidators";
 import { cloudSeedArg, cloudWorkspaceValidator, findSharedCheckoutOccupant } from "./cloudPlacement";
 import { githubAccessAdvice, githubAccessGap, githubTokenFor } from "@codecast/shared/contracts/githubScopes";
+import { handleCancelPeerBrowserExec, handleRequestPeerBrowserExec, handleRequestPeerBrowserLink } from "./lib/peerBrowser";
 
 // The park/prepare logic moved to cloudPlacement.ts (a leaf every creator can
 // import); re-exported here for older importers.
@@ -526,10 +527,27 @@ export const requestBrowserSync = mutation({
   },
 });
 
+export const requestPeerBrowserLink = mutation({
+  args: { api_token: v.optional(v.string()), device_id: v.string(), token_hash: v.string(), tailnet: v.object({ ip: v.string(), name: v.string() }), selector: v.optional(v.string()), conversation_id: v.optional(v.id("conversations")) },
+  handler: (ctx, args) => handleRequestPeerBrowserLink(ctx, args, getAuthenticatedUserId),
+});
+
+export const requestPeerBrowserExec = mutation({
+  args: { api_token: v.optional(v.string()), device_id: v.string(), argv: v.array(v.string()), selector: v.optional(v.string()), conversation_id: v.optional(v.id("conversations")), session_key: v.optional(v.string()) },
+  handler: (ctx, args) => handleRequestPeerBrowserExec(ctx, args, getAuthenticatedUserId),
+});
+
+export const cancelPeerBrowserExec = mutation({
+  args: { api_token: v.optional(v.string()), command_id: v.id("daemon_commands") },
+  handler: (ctx, args) => handleCancelPeerBrowserExec(ctx, args, getAuthenticatedUserId),
+});
+
+const OUTCOME_COMMANDS = new Set(["cloud_browser_sync", "cloud_live_sync", "peer_browser_link", "peer_browser_exec"]);
+
 /**
- * The outcome of one browser-sync request, for the host CLI's poll. The
- * host authenticates with its api token (users.getCommandResult is session
- * only), and the query exposes only this feature's rows.
+ * The outcome of one browser-sync or peer-browser request, for the host CLI's
+ * poll. The host authenticates with its api token (users.getCommandResult is
+ * session only), and the query exposes only this feature's rows.
  */
 export const commandOutcome = query({
   args: { api_token: v.optional(v.string()), command_id: v.id("daemon_commands") },
@@ -537,7 +555,7 @@ export const commandOutcome = query({
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!userId) return null;
     const cmd = await ctx.db.get(args.command_id);
-    if (!cmd || cmd.user_id.toString() !== userId.toString() || (cmd.command !== "cloud_browser_sync" && cmd.command !== "cloud_live_sync")) return null;
+    if (!cmd || cmd.user_id.toString() !== userId.toString() || !OUTCOME_COMMANDS.has(cmd.command)) return null;
     return {
       executed_at: cmd.executed_at ?? null,
       result: cmd.result ?? null,
