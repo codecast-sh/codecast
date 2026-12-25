@@ -27,7 +27,10 @@ needs to differ, change this document first.
     (`process.execPath` in the running app; an update reinstalls in place).
 - **Registry**: Codecast's `settings.json` key `installedApps`, keyed by slug.
   Each record holds:
-  - `{slug, name, iconPath, installedAt, grantedVersion, grants: string[], bounds, trayBounds, gate}`.
+  - `{slug, name, iconPath, installedAt, grantedVersion, grants: string[], bounds, trayBounds, gate}`,
+    and `page: {base, server, own, proxy}` on an install from a self-hosted
+    server (see "Apps from your own server"). A record without `page` is a
+    codecast.sh install.
   - `gate` holds the page's gate keys. Secrets inside it are encrypted with
     Electron `safeStorage`. The stored facts carry no keys: appInfo's icon
     URLs are kept without them and get them back where main hands facts on.
@@ -296,8 +299,9 @@ implement the same adapter interface, documented at the top of
     never the shell preload;
   - gets `setAppDetails({appId, appIconPath, relaunchCommand, relaunchDisplayName})`,
     which gives it its own taskbar button and makes it pinnable.
-- Navigation is locked to `https://a.codecast.sh/<slug>` and paths under it.
-  Everything else opens in the default browser.
+- Navigation is locked to the app's page address (`https://a.codecast.sh/<slug>`,
+  or the address its own server named, see "Apps from your own server") and
+  paths under it. Everything else opens in the default browser.
 - Notifications are toasts shown through the app's AUMID, so they carry the
   app's name and icon. Each app shows one toast at a time (one PowerShell process),
   keeps at most three waiting (the oldest is dropped), and may call
@@ -475,6 +479,86 @@ An installed app is the page itself, not the page inside codecast's chrome.
   hosts read the loaded version from the response that delivered it.
 - **Icon check.** Publish refuses a declared `app.icon` that is not a square
   PNG of at least 512 px, with the reason.
+
+## Apps from your own server
+
+With a self-hosted server chosen in the menu (Codecast > Server), an install
+opens from that server's page address, not from `https://a.codecast.sh`. The
+Windows and Linux host does this. The Mac shim does not yet: on a Mac an install
+with a server chosen is refused with "Installing apps from your own server is
+not available on a Mac yet", and nothing is asked or recorded.
+
+- **Where the address comes from.** Only from the server the person confirmed
+  in the menu. Never from a page, a link, a renderer message or the
+  environment: the shell's install message carries an appInfo answer, and
+  nothing in it sets an address. A packaged app still takes no address from
+  its environment (`sourceOverrides.js`).
+- **How main asks.** The main process asks that server, over https, with that
+  server's saved access headers, for `GET <server>/a/<slug>` with the redirect
+  read and not followed. That is the route the web server already answers:
+  `ARTIFACT_EDGE_URL` when set (`<edge>/<slug>`), else the backend's own
+  `/cli/a/<slug>`. The `Location` must be an https address with no credentials
+  whose path ends in `/<slug>`; what comes before the slug is the page address
+  (`base`, an origin and at most a plain path). No server route was added. An
+  older server that cannot say fails in words ("This server does not say where
+  its pages open from. Update it, or set ARTIFACT_EDGE_URL on it") and never
+  falls back to codecast.sh, and a server that sends its pages to
+  `a.codecast.sh` is refused ("Set ARTIFACT_EDGE_URL on it to a host of its
+  own"). A 401, a 403 or a redirect to a host that is no page address (which
+  is how a proxy sends a request to sign in) says the proxy refused and points
+  to Access Headers.
+- **Kept with the install.** `page.base` and `page.server` are stored in the
+  record. A later switch of servers moves nothing: the app keeps opening from
+  its own address. Apps installed before this, and every install made with
+  codecast.sh chosen, have no `page` and behave as they always did.
+- **One install per page name.** A page of the same slug from another server
+  is not the installed one: the install is refused, not merged.
+- **HTTPS only, exact origin, nothing after a redirect to another origin.**
+  Discovery refuses an address that is not https. Every request main makes for
+  an app (its facts, its icon and tray icon) goes to its page origin only, with
+  redirects followed within that origin and a redirect anywhere else treated as
+  the proxy's refusal. The app window's partition sends the headers to the
+  exact origin only (`installedApps/appAccess.js`: the same rule as browser
+  panes, `pagesOnly`), and Chromium runs that hook for each leg of a redirect,
+  so a redirect to another origin carries none.
+- **A page host of its own when the server needs headers.** An installed page
+  runs with `allow-same-origin`, and the proxy usually sets its own cookie for
+  the whole host. A page on the backend's own origin could reach the rest of
+  the backend with that cookie and no headers, so when headers are saved for
+  the server and its page address is the backend's own origin, the install is
+  refused ("Your proxy needs access headers, so the pages must open from a host
+  of their own. Set ARTIFACT_EDGE_URL to a host behind the same proxy"). With no
+  headers saved, such a page can be installed. The backend's own origin is the
+  server's web host, its Convex cloud host (the Convex address saved with the
+  headers), that address's Convex site host (`.convex.cloud` becomes
+  `.convex.site`), and any address under the backend's `/cli/` routes, where the
+  default of `/a/<slug>` lands on a site host the app cannot otherwise name.
+  The record keeps `own`: if headers are saved later for a server whose app
+  opens from its backend's own origin, the app stops and says what to set, and
+  sends nothing.
+- **The app's own headers.** An installed app uses the headers saved for its
+  own server (`page.server`), read again on every request. They are kept, sealed
+  with the OS keystore, when another server is chosen: switching parks them in
+  `settings.servers[origin].access`, and removing a server forgets them. After
+  a switch the app never sends the new server's headers. The record keeps
+  `proxy` (headers were saved at install): when its headers are removed the
+  app stops, its window shows "Access headers removed", and the control opens
+  Codecast > Access Headers, or offers to switch to that server first, since
+  that window edits the chosen server's headers. The token stays in the main
+  process and the keystore: never in a bundle, a plist, a command line, a log,
+  or anything a page or renderer can read.
+- **When the proxy refuses** (401, 403, or a redirect off the page host) the
+  window shows "Access refused", names the host, and links to Access Headers.
+  It never tries another address and never opens the sign-in host.
+- **The install sheet** shows the host and path the page opens from, with the
+  slug, in place of the server's `/a/<slug>` link. Settings > Installed apps
+  shows the same for such an app.
+- **What does not carry the headers.** A service worker, a request no page
+  made, a cross-origin iframe and the page's own `allow-same-origin` storage
+  are outside the rule: the first three get none, the last holds no header.
+  The main process asks with Node's fetch, so a client certificate and the
+  system proxy settings are not used for those requests (facts, icons and
+  discovery). Mac: not yet (part 2).
 
 ## Facts: version, relation and policy
 
