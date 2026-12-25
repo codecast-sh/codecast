@@ -27,6 +27,13 @@ export function dialogIn(message: Message | null | undefined): { question?: stri
   }
 }
 
+/** What openDialogOf reads, as an inbox row carries it. */
+export const dialogRowFields = (conv: any) => ({
+  dialog_count: (conv.dialog_count ?? null) as number | null,
+  dialog_key: (conv.dialog_key ?? null) as string | null,
+  dialog_machine: (conv.dialog_machine ?? null) as string | null,
+});
+
 /** The stamps of the dialog `message` opens on `conv` at `messageCount`. */
 async function dialogStamps(ctx: Db, conv: any, messageCount: number, message: Message, dialog: NonNullable<ReturnType<typeof dialogIn>>): Promise<Record<string, unknown>> {
   const device = conv.owner_device_id

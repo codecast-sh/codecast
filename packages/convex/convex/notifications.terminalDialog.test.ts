@@ -150,10 +150,10 @@ describe("a terminal dialog on an agent-owned session", () => {
     "a session an agent spawned": { owner: { spawned_by_conversation_id: "parent", agent_name: "worker" } },
     "a trigger's run": { owner: { agent_task_id: "task1" } },
   };
-  for (const [kind, { owner, lead }] of Object.entries(kinds)) for (const model of [true, false]) for (const pings of [true, false]) {
-    for (const settlesFirst of [false, true]) test(`${kind}, owners model ${model ? "on" : "off"}, alerts ${pings ? "on" : "off"}, ${settlesFirst ? "settle" : "check"} first: exactly one side hears it`, async () => {
+  for (const [kind, { owner, lead }] of Object.entries(kinds)) for (const model of [true, false]) for (const pings of [true, false]) for (const status of ["idle", "permission_blocked"]) {
+    for (const settlesFirst of [false, true]) test(`${kind}, owners model ${model ? "on" : "off"}, alerts ${pings ? "on" : "off"}, ${status}, ${settlesFirst ? "settle" : "check"} first: exactly one side hears it`, async () => {
       const { ctx, tables } = await world(owner, ask(true), ["conv1"], {}, { model, pings });
-      Object.assign(tables.managed_sessions[0], { agent_status: "idle", agent_status_updated_at: now - 60_000 });
+      Object.assign(tables.managed_sessions[0], { agent_status: status, agent_status_updated_at: now - 60_000 });
       const check = () => performNeedsInputCheck(ctx as any, { conversation_id: "conv1" });
       const settle = () => performTellParent(ctx as any, { conversation_id: "conv1" as any });
       for (const step of settlesFirst ? [settle, check, settle, check] : [check, settle, check, settle]) await step();
