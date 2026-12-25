@@ -132,8 +132,7 @@ describe("isCloudBrowserHost / shared & screenless Linux hosts (ct-111228, ct-11
       expect(loginNote).not.toContain("shared host's browser");
       expect(loginNote).not.toContain("peer allow");
     } finally {
-      delete process.env.CODECAST_CLOUD;
-      await selectHostBrowser(() => {});
+      await selectHostBrowser(() => {}, "host", { explicitDestination: false });
       ext.ws.close();
       await host.close();
     }
