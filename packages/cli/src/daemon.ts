@@ -923,13 +923,16 @@ async function agentRunsHere(conversationId: string, sessionId: string | undefin
  * is written on a session that runs, here or on another machine that owns it. When either is not
  * known, the server's check decides.
  */
-async function showStartRefusal(conversationId: string, told: string, sessionId?: string): Promise<void> {
+async function showStartRefusal(conversationId: string, told: string, known: { sessionId?: string; stopped?: boolean } = {}): Promise<void> {
   const owner = await syncServiceRef?.getConversationOwner(conversationId).catch(() => null);
   if (owner && owner !== deviceId()) return log(`[OWNER] ${conversationId.slice(0, 12)} did not start here, owned by ${owner.slice(0, 8)}: not shown`);
-  const running = await agentRunsHere(conversationId, sessionId).catch(() => null);
+  const running = known.stopped ? false : await agentRunsHere(conversationId, known.sessionId).catch(() => null);
   if (running) return log(`[REMOTE] ${conversationId.slice(0, 12)} already runs here, not shown on it: ${told}`);
   await syncServiceRef?.setSessionError(conversationId, told, { force: !!owner && running === false }).catch(logConvexFailure);
 }
+
+/** The SDK backend's refusals: it has ruled the session's host out, and that host still counts as running while it shuts down. */
+const showSdkStartRefusal = (conversationId: string, told: string) => showStartRefusal(conversationId, told, { stopped: true });
 
 // When a resume can't be placed in a real local checkout, mirror start_session:
 // stay silent if another device owns the conversation (it will run it), else
@@ -962,7 +965,7 @@ async function refuseResumeNoLocalCheckout(
     if (!unmade && !noLocalCheckoutBannerActionable({ remote, recordedPath: recordedCwd })) {
       if (owner === deviceId() && recordedCwd) {
         const err = missingResumeFolderError(recordedCwd, peerFailure, cantTravel);
-        await showStartRefusal(conversationId, err, sessionId);
+        await showStartRefusal(conversationId, err, { sessionId });
         log(`[REMOTE] resume refused for ${short}: ${err}`);
         return err;
       }
@@ -972,7 +975,7 @@ async function refuseResumeNoLocalCheckout(
       return refused;
     }
     const err = unmade ?? noLocalCheckoutError(remote, recordedCwd);
-    await showStartRefusal(conversationId, err, sessionId);
+    await showStartRefusal(conversationId, err, { sessionId });
     log(`[REMOTE] resume refused for ${short}: ${err}`);
     return err;
   }
@@ -7272,7 +7275,7 @@ async function refuseMissingAgent(agentType: AgentClientId, command: string, con
     ? "Codex is not installed. Install it from https://codex.openai.com then restart your daemon." : null;
   if (!error) return undefined;
   log(`[REMOTE] ${command} refused: ${error}`);
-  if (conversationId) await showStartRefusal(conversationId, error, sessionId);
+  if (conversationId) await showStartRefusal(conversationId, error, { sessionId });
   return error;
 }
 
@@ -9100,7 +9103,7 @@ async function executeRemoteCommand(
             } else error = `No Claude SDK session for ${conversationId}`;
           } catch (err) {
             error = err instanceof SdkStartError ? err.told : `Could not resume the Claude SDK session: ${err instanceof Error ? err.message : String(err)}`;
-            await showStartRefusal(conversationId, error);
+            await showSdkStartRefusal(conversationId, error);
           }
           break;
         }
@@ -33323,7 +33326,7 @@ async function main(): Promise<void> {
       const cwd = claudeSdkBackend?.specFor(convId)?.cwd;
       if (cwd) void bindSdkSession(convId, next, cwd).catch((err) => log(`[claude-sdk] rebind failed: ${err instanceof Error ? err.message : String(err)}`));
     },
-    unableToStart: (convId, told) => void showStartRefusal(convId, told),
+    unableToStart: (convId, told) => void showSdkStartRefusal(convId, told),
     resumed: (convId, sessionId) => {
       noteSdkResume(sessionId);
       syncService.setSessionError(convId).catch(logConvexFailure);
@@ -33342,7 +33345,7 @@ async function main(): Promise<void> {
     stopped: (convId, sessionId, reason, abandonedCards) => sdkHostStopped(syncService, convId, sessionId, reason, abandonedCards),
     questionClosed: (convId) => void releasePromptHold(convId),
     tooOld: (convId, sessionId, version, minimum) => {
-      void showStartRefusal(convId, claudeTooOld(version, minimum));
+      void showSdkStartRefusal(convId, claudeTooOld(version, minimum));
       sendAgentStatus(syncService, convId, sessionId, "stopped");
     },
   });

@@ -6,6 +6,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { START_PAUSE_MAX_MS, imagesFromTags, type ClaudeSdkBackendDeps } from "./backend.js";
 import { backends, castArgv, makeBackend, T, useBackends, worlds } from "../test-helpers/sdkBackendWorld.js";
+import { cutDaemon } from "../test-helpers/cutDaemon.js";
 import { fakeWorld, until } from "./testing/harness.js";
 import { sdkHostPaths } from "./paths.js";
 import { ClaudeProfileLookupError, ClaudeProfileUnavailableError } from "../claudeProfileLaunch.js";
@@ -426,6 +427,26 @@ describe("a session that keeps failing to start", () => {
     expect(said).toEqual([told]);
     expect(backend.owns("conv1")).toBe(false);
     expect(resumeParkRemainingMs("conv1")).toBe(0);
+  }, T);
+
+  test("a Claude Code too old for this backend is told on the session even while it takes a moment to exit", async () => {
+    const world = fakeWorld(["text"], { FAKE_CLAUDE_VERSION: "2.1.100", FAKE_CLAUDE_LINGER_MS: "1000" });
+    worlds.push(world);
+    const spec = world.spec({ resume: true });
+    fs.writeFileSync(path.join(world.hostDir, "conversations.json"), JSON.stringify({ conv1: { sessionId: spec.sessionId, hostId: spec.sessionId, spec } }));
+    const shown: unknown[] = [];
+    let stillUp = false;
+    const { backend } = makeBackend(world, undefined, {
+      tooOld: (conv, _s, version, minimum) => { stillUp = backend.isRunning(conv); void daemon.showSdkStartRefusal(conv, claudeTooOld(version, minimum)); },
+    });
+    const daemon = await cutDaemon(["agentRunsHere", "showStartRefusal", "showSdkStartRefusal"], {
+      claudeSdkBackend: backend, log: () => {}, logConvexFailure: () => {}, deviceId: () => "this-machine",
+      syncServiceRef: { getConversationOwner: async () => "this-machine", setSessionError: async (...args: unknown[]) => { shown.push(args); } },
+    });
+    const told = claudeTooOld("2.1.100", MINIMUM_CLAUDE_VERSION);
+    await expect(backend.deliver("conv1", "m1", "hi")).rejects.toMatchObject({ told });
+    expect(stillUp).toBe(true);
+    expect(shown).toEqual([["conv1", told, { force: true }]]);
   }, T);
 
   test.each([new ClaudeProfileUnavailableError("glm"), new ProfileNotSharedError("Not launched: not shared"), new ClaudeProfileLookupError()])("a launch codecast itself refuses keeps its own error and is no failed start: %p", async (refusal) => {

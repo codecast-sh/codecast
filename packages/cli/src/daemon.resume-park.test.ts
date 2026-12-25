@@ -204,7 +204,7 @@ test("Resume and Restart of an SDK session that cannot start leave what the pers
   const results: Array<string | undefined> = [];
   let owner: string | null = "this-machine";
   let fails: (() => Error) | null = () => new SdkStartError("Claude is signed out on this machine", "exited with code 1\nInvalid API key");
-  const cut = await cutDaemon(["executeRemoteCommand", "showStartRefusal"], {
+  const cut = await cutDaemon(["executeRemoteCommand", "showStartRefusal", "showSdkStartRefusal"], {
     USER_RESUME: {}, deviceId: () => "this-machine", agentRunsHere: async () => false, codexAppServerInstance: null, claudeProfileProblem: async () => undefined,
     folderFetchFailures: { forgetConversation: () => {} }, markLaunched: () => {}, backendSwitchHeld: () => false,
     cloudAgents: { forConversation: () => null }, log: () => {}, commandLogContext: () => "", processedCommandIds: new Set(), OUTCOME_LOGGED_COMMANDS: new Set(),
@@ -248,8 +248,8 @@ test("Resume and Restart of an SDK session that cannot start leave what the pers
 
 test("the SDK backend's own refusals go through the same owner check", () => {
   const source = fs.readFileSync(new URL("./daemon.ts", import.meta.url), "utf8");
-  expect(source).toContain("unableToStart: (convId, told) => void showStartRefusal(convId, told),");
-  expect(source).toContain("void showStartRefusal(convId, claudeTooOld(version, minimum));");
+  expect(source).toContain("unableToStart: (convId, told) => void showSdkStartRefusal(convId, told),");
+  expect(source).toContain("void showSdkStartRefusal(convId, claudeTooOld(version, minimum));");
 });
 
 test("a missing agent is told on a parked session, never on one that still runs", async () => {
