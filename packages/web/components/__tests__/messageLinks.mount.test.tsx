@@ -65,3 +65,23 @@ test("pressing a link closes the menu, jumps on a thread, and is a plain link on
   expect(await press("/conversation/c1/diff")).toBeNull();
   expect(closed).toBe(2);
 });
+
+test("a link just turned off stays off when an answer computed before that arrives", async () => {
+  const rows = [row("a", "c1", 1), row("b", "c1", 2), row("c", "c1", 3)];
+  useInboxStore.setState({ messageLinks: Object.fromEntries(rows.map((r) => [r._id, r])), pending: {} } as any);
+  (useInboxStore.getState() as any)._setDispatch(async () => null, { owner: Symbol("test") });
+  const box = document.createElement("div");
+  document.body.appendChild(box);
+  root = createRoot(box);
+  await act(() => root!.render(<MemoryRouter><MessageLinks conversationId="c1" /></MemoryRouter>));
+  const answer = (...ids: string[]) => act(() => realSync.applyCollectionFeed("messageLinks", rows.filter((r) => ids.includes(r._id)), undefined, { pruneAbsentScope: (r: any) => r.conversation_id === "c1" }));
+  const listed = () => [...box.querySelectorAll("li a")].map((a) => a.textContent);
+  await act(() => button(box, "Turn off the link to text a").click());
+  await act(() => button(box, "Turn off the link to text b").click());
+  expect(listed()).toEqual(["text c"]);
+  await answer("b", "c"); // the first press's answer, computed before the second
+  expect(Object.keys(useInboxStore.getState().messageLinks)).toEqual(["c"]);
+  expect(listed()).toEqual(["text c"]);
+  await answer("c");
+  expect(listed()).toEqual(["text c"]);
+});

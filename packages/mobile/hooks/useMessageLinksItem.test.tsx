@@ -1,10 +1,15 @@
-// The Sharing sheet's "Message links" row: absent with no link, and each link
-// opens its message or turns off through the store's own action.
+// The Sharing sheet's "Message links" row: the list is read when the sheet
+// opens and never before, and each link opens its message or turns off through
+// the store's own action.
 import { afterEach, expect, mock, test } from 'bun:test';
 import React from 'react';
 
-const realSync = { ...(await import('@codecast/web/hooks/useSyncCollection')) };
-mock.module('@codecast/web/hooks/useSyncCollection', () => ({ ...realSync, useSyncCollection: () => ({ ready: true }) }));
+const CONV = 'k57abcdefghijklmnopqrstuvwxyz012';
+let answer: () => Promise<unknown> = async () => [];
+let reads = 0;
+const client = { query: () => { reads++; return answer(); } };
+const convexReal = { ...(await import('convex/react')) };
+mock.module('convex/react', () => ({ ...convexReal, useConvex: () => client }));
 const { useInboxStore } = await import('@codecast/web/store/inboxStore');
 const { usePopups } = await import('@/lib/popups');
 const { useMessageLinksItem } = await import('./useMessageLinksItem');
@@ -13,39 +18,54 @@ const { useMessageLinksItem } = await import('./useMessageLinksItem');
 const TestRenderer = (await import('react-test-renderer')).default;
 const { act } = TestRenderer;
 let tree: ReturnType<typeof TestRenderer.create> | null = null;
-/** Mounts the hook and returns a reader of the row it offers now. */
-function mount(id: string | undefined, open: (messageId: string) => void) {
-  let read!: ReturnType<typeof useMessageLinksItem>;
-  const Probe = () => { read = useMessageLinksItem(id, open); return null; };
+const opened: string[] = [];
+const said: string[] = [];
+/** Mounts the hook and returns what the Sharing sheet calls as it opens. */
+function mount() {
+  let openSharing!: ReturnType<typeof useMessageLinksItem>;
+  const Probe = () => { openSharing = useMessageLinksItem(CONV, (id) => opened.push(id), (text) => said.push(text)); return null; };
   act(() => { tree = TestRenderer.create(React.createElement(Probe)); });
-  return () => read();
+  return () => openSharing();
 }
 
-const row = (id: string, created_at: number, extra = {}) => ({ _id: id, conversation_id: 'c1', message_id: `m-${id}`, messages: 1, preview: `text ${id}`, created_at, ...extra });
+const row = (id: string, created_at: number, extra = {}) => ({ _id: id, conversation_id: CONV, message_id: `m-${id}`, messages: 1, preview: `text ${id}`, created_at, ...extra });
 const shown = () => (usePopups.getState().queue.at(-1) as any);
-const press = (label: string) => act(() => shown().items.find((i: any) => i.label === label).onPress());
-afterEach(() => { act(() => tree?.unmount()); tree = null; usePopups.setState({ queue: [] }); });
-
-test('lists the open links, opens a message, and turns off one or all', async () => {
-  useInboxStore.setState({ messageLinks: { a: row('a', 1), b: row('b', 2, { messages: 3, by: 'Ada' }) } } as any);
-  const opened: string[] = [];
-  const linksRow = mount('c1', (id) => opened.push(id));
-  const item = linksRow()!;
-  expect([item.label, item.detail]).toEqual(['Message links', '2 open']);
-  act(() => item.onPress());
-  expect(shown().items.map((i: any) => [i.label, i.detail])).toEqual([['text b', '3 messages · Ada'], ['text a', undefined], ['Turn off all', undefined]]);
-  press('text b');
-  press('Open message');
-  expect(opened).toEqual(['m-b']);
-  press('Turn off link');
-  expect(Object.keys(useInboxStore.getState().messageLinks)).toEqual(['a']);
-  act(() => linksRow()!.onPress());
-  expect(shown().items.map((i: any) => i.label)).toEqual(['text a']);
-  act(() => useInboxStore.getState().turnOffMessageLinks('c1'));
-  expect(linksRow()).toBeNull();
+const press = (item: { onPress: () => void }) => act(async () => { item.onPress(); });
+const pressRow = (label: string) => press(shown().items.find((i: any) => i.label === label));
+afterEach(() => {
+  act(() => tree?.unmount());
+  tree = null;
+  reads = opened.length = said.length = 0;
+  usePopups.setState({ queue: [] });
+  useInboxStore.setState({ messageLinks: {}, pending: {} } as any);
 });
 
-test('a session the viewer does not own has no row', () => {
-  useInboxStore.setState({ messageLinks: { a: row('a', 1) } } as any);
-  expect(mount(undefined, () => {})()).toBeNull();
+test('lists the open links, opens a message, and turns off one or all', async () => {
+  answer = async () => [row('a', 1), row('b', 2, { messages: 3, by: 'Ada' }), row('c', 0)];
+  const openSharing = mount();
+  expect(reads).toBe(0);
+  const item = openSharing();
+  expect(reads).toBe(1);
+  await press(item);
+  expect(shown().items.map((i: any) => [i.label, i.detail])).toEqual([['text b', '3 messages · Ada'], ['text a', undefined], ['text c', undefined], ['Turn off all', undefined]]);
+  await pressRow('text b');
+  await pressRow('Open message');
+  expect(opened).toEqual(['m-b']);
+  await pressRow('Turn off link');
+  await press(item);
+  expect(shown().items.map((i: any) => i.label)).toEqual(['text a', 'text c', 'Turn off all']);
+  await pressRow('Turn off all');
+  await press(item);
+  expect(said).toEqual(['No message links']);
+  expect(reads).toBe(1);
+});
+
+test('says so when there are none, and when the list cannot be read', async () => {
+  answer = async () => [];
+  const openSharing = mount();
+  await press(openSharing());
+  answer = async () => { throw new Error('offline'); };
+  await press(openSharing());
+  expect(said).toEqual(['No message links', "Couldn't load message links"]);
+  expect(usePopups.getState().queue).toEqual([]);
 });
