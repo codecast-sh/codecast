@@ -74,7 +74,7 @@ export const COMMAND_ARGS: Record<string, Spec> = {
   resume_session: { own: OWN, other: ["parent_session_id"], place: ["project_path"], recorded: true },
   fork_session: { own: OWN, other: ["parent_session_id"], place: ["project_path"], recorded: true },
   escape: OWNED, rewind: OWNED, send_keys: OWNED, set_permission_mode: OWNED, kill_session: OWNED, retire_on_live: OWNED, hibernate_session: OWNED,
-  quiesce_session: OWNED, release_session: OWNED, rewind_files: OWNED, move_to_device: OWNED, cloud_spawn: OWNED, cloud_agent_action: OWNED,
+  quiesce_session: OWNED, release_session: OWNED, drop_start: OWNED, rewind_files: OWNED, move_to_device: OWNED, cloud_spawn: OWNED, cloud_agent_action: OWNED,
   switch_claude_backend: { own: OWN, place: ["project_path"], recorded: true },
   cloud_live_sync: { own: OWN, folders: ["local_root"] },
   merge_back: { own: OWN, folders: ["worktree_path", "target_path"] },

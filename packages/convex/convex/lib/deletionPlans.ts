@@ -12,6 +12,7 @@ import { purgeCallRecordings, deleteCallFrameShares } from "./callRecordingRuns"
 import { deleteShareFrames } from "./shareFrameRows";
 import { purgeThread } from "../threadReads";
 import { killConversation } from "../conversations";
+import { dropHeldStart } from "../daemonCommandUtils";
 
 const idOf = (row: any) => row._id;
 const workspaceOf = (team: any) => `team:${team._id}`;
@@ -127,6 +128,7 @@ function plans() {
   const conversation = {
     children: conversationRows,
     before: async (ctx: any, row: any) => {
+      await dropHeldStart(ctx, row);
       if (row.status === "active") {
         await killConversation(ctx, row.user_id, { conversation_id: row._id, mark_completed: true }, { cause: "delete" });
       }

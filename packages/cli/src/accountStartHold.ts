@@ -13,7 +13,7 @@
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { fromConvexAgentType } from "@codecast/shared/contracts";
+import { START_STILL_ENDING, START_STOPPED, carryStartArgs } from "@codecast/shared/contracts";
 import { startAccountProblem } from "./ccAccounts.js";
 import { codecastPath } from "./codecastDir.js";
 import type { Config } from "./config/types.js";
@@ -44,8 +44,6 @@ const replaying = new Map<string, { id: string; stopped: boolean; opening: boole
 const kills = new Map<string, number>();
 /** How long a kill or a switch waits for a replay to stop: worktree setup has no time limit of its own. Tests shorten it. */
 export const replayStop = { waitMs: 30_000 };
-const STILL_ENDING = "the session's earlier start is still ending; try again in a minute";
-const STOPPED = "the session was stopped before it started";
 
 function refusedFile(): string {
   return codecastPath("refused-account-starts.json");
@@ -86,19 +84,11 @@ function save(conversationId: string, start: RefusedStart | null): void {
   }
 }
 
-/**
- * What a start_session runs with. A model, agent or project switch says nothing of how the session was spawned, so while a
- * refused start is saved its worktree and definition carry over, and for the same agent its model and effort. What the new
- * start names itself wins.
- */
+/** What a start_session runs with: while a refused start is saved, what that one says and this one does not (carryStartArgs). */
 export function carriedStart(args: string | undefined): Record<string, any> {
   const next = JSON.parse(args || "{}");
   const saved = next.conversation_id ? refusedStart(next.conversation_id) : null;
-  if (!saved) return next;
-  const old = JSON.parse(saved.args);
-  const sameAgent = fromConvexAgentType(old.agent_type) === fromConvexAgentType(next.agent_type);
-  for (const key of ["isolated", "worktree_name", "definition", ...(sameAgent ? ["model", "effort"] : [])]) next[key] ??= old[key];
-  return next;
+  return saved ? carryStartArgs(next, JSON.parse(saved.args)) : next;
 }
 
 /** Stop a saved start that is running again, and wait for it to end: it opens nothing more. False: it has not ended yet. */
@@ -124,12 +114,12 @@ export async function startArgs(id: string, args: string | undefined, sync: Sess
   if (!replay || replay.id === id) return carriedStart(args);
   const killsBefore = accountStartKills(conversationId);
   const ended = await stopReplay(conversationId);
-  if (replay.deleted) throw new Error(STOPPED);
+  if (replay.deleted) throw new Error(START_STOPPED);
   const next = carriedStart(args);
   const killed = accountStartKills(conversationId) !== killsBefore;
   if (ended && !killed) return next;
   recordAccountStart(conversationId, { id, args: JSON.stringify(next) });
-  const why = killed ? STOPPED : STILL_ENDING;
+  const why = killed ? START_STOPPED : START_STILL_ENDING;
   sync?.setSessionError(conversationId, `Not started: ${why}`).catch(() => {});
   throw new Error(why);
 }
@@ -155,7 +145,14 @@ export async function killAccountStart(conversationId: string, cause: unknown): 
     if (cause === "delete") save(conversationId, null);
   }
   if (replay && cause === "delete") replay.deleted = true;
-  return (await stopReplay(conversationId)) || replay?.opening ? undefined : STILL_ENDING;
+  return (await stopReplay(conversationId)) || replay?.opening ? undefined : START_STILL_ENDING;
+}
+
+/** The session is up elsewhere: forget the saved start if it is one of `ids`, and open nothing from it. A newer one stays. */
+export function dropAccountStart(conversationId: string, ids: string[]): void {
+  const replay = replaying.get(conversationId);
+  if (replay && ids.includes(replay.id)) replay.stopped = true;
+  if (ids.includes(refusedStart(conversationId)?.id as string)) save(conversationId, null);
 }
 
 /** Read as a delivery begins, for releaseAccountStart to see a kill that came since. */
@@ -180,7 +177,7 @@ export function refuseAccountStart(id: string, args: Record<string, unknown>, co
  */
 export async function releaseAccountStart(conversationId: string, sync: SessionErrors, daemon: StartRunner, killsBefore = accountStartKills(conversationId)): Promise<boolean> {
   if (replaying.has(conversationId)) throw new StartUnderWayHoldError();
-  if (accountStartKills(conversationId) !== killsBefore) throw new BlankStartHoldError("claude", STOPPED, "it is tried again within 5 minutes");
+  if (accountStartKills(conversationId) !== killsBefore) throw new BlankStartHoldError("claude", START_STOPPED, "it is tried again within 5 minutes");
   const start = refusedStart(conversationId);
   if (!start) return false;
   const problem = startAccountProblem(JSON.parse(start.args));
@@ -196,7 +193,7 @@ export async function releaseAccountStart(conversationId: string, sync: SessionE
     // result replaces the refusal, and stamps the worktree on the conversation.
     daemon.forgetProcessedCommand(start.id);
     daemon.primedClaims.set(start.id, Promise.resolve(null));
-    if (config) await daemon.executeCommandBatch([{ id: start.id, command: "start_session", args: start.args }], config, "REFUSED START");
+    if (config) await daemon.executeCommandBatch([{ id: start.id, command: "start_session", args: JSON.stringify({ ...JSON.parse(start.args), owner_only: true }) }], config, "REFUSED START");
   } finally {
     daemon.primedClaims.delete(start.id);
     replaying.delete(conversationId);
