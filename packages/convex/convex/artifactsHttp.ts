@@ -350,6 +350,11 @@ export function injectData(html: string, dataUrl: string, apiBase: string, slug?
   return html.slice(0, at) + tag + html.slice(at);
 }
 
+/** The hash of a single page: its text and the pictures it carries, so one that gains a missing picture is a new version. */
+async function pageHash(text: string, files: Array<{ path: string }>): Promise<string> {
+  return await sha256Hex([text, ...files.map((f) => f.path).sort()].join("\n"));
+}
+
 /** A page's content hash with its live query set folded in: publish and rollback agree on it. */
 async function withDataHash(contentHash: string, setJson: string): Promise<string> {
   return setJson ? await sha256Hex(`${contentHash}\ndata:${setJson}`) : contentHash;
@@ -519,7 +524,7 @@ export const publish = httpAction(async (ctx, request) => {
 
     if (kind === "markdown") {
       sourceText = movePagePictures(content, read.moved);
-      contentHash = await sha256Hex(sourceText);
+      contentHash = await pageHash(sourceText, assetInputs);
       docHtml = await renderMarkdownDocument(sourceText, title);
     } else if (kind === "bundle") {
       const htmlCandidates = assetInputs.map((a) => a.path).filter((p) => /\.html?$/i.test(p));
@@ -548,7 +553,7 @@ export const publish = httpAction(async (ctx, request) => {
       docHtml = entryHtml;
     } else {
       docHtml = movePagePictures(content, read.moved);
-      contentHash = await sha256Hex(docHtml);
+      contentHash = await pageHash(docHtml, assetInputs);
     }
 
     const size = new TextEncoder().encode(docHtml).byteLength;
@@ -855,12 +860,12 @@ async function performRollback(ctx: ActionCtx, slug: string, targetVersion: numb
   let contentHash: string;
   const kind = past.kind ?? "html";
   if (kind === "markdown" && sourceText !== undefined) {
-    contentHash = await sha256Hex(sourceText);
+    contentHash = await pageHash(sourceText, assets);
   } else if (kind === "bundle") {
     const parts = [`index.html:${await sha256Hex(mainText)}`, ...assetHashes.sort()];
     contentHash = await sha256Hex(parts.join("\n"));
   } else {
-    contentHash = await sha256Hex(mainText);
+    contentHash = await pageHash(mainText, assets);
   }
   // The restored version's app manifest and live queries come back with it.
   contentHash = await withAppHash(contentHash, past.app);
@@ -918,17 +923,18 @@ export async function applyEditVersion(
   editedBy: string | undefined,
 ): Promise<{ version: number; unchanged?: boolean } | { error: string }> {
   const kind = artifact.kind ?? "html";
+  const current = await ctx.runQuery(internal.artifacts.assetsForVersion, { artifact_id: artifact._id, version: artifact.version });
 
   let docHtml: string;
   let contentHash: string;
   let sourceStorageId;
   if (kind === "markdown") {
-    contentHash = await sha256Hex(content);
+    contentHash = await pageHash(content, current);
     docHtml = await renderMarkdownDocument(content, artifact.title);
     sourceStorageId = await ctx.storage.store(new Blob([content], { type: "text/markdown; charset=utf-8" }));
   } else {
     docHtml = content;
-    contentHash = await sha256Hex(docHtml);
+    contentHash = await pageHash(docHtml, current);
   }
   const size = new TextEncoder().encode(docHtml).byteLength;
   if (size > MAX_DOCUMENT_BYTES) return { error: `Content exceeds the ${MAX_DOCUMENT_MB}MB limit` };
@@ -942,10 +948,6 @@ export async function applyEditVersion(
   // The editor edits the page's text; its files (a bundle's assets, a single
   // page's pictures) carry forward as blob copies (ownership invariant).
   const assets = [];
-  const current = await ctx.runQuery(internal.artifacts.assetsForVersion, {
-    artifact_id: artifact._id,
-    version: artifact.version,
-  });
   for (const a of current) {
     const blob = await ctx.storage.get(a.storage_id);
     if (!blob) continue;

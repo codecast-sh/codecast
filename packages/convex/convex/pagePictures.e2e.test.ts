@@ -380,10 +380,52 @@ test("a folder past the inline budget still sends the files that name a picture 
   expect(JSON.parse(await read(slug, "/huge.json")).cover).toBe(url);
 });
 
-test("a page saved from its published source is told which picture it does not carry", async () => {
-  const slug = await onePicture("saved.html", png("s"));
-  const { err } = await publish(write("resaved.html", await read(slug, "?src=raw")));
-  expect(err).toMatch(/the page names _pic\/[0-9a-f]{32}\.png, a picture of an already published page that is not here/);
+for (const [name, show] of [
+  ["saved.html", (at: string) => `<title>Saved</title><img src="${at}">`],
+  ["saved.md", (at: string) => `![swatch](${at})\n`],
+] as const) {
+  test(`${name}: republished from its published source it is told which picture is missing, and the original address brings it back`, async () => {
+    const bytes = png("s");
+    const url = picture(bytes);
+    const { slug } = await publish(write(name, show(url)));
+    const source = await read(slug, "?src=raw");
+    const missing = await publish(write(name, source + "\nmore\n"));
+    expect(missing).toMatchObject({ slug, version: 2 });
+    expect(missing.err).toMatch(/the page names _pic\/[0-9a-f]{32}\.png, a picture of an already published page that is not here/);
+    expect(await shows(own(await read(slug))[0], bytes)).toBe(false);
+
+    const back = write(name, source.replace(/_pic\/[0-9a-f]{32}\.png/, url) + "\nmore\n");
+    const fixed = await publish(back);
+    expect(fixed).toMatchObject({ slug, version: 3 });
+    expect(fixed.err).not.toContain("picture");
+    expect(await shows(own(await read(slug))[0], bytes)).toBe(true);
+    // Nothing changed since, so no new version: from the file, after a rollback to it, or from a save in the editor.
+    expect(await publish(back)).toMatchObject({ version: 3, unchanged: true });
+    const text = fs.readFileSync(back, "utf-8");
+    expect(await publish(write(name, `${text}\nlater\n`))).toMatchObject({ version: 4 });
+    expect((await cast(["publish", "rollback", slug, "3"])).code).toBe(0);
+    const again = await publish(write(name, text));
+    expect(again).toMatchObject({ version: 5, unchanged: true });
+    expect(await post("/cli/artifacts/edit", { slug, key: again.manage_url.split("#o=")[1], content: await read(slug, "?src=raw") })).toMatchObject({ version: 5 });
+  });
+}
+
+test("an address after an escaped newline is copied, and one in a form that is not copied is named", async () => {
+  const bytes = png("n");
+  const [url, slashed, bare, noted] = [picture(bytes), picture(bytes), picture(bytes), picture(bytes)];
+  write("said/index.html", `<title>Said</title><script>var s = ${JSON.stringify(`Look:\n${url}\nthere`)};</script>`);
+  write("said/data.json", `{"a":${JSON.stringify(`Look:\n${url}`)},"b":"${slashed.replaceAll("/", "\\/")}","c":"${bare.replace("http:", "")}"}`);
+  write("said/notes.md", `![x](${noted})`);
+  const { slug, err } = await publish(path.join(home, "said"));
+  for (const file of ["/", "/data.json"]) {
+    const text = await read(slug, file);
+    expect(text).not.toContain(url);
+    expect(await shows(/\\n(https?:[^\s"\\]+)/.exec(text)![1].replace(/^https?:\/\/[^/]+/, ""), bytes)).toBe(true);
+  }
+  expect(err).not.toContain(url);
+  expect(err).toContain(`${slashed.replaceAll("/", "\\/")} (it is not written as a plain https:// address)`);
+  expect(err).toContain(`${bare.replace("http:", "")} (it is not written`);
+  expect(err).toContain(`${noted} (addresses in notes.md are left as written)`);
 });
 
 test("a picture that is gone is named, keeps its address, and the publish succeeds", async () => {
