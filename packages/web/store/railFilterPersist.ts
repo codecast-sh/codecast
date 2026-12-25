@@ -1,9 +1,10 @@
 // The rail's filter terms (both axes, each with its own exclude flag and a
-// folder's path) and the Favorites view, kept per device in localStorage so a
-// reload opens the rail as it was left. Group, Sort and the rest of the
-// rail's settings are synced prefs and need nothing here. Where localStorage
-// does not exist (the phone), nothing is read or written.
+// folder's path) and the Favorites view, kept per device (localStorage on the
+// web, the SQLite cache file on the phone) so a reload or a relaunch opens the
+// rail as it was left. Group, Sort and the rest of the rail's settings are
+// synced prefs and need nothing here.
 // Relative imports only: the phone bundles this file.
+import { deviceStorage } from "./idbCache";
 import { chipBucketFilters, chipProjectFilters, writeBucketTerms, writeProjectTerms, type BucketFilterTerm, type ChipFilterFields, type ProjectFilterTerm } from "./filterTerms";
 
 export const RAIL_FILTER_KEY = "codecast-rail-filter";
@@ -11,7 +12,6 @@ export const RAIL_FILTER_KEY = "codecast-rail-filter";
 export type SavedRailFilter = { labels: BucketFilterTerm[]; projects: ProjectFilterTerm[]; favorites: boolean };
 
 type Storage = Pick<globalThis.Storage, "getItem" | "setItem" | "removeItem">;
-const deviceStorage = (): Storage | null => (typeof localStorage === "undefined" ? null : localStorage);
 
 /** The store fields this module reads and writes. */
 export type RailFilterState = ChipFilterFields & { showFavorites?: boolean };

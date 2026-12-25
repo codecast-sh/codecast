@@ -813,6 +813,11 @@ export function salvageLocalFirstV2Data(): Promise<number> {
  *  back. The native engine schedules whole-blob writes and drains them here. */
 export async function flushPersistence(): Promise<void> {}
 
+/** Small settings kept on this device alone, read synchronously at boot. */
+export function deviceStorage(): Pick<Storage, "getItem" | "setItem" | "removeItem"> | null {
+  return typeof localStorage === "undefined" ? null : localStorage;
+}
+
 // Every window purges at an account boundary, and the signing-out window
 // purges once more, awaited; concurrent callers share one delete.
 let purging: Promise<void> | null = null;

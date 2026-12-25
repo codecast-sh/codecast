@@ -371,6 +371,30 @@ test("the conversation header's chip says what the row says", async () => {
   expect((await chipText(LIVE_AGENT)).kind).toBeNull();
 });
 
+// A plan, question or permission its agent owner answers files under Sleeping,
+// so the row and the header must say it waits, and on whom.
+test("an open prompt an agent answers reads as waiting on that agent, in the row and in the header", async () => {
+  const ASKING = id("askingplan");
+  seed({ rows: [parked(ASKING, "Plan for approval", { owners_model: true, org_role_id: "role_1", role: { handle: "release", name: "Release" }, agent_status: "permission_blocked", agent_status_updated_at: NOW - 60_000 })] });
+  const { host, unmount } = await mountInbox();
+  expect(sectionIds(host, "dormant")).toContain(ASKING);
+  const line = lineOf(host, ASKING)!;
+  expect(line.getAttribute("data-activity-line")).toBe("asking");
+  expect(line.textContent).toContain("waiting on @release to answer");
+  await unmount();
+
+  const { DormantWakeChip } = await import("../conversation/DormantWakeChip");
+  const header = document.createElement("div");
+  document.body.appendChild(header);
+  const root = createRoot(header);
+  await act(async () => root.render(<MemoryRouter><DormantWakeChip conversationId={ASKING} /></MemoryRouter>));
+  // The word alone survives a narrow header, so it carries the state itself.
+  expect(header.querySelector("[data-status-word]")!.textContent).toBe("Waiting");
+  expect(header.textContent).toBe("Waiting·on @release to answer");
+  await act(async () => root.unmount());
+  header.remove();
+});
+
 test("the header says a row's state once: the chip, not the agent's raw status beside it", async () => {
   const { DormantWakeChip } = await import("../conversation/DormantWakeChip");
   const { SessionStatusSlot } = await import("../conversation/SessionStatusSlot");

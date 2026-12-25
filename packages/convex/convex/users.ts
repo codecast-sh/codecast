@@ -22,7 +22,8 @@ import { enqueueStartSession, ownDevice } from "./lib/startQueue";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { reissueStrandedCloudSpawns } from "./cloudPlacement";
 import { reissueWaitingMigrations, settleLateResume } from "./lib/migrationReissue";
-import { fromConvexAgentType, LOCAL_AGENT_CLIENTS, isPinnableAgentId, pinnableAgentIds, findModelOption, CLOUD_SESSION_SOURCES, cloudSessionSyncSettings } from "@codecast/shared/contracts";
+import { AGENT_MODEL_CONFIG, fromConvexAgentType, LOCAL_AGENT_CLIENTS, isPinnableAgentId, pinnableAgentIds, findModelOption, CLOUD_SESSION_SOURCES, cloudSessionSyncSettings } from "@codecast/shared/contracts";
+import { applyModelPreferenceOp, validateClientModelPreference, validateModelPreferenceOp } from "@codecast/shared/contracts/modelPreferences";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { githubGrantedScopes, githubTokenFor } from "@codecast/shared/contracts/githubScopes";
 import { adminChangesZones, recutChangesDays } from "./lib/changesDirty";
@@ -32,7 +33,7 @@ import { isStaff } from "./lib/staff";
 import { recordAuthorityEvent } from "./lib/authorityEvents";
 import { verifyApiToken } from "./apiTokens";
 import { shareImpactKey } from "@codecast/shared/team";
-import { findSessionCommandByRequest, reissueMissedKills, resumeConversationSession } from "./daemonCommandUtils";
+import { commandAnswer, commandMasksFor, findSessionCommandByRequest, reissueMissedKills, resumeConversationSession } from "./daemonCommandUtils";
 import { repositoryOfCheckout } from "./lib/checkoutRepository";
 export { repositoryOfCheckout };
 import { PRIVATE_LOCK, resolveTeamForPath, resolveCreationPrivacy, getProfileVisibilityPredicate, isTeamMember, profilePublicSessionVisible, conversationRepository, matchDirectoryMapping, type DirectoryMapping } from "./privacy";
@@ -65,10 +66,12 @@ import { linkTeamHostBeat } from "./lib/teamHostBeat";
 import { dropLateExportAnswer } from "./lib/folderExportLate";
 import { scheduleRecoveryOnNewAccount, scheduleSwitchAhead } from "./lib/hostRecovery";
 import { ensurePersonalShares } from "./lib/personalShares";
+import { beatDeviceAccountNames } from "./lib/deviceAccountNames";
 import { releaseDeadParentChildrenLater } from "./lib/deadParentRelease";
 import { provisionalTitle } from "./lib/provisionalTitle";
 import { daemonHeartbeatArgs, deviceBeatChanged } from "./lib/deviceBeat";
 import { normalizeUsername } from "./lib/username";
+import { publicPersonLabel, refusesName, settleName } from "./lib/personNaming";
 import { rowOptedOut, schedulePurgePage } from "./lib/telemetryOptOut";
 import {
   CURRENT_USER_GRANT_KEY,
@@ -114,6 +117,7 @@ async function getCurrentUserRow(ctx: QueryCtx, userId: Id<"users">) {
     push_token: _pushToken,
     voip_push_token: _voipPushToken,
     email_unsub_token: _unsubToken,
+    hidden_name: _hiddenName,
     ...rest
   } = user;
   // What the token may do, so a screen can offer the connect step without
@@ -234,7 +238,16 @@ export const updateProfile = mutation({
       throw new Error("Not authenticated");
     }
     const updateData: any = {};
-    if (args.name !== undefined) updateData.name = args.name;
+    // While a person hides their address their name never spells one of theirs (lib/personNaming.settleName).
+    if (args.name !== undefined && refusesName((await ctx.db.get(userId)) as any, args.name)) {
+      throw new Error("While your email is hidden, your name cannot be your address or the part before its @");
+    }
+    // A name they choose while hidden is theirs to keep: nothing is put back over it when hiding goes off. The profile form sends
+    // the name with every save, so the name already stored is not a choice.
+    if (args.name !== undefined) {
+      updateData.name = args.name;
+      if (args.name !== (await ctx.db.get(userId))?.name) updateData.hidden_name = undefined;
+    }
     if (args.bio !== undefined) updateData.bio = args.bio;
     if (args.title !== undefined) updateData.title = args.title;
     if (args.status !== undefined) updateData.status = args.status;
@@ -310,6 +323,7 @@ export const addAlternateEmail = mutation({
       throw new Error("Another account already signs in with that address");
     }
     await ctx.db.patch(userId, { alternate_emails: [...mine, email] });
+    await settleName(ctx, userId);
     return { ok: true as const, email, added: true };
   },
 });
@@ -636,6 +650,7 @@ export const daemonHeartbeat = mutation({
       // Only a beat whose meters changed books one, and that beat wrote the row already.
       if (switchAheadAt !== undefined && existingDevice) await ctx.db.patch(existingDevice._id, { switch_ahead_at: switchAheadAt });
       await scheduleRecoveryOnNewAccount(ctx, auth.userId, { ccAccounts: args.cc_accounts, previous: existingDevice?.cc_accounts });
+      await beatDeviceAccountNames(ctx, auth.userId, args.device_id, { cc_accounts: args.cc_accounts ?? existingDevice?.cc_accounts, codex_accounts: args.codex_accounts ?? existingDevice?.codex_accounts }, existingDevice, now);
       await ensurePersonalShares(ctx, auth.userId, args.device_id, args.cc_accounts ?? existingDevice?.cc_accounts, existingDevice?.cc_accounts, existingDevice?.last_seen, now);
       if (cameOnline && localDevice) {
         await ctx.scheduler.runAfter(0, internal.users.catchUpCameOnline, { user_id: auth.userId, device_id: args.device_id });
@@ -1295,6 +1310,29 @@ export const updateDefaultModel = mutation({
   },
 });
 
+// Apply one operation (star, unstar, hide, show, move) to one agent client's
+// stored preference. The client sends what the person did, never the list it
+// holds, so a device that was offline or stale cannot erase an arrangement made
+// elsewhere: the operation lands on the row as it is now. Each operation is
+// idempotent, and the result is checked by the same bounds as any preference
+// (validateClientModelPreference). A refusal, a full list included, throws and
+// the client's optimistic write rolls back.
+export const updateModelPreference = mutation({
+  args: { agent: v.string(), op: v.any() },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Not authenticated");
+    if (!Object.prototype.hasOwnProperty.call(AGENT_MODEL_CONFIG, args.agent)) throw new Error(`Unknown agent client: ${args.agent}`);
+    const op = validateModelPreferenceOp(args.op);
+    const stored = (await ctx.db.get(userId))?.model_preferences ?? {};
+    const next = validateClientModelPreference(applyModelPreferenceOp(stored[args.agent], op));
+    const merged = { ...stored };
+    if (next) merged[args.agent] = next;
+    else delete merged[args.agent];
+    await ctx.db.patch(userId, { model_preferences: merged });
+  },
+});
+
 export const updatePrivacySettings = mutation({
   args: {
     hide_activity: v.optional(v.boolean()),
@@ -1334,7 +1372,12 @@ export const updatePrivacySettings = mutation({
     if (args.encryption_master_key !== undefined) {
       updateData.encryption_master_key = args.encryption_master_key;
     }
+    const before = (await ctx.db.get(userId))?.name ?? null;
     await ctx.db.patch(userId, updateData);
+    // Turning hiding on replaces a name that spells an address, and turning it off puts the kept name back: the answer carries
+    // the name now stored, and whether the setting changed it.
+    const name = await settleName(ctx, userId);
+    return { name, name_changed: name !== before };
   },
 });
 
@@ -1459,7 +1502,7 @@ function publicUserCard(user: any) {
   return {
     _id: user._id,
     username: user.username,
-    name: user.name,
+    name: publicPersonLabel(user), // never an address, and no name at all reads as the neutral word: the card is public
     avatar_url: user.github_avatar_url ?? user.image ?? null,
     github_username: user.github_username ?? null,
     bio: user.bio ?? null,
@@ -1501,7 +1544,9 @@ export const claimUsername = mutation({
     if (existing && existing._id.toString() !== me.toString()) {
       throw new Error("That username is taken");
     }
+    if (refusesName((await ctx.db.get(me)) as any, username)) throw new Error("While your email is hidden, your handle cannot be your address or the part before its @");
     await ctx.db.patch(me, { username });
+    await settleName(ctx, me);
     return { username };
   },
 });
@@ -4014,12 +4059,12 @@ export const getCommandResult = query({
     if (!userId) return null;
     const cmd = await ctx.db.get(args.command_id);
     if (!cmd || cmd.user_id !== userId) return null;
+    const masks = await commandMasksFor(ctx, userId)([cmd]);
     return {
       executed_at: cmd.executed_at,
       // null while no daemon has picked it up, so a caller can tell waiting from working.
       claimed_at: cmd.claimed_at ?? null,
-      result: cmd.result,
-      error: cmd.error,
+      ...commandAnswer(cmd, masks, "absent"),
     };
   },
 });

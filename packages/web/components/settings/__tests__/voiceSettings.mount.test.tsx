@@ -123,7 +123,9 @@ test("Dictation is a plain switch above recognition: one press turns it on, one 
     const sw = () => m.q('button[aria-label="Dictation"]')!;
     assert.ok(sw(), "the row is there");
     const order = [...m.w.document.querySelectorAll('button[role="switch"]')].map((b: any) => b.getAttribute("aria-label"));
-    assert.deepEqual(order.slice(0, 2), ["Dictation", "Recognize my voice in recordings"]);
+    assert.deepEqual(order.slice(0, 3), ["Dictation", "Read aloud", "Recognize my voice in recordings"]);
+    // The Read aloud row says where the action is.
+    assert.match(m.w.document.body.textContent ?? "", /Press the speaker at the top right of a reply to hear it\./);
     assert.equal(sw().getAttribute("aria-checked"), "false");
     await m.press(sw());
     assert.deepEqual(writes, [true]);
@@ -160,5 +162,29 @@ test("a team without an OpenAI BAA is named on the Dictation row, the mic's line
   } finally {
     await m.done();
     useInboxStore.setState({ teams } as any);
+  }
+});
+
+test("Read aloud is a switch: off until the person turns it on, one write each way", async () => {
+  const m = await mount(false, 0);
+  try {
+    const { useInboxStore } = await import("../../../store/inboxStore");
+    const writes: boolean[] = [];
+    useInboxStore.setState({
+      setReadAloud: (enabled: boolean) => {
+        writes.push(enabled);
+        useInboxStore.setState({ currentUser: { ...useInboxStore.getState().currentUser, read_aloud: enabled ? "on" : undefined } } as any);
+        return Promise.resolve();
+      },
+    } as any);
+    const action = () => m.q('button[aria-label="Read aloud"]')!;
+    assert.equal(action().getAttribute("aria-checked"), "false", "off until the person turns it on");
+    await m.press(action());
+    assert.equal(action().getAttribute("aria-checked"), "true");
+    await m.press(action());
+    assert.deepEqual(writes, [true, false]);
+    assert.equal(action().getAttribute("aria-checked"), "false");
+  } finally {
+    await m.done();
   }
 });
