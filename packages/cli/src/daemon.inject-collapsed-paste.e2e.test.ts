@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { injectViaTmux } from "./daemon.js";
-import { TmuxDeliveryJournal } from "./tmuxDeliveryJournal.js";
+import { TmuxDeliveryJournal, TmuxDeliveryUncertainError } from "./tmuxDeliveryJournal.js";
 import { shellQuote, spawnHarness, waitFor } from "./test-helpers/messagingHarness.js";
 import { isolateCodecastDir } from "./test-helpers/codecastDir.js";
 import { loadScaledMs } from "./test-helpers/machineLoad.js";
@@ -30,6 +30,18 @@ test.skipIf(!Bun.which("tmux")).each([
   const delivery = { messageId: "collapsed-report", conversationId: "fixture-collapsed-report" };
   const payload = `<session-message from="worker">${"Verified the release and its regression tests. ".repeat(25)}</session-message>`;
   const state = () => JSON.parse(readFileSync(statePath, "utf8"));
+  // A loaded machine can draw a paste later than one look at the prompt waits for. The message is then held and looked at
+  // again, never pasted a second time, as the daemon does with it.
+  const deliver = async (...args: Parameters<typeof injectViaTmux>) => {
+    for (let looks = 1; ; looks++) {
+      try {
+        return await injectViaTmux(...args);
+      } catch (error) {
+        if (!(error instanceof TmuxDeliveryUncertainError) || looks === 20) throw error;
+        await Bun.sleep(250);
+      }
+    }
+  };
   try {
     await waitFor(() => pane.capturePane().includes(agent === "claude" ? "shift+tab" : "Ask Codex"));
     if (mode === "retry") {
@@ -42,11 +54,11 @@ test.skipIf(!Bun.which("tmux")).each([
       await waitFor(() => pane.capturePane().includes(agent === "claude" ? "[Pasted text #98]" : "[Pasted Content"));
       expect(journal.get(delivery.messageId)?.phase).toBe("paste");
     }
-    await injectViaTmux(target, payload, agent, { delivery, journal, gateBudgetMs: loadScaledMs(1_500) });
+    await deliver(target, payload, agent, { delivery, journal, gateBudgetMs: loadScaledMs(1_500) });
     expect(state().queued).toEqual(["Existing worker report.", payload]);
     expect(journal.get(delivery.messageId)?.phase).toBe("verified");
-    await injectViaTmux(target, payload, agent, { delivery, journal });
-    await injectViaTmux(target, "Next message", agent, { delivery: { ...delivery, messageId: "next" }, journal });
+    await deliver(target, payload, agent, { delivery, journal });
+    await deliver(target, "Next message", agent, { delivery: { ...delivery, messageId: "next" }, journal });
     expect(state().queued).toEqual(["Existing worker report.", payload, "Next message"]);
     expect(state().interrupts).toBe(0);
   } finally {
