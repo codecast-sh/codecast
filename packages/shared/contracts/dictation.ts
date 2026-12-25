@@ -258,6 +258,17 @@ export function dictationRunning(): boolean {
   return live.size > 0;
 }
 
+const runningListeners = new Set<() => void>();
+const runningChanged = () => {
+  for (const fn of [...runningListeners]) fn();
+};
+
+/** `fn` runs when a recording starts or ends anywhere in this app, so whatever asks `dictationRunning` can ask again. */
+export function subscribeDictationRunning(fn: () => void): () => void {
+  runningListeners.add(fn);
+  return () => runningListeners.delete(fn);
+}
+
 /** Keep the words of the recording running anywhere in this app and stop it.
  *  Whatever else takes the microphone (a huddle, a room recording, the app
  *  going to the background, the screen going away) calls this first, so its
@@ -270,6 +281,7 @@ export function finishRunningDictation(): Promise<void> {
 export function _resetDictationForTests() {
   running = null;
   live.clear();
+  runningChanged();
 }
 
 export function createDictation(
@@ -344,7 +356,7 @@ export function createDictation(
     partial = "";
     finishing = null;
     if (running === self) running = null;
-    live.delete(self);
+    if (live.delete(self)) runningChanged();
     run++;
     // A send waiting on this recording runs now, with the text as it stands,
     // however the recording ended (Cancel and unmount empty the slot first).
@@ -435,6 +447,7 @@ export function createDictation(
       const prior = others.length ? Promise.all(others.map((d) => d.finish())) : null;
       running = self;
       live.add(self);
+      runningChanged();
       const id = ++run;
       anchor = dictationAnchor(field.getValue(), field.getSelection());
       committed = [];
