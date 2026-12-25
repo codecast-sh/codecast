@@ -90,7 +90,7 @@ import { cancelTasksBoundToConversation, reactivateTasksCanceledOnKill, stampRun
 import { advanceForkCopy, type ForkCopyCtx } from "./forkCopy";
 import { hasRecentPendingDaemonCommand, extractDaemonCommandConversationId, enqueueResumeSession, enqueueHibernateSession, requireSessionCommandTarget, findSessionCommandByRequest, recentConversationCommands, validateSessionCommandRequestId, stopAndSendForUser, insertEscapeCommand } from "./daemonCommandUtils";
 import { normalizePaneUrl } from "@codecast/shared/contracts/browserPaneOffer";
-import { AGENT_MODEL_CONFIG, AGENT_CLIENTS, modelAgentKey, fromConvexAgentType, localAgentTypeOf, toConvexAgentType, normalizeThreadState, parseThreadStateStatus, clearedThreadStateFields, THREAD_STATE_RESULT_MAX_CHARS, formatAgentSwitchNotice, findModelOption, splitJoinedModelEffort, canSessionBecomeAgent, agentForksFromAnyMessage, agentForksNatively, isHostedAgentType, computeConversationTaskStats, isTodoStatTool } from "@codecast/shared/contracts";
+import { AGENT_MODEL_CONFIG, AGENT_CLIENTS, modelAgentKey, fromConvexAgentType, localAgentTypeOf, toConvexAgentType, normalizeThreadState, threadStateWithReport, parseThreadStateStatus, clearedThreadStateFields, THREAD_STATE_RESULT_MAX_CHARS, formatAgentSwitchNotice, findModelOption, splitJoinedModelEffort, canSessionBecomeAgent, agentForksFromAnyMessage, agentForksNatively, isHostedAgentType, computeConversationTaskStats, isTodoStatTool } from "@codecast/shared/contracts";
 import { shouldShowInInbox, isNoiseTitle, isOrphanOrSubagent, isAdoptedChild, isRunLog, isSessionIdle, deriveSessionActivity, lastRoleIsUserOf, classifyWorkState, normalizeWorkStateFilter, trustedAgentStatus, subagentIsProducing, openToolCallAt, userRestOf, userRestStampOf, isSettleVerdictCurrent, ACTIVE_AGENT_STATUSES, SUBAGENT_PRODUCING_GRACE_MS, SUBAGENT_TOOL_CALL_CAP_MS, HEARTBEAT_ALIVE_MS, STATUS_TRUST_TTL_MS, AGENT_IDLE_GRACE_MS, type WorkState } from "./inboxFilters";
 import { scheduleLiveActivityRefresh } from "./lib/liveActivityRefresh";
 import { nestParentIdOf, subagentLinkFields } from "./ccAccountsShared";
@@ -11422,14 +11422,15 @@ export const inboxForCLI = query({
       // Only a view that lists dormant rows reads their wakes.
       railActivity: !stateFilter || stateFilter === "dormant" ? await dormantRailActivities(ctx, sessions, now, String(userId)) : undefined,
     });
-    // On rows named by id only, kept off the inbox row every window syncs (INBOX_ROW_FIELDS): a person's newest turn (a Ship
-    // run sees a person take its subject over, cli workflow/subjectPark.ts) and a move its machine has not run (lib/queuedResume.ts).
+    // On rows named by id only, kept off the inbox row every window syncs (INBOX_ROW_FIELDS): a person's newest turn (cli
+    // workflow/subjectPark.ts), a move its machine has not run (lib/queuedResume.ts), and a pinned json report whole, for scripts.
     for (const r of rows) {
       if (!requestedIds.has(String(r.id))) continue;
       const conv = await ctx.db.get(r.id as Id<"conversations">);
       r.last_person_turn_at = conv?.last_person_turn_at ?? null;
       if (conv) r.resume_queued = await queuedResumeFor(ctx, conv, now);
       r.stopped = conv ? await stopView(ctx, conv, now) : null;
+      if (r.thread_state) r.thread_state = threadStateWithReport(r.thread_state, conv?.thread_state_result);
     }
     // Rows under the cluster cut: listed (and tallied above) under -a, omitted
     // otherwise — either way the figure is the same fold count.

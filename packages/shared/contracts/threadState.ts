@@ -246,6 +246,19 @@ export function threadStateResult(text: string): string | null {
 }
 
 /**
+ * A stored state with its report whole again, for a script that reads the json
+ * out of the text: where the display cap cut the block, the report kept beside
+ * it stands in its place.
+ */
+export function threadStateWithReport(text: string, report: string | null | undefined): string {
+  const blocks = jsonBlocks(text);
+  if (!report || !text.endsWith("…") || blocks.some((b) => b.body === report)) return text;
+  const whole = blocks[blocks.length - 1]?.to ?? 0;
+  const rest = text.slice(whole).replace(/(^|\n)(?:```json[ \t]*(?:\n[\s\S]*)?|`{1,3}(?:j|js|jso)?)…$/, "");
+  return `${(text.slice(0, whole) + rest).trimEnd()}\n\`\`\`json\n${report}\n\`\`\``.trimStart();
+}
+
+/**
  * The body of the last fenced json block in `text` that parses, or null.
  */
 export function lastJsonBlock(text: string): string | null {

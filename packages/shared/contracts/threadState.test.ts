@@ -1,6 +1,7 @@
 import { describe, test, expect } from "bun:test";
 import {
   threadStateResult,
+  threadStateWithReport,
   normalizeThreadState,
   threadStateProseCut,
   threadStateHeadline,
@@ -316,5 +317,36 @@ describe("threadStateResult", () => {
   test("a block whose strings hold fences, closed on the json's last line, is read whole (ct-59945)", () => {
     const report = JSON.stringify({ outcome: "proposed", proposal_md: "## Fix\n\n```ts\nconst a = 1;\n```\n" }, null, 1);
     expect(JSON.parse(threadStateResult(`Proposed.\n\n\`\`\`json\n${report}\`\`\``)!)).toMatchObject({ outcome: "proposed" });
+  });
+});
+
+describe("threadStateWithReport", () => {
+  const fenced = (body: string) => `\`\`\`json\n${body}\n\`\`\``;
+  const report = JSON.stringify({ verdict: "changes", findings: ["x".repeat(900), "y".repeat(900)] });
+  const read = (text: string) => threadStateWithReport(normalizeThreadState(text), threadStateResult(text));
+
+  test("wherever the cap cut the block, the text reads whole and the words before it stay", () => {
+    // From a cut inside the json back to one in the words before it, the fence itself included.
+    for (let words = THREAD_STATE_MAX_CHARS - 40; words <= THREAD_STATE_MAX_CHARS + 5; words++) {
+      const prose = "w".repeat(words);
+      const got = read(`${prose}\n${fenced(report)}`);
+      expect(got.match(/```json/g)).toHaveLength(1);
+      expect(got.endsWith(`\n${fenced(report)}`)).toBe(true);
+      expect(got.startsWith("w".repeat(Math.min(words, THREAD_STATE_MAX_CHARS - 1)))).toBe(true);
+    }
+    expect(read(fenced(report))).toBe(fenced(report));
+  });
+
+  test("an earlier whole block stays, and the cut one after it is replaced", () => {
+    const text = `${fenced('{"a":1}')}\nthen\n${fenced(report)}`;
+    expect(read(text)).toBe(text);
+  });
+
+  test("a state that lost no report is left as stored", () => {
+    const short = `Done.\n${fenced('{"a":1}')}`;
+    expect(read(short)).toBe(short);
+    const longWords = `${fenced('{"a":1}')}\n${"w".repeat(THREAD_STATE_MAX_CHARS)}`;
+    expect(read(longWords)).toBe(normalizeThreadState(longWords));
+    expect(threadStateWithReport("Waiting on CI…", null)).toBe("Waiting on CI…");
   });
 });
