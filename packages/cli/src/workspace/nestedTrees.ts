@@ -17,14 +17,28 @@ const real = (p: string) => { try { return fs.realpathSync(p); } catch { return 
 const firstLine = (err: unknown) => (err instanceof Error ? err.message : String(err)).split("\n")[0].slice(0, 160);
 
 /**
+ * `git worktree list` of the repository. Git fails the whole listing when another release takes a tree off its list while
+ * it reads ("Invalid path"), so a failure is asked again before it counts as no answer.
+ */
+async function listWorktrees(repoRoot: string): Promise<string> {
+  for (let tries = 1; ; tries++) {
+    try {
+      return String((await execFileAsync("git", ["-C", repoRoot, "worktree", "list", "--porcelain"], { encoding: "utf-8", maxBuffer: 16 * 1024 * 1024 })).stdout);
+    } catch (err) {
+      if (tries === 3) throw err;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  }
+}
+
+/**
  * Every checkout inside `tree`, at any depth: what git lists, and each folder in a place trees are kept. Its trash is
  * not one. Git is asked from `repoRoot`, which answers for a `tree` whose own .git is broken: such a tree is released
  * so it can be made again.
  */
 async function nestedTrees(tree: string, repoRoot: string): Promise<string[]> {
   const root = real(tree);
-  const { stdout } = await execFileAsync("git", ["-C", repoRoot, "worktree", "list", "--porcelain"], { encoding: "utf-8", maxBuffer: 16 * 1024 * 1024 });
-  const found = new Set(String(stdout).split("\n").filter((l) => l.startsWith("worktree ")).map((l) => l.slice("worktree ".length))
+  const found = new Set((await listWorktrees(repoRoot)).split("\n").filter((l) => l.startsWith("worktree ")).map((l) => l.slice("worktree ".length))
     .filter((p) => p.startsWith(`${root}/`) && !p.slice(root.length).includes(`/${TRASH_PREFIX}`) && fs.existsSync(p)));
   const look = (dir: string) => {
     for (const kept of NESTED_TREE_ROOTS) {
