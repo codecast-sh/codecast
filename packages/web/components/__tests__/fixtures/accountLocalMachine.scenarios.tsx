@@ -84,6 +84,8 @@ test("the Codex login switches by itself, on its own row", async () => {
   const codex = { active_email: "local@example.com", can_switch: true, profiles: [{ name: "one", email: "local@example.com" }, { name: "two", email: "codex-two@example.com" }] };
   const withCodex = (patch: object = {}) => [otherDevice, { ...localDevice, profiles: [], codex_accounts: { ...codex, ...patch } }] as any;
   cache(); await mount(); await act(() => seedAccounts(withCodex())); await settle(); await hover();
+  // A running Codex session moves at its next turn, so nothing here says it stays.
+  expect(button("switch →")!.title).toContain("the next one uses the new account");
   await act(() => button("switch →")!.click());
   expect(account.mutations.at(-1)).toEqual({ name: "accountSwitch:requestAccountSwitch", args: { device_id: "local-mac", profile: "two", continue_blocked: false, provider: "codex" } });
   expect(host.textContent).toContain("switching…");
@@ -91,6 +93,8 @@ test("the Codex login switches by itself, on its own row", async () => {
   await act(() => seedAccounts(withCodex({ active_email: "codex-two@example.com" })));
   await settle();
   expect(host.textContent).not.toContain("switching…");
+  expect(host.textContent).toMatch(/Now using two\. A Codex turn already running finishes on the old account; the next one uses the new account\./);
+  expect(host.innerHTML).not.toContain("keep the account they started on");
   // A daemon from before Codex switching gets no control.
   await act(() => seedAccounts(withCodex({ can_switch: undefined })));
   await settle();
