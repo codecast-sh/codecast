@@ -149,27 +149,55 @@ export type HostChromeReady =
  * no-op it should be when already done: a connected extension returns at
  * once. `ok: false` says why the host's Chrome is driven without it.
  */
-export async function readyHostChrome(note: (line: string) => void = () => {}): Promise<HostChromeReady> {
+export interface HostChromeDeps {
+  bridge: ProvenBridge;
+  wait: (timeoutMs: number) => Promise<BridgeHostStatus>;
+  start: () => Promise<{ port: number; hostExtension?: true | string }>;
+  wasPaired: () => boolean;
+  markPaired: () => void;
+  load: (port: number) => Promise<string>;
+  pair: (port: number, bridgePort: number) => Promise<void>;
+}
+
+export async function readyHostChrome(note: (line: string) => void = () => {}, injected?: HostChromeDeps): Promise<HostChromeReady> {
+  if (injected) return readyHostChromeWith(injected, note);
   const { ensureBridgeHost, waitForExtension, readBridgeState, writeBridgeState } = await import("./bridge/host.js");
   const { mintPairingCode } = await import("./bridge/pairing.js");
   const bridge = await ensureBridgeHost(undefined, { note });
-  let status = await waitForExtension(bridge, 1_500);
+  const { startLocalBrowser, DEFAULT_START } = await import("./managedBrowser.js");
+  return readyHostChromeWith({
+    bridge,
+    wait: ms => waitForExtension(bridge, ms),
+    start: () => startLocalBrowser({ ...DEFAULT_START, quiet: true }),
+    wasPaired: () => !!readBridgeState()?.hostChrome,
+    markPaired: () => writeBridgeState({ ...(readBridgeState() ?? bridge), hostChrome: true }),
+    load: loadHostExtension,
+    pair: (port, bridgePort) => pairHostExtension(port, bridgePort, mintPairingCode(null, undefined, { hostChrome: true })),
+  }, note);
+}
+
+async function readyHostChromeWith(deps: HostChromeDeps, note: (line: string) => void): Promise<HostChromeReady> {
+  const { bridge } = deps;
+  let status = await deps.wait(1_500);
   if (status.extensionConnected) return { ok: true, bridge, status, paired: false };
 
-  const { startLocalBrowser, DEFAULT_START } = await import("./managedBrowser.js");
-  const inst = await startLocalBrowser({ ...DEFAULT_START, quiet: true });
+  const inst = await deps.start();
   if (inst.hostExtension !== true) return { ok: false, reason: inst.hostExtension ?? "this Chrome was started before cast carried the extension; it gets it on its next start" };
   // A profile paired before reconnects on its own within seconds of the load.
-  if (readBridgeState()?.hostChrome) {
-    status = await waitForExtension(bridge, 8_000);
+  if (deps.wasPaired()) {
+    status = await deps.wait(8_000);
     if (status.extensionConnected) return { ok: true, bridge, status, paired: false };
   }
+  // A running Chrome can outlive its unpacked extension's worker. The saved
+  // launch flag only records that loading once succeeded, so reload before
+  // pairing when the live connection did not recover.
+  await deps.load(inst.port);
   // Marked before the extension connects, so no process in between reads
   // the pairing as a human's Chrome (real.ts hostHasNoHumanChrome).
-  writeBridgeState({ ...(readBridgeState() ?? bridge), hostChrome: true });
+  deps.markPaired();
   note("pairing the Codecast extension in this host's Chrome…");
-  await pairHostExtension(inst.port, bridge.port, mintPairingCode(null, undefined, { hostChrome: true }));
-  status = await waitForExtension(bridge, 20_000);
+  await deps.pair(inst.port, bridge.port);
+  status = await deps.wait(20_000);
   return status.extensionConnected
     ? { ok: true, bridge, status, paired: true }
     : { ok: false, reason: "the extension took the pairing code but did not connect to this host's bridge" };
