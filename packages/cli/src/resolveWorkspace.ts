@@ -14,6 +14,8 @@
 //     workspace while the pointer is a team.
 //   • READS may resolve and default. WRITES must send an explicit workspace,
 //     so the server never has to guess where a created row belongs.
+//   • Inside an agent session the session's own workspace comes before the
+//     pointer, for reads and writes (writeWorkspace.ts).
 //
 // The pointer is fetched once per process (short TTL, so a long-lived daemon
 // notices a team switch) and shared by every subcommand.
@@ -152,7 +154,9 @@ export function sessionTeamStamp(post: (route: string, body: Record<string, unkn
 export function resolveWorkspaceForWrite(
   roster: WorkspaceRoster,
   explicitTeam: string | undefined,
-  opts: { teamRequired?: boolean } = {},
+  /** `sessionStamp`: the calling session's workspace (`team:<id>`, `personal`), null when an agent runs this and the
+   *  server cannot say, undefined at a person's own shell. */
+  opts: { teamRequired?: boolean; sessionStamp?: string | null } = {},
 ): Workspace {
   if (explicitTeam) {
     const hit = matchTeam(roster, explicitTeam);
@@ -162,6 +166,13 @@ export function resolveWorkspaceForWrite(
       return { kind: "personal" };
     }
     throw new WorkspaceUnresolved(unknownTeamMessage(roster, explicitTeam));
+  }
+  if (opts.sessionStamp !== undefined) {
+    const hit = roster.teams.find((t) => `team:${t._id}` === opts.sessionStamp);
+    if (hit) return { kind: "team", teamId: hit._id, name: hit.name };
+    if (opts.sessionStamp !== "personal") throw new WorkspaceUnresolved(sessionUnreadMessage(roster));
+    if (opts.teamRequired) throw new WorkspaceUnresolved(noTeamMessage(roster));
+    return { kind: "personal" };
   }
   if (roster.activeTeamId) {
     const hit = roster.teams.find((t) => t._id === roster.activeTeamId);
@@ -201,6 +212,10 @@ export function unknownTeamMessage(roster: WorkspaceRoster, wanted: string): str
 
 export function noTeamMessage(roster: WorkspaceRoster): string {
   return `This command writes to a team, and none is named. Pass --team <name|id>:\n${teamList(roster)}`;
+}
+
+export function sessionUnreadMessage(roster: WorkspaceRoster): string {
+  return `Nothing was saved: the workspace this session belongs to could not be read. Pass --team <name|id>:\n${teamList(roster)}\n  personal  your own workspace`;
 }
 
 export function stalePointerMessage(roster: WorkspaceRoster): string {

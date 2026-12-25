@@ -125,7 +125,6 @@ import {
   WorkspaceUnresolved,
   otherWorkspacesWith,
   elsewhereHint,
-  noTeamMessage,
   type Workspace,
 } from "./resolveWorkspace.js";
 import { listProfiles, saveProfile, verifyActiveIdentity, switchFleetTo, launchProfileName, deleteProfile, getAccountsHeartbeatPayload, CcAccountError, accountLaunchInfo, accountTokenInfo, writeAccountToken, removeAccountToken, ensureProfileStore, profileStoreDir, adoptProfileStoreCredential, auditProfileIdentities, repairProfileIdentities, credentialHealth, readActiveCredential, type ProfileAudit } from "./ccAccounts.js";
@@ -2988,7 +2987,7 @@ function groupDeps(): GroupDeps {
   return {
     getCliEndpoint, detectCurrentSessionId, resolveProjectId, readConfig,
     flow: {
-      cliPost, callingSession, subjectSession, realCwd: getRealCwd, pulseSession: detectCurrentSessionId,
+      cliPost, callingSession, unnamedAgent: () => !!findAgentAncestor(), subjectSession, realCwd: getRealCwd, pulseSession: detectCurrentSessionId,
       // Where a flow command reads (the team named, else the one this shell reads) and where a switch writes.
       readWorkspace, writeWorkspace: (team?: string) => writeWorkspace(team, { teamRequired: true }),
       directoryWorkspace: async (subjects) => {
@@ -16999,16 +16998,10 @@ async function requireOrgFeatureHook(_group: Command, actionCommand: Command): P
 
 /** Workspace for an org, role or anchor read: --team, else the calling session's own workspace (its team, or personal), else the pointer (sessionTeamStamp). */
 async function sessionWorkspace(team?: string) { return readWorkspace(team, team ? null : await sessionTeamStamp(tryCliPost, callingSession())); }
-/** The same default for a create or reset. A personal session creates in personal, and a team-only create there names no team. */
+/** Workspace for a create or reset: --team, else the calling session's own (writeWorkspace.ts), else at a person's shell the pointer. */
 async function sessionWriteWorkspace(team?: string, opts: { teamRequired?: boolean } = {}): Promise<Workspace> {
-  if (team) return writeWorkspace(team, opts);
-  const ws = await sessionWorkspace();
-  if (ws.kind === "team") return writeWorkspace(ws.teamId, opts);
-  if (opts.teamRequired) {
-    console.error(noTeamMessage(await workspaceRoster()));
-    process.exit(1);
-  }
-  return ws;
+  const sessionStamp = team ? undefined : await (await import("./writeWorkspace.js")).writerStamp(tryCliPost, callingSession(), () => !!findAgentAncestor());
+  return writeWorkspace(team, { ...opts, sessionStamp });
 }
 /** Workspace for a chat read that names no room (channels, search). A personal session's workspace has no chat, so there it reads the pointer's team. */
 async function chatReadWorkspace(team?: string) {
@@ -17067,7 +17060,7 @@ async function requireWorkspaceFeature(ws: Workspace, key: TeamFeatureKey): Prom
  *  letting the server guess where a created row belongs. */
 async function writeWorkspace(
   explicitTeam?: string,
-  opts: { teamRequired?: boolean } = {},
+  opts: { teamRequired?: boolean; sessionStamp?: string | null } = {},
 ): Promise<Workspace> {
   try {
     return resolveWorkspaceForWrite(await workspaceRoster(), explicitTeam, opts);
@@ -19264,12 +19257,12 @@ initiativeCmd
   .option("--milestone <title[=YYYY-MM-DD]>", "A step on the way, with the day it is due (repeatable): \"Private beta open=2026-11-01\"", collectRepeatable)
   .option("--source <ref>", "Where the goal was stated (repeatable): call:<id>#<line>, chat:<id>, doc:<id>, a session short id with an optional :line, ct-N, pl-N, a link, or the words said", collectRepeatable)
   .option("--labels <labels>", "Comma-separated labels")
-  .option("--team <name|id|personal>", "Workspace to create in (default: the active team)")
+  .option("--team <name|id|personal>", "Workspace to create in (default: this session's own, else the active team)")
   .action(async (title: string, options: any) => {
     // Read every argument before the workspace is resolved, so a mistyped one costs no call.
     const milestones = options.milestone?.map((m: string) => initiativeArg(readMilestoneArg(m)));
     const sources = options.source?.map(initiativeSourceArg);
-    const ws = await writeWorkspace(options.team);
+    const ws = await sessionWriteWorkspace(options.team);
     const body: Record<string, any> = { title, ...workspaceScope(ws) };
     if (options.metric) body.metrics = initiativeMetricsArg(options.metric);
     if (options.why) body.why = options.why;
@@ -23046,7 +23039,7 @@ workflow
 
     const { graph, slug, origin, body } = await (await import("./workflow/filePush.js")).filePushBody(filePath, deviceId());
     // A write names its workspace outright, so the flow never lands in a pool nobody was looking at.
-    const publish = options.publish ? workspaceScope(await writeWorkspace(options.team)) : null;
+    const publish = options.publish ? workspaceScope(await sessionWriteWorkspace(options.team)) : null;
     // A push is a save: a flow whose runs read the library takes it as its next version (ct-70169).
     const response = await cliFetch(`${siteUrl}/cli/workflows/upsert`, {
       method: "POST",

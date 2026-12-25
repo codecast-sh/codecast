@@ -35,6 +35,8 @@ export interface FlowDeps {
   cliPost: (urlPath: string, body: Record<string, any>, opts?: { timeoutMs?: number; throwOnError?: boolean }) => Promise<any>;
   /** The session this `cast` runs inside (its codecast id or agent session id), or undefined at a plain shell. */
   callingSession: () => string | undefined;
+  /** Whether an agent runs this `cast` when callingSession names none: its workspace is then unknown, never the person's. */
+  unnamedAgent?: () => boolean;
   /** The agent session id `cast task start` writes this session's task pulse under, when it differs (index.ts detectCurrentSessionId). */
   pulseSession?: () => string | null | undefined;
   /** The session a run started here is about (flows.md FL4): callingSession when that session's own agent runs this

@@ -6,8 +6,8 @@
 
 import type { Command } from "commander";
 import { apiPost, type PublishDeps } from "../castApi.js";
-import { loadWorkspaceRoster, resolveWorkspaceForWrite, WorkspaceUnresolved } from "../resolveWorkspace.js";
-import { lineDefaults } from "../lineScope.js";
+import { WorkspaceUnresolved } from "../resolveWorkspace.js";
+import { workspaceForWrite } from "../writeWorkspace.js";
 import { deviceId } from "../remote/device.js";
 import type { KitWorkspace } from "./kitPublish.js";
 
@@ -24,12 +24,12 @@ function fail(message: string): never {
   process.exit(1);
 }
 
-/** The kit a write goes to: --team, else the repo's [line] team, else the
- *  active team, else the person's own (resolveWorkspaceForWrite). */
+/** The kit a write goes to: --team, else the session's own workspace; at a
+ *  person's shell the repo's [line] team, else the active team, else their
+ *  own (writeWorkspace.ts). */
 async function kitWorkspace(deps: PublishDeps, team: string | undefined): Promise<{ workspace: KitWorkspace; label: string }> {
-  const roster = await loadWorkspaceRoster(async () => await apiPost(deps, "/cli/teams", {}, { read: true }));
   try {
-    const ws = resolveWorkspaceForWrite(roster, team || lineDefaults().team);
+    const { ws, roster } = await workspaceForWrite(deps, team, { profile: true });
     if (ws.kind === "team") {
       return { workspace: { kind: "team", teamId: ws.teamId }, label: roster.teams.find((t) => t._id === ws.teamId)?.name ?? ws.teamId };
     }
@@ -49,7 +49,7 @@ export function registerCapPublish(cap: Command, deps: PublishDeps): void {
     .option("--kind <kind>", "skill, command or subagent, when the name matches more than one")
     .option("--instructions <file#heading>", "Publish one markdown section, e.g. CLAUDE.md#Release checklist")
     .option("--note <text>", "What changed in this version")
-    .option("--team <name|id>", "The workspace to publish into (\"personal\" for your own kit)")
+    .option("--team <name|id>", "The workspace to publish into, \"personal\" for your own kit (default: this session's own; in your own shell the repo profile's team, else your active team)")
     .option("--json", "Machine-readable output")
     .action(async (name: string | undefined, opts: PublishOpts) => {
       const kit = await import("./kitPublish.js");

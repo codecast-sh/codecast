@@ -15,8 +15,8 @@ import { fmt } from "../colors.js";
 import { commandGroup } from "../commandGroupLookup.js";
 import { JSON_OPTION, ago, collect, emit, fail } from "../externalDataCli.js";
 import { promptHiddenSecret } from "../hiddenSecret.js";
-import { lineDefaults } from "../lineScope.js";
 import { loadWorkspaceRoster, resolveWorkspaceForWrite, workspaceLabel } from "../resolveWorkspace.js";
+import { workspaceForWrite } from "../writeWorkspace.js";
 import { readStdinBody } from "../sendBody.js";
 import { askLine, askYesNo } from "../terminalAsk.js";
 import {
@@ -66,7 +66,7 @@ import { refuseNewSecretFlags, renewRequest } from "./renewRequest.js";
 import { formatSecretLine, formatShow, formatVersions, pickVersion, unmappedLines, type SecretEvent } from "./format.js";
 import { accessJson, formatAccess, onlyFor } from "./access.js";
 
-const WRITE_TEAM_OPTION = ["--team <name|id|personal>", "Where it goes (default: the repo profile's team, else your active team, else personal)"] as const;
+const WRITE_TEAM_OPTION = ["--team <name|id|personal>", "Where it goes (default: this session's own; in your own shell the repo profile's team, else your active team, else personal)"] as const;
 /** --team on a verb over secrets you already hold: one workspace's, for a name two workspaces share. */
 const READ_TEAM_OPTION = ["--team <name|id|personal>", "The secret in that workspace (personal: yours alone), for a name more than one holds"] as const;
 const PERSONAL_OPTION = ["--personal", "The same as --team personal"] as const;
@@ -133,9 +133,8 @@ function conversationOf(deps: PublishDeps): { conversation?: string } {
 
 /** Where a write lands, resolved the way every CLI write resolves, then said out loud. */
 async function writeWhere(deps: PublishDeps, team: string | undefined): Promise<{ body: { team_id: string } | { personal: true }; label: string }> {
-  const roster = await loadWorkspaceRoster(async () => await apiPost(deps, "/cli/teams", {}, { read: true }));
   try {
-    const ws = resolveWorkspaceForWrite(roster, team || lineDefaults().team);
+    const { ws } = await workspaceForWrite(deps, team, { profile: true });
     return { body: ws.kind === "team" ? { team_id: ws.teamId } : { personal: true }, label: workspaceLabel(ws) };
   } catch (err) {
     fail(err instanceof Error ? err.message : String(err));
@@ -681,7 +680,7 @@ function addAction(deps: PublishDeps) {
     const print = payloadFingerprint(kind, payload);
     const vars = envFor({ name: res.name, kind, env: o.env }).map((b) => b.var);
     const restricted = only ? `  ${fmt.accent(`only ${only.names.join(", ")}`)}` : "";
-    emit(o.json, { ...res, fingerprint: print, env_vars: vars }, () => `${fmt.success("stored")} ${fmt.id(res.short_id)} ${res.name} in ${where.label}${restricted}  ${fmt.muted(`run fills ${vars.join(", ")}`)}${print ? `  ${fmt.muted(print)}` : ""}`);
+    emit(o.json, { ...res, saved_in: where.label, fingerprint: print, env_vars: vars }, () => `${fmt.success("stored")} ${fmt.id(res.short_id)} ${res.name} in ${where.label}${restricted}  ${fmt.muted(`run fills ${vars.join(", ")}`)}${print ? `  ${fmt.muted(print)}` : ""}`);
   };
 }
 

@@ -7,6 +7,8 @@ import { apiPost, type PublishDeps } from "./castApi.js";
 import { commandGroup } from "./commandGroupLookup.js";
 import { OBJECT_SHORT_ID_RE, objectStatusIsDone, type ModObjectKind } from "@codecast/shared/contracts/mods";
 import { webBaseUrl } from "./config/readLocalConfig.js";
+import type { Workspace } from "./resolveWorkspace.js";
+import type { WriteDeps } from "./writeWorkspace.js";
 
 function fail(message: string): never {
   console.error(`Error: ${message}`);
@@ -71,19 +73,24 @@ function line(o: any, kind?: ModObjectKind): string {
 
 /**
  * The workspace a verb works in, resolved the way every work command does:
- * `--team` (a name, an id, or "personal"), else the active team, else
- * personal. Writes go exactly there; reads list exactly that workspace, the
- * one the app is showing.
+ * `--team` (a name, an id, or "personal"), else the calling session's own
+ * workspace, else (at a person's shell) the active team, else personal.
+ * Writes go exactly there; reads list exactly that workspace.
  */
-async function scope(deps: PublishDeps, team: string | undefined, write: boolean): Promise<{ team_id?: string; personal?: boolean }> {
-  const { loadWorkspaceRoster, resolveWorkspaceForRead, resolveWorkspaceForWrite } = await import("./resolveWorkspace.js");
-  const roster = await loadWorkspaceRoster(async () => await apiPost(deps, "/cli/teams", {}, { read: true }));
+async function scope(deps: WriteDeps, team: string | undefined, write: boolean): Promise<{ team_id?: string; personal?: boolean }> {
   try {
-    const ws = write ? resolveWorkspaceForWrite(roster, team) : resolveWorkspaceForRead(roster, team);
+    const ws = write ? (await (await import("./writeWorkspace.js")).workspaceForWrite(deps, team)).ws : await readScope(deps, team);
     return ws.kind === "team" ? { team_id: ws.teamId } : { personal: true };
   } catch (err) {
     fail(err instanceof Error ? err.message : String(err));
   }
+}
+
+async function readScope(deps: WriteDeps, team: string | undefined): Promise<Workspace> {
+  const { loadWorkspaceRoster, resolveWorkspaceForRead, sessionTeamStamp } = await import("./resolveWorkspace.js");
+  const roster = await loadWorkspaceRoster(async () => await apiPost(deps, "/cli/teams", {}, { read: true }));
+  const stamp = team ? null : await sessionTeamStamp((route, body) => apiPost(deps, route, body, { read: true, exitOnError: false }), deps.flow?.callingSession());
+  return resolveWorkspaceForRead(roster, team, stamp);
 }
 
 export function registerObjCommand(program: Command, deps: PublishDeps): void {
@@ -110,7 +117,7 @@ export function registerObjCommand(program: Command, deps: PublishDeps): void {
     .option("--status <name>", "Only this status")
     .option("--all", "Include done objects")
     .option("-n, --limit <n>", "How many", "50")
-    .option("--team <name|id|personal>", "Which workspace (default: your active team, as the app shows)")
+    .option("--team <name|id|personal>", "Which workspace (default: this session's own, else your active team)")
     .option("--json", "As JSON")
     .action(async (prefix: string, options: { status?: string; all?: boolean; limit?: string; team?: string; json?: boolean }) => {
       checkStatus(await kindOrFail(deps, prefix), options.status);
@@ -130,7 +137,7 @@ export function registerObjCommand(program: Command, deps: PublishDeps): void {
     .option("--set <name=value...>", "A field value; repeat --set for each field")
     .addOption(fieldOption())
     .option("--body <markdown>", "Notes in markdown; '-' reads stdin")
-    .option("--team <name|id|personal>", "Which workspace it belongs to (default: your active team, as the app shows)")
+    .option("--team <name|id|personal>", "Which workspace it belongs to (default: this session's own, else your active team)")
     .option("--json", "The created object as JSON")
     .addHelpText("after", `\nExample:\n  cast obj create bug "Login button misaligned on Safari" --set severity=p1 --set area=web/auth --body - <<'EOF'\n  Open /login in Safari 18; the button overlaps the footer\n  EOF`)
     .action(async (prefix: string, title: string, options: { status?: string; set?: string[]; field?: string[]; body?: string; team?: string; json?: boolean }) => {
