@@ -25,7 +25,7 @@ const CACHED_ENRICHMENT_QUERIES = [
   "conversations.listInboxSessions",
   "conversations.listFavoriteSessions",
   "conversations.sessionsLiveness",
-  "conversations.sessionLiveness",
+  "sessionLiveness.forOpen",
   "client_state.get",
   "bookmarks.listBookmarks",
   // The roster feeds the teamMembers collection; the shell's avatar bar, the

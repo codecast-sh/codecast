@@ -3062,7 +3062,12 @@ export type SessionsProjectionSlot = {
   set_digest: string | null;
   truncated: InboxTruncation[];
   stamps: Record<string, InboxProjectionStamp>;
+  /** Rows the payload carried facts for without a stamp (a shown lead's live workers). */
+  unstamped?: Record<string, true>;
 };
+
+/** The liveness scope of the open conversation's own read: it speaks for one session, not for its children. */
+export const OPEN_SESSION_SCOPE = "open";
 
 // The overlay-owned FACT fields as the client preserve list: the base list and
 // every other sessions channel carry null for these (the server strips them),
@@ -3088,15 +3093,17 @@ const INBOX_FACT_FIELD_SET: ReadonlySet<string> = new Set(INBOX_FACT_FIELDS);
 // status is undefined once the managed row is gone, the key is absent from
 // the payload, and a stale "stopped" would otherwise outlive it and file a
 // declared-done session under Needs You on this replica alone.
-function mergeOverlayFacts(target: Record<string, unknown>, incoming: Record<string, unknown>, pending: Record<string, PendingEntry>): Record<string, PendingEntry> {
+// The open session's own read (`carriedOnly`) is not that writer: it leaves alone what it does not carry.
+function mergeOverlayFacts(target: Record<string, unknown>, incoming: Record<string, unknown>, pending: Record<string, PendingEntry>, carriedOnly: boolean): Record<string, PendingEntry> {
+  const keys = carriedOnly ? INBOX_FACT_FIELDS.filter((key) => key in incoming) : INBOX_FACT_FIELDS;
   const { fields: facts, pending: nextPending } = applySyncPatch("sessions", String(target._id), {
-    ...Object.fromEntries(INBOX_FACT_FIELDS.map((key) => [key, incoming[key] ?? null])),
+    ...Object.fromEntries(keys.map((key) => [key, incoming[key] ?? null])),
     ...incoming,
   }, [], pending);
   // An equal structured fact keeps the row's own object: a decoded payload
   // hands every one over fresh, and a new identity reads as a change to every
   // reader that compares by reference (row memos, wake signatures).
-  for (const key of INBOX_FACT_FIELDS) {
+  for (const key of keys) {
     const next = facts[key] === undefined ? null : facts[key];
     if (!sameOverlayValue(target[key], next)) target[key] = next;
   }
@@ -3154,11 +3161,18 @@ function applyHeldOverlayFacts(sessions: Record<string, unknown>, pending: Recor
     for (const id in held) {
       const target = sessions[id] as Record<string, unknown> | undefined;
       if (!target) continue;
-      pending = mergeOverlayFacts(target, held[id], pending);
+      pending = mergeOverlayFacts(target, held[id], pending, scope === OPEN_SESSION_SCOPE);
       delete held[id];
     }
   }
   return pending;
+}
+/** No feed that is running carries this session's liveness. False until the personal one has arrived. */
+export function livenessFeedsLeaveOut(state: Pick<InboxStoreState, "sessionsProjection" | "clientState">, id: string): boolean {
+  const { mine, ...rest } = state.sessionsProjection;
+  const ui = state.clientState.ui;
+  const team = ui?.inbox_scope === "team" ? rest[`team:${ui.active_team_id ?? ""}`] : undefined;
+  return !!mine && ![mine, team].some((slot) => slot?.stamps[id] || slot?.unstamped?.[id]);
 }
 export function __resetHeldOverlayFactsForTests(): void {
   _heldOverlayFacts = {};
@@ -10604,6 +10618,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     const liveness = livenessMapOf(payload);
     if (!liveness) return;
     const stamps: Record<string, InboxProjectionStamp> = {};
+    const unstamped: Record<string, true> = {};
     const held: Record<string, Record<string, unknown>> = {};
     const collection = this.sessions;
     // Plain views of the state as this action found it, for the unchanged-row
@@ -10625,7 +10640,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
           bucket_stale_at: row.bucket_stale_at ?? null,
           stale_bucket: row.stale_bucket ?? null,
         };
-      }
+      } else unstamped[id] = true;
       // Field-by-field merge over untyped bags: the payload row is unvalidated
       // wire data and the session row's fact fields are an open set.
       const base = baseSessions[id];
@@ -10637,7 +10652,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
         held[id] = row as Record<string, unknown>;
         continue;
       }
-      this.pending = mergeOverlayFacts(target, row as Record<string, unknown>, this.pending);
+      this.pending = mergeOverlayFacts(target, row as Record<string, unknown>, this.pending, scopeKey === OPEN_SESSION_SCOPE);
     }
     _heldOverlayFacts[scopeKey] = held;
     const projection = payload?.projection;
@@ -10650,6 +10665,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
         set_digest: projection.set_digest ?? null,
         truncated: Array.isArray(projection.truncated) ? projection.truncated : [],
         stamps,
+        unstamped,
       };
     }
   }),

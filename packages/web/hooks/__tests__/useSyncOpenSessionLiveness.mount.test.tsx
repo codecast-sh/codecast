@@ -50,6 +50,7 @@ beforeEach(() => {
     currentUser: { _id: "me" },
     sessions: { [ID]: { _id: ID, user_id: "me", agent_status: null, claude_backend: null, updated_at: 1, message_count: 3 } },
     sessionsProjection: { mine: { stamps: {} } },
+    clientState: { ui: {} },
     pending: {},
   } as any);
 });
@@ -70,7 +71,7 @@ async function open() {
 
 test("outside the overlay, the open session's own status lands on its row", async () => {
   expect(await open()).toBe("sdk");
-  expect(asked).toContainEqual(["conversations:sessionLiveness", { conversation_id: ID }]);
+  expect(asked).toContainEqual(["sessionLiveness:forOpen", { conversation_id: ID }]);
   expect(useInboxStore.getState().sessions[ID].agent_status).toBe("permission_blocked");
 });
 
@@ -78,6 +79,32 @@ test("a session the overlay covers is not asked for again", async () => {
   useInboxStore.setState({ sessionsProjection: { mine: { stamps: { [ID]: { bucket: "working" } } } } } as any);
   await open();
   expect(asked.every((a) => a === "skip")).toBe(true);
+});
+
+// What the feeds send, through the store's own applier.
+const feed = (scope: string, row: Record<string, unknown>) =>
+  useInboxStore.getState().applyInboxLivenessPayload(scope, { liveness: { [ID]: row }, projection: { v: 1, epoch: 60_000, tally: {}, set_digest: null, truncated: [] } });
+
+test("a live worker of a shown lead is carried without a placement: the feed covers it all the same", async () => {
+  feed("mine", { agent_status: "working", claude_backend: "sdk" });
+  await open();
+  expect(asked.every((a) => a === "skip")).toBe(true);
+});
+
+test("the team feed covers a session while the team board runs, and stops when it does not", async () => {
+  feed("team:t1", { agent_status: "working", bucket: "working" });
+  useInboxStore.setState({ clientState: { ui: { inbox_scope: "team", active_team_id: "t1" } } } as any);
+  await open();
+  expect(asked.every((a) => a === "skip")).toBe(true);
+  useInboxStore.setState({ clientState: { ui: { inbox_scope: "mine", active_team_id: "t1" } } } as any);
+  await open();
+  expect(asked).toContainEqual(["sessionLiveness:forOpen", { conversation_id: ID }]);
+});
+
+test("its answer leaves alone what only the feeds say: the workers' rollup stands", async () => {
+  useInboxStore.setState((st: any) => ({ sessions: { [ID]: { ...st.sessions[ID], producing_until: 9e15, child_live: true, child_asking: true } } }));
+  expect(await open()).toBe("sdk");
+  expect(useInboxStore.getState().sessions[ID]).toMatchObject({ agent_status: "permission_blocked", producing_until: 9e15, child_live: true, child_asking: true });
 });
 
 test("before the overlay has arrived, nothing is asked: it may cover the session", async () => {

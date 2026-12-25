@@ -10291,7 +10291,7 @@ export const listTeamInboxSessions = query({
 
 // The heartbeat-derived fields the sessionsLiveness overlay ships — the exact set the
 // full row (enrichInboxSessionRow) exposes and the web client merges via syncOverlay.
-type LivenessFields = {
+export type LivenessFields = {
   // The daemon's own status, before any trust rule: every reader (this file's
   // placement included) derives the verdict at its own clock through
   // trustedStatusAt, since a verdict does not replay at a later instant
@@ -10828,7 +10828,7 @@ function producingUntilOf(children: any[], maps: InboxSessionMaps): number | nul
 // deriveLiveAt. The same call a replica makes over the shipped facts, so the
 // stamp, the time flip (placeAt at each deadline) and the replica's render
 // are one function of (facts, t) — sync-convergence C1/C2, ct-47609.
-function deriveLivenessAt(
+export function deriveLivenessAt(
   conv: any,
   maps: InboxSessionMaps,
   reads: LivenessRowReads,
@@ -10988,7 +10988,7 @@ export async function classifyNamedWorkState(
 
 // The reads for one row: the un-backfilled last-role fallback and the AUQ
 // probe are the same newest-message read, so a row pays it at most once.
-async function readLivenessRowInputs(ctx: any, conv: any, maps: InboxSessionMaps, now: number): Promise<LivenessRowReads> {
+export async function readLivenessRowInputs(ctx: any, conv: any, maps: InboxSessionMaps, now: number): Promise<LivenessRowReads> {
   let lastMsgRole: string | undefined = conv.last_message_role;
   let lastUserMessage: string | null = conv.last_message_preview || null;
   let facts: NewestMessageFacts | null | undefined = undefined; // undefined = not read yet
@@ -11267,51 +11267,6 @@ export const sessionsLiveness = query({
     return args.split ? splitInboxLiveness(result) : packLivenessResult(result);
   },
 });
-
-// The liveness facts of ONE session, for the surface that has it open. The
-// overlays above cover the scan's window, so on a busy account an open worker
-// or an old session is in neither, and its row says nothing about whether it
-// runs, waits or where: a plan waiting for approval read as asleep. The same
-// derivation and the same admission as the row itself (getInboxSessionsByIds).
-// Every open tab may hold one, so it reads this session alone, by index, and
-// never its children: a lead's page would re-run on every child's beat. What
-// the children decide (producing_until, the child_ rollup, placement) stays
-// with the overlays, so producing_until is left out rather than sent as null.
-export const sessionLiveness = query({
-  args: { conversation_id: v.string() },
-  handler: async (ctx, args): Promise<{ liveness: Record<string, OpenSessionLiveness> }> => {
-    const userId = await getAuthUserId(ctx);
-    return { liveness: userId ? await collectSessionLiveness(ctx, userId, args.conversation_id) : {} };
-  },
-});
-
-type OpenSessionLiveness = Omit<LivenessFields, "producing_until">;
-// A conversation has one managed row, a few after restarts.
-const OPEN_SESSION_MANAGED_CAP = 5;
-
-// Auth-free body of sessionLiveness, exported for tests.
-export async function collectSessionLiveness(ctx: any, userId: Id<"users">, ref: string): Promise<Record<string, OpenSessionLiveness>> {
-  const id = ctx.db.normalizeId("conversations", ref);
-  const conv = id ? await ctx.db.get(id) : null;
-  if (!conv) return {};
-  const mine = conv.user_id.toString() === userId.toString();
-  if (!mine && !(await sessionOwnerRow(ctx, conv._id, userId)) && !(await escalatedToCaller(ctx, conv, userId))) return {};
-  const now = inboxEpoch(Date.now());
-  const [runner, newest] = await Promise.all([
-    ctx.db.get(conv.user_id),
-    ctx.db
-      .query("managed_sessions")
-      .withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conv._id))
-      .order("desc")
-      .take(OPEN_SESSION_MANAGED_CAP),
-  ]);
-  // Oldest first, as the maps are built: the newest row's facts win.
-  const own = newest.reverse().filter((m: any) => m.user_id?.toString() === conv.user_id.toString());
-  const maps = sessionMapsFromManagedRows(own, now, runner?.daemon_last_seen);
-  const reads = await readLivenessRowInputs(ctx, conv, maps, now);
-  const { producing_until: _children, ...facts } = deriveLivenessAt(conv, maps, reads, null, now);
-  return { [conv._id.toString()]: facts };
-}
 
 // Team-mode twin of sessionsLiveness: the same tiny heartbeat overlay, but over
 // the team-scoped candidate set (so teammate rows on the board refresh their
@@ -11768,7 +11723,7 @@ export const getInboxSessionsByIds = query({
 });
 
 // The escalated window's admission for one row (scanInboxConversations).
-async function escalatedToCaller(ctx: any, conv: any, userId: Id<"users">): Promise<boolean> {
+export async function escalatedToCaller(ctx: any, conv: any, userId: Id<"users">): Promise<boolean> {
   if (!escalatedToViewer({ ...conv, owners_model: true }, userId.toString())) return false;
   return (await ownersModelOnMemo(ctx, conv)) && (await checkConversationAccess(ctx, userId, conv)) !== "denied";
 }

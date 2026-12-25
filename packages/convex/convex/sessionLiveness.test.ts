@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
-import { collectSessionLiveness, computeSessionsLiveness, INBOX_LIVENESS_FIELDS } from "./conversations";
+import { computeSessionsLiveness, INBOX_LIVENESS_FIELDS } from "./conversations";
+import { collectSessionLiveness } from "./sessionLiveness";
 import { EPOCH, H, ME, MIN, NOW, conv, countingCtx, db } from "./conversations.projection.testkit";
 
 // The open conversation's own liveness: what its page reads when the inbox
@@ -34,7 +35,7 @@ test("for a session the overlay covers, both say the same and neither read carri
   const tables = { conversations: [conv("a", { updated_at: EPOCH - MIN })], managed_sessions: [managed("a")] };
   const { liveness } = await computeSessionsLiveness({ db: db(tables) }, ME as any);
   const own = (await collectSessionLiveness({ db: db(tables) }, ME as any, "conversations_a")).conversations_a as Record<string, unknown>;
-  // What the children decide is the overlay's own, and is left out, never sent as null.
+  // What the children decide is the overlay's own to say, so this read leaves it out.
   expect("producing_until" in own).toBe(false);
   for (const field of INBOX_LIVENESS_FIELDS.filter((f) => !f.startsWith("child_") && f !== "producing_until")) expect([field, own[field]]).toEqual([field, (liveness.conversations_a as Record<string, unknown>)[field]]);
   expect("bucket" in own).toBe(false);
