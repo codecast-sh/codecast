@@ -4,7 +4,7 @@
 // owns it. Its own module so the wording is unit-testable (index.ts runs the
 // CLI on import).
 
-type Person = { name?: string | null; email?: string | null };
+type Person = { name?: string | null; display_name?: string | null; email?: string | null };
 
 export type OwnersRead = {
   short_id?: string;
@@ -17,7 +17,8 @@ export type OwnersRead = {
   can_edit?: boolean;
 };
 
-const nameOf = (p: Person | null | undefined) => p?.name || p?.email || "?";
+// `display_name` is what the server shows a person who has no name (their address, or "Teammate" when they hide it).
+const nameOf = (p: Person | null | undefined) => p?.name || p?.display_name || p?.email || "?";
 
 /** One line: the people, then the role, then the parent session. */
 export function ownersLine(read: OwnersRead): string {

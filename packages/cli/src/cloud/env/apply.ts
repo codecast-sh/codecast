@@ -28,6 +28,7 @@ import { sshHostSide } from "../liveSync.js";
 import { registerProjectContext } from "../mirror/projectRefresh.js";
 import type { SnapshotResult } from "../syncSide.js";
 import { parityKey, type ParityLedger } from "./parity.js";
+import { GIT_PUSH } from "../../gitPush.js";
 import { envNames, tilde, type EnvPlan, type RepoPlan } from "./inventory.js";
 
 export interface ApplyDeps {
@@ -174,7 +175,7 @@ export async function carryRepoToHost(host: RemoteHost, repo: RepoPlan, log: (l:
   const absent = new Set(missingBranches(repo.branches, refsNow).filter((b) => b !== branch && !refsNow.split("\n").some((l) => l.startsWith(`${b} `))));
   if (absent.size) {
     try {
-      execFileSync("git", ["-C", repo.root, "push", "--quiet", "--no-verify", gitSshUrl(host, remote), ...[...absent].map((b) => `refs/heads/${b}:refs/heads/${b}`)], { env: gitEnv(host), stdio: "pipe", encoding: "utf-8", timeout: 600_000 });
+      execFileSync("git", ["-C", repo.root, ...GIT_PUSH, "--quiet", "--no-verify", gitSshUrl(host, remote), ...[...absent].map((b) => `refs/heads/${b}:refs/heads/${b}`)], { env: gitEnv(host), stdio: "pipe", encoding: "utf-8", timeout: 600_000 });
     } catch (e) {
       log(`  some branches did not push: ${(e as Error).message.split("\n").pop()}`);
     }

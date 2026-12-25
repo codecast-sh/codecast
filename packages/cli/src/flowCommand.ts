@@ -177,7 +177,7 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
         console.log(dim(`\nIts flow ${name} is not in this team's library, so its stations cannot be read here.`));
         return;
       }
-      const found = flowAsDefaultHasIt(name, await findFlow(name, deps, pool), deps.realCwd(), { fetch: false, reading: true });
+      const found = await flowAsDefaultHasIt(name, await findFlow(name, deps, pool), deps.realCwd(), { fetch: false, reading: true });
       // The shipped personal Ship stands in for `change`: a checkout cut before the repo's own change flow landed says so.
       const stale = found.slug === PERSONAL_FLOW_SLUG ? staleShipFlow(found, deps.realCwd()) : null;
       if (stale) console.error(`! ${stale}`);
@@ -350,7 +350,7 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
       // --library names the library's flow of that name: `change` stays the shipped change, never the personal Ship.
       const listed = await findFlow(slug, deps, opts.library ? read.library : read.flows, { exact: !!opts.library });
       // A repo flow runs as the default branch has it; the shipped personal Ship is checked against the repo's own gate below.
-      const found = opts.library || listed.slug === PERSONAL_FLOW_SLUG ? listed : flowAsDefaultHasIt(slug, listed, cwd);
+      const found = opts.library || listed.slug === PERSONAL_FLOW_SLUG ? listed : await flowAsDefaultHasIt(slug, listed, cwd);
       // The shipped personal Ship, or a flow built on it, runs only where personal is established.
       const { ships: shipsPersonal, refusal } = personalShipOf(found, cwd, where.personal);
       if (refusal) { console.error(`✗ ${refusal}`); process.exit(1); }
@@ -446,7 +446,7 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
         : sessionTitle ?? `Change from session ${preview?.session ?? "here"}`);
       const checkoutGitDir = opts.checkout ? spawnSync("git", ["-C", top, "rev-parse", "--absolute-git-dir"], { encoding: "utf-8" }).stdout.trim() : "";
       // Every refusal reading can find, asked before anything is made; a dry run prints the plan first, then the same words.
-      const start = await checkFlowStart({ top, graph, branch, pr: !!opts.pr, task, taskNamed: !!opts.task, preview, carryUnpushed: opts.carryUnpushed, checkoutGitDir, placedOn: placed?.name }, deps)
+      const start = await checkFlowStart({ top, graph, branch, pr: !!opts.pr, task, taskNamed: !!opts.task, preview, carryUnpushed: opts.carryUnpushed, checkoutGitDir, placedOn: placed }, deps)
         .catch((err: unknown) => ({ refused: err instanceof Error ? err.message : String(err) }));
       if (opts.dryRun) {
         const on = branch ? `branch ${branch}` : preview ? `session ${preview.session}'s own edits` : pass ? "the shared checkout's uncommitted pass" : `task ${task}`;

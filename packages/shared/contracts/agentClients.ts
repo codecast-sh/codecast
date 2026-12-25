@@ -37,7 +37,6 @@ import {
   MUSE_EFFORT_LEVELS,
   isDynamicKeyOfShape,
   dynamicModelOption,
-  featuredModelOptions,
 } from "./modelOptions";
 
 /** The single named union for a supported agent client — the daemon's
@@ -220,7 +219,7 @@ export interface AgentModelConfig {
 /** The key shape a dynamic client's inventory uses, or null for a static
  *  client. `true` is the `provider/model` namespace (opencode, pi); "bare" a
  *  client's own catalog ids (antigravity's `agy models`). */
-function dynamicShape(cfg: AgentModelConfig | undefined): DynamicKeyShape | null {
+export function dynamicShape(cfg: AgentModelConfig | undefined): DynamicKeyShape | null {
   if (!cfg?.dynamic) return null;
   return cfg.dynamic === "bare" ? "bare" : "path";
 }
@@ -229,13 +228,6 @@ function dynamicShape(cfg: AgentModelConfig | undefined): DynamicKeyShape | null
 export function isDynamicKeyFor(agentType: string | undefined, key: string): boolean {
   const shape = dynamicShape(AGENT_MODEL_CONFIG[modelAgentKey(agentType)]);
   return !!shape && isDynamicKeyOfShape(key, shape);
-}
-
-/** The featured head of a dynamic client's picker from a device inventory. */
-export function featuredModelsFor(agentType: string | undefined, inventory: string[]): ModelOption[] {
-  const cfg = AGENT_MODEL_CONFIG[modelAgentKey(agentType)];
-  const shape = dynamicShape(cfg);
-  return shape ? featuredModelOptions(inventory, shape, cfg?.models ?? []) : [];
 }
 
 /** How the daemon tails a client's transcripts on disk. `json-store` is reserved
@@ -306,7 +298,7 @@ export interface AgentClientCapabilities {
  *  whose shape nobody has confirmed — it names the file without granting
  *  support, so `capabilitySupport` answers "unsupported" for it rather than
  *  letting a driver guess at bytes. */
-export type AgentHooksShape = "claude_settings" | "json_hooks" | "unverified";
+export type AgentHooksShape = "claude_settings" | "json_hooks" | "antigravity_hooks" | "unverified";
 
 export interface AgentInstructionFileTarget {
   /** Home-relative path of the always-loaded user instruction file
@@ -1280,23 +1272,8 @@ export function agentDisplayName(agentType: string | null | undefined): string {
   return AGENT_CLIENTS[fromConvexAgentType(agentType)].displayName;
 }
 
-/** The launch-time model/effort rail for a blank session: effort gains the
- *  "default" stop (= omit the flag, the agent's saved default wins). One
- *  definition for the web menu, the mobile switcher chip, and the mobile
- *  new-session sheet; a live session's is liveRailOptions. */
-export function launchRailOptions(cfg: AgentModelConfig): { models: ModelOption[]; efforts: string[] } {
-  return {
-    models: listedModels(cfg),
-    efforts: ["default", ...cfg.efforts],
-  };
-}
-
-/** The model/effort rail for a live session (mid-session switching): no "default" effort stop. The web menu and the mobile chip. */
-export function liveRailOptions(cfg: AgentModelConfig): { models: ModelOption[]; efforts: string[] } {
-  return { models: listedModels(cfg), efforts: [...cfg.efforts] };
-}
-
-/** The options a picker lists: every catalog entry but the hidden ones (ModelOption.hidden). */
+/** The options a picker lists: every catalog entry but the hidden ones (ModelOption.hidden).
+ *  The rails built on it, with a person's preferences applied, are in ./modelRail. */
 export function listedModels(cfg: Pick<AgentModelConfig, "models">): ModelOption[] {
   return cfg.models.filter((m) => !m.hidden);
 }
@@ -1453,12 +1430,12 @@ export function modelOptionKey(model: string | undefined | null, agentType: stri
   // and the row's model stamp — it IS the option key.
   if (cfg.dynamic && isDynamicKeyFor(agentType, model) && !cfg.models.some((m) => m.key !== "default" && model.startsWith(`${m.key}-`))) return model;
   const bare = model.startsWith("claude-") ? model.slice("claude-".length) : model;
-  // Exact match wins over a versioned-prefix match so a longer key ("gpt-5.4-mini")
-  // isn't swallowed by a shorter one that prefixes it ("gpt-5.4"); the prefix pass
-  // then resolves "opus-4-8" → "opus".
+  // Exact match wins over prefix match ("gpt-5.4-mini" over "gpt-5.4",
+  // "gemini-pro-orchestrator-neon" over "gemini-pro-orchestrator"); checking
+  // raw `model` beside `bare` keeps `claude-*` keys on Antigravity intact.
   const hit =
-    cfg.models.find((m) => m.key !== "default" && bare === m.key) ??
-    cfg.models.find((m) => m.key !== "default" && bare.startsWith(`${m.key}-`));
+    cfg.models.find((m) => m.key !== "default" && (model === m.key || bare === m.key)) ??
+    cfg.models.find((m) => m.key !== "default" && (model.startsWith(`${m.key}-`) || bare.startsWith(`${m.key}-`)));
   return hit?.key ?? "default";
 }
 

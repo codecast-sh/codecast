@@ -1,6 +1,14 @@
 import { useCallback, useMemo } from "react";
 import { useInboxStore } from "../store/inboxStore";
 import { foldPatch, recapPrefsOf, sessionChoicePatch, type RecapMode, type RecapPrefs, type RecapSessionChoice } from "../lib/recapSetting";
+import { workspaceKeyHasFeatureIn } from "../lib/teamFeatureRule";
+import { sessionWorkspaceOf } from "./useRepoFlows";
+
+/** Whether the "Since you looked" recap feature is on for this session's workspace, as the server's recapFeatureOn
+ *  asks it. A session whose workspace is not known yet: off, never borrowed from the viewer's other teams. */
+export function useSessionRecapEnabled(conversationId: string | undefined): boolean {
+  return useInboxStore((s) => !!conversationId && workspaceKeyHasFeatureIn(s.teams, sessionWorkspaceOf(s, conversationId), "session_recap"));
+}
 
 /** The person's recap settings for one session, and the writes that change them.
  *  They live in the person's client state, so a write paints at once and

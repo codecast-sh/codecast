@@ -14,6 +14,7 @@ import { DesktopProvider } from "@/components/DesktopProvider";
 import { OpenInDesktopHandoff } from "@/components/OpenInDesktopHandoff";
 import { ShortcutProvider, setKeyBindings, isMac } from "@/shortcuts";
 import { shortcutCatalog } from "@/shortcuts/registry";
+import { identifyTraits } from "@codecast/shared/analytics";
 import { desktopMenuKeys } from "@codecast/shared/contracts/keyBindings";
 import { dispatchRefusalReason } from "@/lib/dispatchBinding";
 import { bridge } from "@/lib/desktop";
@@ -108,13 +109,11 @@ function AnalyticsIdentify() {
   const { user } = useCurrentUser();
   const lastId = useRef<string | null>(null);
   const id = user?._id ?? null;
-  if (id && id !== lastId.current) {
-    lastId.current = id;
-    identifyUser(id, {
-      email: user!.email,
-      name: user!.name,
-      github_username: user!.github_username,
-    });
+  // Hiding the address later identifies again, so the vendors learn the trait set without it.
+  const seen = id ? `${id}:${user!.hide_email ? "hidden" : "shown"}` : null;
+  if (id && seen !== lastId.current) {
+    lastId.current = seen;
+    identifyUser(id, identifyTraits(user!));
     // A person's first week is where the product loses them: every one of those sessions is worth watching.
     const createdAt = user!._creationTime as number | undefined;
     if (typeof createdAt === "number" && Date.now() - createdAt < NEW_USER_REPLAY_MS) keepReplay("new_user");

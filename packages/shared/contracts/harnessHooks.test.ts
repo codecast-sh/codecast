@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { settingsAfterSnippet, stableModeOf } from "./harnessHooks";
+import { settingsAfterSnippet, stableModeOf, machineSettingValues, rewindEnabled, isMachineSetting } from "./harnessHooks";
 
 // The server mirrors this onto the device row and the web paints it before the
 // daemon reports, so the two can never disagree about one switch.
@@ -24,4 +24,21 @@ describe("settingsAfterSnippet", () => {
     expect(settingsAfterSnippet({}, { snippet: "stable", enabled: false })).toEqual({ stable_mode: "off", stable_global: false });
     expect(stableModeOf({ snippet: "stable", enabled: true })).toBe("solo");
   });
+});
+
+test("Rewind is opt-in on each machine and the heartbeat agrees with the switch", () => {
+  expect(isMachineSetting("rewind")).toBe(true);
+  expect(machineSettingValues(undefined)).toEqual({
+    hooks_enabled: true,
+    auto_update: true,
+    session_trailer: true,
+    wip_snapshots_enabled: false,
+  });
+  expect(rewindEnabled({ wip_snapshots_enabled: "true" })).toBe(false);
+  const on = settingsAfterSnippet({ hooks_enabled: false }, { snippet: "rewind", enabled: true });
+  expect(rewindEnabled(on)).toBe(true);
+  expect(machineSettingValues(on)).toMatchObject({ hooks_enabled: false, wip_snapshots_enabled: true });
+  const off = settingsAfterSnippet(on, { snippet: "rewind", enabled: false });
+  expect(rewindEnabled(off)).toBe(false);
+  expect(machineSettingValues(off).wip_snapshots_enabled).toBe(false);
 });

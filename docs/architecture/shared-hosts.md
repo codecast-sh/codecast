@@ -50,7 +50,7 @@ links.
 Two more rules:
 
 - A later provision keeps the host shared, even when it runs from a laptop whose registry never recorded it: the provision reads the marker.
-- `shared` also sets `browserSync: false`. The host's Chrome runs as the owner, and any user on the box can reach its debugging port, so no cookies are carried into it.
+- `shared` also sets `browserSync: false`. The host's Chrome runs as the owner, and any user on the box can reach its debugging port, so no cookies are carried into it over SSH. Each member's own `cast browser` runs on a per-user bridge port (`40000 + uid % 1700`) with Vault saved sign-ins, and never gets automatic access to their desktop Chrome; a member who wants their shared-host seat to drive their own desktop Chrome (e.g. for Cloudflare-gated sites) explicitly opts that device in on their desktop with `cast browser extension peer allow <device-id>` (and revokes with `disallow <device-id>` or `peer off`).
 
 ## Binaries live in each user's home
 

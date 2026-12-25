@@ -1,3 +1,5 @@
+import { setDeviceAccountNames } from "./lib/deviceAccountNames";
+import { namerFor } from "./lib/personNaming";
 import { normalizeRemoteAddress } from "@codecast/shared/contracts/remoteUrl";
 import { hostsLineWork } from "./ccSwitchAhead";
 import { peerLinkRowsByDevice } from "./lib/peerLinkRows";
@@ -6,7 +8,7 @@ import { requestedRelease, selfUpdateBlocked } from "./lib/deviceUpdate";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { isClosedSession, isReservedDevice, settingsAfterSnippet, stableModeOf, type DeviceSnippetChange, managedIdsAfter, type ProviderKeyCommand, isAgentSetupTool, type AgentToolSetupStatus, cloudAgentProviderOfSession, isCloudAgentActionName, isCloudAgentLoginState, type CloudAgentLoginStateName } from "@codecast/shared/contracts";
-import { verifyApiToken } from "./apiTokens";
+import { deviceTokenCaller, verifyApiToken } from "./apiTokens";
 import { Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { canAccessConversation } from "./lib/access";
@@ -62,23 +64,6 @@ async function getAuthenticatedUserId(
     if (result) return result.userId;
   }
   return null;
-}
-
-// The caller behind a PRESENTED api token, plus the device that token is bound
-// to (api_tokens.device_id; absent on tokens minted before bindings existed).
-// A browser session is not a machine, so functions that speak for a device
-// (registerDevice, claimDeviceAccount) take a token and nothing else.
-// verifyApiToken has already refused a bound token presented from another
-// device, so `boundDeviceId` is the device this call arrived from.
-export async function deviceTokenCaller(
-  ctx: { db: any },
-  apiToken?: string,
-): Promise<{ userId: Id<"users">; boundDeviceId?: string } | null> {
-  if (!apiToken) return null;
-  const result = await verifyApiToken(ctx, apiToken);
-  if (!result) return null;
-  const row = await ctx.db.get(result.tokenId);
-  return { userId: result.userId, boundDeviceId: row?.device_id ?? undefined };
 }
 
 type ClaimDevice = { is_remote?: boolean; last_seen?: number } | null | undefined;
@@ -256,7 +241,7 @@ async function insertMachineSwitchDivider(
 export async function performMoveSessionToDevice(
   ctx: { db: any },
   userId: Id<"users">,
-  args: { conversation_id: Id<"conversations">; owner_device_id: string; project_path: string; resume?: boolean; shared_with?: string[] },
+  args: { conversation_id: Id<"conversations">; owner_device_id: string; project_path: string; resume?: boolean; shared_with?: string[]; interrupted?: boolean },
 ): Promise<{ ok: true; command_id: string | undefined; owner_device_id: string }> {
   const conv = await ctx.db.get(args.conversation_id);
   if (!conv || conv.register_only || conv.user_id.toString() !== userId.toString()) throw new Error(moveRefusal(conv, "not your conversation"));
@@ -306,7 +291,7 @@ export async function performMoveSessionToDevice(
     commandId = queued.commandId ?? undefined;
   } else if (args.resume !== false) {
     commandId = await enqueueTargetedResume(ctx, userId, conv, args.owner_device_id, args.project_path);
-    if (priorDeviceId !== args.owner_device_id) await queueMoveContinueIfMidTurn(ctx, args.conversation_id, userId);
+    if (priorDeviceId !== args.owner_device_id) await queueMoveContinueIfMidTurn(ctx, args.conversation_id, userId, args.interrupted);
   }
   await releasePreviousOwner(ctx, {
     queueUserId: userId,
@@ -655,9 +640,9 @@ export async function performReparentSessionToDevice(
         )
         .first()
     : null;
-  const nameOf = (u: any): string | undefined => u?.name || u?.email || undefined;
-  const fromUser = crossUser ? nameOf(await ctx.db.get(conv.user_id)) : undefined;
-  const toUser = crossUser ? nameOf(await ctx.db.get(runnerId)) : undefined;
+  const nameOf = async (u: any): Promise<string | undefined> => (u ? namerFor(ctx, userId).name(u) : undefined); // as the one who moves it may read them
+  const fromUser = crossUser ? await nameOf(await ctx.db.get(conv.user_id)) : undefined;
+  const toUser = crossUser ? await nameOf(await ctx.db.get(runnerId)) : undefined;
 
   const patch: any = {
     owner_device_id: args.device_id,
@@ -1114,6 +1099,7 @@ export async function performRemoveDevices(
     // consent for that machine as it was, not for whatever returns under its id.
     await performSetDeviceShares(ctx, userId, deviceId, []);
     await ctx.db.delete(device._id);
+    await setDeviceAccountNames(ctx, device.user_id, device.device_id, null);
     await ctx.scheduler.runAfter(0, internal.capabilityState.deleteDeviceState, {
       user_id: userId,
       device_id: deviceId,

@@ -281,6 +281,24 @@ describe("the fallback cut's run", () => {
     expect(await w.dp()).toMatchObject({ status: "running", workflow_run: "51000" });
   });
 
+  test("a successful finalize requests one immediate manifest check and waits for proof", async () => {
+    const w = await world({ macSeen: Date.now() - ONLINE_MS - 1 });
+    await w.fallenBackAndSent();
+    const reads = () => w.scheduled("pollLiveReaders");
+    const before = (await reads()).length;
+    await w.cut("completed", "success");
+    await w.finalize("in_progress");
+    expect(await reads()).toHaveLength(before);
+    await w.finalize("completed", "success");
+    await w.finalize("completed", "success");
+    const scheduled = await reads();
+    expect(scheduled).toHaveLength(before + 1);
+    expect(scheduled.at(-1)?.args).toEqual([{ workspace: w.workspace }]);
+    expect((await w.dp()).status).toBe("running");
+    expect(await w.readLive(2, "1.2.0")).toBe("dp-1");
+    expect((await w.dp()).status).toBe("live");
+  });
+
   test("the cut hands off to its finalize: finalize failing fails the deploy, and the target sends again", async () => {
     const w = await world({ macSeen: Date.now() - ONLINE_MS - 1 });
     await w.fallenBackAndSent();

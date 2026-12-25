@@ -125,15 +125,22 @@ export class Redactor {
   header(name: string, value: string): string {
     if (!value || PLACEHOLDER.test(value)) return value;
     const lower = name.toLowerCase();
+    // Several Set-Cookie headers arrive as one: a line each from Chrome, after commas from fetch. The comma in an Expires date starts no cookie.
+    if (lower === "set-cookie") {
+      const each = value.split(/(\r?\n|,\s*(?=[^;,\s=]+=))/);
+      if (each.length > 1) return each.map((v, i) => (i % 2 ? v : this.header(name, v))).join("");
+    }
     if (lower === "cookie" || lower === "set-cookie") {
       return value
         .split(/;\s*/)
         .map((part, i) => {
           const eq = part.indexOf("=");
-          if (eq < 1) return part;
+          const attribute = lower === "set-cookie" && i > 0;
+          // A cookie may have no name: `value`, or `=value`.
+          if (eq < 0) return !part || (attribute && COOKIE_ATTRS.test(part.trim())) ? part : this.placeholder(part);
           const key = part.slice(0, eq).trim();
           const v = part.slice(eq + 1);
-          if (!v || (lower === "set-cookie" && i > 0 && COOKIE_ATTRS.test(key))) return part;
+          if (!v || (attribute && COOKIE_ATTRS.test(key))) return part;
           return `${key}=${this.placeholder(v)}`;
         })
         .join("; ");
@@ -370,8 +377,9 @@ const URL_HEADER = /^(?:referr?er|location|origin)$/i;
 
 /**
  * The engine's `network requests` and `network request <id>`, plain or
- * `--json`: the credentials and card details a HAR loses, out of each address
- * and each posted body, then what the page's fields still hold out of the rest.
+ * `--json`: the credentials and card details a HAR loses, out of each address,
+ * header and body and wherever else they repeat, then what the page's fields
+ * still hold out of the rest.
  */
 export function redactNetworkOutput(stdout: string, fields: FieldValues): string {
   const r = new Redactor();
@@ -379,16 +387,44 @@ export function redactNetworkOutput(stdout: string, fields: FieldValues): string
     if (typeof v === "string") return /url$/i.test(key) || URL_HEADER.test(key) ? r.url(v) : v;
     if (Array.isArray(v)) return v.map((x) => walk(x, key));
     if (!v || typeof v !== "object") return v;
+    if (/headers$/i.test(key)) return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, typeof x === "string" ? r.header(k, x) : x]));
     const type = Object.entries(v.headers ?? {}).find(([k]) => k.toLowerCase() === "content-type")?.[1];
-    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, k === "postData" && typeof x === "string" ? r.body(x, type as string | undefined) : walk(x, k)]));
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, k === "postData" && typeof x === "string" ? r.body(x, type as string | undefined)
+      : k === "responseBody" && typeof x === "string" ? r.body(x, v.mimeType) : walk(x, k)]));
   };
   let out: string;
   try {
-    out = JSON.stringify(walk(JSON.parse(stdout))) + "\n";
+    const clean = walk(JSON.parse(stdout));
+    out = mapJsonStrings(JSON.stringify(clean), (x) => r.everywhere(x)) + "\n";
   } catch {
-    out = stdout.replace(/\b(?:https?|wss?):\/\/[^\s"'<>]+/g, (u) => r.url(u));
+    out = r.everywhere(stdout
+      .replace(/^(\s*(?:[<>*-] ?)?)([A-Za-z][\w-]*)(:[ \t]*)(\S.*)$/gm, (all, lead: string, name: string, colon: string, value: string) => (value.startsWith("//") ? all : lead + name + colon + r.header(name, value)))
+      .replace(/\b(?:https?|wss?):\/\/[^\s"'<>]+/g, (u) => r.url(u)));
   }
   return sweepFieldValues(out, fields);
+}
+
+/** A line of a batch that is no cookie: its first `=` stands in an address's query or fragment (a request, a link), it is an element of a snapshot, or it is HTML. */
+const OTHER_ANSWER = /^[^=]*\b[a-z][a-z0-9+.-]*:\/\/[^\s=]*[?#&;][^\s=]*=|^\s*- [a-z]+\b.*\[(?:.*, )?ref=e\d+|^\s*<[a-z][\w-]*\s[^=]*=.*>\s*$/i;
+
+/**
+ * A list of cookies with every value hidden, plain (`name=value` lines) or
+ * `--json`: any of them may be somebody's sign-in. A name can hold almost
+ * anything, so in plain text everything after a line's first `=` goes. `among`
+ * other answers (a batch) that takes their `a=b` lines too, all but OTHER_ANSWER's.
+ */
+export function hideCookies(stdout: string, among = false): string {
+  const told = (value: unknown) => (value === "" ? EMPTY_VALUE : HIDDEN_VALUE);
+  const walk = (v: unknown): unknown => {
+    if (Array.isArray(v)) return v.map(walk);
+    if (!v || typeof v !== "object") return v;
+    const cookie = "name" in v && "value" in v && ("domain" in v || "httpOnly" in v);
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, cookie && k === "value" ? told(x) : walk(x)]));
+  };
+  const inJson = (json: string) => JSON.stringify(walk(JSON.parse(json)));
+  if (isJson(stdout)) return `${inJson(stdout)}\n`;
+  return stdout.replace(/^([^=\r\n]*)=(.*)$/gm, (line, name: string, value: string) =>
+    among && isJson(line) ? inJson(line) : among && OTHER_ANSWER.test(line) ? line : `${name}=${told(value)}`);
 }
 
 /** What prints in place of a hidden value: the field holds something. */

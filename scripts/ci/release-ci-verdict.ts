@@ -87,13 +87,24 @@ export function verdictState(v: VerdictRow | null, source: string, name = RUNNER
  * something did. `later`: the verdicts of the first-parent main commits after the source that hold it, newest first.
  */
 export function chainVerdict(source: string, own: VerdictRow | null, later: Array<VerdictRow | null>, name = RUNNER_NAME): { state: "green" | "red" | "waiting"; row: VerdictRow | null } {
-  const ownState = verdictState(own, source, name);
-  if (ownState !== "waiting" || (own?.sha && own.status !== "completed")) return { state: ownState, row: own };
+  const decision = sourceDecision(source, own, name);
+  if (decision) return decision;
   const green = later.find((v) => v?.sha && verdictState(v, v.sha, name) === "green");
   if (green) return { state: "green", row: green };
   const newest = later.find((v) => v?.sha && !(v.status === "completed" && !ciConclusionRed(v.conclusion)));
   if (newest && verdictState(newest, newest.sha!, name) === "red") return { state: "red", row: newest };
   return { state: "waiting", row: own };
+}
+
+function sourceDecision(source: string, own: VerdictRow | null, name: string) {
+  const state = verdictState(own, source, name);
+  return state !== "waiting" || (own?.sha && own.status !== "completed") ? { state, row: own } : null;
+}
+
+/** A running source decides its own outcome. Defer fetching main and starting
+ * the parallel CI reads until a descendant could actually decide the release. */
+export async function readChainVerdict(source: string, own: VerdictRow | null, later: () => Promise<Array<VerdictRow | null>>) {
+  return sourceDecision(source, own, RUNNER_NAME) ?? chainVerdict(source, own, await later());
 }
 
 function sh(cmd: string, args: string[], input?: string): { code: number; out: string } {

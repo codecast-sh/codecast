@@ -4,6 +4,7 @@
 // out its 90-minute limit, twice. A presenter sent back its brief now has a
 // grace to come back; one that cannot is retired, the card it left waiting is
 // taken back, and a fresh hand presents.
+import { unresolvedInbox } from "../test-helpers/stoppedRow.js";
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
@@ -65,7 +66,8 @@ describe("workflow/runner (a presenter sent back its brief)", () => {
       if (route === "/cli/inbox") {
         const id = body.session_ids?.[0];
         const h = hands[id];
-        return reply({ sessions: h ? [{ id, session_id: `uuid-${id}`, work_state: "done", is_live: h.live, is_killed: h.killed, message_count: 12 }] : [] });
+        if (!h) return reply(unresolvedInbox());
+        return reply({ sessions: [{ id, session_id: `uuid-${id}`, work_state: "done", is_live: h.live, is_killed: h.killed, message_count: 12, thread_state_status: "done" }] });
       }
       if (route === "/cli/sessions/state/get") {
         const h = hands[body.session];

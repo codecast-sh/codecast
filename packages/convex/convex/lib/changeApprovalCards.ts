@@ -18,6 +18,7 @@
 // A review that gave no mechanism answer is asked again, never carded. One card per judged diff and question, and at
 // most one open per pull request: a card whose diff or question no longer stands is withdrawn.
 // Approval cards count against no open-card cap: codecast has none per person (a role's caps.cards counts runs).
+import { publicPersonName } from "./personNaming";
 import type { Doc, Id } from "../_generated/dataModel";
 import { nextShortId } from "../counters";
 import { makePermanent } from "./accessKeys";
@@ -37,7 +38,7 @@ export type CardReason = "judged" | "mechanism" | "review" | "unreadable" | "hel
 export type Person = { user_id: Id<"users"> | null; name: string; also?: Id<"users">[] };
 
 const firstName = (name: string | null | undefined) => String(name ?? "").trim().split(/\s+/)[0]?.toLowerCase() ?? "";
-const nameOfUser = (u: any): string => u?.name || u?.github_username || u?.email?.split("@")[0] || "a person";
+const nameOfUser = (u: any): string => (publicPersonName(u) ?? "a person");
 
 async function personOf(ctx: { db: any }, userId: Id<"users"> | string | null | undefined): Promise<Person | null> {
   // A user id read from a file may be no id at all here: get() would throw on it.
@@ -305,7 +306,7 @@ export async function postApprovalCard(ctx: { db: any }, a: {
     kind: "single",
     category: "review",
     options: [
-      { label: "Approve merge", description: "Merges it; it goes live with the next deploy" },
+      { label: "Approve merge", description: "Records your approval; it still has to be landed through the repository's own flow" },
       { label: "Revise", description: "It stays unmerged; say what to change" },
       { label: "Drop", description: "It stays unmerged" },
     ],

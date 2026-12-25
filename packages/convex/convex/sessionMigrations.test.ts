@@ -17,6 +17,7 @@ import { settleLateResume, reissueWaitingMigrations } from "./lib/migrationReiss
 import { isStaleMigration, planMigration, STALE_MIGRATION_MS, summarizeBatch } from "./lib/sessionMigrationPlan";
 import { canDaemonSeePendingMessage } from "./pendingMessages";
 import { templateMoveRefusal } from "./lib/templateHost";
+import { MOVE_INTERRUPT_MESSAGE } from "@codecast/shared/contracts";
 import { performReassignToDevice } from "./devices";
 import { performResumeWithoutSource } from "./sessionMigrationResume";
 
@@ -437,6 +438,22 @@ describe("finishSession — the flip", () => {
     const msg = { from_user_id: ME as any, status: "pending" };
     expect(canDaemonSeePendingMessage(msg as any, c, ME as any, BOX)).toBe(true);
     expect(canDaemonSeePendingMessage(msg as any, c, ME as any, LAPTOP)).toBe(false);
+  });
+
+  test("the continue follows what the mover saw; an older CLI that says nothing leaves it to the status row", async () => {
+    const continues = async (agent_status: string, interrupted?: boolean) => {
+      const db = fixtures({ managed: [{ _id: "m1", session_id: "s1", conversation_id: "c1", user_id: ME, agent_status }] });
+      const { rows } = await startedBatch(db, ["c1"]);
+      const id = rows[0].migration_id as any;
+      await performBeginSession({ db }, ME as any, { migration_id: id, device_id: LAPTOP }, NOW);
+      const fin = await performFinishSession({ db }, ME as any, { migration_id: id, project_path: "/home/ubuntu/work/a", ...(interrupted === undefined ? {} : { interrupted }) }, NOW + 5);
+      expect(fin.ok).toBe(true);
+      return db._tables.pending_messages.filter((m: any) => m.content === MOVE_INTERRUPT_MESSAGE).length;
+    };
+    expect(await continues("working", false)).toBe(0);
+    expect(await continues("idle", true)).toBe(1);
+    expect(await continues("working")).toBe(1);
+    expect(await continues("idle")).toBe(0);
   });
 
   test("siblings from one laptop folder share the host checkout; a shared cloud session holding it refuses the handoff without throwing", async () => {

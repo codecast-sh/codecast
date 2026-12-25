@@ -196,7 +196,7 @@ function buildOutline(flow: Graph, stations: FlowStations, segmentWords: Segment
     ends.set(label, e);
   };
 
-  // A failure sent to the end a passing run reaches (the line's Ship, "not merged", into Exit) is an end of its own.
+  // A failure sent to the end a passing run reaches (the line's Ship, "pull request still open", into Exit) is an end of its own.
   const failsInto = (e: FlowEdgeIn | undefined) => !!e && byId.get(segmentTopOf(e.to))?.label === endLabel && /\boutcome\s*=\s*failure\b/.test(e.condition ?? "");
   const noteFailures = (id: string, fromId: string) => {
     for (const e of flow.edges) {

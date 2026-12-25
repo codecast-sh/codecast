@@ -194,6 +194,10 @@ export function applyShapeLocks(
   local: any,
   keys?: { rowKey?: string; altKey?: string },
 ): { value: any; pending: Record<string, PendingEntry> } {
+  // A singleton's acked lock (currentUser::model_preferences) retires on the first server value for its field.
+  if (kind === "singleton" && incoming && typeof incoming === "object" && !Array.isArray(incoming) && hasAcked(pending, `${tableName}:`)) {
+    pending = releaseAckedFields(pending, tableName, "", Object.keys(incoming));
+  }
   return engineApplyShapeLocks(tableName, kind, incoming, pending, local, { ...keys, optionalClearFields: OPTIONAL_INBOX_TIMESTAMPS });
 }
 

@@ -22,11 +22,17 @@ export const DECISION_ANSWER_FIELDS: readonly string[] = ["status", "answer_inde
 // (inboxStore lateAnswerDropped). A lock that never hears its
 // acknowledgement (a window that closed) is bounded like a triage lock
 // (HIDDEN_OVERRIDE_SETTLE_MS; releaseSettledFieldLocks and the owners read's apply).
+//
+// currentUser.model_preferences (store setModelPreference) is the same case: the
+// write is an operation the server applies to the row it holds, so a device
+// whose row was behind gets a merged list back, never the one it painted, and
+// the merged list is the truth. Its lock is a singleton's (currentUser::field).
 export const ACK_SETTLED_LOCK_FIELDS: Readonly<Record<string, readonly string[] | "every">> = {
   sessionOwners: ["people_ids", "role", "parent_session", "released_parent", "released_role"],
   // An adopt's parent link and stamp too: the server's adopted_at is its own clock.
   sessions: ["owned_by_me", "implicit_owner", "org_role_id", "owner_session_id", "parent_conversation_id", "adopted_at", "parent_released_at"],
   priorities: "every",
+  currentUser: ["model_preferences"],
   sessionDecisions: DECISION_ANSWER_FIELDS,
 };
 

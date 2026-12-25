@@ -17,12 +17,14 @@ export function callLinkHow(link: CallLinkHow): string {
 }
 
 /** A place inside a call: a run of transcript turns (by segment seq, both
- *  ends inclusive), the summary, or one action item (0-based). Every link
- *  into a call, from the page, a session or the CLI, is one of these. */
+ *  ends inclusive), the summary, one action item (0-based), or one topic
+ *  section of the full notes (0-based). Every link into a call, from the page,
+ *  a session or the CLI, is one of these. */
 export type CallAnchor =
   | { kind: "turns"; from_seq: number; to_seq: number }
   | { kind: "summary" }
-  | { kind: "action"; index: number };
+  | { kind: "action"; index: number }
+  | { kind: "topic"; index: number };
 
 /** What a call is called in a URL: its short id (`cl-42`) when it has one,
  *  else its full id. The short id is the one the page header shows, agents
@@ -35,13 +37,15 @@ export function callPathRef(call: { _id: string; short_id?: string | null }): st
 /** The call page path for an anchor, or the whole call without one. `call`
  *  is callPathRef's answer where the caller has the record, a full id where
  *  it has only that. Turns ride `?turns=<from>-<to>` (they open selected);
- *  the recap's parts ride `?part=summary` and `?part=action-<n>` (1-based,
- *  as people count them). */
+ *  the recap's parts ride `?part=summary`, `?part=action-<n>`, and
+ *  `?part=topic-<n>` (1-based, as people count them). */
 export function callAnchorHref(call: string, anchor?: CallAnchor | null): string {
   const base = `/calls/${call}`;
   if (!anchor) return base;
   if (anchor.kind === "turns") return `${base}?turns=${anchor.from_seq}-${anchor.to_seq}`;
-  return `${base}?part=${anchor.kind === "summary" ? "summary" : `action-${anchor.index + 1}`}`;
+  if (anchor.kind === "summary") return `${base}?part=summary`;
+  if (anchor.kind === "action") return `${base}?part=action-${anchor.index + 1}`;
+  return `${base}?part=topic-${anchor.index + 1}`;
 }
 
 /** The anchor a call page URL names, or null for the whole call. */
@@ -55,9 +59,32 @@ export function parseCallAnchor(params: { get(name: string): string | null } | n
   }
   const part = params?.get("part");
   if (part === "summary") return { kind: "summary" };
-  const m = part ? /^action-(\d+)$/.exec(part) : null;
-  if (m && Number(m[1]) >= 1) return { kind: "action", index: Number(m[1]) - 1 };
+  const action = part ? /^action-(\d+)$/.exec(part) : null;
+  if (action && Number(action[1]) >= 1) return { kind: "action", index: Number(action[1]) - 1 };
+  const topic = part ? /^topic-(\d+)$/.exec(part) : null;
+  if (topic && Number(topic[1]) >= 1) return { kind: "topic", index: Number(topic[1]) - 1 };
   return null;
+}
+
+/** The call page path for a URL that names a recap part (`?part=summary`,
+ *  `?part=action-1`, `?part=topic-2`), or null when the URL does not carry one.
+ *  Used when a pasted call link becomes a pill so it keeps its target instead
+ *  of collapsing to the whole call. */
+export function callPartDeepHref(href: string | null | undefined, callId: string): string | null {
+  if (!href) return null;
+  let search = "";
+  try {
+    search = /^https?:\/\//i.test(href)
+      ? new URL(href).search
+      : href.includes("?")
+        ? href.slice(href.indexOf("?")).split("#")[0]
+        : "";
+  } catch {
+    return null;
+  }
+  if (!search) return null;
+  const part = parseCallAnchor(new URLSearchParams(search));
+  return part && part.kind !== "turns" ? callAnchorHref(callId, part) : null;
 }
 
 /** The call page at a moment: `?t=<seconds>`, the player's position, the
@@ -142,11 +169,10 @@ export function parseCallViewParam(params: { get(name: string): string | null } 
 
 /** One key per anchor, for the DOM attribute that marks it and for "landed once". */
 export function callAnchorKey(anchor: CallAnchor): string {
-  return anchor.kind === "turns"
-    ? `turns-${anchor.from_seq}-${anchor.to_seq}`
-    : anchor.kind === "summary"
-      ? "summary"
-      : `action-${anchor.index}`;
+  if (anchor.kind === "turns") return `turns-${anchor.from_seq}-${anchor.to_seq}`;
+  if (anchor.kind === "summary") return "summary";
+  if (anchor.kind === "action") return `action-${anchor.index}`;
+  return `topic-${anchor.index}`;
 }
 
 /** The call page link for one excerpt (those turns open selected), or the

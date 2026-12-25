@@ -7,7 +7,10 @@ import { describe, expect, test } from "bun:test";
 import type { CdpEvent } from "./cdp.js";
 import { readFieldValues, withFieldsMasked } from "./fieldValues.js";
 import { SENSITIVE_FIELD_SOURCE } from "./sensitiveField.js";
-import { printsPage, takesPicture, withoutBatchValues, withoutFieldValues, withoutTypedText } from "./engineReading.js";
+import * as os from "node:os";
+import * as path from "node:path";
+import * as fs from "node:fs";
+import { printsPage, harStops, redactHarNote, takesPicture, withoutBatchValues, withoutFieldValues, withoutListedSecrets, withoutTypedText } from "./engineReading.js";
 import { stepLabel } from "../stepBatch.js";
 import { NO_DATES } from "./dateParts.js";
 import { hideFieldValues, HIDDEN_VALUE, NO_FIELDS, sweepFieldValues } from "./redaction.js";
@@ -178,11 +181,73 @@ test("an address in an answer loses its card and password fields, though the for
 });
 
 test("every verb is swept but the ones known to print no page text", () => {
-  for (const a of [["cookies"], ["cookies", "get", "--json"], ["tab", "list"], ["open", "https://a.test"], ["reload"], ["vitals"], ["a-verb-of-next-year"], ["storage"], ["wait", "--fn", "x"], ["network", "requests"]]) expect([a, printsPage(a)]).toEqual([a, true]);
-  for (const a of [["click", "#e1"], ["press", "Enter"], ["wait", "500"], ["network", "har", "stop"]]) expect([a, printsPage(a)]).toEqual([a, false]);
+  for (const a of [["cookies"], ["cookies", "get", "--json"], ["tab", "list"], ["open", "https://a.test"], ["reload"], ["vitals"], ["a-verb-of-next-year"], ["storage"], ["wait", "--fn", "x"], ["network", "requests"], ["network", "--json", "requests"], ["network", "--json", "request", "r1"], ["network", "--filter", "har", "requests"], ["network", "--session", "s", "request", "r1"], ["network", "a-word-of-next-year"]]) expect([a, printsPage(a)]).toEqual([a, true]);
+  for (const a of [["click", "#e1"], ["press", "Enter"], ["wait", "500"], ["network", "har", "stop"], ["network", "--json", "har", "stop"], ["network", "route", "x"]]) expect([a, printsPage(a)]).toEqual([a, false]);
   const f = { ...NO_FIELDS, secret: ["Tr0ub&4dor9", "4242 4242 4242 4242"], present: true };
-  expect(withoutFieldValues(["cookies"], "remember=Tr0ub%264dor9\ncc=4242424242424242\nsid=abc\n", f)).toBe(`remember=${HIDDEN_VALUE}\ncc=${HIDDEN_VALUE}\nsid=abc\n`);
+  expect(withoutFieldValues(["cookies"], "remember=Tr0ub%264dor9\ncc=4242424242424242\nsid=abc\n", f)).toBe(`remember=${HIDDEN_VALUE}\ncc=${HIDDEN_VALUE}\nsid=${HIDDEN_VALUE}\n`);
   expect(withoutFieldValues(["tab", "list"], "[t1] Pay 4242 4242 4242 4242 - https://a.test/\n", NO_FIELDS)).toBe(`[t1] Pay ${HIDDEN_VALUE} - https://a.test/\n`);
+});
+
+test("cookies print their names and never a value, however they are asked for", () => {
+  const H = HIDDEN_VALUE;
+  const plain = "sid=made-up-1\ntheme=dark\nnone=\n", told = `sid=${H}\ntheme=${H}\nnone=[empty]\n`;
+  const cookie = { name: "sid", value: "made-up-1", domain: "a.test", httpOnly: true, expires: 1 };
+  const json = JSON.stringify({ success: true, data: { cookies: [cookie] } }), want = { success: true, data: { cookies: [{ ...cookie, value: H }] } };
+  for (const args of [["cookies"], ["cookies", "get"]]) {
+    expect(withoutFieldValues(args, plain, NO_FIELDS)).toBe(told);
+    expect(JSON.parse(withoutFieldValues([...args, "--json"], json, NO_FIELDS))).toEqual(want);
+  }
+  expect(withoutBatchValues(withoutListedSecrets(["batch", "cookies", "get title"], `${plain}\n\nShop\n`), NO_FIELDS)).toBe(`${told}\n\nShop\n`);
+  expect(withoutListedSecrets(["batch"], plain)).toBe(told); // its steps came from stdin
+  expect(JSON.parse(withoutListedSecrets(["--json", "cookies"], json))).toEqual(want);
+  expect(withoutListedSecrets(["batch", "eval x"], "a=1\n")).toBe("a=1\n");
+  // Chrome takes almost any name, and none at all.
+  for (const name of ["app:sess", "u[tok]", "a;b", 'q"q', "it's", "<x>", "two words", "https://a.test/k", ""]) {
+    for (const value of ["made-up-3", "made=up=3"]) {
+      expect(withoutFieldValues(["cookies"], `${name}=${value}\n`, NO_FIELDS)).toBe(`${name}=${H}\n`);
+      expect(withoutListedSecrets(["batch", "cookies", "get title"], `${name}=${value}\n\nShop\n`)).toBe(`${name}=${H}\n\nShop\n`);
+    }
+  }
+  const others = '- link "a=1" [ref=e1]\n\n{"q":"a=1"}\n\nSee https://a.test/list?page=2&x=1 for more\n\n<a class="b" href="/x?y=1">Go</a>\n';
+  expect(withoutListedSecrets(["batch", "cookies", "snapshot"], others)).toBe(others);
+  // Requests beside cookies keep their address, type and status, and lose only the token.
+  const log = "[1.2] GET https://a.test/list?page=2 (Fetch) 200\n[1.3] GET https://a.test/api?token=made-up-4&page=3 (Fetch) 401\n";
+  for (const steps of [["cookies", "get title", "network requests"], ["network requests", "cookies"]]) {
+    expect(withoutBatchValues(withoutListedSecrets(["batch", ...steps], `${plain}\n${log}`), NO_FIELDS)).toBe(`${told}\n${log.replace("made-up-4", "[REDACTED_1]")}`);
+  }
+  const request = JSON.stringify([{ result: { headers: { authorization: "Bearer made-up-2" }, status: 200 } }]);
+  expect(withoutListedSecrets(["batch", "--json"], request)).not.toContain("made-up-2");
+});
+
+test("a HAR is redacted however its recording was stopped", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cast-har-"));
+  try {
+    const har = JSON.stringify({ log: { entries: [{ request: { url: "https://a.test/?token=made-up-5", headers: [{ name: "Authorization", value: "Bearer made-up-6" }] } }] } });
+    const file = path.join(dir, "x.har"), odd = path.join(dir, "two words.txt");
+    const calls: Array<[string[], string, string]> = [
+      [["network", "har", "stop", file], "✓ Done\n", file], [["--json", "network", "har", "stop"], JSON.stringify({ data: { path: file } }), file], [["network", "har", "stop"], `HAR saved to ${file} (3 requests)\n`, file],
+      ...[["network", "--json", "har", "stop", file], ["network", "har", "--json", "stop", file], ["network", "har", "stop", "--json", file], ["--session", "network", "network", "--session", "s", "har", "stop", "--session", "s", file]].map((a): [string[], string, string] => [a, "✓ Done\n", file]),
+      [["network", "har", "stop", odd], "✓ Done\n", odd], [["batch", `network har stop '${odd}'`], "✓ Done\n", odd], [["batch", "network har stop"], `HAR saved to ${odd} (1 requests)\n`, odd], [["batch", `network har stop ${file}`, "get title"], "✓ Done\n\nShop\n", file], [["batch", JSON.stringify(["network", "har", "stop", file])], "✓ Done\n", file],
+    ];
+    for (const [args, stdout, at] of calls) {
+      fs.writeFileSync(at, har);
+      expect(harStops(args)).toHaveLength(1);
+      expect(redactHarNote(args, stdout)).toContain(`redacted 2 secret values`);
+      expect(fs.readFileSync(at, "utf-8")).not.toContain("made-up");
+    }
+    // Two recordings, one of them unreadable: each is told apart.
+    fs.writeFileSync(file, har);
+    fs.writeFileSync(odd, "not a HAR");
+    const both = redactHarNote(["batch", `network har stop ${file}`, `network har stop "${odd}"`], "✓ Done\n");
+    expect(both).toContain("redacted 2 secret values");
+    expect(both).toContain(`could not redact the HAR ${odd}`);
+    expect(redactHarNote(["batch", `network har stop ${file}`, "network har stop"], "✓ Done\n")).toContain("a HAR whose file was not found");
+    expect(redactHarNote(["network", "har", "stop", path.join(dir, "none.har")], "✓ Done\n")).toContain("treat it as holding secrets");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  for (const args of [["network", "har", "start"], ["network", "requests"], ["get", "title"], ["fill", "#q", "how to network har stop"], ["fill", "#q", "network", "har", "stop"], ["--json", "fill", "#q", "network", "har", "stop"],
+    ["open", "http://a.test/network/har/stop"], ["upload", "#f", "/x/har/stop.har"], ["batch", "fill #q 'network har stop'", "get title"]]) expect([args, harStops(args)]).toEqual([args, []]);
 });
 
 describe("a hidden dropdown's choice", () => {

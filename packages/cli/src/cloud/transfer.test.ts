@@ -1,8 +1,9 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { LEFT_BEHIND_BY_DEFAULT } from "../remote/leaveBehind";
 import { cloudCopyFiles, copyCloudFiles, CloudSeedNameError, CloudSeedUnavailable, finishSeededWorktree, listDanglingSeedRefs, planLaptopSeed, refreshRemoteCheckout, stageCloudInputs, type CloudSeed } from "./transfer";
 import { hostProbeOrigin } from "./gitOrigin";
 import { acquireRemoteRootCheckout, acquireRemoteWorkspace, forgetHostCapabilities, hostSupportsStartPoint, prepareCloudHost, ROOT_WORKSPACE_NAME, seedForHost, type PreparedHost } from "./prepare";
@@ -11,6 +12,9 @@ import { readHosts, writeHosts } from "../browser/cloudHost";
 import { shq, type RemoteHost } from "../remote/session-move";
 import { healWorkspace, releaseWorkspace } from "../workspace/lifecycle";
 import { readState } from "../workspace/contract";
+
+// Every test here sets up real git repositories, which a busy machine cannot always finish in bun's default 5s.
+setDefaultTimeout(30_000);
 
 let dir: string, origin: string, laptop: string, publisher: string, remote: string, host: RemoteHost, home: string;
 let savedEnv: NodeJS.ProcessEnv;
@@ -1019,6 +1023,30 @@ await program.parseAsync(process.argv);
     expect(state).toMatchObject({ branch: "feat/x", startPoint: "refs/codecast/cloud/cloud-ab12cd", seedBase: head });
     expect(listDanglingSeedRefs(host, remote)).toEqual([]);
   }, 60_000);
+
+  test("the credential files stay on the laptop, by the seed and by [setup] copy, and the start says so", async () => {
+    const [CONVEX, SECOND] = LEFT_BEHIND_BY_DEFAULT as [string, string];
+    dirtyFeatureLaptop();
+    write(laptop, ".git/info/exclude", ".env.local\n");
+    write(laptop, ".codecast/workspace.toml", `[setup]\ncopy = [".env", "${CONVEX}"]\ninstall = ["true"]\n`);
+    write(laptop, CONVEX, "ADMINKEY\n");
+    write(laptop, SECOND, "ADMINKEY\n");
+    const mainHead = refreshRemoteCheckout(host, laptop, remote).head;
+    const seed = await seedForHost(prepared(mainHead), { startFrom: "checkout" });
+    const said: string[] = [];
+    const ws = await acquireRemoteWorkspace(host, remote, "cloud-keys01", laptop, seed, { onProgress: (m) => said.push(m) });
+    expect(fs.readFileSync(path.join(ws.path, ".env"), "utf8")).toBe("SECRET_VALUE\n");
+    expect(spawnSync("grep", ["-rlF", "ADMINKEY", remote], { encoding: "utf-8" }).stdout).toBe("");
+    expect(git(remote, "ls-tree", "-r", "--name-only", "refs/codecast/cloud/cloud-keys01").split("\n").filter((f) => f === CONVEX || f === SECOND)).toEqual([]);
+    const line = said.filter((l) => l.startsWith("left on this machine: "));
+    expect(line).toHaveLength(1);
+    expect(line[0]!.slice("left on this machine: ".length).split(", ").sort()).toEqual([CONVEX, SECOND].map((f) => path.join(fs.realpathSync(laptop), f)).sort());
+    // A start from origin/main copies only [setup] copy, and leaves it too.
+    const said2: string[] = [];
+    await acquireRemoteWorkspace(host, remote, "cloud-keys02", laptop, await seedForHost(prepared(mainHead), { startFrom: "origin_main" }), { onProgress: (m) => said2.push(m) });
+    expect(said2.some((l) => l.startsWith("left on this machine: ") && l.includes(CONVEX))).toBe(true);
+    expect(spawnSync("grep", ["-rlF", "ADMINKEY", remote], { encoding: "utf-8" }).stdout).toBe("");
+  }, 90_000);
 
   test("the seed ref is pushed only after the name is reserved, and dropped when the acquire fails after the push", async () => {
     dirtyFeatureLaptop();

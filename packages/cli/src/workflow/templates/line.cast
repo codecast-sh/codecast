@@ -83,14 +83,21 @@
 //               after the Ship answer);
 //               an exit 7 says CI went red with its brief on the task, and the
 //               run goes back to the builder with that brief (three rounds a
-//               run; a fourth red ends it not merged). The station parks, so
+//               run; a fourth red ends it not merged). An exit 4 says it is
+//               still in line for the repository's lease, and it asks again
+//               (three times at most). Any other refusal fails the run at Not
+//               merged: the task keeps its approval in review, the flow's
+//               machine owner gets a task for it, and the run resumes at
+//               ship. The station parks, so
 //               a command waiting on CI holds no machine slot;
 //               without one, `cast ship run --task`: a ship session opens the
 //               pull request and shepherds it, merging only when the profile
-//               sets [line.merge] auto or the line's role holds a merge grant
+//               sets [line.merge] auto or the line's role holds a merge grant.
+//               One still open after an hour's wait (exit 5) stays that
+//               session's to land, and the run ends without a fault
 //   watch       the cause watched for the profile's watch days after ship (LE12)
 digraph line {
-  graph [goal="$task_title", on_failure=stop]
+  graph [goal="$task_title", on_failure=stop, machine_owner="@release"]
   rankdir=LR
 
   start [shape=Mdiamond, label="Start"]
@@ -101,6 +108,10 @@ digraph line {
   stopped  [shape=Msquare, label="Stopped", stop="$handoff_note"]
   rejected [shape=Msquare, label="Rejected", stop="The reviewer rejected the change. $review_note"]
   ci_red   [shape=Msquare, label="Not merged: CI stayed red", stop="Not merged: CI stayed red after three rounds back to the builder. The last CI brief is the task's latest blocker comment."]
+  // An approved change that did not land is nobody's to notice on its own: the run fails, resumes at ship, and the flow's
+  // machine owner gets a task for it, while the problem keeps its approval in review.
+  unshipped [shape=Msquare, label="Not merged", machine=true, resume="ship", stop="The change was approved but not merged. Once what stopped it is fixed, resume this run at Ship (`cast workflow resume $task_id --at ship`). $ship.output"]
+  in_line   [shape=Msquare, label="Still in line", machine=true, resume="ship", stop="Ship waited its turns in line for the repository's lease, and the line is still long. The change is approved and not at fault: resume this run at Ship (`cast workflow resume $task_id --at ship`) once the line is shorter. $ship.output"]
 
   ground [label="Ground", backend=session, agent=claude, prompt="@line/ground.md"]
 
@@ -181,7 +192,7 @@ digraph line {
 
   // A ship command that lands through a pull request waits on its CI (8 to 25 minutes), and Land then waits up to
   // an hour for the merge: the station parks.
-  ship [label="Ship", shape=parallelogram, parks=true, timeout=4500, script="@line/ship.sh"]
+  ship [label="Ship", shape=parallelogram, parks=true, max_free_visits=3, timeout=4500, script="@line/ship.sh"]
 
   watch [label="Watch", shape=parallelogram, script="cast task update $task_id --watch-days $line.watch_days"]
 
@@ -267,6 +278,11 @@ digraph line {
   ship -> implement      [condition="outcome = failure and ship.exit_code = 7 and ship.json.ci_red_rounds <= 3 and category != line", label="CI red", free_visit="implement"]
   ship -> implement_line [condition="outcome = failure and ship.exit_code = 7 and ship.json.ci_red_rounds <= 3 and category = line", label="CI red", free_visit="implement_line"]
   ship -> ci_red [condition="outcome = failure and ship.exit_code = 7 and ship.json.ci_red_rounds > 3", label="CI stayed red"]
-  ship -> exit   [condition="outcome = failure and ship.exit_code != 3 and ship.exit_code != 7", label="not merged"]
+  // Still in line for the lease: straight back to ship, which asks in the place it kept.
+  ship -> ship      [condition="outcome = failure and ship.exit_code = 4 and ship.free.visits < 3", label="still in line", free_visit="ship"]
+  ship -> in_line   [condition="outcome = failure and ship.exit_code = 4 and ship.free.visits >= 3", label="line still long"]
+  // A pull request still open after the wait has its own session to land it, so the run ends with no fault raised.
+  ship -> exit      [condition="outcome = failure and ship.exit_code = 5", label="pull request still open"]
+  ship -> unshipped [condition="outcome = failure and ship.exit_code != 3 and ship.exit_code != 4 and ship.exit_code != 5 and ship.exit_code != 7", label="not merged"]
   watch -> exit
 }

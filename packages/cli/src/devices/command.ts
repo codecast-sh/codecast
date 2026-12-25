@@ -11,12 +11,14 @@ import {
   CLOUD_AGENT_PROVIDERS,
   PROVIDER_KEYS,
   STALE_MACHINE_MS,
+  checkoutMeasured,
   cloudAgentSetupSentence,
   cliErrorMessage,
   deviceDisplayName,
   listedDeviceNames,
   getProviderKeySpec,
   isMachineSetting,
+  MACHINE_SETTINGS,
   machineOutOfService,
   snippetBySlug,
   type AgentToolSetupStatus,
@@ -239,7 +241,7 @@ export function registerDevicesCommand(program: Command): void {
       }
       if (d.pending_sync_count) row("sync", fmt.warning(`${d.pending_sync_count} pending`));
       if (d.loop_freeze_1h_ms) row("freezes", `${Math.round(d.loop_freeze_1h_ms / 1000)}s in the last hour${d.loop_freeze_top ? ` (${d.loop_freeze_top})` : ""}`);
-      for (const g of d.git_plane ?? []) {
+      for (const g of (d.git_plane ?? []).filter(checkoutMeasured)) {
         const state = g.needs_access ? fmt.warning("needs access") : !g.origin_ok ? fmt.error("no usable origin") : g.fetch_ok === false ? fmt.error("fetch failing") : fmt.success("ok");
         row("repo", `${g.root}  ${g.branch ?? ""} ${state}`);
       }
@@ -438,9 +440,10 @@ export function registerDevicesCommand(program: Command): void {
       console.log(res.ssh_host ? `${fmt.success("ok")} ${deviceDisplayName(d)}: ssh ${res.ssh_host}` : `${fmt.success("ok")} cleared ${deviceDisplayName(d)}'s ssh host`);
     });
 
+  const settings = Object.keys(MACHINE_SETTINGS).join(", ");
   devices
     .command("set <device> <setting> <value>")
-    .description("Turn a snippet or machine setting on or off on a machine (hooks, auto_update, session_trailer, any `cast install` snippet), or set stable to solo|team|off")
+    .description(`Turn a setting (${settings}) or an installed snippet on or off, or set stable to solo|team|off`)
     .option("--global", "stable only: inject in every project, not just this one")
     .action(async (needle: string, setting: string, value: string, o: { global?: boolean }) => {
       // The setting and value are checked before any network call, so a typo
@@ -452,7 +455,7 @@ export function registerDevicesCommand(program: Command): void {
         args = { snippet: "stable", enabled: v !== "off", mode: v, global: !!o.global };
       } else {
         const name = isMachineSetting(setting) ? setting : snippetBySlug(setting)?.slug;
-        if (!name) die(`unknown setting "${setting}": hooks, auto_update, session_trailer, stable, or a snippet (cast install --help lists them)`);
+        if (!name) die(`unknown setting "${setting}": ${settings}, stable, or a snippet (cast install --help lists them)`);
         if (!["on", "off", "true", "false"].includes(v)) die(`${setting} takes on or off (got "${value}"): cast devices set ${needle} ${setting} off`);
         args = { snippet: name, enabled: v === "on" || v === "true" };
       }

@@ -119,7 +119,7 @@ export interface RunnerIo {
   report(migrationId: string, patch: { status?: "waiting_idle" | "quiescing" | "transferring" | "switching" | "resuming"; stage?: string }): Promise<void>;
   enqueueQuiesce(migrationId: string, mode: "idle" | "force"): Promise<{ command_id: string | null; target_device_id: string | null }>;
   commandStatus(commandId: string): Promise<CommandStatus | null>;
-  finish(migrationId: string, args: { project_path: string; git_root?: string; verification?: string; source_path?: string }): Promise<{ ok: true; resume_command_id: string | null } | { ok: false; reason: string }>;
+  finish(migrationId: string, args: { project_path: string; git_root?: string; verification?: string; source_path?: string; interrupted?: boolean }): Promise<{ ok: true; resume_command_id: string | null } | { ok: false; reason: string }>;
   /** Hand a move back from a cloud host that cannot wake to the destination, which resumes the server's copy of the conversation. */
   resumeWithoutSource(migrationId: string, reason: string): Promise<{ ok: true; resume_command_id: string | null } | { ok: false; reason: string }>;
   confirm(migrationId: string, ok: boolean, detail?: { error?: string; stage?: string }): Promise<void>;
@@ -266,6 +266,8 @@ export async function migrateRow(
   let stoppedRunning = false;
   // What the source's quiesce named as started outside the agent's tree; its release stops them.
   let outside: Array<{ name: string; via?: string }> = [];
+  // Whether the stop cut a turn, by the status the source itself read; unset when it named none.
+  let interrupted: boolean | undefined;
   const fail = async (error: string): Promise<RowOutcome> => {
     io.log(`FAILED ${tag}: ${error}${stoppedRunning ? " (restarting it here)" : ""}`);
     await io.fail(id, error, false, stoppedRunning);
@@ -400,6 +402,7 @@ export async function migrateRow(
       try { parsed = st.result ? JSON.parse(st.result) : {}; } catch { /* non-JSON result: treat as done */ }
       if (parsed.quiesced === true && parsed.had_pane) stoppedRunning = true;
       if (parsed.quiesced === true && Array.isArray(parsed.outside)) outside = parsed.outside;
+      if (parsed.quiesced === true && typeof parsed.status === "string") interrupted = MID_TURN_AGENT_STATUSES.has(parsed.status);
       if (parsed.quiesced === false) {
         // A turn began between our check and the stop. Keep waiting inside
         // the same window; past it, force.
@@ -454,6 +457,7 @@ export async function migrateRow(
       git_root: transfer.gitRoot,
       verification: transfer.verification,
       source_path: transfer.sourcePath,
+      ...(interrupted === undefined ? {} : { interrupted }),
     });
     if (!fin.ok) return fail(`handoff refused: ${fin.reason}`);
     const notice = io.notice(facts, transfer, outside, rehearsal);

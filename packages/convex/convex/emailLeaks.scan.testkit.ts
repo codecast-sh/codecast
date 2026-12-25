@@ -105,6 +105,11 @@ function hitsOf(tree: Tree, fields: Map<string, Set<string>>, src: Source): Hit[
             if (ts.isVariableDeclaration(decl) && decl.initializer) flag("rest", el, facts().verdict(decl.initializer));
           } else if (isAddressName(((el.propertyName ?? el.name) as ts.Identifier).text ?? "")) add("destructure", el);
         }
+      } else if (ts.isObjectLiteralExpression(n) && ts.isBinaryExpression(n.parent) && n.parent.operatorToken.kind === ts.SyntaxKind.EqualsToken && n.parent.left === n) {
+        // `({ email } = user)`: a destructuring assignment is an object literal on the left of `=`.
+        for (const p of n.properties) {
+          if ((ts.isShorthandPropertyAssignment(p) || ts.isPropertyAssignment(p)) && ts.isIdentifier(p.name) && isAddressName(p.name.text)) add("destructure", p);
+        }
       } else if (ts.isSpreadAssignment(n) || ts.isSpreadElement(n)) {
         if (!(ts.isSpreadElement(n) && ts.isCallExpression(n.parent) && COPIERS.has(calleeName(n.parent)))) flag("spread", n, facts().verdict(n.expression));
       } else if (ts.isNewExpression(n)) {

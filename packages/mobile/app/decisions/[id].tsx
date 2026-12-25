@@ -24,7 +24,7 @@ import { isParkedDecision, type ParkedOn } from '@codecast/shared/contracts/deci
 import { parkedOnOf, useParkCandidates } from '@codecast/web/hooks/useParkCandidates';
 import { appPickDate } from '@/lib/popups';
 import { wakesLabel } from '@codecast/web/lib/priorities';
-import { CHECKING_LABEL, CHECKING_NEXT, CHECKING_YOURS, isCheckingDecision } from '@codecast/shared/contracts/decisionChecking';
+import { CHECKING_LABEL, CHECKING_NEXT, CHECKING_YOURS, isCheckingDecision, UNPASSED_LABEL, unpassedNote } from '@codecast/shared/contracts/decisionChecking';
 
 import { DecisionThread } from '@/components/decisions/DecisionThread';
 import { DecisionReexplain } from '@/components/decisions/DecisionReexplain';
@@ -32,6 +32,8 @@ import { useViewerReexplain } from '@codecast/web/lib/decisionReexplain';
 import { FlowContext } from '@/components/flow/FlowContext';
 import { DecisionSource } from '@/components/decisions/DecisionSource';
 import { openToViewer, useDecisionAnswer } from '@/components/decisions/DecisionCard';
+import { isOwnWordsTalk } from '@codecast/web/lib/decisionAnswer';
+import { useOpenSessionAfterTalk } from '@/hooks/useOpenSessionAfterTalk';
 import { teamMembersOf } from '@codecast/web/lib/activeTeam';
 
 // One `cast decide` at a time. The queue (useDecisionQueue) is the same model
@@ -87,7 +89,16 @@ export default function DecisionScreen() {
   }, [nextId, router]);
 
   const source = item ?? row;
-  const answer = useDecisionAnswer(source, decisionId, goNext);
+  const openAfterTalk = useOpenSessionAfterTalk('replace');
+  const afterAnswer = useCallback((input: DecisionAnswerInput) => {
+    const convId = item?.conversationId ?? row?.conversation_id;
+    if (convId && isOwnWordsTalk(row ?? { workflow_run_id: item?.runId }, input)) {
+      openAfterTalk(convId);
+      return;
+    }
+    goNext();
+  }, [item?.conversationId, item?.runId, row, openAfterTalk, goNext]);
+  const answer = useDecisionAnswer(source, decisionId, afterAnswer);
 
   if (!source) {
     return (
@@ -145,6 +156,16 @@ export default function DecisionScreen() {
           <QueueChip item={item} now={now} />
           <Text style={styles.question} selectable>{item.question}</Text>
           {row && isCheckingDecision(row) ? <Text style={styles.muted}>{`${CHECKING_LABEL}. ${CHECKING_YOURS}`}</Text> : null}
+          {row?.unpassed ? (
+            <>
+              <Text style={[styles.muted, { color: Theme.yellow }]}>{`${UNPASSED_LABEL}. ${unpassedNote(row.unpassed)}`}</Text>
+              {(row.checks ?? []).filter((c) => c.findings && c.verdict !== 'pass').map((c) => (
+                <CollapsibleBody key={c.angle} fadeColor={Theme.bg} height={72} labels={['Read what they found', 'Show less']} toggleColor={Theme.blue}>
+                  <MarkdownContent text={c.findings} baseStyle={styles.context} />
+                </CollapsibleBody>
+              ))}
+            </>
+          ) : null}
           {row ? <HandoffNote row={row} /> : null}
           {row ? <ParkNote row={row} now={now} /> : null}
           {askingSessionLine(item) ? (
@@ -289,7 +310,7 @@ function HandoffNote({ row }: { row: SessionDecisionItem }) {
   const by = useInboxStore((s) => {
     const id = up?.by ?? row.passed_to?.by;
     const m = id ? teamMembersOf(s).find((u: any) => String(u._id) === id) : null;
-    return m?.name ?? m?.email ?? null;
+    return m?.name ?? m?.display_name ?? m?.email ?? null;
   });
   if (row.status !== 'pending' || !note) return null;
   return (
@@ -312,7 +333,7 @@ function HandoffPanel({ mode, decisionId, holderKey, onDone }: { mode: 'pass' | 
   const passDecision = useInboxStore((s) => s.passDecision);
   const escalateDecision = useInboxStore((s) => s.escalateDecision);
   const people = useMemo(() => (members ?? []).filter((m: any) => !m.is_bot && String(m._id) !== meId && holderKey !== `user:${m._id}`), [members, meId, holderKey]);
-  const nameOf = (id: string) => { const m = (members ?? []).find((u: any) => String(u._id) === id); return m?.name ?? m?.email ?? 'a teammate'; };
+  const nameOf = (id: string) => { const m = (members ?? []).find((u: any) => String(u._id) === id); return m?.name ?? m?.display_name ?? m?.email ?? 'a teammate'; };
   const upTo = useMemo(() => {
     const owner = holderKey?.startsWith('user:') ? holderKey.slice(5) : meId;
     return rosterEscalationTargets(owner, orgTree, members);
@@ -336,7 +357,7 @@ function HandoffPanel({ mode, decisionId, holderKey, onDone }: { mode: 'pass' | 
             const picked = to === String(m._id);
             return (
               <TouchableOpacity key={String(m._id)} onPress={() => setTo(picked ? null : String(m._id))} style={[styles.person, picked && { borderColor: Theme.blue }]}>
-                <Text style={[styles.personText, picked && { color: Theme.blue }]}>{m.name ?? m.email}</Text>
+                <Text style={[styles.personText, picked && { color: Theme.blue }]}>{m.name ?? m.display_name ?? m.email}</Text>
               </TouchableOpacity>
             );
           })}

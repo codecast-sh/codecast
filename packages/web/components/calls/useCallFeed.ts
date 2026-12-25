@@ -57,8 +57,9 @@ export function openFeedTargetPicker(opts: {
   // Offer a Slack channel id typed into the search box.
   showSlack?: boolean;
   // Also offer teammates and roles (the call's one "add" list): a role joins
-  // as its standing agent's session, a teammate goes to `onPerson`.
-  who?: { exclude: string[]; onPerson: (id: string) => void };
+  // as its standing agent's session, a teammate goes to `onPerson`. Whoever is
+  // in `roomKey` is left out, and whoever is being rung into it is marked.
+  who?: { roomKey: string; exclude: string[]; onPerson: (id: string) => void };
   toggle?: PalettePick["toggle"];
   // Offer the call's Scribe as the first row (absent from the call only).
   onScribe?: () => void;
@@ -70,6 +71,7 @@ export function openFeedTargetPicker(opts: {
       title: opts.title,
       kinds: opts.who ? ["person", "role", "session", "doc"] : ["session", "doc"],
       exclude: opts.who?.exclude,
+      roomKey: opts.who?.roomKey,
       notePlaceholder: opts.withNote ? "Tell the agent what to do with it (optional)" : undefined,
       confirmLabel: feed ? "Add" : "Send",
       toggle: opts.toggle,
@@ -360,7 +362,9 @@ export function useAgentsInRoom(routes: Array<{ kind: string; target: string; ad
 // someone outside the room's anchor can answer while the huddle runs); a
 // role joins as its standing agent; a session, a new agent or a Slack
 // channel joins as a live feed of the room's words. Whoever is already in
-// the room, already ringing, or already routed is left out of the list.
+// the room or already routed is left out of the list. Someone still ringing
+// stays on it, marked: right after a ring to the whole team everyone is
+// ringing, and a list that dropped them read as one that could add nobody.
 const AGENT_FACE_PREF = "codecast:call-agent-face";
 function readAgentFacePref(): boolean {
   try {
@@ -416,13 +420,6 @@ export function useAddToCall(opts: {
   };
   const open = () => {
     const st = useInboxStore.getState() as any;
-    const exclude = [
-      ...(st.callOccupancy[roomKey] ?? []).map((m: any) => String(m.user_id)),
-      ...st.myCalls.outgoing
-        .filter((o: any) => o.room_key === roomKey && o.status === "ringing")
-        .map((o: any) => String(o.to_user)),
-      ...routes.map((r) => r.target),
-    ];
     // Where the team has agent faces, the agent may come with its video
     // avatar or as itself in the chat; the last choice is the next default.
     let face = readAgentFacePref();
@@ -431,7 +428,7 @@ export function useAddToCall(opts: {
       title: "Add to the call",
       gesture: "feed",
       showSlack: true,
-      who: { exclude, onPerson: ring },
+      who: { roomKey, exclude: routes.map((r) => r.target), onPerson: ring },
       toggle: facesOn
         ? { label: "Video avatar", value: face, onChange: (v) => { face = v; writeAgentFacePref(v); } }
         : undefined,

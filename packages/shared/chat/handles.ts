@@ -44,30 +44,51 @@ export function emailLocalHandle(email: string | undefined): string | null {
   return local && /^[a-z0-9_-]+$/.test(local) ? local : null;
 }
 
-/** The handle a roster member answers to, by the same priority the server
- *  resolves them: github username for humans, email local part as the fallback,
- *  display-name slug for bots. Null for a member no handle can reach. */
-export function memberHandle(member: {
-  github_username?: string | null;
-  email?: string | null;
-  name?: string | null;
-  is_bot?: boolean;
-}): string | null {
-  if (member.is_bot) return botHandle(member.name ?? undefined);
-  return member.github_username?.toLowerCase() || emailLocalHandle(member.email ?? undefined);
+type HandleMember = { _id?: unknown; github_username?: string | null; email?: string | null; name?: string | null; is_bot?: boolean; hide_email?: boolean | null };
+
+/** The last six characters of a person's id, the part of a hidden handle that finds them. */
+function idTail(id: unknown): string {
+  return String(id ?? "").toLowerCase().replace(/[^a-z0-9]/g, "").slice(-6);
 }
 
-/** One handle read against one roster, to at most one member: a GitHub login
- *  first, then an email local part, then a bot's name, and only when exactly
- *  one member matches at that level. An ambiguous handle resolves to nobody
- *  rather than to a guess. */
-export function matchHandle<T extends { github_username?: string | null; email?: string | null; name?: string | null; is_bot?: boolean }>(roster: readonly T[], rawHandle: string): T | null {
+/** What a person who hides their address and has no GitHub login answers to: their name, then the end of their id
+ *  (`mia-k7x2pq`). A name that is an address, or none, reads `person-k7x2pq`. The name is decoration, the id decides. */
+export function hiddenHandle(member: HandleMember): string | null {
+  const tail = idTail(member._id);
+  if (!tail) return null;
+  const name = member.name?.trim() ?? "";
+  const slug = name.includes("@") ? "" : name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32).replace(/-+$/, "");
+  return `${slug || "person"}-${tail}`;
+}
+
+/** The handle a roster member answers to, by the same priority the server
+ *  resolves them: github username for humans, then for a person who hides their
+ *  address a name and the end of their id, else the email local part,
+ *  display-name slug for bots. Null for a member no handle can reach. */
+export function memberHandle(member: HandleMember): string | null {
+  if (member.is_bot) return botHandle(member.name ?? undefined);
+  // The part before the @ is the address spelled in pieces: a person who hides theirs answers to a GitHub login, or to the end of their id.
+  return member.github_username?.toLowerCase() || (member.hide_email ? hiddenHandle(member) : emailLocalHandle(member.email ?? undefined));
+}
+
+/** One handle read against one roster, to at most one member: the whole hidden
+ *  handle of a person who hides their address (it holds the end of their id, so
+ *  nobody else's login or address can spell it by chance), then a GitHub login,
+ *  then an email local part, then only the end of the id of such a person (their
+ *  name changed), then a bot's name, and only when exactly one member matches at
+ *  that level. An ambiguous handle resolves to nobody rather than to a guess. */
+export function matchHandle<T extends HandleMember>(roster: readonly T[], rawHandle: string): T | null {
   const handle = rawHandle.replace(/^@/, "").toLowerCase();
+  const suffix = /-([a-z0-9]{6})$/.exec(handle)?.[1];
+  const byHidden = suffix ? roster.filter((u) => !u.is_bot && !!u.hide_email && !u.github_username && idTail(u._id) === suffix) : [];
+  const exact = byHidden.filter((u) => hiddenHandle(u) === handle);
+  if (exact.length) return exact.length === 1 && byHidden.length === 1 ? exact[0] : null;
   const byGithub = roster.filter((u) => !u.is_bot && u.github_username?.toLowerCase() === handle);
-  const byEmail = roster.filter((u) => !u.is_bot && emailLocalHandle(u.email ?? undefined) === handle);
+  const byEmail = roster.filter((u) => !u.is_bot && !u.hide_email && emailLocalHandle(u.email ?? undefined) === handle);
   const byBot = roster.filter((u) => u.is_bot && botHandle(u.name ?? undefined) === handle);
   return byGithub.length === 1 ? byGithub[0]
     : byGithub.length === 0 && byEmail.length === 1 ? byEmail[0]
-    : byGithub.length === 0 && byEmail.length === 0 && byBot.length === 1 ? byBot[0]
+    : byGithub.length === 0 && byEmail.length === 0 && byHidden.length === 1 ? byHidden[0]
+    : byGithub.length === 0 && byEmail.length === 0 && byHidden.length === 0 && byBot.length === 1 ? byBot[0]
     : null;
 }

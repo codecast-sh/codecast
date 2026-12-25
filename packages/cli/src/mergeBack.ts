@@ -121,7 +121,7 @@ export async function mergeBack(worktreePath: string, targetPath: string): Promi
   if (!base) return fail("cannot tell which commit the worktree was cut from");
 
   const { rows, tree } = await withWorkingIndex(worktree, async (env) => ({
-    rows: parseRawDiff(await git(worktree, ["diff", "--cached", "--raw", "--no-renames", "--no-abbrev", base], { env })),
+    rows: parseRawDiff(await git(worktree, ["diff", "--cached", "--raw", "--no-renames", "--no-abbrev", "--ignore-submodules=none", base], { env })),
     tree: await git(worktree, ["write-tree"], { env }),
   }));
   if (rows.length === 0) return { state: "empty", files: [] };
@@ -142,10 +142,10 @@ export async function mergeBack(worktreePath: string, targetPath: string): Promi
     if (ZERO.test(r.src) || ZERO.test(r.dst) || !current.has(r.path)) conflicts.push(r.path);
     else contested.push(r);
   }
-  const blobs = await readBlobs(worktree, contested.flatMap((r) => [r.src, r.dst, current.get(r.path)!]));
+  const blobs = await readBlobs(worktree, contested.flatMap((r) => [r.src, r.dst, current.get(r.path)!]), { exact: true });
   for (const r of contested) {
     const [b, t, c] = [blobs.get(r.src), blobs.get(r.dst), blobs.get(current.get(r.path)!)];
-    // A binary or oversized blob has no text to merge.
+    // A blob that is binary, oversized or not UTF-8 has no text to merge.
     const text = b !== undefined && t !== undefined && c !== undefined ? await mergeText(c, b, t) : null;
     if (text === null) conflicts.push(r.path);
     else writes.push({ path: r.path, kind: "text", text, mode: r.mode });

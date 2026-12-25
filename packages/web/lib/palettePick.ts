@@ -63,6 +63,9 @@ export type PalettePick = {
   kinds: PalettePickKind[];
   // Ids of people and role sessions to leave out (already there).
   exclude?: string[];
+  // The call the pick adds to: a person being rung into it shows as ringing
+  // for as long as the ring lasts, and leaves the list on joining.
+  roomKey?: string;
   extras?: PalettePickExtra[];
   // Collect an optional note. With this set, picking becomes two steps:
   // choose a target from the list, then a confirm view shows the chosen

@@ -10,9 +10,10 @@ import { readerFor } from "./lib/priorityAccess";
 import { patchConversationVisibility } from "./lib/conversationVisibility";
 import { sessionPriorityReader } from "./lib/sessionPriority";
 import type { Id } from "./_generated/dataModel";
-import { DAY, NOW, pri, rowsOf, world } from "./prioritiesWorld.testkit";
+import { DAY, NOW, holdClock, pri, rowsOf, world } from "./prioritiesWorld.testkit";
 
 setDefaultTimeout(60_000);
+holdClock();
 
 describe("a teammate's reads", () => {
   test("a teammate reads the owner's order numbered over what they can read, in the list, on the page, on the pin line and on a session's priority alike, so the owner's hidden #1 leaves no gap", async () => {

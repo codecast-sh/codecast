@@ -1,7 +1,8 @@
 import { describe, expect, it } from "bun:test";
-import { modelOptionKey, findModelOption, modelFitsAgent, featuredModelsFor } from "./agentClients";
+import { modelOptionKey, findModelOption, modelFitsAgent } from "./agentClients";
+import { featuredModelsFor } from "./modelRail";
 import { splitJoinedModelEffort, formatCatalogModelLabel } from "./joinedModelStamp";
-import { isDynamicModelKey, dynamicModelOption, featuredModelOptions, agyBaseModelIds, agyModelTakesEffort } from "./modelOptions";
+import { isDynamicModelKey, dynamicModelOption, featuredModelOptions, agyBaseModelIds, agyModelTakesEffort, agyEffortForModel } from "./modelOptions";
 
 // modelOptionKey is the inverse of the launch flag: the conversation row stores
 // the full model id, but the pickers, the Cmd+K menu, and — critically — the
@@ -170,11 +171,51 @@ describe("antigravity's device model list", () => {
     // An open catalog never claims another agent's model.
     expect(modelFitsAgent("claude-newt-6", "claude_code")).toBe(true);
   });
-  it("sends --effort only to Gemini models", () => {
+  it("sends --effort only to adjustable models and clamps xhigh where unsupported", () => {
     expect(agyModelTakesEffort("gemini-4-neon")).toBe(true);
+    expect(agyModelTakesEffort("gemini-4-carbon")).toBe(true);
+    expect(agyModelTakesEffort("gemini-helium")).toBe(true);
+    expect(agyModelTakesEffort("gemini-4-hydrogen")).toBe(true);
+    expect(agyModelTakesEffort("claude-opus-5-5")).toBe(true);
+    expect(agyModelTakesEffort("claude-sonnet-5-5")).toBe(true);
     expect(agyModelTakesEffort(undefined)).toBe(true);
+    expect(agyModelTakesEffort("gemini-pro-orchestrator-neon")).toBe(false);
+    expect(agyModelTakesEffort("gemini-pro-orchestrator")).toBe(false);
     expect(agyModelTakesEffort("claude-sonnet-4-6")).toBe(false);
+    expect(agyModelTakesEffort("claude-opus-4-6-thinking")).toBe(false);
     expect(agyModelTakesEffort("gpt-oss-120b-medium")).toBe(false);
+
+    expect(agyEffortForModel("gemini-4-neon", "xhigh")).toBe("xhigh");
+    expect(agyEffortForModel("gemini-helium", "xhigh")).toBe("xhigh");
+    expect(agyEffortForModel("gemini-4-hydrogen", "xhigh")).toBe("xhigh");
+    expect(agyEffortForModel("gemini-4-carbon", "xhigh")).toBe("high");
+    expect(agyEffortForModel("claude-opus-5-5", "xhigh")).toBe("high");
+    expect(agyEffortForModel("claude-sonnet-5-5", "high")).toBe("high");
+    expect(agyEffortForModel("gemini-pro-orchestrator-neon", "high")).toBeUndefined();
+    expect(agyEffortForModel("gemini-pro-orchestrator", "medium")).toBeUndefined();
+    expect(agyEffortForModel("claude-sonnet-4-6", "high")).toBeUndefined();
+    // Without an explicit --model, agy checks --effort against settings.json's saved model.
+    expect(agyEffortForModel(undefined, "xhigh")).toBe("high");
+    expect(agyEffortForModel(undefined, "xhigh", "Gemini Neon (High)")).toBe("xhigh");
+    expect(agyEffortForModel(undefined, "xhigh", "Gemini Carbon (Medium)")).toBe("high");
+    expect(agyEffortForModel(undefined, "xhigh", "Claude Opus 5.5 (Medium)")).toBe("high");
+    expect(agyEffortForModel(undefined, "high", "Orchestrator (Neon)")).toBeUndefined();
+    expect(agyEffortForModel(undefined, "high", "Orchestrator (Carbon)")).toBeUndefined();
+  });
+  it("resolves modern Antigravity models including Claude 5.5, Helium, and Orchestrator", () => {
+    expect(modelOptionKey("gemini-helium-xhigh", "antigravity")).toBe("gemini-helium");
+    expect(modelOptionKey("claude-opus-5-5-high", "antigravity")).toBe("claude-opus-5-5");
+    expect(modelOptionKey("claude-sonnet-5-5-medium", "antigravity")).toBe("claude-sonnet-5-5");
+    expect(modelOptionKey("gemini-pro-orchestrator-neon", "antigravity")).toBe("gemini-pro-orchestrator-neon");
+    expect(modelOptionKey("gemini-pro-orchestrator", "antigravity")).toBe("gemini-pro-orchestrator");
+    expect(splitJoinedModelEffort("antigravity", "gemini-helium-xhigh")).toEqual({
+      model: "gemini-helium",
+      effort: "xhigh",
+      label: "Gemini Helium",
+    });
+    expect(splitJoinedModelEffort("antigravity", "gemini-pro-orchestrator-neon")).toBeNull();
+    expect(formatCatalogModelLabel("gemini-pro-orchestrator-neon", "antigravity")).toBe("Orchestrator (Neon)");
+    expect(formatCatalogModelLabel("gemini-pro-orchestrator", "antigravity")).toBe("Orchestrator (Carbon)");
   });
   it("splits joined model+effort stamps and formats catalog labels without touching other agents", () => {
     expect(splitJoinedModelEffort("antigravity", "gemini-4-neon-xhigh")).toEqual({

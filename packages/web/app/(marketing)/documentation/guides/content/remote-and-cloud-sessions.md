@@ -37,7 +37,7 @@ An asleep cloud machine wakes when a session starts on it. The header reads *pre
 
 ## Move a session
 
-Click the machine name in a conversation's header for **Run on device · which machine**. Pick another machine to move the session there: its worktree, its uncommitted changes and its conversation travel with it, and the agent resumes on the new machine. An asleep cloud machine is marked *asleep, wakes on move*.
+Click the machine name in a conversation's header for **Run on device · which machine**. Pick another machine to move the session there: its worktree, its uncommitted changes and its conversation travel with it, and the agent resumes on the new machine. If the new machine is one of your own computers with no checkout of the project, codecast clones it, and uncommitted changes arrive only if a Rewind snapshot saved them (**Settings → Daemon → Rewind**, off by default). An asleep cloud machine is marked *asleep, wakes on move*.
 
 ![The machine menu in a conversation's header](/documentation/remote-and-cloud-sessions/machine-menu.webp "The session runs on the laptop and can move to either cloud machine.")
 

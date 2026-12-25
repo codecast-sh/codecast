@@ -11,6 +11,7 @@ import { query } from "./functions";
 import type { Id } from "./_generated/dataModel";
 import { checkConversationAccess, conversationAccessMemo } from "./privacy";
 import { ownersModelOnMemo } from "./lib/inboxOwners";
+import { personNamer } from "./lib/personNaming";
 import { sessionOwnerFactsOf } from "./sessionOwners";
 import { ownersOf } from "@codecast/shared/contracts/sessionOwners";
 import { isRunLog } from "@codecast/shared/contracts";
@@ -45,6 +46,7 @@ export async function performListSessionAgents(ctx: { db: any }, viewerId: Id<"u
   const canRead = conversationAccessMemo(ctx as any, viewerId);
   const readable = await Promise.all([...byId.values()].map(async (c) => ((await canRead(c)) ? c : null)));
   const children = readable.filter((c): c is any => c !== null).sort((a, b) => b.updated_at - a.updated_at).slice(0, SESSION_AGENTS_CAP);
+  const namer = personNamer(ctx, viewerId);
   const users = new Map<string, Promise<any>>();
   const userOf = (id: string) => {
     let hit = users.get(id);
@@ -62,7 +64,7 @@ export async function performListSessionAgents(ctx: { db: any }, viewerId: Id<"u
     const ids = resolved ? [...resolved.people, ...(resolved.implicitStarter ? [resolved.implicitStarter] : [])] : [];
     const people = await Promise.all(ids.map(async (id) => {
       const u = await userOf(id);
-      return { _id: id, name: u?.name ?? u?.email ?? null, image: u?.image ?? null };
+      return { _id: id, name: u ? await namer.name(u) : null, image: u?.image ?? null };
     }));
     return {
       _id: c._id,

@@ -1,9 +1,11 @@
 "use client";
 
+import { useSearchParams } from "next/navigation";
 import { autoUpdateLock, useDevicePolicy } from "../../../lib/managedPolicy";
-import { Cpu, RefreshCw } from "lucide-react";
+import { Cpu, RefreshCw, History } from "lucide-react";
 import { selfUpdateBlocked } from "@codecast/convex/convex/lib/deviceUpdate";
 import { useInboxStore } from "../../../store/inboxStore";
+import { ConsequentialSwitch } from "../../../components/consequential/ConsequentialSwitch";
 import { Switch } from "../../../components/ui/switch";
 import { Button } from "../../../components/ui/button";
 import { SettingsCallout, SettingsRow, SettingsSection } from "../../../components/settings/ui";
@@ -21,12 +23,13 @@ import { behindRelease, newestRelease, useLatestCliRelease } from "../../../lib/
  * `cast update` there, so nothing about it changes between those moments.
  */
 export default function DaemonPage() {
-  const panel = useDeviceSettingsPanel();
+  const panel = useDeviceSettingsPanel(useSearchParams().get("device"));
   return (
     <DeviceSettingsFrame panel={panel} title="Daemon" icon={Cpu} reports={(d) => !!d.settings || !!d.cli_version}>
       {(d) => (
         <>
           <StatusSection d={d} />
+          <RewindSection d={d} panel={panel} />
           <UpdatesSection d={d} panel={panel} />
         </>
       )}
@@ -79,6 +82,48 @@ function versionLine(d: Device): string {
 // A request the daemon has not picked up in this long no longer holds the
 // button: an older daemon reports no run, and pressing again is the retry.
 const REQUEST_HOLD_MS = 10 * 60 * 1000;
+
+function RewindSection({ d, panel }: { d: Device; panel: ReturnType<typeof useDeviceSettingsPanel> }) {
+  const { pending, run, setSnippet } = panel;
+  const enabled = d.settings?.wip_snapshots_enabled;
+  const change = (next: boolean) =>
+    run("rewind", () => setSnippet({ device_id: d.device_id, snippet: "rewind", enabled: next }));
+  return (
+    <SettingsSection title="Rewind" icon={History}>
+      <SettingsRow
+        label="Automatic snapshots"
+        description={enabled === undefined
+          ? "Update the daemon on this machine to manage snapshots."
+          : "Back up changes to the Git remote for Rewind and transfers to a fresh clone on another machine."}
+      >
+        {enabled === undefined ? <StatePill tone="muted">Unavailable</StatePill> : (
+          <ConsequentialSwitch
+            on={enabled}
+            ledger={{
+              name: "Automatic snapshots",
+              subject: d.display_name || d.label,
+              figures: [{ value: "1", label: "machine" }],
+              rows: [
+                { k: "Saved", v: "Working files, including uncommitted edits" },
+                { k: "Backup", v: "Hidden refs on each repository’s Git remote" },
+                { k: "Readable by", v: "Anyone with repository read access", tone: "warn" },
+                { k: "Fresh clone", v: "Only saved snapshots can carry uncommitted edits to another machine" },
+                { k: "Local work", v: "Git scans around turns and during sync" },
+              ],
+              stop: "Turn off automatic snapshots to stop new saves. Existing snapshots remain.",
+              confirm: "Enable snapshots",
+            }}
+            onTurnOn={() => change(true)}
+            onTurnOff={() => change(false)}
+            trigger={({ on, press }) => (
+              <Switch checked={on} onCheckedChange={press} disabled={!d.online || pending.has("rewind")} aria-label="Automatic Rewind snapshots" />
+            )}
+          />
+        )}
+      </SettingsRow>
+    </SettingsSection>
+  );
+}
 
 function UpdatesSection({ d, panel }: { d: Device; panel: ReturnType<typeof useDeviceSettingsPanel> }) {
   const { pending, run, setSnippet } = panel;

@@ -1,14 +1,42 @@
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { computeDaemonBuildId, findRepoRoot } from "../src/daemonBuildIdCompute.js";
-import { findEntry, keepEntry } from "./machine-build-cache.js";
+import { compileComputerHelper } from "./compile-computer-helper.js";
+export { helperBuildKey, reuseOrCompileHelper } from "./compile-computer-helper.js";
 
-const HELPER_BINARY = "codecast-computer";
+const finalizeTargets = ["linux-x64", "windows-x64"];
 
-const args = process.argv.slice(2);
+/** Share payload preparation within a release job. Only Darwin embeds the Mac helpers. */
+export function compileInvocations(argv: string[]): string[][] {
+  const extra = argv.filter(arg => arg.startsWith("--also-"));
+  if (!extra.length) return [argv];
+  const first = argv.filter(arg => !arg.startsWith("--also-"));
+  const targets = first.filter(arg => arg.startsWith("--target="));
+  const outputs = first.filter(arg => arg.startsWith("--outfile="));
+  const output = outputs[0]?.slice("--outfile=".length);
+  const allowed = targets[0] === "--target=bun-darwin-arm64" ? ["darwin-x64"]
+    : targets[0] === "--target=bun-linux-arm64" ? [...finalizeTargets] : [];
+  if (!first.includes("--compile") || targets.length !== 1 || outputs.length !== 1 || !output) {
+    throw new Error("Additional binaries require a single compile target and output");
+  }
+  const paths = new Set([path.resolve(output)]);
+  const invocations = [first];
+  for (const arg of extra) {
+    const target = allowed.find(t => arg.startsWith(`--also-${t}=`));
+    const file = arg.slice(arg.indexOf("=") + 1);
+    if (!target || !file || paths.has(path.resolve(file))) throw new Error("Invalid or duplicate release output " + arg);
+    allowed.splice(allowed.indexOf(target), 1);
+    paths.add(path.resolve(file));
+    invocations.push(first.map(flag => flag === targets[0] ? "--target=bun-" + target
+      : flag === outputs[0] ? "--outfile=" + file : flag));
+  }
+  return invocations;
+}
+
+const invocations = import.meta.main ? compileInvocations(process.argv.slice(2)) : [[]];
+const args = invocations[0]!;
 const target = args.find((arg) => arg.startsWith("--target="))?.split("=")[1];
 
 /**
@@ -241,25 +269,11 @@ export function computerHelperEntitlements(): string {
  * swift that is present and fails to compile is a hard error.
  */
 export function buildComputerHelper(options: { stage: string; output: string; universal?: boolean; version?: string; cacheDir?: string | null }): number {
-  const swiftVersion = spawnSync("/usr/bin/env", ["swift", "--version"], { encoding: "utf8" });
-  if (swiftVersion.status !== 0) {
-    console.error("swift is not on PATH; building without the cast computer helper");
+  const binary = compileComputerHelper(options);
+  if (!binary) {
     fs.writeFileSync(options.output, "");
     return 0;
   }
-  const source = path.join(import.meta.dir, "../native/computer-use-macos");
-  const configuration = options.universal === false ? "debug" : "release";
-  const architectures = options.universal === false ? [] : ["--arch", "arm64", "--arch", "x86_64"];
-  const swiftArgs = ["swift", "build", "-c", configuration, ...architectures, "--package-path", source, "--scratch-path", path.join(options.stage, "swift")];
-  const compile = () => {
-    const binPath = spawnSync("/usr/bin/env", [...swiftArgs, "--show-bin-path"], { encoding: "utf8" });
-    if (binPath.status !== 0) throw new Error(`swift build --show-bin-path failed (${binPath.status})`);
-    run("/usr/bin/env", swiftArgs);
-    return path.join(binPath.stdout.trim(), "codecast-computer");
-  };
-  const binary = options.cacheDir
-    ? reuseOrCompileHelper(options.cacheDir, helperBuildKey(source, `${swiftVersion.stdout}\n${configuration} ${architectures.join(" ")}`), compile)
-    : compile();
 
   const bundle = path.join(options.stage, "bundle", `${COMPUTER_HELPER_BUNDLE_NAME}.app`);
   fs.mkdirSync(path.join(bundle, "Contents/MacOS"), { recursive: true });
@@ -280,39 +294,6 @@ export function buildComputerHelper(options: { stage: string; output: string; un
 }
 
 /**
- * The helper's compiled binary depends only on its Swift sources, the Swift toolchain and the build arguments, so the
- * machine that builds releases keeps it (computer-helper-release.ts passes a cache directory) and skips the compile
- * when all three match: 17s on an idle Mac, most of two minutes on the loaded signing Mac. The key hashes the files'
- * contents, so an uncommitted edit builds afresh. The bundle around the binary (this release's version in Info.plist,
- * the icon, the entitlements) is still made and signed on every build.
- */
-export function helperBuildKey(source: string, toolchain: string): string {
-  const hash = createHash("sha256").update(toolchain);
-  const walk = (dir: string): string[] => fs.readdirSync(dir, { withFileTypes: true })
-    .filter((e) => e.name !== ".build" && e.name !== ".swiftpm")
-    .flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : e.isFile() ? [path.join(dir, e.name)] : []));
-  for (const file of walk(source).sort()) hash.update(`\0${path.relative(source, file)}\0`).update(fs.readFileSync(file));
-  return hash.digest("hex").slice(0, 32);
-}
-
-/** The binary kept for `key` (machine-build-cache.ts), else `compile()`'s, kept for next time; the three most recently used keys stay. */
-export function reuseOrCompileHelper(cacheDir: string, key: string, compile: () => string): string {
-  const entry = findEntry(cacheDir, key, [HELPER_BINARY]);
-  if (entry) {
-    console.error(`cast computer helper: reused the binary this machine compiled from the same sources (${key.slice(0, 12)})`);
-    return path.join(entry, HELPER_BINARY);
-  }
-  const binary = compile();
-  try {
-    fs.mkdirSync(cacheDir, { recursive: true });
-    keepEntry(cacheDir, key, { [HELPER_BINARY]: binary }, 3);
-  } catch (err) {
-    console.error(`cast computer helper: not kept for reuse (${err instanceof Error ? err.message : String(err)})`);
-  }
-  return binary;
-}
-
-/**
  * Delete the per-chunk `.map` files splitting leaves beside the outfile.
  *
  * They are build debris in an artifact directory: five targets writing about
@@ -322,7 +303,7 @@ export function reuseOrCompileHelper(cacheDir: string, key: string, compile: () 
  * against the original .ts files with no external map at all, for an eager
  * frame and a lazily imported one alike (checked on bun 1.4.4).
  */
-function dropChunkSourcemaps() {
+function dropChunkSourcemaps(args: string[]) {
   const outfile = args.find((arg) => arg.startsWith("--outfile="))?.split("=")[1];
   if (!outfile) return;
   const dir = path.dirname(path.resolve(outfile));
@@ -360,8 +341,15 @@ if (import.meta.main) {
       fs.writeFileSync(COMPUTER_HELPER_PAYLOAD, "");
     }
     console.error(`browser extension: ${await packBrowserExtension()} bytes embedded`);
-    run(process.execPath, ["build", ...args, ...compileIsolationArgs(args), ...workerBuildArgs(path.join(import.meta.dir, "../src")), ...(SPLIT_COMPILED_BUILDS ? ["--splitting"] : []), ...EXTERNAL_WS, "--define", `CODECAST_MAC_ICON_HELPER=${JSON.stringify(helper)}`, ...daemonBuildIdDefine(), ...imsgPinDefine()]);
-    if (SPLIT_COMPILED_BUILDS) dropChunkSourcemaps();
+    const shared = [
+      ...compileIsolationArgs(args), ...workerBuildArgs(path.join(import.meta.dir, "../src")),
+      ...(SPLIT_COMPILED_BUILDS ? ["--splitting"] : []), ...EXTERNAL_WS,
+      "--define", `CODECAST_MAC_ICON_HELPER=${JSON.stringify(helper)}`, ...daemonBuildIdDefine(), ...imsgPinDefine(),
+    ];
+    for (const invocation of invocations) {
+      run(process.execPath, ["build", ...invocation, ...shared]);
+      if (SPLIT_COMPILED_BUILDS) dropChunkSourcemaps(invocation);
+    }
   } finally {
     // Leave the tracked placeholder empty again: the payload belongs in the
     // built binary, never in the working tree.

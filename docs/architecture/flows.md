@@ -529,7 +529,32 @@ a gate's answer. A server older than `quiet` refuses the send, and the runner
 sends it again plain under the same `client_id`, so a first send that did land
 is kept once.
 
-A run that completes retires its subject once the change is live. The change
+A run can wait longer than its flow lasts. When the repo's flow, as `cast flow
+run` would start it now, no longer has the station a waiting run stands at, the
+run is never taken up on the older graph it holds
+(`packages/cli/src/workflow/goneStation.ts`). Its own machine waits for the
+answer if its card is still open, then ends the run and does what was answered.
+A Ship, or no gate at all, starts one fresh run of today's flow on the same task
+and branch, and the task gets one comment naming the card; the approval stays on
+the card, and the fresh run's landing decides whether it covers the change. Any
+other answer starts nothing and goes to the session the change came from. A run
+with no task or branch fails, and that session and the flow's `machine_owner`
+are told.
+
+A run that completes at an exit marked `keep_subject=true` (including `Live` on
+both `change` and `personal`, plus `Deployed, unverified`, `Landed`, `Left for
+you`, and `Handed to its role`) keeps the owning session alive and wakes it via
+`tellSubject` instead of retiring it. For `Live`, the end message tells the
+session its change is live and instructs it to monitor and validate the change
+in production (checking the live surface, logs, events, or arming a soak
+trigger) before pinning `done`. Because `keep_subject=true` skips runner-side
+`retireSubject` and server-side `retireOnLive` is only scheduled when a deploy
+goes live (at which point the session has not yet validated and pinned `done`,
+and only when the team's `retire_on_live` flag is on), a session that finishes
+validation and pins `done` stays until a person closes it or another pass
+retires it. A completed run whose exit
+(and passed stations) does not set `keep_subject` still retires its subject
+once the change is live. The change
 is on the default branch (`landedCommit`, fetched and decided with git), and
 every deploy target its files touch runs a deploy that holds it, read once
 from `/cli/deploys/targets` the way `cast flow await-deploy --once` reads it
@@ -1124,7 +1149,9 @@ record that fails is logged and Land goes on. With none, Land fails at Not merge
 committed can never send a run on to Deploy. Without a ship command, Land's
 `cast ship run` only starts Ship's session, which merges the pull request
 later: Land waits up to an hour for that merge, naming the pull request on the
-card, and a pull request still open then ends Land at Not merged with a
+card, and a pull request still open then ends Land at Not merged (the ship
+script's exit 5, which `line` and `prototype` take to a plain end instead, since
+the pull request's own session goes on landing it) with a
 progress note naming it and saying this run will not deploy the change, not a
 blocker. A known cost: Land does not park, so that wait
 holds a machine slot for up to the hour. Rebase's already-landed exit writes the file too,
@@ -1312,7 +1339,14 @@ runs the station as before. A station that is a branch of a fan-out needs no
 edges decide whether the round goes on without it. Codecast's `change` runs
 Local CI that way, beside its check and the review (`direct_checks`): a round
 whose Local CI never got a place lands once the check passes and the review
-approves, and CI on main judges the change.
+approves, and CI on main judges the change. A Local CI its timeout killed is
+no finding either. One that ends red first runs each failing test file again
+alone, on the change and at once on main (`scripts/ci/local-main-check.ts
+--tree`), and the session is sent only what fails on the change and not on
+main, or what no test run could judge. The station's output names and counts
+the rest: flaky under load, failing on main too, or not judged, when main
+could not finish the file, in a second, longer run too when there is time
+for one.
 The place is released when the station ends or the runner exits; the runner
 takes it without the lock's own signal handlers, so a Ctrl-C still records
 the run stopped before the runner exits.

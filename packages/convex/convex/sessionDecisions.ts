@@ -13,7 +13,7 @@
 // is routed through the org as a race (people in decision_inbox, roles on a
 // ladder that may recommend, a holder that may answer under a grant), it is
 // bound to a task and station, and it may sit in a stack (decisionStacks.ts).
-import { lineFeedHoldsTask } from "./lib/lineFeed";
+import { namerFor } from "./lib/personNaming"; import { lineFeedHoldsTask } from "./lib/lineFeed";
 import { fireRoleNeedsInput } from "./lib/roleRouteUp";
 import { mutation, query, internalMutation } from "./functions";
 import { v } from "convex/values";
@@ -36,7 +36,8 @@ import { conversationOfSessionRef, writingSessionOfRef } from "./conversationSes
 import { roleStartsOnItsOwn } from "./lib/orgCaps";
 import { roleOfConversation } from "./lib/actor";
 import { headOfPeopleIn, routingLeadRole, userCanAccessRole, userCanAdminRole } from "./lib/orgAccess";
-import { approvalOutsideOwners, findDecision, isAskingSession, ownedDecision, resolvedSummary, runAsksThrough, userMayRead } from "./lib/decisionAccess";
+import { approvalOutsideOwners, decisionPageSlugs, findDecision, isAskingSession, ownedDecision, resolvedSummary, runAsksThrough, userMayRead } from "./lib/decisionAccess";
+import { missingOptionPage, validateShape } from "./lib/decisionShape";
 import { gateMirror, gateResponseOf, optionMoves, pinnedGateChoices } from "./lib/gateChoices";
 import { ciEditStamp } from "./lib/ciApproval";
 import { categoryFor, isHumanOnlyCategory, isProtectedCategory } from "./lib/decisionCategory";
@@ -52,6 +53,7 @@ import { settleAreasCard } from "./decisionAreas";
 import { settleFolderMoveCard } from "./lib/folderMove";
 export { syncDecisionInbox };
 import { humanStarterUser, listSessionOwnerIds, listSessionPartyIds, sessionOwnerRow } from "./sessionOwners";
+import { putInAnswerersInbox } from "./lib/answererInbox";
 import { overlayViewerTriage } from "./lib/viewerTriage";
 import { buildLadder, workspaceAdmins, type Hop } from "./lib/roleLadder";
 export { buildLadder, workspaceAdmins };
@@ -76,9 +78,9 @@ import { currentDecisions, decisionSuperseded, newLineMemo, type LineMemo } from
 import { endRunFields } from "./lib/runEnd";
 import { escalateIfWaitedOn } from "./lib/cardWaiters";
 import { takesAnswerFrom } from "@codecast/shared/contracts/decisionChecking";
-import { heldDeliveryOf, nextReadFields, OPEN_DECISION_STATUSES, openDecisions, pagelessCardRefusal, readCheckApplies, readDetail, rereadOnEdit } from "./lib/cardReaders";
+import { heldDeliveryOf, nextReadFields, OPEN_DECISION_STATUSES, openDecisions, pagelessCardRefusal, readCheckApplies, readDetail, rereadOnEdit, stopSparedReaders } from "./lib/cardReaders";
 import { deliverCard } from "./decisionReaders";
-import { CARD_GATE_NODE_ID, optionVerdict, validateChangeCard, type ChangeCard } from "@codecast/shared/contracts/changeCard";
+import { CARD_GATE_NODE_ID, optionVerdict, type ChangeCard } from "@codecast/shared/contracts/changeCard";
 import { approvalCardRefusal, approvalStampFor, relayedShipRefusal, settleCardApproval } from "./lib/changeApprovalRows";
 
 export const optionValidator = v.object({
@@ -912,6 +914,7 @@ async function settleGateRun(ctx: Ctx, row: DecisionRow, verdict: Verdict, by: A
 // cannot drift. Returns whether a run consumed the answer as its open gate.
 async function settleResolution(ctx: Ctx, row: DecisionRow, verdict: Verdict, by: AnsweredBy, now: number): Promise<boolean> {
   await setInboxStatus(ctx, row._id, "done");
+  await stopSparedReaders(ctx, row);
   await scoreOverride(ctx, row, verdict, by, now);
   await closeStackIfDone(ctx, row.stack_id, row._id, now);
   // An answered card gate is recorded and learned from (LE12); a trial's answer only records what the person would have done.
@@ -1036,6 +1039,7 @@ export async function settleClientResolution(
     if (patch.status === "answered" && answerOpenToChange(row)) {
       await ctx.db.patch(row._id, { answered_by: { kind: "user", id: String(userId) }, resolved_by: userId, resolved_at: now });
       await scheduleDecisionSettle(ctx as any, row, { user_id: userId });
+      await putInAnswerersInbox(ctx, row, patch, userId);
     }
     return;
   }
@@ -1049,6 +1053,7 @@ export async function settleClientResolution(
   await ctx.db.patch(row._id, { answered_by: { kind: "user", id: String(userId) }, resolved_by: userId, resolved_at: now });
   const consumed = await settleResolution(ctx, row, verdict, by, now);
   if (row.workflow_run_id && !consumed) await deliverAnswer(ctx, row, verdict, by);
+  await putInAnswerersInbox(ctx, row, patch, userId);
 }
 
 // The dispatch rail's pending guard (first writer wins on every rail): a
@@ -1166,43 +1171,6 @@ export type AskArgs = {
   as_station?: any;
 };
 
-// An option's page (the-line.md L6) must be a published page: a mistyped
-// file path would otherwise be stored as a slug and render a dead card.
-async function missingOptionPage(ctx: Ctx, options: Array<{ page_slug?: string }>): Promise<string | null> {
-  for (let i = 0; i < options.length; i++) {
-    const slug = options[i]?.page_slug;
-    if (!slug) continue;
-    const page = await ctx.db.query("artifacts").withIndex("by_slug", (q: any) => q.eq("slug", slug)).first();
-    if (!page) return `Option ${i + 1}: no page ${slug}`;
-  }
-  return null;
-}
-
-// A card is held to the same contract `cast card build` checks, so a
-// decision never carries one the web cannot draw.
-function invalidCard(card: unknown): string | null {
-  if (card === undefined) return null;
-  const checked = validateChangeCard(card);
-  return checked.ok ? null : `Invalid change card: ${checked.errors.slice(0, 5).join("; ")}`;
-}
-
-function validateShape(kind: DecisionKind, args: { question: string; options: any[]; default_option?: number; form?: any; card?: unknown }): string | null {
-  if (args.question.trim().length === 0) return "Empty question";
-  const cardError = invalidCard(args.card);
-  if (cardError) return cardError;
-  if (kind === "form") {
-    if (!args.form || args.form.fields.length === 0) return "A form decision needs at least one field";
-    const keys = args.form.fields.map((f: any) => f.key);
-    if (new Set(keys).size !== keys.length) return "Form field keys must be unique";
-  // One option is a single course: the person takes it or answers in their own words.
-  } else if (args.options.length < 1) return "At least one option required";
-  if (args.options.length > 9) return "At most nine options (they map to keys 1-9)";
-  if (args.default_option !== undefined && (args.default_option < 0 || args.default_option >= args.options.length)) {
-    return "default_option out of range";
-  }
-  return null;
-}
-
 // The ask, as a plain function so tests drive it against the fake db.
 // The decision's long body as a docs row. A re-ask of an open question
 // updates the row it already has instead of orphaning a new one.
@@ -1248,10 +1216,13 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
   const asking = await writingSessionOfRef(ctx, args.session_id, auth.userId);
   const conversation = asking.conversation;
   if (!conversation) return { error: asking.error ?? "Session not found" };
+  let run_pages: DecisionRow["run_pages"];
   if (conversation.user_id.toString() !== auth.userId.toString()) {
     // A run on another account's machine (a role's run on the team's line pool) asks its own decisions through the
     // session that started it, the role's standing session, as that session's account (as pauseAtGateCore does).
     if (!(await runAsksThrough(ctx, auth.userId, args.workflow_run_id, conversation._id))) return { error: "Unauthorized: not your session" };
+    const slugs = decisionPageSlugs(args as any);
+    if (slugs.length) run_pages = { by: auth.userId, slugs };
     auth = { userId: conversation.user_id };
   }
 
@@ -1334,7 +1305,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
     ? { people: [areaOwner], covering_for: undefined }
     : await coverPeople(ctx, routedPeople, { conversation, task, category, team_id, addressed: !!addressed, trial: routed.trial, workflow_run_id: args.workflow_run_id, now });
   // Held for its readers: a card asked with them, or a re-ask of a card already in their hands or read before.
-  const checked = readCheckApplies({ check: args.check || existing?.check_version !== undefined, report_slug: args.report_slug, run: !!parsedRun, kind, trial: !!trialProject }) || existing?.status === "checking";
+  const checked = readCheckApplies({ check: args.check || existing?.check_version !== undefined, report_slug: args.report_slug, run: !!parsedRun, trial: !!trialProject }) || existing?.status === "checking";
   if (existing) {
     // A question a person gave to a teammate or escalated (decisionHandoff.ts) stays theirs when it is asked again.
     const given = existing.passed_to?.kind === "user" ? existing.asked_user_ids ?? [existing.passed_to.id as Id<"users">] : null;
@@ -1354,6 +1325,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
       options: args.options,
       context_md: args.context_md,
       report_slug: args.report_slug,
+      run_pages,
       card: args.card,
       run,
       blocking: args.blocking ?? true,
@@ -1417,6 +1389,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
     options: args.options,
     form: args.form,
     report_slug: args.report_slug,
+    ...(run_pages ? { run_pages } : {}),
     card: args.card,
     ...(run ? { run } : {}),
     blocking: args.blocking ?? true,
@@ -1559,6 +1532,8 @@ export const edit = mutation({
     impact_reason: v.optional(v.string()),
     // `cast decide edit --reply -`: the presenter's answer to the last readers' findings, handed to the next ones.
     check_reply: v.optional(v.string()),
+    // The editor starts the card's readers when the edit needs them, as for `ask`.
+    check: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token);
@@ -2423,9 +2398,9 @@ async function roleSummary(ctx: Ctx, roleId: Id<"org_roles">) {
     : null;
 }
 
-async function userSummary(ctx: Ctx, userId: Id<"users">) {
+async function userSummary(ctx: Ctx, viewerId: Id<"users">, userId: Id<"users">) {
   const u = await ctx.db.get(userId);
-  return u ? { _id: u._id, name: u.name ?? u.github_username ?? u.email?.split("@")[0] ?? "someone", avatar_url: u.avatar_url ?? u.image } : null;
+  return u ? { _id: u._id, name: await namerFor(ctx, viewerId).name(u), avatar_url: u.avatar_url ?? u.image } : null;
 }
 
 // Everything the document page renders around the row: the doc body, the
@@ -2441,7 +2416,7 @@ async function decisionContext(ctx: Ctx, row: DecisionRow, viewerId: Id<"users">
   }
   const asked_users = [];
   for (const id of row.asked_user_ids ?? [row.user_id]) {
-    const u = await userSummary(ctx, id);
+    const u = await userSummary(ctx, viewerId, id);
     if (u) asked_users.push(u);
   }
   const holder_role = row.holder?.kind === "role" ? await roleSummary(ctx, row.holder.id as Id<"org_roles">) : null;
