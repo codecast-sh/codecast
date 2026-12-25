@@ -39,6 +39,8 @@ export function newlyAsked(messages: readonly SyncedCalls[], pending: { toolUseI
 }
 
 const callOf = (prompt: TypedPrompt) => (prompt.toolUseId ? { tool_use_id: prompt.toolUseId } : {});
+// The person's words, as typed, ride along with the option they were read as (PollMessage.typed).
+const typedOf = (content: string) => ({ typed: content.trim() });
 const norm = (s: string) => s.replace(/\s+/g, " ").trim().toLowerCase();
 
 export function typedPollAnswer(prompt: TypedPrompt, content: string): string | null {
@@ -51,10 +53,10 @@ export function typedPollAnswer(prompt: TypedPrompt, content: string): string | 
     const confirmHead = labelHead(0);
     const cancelHead = labelHead(1);
     if (/^(continue|enter|yes|ok|confirm|proceed|accept|y|1)$/.test(text) || (confirmHead && text.includes(confirmHead))) {
-      return JSON.stringify({ __cc_poll: true, keys: ["Enter"], display: "Continue", ...callOf(prompt) });
+      return JSON.stringify({ __cc_poll: true, keys: ["Enter"], display: "Continue", ...typedOf(content), ...callOf(prompt) });
     }
     if (/^(cancel|escape|esc|no|quit|n|2)$/.test(text) || (cancelHead && text.includes(cancelHead))) {
-      return JSON.stringify({ __cc_poll: true, keys: ["Escape"], display: "Cancel", ...callOf(prompt) });
+      return JSON.stringify({ __cc_poll: true, keys: ["Escape"], display: "Cancel", ...typedOf(content), ...callOf(prompt) });
     }
     return null;
   }
@@ -69,7 +71,7 @@ export function typedPollAnswer(prompt: TypedPrompt, content: string): string | 
     if (idx < 0) idx = labels.findIndex(l => text.includes(l) || (l.startsWith(text) && /\W/.test(l.charAt(text.length))));
   }
   if (idx < 0) return null;
-  return JSON.stringify({ __cc_poll: true, keys: [String(idx + 1)], display: prompt.options[idx].label, ...callOf(prompt) });
+  return JSON.stringify({ __cc_poll: true, keys: [String(idx + 1)], display: prompt.options[idx].label, ...typedOf(content), ...callOf(prompt) });
 }
 
 // A person's message while the agent's question menu is open answers it.

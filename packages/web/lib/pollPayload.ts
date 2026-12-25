@@ -36,11 +36,11 @@ export type PollSelection = { key: string; label: string; text?: string };
 export type PollSelections = Record<number, PollSelection[]>;
 
 // Claude Code appends two synthetic affordance rows to every AskUserQuestion menu —
-// "Type something" (free text) and "Chat about this" (escape hatch). On a prompt scraped
+// "Type something" / "Type something else" (free text) and "Chat about this" (escape hatch). On a prompt scraped
 // from the terminal (no JSONL sidecar) they arrive as bare options; the web has its own
 // "Other" free-text affordance, so rendering them too is redundant clutter. Mirrors the
 // daemon's SYNTHETIC_OPTION so scraped polls render as clean as sidecar-sourced ones.
-export const SYNTHETIC_POLL_OPTION = /^(?:type something\.?|chat about this)$/i;
+export const SYNTHETIC_POLL_OPTION = /^(?:type something(?: else)?\.?|chat about this)$/i;
 
 /**
  * The key an option maps to. Index is the option's position in the UNFILTERED
