@@ -54,12 +54,14 @@ class PageError extends Error {
 /**
  * The page address (origin and any path before the slug, no trailing slash)
  * `location` names for `slug`, or null when it is not one: https only, no
- * credentials, no query or fragment, and a path that ends in /<slug>.
+ * credentials, no query or fragment (not even an empty one), and a path that
+ * ends in /<slug>.
  */
 function pageBaseOf(location, slug) {
   if (!URL.canParse(location)) return null;
   const url = new URL(location);
   if (url.protocol !== "https:" || url.username || url.password || originOf(url.origin) !== url.origin) return null;
+  if (url.search || url.hash || /[?#]/.test(location)) return null;
   const tail = `/${slug}`;
   const path = url.pathname.replace(/\/+$/, "");
   if (!path.endsWith(tail)) return null;
@@ -128,8 +130,10 @@ async function discoverPageBase({ server, slug, pairs, fetchImpl = fetch, defaul
   if (!target) throw new PageError("no-address");
   if (isInsecure(target)) throw new PageError("no-https");
   const base = pageBaseOf(target, slug);
-  // A redirect to a host that does not end in the slug is the proxy sending the request to sign in.
-  if (!base) throw new PageError(new URL(target).origin === new URL(server).origin ? "no-address" : "proxy");
+  // A redirect that is no page address is the proxy sending the request to sign in
+  // (to its own host, or to the same one under /oauth2/sign_in). A reply that is
+  // no redirect at all is a server that does not say.
+  if (!base) throw new PageError("proxy");
   const origin = new URL(base).origin;
   if (origin === defaultOrigin || origin === CODECAST_PAGE_ORIGIN) throw new PageError("codecast-edge");
   return base;
@@ -154,15 +158,41 @@ async function planPage({ server, slug, access, fetchImpl, defaultOrigin }) {
  * are now saved, which would reach the rest of the backend).
  */
 function accessOfPage(page, access) {
-  if (access.pairs && page.own) return { state: "own-origin", pairs: null };
+  // `own` was worked out at install. It is worked out again from today's addresses,
+  // so a Convex address saved since then counts.
+  const own = page.own || isBackendOrigin(page.base, { server: page.server, convex: access.convex });
+  if (access.pairs && own) return { state: "own-origin", pairs: null };
   if (!access.pairs && page.proxy) return { state: "headers-gone", pairs: null };
   return { state: "ok", pairs: access.pairs };
 }
 
 /**
+ * Whether `res` is Codecast's own refusal of a locked page: a 403 whose body is
+ * exactly the JSON {"error":"Locked"} (artifactsHttp.ts answers ?app=1 with it
+ * for a gated page). Matched strictly, on the status, the content type and the
+ * whole body, so a proxy's 403 page never passes for it.
+ */
+async function isCodecastLocked(res) {
+  if (res.status !== 403) return false;
+  const type = (res.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+  if (type !== "application/json") return false;
+  try {
+    const text = await res.clone().text();
+    if (text.length > 64) return false;
+    const body = JSON.parse(text);
+    const keys = body && typeof body === "object" && !Array.isArray(body) ? Object.keys(body) : [];
+    return keys.length === 1 && keys[0] === "error" && body.error === "Locked";
+  } catch {
+    return false;
+  }
+}
+
+/**
  * fetch for one installed app's page: only the page's exact origin, the pairs
  * added there, redirects followed within that origin and never to another (a
- * redirect elsewhere is the proxy asking to sign in), 401 and 403 refused.
+ * redirect elsewhere is the proxy asking to sign in), 401 and 403 refused,
+ * except a 403 that is Codecast's own {"error":"Locked"}, which comes back as the
+ * response it is (the page is locked, the proxy let the request through).
  * `getAccess()` is accessOfPage's answer, read at each call.
  */
 function createPageFetch({ base, getAccess, fetchImpl = fetch }) {
@@ -182,6 +212,7 @@ function createPageFetch({ base, getAccess, fetchImpl = fetch }) {
         current = next;
         continue;
       }
+      if (res.status === 403 && (await isCodecastLocked(res))) return res;
       if (res.status === 401 || res.status === 403) throw new PageError("proxy");
       return res;
     }
@@ -228,6 +259,7 @@ module.exports = {
   planPage,
   accessOfPage,
   createPageFetch,
+  isCodecastLocked,
   pageAddressOf,
   createServerPages,
 };

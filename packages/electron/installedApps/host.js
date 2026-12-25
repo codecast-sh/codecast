@@ -47,7 +47,9 @@
 //   shell.open, app.openInCodecast), which run here for both. Optional:
 //   resealAll(), serve() (the mac host's shim socket,
 //   <userData>/apps.sock, mode 0600), stop(), reregisterShortcuts(),
-//   setSignedIn(on) (Codecast's sign-in changed), status(slug) -> {running,
+//   accessChanged() (saved access headers or servers changed: surfaces of apps
+//   from a server cover or load their page), setSignedIn(on) (Codecast's
+//   sign-in changed), status(slug) -> {running,
 //   notifications, notificationSettingsUrl, ...} (what Settings shows).
 const fs = require("node:fs");
 const path = require("node:path");
@@ -177,6 +179,37 @@ function createAppsHost(deps) {
     const record = registry.get(slug);
     return servers && record && record.page ? servers.accessOf(record.page) : { state: "ok", pairs: null };
   };
+  // The server a record's page belongs to (null: codecast.sh) against the one the
+  // shell's web app is signed in to (servers.server, null: codecast.sh). An app of
+  // another server gets nothing from the shell: its gate keys, facts and the
+  // calls that act on the chosen server are not its own.
+  const chosenServer = () => (servers ? servers.server : null);
+  const serverOf = (record) => (record && record.page ? record.page.server : null);
+  const elsewhere = (slug) => {
+    const record = registry.get(slug);
+    return !!record && serverOf(record) !== chosenServer();
+  };
+  // Words for a call that would act on the chosen server in the name of an app of another self-hosted one.
+  const elsewhereWords = (slug) => {
+    const record = registry.get(slug);
+    return `${record.name} belongs to ${new URL(record.page.server).host}. Switch to that server to use this.`;
+  };
+  const refuseElsewhere = (slug) => {
+    const record = registry.get(slug);
+    if (record && record.page && elsewhere(slug)) throw new AppError("failed", elsewhereWords(slug));
+  };
+  // Whether the page answered 401 or 403 as Codecast's own locked page (a team gate)
+  // and not as the proxy: its ?app=1 answer is then Codecast's {"error":"Locked"},
+  // which serverPages hands back as a response. Anything else is the proxy's.
+  const pageLocked = async (slug) => {
+    try {
+      const gate = registry.gateOf(slug);
+      const res = await pageGet(slug)(`${pageBaseOf(slug)}/${slug}?app=1${gateQuery(gate, ["k", "e", "m"])}`, { cache: "no-store" });
+      return res.status === 403;
+    } catch {
+      return false;
+    }
+  };
   const addressOf = (slug) => {
     const record = registry.get(slug);
     return record && record.page ? pageAddressOf(record.page.base, slug) : undefined;
@@ -207,10 +240,12 @@ function createAppsHost(deps) {
     consent: (req) => askConsent(req),
     emit: (slug, event, data) => platform.emit(slug, event, data),
     "agent.ask": async (ctx, prompt) => {
+      refuseElsewhere(ctx.slug);
       if (!deps.askAgent) throw new AppError("failed", "asking your agent is not available in this version of Codecast");
       return deps.askAgent(ctx.slug, prompt, { name: ctx.record.name });
     },
-    "app.openInCodecast": async (_ctx, route) => {
+    "app.openInCodecast": async (ctx, route) => {
+      refuseElsewhere(ctx.slug);
       if (typeof deps.openRoute !== "function") throw new AppError("failed", "opening codecast pages is not available in this version of Codecast");
       await deps.openRoute(route);
     },
@@ -253,6 +288,8 @@ function createAppsHost(deps) {
     if (!isSlug(slug) || !info || info.slug !== slug || appInfoProblem(info)) return false;
     const record = registry.get(slug);
     if (!record) return false;
+    // The shell answers for the server it is signed in to, and for no other.
+    if (!fallback && elsewhere(slug)) return false;
     const { changed, prevVersion } = registry.setFacts(slug, fallback ? heldToStored(info, record.facts) : info);
     if (!changed) return false;
     const version = Number(info.version) || 0;
@@ -328,7 +365,8 @@ function createAppsHost(deps) {
         platform: process.platform,
         ...(addressOf(record.slug) ? { pageAddress: addressOf(record.slug) } : {}),
         // The page's gate keys, so the shell's facts feed can read a gated page.
-        gate: pickGate(registry.gateOf(record.slug)),
+        // An app of another server has none to hand: main asks its page itself.
+        ...(elsewhere(record.slug) ? { elsewhere: true } : { gate: pickGate(registry.gateOf(record.slug)) }),
         ...statusOf(record.slug),
       };
     });
@@ -374,11 +412,11 @@ function createAppsHost(deps) {
     if (info.policy && info.policy.install === false) throw new Error("your team does not allow installing apps");
     const slug = info.slug;
     const chosen = servers ? servers.server : null;
-    // A Mac's installed apps are native shims, which open from codecast.sh only (part 2 of the own-server work).
-    if (chosen && platform.name === "mac") return refused("mac-server");
     const held = registry.get(slug);
     // One install per slug per computer: another server's page of the same name is not this one.
-    if (held && (held.page ? held.page.server : null) !== chosen) return refused("other-server");
+    if (held && serverOf(held) !== chosen) return refused("other-server");
+    // A Mac's installed apps are native shims, which open from codecast.sh only (part 2 of the own-server work).
+    if (chosen && platform.name === "mac") return refused("mac-server");
     if (held) {
       // The new answer may carry rotated gate keys and newer facts.
       if (info.gate && typeof info.gate === "object" && Object.keys(info.gate).length) {
@@ -440,6 +478,15 @@ function createAppsHost(deps) {
     return engine.grant(slug, grants, Number(record.facts.version) || 0, engineFacts(record.facts));
   }
 
+  /**
+   * The headers saved for a server, or the servers themselves, changed (Access
+   * Headers saved or removed, a server forgotten): open apps of a server are
+   * checked again, and cover or load their page when their state changed.
+   */
+  function accessChanged() {
+    if (platform && typeof platform.accessChanged === "function") platform.accessChanged();
+  }
+
   /** The web app reported Codecast's sign-in. Open apps cover or uncover their page. */
   function setSignedIn(on) {
     const next = !!on;
@@ -494,17 +541,19 @@ function createAppsHost(deps) {
       pageUrl,
       pageBaseOf,
       pageAccess,
+      pageLocked,
       openAccessHeaders: (slug) => (typeof deps.openAccessHeaders === "function" ? deps.openAccessHeaders(slug) : undefined),
       uninstallApp: (slug) => uninstall(slug),
       signedIn: () => signedIn,
       onStatus: () => queueChange(),
       openInCodecast: (slug) => {
+        refuseElsewhere(slug);
         if (typeof deps.openInCodecast !== "function") throw new Error("Codecast cannot open pages yet");
         return deps.openInCodecast(slug);
       },
       call: (slug, frame, msg) => engine.handle(slug, frame, msg),
       onFocus: (slug) => {
-        if (!shellAlive()) fetchFacts(slug);
+        if (!shellAlive() || elsewhere(slug)) fetchFacts(slug);
       },
       onClosed: (slug) => {
         if (!platform.isOpen(slug)) engine.release(slug);
@@ -527,8 +576,9 @@ function createAppsHost(deps) {
     }
     // Without a shell window to feed facts, an open app asks the server itself.
     const timer = setInterval(() => {
-      if (shellAlive()) return;
-      for (const record of registry.list()) if (platform.isOpen(record.slug)) fetchFacts(record.slug);
+      for (const record of registry.list()) {
+        if ((!shellAlive() || elsewhere(record.slug)) && platform.isOpen(record.slug)) fetchFacts(record.slug);
+      }
     }, POLL_MS);
     if (timer.unref) timer.unref();
     if (platform.serve) platform.serve().catch((err) => log(`shim socket: ${err.message}`));
@@ -594,6 +644,7 @@ function createAppsHost(deps) {
     handleArgv,
     handleUrl,
     setSignedIn,
+    accessChanged,
     get signedIn() {
       return signedIn;
     },

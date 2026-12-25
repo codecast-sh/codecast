@@ -209,7 +209,11 @@ const serverSwitch = createServerSwitch({
   settings: settingsFile,
   relaunch: relaunchApp,
   clearStorage,
-  refresh: () => buildAppMenu(),
+  // A server forgotten without a restart takes its saved headers with it: its open apps stop.
+  refresh: () => {
+    buildAppMenu();
+    appsHost.accessChanged();
+  },
   current: CUSTOM_SERVER,
   local: !process.env.CODECAST_URL && BASE_URL === LOCAL_DEV_URL,
   envUrl: process.env.CODECAST_URL,
@@ -246,7 +250,11 @@ const headersEditor = require("./accessHeadersWindow").createHeadersEditor({
   BrowserWindow,
   dialog,
   settings: settingsFile,
-  relaunch: relaunchApp,
+  // Headers saved or removed: open apps of this server stop or load again at once, until the restart that applies them.
+  relaunch: () => {
+    appsHost.accessChanged();
+    return relaunchApp();
+  },
   vault: headerVault,
   customServer: CUSTOM_SERVER,
 });

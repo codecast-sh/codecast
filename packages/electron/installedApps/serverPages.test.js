@@ -12,6 +12,7 @@ const {
   planPage,
   accessOfPage,
   createPageFetch,
+  isCodecastLocked,
   pageAddressOf,
   createServerPages,
 } = require("./serverPages");
@@ -33,6 +34,7 @@ function scripted(answers) {
     calls.push({ url, init });
     const answer = answers.shift();
     if (answer instanceof Error) throw answer;
+    if (answer.body !== undefined) return new Response(answer.body, { status: answer.status ?? 200, headers: answer.headers ?? {} });
     return { status: answer.status ?? 200, headers: new Headers(answer.headers ?? {}), ok: (answer.status ?? 200) < 400 };
   };
   return { fetchImpl, calls };
@@ -50,19 +52,23 @@ const codeOf = async (promise) => {
 
 test("a page address is an https origin and a plain path before the slug, nothing else", () => {
   assert.equal(pageBaseOf(`https://pages.example.com/${SLUG}`, SLUG), "https://pages.example.com");
-  assert.equal(pageBaseOf(`https://pages.example.com:8443/cli/a/${SLUG}/?v=2`, SLUG), "https://pages.example.com:8443/cli/a");
+  assert.equal(pageBaseOf(`https://pages.example.com:8443/cli/a/${SLUG}/`, SLUG), "https://pages.example.com:8443/cli/a");
   for (const bad of [
     `http://pages.example.com/${SLUG}`,
     `https://user@pages.example.com/${SLUG}`,
     `https://pages.example.com/other`,
     `https://pages.example.com/${SLUG}x`,
     `https://pages.example.com/a b/${SLUG}`,
+    `https://pages.example.com/${SLUG}?v=2`,
+    `https://pages.example.com/${SLUG}?`,
+    `https://pages.example.com/${SLUG}#top`,
+    `https://pages.example.com/${SLUG}#`,
     "not a url",
   ]) assert.equal(pageBaseOf(bad, SLUG), null, bad);
 });
 
 test("the server names the page address by where /a/<slug> redirects, asked of that server alone with its headers", async () => {
-  const edge = scripted([redirect(`https://pages.example.com/${SLUG}?v=1`)]);
+  const edge = scripted([redirect(`https://pages.example.com/${SLUG}`)]);
   assert.equal(await discoverPageBase({ server: SERVER, slug: SLUG, pairs: PAIRS, fetchImpl: edge.fetchImpl }), "https://pages.example.com");
   assert.equal(edge.calls.length, 1, "the redirect is read, never followed");
   assert.equal(edge.calls[0].url, `${SERVER}/a/${SLUG}`);
@@ -84,7 +90,7 @@ test("an address that is not https is refused, whether the server or its answer 
 });
 
 test("a server that cannot name its pages fails in words, and never falls back to codecast.sh", async () => {
-  for (const [label, answer] of [["no route", { status: 200 }], ["not found", { status: 404 }], ["a redirect with no place", { status: 302 }], ["redirect to itself", redirect(`${SERVER}/elsewhere`)]]) {
+  for (const [label, answer] of [["no route", { status: 200 }], ["not found", { status: 404 }], ["a redirect with no place", { status: 302 }]]) {
     assert.equal(await codeOf(discoverPageBase({ server: SERVER, slug: SLUG, pairs: null, fetchImpl: scripted([answer]).fetchImpl })), "no-address", label);
   }
   assert.equal(await codeOf(discoverPageBase({ server: SERVER, slug: SLUG, pairs: null, fetchImpl: scripted([new Error("ECONNREFUSED")]).fetchImpl })), "unreachable");
@@ -97,8 +103,15 @@ test("a server that cannot name its pages fails in words, and never falls back t
   assert.equal(await discoverPageBase({ server: SERVER, slug: SLUG, pairs: null, fetchImpl: spoof.fetchImpl }), "https://a.codecast.sh.evil.example", "only the exact codecast.sh page origin is refused");
 });
 
-test("the proxy's refusal is told as such: 401, 403, or a redirect to a sign-in host", async () => {
-  for (const answer of [{ status: 401 }, { status: 403 }, redirect("https://team.proxy.example/login?next=%2Fa%2Fk3j2h4ab")]) {
+test("the proxy's refusal is told as such: 401, 403, or a redirect that is no page address, on another host or the same one", async () => {
+  for (const answer of [
+    { status: 401 },
+    { status: 403 },
+    redirect("https://team.proxy.example/login?next=%2Fa%2Fk3j2h4ab"),
+    redirect(`${SERVER}/oauth2/sign_in?rd=%2Fa%2F${SLUG}`),
+    redirect(`${SERVER}/elsewhere`),
+    redirect(`${SERVER}/a/${SLUG}?next=1`),
+  ]) {
     assert.equal(await codeOf(discoverPageBase({ server: SERVER, slug: SLUG, pairs: PAIRS, fetchImpl: scripted([answer]).fetchImpl })), "proxy");
   }
 });
@@ -142,6 +155,15 @@ test("an installed app stops when its headers are removed, and when headers arri
   assert.equal(accessOfPage({ own: true, proxy: false }, { pairs: PAIRS }).pairs, null, "the pairs never leave with the stop");
 });
 
+test("own is worked out again from today's addresses, so a Convex address saved after the install counts", () => {
+  const page = { base: "https://backend.convex.site", server: SERVER, own: false, proxy: false };
+  assert.equal(accessOfPage(page, { pairs: PAIRS, convex: null }).state, "ok", "nothing names the backend's site host yet");
+  assert.equal(accessOfPage(page, { pairs: PAIRS, convex: "https://backend.convex.cloud" }).state, "own-origin");
+  assert.equal(accessOfPage({ ...page, base: "https://backend.example.com" }, { pairs: PAIRS, convex: CONVEX_CLOUD }).state, "own-origin", "the Convex cloud host");
+  assert.equal(accessOfPage({ ...page, base: "https://pages.example.com" }, { pairs: PAIRS, convex: CONVEX_CLOUD }).state, "ok", "a host of its own stays ok");
+  assert.equal(accessOfPage({ ...page, base: SERVER }, { pairs: null, convex: null }).state, "ok", "no headers, own origin installs and runs");
+});
+
 test("page requests carry the headers to the page's exact origin only", async () => {
   const base = "https://pages.example.com/cli/a";
   const ok = scripted([{ status: 200 }]);
@@ -181,6 +203,38 @@ test("a redirect to another origin is not followed, and carries nothing; one wit
   for (const call of within.calls) assert.equal(call.init.headers["X-Proxy-Secret"], SECRET);
   const loop = scripted(Array.from({ length: 9 }, () => redirect(`${base}/${SLUG}`)));
   assert.equal(await codeOf(createPageFetch({ base, getAccess: () => ({ state: "ok", pairs: null }), fetchImpl: loop.fetchImpl })(`${base}/${SLUG}`)), "proxy");
+});
+
+test("Codecast's own locked answer comes back as a response, and any other 403 is the proxy's", async () => {
+  const base = "https://pages.example.com";
+  const getFor = (answer) => createPageFetch({ base, getAccess: () => ({ state: "ok", pairs: PAIRS }), fetchImpl: scripted([answer]).fetchImpl });
+  const json = { "Content-Type": "application/json" };
+  const locked = await getFor({ status: 403, headers: json, body: JSON.stringify({ error: "Locked" }) })(`${base}/${SLUG}?app=1`);
+  assert.equal(locked.status, 403);
+  assert.deepEqual(await locked.json(), { error: "Locked" }, "the body is still readable");
+  assert.equal((await getFor({ status: 403, headers: { "Content-Type": "application/json; charset=utf-8" }, body: '{"error":"Locked"}' })(`${base}/${SLUG}?app=1`)).status, 403);
+  for (const [label, answer] of [
+    ["html", { status: 403, headers: { "Content-Type": "text/html" }, body: '{"error":"Locked"}' }],
+    ["no type", { status: 403, body: '{"error":"Locked"}' }],
+    ["another error", { status: 403, headers: json, body: '{"error":"Forbidden"}' }],
+    ["more keys", { status: 403, headers: json, body: '{"error":"Locked","by":"proxy"}' }],
+    ["not json", { status: 403, headers: json, body: "Locked" }],
+    ["an array", { status: 403, headers: json, body: '["Locked"]' }],
+    ["too long", { status: 403, headers: json, body: `{"error":"Locked","pad":"${"x".repeat(100)}"}` }],
+    ["a 401", { status: 401, headers: json, body: '{"error":"Locked"}' }],
+    ["a 200 is no refusal", null],
+  ]) {
+    if (!answer) continue;
+    assert.equal(await codeOf(getFor(answer)(`${base}/${SLUG}?app=1`)), "proxy", label);
+  }
+});
+
+test("only a 403 with that exact body is Codecast's own, however it is padded", async () => {
+  const json = { "Content-Type": "application/json" };
+  const answer = (status, body) => new Response(body, { status, headers: json });
+  assert.equal(await isCodecastLocked(answer(403, '{"error":"Locked"}')), true);
+  assert.equal(await isCodecastLocked(answer(200, '{"error":"Locked"}')), false, "a 200 is no refusal");
+  assert.equal(await isCodecastLocked(answer(403, `{"error":"Locked"}${" ".repeat(200)}`)), false, "a long body is never read through");
 });
 
 test("a refusal by the proxy and a stopped app are told, and nothing is sent when stopped", async () => {

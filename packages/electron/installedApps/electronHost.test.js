@@ -660,6 +660,7 @@ test("when the proxy refuses the page (401, 403, or a redirect elsewhere) the wi
     const win = r.windows[0];
     win.webContents.emit("did-navigate", {}, `${PAGES}/cli/a/${SLUG}?host=app`, code);
     await new Promise((done) => setImmediate(done));
+    await new Promise((done) => setImmediate(done));
     assert.match(decodeURIComponent(win.url), /Access refused/, String(code));
     win.webContents.openHandler({ url: "codecast://access-headers/" });
     await new Promise((done) => setImmediate(done));
@@ -679,6 +680,7 @@ test("when the proxy refuses the page (401, 403, or a redirect elsewhere) the wi
   await ok.host.open(SLUG);
   ok.windows[0].webContents.emit("did-navigate", {}, `${PAGES}/cli/a/${SLUG}?host=app`, 200);
   await new Promise((done) => setImmediate(done));
+  await new Promise((done) => setImmediate(done));
   assert.ok(ok.windows[0].url.startsWith(PAGES));
   const prod = rig();
   await prod.host.open(SLUG);
@@ -686,6 +688,72 @@ test("when the proxy refuses the page (401, 403, or a redirect elsewhere) the wi
   prod.windows[0].webContents.emit("will-redirect", redirected, redirected.url, false, true);
   assert.equal(redirected.prevented, true);
   assert.deepEqual(prod.external, ["https://example.com/"]);
+});
+
+test("Codecast's own locked page is a 403 too, and stays on screen. Only an answer that is not Codecast's is the proxy", async () => {
+  const asked = [];
+  const run = async (code, locked) => {
+    const r = serverRig({ extra: { pageLocked: async (slug) => (asked.push(slug), locked) } });
+    await r.host.open(SLUG);
+    const win = r.windows[0];
+    const before = win.url;
+    win.webContents.emit("did-navigate", {}, `${PAGES}/cli/a/${SLUG}?host=app`, code);
+    await new Promise((done) => setImmediate(done));
+    await new Promise((done) => setImmediate(done));
+    return { shown: win.url, before };
+  };
+  const gate = await run(403, true);
+  assert.equal(gate.shown, gate.before, "the gate page stays");
+  assert.deepEqual(asked, [SLUG]);
+  assert.match(decodeURIComponent((await run(403, false)).shown), /Access refused/);
+  asked.length = 0;
+  assert.match(decodeURIComponent((await run(401, true)).shown), /Access refused/, "a 401 is never Codecast's gate");
+  assert.deepEqual(asked, [], "a 401 asks nothing");
+});
+
+test("a change of the saved headers covers an open app at once, loads it again when they are back, and leaves an app whose state did not change alone", async () => {
+  let signedIn = true;
+  const r = serverRig({ extra: { signedIn: () => signedIn } });
+  await r.host.open(SLUG);
+  const win = r.windows[0];
+  const loads = () => win.calls.filter((c) => c[0] === "loadURL").length;
+  const first = loads();
+  r.host.accessChanged();
+  assert.equal(loads(), first, "nothing changed, nothing reloaded");
+  r.setAccess({ state: "headers-gone", pairs: null });
+  r.host.accessChanged();
+  assert.equal(loads(), first + 1);
+  assert.match(decodeURIComponent(win.url), /Access headers removed/);
+  r.host.accessChanged();
+  assert.equal(loads(), first + 1, "a cover that still holds is not loaded again");
+  r.setAccess({ state: "own-origin", pairs: null });
+  r.host.accessChanged();
+  assert.equal(loads(), first + 2);
+  assert.match(decodeURIComponent(win.url), /ARTIFACT_EDGE_URL/);
+  r.setAccess({ state: "ok", pairs: PAIRS });
+  r.host.accessChanged();
+  assert.equal(loads(), first + 3);
+  assert.equal(win.url, `${PAGES}/cli/a/${SLUG}?host=app&surface=window`);
+  // A proxy cover is tried again once the headers change.
+  win.webContents.emit("did-navigate", {}, `${PAGES}/cli/a/${SLUG}?host=app`, 401);
+  await new Promise((done) => setImmediate(done));
+  await new Promise((done) => setImmediate(done));
+  assert.match(decodeURIComponent(win.url), /Access refused/);
+  r.host.accessChanged();
+  assert.equal(win.url, `${PAGES}/cli/a/${SLUG}?host=app&surface=window`);
+  // A signed-out cover holds whatever the headers do.
+  signedIn = false;
+  r.host.setSignedIn(false);
+  const covered = loads();
+  r.setAccess({ state: "headers-gone", pairs: null });
+  r.host.accessChanged();
+  assert.equal(loads(), covered, "the signed-out cover is not swapped for another");
+  // An app from codecast.sh is never touched.
+  const plain = rig();
+  await plain.host.open(SLUG);
+  const n = plain.windows[0].calls.length;
+  plain.host.accessChanged();
+  assert.equal(plain.windows[0].calls.length, n);
 });
 
 test("the bridge answers an app from a server only on its own page address", async () => {
