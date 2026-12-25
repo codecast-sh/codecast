@@ -15,7 +15,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { type HeldFileLock, tryFileLockSync } from "../lockFile.js";
 import { execFileAsync, spawn } from "../proc.js";
-import { unassignedHeld } from "./heldRecord.js";
+import { mayBeHeld, unplacedHeld } from "./heldRecord.js";
 import { heldReason, refuseHeld } from "./treePolicy.js";
 
 export const TRASH_PREFIX = "_trash-";
@@ -129,6 +129,10 @@ export async function worktreeRoots(checkout: string): Promise<string[]> {
   return roots;
 }
 
+/** Trash that may be a listed tree, with nothing to say which. The name is a lasting mark: whatever stands where later, no
+ *  sweep deletes it. It goes back when it proves to be a listed tree, and otherwise only a person lets it go (letGo). */
+export const KEPT_PREFIX = `${TRASH_PREFIX}kept-`;
+
 /** A name for trash of the folder called `was`, which it carries after an `@` for formerPathOf; without it when the folder's name leaves no room. */
 function trashName(prefix: string, was: string | null): string {
   const plain = `${prefix}${randomUUID()}`;
@@ -186,6 +190,7 @@ export function formerPathOf(trash: string): string | null {
     } catch { /* no mark here */ }
   }
   const was = folderIn(trash);
+  if (was?.startsWith("%2F")) try { return decodeURIComponent(was); } catch { /* a folder of that odd name */ } // leaveForSweep moved it
   return was && path.join(path.dirname(trash), was);
 }
 
@@ -196,7 +201,40 @@ export function formerPathOf(trash: string): string | null {
  */
 export function trashHeld(trash: string): string | null {
   const former = formerPathOf(trash);
-  return heldReason(trash) ?? (former ? heldReason(former) : unassignedHeld(trash));
+  const held = heldReason(trash) ?? (former ? heldReason(former) : unplacedHeld(trash));
+  return held ?? (path.basename(trash).startsWith(KEPT_PREFIX) || (!former && mayBeHeld(trash)) ? "it may be a tree on this host's never-touch list, and nothing says which it was" : null);
+}
+
+/** Younger trash may still be in the hands of the destroy that made it, which knows it by its first name. Until its mark it is kept by mayBeHeld alone. */
+const MARK_AFTER_MS = 30_000;
+
+/** Give trash that may be a listed tree its lasting mark, and return where it is then. Any other trash stays as it is. */
+export function markKept(trash: string): string {
+  if (path.basename(trash).startsWith(KEPT_PREFIX) || heldReason(trash) || formerPathOf(trash) || unplacedHeld(trash) || !mayBeHeld(trash)) return trash;
+  const kept = path.join(path.dirname(trash), trashName(KEPT_PREFIX, null));
+  try {
+    if (Date.now() - fs.statSync(trash).mtimeMs < MARK_AFTER_MS) return trash;
+    fs.renameSync(trash, kept);
+    return kept;
+  } catch {
+    return trash; // kept all the same, and marked at the next look
+  }
+}
+
+const saidKept = new Set<string>();
+/** Name a piece of marked trash in the log, once however many passes see it. */
+export function sayKept(trash: string, log: (line: string) => void): void {
+  if (!path.basename(trash).startsWith(KEPT_PREFIX) || saidKept.has(trash)) return;
+  saidKept.add(trash);
+  log(`[WORKTREE-HELD] ${trash} is kept: it may be a tree on this host's never-touch list, and nothing says which it was. No sweep deletes it; \`cast ws unhold ${trash}\` lets it go`);
+}
+
+/** Take the mark off a piece of kept trash because a person said so: a later sweep deletes it like any other. */
+export function letGo(trash: string): string {
+  const plain = path.join(path.dirname(trash), trashName(TRASH_PREFIX, "let-go"));
+  fs.renameSync(trash, plain);
+  fs.utimesSync(plain, new Date(), new Date());
+  return plain;
 }
 
 type KeptTrash = { path: string; reason: string };
@@ -214,7 +252,7 @@ function trashIn(dir: string, now = Date.now()): { due: string[]; young: string[
     const full = path.join(dir, entry);
     const reason = trashHeld(full);
     if (reason) {
-      found.held.push({ path: full, reason });
+      found.held.push({ path: markKept(full), reason });
       continue;
     }
     try {
@@ -263,7 +301,7 @@ function removeDetached(paths: readonly string[], run: SpawnDetached, platform: 
  *  when it cannot go there: another disk, or a repository with no worktrees root, where no sweep may ever look. */
 function leaveForSweep(trash: string, repoRoot: string): string | null {
   if (path.dirname(trash).endsWith(`/${WORKTREES_DIR}`)) return trash;
-  const kept = path.join(repoRoot, WORKTREES_DIR, trashName(TRASH_PREFIX, null)); // it stood elsewhere, so its name would mislead
+  const kept = path.join(repoRoot, WORKTREES_DIR, trashName(TRASH_PREFIX, encodeURIComponent(formerPathOf(trash) ?? trash)));
   try {
     fs.renameSync(trash, kept);
     return kept;

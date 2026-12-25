@@ -4,7 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { spawn } from "../proc.js";
 import { pollUntil } from "../test-helpers/pollUntil.js";
-import { SWEEPING_PREFIX, WORKTREES_DIR, SWEEP_LOCK_MAX_MS, SWEEP_RETRY_MS, TRASH_GRACE_MS, sweepLockPath, deleteInBackground, lowPriorityRemove, moveToTrash, removeAtLowPriority, sweepTrashAtLowPriority, sweepTrashDetached } from "./trash.js";
+import { SWEEPING_PREFIX, WORKTREES_DIR, SWEEP_LOCK_MAX_MS, SWEEP_RETRY_MS, TRASH_GRACE_MS, sweepLockPath, deleteInBackground, formerPathOf, lowPriorityRemove, moveToTrash, removeAtLowPriority, sweepTrashAtLowPriority, sweepTrashDetached } from "./trash.js";
 
 let dir: string;
 let lockDir: string;
@@ -258,8 +258,9 @@ test("a tree trashed while another delete runs is left where a sweep looks, or d
   deleteInBackground(beside, dir, run);
   expect(spawned).toEqual([]);
   expect(fs.existsSync(beside)).toBe(false);
-  // The one moved here does not say it stood here.
-  expect(fs.readdirSync(root).filter((n) => n !== path.basename(inRoot))).toEqual([expect.stringMatching(/^_trash-[^@]+$/)]);
+  // The one moved here says where it stood.
+  expect(fs.readdirSync(root).filter((n) => n !== path.basename(inRoot))).toHaveLength(1);
+  expect(fs.readdirSync(root).map((n) => formerPathOf(path.join(root, n)))).toContain(path.join(dir, ".claude", "worktrees", "tree"));
   expect(fs.existsSync(inRoot)).toBe(true);
 
   const noRoot = path.join(dir, "plain-repo");
