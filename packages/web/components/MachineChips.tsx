@@ -8,8 +8,9 @@
  * plain render.
  */
 
+import { useT } from "../hooks/useI18n";
 import { ChevronDown, Users } from "lucide-react";
-import { deviceDisplayName } from "@codecast/shared/contracts";
+import { deviceDisplayName, isRemoteHost } from "@codecast/shared/contracts";
 import { DeviceDot, DeviceIcon, deviceAccentClasses } from "./DeviceBadge";
 import { machineChipNote, machineChipTitle, type SessionMachine } from "../lib/sessionMachines";
 import { listedMachines } from "../lib/machinePicker";
@@ -55,6 +56,7 @@ function chipLabel(d: SessionMachine, roster: SessionMachine[], load?: HostLoad,
 export function MachineChips({ machines: roster, selectedDeviceId, open, onOpen, onPick, onShare, loads, joinable = [], onJoin, cloudRefusal, lacksProject, projectName }: MachineChipsProps) {
   // Notes and titles judge each chip against the whole roster (a host is
   // "gone" relative to its siblings); only the row leaves dead machines out.
+  const t = useT();
   const machines = listedMachines(roster, selectedDeviceId);
   const routedMachine = machines.find((d) => d.device_id === selectedDeviceId) ?? machines[0];
   const joins = onJoin ? joinable : [];
@@ -83,6 +85,8 @@ export function MachineChips({ machines: roster, selectedDeviceId, open, onOpen,
       );
     };
     const own = machines.filter((d) => !isTeamMachine(d));
+    const local = own.filter((d) => !isRemoteHost(d));
+    const cloud = own.filter(isRemoteHost);
     const team = machines.filter(isTeamMachine);
     const joinChips = joins.map((j) => (
       <button
@@ -107,7 +111,15 @@ export function MachineChips({ machines: roster, selectedDeviceId, open, onOpen,
     );
     return (
       <div className="flex flex-wrap items-center justify-end gap-1.5 max-w-[26rem]">
-        {own.map(chip)}
+        {local.map(chip)}
+        {cloud.length > 0 && (
+          <details className="basis-full text-right" open={cloud.some((d) => d.device_id === selectedDeviceId)}>
+            <summary className="cursor-pointer text-meta text-sol-text-muted">
+              {t("Cloud machines")} <span className="text-sol-text-dim">{cloud.length}</span>
+            </summary>
+            <div className="mt-1.5 flex flex-wrap justify-end gap-1.5">{cloud.map(chip)}</div>
+          </details>
+        )}
         {(team.length > 0 || joinChips.length > 0) && (
           <div className="flex basis-full flex-wrap items-center justify-end gap-1.5">
             <span className="inline-flex items-center gap-1 text-meta text-sol-cyan/80" title="Machines your team runs sessions on">

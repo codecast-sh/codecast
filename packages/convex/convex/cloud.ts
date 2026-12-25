@@ -501,11 +501,14 @@ export const requestBrowserSync = mutation({
       .query("devices")
       .withIndex("by_user_id", (q: any) => q.eq("user_id", userId))
       .collect();
-    const preparer = pickOnlineLocalDevice(devices, now, args.via_device_id);
+    // The managing laptop has this host in its registry and holds its SSH key.
+    // A recent heartbeat alone says nothing about whether it can carry here.
+    const sourceDevice = args.via_device_id ?? host.cloud_host?.managed_by;
+    const preparer = pickOnlineLocalDevice(devices, now, sourceDevice);
     if (!preparer) {
       throw new Error(
-        args.via_device_id
-          ? `device ${args.via_device_id.slice(0, 8)} is not one of your online laptops`
+        sourceDevice
+          ? `device ${sourceDevice.slice(0, 8)} is not one of your online laptops`
           : "No online laptop can carry your logins — start the codecast daemon on your laptop (or wake it) and retry",
       );
     }

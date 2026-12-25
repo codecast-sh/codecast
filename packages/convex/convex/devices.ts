@@ -5,7 +5,7 @@ import { mutation, query, internalQuery } from "./functions";
 import { requestedRelease, selfUpdateBlocked } from "./lib/deviceUpdate";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
-import { isClosedSession, isReservedDevice, settingsAfterSnippet, stableModeOf, type DeviceSnippetChange, managedIdsAfter, type ProviderKeyCommand, isAgentSetupTool, type AgentToolSetupStatus, cloudAgentProviderOfSession, isCloudAgentActionName, isCloudAgentLoginState, type CloudAgentLoginStateName } from "@codecast/shared/contracts";
+import { isInfrastructureMachine, isClosedSession, isReservedDevice, settingsAfterSnippet, stableModeOf, type DeviceSnippetChange, managedIdsAfter, type ProviderKeyCommand, isAgentSetupTool, type AgentToolSetupStatus, cloudAgentProviderOfSession, isCloudAgentActionName, isCloudAgentLoginState, type CloudAgentLoginStateName } from "@codecast/shared/contracts";
 import { deviceTokenCaller, verifyApiToken } from "./apiTokens";
 import { Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
@@ -1258,6 +1258,7 @@ export const listAgentBoxes = query({
       hostname: string | undefined;
       platform: string;
       is_remote: boolean;
+      infrastructure: boolean;
       cloud_host: ReturnType<typeof teammateCloudHost>;
       ssh_host: string | undefined;
       online: boolean;
@@ -1281,6 +1282,7 @@ export const listAgentBoxes = query({
         hostname: d.hostname ?? undefined,
         platform: d.platform,
         is_remote: d.is_remote ?? false,
+        infrastructure: isInfrastructureMachine({ ...d, line_host: hostsLineWork(d) }),
         // Its name (deviceDisplayName reads cloud_host.name) and display fields only.
         cloud_host: teammateCloudHost(d.cloud_host),
         ssh_host: d.ssh_host ?? undefined,
