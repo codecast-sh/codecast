@@ -95,11 +95,11 @@ describe("the session link sweep", () => {
 
   test("a session is not made private while its own link is on", async () => {
     const s = await setup();
-    expect(await s.sweep("makePrivate", [s.mine], true)).toEqual([{ id: s.mine, result: "would", link_on: true, links: 0, links_on: 0, others_on: 0, by: [], running: false }]);
+    expect(await s.sweep("makePrivate", [s.mine], true)).toEqual([{ id: s.mine, result: "would", links: 0, link_on: true, running: false }]);
     await expect(s.sweep("makePrivate", [s.elsewhere, s.mine])).rejects.toThrow("own link off first");
     expect((await s.row(s.mine)).is_private).toBe(false);
     await s.sweep("turnOff", [s.mine]);
-    expect(await s.sweep("makePrivate", [s.mine])).toMatchObject([{ result: "done", link_on: false }]);
+    expect(await s.sweep("makePrivate", [s.mine])).toMatchObject([{ result: "done" }]);
   });
 
   test("lists the sessions directly under one, and leaves them as they are when it goes private", async () => {
@@ -160,7 +160,7 @@ describe("the session link sweep", () => {
 
         // With its own link on, nothing is written, whatever the visibility.
         const [first] = await s.sweep("makePrivate", [s.mine], true);
-        expect(first).toMatchObject({ result: before.team ? "would" : "already_private", link_on: true });
+        expect(first).toMatchObject(before.team ? { result: "would", link_on: true } : { result: "already_private" });
         if (before.team) await expect(s.sweep("makePrivate", [s.mine])).rejects.toThrow("own link off first");
         else expect(await s.sweep("makePrivate", [s.mine])).toEqual([first]);
         expect([await sessionOpens(), await messageOpens(), await teamReads()]).toEqual([true, true, before.team]);
@@ -171,7 +171,7 @@ describe("the session link sweep", () => {
 
         // Private: the team stops reading, and the counts say what became of the message link.
         const real = await both("makePrivate");
-        expect(real).toMatchObject({ result: before.team ? "done" : "already_private", link_on: false, links: before.open ? 1 : 0, links_on: before.open ? 0 : 1 });
+        expect(real).toMatchObject({ result: before.team ? "done" : "already_private", ...(before.team ? { links: before.open ? 1 : 0 } : {}) });
         expect([await teamReads(), await messageOpens()]).toEqual([false, !before.open]);
 
         // The messages step closes whatever is left.
@@ -199,72 +199,145 @@ describe("the session link sweep", () => {
       const message_id = await ctx.db.insert("messages", { conversation_id: s.mine, role: "user", content: "hello", timestamp: 1 });
       await ctx.db.insert("message_shares", { message_id, user_id: s.other, share_token: token, created_at: Date.now() } as any);
     });
-    expect(await s.sweep("makePrivate", [s.mine], true)).toMatchObject([{ result: "others_message_links", by: [s.other] }]);
+    expect(await s.sweep("makePrivate", [s.mine], true)).toMatchObject([{ result: "others_message_links" }]);
     expect(results(await s.sweep("makePrivate", [s.mine]))).toEqual(["others_message_links"]);
     expect((await s.row(s.mine)).is_private).toBe(false);
     expect(results(await s.sweep("turnOffMessages", [s.mine]))).toEqual(["already_off"]);
     expect(await s.t.query(api.messages.getSharedMessage, { share_token: token })).toBeTruthy();
   });
 
-  test("whatever the answer: each link that still opens is in it, counted on screen and in the file with its session", async () => {
-    const seen = new Set<string>();
-    for (const is_private of [true, false, undefined]) for (const team_visibility of [undefined, ...VISIBILITIES])
-      for (const makers of [[], ["own", "own"], ["other"], ["own", "own", "other"]]) for (const held of ["", "role", "team"]) {
-        const s = await setup();
-        // Three links at most: whose each is, and the token it opens by.
-        const links = makers.map((whose, i) => ({ whose, token: uuid(910 + i) }));
-        await s.t.run(async (ctx: any) => {
-          await ctx.db.insert("session_owners", { conversation_id: s.off, user_id: s.other, added_at: 1, added_by: s.owner } as any);
-          const message_id = await ctx.db.insert("messages", { conversation_id: s.off, role: "user", content: "hello", timestamp: 1 });
-          for (const l of links) await ctx.db.insert("message_shares", { message_id, conversation_id: s.off, user_id: l.whose === "own" ? s.owner : s.other, share_token: l.token, created_at: Date.now() } as any);
-          const org_role_id = held === "role" ? await ctx.db.insert("org_roles", ROLE(s.owner, s.team)) : undefined;
-          if (held === "team") await addSessionTeamOwnerRow(ctx, s.off, s.team, s.owner);
-          await ctx.db.patch(s.off, { is_private, team_visibility, org_role_id });
-        });
-        // The real runner over the real functions: what it prints, and what it writes to its files.
-        const run: Run = (fn, args: any) => {
-          const f = (internal.sessionLinkSweep as any)[fn.split(":")[1]];
-          return /:(look|find\w*)$/.test(fn) ? s.t.query(f, args) : s.t.mutation(f, args);
-        };
-        const go = async (really: boolean, mode: "private" | "messages" = "private") => {
-          const files: Record<string, any[]> = {}, said: string[] = [];
-          const count: Record<string, number> = await sweepLinks({ mode, user: s.owner, team: s.team, go: really, only: [s.off] }, run, () => {},
-            (rows) => { for (const [name, lines] of Object.entries(records(mode, rows))) (files[name] ??= []).push(...lines); }, (l) => said.push(l), 0);
-          expect(said.at(-1)).toContain(JSON.stringify(count));
-          return { files, count };
-        };
-        const dry = await go(false), real = await go(true);
-        // The truth, from the links themselves.
-        const open: string[] = [];
-        for (const l of links) if (await s.t.query(api.messages.getSharedMessage, { share_token: l.token })) open.push(l.whose);
-        const own = open.filter((w) => w === "own").length, others = open.length - own;
-        for (const { files, count } of [dry, real]) {
-          expect([count.message_links_still_on ?? 0, count.other_peoples_message_links_still_on ?? 0, count.message_links ?? 0]).toEqual([own, others, makers.length - open.length]);
-          const [listed, ...more] = files["private-open"];
-          expect(more).toEqual([]);
-          if (open.length) expect(listed).toMatchObject({ id: s.off, links_on: own, others_on: others, by: others ? [s.other] : [] });
-          else expect(listed).toBeUndefined();
-        }
-        // Nobody else's link is ever closed by this step.
-        expect(others).toBe(makers.filter((w) => w === "other").length);
-        // The team cannot read it any more, or it is listed as left as it is, with the reason.
-        const left = real.files["private-left"];
-        expect(isConversationTeamVisibleSync(await s.row(s.off), "full")).toBe(left.length === 1);
-        expect(dry.files["private-left"]).toEqual(left);
+  describe("what is still open is told as it is, however a run goes", () => {
+    type S = Awaited<ReturnType<typeof setup>>;
+    type Link = { session: any; whose: "session" | "own" | "other"; token: string };
+    let next = 1000;
+    /** Puts links to single messages, and the session's own, on a session the other person co-owns. */
+    const give = async (s: S, session: any, whose: Link["whose"][]): Promise<Link[]> => {
+      const links = whose.map((w) => ({ session, whose: w, token: uuid(next++) }));
+      await s.t.run(async (ctx: any) => {
+        await ctx.db.insert("session_owners", { conversation_id: session, user_id: s.other, added_at: 1, added_by: s.owner } as any);
+        const message_id = await ctx.db.insert("messages", { conversation_id: session, role: "user", content: "hello", timestamp: 1 });
+        await ctx.db.patch(session, { share_token: links.find((l) => l.whose === "session")?.token });
+        for (const l of links) if (l.whose !== "session")
+          await ctx.db.insert("message_shares", { message_id, conversation_id: session, user_id: l.whose === "own" ? s.owner : s.other, share_token: l.token, created_at: Date.now() } as any);
+      });
+      return links;
+    };
+    /** The truth: every link, opened by its token. */
+    const opening = async (s: S, links: Link[]) => {
+      const open: Link[] = [];
+      for (const l of links)
+        if (l.whose === "session" ? (await checkConversationAccessIn(s.t, l.session, l.token)) === "shared" : await s.t.query(api.messages.getSharedMessage, { share_token: l.token })) open.push(l);
+      return open;
+    };
+    /** The real runner over the real functions. Call `breakAt` fails, before it is made or (`lost`) after, when only its answer is gone. */
+    const go = async (s: S, mode: "private" | "under" | "messages", really: boolean, only: any[] | undefined, breakAt = 0, lost = false) => {
+      const files: Record<string, any[]> = {}, said: string[] = [], calls: string[] = [], met = new Set<string>();
+      const file = (name: string, lines: any[]) => { (files[name] ??= []).push(...lines); };
+      const run: Run = async (fn, args: any) => {
+        const name = fn.split(":")[1], broken = calls.push(name) === breakAt;
+        if (broken && !lost) throw new Error("boom");
+        const f = (internal.sessionLinkSweep as any)[name];
+        const answer: any = await (["look", "find", "findMessages", "under", "underOne", "stillOpen"].includes(name) ? s.t.query(f, args) : s.t.mutation(f, args));
+        if (broken) throw new Error("boom");
+        if (name !== "stillOpen" && name !== "under") for (const id of args.ids ?? answer.ids) met.add(id);
+        return answer;
+      };
+      const error: string | null = await sweepLinks({ mode, user: s.owner, team: s.team, go: really, only }, run, () => {},
+        (rows) => { for (const [name, lines] of Object.entries(records(mode, rows))) file(name, lines); }, (rows) => file("open", rows), (l) => said.push(l), 0).then(() => null, (e) => e.message);
+      return { files, said, calls, met, error, count: JSON.parse(said.at(-1)!.replace(/^[^{]*/, "")) as Record<string, number> };
+    };
+    /** Screen and file say what opens now on the sessions the run met, and nothing else. */
+    const agrees = async (s: S, links: Link[], ran: Awaited<ReturnType<typeof go>>) => {
+      const open = await opening(s, links), listed = ran.files.open ?? [];
+      const of = (id: string, whose: string) => open.filter((l) => l.session === id && l.whose === whose).length;
+      for (const id of ran.met) if (open.some((l) => l.session === id)) expect(listed.map((r) => r.id)).toContain(id);
+      expect(new Set(listed.map((r) => r.id)).size).toBe(listed.length);
+      for (const row of listed) expect(row).toEqual({ id: row.id, link_on: of(row.id, "session") === 1, links_on: of(row.id, "own"), others_on: of(row.id, "other"), by: of(row.id, "other") ? [s.other] : [] });
+      const sum = (f: (r: any) => number) => listed.reduce((n, r) => n + f(r), 0);
+      expect([ran.count.own_link_still_on ?? 0, ran.count.message_links_still_on ?? 0, ran.count.other_peoples_message_links_still_on ?? 0])
+        .toEqual([sum((r) => +r.link_on), sum((r) => r.links_on), sum((r) => r.others_on)]);
+      return open;
+    };
 
-        // The messages step after it, with the session's own link on: it closes the person's, and says what stays.
-        await s.t.run((ctx: any) => ctx.db.patch(s.off, { share_token: uuid(930) }));
-        for (const really of [false, true]) {
-          const { files, count } = await go(really, "messages");
-          expect([count.message_links ?? 0, count.other_peoples_message_links_still_on ?? 0, count.own_link_still_on ?? 0]).toEqual([own, others, 1]);
-          expect(files["messages-open"]).toEqual([{ id: s.off, result: own ? (really ? "done" : "would") : "already_off", link_on: true, links_on: undefined, others_on: others, by: others ? [s.other] : [] }]);
+    test("for every visibility, every maker of a link and every holder", async () => {
+      const seen = new Set<string>();
+      for (const is_private of [true, false, undefined]) for (const team_visibility of [undefined, ...VISIBILITIES])
+        for (const whose of [[], ["own", "own"], ["other"], ["own", "own", "other"]] as const) for (const held of ["", "role", "team"]) for (const mode of ["private", "messages"] as const) {
+          const s = await setup();
+          // `private` refuses a session with its own link on: that is the next test's.
+          const links = await give(s, s.off, mode === "messages" ? ["session", ...whose] : [...whose]);
+          await s.t.run(async (ctx: any) => {
+            const org_role_id = held === "role" ? await ctx.db.insert("org_roles", ROLE(s.owner, s.team)) : undefined;
+            if (held === "team") await addSessionTeamOwnerRow(ctx, s.off, s.team, s.owner);
+            await ctx.db.patch(s.off, { is_private, team_visibility, org_role_id });
+          });
+          const dry = await go(s, mode, false, [s.off]);
+          expect(await agrees(s, links, dry)).toEqual(links);
+          const real = await go(s, mode, true, [s.off]);
+          const open = await agrees(s, links, real);
+          expect([dry.error, real.error]).toEqual([null, null]);
+          // The dry run said what would close, and that is what closed. Nobody else's ever does.
+          expect(links.length - open.length).toBe(dry.count.message_links ?? 0);
+          expect(real.count.message_links).toBe(dry.count.message_links);
+          expect(open.filter((l) => l.whose !== "own")).toEqual(links.filter((l) => l.whose !== "own"));
+          if (mode === "messages") continue;
+          // The team cannot read it any more, or it is listed as left as it is, with the reason.
+          const left = real.files["private-left"];
+          expect(isConversationTeamVisibleSync(await s.row(s.off), "full")).toBe(left.length === 1);
+          expect(dry.files["private-left"]).toEqual(left);
+          seen.add(left[0]?.why ?? (real.files.private.length ? "done" : "already_private"));
         }
-        expect(await checkConversationAccessIn(s.t, s.off, uuid(930))).toBe("shared");
-        for (const l of links) expect(!!(await s.t.query(api.messages.getSharedMessage, { share_token: l.token }))).toBe(l.whose === "other");
-        seen.add(left[0]?.why ?? (real.files.private.length ? "done" : "already_private"));
+      expect(seen).toEqual(new Set(["done", "already_private", "team_session", "held_by_role", "others_message_links"]));
+    }, 40_000);
+
+    /** One named session with two under it, each with a link of the person's own; `own` puts the sessions' own links on too, `down` makes the named one private already. */
+    const tree = async (own: boolean, down: boolean) => {
+      const s = await setup();
+      await s.t.run(async (ctx: any) => {
+        for (const id of [s.off, s.pinned]) await ctx.db.patch(id, { parent_conversation_id: s.mine });
+        if (down) await ctx.db.patch(s.mine, { is_private: true, team_visibility: "private" });
+      });
+      const links = [...(await give(s, s.mine, own ? ["session", "own", "own"] : ["own", "own"])), ...(await give(s, s.off, own ? ["session", "own"] : ["own"])), ...(await give(s, s.pinned, ["own", "other"]))];
+      return { s, links };
+    };
+
+    test("a refused run: nothing changed, and every link is told", async () => {
+      const { s, links } = await tree(true, false);
+      const ran = await go(s, "private", true, [s.mine]);
+      expect(ran.error).toContain("nothing changed, 1 of these sessions");
+      expect(ran.said.at(-1)).toStartWith("stopped, up to here");
+      expect(await agrees(s, links, ran)).toEqual(links);
+      expect(ran.count).toMatchObject({ own_link_still_on: 1, message_links_still_on: 2 });
+    });
+
+    test("`under` with a named session that is not private yet, dry and real", async () => {
+      for (const really of [false, true]) {
+        const { s, links } = await tree(false, false);
+        const ran = await go(s, "under", really, [s.mine]);
+        expect(ran.error).toBeNull();
+        expect(await agrees(s, links, ran)).toEqual(links);
+        expect(ran.files.open.map((r) => r.id)).toContain(s.mine);
+        expect(ran.count.message_links_still_on).toBe(really ? 2 : 4);
       }
-    expect(seen).toEqual(new Set(["done", "already_private", "team_session", "held_by_role", "others_message_links"]));
-  }, 20_000);
+    });
+
+    test("a run that breaks at any call, before the call or with only its answer lost", async () => {
+      let broken = 0;
+      for (const mode of ["private", "under", "messages"] as const) for (const really of [false, true]) for (const own of [false, true]) for (const lost of [false, true]) {
+        for (let breakAt = 1, calls = 1; breakAt <= calls; breakAt++) {
+          const { s, links } = await tree(own, mode === "under");
+          const ran = await go(s, mode, really, mode === "messages" ? undefined : [s.mine, s.pinned].slice(0, mode === "under" ? 1 : 2), breakAt, lost);
+          calls = ran.calls.length;
+          expect(ran.error).not.toBeNull();
+          expect(ran.said.at(-1)).toStartWith("stopped, up to here");
+          if (ran.calls[breakAt - 1] === "stillOpen") expect(ran.said.some((l) => l.startsWith("INCOMPLETE"))).toBe(true);
+          else await agrees(s, links, ran);
+          broken++;
+        }
+      }
+      expect(broken).toBeGreaterThan(60);
+    }, 40_000);
+  });
 
   test("a session outside the person and team gets its reason and nothing about its links", async () => {
     const s = await setup();
@@ -310,7 +383,7 @@ describe("the session link sweep", () => {
     await s.t.run(async (ctx: any) => { for (const m of await ctx.db.query("message_shares").collect()) await ctx.db.patch(m._id, { conversation_id: undefined }); });
     expect(await s.t.query(internal.sessionLinkSweep.findMessages, { ...s.scope, cursor: null })).toEqual({ ids: [s.mine], left_out: [{ id: s.elsewhere, result: "another_team" }], cursor: null });
     expect(await s.sweep("turnOffMessages", [s.mine, s.elsewhere], true)).toMatchObject([{ result: "would", links: 1 }, { result: "another_team" }]);
-    expect(await s.sweep("makePrivate", [s.mine], true)).toMatchObject([{ result: "would", links: 1, links_on: 0 }]);
+    expect(await s.sweep("makePrivate", [s.mine], true)).toMatchObject([{ result: "would", links: 1 }]);
     const opens = async (share_token: string) => !!(await s.t.query(api.messages.getSharedMessage, { share_token }));
     expect(await opens(here)).toBe(true);
     expect(await s.sweep("turnOffMessages", [s.mine, s.elsewhere])).toMatchObject([{ result: "done", links: 1 }, { result: "another_team" }]);

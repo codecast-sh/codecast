@@ -31,16 +31,8 @@ function outside(row: Doc<"conversations"> | null, s: Scope): string | null {
   return null;
 }
 
-/**
- * What a step answers for one session. `links` are the person's message links
- * it closes. For a session of the person's in the team, turnOffMessages and
- * makePrivate also say what stays open, whatever the answer: the session's own
- * link (`link_on`), the person's message links (`links_on`) and other people's
- * (`others_on`, made by `by`). turnOff speaks of the session's own link only.
- * A session outside the person and team gets its reason and nothing more: its
- * links are not looked at.
- */
-type Outcome = { id: string; result: string; at?: number; on_profile?: boolean; links?: number; link_on?: boolean; links_on?: number; others_on?: number; by?: string[]; running?: boolean };
+/** What a step answers for one session. `links`: the person's message links it closes. What stays open is not told here but read by stillOpen, after the run. */
+type Outcome = { id: string; result: string; at?: number; on_profile?: boolean; links?: number; link_on?: boolean; running?: boolean };
 type Reads = Pick<QueryCtx, "db">;
 type Session = Doc<"conversations">;
 type Judged = Omit<Outcome, "id" | "at">;
@@ -62,25 +54,21 @@ const JUDGE = {
   turnOff: async (_ctx: Reads, row: Session): Promise<Judged> =>
     row.share_token ? { result: "would", on_profile: !!row.profile_pinned_at } : { result: "already_off" },
   turnOffMessages: async (ctx: Reads, row: Session, s: Scope): Promise<Judged> => {
-    const { mine, others } = await messageLinks(ctx, row, s.user_id);
-    return { result: mine.length ? "would" : "already_off", links: mine.length, link_on: !!row.share_token, others_on: others.length, by: [...new Set(others)] };
+    const links = (await messageLinks(ctx, row, s.user_id)).mine.length;
+    return links ? { result: "would", links } : { result: "already_off" };
   },
   makePrivate: async (ctx: Reads, row: Session, s: Scope): Promise<Judged> => {
-    const { mine, others } = await messageLinks(ctx, row, s.user_id);
-    const answer = (result: string, closes = false): Judged => ({
-      result, links: closes ? mine.length : 0, link_on: !!row.share_token, links_on: closes ? 0 : mine.length, others_on: others.length, by: [...new Set(others)],
-    });
-    // Going private closes message links only on a session that is open until then (closingMessageLinks).
     const open = row.is_private === false;
     // One marked private whose team_visibility still says summary or full is the team's to read (isConversationTeamVisibleSync).
-    if (!open && (row.team_visibility ?? "private") === "private") return answer("already_private");
+    if (!open && (row.team_visibility ?? "private") === "private") return { result: "already_private" };
     // A team session is always the team's to read (patchConversationVisibility keeps it so).
-    if (await isTeamOwnedConversation(ctx as QueryCtx, row._id, row)) return answer("team_session");
+    if (await isTeamOwnedConversation(ctx as QueryCtx, row._id, row)) return { result: "team_session" };
     // Private would take it from the role that holds it (roleDropForVisibility): a decision of its own.
-    if (row.org_role_id) return answer("held_by_role");
-    // It would also close the links to single messages someone else made: theirs to decide.
-    if (open && others.length) return answer("others_message_links");
-    return { ...answer("would", open), running: await isRunning(ctx, row._id) };
+    if (row.org_role_id) return { result: "held_by_role" };
+    // Going private closes the message links of a session that is open until then (closingMessageLinks): someone else's are theirs to decide.
+    const { mine, others } = open ? await messageLinks(ctx, row, s.user_id) : { mine: [], others: [] };
+    if (others.length) return { result: "others_message_links" };
+    return { result: "would", links: mine.length, link_on: !!row.share_token, running: await isRunning(ctx, row._id) };
   },
 };
 type Step = keyof typeof JUDGE;
@@ -102,6 +90,23 @@ export const look = internalQuery({
     inLimit(args.ids);
     const out: Outcome[] = [];
     for (const id of args.ids) out.push({ id, ...(await judge(ctx, args.step, id, args)).judged });
+    return out;
+  },
+});
+
+/** The links that open now on these sessions: the session's own, the person's to single messages, and other people's with who made them. Only sessions with one are named, and of a session outside the person and team nothing is told. */
+export const stillOpen = internalQuery({
+  args: batch,
+  handler: async (ctx, args) => {
+    inLimit(args.ids);
+    const out: { id: string; link_on: boolean; links_on: number; others_on: number; by: string[] }[] = [];
+    for (const id of new Set(args.ids)) {
+      const key = ctx.db.normalizeId("conversations", id);
+      const row = key && (await ctx.db.get(key));
+      if (!row || outside(row, args)) continue;
+      const { mine, others } = await messageLinks(ctx, row, args.user_id);
+      if (row.share_token || mine.length || others.length) out.push({ id, link_on: !!row.share_token, links_on: mine.length, others_on: others.length, by: [...new Set(others)] });
+    }
     return out;
   },
 });
