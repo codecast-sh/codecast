@@ -55,7 +55,7 @@ test.if(process.platform === "linux")("the person's own Chrome does not run in t
   }
 }, 60_000);
 
-test("no ssh of a remote browser runs in the directory it was started from", async () => {
+test("no ssh that lives as long as a remote browser holds the directory it was started from", async () => {
   const tree = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "cast-ssh-cwd-")));
   const seen = path.join(tree, "seen");
   const bin = path.join(tree, "bin");
@@ -65,16 +65,15 @@ test("no ssh of a remote browser runs in the directory it was started from", asy
 case "$*" in
   *" -N "*) kind=tunnel ;;
   *" -n "*) kind=launch ;;
-  *"uname -s"*) kind=command; echo Linux ;;
-  *) kind=command; echo "Google Chrome 1" ;;
+  *"uname -s"*) echo Linux; exit ;;
+  *) echo "Google Chrome 1"; exit ;;
 esac
-pwd -P > "${seen}/$kind.$$.part" && mv "${seen}/$kind.$$.part" "${seen}/$kind.$$"
+{ pwd -P; echo "$*"; } > "${seen}/$kind.part" && mv "${seen}/$kind.part" "${seen}/$kind"
 `, { mode: 0o755 });
   const script = `const { startRemoteBrowser } = await import(${JSON.stringify(path.join(import.meta.dir, "../remote.ts"))});
     const cdp = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => Response.json({ Browser: "Chrome/1", webSocketDebuggerUrl: "ws://127.0.0.1/x" }) });
     await startRemoteBrowser({ address: "192.0.2.1", user: "u", keyPath: "/k", remoteBaseDir: "/w", homeDir: "/h" }, { localPort: cdp.port });
     process.exit(0);`;
-  const kinds = () => new Set(fs.readdirSync(seen).filter((f) => !f.endsWith(".part")).map((f) => f.split(".")[0]));
   try {
     const run = Bun.spawnSync([process.execPath, "--no-env-file", "-e", script], {
       cwd: tree,
@@ -82,9 +81,14 @@ pwd -P > "${seen}/$kind.$$.part" && mv "${seen}/$kind.$$.part" "${seen}/$kind.$$
       stderr: "pipe",
     });
     expect({ exit: run.exitCode, err: run.stderr.toString() }).toEqual({ exit: 0, err: "" });
-    await pollUntil(() => kinds().size === 3, "the command, launch and tunnel ssh to start", { ms: 10_000, every: 50 });
-    const dirs = fs.readdirSync(seen).map((f) => fs.readFileSync(path.join(seen, f), "utf-8").trim());
-    expect([...new Set(dirs)]).toEqual([fs.realpathSync(os.homedir())]);
+    for (const kind of ["launch", "tunnel"]) {
+      const file = path.join(seen, kind);
+      await pollUntil(() => fs.existsSync(file), `the ${kind} ssh to start`, { ms: 10_000, every: 50 });
+      const [dir, args] = fs.readFileSync(file, "utf-8").split("\n");
+      expect({ kind, dir }).toEqual({ kind, dir: fs.realpathSync(os.homedir()) });
+      // The shared connection runs in the directory of whichever command opened it.
+      expect(args).not.toMatch(/ControlMaster|ControlPath/);
+    }
   } finally {
     fs.rmSync(tree, { recursive: true, force: true });
   }
