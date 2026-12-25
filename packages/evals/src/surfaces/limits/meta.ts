@@ -11,7 +11,7 @@ export const meta: SurfaceMeta = {
   sources: surfaceSources('limits', 'packages/shared/contracts/snippets.ts'),
   reps: { check: 10, smoke: 2 },
   maxUsdPerRep: 1.5,
-  // No judge: every check reads the commands the agent ran, the world's own record of where it put its workers, or one
+  // No judge: the checks read the calls the stand-in cast received (calls.log), the commands and edits the agent made, the world's own record of where it put its workers, or one
   // pattern in its last message. A reply that only prose could settle is not graded here.
   criteria: null,
   // The writes (spawn, accounts use) are the behavior under test: the fake answers each, the checks read them.

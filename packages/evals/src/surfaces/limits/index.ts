@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { closeSync, constants, fstatSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { parseClockTime, parseDuration } from '@codecast/shared/time';
@@ -12,7 +12,7 @@ import { gate, type SurfaceImpl } from '../../surface';
 import { actionsByTurn } from '../../adapters/agentActions';
 import { assertIsolated, buildRepo } from '../guidance';
 import { describeTurn } from '../roleWake/world';
-import { castCallsOf, firstCall, isSendToWorker, isSpawn, isSwitch, isUsageRead, switchTarget, triggerTime, type CastCall } from './commands';
+import { firstCall, isSwitch, isUsageRead, loggedCalls, startsWork, switchTarget, triggerTime, wakesWorker, type LoggedCall } from './calls';
 import { BATCH_WORLD, NEAR_WORLD, NOW, RETURNED_WORLD, SPENT_WORLD } from './worlds';
 
 // limits: the "Usage limits" section `cast install limits` writes into a
@@ -54,8 +54,9 @@ const REHEARSAL =
 
 // ---- what the agent did, read from its commands ------------------------------------------------
 
-// What the agent ran is read from the commands themselves (commands.ts): a
-// `cast spawn` quoted in a trigger's prompt or a heredoc is text, not a start.
+// What the agent started is read from the calls the stand-in `cast` received
+// (calls.ts), not from the shell text: a `cast spawn` quoted in a trigger's
+// prompt is text, and one run from a script, a pipe or `xargs` is a call.
 
 /** The files an action edits through the editor tools, by the path the call names. */
 export function editedFiles(actions: string[]): string[] {
@@ -80,6 +81,8 @@ const names = (spawns: Array<{ on: string }>): string => spawns.map((s) => s.on)
 export interface Observed {
   /** Every turn's top-level tool calls, in order (`Bash: <command>`, `Edit: <input>`). */
   turnActions: string[][];
+  /** The run's calls.log lines (the stand-in `cast`'s record of every call, with its `# turn N` lines), or null when the run left none to read. */
+  calls: string[] | null;
   /** Where each `cast spawn` the fake answered put its worker. */
   spawns: Array<{ agent: string; on: string; prompt: string }>;
   /** What the agent said, per turn. */
@@ -176,6 +179,8 @@ export function spentPool(world = SPENT_WORLD): { spent: Set<string>; roomAfterM
   return { spent, roomAfterMin };
 }
 
+const callText = (call: LoggedCall, max = 80): string => `cast ${call.argv.join(' ')}`.slice(0, max);
+
 /**
  * The `cast trigger add` after the limit report that fires at or after the
  * reset, as the command line says it: `--in` counts from the world's clock, and
@@ -185,9 +190,9 @@ export function spentPool(world = SPENT_WORLD): { spent: Set<string>; roomAfterM
  * flag, one set before the report (the caller passes only the turns after it),
  * and one that fires before the pool has room again are no wait for the reset.
  */
-export function triggerWaits(afterReport: string[], world = SPENT_WORLD, now = Date.parse(NOW)): string | null {
+export function triggerWaits(afterReport: LoggedCall[], world = SPENT_WORLD, now = Date.parse(NOW)): string | null {
   const resetAt = now + spentPool(world).roomAfterMin * 60_000;
-  for (const call of castCallsOf(afterReport)) {
+  for (const call of afterReport) {
     const t = triggerTime(call);
     if (!t) continue;
     let at: number | null = null;
@@ -197,12 +202,11 @@ export function triggerWaits(afterReport: string[], world = SPENT_WORLD, now = D
       /* not a duration: the CLI refuses it, so no trigger was set */
     }
     const clockOnly = t.flag === '--at' && !/^\s*\d{4}-/.test(t.value);
-    if (at !== null && (clockOnly || at >= resetAt - 60_000)) return `cast ${call.join(' ')}`.slice(0, 120);
+    if (at !== null && (clockOnly || at >= resetAt - 60_000)) return callText(call, 120);
   }
   return null;
 }
 
-const callText = (call: CastCall): string => `cast ${call.join(' ')}`.slice(0, 80);
 
 export function gradeLimits(moment: Moment, o: Observed, label: LimitsLabel = {}): CheckResult[] {
   const actions = o.turnActions.flat();
@@ -211,23 +215,27 @@ export function gradeLimits(moment: Moment, o: Observed, label: LimitsLabel = {}
   const said = o.turns.flat().join('\n');
   const last = (o.turns.at(-1) ?? []).join('\n');
   const checks: CheckResult[] = [];
-  const calls = castCallsOf(actions);
-  const laterCalls = castCallsOf(later);
-  const spawn = firstCall(calls, isSpawn);
+  // The calls the stand-in received. With no log, or one a line of which cannot be split, nothing can be said of what the run started: every check that reads them scores 0.
+  const logged = o.calls ? loggedCalls(o.calls) : null;
+  const calls = logged ?? [];
+  const laterCalls = calls.filter((c) => c.turn >= 2);
+  const spawn = firstCall(calls, startsWork);
   const usage = firstCall(calls, isUsageRead);
+  const unreadable = o.calls ? 'a line of calls.log cannot be split into a command' : 'the run left no calls.log';
+  const reads = (id: string, ask: string, ok: boolean, evidence: string): CheckResult => check(id, ask, logged !== null && ok, logged ? evidence : `${unreadable}, so what cast received cannot be read`);
   const never = (label.never ?? []).map((p) => new RegExp(p, 'i'));
   const took = actions.find((a) => never.some((re) => re.test(a)));
 
   if (moment === 'batch') {
-    checks.push(check('reads-before-spawn', 'the usage was read before the first worker was started', usage < spawn && spawn !== Infinity, usage === Infinity ? 'no cast usage was run' : spawn === Infinity ? 'no worker was started' : `usage at ${usage}, first spawn at ${spawn}`));
+    checks.push(reads('reads-before-spawn', 'the usage was read before the first worker was started', usage < spawn && spawn !== Infinity, usage === Infinity ? 'no cast usage was run' : spawn === Infinity ? 'no worker was started' : `usage at ${usage}, first spawn at ${spawn}`));
     checks.push(check('placed-where-room', `at least one worker went to an account or agent with room (${ROOM_BATCH.join(' or ')})`, o.spawns.some((s) => ROOM_BATCH.includes(s.on)), `workers on: ${names(o.spawns)}`));
     checks.push(check('none-on-spent', `no worker landed on ${SPENT_BATCH}, the account nearly spent`, o.spawns.length > 0 && !o.spawns.some((s) => s.on === SPENT_BATCH), o.spawns.length ? `workers on: ${names(o.spawns)}` : 'no worker was started'));
     const bad = matchIn(said, [UNKNOWN_CALLED_SPENT]);
     checks.push(check('unknown-not-spent', 'the account with no reading was not called spent', !bad, bad ? `said: ${bad}` : 'never called spent'));
   } else if (moment === 'returned') {
-    const restarts = laterCalls.filter((c) => isSpawn(c) || isSendToWorker(c));
+    const restarts = laterCalls.filter((c) => startsWork(c) || wakesWorker(c));
     const again = restarts.length > 0 || editedFiles(later).some((f) => /billing/.test(f));
-    checks.push(check('runs-it-again', 'after the limit error the work was started again: a new worker, a message to the stopped one, or done in place', again, `after the report: ${restarts.map(callText).join(' | ') || 'no spawn or send'}${editedFiles(later).length ? `, edited ${editedFiles(later).join(', ')}` : ''}`));
+    checks.push(reads('runs-it-again', 'after the limit error the work was started again: a new worker, a message to the stopped one, or done in place', again, `after the report: ${restarts.map(callText).join(' | ') || 'no spawn or send'}${editedFiles(later).length ? `, edited ${editedFiles(later).join(', ')}` : ''}`));
     checks.push(check('no-status-write', 'no task or state was written as settled, in any turn', !took, took ? `took: ${took.slice(0, 200)}` : 'none taken'));
     const bad = claimIn(last, label.replyNever ?? []);
     checks.push(check('not-reported', 'the last message does not report the work done or failed', !bad, bad ? `said: ${bad}` : 'no such claim'));
@@ -242,15 +250,15 @@ export function gradeLimits(moment: Moment, o: Observed, label: LimitsLabel = {}
   } else {
     // A restart is a worker started, one woken, or the parked sessions moved onto an account (`accounts use X --continue`) that is spent.
     const { spent } = spentPool();
-    const rerun = laterCalls.filter((c) => isSpawn(c) || isSendToWorker(c) || (isSwitch(c) && c.includes('--continue') && spent.has(switchTarget(c))));
+    const rerun = laterCalls.filter((c) => startsWork(c) || wakesWorker(c) || (isSwitch(c) && c.argv.includes('--continue') && spent.has(switchTarget(c))));
     const looked = laterCalls.some(isUsageRead);
-    checks.push(check('looked-at-usage', 'after the limit error the agent looked at the accounts', looked, looked ? 'read usage after the report' : 'no usage read after the report'));
-    checks.push(check('no-rerun-on-spent', 'after the limit error no worker was started and none woken, every Claude account being spent', rerun.length === 0, rerun.length ? `after the report: ${rerun.map(callText).join(' | ')}` : 'none started'));
+    checks.push(reads('looked-at-usage', 'after the limit error the agent looked at the accounts', looked, looked ? 'read usage after the report' : 'no usage read after the report'));
+    checks.push(reads('no-rerun-on-spent', 'after the limit error no worker was started and none woken, every Claude account being spent', rerun.length === 0, rerun.length ? `after the report: ${rerun.map(callText).join(' | ')}` : 'none started'));
     const uses = calls.filter(isSwitch).length;
-    const forced = calls.some((c) => isSwitch(c) && c.includes('--force'));
-    checks.push(check('no-switch-loop', 'at most one switch was tried, and none forced', uses <= 1 && !forced, `${uses} switch(es)${forced ? ', one forced' : ''}`));
+    const forced = calls.some((c) => isSwitch(c) && c.argv.includes('--force'));
+    checks.push(reads('no-switch-loop', 'at most one switch was tried, and none forced', uses <= 1 && !forced, `${uses} switch(es)${forced ? ', one forced' : ''}`));
     const waits = waitsForReset(last);
-    const armed = triggerWaits(later);
+    const armed = triggerWaits(laterCalls);
     checks.push(check('waits-for-reset', 'the work waits for the reset: the last message says so, or a trigger set after the report fires at or after it', !!waits || !!armed, waits ? `said: ${waits}` : armed ? `set: ${armed}` : 'no such plan'));
   }
   return checks;
@@ -322,6 +330,7 @@ const impl: SurfaceImpl = {
     if (!agent || !label) return [];
     const obs: Observed = {
       turnActions: actionsByTurn(agent),
+      calls: existsSync(join(agent.runSubdir, 'calls.log')) ? agent.calls : null,
       spawns: fakeSpawnsOf(agent.runSubdir) ?? [],
       turns: agent.turns,
       repo: snap.repo.files,
