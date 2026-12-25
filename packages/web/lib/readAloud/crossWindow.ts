@@ -3,13 +3,19 @@
 // channel each window keeps its own player.
 
 const CHANNEL = "codecast.readAloud";
+/** How long a window keeps a reply's lock: well past when another window's watcher could settle on it. */
+const LOCK_HOLD_MS = 120_000;
+/** A read elsewhere that never said it ended (a closed window) is forgotten after this. */
+const HELD_MS = 10 * 60_000;
 
 type Slot = {
   channel: BroadcastChannel | null | undefined;
   id: string;
   onClaim: (() => void) | null;
+  /** The window whose read is playing, and since when. */
+  held: { by: string; at: number } | null;
 };
-const slot: Slot = { channel: undefined, id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`, onClaim: null };
+const slot: Slot = { channel: undefined, id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`, onClaim: null, held: null };
 
 function open(): BroadcastChannel | null {
   if (slot.channel !== undefined) return slot.channel;
@@ -17,9 +23,16 @@ function open(): BroadcastChannel | null {
     const ch = new BroadcastChannel(CHANNEL);
     ch.onmessage = (e) => {
       const m = e.data;
-      if (m && typeof m === "object" && typeof m.claim === "string" && m.claim !== slot.id) slot.onClaim?.();
+      if (!m || typeof m !== "object") return;
+      if (typeof m.claim === "string" && m.claim !== slot.id) {
+        slot.held = { by: m.claim, at: Date.now() };
+        slot.onClaim?.();
+      } else if (typeof m.hold === "string" && m.hold !== slot.id) slot.held = { by: m.hold, at: Date.now() };
+      else if (typeof m.release === "string" && slot.held?.by === m.release) slot.held = null;
     };
     slot.channel = ch;
+    // A window closed in the middle of a read never says it ended: say it for the window.
+    if (typeof window !== "undefined") window.addEventListener("pagehide", releaseVoiceAcrossWindows);
   } catch {
     slot.channel = null;
   }
@@ -37,4 +50,51 @@ export function claimVoiceAcrossWindows(): void {
   try {
     open()?.postMessage({ claim: slot.id });
   } catch {}
+}
+
+/** This window reads a new reply: the other windows' new replies wait, and nothing of theirs stops. */
+export function holdVoiceAcrossWindows(): void {
+  try {
+    open()?.postMessage({ hold: slot.id });
+  } catch {}
+}
+
+/** This window's read is over: the others may read new replies again. */
+export function releaseVoiceAcrossWindows(): void {
+  try {
+    open()?.postMessage({ release: slot.id });
+  } catch {}
+}
+
+/** Whether another window is playing a read: a new reply waits. */
+export function voiceHeldElsewhere(): boolean {
+  return !!slot.held && Date.now() - slot.held.at < HELD_MS;
+}
+
+/**
+ * The right to read one new reply aloud: a function that gives it back, or
+ * null when another window holds it. It is kept for a while so that no other
+ * window reads the reply too; give it back when this window did not read it.
+ * Without Web Locks every window reads its own.
+ */
+export function claimReply(messageId: string): Promise<(() => void) | null> {
+  const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
+  if (!locks) return Promise.resolve(() => {});
+  return new Promise((resolve) => {
+    locks
+      .request(`codecast.readAloud.reply:${messageId}`, { ifAvailable: true }, (lock) => {
+        if (!lock) {
+          resolve(null);
+          return undefined;
+        }
+        return new Promise<void>((release) => {
+          const timer = setTimeout(release, LOCK_HOLD_MS);
+          resolve(() => {
+            clearTimeout(timer);
+            release();
+          });
+        });
+      })
+      .catch(() => resolve(() => {}));
+  });
 }
