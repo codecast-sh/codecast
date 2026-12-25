@@ -267,7 +267,8 @@ async function undoable(repoRoot: string, tree: string, gitDir: string, s: Surve
   const refs = (await Promise.all([s.branch && `refs/heads/${s.branch}`, state?.startPoint?.startsWith("refs/") && state.startPoint]
     .map(async (ref) => ref ? [ref, await gitTry(repoRoot, ["rev-parse", "--verify", "--quiet", ref])] as const : null))).filter((r) => !!r?.[1]);
   return {
-    take: (trash: string) => moveDir(gitDir, aside(trash)),
+    /** First thing once the tree is renamed: from the rename until here, any prune in the repository would take it. */
+    take: (trash: string): string => { moveDir(gitDir, aside(trash)); return aside(trash); },
     giveBack: (trash: string) => {
       if (fs.existsSync(gitDir) || !fs.existsSync(aside(trash))) return;
       fs.mkdirSync(path.dirname(gitDir), { recursive: true }); // git removes it with the last worktree
@@ -335,10 +336,10 @@ export async function archiveWorktree(o: { repoRoot: string; name: string; tree:
     begun = true;
     await releaseTree(repoRoot, tree, {
       prepare: async (trash) => {
-        const late = await difference(trash, ref, held, { gone: true, added: (rel) => tearsDown && SETUP_LOG_RE.test(rel) });
-        if (late || gitStateOf(gitDir) !== s.gitState) stay(`it changed while it was being removed (${late ?? "git moved in it"})`);
+        const taken = back.take(trash);
+        const late = await difference(trash, ref, held, { gone: true, added: (rel) => rel.startsWith(`${path.basename(taken)}/`) || (tearsDown && SETUP_LOG_RE.test(rel)) });
+        if (late || gitStateOf(taken) !== s.gitState) stay(`it changed while it was being removed (${late ?? "git moved in it"})`);
         await working(trash);
-        back.take(trash);
       },
       undo: back.giveBack,
     });
@@ -420,7 +421,8 @@ export async function restoreArchived(repoRoot: string, which: string, to?: stri
   if (held) throw new Error(`${target}: ${held}`);
   await fsp.mkdir(path.dirname(target), { recursive: true });
   const noHooks = ["-c", "core.hooksPath=/dev/null"];
-  await withWorktreeAdd(repoRoot, () => git(repoRoot, [...noHooks, "worktree", "add", "--quiet", "--detach", target, m.head]));
+  // Forced: git may still list a tree here whose folder is gone, when the removal was cut short. Nothing stands at the target.
+  await withWorktreeAdd(repoRoot, () => git(repoRoot, [...noHooks, "worktree", "add", "--force", "--quiet", "--detach", target, m.head]));
 
   // The checkout is most of it; what git's filters or the leftovers made different is written over it, byte for byte.
   const { files } = await readDisk(target, m.format, () => false);
@@ -433,7 +435,9 @@ export async function restoreArchived(repoRoot: string, which: string, to?: stri
 
   if (m.branch) {
     const tip = await gitTry(repoRoot, ["rev-parse", "--verify", "--quiet", `refs/heads/${m.branch}`]);
-    const taken = (await git(repoRoot, ["worktree", "list", "--porcelain"])).split("\n").includes(`branch refs/heads/${m.branch}`);
+    // An entry whose folder is gone holds no branch.
+    const taken = (await git(repoRoot, ["worktree", "list", "--porcelain"])).split("\n\n").map((b) => b.split("\n"))
+      .some((b) => b.includes(`branch refs/heads/${m.branch}`) && fs.existsSync(b[0].slice("worktree ".length)));
     if (taken || (tip && tip !== m.head)) notes.push(`it is on no branch: ${m.branch} ${taken ? "is checked out elsewhere" : "has moved since"}`);
     else {
       if (!tip) await git(repoRoot, ["branch", "--no-track", m.branch, m.head]);
