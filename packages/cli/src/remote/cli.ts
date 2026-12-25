@@ -128,12 +128,12 @@ export function moveNotice(opts: {
   oldCwd: string;
   /** Pre-rendered: each direction proves a different thing (see describeBackSync). */
   verification: string | undefined;
-  stoppedOnSource?: Array<{ name: string; via?: string }>;
+  outsideOnSource?: Array<{ name: string; via?: string }>;
   brought?: ReorientationFacts["brought"];
   missingHere?: string[];
 }): string | null {
   return reorientationNotice({
-    stoppedOnSource: opts.stoppedOnSource,
+    outsideOnSource: opts.outsideOnSource,
     brought: opts.brought,
     missingHere: opts.missingHere,
     destination: opts.destination,
