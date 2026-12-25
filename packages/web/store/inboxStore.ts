@@ -12566,7 +12566,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   // and same authority: the updateMyProfile side effect runs users.updateProfile.
   updateMyProfile: asyncAction(function (this: Draft, patch: MyProfilePatch) {
     patchMyProfileInDraft(this, patch);
-  }) as any,
+  }),
 
   // The walkie door. Local-first for the same reason as the status above, and
   // one more: useWalkieSync reads walkie_pref straight off currentUser to
