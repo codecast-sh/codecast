@@ -50,12 +50,12 @@ describe("which directories setup may fill", () => {
   const ALL = ["node_modules", ".venv", "venv", "vendor"];
 
   test("none, for a command known to spare them all, but one it names", () => {
-    for (const command of ["true", "pip install -r requirements.txt", "go mod download"]) expect(free(command)).toEqual(ALL);
-    expect(free("pip install --target=vendor -r requirements.txt")).toEqual(["node_modules", ".venv", "venv"]);
+    for (const command of ["true", "cargo fetch", "go mod download"]) expect(free(command)).toEqual(ALL);
+    expect(free("cargo fetch --manifest-path vendor/Cargo.toml")).toEqual(["node_modules", ".venv", "venv"]);
   });
 
   test("any of them, for a package install or a command it cannot read", () => {
-    for (const command of ["npm ci", "pnpm install --frozen-lockfile", "uv sync", "bundle install", "bash setup.sh", "npx prisma generate", "true && npm ci", "pip install $(cat deps)"]) expect(free(command)).toEqual([]);
+    for (const command of ["npm ci", "pnpm install --frozen-lockfile", "uv sync", "bundle install", "bash setup.sh", "npx prisma generate", "true && npm ci", "pip install -r requirements.txt"]) expect(free(command)).toEqual([]);
   });
 
   test("one such command among known ones is enough", () => {
@@ -74,7 +74,7 @@ describe("the resolved share list follows the setup that will run", () => {
 
   test("the project's own install, a no-op one, and an explicit share", () => {
     write("requirements.txt", "");
-    expect(share()).toEqual(["node_modules", ".venv"]);
+    expect(share()).toEqual([]);
     write(".codecast/workspace.toml", '[setup]\ninstall = ["uv pip install --python .venv/bin/python -r requirements.txt"]\n');
     expect(share()).toEqual([]);
     npmPackage();
@@ -136,6 +136,29 @@ describe("the owning checkout keeps its packages", () => {
     commit();
     await acquireWorkspace(repo, "script", opts);
     expect(fs.existsSync(path.join(repo, ".venv/kept"))).toBe(true);
+  });
+
+  test("when pip runs the project's own build, and the checkout is sound without a .venv", async () => {
+    write("pyproject.toml", "");
+    commit();
+    // Stands in for a build backend that installs a frontend: pip runs it in the tree.
+    // Setup runs in a login shell, so a HOME of the test's own puts it first on PATH.
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "ws-share-pip-"));
+    fs.writeFileSync(path.join(home, ".bash_profile"), `export PATH="${home}:$PATH"\n`);
+    fs.writeFileSync(path.join(home, "pip"), "#!/bin/sh\nrm -rf node_modules/*\ntouch built\n", { mode: 0o755 });
+    const HOME = process.env.HOME;
+    process.env.HOME = home;
+    try {
+      const { workspace } = await acquireWorkspace(repo, "pip", opts);
+      expect(workspace.manifest.setup.install).toEqual(["pip install -e ."]);
+      expect(fs.existsSync(path.join(workspace.path, "built"))).toBe(true);
+      expect(dep()).toBe(true);
+      expect(workspace.contract).toMatchObject({ ok: true });
+    } finally {
+      if (HOME === undefined) delete process.env.HOME;
+      else process.env.HOME = HOME;
+      fs.rmSync(home, { recursive: true, force: true });
+    }
   });
 
   test.each(["node_modules", "./node_modules"])("and a link the project asks for as %s stays, though its workspace.toml is untracked", async (entry) => {
