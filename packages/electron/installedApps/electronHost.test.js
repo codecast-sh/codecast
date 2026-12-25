@@ -711,6 +711,26 @@ test("Codecast's own locked page is a 403 too, and stays on screen. Only an answ
   assert.deepEqual(asked, [], "a 401 asks nothing");
 });
 
+test("a window closed while its 403 is being asked about is left alone", async () => {
+  let answer;
+  const r = serverRig({ extra: { pageLocked: () => new Promise((done) => (answer = done)) } });
+  await r.host.open(SLUG);
+  const win = r.windows[0];
+  win.webContents.emit("did-navigate", {}, `${PAGES}/cli/a/${SLUG}?host=app`, 403);
+  await new Promise((done) => setImmediate(done));
+  const shown = win.url;
+  win.destroyed = true;
+  Object.defineProperty(win.webContents, "id", { get() { throw new TypeError("Object has been destroyed"); } });
+  const unhandled = [];
+  const onUnhandled = (err) => unhandled.push(err);
+  process.on("unhandledRejection", onUnhandled);
+  answer(false);
+  for (let i = 0; i < 3; i++) await new Promise((done) => setImmediate(done));
+  process.off("unhandledRejection", onUnhandled);
+  assert.deepEqual(unhandled, []);
+  assert.equal(win.url, shown);
+});
+
 test("a change of the saved headers covers an open app at once, loads it again when they are back, and leaves an app whose state did not change alone", async () => {
   let signedIn = true;
   const r = serverRig({ extra: { signedIn: () => signedIn } });

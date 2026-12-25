@@ -421,7 +421,8 @@ function createElectronHost(deps) {
       Promise.resolve(code === 403 && deps.pageLocked ? deps.pageLocked(slug) : false)
         .catch(() => false)
         .then((locked) => {
-          if (!locked) refuse(wc, slug);
+          // The window may have closed while the page was asked.
+          if (!locked && !wc.isDestroyed()) refuse(wc, slug);
         });
     });
     wc.setWindowOpenHandler(({ url }) => {

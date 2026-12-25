@@ -189,6 +189,9 @@ function createAppsHost(deps) {
     const record = registry.get(slug);
     return !!record && serverOf(record) !== chosenServer();
   };
+  // The gate keys that may ride an icon URL into a window: the sheets and Settings are the
+  // chosen server's web app, so an app of another server shows its icon without keys there.
+  const shownGate = (slug) => (elsewhere(slug) ? {} : registry.gateOf(slug));
   // Words for a call that would act on the chosen server in the name of an app of another self-hosted one.
   const elsewhereWords = (slug) => {
     const record = registry.get(slug);
@@ -262,7 +265,7 @@ function createAppsHost(deps) {
     const answer = await consent.ask(
       {
         kind: "request",
-        info: { ...withIconKeys(record.facts, registry.gateOf(slug)), version },
+        info: { ...withIconKeys(record.facts, shownGate(slug)), version },
         asked: requested,
         current: granted,
         added: requested.filter((p) => !granted.includes(p)),
@@ -324,7 +327,7 @@ function createAppsHost(deps) {
     const answer = await consent.ask(
       {
         kind: "review",
-        info: withIconKeys(record.facts, registry.gateOf(slug)),
+        info: withIconKeys(record.facts, shownGate(slug)),
         asked: [...new Set([...held, ...requested])],
         current: held,
         added: requested.filter((p) => !held.includes(p)),
@@ -352,7 +355,7 @@ function createAppsHost(deps) {
       const facts = record.facts || {};
       const version = Number(facts.version) || 0;
       const grants = Array.isArray(record.grants) ? record.grants : [];
-      const icons = withIconKeys(facts, registry.gateOf(record.slug)).icons || {};
+      const icons = withIconKeys(facts, shownGate(record.slug)).icons || {};
       return {
         slug: record.slug,
         name: record.name,

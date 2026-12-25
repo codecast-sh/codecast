@@ -256,6 +256,21 @@ test("the shell's facts and gate keys stay with its own server: another server's
   own.done();
 });
 
+test("an app of another server shows its icon without gate keys, in Settings and in a sheet of the chosen server's window", async () => {
+  const facts = { ...INFO, icons: { 512: `${SERVER}/a/${SLUG}?icon=512` } };
+  const iconIn = async (server) => {
+    const r = rig({ server, records: { [SLUG]: heldOf(SERVER, { facts, grants: ["notifications"], grantedVersion: 1 }) } });
+    const listed = (await r.shell("apps:list"))[0].iconUrl;
+    await r.host.open(SLUG);
+    await flush();
+    const sheet = r.asks[0].info.icons["512"];
+    r.done();
+    return [listed, sheet];
+  };
+  for (const url of await iconIn(OTHER_SERVER)) assert.equal(url, `${SERVER}/a/${SLUG}?icon=512`);
+  for (const url of await iconIn(SERVER)) assert.equal(url, `${SERVER}/a/${SLUG}?icon=512&k=key1`);
+});
+
 test("a codecast.sh install is another server's app while a self-hosted one is chosen, and the other way round", async () => {
   const prod = rig({ server: SERVER, records: { [SLUG]: heldOf(null) } });
   const [row] = await prod.shell("apps:list");
