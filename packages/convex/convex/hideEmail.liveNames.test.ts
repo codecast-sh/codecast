@@ -28,7 +28,7 @@ async function world() {
     if (beats) await setDeviceAccountNames(c, w.max as any, device_id, { cc_accounts: accounts(profiles) });
   });
   const rows = () => w.t.run((c: any) => c.db.query("device_account_names").collect());
-  const both = (name: string, device?: string) => w.t.run(async (c: any) => [(await livePoolMasks(c, w.max as any, [name])).account(name, device), (await poolMasks(c, w.max as any)).account(name, device)]);
+  const both = (name: string, device?: string) => w.t.run(async (c: any) => [(await livePoolMasks(c, w.max as any, w.max as any, [name])).account(name, device), (await poolMasks(c, w.max as any)).account(name, device)]);
   return { ...w, ...ids, publish, rows, both };
 }
 
@@ -164,5 +164,81 @@ describe("a machine that reported before the table and has been offline since", 
     await w.publish("mac", [{ name: "work", email: "kai.lund@example.dev" }, { name: "pool-kai.lund", email: "kai.lund@example.dev", pool_share_id: w.kais }, { name: "second", email: "max.second@example.dev" }, { name: "pool-max.second", email: "max.second@example.dev", pool_share_id: w.mine }]);
     await w.t.run((c: any) => c.db.delete(w.mine as any));
     for (const name of ["pool-kai.lund", "pool-max.second"]) expect(await w.both(name, "mac")).toEqual([name, name]);
+  });
+});
+
+describe("a teammate or co-owner reads a session on somebody else's machine", () => {
+  // What `reader` is told about one session, everywhere it is told: the list, the open conversation, its pin, the sync log, the folder read.
+  const said = async (w: any, reader: any, id: any, position: number) => {
+    const list: any = await w.as(reader).query((api as any).conversations.listInboxSessions, { include_liveness: false });
+    const conv: any = await w.as(reader).query((api as any).conversations.getConversationWithMeta, { conversation_id: id });
+    const info: any = await w.as(reader).query((api as any).conversations.getProjectInfo, { conversation_id: id });
+    const key = `team:${w.team}`;
+    const page: any = await w.t.run((c: any) => readRangePage(c.db, key as any, position - 1, 1, { userId: String(reader), heldKeys: new Set([key]) }, { cargo: true }));
+    const patch = page.actions[0].patch;
+    return { list: list.sessions.find((s: any) => s._id === id)?.cc_account, conv: conv.cc_account, pin: conv.cc_account_model_pin.profile, tried: conv.cc_account_model_pin.tried[0].profile, log: patch.cc_account, logPin: patch.cc_account_model_pin.profile, info: info.cc_account };
+  };
+  let n = 0;
+  const session = (w: any, runner: any, coOwner: any, cc_account: string, device: string) => w.t.run(async (c: any) => {
+    const position = ++n;
+    const pin = { family: "fable", profile: cc_account, at: 1, tried: [{ profile: cc_account, at: 1 }] };
+    const id = await c.db.insert("conversations", { user_id: runner, team_id: w.team, session_id: `co-${position}`, started_at: 1, updated_at: Date.now(), message_count: 1, is_private: false, team_visibility: "full", status: "active", agent_type: "claude_code", cc_account, owner_device_id: device, cc_account_model_pin: pin, owner_user_id: coOwner });
+    await c.db.insert("session_owners", { conversation_id: id, user_id: coOwner, added_by: runner, added_at: Date.now(), seen_at: Date.now() });
+    await c.db.insert("sync_actions", { scope_key: `team:${w.team}`, position, entity_type: "conversations", entity_id: String(id), op: "upsert", ts: 1, patch: { cc_account, cc_account_model_pin: pin }, access_owner: String(runner), access_key: `team:${w.team}` });
+    return { id, position };
+  });
+  const machine = (w: any, user: any, device: string, profiles: P[]) => w.t.run((c: any) => setDeviceAccountNames(c, user, device, { cc_accounts: accounts(profiles) }));
+  const allSay = (o: any, label: any) => expect(o).toEqual(Object.fromEntries(Object.keys(o).map((k) => [k, label])));
+
+  for (const reported of [true, false]) {
+    test(`nobody hides: the person's own personal account keeps its name for a co-owner (${reported ? "its machine reported" : "no report yet"})`, async () => {
+      const w = await world();
+      const share = await w.t.run(async (c: any) => {
+        for (const id of [w.mia, w.kai]) await c.db.patch(id, { hide_email: undefined });
+        return c.db.insert("account_shares", { user_id: w.mia, provider: "claude", email: "mia.second@example.dev", holder_device_id: "mia-mac", shared_at: 1 });
+      });
+      if (reported) await machine(w, w.mia, "mia-mac", [{ name: "pool-mia.second", email: "mia.second@example.dev", pool_share_id: String(share) }]);
+      const s = await session(w, w.mia, w.max, "pool-mia.second", "mia-mac");
+      allSay(await said(w, w.max, s.id, s.position), "pool-mia.second");
+    });
+  }
+
+  test("two people hide, one copy name on two people's machines: both readers are told the account the session spends", async () => {
+    const w = await world();
+    await machine(w, w.ada, "ada-mac", [{ name: "pool-teammate", email: MIA, pool_share_id: w.mias }]);
+    await machine(w, w.max, "max-mac", [{ name: "pool-teammate", email: "kai.lund@example.dev", pool_share_id: w.kais }]);
+    const s = await session(w, w.ada, w.max, "pool-teammate", "ada-mac");
+    const max = await said(w, w.max, s.id, s.position);
+    const mias = (await w.t.run(async (c: any) => (await livePoolMasks(c, w.max as any, w.ada as any, ["pool-teammate"])).profileLabel(w.mias)))!;
+    expect(mias).toMatch(/^pool-/);
+    allSay(max, mias);
+    const ada: any = await w.as(w.ada).query((api as any).conversations.getConversationWithMeta, { conversation_id: s.id });
+    expect(ada.cc_account).toBe(mias);
+    expect(JSON.stringify([max, ada.cc_account])).not.toMatch(/mia\.cole|kai|lund/i);
+  });
+
+  test("a login the runner also holds themselves stays hidden from the reader when its sharer hides it", async () => {
+    const w = await world();
+    await machine(w, w.ada, "ada-mac", [{ name: "work", email: MIA }, { name: "pool-mia.cole", email: MIA, pool_share_id: w.mias }]);
+    const s = await session(w, w.ada, w.max, "pool-mia.cole", "ada-mac");
+    const max = await said(w, w.max, s.id, s.position);
+    expect(JSON.stringify(max)).not.toMatch(/mia\.cole/i);
+    allSay(max, max.conv);
+    // Mia reads her own account by its name, on whoever's machine.
+    const own: any = await w.t.run(async (c: any) => (await livePoolMasks(c, w.mia as any, w.ada as any, ["pool-mia.cole"])).account("pool-mia.cole", "ada-mac"));
+    expect(own).toBe("pool-mia.cole");
+  });
+
+  test("a reader who is not on the team an account was shared with is not told whose it is, whether or not its sharer hides", async () => {
+    for (const hide_email of [true, undefined]) {
+      const w = await world();
+      await w.t.run((c: any) => c.db.patch(w.mia, { hide_email, name: "Mia Cole" }));
+      for (const reported of [false, true]) {
+        if (reported) await machine(w, w.ada, "ada-mac", [{ name: "pool-mia.cole", email: MIA, pool_share_id: w.mias }]);
+        const read = (viewer: any) => w.t.run(async (c: any) => (await livePoolMasks(c, viewer, w.ada as any, ["pool-mia.cole"])).account("pool-mia.cole", "ada-mac"));
+        expect(await read(w.out)).toBe("pool-removed");
+        if (!hide_email) expect(await read(w.max)).toBe("pool-mia.cole");
+      }
+    }
   });
 });
