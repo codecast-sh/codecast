@@ -15,6 +15,11 @@
  * beside it, resumed with a Range request after an interruption (restarted
  * from zero when the server ignores the range), retried with backoff, and
  * renamed into place only once both checks pass.
+ *
+ * The daemon calls this, and the file is 188 MB: both checks run off its
+ * event loop. A codesign that gives no answer (a loaded Mac runs it past its
+ * limit) proves nothing about the file, so the file stays and the caller is
+ * told to try again.
  */
 
 import { createHash } from "node:crypto";
@@ -23,7 +28,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { atomicWriteFile } from "../atomicWrite.js";
 import { acquireFileLock } from "../lockFile.js";
-import { spawnSync } from "../proc.js";
+import { execFileAsync } from "../proc.js";
 import { IMSG_REQUIREMENT, builtImsgPin, imsgDownloadUrl, type ImsgPin } from "./pin.js";
 
 export const imsgRoot = (env: NodeJS.ProcessEnv = process.env): string =>
@@ -40,6 +45,8 @@ export interface ImsgFetchOptions {
   fetch?: typeof fetch;
   /** Tests sign a fixture ad hoc under a test identifier; production always checks IMSG_REQUIREMENT. */
   requirement?: string;
+  /** Tests stand in a codesign that does not answer. */
+  checkSignature?: (file: string, requirement: string) => Promise<SignatureVerdict>;
   attempts?: number;
   sleep?: (ms: number) => Promise<void>;
   log?: (line: string) => void;
@@ -47,23 +54,32 @@ export interface ImsgFetchOptions {
 
 class Refused extends Error {}
 
-function sha256File(file: string): string {
+async function sha256File(file: string): Promise<string> {
   const hash = createHash("sha256");
-  const fd = fs.openSync(file, "r");
+  const handle = await fs.promises.open(file, "r");
   try {
     const buf = Buffer.allocUnsafe(1 << 20);
-    for (let n; (n = fs.readSync(fd, buf, 0, buf.length, null)) > 0; ) hash.update(buf.subarray(0, n));
+    for (let n; (n = (await handle.read(buf, 0, buf.length, null)).bytesRead) > 0; ) hash.update(buf.subarray(0, n));
   } finally {
-    fs.closeSync(fd);
+    await handle.close();
   }
   return hash.digest("hex");
 }
 
-/** codesign's own check, every architecture, strictly, against the requirement. Null when it passes. */
-export function signatureProblem(file: string, requirement = IMSG_REQUIREMENT): string | null {
-  const r = spawnSync("/usr/bin/codesign", ["--verify", "--strict", "--all-architectures", `-R=${requirement}`, file], { encoding: "utf8", timeout: 60_000 });
-  if (r.status === 0) return null;
-  return (r.stderr || r.stdout || `codesign exited ${r.status}`).trim().split("\n").slice(-2).join(" ");
+/** What codesign said of a file. `unanswered`: it was stopped or never ran, so the file is neither good nor bad. */
+export type SignatureVerdict = { state: "good" } | { state: "bad" | "unanswered"; why: string };
+
+/** codesign's own check, every architecture, strictly, against the requirement. */
+export async function checkSignature(file: string, requirement = IMSG_REQUIREMENT, codesign = "/usr/bin/codesign", timeout = 60_000): Promise<SignatureVerdict> {
+  try {
+    await execFileAsync(codesign, ["--verify", "--strict", "--all-architectures", `-R=${requirement}`, file], { encoding: "utf8", timeout });
+    return { state: "good" };
+  } catch (error) {
+    const e = error as Error & { code?: unknown; stderr?: unknown; stdout?: unknown };
+    // Only a codesign that exited on its own judged the file; a killed or unstartable one has no exit number.
+    if (typeof e.code !== "number") return { state: "unanswered", why: `codesign gave no answer (${e.message.split("\n")[0]})` };
+    return { state: "bad", why: String(e.stderr || e.stdout || `codesign exited ${e.code}`).trim().split("\n").slice(-2).join(" ") };
+  }
 }
 
 function remove(file: string): void {
@@ -73,7 +89,9 @@ function remove(file: string): void {
 /** One attempt: fetch what `part` lacks, resuming when the server honors the range. */
 async function downloadInto(part: string, url: string, pin: ImsgPin, doFetch: typeof fetch): Promise<void> {
   let have = fs.existsSync(part) ? fs.statSync(part).size : 0;
-  if (have >= pin.size) {
+  // Whole already, from a run whose signature check went unanswered; the caller hashes it.
+  if (have === pin.size) return;
+  if (have > pin.size) {
     remove(part);
     have = 0;
   }
@@ -107,6 +125,7 @@ export async function ensureImsgBinary(o: ImsgFetchOptions = {}): Promise<ImsgFe
   const pin = o.pin === undefined ? builtImsgPin() : o.pin;
   if (!pin) return { ok: false, reason: "this cast was built without an imsg to download, so it cannot run Messages; update cast to a release that carries Messages" };
   const requirement = o.requirement ?? IMSG_REQUIREMENT;
+  const check = o.checkSignature ?? checkSignature;
   const root = o.root ?? imsgRoot();
   const dir = path.join(root, imsgDirName(pin));
   const final = path.join(dir, "imsg");
@@ -119,9 +138,13 @@ export async function ensureImsgBinary(o: ImsgFetchOptions = {}): Promise<ImsgFe
   try {
     const point = () => atomicWriteFile(path.join(root, "current"), `${imsgDirName(pin)}\n`);
     if (fs.existsSync(final)) {
-      if (sha256File(final) === pin.sha256 && !signatureProblem(final, requirement)) {
-        point();
-        return { ok: true, path: final, downloaded: false };
+      if ((await sha256File(final)) === pin.sha256) {
+        const signature = await check(final, requirement);
+        if (signature.state === "unanswered") return { ok: false, reason: `could not check the downloaded imsg: ${signature.why}; keeping it to check again` };
+        if (signature.state === "good") {
+          point();
+          return { ok: true, path: final, downloaded: false };
+        }
       }
       log(`[IMSG] ${final} is not the pinned build; downloading it again`);
       remove(final);
@@ -142,7 +165,7 @@ export async function ensureImsgBinary(o: ImsgFetchOptions = {}): Promise<ImsgFe
         if (attempt < attempts) await sleep(1000 * 2 ** (attempt - 1));
         continue;
       }
-      const sum = sha256File(part);
+      const sum = await sha256File(part);
       if (sum !== pin.sha256) {
         remove(part);
         // A resumed file can splice two different uploads; one clean restart settles it.
@@ -154,10 +177,11 @@ export async function ensureImsgBinary(o: ImsgFetchOptions = {}): Promise<ImsgFe
         return { ok: false, reason: `the downloaded imsg hashed to ${sum}, not the ${pin.sha256} this cast pins; refusing it` };
       }
       fs.chmodSync(part, 0o755);
-      const why = signatureProblem(part, requirement);
-      if (why) {
+      const signature = await check(part, requirement);
+      if (signature.state === "unanswered") return { ok: false, reason: `could not check the downloaded imsg: ${signature.why}; keeping it to check again` };
+      if (signature.state === "bad") {
         remove(part);
-        return { ok: false, reason: `the downloaded imsg is not signed by codecast (${why}); refusing it` };
+        return { ok: false, reason: `the downloaded imsg is not signed by codecast (${signature.why}); refusing it` };
       }
       fs.renameSync(part, final);
       point();

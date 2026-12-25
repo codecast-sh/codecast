@@ -44,22 +44,53 @@ export function mapFormulaRefs(input: string, fn: (t: RefToken) => string | null
   return "=" + out + src.slice(last);
 }
 
+/** A reference token moved by (dCol, dRow): relative parts shift, and a part pushed off the sheet makes the whole reference #REF!. */
+function shiftedRef(t: RefToken, dCol: number, dRow: number): string {
+  const move = (p: RefPart): RefPart | null => {
+    const col = p.absCol || t.shape === "rows" ? p.col : p.col + dCol;
+    // An open-ended column range keeps its end on the last row.
+    const row = p.absRow || t.shape === "cols" || (t.shape === "colsFrom" && p === t.b) ? p.row : p.row + dRow;
+    if (col < 1 || row < 1 || col > MAX_COL || row > MAX_ROW) return null;
+    return { ...p, col, row };
+  };
+  const a = move(t.a);
+  const b = t.b ? move(t.b) : undefined;
+  if (!a || b === null) return "#REF!";
+  return refText({ ...t, a, b });
+}
+
+/**
+ * A formula read once, to be moved many times: a shared formula Excel writes once and a file copies down thousands
+ * of rows. Each call gives what `shiftFormula` gives, without reading the text again.
+ */
+export function shiftFormulaBy(input: string): (dCol: number, dRow: number) => string {
+  if (!isFormula(input)) return () => input;
+  const src = input.slice(1);
+  let toks;
+  try {
+    toks = tokenize(src);
+  } catch {
+    return () => input;
+  }
+  const refs = toks.filter((t): t is RefToken => t.type === "ref");
+  return (dCol, dRow) => {
+    if (dCol === 0 && dRow === 0) return input;
+    // Pieces joined once: a result built by adding to a string is a rope of every piece, and a file keeps thousands of results.
+    const out: string[] = ["="];
+    let last = 0;
+    for (const t of refs) {
+      out.push(src.slice(last, t.start), shiftedRef(t, dCol, dRow));
+      last = t.end;
+    }
+    if (last === 0) return input;
+    out.push(src.slice(last));
+    return out.join("");
+  };
+}
+
 /** Copy/fill: move relative parts by (dCol, dRow); a part pushed off the sheet becomes #REF!. */
 export function shiftFormula(input: string, dCol: number, dRow: number): string {
-  if (dCol === 0 && dRow === 0) return input;
-  return mapFormulaRefs(input, (t) => {
-    const move = (p: RefPart): RefPart | null => {
-      const col = p.absCol || t.shape === "rows" ? p.col : p.col + dCol;
-      // An open-ended column range keeps its end on the last row.
-      const row = p.absRow || t.shape === "cols" || (t.shape === "colsFrom" && p === t.b) ? p.row : p.row + dRow;
-      if (col < 1 || row < 1 || col > MAX_COL || row > MAX_ROW) return null;
-      return { ...p, col, row };
-    };
-    const a = move(t.a);
-    const b = t.b ? move(t.b) : undefined;
-    if (!a || b === null) return "#REF!";
-    return refText({ ...t, a, b });
-  });
+  return shiftFormulaBy(input)(dCol, dRow);
 }
 
 export type Structural = {

@@ -3254,6 +3254,7 @@ registerSessionParkingCommands(program, { post: cliPost, print: text => console.
 
 import { promptHiddenSecret } from "./hiddenSecret.js";
 import { ACCOUNT_COPY_AUTO_WARNING } from "./accountCopyAutoWarning.js";
+import { GIT_PUSH } from "./gitPush.js";
 import { writeFdSync } from "./syncStdio.js";
 
 const keysCmd = program
@@ -20940,7 +20941,7 @@ plan
               console.log(`  ${c.green}merge${c.reset} ${c.cyan}${branch}${c.reset}`);
               totalMerged++;
               await emitOrchEvent(planId, "merge_succeeded", shortId, branch);
-              spawnSync("git", ["push", "origin", "main"], { stdio: ["pipe", "pipe", "pipe"], cwd: getRealCwd() });
+              spawnSync("git", [...GIT_PUSH, "origin", "main"], { stdio: ["pipe", "pipe", "pipe"], cwd: getRealCwd() });
             } else {
               console.log(`  ${c.yellow}merge-conflict${c.reset} ${c.cyan}${branch}${c.reset} -- needs manual resolution`);
               await emitOrchEvent(planId, "merge_failed", shortId, `Conflict on ${branch}`);

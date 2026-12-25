@@ -13,7 +13,7 @@ import { messageLinkOpens, recordMessageLink } from "./lib/shareToken";
 const PREVIEW = 80;
 
 /** Every link on a session that still opens, whichever owner made it, newest first. */
-async function openLinks(ctx: Pick<QueryCtx, "db">, conversation: Doc<"conversations">) {
+export async function openLinks(ctx: Pick<QueryCtx, "db">, conversation: Doc<"conversations">) {
   const shares = await ctx.db.query("message_shares").withIndex("by_conversation", (q) => q.eq("conversation_id", conversation._id)).collect();
   // A link made before links named their session is found through its maker
   // and placed by its message. Only an owner's link opens, so only owners are read.
