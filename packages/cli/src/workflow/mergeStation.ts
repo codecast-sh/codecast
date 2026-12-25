@@ -50,6 +50,7 @@
 // names that commit, and no before-merge step runs here) and for a red marker on land-red/<runId> (exit 7). Every
 // commit Land pushes carries the trailer on its last commit, added at the rebase (landBatch.ts).
 
+import { GIT_PUSH } from "../gitPush.js";
 import * as fs from "node:fs";
 import os from "node:os";
 import * as path from "node:path";
@@ -419,7 +420,7 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
         if (pr === null) return await fail(3, `${why}; the change goes onto ${into} and is checked again`);
         try { await recordRebase({ post: args.post, runId: args.runId, runDir, from: head, to: tip }); }
         catch (err) { return await fail(2, `${why}, but the rebase could not be recorded: ${message(err)}`); }
-        const push = git(at, "push", `--force-with-lease=refs/heads/${branch}:${head}`, "origin", `${tip}:refs/heads/${branch}`);
+        const push = git(at, ...GIT_PUSH, `--force-with-lease=refs/heads/${branch}:${head}`, "origin", `${tip}:refs/heads/${branch}`);
         if (push.status !== 0) return await fail(2, `${why}, but the rebased branch could not be pushed: ${tail(push.stderr)}`);
         return await fail(3, `${why}; pushed ${branch} rebased at ${short(tip)} to test again`);
       }
@@ -448,7 +449,7 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
             // it, before the push that the retest tests.
             try { await recordRebase({ post: args.post, runId: args.runId, runDir, from: head, to: tip }); }
             catch (err) { return await fail(2, `${into} changed ${overlap.join(", ")} and ${said}, but the rebase could not be recorded: ${message(err)}`); }
-            const push = git(at, "push", `--force-with-lease=refs/heads/${branch}:${head}`, "origin", `${tip}:refs/heads/${branch}`);
+            const push = git(at, ...GIT_PUSH, `--force-with-lease=refs/heads/${branch}:${head}`, "origin", `${tip}:refs/heads/${branch}`);
             if (push.status !== 0) return await fail(2, `${into} changed ${overlap.join(", ")} since CI tested it and ${said}, but the rebased branch could not be pushed: ${tail(push.stderr)}`);
             return await fail(3, `${into} changed ${overlap.join(", ")} since CI tested ${short(tested)} and ${said}; pushed ${branch} rebased at ${short(tip)} to test again`);
           }

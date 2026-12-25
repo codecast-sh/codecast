@@ -405,6 +405,7 @@ export type UserMessageKind =
   | { kind: 'continuation' }
   | { kind: 'poll_response' }
   | { kind: 'scheduled_task' }
+  | { kind: 'task_wait'; body: string }
   // A session goal's own message (<codecast-goal>, shared/contracts/sessionGoal):
   // the start, a round's next step or a resume, folded to one line.
   | { kind: 'goal_round'; frame: GoalFrame }

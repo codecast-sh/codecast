@@ -202,8 +202,14 @@ export function runEndMessage(graph: WorkflowGraph, opts: { taskId?: string; end
     const said = (opts.lastOutput ?? "").replace(ANSI, "").replace(/^\s*```[^\n]*\n[\s\S]*?(^\s*```\s*$|(?![\s\S]))/gm, "").split("\n").map((l) => l.trim()).filter(Boolean).pop();
     // Words that open with the end's own name ("Live: e180ae0 on …") say it once.
     const words = !said || said.startsWith("{") ? `${opts.endLabel}.` : said.startsWith(`${opts.endLabel}:`) ? (/[.!?]$/.test(said) ? said : `${said}.`) : `${opts.endLabel}. ${said}`;
+    // When a change reaches Live, the owning session wakes to monitor and validate it in production before pinning done,
+    // even if the output also carries a follow-up command (such as republishing a line profile).
+    if (opts.endLabel === "Live") {
+      return `The ${flow} run${on} is over: ${words} Monitor and validate the change in production (check the live surface, logs, events, or arm a trigger if validation needs a soak window), then pin done once validated.`;
+    }
     // Words that leave a step to someone (a command to run) are not "nothing more is waiting".
-    return /`[^`]+`/.test(words) ? `The ${flow} run${on} is over: ${words}` : `The ${flow} run${on} is over: ${words} Nothing more is waiting on this session for it.`;
+    if (/`[^`]+`/.test(words)) return `The ${flow} run${on} is over: ${words}`;
+    return `The ${flow} run${on} is over: ${words} Nothing more is waiting on this session for it.`;
   }
   const why = (opts.failReason ?? "it failed").replace(/^Stopped:\s*/, "").replace(/\.$/, "");
   // A stop that says all of it (whole_stop, or the runner's own words naming its restart) stands as it is.

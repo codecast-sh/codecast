@@ -1,3 +1,4 @@
+import { personNameFor } from "./lib/personNaming";
 import { mutation, query } from "./functions";
 import { DOC_REWRITTEN_ERROR, docTitleFromContent, serializeDraftRuns } from "@codecast/shared/docs";
 import { ConvexError, v } from "convex/values";
@@ -242,7 +243,7 @@ export const submitSnapshot = mutation({
           const added = [...newMentions].filter((id) => !oldMentions.has(id));
           if (added.length > 0) {
             const actor = await ctx.db.get(userId);
-            const actorName = actor?.name || actor?.email || "Someone";
+            const actorName = personNameFor(actor, null);
             const docTitle = doc.title || "a document";
             for (const mentionedId of added) {
               if (mentionedId === userId.toString()) continue;
@@ -564,7 +565,7 @@ async function myPresenceRow(ctx: any, userId: Id<"users">, docId: string) {
 }
 
 function presenceIdentity(user: any) {
-  const name = user.name || user.email || "Anonymous";
+  const name = personNameFor(user, null);
   return {
     user_name: name,
     user_color: PRESENCE_COLORS[name.charCodeAt(0) % PRESENCE_COLORS.length],

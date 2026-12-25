@@ -15,6 +15,7 @@ import * as path from "node:path";
 import { DEPLOY_WAIT_CAP_MS, deployDeadlineMs, fileShipsTo, NOT_YOUR_MACHINE, releaseOrder, type DeployTarget, type TargetPaths } from "@codecast/shared/contracts/deployTargets";
 import { mainRedSince, type MainRedPayload } from "@codecast/shared/contracts/mainRed";
 import { deployNoteHeadline } from "@codecast/shared/contracts/lineDeploy";
+import { fetchRemote, waitAtMost } from "../gitFetch.js";
 import { git, gitTry } from "../wipSnapshot.js";
 import { ciGateOf, decidingGate, runnerCiAt, type CiGate } from "./ciGate.js";
 export { ciGateOf, type CiGate };
@@ -590,9 +591,8 @@ export async function runAwaitDeploy(opts: AwaitDeployOptions, env: AwaitDeployE
     now: () => Date.now(),
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
     mainHead: async () => {
-      await within("git", ["-C", here(), "fetch", "-q", "origin", opts.base], here(), CALL_MS);
-      const r = await within("git", ["-C", here(), "rev-parse", `origin/${opts.base}`], here(), CALL_MS);
-      return r.code === 0 ? r.out.trim() || null : null;
+      await waitAtMost(fetchRemote(here(), ["--quiet", "origin", opts.base]), CALL_MS);
+      return (await gitTry(here(), ["rev-parse", `origin/${opts.base}`])) || null;
     },
     targets: async () => {
       const r = await within(castCmd.cmd, [...castCmd.prefixArgs, "line", "deploy", "targets", "--json"], here(), CALL_MS);
@@ -703,7 +703,7 @@ function readMerge(file: string): { sha?: string; files?: string[] } | null {
   try { return JSON.parse(fs.readFileSync(file, "utf-8")); } catch { return null; }
 }
 
-/** A command's exit code and stdout, killed after `ms` so a hung fetch or read cannot hold the poll. */
+/** A command's exit code and stdout, killed after `ms` so a hung read cannot hold the poll. */
 function within(cmd: string, args: string[], cwd: string, ms: number, env?: NodeJS.ProcessEnv): Promise<{ code: number; out: string }> {
   return new Promise((resolve) => {
     const child = spawn(cmd, args, { cwd, stdio: ["ignore", "pipe", "ignore"], ...(env ? { env } : {}) });

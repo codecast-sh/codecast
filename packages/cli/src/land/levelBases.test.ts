@@ -3,8 +3,8 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { levelCheckout } from "./level.js";
-import { levelWithRecord, readLevelBases } from "./levelBases.js";
+import { levelCheckout, withLevelLock } from "./level.js";
+import { levelWithRecord, readLevelBases, recordLevelBases } from "./levelBases.js";
 import { levelAfterLand, levelOne } from "./levelSweep.js";
 
 const dirs: string[] = [];
@@ -21,13 +21,13 @@ const status = (dir: string) => execFileSync("git", ["-C", dir, "status", "--por
  * lands it from its own worktree onto a main that had meanwhile changed line 2. The checkout still holds the edit
  * on its old HEAD, which a level from HEAD's content cannot merge with main's rebased copy of it.
  */
-function landedFromCheckout() {
+function landedFromCheckout(tail = "") {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "cast-level-bases-"));
   dirs.push(root);
   const seed = path.join(root, "seed");
   fs.mkdirSync(seed);
   sh(seed, "init", "-q", "-b", "main");
-  write(seed, "a.ts", "1\n2\n3\n4\n5\n");
+  write(seed, "a.ts", "1\n2\n3\n4\n5\n" + tail);
   write(seed, "b.ts", "b\n");
   write(seed, ".codecast/workspace.toml", "[ship]\nlevel = true\n");
   sh(seed, "add", "-A");
@@ -40,15 +40,15 @@ function landedFromCheckout() {
   sh(shared, "remote", "set-head", "origin", "main");
 
   // The session's edit, in the shared checkout, and the run's freeze of it: a commit on the checkout's HEAD.
-  write(shared, "a.ts", "1\n2\n3 session\n4\n5\n");
+  write(shared, "a.ts", "1\n2\n3 session\n4\n5\n" + tail);
   sh(shared, "add", "a.ts");
   const frozen = sh(shared, "commit-tree", sh(shared, "write-tree"), "-p", "HEAD", "-m", "frozen");
   sh(shared, "reset", "-q");
 
   // Main moved next to it, then the change landed rebased onto that.
-  write(other, "a.ts", "1\n2 upstream\n3\n4\n5\n");
+  write(other, "a.ts", "1\n2 upstream\n3\n4\n5\n" + tail);
   sh(other, "commit", "-qam", "upstream");
-  write(other, "a.ts", "1\n2 upstream\n3 session\n4\n5\n");
+  write(other, "a.ts", "1\n2 upstream\n3 session\n4\n5\n" + tail);
   sh(other, "commit", "-qam", "the session's change, landed");
   const landed = sh(other, "rev-parse", "HEAD");
   sh(other, "push", "-q", "origin", "main");
@@ -163,6 +163,61 @@ describe("levelling after Land (ct-110113)", () => {
     expect(read(shared, "a.ts")).toBe("1\n2 upstream\n3 session\n4\n5\n");
     expect(status(shared)).toBe("");
     expect(readLevelBases(sh(shared, "rev-parse", "--absolute-git-dir"))).toEqual({});
+  });
+
+  /** main puts line 2 back after the change landed, the record of a.ts is in place, and the session has typed on in line 9. */
+  async function landedThenReverted() {
+    const { shared, other, frozen, landed } = landedFromCheckout("6\n7\n8\n9\n");
+    await recordLevelBases(shared, sh(shared, "rev-parse", "--absolute-git-dir"), frozen, ["a.ts"], landed);
+    write(shared, "a.ts", "1\n2\n3 session\n4\n5\n6\n7\n8\n9 typing\n");
+    write(other, "a.ts", "1\n2\n3 session\n4\n5\n6\n7\n8\n9\n");
+    sh(other, "commit", "-qam", "line 2 put back");
+    sh(other, "push", "-q", "origin", "main");
+    sh(shared, "fetch", "-q");
+    return { shared, landed, reverted: sh(other, "rev-parse", "HEAD") };
+  }
+
+  test("a level that waited for another starts from what that one left, so a line main put back stays put back", async () => {
+    const { shared, landed, reverted } = await landedThenReverted();
+    const gitDir = sh(shared, "rev-parse", "--absolute-git-dir");
+    // Both wait behind a held lock, so each has begun before either levels.
+    let results!: Promise<unknown>;
+    await withLevelLock(shared, async () => {
+      results = (async () => {
+        const first = levelWithRecord(shared, landed);
+        await Bun.sleep(100);
+        return Promise.all([first, levelWithRecord(shared, reverted)]);
+      })();
+      await Bun.sleep(200);
+    });
+    await results;
+    // Whichever went first, the checkout ends on the newest commit with only the session's typing on top.
+    expect(sh(shared, "rev-parse", "HEAD")).toBe(reverted);
+    expect(read(shared, "a.ts")).toBe("1\n2\n3 session\n4\n5\n6\n7\n8\n9 typing\n");
+    expect(readLevelBases(gitDir)).toEqual({});
+  });
+
+  test("a commit made while the sweep waits for another level is not levelled past", async () => {
+    const { shared, other } = landedFromCheckout();
+    sh(shared, "checkout", "--", "a.ts");
+    // The checkout's own commit is one main holds under another sha, so the sweep may level past it.
+    write(shared, "b.ts", "b shipped\n");
+    sh(shared, "commit", "-qam", "shipped elsewhere");
+    write(other, "b.ts", "b shipped\n");
+    sh(other, "commit", "-qam", "the same change, on main");
+    sh(other, "push", "-q", "origin", "main");
+    let sweep!: ReturnType<typeof levelOne>;
+    await withLevelLock(shared, async () => {
+      sweep = levelOne(shared);
+      await Bun.sleep(1500);
+      write(shared, "mine.ts", "mine\n");
+      sh(shared, "add", "mine.ts");
+      sh(shared, "commit", "-qm", "made while it waited");
+    });
+    const o = await sweep;
+    expect("result" in o && o.result.ok).toBe(false);
+    expect(sh(shared, "log", "-1", "--format=%s")).toBe("made while it waited");
+    expect(read(shared, "mine.ts")).toBe("mine\n");
   });
 
   test("a base waits until the level's target holds what landed", async () => {
