@@ -40,7 +40,27 @@ async function quiet(status: string, conv: Record<string, unknown> = {}, ago = 3
   const jobs = async (name: string) => (await t.run(ctx => ctx.db.system.query("_scheduled_functions").collect())).filter((j: any) => j.name.includes(name)) as any[];
   const placed = async () => (await t.query(internal.idleSummary.silentCheck, { conversation_id: id })).waiting;
   const check = () => t.mutation(internal.idleSummary.classifySettle, { conversation_id: id, status_ts: at });
-  return { t, id, at, now, patch, row, tail, settle, queued, delivered, jobs, placed, check };
+  /** A subagent of the session, producing until its status is set to something settled. */
+  const worker = async () => {
+    const child = await t.run(async ctx => {
+      const { user_id } = (await ctx.db.get(id))!;
+      const child = await ctx.db.insert("conversations", {
+        user_id, agent_type: "claude_code", session_id: "worker", started_at: at, updated_at: now, message_count: 2,
+        is_private: true, status: "active", is_subagent: true, parent_conversation_id: id,
+      } as any);
+      await ctx.db.insert("managed_sessions", {
+        session_id: "worker", user_id, pid: 2, started_at: at, last_heartbeat: now,
+        conversation_id: child, agent_status: "working", agent_status_updated_at: now,
+      } as any);
+      return child;
+    });
+    return { ends: () => t.run(async ctx => {
+      const session = await ctx.db.query("managed_sessions").withIndex("by_conversation_id", q => q.eq("conversation_id", child)).first();
+      await ctx.db.patch(session!._id, { agent_status: "done" });
+      await ctx.db.patch(child, { status: "completed", updated_at: at });
+    }) };
+  };
+  return { t, id, at, now, patch, row, tail, settle, queued, delivered, jobs, placed, check, worker };
 }
 
 for (const status of ["idle", "dormant", "hibernated"] as const) {
@@ -103,6 +123,24 @@ describe("a stalled session is never left silent", () => {
     expect(await w.placed()).toBe(false);
   }, 30_000);
 
+  test("a worker still producing keeps the stall a machine's, and tells nobody", async () => {
+    const closed = Date.now() - 4 * HOUR;
+    for (const [status, conv] of [["idle", {}], ["done", {}], ["idle", { inbox_closed_at: closed, inbox_stashed_at: closed, inbox_stash_hidden: true }]] as const) {
+      const w = await quiet(status, conv);
+      const worker = await w.worker();
+      await w.settle("stalled");
+      const row = await w.row();
+      expect(row.settle_verdict).toBe("machine_wait");
+      expect(row.inbox_stashed_at).toBe((conv as any).inbox_stashed_at);
+      expect(await w.queued()).toHaveLength(0);
+      expect(await w.jobs("checkNeedsInput")).toHaveLength(0);
+      expect(await w.placed()).toBe(false);
+      if (status !== "idle") continue;
+      await worker.ends();
+      expect(await w.placed()).toBe(true);
+    }
+  }, 30_000);
+
   test("an open question of its own holds the continuation back; a priority card does not", async () => {
     for (const [card, sent] of [[undefined, 0], [{}, 1]] as const) {
       const w = await quiet("idle");
@@ -136,6 +174,20 @@ describe("the check of a parked session", () => {
     expect(again.scheduledTime).toBeGreaterThanOrEqual(w.now + DORMANT_CLAIM_TTL_MS);
     expect(await w.t.mutation(internal.idleSummary.classifySettle, { conversation_id: w.id, status_ts: w.at - 1 })).toEqual({ scheduled: false, reason: "superseded" });
     expect(await w.jobs("classifySettle")).toHaveLength(1);
+  }, 30_000);
+
+  test("comes back while a worker is producing, and reads the session once the worker is gone", async () => {
+    for (const [status, reason] of [["dormant", "declared"], ["waiting", "declared"], ["hibernated", "status_hibernated"]]) {
+      const w = await quiet(status);
+      const worker = await w.worker();
+      expect(await w.check()).toEqual({ scheduled: false, reason });
+      const [again] = await w.jobs("classifySettle");
+      expect(again.args[0].status_ts).toBe(w.at);
+      await worker.ends();
+      expect(await w.check()).toEqual({ scheduled: true });
+      await w.settle("stalled");
+      expect(await w.queued()).toHaveLength(1);
+    }
   }, 30_000);
 
   test("keeps the question a hibernated session already asked", async () => {

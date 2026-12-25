@@ -132,13 +132,16 @@ export async function placedNeedsInput(ctx: any, conv: any): Promise<boolean> {
   return (await placedState(ctx, conv)) === "needs_input";
 }
 
-/** The verdict a row keeps. A stall the session was continued for, or that a wake the system sees will end, waits on a
+/** Something other than its person moves the row next: a wake, a worker still producing, a queued message. */
+const heldByMachine = (state: WorkState): boolean => state === "dormant" || state === "working";
+
+/** The verdict a row keeps. A stall the session was continued for, or that a machine holds, waits on a
  *  machine. Any other is its person's to move: a done claim over it is refuted and whoever answers for it is told. */
 async function storedVerdict(ctx: any, conv: any, verdict: SettleVerdict, continued: boolean): Promise<Exclude<SettleVerdict, "stalled">> {
   if (verdict !== "stalled") return verdict;
   if (continued) return "machine_wait";
   const waits = await placedState(ctx, { ...conv, settle_verdict: "machine_wait", settle_verdict_at: Date.now() });
-  return waits === "dormant" ? "machine_wait" : "needs_input";
+  return heldByMachine(waits) ? "machine_wait" : "needs_input";
 }
 
 /** A turn that settled on an ask goes to the agent that reads the session first: under the owners model its agent
@@ -469,8 +472,8 @@ export const classifySettle = internalMutation({
     const conv = await ctx.db.get(args.conversation_id);
     const refusal = await settleCheckRefusal(ctx, conv, args);
     if (refusal) {
-      // Still parked: the wake that holds it can be lost later.
-      if (args.status_ts !== undefined && (refusal.reason === "declared" || refusal.reason === "status_hibernated") && (await placedState(ctx, conv)) === "dormant") {
+      // Still held: the wake or the worker that holds it can be lost later.
+      if (args.status_ts !== undefined && (refusal.reason === "declared" || refusal.reason === "status_hibernated") && heldByMachine(await placedState(ctx, conv))) {
         await scheduleParkCheck(ctx, args.conversation_id, "dormant", args.status_ts);
       }
       return refusal;
