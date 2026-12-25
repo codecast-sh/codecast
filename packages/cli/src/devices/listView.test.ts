@@ -21,6 +21,13 @@ describe("cast devices list", () => {
     expect(view.names.get("965fa002dd353cd5")).toEqual({ name: "Mac-mini", host: "965fa0" });
   });
 
+  test("a team's dedicated worker is in service, so it lists and is not counted as hidden", () => {
+    const worker = { ...mini("cccc3333", true), platform: "linux", is_remote: true, infrastructure: true };
+    const view = deviceListView([], [worker, mini("bbbb2222", true)], { now: NOW });
+    expect(view.team.map((d) => d.device_id)).toEqual(["cccc3333", "bbbb2222"]);
+    expect(view.hiddenTeam).toBe(0);
+  });
+
   test("a team machine asleep overnight still lists; your own machines are never hidden", () => {
     const own = [mini("aaaa1111", false, 40)];
     const view = deviceListView(own, [mini("bbbb2222", false, 0.5)], { now: NOW });
