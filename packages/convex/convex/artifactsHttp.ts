@@ -2,6 +2,7 @@
 // ctx.storage.store lives here as httpActions; http.ts just routes to these.
 // Data logic is artifacts.ts, presentation is artifactPages.ts.
 
+import { HELD_BOUND_MS } from "./lib/heldCopies";
 import { httpAction, action } from "./_generated/server";
 import { internal, api } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
@@ -1165,19 +1166,13 @@ const pageDocResponse = (html: string, cache: string, version: number, host: boo
     },
   });
 
-// How long a browser or CDN may still answer from cache after the owner adds
-// a password, revokes an edit link, sets an expiry or deletes the page. Bytes
-// a viewer already has cannot be recalled by anyone; what this bounds is the
-// next network response. 60s fresh plus 300s stale-while-revalidate, so six
-// minutes in the worst case, for content that needed no authorization.
-//
-// Historical versions and versioned assets used to carry max-age=3600 with a
-// day of stale-while-revalidate, on the reasoning that a numbered version is
-// immutable. Its CONTENT is; its availability is not, and that policy put the
-// revocation bound a day out. They use the same six-minute policy now. The
-// edge already revalidates everything at 60s, so this mostly costs browser
-// re-requests on reload.
-export const REVOCATION_BOUND_MS = 360_000;
+// The longest any cached representation lives: 60s fresh plus 300s
+// stale-while-revalidate, for content that needed no authorization. The
+// edge's copies are cleared when a page's access changes (lib/heldCopies.ts)
+// and end at an expiry. Historical versions and versioned assets follow the
+// same policy: a numbered version's content is immutable, its availability
+// is not.
+export const REVOCATION_BOUND_MS = HELD_BOUND_MS;
 const CACHE_PUBLIC = "public, max-age=60, stale-while-revalidate=300";
 // Anything that needed a gate token to obtain, and anything reflecting gate
 // state that the owner can change. A shared cache must never hold these.
@@ -1202,7 +1197,19 @@ export function cachePolicy(
   return `public, max-age=${Math.floor(left / 1000)}`;
 }
 
+// The moment a page with an expiry closes, in ms, on every answer about it.
+// The edge reads it (CLOSES_AT in infra/artifact-edge/worker.js) because the
+// zone rewrites Cache-Control before the edge can.
+const CLOSES_AT_HEADER = "X-Cast-Closes-At";
+
 export const serve = httpAction(async (ctx, request) => {
+  const page: { closesAt?: number } = {};
+  const res = await answerPage(ctx, request, page);
+  if (page.closesAt) res.headers.set(CLOSES_AT_HEADER, String(page.closesAt));
+  return res;
+});
+
+async function answerPage(ctx: ActionCtx, request: Request, page: { closesAt?: number }): Promise<Response> {
   const url = new URL(request.url);
   const rest = url.pathname.replace(/^\/cli\/a\//, "");
   const [slug, ...tailParts] = rest.split("/");
@@ -1222,6 +1229,7 @@ export const serve = httpAction(async (ctx, request) => {
 
   const artifact = await ctx.runQuery(internal.artifacts.bySlug, { slug });
   if (!artifact) return notFound("Page not found");
+  page.closesAt = artifact.expires_at;
   const kind = artifact.kind ?? "html";
   const shareUrl = artifactUrl(artifact.slug);
 
@@ -1589,4 +1597,4 @@ export const serve = httpAction(async (ctx, request) => {
     installable,
   });
   return pageDocResponse(branded, cachePolicy(artifact), doc.version, false);
-});
+}

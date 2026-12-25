@@ -118,6 +118,7 @@
     "./contracts/sessionOwners": "./contracts/sessionOwners.ts",
     "./contracts/pageApp": "./contracts/pageApp.ts",
     "./contracts/pageData": "./contracts/pageData.ts",
+    "./contracts/pageEdge": "./contracts/pageEdge.ts",
     "./contracts/pagePictures": "./contracts/pagePictures.ts",
     "./contracts/replay": "./contracts/replay.ts",
     "./contracts/replayPlayer": "./contracts/replayPlayer.ts",

@@ -94,6 +94,7 @@ import { accessLogTables } from "./accessLogSchema";
 import { sessionRecapTables } from "./sessionRecapsSchema";
 import { teamReadKeyTables } from "./teamReadKeysSchema";
 import { dataDeletionTables } from "./dataDeletionsSchema";
+import { pageClearTables } from "./pageClearsSchema";
 import { agentTaskTables } from "./agentTasksSchema";
 import { decisionValidator, intentSourceValidator, milestoneValidator, questionValidator, scoreValidator } from "./lib/initiativeValidators";
 import { orgTables } from "./orgSchema";
@@ -186,6 +187,7 @@ export default defineSchema({
   ...momentsTables,
   ...liveArtifactTables,
   ...pageStateTables,
+  ...pageClearTables,
   ...dataQueryTables,
   ...deployTables,
   ...lineTrialTables,

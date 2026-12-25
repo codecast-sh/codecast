@@ -24,6 +24,7 @@ import { MAX_ARTIFACT_BYTES, MAX_ARTIFACT_MB, MAX_DOCUMENT_BYTES, MAX_DOCUMENT_M
 export { MAX_ARTIFACT_BYTES, MAX_ARTIFACT_MB, MAX_DOCUMENT_BYTES, MAX_DOCUMENT_MB, accessSummary, artifactUrl, lineDiff, teamGateRefusal, type DiffOp };
 import { query, mutation, internalQuery, internalMutation } from "./_generated/server";
 import { internal } from "./_generated/api";
+import { patchPageAccess } from "./lib/heldCopies";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { verifyApiToken } from "./apiTokens";
@@ -769,7 +770,7 @@ export const upsertFromPublish = internalMutation({
         // the patch above.
         await deleteIncomingBlobs(ctx, { ...args, thumb_storage_id: undefined });
         if (Object.keys(merged).length) {
-          await ctx.db.patch(existing._id, merged as Partial<Doc<"artifacts">>);
+          await patchPageAccess(ctx, existing, merged as Partial<Doc<"artifacts">>);
           await stampPageWorkspace(ctx, existing._id);
         }
         const fresh = (await ctx.db.get(existing._id))!;
@@ -785,7 +786,7 @@ export const upsertFromPublish = internalMutation({
       }
 
       const rowPatch = { ...accessPatch, ...evidence };
-      if (Object.keys(rowPatch).length) await ctx.db.patch(existing._id, rowPatch);
+      if (Object.keys(rowPatch).length) await patchPageAccess(ctx, existing, rowPatch as Partial<Doc<"artifacts">>);
       const base = (await ctx.db.get(existing._id))!;
       const version = await bumpVersion(ctx, base, {
         storage_id: args.storage_id,
@@ -929,7 +930,7 @@ export const applyManage = internalMutation({
       if (refusal) throw new Error(refusal);
       const patch: Record<string, unknown> = { ...buildAccessPatch(access), ...gatePatch(row, gate?.team_id) };
       if (title !== undefined) patch.title = title.slice(0, 200);
-      if (Object.keys(patch).length) await ctx.db.patch(args.artifact_id, patch as Partial<Doc<"artifacts">>);
+      if (Object.keys(patch).length) await patchPageAccess(ctx, row, patch as Partial<Doc<"artifacts">>);
     }
     if (args.resolve_comment_id) {
       const c = await ctx.db.get(args.resolve_comment_id);
@@ -1841,7 +1842,7 @@ export const attachFromCLI = mutation({
     if (resolved.error || !resolved.binding) return { error: resolved.error ?? "Could not resolve task" };
     const bound = { ...artifact, ...evidencePatch(resolved.binding) };
     const gate = await teamGateFor(ctx, bound, { apiToken: args.api_token });
-    await ctx.db.patch(artifact._id, { ...evidencePatch(resolved.binding), ...gatePatch(artifact, gate?.team_id) });
+    await patchPageAccess(ctx, artifact, { ...evidencePatch(resolved.binding), ...gatePatch(artifact, gate?.team_id) } as Partial<Doc<"artifacts">>);
     await stampPageWorkspace(ctx, artifact._id);
     return { ok: true, slug: artifact.slug, url: artifactUrl(artifact.slug), task: resolved.binding.task_short_id, station: resolved.binding.station };
   },

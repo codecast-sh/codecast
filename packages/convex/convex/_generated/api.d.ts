@@ -951,6 +951,8 @@ import type * as orgWhere from "../orgWhere.js";
 import type * as originator from "../originator.js";
 import type * as ownerAttribution from "../ownerAttribution.js";
 import type * as ownerMigrations from "../ownerMigrations.js";
+import type * as pageClears from "../pageClears.js";
+import type * as pageClearsSchema from "../pageClearsSchema.js";
 import type * as pageData from "../pageData.js";
 import type * as pageState from "../pageState.js";
 import type * as pageStateSchema from "../pageStateSchema.js";
@@ -2176,6 +2178,8 @@ declare const fullApi: ApiFromModules<{
   originator: typeof originator;
   ownerAttribution: typeof ownerAttribution;
   ownerMigrations: typeof ownerMigrations;
+  pageClears: typeof pageClears;
+  pageClearsSchema: typeof pageClearsSchema;
   pageData: typeof pageData;
   pageState: typeof pageState;
   pageStateSchema: typeof pageStateSchema;

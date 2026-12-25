@@ -8,6 +8,7 @@
 // regulatedDeletion.test.ts, so a new table that holds content cannot slip past.
 import { CONVERSATION_ROW_TABLES, conversationRowEffects } from "./conversationRows";
 import { addCount, deleteStored, type PurgeNode } from "./purgeTree";
+import { clearHeldCopies } from "./heldCopies";
 import { purgeCallRecordings, deleteCallFrameShares } from "./callRecordingRuns";
 import { deleteShareFrames } from "./shareFrameRows";
 import { purgeThread } from "../threadReads";
@@ -68,6 +69,7 @@ function plans() {
       await deleteStored(ctx, counts, row.storage_id);
       await deleteStored(ctx, counts, row.source_storage_id);
       await deleteStored(ctx, counts, row.thumb_storage_id);
+      await clearHeldCopies(ctx, row.slug);
     },
   };
   const artifact: PurgeNode = { table: "artifacts", index: "by_slug", field: "slug", value: (p) => p.slug, ...artifactBase };

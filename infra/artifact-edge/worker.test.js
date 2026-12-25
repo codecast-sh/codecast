@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import worker, { browserPolicy } from "./worker.js";
+import { makeEdge } from "./edge.testkit.js";
 
 const realFetch = globalThis.fetch;
 const realCaches = globalThis.caches;
@@ -22,6 +23,7 @@ beforeEach(() => {
     default: {
       match: async (req) => store.get(req.url)?.clone(),
       put: async (url, res) => void store.set(String(url), res),
+      delete: async (url) => store.delete(String(url)),
     },
   };
 });
@@ -48,7 +50,14 @@ function stubOrigin(extra = {}) {
 }
 
 const ctx = { waitUntil: (p) => background.push(p) };
-const get = (path) => worker.fetch(new Request(`https://a.codecast.sh${path}`), {}, ctx);
+const { env } = makeEdge();
+// A first open is stored behind the response, so what comes next waits for it.
+const open = async (request) => {
+  const res = await worker.fetch(request, env, ctx);
+  if (res.headers.get("X-Edge-Cache") === "MISS") await Promise.all(background.splice(0));
+  return res;
+};
+const get = (path) => open(new Request(`https://a.codecast.sh${path}`));
 const later = (seconds) => {
   now += seconds * 1000;
 };
@@ -263,7 +272,7 @@ describe("artifact edge cache", () => {
   });
 
   const HOST_UA = "Mozilla/5.0 (Macintosh) AppleWebKit/605.1.15 CodecastApp/1.1.253 (abcdefghijkl)";
-  const getAs = (path, ua) => worker.fetch(new Request(`https://a.codecast.sh${path}`, { headers: { "User-Agent": ua } }), {}, ctx);
+  const getAs = (path, ua) => open(new Request(`https://a.codecast.sh${path}`, { headers: { "User-Agent": ua } }));
 
   test("an installed app's host bypasses the cache both ways and is the only request whose user agent reaches the origin", async () => {
     const calls = stubOrigin();
@@ -309,7 +318,7 @@ describe("artifact edge cache", () => {
     expect(sentUa).toEqual([null]);
   });
 
-  const getWith = (path, headers) => worker.fetch(new Request(`https://a.codecast.sh${path}`, { headers }), {}, ctx);
+  const getWith = (path, headers) => open(new Request(`https://a.codecast.sh${path}`, { headers }));
 
   test("the installed-app info (?app=1) is never held, so a republish shows on the next poll", async () => {
     const calls = stubOrigin();
@@ -341,5 +350,153 @@ describe("artifact edge cache", () => {
     await getWith("/abcdefghijkl", auth);
     await getWith("/abcdefghijkl?k=x", auth);
     expect(sentAuth.slice(2)).toEqual([null, null]);
+  });
+});
+
+describe("clearing a page's held copies", () => {
+  const SLUG = "abcdefghijkl";
+  const HELD = [`/${SLUG}`, `/${SLUG}/`, `/${SLUG}?v=1`, `/${SLUG}?r=v2`, `/${SLUG}?raw=1`, `/${SLUG}?src=raw`, `/${SLUG}?diff=1..2`, `/${SLUG}/img/logo.png`, `/${SLUG}/_v/1/img/logo.png`];
+  let edge;
+  let page;
+  beforeEach(() => {
+    page = () => new Response("old");
+    edge = makeEdge(async (url) => (url.includes(SLUG) ? page() : new Response("other")));
+    globalThis.fetch = edge.fetch;
+  });
+  const ask = (body, secret = "clear-secret", location = "PDX") =>
+    edge.at(location, "/_clear", { method: "POST", headers: secret === null ? {} : { Authorization: `Bearer ${secret}` }, body: typeof body === "string" ? body : JSON.stringify(body) });
+  const gone = () => new Response("not here", { status: 404 });
+
+  test("every address of the page goes, in every location, and no other page's", async () => {
+    for (const where of ["PDX", "FRA"]) for (const path of [...HELD, "/zzzzzzzzzzzz", "/cli/player.js"]) await edge.at(where, path);
+    expect(edge.held()).toHaveLength(2 * (HELD.length + 2));
+    page = gone;
+    const res = await ask({ slugs: [SLUG] });
+    expect([res.status, await res.json()]).toEqual([200, { cleared: 1 }]);
+    expect(edge.held()).toEqual(["PDX /zzzzzzzzzzzz", "PDX /__held/cli/player.js", "FRA /zzzzzzzzzzzz", "FRA /__held/cli/player.js"]);
+    for (const where of ["PDX", "FRA"]) for (const path of HELD) expect((await edge.at(where, path)).status).toBe(404);
+  });
+
+  test("only the secret clears, and a worker without one clears nothing", async () => {
+    await edge.at("PDX", `/${SLUG}`);
+    for (const secret of [null, "", "clear-secre", "clear-secret2"]) expect((await ask({ slugs: [SLUG] }, secret)).status).toBe(401);
+    edge.env.EDGE_CLEAR_SECRET = undefined;
+    for (const secret of [null, "undefined", "clear-secret"]) expect((await ask({ slugs: [SLUG] }, secret)).status).toBe(401);
+    expect([edge.purges, edge.held().length]).toEqual([[], 1]);
+  });
+
+  test("only pages can be named", async () => {
+    for (const body of ["", "null", {}, { slugs: [] }, { slugs: ["*"] }, { slugs: [SLUG, "a,b"] }, { slugs: [7] }, { slugs: SLUG }, { slugs: Array(101).fill(SLUG) }]) {
+      expect((await ask(body)).status).toBe(400);
+    }
+    expect(edge.purges).toEqual([]);
+  });
+
+  test("a fetch on its way when the clear arrives is not kept", async () => {
+    let answer;
+    const slow = new Promise((resolve) => (answer = resolve));
+    page = () => slow;
+    const opened = edge.at("PDX", `/${SLUG}`);
+    await ask({ slugs: [SLUG] }, undefined, "FRA");
+    later(20);
+    answer(new Response("old"));
+    expect(await (await opened).text()).toBe("old");
+    await edge.settle();
+    expect(edge.held()).toEqual([]);
+  });
+
+  test("a clear that lands while a copy is being stored takes it out again", async () => {
+    await edge.at("PDX", "/zzzzzzzzzzzz");
+    const real = globalThis.caches.default;
+    const put = real.put;
+    real.put = async (...args) => {
+      // The clear marks the page and purges, then the copy lands.
+      await ask({ slugs: [SLUG] }, undefined, "FRA");
+      await put(...args);
+    };
+    await edge.at("PDX", `/${SLUG}`);
+    expect(edge.purges).toHaveLength(1);
+    expect(edge.held()).toEqual(["PDX /zzzzzzzzzzzz"]);
+  });
+
+  test("a refresh behind a reader is not kept either, and a page opened after a clear is", async () => {
+    await edge.at("PDX", `/${SLUG}`);
+    later(100);
+    let answer;
+    page = () => new Promise((resolve) => (answer = resolve));
+    expect((await edge.at("PDX", `/${SLUG}`, undefined, { leave: true })).headers.get("X-Edge-Cache")).toBe("STALE");
+    const running = edge.settle();
+    await ask({ slugs: [SLUG] }, undefined, "FRA");
+    answer(new Response("old"));
+    await running;
+    expect(edge.held()).toEqual([]);
+    later(5);
+    page = () => new Response("new");
+    await edge.at("PDX", `/${SLUG}`);
+    expect(await (await edge.at("PDX", `/${SLUG}`)).text()).toBe("new");
+    expect(edge.held()).toHaveLength(1);
+  });
+
+  test("when the page's clears cannot be asked, the reader gets the page and nothing is kept", async () => {
+    edge.clearsDown = true;
+    const res = await edge.at("PDX", `/${SLUG}`);
+    expect([res.status, await res.text(), edge.held()]).toEqual([200, "old", []]);
+    // Purged all the same, but told as a failure so the backend asks again.
+    expect((await ask({ slugs: [SLUG] })).status).toBe(502);
+    expect(edge.purges).toHaveLength(1);
+  });
+
+  test("a purge that is refused, limited or not set up says so", async () => {
+    edge.purgeAnswer = () => Response.json({ success: false, errors: [{ code: 971, message: "slow down" }] }, { status: 429, headers: { "Retry-After": "12" } });
+    const limited = await ask({ slugs: [SLUG] });
+    expect([limited.status, limited.headers.get("Retry-After"), (await limited.json()).error]).toEqual([429, "12", "Purge refused (429): 971 slow down"]);
+    edge.purgeAnswer = () => Response.json({ success: false, errors: [] });
+    expect((await ask({ slugs: [SLUG] })).status).toBe(502);
+    edge.purgeAnswer = () => { throw new Error("no route"); };
+    expect((await ask({ slugs: [SLUG] })).status).toBe(502);
+    edge.env.CLOUDFLARE_CACHE_PURGE_TOKEN = undefined;
+    expect((await ask({ slugs: [SLUG] })).status).toBe(503);
+  });
+
+  test("a refresh that finds the page closed drops the copy", async () => {
+    await edge.at("PDX", `/${SLUG}`);
+    page = gone;
+    later(61);
+    expect((await edge.at("PDX", `/${SLUG}`)).headers.get("X-Edge-Cache")).toBe("STALE");
+    expect((await edge.at("PDX", `/${SLUG}`)).status).toBe(404);
+  });
+
+  test("the reader never waits on the store", async () => {
+    edge.env.PAGE_CLEARS = { idFromName: (n) => n, get: () => ({ fetch: () => new Promise(() => {}) }) };
+    const res = await edge.at("PDX", `/${SLUG}`, undefined, { leave: true });
+    expect(await res.text()).toBe("old");
+  });
+});
+
+describe("a page with an expiry", () => {
+  const closing = (seconds) => {
+    const at = now + seconds * 1000;
+    globalThis.fetch = async () => (now < at ? new Response("open", { headers: { "X-Cast-Closes-At": String(at) } }) : new Response("expired", { status: 410 }));
+  };
+  for (const path of ["/abcdefghijkl", "/abcdefghijkl?v=1", "/abcdefghijkl?r=v2", "/abcdefghijkl?raw=1", "/abcdefghijkl?diff=1..2", "/abcdefghijkl/img/logo.png"]) {
+    test(`${path} is never answered from here, or kept by the browser, past it`, async () => {
+      closing(100);
+      const first = await get(path);
+      expect(first.headers.get("X-Cast-Closes-At")).toBeNull();
+      expect(first.headers.get("Cache-Control")).toBe(path.includes("r=v") ? "public, max-age=100" : "public, max-age=60, stale-while-revalidate=40");
+      later(99);
+      const last = await get(path);
+      expect(last.headers.get("Cache-Control")).toBe(path.includes("r=v") ? "public, max-age=1" : "public, max-age=1, stale-while-revalidate=0");
+      expect(await last.text()).toBe("open");
+      later(1);
+      expect((await get(path)).status).toBe(410);
+    });
+  }
+
+  test("a far expiry changes nothing, and a gated copy is cut to it too", async () => {
+    closing(86_400);
+    expect((await get("/abcdefghijkl")).headers.get("Cache-Control")).toBe(PUBLIC);
+    closing(30);
+    expect((await get("/abcdefghijkl?k=tok")).headers.get("Cache-Control")).toBe("private, max-age=30, stale-while-revalidate=0");
   });
 });
