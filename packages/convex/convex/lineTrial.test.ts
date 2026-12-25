@@ -460,10 +460,11 @@ describe("the trial dispatcher starts the problems most in need of a run", () =>
     w.tables.trial_run_prices = [priceRow("a", 50, 6)];
     const r = await dispatchPass(w.ctx, (await w.ctx.db.get(TRIAL))!, NOW);
     expect(r.started).toEqual([]);
-    expect(r.held).toBe("quota 91% on work (claude): runs wait for its reset in 1h");
-    expect(r.quota).toEqual([expect.objectContaining({ device: "MacBook", provider: "claude", account: "work", percent: 91 })]);
+    // the stored hold and the pass answer name the device, never the account's own name (a login address)
+    expect(r.held).toBe("quota 91% on the MacBook account (claude): runs wait for its reset in 1h");
+    expect(r.quota).toEqual([expect.objectContaining({ device: "MacBook", provider: "claude", account: "the MacBook account", percent: 91 })]);
     lostAt(w, "lost", "decide", "card");
-    await expect(rerunCore(w.ctx, HOST, "ct-lost", NOW)).rejects.toThrow("quota 91% on work");
+    await expect(rerunCore(w.ctx, HOST, "ct-lost", NOW)).rejects.toThrow("quota 91% on the MacBook account");
     const ok = world(1000);
     machine(ok, 60);
     expect((await dispatchPass(ok.ctx, (await ok.ctx.db.get(TRIAL))!, NOW)).started).toEqual(["ct-big", "ct-regrouped"]);

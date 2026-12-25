@@ -129,6 +129,7 @@ import {
   type Workspace,
 } from "./resolveWorkspace.js";
 import { listProfiles, saveProfile, verifyActiveIdentity, switchFleetTo, launchProfileName, deleteProfile, getAccountsHeartbeatPayload, CcAccountError, accountLaunchInfo, accountTokenInfo, writeAccountToken, removeAccountToken, ensureProfileStore, profileStoreDir, adoptProfileStoreCredential, auditProfileIdentities, repairProfileIdentities, credentialHealth, readActiveCredential, type ProfileAudit } from "./ccAccounts.js";
+import { poolMask, poolPick, poolShown } from "./poolDisplay.js";
 import { buildAllProviderUsage, buildUsageReport, loadUsageProfiles, renderAccountUsage, renderUsageReport, mountUsageSubcommands, withOtherProviders } from "./usageCommand.js";
 import { recoveryModeOf, titleLine, type RecoveryMode } from "@codecast/shared/contracts";
 import { TRIGGER_PRECHECK_MODES, triggerPrecheckMode, type TriggerPrecheckMode } from "@codecast/shared/contracts";
@@ -3253,6 +3254,7 @@ registerSessionParkingCommands(program, { post: cliPost, print: text => console.
 
 import { promptHiddenSecret } from "./hiddenSecret.js";
 import { ACCOUNT_COPY_AUTO_WARNING } from "./accountCopyAutoWarning.js";
+import { GIT_PUSH } from "./gitPush.js";
 import { writeFdSync } from "./syncStdio.js";
 
 const keysCmd = program
@@ -4397,7 +4399,7 @@ accountsCmd
       const profiles = listProfiles();
       if (options.json) {
         const launch = launchProfileName();
-        console.log(JSON.stringify(profiles.map((p) => ({ ...p, active: launch ? p.name === launch : p.active })), null, 2));
+        console.log(JSON.stringify(profiles.map((p) => ({ ...p, ...poolShown(p), ...(p.pool_share_id && { pool_contributor: undefined }), active: launch ? p.name === launch : p.active })), null, 2));
         return;
       }
       if (profiles.length === 0) {
@@ -4436,12 +4438,12 @@ accountsCmd
               ? ` ${c.yellow}· token expired — mint again from Settings${c.reset}`
               : ` ${c.dim}· token, ${Math.ceil((setup.expires_at - Date.now()) / 86400000)}d left${c.reset}`)
           : p.login_expired_at
-            ? ` ${c.yellow}· login expired — cast accounts signin ${p.name}${c.reset}`
+            ? ` ${c.yellow}· login expired — cast accounts signin ${poolShown(p).name}${c.reset}`
             : launch
-              ? (launch.expires_at <= Date.now() ? ` ${c.yellow}· refresh lifetime over — cast accounts signin ${p.name}${c.reset}` : ` ${c.dim}· sessions${c.reset}`)
+              ? (launch.expires_at <= Date.now() ? ` ${c.yellow}· refresh lifetime over — cast accounts signin ${poolShown(p).name}${c.reset}` : ` ${c.dim}· sessions${c.reset}`)
               : "";
         const reserved = p.reserved_for ? ` ${c.dim}· reserved for ${p.reserved_for}, never an auto-switch target${c.reset}` : "";
-        console.log(`${mark} ${c.cyan}${p.name}${c.reset} ${p.email ?? ""}${tier}${tokenNote}${reserved}${roleNote}`);
+        console.log(`${mark} ${c.cyan}${poolShown(p).name}${c.reset} ${poolShown(p).email ?? ""}${tier}${tokenNote}${reserved}${roleNote}`);
       }
     } catch (err) {
       console.error(err instanceof Error ? err.message : String(err));
@@ -4488,12 +4490,10 @@ accountsCmd
       await verifyActiveIdentity();
       const meta = saveProfile(name);
       console.log(`${c.green}✓${c.reset} saved ${c.cyan}${name}${c.reset} (${meta.email ?? "unknown email"})`);
-      // With a second account saved, the usage-limits guidance is worth
+      // A saved account is a usage reading, so the usage-limits guidance is worth
       // having. It is the user's to turn on, so offer it rather than install it.
-      const config = readConfig() || {};
-      if (config.limits_enabled === undefined && listProfiles().length >= 2) {
-        console.log(`${c.dim}  tip: cast install limits tells your agents to keep working through usage limits${c.reset}`);
-      }
+      const tip = (await import("./limitsTip.js")).limitsGuidanceTip(readConfig());
+      if (tip) console.log(`${c.dim}  ${tip}${c.reset}`);
     } catch (err) {
       console.error(err instanceof CcAccountError ? err.message : String(err));
       process.exit(1);
@@ -4536,13 +4536,14 @@ accountsCmd
   .command("rm <name>")
   .alias("remove")
   .description("Delete a saved account profile from this machine (the account itself is untouched; re-adding it takes one /login)")
-  .action(async (name: string) => {
+  .action(async (typed: string) => {
     try {
-      const meta = await deleteProfile(name);
-      console.log(`${c.green}✓${c.reset} removed ${c.cyan}${name}${c.reset}${meta.email ? ` (${meta.email})` : ""}`);
+      const pick = poolPick(listProfiles(), typed);
+      const meta = await deleteProfile(pick.name);
+      console.log(`${c.green}✓${c.reset} removed ${c.cyan}${pick.shown}${c.reset}${poolShown({ ...meta, name: pick.name }).email ? ` (${poolShown({ ...meta, name: pick.name }).email})` : ""}`);
       console.log(`${c.dim}  log into that account again anytime to re-enroll it${c.reset}`);
     } catch (err) {
-      console.error(err instanceof CcAccountError ? err.message : String(err));
+      console.error(poolMask(listProfiles(), err instanceof CcAccountError ? err.message : String(err)));
       process.exit(1);
     }
     await publishAccountsInventory();
@@ -4556,23 +4557,24 @@ accountsCmd
     "OAuth page for that account; the credential lands in the profile's own store, so the\n" +
     "machine's current login is untouched. Sessions pinned to the profile work again after."
   )
-  .action(async (name: string) => {
+  .action(async (typed: string) => {
     try {
+      const name = poolPick(listProfiles(), typed).name;
       const profile = listProfiles().find((p) => p.name === name);
-      if (!profile) throw new CcAccountError(`No saved profile "${name}" on this machine`);
+      if (!profile) throw new CcAccountError(`No saved profile "${typed}" on this machine`);
       const dir = profileStoreDir(name);
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-      console.log(`${c.dim}Signing into ${profile.email ?? name} in the browser…${c.reset}`);
-      const run = spawnSync("claude", ["auth", "login", "--claudeai", ...(profile.email ? ["--email", profile.email] : [])], {
+      console.log(`${c.dim}Signing into ${poolShown(profile).email ?? poolShown(profile).name} in the browser…${c.reset}`);
+      const run = spawnSync("claude", ["auth", "login", "--claudeai", ...(profile.email && !poolPick([profile], name).hidden ? ["--email", profile.email] : [])], {
         stdio: "inherit",
         env: { ...process.env, CLAUDE_SECURESTORAGE_CONFIG_DIR: dir },
       });
       if (run.status !== 0) throw new CcAccountError("the sign-in did not complete");
       const identity = await adoptProfileStoreCredential(name);
-      console.log(`${c.green}✓${c.reset} ${c.cyan}${name}${c.reset} signed in again${identity.email ? ` (${identity.email})` : ""}`);
+      console.log(`${c.green}✓${c.reset} ${c.cyan}${poolShown(profile).name}${c.reset} signed in again${identity.email && !poolPick([profile], name).hidden ? ` (${identity.email})` : ""}`);
       ensureProfileStore(name);
     } catch (err) {
-      console.error(err instanceof CcAccountError ? err.message : String(err));
+      console.error(poolMask(listProfiles(), err instanceof CcAccountError ? err.message : String(err)));
       process.exit(1);
     }
     await publishAccountsInventory();
@@ -4624,13 +4626,15 @@ accountsCmd
   .option("--yes", "skip the confirmation when many sessions would be revived")
   .option("--include-subagents", "also revive blocked subagent workers (by default they are dismissed from the blocked set instead — their parent has usually moved on)")
   .option("--force", "with --continue: switch even onto an account with no room")
-  .action(async (name: string, options: any) => {
+  .action(async (typed: string, options: any) => {
+    const pick = poolPick(listProfiles(), typed);
     if (options.continue) {
       // Daemon-orchestrated: swap + kill blocked sessions + enqueue continues,
       // in that order (killing first keeps the delivery rail from injecting
       // into a still-alive process that holds the old account's token).
-      const reviveArgs = { profile: name, include_subagents: options.includeSubagents === true, ...(options.force ? {} : { refuse_spent: true }) };
-      const probe = await cliPost("/cli/accounts/switch", { ...reviveArgs, dry_run: true });
+      const reviveArgs = { profile: pick.name, include_subagents: options.includeSubagents === true, ...(options.force ? {} : { refuse_spent: true }) };
+      const post = (body: Record<string, any>) => cliPost("/cli/accounts/switch", body, { throwOnError: true }).catch((err: Error) => { console.error(poolMask(listProfiles(), err.message)); process.exit(1); });
+      const probe = await post({ ...reviveArgs, dry_run: true });
       const count = probe.conversations ?? 0;
       const subNote = !options.includeSubagents && (probe.would_dismiss ?? 0) > 0
         ? ` (${probe.would_dismiss} blocked subagent worker(s) dismissed, not revived — add --include-subagents to revive them too)`
@@ -4640,27 +4644,27 @@ accountsCmd
         console.log(`${c.dim}  re-run with --yes to revive all of them, or switch without --continue and nudge sessions individually${c.reset}`);
         process.exit(1);
       }
-      const result = await cliPost("/cli/accounts/switch", reviveArgs);
+      const result = await post(reviveArgs);
       const n = result.conversations ?? 0;
       console.log(
-        `${c.green}✓${c.reset} switch to ${c.cyan}${name}${c.reset} requested on ${result.devices ?? 0} device(s)` +
+        `${c.green}✓${c.reset} switch to ${c.cyan}${pick.shown}${c.reset} requested on ${result.devices ?? 0} device(s)` +
         (n > 0 ? `; ${n} blocked session(s) will be restarted + continued` : "; no blocked sessions to revive") +
         subNote
       );
       return;
     }
     try {
-      const result = await switchFleetTo(name);
-      console.log(`${c.green}✓${c.reset} switched to ${c.cyan}${name}${c.reset}${result.toEmail ? ` (${result.toEmail})` : ""}${result.mode === "token" ? " on its setup-token" : ""}`);
+      const result = await switchFleetTo(pick.name);
+      console.log(`${c.green}✓${c.reset} switched to ${c.cyan}${pick.shown}${c.reset}${result.toEmail && !pick.hidden ? ` (${result.toEmail})` : ""}${result.mode === "token" ? " on its setup-token" : ""}`);
       if (result.mode === "fleet") {
         console.log(`${c.dim}  running sessions codecast launched follow within about 30s; the keychain login stays${c.reset}`);
       } else {
         if (result.from) console.log(`${c.dim}  outgoing account re-saved as "${result.from}"${c.reset}`);
         if (result.mode === "token") console.log(`${c.dim}  the saved login is dead, so the keychain login stays; sessions codecast starts or resumes run on the token${c.reset}`);
-        console.log(`${c.dim}  running sessions keep the old account until restarted — new/resumed ones use ${name}${c.reset}`);
+        console.log(`${c.dim}  running sessions keep the old account until restarted — new/resumed ones use ${pick.shown}${c.reset}`);
       }
     } catch (err) {
-      console.error(err instanceof CcAccountError ? err.message : String(err));
+      console.error(poolMask(listProfiles(), err instanceof CcAccountError ? err.message : String(err)));
       process.exit(1);
     }
     await publishAccountsInventory();
@@ -11400,6 +11404,8 @@ program
     console.log();
   });
 
+const PUBLIC_BOOKMARK_NOTE = "(public: anyone with this link can read the whole session)";
+
 program
   .command("bookmark")
   .description(
@@ -11408,6 +11414,7 @@ program
     "  cast bookmark jx7c6zk 42                    # bookmark message 42\n" +
     "  cast bookmark jx7c6zk 42 --name auth-fix    # with a name\n" +
     "  cast bookmark jx7c6zk 42 --note \"key insight\" # with a note\n" +
+    "  cast bookmark jx7c6zk 42 --share            # and make the whole session readable by anyone with the link\n" +
     "  cast bookmark --list                        # list all bookmarks\n" +
     "  cast bookmark --delete auth-fix             # delete by name"
   )
@@ -11415,6 +11422,7 @@ program
   .argument("[message-index]", "Message number to bookmark, as `cast read` numbers them (1-indexed)")
   .option("--name <name>", "Name for the bookmark (must be unique)")
   .option("--note <note>", "Optional note for the bookmark")
+  .option("--share", "Also turn on the session's public link: anyone with it can read the whole session")
   .option("--list", "List all bookmarks")
   .option("--delete <name>", "Delete bookmark by name")
   .option("-n, --limit <n>", "Number of bookmarks to list", countOption, 20)
@@ -11462,6 +11470,7 @@ program
           console.log(`    ${bm.message_role}: ${bm.message_preview}...`);
           if (bm.note) console.log(`    Note: ${bm.note}`);
           console.log(`    ${bm.url}`);
+          if (bm.public) console.log(`    ${PUBLIC_BOOKMARK_NOTE}`);
           console.log();
         }
       } catch (error) {
@@ -11519,6 +11528,7 @@ program
           message_index: msgIdx,
           name: options.name,
           note: options.note,
+          share: options.share === true,
         }),
       });
 
@@ -11533,6 +11543,7 @@ program
       const short = result.conversation_id ? String(result.conversation_id).slice(0, 7) : sessionId;
       console.log(`Bookmark created: ${displayName} (${short} msg ${result.message_index})`);
       console.log(result.url);
+      if (result.public) console.log(PUBLIC_BOOKMARK_NOTE);
     } catch (error) {
       console.error("Bookmark failed:", error instanceof Error ? error.message : error);
       process.exit(1);
@@ -16667,7 +16678,8 @@ trigger
   .command("history")
   .description("Show a trigger's edit history: every version, who changed what, from where")
   .argument("<id>", TRIGGER_ID_ARG)
-  .action(async (id) => {
+  .option("-a, --all", "Every edit, where a long history otherwise shows its newest ones")
+  .action(async (id, options: { all?: boolean }) => {
     const config = readConfig();
     if (!config?.auth_token || !config?.convex_url) {
       console.error("Not authenticated. Run: cast auth");
@@ -16678,67 +16690,26 @@ trigger
     if (!taskId) return;
 
     try {
-      const response = await cliFetchRead(`${siteUrl}/cli/tasks/history`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ api_token: config.auth_token, task_id: taskId }),
-      });
-      const history = await response.json();
-      if (history?.error) {
-        console.error(`Error: ${cliErrorMessage(history.error)}`);
-        process.exit(1);
-      }
-      if (!history) {
-        console.error("Trigger not found");
-        process.exit(1);
-      }
-
-      const shortId = history.short_id || taskId.slice(-8);
-      const revisions: any[] = history.revisions ?? [];
-      console.log(`${c.cyan}${shortId}${c.reset} ${c.bold}${history.title}${c.reset} ${fmt.muted(`v${revisions.length + 1}, ${revisions.length} edit(s)`)}`);
-      if (revisions.length === 0) {
-        console.log(fmt.muted("Never edited: still the version it was created with."));
-        return;
-      }
-
-      // One editable field, rendered for reading: durations as "4h", run_at
-      // as a date, the prompt as its first line.
-      const convShortIds: Record<string, string> = history.conversation_short_ids ?? {};
-      const showField = (field: string, snap: any): string => {
-        const val = snap?.[field];
-        // A cleared binding is not "nothing": it is what makes runs spawn
-        // fresh, so the line has to say that rather than read as a blank.
-        if (field === "originating_conversation_id" && (val === undefined || val === null)) {
-          return fmt.muted("(spawn: fresh session per run)");
+      const page = async (before?: number) => {
+        const response = await cliFetchRead(`${siteUrl}/cli/tasks/history`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ api_token: config.auth_token, task_id: taskId, before }),
+        });
+        const history = await response.json();
+        if (history?.error) {
+          console.error(`Error: ${cliErrorMessage(history.error)}`);
+          process.exit(1);
         }
-        if (val === undefined || val === null) return fmt.muted("(none)");
-        if (field === "originating_conversation_id" || field === "target_conversation_id") {
-          return convShortIds[String(val)] ?? String(val).slice(0, 7);
+        if (!history) {
+          console.error("Trigger not found");
+          process.exit(1);
         }
-        if (field === "wake_creator") return val ? "on" : "off";
-        if (field === "created_device_id") return String(val).slice(0, 8);
-        if (field === "interval_ms" || field === "max_runtime_ms") return formatMs(val);
-        if (field === "run_at") return new Date(val).toLocaleString();
-        if (field === "event_filter") return val.event_type + (val.action ? `/${val.action}` : "");
-        if (field === "prompt") {
-          const firstLine = (String(val).split("\n").find((l: string) => l.trim()) ?? "").trim();
-          const truncated = firstLine.length > 60 || String(val).trim() !== firstLine;
-          return `"${firstLine.slice(0, 60)}${truncated ? "..." : ""}"`;
-        }
-        return String(val);
+        return history;
       };
-
-      // Each revision stores the BEFORE snapshot; its "after" is the next
-      // revision's before, or the trigger's current fields for the newest.
-      for (let i = revisions.length - 1; i >= 0; i--) {
-        const r = revisions[i];
-        const after = i + 1 < revisions.length ? revisions[i + 1].before : history.current;
-        const when = new Date(r.created_at).toLocaleString();
-        console.log(`\n${c.yellow}v${r.revision} -> v${r.revision + 1}${c.reset}  ${fmt.muted(when)}  ${r.actor_name} ${fmt.muted(`via ${r.source}`)}`);
-        for (const field of r.changed_fields) {
-          console.log(`  ${field}: ${showField(field, r.before)} ${fmt.muted("->")} ${showField(field, after)}`);
-        }
-      }
+      const newest = await page();
+      const { printTriggerHistory } = await import("./triggerHistory.js");
+      await printTriggerHistory(newest, { id: newest.short_id || taskId.slice(-8), all: options.all, older: page, formatMs });
     } catch (error) {
       console.error(`Failed: ${error instanceof Error ? error.message : error}`);
       process.exit(1);
@@ -20936,7 +20907,7 @@ plan
               console.log(`  ${c.green}merge${c.reset} ${c.cyan}${branch}${c.reset}`);
               totalMerged++;
               await emitOrchEvent(planId, "merge_succeeded", shortId, branch);
-              spawnSync("git", ["push", "origin", "main"], { stdio: ["pipe", "pipe", "pipe"], cwd: getRealCwd() });
+              spawnSync("git", [...GIT_PUSH, "origin", "main"], { stdio: ["pipe", "pipe", "pipe"], cwd: getRealCwd() });
             } else {
               console.log(`  ${c.yellow}merge-conflict${c.reset} ${c.cyan}${branch}${c.reset} -- needs manual resolution`);
               await emitOrchEvent(planId, "merge_failed", shortId, `Conflict on ${branch}`);
@@ -22649,7 +22620,7 @@ workflow
     }
     const { daemonRunGraph, publishDaemonGraph } = await import("./workflow/daemonGraph.js");
     // A step today's flow no longer has is never taken up on the older graph the run holds: runWorkflow settles it (goneStation.ts).
-    const rewritten = resume ? (await import("./workflow/goneStation.js")).flowWithoutStation(run, wf, projectPath) : null;
+    const rewritten = resume ? await (await import("./workflow/goneStation.js")).flowWithoutStation(run, wf, projectPath) : null;
     const { graph, file: graphFile } = rewritten ? { graph: rewritten, file: null } : daemonRunGraph(run, wf, projectPath, deviceId(), resume);
     if (graphFile) {
       await publishDaemonGraph(graphFile, wf, deviceId(), (route, body) => cliPost(route, body, { throwOnError: true }))

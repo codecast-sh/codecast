@@ -3,7 +3,8 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { ensureSyncWorktree, resolveConflicts, syncTick, type HostSide, type SyncState } from "./liveSync";
+import { LEFT_BEHIND_BY_DEFAULT } from "../remote/leaveBehind";
+import { ensureSyncWorktree, resolveConflicts, sshHostSide, syncTick, type HostSide, type SyncState } from "./liveSync";
 import { runSide, type LandResult, type SnapshotResult } from "./syncSide";
 
 // Each tick spawns a few dozen git processes; a loaded machine needs the room.
@@ -213,5 +214,33 @@ describe("watch only", () => {
     expect(await syncTick(local, state, hostSide(), { ...opts, mode: "from_cloud" })).toEqual({ kind: "local_edit", files: ["b.txt"] });
     expect(read(local, "a.txt")).toBe("1\n2\n3\n4\n5\n");
     expect(read(hostDir, "b.txt")).toBe("b\n");
+  });
+});
+
+describe("credential files", () => {
+  const [NAMED] = LEFT_BEHIND_BY_DEFAULT as [string];
+
+  test("each side keeps its own: neither travels, and neither is deleted", async () => {
+    const state: SyncState = {};
+    await syncTick(local, state, hostSide(), opts);
+    put(local, NAMED, "LAPTOPKEY\n");
+    expect(await syncTick(local, state, hostSide(), opts)).toEqual({ kind: "idle" });
+    put(local, "b.txt", "edit\n");
+    await syncTick(local, state, hostSide(), opts);
+    expect(read(hostDir, "b.txt")).toBe("edit\n");
+    expect(read(hostDir, NAMED)).toBeNull();
+    put(hostDir, NAMED, "HOSTKEY\n");
+    put(hostDir, "a.txt", "host edit\n");
+    await syncTick(local, state, hostSide(), opts);
+    expect([read(local, NAMED), read(hostDir, NAMED)]).toEqual(["LAPTOPKEY\n", "HOSTKEY\n"]);
+  });
+
+  test("a commit that holds one is never sent, even once the file is gone", async () => {
+    put(local, NAMED, "LAPTOPKEY\n");
+    commit(local, "oops");
+    fs.rmSync(path.join(local, NAMED));
+    commit(local, "gone");
+    const host = { address: "host.invalid", user: "u", keyPath: "/dev/null" } as Parameters<typeof sshHostSide>[0];
+    await expect(sshHostSide(host, "/w", "c1", local).send(git(local, "rev-parse", "HEAD"))).rejects.toThrow("holds a file that must stay on this machine");
   });
 });

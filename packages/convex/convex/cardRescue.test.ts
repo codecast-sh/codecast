@@ -5,7 +5,7 @@ import { convexTest } from "convex-test";
 import { anyApi } from "convex/server";
 import schema from "./schema";
 import { hashToken } from "./apiTokens";
-import { OWNER_WINDOW_MS, PER_PASS, READER_SILENT_MS, RESTART_AFTER_MS } from "./cardRescue";
+import { OWNER_WINDOW_MS, PER_PASS, READER_ASK_MS, READER_SILENT_MS, RESTART_AFTER_MS } from "./cardRescue";
 import { allModules } from "./testModules.testkit";
 
 setDefaultTimeout(60_000);
@@ -78,6 +78,62 @@ test("readers at work are left alone, and one silent past any real read is not",
   expect((await w.get(w.readers[0].conversation_id)).inbox_killed_at).toBeGreaterThan(0);
 });
 
+/** A card whose readers went silent; `ask` files the first one's own access card, asked `ago` ms back. */
+async function silent() {
+  const w = await world({ reader: { updated_at: Date.now() - READER_SILENT_MS - 1000, started_at: 1 } });
+  const [cold, record] = w.readers.map((r: any) => r.conversation_id);
+  const ask = (ago: number) => w.t.run((ctx: any) => ctx.db.insert("session_decisions", { conversation_id: cold, session_id: "s-cold0", user_id: w.ana, short_id: "sd-50", question: "Let it read the page?", options: [{ label: "Approve" }, { label: "Deny" }], blocking: true, status: "pending", created_at: Date.now() - ago, updated_at: Date.now() } as any)) as Promise<any>;
+  const seat = async (angle: string) => String((await w.get(w.card)).readers.find((r: any) => r.angle === angle).conversation_id);
+  return { ...w, cold, record, ask, seat };
+}
+
+test("a silent reader waiting on a person's answer to its own card keeps its seat, and loses it once killed", async () => {
+  const w = await silent();
+  const access = await w.ask(0);
+  expect(await w.step()).toBe("start");
+  expect(await w.seat("cold")).toBe(String(w.cold));
+  expect(await w.seat("record")).not.toBe(String(w.record));
+  expect((await w.get(w.cold)).inbox_killed_at).toBeUndefined();
+  await w.patch(w.cold, DEAD);
+  await w.later(HOUR);
+  expect(await w.step()).toBe("start");
+  expect(await w.seat("cold")).not.toBe(String(w.cold));
+  expect((await w.get(access)).status).toBe("pending");
+});
+
+test("a reader whose question nobody answers in time holds the card no longer: its person sees it marked unread, and no reader starts to ask again", async () => {
+  const w = await silent();
+  const access = await w.ask(READER_ASK_MS + 1000);
+  // The other reader may still pass or refuse it, so the card waits while that one reads.
+  await w.patch(w.record, { updated_at: Date.now() });
+  expect(await w.step()).toBe("wait");
+  await w.patch(w.record, { updated_at: 1 });
+  expect(await w.step()).toBe("show");
+  expect(await w.get(w.card)).toMatchObject({ status: "pending", unpassed: { why: "unread" } });
+  expect([await w.seat("cold"), await w.seat("record")]).toEqual([String(w.cold), String(w.record)]);
+  expect((await w.get(access)).status).toBe("pending");
+});
+
+test("a card one reader refused goes to its owner, not its person, when the other's question runs out of time", async () => {
+  const w = await silent();
+  await w.ask(READER_ASK_MS + 1000);
+  await w.verdict("s-record0", "stand_down");
+  expect(await w.step()).toBe("tell");
+  expect((await w.get(w.card)).status).toBe("checking");
+});
+
+test("a silent reader that joined another session's access ask waits with it, for as long", async () => {
+  const w = await silent();
+  const access = await w.ask(0);
+  await w.t.run(async (ctx: any) => {
+    const secret = await ctx.db.insert("secrets", { workspace: `team:${w.team}`, team_id: w.team, short_id: "sec-1", name: "page-password", kind: "key", status: "ready", created_by: w.ana, created_at: 1, updated_at: 1 } as any);
+    await ctx.db.insert("secret_access_asks", { secret_id: secret, workspace: `team:${w.team}`, user_id: w.ana, why: "The page", at: Date.now(), conversation_id: w.cold, also_from: [w.record], decision_id: access } as any);
+  });
+  expect(await w.step()).toBe("wait");
+  await w.patch(access, { created_at: Date.now() - READER_ASK_MS - 1000 });
+  expect(await w.step()).toBe("show");
+});
+
 test("dead readers are replaced on the same version though the asker is dead, and their pass reaches the person", async () => {
   const w = await world({ asker: DEAD, reader: DEAD });
   expect(await w.step()).toBe("start");
@@ -91,6 +147,23 @@ test("dead readers are replaced on the same version though the asker is dead, an
   for (const r of fresh) await w.verdict(r.session_id, "pass");
   expect(await w.get(w.card)).toMatchObject({ status: "pending" });
   expect((await w.get(w.card)).unpassed).toBeUndefined();
+});
+
+test("a reader started again for a form is handed its fields", async () => {
+  const form = { fields: [{ key: "k_scope", label: "Which orders?", type: "select", options: ["All", "Only the first"] }] };
+  const w = await world({ reader: DEAD, card: { kind: "form", options: [], form } });
+  expect(await w.step()).toBe("start");
+  const fresh = await Promise.all((await w.get(w.card)).readers.map((r: any) => w.get(r.conversation_id)));
+  const prompts = (await w.all("pending_messages")).map((m) => String(m.content)).concat(fresh.map((r: any) => String(r.subagent_queued_start?.prompt ?? ""))).filter((s) => s.includes("cast decide read sd-1"));
+  expect(prompts).toHaveLength(2);
+  for (const p of prompts) expect(p).toContain(`1. "Which orders?": a menu of "All", "Only the first"; required, starts on "All"`);
+});
+
+test("a page added through the CLI's route holds the card, and the reply tells the CLI to start its readers", async () => {
+  const w = await world({ card: { status: "pending", check_version: undefined, readers: undefined, held_delivery: undefined, report_slug: undefined } });
+  const res = await w.t.fetch("/cli/decide", { method: "POST", body: JSON.stringify({ api_token: TOKEN, action: "edit", session_id: "s-ask0", decision_id: "sd-1", report_slug: "Page01", check: true }) });
+  expect(await res.json()).toMatchObject({ status: "checking", reread: true, check_version: 1 });
+  expect(await w.get(w.card)).toMatchObject({ status: "checking", report_slug: "Page01" });
 });
 
 test("a verdict already in is kept when the other reader died", async () => {

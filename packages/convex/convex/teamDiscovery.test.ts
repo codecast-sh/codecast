@@ -103,7 +103,7 @@ describe("finding and joining", () => {
 
     const scheduled: any[] = [];
     expect(await call(requestToJoin, db, COWORKER, { team_id: TEAM }, scheduled)).toEqual({ status: "pending" });
-    expect(scheduled.filter((s) => s.event_type === "team_join_request").map((s) => [s.direct_recipient_id, s.message])).toEqual([[ADMIN, "Cy (cy@acme.dev) asked to join Acme."]]);
+    expect(scheduled.filter((s) => s.event_type === "team_join_request").map((s) => [s.direct_recipient_id, s.message])).toEqual([[ADMIN, "Cy asked to join Acme."]]);
     expect((await call(teamsForMyDomain, db, COWORKER)).teams[0].request).toBe("pending");
     // Asking twice keeps one pending request.
     await call(requestToJoin, db, COWORKER, { team_id: TEAM });

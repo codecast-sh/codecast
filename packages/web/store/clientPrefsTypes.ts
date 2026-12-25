@@ -20,6 +20,10 @@ export type TaskViewPrefs = {
   project?: string;
   hide_agent?: boolean;
   source?: string;
+  /** Tracker filter: a comma list of tracker ids ("codecast", "github", ...). */
+  tracker?: string;
+  /** Narrows one picked tracker to a repository, team or project (lib/taskTracker trackerScopesOf). */
+  tracker_scope?: string;
   /** Kanban column order (status ids), set by dragging column headers. */
   kanban_order?: string[];
 };
@@ -123,16 +127,20 @@ export type ClientDismissed = {
   // Admin's "let coworkers find this team" card in the team feed: 30-day snooze.
   team_findable_nudge?: number;
   cli_offline?: number;
-  // The notice for a machine sessions wait on, closed: one stamp per device id
-  // (machineNoticeClosed says how long it holds).
+  // Legacy per-device machine-wait dismiss timestamps (kept for persisted
+  // clientState compatibility; stuck machines now use machine_waits_banner).
   [k: `machine_wait_${string}`]: number | undefined;
   tmux_missing?: number;
   team_sharing_prompt?: number;
   // Onboarding strip after the first sync: "decide what syncs and what your
   // team sees" (SharingSetupBanner). Stamped when taken or dismissed.
   sharing_setup?: number;
-  // Blocked-sessions banner X (timestamp snooze, cross-device).
+  // Blocked-sessions banner snooze for account blocks (24h, cross-device).
   blocked_sessions_banner?: number;
+  // Blocked-sessions banner snooze for stuck-machine waits (24h, cross-device,
+  // kept separate from blocked_sessions_banner so snoozing a stuck machine
+  // never hides a fresh account-limit or login outage).
+  machine_waits_banner?: number;
   // "Turn on desktop notifications" nudge X (timestamp snooze; a missed
   // message overrides it — lib/notificationNudge.ts).
   notif_nudge?: number;

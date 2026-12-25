@@ -1,8 +1,8 @@
 import React, { useMemo, useState } from "react";
 import Link from "next/link";
-import { Star, Rocket, Lock, Users } from "lucide-react";
+import { Star, Lock, Users } from "lucide-react";
 import { withSafetyBlock, isClosedSession, isDimmed, isHostedAgentType, isClosedHidden, underOwnersModel } from "@codecast/shared/contracts";
-import { shipHref } from "../../lib/ship/sessionShip";
+import { SessionShipChip } from "../ship/SessionShipChip";
 import { closedBackWords } from "@codecast/shared/contracts/closeKind";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { drawsNested, formatRowTime, sessionCardTitle } from "../../lib/sessionCard";
@@ -221,7 +221,6 @@ export function ModernSessionCardView({
   const device = chrome.showDeviceIcon !== false && placeDevice
     ? { d: placeDevice, name: deviceDisplayName(placeDevice), title: placeDevice.is_remote ? `Runs in the cloud on ${deviceDisplayName(placeDevice)}` : `Runs on ${deviceDisplayName(placeDevice)}, not this machine` }
     : null;
-  const shipLink = ship ? shipHref(ship) : null;
   const chips: React.ReactNode[] = [];
   // On a Shipping or Sleeping row nothing asks for the eye, so the rank is a
   // neutral reference; a Shipping row drops its workspace's mark, which can be
@@ -245,11 +244,7 @@ export function ModernSessionCardView({
     );
   }
   if (session.flow_run_id) chips.push(<ModernFlowChip key="flow" runId={session.flow_run_id} name={session.flow_name} className="shrink-[200]" />);
-  if (ship) {
-    chips.push(shipLink
-      ? <Link key="ship" href={shipLink} data-mc-chip="ship" onClick={(e) => e.stopPropagation()} className={`${chipClass} shrink-[100] hover:text-sol-text`}><Mark id="inbox.ship"><Rocket aria-hidden className="w-3 h-3 shrink-0" /></Mark><span className="truncate" title={ship.words}>{ship.words}</span></Link>
-      : <ModernFactChip key="ship" kind="ship" className="shrink-[100]"><Mark id="inbox.ship"><Rocket aria-hidden className="w-3 h-3 shrink-0" /></Mark><span className="truncate" title={ship.words}>{ship.words}</span></ModernFactChip>);
-  } else {
+  if (!ship) {
     chips.push(<ModernBranchChip key="branch" session={session} showBranch={chrome.showBranchPill} className="shrink-[100] min-w-[3rem]" />);
   }
   const morePrs = withShepherdOthers(session.pr_status, linkedPrs ?? [], !!ship);
@@ -352,6 +347,7 @@ export function ModernSessionCardView({
             {line.reason && <span data-mc-compact-reason className={`hidden max-w-[9rem] truncate text-meta ${meta.text}`}>{line.reason}</span>}
             {/* The Priorities view's rank, on the one line a compact card keeps (its third line, where the chip sits otherwise, is hidden there). */}
             {rankChip && <span data-mc-compact-rank className="hidden min-w-0">{rankChip}</span>}
+            {ship && <Mark id="inbox.ship" labeled className="min-w-0 shrink overflow-hidden"><SessionShipChip ship={ship} /></Mark>}
             <BrowserPaneOfferGlyph offer={session.browser_pane_offer} />
             {isFavorite && (
               <button type="button" data-mc-fav aria-label="Unfavorite" onClick={(e) => { e.stopPropagation(); onToggleFavorite?.(session._id); }} className="flex items-center text-sol-yellow hover:opacity-70">

@@ -30,9 +30,9 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { heldKeysFor, workspaceKey, parseWorkspaceKey } from "./lib/accessKeys";
 import { isTeamAdmin } from "./privacy";
 import { MANAGED_BY_MCP_SERVER } from "./lib/managedSecret";
-import { encryptSecret, decryptSecret } from "./secrets";
+import { encryptSecret, decryptSecret } from "./lib/secretCrypto";
 import { nextShortId } from "./counters";
-import { displayName } from "./lib/displayNames";
+import { namerFor } from "./lib/personNaming";
 import { outboundUrlRefusal, normalizeOutboundBaseUrl } from "./lib/outboundUrlGuard";
 import { mcpPrivateHostPolicy } from "./lib/privateHostAllowlist";
 import { clipText, wellFormedString } from "./lib/wellFormed";
@@ -212,7 +212,7 @@ export const tools = query({
     if ("error" in server) return server;
     const rows: Doc<"mcp_server_tools">[] = await ctx.db.query("mcp_server_tools").withIndex("by_server", (q: any) => q.eq("server_id", server._id)).collect();
     const names = new Map<string, string>();
-    for (const id of new Set(rows.map((r) => r.enabled_by).filter(Boolean).map(String))) names.set(id, displayName(await ctx.db.get(id as Id<"users">)));
+    for (const id of new Set(rows.map((r) => r.enabled_by).filter(Boolean).map(String))) names.set(id, await namerFor(ctx, userId).name(await ctx.db.get(id as Id<"users">)));
     return {
       server: await rowOf(ctx, server, userId),
       tools: rows
@@ -725,7 +725,7 @@ export const listTools = query({
       for (const server of servers) {
         const rows: Doc<"mcp_server_tools">[] = await ctx.db.query("mcp_server_tools").withIndex("by_server", (q: any) => q.eq("server_id", server._id)).take(MCP_MAX_TOOLS);
         for (const r of rows) {
-          if (r.enabled_by && !names.has(String(r.enabled_by))) names.set(String(r.enabled_by), displayName(await ctx.db.get(r.enabled_by)));
+          if (r.enabled_by && !names.has(String(r.enabled_by))) names.set(String(r.enabled_by), await namerFor(ctx, userId).name(await ctx.db.get(r.enabled_by)));
           out.push({
             _id: String(r._id),
             server_id: String(server._id),

@@ -7,7 +7,8 @@ import { usePinnedAgentIds } from '@codecast/web/hooks/usePinnedAgents';
 import { AccountRecoveryBanner } from '@/components/AccountRecoveryBanner';
 import { TagRequests } from '@/components/session/TagRequests';
 import { ConversationSlideOut, useConversationDrawer } from '@/components/inbox/ConversationSlideOut';
-import { StyleSheet, FlatList, ActivityIndicator, ScrollView, TouchableOpacity, Keyboard, KeyboardAvoidingView, Platform, Share, View as RNView, Image, Pressable, Modal, Animated, Easing, Dimensions, InteractionManager, type LayoutChangeEvent } from 'react-native';
+import { StyleSheet, FlatList, ActivityIndicator, ScrollView, TouchableOpacity, Keyboard, KeyboardAvoidingView, Platform, View as RNView, Image, Pressable, Animated, Easing, Dimensions, InteractionManager, type LayoutChangeEvent } from 'react-native';
+import { CoverModal } from '@/components/CoverModal';
 import { TextInput, Text as RNText } from '@/components/Themed';
 import { useLocalSearchParams, Stack, useRouter, useFocusEffect, router } from 'expo-router';
 import { useRoute } from '@react-navigation/native';
@@ -64,7 +65,10 @@ import { StructuredResultBlock } from '@/components/session/StructuredResultBloc
 import { WorkflowEventBlock, parseWorkflowEventContent } from '@/components/session/WorkflowEventBlock';
 import { MessageTickRail, MessageListButton } from '@/components/session/MessageTickRail';
 import { StickyPromptBanner, type StickyPrompt } from '@/components/session/StickyPromptBanner';
+import { ReadAloudRuntime } from '@/components/session/ReadAloudRuntime';
+import { readAloudSheetItem } from '@/lib/readAloud/sheetItem';
 import { useConversationMessages } from '@codecast/web/hooks/useConversationMessages';
+import { useMessageLinksItem } from '@/hooks/useMessageLinksItem';
 import { useMessageJump } from '@/hooks/useMessageJump';
 import { useRecapSessionRow } from '@/hooks/useRecapSessionRow';
 import { useJumpLanding } from '@/hooks/useJumpLanding';
@@ -111,6 +115,7 @@ import { ComposeButton } from '@/components/session/ComposeButton';
 import { ScreenRecordingCard } from '@/components/ScreenRecordingCard';
 import { ComposerOwnerStrip } from '@/components/session/OwnerComposerLines';
 import { useSyncSessionOwners } from '@codecast/web/hooks/useSyncSessionOwners';
+import { useSyncOpenSessionLiveness } from '@codecast/web/hooks/useSyncOpenSessionLiveness';
 import { MessageComposer, dispatchComposerSend, useComposerImages, IMAGE_ONLY_CONTENT, type ComposerStatus } from '@/components/session/MessageComposer';
 import { sessionLanded } from '@/lib/compose';
 import { mobileEntityRoute } from '@/lib/linkRoutes';
@@ -150,6 +155,8 @@ import { useConversationApprovals, useConversationWorking } from '@codecast/web/
 import { hideMarkerPoints } from '@codecast/web/lib/imageNotes';
 import { agentDisplayName, agentSupportsFork, contextWindowTokens, isHostedAgentType, parseDecisionAnswer, ACTIVE_AGENT_STATUSES, MID_TURN_AGENT_STATUSES, DECISION_ANSWER_TAG_RE, SAFETY_BLOCK_HINT, CLOUD_AGENT_ACTION_SUBTYPE, parseScheduledTask, withoutStashedRunNote, WORKER_SETTLE_WORDS, policyTeamOf, sessionEscalationCaption, stripPastedContent, stripCompactionProvenance, isPollResponsePayload, personalSettingOn, type VaultReadyMessage } from '@codecast/shared/contracts';
 import { DELIVERY_FAILED_SUBTYPE, parseDeliveryFailedNotice } from '@codecast/shared/contracts/deliveryFailed';
+import { ANSWER_TOO_LATE_SUBTYPE, parseLateAnswerNotice } from '@codecast/shared/contracts/lateAnswer';
+import { LateAnswerRail } from '@/components/session/LateAnswerRail';
 import { MarkdownContent, CodeBlockWithCopy, linkifyPlainText } from '@/components/MarkdownRenderer';
 import { waitingWords } from '@codecast/web/components/triggerCadence';
 import { AnsiText } from '@/components/CodeText';
@@ -173,6 +180,7 @@ import type { ParsedApiError } from '@codecast/web/components/conversation/types
 import { compactionProgressMessage, type CompactionProgress } from '@codecast/web/lib/compactionProgress';
 import { CastCommandBlock } from '@/components/session/CastCommandBlock';
 import { openLink, webLink } from '@/lib/links';
+import { shareLink, shareText } from '@/lib/shareLink';
 import { PERF_PROBE, probeRender } from '@/lib/perfProbe';
 import { useShallowStable } from '@/hooks/useShallowStable';
 import { RelativeTime } from '@/components/RelativeTime';
@@ -826,7 +834,7 @@ function PlanBlock({ content, timestamp, collapsed: collapsedProp }: { content: 
         </RNView>
       )}
     </RNView>
-    <Modal visible={fullscreen} animationType="slide" onRequestClose={() => setFullscreen(false)}>
+    <CoverModal visible={fullscreen} animationType="slide" onRequestClose={() => setFullscreen(false)}>
       <RNView style={styles.planFullscreen}>
         <RNView style={styles.planFullscreenHeader}>
           <FontAwesome name="clipboard" size={14} color={Theme.cyan} style={{ marginRight: 8 }} />
@@ -839,7 +847,7 @@ function PlanBlock({ content, timestamp, collapsed: collapsedProp }: { content: 
           <MarkdownContent text={content} baseStyle={styles.planFullscreenText} isUser={false} />
         </ScrollView>
       </RNView>
-    </Modal>
+    </CoverModal>
     </>
   );
 }
@@ -1128,15 +1136,15 @@ function ScheduledTaskBlock({ content: rawContent, timestamp }: { content: strin
   );
 }
 
-// Mobile twin of web's WorkflowTaskBlock: a Workflow-tool agent's brief from
-// the workflow script, authored markdown in the trigger card's shape.
-function WorkflowTaskBlock({ body, timestamp }: { body: string; timestamp?: number }) {
+// Mobile twin of web's AutomationBlock: markdown a machine wrote (a workflow
+// agent's brief, an automatic task update) in the trigger card's shape.
+function AutomationBlock({ label, body, timestamp }: { label: string; body: string; timestamp?: number }) {
   const Theme = useTheme();
   return (
     <RNView style={[styles.sessionMessageBlock, { borderLeftColor: Theme.cyan + '99', backgroundColor: Theme.cyan + '0d' }]}>
       <RNView style={styles.sessionMessageHeader}>
         <Feather name="git-merge" size={13} color={Theme.cyan + 'b3'} />
-        <RNText style={[styles.sessionMessageLabel, { color: Theme.cyan + 'b3' }]}>Workflow task</RNText>
+        <RNText style={[styles.sessionMessageLabel, { color: Theme.cyan + 'b3' }]}>{label}</RNText>
         {timestamp != null && timestamp > 0 && (
           <RNText style={styles.sessionMessageTime}>{formatRelativeTime(timestamp)}</RNText>
         )}
@@ -1540,7 +1548,7 @@ function ToolCallItem({ toolCall, result, expanded, onToggle, images, globalImag
       )}
       {mdFullscreen && (
         <OutsideMessage>
-        <Modal visible={mdFullscreen} animationType="slide" onRequestClose={() => setMdFullscreen(false)}>
+        <CoverModal visible={mdFullscreen} animationType="slide" onRequestClose={() => setMdFullscreen(false)}>
           <RNView style={styles.planFullscreen}>
             <RNView style={styles.planFullscreenHeader}>
               <FontAwesome name="file-text-o" size={14} color={Theme.cyan} style={{ marginRight: 8 }} />
@@ -1553,7 +1561,7 @@ function ToolCallItem({ toolCall, result, expanded, onToggle, images, globalImag
               <MarkdownContent text={String(parsedInput.content || resultDisplay || '')} baseStyle={styles.planFullscreenText} isUser={false} />
             </ScrollView>
           </RNView>
-        </Modal>
+        </CoverModal>
         </OutsideMessage>
       )}
     </Pressable>
@@ -1658,6 +1666,11 @@ function SystemMessage({ message, conversationId }: { message: Message; conversa
   if (message.subtype === DELIVERY_FAILED_SUBTYPE) {
     const notice = parseDeliveryFailedNotice(message.content);
     if (notice) return <DeliveryFailedRail notice={notice} conversationId={conversationId} timestamp={message.timestamp} />;
+  }
+
+  if (message.subtype === ANSWER_TOO_LATE_SUBTYPE) {
+    const late = parseLateAnswerNotice(message.content);
+    if (late) return <LateAnswerRail notice={late} conversationId={conversationId} timestamp={message.timestamp} />;
   }
 
   if (message.subtype === 'scheduled_task_prompt' && message.content) {
@@ -1976,7 +1989,9 @@ function MessageBubble({ message, agentType, model, showHeader = true, forkChild
         },
       },
     );
-    if (messageText) items.push({ label: 'Share message', icon: 'share', onPress: () => { void Share.share({ message: messageText }); } });
+    if (messageText) items.push({ label: 'Share message', icon: 'share', onPress: () => shareText(messageText) });
+    const reading = message.role === 'assistant' ? readAloudSheetItem({ conversationId, messageId: message._id, content: message.content }) : null;
+    if (reading) items.push(reading);
     if (canBookmark) {
       items.push({
         label: isBookmarked ? 'Remove bookmark' : 'Bookmark',
@@ -2350,7 +2365,7 @@ function MessageFullscreen({ message, userName, agentType, conversationId, onClo
   if (!message) return null;
   const isUser = message.role === 'user';
   return (
-    <Modal visible animationType="slide" onRequestClose={onClose}>
+    <CoverModal visible animationType="slide" onRequestClose={onClose}>
       <RNView style={styles.messageFullscreen}>
         <RNView style={styles.messageFullscreenHeader}>
           {isUser
@@ -2365,7 +2380,7 @@ function MessageFullscreen({ message, userName, agentType, conversationId, onClo
           <MarkdownContent text={stripSystemTags(message.content || '')} baseStyle={[styles.bubbleText, READ_TEXT, isUser ? styles.userText : styles.assistantText]} isUser={isUser} />
         </ScrollView>
       </RNView>
-    </Modal>
+    </CoverModal>
   );
 }
 
@@ -2389,7 +2404,7 @@ function seedComposerDraft(conversationId: string, draftProp?: string | null): s
   return persisted;
 }
 
-function MessageInput({ conversationId, isActive, isOwner, draft, autoFocus, hosted = false, waitsOnAnswer = false }: {
+function MessageInput({ conversationId, isActive, isOwner, draft, autoFocus, hosted = false, waitsOnAnswer = false, floatingRows }: {
   conversationId: Id<"conversations">;
   isActive: boolean;
   isOwner: boolean;
@@ -2401,6 +2416,8 @@ function MessageInput({ conversationId, isActive, isOwner, draft, autoFocus, hos
   hosted?: boolean;
   /** An approval is open, so typing is the other way to answer it. */
   waitsOnAnswer?: boolean;
+  /** How tall the rows floating under the title bar are (the chips, the pinned prompt, a handoff): the Stop pill must stay below them. */
+  floatingRows: number;
 }) {
   const Theme = useTheme();
   // The box has focus: the owners strip shows while it does or while it holds text.
@@ -2587,12 +2604,17 @@ function MessageInput({ conversationId, isActive, isOwner, draft, autoFocus, hos
     enabled: suggestionsOn,
   });
 
+  const [aboveHeight, setAboveHeight] = useState(0);
   return (
     <RNView style={[styles.inputContainer, { paddingBottom: insets.bottom || 12 }]}>
-      {conversationId ? <AccountRecoveryBanner conversationId={conversationId} /> : null}
-      {conversationId ? <TagRequests conversationId={conversationId} /> : null}
+      {/* The rows above the composer take room the box cannot have while the voice's Stop pill shows (fit.reserve). */}
+      <RNView onLayout={(e) => setAboveHeight(e.nativeEvent.layout.height)}>
+        {conversationId ? <AccountRecoveryBanner conversationId={conversationId} /> : null}
+        {conversationId ? <TagRequests conversationId={conversationId} /> : null}
+      </RNView>
       <MessageComposer
         field={field}
+        fit={{ headerBottom: insets.top + HEADER_BAR_HEIGHT + floatingRows, reserve: (insets.bottom || 12) + aboveHeight }}
         images={images}
         placeholder={placeholder}
         canSend={canSend}
@@ -2718,7 +2740,8 @@ export default function SessionDetailScreen() {
     <ConversationSlideOut id={id}>
       {/* Keyed: a pick in the panel changes the id in place, and the
           conversation's own state (scroll, sticky prompt, drafts) starts
-          over with it. */}
+          over with it. A fork's temporary id becoming the real one (setParams
+          above) remounts it too, and ReadAloudRuntime hands the voice over. */}
       <SessionScreen key={id} id={id} message={message} focus={focus} />
     </ConversationSlideOut>
   );
@@ -2765,6 +2788,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   useReportSessionView(typeof id === "string" ? id : null);
   // The owners read under the owners model (session_owners).
   useSyncSessionOwners(typeof id === "string" && isConvexId(id) ? id : "");
+  useSyncOpenSessionLiveness(typeof id === "string" ? id : null);
 
   const flatListRef = useRef<FlatList>(null);
   const pendingStartScrollRef = useRef(false);
@@ -2796,6 +2820,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   const [navSheetVisible, setNavSheetVisible] = useState(false);
   const [stickyActive, setStickyActive] = useState<{ id: string; hidden: boolean } | null>(null);
   const [stickyBannerHeight, setStickyBannerHeight] = useState(0);
+  const [handoffHeight, setHandoffHeight] = useState(0);
   // Every prompt the reader dismissed the pill for (web keeps the same Set);
   // the version counter re-runs the memo below when the Set changes. The
   // per conversation reset below clears it.
@@ -3338,6 +3363,8 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   // anyone with the link can open it; everyone gets the one link to copy,
   // hand to another app through the system share sheet, or send to a chat.
   // Opening the link to anyone asks first; closing it is one press.
+  const openLinkedMessageRef = useRef<(messageId: string) => void>(() => {});
+  const messageLinksItem = useMessageLinksItem(id as string, (messageId) => openLinkedMessageRef.current(messageId), showToast);
   const handleShareConversation = useCallback(() => {
     if (!conversation || !id) return;
     const convId = id as Id<"conversations">;
@@ -3402,6 +3429,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
           ]);
         },
       });
+      items.push(messageLinksItem());
     }
     if (chatOn) {
       items.push({
@@ -3417,7 +3445,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
       {
         label: 'Share…',
         icon: 'share',
-        onPress: () => { void Share.share(Platform.OS === 'ios' ? { url: link } : { message: link }).catch(() => {}); },
+        onPress: () => shareLink(link),
       },
       {
         label: 'Copy link',
@@ -3426,7 +3454,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
       },
     );
     showActionSheet('Sharing', items);
-  }, [conversation, id, chatOn, publicRefusal, generateShareLink, setPrivacy, setTeamVisibility, setShareLink, showToast]);
+  }, [conversation, id, chatOn, publicRefusal, generateShareLink, setPrivacy, setTeamVisibility, setShareLink, showToast, messageLinksItem]);
 
   const searchLower = searchQuery.toLowerCase();
   const searchMatchList = useMemo(() => {
@@ -3512,6 +3540,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
     setPendingScrollId,
     onUnreachable: undimList,
   });
+  useEffect(() => { openLinkedMessageRef.current = jumpToMessage; }, [jumpToMessage]);
 
   // Deep links and jumps outside the window settle here: once the target is
   // in the loaded window, scroll to it and light the highlight
@@ -4330,7 +4359,9 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
         // Web draws the same two frames: the launching session's ask folded,
         // the agent's computed task as a brief card from the workflow.
         if (kind.frame === 'user request') return <FoldedPromptRow icon="corner-down-right" label="Request" detail={kind.body.split('\n')[0]} body={kind.body} timestamp={item.timestamp} />;
-        return <WorkflowTaskBlock body={kind.body} timestamp={item.timestamp} />;
+        return <AutomationBlock label="Workflow task" body={kind.body} timestamp={item.timestamp} />;
+      case 'task_wait':
+        return <AutomationBlock label="Automatic task update" body={kind.body} timestamp={item.timestamp} />;
       case 'goal_round': {
         const line = goalFrameLine(kind.frame);
         return <FoldedPromptRow icon="target" label={line.label} detail={line.detail} body={goalMessageBody(item.content || '')} timestamp={item.timestamp} />;
@@ -4625,6 +4656,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
                     messageCount={conversation.message_count}
                     canEdit={!!conversation.is_own}
                     showToast={showToast}
+                    ownerDeviceId={(conversation as any).owner_device_id}
                   />
                 ) : null}
                 {conversation.git_branch && (
@@ -4777,6 +4809,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
         />
         <Animated.View
           pointerEvents="box-none"
+          onLayout={(e) => setHandoffHeight(e.nativeEvent.layout.height)}
           style={{ position: 'absolute', top: insets.top + HEADER_BAR_HEIGHT + floatingHeaderHeight, left: 0, right: 0, zIndex: 55, transform: [{ translateY: stickyOffsetY }] }}
         >
           <AssignedToYouBanner conversationId={isConvexId(conversation._id) ? conversation._id : null} />
@@ -5049,6 +5082,8 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
             onReachable={setTerminalMine}
           />
         ) : null}
+        {/* The Stop pill of a read-aloud, in the flow above the composer (a tall draft, attachments and the keyboard lift it). */}
+        <ReadAloudRuntime conversationId={id} />
         <RNView style={styles.composerLayer}>
           <MessageInput
             conversationId={id as Id<"conversations">}
@@ -5058,6 +5093,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
             autoFocus={focusParam === '1'}
             hosted={hosted}
             waitsOnAnswer={hostedApprovals.length > 0}
+            floatingRows={floatingHeaderHeight + stickyBannerHeight + handoffHeight}
           />
         </RNView>
         </RNView>
@@ -5110,7 +5146,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
         onClose={() => setRenameVisible(false)}
       />
       <RepoIconSheet session={conversation as { git_remote_url?: unknown }} visible={repoIconVisible} onClose={() => setRepoIconVisible(false)} />
-      <Modal visible={treeModalVisible} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setTreeModalVisible(false)}>
+      <CoverModal visible={treeModalVisible} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setTreeModalVisible(false)}>
         <RNView style={styles.treeModal}>
           <RNView style={styles.treeModalHeader}>
             <RNText style={styles.treeModalTitle}>Fork Tree</RNText>
@@ -5128,7 +5164,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
             )}
           </ScrollView>
         </RNView>
-      </Modal>
+      </CoverModal>
       <MessageFullscreen
         message={fullscreenMessage?.message ?? null}
         userName={fullscreenMessage?.userName}

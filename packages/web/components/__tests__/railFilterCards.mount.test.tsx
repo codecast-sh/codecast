@@ -42,7 +42,7 @@ afterAll(() => {
 });
 
 // Only the transports are faked; the panel, the cards, the hooks and the store are real.
-const client = { query: async () => null, mutation: async () => null };
+const client = { query: async () => null, mutation: async () => null, connectionState: () => ({ isWebSocketConnected: true }), subscribeToConnectionState: () => () => {} };
 const convexReact = await import("convex/react");
 mock.module("convex/react", () => ({
   ...convexReact,

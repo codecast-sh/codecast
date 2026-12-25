@@ -17,6 +17,7 @@
 import type { ReactNode, MouseEvent } from "react";
 import { X } from "lucide-react";
 import type { SessionActivity, ShippingActivity } from "@codecast/shared/contracts/sessionActivity";
+import { askedOfWords, askingWords } from "@codecast/shared/contracts/sessionActivityWords";
 import Link from "next/link";
 import { useInboxStore, type InboxSession } from "../../store/inboxStore";
 import { shipActionHref } from "../../lib/railActivity";
@@ -157,6 +158,10 @@ function activityParts(activity: RowActivity, session: InboxSession, now: number
       right: activity.since != null ? waitedFor(activity.since, now) : null,
     });
   }
+  if (activity.flavor === "asking") {
+    const words = askingWords(activity.by);
+    return parts({ label: "What wakes this session", body: <span className="truncate">{words}</span>, title: words });
+  }
   if (activity.flavor === "stalled") {
     const back = activity.wake.back;
     return parts({
@@ -221,14 +226,16 @@ export function ActivityChip({ session, activity, now, onOpenTrigger }: {
   const status = CHIP_STATUS[activity.state];
   const tone = warn ? "text-sol-yellow/90" : "text-sol-text-dim";
   const kind = activity.state === "sleeping" ? activity.flavor : activity.state;
+  // A narrow header keeps only the word, and "Sleeping" would hide that a prompt is open.
+  const asking = activity.state === "sleeping" && activity.flavor === "asking" ? activity : null;
   const inner = (
     <>
       <span className="flex shrink-0 items-center gap-1" aria-label={label}>
         <SessionStatusMark status={status} labeled />
-        <SessionStatusWord status={status} className="font-medium" />
+        <SessionStatusWord status={status} className="font-medium" word={asking ? "Waiting" : null} title={asking ? title ?? undefined : undefined} />
       </span>
       <span data-dormant-sep aria-hidden className="shrink-0 text-sol-text-dim">·</span>
-      <span data-dormant-what className={`flex min-w-0 flex-1 items-center gap-1 overflow-hidden whitespace-nowrap ${tone}`}>{body}</span>
+      <span data-dormant-what className={`flex min-w-0 flex-1 items-center gap-1 overflow-hidden whitespace-nowrap ${tone}`}>{asking ? <span className="truncate">{askedOfWords(asking.by)}</span> : body}</span>
       {right != null && (
         <span className={`shrink-0 whitespace-nowrap tabular-nums ${tone}`}>
           <span data-dormant-sep>· </span>{right}

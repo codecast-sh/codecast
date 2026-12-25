@@ -6,7 +6,9 @@ import { dirname, join } from "node:path";
 import { defaultConfigDir } from "./config/configDir.js";
 import { isTmuxSessionMissingError } from "./tmux.js";
 
-export type TmuxDeliveryIdentity = { messageId: string; conversationId: string };
+// `sessionId`: the session the delivery is for. The late-answer check reads that session's transcript, and it wins over the
+// pane's own stamp, which nothing updates after `/clear` (lateAnswer.ts). Not part of a receipt's identity.
+export type TmuxDeliveryIdentity = { messageId: string; conversationId: string; sessionId?: string };
 export type TmuxPasteReceipt = TmuxDeliveryIdentity & {
   generation: string;
   payloadHash: string;

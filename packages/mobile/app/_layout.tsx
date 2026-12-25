@@ -27,6 +27,7 @@ import { Mono, markLateFacesLoaded, uiFace, useFacesVersion, useLateFacesLoaded 
 import { resolveMobileLook } from '@/lib/mobileLook';
 import { ensureModernFaces } from '@/lib/modernFaces';
 import { followServerUiKey, useInboxStore } from '@codecast/web/store/inboxStore';
+import { identifyTraits } from '@codecast/shared/analytics';
 import { normalizeLocale, setActiveLocale } from '@codecast/shared/i18n';
 import { convex } from '@/lib/convex';
 import { BOOT_SERVER } from '@/lib/serverConfig';
@@ -44,6 +45,7 @@ import { initAnalytics, identifyUser, resetUser, Sentry, trackScreen, wrapRoot }
 import { redactAccessHeadersInSentry } from '@/lib/accessHeadersConfig';
 import { startCallKitBridge, republishVoipToken, notifyCallKitAuth } from '@/lib/calls/callKit';
 import { startPhoneScribe } from '@/lib/calls/phoneScribe';
+import { clearReadAloudClips } from '@/lib/readAloud/available';
 import { STORE_SHOTS } from '@/lib/storeShots/flag';
 import { bootMark } from '@/lib/bootProfile';
 import { BOOT_FONTS } from '@/lib/bootFonts';
@@ -156,6 +158,8 @@ function RootLayout() {
 
   useEffect(() => { if (!STORE_SHOTS) startCallKitBridge(); }, []);
   useEffect(() => { if (!STORE_SHOTS) startPhoneScribe(); }, []);
+  // Clips a killed run left behind are deleted before anything can play (never throws; no-op where the module is missing).
+  useEffect(() => { if (!STORE_SHOTS) clearReadAloudClips(); }, []);
 
   // Splash stays up past fonts. AuthProvider releases it once the SQLite
   // cache has hydrated (clientStateInitialized) and local boot trust is
@@ -422,19 +426,16 @@ function AnalyticsIdentify() {
   const user = useViewerIdentity();
   const lastId = useRef<string | null>(null);
   const id = user?._id ?? null;
+  const hidden = useInboxStore((s) => s.currentUser?.hide_email === true);
   useEffect(() => {
-    if (id && id !== lastId.current) {
-      lastId.current = id;
-      identifyUser(id, {
-        ...(user!.email && { email: user!.email }),
-        ...(user!.name && { name: user!.name }),
-        ...(user!.github_username && { github_username: user!.github_username }),
-      });
+    if (id && `${id}:${hidden}` !== lastId.current) {
+      lastId.current = `${id}:${hidden}`;
+      identifyUser(id, identifyTraits({ ...user!, hide_email: hidden }));
     } else if (!id && lastId.current) {
       lastId.current = null;
       resetUser();
     }
-  }, [id]);
+  }, [id, hidden]);
   return null;
 }
 

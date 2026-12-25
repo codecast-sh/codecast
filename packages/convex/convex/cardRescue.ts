@@ -2,7 +2,8 @@
 // died, or whose asker ended before it could fix what they found, waited for ever: 28 cards on 2026-12-23, the oldest 9
 // days. This sweep moves each one, in this order:
 //   - a reader that can no longer give a verdict is replaced on the same version, three times at most, spaced out so a
-//     spent account or a sleeping machine has time to come back;
+//     spent account or a sleeping machine has time to come back. One waiting on a person's answer keeps its seat for a
+//     night, and then the card goes on without it;
 //   - a card its readers finished without passing goes to a session that can fix or withdraw it: its asker, else the live
 //     session holding its task, else the role that owns the flow's machinery, as a task. Each has a while to act;
 //   - when none of them moved it, its person sees it, marked as not passed by its readers (`unpassed`).
@@ -16,7 +17,7 @@ import { formatSessionMessage, isClosedSession, normalizeSubagentCaps } from "@c
 import { READER_ANGLES, readerBrief, type ReaderAngle } from "@codecast/shared/contracts/cardReaderBrief";
 import { isTerminalTaskStatus } from "@codecast/shared/tasks";
 import { artifactUrl } from "./lib/artifactRules";
-import { askerCanAct } from "./lib/cardReaders";
+import { askerCanAct, openDecisions } from "./lib/cardReaders";
 import { liveRoleByHandle } from "./lib/orgAccess";
 import { ownDevice } from "./lib/ownDevice";
 import { boundSessionsOf } from "./lib/taskOwner";
@@ -38,6 +39,9 @@ const HOUR = 60 * MINUTE;
 export const READER_SILENT_MS = 30 * MINUTE;
 /** One still waiting for a machine with room is not silent, until this. */
 export const READER_QUEUED_MS = 3 * HOUR;
+/** How long a reader's own question to a person holds its card: a night, so one asked in the evening is still answered
+ *  the next morning. */
+export const READER_ASK_MS = 12 * HOUR;
 /** The CLI names a card's readers seconds after posting it; a version with none by now never got any. */
 export const READERS_NAMED_MS = 10 * MINUTE;
 /** How long after the last start each start waits. Its length is how many times a version's readers are started again. */
@@ -55,10 +59,25 @@ export type Step =
   | { kind: "tell"; owner: Owner }
   | { kind: "show"; why: "unread" | "refused" };
 
-function readerGone(c: Conv | null, now: number): boolean {
-  if (!c || c.inbox_killed_at || c.ended_at) return true;
+/** When the oldest question a session waits on a person for was asked: a card of its own, or another session's ask for a
+ *  secret that it joined (lib/secretAccessAsks.ts), which puts no card on it. */
+async function askedSince(ctx: any, c: Conv): Promise<number | null> {
+  const own = await openDecisions(ctx, "by_conversation_status", "conversation_id", c._id);
+  const asks: Doc<"secret_access_asks">[] = await ctx.db.query("secret_access_asks").withIndex("by_user", (q: any) => q.eq("user_id", c.user_id)).collect();
+  const joined = await Promise.all(asks.filter((a) => a.decision_id && a.also_from?.some((id) => String(id) === String(c._id))).map((a) => ctx.db.get(a.decision_id)));
+  const open = [...own, ...joined.filter((d) => d?.status === "pending")];
+  return open.length ? Math.min(...open.map((d) => d.created_at)) : null;
+}
+
+/** Whether a reader can still give its verdict. A silent one that asked a person something (access to a protected page)
+ *  goes on when the answer comes, so it is `asking`; `unanswered` once that took too long, when a new one would only ask again. */
+async function readerState(ctx: any, c: Conv | null, now: number): Promise<"reading" | "asking" | "unanswered" | "gone"> {
+  if (!c || c.inbox_killed_at || c.ended_at) return "gone";
   const queued = c.subagent_slot === "queued" || c.start_queue_key !== undefined;
-  return now - Math.max(c.updated_at, c.started_at) > (queued ? READER_QUEUED_MS : READER_SILENT_MS);
+  if (now - Math.max(c.updated_at, c.started_at) <= (queued ? READER_QUEUED_MS : READER_SILENT_MS)) return "reading";
+  const since = await askedSince(ctx, c);
+  if (since === null) return "gone";
+  return now - since <= READER_ASK_MS ? "asking" : "unanswered";
 }
 
 /** The role that answers for the machinery of the flow the card came from: its `machine_owner`, else @release. */
@@ -109,12 +128,16 @@ export async function nextStep(ctx: any, card: Card, now: number): Promise<Step>
   // A card on a closed task is not worth reading: whoever owns it takes it back.
   if (owed.length && !(task && isTerminalTaskStatus(task.status))) {
     const gone: ReaderAngle[] = [];
+    const states = new Set<string>();
     for (const angle of owed) {
       const seat = (card.readers ?? []).find((r) => r.angle === angle);
-      if (seat ? readerGone(await ctx.db.get(seat.conversation_id), now) : now - Math.max(card.created_at, card.updated_at ?? 0) > READERS_NAMED_MS) gone.push(angle);
+      const state = seat ? await readerState(ctx, await ctx.db.get(seat.conversation_id), now) : now - Math.max(card.created_at, card.updated_at ?? 0) > READERS_NAMED_MS ? "gone" : "reading";
+      states.add(state);
+      if (state === "gone") gone.push(angle);
     }
-    if (!gone.length) return { kind: "wait", why: "being read" };
-    if (rescue.starts < RESTART_AFTER_MS.length && (await ctx.db.get(card.conversation_id))) {
+    const unanswered = states.has("unanswered");
+    if (unanswered ? states.has("reading") : !gone.length) return { kind: "wait", why: "being read" };
+    if (!unanswered && rescue.starts < RESTART_AFTER_MS.length && (await ctx.db.get(card.conversation_id))) {
       return now - (rescue.started_at ?? 0) >= RESTART_AFTER_MS[rescue.starts] ? { kind: "start", angles: gone } : { kind: "wait", why: "its readers start again later" };
     }
     if (!refused) return { kind: "show", why: "unread" };
@@ -135,6 +158,8 @@ async function briefFor(ctx: any, card: Card, asker: Conv, angle: ReaderAngle): 
     handle: card.short_id ?? String(card._id),
     version: card.check_version ?? 1,
     question: card.question,
+    kind: card.kind,
+    form: card.form,
     report_url: card.report_slug ? artifactUrl(card.report_slug) : undefined,
     task: task?.short_id,
     asked_in: asker.short_id,

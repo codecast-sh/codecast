@@ -37,6 +37,7 @@ import { spawn, spawnSync, whichBin } from "../proc.js";
 import { narrated } from "./narrate.js";
 import { expireIfSpent, remainingMs, setStage } from "./deadline.js";
 import { browserHome } from "./profile.js";
+import { absoluteFileArgs } from "./engineFileArgs.js";
 import { withFileLockSync } from "../lockFile.js";
 import { frontAppPid, restoreFocusIfStolen } from "./focusGuard.js";
 import { readState } from "./instance.js";
@@ -406,6 +407,12 @@ export function managedPort(): number | null {
  * reads exactly as `--cdp`), never on the command line: in real mode it is a
  * URL carrying the bridge token, and on macOS every user can read every
  * other user's process arguments.
+ *
+ * The engine leaves a daemon running that serves every later command from the
+ * directory it was first started in. It starts in the home directory, so it
+ * holds no worktree (`cast ws destroy` refuses one a process sits in), and
+ * every file argument is made absolute first: the engine hands a relative path
+ * to that daemon as it is.
  */
 export function runEngine(args: string[], opts: EngineOptions & { narrate: string }): Promise<EngineRun>;
 export function runEngine(args: string[], opts?: EngineOptions): EngineRun;
@@ -423,12 +430,13 @@ export function runEngine(args: string[], opts: EngineOptions = {}): EngineRun |
   }
 
   const session = opts.session ?? engineSession();
-  const full = [...args, "--pin-tab", "--init-script", agentTabInitScript()];
+  const full = [...absoluteFileArgs(args), "--pin-tab", "--init-script", agentTabInitScript()];
   // Never past the verb's whole budget (deadline.ts): a synchronous run
   // blocks the timer that would otherwise end it.
   const left = remainingMs();
   setStage(opts.narrate ?? `waiting for the browser engine (\`${args[0] ?? ""}\`)`);
   const launch = {
+    cwd: os.homedir(),
     timeout: Math.max(1, Math.min(opts.timeoutMs ?? 120_000, left ?? Infinity)),
     stdio: (opts.inherit ? ["ignore", "inherit", "inherit"] : ["ignore", "pipe", "pipe"]) as ["ignore", "inherit" | "pipe", "inherit" | "pipe"],
     env: {

@@ -138,6 +138,7 @@ export * from "./appSurfaces";
 // How a pull request is named: one parser for the reference forms people type
 // and one builder for the codecast page link, shared by the CLI, Convex and web.
 export * from "./conversationFields";
+export * from "./issueLinks";
 export * from "./prRefs";
 export * from "./watchedPr";
 // The `--on <event>` vocabulary: which events a trigger can wait for, the
