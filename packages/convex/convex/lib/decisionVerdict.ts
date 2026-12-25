@@ -2,12 +2,10 @@
 // reading it off a resolved row, the one-line label the asking agent acts on,
 // and validating a raw answer against the row's kind. Split out of
 // sessionDecisions.ts so the queue's mutations and the run gates share them.
-// With them, a form's answer as an app sends it (below), which the message
-// rail reads too: conversations.ts and pendingMessages.ts load this file, so
-// it stays a leaf (entryClosure.test.ts).
+// With them, a form's answer as an app sends it (below).
 import { decisionAnswerLabel, parseDecisionAnswer } from "@codecast/shared/contracts";
 import { fieldLabels, maybeUntouched, unansweredFields, unconfirmedNote } from "@codecast/shared/contracts/decisionForm";
-import type { Doc, Id } from "../_generated/dataModel";
+import type { Doc } from "../_generated/dataModel";
 
 type DecisionKind = "single" | "multi" | "rank" | "form";
 type DecisionRow = Doc<"session_decisions">;
@@ -96,29 +94,15 @@ export function appFormAnswer(row: Pick<DecisionRow, "kind" | "form" | "options"
   return { answer_unconfirmed: keys.length ? keys : undefined };
 }
 
-/** The note a marked answer carries to the asking session, or null. */
-const noteOf = (row: Pick<DecisionRow, "form" | "answer_json" | "answer_unconfirmed">): string | null =>
-  row.answer_unconfirmed?.length ? unconfirmedNote(row.form?.fields, row.answer_unconfirmed, row.answer_json) : null;
-
-/** The same on the note of a task waiting on the decision, whose worker may be another session. `named`: its readers may
+/** The mark (unconfirmedNote) on the note of a task waiting on the decision, whose worker may be another session. `named`: its readers may
  *  read the decision. */
 export const waitNoteOf = (row: Pick<DecisionRow, "form" | "answer_unconfirmed">, named = true): string =>
   row.answer_unconfirmed?.length ? (named ? `not confirmed by the person: ${fieldLabels(row.form?.fields, row.answer_unconfirmed).join(", ")}` : "part of it is not confirmed by the person") : "";
 
-/** An app's send of a decision's answer (formatDecisionAnswer) with the note under it; any other message as it came. */
-export async function withUnconfirmedNote(ctx: { db: any }, conversationId: Id<"conversations">, content: string): Promise<string> {
-  const said = parseDecisionAnswer(content);
-  const id = said?.id ? ctx.db.normalizeId("session_decisions", said.id) : null;
-  const row: DecisionRow | null = id ? await ctx.db.get(id) : null;
-  if (!row || String(row.conversation_id) !== String(conversationId) || said!.answer !== decisionAnswerLabel(row, row)?.trim()) return content;
-  const note = noteOf(row);
-  return note ? `${content}\n\n${note}` : content;
-}
-
 /** The note as a message of its own, when the app's answer reached the session before the row it marks: the content to
- *  send, or null when the answer has not been sent yet (withUnconfirmedNote adds it then). */
+ *  send, or null when the answer has not been sent yet (sendAttribution.withUnconfirmedNote adds it then). */
 export async function lateUnconfirmedNote(ctx: { db: any }, row: DecisionRow): Promise<string | null> {
-  const note = noteOf(row);
+  const note = unconfirmedNote(row);
   if (!note) return null;
   const label = decisionAnswerLabel(row, row)?.trim();
   const recent = await ctx.db.query("pending_messages").withIndex("by_conversation_created", (q: any) => q.eq("conversation_id", row.conversation_id)).order("desc").take(20);

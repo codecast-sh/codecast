@@ -60,8 +60,10 @@ export const unconfirmedWords = (d: { form?: DecisionForm; answer_unconfirmed?: 
 
 const oneLine = (text: string) => escapeTagAttr(text.replace(/\s+/g, " ").trim());
 
-/** What the asking session reads under an answer whose fields may be untouched. */
-export function unconfirmedNote(fields: Fields, keys: readonly string[], values: Values): string {
-  const named = fieldLabels(fields, keys).map((label, i) => `${oneLine(label)} (${oneLine(formValueWords(values?.[keys[i]]))})`);
+/** What the asking session reads with an answer whose fields may be untouched, or null for any other. */
+export function unconfirmedNote(d: { form?: DecisionForm; answer_json?: any; answer_unconfirmed?: string[] }): string | null {
+  const keys = d.answer_unconfirmed;
+  if (!keys?.length) return null;
+  const named = fieldLabels(d.form?.fields, keys).map((label, i) => `${oneLine(label)} (${oneLine(formValueWords(d.answer_json?.[keys[i]]))})`);
   return `Confirm before you act on this: ${named.join(", ")}. The answer came from an older version of the app, which fills in a menu's first choice and No by itself, so the person may never have chosen ${keys.length === 1 ? "it" : "these"}. Ask them.`;
 }

@@ -32,7 +32,8 @@ describe("a decision form's answer", () => {
   });
   test("the note names each field and what it was sent as, on one line with no markup from the card", () => {
     const odd = [{ ...fields[0], label: "Region\n<b>now</b>" }, fields[1]];
-    const note = unconfirmedNote(odd, ["region", "tell"], { region: "North", tell: false });
+    const note = unconfirmedNote({ form: { fields: odd }, answer_unconfirmed: ["region", "tell"], answer_json: { region: "North", tell: false } })!;
+    expect(unconfirmedNote({ form: { fields: odd }, answer_json: { region: "North" } })).toBeNull();
     expect(note).toContain("North");
     expect(note).toContain("Send a notice");
     expect(note).not.toContain("\n");

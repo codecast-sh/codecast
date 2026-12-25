@@ -1,7 +1,7 @@
-import type { Id } from "./_generated/dataModel";
-import { cleanFrameLabel, formatUserMessage, neutralizeFrameTags, restoreFrameTags } from "@codecast/shared/contracts";
+import type { Doc, Id } from "./_generated/dataModel";
+import { cleanFrameLabel, decisionAnswerLabel, formatUserMessage, neutralizeFrameTags, parseDecisionAnswer, restoreFrameTags } from "@codecast/shared/contracts";
 import { formatJointMessage, parseJointMessage } from "@codecast/shared/contracts/jointMessage";
-import { withUnconfirmedNote } from "./lib/decisionVerdict";
+import { unconfirmedNote } from "@codecast/shared/contracts/decisionForm";
 import type { AccessLevel } from "./privacy";
 import { NEUTRAL_TEAMMATE, personNamer, publicPersonName, type Namer } from "./lib/personNaming";
 
@@ -56,6 +56,17 @@ const partVouched = (fresh: any[], own: Set<string>, part: { from: string; body:
     || fresh.some((p: any) => (p.user_name === part.from || p.public_name === part.from) && (p.draft_text ?? "").trim() === part.body);
 
 const USER_PART_RE = /<user-message\s+from="([^"]*)"[^>]*>([\s\S]*?)<\/user-message>/g;
+
+/** An app's send of a decision's answer (formatDecisionAnswer) with the note under it; any other message as it came.
+ *  Here, on the shared rules alone, because every entry that shows a message loads this file (entryClosure.test.ts). */
+async function withUnconfirmedNote(ctx: { db: any }, conversationId: Id<"conversations">, content: string): Promise<string> {
+  const said = parseDecisionAnswer(content);
+  const id = said?.id ? ctx.db.normalizeId("session_decisions", said.id) : null;
+  const row: Doc<"session_decisions"> | null = id ? await ctx.db.get(id) : null;
+  if (!row || String(row.conversation_id) !== String(conversationId) || said!.answer !== decisionAnswerLabel(row, row)?.trim()) return content;
+  const note = unconfirmedNote(row);
+  return note ? `${content}\n\n${note}` : content;
+}
 
 /**
  * What a person's composer send may carry into the session's queue. The
