@@ -15,10 +15,14 @@ export const run = internalMutation({
     const dryRun = args.dryRun ?? true;
     const numItems = args.numItems ?? 10;
     const page = await ctx.db.query("devices").paginate({ cursor: args.cursor ?? null, numItems });
-    const counts = { machines: page.page.length, added: 0, changed: 0, removed: 0, same: 0 };
+    const counts = { machines: page.page.length, added: 0, changed: 0, removed: 0, same: 0, no_person: 0 };
     // A dry run asks the same question of a db that writes nothing.
     const db = dryRun ? { query: (t: any) => ctx.db.query(t), insert: async () => null, patch: async () => null, delete: async () => null } : ctx.db;
-    for (const d of page.page) counts[await setDeviceAccountNames({ db }, d.user_id, d.device_id, d)]++;
+    for (const d of page.page) {
+      // A deleted account's machines stay in `devices`: their logins are not copied anywhere new.
+      if (!(await ctx.db.get(d.user_id))) { counts.no_person++; continue; }
+      counts[await setDeviceAccountNames({ db }, d.user_id, d.device_id, d)]++;
+    }
     if (args.auto && !page.isDone) await ctx.scheduler.runAfter(0, (internal as any).deviceAccountNamesBackfill.run, { dryRun, numItems, auto: true, cursor: page.continueCursor });
     return { dryRun, ...counts, done: page.isDone, cursor: page.continueCursor };
   },

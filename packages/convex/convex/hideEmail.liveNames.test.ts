@@ -136,6 +136,14 @@ describe("a machine that reported before the table and has been offline since", 
     const [live, full] = await w.both("pool-teammate", "mac");
     expect(live).toBe(full);
     expect((await open(w, id)).cc_account).toBe(full);
+    // A machine left behind by a deleted account gives nothing.
+    await w.t.run(async (c: any) => {
+      const gone = await c.db.insert("users", { email: "gone@example.dev" });
+      await c.db.insert("devices", { user_id: gone, device_id: "old", label: "old", last_seen: 1, cc_accounts: accounts([{ name: "own", email: "gone@example.dev" }]) });
+      await c.db.delete(gone);
+    });
+    expect(await backfill({ dryRun: false })).toMatchObject({ added: 0, same: 1, no_person: 1 });
+    expect((await w.rows()).length).toBe(1);
   });
 
   test("one copy name on two machines for two people: the list, the conversation, its pin and the sync log agree", async () => {
