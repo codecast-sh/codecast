@@ -155,11 +155,10 @@ async function clearedSince(env, slug, startedAt) {
 async function keep(env, cache, heldUrl, copy, slug, startedAt) {
   // The scripts a page runs belong to no page and are never cleared.
   if (!slug) return cache.put(heldUrl, copy);
-  const body = copy.body ? await copy.arrayBuffer() : null;
-  if (await clearedSince(env, slug, startedAt)) return;
-  await cache.put(heldUrl, new Response(body, copy));
-  // A clear between the check and the store marked the page before it purged,
-  // so either this sees the mark or the purge saw the copy.
+  if (await clearedSince(env, slug, startedAt)) return copy.body?.cancel();
+  await cache.put(heldUrl, copy);
+  // The body streams in, so a clear may arrive meanwhile. It marked the page
+  // before it purged: either this sees the mark or the purge saw the copy.
   if (await clearedSince(env, slug, startedAt)) await cache.delete(heldUrl);
 }
 
@@ -174,7 +173,8 @@ async function sameSecret(given, wanted) {
 
 const said = (status, body, headers) => Response.json(body, { status, headers: { "Cache-Control": "no-store", ...headers } });
 
-/** POST /_clear { slugs }: drop every held copy of these pages, everywhere. */
+/** POST /_clear { slugs }: drop every held copy of these pages, everywhere.
+ * One purge call, by these pages' tags and nothing wider, whatever it answers. */
 async function clear(request, env) {
   const given = /^Bearer (.+)$/.exec(request.headers.get("Authorization") ?? "")?.[1] ?? "";
   if (!env.EDGE_CLEAR_SECRET || !(await sameSecret(given, env.EDGE_CLEAR_SECRET))) return said(401, { error: "Unauthorized" });

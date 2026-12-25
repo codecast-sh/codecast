@@ -458,6 +458,57 @@ describe("clearing a page's held copies", () => {
     expect((await ask({ slugs: [SLUG] })).status).toBe(503);
   });
 
+  test("a clear asks for the tags of the pages named and nothing else, once, whatever the answer", async () => {
+    const refused = (status, body = { success: false, errors: [{ code: 1, message: "no" }] }) => () => Response.json(body, { status });
+    const answers = {
+      taken: [null, 200],
+      "a refusal": [refused(403), 502],
+      "a refusal said with a 200": [refused(200), 502],
+      "a bad request": [refused(400), 502],
+      "a limit": [refused(429), 429],
+      "a server error": [refused(500), 502],
+      "an answer that is not JSON": [() => new Response("<html>", { status: 200 }), 502],
+      "a network error": [() => { throw new Error("no route"); }, 502],
+    };
+    const other = "zzzzzzzzzzzz";
+    // The last one is a page nobody ever opened or published.
+    for (const slugs of [[SLUG], [SLUG, "mmmmmmmmmmmm"], ["nnnnnnnnnnnn"]]) for (const [name, [purgeAnswer, status]] of Object.entries(answers)) {
+      await edge.at("PDX", `/${other}`);
+      edge.apiCalls.length = 0;
+      edge.purgeAnswer = purgeAnswer;
+      expect([name, (await ask({ slugs })).status]).toEqual([name, status]);
+      // Equal whole: no purge_everything, hosts, prefixes or files beside the tags.
+      expect([name, edge.apiCalls]).toEqual([name, [{ url: "https://api.cloudflare.com/client/v4/zones/zone1/purge_cache", method: "POST", body: { tags: slugs.map((s) => `page-${s}`) } }]]);
+      expect(edge.held()).toContain(`PDX /${other}`);
+    }
+    // What the caller adds is not passed on, and a clear that is turned away asks for nothing.
+    edge.purgeAnswer = null;
+    edge.apiCalls.length = 0;
+    await ask({ slugs: [SLUG], purge_everything: true, hosts: ["a.codecast.sh"], prefixes: ["a.codecast.sh/"], files: ["https://a.codecast.sh/"], tags: ["page"] });
+    expect(edge.apiCalls.map((c) => c.body)).toEqual([{ tags: [`page-${SLUG}`] }]);
+    edge.apiCalls.length = 0;
+    await ask({ purge_everything: true });
+    await ask({ slugs: [SLUG] }, "wrong");
+    edge.env.CLOUDFLARE_ZONE_ID = undefined;
+    await ask({ slugs: [SLUG] });
+    expect(edge.apiCalls).toEqual([]);
+  });
+
+  test("a clear that arrives while a page is still streaming in leaves no copy", async () => {
+    let body;
+    page = () => new Response(new ReadableStream({ start: (c) => { body = c; c.enqueue(new TextEncoder().encode("first ")); } }));
+    const res = await edge.at("PDX", `/${SLUG}`, undefined, { leave: true });
+    // The store has begun: its first check has passed.
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const clearing = await edge.at("FRA", "/_clear", { method: "POST", headers: { Authorization: "Bearer clear-secret" }, body: JSON.stringify({ slugs: [SLUG] }) }, { leave: true });
+    expect(clearing.status).toBe(200);
+    body.enqueue(new TextEncoder().encode("last"));
+    body.close();
+    expect(await res.text()).toBe("first last");
+    await edge.settle();
+    expect(edge.held()).toEqual([]);
+  });
+
   test("a refresh that finds the page closed drops the copy", async () => {
     await edge.at("PDX", `/${SLUG}`);
     page = gone;
