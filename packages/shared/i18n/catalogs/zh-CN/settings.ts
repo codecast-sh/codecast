@@ -27,7 +27,7 @@ export const settingsZhCN: Record<string, string> = {
   "Calls": "通话",
   "How a call starts for you: camera, mic, devices, walkie, meetings": "通话默认设置：摄像头、麦克风、对讲与会议",
   "Voice": "语音",
-  "Dictation into any box, and recognizing your voice in recordings": "任意输入框语音听写与录音中的声纹识别",
+  "Dictation into any box, hearing replies read aloud, and recognizing your voice in recordings": "任意输入框语音听写、朗读回复与录音中的声纹识别",
   "Read aloud": "朗读",
   "Press the speaker at the top right of a reply to hear it.": "点击回复右上角的喇叭即可朗读。",
   "Stop reading": "停止朗读",
