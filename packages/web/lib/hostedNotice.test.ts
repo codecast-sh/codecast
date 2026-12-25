@@ -130,6 +130,13 @@ describe("withoutPlanOffer", () => {
     expect(withoutPlanOffer("Free requests are paused until January 1. You can move to a paid plan from Plan to keep going.")).toBe("Free requests are paused until January 1.");
   });
 
+  test("an address with its Free plan on another account still says how to go on", () => {
+    const stopped = "This email address already has a Free plan on another Codecast account, so I can't work on this here.";
+    const closed = `${stopped} Sign in with that account to keep going.`;
+    expect(withoutPlanOffer(`${stopped} You can move to a paid plan from Plan to keep going.`)).toBe(closed);
+    expect(withoutPlanOffer(closed)).toBe(closed);
+  });
+
   test("leaves a notice with no offer alone", () => {
     const words = "I stopped here because this request reached the most I spend on one go. Tell me to keep going and I'll continue.";
     expect(withoutPlanOffer(words)).toBe(words);
@@ -140,5 +147,6 @@ describe("withoutPlanOffer", () => {
     expect(engine).toContain("You can ${offers} from Plan, or it starts fresh on");
     expect(engine).toContain(" You can move to a paid plan from Plan to keep going.");
     expect(engine).toContain(", or write to us for more.");
+    expect(engine).toContain("already has a Free plan on another Codecast account, so I can't work on this here.${planOffer || \" Sign in with that account to keep going.\"}");
   });
 });

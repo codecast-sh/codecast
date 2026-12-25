@@ -180,11 +180,14 @@ export function noticeWords(content: string, retries: number, dropInvite: boolea
 
 /** A budget or limit notice without its way to pay or ask for more, for a
  *  surface that offers no plans (the iPhone app): what stopped the work and
- *  when it can go on stay. The sentences are the engine's own (convex
+ *  when it can go on stay. An address whose Free plan is on another account
+ *  gets the advice the engine gives when no plan is for sale, since the offer
+ *  was its only way on. The sentences are the engine's own (convex
  *  assistant/turns.ts budgetLine and freeNotice). */
 export function withoutPlanOffer(content: string): string {
   return content
     .replace(/You can [^.]* from Plan, or it starts fresh/, "It starts fresh")
+    .replace(/(Free plan on another Codecast account, [^.]*\.) You can [^.]* from Plan to keep going\./, "$1 Sign in with that account to keep going.")
     .replace(/ You can [^.]* from Plan to keep going\./, "")
     .replace(/, or write to us for more\./, ".");
 }
