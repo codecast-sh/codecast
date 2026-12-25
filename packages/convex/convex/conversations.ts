@@ -6394,6 +6394,11 @@ export const forkFromMessage = mutation({
       // Copy-the-JSONL hints. The deferred (post-copy) command may also use
       // them: copy-first is cache-stable even when the rebuild would be safe.
       ...(fastPathEligible ? { fork_fast_path: true, parent_session_id: original.session_id } : {}),
+      // Every other plain Claude fork names its parent as well, so the daemon opens the fork on the
+      // backend (terminal or Agent SDK) the parent runs in. Under its own name: a daemon that
+      // predates this reads parent_session_id as the copy-the-transcript hint and
+      // attributes it to a server, and must see the command it always saw.
+      ...(isPlainFork && daemonAgentType === "claude" && !fastPathEligible ? { fork_of_session_id: original.session_id } : {}),
       // Native fork (registry forkCmd): the daemon launches the client's own
       // fork of the parent; it needs the parent's session id.
       ...(isNativeFork ? { parent_session_id: original.session_id } : {}),

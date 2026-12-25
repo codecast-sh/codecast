@@ -1,9 +1,10 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { buildClaudeResumeCommand } from "./daemon.js";
 import { extractJsonlPermissionMode } from "./resumeCommand.js";
+import { claudeProjectDirName } from "./projectPathResolver.js";
 
 const dir = mkdtempSync(join(tmpdir(), "resume-permission-mode-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -62,5 +63,30 @@ describe("a resume keeps the mode the session ended in", () => {
     const cmd = await resumeCmd([user("bypassPermissions"), user("auto")], { config: { claude_args: "--permission-mode acceptEdits" } });
     expect(cmd).toContain("--permission-mode acceptEdits");
     expect(cmd).not.toContain("--permission-mode auto");
+  });
+});
+
+describe("a forked session resumes its UUID copy", () => {
+  test("the path returned is the copy that exists, with the mode of the original", async () => {
+    const home = mkdtempSync(join(tmpdir(), "resume-copy-home-"));
+    const realHome = process.env.HOME;
+    process.env.HOME = home;
+    try {
+      const forked = "forked-cli-0f1e2d3c";
+      const folder = join(home, ".claude", "projects", claudeProjectDirName(dir));
+      mkdirSync(folder, { recursive: true });
+      const original = join(folder, `${forked}.jsonl`);
+      writeFileSync(original, `${user("plan")}\n`);
+      const built = await buildClaudeResumeCommand({ sessionId: forked, cwd: dir, jsonlPath: original, jsonlContent: user("plan"), config: null, conversationId: "conv1" });
+      expect(built.resumeId).not.toBe(forked);
+      expect(built.resumeJsonlPath).toBe(join(folder, `${built.resumeId}.jsonl`));
+      expect(existsSync(built.resumeJsonlPath)).toBe(true);
+      expect(existsSync(original)).toBe(false);
+      expect(built.resumeCmd).toContain("--permission-mode plan");
+    } finally {
+      if (realHome === undefined) delete process.env.HOME;
+      else process.env.HOME = realHome;
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 });
