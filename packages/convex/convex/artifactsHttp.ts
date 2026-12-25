@@ -1400,9 +1400,11 @@ export const serve = httpAction(async (ctx, request) => {
       }
       return new Response(null, { status: 302, headers: { Location: mediaUrl, "Cache-Control": cachePolicy(artifact), "Access-Control-Allow-Origin": "*" } });
     }
-    let body: Blob | string = blob;
+    let body: Blob | ArrayBuffer | string = blob;
     if (canNamePictures(path) && asset.size <= MAX_DOCUMENT_BYTES) {
-      const text = await blob.text();
+      // A stored blob can be read once in production, so what was read is what is sent.
+      body = await blob.arrayBuffer();
+      const text = new TextDecoder().decode(body);
       const address = /\.(html?|svg)$/i.test(path) ? addressMarkupPictures : addressPagePictures;
       // SVG is XML, where a bare & is an error that hides the whole image.
       const shown = address(text, pictureBase(version), /\.svg$/i.test(path) ? gateQuery.replaceAll("&", "&amp;") : gateQuery);

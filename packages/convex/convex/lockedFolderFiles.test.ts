@@ -44,9 +44,34 @@ const publish = async (extra: Record<string, unknown> = {}, files = FILES) => {
   expect(res.error).toBeUndefined();
   return res as { slug: string; version: number };
 };
+/** Production's stored blobs are streams that can be read once; the test
+ * runtime's can be read again. While `go` runs, a second read throws here too. */
+async function readingOnce<T>(go: () => Promise<T>): Promise<T> {
+  const { text, arrayBuffer } = Blob.prototype;
+  const RealResponse = globalThis.Response;
+  const read = new WeakSet<Blob>();
+  const take = (blob: Blob) => {
+    if (read.has(blob)) throw new TypeError("Can't re-read streaming Blob");
+    read.add(blob);
+  };
+  Blob.prototype.text = function (this: Blob) { take(this); return text.call(this); };
+  Blob.prototype.arrayBuffer = function (this: Blob) { take(this); return arrayBuffer.call(this); };
+  globalThis.Response = class extends RealResponse {
+    constructor(body?: ConstructorParameters<typeof RealResponse>[0], init?: ResponseInit) {
+      if (body instanceof Blob) take(body);
+      super(body, init);
+    }
+  } as typeof RealResponse;
+  try {
+    return await go();
+  } finally {
+    Object.assign(Blob.prototype, { text, arrayBuffer });
+    globalThis.Response = RealResponse;
+  }
+}
 const get = async (address: string) => {
   const url = new URL(address, HOST);
-  const res: Response = await t.fetch(url.pathname + url.search, { method: "GET", redirect: "manual" });
+  const res: Response = await readingOnce(() => t.fetch(url.pathname + url.search, { method: "GET", redirect: "manual" }));
   return { status: res.status, cache: res.headers.get("cache-control"), location: res.headers.get("location"), text: await res.text() };
 };
 /** Every file the page reaches, by bundle path, at the address a browser asks for. */
