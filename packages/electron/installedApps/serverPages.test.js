@@ -1,0 +1,267 @@
+// Run: node --test packages/electron/installedApps/serverPages.test.js
+//
+// Where an installed app's page opens from when a self-hosted server is
+// chosen, who may ask for it, and where the access headers go.
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const {
+  PageError,
+  pageBaseOf,
+  isBackendOrigin,
+  discoverPageBase,
+  planPage,
+  accessOfPage,
+  createPageFetch,
+  pageAddressOf,
+  createServerPages,
+} = require("./serverPages");
+const { sealAccess } = require("../accessHeaders");
+
+const SERVER = "https://codecast.example.com";
+const CONVEX_CLOUD = "https://backend.example.com";
+const CONVEX_SITE = "https://site.example.com";
+const SLUG = "k3j2h4ab";
+// Fake values, built at run time: no real token shape lives in the source.
+const SECRET = ["secret", Buffer.from("proxy-token-0123456789").toString("hex")].join("-");
+const PAIRS = [{ name: "X-Proxy-Id", value: "abc.access" }, { name: "X-Proxy-Secret", value: SECRET }];
+const vault = { available: () => true, seal: (t) => `S:${t}`, open: (s) => s.slice(2) };
+
+/** A fetch that answers from a script and records every call. */
+function scripted(answers) {
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    calls.push({ url, init });
+    const answer = answers.shift();
+    if (answer instanceof Error) throw answer;
+    return { status: answer.status ?? 200, headers: new Headers(answer.headers ?? {}), ok: (answer.status ?? 200) < 400 };
+  };
+  return { fetchImpl, calls };
+}
+const redirect = (location, status = 302) => ({ status, headers: { location } });
+const codeOf = async (promise) => {
+  try {
+    await promise;
+  } catch (err) {
+    assert.ok(err instanceof PageError, `a PageError, got ${err}`);
+    return err.code;
+  }
+  return "none";
+};
+
+test("a page address is an https origin and a plain path before the slug, nothing else", () => {
+  assert.equal(pageBaseOf(`https://pages.example.com/${SLUG}`, SLUG), "https://pages.example.com");
+  assert.equal(pageBaseOf(`https://pages.example.com:8443/cli/a/${SLUG}/?v=2`, SLUG), "https://pages.example.com:8443/cli/a");
+  for (const bad of [
+    `http://pages.example.com/${SLUG}`,
+    `https://user@pages.example.com/${SLUG}`,
+    `https://pages.example.com/other`,
+    `https://pages.example.com/${SLUG}x`,
+    `https://pages.example.com/a b/${SLUG}`,
+    "not a url",
+  ]) assert.equal(pageBaseOf(bad, SLUG), null, bad);
+});
+
+test("the server names the page address by where /a/<slug> redirects, asked of that server alone with its headers", async () => {
+  const edge = scripted([redirect(`https://pages.example.com/${SLUG}?v=1`)]);
+  assert.equal(await discoverPageBase({ server: SERVER, slug: SLUG, pairs: PAIRS, fetchImpl: edge.fetchImpl }), "https://pages.example.com");
+  assert.equal(edge.calls.length, 1, "the redirect is read, never followed");
+  assert.equal(edge.calls[0].url, `${SERVER}/a/${SLUG}`);
+  assert.equal(edge.calls[0].init.redirect, "manual");
+  assert.deepEqual(edge.calls[0].init.headers, { "X-Proxy-Id": "abc.access", "X-Proxy-Secret": SECRET });
+  // The default of a server without an edge: its backend's own /cli/a/<slug>, on a host the app cannot name by itself.
+  const own = scripted([redirect(`${CONVEX_SITE}/cli/a/${SLUG}`)]);
+  assert.equal(await discoverPageBase({ server: SERVER, slug: SLUG, pairs: null, fetchImpl: own.fetchImpl }), `${CONVEX_SITE}/cli/a`);
+  assert.deepEqual(own.calls[0].init.headers, {}, "no headers saved, none sent");
+});
+
+test("an address that is not https is refused, whether the server or its answer names it", async () => {
+  assert.equal(await codeOf(discoverPageBase({ server: "http://codecast.example.com", slug: SLUG, pairs: null, fetchImpl: scripted([]).fetchImpl })), "no-https");
+  assert.equal(await codeOf(discoverPageBase({ server: `${SERVER}/path`, slug: SLUG, pairs: null, fetchImpl: scripted([]).fetchImpl })), "no-https");
+  const plain = scripted([redirect(`http://pages.example.com/${SLUG}`)]);
+  assert.equal(await codeOf(discoverPageBase({ server: SERVER, slug: SLUG, pairs: null, fetchImpl: plain.fetchImpl })), "no-https");
+  const scheme = scripted([redirect(`ftp://pages.example.com/${SLUG}`)]);
+  assert.equal(await codeOf(discoverPageBase({ server: SERVER, slug: SLUG, pairs: null, fetchImpl: scheme.fetchImpl })), "no-https");
+});
+
+test("a server that cannot name its pages fails in words, and never falls back to codecast.sh", async () => {
+  for (const [label, answer] of [["no route", { status: 200 }], ["not found", { status: 404 }], ["a redirect with no place", { status: 302 }], ["redirect to itself", redirect(`${SERVER}/elsewhere`)]]) {
+    assert.equal(await codeOf(discoverPageBase({ server: SERVER, slug: SLUG, pairs: null, fetchImpl: scripted([answer]).fetchImpl })), "no-address", label);
+  }
+  assert.equal(await codeOf(discoverPageBase({ server: SERVER, slug: SLUG, pairs: null, fetchImpl: scripted([new Error("ECONNREFUSED")]).fetchImpl })), "unreachable");
+  // An older server sends every page to codecast.sh's edge: that is not this server's page host.
+  const old = scripted([redirect(`https://a.codecast.sh/${SLUG}`)]);
+  assert.equal(await codeOf(discoverPageBase({ server: SERVER, slug: SLUG, pairs: null, fetchImpl: old.fetchImpl })), "codecast-edge");
+  const other = scripted([redirect(`http://127.0.0.1:4318/${SLUG}`)]);
+  assert.equal(await codeOf(discoverPageBase({ server: SERVER, slug: SLUG, pairs: null, fetchImpl: other.fetchImpl })), "no-https");
+  const spoof = scripted([redirect(`https://a.codecast.sh.evil.example/${SLUG}`)]);
+  assert.equal(await discoverPageBase({ server: SERVER, slug: SLUG, pairs: null, fetchImpl: spoof.fetchImpl }), "https://a.codecast.sh.evil.example", "only the exact codecast.sh page origin is refused");
+});
+
+test("the proxy's refusal is told as such: 401, 403, or a redirect to a sign-in host", async () => {
+  for (const answer of [{ status: 401 }, { status: 403 }, redirect("https://team.proxy.example/login?next=%2Fa%2Fk3j2h4ab")]) {
+    assert.equal(await codeOf(discoverPageBase({ server: SERVER, slug: SLUG, pairs: PAIRS, fetchImpl: scripted([answer]).fetchImpl })), "proxy");
+  }
+});
+
+test("the backend's own origin is its web host, its Convex cloud host, its Convex site host, and anything under /cli/", () => {
+  const where = { server: SERVER, convex: CONVEX_CLOUD };
+  assert.equal(isBackendOrigin(`${SERVER}/cli/a`, where), true, "web host");
+  assert.equal(isBackendOrigin(SERVER, where), true, "web host, bare");
+  assert.equal(isBackendOrigin(CONVEX_CLOUD, where), true, "Convex cloud host");
+  assert.equal(isBackendOrigin("https://backend.convex.cloud", { server: SERVER, convex: "https://backend.convex.cloud" }), true, "Convex cloud host by its own name");
+  assert.equal(isBackendOrigin("https://backend.convex.site", { server: SERVER, convex: "https://backend.convex.cloud" }), true, "Convex site host, its twin");
+  assert.equal(isBackendOrigin(`${CONVEX_SITE}/cli/a`, { server: SERVER, convex: null }), true, "a site host the app cannot name, by the backend route");
+  assert.equal(isBackendOrigin("https://pages.example.com", where), false, "a host of its own");
+  assert.equal(isBackendOrigin("https://pages.example.com/pages", where), false);
+  assert.equal(isBackendOrigin("https://codecast.example.com.evil.net", where), false);
+  assert.equal(isBackendOrigin("https://pages.example.com:8443", { server: "https://pages.example.com", convex: null }), false, "another port is another origin");
+});
+
+test("with headers saved, a page on the backend's own origin is refused for each of its three hosts, and with none it installs", async () => {
+  const withConvex = { pairs: PAIRS, convex: "https://backend.convex.cloud" };
+  const hosts = {
+    "web host": `${SERVER}/cli/a/${SLUG}`,
+    "Convex cloud host": `https://backend.convex.cloud/${SLUG}`,
+    "Convex site host": `https://backend.convex.site/${SLUG}`,
+  };
+  for (const [label, location] of Object.entries(hosts)) {
+    assert.equal(await codeOf(planPage({ server: SERVER, slug: SLUG, access: withConvex, fetchImpl: scripted([redirect(location)]).fetchImpl })), "own-origin", label);
+    const open = await planPage({ server: SERVER, slug: SLUG, access: { pairs: null, convex: "https://backend.convex.cloud" }, fetchImpl: scripted([redirect(location)]).fetchImpl });
+    assert.equal(open.own, true, label);
+    assert.equal(open.proxy, false, label);
+  }
+  const apart = await planPage({ server: SERVER, slug: SLUG, access: withConvex, fetchImpl: scripted([redirect(`https://pages.example.com/${SLUG}`)]).fetchImpl });
+  assert.deepEqual(apart, { base: "https://pages.example.com", server: SERVER, own: false, proxy: true });
+});
+
+test("an installed app stops when its headers are removed, and when headers arrive for a page that shares the backend's origin", () => {
+  assert.deepEqual(accessOfPage({ own: false, proxy: true }, { pairs: PAIRS }), { state: "ok", pairs: PAIRS });
+  assert.equal(accessOfPage({ own: false, proxy: true }, { pairs: null }).state, "headers-gone");
+  assert.deepEqual(accessOfPage({ own: false, proxy: false }, { pairs: null }), { state: "ok", pairs: null });
+  assert.equal(accessOfPage({ own: true, proxy: false }, { pairs: PAIRS }).state, "own-origin");
+  assert.equal(accessOfPage({ own: true, proxy: false }, { pairs: PAIRS }).pairs, null, "the pairs never leave with the stop");
+});
+
+test("page requests carry the headers to the page's exact origin only", async () => {
+  const base = "https://pages.example.com/cli/a";
+  const ok = scripted([{ status: 200 }]);
+  const get = createPageFetch({ base, getAccess: () => ({ state: "ok", pairs: PAIRS }), fetchImpl: ok.fetchImpl });
+  await get(`${base}/${SLUG}?app=1`, { cache: "no-store", redirect: "follow" });
+  assert.equal(ok.calls[0].init.redirect, "manual", "a caller's follow never reaches the network");
+  assert.deepEqual(ok.calls[0].init.headers, { "X-Proxy-Id": "abc.access", "X-Proxy-Secret": SECRET });
+  assert.equal(ok.calls[0].init.cache, "no-store");
+  for (const other of [
+    "https://pages.example.com.evil.net/x",
+    "https://other.example.com/x",
+    "http://pages.example.com/x",
+    "https://pages.example.com:8443/x",
+    `${SERVER}/a/${SLUG}`,
+    "not a url",
+  ]) {
+    assert.equal(await codeOf(get(other)), "proxy", other);
+  }
+  assert.equal(ok.calls.length, 1, "nothing else was sent");
+});
+
+test("a redirect to another origin is not followed, and carries nothing; one within the origin does, with the headers", async () => {
+  const base = "https://pages.example.com";
+  const away = scripted([redirect("https://signin.proxy.example/login"), { status: 200 }]);
+  const get = createPageFetch({ base, getAccess: () => ({ state: "ok", pairs: PAIRS }), fetchImpl: away.fetchImpl });
+  assert.equal(await codeOf(get(`${base}/${SLUG}`)), "proxy");
+  assert.equal(away.calls.length, 1, "the other origin was never asked");
+  for (const target of ["http://pages.example.com/x", "https://pages.example.com:8443/x", "//other.example.com/x"]) {
+    const bad = scripted([redirect(target), { status: 200 }]);
+    assert.equal(await codeOf(createPageFetch({ base, getAccess: () => ({ state: "ok", pairs: PAIRS }), fetchImpl: bad.fetchImpl })(`${base}/${SLUG}`)), "proxy", target);
+    assert.equal(bad.calls.length, 1, target);
+  }
+  const within = scripted([redirect(`${base}/${SLUG}/`), { status: 200 }]);
+  const res = await createPageFetch({ base, getAccess: () => ({ state: "ok", pairs: PAIRS }), fetchImpl: within.fetchImpl })(`${base}/${SLUG}`);
+  assert.equal(res.status, 200);
+  assert.deepEqual(within.calls.map((c) => c.url), [`${base}/${SLUG}`, `${base}/${SLUG}/`]);
+  for (const call of within.calls) assert.equal(call.init.headers["X-Proxy-Secret"], SECRET);
+  const loop = scripted(Array.from({ length: 9 }, () => redirect(`${base}/${SLUG}`)));
+  assert.equal(await codeOf(createPageFetch({ base, getAccess: () => ({ state: "ok", pairs: null }), fetchImpl: loop.fetchImpl })(`${base}/${SLUG}`)), "proxy");
+});
+
+test("a refusal by the proxy and a stopped app are told, and nothing is sent when stopped", async () => {
+  const base = "https://pages.example.com";
+  for (const status of [401, 403]) {
+    const refused = scripted([{ status }]);
+    assert.equal(await codeOf(createPageFetch({ base, getAccess: () => ({ state: "ok", pairs: PAIRS }), fetchImpl: refused.fetchImpl })(`${base}/${SLUG}`)), "proxy");
+  }
+  for (const [state, code] of [["headers-gone", "headers-gone"], ["own-origin", "own-origin-now"]]) {
+    const stopped = scripted([{ status: 200 }]);
+    assert.equal(await codeOf(createPageFetch({ base, getAccess: () => ({ state, pairs: null }), fetchImpl: stopped.fetchImpl })(`${base}/${SLUG}`)), code);
+    assert.equal(stopped.calls.length, 0, state);
+  }
+});
+
+test("the confirmation address is the host the page opens from, with its path and slug", () => {
+  assert.equal(pageAddressOf("https://pages.example.com", SLUG), `pages.example.com/${SLUG}`);
+  assert.equal(pageAddressOf(`${CONVEX_SITE}/cli/a`, SLUG), `site.example.com/cli/a/${SLUG}`);
+  assert.equal(pageAddressOf("https://pages.example.com:8443", SLUG), `pages.example.com:8443/${SLUG}`);
+});
+
+/** A settings.json holding SERVER's access chosen, or parked in the book when another server is. */
+function settingsOf({ chosen, access = {} }) {
+  const stored = (origin, pairs) => sealAccess({ origin, convex: null, headers: pairs, vault });
+  const file = { customServer: chosen };
+  const book = {};
+  for (const [origin, pairs] of Object.entries(access)) {
+    if (origin === chosen) file.customServerAccess = stored(origin, pairs);
+    else book[origin] = { access: stored(origin, pairs) };
+  }
+  return { load: () => ({ ...file, servers: book }) };
+}
+
+test("an installed app uses the headers saved for its own server: kept when another server is chosen, and never the chosen one's", () => {
+  const other = [{ name: "X-Other", value: "other-value" }];
+  const page = { base: "https://pages.example.com", server: SERVER, own: false, proxy: true };
+  const now = createServerPages({ server: "https://second.example.com", settings: settingsOf({ chosen: "https://second.example.com", access: { [SERVER]: PAIRS, "https://second.example.com": other } }), vault });
+  assert.deepEqual(now.accessOf(page), { state: "ok", pairs: PAIRS }, "the parked headers of its own server");
+  const chosen = createServerPages({ server: SERVER, settings: settingsOf({ chosen: SERVER, access: { [SERVER]: PAIRS } }), vault });
+  assert.deepEqual(chosen.accessOf(page), { state: "ok", pairs: PAIRS });
+  // The chosen server's headers do not stand in for a server that has none.
+  const none = createServerPages({ server: "https://second.example.com", settings: settingsOf({ chosen: "https://second.example.com", access: { "https://second.example.com": other } }), vault });
+  assert.equal(none.accessOf(page).state, "headers-gone");
+  assert.equal(none.accessOf(page).pairs, null);
+  // codecast.sh chosen: the parked ones are still found.
+  const prod = createServerPages({ server: null, settings: settingsOf({ chosen: undefined, access: { [SERVER]: PAIRS } }), vault });
+  assert.deepEqual(prod.accessOf(page), { state: "ok", pairs: PAIRS });
+});
+
+test("headers removed or no longer opening stop the app at once, read fresh on every call", () => {
+  const page = { base: "https://pages.example.com", server: SERVER, own: false, proxy: true };
+  let file = settingsOf({ chosen: SERVER, access: { [SERVER]: PAIRS } }).load();
+  const pages = createServerPages({ server: SERVER, settings: { load: () => file }, vault });
+  assert.equal(pages.accessOf(page).state, "ok");
+  file = { ...file, customServerAccess: undefined };
+  assert.equal(pages.accessOf(page).state, "headers-gone");
+  file = settingsOf({ chosen: SERVER, access: { [SERVER]: PAIRS } }).load();
+  const sealedWithAnotherKey = { ...pages, ...createServerPages({ server: SERVER, settings: { load: () => file }, vault: { ...vault, open: () => { throw new Error("keystore changed"); } } }) };
+  assert.equal(sealedWithAnotherKey.accessOf(page).state, "headers-gone", "a value that no longer opens is no header");
+});
+
+test("codecast.sh: nothing is asked, no page is kept, and a record without one gets the plain fetch", async () => {
+  const prod = createServerPages({ server: null, settings: settingsOf({ chosen: undefined }), vault, fetchImpl: async () => assert.fail("no request") });
+  assert.equal(await prod.plan(SLUG), null);
+  assert.equal(prod.fetchFor({ slug: SLUG }), null);
+});
+
+test("the environment cannot name the address: with a server chosen the page address is the server's answer", async () => {
+  const keep = { origin: process.env.CODECAST_APPS_PAGE_ORIGIN, url: process.env.CODECAST_URL };
+  process.env.CODECAST_APPS_PAGE_ORIGIN = "https://env-page.example.com";
+  process.env.CODECAST_URL = "https://env-server.example.com";
+  try {
+    const pages = createServerPages({ server: SERVER, settings: settingsOf({ chosen: SERVER, access: {} }), vault, fetchImpl: scripted([redirect(`https://pages.example.com/${SLUG}`)]).fetchImpl });
+    assert.equal((await pages.plan(SLUG)).base, "https://pages.example.com");
+    const asked = scripted([redirect(`https://pages.example.com/${SLUG}`)]);
+    await createServerPages({ server: SERVER, settings: settingsOf({ chosen: SERVER, access: {} }), vault, fetchImpl: asked.fetchImpl }).plan(SLUG);
+    assert.equal(asked.calls[0].url, `${SERVER}/a/${SLUG}`, "asked of the chosen server, not of an environment's");
+  } finally {
+    for (const [name, value] of [["CODECAST_APPS_PAGE_ORIGIN", keep.origin], ["CODECAST_URL", keep.url]]) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+});

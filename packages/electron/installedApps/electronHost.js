@@ -34,11 +34,16 @@ const path = require("node:path");
 const { spawn } = require("node:child_process");
 const { AppError, CHANNELS, fail, appWebPreferences } = require("./protocol");
 const { psQuote } = require("../winInstaller");
+const { coverUrl, noticeCover, ACCESS_HEADERS_LINK } = require("./covers");
+const { installAppAccess } = require("./appAccess");
 
 const EXTERNAL = /^(https?:|mailto:)/i;
 // What an app's page may ask the browser layer for. Native notifications go
 // through cast.app.notify (the notifications permission), never the web API.
 const WEB_PERMISSIONS = new Set(["clipboard-sanitized-write", "fullscreen"]);
+
+// The states of serverPages accessOfPage that stop an app (covers.js noticeCover).
+const ACCESS_NOTICES = new Set(["headers-gone", "own-origin"]);
 
 const aumid = (slug) => `Codecast.App.${slug}`;
 const NOTIFY_PER_MINUTE = 10;
@@ -49,18 +54,10 @@ const TOAST_KILL_MS = 15_000;
 /** The cover's one control. It opens a new window, which the open handler takes. */
 const OPEN_CODECAST = "codecast://open/";
 
-const htmlEscape = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
 /** The signed-out cover, as a data URL: the shim's StatusOverlay words for HostState.signedOut. */
 function signedOutCoverUrl(name) {
-  const html = `<!doctype html><html><head><meta charset="utf-8"><title>${htmlEscape(name)}</title><style>
-:root{color-scheme:light dark;font:14px -apple-system,"Segoe UI",system-ui,sans-serif}
-body{margin:0;height:100vh;display:flex;align-items:center;justify-content:center;text-align:center;background:Canvas;color:CanvasText}
-h1{font-size:17px;font-weight:600;margin:0 0 6px}p{margin:0 0 16px;opacity:.7}
-a{display:inline-block;padding:6px 14px;border-radius:6px;background:AccentColor;color:AccentColorText;text-decoration:none}
-</style></head><body><main><h1>Codecast is signed out</h1><p>Sign in to Codecast to use ${htmlEscape(name)}.</p>
-<a href="${OPEN_CODECAST}" target="_blank">Open Codecast</a></main></body></html>`;
-  return `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
+  return coverUrl({ name, title: "Codecast is signed out", body: `Sign in to Codecast to use ${name}.`, action: { label: "Open Codecast", href: OPEN_CODECAST } });
 }
 
 /**
@@ -75,12 +72,22 @@ function manifestOf(record) {
   return { window: w, tray: { width: t.width || 360, height: t.height || 480, tooltip: t.tooltip || record.name } };
 }
 
-/** Whether `url` is the app's page or a path under it, on a page origin. */
-function pageUrlAllowed(url, slug, origins) {
+/**
+ * Whether `url` is the app's page or a path under it, on a page address. A
+ * page address is an origin, and may carry a path before the slug (a
+ * self-hosted backend's own /cli/a): the origin is exact, https or the origin
+ * a from-source run was pointed at, and no credentials ride the URL.
+ */
+function pageUrlAllowed(url, slug, bases) {
   if (typeof url !== "string" || !URL.canParse(url)) return false;
   const u = new URL(url);
-  if (u.username || u.password || !origins.includes(u.origin)) return false;
-  return u.pathname === `/${slug}` || u.pathname.startsWith(`/${slug}/`);
+  if (u.username || u.password) return false;
+  return bases.some((base) => {
+    if (typeof base !== "string" || !URL.canParse(base)) return false;
+    const b = new URL(base);
+    const root = `${b.pathname.replace(/\/+$/, "")}/${slug}`;
+    return u.origin === b.origin && (u.pathname === root || u.pathname.startsWith(`${root}/`));
+  });
 }
 
 /** Whether a link leaving the app may be handed to the OS (default browser or mail client). */
@@ -259,7 +266,12 @@ function createElectronHost(deps) {
   const isWin = platform === "win32";
   const showWindows = deps.showWindows !== false;
   const log = deps.log || ((...a) => console.warn("[apps]", ...a));
-  const origins = () => [deps.pageOrigin];
+  // Where an app's page opens from: its own record's address for an install from
+  // a self-hosted server, else the one page origin (host.js pageBaseOf).
+  const basesOf = (slug) => [deps.pageBaseOf ? deps.pageBaseOf(slug) : deps.pageOrigin];
+  // What the app may do now (serverPages accessOfPage): {state, pairs}.
+  const pageAccess = (slug) => (deps.pageAccess ? deps.pageAccess(slug) : { state: "ok", pairs: null });
+  const isServerApp = (slug) => !!(registry.get(slug) && registry.get(slug).page);
   const signedIn = deps.signedIn || (() => true);
   const spawnImpl = deps.spawn || spawn;
   const now = deps.now || Date.now;
@@ -307,7 +319,7 @@ function createElectronHost(deps) {
     if (!entry || entry.wc !== sender) return null;
     const frame = event.senderFrame;
     if (!frame || frame !== sender.mainFrame) return null;
-    if (!pageUrlAllowed(frame.url, entry.slug, origins())) return null;
+    if (!pageUrlAllowed(frame.url, entry.slug, basesOf(entry.slug))) return null;
     return entry;
   }
 
@@ -333,7 +345,7 @@ function createElectronHost(deps) {
     ses.webRequest.onHeadersReceived((details, callback) => {
       if (details.resourceType === "mainFrame") {
         const entry = surfaces.get(details.webContentsId);
-        if (entry && entry.slug === slug && pageUrlAllowed(details.url, slug, origins())) {
+        if (entry && entry.slug === slug && pageUrlAllowed(details.url, slug, basesOf(slug))) {
           entry.frameVersion = castVersionHeader(details.responseHeaders) ?? entry.loadVersion;
         }
       }
@@ -341,22 +353,52 @@ function createElectronHost(deps) {
     });
     ses.setPermissionRequestHandler((_wc, permission, callback) => callback(WEB_PERMISSIONS.has(permission)));
     ses.setPermissionCheckHandler((_wc, permission) => WEB_PERMISSIONS.has(permission));
+    // An app from a self-hosted server sends the headers saved for that server
+    // to its page origin and nowhere else (appAccess.js); the pairs are read
+    // again on every request, so a removal or a switch of servers changes nothing for it.
+    if (isServerApp(slug)) {
+      installAppAccess(ses, {
+        pageOrigin: new URL(basesOf(slug)[0]).origin,
+        pairs: () => {
+          const access = pageAccess(slug);
+          return access.state === "ok" ? access.pairs : null;
+        },
+      });
+    }
     return ses;
   }
 
-  /** The cover's Open Codecast control, from a covered surface only. True when it took the URL. */
+  /** A cover's control, from a covered surface only (Open Codecast, or a refusal's Open Access Headers). True when it took the URL. */
   function coverAction(wc, slug, url) {
     const entry = surfaces.get(wc.id);
-    if (!entry || !entry.covered || url !== OPEN_CODECAST) return false;
+    if (!entry) return false;
+    let act = null;
+    if (entry.covered && url === OPEN_CODECAST) act = () => deps.openInCodecast && deps.openInCodecast(slug);
+    else if (entry.notice && url === ACCESS_HEADERS_LINK) act = () => deps.openAccessHeaders && deps.openAccessHeaders(slug);
+    if (!act) return false;
     Promise.resolve()
-      .then(() => deps.openInCodecast && deps.openInCodecast(slug))
-      .catch((err) => log(`open Codecast from ${slug}: ${err.message}`));
+      .then(act)
+      .catch((err) => log(`cover control for ${slug}: ${err.message}`));
     return true;
+  }
+
+  /**
+   * The server refused the page (401, 403, or a redirect to another host, which
+   * is how a proxy sends a request to sign in): the surface says so, and links
+   * to Access Headers. Nothing else is tried, and the other host is not opened.
+   */
+  function refuse(wc, slug) {
+    const entry = surfaces.get(wc.id);
+    const record = registry.get(slug);
+    if (!entry || !record || !record.page || entry.notice || entry.covered) return;
+    entry.notice = "proxy";
+    const cover = noticeCover({ state: "proxy", name: record.name, host: new URL(record.page.base).host });
+    setImmediate(() => !wc.isDestroyed() && wc.loadURL(cover));
   }
 
   function lockNavigation(wc, slug) {
     const guard = (event, url) => {
-      if (pageUrlAllowed(url, slug, origins())) return;
+      if (pageUrlAllowed(url, slug, basesOf(slug))) return;
       event.preventDefault();
       if (!coverAction(wc, slug, url)) openOutside(url);
     };
@@ -365,7 +407,15 @@ function createElectronHost(deps) {
     });
     wc.on("will-navigate", (event, url) => guard(event, url));
     wc.on("will-redirect", (event, url, _inPlace, isMainFrame) => {
-      if (isMainFrame) guard(event, url);
+      if (!isMainFrame || pageUrlAllowed(url, slug, basesOf(slug))) return;
+      if (isServerApp(slug)) {
+        event.preventDefault();
+        return refuse(wc, slug);
+      }
+      guard(event, url);
+    });
+    wc.on("did-navigate", (_event, url, code) => {
+      if ((code === 401 || code === 403) && isServerApp(slug) && pageUrlAllowed(url, slug, basesOf(slug))) refuse(wc, slug);
     });
     wc.setWindowOpenHandler(({ url }) => {
       if (!coverAction(wc, slug, url)) openOutside(url);
@@ -389,15 +439,25 @@ function createElectronHost(deps) {
     } catch {}
   }
 
-  /** Loads the page into a surface, or the signed-out cover while Codecast is signed out. */
+  /**
+   * Loads the page into a surface, or the signed-out cover while Codecast is
+   * signed out, or the cover that says an app from a self-hosted server may not
+   * reach its page (its headers removed, or its page address now sharing the
+   * backend's origin while headers are saved).
+   */
   function loadSurface(slug, surface, win) {
     const entry = surfaces.get(win.webContents.id);
     const covered = !signedIn();
+    const record = registry.get(slug) || {};
+    const access = isServerApp(slug) && !covered ? pageAccess(slug) : { state: "ok" };
     if (entry) {
       entry.loadVersion = factsVersion(slug);
       entry.covered = covered;
+      entry.notice = ACCESS_NOTICES.has(access.state) ? access.state : null;
     }
-    win.loadURL(covered ? signedOutCoverUrl((registry.get(slug) || {}).name || slug) : pageUrl(slug, surface));
+    if (covered) return void win.loadURL(signedOutCoverUrl(record.name || slug));
+    if (entry && entry.notice) return void win.loadURL(noticeCover({ state: entry.notice, name: record.name || slug, host: new URL(record.page.base).host }));
+    win.loadURL(pageUrl(slug, surface));
   }
 
   function applyBadge(s) {
@@ -452,7 +512,7 @@ function createElectronHost(deps) {
     }
     const win = new BrowserWindow(options);
     const wc = win.webContents;
-    const entry = { slug, surface, wc, frameVersion: 0, loadVersion: factsVersion(slug), covered: false };
+    const entry = { slug, surface, wc, frameVersion: 0, loadVersion: factsVersion(slug), covered: false, notice: null };
     surfaces.set(wc.id, entry);
     lockNavigation(wc, slug);
     if (isWin && surface === "window") {
