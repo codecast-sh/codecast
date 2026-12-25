@@ -52,12 +52,14 @@ export async function sweepWorld(opts: { hide?: boolean; coOwner?: boolean; viaS
   // Who used a team's own product, as that product reported them (a replay, an error's sample): a visitor of theirs, not a
   // codecast account, so the setting says nothing about them and they hold an outside person's address.
   const VISITORS = new Set(["replays", "event_samples"]);
+  const STOP_NOTE = /^(workflow_runs\.fail_reason|tasks\.execution_concerns|session_decisions\.withdrawn_reason|deploys\.note)$/;
   const stringFor = (k: string, table: string) =>
     k === "workspace" || new RegExp("scope_key|access_" + "key").test(k) ? ws
       : /^(share_token|token)$/.test(k) ? `tok-0001-aaaa-bbbb-${table}`
       : k === "slug" ? "slug1" : k === "owner_key" ? "ok1" : k === "short_id" ? "xx-1"
       : k === "room_key" ? ws
       : /user_id|actor_id|author_id|assignee|created_by/.test(k) ? String(owner)
+      : STOP_NOTE.test(`${table}.${k}`) && owner === w.mia ? `Cancelled by user (${MIA})` // a run she stopped before she hid her address, and what kept the same words
       : LOCAL.test(k) && table ? (owner === w.mia ? "mia.cole" : "own-profile") // a profile or account named after the part before the @, which is what a machine makes of a login
       : /color/.test(k) ? "#fff"
       : /email/.test(k) ? (table && !VISITORS.has(table) ? (owner === w.mia ? MIA : "max.viewer@example.dev") : "nobody@none.dev") // every stored address field holds the hider's, so an answer that returns one is found; an argument is only an address somebody typed

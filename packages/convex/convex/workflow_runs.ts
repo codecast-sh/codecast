@@ -1,3 +1,4 @@
+import { readStopNote, stoppedByNote, withStopNotes } from "./lib/personNaming";
 import { mutation, query, internalMutation } from "./functions";
 import { ConvexError, v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -710,7 +711,7 @@ export const isLiveRunStatus = (status: string | undefined): boolean =>
  */
 export function runOver(run: { status: string; fail_reason?: string | null }): { ended: { status: string; reason: string | null } } | null {
   if (isLiveRunStatus(run.status) || run.fail_reason === GATE_PRESENT_AGAIN) return null;
-  return { ended: { status: run.status, reason: run.fail_reason ?? null } };
+  return { ended: { status: run.status, reason: readStopNote(run.fail_reason) ?? null } };
 }
 
 // LE1.4: why a task may not get a new run now, or null when it may. The
@@ -1235,7 +1236,7 @@ export const getForDaemon = mutation({
 
     const gateAnswer = run.gate_response && run.gate_decision_id ? answeredOptionLabel(await ctx.db.get(run.gate_decision_id)) : undefined;
     return {
-      run: { ...run, task_short_id: taskShortId, plan_short_id: planShortId, gate_card: gateCard, ...(gateAnswer ? { gate_answer: gateAnswer } : {}), ...((await prUnseen(ctx, run)) ? { pr_unseen: true } : {}) },
+      run: { ...withStopNotes(run), task_short_id: taskShortId, plan_short_id: planShortId, gate_card: gateCard, ...(gateAnswer ? { gate_answer: gateAnswer } : {}), ...((await prUnseen(ctx, run)) ? { pr_unseen: true } : {}) },
       workflow: workflow ? { ...(await runWorkflowOf(ctx, run, workflow)), ...(await libraryOfRun(ctx, run)) } : { name: "workflow", goal: run.goal_override, nodes: [], edges: [] },
     };
   },
@@ -1959,8 +1960,8 @@ export async function cancelRunByPerson(ctx: Ctx, userId: Id<"users">, runId: Id
   const run = await ctx.db.get(runId);
   if (!run || !(await canReadRun(ctx, userId, run))) throw new Error("Not found");
   if (!(await canCancelRun(ctx, userId, run))) throw new Error("Unauthorized: not your run");
-  const live = run.status !== "completed" && run.status !== "failed", name = (await ctx.db.get(userId))?.name;
-  const reason = said ?? (name ? `Cancelled by user (${name})` : "Cancelled by user");
+  const live = run.status !== "completed" && run.status !== "failed";
+  const reason = said ?? stoppedByNote(await ctx.db.get(userId));
   await cancelCore(ctx, run, now, reason);
   if (live && run.task_id) await settleRunTask(ctx, run, "failed", reason, now);
 }
@@ -2072,7 +2073,7 @@ export async function enrichRun(ctx: Ctx, run: any, reads: RunReads = newRunRead
   const plan = run.plan_id ? await ctx.db.get(run.plan_id) : null;
   const decision = run.gate_decision_id ? await ctx.db.get(run.gate_decision_id) : null;
   return {
-    ...run,
+    ...withStopNotes(run),
     task_short_id: task?.short_id,
     task_title: task?.title,
     // Where the task started (the session it was filed from), so every view of the run can step back to it. Only the
@@ -2202,7 +2203,7 @@ export async function shippingRunsCore(ctx: Ctx, userId: Id<"users">, workspace:
       current_node_label: e.current_node_label ?? null,
       node_statuses: run.node_statuses.map((n) => ({ node_id: n.node_id, status: n.status, ...(n.started_at != null ? { started_at: n.started_at } : {}) })),
       pr: run.pr ?? null,
-      fail_reason: run.fail_reason ?? null,
+      fail_reason: readStopNote(run.fail_reason) ?? null,
       // The session a fix station waits on, and whether it waits on a person (the card says so, and links the ask).
       waiting_on_session: run.waiting_on_session ? { node_id: run.waiting_on_session.node_id, conversation_id: run.waiting_on_session.conversation_id, since: run.waiting_on_session.since, ...(run.waiting_on_session.blocked ? { blocked: true } : {}) } : null,
       // The stations' own verdicts, which the stepper reads before the station statuses.

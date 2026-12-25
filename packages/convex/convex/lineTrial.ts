@@ -18,6 +18,7 @@
 //    Codex logins: tokens and quota, with their API list price as an
 //    equivalent only). The dispatcher's cap reads billed money; quota holds runs.
 
+import { readStopNote } from "./lib/personNaming";
 import { poolMasks } from "./lib/poolLogins";
 import { v } from "convex/values";
 import { internalAction, internalMutation, internalQuery, mutation, query } from "./functions";
@@ -1324,7 +1325,7 @@ function runRow(workspace: string, project: Doc<"projects">, task: Doc<"tasks">,
     run_id: run._id,
     status: run.status,
     node_id: run.current_node_id ?? null,
-    fail_reason: run.status === "failed" ? run.fail_reason ?? null : null,
+    fail_reason: run.status === "failed" ? readStopNote(run.fail_reason) ?? null : null,
     fresh_branch: !!run.fresh_branch,
     /** Reached Exit through a failure station with the problem still open (stopOf). */
     stopped,
@@ -1637,7 +1638,7 @@ export const runsForCli = query({
     for (const task of tasks) {
       const run: Doc<"workflow_runs"> | null = task.workflow_run_id ? await ctx.db.get(task.workflow_run_id) : null;
       if (!run) continue;
-      out.push({ task: task.short_id, title: task.title, run_id: run._id, status: run.status, node: run.current_node_id ?? null, fail_reason: run.status === "failed" ? run.fail_reason ?? null : null, lost_at_gate: isTerminalTaskStatus(task.status) ? null : await gateLossOf(ctx, run), runner_device: run.runner_device ?? null, updated_at: run.updated_at ?? run.created_at });
+      out.push({ task: task.short_id, title: task.title, run_id: run._id, status: run.status, node: run.current_node_id ?? null, fail_reason: run.status === "failed" ? readStopNote(run.fail_reason) ?? null : null, lost_at_gate: isTerminalTaskStatus(task.status) ? null : await gateLossOf(ctx, run), runner_device: run.runner_device ?? null, updated_at: run.updated_at ?? run.created_at });
     }
     return out.sort((a, b) => b.updated_at - a.updated_at);
   },

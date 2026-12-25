@@ -1,6 +1,7 @@
 // Deploys shaped for readers (docs/architecture/deploys.md): a deploy's view with
 // its carries and steps, and what happened after each live deploy.
 
+import { readStopNote } from "./lib/personNaming";
 import type { Doc, Id } from "./_generated/dataModel";
 import { LINE_DEPLOY_STEP_LABELS } from "@codecast/shared/contracts/lineDeploy";
 import { summarizeAfter, type DeployAfter, type DeployAfterError, type DeployAfterProblem, type DeployView } from "@codecast/shared/contracts/deploys";
@@ -56,7 +57,7 @@ export async function shapeView(ctx: any, d: Doc<"deploys">): Promise<DeployView
     url: d.url ?? null,
     commits: d.commits ?? [],
     carries,
-    note: d.note ?? null,
+    note: readStopNote(d.note) ?? null,
     ...(d.no_runner ? { no_runner: true } : {}),
     action: d.action ?? null,
     rollback_of: d.rollback_of ?? null,

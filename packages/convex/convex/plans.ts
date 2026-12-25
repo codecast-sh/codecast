@@ -1,3 +1,4 @@
+import { withStopNotes } from "./lib/personNaming";
 import { normalizeRemoteAddress } from "@codecast/shared/contracts/remoteUrl";
 import { v } from "convex/values";
 import { claimShareToken } from "./lib/shareToken";
@@ -948,7 +949,7 @@ export const get = query({
     if (plan.task_ids) {
       for (const tid of plan.task_ids) {
         const task = await ctx.db.get(tid);
-        if (task && (await canReadPlanTask(ctx, auth.userId, plan, task))) tasks.push(task);
+        if (task && (await canReadPlanTask(ctx, auth.userId, plan, task))) tasks.push(withStopNotes(task));
       }
     }
 
@@ -1001,7 +1002,7 @@ export const getOrchestrationStatus = query({
     for (const tid of plan.task_ids || []) {
       const task = await ctx.db.get(tid);
       if (task && (await canReadPlanTask(ctx, auth.userId, plan, task))) {
-        tasks.push(task);
+        tasks.push(withStopNotes(task));
         taskIds.push(tid);
       }
     }
@@ -1172,7 +1173,7 @@ export const snippet = query({
     if (plan.task_ids) {
       for (const tid of plan.task_ids) {
         const task = await ctx.db.get(tid);
-        if (task && (await canReadPlanTask(ctx, auth.userId, plan, task))) tasks.push(task);
+        if (task && (await canReadPlanTask(ctx, auth.userId, plan, task))) tasks.push(withStopNotes(task));
       }
     }
 
@@ -1413,7 +1414,7 @@ export const webGet = query({
         // decomposition never appears as flat peers of its parent.
         if (task && !task.parent_id && (await canReadPlanTask(ctx, userId, plan, task))) {
           tasks.push({
-            ...task,
+            ...withStopNotes(task),
             activeSession: activeTaskMap.get(task._id.toString()) || null,
           });
         }
@@ -1527,7 +1528,7 @@ export const qualityScore = query({
     const tasks: any[] = [];
     for (const tid of plan.task_ids || []) {
       const t = await ctx.db.get(tid);
-      if (t && (await canReadPlanTask(ctx, auth.userId, plan, t))) tasks.push(t);
+      if (t && (await canReadPlanTask(ctx, auth.userId, plan, t))) tasks.push(withStopNotes(t));
     }
 
     let readiness = 0, completeness = 0, risk = 0;

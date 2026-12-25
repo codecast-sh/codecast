@@ -1,3 +1,4 @@
+import { withStopNotes } from "./lib/personNaming";
 import { Id } from "./_generated/dataModel";
 import { resolveTeamForPath, DirectoryMapping, isTeamMember, teamVisibleConvTeam } from "./privacy";
 import { invalidScope, forbidden } from "./lib/auth";
@@ -233,7 +234,7 @@ export async function scopedFetch(
   }
 
   stampEffectiveTeam(records, convMap);
-  return { records, convMap };
+  return { records: records.map((r) => withStopNotes(r)), convMap };
 }
 
 // Normalize workspace truth onto rows we ship to clients: `workspace` becomes
@@ -502,7 +503,7 @@ function wrapWorkspaceQuery(
     const seen = new Set<string>();
     for (const d of [...await a.collect(), ...(await Promise.all(legacy.map((q: any) => q.collect()))).flat()]) {
       if (seen.has(String(d._id))) continue;
-      if (await inWorkspaceKey(ctx, d, workspace, key, userId)) { seen.add(String(d._id)); out.push(d); }
+      if (await inWorkspaceKey(ctx, d, workspace, key, userId)) { seen.add(String(d._id)); out.push(withStopNotes(d)); }
     }
     return out;
   };
@@ -524,7 +525,7 @@ function wrapWorkspaceQuery(
       const result = await a.paginate(opts);
       const page: any[] = [];
       for (const d of result.page) {
-        if (await inWorkspaceKey(ctx, d, workspace, key, userId)) page.push(d);
+        if (await inWorkspaceKey(ctx, d, workspace, key, userId)) page.push(withStopNotes(d));
       }
       return { ...result, page };
     },

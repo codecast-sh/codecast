@@ -1,6 +1,7 @@
 // One send at a time per target (docs/architecture/deploys.md DP13): the automatic deploys hold a target's next send
 // while its own last send on its machine has not ended, and a deploy closed by hand ends its run so its send ends with
 // it. Kept out of deployTargets.ts and deploys.ts, which read it.
+import { readStopNote } from "./lib/personNaming";
 import type { Doc } from "./_generated/dataModel";
 import { targetDeploys } from "./deployTargetsState";
 import { LINE_DEPLOY_STEPS, deployNoteHeadline } from "@codecast/shared/contracts/lineDeploy";
@@ -108,7 +109,7 @@ export async function stopRunOfClosed(ctx: any, d: Doc<"deploys">, now: number):
   const nodes: Array<{ node_id: string; status: string }> = run.node_statuses ?? [];
   const steps = new Set<string>(LINE_DEPLOY_STEPS);
   if (nodes.some((n) => (steps.has(n.node_id) && n.status === "failed") || (n.node_id === "returned" && n.status !== "pending"))) return;
-  const why = deployNoteHeadline(d.note);
+  const why = deployNoteHeadline(readStopNote(d.note));
   await cancelCore(ctx, run, now, `${d.short_id} was closed as ${d.status}${why ? `: ${why}` : ""}`);
 }
 

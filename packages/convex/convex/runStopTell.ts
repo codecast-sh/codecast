@@ -1,6 +1,7 @@
 // What a run stopped on the server says to the session that started it
 // (workflow_runs.cancelCore).
 
+import { readStopNote } from "./lib/personNaming";
 import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
@@ -51,7 +52,7 @@ export const tell = internalMutation({
     const task: any = run.task_id ? await ctx.db.get(run.task_id) : null;
     const wf: any = await runWorkflowOf(ctx, run);
     const named = runSenderName(wf?.label || wf?.name || run.workflow_name || "flow", task?.short_id);
-    const content = `${named.replace(/^the /, "The ")} stopped: ${args.reason.replace(/^Stopped:\s*/, "").replace(/\.$/, "")}. Nothing more is waiting on this session for it.`;
+    const content = `${named.replace(/^the /, "The ")} stopped: ${readStopNote(args.reason).replace(/^Stopped:\s*/, "").replace(/\.$/, "")}. Nothing more is waiting on this session for it.`;
     const subject: Doc<"conversations"> | null = run.primary_conversation_id ? await ctx.db.get(run.primary_conversation_id as Id<"conversations">) : null;
     const from = subject ? await distinctShortRef(ctx, subject) : "unknown";
     const body = formatSessionMessage(from, content, subject ? {} : { name: named });

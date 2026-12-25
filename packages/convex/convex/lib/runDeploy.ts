@@ -22,6 +22,7 @@
 // shipped it, so its card on the Deploys page names both. One deploy per run
 // (deploys.ship_run); a run resumed after it ended updates that deploy.
 
+import { readStopNote } from "./personNaming";
 import type { Doc, Id } from "../_generated/dataModel";
 import { extractRepoFromRemoteUrl } from "@codecast/shared/contracts";
 import { LINE_DEPLOY_GRAPH } from "@codecast/shared/contracts/lineDeploy";
@@ -73,7 +74,7 @@ function deployStep(run: Run): { failed: string } | { ran: string | null } | nul
 /** Why the run stopped: the latest failed station's output before its end, else its stop reason. */
 function stopReason(run: Run): string | null {
   const failed = latestFirst(run).find((n) => n.node_id !== run.current_node_id && n.status === "failed" && n.result_preview?.trim() && !jsonOf(n.result_preview));
-  return failed?.result_preview!.trim() ?? (run.fail_reason?.replace(/^Stopped:\s*/, "").trim() || null);
+  return failed?.result_preview!.trim() ?? (readStopNote(run.fail_reason)?.replace(/^Stopped:\s*/, "").trim() || null);
 }
 
 /** A ship step that pushed to main and then failed to deploy: the sha it pushed and what failed before it said so. */

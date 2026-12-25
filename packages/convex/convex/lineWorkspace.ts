@@ -2,6 +2,7 @@
 // what a station received when its run started it, and the labels people put
 // on the decisions steps made (LW4). Every read is one equality against a
 // workspace key, or a run the viewer may read.
+import { readStopNote } from "./lib/personNaming";
 import { mutation, query } from "./functions";
 import { v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
@@ -405,7 +406,7 @@ function runOutcomeWords(run: any, report?: string | null): AttemptOutcome {
   }
   if (end === "parked") return { end, text: "Parked: the problem was not ready to build." };
   if (run.status === "running" || run.status === "paused" || run.status === "pending") return { end, text: "Still running." };
-  const why = typeof run.fail_reason === "string" ? run.fail_reason.trim().replace(/\.$/, "") : "";
+  const why = typeof run.fail_reason === "string" ? readStopNote(run.fail_reason).trim().replace(/\.$/, "") : "";
   if (run.status === "failed") return { end, text: why ? `Stopped: ${clipWords(why, 200)}.`.replace(/\.\.$/, ".") : "Stopped." };
   // A run that finished without an end of its own: its card went unanswered, or a step failed on the way out.
   if (passedUnansweredCard(run.node_statuses) || run.node_statuses?.some((n: any) => n.node_id === CARD_GATE_NODE_ID && n.outcome === "failure")) return { end, text: "Not merged: its card was never answered." };

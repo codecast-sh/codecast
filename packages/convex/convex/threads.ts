@@ -14,6 +14,7 @@
 // row that fails is dropped silently, and the badge counts only rows that
 // pass.
 
+import { withStopNotes } from "./lib/personNaming";
 import { mutation, query } from "./functions";
 import type { ListMinePayload, ThreadInboxEntry, ThreadRead } from "./threadsTypes";
 import { v } from "convex/values";
@@ -347,7 +348,7 @@ const taskKind: ThreadKindResolver = {
     const task = await taskFor(ctx, row, cache);
     if (!task) return;
     const comments = await attachCommentSessionInfo(ctx, [...(await taskCommentsFor(ctx, row, cache))].reverse(), userId);
-    payload.tasks.push({ ...task, comments });
+    payload.tasks.push({ ...withStopNotes(task), comments });
   },
   async preview(ctx, userId, row, cache) {
     // Newest first. The row previews the newest UNREAD reply that is news for

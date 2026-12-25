@@ -1,4 +1,4 @@
-import { beforeOrNamed, namerFor, personNamer, type Namer } from "./lib/personNaming";
+import { beforeOrNamed, namerFor, personNamer, readStopNote, type Namer } from "./lib/personNaming";
 import { query } from "./functions";
 import { memberHandle } from "@codecast/shared/chat";
 import { isWholeWorkspaceRole } from "@codecast/shared/contracts/orgLead";
@@ -1203,7 +1203,7 @@ export async function computeScopeFeed(
         actor: spawner ? { name: spawner.title || spawner.short_id || "session", is_bot: true } : await actor(r.user_id),
         updated_at: r.updated_at,
         href: `/workflows/runs/${r._id}`,
-        preview: preview(r.fail_reason ?? (r.status === "paused" ? r.gate_prompt : node?.activity ?? node?.result_preview)),
+        preview: preview(readStopNote(r.fail_reason) ?? (r.status === "paused" ? r.gate_prompt : node?.activity ?? node?.result_preview)),
       });
     }
     sources.set("run", rows);

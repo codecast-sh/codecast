@@ -13,7 +13,7 @@
 // is routed through the org as a race (people in decision_inbox, roles on a
 // ladder that may recommend, a holder that may answer under a grant), it is
 // bound to a task and station, and it may sit in a stack (decisionStacks.ts).
-import { namerFor } from "./lib/personNaming"; import { lineFeedHoldsTask } from "./lib/lineFeed";
+import { namerFor, withStopNotes } from "./lib/personNaming"; import { lineFeedHoldsTask } from "./lib/lineFeed";
 import { fireRoleNeedsInput } from "./lib/roleRouteUp";
 import { mutation, query, internalMutation } from "./functions";
 import { v } from "convex/values";
@@ -2591,7 +2591,7 @@ export async function withLiveSession<T extends { conversation_id: Id<"conversat
       seen.set(key, live);
     }
     out.push({
-      ...r,
+      ...withStopNotes(r),
       session_title: live.title ?? r.session_title,
       project_path: live.project_path ?? r.project_path,
     });
