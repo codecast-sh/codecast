@@ -97,12 +97,13 @@ async function validateBookmarkTarget(
 /**
  * Where a bookmark opens. /share/* resolves by share token only, so a
  * session id there is a dead link: a conversation with no share link opens at
- * its own page, which its owner (the only one who can list it) can read.
+ * its own page, which its owner (the only one who can list it) can read. The
+ * page finds the message by its id (parseMessageHash), never by its number.
  */
-export function bookmarkUrl(conversation: { _id: unknown; share_token?: string }, messageIndex: number): string {
+export function bookmarkUrl(conversation: { _id: unknown; share_token?: string }, messageId: Id<"messages">): string {
   return conversation.share_token
-    ? `https://codecast.sh/share/${conversation.share_token}#msg-${messageIndex}`
-    : `https://codecast.sh/conversation/${String(conversation._id)}#msg-${messageIndex}`;
+    ? `https://codecast.sh/share/${conversation.share_token}#msg-${messageId}`
+    : `https://codecast.sh/conversation/${String(conversation._id)}#msg-${messageId}`;
 }
 
 export const createFromCLI = mutation({
@@ -197,7 +198,7 @@ export const createFromCLI = mutation({
       conversation_id: conversation._id,
       session_id: conversation.session_id,
       message_index: args.message_index,
-      url: bookmarkUrl({ _id: conversation._id, share_token: shareToken }, args.message_index),
+      url: bookmarkUrl({ _id: conversation._id, share_token: shareToken }, message._id),
       public: !!shareToken,
     };
   },
@@ -235,6 +236,7 @@ export const listFromCLI = mutation({
       message_role: string;
       project_path: string | undefined;
       url: string;
+      public: boolean;
       created_at: string;
     }> = [];
 
@@ -265,7 +267,8 @@ export const listFromCLI = mutation({
         message_preview: message.content?.slice(0, 100) || "",
         message_role: message.role,
         project_path: conversation.project_path,
-        url: bookmarkUrl(conversation, messageIndex),
+        url: bookmarkUrl(conversation, message._id),
+        public: !!conversation.share_token,
         created_at: new Date(bookmark.created_at).toISOString(),
       });
     }
