@@ -965,6 +965,20 @@ describe("shared directories", () => {
     expect(fs.existsSync(dep)).toBe(true);
   });
 
+  test("a checkout that installs its own packages leaves the main checkout's alone (ct-118378)", async () => {
+    const dep = installShared();
+    const pkg = { name: "app", version: "1.0.0" };
+    fs.writeFileSync(path.join(repoRoot, "package.json"), JSON.stringify(pkg));
+    fs.writeFileSync(path.join(repoRoot, "package-lock.json"), JSON.stringify({ ...pkg, lockfileVersion: 3, requires: true, packages: { "": pkg } }));
+    execSync("git add . && git commit -q -m package", { cwd: repoRoot });
+
+    // `npm ci` empties node_modules first: through a link, that was the main checkout's.
+    const r = await acquireWorkspace(repoRoot, "installs", { skipHooks: true, skipPool: true });
+    expect(r.workspace.manifest.setup.install).toEqual(["npm ci"]);
+    expect(fs.existsSync(dep)).toBe(true);
+    expect(fs.lstatSync(path.join(r.workspace.path, "node_modules"), { throwIfNoEntry: false })?.isSymbolicLink() ?? false).toBe(false);
+  });
+
   test("the manifest's list wins over detection", async () => {
     installShared();
     fs.mkdirSync(path.join(repoRoot, ".codecast"), { recursive: true });

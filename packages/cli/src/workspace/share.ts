@@ -5,6 +5,8 @@
  * worktree costs minutes and gigabytes. `setup.share` names directories the
  * worktree borrows from the primary checkout through a symlink instead.
  *
+ * Detection offers only directories no detected install command fills (detect.ts).
+ *
  * Two rules make sharing safe:
  *
  *   - Only directories that EXIST in the primary checkout and are GITIGNORED
