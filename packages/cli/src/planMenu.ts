@@ -12,7 +12,7 @@
 // on the screen that says it, and presses that line's own number.
 import { isAskUserQuestionMenu, type InteractivePrompt } from "./interactivePrompt.js";
 import { pollMenuSteps, selectDialogOption, type PollMessage } from "./pollMessage.js";
-import { typedRows } from "./typedPollAnswer.js";
+import { bareLine } from "./typedPollAnswer.js";
 
 export type PlanIntent = "clear" | "keep" | "changes";
 
@@ -55,11 +55,6 @@ const lineOf = (o: InteractivePrompt["options"][number]) => words(o.description 
 
 const isStart = (label: string) => CLEAR_LINE.test(label) || KEEP_LINE.test(label) || OTHER_START_LINE.test(label);
 
-/** A start line that also changes what Claude may do without asking. */
-const loosens = (label: string) => isStart(label) && !KEEP_LINE.test(label) && !CLEAR_ONLY_LINE.test(label);
-const bare = (text: string) => words(text).toLowerCase().replace(/ \(\d+% used\)/, "");
-const saysAll = (typed: string, line: string) => bare(typed).includes(bare(line));
-
 const isPlanLine = (label: string) => isStart(label) || CHANGES_LINE.test(label) || KEEP_PLANNING_LINE.test(label) || ULTRAPLAN_LINE.test(label);
 
 export function looksLikePlanMenu(menu: Pick<InteractivePrompt, "options">): boolean {
@@ -93,7 +88,7 @@ export function planIntent(poll: PollMessage, menu: Pick<InteractivePrompt, "opt
 }
 
 /** Why an answer has no line to press. Told to the person (lateAnswer.ts), who keeps the words they wrote. */
-export type PlanRefusal = "menu-unread" | "no-such-line" | "loosens-unsaid" | "no-clear-line" | "no-keep-line" | "no-changes-line" | "two-lines" | "number-alone";
+export type PlanRefusal = "menu-unread" | "no-such-line" | "not-a-line" | "no-clear-line" | "no-keep-line" | "no-changes-line" | "two-lines" | "number-alone";
 /** Why "Start (clear context)" started the plan with the context kept. */
 export type ContextKept = "no-line" | "loosens-permissions";
 const NO_LINE: Record<PlanIntent, PlanRefusal> = { clear: "no-clear-line", keep: "no-keep-line", changes: "no-changes-line" };
@@ -103,22 +98,25 @@ type Steps = Array<{ key: string; text?: string }>;
 /**
  * An answer to a plan menu that is not one of the plan card's own: a card the daemon read off
  * the screen, a person's typed reply, or an answer meant for another dialog. It presses the one
- * line it names. Its own key is never the fallback: 1 and Enter are the bypass line on many
- * menus, and "yes" opens every start line.
+ * line it names. Its own key is never the fallback: 1 and Enter are the bypass line on many menus.
+ *
+ * What a person typed names a line only by being that line, or its number. A sentence that holds
+ * the line's words can say the opposite ("don't pick yes, auto-accept edits"), put a condition on
+ * it, or open several lines ("yes"), and the option it was read as (typedPollAnswer) hides that.
  */
 function ownLine(menu: InteractivePrompt, poll: PollMessage, steps: Steps): { steps: Steps } | { refuse: PlanRefusal } {
   if (menu.misnumbered || menu.options.length > 9) return { refuse: "menu-unread" };
   // A number no plan card sends: "2" is a different line on each menu.
   if (poll.display === undefined) return { refuse: steps.length === 1 && /^\d+$/.test(steps[0].key) ? "number-alone" : "no-such-line" };
-  const lines = menu.options.map(lineOf);
-  const shown = menu.options.flatMap((o, i) => (words(o.label) === words(String(poll.display)) || lines[i] === words(String(poll.display)) ? [i] : []));
-  // What a person typed is read again on this menu: it may have been taken for the first of several lines, or for another dialog's.
-  const fits = poll.typed ? typedRows(lines, lines.map((_, i) => i + 1), poll.typed).filter((i, _, all) => all.length > 1 || shown.includes(i)) : shown;
-  if (fits.length !== 1 || steps.length !== 1) return { refuse: fits.length > 1 ? "two-lines" : "no-such-line" };
-  const [line] = fits;
-  // "Yes, clear context" opens a line that also bypasses permissions. Only the line's number or all of its words choose that.
-  if (poll.typed && loosens(lines[line]) && !/^\d+$/.test(poll.typed.trim()) && !saysAll(poll.typed, lines[line])) return { refuse: "loosens-unsaid" };
-  return { steps: [{ key: String(line + 1) }] };
+  const lines = menu.options.map((o) => [bareLine(o.label), bareLine(lineOf(o))]);
+  const typed = poll.typed === undefined ? null : bareLine(poll.typed);
+  const named = (text: string, at: number[]) => lines.flatMap((line, i) => (at.some((which) => line[which] === text) ? [i] : []));
+  const shown = named(bareLine(String(poll.display)), [0, 1]);
+  // A typed number was read off the card of its time: the line it stood for then must be the line it is now.
+  const fits = typed === null ? shown : /^\d$/.test(typed) ? shown.filter((i) => i + 1 === Number(typed)) : named(typed, [1]);
+  if (fits.length > 1) return { refuse: "two-lines" };
+  if (!fits.length || steps.length !== 1) return { refuse: typed === null ? "no-such-line" : "not-a-line" };
+  return { steps: [{ key: String(fits[0] + 1) }] };
 }
 
 /**

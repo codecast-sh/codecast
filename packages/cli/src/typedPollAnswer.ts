@@ -42,18 +42,8 @@ const callOf = (prompt: TypedPrompt) => (prompt.toolUseId ? { tool_use_id: promp
 // The person's words, as typed, ride along with the option they were read as (PollMessage.typed).
 const typedOf = (content: string) => ({ typed: content.trim() });
 const norm = (s: string) => s.replace(/\s+/g, " ").trim().toLowerCase();
-
-/**
- * The rows a person's text names, as places in `labels`: the row that shows the number, else the rows whose whole
- * label it is, else the rows whose label it holds or opens. One word can open several ("yes" on a plan menu).
- */
-export function typedRows(labels: readonly string[], numbers: readonly number[], content: string): number[] {
-  const text = norm(content);
-  const where = (fits: (label: string, i: number) => boolean) => labels.map(norm).flatMap((l, i) => (fits(l, i) ? [i] : []));
-  if (/^\d+$/.test(text)) return where((_, i) => numbers[i] === Number(text));
-  const whole = where((l) => l === text);
-  return whole.length ? whole : where((l) => text.includes(l) || (l.startsWith(text) && /\W/.test(l.charAt(text.length))));
-}
+/** A menu line without its case, its spacing and how much of the context is used, which moves while the menu is open. */
+export const bareLine = (s: string) => norm(s).replace(/ \(\d+% used\)/, "");
 
 export function typedPollAnswer(prompt: TypedPrompt, content: string): string | null {
   const text = norm(content);
@@ -73,11 +63,18 @@ export function typedPollAnswer(prompt: TypedPrompt, content: string): string | 
     return null;
   }
 
-  const labels = prompt.options.map(o => o.label);
+  const labels = prompt.options.map(o => norm(o.label));
   // The number each row shows: its place, unless the menu was not read from its first line.
   const numbers = prompt.misnumbered ?? labels.map((_, i) => i + 1);
-  const [idx] = typedRows(labels, numbers, content);
-  if (idx === undefined) return null;
+  let idx = -1;
+  if (/^\d+$/.test(text)) {
+    idx = numbers.indexOf(Number(text));
+  } else {
+    idx = labels.indexOf(text);
+    if (idx < 0) idx = labels.findIndex(l => bareLine(l) === bareLine(text));
+    if (idx < 0) idx = labels.findIndex(l => text.includes(l) || (l.startsWith(text) && /\W/.test(l.charAt(text.length))));
+  }
+  if (idx < 0) return null;
   return JSON.stringify({ __cc_poll: true, keys: [String(numbers[idx])], display: prompt.options[idx].label, ...typedOf(content), ...callOf(prompt) });
 }
 

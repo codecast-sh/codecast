@@ -151,35 +151,35 @@ describe("an answer in the menu's own words", () => {
   }, 30_000);
 });
 
-// Any answer to a plan menu read whole presses a line only when exactly one line fits it. The first line loosens
+// Any answer to a plan menu read whole presses the one line it names, or nothing. The first line loosens
 // permissions on every build, and it is what "yes", a bare 1 and Enter all came down to.
-describe("one line fits, or nothing is pressed", () => {
+describe("an answer names one line, or nothing is pressed", () => {
   const BYPASS = ["Yes, and bypass permissions", "Yes, manually approve edits", "Tell Claude what to change"];
   const CLEAR = ["Yes, clear context (12% used) and bypass permissions", "Yes, and bypass permissions", "Yes, manually approve edits", "Tell Claude what to change"];
 
   /** A message the person typed while the daemon's card for `card` was open, delivered onto `live`. */
-  async function type(text: string, live: string[], card = planPane(live)) {
+  async function type(text: string, live: string[] | string, card = typeof live === "string" ? live : planPane(live)) {
     const f = fixture();
     const prompt = parseInteractivePrompt(card, true)!;
     const [session] = f.pendingInteractivePrompts.keys();
     f.pendingInteractivePrompts.set(session, { timestamp: 0, options: prompt.options, misnumbered: prompt.misnumbered });
-    f.state.menu = planPane(live);
+    f.state.menu = typeof live === "string" ? live : planPane(live);
     const err = await f.deliver(text, "typed").then(() => null, (e: unknown) => e as LateAnswerError);
-    return { pressed: f.events, reason: err?.reason, notice: err && lateAnswerNotice(err) };
+    return { pressed: f.events, delivered: !err, reason: err?.reason, notice: err instanceof LateAnswerError ? lateAnswerNotice(err) : null };
   }
 
-  test("a typed yes, which opens several lines", async () => {
+  test("a typed yes", async () => {
     for (const rows of [BYPASS, CLEAR, ...PLAN_MENUS.map((m) => m.rows)]) {
-      for (const yes of ["yes", "Yes", " yes "]) expect(await type(yes, rows)).toMatchObject({ pressed: [], reason: "two-lines" });
+      for (const yes of ["yes", "Yes", " yes "]) expect(await type(yes, rows)).toMatchObject({ pressed: [], reason: "not-a-line" });
     }
     const { notice } = await type("yes", BYPASS);
-    expect(notice).toContain("Your message was not sent: more than one line of Claude's menu says that, and none was guessed. No key was pressed.");
+    expect(notice).toContain("Your message was not sent: a typed answer to Claude's plan menu has to be one whole line of it, or that line's number. No key was pressed.");
     expect(notice).toContain("kept so you can send it again");
   }, 30_000);
 
   test("a yes typed for a permission prompt, on a plan menu that opened since", async () => {
-    expect(await type("yes", BYPASS, NOT_PLAN_MENUS[0].screen)).toMatchObject({ pressed: [], reason: "two-lines" });
-    expect(await type("1", BYPASS, NOT_PLAN_MENUS[0].screen)).toMatchObject({ pressed: [], reason: "no-such-line" });
+    expect(await type("yes", BYPASS, NOT_PLAN_MENUS[0].screen)).toMatchObject({ pressed: [], reason: "not-a-line" });
+    expect(await type("1", BYPASS, NOT_PLAN_MENUS[0].screen)).toMatchObject({ pressed: [], reason: "not-a-line" });
   }, 30_000);
 
   test("a label that is not on the menu, whatever key it came with", async () => {
@@ -196,11 +196,85 @@ describe("one line fits, or nothing is pressed", () => {
     expect(await type("Yes, manually approve edits", twice)).toMatchObject({ pressed: [], reason: "two-lines" });
   }, 30_000);
 
-  test("words that open one line press it, unless that line loosens permissions and they do not say so", async () => {
-    expect(await type("yes, manually approve edits", CLEAR)).toMatchObject({ pressed: ["3"], reason: undefined });
-    expect(await type("Yes, manually", BYPASS)).toMatchObject({ pressed: ["2"], reason: undefined });
-    expect(await type("yes, clear context", CLEAR)).toMatchObject({ pressed: [], reason: "loosens-unsaid" });
-    expect(await type("yes, and", BYPASS)).toMatchObject({ pressed: [], reason: "loosens-unsaid" });
+  const AUTO = ["Yes, auto-accept edits", "Yes, manually approve edits", "Tell Claude what to change"];
+
+  // Each holds a line's words, or opens one, and says something else or something more.
+  const MORE_THAN_A_LINE = [
+    "Don't pick yes, auto-accept edits. I want to approve each one",
+    "Yes, auto-accept edits, but don't touch the migration",
+    "Yes, manually approve edits, but skip step 3",
+    "Tell Claude what to change: keep the old column",
+    "not yes, auto-accept edits",
+    "Never choose Yes, and bypass permissions",
+    "anything except yes, auto-accept edits",
+    "What does \"Yes, auto-accept edits\" do?",
+    "\"Yes, manually approve edits\"",
+    "'yes, auto-accept edits'",
+    "> Yes, auto-accept edits\nno, not this one",
+    "Yes, auto-accept edits\nYes, manually approve edits",
+    "Yes, auto-accept edits if the tests pass",
+    "Yes, auto-accept edits?",
+    "Yes, auto-accept edits.",
+    "1. Yes, auto-accept edits",
+    "yes, auto-accept edits yes, auto-accept edits",
+    "Yes, manually",
+    "yes, clear context",
+    "yes, and",
+    "tell claude",
+    "1 but not the migration",
+    "1.",
+    "1, 2",
+    "1\n2",
+    "-1",
+    "01",
+    "9",
+    "...",
+    "?!",
+    "y",
+    "ok",
+    "no",
+    "Yes, auto\u2011accept edits",
+    "`Yes, and bypass permissions`",
+  ];
+  for (const [name, rows] of [["auto-accept", AUTO], ["bypass", BYPASS], ["clear context", CLEAR]] as const) {
+    test(`words that are more, less or other than a line, on the ${name} menu`, async () => {
+      for (const text of MORE_THAN_A_LINE) {
+        const got = await type(text, [...rows]);
+        expect({ text, pressed: got.pressed }).toEqual({ text, pressed: [] });
+        // Refused with the person's words, or held on the menu as any message is: never counted as delivered.
+        expect({ text, delivered: got.delivered }).toEqual({ text, delivered: false });
+        if (got.notice) expect(got.notice).toContain(text);
+      }
+    }, 30_000);
+  }
+
+  test("the same words typed into the text box of a card", async () => {
+    for (const text of MORE_THAN_A_LINE.slice(0, 5)) {
+      const f = fixture();
+      f.state.menu = planPane(AUTO);
+      const sent = await f.deliver(JSON.stringify({ __cc_poll: true, text }), "answer").catch(() => false);
+      expect({ text, sent, events: f.events }).toEqual({ text, sent: false, events: [] });
+    }
+  }, 30_000);
+
+  test("a line in the person's own case and spacing, with the share of context it showed then", async () => {
+    expect(await type("yes, manually approve edits", CLEAR)).toMatchObject({ pressed: ["3"], delivered: true });
+    expect(await type("  YES,  auto-accept   edits ", AUTO)).toMatchObject({ pressed: ["1"], delivered: true });
+    expect(await type("tell claude what to change", BYPASS)).toMatchObject({ pressed: ["3"], delivered: true });
+    expect(await type("Yes, clear context (9% used) and bypass permissions", CLEAR)).toMatchObject({ pressed: ["1"], delivered: true });
+    expect(await type("yes, clear context and bypass permissions", CLEAR)).toMatchObject({ pressed: ["1"], delivered: true });
+  }, 30_000);
+
+  test("a line that wraps in a narrow window is the line with its second row", async () => {
+    const narrow = planPane(CLEAR).replace("used) and bypass permissions", "used) and\n      bypass permissions");
+    expect(await type("Yes, clear context (12% used) and", narrow)).toMatchObject({ pressed: [], reason: "not-a-line" });
+    expect(await type("Yes, clear context (12% used) and bypass permissions", narrow)).toMatchObject({ pressed: ["1"], delivered: true });
+  }, 30_000);
+
+  test("every line of every menu Claude Code has drawn, typed whole", async () => {
+    for (const { rows } of PLAN_MENUS) {
+      for (const [i, row] of rows.entries()) expect({ row, pressed: (await type(row, rows)).pressed }).toEqual({ row, pressed: [String(i + 1)] });
+    }
   }, 30_000);
 
   test("the person's own choice of a line stands: its number, all of its words, or its row on the card", async () => {
