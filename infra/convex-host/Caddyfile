@@ -30,8 +30,8 @@
 }
 
 convex.codecast.sh {
-	# Rules kept on the host beside its data, not here; none is fine. After a change:
-	# `docker kill -s USR1 codecast-caddy` reloads them without a restart.
+	# Rules kept only on the host, in /srv/caddy/config/local (this container's
+	# /config/local); none is fine. How to change one: README.md, "Rules on the host".
 	import /config/local/*.caddy
 
 	@http_actions path /.well-known/* /api/auth/* /api/github-app/* /api/webhooks/* /cli/* /calls/scribe /calls/face
