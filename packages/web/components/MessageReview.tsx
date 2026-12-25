@@ -20,7 +20,7 @@ import { useShallow } from "zustand/react/shallow";
 import { useInboxStore } from "../store/inboxStore";
 import type { PendingComment, ReviewVerdict } from "../lib/quoteFormat";
 import { VerdictLabel } from "./ReviewVerdictLabel";
-import { ProsePlacementChip } from "./comments/AnchorPlacementNote";
+import { ProsePlacementLine } from "./comments/AnchorPlacementNote";
 import { resolveProseAnchor, type ProsePlacement } from "@codecast/shared/comments";
 import { AvatarImg } from "../lib/avatarCache";
 import { getQuoteUnits, quoteUnitAt, unitText, unitTop } from "../lib/quoteUnits";
@@ -55,6 +55,7 @@ import { useWatchEffect } from "../hooks/useWatchEffect";
 const RAIL_MAX_PX = 240; // 15rem
 const RAIL_MIN_PX = 168; // ~10.5rem — narrowest still-readable margin rail
 const RAIL_GAP_PX = 40; // gap between rail and text + clearance from the viewport edge
+const RAIL_BELOW_PX = 480; // a message narrower than this has no room for the rail beside a readable line
 
 // Right-hand teammate-comment rail (mirror of the left quote rail). Same idea:
 // float in the right margin when it fits; otherwise shrink the text into a right
@@ -184,6 +185,8 @@ function MessageReviewImpl({ conversationId, messageId, content, renderBlock, li
   // room; otherwise shrink the text column with an in-flow left rail. railPx is
   // the rail width to use in margin mode (clamped to the available margin).
   const [railInMargin, setRailInMargin] = useState(false);
+  // Too narrow for a column beside the text (a phone): the cards go under it, each with the words it quotes.
+  const [railBelow, setRailBelow] = useState(false);
   const [railPx, setRailPx] = useState(RAIL_MAX_PX);
   // Right comment rail placement: "margin" floats in the empty right margin;
   // "column" shrinks the text into a readable right column (only when the text can
@@ -255,6 +258,7 @@ function MessageReviewImpl({ conversationId, messageId, content, renderBlock, li
       const avail = rr.left - left - RAIL_GAP_PX;
       const inMargin = avail >= RAIL_MIN_PX;
       setRailInMargin(inMargin);
+      setRailBelow(!inMargin && region.clientWidth > 0 && region.clientWidth < RAIL_BELOW_PX);
       if (inMargin) setRailPx(Math.min(RAIL_MAX_PX, Math.round(avail)));
 
       // Publish the visible gutter on each side so the hover handles can clamp
@@ -580,7 +584,7 @@ function MessageReviewImpl({ conversationId, messageId, content, renderBlock, li
       data-review-message={messageId}
       className={
         "cc-msg-review" +
-        (engaged ? (railInMargin ? " cc-rail-margin" : " cc-rail-inline") : "") +
+        (engaged ? (railInMargin ? " cc-rail-margin" : railBelow ? " cc-rail-below" : " cc-rail-inline") : "") +
         (rightActive && rightMode === "column" ? " cc-rright-host-inline" : "")
       }
       style={{
@@ -692,7 +696,7 @@ function MessageReviewImpl({ conversationId, messageId, content, renderBlock, li
           // line with an open note) they'd paint over the rows below. Reserve the
           // stack's height so the row grows to hold it. Margin mode floats beside
           // the transcript and needs no reservation.
-          style={railInMargin ? undefined : { minHeight: railBottom }}
+          style={railInMargin || railBelow ? undefined : { minHeight: railBottom }}
         >
           {railCards.map((c) => (
             <div
@@ -703,8 +707,9 @@ function MessageReviewImpl({ conversationId, messageId, content, renderBlock, li
               }}
               className="cc-rail-item"
               data-review-comment={c.id}
-              style={{ top: stackTops[c.id] ?? rects[drawnBlock(c)]?.top ?? 0 }}
+              style={railBelow ? undefined : { top: stackTops[c.id] ?? rects[drawnBlock(c)]?.top ?? 0 }}
             >
+              {railBelow && (c.body || c.id === editingId) && <QuotedWords quote={c.quote} />}
               {c.sent ? (
                 <SentQuoteChip
                   comment={c}
@@ -751,8 +756,24 @@ function MessageReviewImpl({ conversationId, messageId, content, renderBlock, li
   );
 }
 
+function QuotedWords({ quote }: { quote?: string }) {
+  return (
+    <div className="cc-comment-quote">
+      <span className="cc-comment-quote-mark">❝</span>
+      {(quote || "").replace(/\s+/g, " ").trim().slice(0, 90)}
+    </div>
+  );
+}
+
+const authorName = (author: any): string => author?.name || author?.email?.split("@")[0] || "You";
+
+/** A document's note says who wrote it, in the place a name goes (a message's notes are all the reader's own). */
+function CommentAuthor({ author, comment }: { author: any; comment: PendingComment }) {
+  return comment.body && comment.messageId.startsWith("doc:") ? <div className="cc-comment-author">{authorName(author)}</div> : null;
+}
+
 function CommentAvatar({ author }: { author: any }) {
-  const name: string = author?.name || author?.email?.split("@")[0] || "You";
+  const name = authorName(author);
   const src: string | undefined = author?.avatar_url || author?.image || undefined;
   return (
     <AvatarImg
@@ -800,18 +821,16 @@ const CommentChip = memo(function CommentChip({
           only a note, or the editor where you're actively writing one, does. */}
       {comment.body ? <CommentAvatar author={author} /> : null}
       <div className="cc-comment-main">
+        <CommentAuthor author={author} comment={comment} />
         {comment.verdict && <VerdictLabel verdict={comment.verdict} />}
-        <ProsePlacementChip placement={placement} />
         {comment.body ? (
           <div className="cc-comment-body">{comment.body}</div>
         ) : (
           // Committed bare quote (no note): mark it as a quote of the block so it
           // doesn't read as if the quoted text were the note.
-          <div className="cc-comment-quote">
-            <span className="cc-comment-quote-mark">❝</span>
-            {(comment.quote || "").replace(/\s+/g, " ").trim().slice(0, 90)}
-          </div>
+          <QuotedWords quote={comment.quote} />
         )}
+        <ProsePlacementLine placement={placement} />
         <div className="cc-comment-actions">
           <button type="button" onClick={(e) => { e.stopPropagation(); onEdit(); }} className="cc-comment-btn">
             {comment.body ? "Edit" : "Add note"}
@@ -854,21 +873,19 @@ const SentQuoteChip = memo(function SentQuoteChip({
     <div className="cc-comment-chip" data-quote-state={answered ? "answered" : "sent"} onMouseEnter={onPeek} onMouseLeave={onPeekEnd}>
       {comment.body ? <CommentAvatar author={author} /> : null}
       <div className="cc-comment-main">
+        <CommentAuthor author={author} comment={comment} />
         {answered ? (
           <button type="button" className="cc-quote-state" data-state="answered" onClick={openAnswer} title="Open the reply">Answered</button>
         ) : (
           <span className="cc-quote-state" data-state="sent">Sent</span>
         )}
         {comment.verdict && <VerdictLabel verdict={comment.verdict} />}
-        <ProsePlacementChip placement={placement} />
         {comment.body ? (
           <div className="cc-comment-body">{comment.body}</div>
         ) : (
-          <div className="cc-comment-quote">
-            <span className="cc-comment-quote-mark">❝</span>
-            {(comment.quote || "").replace(/\s+/g, " ").trim().slice(0, 90)}
-          </div>
+          <QuotedWords quote={comment.quote} />
         )}
+        <ProsePlacementLine placement={placement} />
       </div>
     </div>
   );
