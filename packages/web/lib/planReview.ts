@@ -90,6 +90,13 @@ export function planOutcome(result: { content?: string; is_error?: boolean } | u
   return result.is_error ? failureLine(result.content) || "rejected" : failureLine(result.content);
 }
 
+const squash = (s: string): string => s.replace(/\s+/g, " ").trim();
+
+/** Whether a plan's result holds these notes: Claude was sent back with them, so they were
+ *  delivered even when neither the queue nor the card remembers sending them (the app was closed). */
+export const planResultCarries = (result: { content?: string } | undefined, notes: string): boolean =>
+  !!squash(notes) && squash(result?.content ?? "").includes(squash(notes));
+
 /** The poll a message carries, or null when it is not one. */
 function pollOf(content: string | null | undefined): { keys?: unknown; display?: unknown; tool_use_id?: unknown } | null {
   const text = (content ?? "").trim();
@@ -152,14 +159,15 @@ export function planSendState(row: { _isFailed?: true; _isSettled?: true } | und
 /**
  * What becomes of a plan's notes (the quotes on its text, kept in the batch under its
  * own key). They are the person's words, so none is ever dropped unsent:
- *  - "drop": a Request changes that went out carried them.
+ *  - "drop": a Request changes that went out carried them, by the queue or by the plan's own result.
  *  - "move": the plan can no longer take them (answered elsewhere, passed by, or
  *    started without them), so they join the message's ordinary comments, which the
  *    next message carries.
  *  - "keep": the plan still waits, or its answer is on its way or can be sent again.
  */
-export function planNotesFate(o: { exit: boolean; stale: boolean; sent: PlanAnswer | null; state: PlanSendState }): "keep" | "drop" | "move" {
+export function planNotesFate(o: { exit: boolean; stale: boolean; sent: PlanAnswer | null; state: PlanSendState; carried?: boolean }): "keep" | "drop" | "move" {
   if (!o.exit) return "keep";
+  if (o.carried) return "drop";
   if (o.state === "delivered") return o.sent === "changes" ? "drop" : "move";
   if (o.state === "flight") return "keep";
   return o.stale ? "move" : "keep";
