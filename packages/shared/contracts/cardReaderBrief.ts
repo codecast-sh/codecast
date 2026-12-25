@@ -211,11 +211,37 @@ export function withAddendum(brief: string, addendum: string | null): string {
   return addendum ? `${brief.trim()}\n\n# This team's addendum (${PRESENTER_ADDENDUM})\n\n${addendum.trim()}` : brief.trim();
 }
 
+export interface DecisionFormField {
+  key: string;
+  label: string;
+  type: "text" | "number" | "select" | "bool";
+  options?: string[];
+}
+export interface DecisionForm {
+  fields: DecisionFormField[];
+}
+
+/** A form's fields as the person meets them, a line each: the label, its choices, and what it holds before they touch
+ *  it (web decisionAnswer.answerView). Empty for a card of another kind, which may still hold the form it once was. */
+export function formFieldLines(card: { kind?: string; form?: DecisionForm }): string[] {
+  if (card.kind !== "form") return [];
+  return (card.form?.fields ?? []).map((f, i) => {
+    const choices = (f.options ?? []).map((o) => `"${o}"`);
+    const holds =
+      f.type === "select" ? (choices.length ? `a menu of ${choices.join(", ")}; required, starts on ${choices[0]}` : "a menu with no choices; required, so the form cannot be sent")
+      : f.type === "bool" ? "yes or no; starts on No"
+      : `${f.type === "number" ? "a number" : "a line of text"}; required, starts empty`;
+    return `${i + 1}. "${f.label}": ${holds}`;
+  });
+}
+
 /** What a reader is handed about the card besides its brief: which card and version, and the round before. */
 export interface CardToRead {
   handle: string;
   version: number;
   question: string;
+  kind?: string;
+  form?: DecisionForm;
   report_url?: string;
   task?: string;
   asked_in?: string;
@@ -225,11 +251,13 @@ export interface CardToRead {
 
 /** One reader's whole prompt: the card, the last round when there was one, the angle's brief, the addendum, the verdict command. */
 export function readerBrief(angle: ReaderAngle, card: CardToRead, addendum: string | null): string {
+  const fields = formFieldLines(card);
   const facts = [
     `# The card`,
     ``,
     `Card ${card.handle}, version ${card.version}: "${card.question}"`,
     card.report_url ? `Its page: ${card.report_url}` : `It has no page. That alone is a finding: a card that waits on a person carries one.`,
+    ...(fields.length ? [`The person answers it by filling in this form. A field that starts on a value is sent with that value when they leave it alone:`, ...fields] : []),
     // The cold reader sees only what the person will; where the card came from is the record reader's to open.
     ...(angle === "record" ? [card.task ? `Its task: ${card.task}` : "", card.asked_in ? `Asked from session ${card.asked_in}.` : ""].filter(Boolean) : []),
   ];

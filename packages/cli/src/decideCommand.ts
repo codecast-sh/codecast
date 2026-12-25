@@ -32,7 +32,7 @@
 // Registered from index.ts via registerDecideCommand(program, deps), with the publish command's deps
 // contract, so it reuses cliFetch auth and the artifact publish payload builder rather than its own plumbing.
 import { RUN_OPTIONS, commandLine, parseRunCommand } from "@codecast/shared/contracts/commandRun";
-import { invalidImpact } from "@codecast/shared/contracts/decisionImpact"; import { UNPASSED_LABEL, unpassedNote } from "@codecast/shared/contracts/decisionChecking";
+import { invalidImpact } from "@codecast/shared/contracts/decisionImpact"; import { cardNeedsReaders, UNPASSED_LABEL, unpassedNote } from "@codecast/shared/contracts/decisionChecking";
 import { invalidCategory } from "@codecast/shared/contracts/decisionCategory";
 import * as fs from "fs";
 import * as http from "http";
@@ -44,7 +44,7 @@ import { commentOnDecision } from "./decideComment.js";
 import { stdinText } from "./sendBody.js";
 import { DECISION_KIT_GUIDE, DECISION_KIT_LINE, previewDecisionPage, usesDecisionKit } from "./decisionKit.js";
 import { READER_VERDICTS, repoAddendum, startReaders } from "./decideCheck.js";
-import { withAddendum } from "@codecast/shared/contracts/cardReaderBrief";
+import { formFieldLines, withAddendum, type DecisionFormField } from "@codecast/shared/contracts/cardReaderBrief";
 // What a decision put to a person is, on any line: the brief a presenting station reads first.
 import presenterBrief from "./workflow/presenter.md" with { type: "text" };
 import { cliFetch, cliFetchRead } from "./cliHttp.js";
@@ -79,12 +79,7 @@ export interface DecideOption {
 export type DecideKind = "single" | "multi" | "rank" | "form";
 export const DECIDE_KINDS: DecideKind[] = ["single", "multi", "rank", "form"];
 
-export interface DecideFormField {
-  key: string;
-  label: string;
-  type: "text" | "number" | "select" | "bool";
-  options?: string[];
-}
+export type DecideFormField = DecisionFormField;
 
 // `--spec decision.json`: the whole ask in one file. Every key is optional
 // except options (or form fields for kind form); flags on the command line
@@ -405,6 +400,7 @@ export function formatDecisionList(rows: DecisionRow[], now: number = Date.now()
         lines.push(`    ${mark} ${i + 1}. ${o.label}${o.description ? `: ${o.description}` : ""}${recs ? `  (${recs} recommend${recs === 1 ? "s" : ""})` : ""}`);
         if (o.page_url ?? o.page_slug) lines.push(`         page: ${o.page_url ?? o.page_slug}`);
       });
+      for (const field of formFieldLines(r)) lines.push(`      ${field}`);
       return lines.join("\n");
     })
     .join("\n");
@@ -1066,8 +1062,8 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
         if (Object.keys(payload).length === 0) {
           fail("Nothing to change. Pass --question, -o, --context, --report, --card, --doc, --kind, --task, --station, --stack, --category, --impact, --option-page, --advisory --default <n>, or --blocking.");
         }
-        const result = await decideApi(deps, { action: "edit", session_id: sessionId, decision_id: target, ...payload });
-        // A read card that changed is a new version: fresh readers read it before anyone is asked.
+        const result = await decideApi(deps, { action: "edit", session_id: sessionId, decision_id: target, check: true, ...payload });
+        // A read card that changed is a new version, and one given its page now gets its first read: this CLI starts the readers.
         const readers = result.reread ? await startReaders((body, route) => decideApi(deps, body, route), target, sessionId).catch((err) => ({ error: err instanceof Error ? err.message : String(err) })) : null;
         if (options.json) {
           console.log(JSON.stringify({ ...result, ...(reportUrl ? { report_url: reportUrl } : {}), ...(readers ? { readers } : {}) }, null, 2));
@@ -1144,7 +1140,7 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
         ...(options.to?.length ? { to: options.to } : {}),
         ...(options.proposal ? { proposal: options.proposal } : {}),
         // A card with a page is read by two fresh readers before anyone is asked; this CLI starts them below.
-        ...(reportSlug && runLine === undefined && kind !== "form" ? { check: true } : {}),
+        ...(cardNeedsReaders({ report_slug: reportSlug, run: runLine !== undefined }) ? { check: true } : {}),
       });
       const readers = result.checking ? await startReaders((body, route) => decideApi(deps, body, route), decisionHandle(result), sessionId).catch((err) => ({ error: err instanceof Error ? err.message : String(err) })) : null;
 
