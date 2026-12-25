@@ -20,6 +20,7 @@ import { execFileAsync } from "../proc.js";
 import { nestedKeepReason } from "../workspace/nestedTrees.js";
 import { heldReason } from "../workspace/treePolicy.js";
 import { releaseTree } from "../worktreeGc.js";
+import { ownCheckout } from "../worktreeLegacy.js";
 import { git as gitIn, gitTry } from "../worktreeSurvey.js";
 import { withWorkingIndex, type FileVerdict, type TreeReport } from "./scan.js";
 
@@ -63,11 +64,10 @@ export function filterPatch(patch: string, files: ReadonlySet<string>): string {
     .join("");
 }
 
-/** `<date>-<repo>-<tree>`: readable in a listing. Two trees can share it, so claimArchive numbers it. */
+/** `<date>-<repo>-<tree>`: readable in a listing, and always a name git takes for a ref. Two trees can share it, so claimArchive numbers it. */
 export function archiveName(tree: TreeReport, now = new Date()): string {
   const day = now.toISOString().slice(0, 10);
-  const leaf = path.basename(tree.path).replace(/[^A-Za-z0-9._-]+/g, "-");
-  return `${day}-${tree.repo}-${leaf}`;
+  return `${day}-${tree.repo}-${path.basename(tree.path)}`.replace(/[^A-Za-z0-9._-]+|\.{2,}/g, "-").replace(/\.(lock)?$/, "-$1");
 }
 
 /**
@@ -129,6 +129,12 @@ async function keepBranch(repoRoot: string, branch: string, head: string, name: 
   return ref;
 }
 
+/** Does the tree still hold everything its archive does: the same commit, and the same change to the byte? */
+async function stillWhole(tree: TreeReport, archived: string | null): Promise<boolean> {
+  if (!ownCheckout(tree.path) || await refAt(tree.path, "HEAD") !== (tree.head || null)) return false;
+  return !archived || await treePatch(tree) === fs.readFileSync(archived, "utf-8");
+}
+
 export interface PruneResult { path: string; archived: string | null; branchRef: string | null; error?: string }
 
 /** Archive one tree's work and release it. The caller has already decided the tree may go. */
@@ -161,7 +167,13 @@ export async function pruneTree(tree: TreeReport, repoRoot: string): Promise<Pru
     throw err;
   }
 
-  await releaseTree(repoRoot, tree.path);
+  try {
+    await releaseTree(repoRoot, tree.path);
+  } catch (err) {
+    // Still all there: the next prune archives it again, so this copy would only pile up. In any doubt it stays.
+    if (await stillWhole(tree, archived).catch(() => false)) await release();
+    throw err;
+  }
   if (tree.branch) await git(repoRoot, ["branch", "-D", tree.branch]).catch(() => "");
   return { path: tree.path, archived, branchRef };
 }

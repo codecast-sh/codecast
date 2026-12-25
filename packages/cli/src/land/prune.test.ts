@@ -113,3 +113,37 @@ test("a prune that cannot archive leaves the tree, and none of the name it took"
   expect(refs(repo)).toEqual([`${ARCHIVE_REF_PREFIX}fix`]);
   expect(saved()).toEqual([]);
 });
+
+test("a repository or tree folder git would not take as a ref name is pruned and archived all the same", async () => {
+  const repo = makeRepo("My App");
+  for (const [i, leaf] of ["a..b", "bun.lock", "dot.", "plain"].entries()) {
+    const bare = makeTree(repo, path.join(home, `bare${i}`, leaf), `bare-${i}`, `bare ${i}`, null);
+    const full = makeTree(repo, path.join(home, `full${i}`, leaf), `full-${i}`, `full ${i}`);
+    expect(git(repo, "rev-parse", (await pruneTree(bare, repo)).branchRef!)).toBe(bare.head!);
+    expectWhole(repo, full, (await pruneTree(full, repo)).archived, `full ${i}`);
+    expect([fs.existsSync(bare.path), fs.existsSync(full.path)]).toEqual([false, false]);
+  }
+});
+
+test("a release refused with the tree whole leaves no archive behind, however often it is tried", async () => {
+  const repo = makeRepo("app");
+  const t = makeTree(repo, path.join(home, "wt", "fix"), "fix", "kept");
+  git(repo, "worktree", "lock", t.path);
+  for (let n = 0; n < 3; n++) await expect(pruneTree(t, repo)).rejects.toThrow("locked");
+  expect(saved()).toEqual([]);
+  expect(refs(repo)).toEqual([`${ARCHIVE_REF_PREFIX}fix`]);
+  git(repo, "worktree", "unlock", t.path);
+  expectWhole(repo, t, (await pruneTree(t, repo)).archived, "kept");
+});
+
+test("a release that fails with part of the tree gone keeps the archive", async () => {
+  const repo = makeRepo("app");
+  const t = makeTree(repo, path.join(home, "wt", "fix"), "fix", "kept");
+  git(repo, "worktree", "lock", t.path);
+  // The branch's ref is written after the patch and before the release: the file goes in between.
+  fs.mkdirSync(path.join(repo, ".git", "hooks"), { recursive: true });
+  fs.writeFileSync(path.join(repo, ".git", "hooks", "reference-transaction"), `#!/bin/sh\nif grep -q " ${ARCHIVE_REF_PREFIX}fix$"; then rm -f "${path.join(t.path, "work.txt")}"; fi\n`, { mode: 0o755 });
+  await expect(pruneTree(t, repo)).rejects.toThrow("locked");
+  expect(fs.existsSync(path.join(t.path, "work.txt"))).toBe(false);
+  expectWhole(repo, t, path.join(archiveDir(), `${archiveName(t)}.patch`), "kept");
+});
