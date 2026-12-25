@@ -25,3 +25,12 @@ test("the call a refused answer was for rides in the notice and never leaks into
   // A notice written before the call was named has none.
   expect(parseLateAnswerNotice(`${said}\n\nYour text, kept so you can send it again:\n\nwords`)).toEqual({ said, notes: "words" });
 });
+
+test("a plan menu's refusal reads the same way: its sentence, the words, the call", () => {
+  const said = 'Your answer "Start (clear context)" was not sent: Claude\'s menu has no line that clears the context. No key was pressed.';
+  for (const notes of ["", "tighten the error path"]) {
+    expect(parseLateAnswerNotice(formatLateAnswerNotice({ said, notes, call: "toolu_01" }))).toEqual({ said, notes, call: "toolu_01" });
+  }
+  // A client from before the notice existed draws the content as it is: the sentence is its first paragraph.
+  expect(formatLateAnswerNotice({ said, notes: "x" })).toStartWith(said);
+});

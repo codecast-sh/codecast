@@ -252,6 +252,20 @@ describe("what the person is told", () => {
     expect(notice).toContain("Split step 2.");
   });
 
+  test("a plan menu with no line for the answer says so, and does not say it came too late", () => {
+    const clear = lateAnswerNotice(new LateAnswerError("no-clear-line", poll({ keys: ["1"], display: "Start (clear context)" })));
+    expect(clear).toContain('Your answer "Start (clear context)" was not sent: Claude\'s menu has no line that clears the context. No key was pressed.');
+    expect(clear).not.toContain("came too late");
+    const reasons = ["no-keep-line", "no-changes-line", "two-lines", "number-alone"] as const;
+    for (const reason of reasons) expect(lateAnswerNotice(new LateAnswerError(reason, poll()))).not.toContain("came too late");
+    // The words of a change request are kept, and the call rides along, as for a late answer.
+    const changes = parseLateAnswerNotice(lateAnswerNotice(new LateAnswerError("no-changes-line", poll({ keys: ["4"], text: "Split step 2.", display: "Requested changes", tool_use_id: "toolu_9" }))))!;
+    expect(changes).toMatchObject({ notes: "Split step 2.", call: "toolu_9" });
+    expect(changes.said).toContain("was not sent");
+    // An answer with no words keeps none, so the card offers no Send again that repeats the same press.
+    expect(parseLateAnswerNotice(clear)!.notes).toBe("");
+  });
+
   test("a refused answer is said in the session and only a refused answer", async () => {
     const said: Array<{ conversationId: string; subtype: string; content: string }> = [];
     const sync = { addMessage: async (m: any) => { said.push(m); } };
@@ -353,7 +367,7 @@ describe("the tmux check, from the pane to the transcript", () => {
       const identities = source.match(/delivery: \{ messageId, conversationId[^}]*\}/g) ?? [];
       expect(identities.length).toBeGreaterThanOrEqual(5);
       expect(identities.filter((i) => !i.includes("sessionId"))).toEqual([]);
-      expect(source).toContain("refuseLateAnswer(target, poll, agentType, opts?.delivery, liveMenu)");
+      expect(source).toContain("refuseLateAnswer(target, poll, agentType, opts?.delivery, liveMenu, ");
     });
   });
 
@@ -440,7 +454,7 @@ describe("the words of a refused answer", () => {
   const menu = { options: options("Red", "Blue", "Type something else") };
 
   test("words the daemon read as an option are kept as the person wrote them, in the notice", () => {
-    const words = "Make the blue header taller and add a footer";
+    const words = "BLUE";
     const answer = parsePollMessage(typedPollAnswer({ ...menu, toolUseId: "q" }, words)!)!;
     expect(answer.display).toBe("Blue");
     const notice = parseLateAnswerNotice(lateAnswerNotice(new LateAnswerError("no-longer-waiting", answer)))!;

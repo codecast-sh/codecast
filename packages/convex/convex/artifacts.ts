@@ -51,7 +51,7 @@ import { purgeRow } from "./lib/purgeTree";
 import { artifactPlan } from "./lib/deletionPlans";
 import { mayDeleteRegulated, startDeletion } from "./regulatedDeletion";
 import { recordRowAccess } from "./lib/accessLog";
-import { decisionPageSlugs, findDecision, userMayRead } from "./lib/decisionAccess";
+import { cardFilesPage, findDecision, userMayRead } from "./lib/decisionAccess";
 import { bumpWindow } from "./ipRateLimit";
 import { pageAppValidator } from "./lib/pageAppValidator";
 import { resolvePageApp, teamAppsPolicy, type AppRelation, type AppsPolicy, type ResolvedPageApp } from "@codecast/shared/contracts/pageApp";
@@ -2181,7 +2181,7 @@ async function unlockKeys(
   const owner = artifact.user_id === userId;
   if (artifact.team_gate) {
     if (!owner && !(await isTeamMember(ctx, userId, artifact.team_gate))) return null;
-  } else if (!owner && !(await readsDecisionFiling(ctx, userId, artifact.slug, decision))) {
+  } else if (!owner && !(await readsDecisionFiling(ctx, userId, artifact, decision))) {
     return null;
   }
   return await gateKeysFor(artifact, userId);
@@ -2364,11 +2364,11 @@ export const appInfo = query({
   },
 });
 
-/** Whether the viewer may read the decision `ref` names and that decision filed the page `slug`. */
-async function readsDecisionFiling(ctx: QueryCtx, userId: Id<"users">, slug: string, ref: string | undefined): Promise<boolean> {
+/** Whether the viewer may read the decision `ref` names and that decision filed the page (cardFilesPage). */
+async function readsDecisionFiling(ctx: QueryCtx, userId: Id<"users">, artifact: Doc<"artifacts">, ref: string | undefined): Promise<boolean> {
   if (!ref) return false;
   const row = await findDecision(ctx, ref);
-  return !!row && decisionPageSlugs(row).includes(slug) && (await userMayRead(ctx, userId, row));
+  return !!row && cardFilesPage(row, artifact) && (await userMayRead(ctx, userId, row));
 }
 
 // Viewer metadata for link unfurls and the (legacy) wrapper page. Exposes no
