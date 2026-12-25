@@ -380,6 +380,7 @@ import { TaskScheduler } from "./taskScheduler.js";
 import { awaitsRunTranscript, forgetTriggerRun, runningTriggerRuns, triggerRunTaskId } from "./triggerPane.js";
 import { hasTmux, isTmuxSessionMissingError, joinText, listCodecastPanesAsync, runTmux, runTmuxSync, tmuxRunAsync } from "./tmux.js";
 import { classifyTmuxLiveness } from "./tmuxLiveness.js";
+import { closeSideSession, describeSide, fateOfKill, findSideSessions, markSideSession, type SessionFate, type SideOwner, type SideSession } from "./sideSessions.js";
 import { blockingTmuxFailure, hasSessionServer, listEveryServer, sessionServerSockets, sessionSocketName, socketOfTmuxEnv, withTmuxSession } from "./tmuxRoute.js";
 import { ghosttyPane } from "./ghostty.js";
 import type { PaneTransport } from "./paneTransport.js";
@@ -459,7 +460,7 @@ import { setBackgroundSessions, setGovernorBackground, holdForDelivery, isDelive
 import { BOOT_LOAD_RATIO_CAUTIOUS, bootPacingAfter, planBootPacing, type BootPacingPlan, type BootPacingTier } from "./bootPacing.js";
 import { darwinExecStrings } from "./darwinProcess.js";
 import { createPsSnapshots, mayBeAgent, psOne, PS_AUX, PS_PARENTS, PS_PARENTS_ARGS } from "./psSnapshot.js";
-import { followsCredentialStore, orcaPaneKeyOf, terminalProgramOf, terminalProgramOnTty, tmuxEnvNamesSession, tmuxSessionEnvUpdates, withoutSessionIds } from "./processEnv.js";
+import { followsCredentialStore, orcaPaneKeyOf, terminalProgramOf, terminalProgramOnTty, tmuxSessionEnvUpdates, tmuxSessionKeyOf, withoutSessionIds } from "./processEnv.js";
 import { latestJsonlPermissionModeFromFile, resumeEffortFlagFromFile, resumeModelFlagFromFile } from "./resumeCommand.js";
 import { CLAUDE_ONBOARDING_HOLD_REASON, isClaudeOnboardingScreen, noteOnboardingRelaunch, ONBOARDING_PANE_ERROR, backgroundAgentPanelOnPane, CLAUDE_COMPOSER_SCROLLED_ABOVE, CLAUDE_COMPOSER_SCROLLED_BELOW, composerScrolledPastCaret, composerTextStart, extractTmuxLiveRegion, GLYPHLESS_PROMPT_CLIENTS, GROK_TRUST_PANE_CAPTURE_LINES, classifyGlyphlessClientPaneState, classifyLivePaneFor, classifyTmuxLiveState, claudeTurnRunningOnPane, glyphlessPromptPattern, CLAUDE_KEEP_BYPASS_OPTION, isClaudeAutoDefaultOffer, isClaudeBypassWarning, isClaudeIdleResumeDialog, isClaudeRewindDialog, isIdleResumeOptionRow, isAgentLoginScreen, isCodexTrustDialog, isCodexUpdateDialog, codexHoldsMessageForStartup, isCursorTrustDialog, isGrokTrustDialog, isResumeCwdPicker, livenessFromTmuxState, paneReconcileObservation, usesPaneStatusReconcile, type TmuxLiveState, agentAtLoginScreen } from "./tmuxPaneState.js";
 import {
@@ -606,7 +607,7 @@ async function typeIntoPane(target: string, command: string, conversationId?: st
   });
   await typeLineIntoShell(target, typedLaunchLine(command), { tmux: async (args) => (await tmuxExec(args)).stdout }).catch(async (err) => {
     log(`[LAUNCH] ${err instanceof Error ? err.message : String(err)}; closing it`, "warn");
-    await killTmuxSessionAndTree(target.split(":")[0], "launch-not-taken").catch(() => {});
+    await killTmuxSessionAndTree(target.split(":")[0], "continues", "launch-not-taken").catch(() => {});
     throw err;
   });
 }
@@ -1266,36 +1267,40 @@ async function stopReapPlan(plan: ReapPlan, opts: { recheck?: boolean } = {}): P
  * What stopping a tmux session stops: every pane's tree, in all its windows,
  * and whatever is still on a pane's terminal after its parents exited.
  *
- * A session on a server of its own owns that whole server: the tmux sessions
- * its agent opened from inside the pane (dev servers, a `dev-loop.sh` per
- * service) live there too, and so do processes whose pane has closed, children
- * of the server and of no pane. Then the server's whole tree is the plan and
- * `server` names the socket to stop after it, unless this daemon runs inside it.
+ * `sideSessions` are the tmux sessions its agent opened for programs of its own
+ * (sideSessions.ts). When the session `ends` they are in the plan, stopped with
+ * it. When it `continues` none of their processes are: the same session runs
+ * again in a moment, and a program it left running is meant to be there.
  *
- * On the shared server the agent's side sessions are found by the agent's id,
- * which tmux copied into their environment when the agent's client created
- * them (ensureTmuxCarriesSessionIds); tmuxSessionsCreatedBy leaves out any that
- * hosts a live session. `sideSessions` are stopped after the plan.
+ * A session on a server of its own owns that whole server: its side sessions
+ * live there too, and so do processes whose pane has closed, children of the
+ * server and of no pane. Then the server's whole tree is the plan and `server`
+ * names the socket to stop after it, unless this daemon runs inside it, or the
+ * session continues and the server holds another tmux session.
  *
  * `complete` is false when a tmux read failed and the plan may miss panes the
  * stop would still end (another session's on the session's own server). A
  * side session's failed read leaves it true: any side session refuses a park.
  */
-export async function tmuxSessionReapPlan(tmuxSession: string): Promise<ReapPlan & { panePids: number[]; server?: string; serverPid?: number; sideSessions: string[]; complete: boolean }> {
+export async function tmuxSessionReapPlan(tmuxSession: string, fate: SessionFate = "ends"): Promise<ReapPlan & { panePids: number[]; server?: string; serverPid?: number; sideSessions: SideSession[]; owner: SideOwner; complete: boolean }> {
   const socket = sessionSocketName(tmuxSession);
-  const ownServer = hasSessionServer(tmuxSession) && socketOfTmuxEnv(process.env.TMUX) !== socket;
+  let ownServer = hasSessionServer(tmuxSession) && socketOfTmuxEnv(process.env.TMUX) !== socket;
   let panePids: number[] = [];
   let serverPid: number | undefined;
-  let sideSessions: string[] = [];
+  let sideSessions: SideSession[] = [];
+  let owner: SideOwner = {};
   let complete = true;
   const roots: number[] = [];
   const terminals: string[] = [];
+  const addPane = (pid: number, tty: string | undefined) => {
+    if (Number.isFinite(pid)) roots.push(pid);
+    const terminal = tty ? terminalOfPath(tty) : undefined;
+    if (terminal) terminals.push(terminal);
+  };
   const addPanes = (stdout: string) => {
     for (const line of stdout.split("\n")) {
       const [pid, tty] = line.trim().split(/\s+/);
-      if (Number.isFinite(parseInt(pid, 10))) roots.push(parseInt(pid, 10));
-      const terminal = tty ? terminalOfPath(tty) : undefined;
-      if (terminal) terminals.push(terminal);
+      addPane(parseInt(pid, 10), tty);
     }
   };
   const PANE_FORMAT = "#{pane_pid} #{pane_tty}";
@@ -1306,25 +1311,70 @@ export async function tmuxSessionReapPlan(tmuxSession: string): Promise<ReapPlan
     );
     addPanes(stdout);
     panePids = [...roots];
+    owner = await sideOwnerOf(tmuxSession);
+    const found = await sideSessionsOf(owner);
+    if (ownServer && fate === "continues") {
+      const { stdout: names } = await tmuxExec(["-L", socket, "list-sessions", "-F", "#{session_name}"], { timeout: 3000, killSignal: "SIGKILL" });
+      if (names.split("\n").some((name) => name && name !== tmuxSession)) ownServer = false;
+    }
     if (ownServer) {
       const pid = parseInt((await tmuxExec(["-L", socket, "display-message", "-p", "-t", tmuxSession, "#{pid}"], { timeout: 3000, killSignal: "SIGKILL" })).stdout.trim(), 10);
       if (Number.isInteger(pid) && pid > 1) serverPid = pid;
       addPanes((await tmuxExec(["-L", socket, "list-panes", "-a", "-F", PANE_FORMAT], { timeout: 3000, killSignal: "SIGKILL" })).stdout);
-    } else {
-      const agentId = await getTmuxSessionOption(tmuxSession, "@codecast_session_id");
-      if (agentId) sideSessions = (await withTmuxSession(tmuxSession, () => tmuxSessionsCreatedBy(agentId))).filter((name) => name !== tmuxSession);
-      for (const name of sideSessions) {
-        addPanes((await tmuxExec(["list-panes", "-s", "-t", name, "-F", PANE_FORMAT], { timeout: 3000, killSignal: "SIGKILL" }).catch(() => ({ stdout: "" }))).stdout);
-      }
     }
+    // What the whole server's plan already holds is not listed again.
+    sideSessions = ownServer ? found.filter((side) => path.basename(side.server[1] ?? "") !== socket) : found;
+    if (fate === "ends") for (const side of sideSessions) for (const pane of side.panes) addPane(pane.pid, pane.tty);
   } catch { complete = false; }
   const plan = await reapPlan(serverPid ? [serverPid, ...roots] : roots, { spare: serverPid ? [serverPid] : [], terminals });
-  return { ...plan, panePids, sideSessions, complete, ...(serverPid ? { server: socket, serverPid } : {}) };
+  return { ...plan, panePids, sideSessions, owner, complete, ...(serverPid ? { server: socket, serverPid } : {}) };
+}
+
+/** Whose side sessions a tmux session's agent opened: the ids its pane is stamped with, each filled in from the other. */
+async function sideOwnerOf(tmuxSession: string): Promise<SideOwner> {
+  const sessionId = await getTmuxSessionOption(tmuxSession, "@codecast_session_id");
+  const conversationId = await getTmuxSessionOption(tmuxSession, "@codecast_conversation_id") ?? (sessionId ? readConversationCache()[sessionId] : null);
+  return { sessionId, conversationId };
+}
+
+const sideTmux = (args: string[]) => tmuxExec(args, { timeout: 3000, killSignal: "SIGKILL" });
+
+/** A session's side sessions, on whichever of this machine's tmux servers they are. */
+function sideSessionsOf(owner: SideOwner, opts: { markedOnly?: boolean } = {}): Promise<SideSession[]> {
+  return findSideSessions(owner, {
+    tmux: sideTmux,
+    list: (args) => listEveryServer(args, (argv) => _execFileAsync("tmux", argv, { timeout: 3000, killSignal: "SIGKILL", env: TMUX_ENV }), TMUX_ENV),
+    hosts: () => livePaneHosts(owner.sessionId ?? ""),
+    log,
+  }, opts);
+}
+
+/** Every process of some side sessions, those that left their pane's tree included. */
+function sideSessionsPlan(sides: SideSession[]): Promise<ReapPlan> {
+  const terminals = sides.flatMap((side) => side.panes.map((pane) => pane.tty && terminalOfPath(pane.tty)).filter((t): t is string => !!t));
+  return reapPlan(sides.flatMap((side) => side.panes.map((pane) => pane.pid)), { terminals });
+}
+
+/** Record whose these side sessions are, so the end of that conversation finds them. */
+async function markSideSessions(sides: SideSession[], owner: SideOwner): Promise<void> {
+  for (const side of sides) await markSideSession(side, owner, sideTmux).catch((err) => log(`[KILL] could not mark side session ${side.name}: ${String(err).split("\n")[0]}`, "warn"));
+}
+
+/** End a conversation's spared side sessions when no pane is left to end them with: a stop that was to continue the
+ *  session spared them, and it ended before it ran again. */
+async function endSparedSideSessions(owner: SideOwner, by: string): Promise<void> {
+  const sides = await sideSessionsOf(owner, { markedOnly: true });
+  if (!sides.length) return;
+  await stopReapPlan(await sideSessionsPlan(sides)).catch(() => 0);
+  for (const side of sides) {
+    await closeSideSession(side, sideTmux).catch(() => {});
+    log(`[KILL] ended side session ${describeSide(side)}: its session ended by=${by}`);
+  }
 }
 
 /** Close what a plan leaves of its tmux: the side sessions, and the session's own server. */
-async function closeReapPlanTmux(plan: { server?: string; sideSessions: string[] }): Promise<void> {
-  for (const name of plan.sideSessions) await tmuxExec(["kill-session", "-t", name], { timeout: 3000 }).catch(() => {});
+async function closeReapPlanTmux(plan: { server?: string; sideSessions: SideSession[] }): Promise<void> {
+  for (const side of plan.sideSessions) await closeSideSession(side, sideTmux).catch(() => {});
   if (plan.server) await tmuxExec(["-L", plan.server, "kill-server"], { timeout: 3000 }).catch(() => {});
 }
 
@@ -1351,7 +1401,11 @@ function callerName(): string {
 // and an auth restart once took the user's whole terminal down with it
 // (2026-09-28). Callers that hold the agent's pid reap its tree separately, so
 // the agent still stops and the user's shell and other windows survive.
-export async function killTmuxSessionAndTree(tmuxSession: string, reason?: string): Promise<void> {
+//
+// `fate` has no default: a stop that continues the session and one that ends it
+// differ in what happens to the programs the agent left running in tmux
+// sessions of its own. An account switch once ended seven of them (ct-118753).
+export async function killTmuxSessionAndTree(tmuxSession: string, fate: SessionFate, reason?: string): Promise<void> {
   if (!validateTmuxTarget(tmuxSession)) return;
   if (!isCodecastCreatedTmuxName(tmuxSession)) {
     log(`[REAP] Left tmux ${tmuxSession} standing: codecast did not create it`);
@@ -1361,10 +1415,16 @@ export async function killTmuxSessionAndTree(tmuxSession: string, reason?: strin
   // of which pane died and who asked. Without a reason, the calling function's
   // name says it (the daemon runs from source, so names survive).
   const by = reason ?? callerName();
-  const plan = await tmuxSessionReapPlan(tmuxSession).catch(() => null);
+  const plan = await tmuxSessionReapPlan(tmuxSession, fate).catch(() => null);
   const panePids = plan?.panePids ?? [];
+  // Marked before the stop: a daemon that dies between the two still leaves them findable.
+  if (plan && fate === "continues") await markSideSessions(plan.sideSessions, plan.owner);
   if (plan) await stopReapPlan(plan).catch(() => 0);
-  if (plan?.sideSessions.length) await closeReapPlanTmux({ sideSessions: plan.sideSessions });
+  if (plan?.sideSessions.length) {
+    if (fate === "ends") await closeReapPlanTmux({ sideSessions: plan.sideSessions });
+    const did = fate === "ends" ? "ended" : "left running", why = fate === "ends" ? "its session ended" : "its session continues";
+    for (const side of plan.sideSessions) log(`[KILL] ${did} side session ${describeSide(side)}: ${why} tmux=${tmuxSession} by=${by}`);
+  }
   try {
     await tmuxExec(plan?.server ? ["-L", plan.server, "kill-server"] : ["kill-session", "-t", tmuxSession]);
     log(`[KILL] tmux=${tmuxSession} panes=${panePids.join(",") || "-"} by=${by}`);
@@ -3276,7 +3336,7 @@ export function herdTakeDeps(transcriptPath: (sessionId: string) => string | und
       // The kill ends the tmux copy's hold on the login; the herdr copy takes it over from here, and the
       // process scan (unstampedClaudeHolders) keeps counting it once it runs.
       markClaudeSessionLive(herdrPaneName(sessionId));
-      await killTmuxSessionAndTree(tmuxSession, "herd take");
+      await killTmuxSessionAndTree(tmuxSession, "continues", "herd take");
     },
     // On the keychain login, as a claude started by hand in the pane: a herdr shell cannot read the fleet store's
     // keychain item (errSecInteractionNotAllowed), so a pinned or fleet account would start "Not logged in".
@@ -4969,7 +5029,7 @@ async function submitLoginCode(code: string): Promise<string> {
 
 /** A utility tmux pane running one command (a sign-in the CLI wants a TTY for); a pane of that name is replaced. */
 async function startUtilityPane(name: string, command: string): Promise<void> {
-  await killTmuxSessionAndTree(name).catch(() => {});
+  await killTmuxSessionAndTree(name, "ends").catch(() => {});
   await tmuxExec(["new-session", "-d", ...TMUX_SIZE_ARGS, "-s", name, command], { timeout: 5000 });
 }
 
@@ -5098,7 +5158,7 @@ async function watchLoginFlow(
 
   const finishRejected = async (reason: string): Promise<void> => {
     log(`[LOGIN-FLOW] rejected: ${reason}`);
-    await killTmuxSessionAndTree(LOGIN_FLOW_TMUX).catch(() => {});
+    await killTmuxSessionAndTree(LOGIN_FLOW_TMUX, "ends").catch(() => {});
     fs.rmSync(loginUrlPath(), { force: true });
     await syncServiceRef?.completeLoginFlow("rejected", requestedEmail, reason, profile).catch((err) => {
       log(`[LOGIN-FLOW] outcome report failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -5118,7 +5178,7 @@ async function watchLoginFlow(
       }
       log(`[LOGIN-FLOW] confirmed — profile "${profile}" signed in again${identity.email ? ` as ${identity.email}` : ""}`);
       endResumeParks();
-      await killTmuxSessionAndTree(LOGIN_FLOW_TMUX).catch(() => {});
+      await killTmuxSessionAndTree(LOGIN_FLOW_TMUX, "ends").catch(() => {});
       sendHeartbeat().catch(() => {});
       await syncServiceRef?.completeLoginFlow("confirmed", identity.email ?? requestedEmail, undefined, profile).catch((err) => {
         log(`[LOGIN-FLOW] outcome report failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -5129,7 +5189,7 @@ async function watchLoginFlow(
     const email = activeAccountSummary()?.email ?? requestedEmail;
     log(`[LOGIN-FLOW] confirmed${email ? ` — signed in as ${email}` : ""}`);
     endResumeParks();
-    await killTmuxSessionAndTree(LOGIN_FLOW_TMUX).catch(() => {});
+    await killTmuxSessionAndTree(LOGIN_FLOW_TMUX, "ends").catch(() => {});
     // Fold the fresh login into its saved profile + the web's inventory now,
     // not on the next beat.
     await resnapshotIfActiveFresher().catch(() => {});
@@ -5295,7 +5355,7 @@ async function watchMintFlow(profile: string, email: string | undefined, gen: nu
     if (token && storedFor) writeAccountToken(storedFor, token);
     // The reason renders inline in the Settings dialog — keep it one line.
     const reason = rawReason?.replace(/\s+/g, " ").trim().slice(0, 240);
-    await killTmuxSessionAndTree(MINT_FLOW_TMUX).catch(() => {});
+    await killTmuxSessionAndTree(MINT_FLOW_TMUX, "ends").catch(() => {});
     fs.rmSync(mintUrlPath(), { force: true });
     const owner = storedFor ?? profile;
     log(`[MINT-FLOW] ${status}${reason ? `: ${reason}` : ""}${status === "confirmed" ? ` — token stored for "${owner}"` : ""}`);
@@ -6470,7 +6530,7 @@ async function switchConversationBackend(conversationId: string, sessionIdHint: 
       if (inFlight) await Promise.race([inFlight.catch(() => false), new Promise((r) => setTimeout(r, RESUME_IN_FLIGHT_TIMEOUT_MS))]);
     },
     stop: async () => {
-      await stopLocalSessionBackends(conversationId, sessionId);
+      await stopLocalSessionBackends(conversationId, sessionId, "continues");
       // A permission prompt the old process held has nobody to answer it now: its card closes, and
       // the resumed Claude asks again if it still needs the call.
       permissionRecordPending.delete(sessionId);
@@ -6809,6 +6869,7 @@ export async function killLocalPanesForConversation(
   conversationId: string,
   sessionIdHint: string | undefined,
   context: string,
+  fate: SessionFate,
 ): Promise<number> {
   let killed = 0;
   const stopTracking = (id: string | null | undefined) => clearSessionTrackingForKill(id);
@@ -6826,7 +6887,7 @@ export async function killLocalPanesForConversation(
       for (const tmuxName of await findTmuxSessionsById(sessionId, tmuxExec)) {
         if (!validateTmuxTarget(tmuxName)) continue;
         stopTracking(sessionId);
-        await killTmuxSessionAndTree(tmuxName);
+        await killTmuxSessionAndTree(tmuxName, fate);
         log(`[${context}] Killed local tmux ${tmuxName} (+process tree) for session ${sessionId.slice(0, 8)}`);
         killed++;
       }
@@ -6845,10 +6906,11 @@ export async function killLocalPanesForConversation(
     }
     const derivedSessionId = (await getTmuxSessionOption(derivedName, "@codecast_session_id"))?.trim() || null;
     stopTracking(derivedSessionId);
-    await killTmuxSessionAndTree(derivedName);
+    await killTmuxSessionAndTree(derivedName, fate);
     log(`[${context}] Killed tmux ${derivedName} by derived name (session ${derivedSessionId?.slice(0, 8) ?? "?"}) for conversation ${conversationId.slice(0, 12)}`);
     killed++;
   }
+  if (fate === "ends") await endSparedSideSessions({ sessionId, conversationId }, context).catch((err) => log(`[${context}] side session sweep failed: ${String(err).split("\n")[0]}`, "warn"));
   return killed;
 }
 
@@ -6879,6 +6941,7 @@ function liveClaudePaneOf(conversationId: string): LiveClaudeSession | undefined
 
 async function killConversationBackends(
   conversationId: string,
+  fate: SessionFate,
   sessionIdHint?: string,
   retireWorkspace = false,
   opts: { keepTurnClaims?: boolean } = {},
@@ -6900,7 +6963,7 @@ async function killConversationBackends(
   // start_session so "one backend per conversation" is enforced identically
   // -- and so a split-brained conversation gets BOTH backends killed, not
   // just the first one matched.
-  const teardown = await teardownConversationBackendsLive(conversationId, { interruptActiveTurn: true, keepSdkBinding: true, keepCodexResume: true, keepTurnClaims: opts.keepTurnClaims });
+  const teardown = await teardownConversationBackendsLive(conversationId, fate, { interruptActiveTurn: true, keepSdkBinding: true, keepCodexResume: true, keepTurnClaims: opts.keepTurnClaims });
   if (teardown.killedAppServer && teardown.appServerThreadId) {
     if (syncServiceRef) {
       syncServiceRef.markSessionCompleted(conversationId).catch(logConvexFailure);
@@ -6968,7 +7031,7 @@ async function killConversationBackends(
       if (tmuxTarget && validateTmuxTarget(tmuxTarget)) {
         const tmuxSessionName = tmuxTarget.split(":")[0];
         gcCwd ??= await tmuxPaneCwd(tmuxTarget);
-        await killTmuxSessionAndTree(tmuxSessionName);
+        await killTmuxSessionAndTree(tmuxSessionName, fate);
         await reapPidTree(proc.pid); // belt-and-suspenders for anything outside the pane
         result = "killed_tmux";
         log(`[REMOTE] Killed tmux ${tmuxSessionName} + process tree for conversation ${conversationId.slice(0, 12)}`);
@@ -6992,7 +7055,7 @@ async function killConversationBackends(
       resumeSessionCache.delete(sessionId);
       log(`[REMOTE] Dropped cached resume tmux ${cachedTmux} for ${shortId(sessionId)} without killing it (session does not own that pane)`);
     } else if (cachedTmux && validateTmuxTarget(cachedTmux)) {
-      await killTmuxSessionAndTree(cachedTmux);
+      await killTmuxSessionAndTree(cachedTmux, fate);
       log(`[REMOTE] Killed cached resume tmux ${cachedTmux} (+process tree) for session ${shortId(sessionId)}`);
       resumeSessionCache.delete(sessionId);
       if (!result) result = "killed_tmux";
@@ -7013,7 +7076,7 @@ async function killConversationBackends(
   // for findSessionProcess to match — the lookups above all miss it, yet its tmux
   // is right there under the derived name. Ownership-independent, so it is also
   // what the owner-skip path in executeRemoteCommand runs on its own.
-  if (await killLocalPanesForConversation(conversationId, sessionId, "REMOTE") > 0 && !result) {
+  if (await killLocalPanesForConversation(conversationId, sessionId, "REMOTE", fate) > 0 && !result) {
     result = "killed_tmux";
   }
 
@@ -7037,7 +7100,9 @@ async function killConversationBackends(
     if (sessionId) await releaseSessionMadeWorktrees(sessionId, gcCwd, log).catch((err) => log(`[WORKTREE-GC] made-worktree release failed: ${String(err).slice(0, 120)}`));
     const verdict = await releaseSessionWorktree(gcCwd, log, (p) => syncServiceRef
       ? syncServiceRef.isWorktreeShared(conversationId, p)
-      : Promise.reject(new Error("No session roster")), runTreesInUseVia(liveWorkflowRunIds));
+      : Promise.reject(new Error("No session roster")), runTreesInUseVia(liveWorkflowRunIds),
+      // A program the stop spared may run in the tree the session leaves (a restart, a folder move).
+      fate === "continues" ? processSittingIn : undefined);
     log(`[WORKTREE-GC] ${verdict.action}${"reason" in verdict ? `: ${verdict.reason}` : ""}`);
     // Its folder is gone, so an SDK session can no longer resume where it ran: a later Restart
     // finds its folder the way a tmux resume does.
@@ -7056,7 +7121,7 @@ async function killConversationBackendsForAgentSwitch(
   const cache = readConversationCache();
   const sessionId = buildReverseConversationCache(cache)[conversationId] ?? sessionIdHint;
   const startedTmux = startedSessionTmux.get(conversationId)?.tmuxSession;
-  const teardown = await teardownConversationBackendsLive(conversationId, { interruptActiveTurn: true });
+  const teardown = await teardownConversationBackendsLive(conversationId, "continues", { interruptActiveTurn: true });
   let result = teardown.killedAppServer
     ? "killed_app_server"
     : teardown.killedTmux
@@ -7067,19 +7132,27 @@ async function killConversationBackendsForAgentSwitch(
     const plan = planSessionTeardown(await acquireSessionProcessOwnership(sessionId));
     const cachedTmux = resumeSessionCache.get(sessionId);
     if (cachedTmux && cachedTmux !== startedTmux && validateTmuxTarget(cachedTmux) && plan.killCachedResumeTmux) {
-      await killTmuxSessionAndTree(cachedTmux);
+      await killTmuxSessionAndTree(cachedTmux, "continues");
       result = "killed_tmux";
       log(`[AGENT-SWITCH] Killed cached tmux ${cachedTmux} for ${shortId(sessionId)}`);
     } else if (!result && (!cachedTmux || !plan.killCachedResumeTmux)) {
-      return killConversationBackends(conversationId, sessionIdHint);
+      return killConversationBackends(conversationId, "continues", sessionIdHint);
     }
     clearSessionTrackingForKill(sessionId);
   } else if (!result) {
-    return killConversationBackends(conversationId, sessionIdHint);
+    return killConversationBackends(conversationId, "continues", sessionIdHint);
   }
 
   await clearConversationDeliveryAndResumeState(conversationId, sessionId, "AGENT-SWITCH");
   return { result: result ?? "no_process" };
+}
+
+/** Why a worktree must stay: a running process has its working directory in it. Null when none has. */
+export async function processSittingIn(worktreePath: string): Promise<string | null> {
+  const cwds = await (await import("./land/scan.js")).readProcessCwds();
+  if (!cwds) return "could not read which processes sit in it";
+  const tree = fs.realpathSync(worktreePath);
+  return cwds.some((c) => c === tree || c.startsWith(`${tree}/`)) ? "a running process sits in it" : null;
 }
 
 /** The cwd of a tmux pane, or undefined when tmux cannot say. */
@@ -7215,7 +7288,7 @@ async function executeRemoteCommand(
           if (command === "kill_session") {
             const sessionIdHint = typeof parsedArgs?.session_id === "string" && parsedArgs.session_id ? parsedArgs.session_id : undefined;
             await (await import("./accountStartHold.js")).killAccountStart(convId, parsedArgs.cause);
-            const swept = await killLocalPanesForConversation(convId, sessionIdHint, "OWNER");
+            const swept = await killLocalPanesForConversation(convId, sessionIdHint, "OWNER", fateOfKill(parsedArgs));
             // The owner runs the real teardown, but the local delivery/resume caches are OURS and would otherwise survive the
             // kill and suppress (or resurrect) the next message. Always clear them — and always say so: a silent swept-0 is
             // indistinguishable from the command never arriving, which is how this path stayed invisible.
@@ -7787,7 +7860,7 @@ async function executeRemoteCommand(
         // agent-agnostic, so it also clears stale delivery/resume state for the
         // Codex path, which previously only the tmux path did.
         if (conversationId) {
-          const torn = await teardownConversationBackendsLive(conversationId, { interruptActiveTurn: true });
+          const torn = await teardownConversationBackendsLive(conversationId, "continues", { interruptActiveTurn: true });
           startSteps.mark("teardown");
           // Reset delivery/resume state only when a live backend was actually
           // torn down (a real reconfigure/restart). A brand-new conversation
@@ -8542,7 +8615,7 @@ async function executeRemoteCommand(
         const switchKill = parsed.switch_agent === true || pendingAgentSwitches.has(conversationId);
         const killed = switchKill
           ? await killConversationBackendsForAgentSwitch(conversationId, sessionIdHint)
-          : await killConversationBackends(conversationId, sessionIdHint, parsed.keep_workspace !== true);
+          : await killConversationBackends(conversationId, fateOfKill(parsed), sessionIdHint, parsed.keep_workspace !== true);
         result = killed.result;
         error = killed.error;
         break;
@@ -8674,7 +8747,7 @@ async function executeRemoteCommand(
         if (parsed.cancel_mint === true) {
           result = await mintFlow.run(async () => {
             if (!mintFlow.cancel(parsed.mint_started_at)) return "mint_flow_already_ended";
-            await killTmuxSessionAndTree(MINT_FLOW_TMUX).catch(() => {});
+            await killTmuxSessionAndTree(MINT_FLOW_TMUX, "ends").catch(() => {});
             fs.rmSync(mintUrlPath(), { force: true });
             return "mint_flow_cancelled";
           });
@@ -8863,7 +8936,7 @@ async function executeRemoteCommand(
           let killed = 0;
           for (const convId of owed) {
             try {
-              const out = await killConversationBackends(convId, sessionIds[convId]);
+              const out = await killConversationBackends(convId, "continues", sessionIds[convId]);
               if (out.result && out.result !== "no_process" && out.result !== "no_session") killed++;
             } catch (err) {
               log(`[ACCOUNTS] Teardown failed for ${String(convId).slice(0, 12)}: ${err instanceof Error ? err.message : String(err)}`);
@@ -9028,7 +9101,7 @@ async function executeRemoteCommand(
           }
           if (startedEntry && guard === "replace_stale") {
             log(`[REMOTE] Replacing stale started tmux ${startedEntry.tmuxSession} for conversation ${conversationId.slice(0, 12)}: unlinked ${Math.round((Date.now() - startedEntry.startedAt) / 60_000)}m after start`);
-            await teardownConversationBackendsLive(conversationId);
+            await teardownConversationBackendsLive(conversationId, "continues");
           }
         }
         let projectPath = parsed.project_path;
@@ -9077,7 +9150,7 @@ async function executeRemoteCommand(
           // persisted record) without a turn interrupt leaves a Codex
           // app-server thread running, and its output keeps landing on this
           // conversation (ct-51691).
-          await teardownConversationBackendsLive(conversationId, { interruptActiveTurn: true });
+          await teardownConversationBackendsLive(conversationId, "continues", { interruptActiveTurn: true });
           restartingSessionIds.set(sessionId, Date.now());
           try {
             const cwd = projectPath
@@ -9960,9 +10033,10 @@ async function executeRemoteCommand(
           // auto-resumed) would keep answering delivered messages in parallel
           // (split-brain) — reap every local backend, then clear the in-memory
           // delivery/resume bookkeeping.
-          await stopLocalSessionBackends(conversationId, sessionId).catch(() => {});
+          await stopLocalSessionBackends(conversationId, sessionId, "continues").catch(() => {});
+          const leftRunning = await leaveSideSessions({ sessionId, conversationId }, "MOVE");
           await clearConversationDeliveryAndResumeState(conversationId, sessionId, "move_to_device").catch(() => {});
-          result = JSON.stringify({ moved: true, to: toDeviceId });
+          result = JSON.stringify({ moved: true, to: toDeviceId, left_running: leftRunning });
           log(`[MOVE] done — ${sessionId.slice(0, 8)} now owned by ${toDeviceId.slice(0, 8)}`);
         } else {
           const detail = childErrorDetail(moveRes.stderr, moveRes.stdout);
@@ -10203,11 +10277,11 @@ async function executeRemoteCommand(
         log(`[MIGRATE] quiescing ${sessionId.slice(0, 8)} (${mode}${status ? `, status ${status}` : ""})`);
         // Named now, stopped at release: a move that fails after this point
         // restarts the agent here, and a background render must survive that.
-        const outside = await sessionProcessesOutsideTree(sessionId).catch(() => [] as ResourceProcess[]);
-        const outsideTmux = await tmuxSessionsCreatedBy(sessionId);
-        await stopLocalSessionBackends(conversationId, sessionId).catch(() => {});
+        const sides = await sideSessionsOf({ sessionId, conversationId });
+        const outside = await outsideSideSessions(await sessionProcessesOutsideTree(sessionId).catch(() => [] as ResourceProcess[]), sides);
+        await stopLocalSessionBackends(conversationId, sessionId, "continues").catch(() => {});
         await clearConversationDeliveryAndResumeState(conversationId, sessionId, "quiesce_session").catch(() => {});
-        result = JSON.stringify({ quiesced: true, mode, had_pane: hadPane, status: status ?? null, outside: [...outsideTmux.map((name) => ({ name: `tmux session ${name}` })), ...outside.map((p) => ({ pid: p.pid, name: p.name, via: p.detached }))] });
+        result = JSON.stringify({ quiesced: true, mode, had_pane: hadPane, status: status ?? null, outside: [...sides.map((side) => ({ name: `tmux session ${side.name}`, via: "left_running" })), ...outside.map((p) => ({ pid: p.pid, name: p.name, via: p.detached }))] });
         break;
       }
       case "run_cast": {
@@ -10309,10 +10383,13 @@ async function executeRemoteCommand(
           }
         } catch { /* fall through and release */ }
         log(`[RELEASE] releasing ${conversationId.slice(0, 12)} — ownership moved to another device`);
-        await stopLocalSessionBackends(conversationId, sessionId).catch(() => {});
-        const stopped = sessionId ? await stopSessionProcessesOutsideTree(sessionId) : [];
+        // The session goes on elsewhere, and the server can move one by itself when its machine freezes: the programs
+        // it left in tmux sessions of its own stay up here until the session is killed.
+        await stopLocalSessionBackends(conversationId, sessionId, "continues").catch(() => {});
+        const leftRunning = await leaveSideSessions({ sessionId, conversationId }, "RELEASE");
+        const stopped = sessionId ? await stopSessionProcessesOutsideTree(sessionId, conversationId) : [];
         await clearConversationDeliveryAndResumeState(conversationId, sessionId, "release_session").catch(() => {});
-        result = JSON.stringify({ released: true, stopped: stopped.map((p) => ({ pid: p.pid, name: p.name, via: p.detached })) });
+        result = JSON.stringify({ released: true, stopped: stopped.map((p) => ({ pid: p.pid, name: p.name, via: p.detached })), left_running: leftRunning });
         break;
       }
       case "apply_snippet": {
@@ -20726,6 +20803,7 @@ export async function teardownConversationBackends(
 /** Bind {@link teardownConversationBackends} to the daemon's live globals. */
 async function teardownConversationBackendsLive(
   conversationId: string,
+  fate: SessionFate,
   opts: { interruptActiveTurn?: boolean; keepSdkBinding?: boolean; keepCodexResume?: boolean; keepTurnClaims?: boolean } = {},
 ): Promise<{ killedAppServer: boolean; killedTmux: boolean; killedSdk?: string; appServerThreadId?: string; interruptError?: string }> {
   // Every caller stops the conversation on purpose (a kill, an agent switch, a
@@ -20751,7 +20829,7 @@ async function teardownConversationBackendsLive(
     appServerConversations,
     appServerThreads,
     startedTmux: startedSessionTmux,
-    killTmuxTree: killTmuxSessionAndTree,
+    killTmuxTree: (tmuxSession) => killTmuxSessionAndTree(tmuxSession, fate),
     deleteStarted: deleteStartedSession,
     stopHeartbeat: stopManagedSessionHeartbeat,
     // A kill keeps a Codex thread's saved record, as it keeps the SDK binding:
@@ -20791,39 +20869,12 @@ async function teardownConversationBackendsLive(
  */
 // What a session started outside its agent's tree (tmux panes it created,
 // jobs it backgrounded) and is still running. The agent's own tree stops with
-// the agent; these do not, so a move stops them explicitly.
+// the agent; these do not, so a move stops the background jobs explicitly.
 async function sessionProcessesOutsideTree(sessionId: string): Promise<ResourceProcess[]> {
   const snapshot = await captureProcessSnapshot();
   const live = new Map<string, number>();
   for (const [id, info] of sessionProcessCache) live.set(id, info.pid);
   return processesStartedOutside(snapshot, live, sessionId);
-}
-
-// The tmux sessions the agent created: tmux copied its id into their
-// environment (ensureTmuxCarriesSessionIds). A pane's shell is often a system
-// binary whose environment cannot be read, so the session itself is closed.
-async function tmuxSessionsCreatedBy(sessionId: string): Promise<string[]> {
-  let names: string[];
-  try {
-    names = (await tmuxExec(["list-sessions", "-F", "#{session_name}"], { timeout: 3000 })).stdout.split("\n").filter(Boolean);
-  } catch {
-    return [];
-  }
-  const out: string[] = [];
-  let hosts: Set<number> | undefined;
-  for (const name of names) {
-    // A session codecast made is some session's home, never what an agent opened.
-    if (isCodecastCreatedTmuxName(name)) continue;
-    try {
-      if (!tmuxEnvNamesSession((await tmuxExec(["show-environment", "-t", name], { timeout: 3000 })).stdout, sessionId)) continue;
-      // Another live agent running in one of its panes keeps the session open.
-      hosts ??= await livePaneHosts(sessionId);
-      const panes = (await tmuxExec(["list-panes", "-s", "-t", name, "-F", "#{pane_pid}"], { timeout: 3000 })).stdout.split("\n").map(Number).filter(Boolean);
-      if (panes.some((pid) => hosts!.has(pid))) { log(`[MIGRATE] left tmux session ${name} open: another live session runs in it`); continue; }
-      out.push(name);
-    } catch { /* gone meanwhile */ }
-  }
-  return out;
 }
 
 // Every ancestor of every other live agent: a pane whose pid is among them hosts that agent.
@@ -20837,13 +20888,29 @@ async function livePaneHosts(exceptSessionId: string): Promise<Set<number>> {
   return out;
 }
 
-// Stop them. Rows come from one table read and every pid must still run the
+/** Those of `procs` that are in none of these side sessions, counting what a program there put in the background. */
+async function outsideSideSessions(procs: ResourceProcess[], sides: SideSession[]): Promise<ResourceProcess[]> {
+  if (!procs.length || !sides.length) return procs;
+  const inside = new Set((await sideSessionsPlan(sides)).targets.map((row) => row.pid));
+  const keys = new Set(sides.map((side) => side.key));
+  return procs.filter((p) => !inside.has(p.pid) && !keys.has(tmuxSessionKeyOf(p.pid) ?? ""));
+}
+
+/** Leave a moved session's side sessions running here, marked and named: killing the session later ends them. */
+async function leaveSideSessions(owner: SideOwner, context: string): Promise<Array<{ tmux: string; pids: number[] }>> {
+  const sides = await sideSessionsOf(owner);
+  await markSideSessions(sides, owner);
+  for (const side of sides) log(`[${context}] left running side session ${describeSide(side)}: its session continues on another machine`);
+  return sides.map((side) => ({ tmux: side.name, pids: side.panes.map((pane) => pane.pid) }));
+}
+
+// Stop them, all but what is in a tmux pane: the session's own panes are closed
+// by now, and its side sessions stay up. Rows come from one table read and every pid must still run the
 // program the attribution named, so a recycled pid is never signalled.
-async function stopSessionProcessesOutsideTree(sessionId: string): Promise<ResourceProcess[]> {
-  const procs = await sessionProcessesOutsideTree(sessionId).catch(() => [] as ResourceProcess[]);
-  const tmuxSessions = await tmuxSessionsCreatedBy(sessionId);
-  for (const name of tmuxSessions) await tmuxExec(["kill-session", "-t", name], { timeout: 3000 }).catch(() => {});
-  if (tmuxSessions.length) log(`[MIGRATE] closed tmux session(s) ${shortId(sessionId)} created: ${tmuxSessions.join(", ")}`);
+async function stopSessionProcessesOutsideTree(sessionId: string, conversationId: string): Promise<ResourceProcess[]> {
+  // "tmux" is read from the process table alone, so a tmux server that does not answer never costs a pane its program.
+  const jobs = (await sessionProcessesOutsideTree(sessionId).catch(() => [] as ResourceProcess[])).filter((p) => p.detached !== "tmux");
+  const procs = await outsideSideSessions(jobs, await sideSessionsOf({ sessionId, conversationId }));
   if (procs.length === 0) return [];
   const byPid = new Map(procs.map((p) => [p.pid, p]));
   const rows = (await snapshotProcessTableAsync({ timeout: 10_000 })).filter((r) => {
@@ -20857,8 +20924,8 @@ async function stopSessionProcessesOutsideTree(sessionId: string): Promise<Resou
   return procs.filter((p) => rows.some((r) => r.pid === p.pid));
 }
 
-async function stopLocalSessionBackends(conversationId: string, sessionId: string | undefined): Promise<void> {
-  await teardownConversationBackendsLive(conversationId, { interruptActiveTurn: true }).catch(() => {});
+async function stopLocalSessionBackends(conversationId: string, sessionId: string | undefined, fate: SessionFate): Promise<void> {
+  await teardownConversationBackendsLive(conversationId, fate, { interruptActiveTurn: true }).catch(() => {});
   if (!sessionId) return;
   // Same borrowed-pid hazard as killConversationBackends, and the same TWO unsafe
   // actions: reaping the resolved pid tree, and killing the tmux in
@@ -20877,7 +20944,7 @@ async function stopLocalSessionBackends(conversationId: string, sessionId: strin
       if (proc) {
         const tmuxTarget = await findTmuxPaneForTty(proc.tty);
         if (tmuxTarget && validateTmuxTarget(tmuxTarget)) {
-          await killTmuxSessionAndTree(tmuxTarget.split(":")[0]).catch(() => {});
+          await killTmuxSessionAndTree(tmuxTarget.split(":")[0], fate).catch(() => {});
         }
         await reapPidTree(proc.pid).catch(() => 0);
       }
@@ -20886,7 +20953,7 @@ async function stopLocalSessionBackends(conversationId: string, sessionId: strin
   const cachedTmux = resumeSessionCache.get(sessionId);
   if (cachedTmux && validateTmuxTarget(cachedTmux)) {
     if (teardownPlan.killCachedResumeTmux) {
-      await killTmuxSessionAndTree(cachedTmux).catch(() => {});
+      await killTmuxSessionAndTree(cachedTmux, fate).catch(() => {});
     } else {
       log(`Dropped cached resume tmux ${cachedTmux} for ${shortId(sessionId)} without killing it (session does not own that pane)`);
     }
@@ -20901,7 +20968,7 @@ async function stopLocalSessionBackends(conversationId: string, sessionId: strin
   try {
     for (const tmuxName of await findTmuxSessionsById(sessionId, tmuxExec)) {
       if (!validateTmuxTarget(tmuxName)) continue;
-      await killTmuxSessionAndTree(tmuxName).catch(() => {});
+      await killTmuxSessionAndTree(tmuxName, fate).catch(() => {});
     }
   } catch { /* best-effort */ }
 }
@@ -23277,6 +23344,8 @@ async function reapOneTerminal(
   idleHours: number,
   opts: {
     gcWorktree?: boolean;
+    /** The person killed or dismissed the session: its side sessions end with the pane. Otherwise a message still wakes it. */
+    retired?: boolean;
     parkAs?: "idle" | "hibernated";
     boundary?: HibernationBoundary;
     /** The kill-time recheck: why the pane must now survive, or null. Defaults to "an agent still idle at its prompt". */
@@ -23311,7 +23380,7 @@ async function reapOneTerminal(
   // A dismissed or killed conversation's worktree goes with its terminal when
   // it holds no work (worktreeGc.ts); a stash is a park, and keeps it.
   const gcCwd = opts.gcWorktree ? await tmuxPaneCwd(tmux + ":0.0") : undefined;
-  await killTmuxSessionAndTree(tmux);
+  await killTmuxSessionAndTree(tmux, opts.retired ? "ends" : "continues");
   reaperLog(`REAPED ${tmux} session=${sessionId.slice(0, 8)} conv=${(convId || "?").slice(0, 12)} idle=${idleHours}h`);
   if (gcCwd) {
     // Before its own tree: that release can take gcCwd away (releaseSessionMadeWorktrees).
@@ -23438,8 +23507,9 @@ async function reapIdleOrphanTerminals(): Promise<void> {
     }
     // A closed session keeps its worktree: it wakes into its own folder.
     const closed = !!lifecycle && isClosedSession({ inbox_closed_at: lifecycle.inboxClosedAt, inbox_dismissed_at: lifecycle.inboxDismissedAt, inbox_killed_at: lifecycle.inboxKilledAt });
-    const gcWorktree = cand.kind === "stamped" && !closed && !!(lifecycle?.inboxKilledAt || lifecycle?.inboxDismissedAt);
-    if (await reapOneTerminal(sessionId, cand.tmux, convId, verdict.idleHours, { gcWorktree })) reaped++;
+    const retired = !!(lifecycle?.inboxKilledAt || lifecycle?.inboxDismissedAt);
+    const gcWorktree = cand.kind === "stamped" && !closed && retired;
+    if (await reapOneTerminal(sessionId, cand.tmux, convId, verdict.idleHours, { gcWorktree, retired })) reaped++;
     else skips.push("busy-at-kill");
   }
   // Every pass leaves a line: without it the skip reasons were invisible and a
@@ -24735,14 +24805,14 @@ export async function settleStartedPaneFailure(conversationId: string, entry: St
   if (dead) {
     logDelivery(`Started session ${entry.tmuxSession} for conv=${conversationId.slice(0, 12)} has no agent and is back at its ${dead.shell}: ${dead.keep ? `left open (${dead.keep}); a fresh session replaces it` : "closing it so a fresh session replaces it"}`);
     if (startedSessionTmux.get(conversationId)?.tmuxSession === entry.tmuxSession) deleteStartedSession(conversationId);
-    if (!dead.keep) await killTmuxSessionAndTree(entry.tmuxSession, "started-pane-dead").catch(() => {});
+    if (!dead.keep) await killTmuxSessionAndTree(entry.tmuxSession, "continues", "started-pane-dead").catch(() => {});
     return "fall_through";
   }
   // First-run setup: the config is marked done by now (ensureTmuxReady), so a fresh launch skips it. Nothing was typed into this pane.
   if (((err instanceof TmuxDeliveryUncertainError ? err.wrappedMessage : undefined) ?? (err instanceof Error ? err.message : "")) === ONBOARDING_PANE_ERROR && !(await onboardingPaneKept(entry.tmuxSession)) && noteOnboardingRelaunch(conversationId)) {
     logDelivery(`Started session ${entry.tmuxSession} for conv=${conversationId.slice(0, 12)} is at Claude Code's first-run setup: closing it so a fresh session replaces it`);
     if (startedSessionTmux.get(conversationId)?.tmuxSession === entry.tmuxSession) deleteStartedSession(conversationId);
-    await killTmuxSessionAndTree(entry.tmuxSession, "started-pane-onboarding").catch(() => {});
+    await killTmuxSessionAndTree(entry.tmuxSession, "continues", "started-pane-onboarding").catch(() => {});
     return "fall_through";
   }
   if (isDeliveryVerdict(err)) return "retry_same_pane"; // a booting pane's condition: falling through would start a second agent
@@ -26156,6 +26226,9 @@ function serializeSessionStatus(sessionId: string, write: () => Promise<boolean>
   }
   return result;
 }
+
+/** Test seam: one command run as the queue runs it. */
+export const executeRemoteCommandForTests = executeRemoteCommand;
 
 export const hibernationConcurrencyForTests = {
   sendAgentStatus, serializeSessionStatus, sessionStatusQueues, sessionStatusWrites,
@@ -28498,7 +28571,7 @@ async function deliverMessageIntoSession(
           // Deferring again would just reproduce this verdict. Tear the pane down
           // and let the resume below build a fresh one.
           logDelivery(`[REBUILD] ${resumeShortId(sessionId)}: ${tmuxSessionName} unresolvable ${PANE_REBUILD_THRESHOLD}x running — rebuilding the pane`);
-          await killTmuxSessionAndTree(tmuxSessionName);
+          await killTmuxSessionAndTree(tmuxSessionName, "continues");
           resumeSessionCache.delete(sessionId);
           sessionProcessCache.delete(sessionId);
           clearUnresolvablePane(sessionId);
@@ -33227,7 +33300,7 @@ async function main(): Promise<void> {
     }
     if (convs.length) log(`[claude-sdk] reattached ${convs.length} host(s)`);
     // A kill or Close sent while no daemon listened never ran: those hosts stop through the kill's own teardown, worktrees kept.
-    void claudeSdkBackend?.stopRetiredHosts((c, s) => conversationForbidsResurrection(c, s, "BOOT-SWEEP", { trustStatusFallback: false }), (c, s) => killConversationBackends(c, s));
+    void claudeSdkBackend?.stopRetiredHosts((c, s) => conversationForbidsResurrection(c, s, "BOOT-SWEEP", { trustStatusFallback: false }), (c, s) => killConversationBackends(c, "ends", s));
   }).catch((err) => log(`[claude-sdk] reattach failed: ${err instanceof Error ? err.message : String(err)}`));
 
   // Streamed through redactSecrets, as the transcript message it hands off to is.
@@ -33962,10 +34035,10 @@ async function main(): Promise<void> {
                 return { state: "delivered" as const };
               },
               async stopSession(tmuxSession) {
-                await killTmuxSessionAndTree(tmuxSession);
+                await killTmuxSessionAndTree(tmuxSession, "continues");
               },
               async quarantineSession(tmuxSession) {
-                await killTmuxSessionAndTree(tmuxSession);
+                await killTmuxSessionAndTree(tmuxSession, "continues");
               },
             },
             buildLaunch(target, configuration) {
@@ -34007,12 +34080,12 @@ async function main(): Promise<void> {
                 async stopThread(threadId) {
                   const entry = appServerThreads.get(threadId);
                   if (!entry) return;
-                  await teardownConversationBackendsLive(entry.conversationId, { interruptActiveTurn: true });
+                  await teardownConversationBackendsLive(entry.conversationId, "continues", { interruptActiveTurn: true });
                 },
                 async quarantineThread(threadId) {
                   const entry = appServerThreads.get(threadId);
                   if (!entry) return;
-                  await teardownConversationBackendsLive(entry.conversationId, { interruptActiveTurn: true });
+                  await teardownConversationBackendsLive(entry.conversationId, "continues", { interruptActiveTurn: true });
                 },
               },
             }));
@@ -34384,7 +34457,7 @@ async function main(): Promise<void> {
         // parked on. Restart it first: the continue then resumes it onto the store.
         if (isRecoveryContinueClientId(msg.client_id) && fleetStoreLaunches() && paneFollowsFleet(msg.conversation_id) === false) {
           logDelivery(`[CC-FLEET] conv=${msg.conversation_id.slice(0, 12)} parked on a credential of its own; restarting it onto the fleet store before the continue`);
-          await killConversationBackends(msg.conversation_id, undefined, false, { keepTurnClaims: true }).catch(() => {});
+          await killConversationBackends(msg.conversation_id, "continues", undefined, false, { keepTurnClaims: true }).catch(() => {});
         }
 
         let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
