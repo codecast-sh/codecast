@@ -3,6 +3,7 @@ import {
   Animated, Easing, Keyboard, KeyboardAvoidingView, Modal, PanResponder, Platform, Pressable, ScrollView, StyleSheet,
   View, useWindowDimensions,
 } from 'react-native';
+import { useReadAloudCover } from '@/lib/readAloud/cover';
 import { snoozeAt, snoozeAtLabel, snoozeDay } from '@codecast/shared/contracts/snooze';
 import { monthCells, SNOOZE_TIMES } from '@/lib/snoozePick';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -11,7 +12,7 @@ import * as Haptics from 'expo-haptics';
 import { Text, TextInput } from '@/components/Themed';
 import { Spacing, themedStyles, useTheme } from '@/constants/Theme';
 import { optionalNative } from '@/lib/optionalNative';
-import { closePopup, orderedButtons, outsideTap, shownPopup, usePopups, type AlertButton, type Popup } from '@/lib/popups';
+import { closePopup, orderedButtons, outsideTap, popupKeepsVoice, shownPopup, usePopups, type AlertButton, type Popup } from '@/lib/popups';
 
 // A popup is drawn in its own window above everything, a modal screen or an
 // open sheet included, the way a system alert is. On iOS that window is the
@@ -37,6 +38,8 @@ function PopupView({ popup }: { popup: Popup & { id: number } }) {
   const drag = useRef(new Animated.Value(0)).current;
   const leaving = useRef(false);
   const sheet = popup.kind === 'sheet';
+  // A popup takes every press, so the Stop pill under it is out of reach: the voice ends, except under the menu that holds its Stop.
+  useReadAloudCover(!popupKeepsVoice(popup));
 
   useEffect(() => {
     // The overlay lives in the app's window and the iOS keyboard in a higher

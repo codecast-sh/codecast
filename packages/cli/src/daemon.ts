@@ -6274,12 +6274,6 @@ function disclaimPrefix(): string {
   return buildDisclaimShellPrefix(shellWords([cmd, ...prefixArgs]));
 }
 
-/** disclaimPrefix as argv, for a launch that execs without a shell (the Claude SDK host's claude). */
-function disclaimArgv(): string[] {
-  const { cmd, prefixArgs } = resolveCastInvocation();
-  return buildDisclaimShellPrefix(cmd) ? [cmd, ...prefixArgs, "_disclaimed", "--"] : [];
-}
-
 /** A definition's tool policy and prompt for an SDK launch: the argv and prompt the tmux path types as a shell fragment. */
 async function sdkDefinitionFlags(def: AgentDefinitionSpec): Promise<{ args: string[]; appendSystemPrompt?: string; warning?: string }> {
   // Loaded inside the one command that launches from a definition (boot graph guard).
@@ -6374,7 +6368,6 @@ async function startClaudeSdkSession(o: {
       ...(isRemoteDevice() ? { [CLOUD_ENV_VAR]: "1" } : {}),
     },
     ...(definition?.appendSystemPrompt ? { appendSystemPrompt: definition.appendSystemPrompt } : {}),
-    spawnPrefix: disclaimArgv(),
   };
   await claudeSdkBackend.start(o.conversationId, spec, o.account, o.accountPinBy);
   o.steps?.mark("host_init");
@@ -31347,6 +31340,7 @@ async function main(): Promise<void> {
 
   try {
     fs.writeFileSync(VERSION_FILE, daemonVersion, { mode: 0o600 });
+    (await import("./launchPaths.js")).recordDaemonLaunchPaths(CONFIG_DIR);
   } catch {}
 
   try {

@@ -39,6 +39,8 @@ export interface GrokAcpOptions {
    * parity, the mode every daemon-managed grok pane already runs in).
    */
   onPermission?: (sessionId: string, request: GrokPermissionRequest) => Promise<string | null>;
+  /** Takes what grok prints to stderr; without it the text goes to the log. */
+  onStderr?: (data: string) => void;
 }
 
 /** grok's session `_meta` options (its docs: agent mode, "Session _meta options"). */
@@ -111,6 +113,7 @@ export class GrokAcpClient extends EventEmitter {
   private readonly env?: Record<string, string | undefined>;
   private readonly spawnPrefix: string[];
   private readonly onPermission?: GrokAcpOptions["onPermission"];
+  private readonly onStderr?: GrokAcpOptions["onStderr"];
   /** What `initialize` reported: loadSession, session capabilities, x.ai extensions. */
   agentCapabilities: Record<string, unknown> = {};
   /** `initialize`'s own `_meta`: agentVersion, modelState. */
@@ -126,6 +129,7 @@ export class GrokAcpClient extends EventEmitter {
     this.env = opts.env;
     this.spawnPrefix = opts.spawnPrefix ?? [];
     this.onPermission = opts.onPermission;
+    this.onStderr = opts.onStderr;
   }
 
   get running(): boolean {
@@ -155,6 +159,7 @@ export class GrokAcpClient extends EventEmitter {
     this.rl = readline.createInterface({ input: child.stdout });
     this.rl.on("line", (line) => this.handleLine(line));
     child.stderr?.on("data", (data: Buffer) => {
+      if (this.onStderr) return this.onStderr(data.toString());
       const text = data.toString().trim();
       if (text) this.log(`[grok-acp:stderr] ${text.slice(0, 500)}`);
     });

@@ -65,6 +65,7 @@ import { expectationTables } from "./expectationsSchema";
 import { machineResourceTables } from "./machineResourcesSchema";
 import { deviceStartQueueFields, startQueueFields, subagentFleetFields, subagentSlotsTable } from "./startQueuesSchema";
 import { teamHostTables } from "./teamHostsSchema";
+import { voiceFeatureFields } from "./lib/voiceFeatureSchema";
 import { repoReadTables } from "./repoReadSchema";
 import { accountPoolTables } from "./accountPoolSchema";
 import { managedDeviceTables, teamPolicyValidator } from "./managedDevicesSchema";
@@ -243,8 +244,7 @@ export default defineSchema({
     // with it off nothing about their voice is stored and they are never
     // suggested as a speaker. Written only by the person (setVoiceIdEnabled).
     voice_id_enabled: v.optional(v.boolean()),
-    // Whether this person may dictate into text boxes (dictation.ts). Absent is off.
-    dictation_enabled: v.optional(v.boolean()),
+    ...voiceFeatureFields,
     // "anchor" is an anchor's synthetic identity. "slack" is the bridge identity
     // a Slack workspace speaks through when a Slack person has no codecast
     // account (slackSync): one per installation, named after the workspace, and

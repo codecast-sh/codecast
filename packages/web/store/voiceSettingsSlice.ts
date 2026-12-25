@@ -25,6 +25,9 @@ export type VoiceSettingsSliceActions = {
   /** `currentUser.dictation_enabled` (dictation.setDictationEnabled): the
    *  composer mic shows only while it is on. */
   setDictationEnabled: (enabled: boolean) => Promise<unknown>;
+  /** `currentUser.read_aloud` (dictation.setReadAloud): "on" shows Read aloud on a
+   *  reply; off clears it. */
+  setReadAloud: (enabled: boolean) => Promise<unknown>;
   /** `currentUser.clear_sessions_on_pr` (dispatch setClearSessionsOnPr), null turns it off. */
   setClearSessionsOnPr: (mode: "merged" | "merged_or_closed" | null) => void;
   /** `currentUser.telemetry_opt_out` (dispatch setTelemetryOptOut, convex users.setTelemetryOptOut). Off is absent. */
@@ -58,6 +61,10 @@ export function createVoiceSettingsSlice(): VoiceSettingsSliceActions {
       if (this.currentUser) this.currentUser.dictation_enabled = enabled;
       return { enabled };
     }) as unknown as VoiceSettingsSliceActions["setDictationEnabled"],
+    setReadAloud: asyncAction(function (this: VoiceSettingsDraft, enabled: boolean) {
+      if (this.currentUser) this.currentUser.read_aloud = enabled ? "on" : undefined;
+      return { enabled };
+    }) as unknown as VoiceSettingsSliceActions["setReadAloud"],
     setClearSessionsOnPr: action(function (this: VoiceSettingsDraft, mode: "merged" | "merged_or_closed" | null) {
       if (this.currentUser) this.currentUser.clear_sessions_on_pr = mode ?? undefined;
     }) as unknown as VoiceSettingsSliceActions["setClearSessionsOnPr"],

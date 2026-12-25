@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { appAlert, appPrompt, closePopup, holdPopups, orderedButtons, outsideTap, showActionSheet, shownPopup, usePopups } from "./popups";
+import { appAlert, appPrompt, closePopup, holdPopups, orderedButtons, outsideTap, popupKeepsVoice, showActionSheet, shownPopup, usePopups } from "./popups";
 
 const queue = () => usePopups.getState().queue;
 
@@ -68,6 +68,14 @@ describe("a tap outside", () => {
     appAlert("Which?", undefined, [{ text: "A" }, { text: "B" }]);
     expect(outsideTap(queue()[0]).close).toBe(false);
   });
+});
+
+test("only the menu that holds Stop leaves a read-aloud voice going", () => {
+  showActionSheet(undefined, [{ label: "Stop reading", onPress: () => {}, stopsReading: true }, { label: "Copy", onPress: () => {} }]);
+  showActionSheet(undefined, [{ label: "Read aloud", onPress: () => {} }]);
+  appAlert("Sure?");
+  const [stop, read, alert] = queue();
+  expect([popupKeepsVoice(stop!), popupKeepsVoice(read!), popupKeepsVoice(alert!)]).toEqual([true, false, false]);
 });
 
 test("a dialog draws its cancel first", () => {

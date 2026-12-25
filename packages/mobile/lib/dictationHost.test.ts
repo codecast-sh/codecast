@@ -6,6 +6,7 @@
 import { beforeEach, expect, mock, test } from 'bun:test';
 
 const calls: string[] = [];
+const readAloudStops: number[] = [];
 let permission: () => Promise<{ granted: boolean }> = async () => ({ granted: true });
 let audioMode: () => Promise<void> = async () => {};
 const audio = {
@@ -21,6 +22,7 @@ let callPhase = 'idle';
 let recorderPhase = 'idle';
 mock.module('./calls/callManager', () => ({ getCallSnapshot: () => ({ phase: callPhase }) }));
 mock.module('./recorder', () => ({ getRecorderSnapshot: () => ({ phase: recorderPhase }) }));
+mock.module('./readAloud/player', () => ({ stopReadAloud: () => void readAloudStops.push(calls.length) }));
 let capture: (opts: { signal?: { aborted: boolean } }) => Promise<unknown> = async () => null;
 mock.module('./asrCapture', () => ({
   micTapSupported: () => true,
@@ -42,6 +44,7 @@ const deferred = <T,>() => {
 
 beforeEach(() => {
   calls.length = 0;
+  readAloudStops.length = 0;
   permission = async () => ({ granted: true });
   audioMode = async () => {};
   capture = async () => null;
@@ -110,4 +113,10 @@ test('a start nobody abandons opens as before', async () => {
   const pipe = await open({ aborted: false });
   expect(pipe).not.toBeInstanceOf(Error);
   expect(calls).toEqual(['audio true', 'tap']);
+});
+
+test('opening dictation stops a reply being read aloud before the microphone is touched', async () => {
+  await open({ aborted: false });
+  // Recorded before any audio step ran.
+  expect(readAloudStops).toEqual([0]);
 });
