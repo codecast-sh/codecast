@@ -8,12 +8,12 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { pollUntil } from "../test-helpers/pollUntil.js";
 import { tryFileLockSync } from "../lockFile.js";
-import { releaseEndedRunTree } from "../workflow/runWorktree.js";
+import { releaseEndedRunTree, restoreRunWorktree } from "../workflow/runWorktree.js";
 import { reapDestroyed } from "./destroyGuard.js";
 import { heldRecordFile, noteHeldTrees } from "./heldRecord.js";
 import { heldTrashTick, startHeldTrashRestorer } from "./heldTrash.js";
 import { acquireWorkspace, destroyWorkspace } from "./lifecycle.js";
-import { CHECKING_PREFIX, SWEEPING_PREFIX, sweepLockPath, sweepTrashAtLowPriority, sweepTrashDetached, TRASH_GRACE_MS } from "./trash.js";
+import { CHECKING_PREFIX, KEPT_PREFIX, letGo, SWEEPING_PREFIX, sweepLockPath, sweepTrashAtLowPriority, sweepTrashDetached, TRASH_GRACE_MS } from "./trash.js";
 
 setDefaultTimeout(60_000);
 
@@ -35,7 +35,8 @@ const restore = async () => {
   return said.slice(from).flatMap((l) => / put (\S+) back from the trash/.exec(l)?.[1] ?? []);
 };
 const full = () => { throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" }); };
-const makeDue = (t: string) => { const at = new Date(Date.now() - 2 * TRASH_GRACE_MS); fs.utimesSync(t, at, at); };
+const trashedAgo = (t: string, ms: number) => { const at = new Date(Date.now() - ms); fs.utimesSync(t, at, at); };
+const makeDue = (t: string) => trashedAgo(t, 2 * TRASH_GRACE_MS);
 const make = () => acquireWorkspace(repo, NAME, { skipSetup: true, skipHooks: true, skipPool: true, noPorts: true });
 /** End the run as a runner from before the list leaves it: its trash does not say where it stood. `current` keeps the name this codecast gives. */
 async function endRun(current = false) {
@@ -50,6 +51,12 @@ function noteWhileItStands() {
   hold(tree());
   noteHeldTrees();
   hold();
+}
+/** Make the note say its trees have stood for `ms`. */
+function noteAgo(ms: number) {
+  const record = JSON.parse(fs.readFileSync(heldRecordFile(), "utf8"));
+  for (const t of Object.values(record.trees) as { since: number }[]) t.since = Date.now() - ms;
+  fs.writeFileSync(heldRecordFile(), JSON.stringify(record));
 }
 /** Another worktree of the same folder name elsewhere, which takes that name in git. */
 function namesake(): string {
@@ -111,6 +118,8 @@ test("no sweep deletes a held tree a run trashed, however old the trash is", asy
 
   fs.mkdirSync(path.join(root(), "another"));
   hold(path.join(root(), "another"));
+  noteHeldTrees();
+  noteAgo(3 * TRASH_GRACE_MS);
   expect((await sweepTrashAtLowPriority(root())).swept).toEqual([t]);
 });
 
@@ -281,23 +290,99 @@ test("a tree git gave another name is known by its folder: no sweep deletes it, 
   expect(git(other, "status", "--porcelain")).toBe("");
 });
 
-test("trash that may be a listed tree never noted is kept and named once, for as long as a listed tree is missing", async () => {
+/** Two sweeps, then a daemon that starts afresh, then two more: the marked piece is still there with the file only it holds. */
+async function staysKept(): Promise<string> {
+  for (let n = 0; n < 2; n++) {
+    for (let k = 0; k < 2; k++) {
+      expect((await sweepTrashAtLowPriority(root())).swept).toEqual([]);
+      expect(sweepTrashDetached(root(), () => {})).toEqual([]);
+    }
+    await heldTrashTick((l) => said.push(l))();
+  }
+  const [kept, ...more] = trash();
+  expect(more).toEqual([]);
+  expect(path.basename(kept)).toStartWith(KEPT_PREFIX);
+  expect(fs.readFileSync(path.join(kept, "notes.local"), "utf8")).toBe("mine\n");
+  expect(said.filter((l) => l.includes(`${kept} is kept`))).toHaveLength(1);
+  return kept;
+}
+
+test("trash that may be a listed tree stays kept when its run resumes and makes the tree again", async () => {
+  namesake();
+  await make();
+  fs.writeFileSync(path.join(tree(), "notes.local"), "mine\n");
+  await endRun();
+  makeDue(trash()[0]);
+  hold(tree());
+  await restore();
+  expect(await restoreRunWorktree(repo, NAME, `codecast/${NAME}`, { noPorts: true })).toBe("restored");
+  expect(fs.existsSync(tree())).toBe(true);
+  const kept = await staysKept();
+  hold();
+  expect((await sweepTrashAtLowPriority(root())).swept).toEqual([]);
+  letGo(kept);
+  makeDue(trash()[0]);
+  expect((await sweepTrashAtLowPriority(root())).swept).toHaveLength(1);
+});
+
+test("a noted tree made again, trashed before the next note, and made once more: its trash stays kept", async () => {
+  namesake();
+  await make();
+  noteWhileItStands();
+  git(repo, "worktree", "remove", "--force", tree());
+  git(repo, "worktree", "add", "-q", tree(), `codecast/${NAME}`);
+  fs.writeFileSync(path.join(tree(), "notes.local"), "mine\n");
+  await endRun();
+  makeDue(trash()[0]);
+  hold(tree());
+  await make();
+  await staysKept();
+});
+
+test("a known tree goes back, and the newer trash beside it that nothing places stays kept", async () => {
+  namesake();
+  await make();
+  noteWhileItStands();
+  noteAgo(3 * TRASH_GRACE_MS);
+  await endRun();
+  const [old] = trash();
+  trashedAgo(old, 120_000);
+  git(repo, "worktree", "add", "-q", tree(), `codecast/${NAME}`);
+  fs.writeFileSync(path.join(tree(), "notes.local"), "mine\n");
+  await endRun();
+  for (const t of trash()) if (t !== old) trashedAgo(t, 10_000);
+  hold(tree());
+  expect(await restore()).toEqual([tree()]);
+  expect(fs.existsSync(path.join(tree(), "notes.local"))).toBe(false);
+  expect((await sweepTrashAtLowPriority(root())).held.map((h) => h.path)).toEqual(trash()); // too young for its mark, and kept
+  makeDue(trash()[0]);
+  await staysKept();
+});
+
+test("unplaced trash goes when every listed tree has stood since before it, and trash just made is kept before it is marked", async () => {
   namesake();
   await make();
   await endRun();
+  const stands = path.join(root(), "stands");
+  fs.mkdirSync(stands);
+  hold(stands);
+  noteHeldTrees();
+  expect((await sweepTrashAtLowPriority(root())).held).toEqual([{ path: trash()[0], reason: expect.stringContaining("may be a tree") }]);
+  noteAgo(3 * TRASH_GRACE_MS);
   const [t] = trash();
-  hold(tree());
   makeDue(t);
-  expect((await sweepTrashAtLowPriority(root())).swept).toEqual([]);
-  const tick = heldTrashTick((l) => said.push(l));
-  for (let n = 0; n < 3; n++) await tick();
-  expect(said).toEqual([expect.stringContaining(`it may be ${t}`)]);
-  // A listed tree gone from any other place keeps it as well; once none is missing it goes.
-  hold(path.join(base, "gone"));
-  expect(await sweepTrashAtLowPriority(root())).toMatchObject({ swept: [], held: [{ path: t, reason: expect.stringContaining("nothing says where it stood") }] });
-  hold(repo + "-not-there-yet");
-  fs.mkdirSync(repo + "-not-there-yet");
   expect((await sweepTrashAtLowPriority(root())).swept).toEqual([t]);
+});
+
+test("a noted tree whose trash was moved to the repository's worktrees root goes back where it stood", async () => {
+  const at = path.join(repo, ".claude", "worktrees", "elsewhere");
+  git(repo, "worktree", "add", "-q", "-b", "elsewhere", at);
+  hold(at);
+  noteHeldTrees();
+  fs.mkdirSync(root(), { recursive: true });
+  fs.renameSync(at, path.join(root(), "_trash-moved"));
+  expect(await restore()).toEqual([at]);
+  expect(git(at, "symbolic-ref", "HEAD")).toBe("refs/heads/elsewhere");
 });
 
 test("its name in git taken by another worktree meanwhile, the tree gets a git directory of its own", async () => {
@@ -409,24 +494,6 @@ test("a disk that has another number after a reboot changes nothing: the tree is
   } finally {
     spy.mockRestore();
   }
-});
-
-test("a noted tree made again at its path and trashed before the next note is kept and named", async () => {
-  namesake();
-  await make();
-  noteWhileItStands();
-  git(repo, "worktree", "remove", "--force", tree());
-  git(repo, "worktree", "add", "-q", tree(), `codecast/${NAME}`);
-  fs.writeFileSync(path.join(tree(), "notes.local"), "mine\n");
-  await endRun();
-  const [t] = trash();
-  hold(tree());
-  makeDue(t);
-  expect(await restore()).toEqual([]);
-  expect(said).toEqual([expect.stringContaining(`it may be ${t}`)]);
-  expect((await sweepTrashAtLowPriority(root())).swept).toEqual([]);
-  expect(sweepTrashDetached(root(), () => {})).toEqual([]);
-  expect(fs.readFileSync(path.join(t, "notes.local"), "utf8")).toBe("mine\n");
 });
 
 test("a daemon that starts afresh lists a tree put back without its git directory", async () => {

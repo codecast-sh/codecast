@@ -7,8 +7,8 @@
  * at each listed path, and its HEAD, tells both later, whoever trashed it and on whatever version.
  *
  * The daemon notes every minute (heldTrash.ts), and `cast ws hold` as it lists. Trash that neither says where it stood
- * nor is a noted folder is kept for as long as any listed path is missing: it may be that tree, and room on the disk is
- * worth less than the work in it.
+ * nor is a noted folder may be any listed tree, unless each of those has stood unbroken since before it was trashed.
+ * Then it is marked and kept for good (trash.ts KEPT_PREFIX): room on the disk is worth less than the work in it.
  */
 
 import * as fs from "node:fs";
@@ -19,8 +19,11 @@ import { folderIdentity, linkedGitDir, ownGitDir } from "./gitDirPlace.js";
 import { TRASH_PREFIX } from "./trash.js";
 import { heldReason, readTreePolicy, realSpelling } from "./treePolicy.js";
 
-/** `head`: HEAD's text, `ref: refs/heads/<branch>` or a commit; null when it is no linked worktree. */
-export type NotedTree = { path: string; head: string | null };
+/**
+ * `head`: HEAD's text, `ref: refs/heads/<branch>` or a commit; null when it is no linked worktree. `repo`: the checkout
+ * whose worktree it is. `since`: from when on every look found it standing; null once one did not.
+ */
+export type NotedTree = { path: string; head: string | null; repo: string | null; since: number | null };
 
 export const heldRecordFile = () => codecastPath("held-trees.json");
 
@@ -74,19 +77,23 @@ export function standingHeld(): { at: string; gitDir: string | null }[] {
 }
 
 /** Note each listed tree that stands. Writes only what changed. */
-export function noteHeldTrees(): void {
+export function noteHeldTrees(now = Date.now()): void {
   if ("unreadable" in readTreePolicy()) return; // an unreadable list drops nothing noted
   const listed = listedPaths();
   const was = readRecord();
   const trees = Object.fromEntries(Object.entries(was).filter(([, t]) => listed.has(t.path) || [...listed].some((p) => p.startsWith(`${t.path}/`))));
-  for (const { at } of standingHeld()) {
+  const stood = new Set<string>();
+  for (const { at, gitDir } of standingHeld()) {
     const id = folderKey(at);
     if (!id) continue;
+    stood.add(id);
+    const before = trees[id]?.path === at ? trees[id] : null;
     const own = ownGitDir(at);
     let head: string | null = null;
     try { head = own && fs.readFileSync(path.join(own, "HEAD"), "utf-8").trim(); } catch { /* its git directory is gone */ }
-    trees[id] = { path: at, head: head ?? (trees[id]?.path === at ? trees[id].head : null) };
+    trees[id] = { path: at, head: head ?? before?.head ?? null, repo: gitDir ? path.dirname(path.dirname(path.dirname(gitDir))) : null, since: before?.since ?? now };
   }
+  for (const id of Object.keys(trees)) if (!stood.has(id)) trees[id] = { ...trees[id], since: null };
   if (JSON.stringify(trees) !== JSON.stringify(was)) writeFileAtomic(heldRecordFile(), `${JSON.stringify({ trees }, null, 2)}\n`);
 }
 
@@ -102,13 +109,25 @@ export function namedPathOf(trash: string): string | null {
   return gitDir && realSpelling(path.join(path.dirname(trash), path.basename(gitDir)));
 }
 
-/** Why the list keeps `trash` that does not say where it stood, or null. */
-export function unassignedHeld(trash: string): string | null {
-  const at = notedTree(trash)?.path;
-  if (at) return heldReason(at);
-  const named = namedPathOf(trash);
-  const held = named && heldReason(named);
-  if (held) return held;
-  const gone = missingHeld();
-  return gone.length ? `nothing says where it stood, and it may be a tree on this host's never-touch list that is gone (${gone.join(", ")})` : null;
+/** The checkouts of which a tree noted at `former` was a worktree. A delete that found the disk busy may have left its trash there. */
+export const reposOf = (former: string): string[] => [...new Set(Object.values(readRecord()).flatMap((t) => (t.path === former && t.repo ? [t.repo] : [])))];
+
+/** Why the list keeps `trash` that does not say where it stood, though its folder or git's name for it does; or null. */
+export function unplacedHeld(trash: string): string | null {
+  const at = notedTree(trash)?.path ?? namedPathOf(trash);
+  return at && heldReason(at);
+}
+
+/** Whether `trash` that nothing places may be a listed tree: not when it is another noted folder, nor when every listed path has held one folder since before it was trashed. */
+export function mayBeHeld(trash: string): boolean {
+  if (notedTree(trash)) return false;
+  const at = fs.statSync(trash, { throwIfNoEntry: false })?.mtimeMs;
+  if (at === undefined) return false;
+  const noted = readRecord();
+  return [...listedPaths()].some((p) => {
+    const id = folderKey(p);
+    if (id && path.basename(p).startsWith(TRASH_PREFIX)) return false; // that one is in the trash itself
+    const was = id && noted[id];
+    return !was || was.path !== p || was.since === null || was.since > at;
+  });
 }

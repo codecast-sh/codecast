@@ -14,8 +14,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { execFileAsync } from "../proc.js";
 import { linkedGitDir, ownGitDir } from "./gitDirPlace.js";
-import { listedPaths, missingHeld, namedPathOf, notedTree, noteHeldTrees, standingHeld } from "./heldRecord.js";
-import { betweenDeletes, CHECKING_PREFIX, formerPathOf, SWEEPING_PREFIX, TRASH_GRACE_MS, TRASH_PREFIX, WORKTREES_DIR } from "./trash.js";
+import { listedPaths, missingHeld, namedPathOf, notedTree, noteHeldTrees, reposOf, standingHeld } from "./heldRecord.js";
+import { betweenDeletes, CHECKING_PREFIX, formerPathOf, markKept, sayKept, SWEEPING_PREFIX, TRASH_GRACE_MS, TRASH_PREFIX, WORKTREES_DIR } from "./trash.js";
 import { realSpelling } from "./treePolicy.js";
 
 /** Whether `trash` is the tree that stood at `former`: known, by what it says itself or its folder, or only by git's name for it. */
@@ -26,26 +26,34 @@ function isTrashOf(trash: string, former: string): "known" | "named" | null {
   return namedPathOf(trash) === former ? "named" : null;
 }
 
-type Missing = { former: string; trash: string | null; maybe: string[] };
+const trashIn = (dir: string): string[] => {
+  try {
+    return fs.readdirSync(dir).filter((n) => n.startsWith(TRASH_PREFIX)).map((n) => path.join(dir, n));
+  } catch {
+    return []; // the folder is gone
+  }
+};
 
-/** Each listed tree that is gone, with the latest trash of it, or else the trash that may be it. Reads only: one stat a listed path, and one folder for each that is gone. */
-export function heldInTrash(): Missing[] {
+/** Each listed tree that is gone and has trash to go back from, the latest. Reads only: one stat a listed path, and one or two folders for each that is gone. */
+export function heldInTrash(): { former: string; trash: string }[] {
   const listed = listedPaths();
-  return missingHeld(listed).flatMap((former): Missing[] => {
+  return missingHeld(listed).flatMap((former) => {
     try {
-      const dir = path.dirname(former);
-      const all = fs.readdirSync(dir).filter((n) => n.startsWith(TRASH_PREFIX)).map((n) => path.join(dir, n)).filter((t) => !listed.has(t));
-      const its = all.flatMap((t) => {
+      const dirs = new Set([path.dirname(former), ...reposOf(former).map((r) => realSpelling(path.join(r, WORKTREES_DIR)))]);
+      const its = [...dirs].flatMap(trashIn).filter((t) => !listed.has(t)).flatMap((t) => {
         const how = isTrashOf(t, former);
         return how ? [{ t, how, at: fs.statSync(t).mtimeMs }] : [];
       }).sort((a, b) => Number(b.how === "known") - Number(a.how === "known") || b.at - a.at);
-      if (its.length) return [{ former, trash: its[0].t, maybe: [] }];
-      const maybe = all.filter((t) => !formerPathOf(t) && !notedTree(t));
-      return maybe.length ? [{ former, trash: null, maybe }] : [];
+      return its.length ? [{ former, trash: its[0].t }] : [];
     } catch {
       return []; // its trash went meanwhile, or cannot be read: looked at again next time
     }
   });
+}
+
+/** Mark the trash beside the listed paths that may be one of them, and name each marked piece in the log. */
+function markBesideListed(log: (line: string) => void): void {
+  for (const dir of new Set([...listedPaths()].map((p) => path.dirname(p)))) for (const t of trashIn(dir)) sayKept(markKept(t), log);
 }
 
 /**
@@ -83,16 +91,22 @@ export function heldTrashTick(log: (line: string) => void): () => Promise<void> 
       failed(tree, "stands, and git does not list it yet", err);
     }
   };
+  const note = () => {
+    try {
+      noteHeldTrees();
+      said.delete("the note of what stands");
+    } catch (err) {
+      failed("the note of what stands", "could not be written", err);
+    }
+  };
   return async () => {
     if (running) return;
     running = true;
+    note(); // what is gone now is noted as gone, and the trash that may be it marked, before anything stands there again
     try {
+      markBesideListed(log);
       for (const tree of withoutGitDir()) await list(tree);
-      for (const { former, trash, maybe } of heldInTrash()) {
-        if (!trash) {
-          once(former, `is on this host's never-touch list and gone; it may be ${maybe.join(" or ")}, kept since nothing says which tree that was`);
-          continue;
-        }
+      for (const { former, trash } of heldInTrash()) {
         try {
           await asOperation(former, () => putBack(trash, former));
           log(`[WORKTREE-HELD] put ${former} back from the trash: it is on this host's never-touch list${path.basename(trash).startsWith(SWEEPING_PREFIX) ? "; a delete had claimed it, so files may be missing" : ""}`);
@@ -104,14 +118,8 @@ export function heldTrashTick(log: (line: string) => void): () => Promise<void> 
     } catch (err) {
       failed("a pass", "failed", err);
     }
-    try {
-      noteHeldTrees();
-      said.delete("the note of what stands");
-    } catch (err) {
-      failed("the note of what stands", "could not be written", err);
-    } finally {
-      running = false;
-    }
+    note();
+    running = false;
   };
 }
 
