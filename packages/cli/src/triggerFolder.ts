@@ -19,7 +19,10 @@ const outOfWorktree = (folder: string) => folder.replace(/\/\.codecast\/worktree
  * `folder` as the device has it: the same place under that machine's home, else
  * the one project there with the same name. Null when neither names one folder.
  */
-export function folderOnDevice(folder: string, roots: string[]): string | null {
+export function folderOnDevice(folder: string, reported: string[]): string | null {
+  // A machine can report another machine's home as a project (from a synced session).
+  // A home, or the folder of homes, holds every path below it, so it names no project.
+  const roots = reported.filter((r) => !/^\/(Users|home)(\/[^/]+)?\/*$/.test(r));
   const wanted = outOfWorktree(folder);
   if (roots.some((r) => pathUnderRoot(wanted, r))) return wanted;
   const home = pathHome(wanted);
