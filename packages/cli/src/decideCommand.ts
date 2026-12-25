@@ -618,7 +618,11 @@ export async function askPersonToRun(deps: PublishDeps, ask: { question: string;
 
 // A report is a file to publish, or a page already published (its codecast
 // url or slug), attached as it is, the way --option-page attaches one.
-async function publishReport(deps: PublishDeps, file: string, sessionId: string): Promise<{ slug?: string; url?: string }> {
+//
+// A page this creates opens only for the people who may read the card. One
+// that was published from this path before keeps the access it has, and
+// `open` (--public) opens either to anyone with the link.
+async function publishReport(deps: PublishDeps, file: string, sessionId: string, open: boolean): Promise<{ slug?: string; url?: string; card_only?: boolean }> {
   const existing = pageRefToSlug(file);
   if (existing) return { slug: existing, url: /^https?:\/\//.test(file) ? file : undefined };
   const absPath = path.resolve(file);
@@ -634,10 +638,21 @@ async function publishReport(deps: PublishDeps, file: string, sessionId: string)
       ...(payload.content !== undefined ? { content: payload.content } : {}),
       ...(payload.files ? { files: payload.files } : {}),
       session_ref: sessionId,
+      access: { card_only: !open },
     },
     { exitOnError: false }
   ).catch((err) => fail(`Report publish failed: ${err instanceof Error ? err.message : err}`));
-  return { slug: result?.slug, url: result?.url };
+  return { slug: result?.slug, url: result?.url, card_only: result?.card_only };
+}
+
+/** Who the pages just published open for, in one line; null when none was published from a file. */
+export function pageAccessLine(published: Array<{ url?: string; card_only?: boolean }>, asked: boolean): string | null {
+  const files = published.filter((p) => p.card_only !== undefined);
+  if (!files.length) return null;
+  const kept = files.filter((p) => !p.card_only);
+  if (!kept.length) return "  Page opens for: you and the people who can read this card, signed in. For anyone else: --public.";
+  if (asked) return "  Page opens for: anyone with the link (--public), unless it carries another lock.";
+  return `  Page access unchanged: ${kept.map((p) => p.url).join(", ")} was published from this file before, so it keeps the access it had, which may be anyone with the link. For a page only this card's readers can open, save it under a new file name and attach that.`;
 }
 
 /** What posting or editing a read card started, and what the writer does next. */
@@ -723,7 +738,7 @@ function runDecisionKit(args: string[], serve = false): void {
 export const DECIDE_VERB_HELP: Record<string, VerbHelpSpec> = {
   ls: { usage: "cast decide ls [--mine | --stack <ds-N> | --answered-since <time>] [--json]", summary: "This session's decisions with their answers; --mine every pending one you hold; --answered-since a team's answered cards", flags: ["--mine", "--stack", "--answered-since", "--team", "--limit", "--calibration", "--session", "--json"] },
   show: { usage: "cast decide show <sd-N> [--json]", summary: "One decision with its document, ladder and answer", flags: ["--json"] },
-  edit: { usage: "cast decide edit [sd-N] [--question …] [--context …] [-o … ] [--reply -]", summary: "Rewrite this session's open decision in place, keeping its spot in the queue (default: the open one); a read card is read again", flags: ["--question", "--context", "--option", "--option-body", "--option-page", "--option-route", "--report", "--doc", "--category", "--kind", "--impact", "--advisory", "--default", "--blocking", "--reply", "--session", "--json"] },
+  edit: { usage: "cast decide edit [sd-N] [--question …] [--context …] [-o … ] [--reply -]", summary: "Rewrite this session's open decision in place, keeping its spot in the queue (default: the open one); a read card is read again", flags: ["--question", "--context", "--option", "--option-body", "--option-page", "--option-route", "--report", "--public", "--doc", "--category", "--kind", "--impact", "--advisory", "--default", "--blocking", "--reply", "--session", "--json"] },
   cancel: { usage: "cast decide cancel [sd-N] [--note -]", summary: "Withdraw this session's open decision when it no longer applies (default: the open one); another session's, with --note saying why, and that session is told", flags: ["--note", "--session", "--json"] },
   answer: { usage: 'cast decide answer <sd-N> <n | "1,3" | "2>1>3"> [--note -] [--form k=v]', summary: "Answer a decision: as a person at a plain shell, as the holder role under a grant, or for your human at their explicit word", flags: ["--note", "--form", "--for-human", "--json"] },
   recommend: { usage: "cast decide recommend <sd-N> <n> [--note -]", summary: "As a role on the decision's ladder, recommend an option to the people who decide", flags: ["--note", "--session", "--json"] },
@@ -756,6 +771,7 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
     .option("--question <text>", stdinText("edit: replace the question"))
     .option("--context <text>", stdinText("Markdown context for someone who never saw this session, read on a phone that folds it after about 150px. Short labelled parts: what happened (who or what found it, when, and why it is a problem), before and after (the words or screen a person got, quoted, and the same moment after the change), how many it reaches out of how many, the main downside, and who recommends what. Every sentence carries a fact; anything more goes on the page. No ids, file paths or names this work coined"))
     .option("--report <file|slug|url>", "The decision's page, built with cast decide kit (cast decide brief says what it holds), published as its body; a slug or codecast url attaches an existing page. Every card that waits on a person needs one: two fresh readers read the card and page before anyone is asked")
+    .option("--public", "Open the card's page, and its option pages, to anyone who has the link, signed in or not. Without it a new page opens only for you and the people who can read the card. For someone outside them who must see it, and nothing private on it")
     .option("--proposal <xp-N>", "The expectations proposal this decision settles: an answer opening with Apply lands it, one opening with Keep closes it, any other course leaves it open for you")
     .option("--run <command>", "Ask permission for any cast command only your person may run (a grant, a spend, a publish, a pairing, a setting on their laptop): the question says in plain words what will happen, the card asks Yes or Not now with the command only as a small terminal line at its foot, and Yes runs it as theirs; its output comes back as the answer. Never ask them to type a cast command instead")
     .option("--on <machine>", "With --run: where it runs. laptop is their own computer (from a cloud host, the laptop that manages it); or a machine's label or id. Default: this session's machine")
@@ -990,6 +1006,12 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
 
       // Every remaining verb acts on this session's own decisions.
       if (!sessionId) fail("No session detected. Run inside a codecast session or pass --session <id>.");
+      const published: Array<{ slug?: string; url?: string; card_only?: boolean }> = [];
+      const publishPage = async (file: string) => {
+        const page = await publishReport(deps, file, sessionId, !!options.public);
+        published.push(page);
+        return page;
+      };
 
       // ── edit / cancel: resolve the target first ──
       if (sub) {
@@ -1027,7 +1049,7 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
         if (typeof options.reply === "string" && options.reply.trim()) changes.check_reply = options.reply.trim();
         let pageUrls: Record<number, string | undefined> = {};
         if (optionList) {
-          pageUrls = await attachOptionPages(optionList, options.optionPage as string[], (file) => publishReport(deps, file, sessionId)).catch((err) => fail(err instanceof Error ? err.message : String(err)));
+          pageUrls = await attachOptionPages(optionList, options.optionPage as string[], publishPage).catch((err) => fail(err instanceof Error ? err.message : String(err)));
           changes.options = optionList;
         } else if ((options.optionPage as string[]).length > 0) {
           fail("--option-page needs the option list: pass every -o (or --spec) with it, pages attach by option number.");
@@ -1046,7 +1068,7 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
         }
         Object.assign(changes, resolveImpact(options.impact, spec));
         if (options.report) {
-          const report = await publishReport(deps, options.report, sessionId);
+          const report = await publishPage(options.report);
           changes.report_slug = report.slug;
           changes.report_url = report.url;
         }
@@ -1066,6 +1088,7 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
           fail("Nothing to change. Pass --question, -o, --context, --report, --card, --doc, --kind, --task, --station, --stack, --category, --impact, --option-page, --advisory --default <n>, or --blocking.");
         }
         const result = await decideApi(deps, { action: "edit", session_id: sessionId, decision_id: target, ...payload });
+        const access = pageAccessLine(published, !!options.public);
         // A read card that changed is a new version: fresh readers read it before anyone is asked.
         const readers = result.reread ? await startReaders((body, route) => decideApi(deps, body, route), target, sessionId).catch((err) => ({ error: err instanceof Error ? err.message : String(err) })) : null;
         if (options.json) {
@@ -1073,6 +1096,7 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
           return;
         }
         console.log(`${fmt.success("Decision updated:")} ${target}`);
+        if (access) console.log(fmt.muted(access));
         console.log(fmt.muted(`  changed: ${Object.keys(payload).filter((k) => k !== "clear_default").join(", ")}`));
         if (result.task) console.log(fmt.muted(`  task: ${result.task.short_id} held at ${result.task.station}`));
       if (result.proposal) console.log(fmt.muted(`  proposal: ${result.proposal}${result.replaced ? ` (its earlier decision ${result.replaced} is withdrawn)` : ""}`));
@@ -1115,12 +1139,12 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
       let reportSlug: string | undefined;
       let reportUrl: string | undefined;
       if (options.report) {
-        const report = await publishReport(deps, options.report, sessionId);
+        const report = await publishPage(options.report);
         reportSlug = report.slug;
         reportUrl = report.url;
       }
       // Option pages (the-line.md L6): one publish per option, same path.
-      const pageUrls = await attachOptionPages(optionList, options.optionPage as string[], (file) => publishReport(deps, file, sessionId)).catch((err) => fail(err instanceof Error ? err.message : String(err)));
+      const pageUrls = await attachOptionPages(optionList, options.optionPage as string[], publishPage).catch((err) => fail(err instanceof Error ? err.message : String(err)));
 
       const result = await decideApi(deps, {
         session_id: sessionId,
@@ -1167,6 +1191,8 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
         console.log(fmt.muted(`  ladder: ${ladder.length} role${ladder.length === 1 ? "" : "s"} (${ladder.filter((h) => h.woken).length} woken${ladder.some((h) => h.skipped) ? `, ${ladder.filter((h) => h.skipped).length} skipped` : ""}); people: ${result.people ?? 1}`));
       }
       printPreview(question, optionList, defaultOption, contextMd, reportUrl, reportSlug, pageUrls, runLine !== undefined);
+      const access = pageAccessLine(published, !!options.public);
+      if (access) console.log(fmt.muted(access));
 
       if (runLine !== undefined) {
         const parsed = parseRunCommand(runLine);

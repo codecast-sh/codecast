@@ -10,6 +10,7 @@ import { scopedFetch } from "./data";
 import { canAccessDoc, canAccessPlan, canAccessTask } from "./lib/access";
 import { accountAdmission, pagesVisibleTo } from "./artifacts";
 import { artifactUrl } from "./lib/artifactRules";
+import { isMemberGated } from "./lib/artifactGates";
 import { sessionCardFor } from "./lib/sessionCard";
 import { teamVisibleConvTeam } from "./privacy";
 import { workspaceKey, type WorkspaceKey } from "./lib/accessKeys";
@@ -243,7 +244,7 @@ export const pageForRead = internalQuery({
     if (!artifact || (artifact as any).deleted_at) return { found: false };
     const url = artifactUrl(slug);
     const admission = await accountAdmission(ctx, artifact, args.user_id);
-    if (admission.blocked) return { locked: true, url, title: artifact.title, reason: admission.blocked };
+    if (admission.blocked) return { locked: true, url, title: isMemberGated(artifact) ? "Protected page" : artifact.title, reason: admission.blocked };
     const author = await ctx.db.get(artifact.user_id);
     return {
       url,

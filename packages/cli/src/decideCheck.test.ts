@@ -7,7 +7,7 @@ import * as path from "path";
 import { execFileSync } from "child_process";
 import { readersFromRoster, readersSpawnInput, repoAddendum } from "./decideCheck";
 import { READER_ANGLES, readerBrief, withAddendum, type CardToRead } from "@codecast/shared/contracts/cardReaderBrief";
-import { describeRead, formatDecisionList, pickDecisionTarget, type DecisionRow } from "./decideCommand";
+import { describeRead, formatDecisionList, pageAccessLine, pickDecisionTarget, type DecisionRow } from "./decideCommand";
 
 const card: CardToRead = { handle: "sd-42", version: 2, question: "Should a declined card get one retry?", report_url: "https://codecast.sh/a/abc123", task: "ct-9", asked_in: "jx7abcd" };
 
@@ -20,6 +20,26 @@ describe("each reader's brief", () => {
       expect(brief.trimEnd()).toEndWith("EOF");
       expect(brief).toContain("cast decide read sd-42 --version 2 --verdict pass|revise|stand_down --findings -");
     }
+  });
+
+  test("a closed page is handed at the address that opens it, with a word on keeping its key; an open one is not", () => {
+    const pages = { report_url: "https://codecast.sh/a/abc123?m=u1.key", options: [{ label: "Blue", url: "https://codecast.sh/a/def456?m=u1.other" }] };
+    for (const angle of READER_ANGLES) {
+      const brief = readerBrief(angle, { ...card, pages }, null);
+      expect(brief).toContain("Its page: https://codecast.sh/a/abc123?m=u1.key");
+      expect(brief).toContain('The page of the answer "Blue": https://codecast.sh/a/def456?m=u1.other');
+      expect(brief).toContain("never write that part into your findings");
+      expect(readerBrief(angle, card, null)).not.toContain("is a key");
+    }
+  });
+
+  test("the command says who a page just published opens for", () => {
+    const url = "https://codecast.sh/a/abc123";
+    expect(pageAccessLine([{ url, card_only: true }], false)).toContain("you and the people who can read this card");
+    expect(pageAccessLine([{ url, card_only: false }], true)).toContain("anyone with the link (--public)");
+    expect(pageAccessLine([{ url, card_only: false }], false)).toContain("keeps the access it had");
+    // A page attached by its link was not published here: nothing to say.
+    expect(pageAccessLine([{ url }], false)).toBeNull();
   });
 
   test("the cold reader is not told where the card came from; the record reader is", () => {

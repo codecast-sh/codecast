@@ -7613,6 +7613,10 @@ export default defineSchema({
     // open it. Set by the server whenever the page's workspace or publishing
     // device answers to such a team; never cleared while the team is regulated.
     team_gate: v.optional(v.id("teams")),
+    // Card gate: the page was published with a decision card, so only its owner
+    // and whoever may read one of these cards may open it (lib/cardPages). Empty
+    // until the card is posted. Cleared when the owner opens the page on purpose.
+    card_gate: v.optional(v.array(v.id("session_decisions"))),
     thumb_storage_id: v.optional(v.id("_storage")),
     // Who created the CURRENT version when it came from a link/team editor
     // (absent for owner publishes). Carried into artifact_versions when the

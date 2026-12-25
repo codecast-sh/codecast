@@ -154,6 +154,11 @@ the open decisions by `by_task`.
   `--report` uses) and sets it; the JSON spec accepts `page` per option. The
   document page renders option pages as a comparison row above the option
   list: thumbnail, title, open in a pane, open in full.
+- A page a card publishes is closed from its first version: it opens for its
+  owner and whoever may read the card, asked of the card on every load
+  (`artifacts.card_gate`, `convex/lib/cardPages.ts`). `cast decide --public`
+  or the page's own sharing panel opens it to anyone with the link. A page
+  that existed before the card keeps the access it had.
 - `tasks.evidence({ task_id })` returns one object the task page and `cast
   task show` render: pages by station (with thumbnail urls), docs with the
   task in `task_ids`, images from bound sessions (`conversation_images`),

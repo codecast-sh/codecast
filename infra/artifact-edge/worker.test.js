@@ -232,6 +232,19 @@ describe("artifact edge cache", () => {
     expect(calls.length).toBe(2);
   });
 
+  test("a closed page's refusal is not held, and neither is what a reader's key opens", async () => {
+    const calls = stubOrigin({ status: 403 });
+    for (let i = 0; i < 2; i++) {
+      const res = await get("/abcdefghijkl");
+      expect(res.status).toBe(403);
+      expect(res.headers.get("Cache-Control")).toBe("no-store");
+    }
+    expect(calls.length).toBe(2);
+    stubOrigin();
+    await get("/abcdefghijkl?m=u1.key");
+    expect(store.size).toBe(0);
+  });
+
   test("the bundle redirect comes back onto this host and is held", async () => {
     const calls = stubOrigin({ status: 301, headers: { Location: "/cli/a/abcdefghijkl/?theme=dark" } });
     expect((await get("/abcdefghijkl?theme=dark")).headers.get("Location")).toBe("/abcdefghijkl/?theme=dark");

@@ -72,6 +72,7 @@ export async function startReaders(api: Api, decisionId: string, sessionId: stri
     version: d.read?.version ?? 1,
     question: d.question,
     report_url: d.report_url,
+    pages: d.reader_pages,
     task: shown.task?.short_id,
     asked_in: d.asked_in,
     prior_checks: d.prior_checks,

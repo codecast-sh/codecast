@@ -23,7 +23,7 @@ import {
   passwordGatePage,
   emailGatePage,
   expiredPage,
-  teamGatePage,
+  memberGatePage,
   sourcePage,
   diffPage,
   editorPage,
@@ -39,7 +39,7 @@ import { monogramPng } from "./lib/appIcon";
 import { servePageData, type PageDataSet } from "./pageData";
 import { HYPERFRAMES_RUNTIME, isPageHost, pageHasHyperframesRuntime, pageIsMotion, pageServingOrigin, pageUsesPlayer } from "@codecast/shared/contracts";
 import { injectPageTheme } from "@codecast/shared/render";
-import { sha256Hex, passwordHash, kTokenFor, eTokenFor } from "./lib/artifactGates";
+import { sha256Hex, passwordHash, isMemberGated, kTokenFor, eTokenFor } from "./lib/artifactGates";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -214,6 +214,8 @@ type AccessInput = {
   edit_mode?: string;
   show_session?: boolean;
   comments?: boolean;
+  /** true: a page this publish creates opens only for its card's readers (`cast decide`). false: open it to anyone with its link. */
+  card_only?: boolean;
 };
 
 /** Plain access flags → the pre-hashed patch the mutations accept. */
@@ -237,6 +239,7 @@ async function buildAccessSet(
   }
   if (access.show_session !== undefined) set.hide_session = !access.show_session;
   if (access.comments !== undefined) set.comments_disabled = !access.comments;
+  if (access.card_only !== undefined) set.card_only = !!access.card_only;
   return set;
 }
 
@@ -628,6 +631,7 @@ export const publish = httpAction(async (ctx, request) => {
         version: existing.version,
         updated: true,
         unchanged: true,
+        card_only: !!existing.card_gate && accessSet?.card_only !== false,
         manage_url: ownerKey ? `${url}#o=${ownerKey}` : url,
         ...(dataSet ? { data: { workspace: dataSet.workspace, queries: dataSet.queries.length, state: dataSet.state?.map((c) => c.id) ?? [] } } : {}),
       });
@@ -1169,10 +1173,10 @@ const CACHE_SHAPE = "public, max-age=60";
 /** The policy for a body served off this artifact. Protected the moment a
  * gate stands in front of it; otherwise public, but never past its expiry. */
 export function cachePolicy(
-  a: { password_hash?: string | null; email_gate?: boolean; expires_at?: number | null; team_gate?: string | null },
+  a: { password_hash?: string | null; email_gate?: boolean; expires_at?: number | null; team_gate?: string | null; card_gate?: readonly unknown[] | null },
   now = Date.now(),
 ): string {
-  if (a.team_gate || a.password_hash || a.email_gate) return CACHE_PROTECTED;
+  if (isMemberGated(a) || a.password_hash || a.email_gate) return CACHE_PROTECTED;
   if (!a.expires_at) return CACHE_PUBLIC;
   const left = a.expires_at - now;
   if (left <= 0) return CACHE_PROTECTED;
@@ -1202,23 +1206,25 @@ export const serve = httpAction(async (ctx, request) => {
   if (artifact.expires_at && Date.now() > artifact.expires_at) {
     return htmlResponse(expiredPage({ title: artifact.title }), 410, CACHE_PROTECTED);
   }
-  // A team gate is access control, not a shared secret: a member opens the
+  // A member gate (a regulated team's page, a decision card's page) is access
+  // control, not a shared secret: whoever it admits opens the
   // page through the app (/pages/auth), which hands them its m token. The gate
-  // page names the team and nothing of the page, whose title may itself be
-  // regulated data.
+  // page names the team, or says it is a decision's, and nothing of the page,
+  // whose title may itself be the thing that is closed.
   // The presented member token, kept only when it opens the page today: a
-  // genuine token whose holder is still the owner or a member of the gate team.
+  // genuine token whose holder the gate still admits (lib/cardPages memberGateAdmits).
   const presentedM = q.get("m");
-  const mToken = artifact.team_gate && presentedM
+  const memberGated = isMemberGated(artifact);
+  const mToken = memberGated && presentedM
     && (await ctx.runQuery(internal.artifacts.teamGateAdmits, { artifact_id: artifact._id, m: presentedM }))
     ? presentedM
     : null;
   // The keys this request opened the page with, for the URLs ?app=1 hands back.
   const openedWith: { k?: string; e?: string; m?: string } = mToken ? { m: mToken } : {};
-  if (artifact.team_gate && !mToken) {
+  if (memberGated && !mToken) {
     if (q.get("meta") === "1" || q.get("app") === "1") return json({ error: "Locked" }, 403);
     if (q.get("thumb") === "1" || q.has("icon") || tail) return notFound("Not found");
-    return htmlResponse(teamGatePage({ slug, teamName: artifact.team_gate_name, shareUrl }), 403, CACHE_PROTECTED);
+    return htmlResponse(memberGatePage({ slug, teamName: artifact.team_gate_name, card: !artifact.team_gate, shareUrl }), 403, CACHE_PROTECTED);
   }
   let kToken = "";
   if (artifact.password_hash) {
@@ -1273,7 +1279,7 @@ export const serve = httpAction(async (ctx, request) => {
         // when it last moved, awaiting_since when a comment sent to the agent
         // has not been answered by a newer version yet.
         agent: extras.agent,
-        gated: { team: !!artifact.team_gate, password: !!artifact.password_hash, email: !!artifact.email_gate },
+        gated: { team: memberGated, password: !!artifact.password_hash, email: !!artifact.email_gate },
         versions: extras.versions,
       }),
       {
@@ -1539,7 +1545,7 @@ export const serve = httpAction(async (ctx, request) => {
     views: artifact.views,
     commentCount: artifact.comments_disabled ? 0 : artifact.comment_count,
     commentsEnabled: !artifact.comments_disabled,
-    gated: { team: !!artifact.team_gate, password: !!artifact.password_hash, email: !!artifact.email_gate },
+    gated: { team: memberGated, password: !!artifact.password_hash, email: !!artifact.email_gate },
     editMode: artifact.edit_mode ?? "owner",
     live: q.get("live") === "1",
     hasThumb: !!artifact.thumb_storage_id,

@@ -8,7 +8,9 @@
 // view, unless gates (password / email wall / expiry) are set. A page whose
 // data belongs to a regulated team (its policy's regulated_data) carries a
 // team gate instead: only that team's signed-in members are handed its token,
-// so the link alone opens nothing (lib/artifactGates, teamGateFor below). Two further
+// so the link alone opens nothing (lib/artifactGates, teamGateFor below). A page
+// published with a decision card is closed the same way, to the card's readers
+// (lib/cardPages). Two further
 // secrets exist per artifact: owner_key (management from the served page,
 // travels only in the #o= fragment) and edit_key (link collaborators,
 // #ed= fragment). Blob invariant: every storage_id in the artifact tables is
@@ -42,7 +44,8 @@ import type { WorkspaceKey } from "./lib/accessKeys";
 import { pageWorkspace, stampPageWorkspace } from "./lib/pageWorkspace";
 import { pageThreadParticipants, touchThread } from "./threadReads";
 import { evidencePatch, resolveEvidenceBinding } from "./taskEvidence";
-import { eTokenFor, gateFailure, isExpired, isGated, kTokenFor, mTokenFor, mTokenHolder, teamGateMessage } from "./lib/artifactGates";
+import { CARD_GATE_MESSAGE, gateFailure, isExpired, isGated, isMemberGated, mTokenHolder, teamGateMessage } from "./lib/artifactGates";
+import { gateKeysFor, memberGateAdmits } from "./lib/cardPages";
 import { CLI_LIST_LIMIT, cliListRow, everyPage, toCliRow } from "./lib/artifactList";
 import { regulatedTeamFor, teamPolicyRefusal } from "./lib/teamPolicyGuard";
 import { isRegulatedTeam } from "./lib/accessLog";
@@ -499,6 +502,9 @@ const accessPatchValidator = v.object({
   comments_disabled: v.optional(v.boolean()),
   // Set only by the server (teamGateFor); nothing clears it.
   team_gate: v.optional(v.id("teams")),
+  // true closes a page being CREATED to its card's readers and never touches one
+  // that exists; false opens a closed page to anyone with its link.
+  card_only: v.optional(v.boolean()),
 });
 
 type AccessPatch = {
@@ -510,11 +516,13 @@ type AccessPatch = {
   hide_session?: boolean;
   comments_disabled?: boolean;
   team_gate?: Id<"teams">;
+  card_only?: boolean;
 };
 
 function buildAccessPatch(set: AccessPatch): Partial<Doc<"artifacts">> {
   const patch: Record<string, unknown> = {};
   if (set.team_gate) patch.team_gate = set.team_gate;
+  if (set.card_only === false) patch.card_gate = undefined;
   if (set.password_hash !== undefined) patch.password_hash = set.password_hash ?? undefined;
   if (set.email_gate !== undefined) patch.email_gate = set.email_gate || undefined;
   if (set.expires_at !== undefined) patch.expires_at = set.expires_at ?? undefined;
@@ -774,6 +782,7 @@ export const upsertFromPublish = internalMutation({
         }
         const fresh = (await ctx.db.get(existing._id))!;
         return {
+          card_only: !!fresh.card_gate,
           slug: fresh.slug,
           url: artifactUrl(fresh.slug),
           version: fresh.version,
@@ -803,6 +812,7 @@ export const upsertFromPublish = internalMutation({
       await stampPageWorkspace(ctx, existing._id);
       const fresh = (await ctx.db.get(existing._id))!;
       return {
+        card_only: !!fresh.card_gate,
         slug: fresh.slug,
         url: artifactUrl(fresh.slug),
         version,
@@ -819,7 +829,7 @@ export const upsertFromPublish = internalMutation({
       slug = newSlug();
     }
     const ownerKey = args.owner_key ?? newSecret();
-    const accessPatch = { ...(args.access ? buildAccessPatch(args.access) : {}), ...gatePatch(null, args.access?.team_gate) };
+    const accessPatch = { ...(args.access ? buildAccessPatch(args.access) : {}), ...gatePatch(null, args.access?.team_gate), ...(args.access?.card_only ? { card_gate: [] } : {}) };
 
     const id = await ctx.db.insert("artifacts", {
       slug,
@@ -855,6 +865,7 @@ export const upsertFromPublish = internalMutation({
     await stampPageWorkspace(ctx, id);
     const fresh = (await ctx.db.get(id))!;
     return {
+      card_only: !!fresh.card_gate,
       slug,
       url: artifactUrl(slug),
       version: 1,
@@ -914,6 +925,7 @@ export const applyManage = internalMutation({
         hide_session: v.optional(v.boolean()),
         comments_disabled: v.optional(v.boolean()),
         team_gate: v.optional(v.id("teams")),
+        card_only: v.optional(v.boolean()),
       }),
     ),
     resolve_comment_id: v.optional(v.id("artifact_comments")),
@@ -1229,7 +1241,7 @@ export async function commentAdmission(
   const inApp = admission.role === "owner"
     || (admission.role === "teammate"
       && !isExpired(artifact)
-      && (!artifact.team_gate || (await isTeamMember(ctx, admission.identity.user._id, artifact.team_gate))));
+      && (!isMemberGated(artifact) || (await memberGateAdmits(ctx, artifact, admission.identity.user._id))));
   return inApp ? { ...admission, blocked: null } : admission;
 }
 
@@ -1245,20 +1257,9 @@ export async function accountAdmission(ctx: { db: QueryCtx["db"] }, artifact: Do
   return await admissionFor(ctx, artifact, identity, false, {});
 }
 
-/** The gate tokens for a page as `holder` would hold them: k for the password
- *  wall, e for the email wall, m for the team gate. Who may be HANDED them is
- *  the caller's rule (unlockKeys, keysHandedTo). */
-async function gateKeysFor(artifact: Doc<"artifacts">, holder: string): Promise<{ k: string | null; e: string | null; m: string | null }> {
-  return {
-    k: artifact.password_hash ? await kTokenFor(artifact.password_hash, artifact.slug) : null,
-    e: artifact.email_gate && artifact.owner_key ? await eTokenFor(artifact.owner_key, artifact.slug) : null,
-    m: await mTokenFor(artifact, holder),
-  };
-}
-
 /** The keys the app hands this reader without a decision in hand, as
- *  unlockKeys does: the owner holds them all, a team-gated page's members
- *  hold them all, and nobody else holds any. Expiry is no key: nothing opens it. */
+ *  unlockKeys does: the owner holds them all, whoever a member gate admits
+ *  holds them all, and nobody else holds any. Expiry is no key: nothing opens it. */
 async function keysHandedTo(
   ctx: { db: QueryCtx["db"] },
   artifact: Doc<"artifacts">,
@@ -1266,7 +1267,7 @@ async function keysHandedTo(
   identity: CommentIdentity | null,
 ): Promise<{ k: string | null; e: string | null; m: string | null } | null> {
   if (role === "owner") return await gateKeysFor(artifact, String(artifact.user_id));
-  if (identity && artifact.team_gate && (await isTeamMember(ctx, identity.user._id, artifact.team_gate))) {
+  if (identity && (await memberGateAdmits(ctx, artifact, identity.user._id))) {
     return await gateKeysFor(artifact, String(identity.user._id));
   }
   return null;
@@ -1320,6 +1321,7 @@ export const mintCommentIdentity = mutation({
       const team = await ctx.db.get(artifact.team_gate);
       return { error: `${teamGateMessage(team?.name)}. Your account is not in ${team?.name ?? "that team"}.` };
     }
+    if (artifact.card_gate && !(await memberGateAdmits(ctx, artifact, userId))) return { error: `${CARD_GATE_MESSAGE}. Your account can't read it.` };
     const existing = await ctx.db
       .query("artifact_identities")
       .withIndex("by_user_artifact", (q) => q.eq("user_id", userId).eq("artifact_id", artifact._id))
@@ -1913,14 +1915,12 @@ export async function viewerSeesPage(ctx: { db: QueryCtx["db"] }, viewerId: Id<"
   return (await teammatesWhoCanSee(ctx, artifact)).has(viewerId.toString());
 }
 
-/** Whether a team-gated page's member token admits whoever presents it: it
- * must be a genuine token for this page, and the person it was handed to must
- * still be the owner or a member of the gate team today. */
+/** Whether a member-gated page's token admits whoever presents it: it must be
+ * a genuine token for this page, and the gate must still admit the person it
+ * was handed to today (memberGateAdmits). */
 export async function teamGateAdmitsHolder(ctx: { db: QueryCtx["db"] }, artifact: Doc<"artifacts">, holder: string): Promise<boolean> {
-  if (!artifact.team_gate) return false;
   const userId = ctx.db.normalizeId("users", holder);
-  if (!userId) return false;
-  return userId === artifact.user_id || (await isTeamMember(ctx, userId, artifact.team_gate));
+  return !!userId && (await memberGateAdmits(ctx, artifact, userId));
 }
 
 /** For the serve route: why this page's live data may not be served on an
@@ -1933,12 +1933,12 @@ export const pageDataRefusal = internalQuery({
   },
 });
 
-/** For the serve route: whether `m` opens this team-gated page right now. */
+/** For the serve route: whether `m` opens this member-gated page right now. */
 export const teamGateAdmits = internalQuery({
   args: { artifact_id: v.id("artifacts"), m: v.string() },
   handler: async (ctx, args): Promise<boolean> => {
     const artifact = await ctx.db.get(args.artifact_id);
-    if (!artifact?.team_gate) return false;
+    if (!artifact || !isMemberGated(artifact)) return false;
     const holder = await mTokenHolder(artifact, args.m);
     return !!holder && (await teamGateAdmitsHolder(ctx, artifact, holder));
   },
@@ -2129,7 +2129,7 @@ export const teamEditAuth = internalQuery({
       if (artifact.edit_mode !== "team") return null;
       const allowed = await teammatesWhoCanSee(ctx, artifact);
       if (!allowed.has(args.editor_user_id.toString())) return null;
-      if (artifact.team_gate && !(await isTeamMember(ctx, args.editor_user_id, artifact.team_gate))) return null;
+      if (isMemberGated(artifact) && !(await memberGateAdmits(ctx, artifact, args.editor_user_id))) return null;
     }
     const editor = await ctx.db.get(args.editor_user_id);
     return {
@@ -2149,7 +2149,9 @@ export const teamEditAuth = internalQuery({
 // quote a customer; the gate keeps the public link shut, never the decision's
 // own readers. A team-gated page (regulated data) is the exception: its `m`
 // token goes to its owner and the gate team's signed-in members, and nobody
-// else gets any token for it, decision readers included. An expired page stays
+// else gets any token for it, decision readers included. A page published with
+// a card opens for that card's readers with no `decision` named, wherever they
+// meet its link (lib/cardPages). An expired page stays
 // shut for everyone, as the serve route keeps it. Null otherwise, so the embed
 // links out instead of framing a password form.
 export const ownerUnlock = query({
@@ -2176,8 +2178,8 @@ async function unlockKeys(
 ): Promise<{ k: string | null; e: string | null; m: string | null } | null> {
   if (isExpired(artifact)) return null;
   const owner = artifact.user_id === userId;
-  if (artifact.team_gate) {
-    if (!owner && !(await isTeamMember(ctx, userId, artifact.team_gate))) return null;
+  if (isMemberGated(artifact)) {
+    if (!(await memberGateAdmits(ctx, artifact, userId))) return null;
   } else if (!owner && !(await readsDecisionFiling(ctx, userId, artifact.slug, decision))) {
     return null;
   }

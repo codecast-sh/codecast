@@ -17,6 +17,7 @@ import { formatSessionMessage, isClosedSession, normalizeSubagentCaps } from "@c
 import { READER_ANGLES, readerBrief, type ReaderAngle } from "@codecast/shared/contracts/cardReaderBrief";
 import { isTerminalTaskStatus } from "@codecast/shared/tasks";
 import { artifactUrl } from "./lib/artifactRules";
+import { readerPages } from "./lib/cardPages";
 import { askerCanAct, openDecisions } from "./lib/cardReaders";
 import { liveRoleByHandle } from "./lib/orgAccess";
 import { ownDevice } from "./lib/ownDevice";
@@ -154,11 +155,13 @@ export async function nextStep(ctx: any, card: Card, now: number): Promise<Step>
 /** The same brief `cast decide` hands a reader. The checkout's addendum is not on the server, so the reader opens it. */
 async function briefFor(ctx: any, card: Card, asker: Conv, angle: ReaderAngle): Promise<string> {
   const task = card.task_id ? await ctx.db.get(card.task_id) : null;
+  const pages = await readerPages(ctx, card, card.user_id);
   return readerBrief(angle, {
     handle: card.short_id ?? String(card._id),
     version: card.check_version ?? 1,
     question: card.question,
     report_url: card.report_slug ? artifactUrl(card.report_slug) : undefined,
+    pages,
     task: task?.short_id,
     asked_in: asker.short_id,
     prior_checks: card.prior_checks,

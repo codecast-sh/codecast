@@ -414,6 +414,7 @@ function ago(timestamp: number | null | undefined): string {
 
 function describeGates(access: any): string {
   const bits: string[] = [];
+  if (access.card_only) bits.push("opens only for the people who can read its decision");
   bits.push(access.has_password ? "password on" : "no password");
   if (access.email_gate) bits.push("email gate on");
   if (access.expires_at) {
@@ -438,6 +439,7 @@ async function runSet(deps: PublishDeps, target: string, options: PublishOptions
   if (options.session !== undefined) set.show_session = options.session;
   if (options.comments !== undefined) set.comments = options.comments;
   if (options.title !== undefined) set.title = options.title;
+  if (options.public) set.card_only = false;
   if (options.expires !== undefined) {
     const parsed = parseExpires(options.expires);
     if ("error" in parsed) {
@@ -447,7 +449,7 @@ async function runSet(deps: PublishDeps, target: string, options: PublishOptions
     set.expires_in_ms = parsed.ms;
   }
   if (!Object.keys(set).length) {
-    console.error(fmt.error("Nothing to set. Pass one or more of: --password-stdin, --no-password, --email-gate, --no-email-gate, --expires 7d|never, --edit-mode owner|link|team, --no-session, --no-comments, --comments, --title T"));
+    console.error(fmt.error("Nothing to set. Pass one or more of: --password-stdin, --no-password, --email-gate, --no-email-gate, --expires 7d|never, --edit-mode owner|link|team, --no-session, --no-comments, --comments, --public, --title T"));
     process.exit(1);
   }
   const result = await callManage(deps, row, { set });
@@ -587,6 +589,8 @@ interface PublishOptions {
   comments?: boolean;
   thumb?: boolean;
   open?: boolean;
+  /** set: open a decision card's page to anyone with its link. */
+  public?: boolean;
   /** Evidence (the-line.md L6): the task (ct-N) or plan (pl-N) this page is for. */
   task?: string;
   plan?: string;
@@ -795,7 +799,7 @@ export const PUBLISH_VERB_HELP: Record<string, VerbHelpSpec> = {
   comments: { usage: "cast publish comments <slug|path> [--resolve <id> | --resolve-all] [--json]", summary: "Viewer comments on a page; revise, republish, then resolve them", flags: ["--resolve", "--resolve-all", "--json"] },
   viewers: { usage: "cast publish viewers <slug|path> [--json]", summary: "How often a page was viewed, and by which addresses behind an email gate", flags: ["--json"] },
   links: { usage: "cast publish links <slug|path> [--json]", summary: "A page's share, manage (owner, keep private), edit, source and live links", flags: ["--json"] },
-  set: { usage: "cast publish set <slug|path> [gates]", summary: "Change a page's gates and settings without republishing", flags: [...GATE_FLAGS, "--json"] },
+  set: { usage: "cast publish set <slug|path> [gates]", summary: "Change a page's gates and settings without republishing", flags: [...GATE_FLAGS, "--public", "--json"] },
   data: { usage: "cast publish data <slug|path> [query-id] [--refresh] [--json]", summary: "A page's live queries and their latest rows", flags: ["--refresh", "--json"] },
   state: {
     usage: "cast publish state <slug|path> [collection] [--set key=<json> | --insert <json> | --patch key=<json> | --delete key | --clear] [--json]",
@@ -841,6 +845,7 @@ export function registerPublishCommand(program: Command, deps: PublishDeps): voi
     .option("--no-session", "Hide the publishing-session link from the page")
     .option("--comments", "Let viewers discuss the page (default)")
     .option("--no-comments", "Turn off the viewer discussion")
+    .option("--public", "set: open a decision card's page to anyone who has its link, signed in or not")
     .option("--no-thumb", "Skip the headless-Chrome thumbnail screenshot")
     .option("--task <ct-N>", "Attach the page to a task as evidence at its current station (default: the session's active task)")
     .option("--plan <pl-N>", "Attach the page to a plan")

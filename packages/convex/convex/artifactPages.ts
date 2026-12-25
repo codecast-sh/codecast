@@ -1617,6 +1617,7 @@ ${PAGE_VIEWS_JS}
   // --- manage sheet (owner key only) ---
   var mgr=document.getElementById("__cc_mgr");
   var mgrPw=false;
+  var mgrOpen=false;
   var mnote=function(msg){mgr.innerHTML="";mgr.appendChild(el("div","__cc_note",msg));};
   var mreq=function(extra){
     var b={slug:CC.slug,owner_key:ownerKey},k;
@@ -1663,6 +1664,22 @@ ${PAGE_VIEWS_JS}
       pr.appendChild(pin);pr.appendChild(sv);pr.appendChild(cx);
       mgr.appendChild(pr);
       pin.focus();
+    }
+    if(ac.card_only){
+      var cg=el("div","__cc_kv");
+      cg.appendChild(el("span","__cc_k","Opens for"));
+      cg.appendChild(el("span","__cc_v __cc_on",mgrOpen?"Anyone with the link?":"decision readers"));
+      cg.appendChild(el("span","__cc_sp"));
+      var og=el("button","__cc_btn __cc_danger",mgrOpen?"Open to anyone":"Open up");og.type="button";
+      og.title="Let anyone who has the link open this page, signed in or not";
+      og.addEventListener("click",function(){if(!mgrOpen){mgrOpen=true;renderMgr(j);return;}mgrOpen=false;og.disabled=true;mset({card_only:false});});
+      cg.appendChild(og);
+      if(mgrOpen){
+        var oc=el("button","__cc_btn","Cancel");oc.type="button";
+        oc.addEventListener("click",function(){mgrOpen=false;renderMgr(j);});
+        cg.appendChild(oc);
+      }
+      mgr.appendChild(cg);
     }
     var eg=el("div","__cc_kv");
     eg.appendChild(el("span","__cc_k","Email gate"));
@@ -1973,26 +1990,28 @@ ${PAGE_GATE_SIGNAL}
   return pageShell(o.title, body);
 }
 
-/** A team-gated page (regulated data) seen without its member token. A member
- * opens it through the app: /pages/auth signs them in, asks ownerUnlock for the
- * token, and comes back here with it. Names the team, never the page, whose
- * title may itself be regulated data. */
-export function teamGatePage(o: { slug: string; teamName: string | null; shareUrl: string }): string {
+/** A member-gated page (a regulated team's, or a decision card's) seen without
+ * its member token. Whoever it admits opens it through the app: /pages/auth
+ * signs them in, asks ownerUnlock for the token, and comes back here with it.
+ * Never names the page, whose title may itself be what is closed. */
+export function memberGatePage(o: { slug: string; teamName: string | null; card: boolean; shareUrl: string }): string {
   let origin = "https://codecast.sh";
   try { origin = new URL(o.shareUrl).origin; } catch { /* default host */ }
   const open = `${origin}/pages/auth?slug=${encodeURIComponent(o.slug)}&back=${encodeURIComponent(o.shareUrl)}`;
   const team = o.teamName ? escHtml(o.teamName) : "this team";
+  const heading = o.card ? "Part of a decision" : `${team} members only`;
+  const who = o.card ? "Sign in with an account that can read the decision to open it." : `Sign in with an account in ${team} to open it.`;
   const body = `
 ${PAGE_GATE_SIGNAL}
 <div class="top"><a class="brand" href="https://codecast.sh" target="_blank" rel="noopener noreferrer">${logoSvg(22)}</a></div>
 <div class="card" style="max-width:420px;margin:12vh auto 0">
   <div class="glyph">${LOCK_SVG}</div>
-  <h1 style="font-size:16px;color:var(--ink);margin:0 0 6px">${team} members only</h1>
-  <p style="margin:0 0 18px;opacity:.7">Sign in with an account in ${team} to open it.</p>
+  <h1 style="font-size:16px;color:var(--ink);margin:0 0 6px">${heading}</h1>
+  <p style="margin:0 0 18px;opacity:.7">${who}</p>
   <a class="primary" id="go" href="${escAttr(open)}" style="display:block;text-align:center;text-decoration:none">Open in Codecast</a>
 </div>
 <script>(function(){var a=document.getElementById("go");try{var u=new URL(a.href);u.searchParams.set("back",location.href);a.href=u.toString();}catch(e){}})();</script>`;
-  return pageShell("Members only", body);
+  return pageShell(o.card ? "Part of a decision" : "Members only", body);
 }
 
 export function expiredPage(o: { title: string }): string {

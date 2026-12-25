@@ -62,13 +62,13 @@ export function pageShell(title: string, body: string, extra = ""): string {
     animation: __rise .4s cubic-bezier(.2,.7,.3,1) both; }
   @keyframes __rise { from { opacity: 0; transform: translateY(10px); } }
   @media (prefers-reduced-motion: reduce) { .card { animation: none; } }
-  button.primary { all: unset; cursor: pointer; background: var(--coral); color: #fff; font: inherit; font-weight: 600;
+  .primary { all: unset; cursor: pointer; background: var(--coral); color: #fff; font: inherit; font-weight: 600;
     padding: 10px 18px; border-radius: 8px; text-align: center; -webkit-tap-highlight-color: transparent;
     transition: background .12s ease, transform .06s ease; }
-  button.primary:hover { background: #d85b4c; }
-  button.primary:active { transform: translateY(1px); }
-  button.primary:disabled { opacity: .55; cursor: default; }
-  button.primary:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+  .primary:hover { background: #d85b4c; }
+  .primary:active { transform: translateY(1px); }
+  .primary:disabled { opacity: .55; cursor: default; }
+  .primary:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
   button.ghost { all: unset; cursor: pointer; font: inherit; padding: 6px 12px; border-radius: 7px; color: var(--ink);
     background: rgba(0,0,0,.05); -webkit-tap-highlight-color: transparent; }
   button.ghost:hover { background: rgba(0,0,0,.1); }
