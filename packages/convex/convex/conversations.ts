@@ -3449,7 +3449,8 @@ export const generateShareLink = mutation({
 // write lands at once (dispatch setShareLink). Clearing the token kills every
 // copy of the link, guests and past signed-in redeemers alike (a redemption
 // counts only while its token matches), and turning it back on takes a new
-// token, so an old link never comes back to life. A profile pin is served by
+// token, so an old link never comes back to life, except by hand from the list
+// a team's links were turned off with (teamLinks.ts). A profile pin is served by
 // that same token, so turning the link off also takes it off the profile.
 export async function writeShareLink(ctx: Pick<MutationCtx, "db">, userId: Id<"users">, conversationId: string, token: string | null) {
   const id = ctx.db.normalizeId("conversations", conversationId);

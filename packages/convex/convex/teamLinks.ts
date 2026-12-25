@@ -8,6 +8,7 @@ import { v } from "convex/values";
 import { internalMutation, internalQuery } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { QueryCtx } from "./_generated/server";
+import { sha256Hex } from "./lib/hash";
 import { claimShareToken } from "./lib/shareToken";
 
 export const TEAM_LINKS_BATCH = 25;
@@ -15,8 +16,10 @@ const team = { team_id: v.id("teams"), since: v.optional(v.number()) };
 type Team = { team_id: Id<"teams">; since?: number };
 const inLimit = (rows: unknown[]) => { if (rows.length > TEAM_LINKS_BATCH) throw new Error(`At most ${TEAM_LINKS_BATCH} sessions a batch`); };
 
+type Reads = Pick<QueryCtx, "db">;
+
 /** Why a session is left as it is, or null when its link goes off. */
-async function left(ctx: Pick<QueryCtx, "db">, row: Doc<"conversations"> | null, { team_id, since }: Team): Promise<string | null> {
+async function left(ctx: Reads, row: Doc<"conversations"> | null, { team_id, since }: Team): Promise<string | null> {
   if (!row) return "gone";
   if (row.team_id !== team_id) return "another_team";
   if (!row.share_token) return "already_off";
@@ -26,51 +29,83 @@ async function left(ctx: Pick<QueryCtx, "db">, row: Doc<"conversations"> | null,
   return events.some((e) => e.kind === "share_link_minted" && e.share_table === "conversations") ? "turned_on_since" : null;
 }
 
+/** A link as the kept list has it. */
+const link = v.object({ id: v.id("conversations"), token: v.string() });
+
+/** Why a link from the list stays off, or null when it goes on again: only while its being turned off is the last thing that happened to who can read the session. */
+async function staysOff(ctx: Reads, id: Id<"conversations">, token: string, team_id: Id<"teams">): Promise<string | null> {
+  const row = await ctx.db.get(id);
+  if (!row) return "gone";
+  if (row.team_id !== team_id) return "another_team";
+  if (row.share_token) return "already_on";
+  for await (const e of ctx.db.query("authority_events").withIndex("by_conversation_created", (q) => q.eq("conversation_id", id)).order("desc")) {
+    if (e.kind !== "conversation_visibility_changed" && e.share_table !== "conversations") continue;
+    if (e.kind !== "share_link_revoked" || e.share_token_hash !== (await sha256Hex(token))) return "changed_since";
+    const taken = await ctx.db.query("conversations").withIndex("by_share_token", (q) => q.eq("share_token", token)).first();
+    return taken ? "address_in_use" : null;
+  }
+  return "changed_since";
+}
+
 /** One page of the team's sessions with a link on. A session can come back on a later page. */
 export const find = internalQuery({
   args: { ...team, cursor: v.union(v.string(), v.null()) },
   handler: async (ctx, args) => {
     const page = await ctx.db.query("conversations").withIndex("by_share_token", (q) => q.gt("share_token", "")).paginate({ cursor: args.cursor, numItems: 100 });
-    const ids: Id<"conversations">[] = [], left_out: { id: string; result: string }[] = [];
-    for (const row of page.page.filter((c) => c.team_id === args.team_id)) {
-      const result = await left(ctx, row, args);
-      if (result) left_out.push({ id: row._id, result });
-      else ids.push(row._id);
-    }
-    return { ids, left_out, cursor: page.isDone ? null : page.continueCursor };
+    return { ids: page.page.filter((c) => c.team_id === args.team_id).map((c) => c._id), cursor: page.isDone ? null : page.continueCursor };
   },
 });
 
-/** Turn these off. The answer carries each link's token, for the list that can turn it on again. */
-export const turnOff = internalMutation({
-  args: { ...team, by: v.id("users"), ids: v.array(v.id("conversations")) },
+/** What turnOff would make of these. A link that would go off comes with its token, for the list kept before the write. */
+export const lookOff = internalQuery({
+  args: { ...team, ids: v.array(v.id("conversations")) },
   handler: async (ctx, args) => {
     inLimit(args.ids);
-    const out: { id: string; result: string; token?: string; at?: number }[] = [];
-    for (const id of args.ids) {
+    return Promise.all(args.ids.map(async (id) => {
       const row = await ctx.db.get(id);
       const why = await left(ctx, row, args);
+      return why ? { id, result: why } : { id, result: "would", token: row!.share_token! };
+    }));
+  },
+});
+
+/** Turn these off, each only while its link is still the one on the list. */
+export const turnOff = internalMutation({
+  args: { ...team, by: v.id("users"), ids: v.array(v.id("conversations")), hashes: v.array(v.string()) },
+  handler: async (ctx, args) => {
+    inLimit(args.ids);
+    const out: { id: string; result: string; at?: number }[] = [];
+    for (const [i, id] of args.ids.entries()) {
+      const row = await ctx.db.get(id);
+      const why = (await left(ctx, row, args)) ?? ((await sha256Hex(row!.share_token!)) === args.hashes[i] ? null : "changed_since");
       if (why || !row) { out.push({ id, result: why ?? "gone" }); continue; }
-      const token = row.share_token!;
       await claimShareToken(ctx, "conversations", row, null, args.by);
       if ((await ctx.db.get(id))?.share_token) throw new Error("A link was still on after it was turned off");
-      out.push({ id, result: "done", token, at: Date.now() });
+      out.push({ id, result: "done", at: Date.now() });
     }
     return out;
   },
 });
 
-/** Turn links from that list on again, at their old address. One whose owner has made a new link since keeps the new one. */
+/** What turnBackOn would make of these. */
+export const lookOn = internalQuery({
+  args: { team_id: v.id("teams"), links: v.array(link) },
+  handler: async (ctx, args) => {
+    inLimit(args.links);
+    return Promise.all(args.links.map(async ({ id, token }) => ({ id, result: (await staysOff(ctx, id, token, args.team_id)) ?? "would" })));
+  },
+});
+
+/** Turn links from that list on again, at their old address. */
 export const turnBackOn = internalMutation({
-  args: { team_id: v.id("teams"), by: v.id("users"), links: v.array(v.object({ id: v.id("conversations"), token: v.string() })) },
+  args: { team_id: v.id("teams"), by: v.id("users"), links: v.array(link) },
   handler: async (ctx, args) => {
     inLimit(args.links);
     const out: { id: string; result: string; at?: number }[] = [];
     for (const { id, token } of args.links) {
-      const row = await ctx.db.get(id);
-      const why = !row ? "gone" : row.team_id !== args.team_id ? "another_team" : row.share_token ? "already_on" : null;
-      if (why || !row) { out.push({ id, result: why ?? "gone" }); continue; }
-      await claimShareToken(ctx, "conversations", row, token, args.by);
+      const why = await staysOff(ctx, id, token, args.team_id);
+      if (why) { out.push({ id, result: why }); continue; }
+      await claimShareToken(ctx, "conversations", (await ctx.db.get(id))!, token, args.by);
       out.push({ id, result: "done", at: Date.now() });
     }
     return out;

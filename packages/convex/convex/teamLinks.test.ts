@@ -2,7 +2,9 @@ import { describe, expect, test } from "bun:test";
 import { convexTest } from "convex-test";
 import { internal } from "./_generated/api";
 import { teamLinks, type Opts } from "../scripts/team-links";
-import { checkConversationAccess } from "./privacy";
+import { writeShareLink } from "./conversations";
+import { patchConversationVisibility } from "./lib/conversationVisibility";
+import { checkConversationAccess, PRIVATE_LOCK } from "./privacy";
 import schema from "./schema";
 import { allModules } from "./testModules.testkit";
 
@@ -27,17 +29,23 @@ async function setup() {
   });
   const row = (name: string) => t.run((ctx: any) => ctx.db.get(long.get(name)));
   const files: Record<string, any[]> = {}, said: string[] = [];
+  const calls: { fn: string; args: any }[] = [];
+  let lose = "";
   const run = async (fn: string, args: any) => {
+    calls.push({ fn, args });
     const real = { ...args, ...(args.ids ? { ids: args.ids.map((i: string) => long.get(i)) } : {}), ...(args.links ? { links: args.links.map((l: any) => ({ ...l, id: long.get(l.id) })) } : {}) };
     const f = (internal.teamLinks as any)[fn.split(":")[1]!];
-    const out: any = fn.endsWith("find") ? await t.query(f, real) : await t.mutation(f, real);
+    const out: any = /find|look/.test(fn) ? await t.query(f, real) : await t.mutation(f, real);
+    if (fn === lose) throw new Error("timeout");
     const back = (r: any) => ({ ...r, id: short.get(r.id) });
-    return Array.isArray(out) ? out.map(back) : { ...out, ids: out.ids.map((i: string) => short.get(i)), left_out: out.left_out.map(back) };
+    return Array.isArray(out) ? out.map(back) : { ...out, ids: out.ids.map((i: string) => short.get(i)) };
   };
   const go = (o: Partial<Opts>) => teamLinks({ mode: "off", team: s.team, by: s.admin, go: true, ...o }, run, (name, lines) => { (files[name] ??= []).push(...lines); }, (l) => said.push(l), 0);
   const audit = () => t.run(async (ctx: any) => ctx.db.query("authority_events").collect());
   const opens = async (name: string, token: string) => t.run(async (ctx: any) => checkConversationAccess(ctx, null, await ctx.db.get(long.get(name)), token));
-  return { t, ...s, row, files, said, go, audit, opens };
+  const list = () => files.list!.map((l) => JSON.stringify(l)).join("\n");
+  const id = (name: string) => long.get(name);
+  return { t, ...s, row, files, said, go, audit, opens, calls, list, id, loseAnswerOf: (fn: string) => { lose = fn; } };
 }
 
 describe("a team's session links", () => {
@@ -60,6 +68,12 @@ describe("a team's session links", () => {
     expect(await s.go({})).toEqual({ on_public_profile: 1 });
   });
 
+  test("leaves the sessions it is told to leave", async () => {
+    const s = await setup();
+    expect(await s.go({ except: s.members })).toEqual({ named_to_stay: 1, on_public_profile: 1, done: 2 });
+    expect((await s.row(s.members)).share_token).toBe(uuid(1));
+  });
+
   test("leaves a link turned on after the given time, and turns off one that was on before it", async () => {
     const s = await setup();
     const since = Date.now() - 1000;
@@ -74,20 +88,67 @@ describe("a team's session links", () => {
 
   test("with a list, touches only the sessions on it", async () => {
     const s = await setup();
-    expect(await s.go({ only: `${s.members}\n${s.other}` })).toEqual({ named_without_a_link_here: 1, done: 1 });
+    expect(await s.go({ only: `${s.members}\n${s.other}` })).toEqual({ done: 1 });
     expect((await s.row(s.admins)).share_token).toBeTruthy();
   });
 
-  test("turns a link on again at its old address, unless its owner made a new one", async () => {
+  test("an address is on the list even when the answer to its batch is lost, and goes on again from there", async () => {
+    const s = await setup();
+    s.loseAnswerOf("teamLinks:turnOff");
+    await expect(s.go({})).rejects.toThrow("timeout");
+    s.loseAnswerOf("");
+    expect((await s.row(s.members)).share_token).toBeUndefined();
+    expect(s.files.off).toBeUndefined();
+    expect(await s.go({ mode: "on", only: s.list() })).toEqual({ done: 3 });
+    expect((await s.row(s.members)).share_token).toBe(uuid(1));
+  });
+
+  test("a link its owner replaced between the look and the write stays as it is", async () => {
+    const s = await setup();
+    const out = await s.t.mutation(internal.teamLinks.turnOff, { team_id: s.team, by: s.admin, ids: [s.id(s.members)], hashes: ["another"] });
+    expect(out.map((r) => r.result)).toEqual(["changed_since"]);
+    expect((await s.row(s.members)).share_token).toBe(uuid(1));
+  });
+
+  test("turns a link on again at its old address, and a dry run counts the same", async () => {
     const s = await setup();
     await s.go({});
-    const only = s.files.off!.map((l) => JSON.stringify(l)).join("\n");
-    await s.t.run(async (ctx: any) => { const c = (await ctx.db.query("conversations").collect()).find((c: any) => c.user_id === s.admin); await ctx.db.patch(c._id, { share_token: uuid(99) }); });
-    expect(await s.go({ mode: "on", only, go: false })).toEqual({ would: 3 });
+    expect(await s.go({ mode: "on", only: s.list(), go: false })).toEqual({ would: 3 });
     expect((await s.row(s.members)).share_token).toBeUndefined();
-    expect(await s.go({ mode: "on", only })).toEqual({ done: 2, already_on: 1 });
+    expect(await s.go({ mode: "on", only: s.list() })).toEqual({ done: 3 });
     expect((await s.row(s.members)).share_token).toBe(uuid(1));
-    expect((await s.row(s.admins)).share_token).toBe(uuid(99));
     expect(await s.opens(s.members, uuid(1))).not.toBe("denied");
+    expect(await s.go({ mode: "on", only: s.list() })).toEqual({ already_on: 3 });
+  });
+
+  test("what the owner decided since stands, and an address in use elsewhere holds back only its own session", async () => {
+    const s = await setup();
+    await s.go({});
+    await s.t.run((ctx: any) => writeShareLink(ctx, s.member, s.id(s.members), uuid(99)));
+    await s.t.run((ctx: any) => writeShareLink(ctx, s.member, s.id(s.members), null));
+    await s.t.run(async (ctx: any) => patchConversationVisibility(ctx, await ctx.db.get(s.id(s.admins)), PRIVATE_LOCK, s.admin));
+    const expected = { changed_since: 2 };
+    expect(await s.go({ mode: "on", only: s.list(), go: false })).toEqual({ ...expected, would: 1 });
+    await s.t.run((ctx: any) => ctx.db.patch(s.id(s.off), { share_token: uuid(3) }));
+    expect(await s.go({ mode: "on", only: s.list(), go: false })).toEqual({ ...expected, address_in_use: 1, would: 0 });
+    await s.t.run((ctx: any) => ctx.db.patch(s.id(s.off), { share_token: undefined }));
+    expect(await s.go({ mode: "on", only: s.list() })).toEqual({ ...expected, done: 1 });
+    expect(await s.opens(s.members, uuid(1))).toBe("denied");
+    expect(await s.opens(s.admins, uuid(2))).toBe("denied");
+  });
+
+  test("the access log names the sessions and never an address", async () => {
+    const s = await setup();
+    await s.t.run((ctx: any) => ctx.db.patch(s.team, { policy: { regulated_data: true } }));
+    await s.go({});
+    await s.go({ mode: "on", only: s.list() });
+    for (const { fn, args } of s.calls) {
+      const real = { ...args, ...(args.ids ? { ids: args.ids.map(s.id) } : {}), ...(args.links ? { links: args.links.map((l: any) => ({ ...l, id: s.id(l.id) })) } : {}) };
+      await s.t.mutation(internal.accessLog.recordStaffRun, { actor: "staff", fn, args_json: JSON.stringify(real) });
+    }
+    const log = JSON.stringify(await s.t.run((ctx: any) => ctx.db.query("access_log").collect()));
+    expect(log).toContain("teamLinks:turnBackOn");
+    expect(log).toContain(s.id(s.members));
+    expect(log).not.toContain("0000-4000");
   });
 });
