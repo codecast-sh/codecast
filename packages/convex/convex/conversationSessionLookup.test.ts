@@ -312,6 +312,12 @@ describe("resolveConversationRefRanked", () => {
     expect(result).toEqual(mine);
   });
 
+  test("an id from another table is no conversation (cast read <message id> crashed the server)", async () => {
+    const ctx = createLookupCtx({ conversationsById: { "ns7message": { _id: "ns7message", conversation_id: "conv-1" } } });
+    (ctx.db as any).normalizeId = (table: string, id: string) => (table === "conversations" && id.startsWith("jx") ? id : null);
+    expect(await resolveConversationRefRanked(ctx, "ns7message", "user-1", never)).toBeNull();
+  });
+
   test("falls back to the newest candidate the caller can access", async () => {
     const older = { _id: "a", user_id: "user-2", short_id: "jx7aaaa" };
     const newer = { _id: "b", user_id: "user-3", short_id: "jx7aaaa" };

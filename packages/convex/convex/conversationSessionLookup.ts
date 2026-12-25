@@ -237,8 +237,12 @@ export const resolveConversationRefRanked = async (
   const trimmed = (ref ?? "").trim();
   if (!trimmed) return null;
 
+  // normalizeId keeps a pasted message or task id from coming back as a
+  // "conversation" (findConversationByAnyRefWhere). Fake test ctxs without it
+  // read the id as given.
   try {
-    const byId = await ctx.db.get(trimmed as any);
+    const id = typeof ctx.db.normalizeId === "function" ? ctx.db.normalizeId("conversations", trimmed) : trimmed;
+    const byId = id ? await ctx.db.get(id as any) : null;
     if (byId) return byId;
   } catch {
     // Not a full Convex id — fall through to the short-id index.
