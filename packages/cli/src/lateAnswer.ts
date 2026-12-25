@@ -253,6 +253,8 @@ export type TmuxAnswerDeps<P extends Screen = Screen> = {
   readScreen?: () => Promise<P>;
   findSessionFile: (sessionId: string) => Promise<{ path: string } | null>;
   log: (line: string) => void;
+  /** The answer names its call, and that call is the one still waiting. */
+  onConfirmed?: () => void;
   sleep?: (ms: number) => Promise<void>;
 };
 
@@ -300,5 +302,6 @@ export async function refuseLateTmuxAnswer<P extends Screen>(target: string, pol
     deps.log(`[late-answer] refused a poll answer for ${target}: ${SENTENCE[late.reason]}`);
     throw late;
   }
+  if (poll.tool_use_id) deps.onConfirmed?.();
   return now;
 }

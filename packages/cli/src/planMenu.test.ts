@@ -225,10 +225,10 @@ describe("a line that wraps in a narrow window", () => {
     expect(planLine(screen(pane), poll(SENT.clear))).toEqual({ steps: [{ key: "2" }], kept: "loosens-permissions" });
     expect(press(screen(pane), SENT.keep).steps).toEqual([{ key: "2" }]);
   });
-  test("and a wrapped last line, whose end is not read, leaves the clear button unpressed", () => {
+  test("and the last line is read whole where it wraps", () => {
     const pane = ["Would you like to proceed?", " ❯ 1. Yes, and bypass permissions", "   2. Yes, manually approve edits", "   3. Tell Claude what to", "      change"].join("\n");
-    expect(press(screen(pane), SENT.clear)).toEqual({ steps: null, dropped: ["no-clear-line"] });
-    expect(press(screen(pane), SENT.changes)).toEqual({ steps: null, dropped: ["no-changes-line"] });
+    expect(planLine(screen(pane), poll(SENT.clear))).toEqual({ steps: [{ key: "2" }], kept: "no-line" });
+    expect(press(screen(pane), SENT.changes).steps?.[0].key).toBe("3");
   });
   test("and one cut off before it names its permissions is not pressed as a plain clear", () => {
     for (const cut of ["Yes, clear context (12% used) and…", "Yes, clear context (12% used) and", "Yes, clear context…", "Yes, clear context (and bypass permissions)"]) {

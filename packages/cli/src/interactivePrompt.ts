@@ -21,7 +21,28 @@ export type InteractivePrompt = { question: string; options: MenuOption[]; isCon
 // Such content is never an option's own description — we drop it so a scraped card
 // never carries box-drawing glyphs (the full-fidelity card comes from the JSONL).
 const BOX_DRAWING_CHARS = /[─-╿]/;
-const BOX_TO_END = /\s*[─-╿].*$/;
+// The preview is a box: a row counts as beside it when the rows it touches show a corner, or both of its sides. A label with a "─" or "│" of its own is no preview.
+// The dialog's footer, which can follow the last option with no blank row between.
+const KEY_HINT = /\b(?:enter|esc(?:ape)?|tab|ctrl)\b[^()]*\b(?:to|for)\b/i;
+const BOX_EDGE = /[┌│└├╭╰┏┃┗┣╔║╚╠]/;
+const BOX_SIDES = /[┌└╭╰┏┗╔╚][─━═]{2,}|[│├┃┣║╠].*[│┤┃┫║╣]\s*$/;
+function besidePreview(lines: string[], at: number): boolean {
+  if (!BOX_EDGE.test(lines[at] ?? "")) return false;
+  for (const step of [-1, 1]) for (let i = at; BOX_EDGE.test(lines[i] ?? ""); i += step) if (BOX_SIDES.test(lines[i])) return true;
+  return false;
+}
+/** A row without the preview beside it. The box starts where its corner is; characters two cells wide shift that, and there the first edge is taken. */
+function leftOfPreview(lines: string[], at: number): string {
+  const row = lines[at];
+  let column = row.search(BOX_EDGE);
+  if (!/[\u1100-\u115f\u2e80-\uffef]|\p{Extended_Pictographic}/u.test(row)) {
+    for (const step of [-1, 1]) for (let i = at; BOX_EDGE.test(lines[i] ?? ""); i += step) {
+      const corner = lines[i].search(/[┌└╭╰┏┗╔╚][─━═]{2,}/);
+      if (corner >= 0 && BOX_EDGE.test(row[corner] ?? "")) column = corner;
+    }
+  }
+  return row.slice(0, column).trimEnd();
+}
 
 // Newer AskUserQuestion menus print a short label "chip" on its own line above the
 // question — e.g. "□ Stale pending policy". The glyph is a box/ballot character
@@ -245,7 +266,8 @@ export function parseInteractivePrompt(text: string, structural = false): Intera
   const countsFromOne = () => numbers.every((n, at) => n === at + 1);
 
   for (let i = lines.length - 1; i >= 0; i--) {
-    const m = lines[i].match(optionPattern);
+    const preview = besidePreview(lines, i);
+    const m = (preview ? leftOfPreview(lines, i) : lines[i]).match(optionPattern);
     if (m) {
       // The menu ends at its own line 1. Numbered text can sit right above it: the steps of a plan that fills
       // the window were read as more options, and the answer's key was then the wrong line's (#699).
@@ -255,16 +277,17 @@ export function parseInteractivePrompt(text: string, structural = false): Intera
       if (/^\s*[❯›>]\s*\d/.test(lines[i])) hasCursorIndicator = true;
       if (CHECKBOX_PREFIX.test(m[2])) hasCheckbox = true;
       const label = m[2]
-        .replace(BOX_TO_END, "")             // a label that reaches the side preview
         .replace(CHECKBOX_PREFIX, "")        // multiSelect checkbox: "[ ]" / "[x]" / "☐"
         .replace(/\s*[✓✗✔☑]\s*/g, "")        // stray selection glyphs anywhere
         .trim();
       if (label.length > 200) { pendingDesc = []; pendingLabel = []; continue; }
       // A same-line trailing segment is a real description only if it isn't the
       // right-hand preview box flattened onto this row (see BOX_DRAWING_CHARS).
-      const inlineDesc = m[3]?.trim();
+      const inline = m[3]?.trim();
+      // Beside a preview there are no descriptions, so what follows a double space is the label's own.
+      if (preview && inline) pendingLabel.unshift(inline);
       const descParts = [
-        inlineDesc && !BOX_DRAWING_CHARS.test(inlineDesc) ? inlineDesc : undefined,
+        preview ? undefined : inline,
         ...pendingDesc,
       ].filter((s): s is string => !!s);
       // The synthetic "Type something" / "Chat about this" rows never have a real
@@ -287,13 +310,13 @@ export function parseInteractivePrompt(text: string, structural = false): Intera
       const isSeparator = /^[─━═\-_]{3,}$/.test(trimmed);
       // A row carrying any box-drawing glyph is the side-panel preview, not a
       // continuation of the option's description — treat it as a gap, not text.
-      const isBoxArt = BOX_DRAWING_CHARS.test(trimmed);
+      const isBoxArt = BOX_DRAWING_CHARS.test(trimmed) && (preview || !/[\p{L}\p{N}]/u.test(trimmed));
       if (trimmed && isIndented && !isSeparator && !isBoxArt && trimmed.length <= 300) {
         // Indented continuation line = description for the option just above it.
         pendingDesc.unshift(trimmed);
       } else if (!trimmed || isIndented || isSeparator || isBoxArt) {
         // Left of the preview is the label's own column.
-        const beside = isBoxArt ? trimmed.replace(BOX_TO_END, "") : "";
+        const beside = preview ? leftOfPreview(lines, i).trim() : "";
         if (beside) pendingLabel.unshift(beside);
         gapCount++;
         if (gapCount > 8) break;
@@ -303,13 +326,17 @@ export function parseInteractivePrompt(text: string, structural = false): Intera
     }
   }
 
-  // The scan starts at the last option, so the rows its label wraps onto beside a preview are below it.
-  const lastRest: string[] = [];
-  for (let i = lastOptionIdx + 1; lastOptionIdx >= 0 && i < lines.length && BOX_DRAWING_CHARS.test(lines[i]) && !isSeparatorLine(lines[i].trim()); i++) {
-    const beside = lines[i].trim().replace(BOX_TO_END, "");
-    if (beside) lastRest.push(beside);
+  // The scan starts at the last option, so the rows its text wraps onto are below it.
+  const last = options[options.length - 1];
+  const rest: string[] = [];
+  const beside = lastOptionIdx >= 0 && besidePreview(lines, lastOptionIdx + 1);
+  for (let i = lastOptionIdx + 1; last && lastOptionIdx >= 0 && i < lines.length; i++) {
+    if (beside ? !besidePreview(lines, i) : !/^\s{4,}\S/.test(lines[i]) || BOX_DRAWING_CHARS.test(lines[i]) || KEY_HINT.test(lines[i])) break;
+    const text = (beside ? leftOfPreview(lines, i) : lines[i]).trim();
+    if (text) rest.push(text);
   }
-  if (lastRest.length && options.length) options[options.length - 1].labelRest = lastRest.join(" ");
+  if (rest.length && beside) last.labelRest = [last.labelRest, ...rest].filter(Boolean).join(" ");
+  else if (rest.length && !SYNTHETIC_OPTION.test(last.label)) last.description = [last.description, ...rest].filter(Boolean).join(" ");
 
   // Structural gate for both paths: a live composer/spinner below the candidate
   // proves the pane is NOT blocked on a dialog — the "menu"/"hint" is scrolled

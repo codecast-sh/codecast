@@ -107,7 +107,7 @@ typed: manual line           | 2      | 3      | x       | x     | x     | x    
 typed: yes, at bash          | x      | x      | x       | 1     | 1     | x     | x        | x        | x             | x       | x       | text
 typed: yes, at a plan        | x      | x      | x       | x     | x     | x     | x        | x        | x             | x       | x       | text
 typed: yes, at confirm       | x      | x      | x       | x     | x     | x     | x        | x        | x             | x       | Enter   | text
-typed: no, at bash           | x      | x      | x       | x     | x     | x     | x        | x        | x             | x       | x       | text
+typed: no, at bash           | x      | x      | x       | 3     | 3     | x     | x        | x        | x             | x       | x       | text
 typed: duckdb                | x      | x      | x       | x     | x     | x     | 2        | 2        | x             | x       | x       | text
 typed: a sentence            | held   | held   | held    | held  | held  | held  | text     | text     | text          | text    | held    | text
 typed: 1, at a plan          | 1      | x      | x       | x     | x     | x     | x        | x        | x             | x       | x       | text
@@ -167,3 +167,70 @@ test("a card for any line of any screen presses that line, or nothing", async ()
   }
   expect(pressed).toBeGreaterThan(30);
 }, 60_000);
+
+// A label longer than its column breaks where it can: inside a path, and anywhere in Japanese or Chinese. The app sends
+// it whole, so each of these is the right answer and has to arrive, with and without a preview beside it.
+describe("a label that wraps", () => {
+  const LABELS: Record<string, { label: string; rows: string[]; narrow: string[] }> = {
+    path: { label: "packages/cli/src/daemon.planMenuAnswer.test.ts", rows: ["packages/cli/src/daemon.planMenuAnswer", ".test.ts"], narrow: ["packages/cli/src/daem", "on.planMenuAnswer.tes", "t.ts"] },
+    Japanese: { label: "すべてのファイルを新しい形式に移行してから古いものを削除する", rows: ["すべてのファイルを新しい形式に移行して", "から古いものを削除する"], narrow: ["すべてのファイルを新", "しい形式に移行してか", "ら古いものを削除する"] },
+    Chinese: { label: "先迁移所有数据库文件然后删除旧的备份文件", rows: ["先迁移所有数据库文件然后删除旧的备份", "文件"], narrow: ["先迁移所有数据库文件", "然后删除旧的备份文件"] },
+    "double space": { label: "Use  two  spaces between the words", rows: ["Use  two  spaces between", "the words"], narrow: ["Use  two  spaces", "between the words"] },
+  };
+  const row = (n: number, rows: string[]) => rows.map((text, i) => `${i ? "    " : `${n === 1 ? "❯" : " "} ${n}.`} ${text}`);
+  const plain = (rows: string[]) => ["Which one?", "", ...row(1, ["Skip it"]), "     Nothing changes.", ...row(2, rows), "     The long one.", ...row(3, ["Type something."]), ...row(4, ["Chat about this"]), "", FOOTER].join("\n");
+  const beside = (rows: string[]) => {
+    const left = [...row(1, ["Skip it"]), ...row(2, rows)];
+    const cells = (text: string) => [...text].reduce((n, c) => n + (/[\u3000-\u9fff]/.test(c) ? 2 : 1), 0);
+    const box = ["┌──────────┐", ...Array(Math.max(left.length - 2, 1)).fill("│ preview  │"), "└──────────┘"];
+    return ["Which one?", "", ...box.map((edge, i) => `${left[i] ?? ""}${" ".repeat(30 - cells(left[i] ?? ""))}${edge}`), "", "  Chat about this", "", "Enter to select · ↑/↓ to navigate · n to add notes · Esc to cancel"].join("\n");
+  };
+  for (const [name, { label, rows, narrow }] of Object.entries(LABELS)) {
+    test(name, async () => {
+      for (const pane of [plain(rows), beside(narrow)]) {
+        expect(parseInteractivePrompt(pane, true)!.options.slice(0, 2)).toHaveLength(2);
+        expect({
+          card: await send(card(["2"], label), pane),
+          typed: await send(label, pane, pane),
+          first: await send(card(["2", "1", "Enter"], `${label}, Blue`), pane),
+          other: await send(card(["2"], `${label} not`), pane),
+        }).toEqual({ card: "2", typed: "2", first: "2 1 Enter", other: "x" });
+      }
+    }, 30_000);
+  }
+
+  test("the last line of a permission prompt", async () => {
+    const pane = ["Do you want to proceed?", " ❯ 1. Yes", "   2. Yes, and don't ask again for:", "      rm -rf build", "   3. No, and tell Claude what to do", "      differently (esc)", "", " Esc to cancel"].join("\n");
+    for (const words of ["No, and tell Claude what to do differently (esc)", "no, and tell claude what to do differently (esc)", "no", "No."]) expect({ words, got: await send(words, pane, pane) }).toEqual({ words, got: "3" });
+    expect(await send(card(["3"], "No, and tell Claude what to do differently (esc)"), pane)).toBe("3");
+    expect(await send("yes, and don't ask again for:", pane, pane)).toBe("x"); // the rest says for what
+  });
+});
+
+test("a label keeps a box character of its own when no preview stands beside it", async () => {
+  const pane = ["Which layout?", "", "❯ 1. A ─ B", "  2. A │ B", "  3. A", "  4. Type something.", "  5. Chat about this", "", FOOTER].join("\n");
+  expect(parseInteractivePrompt(pane, true)!.options.slice(0, 3).map((o) => o.label)).toEqual(["A ─ B", "A │ B", "A"]);
+  for (const [i, label] of ["A ─ B", "A │ B", "A"].entries()) expect(await send(card([String(i + 1)], label), pane)).toBe(String(i + 1));
+  const beside = ["Which layout?", "", "❯ 1. A        ┌──────┐", "  2. A │ B    │ x │ y│", "  3. C ─ D    └──────┘", "", "  Chat about this", "", "Enter to select · ↑/↓ to navigate · n to add notes · Esc to cancel"].join("\n");
+  for (const [i, label] of ["A", "A │ B", "C ─ D"].entries()) expect(await send(card([String(i + 1)], label), beside)).toBe(String(i + 1));
+});
+
+// A bare "no" is enough where it only refuses. Everything else a dialog of the terminal's own takes is a whole line or its number.
+test("a typed no is the line that refuses, and nothing that could allow", async () => {
+  const dialog = (...lines: string[]) => ["Do you want to proceed?", ...lines.map((line, i) => ` ${i ? " " : "❯"} ${i + 1}. ${line}`), "", " Esc to cancel"].join("\n");
+  const NO = "No, and tell Claude what to do differently (esc)";
+  for (const [words, pane, want] of [
+    ["no", dialog("Yes", NO), "2"],
+    ["No!", dialog("Yes, proceed (y)", NO), "2"],
+    ["cancel", dialog("Continue", "Cancel"), "2"],
+    ["no", dialog("Yes", "No, keep asking", NO), "x"],
+    ["no", dialog("No limits", "Ask me each time"), "x"],
+    ["nope", dialog("Yes", NO), "held"],
+    ["yes", dialog("Yes, and don't ask again", NO), "x"],
+    ["yes", dialog("Yes, proceed (y)", NO), "x"],
+    ["no", plan3, "held"],
+    ["no", planPane(["Yes, auto-accept edits", "Yes, manually approve edits", "No, keep planning"]), "x"], // it takes words too: what to change
+  ]) expect({ words, pane, got: await send(words, pane, pane) }).toEqual({ words, pane, got: want });
+  // The no was for one prompt. The next one gets it only if it has the same line.
+  expect(await send("no", dialog("Yes, I trust this folder", "No, exit"), dialog("Yes", NO))).toBe("x");
+});

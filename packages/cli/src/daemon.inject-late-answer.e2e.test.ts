@@ -239,3 +239,23 @@ test.skipIf(!Bun.which("tmux"))("a Send again is not turned into a key by the qu
     done();
   }
 }, 60_000);
+
+// A window too short for the question scrolls its first option away, and the card still offers it. When the transcript
+// shows that very question waiting, its number is the question's own.
+test.skipIf(!Bun.which("tmux"))("a card's number counts for the question the transcript shows waiting, though its line is not on screen", async () => {
+  const { pane, state, target, done } = sessionWithDialog([call("q2", "AskUserQuestion", Date.now() - 5000)]);
+  try {
+    await waitFor(() => pane.capturePane().includes("Esc to cancel"));
+    const gone = { display: "An option that scrolled off" };
+    await expect(injectViaTmux(target, answer(gone), "claude")).rejects.toBeInstanceOf(LateAnswerError);
+    await expect(injectViaTmux(target, answer({ ...gone, tool_use_id: "q1" }), "claude")).rejects.toBeInstanceOf(LateAnswerError);
+    // A form's first key is for its first question, which may have been answered at the terminal by now.
+    await expect(injectViaTmux(target, answer({ display: `${gone.display}, Blue`, keys: ["1", "1", "Enter"], tool_use_id: "q2" }), "claude")).rejects.toBeInstanceOf(LateAnswerError);
+    expect(state()).toEqual(UNTOUCHED);
+    await injectViaTmux(target, answer({ ...gone, tool_use_id: "q2" }), "claude");
+    await waitFor(() => state().picked.length > 0);
+    expect(state().picked).toEqual(["1"]);
+  } finally {
+    done();
+  }
+}, 60_000);

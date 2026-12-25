@@ -367,7 +367,7 @@ describe("the tmux check, from the pane to the transcript", () => {
       const identities = source.match(/delivery: \{ messageId, conversationId[^}]*\}/g) ?? [];
       expect(identities.length).toBeGreaterThanOrEqual(5);
       expect(identities.filter((i) => !i.includes("sessionId"))).toEqual([]);
-      expect(source).toContain("refuseLateAnswer(target, poll, agentType, opts?.delivery, liveMenu)");
+      expect(source).toContain("refuseLateAnswer(target, poll, agentType, opts?.delivery, liveMenu, ");
     });
   });
 
