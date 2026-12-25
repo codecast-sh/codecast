@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { fieldLabels, maybeUntouched, unansweredFields, unconfirmedNote, type DecisionFormField } from "./decisionForm";
+import { fieldLabels, formAnswerWords, maybeUntouched, unansweredFields, unconfirmedNote, type DecisionFormField } from "./decisionForm";
 
 const fields: DecisionFormField[] = [
   { key: "region", label: "Region", type: "select", options: ["North", "South"] },
@@ -22,6 +22,13 @@ describe("a decision form's answer", () => {
   test("only a menu on its first choice and a No may be an older app's untouched field", () => {
     expect(maybeUntouched(fields, { region: "North", tell: false, count: 0, note: "x" })).toEqual(["region", "tell"]);
     expect(maybeUntouched(fields, { region: "South", tell: true, count: 0, note: "x" })).toEqual([]);
+  });
+  test("an answered form reads by its labels; the person's own words are left to the caller", () => {
+    const row = { kind: "form", form: { fields } };
+    expect(formAnswerWords({ ...row, answer_json: { region: "North", tell: false, gone: 3 } })).toBe("Region: North; Send a notice: No; gone: 3");
+    expect(formAnswerWords({ ...row, answer_text: "neither", answer_json: { region: "North" } })).toBeNull();
+    expect(formAnswerWords(row)).toBeNull();
+    expect(formAnswerWords({ kind: "multi", answer_json: [0] })).toBeNull();
   });
   test("the note names each field and what it was sent as, on one line with no markup from the card", () => {
     const odd = [{ ...fields[0], label: "Region\n<b>now</b>" }, fields[1]];

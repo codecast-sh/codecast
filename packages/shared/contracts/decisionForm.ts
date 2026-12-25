@@ -46,6 +46,12 @@ export const fieldLabels = (fields: Fields, keys: readonly string[]): string[] =
 /** A form value as a person reads it. */
 export const formValueWords = (value: unknown): string => (value === true ? "Yes" : value === false ? "No" : String(value ?? ""));
 
+/** "Region: North; Send a notice: No" for a form answered with values, or null for any other answer. */
+export const formAnswerWords = (d: { kind?: string; form?: DecisionForm; answer_text?: string; answer_json?: any }): string | null =>
+  d.kind === "form" && !d.answer_text && d.answer_json && typeof d.answer_json === "object"
+    ? Object.entries(d.answer_json).map(([k, v]) => `${fieldLabels(d.form?.fields, [k])[0]}: ${formValueWords(v)}`).join("; ")
+    : null;
+
 /** "Not confirmed: Region, Size" for a form answer an older app may have filled in, or null. */
 export const unconfirmedWords = (d: { form?: DecisionForm; answer_unconfirmed?: string[] }): string | null =>
   d.answer_unconfirmed?.length ? `${UNCONFIRMED}: ${fieldLabels(d.form?.fields, d.answer_unconfirmed).join(", ")}` : null;
