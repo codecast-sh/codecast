@@ -19,8 +19,10 @@ import { PlanOverviewField } from "./PlanOverviewField";
 
 type Notice = PlanPressNotice | null;
 
-const BAR = "flex items-center gap-2 rounded-lg border px-3 py-2 shadow-lg shadow-black/20 backdrop-blur";
-const BAR_BG = { background: "color-mix(in srgb, var(--sol-bg) 92%, transparent)" };
+const BAR = "flex items-center gap-2 rounded-lg border px-3 py-2 shadow-lg shadow-black/20";
+const BAR_BG = { background: "var(--sol-bg)" };
+// The page ends at the bar: what scrolls by fades out above it and never shows through or under it.
+const STRIP_BG = { background: "linear-gradient(to top, var(--sol-bg) calc(100% - 1.5rem), transparent)" };
 const BTN = "inline-flex items-center gap-1.5 text-meta font-medium px-2.5 py-1 rounded-md border transition-colors disabled:opacity-40 disabled:cursor-not-allowed enabled:cursor-pointer";
 
 /** `shownHash` is the hash of the round's text the page draws (webGet doc_round_hash): a press names it, so what was read is what is approved. Without it both buttons wait: there is nothing on screen to name. */
@@ -118,7 +120,7 @@ export function PlanReviewBar({ review, reviewKey, shownHash, changes }: { revie
 function Bar({ tone, state, above, children }: { tone: "yellow" | "green" | "dim"; state: string; above?: React.ReactNode; children: React.ReactNode }) {
   const border = tone === "green" ? "border-sol-green/30" : tone === "yellow" ? "border-sol-yellow/30" : "border-sol-border";
   return (
-    <div className="sticky bottom-0 z-20 mx-auto max-w-5xl w-full px-4 sm:px-10 pb-4 pt-2" data-plan-review={state}>
+    <div className="sticky bottom-0 z-20 mx-auto max-w-5xl w-full px-4 sm:px-10 pb-4 pt-6" style={STRIP_BG} data-plan-review={state}>
       <div className={`${BAR} ${border} flex-wrap`} style={BAR_BG}>
         {above ? <div className="basis-full">{above}</div> : null}
         {children}
