@@ -558,10 +558,9 @@ export const CLIENT_SYNC_REGISTRY = {
     indexes: "_id, conversation_id",
     feeds: ["sideAnswers.listForConversation"],
   },
-  // Task evidence (the-line.md L6): the one object taskEvidence.get computes
-  // for a task (pages by station, docs, images, files, PR, verdict), one row
-  // per task viewed, keyed by the task's Convex id. Delta: each task page
-  // feeds its own row and must not evict the others.
+  // Links to single messages of the viewer's sessions, never their codes. Delta: a session's answer must not evict another's.
+  // localFirst: turning one off removes the row, and the exclude it plants keeps an answer computed before that from bringing it back.
+  messageLinks: { persistence: { kind: "collection", key: "messageLinks" }, hydration: { phase: "deferred" }, localFirst: true, sync: { isDelta: true }, indexes: "_id, conversation_id", feeds: ["messageLinks.forConversation"] },
   // One Ship control (docs/architecture/ship.md): per thing Ship can be
   // pressed on, the plan a press runs now and the latest run. Keyed by the
   // target ("task:<id>", "conversation:<id>", "pull_request:<id>").
@@ -570,12 +569,6 @@ export const CLIENT_SYNC_REGISTRY = {
     hydration: { phase: "deferred" },
     sync: { isDelta: true },
     feeds: ["ship.forTarget"],
-  },
-  taskEvidence: {
-    persistence: { kind: "collection", key: "taskEvidence" },
-    hydration: { phase: "deferred" },
-    sync: { isDelta: true },
-    feeds: ["taskEvidence.get"],
   },
   // The newest model-written change guide per pull request (prGuides.forPr),
   // keyed by the pull request's Convex id. Delta: each PR page feeds its own
@@ -2530,6 +2523,7 @@ export const REPLICATION_CLASSIFICATION: Record<ClientSyncStoreKey, "shared" | "
   orgWaiting: "shared",
   decisionThreads: "shared",
   sideAnswers: "shared",
+  messageLinks: "shared",
   sessionRecaps: "shared",
   taskEvidence: "shared",
   taskShepherds: "shared",

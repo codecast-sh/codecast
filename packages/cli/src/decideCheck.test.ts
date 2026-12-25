@@ -39,6 +39,17 @@ describe("each reader's brief", () => {
     expect(record).toContain("stand_down");
   });
 
+  test("words a rule requires are noted by the cold reader and their rule is tested by the record reader", () => {
+    const addendum = "The publishing step needs the second answer to be called Keep.";
+    const cold = readerBrief("cold", card, addendum);
+    expect(cold).toContain("## Words a rule requires");
+    expect(cold).toContain("Words noted as required count against none of these.");
+    expect(cold).toContain(addendum);
+    const record = readerBrief("record", card, addendum);
+    expect(record).toContain("words the card says a rule requires are required");
+    expect(record).not.toContain("## Words a rule requires");
+  });
+
   test("a second round hands each reader its own angle's findings and the writer's answer", () => {
     const again = { ...card, prior_checks: [
       { angle: "cold", verdict: "revise", findings: "1. The question names a test.", version: 1 },
