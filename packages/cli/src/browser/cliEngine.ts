@@ -2093,6 +2093,7 @@ sessions' tabs).`,
   targetFlags(br.command("viewport [size] [height]"))
     .description("Resize the page, or emulate a device: desktop, laptop, wide, tablet, mobile, mobile-small")
     .option("--reset", "Back to the default size")
+    .option("--no-shot", "Accepted like on the other verbs; a resize takes no screenshot")
     .addHelpText(
       "after",
       `

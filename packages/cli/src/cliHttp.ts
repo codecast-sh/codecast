@@ -51,6 +51,18 @@ export { isLoadShed } from "@codecast/shared/contracts/convexErrors";
 const WRITE_CONFLICT_RETRIES = 5;
 const backoffMs = (attempt: number) => 400 * (attempt + 1);
 
+/** Send a Convex mutation again while it loses the race above, for callers on the Convex client rather than cliFetch. */
+export async function retryWriteConflicts<T>(send: () => Promise<T>, waitMs: (attempt: number) => number = backoffMs): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await send();
+    } catch (err) {
+      if (attempt >= WRITE_CONFLICT_RETRIES || !isWriteConflict(err)) throw err;
+      await delay(waitMs(attempt));
+    }
+  }
+}
+
 function isTimeoutError(err: unknown): boolean {
   const name = (err as { name?: string } | undefined)?.name;
   return name === "TimeoutError" || name === "AbortError";

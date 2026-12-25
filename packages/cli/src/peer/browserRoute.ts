@@ -461,7 +461,7 @@ export async function resolveCloudBrowserRoute(
         if (isClosingVerb && execAttempt.code === 0) sticky.clear(slotKey);
         else sticky.write(slotKey, { mode: "relay", laptop: execAttempt.laptop, device: execAttempt.device, at: Date.now() });
       }
-      return { action: "relayed", code: execAttempt.code, stdout: execAttempt.stdout, stderr: execAttempt.stderr, laptop: execAttempt.laptop };
+      return relayedOutcome(relayedArgv, execAttempt);
     }
     if (execAttempt.mode === "queued_failed") return { action: "error", message: execAttempt.reason };
     if (execAttempt.needsApproval) {
@@ -577,7 +577,7 @@ export async function resolveCloudBrowserRoute(
             if (isClosingVerb && execAttempt.code === 0 && (!priorSticky || priorSticky.mode === "relay")) sticky.clear(slotKey);
             else if (opened) sticky.write(slotKey, { mode: "relay", laptop: execAttempt.laptop, device: execAttempt.device, at: Date.now() });
           }
-          return { action: "relayed", code: execAttempt.code, stdout: execAttempt.stdout, stderr: execAttempt.stderr, laptop: execAttempt.laptop };
+          return relayedOutcome(relayedArgv, execAttempt);
         }
         if (execAttempt.mode === "queued_failed") return { action: "error", message: execAttempt.reason };
         if (execAttempt.needsApproval) {
@@ -603,6 +603,24 @@ export async function resolveCloudBrowserRoute(
     choice,
     destination: explicitDestination(opts.on, choice),
   };
+}
+
+/**
+ * A page this host serves on its own loopback, opened in a desktop's Chrome
+ * over the relay: there 127.0.0.1 is the desktop, so Chrome reports a refused
+ * connection and nothing says why. Null when that is not what failed.
+ */
+export function relayedLoopbackNote(argv: readonly string[], output: string, laptop: string): string | null {
+  if (!output.includes("ERR_CONNECTION_REFUSED")) return null;
+  const local = argv.join(" ").match(/(?:https?:\/\/)?(?:localhost|127\.0\.0\.1|\[::1\]):\d+[^\s"']*/i)?.[0];
+  if (!local) return null;
+  return `this page ran in ${laptop}'s Chrome, where ${new URL(/^http/i.test(local) ? local : `http://${local}`).hostname} is ${laptop} and not this host. Open what this host serves in its own Chrome: cast browser --on host open '${local}'`;
+}
+
+/** What the desktop answered, with the note above when it explains the failure. */
+function relayedOutcome(argv: readonly string[], ran: { code: number; stdout: string; stderr: string; laptop: string }): CloudBrowserRouteOutcome {
+  const note = ran.code === 0 ? null : relayedLoopbackNote(argv, `${ran.stdout}\n${ran.stderr}`, ran.laptop);
+  return { action: "relayed", code: ran.code, stdout: ran.stdout, stderr: note ? `${ran.stderr}  ${note}\n` : ran.stderr, laptop: ran.laptop };
 }
 
 /** Pre-action driver called from `packages/cli/src/browser/cli.ts`. */
