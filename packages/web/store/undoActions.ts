@@ -182,12 +182,12 @@ export async function animatedHideSessions(ids: string[], mode: HideSessionMode)
       if (list.length === 1) store.killSession(list[0]!);
       else if (list.length <= KILL_DISPATCH_ROWS) store.killSessions(list);
       else {
-        undoAsOne(`Killed ${counted(list.length, "session")} (agents stay stopped on undo)`, () => {
+        undoAsOne(`Finished ${counted(list.length, "session")} (agents stay stopped on undo)`, () => {
           for (let i = 0; i < list.length; i += KILL_DISPATCH_ROWS) store.killSessions(list.slice(i, i + KILL_DISPATCH_ROWS));
         });
       }
     } else {
-      undoAsOne(`Stashed ${counted(list.length, "session")}`, () => {
+      undoAsOne(`Hidden ${counted(list.length, "session")}`, () => {
         for (const id of list) store.stashSession(id);
       });
     }

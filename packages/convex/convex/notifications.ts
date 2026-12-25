@@ -1,6 +1,6 @@
 import { personNameFor } from "./lib/personNaming";
 import { closeReturnsOnDone, isClosedSession, settleHideFields, waitReachedPeople } from "@codecast/shared/contracts";
-import { isTeamOwnedConversation, resurfaceViewerClosesOnSettle, resurfaceViewerTriageOnStall } from "./lib/viewerTriage";
+import { staysHiddenOnStall, isTeamOwnedConversation, resurfaceViewerClosesOnSettle, resurfaceViewerTriageOnStall } from "./lib/viewerTriage";
 import { mutation, query, internalAction, internalMutation, internalQuery } from "./functions";
 import { deliverSessionNotification, deliverSessionNotificationToParties, idleDigestOn } from "./lib/sessionNotify";
 import { notifyNeedsInputWatchers } from "./lib/sessionWatchers";
@@ -716,15 +716,17 @@ export async function performNeedsInputCheck(
   const stalled =
     state === "needs_input" &&
     (awaitingInput || stallKind === "permission_blocked" || stallKind === "stopped" || stallKind === "unresponsive");
+  const asksPerson = awaitingInput || stallKind === "permission_blocked";
   const settle = { returnsOnDone: closeReturnsOnDone(conv), asked: false };
   // A team session's hides are each person's own (lib/viewerTriage), and the
   // same two rules reach them. Its row carries none, so it goes on below.
   if (state === "needs_input" && (await isTeamOwnedConversation(ctx, conv._id, conv))) {
-    if (stalled) await resurfaceViewerTriageOnStall(ctx, conv);
+    if (stalled) await resurfaceViewerTriageOnStall(ctx, conv, asksPerson);
     else await resurfaceViewerClosesOnSettle(ctx, conv, settle);
   }
   if (hidden) {
     if (stalled) {
+      if (staysHiddenOnStall(conv, asksPerson)) return { notified: false, reason: "hidden" };
       await restoreToInbox(ctx, conv);
       return { notified: false, reason: "unstashed_stall" };
     }

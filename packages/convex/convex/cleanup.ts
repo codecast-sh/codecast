@@ -374,7 +374,14 @@ export async function applyHideTransition(
       killPatch.inbox_closed_at = patch.inbox_dismissed_at;
     } else {
       if (!doc?.inbox_killed_at) killPatch.inbox_killed_at = Date.now();
-      if (!doc?.persistent) killPatch.status = "completed";
+      if (!doc?.persistent) {
+        killPatch.status = "completed";
+        // App Done also covers the workers stopped by this gesture.
+        const cause = opts?.cause?.replace(/^cascade<-/, "");
+        if (cause === "web:killSession" || cause === "web:killSessions") {
+          killPatch.inbox_done_at = doc.inbox_killed_at ?? killPatch.inbox_killed_at;
+        }
+      }
     }
     if (doc) killPatch.stop_record = recordStop(doc, { at: killPatch.inbox_closed_at ?? killPatch.inbox_killed_at ?? doc.inbox_killed_at, cause: opts?.cause ?? "hide", by: opts?.by, already: !opts?.close && !!doc.inbox_killed_at });
     if (Object.keys(killPatch).length > 0) await ctx.db.patch(doc._id, killPatch);

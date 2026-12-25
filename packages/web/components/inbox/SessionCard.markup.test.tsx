@@ -198,16 +198,16 @@ describe("machine icon beside the title", () => {
 });
 
 describe("the live card's toolbar", () => {
-  test("Pin, Label, then Close last; no Stash or Kill", () => {
+  test("Pin, Label, then Hide and Done", () => {
     const html = render({ _id: "c-tools" });
     const tools = html.slice(html.lastIndexOf("data-sv-fade"));
-    expect(tools.match(/aria-label="(Pin|Unpin|Label session|Close|Stash|Kill Session)"/g)).toEqual(['aria-label="Pin"', 'aria-label="Label session"', 'aria-label="Close"']);
+    expect(tools.match(/aria-label="(Pin|Unpin|Label session|Hide|Done|Close|Stash|Kill Session)"/g)).toEqual(['aria-label="Pin"', 'aria-label="Label session"', 'aria-label="Hide"', 'aria-label="Done"']);
   });
 
   test("a set-aside card keeps its remove and Restore, and offers no Close", () => {
     const html = render({ _id: "c-aside" }, { variant: "stashed", onRestore: noop, onKill: noop, onClose: undefined, onPin: undefined });
     expect(html).not.toContain('aria-label="Close"');
-    expect(html.match(/aria-label="(Restore|Kill)"/g)).toEqual(['aria-label="Kill"', 'aria-label="Restore"']);
+    expect(html.match(/aria-label="(Restore|Done)"/g)).toEqual(['aria-label="Done"', 'aria-label="Restore"']);
   });
 });
 

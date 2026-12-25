@@ -58,7 +58,7 @@ describe("a set-aside card's Kill", () => {
       const k = await press(aside._id);
       expect(k.killed).toEqual([]);
       expect(k.text).toContain("Unfinished turns");
-      expect(document.querySelector("[data-switch-confirm]")?.textContent).toContain("Kill it");
+      expect(document.querySelector("[data-switch-confirm]")?.textContent).toContain("Done");
       await k.confirm();
       expect(k.killed).toEqual([[aside._id]]);
 

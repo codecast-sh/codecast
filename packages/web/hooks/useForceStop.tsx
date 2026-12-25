@@ -25,7 +25,7 @@ export function useForceStop(conversationId: string | undefined, title: string, 
     if (!conversationId || askRetireInstead(conversationId)) return;
     const st = useInboxStore.getState();
     const row = (st.sessions[conversationId] ?? st.conversations?.[conversationId]) as InboxSession | undefined;
-    const review = row ? killReviewOf([working ? { ...row, is_idle: false } : row], Object.values(st.agentTasks ?? {}) as TaskRow[]) : null;
+    const review = row ? killReviewOf([working ? { ...row, is_idle: false } : row], Object.values(st.agentTasks ?? {}) as TaskRow[], Date.now(), st.sessions) : null;
     setLedger(review ?? killSessionsLedger({ total: 1, working: [], subject: title }));
   };
   const forceStopDialog = ledger && conversationId ? (

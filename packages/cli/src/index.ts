@@ -14375,11 +14375,14 @@ roleGroup
   .argument("<handle>", "@handle, or-N, or id")
   .argument("<message>", stdinText("What to say"))
   .option("--team <name|id>", "Team workspace")
+  .option("--human", "Count a message you wrote as yours when piping output")
   .option("--json", "Machine-readable output")
   .action(async (handle: string, message: string, options: any) => {
     const role_id = await resolveRoleId(handle, options.team);
     const from_session = callingSession();
-    const result = await cliPost("/cli/role/wake", { role_id, message, from_session });
+    const { source } = workOriginStamp({ sessionId: from_session ?? null, human: options.human, stdoutIsTTY: !!process.stdout.isTTY });
+    const automated = !from_session && source === "agent";
+    const result = await cliPost("/cli/role/wake", { role_id, message, from_session, ...(automated ? { automated } : {}) });
     if (options.json) { console.log(JSON.stringify(result, null, 2)); return; }
     printSendResult(result, console.log, { target: result.short_id, label: `@${handle.replace(/^@/, "")} ${c.dim}(${result.short_id})${c.reset}`, fromSession: !!from_session });
   });

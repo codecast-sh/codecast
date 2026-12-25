@@ -406,7 +406,7 @@ export function ModernSessionCardView({
             onRestore={onRestore && (() => onRestore(session._id))}
             restoreLabel="Restore"
             onKill={onKill && (() => onKill(session._id))}
-            killLabel={isStashed || isClosedSession(session) ? "Kill" : "Remove from list"}
+            killLabel={isStashed || isClosedSession(session) ? "Done" : "Remove from list"}
           />
         ) : (
           <ModernCardToolbar

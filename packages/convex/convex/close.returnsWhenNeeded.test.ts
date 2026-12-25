@@ -9,6 +9,7 @@
 //    (shared settleHideFields).
 import { afterEach, describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { internal } from "./_generated/api";
+import { applyHideTransition } from "./cleanup";
 import { setup } from "./dispatch.close.testkit";
 import { enqueuePendingMessage } from "./pendingMessages";
 import { performSetIdleSummary } from "./idleSummary";
@@ -17,17 +18,20 @@ import { ME, MIN, NOW, EPOCH, conv as projConv, db as projDb } from "./conversat
 
 setDefaultTimeout(60_000);
 
-async function closed(o: Parameters<typeof setup>[0] = {}, team = false) {
+async function closed(o: Parameters<typeof setup>[0] = {}, team = false, stashAt?: number) {
   const s = await setup(o);
   const at = Date.now() - 60_000;
+  const stash = stashAt ? { inbox_stashed_at: stashAt, inbox_stash_hidden: true } : undefined;
   if (team) {
     await s.t.run(async (ctx) => {
       const teamId = await ctx.db.insert("teams", { name: "Crew", created_at: at } as any);
       await ctx.db.patch(s.ids.conv, { team_owner_team_id: teamId } as any);
       await ctx.db.insert("session_team_owners", { conversation_id: s.ids.conv, team_id: teamId, created_at: at } as any);
-      // One person's Close of a team session: theirs alone, the agent keeps running.
-      await ctx.db.insert("session_viewer_triage", { user_id: s.ids.user, conversation_id: s.ids.conv, inbox_dismissed_at: at, inbox_closed_at: at, updated_at: at } as any);
+      // One person's triage of a team session: theirs alone, the agent keeps running.
+      await ctx.db.insert("session_viewer_triage", { user_id: s.ids.user, conversation_id: s.ids.conv, ...(stash ?? { inbox_dismissed_at: at, inbox_closed_at: at }), updated_at: at } as any);
     });
+  } else if (stash) {
+    await s.t.run((ctx) => ctx.db.patch(s.ids.conv, stash));
   } else {
     await s.send("closeSession", [String(s.ids.conv)]);
   }
@@ -97,6 +101,50 @@ describe("ct-102441: closed while its agent waits on a prompt, it stays in view 
     hidden(r.conv);
     expect(r.kills.length).toBe(0);
   });
+});
+
+test("Done cancels the trigger, stops the worker and rejects a late wake until a person writes", async () => {
+  const s = await setup();
+  const child = await s.t.run(async (ctx) => {
+    const doc = await ctx.db.get(s.ids.conv);
+    const id = await ctx.db.insert("conversations", {
+      user_id: s.ids.user, agent_type: "claude_code", status: "active", session_id: "s-worker",
+      is_subagent: true, parent_conversation_id: s.ids.conv, started_at: 1, updated_at: 1, message_count: 3,
+    } as any);
+    const patch = { inbox_dismissed_at: Date.now() };
+    await ctx.db.patch(s.ids.conv, patch);
+    await applyHideTransition(ctx, doc, patch, { forceKill: true, cause: "web:killSession" });
+    return id;
+  });
+  const { conv, task, kills } = await s.read();
+  expect(conv.inbox_done_at).toBeGreaterThan(0);
+  expect(task.status).not.toBe("scheduled");
+  expect(kills.length).toBeGreaterThan(0);
+  for (const id of [s.ids.conv, child]) {
+    await s.t.run(async (ctx) => {
+      const row = await ctx.db.get(id);
+      expect(row?.inbox_done_at).toBeGreaterThan(0);
+      await enqueuePendingMessage(ctx, row, s.ids.user, { content: "late", origin: "scheduler" });
+      expect((await ctx.db.get(id))?.status).toBe("completed");
+    });
+  }
+  await s.t.run(async (ctx) => {
+    await enqueuePendingMessage(ctx, await ctx.db.get(s.ids.conv), s.ids.user, { content: "resume", human: true });
+  });
+  expect((await s.read()).conv.status).toBe("active");
+});
+
+describe("a delayed process stop after Stash", () => {
+  for (const team of [false, true]) {
+    test(team ? "respects the viewer's stash" : "respects the session stash", async () => {
+      const stamp = Date.now() - 120_000;
+      const s = await closed({}, team, stamp);
+      await s.settle("stopped");
+      expect((await s.hides()).inbox_stashed_at).toBe(stamp);
+      await s.settle("permission_blocked");
+      shown(await s.hides());
+    });
+  }
 });
 
 describe("ct-102442: a team session one person closed comes back for them when it stalls", () => {

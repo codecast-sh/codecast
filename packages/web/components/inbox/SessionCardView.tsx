@@ -1,7 +1,7 @@
 import React, { useState, useMemo } from "react";
 import { SessionWorkProject } from "../projects/SessionWorkProject";
 import { SessionTaskChip } from "../work/SessionTaskChip";
-import { Pin, Star, Square, Workflow, X } from "lucide-react";
+import { Pin, Star, Workflow, X } from "lucide-react";
 import { runHref } from "../../lib/decisionLinks";
 import Link from "next/link";
 import { withSafetyBlock, isClosedSession, isClosedHidden, isDimmed, underOwnersModel, type UserRest } from "@codecast/shared/contracts";
@@ -54,7 +54,7 @@ import {
   SelectTick,
   UnreadDot,
 } from "./SessionCardParts";
-import { SessionCloseTip } from "./SessionCloseTip";
+import { SessionActions } from "./SessionActions";
 import { CardAuthor } from "./CardAuthor";
 
 const NO_PRS: readonly LinkedPr[] = [];
@@ -374,17 +374,7 @@ export function SessionCardView({
         {!isForeignSession && (onClose || onDefer || onPin) && (
           <div data-sv-fade className={`absolute top-0 bottom-0 right-0 flex items-center gap-1 py-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity pl-8 pr-2 bg-gradient-to-r from-transparent to-sol-bg-alt`}>
             {onClose && (
-              <ShortcutTooltip label={<SessionCloseTip session={session} />} action="session.close" side="left">
-              <button
-                aria-label="Close"
-                onClick={(e) => { e.stopPropagation(); onClose(session._id); }}
-                className="p-0.5 rounded text-sol-text-dim hover:text-sol-text transition-colors"
-              >
-                <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                </svg>
-              </button>
-              </ShortcutTooltip>
+              <SessionActions id={session._id} onDone={() => onClose(session._id)} />
             )}
           </div>
         )}
@@ -392,16 +382,12 @@ export function SessionCardView({
           <div className="absolute top-1 right-1.5 flex items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
             {onKill && (
               <button
-                aria-label={isStashed || isClosedSession(session) ? "Kill" : "Remove from list"}
-                title={isStashed || isClosedSession(session) ? "Kill" : "Remove from list"}
+                aria-label={isStashed || isClosedSession(session) ? "Done" : "Remove from list"}
+                title={isStashed || isClosedSession(session) ? "Done" : "Remove from list"}
                 onClick={(e) => { e.stopPropagation(); onKill(session._id); }}
                 className="p-0.5 rounded text-sol-text-dim hover:text-sol-red transition-colors"
               >
-                {isStashed || isClosedSession(session) ? <Square aria-hidden data-kill-glyph className="w-3 h-3" /> : (
-                  <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                  </svg>
-                )}
+                <X aria-hidden className="w-3 h-3" />
               </button>
             )}
             {onRestore && (

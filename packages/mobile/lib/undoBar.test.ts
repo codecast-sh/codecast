@@ -28,17 +28,17 @@ beforeEach(() => {
 test("a stash shows its own Undo, which puts the row back", () => {
   useInboxStore.getState().stashSession(A);
   expect(row(A).inbox_stashed_at).toBeTruthy();
-  expect(bar()?.title).toBe("Stashed “First”");
+  expect(bar()?.title).toBe("Hidden “First”");
   bar()!.onUndo!();
   expect(row(A).inbox_stashed_at ?? null).toBe(null);
   // The engine announces the undo on the same bar, with nothing to undo.
-  expect(bar()?.title).toContain("Stashed “First”");
+  expect(bar()?.title).toContain("Hidden “First”");
   expect(bar()?.onUndo).toBeUndefined();
 });
 
 test("a held kill touches nothing until it runs, and Undo drops it", () => {
   holdKill(A);
-  expect(bar()?.title).toBe("Killing “First”");
+  expect(bar()?.title).toBe("Finishing “First”");
   expect(bar()?.durationMs).toBe(UNDO_BAR_MS);
   expect(useUndoBar.getState().heldKillId).toBe(A);
   expect(row(A).inbox_dismissed_at ?? null).toBe(null);
@@ -84,7 +84,7 @@ test("a new bar runs the held kill first", () => {
   useInboxStore.getState().stashSession(B);
   expect(row(A).inbox_dismissed_at).toBeTruthy();
   expect(useUndoBar.getState().heldKillId).toBe(null);
-  expect(bar()?.title).toBe("Stashed “Second”");
+  expect(bar()?.title).toBe("Hidden “Second”");
 });
 
 test("a stale key does not take down a newer bar", () => {
@@ -92,7 +92,7 @@ test("a stale key does not take down a newer bar", () => {
   const first = bar()!.key;
   useInboxStore.getState().stashSession(B);
   dismissUndoBar(first);
-  expect(bar()?.title).toBe("Stashed “Second”");
+  expect(bar()?.title).toBe("Hidden “Second”");
 });
 
 test("a close runs at once and shows Closed with its own Undo, which puts the row back", () => {
@@ -269,7 +269,7 @@ describe("close advice on the bar", () => {
   test("a held kill that asked says Killed; Open drops the kill and opens it", async () => {
     holdKill(A);
     expect(calls).toEqual([[A]]);
-    expect(bar()?.title).toBe("Killing “Owners redesign”");
+    expect(bar()?.title).toBe("Finishing “Owners redesign”");
     expect(bar()?.durationMs).toBe(UNDO_BAR_MS + CLOSE_ADVICE_HOLD_MS);
     answer([{ session: A, verdict: "needs_you", reason: "Pick a sort order" }]);
     await flush();
@@ -365,7 +365,7 @@ describe("close advice on the bar", () => {
     holdKill(B);
     answers[0]!([{ session: A, verdict: "needs_you", reason: "Pick a sort order" }]);
     await flush();
-    expect(bar()?.title).toBe("Killing “Eval audit”");
+    expect(bar()?.title).toBe("Finishing “Eval audit”");
     expect(useUndoBar.getState().heldKillId).toBe(B);
     expect(row(B).inbox_dismissed_at ?? null).toBe(null);
     // B's Undo still drops its kill.

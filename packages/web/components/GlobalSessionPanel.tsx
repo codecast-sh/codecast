@@ -71,7 +71,8 @@ import { isUnderRole } from "@codecast/shared/contracts";
 import { AuthErrorBadge } from "./AuthErrorBadge";
 import { toast } from "sonner";
 import { toastWriteError } from "../lib/dispatchBinding";
-import { animatedCloseSessions, animatedHideSessions, fileSessionsAsRest } from "../store/undoActions";
+import { requestDone } from "./inbox/SessionActions";
+import { animatedHideSessions, fileSessionsAsRest } from "../store/undoActions";
 
 import { soundKill } from "../lib/sounds";
 import { ShortcutTooltip } from "./KeyboardShortcutsHelp";
@@ -1960,9 +1961,9 @@ function SessionListPanelImpl({
     if (armed.length) {
       toast(
         armed.length === 1
-          ? `Stashed — schedule "${armed[0].title}" stays armed`
-          : `Stashed — ${armed.length} schedules stay armed`,
-        { description: "It keeps firing here quietly — the session comes back to your queue only if a run flags needs-attention. Kill would cancel it.", duration: 8000 },
+          ? `Hidden · schedule "${armed[0].title}" stays armed`
+          : `Hidden · ${armed.length} schedules stay armed`,
+        { description: "It keeps firing here quietly — the session comes back to your queue only if a run flags needs-attention. Done cancels it.", duration: 8000 },
       );
     }
   }, []);
@@ -1989,11 +1990,9 @@ function SessionListPanelImpl({
     if (row && isClosedSession(row)) closedKillOf([id]);
     else handleKillDismissed(id);
   }, [closedKillOf, handleKillDismissed]);
-  // Close: "done looking at it", the card's one remove. A session mid-turn is
-  // set aside and finishes; any other stops and files under Closed, keeping
-  // its triggers and queue (store closeSession). Undoable via the toast.
-  const handleAnimatedClose = useCallback((id: string) => { void animatedCloseSessions([id]); }, []);
-  const handleAnimatedCloseMany = useCallback((ids: string[]) => { void animatedCloseSessions(ids); }, []);
+  // The review lives above the cards so a card moving cannot dismiss it.
+  const handleAnimatedClose = useCallback((id: string) => { requestDone([id]); }, []);
+  const handleAnimatedCloseMany = useCallback((ids: string[]) => { requestDone(ids); }, []);
   // On a stashed card the destructive slot is a Kill (server tears
   // the agent down on the transition; the row moves down into Closed). It is
   // the same reviewed Kill as everywhere: a session Close set aside mid-turn
@@ -2094,9 +2093,9 @@ function SessionListPanelImpl({
       <button
         onClick={() => liveKillOf(liveRows.map((r) => r._id))}
         className="px-1.5 py-0.5 rounded text-mark font-semibold uppercase tracking-wider transition-all shrink-0 text-sol-text-dim opacity-40 hover:opacity-100 hover:text-sol-red hover:bg-sol-red/10 modern:h-6 modern:rounded-control modern:px-2 modern:py-0 modern:text-meta modern:font-medium modern:normal-case modern:tracking-normal"
-        title={`Kill the ${liveCount} running ${label.toLowerCase()} session${liveCount === 1 ? "" : "s"}`}
+        title={`Finish the ${liveCount} running ${label.toLowerCase()} session${liveCount === 1 ? "" : "s"}`}
       >
-        Kill {liveCount}
+        Finish {liveCount}
       </button>
     ) : null;
     const { topLevel, subsByTop: subMap } = hiddenBucketTree(items);
@@ -2986,7 +2985,7 @@ function SessionListPanelImpl({
           </div>
         )}
         {renderHiddenBucket({
-          label: t("Stashed"),
+          label: t("Hidden"),
           items: filteredStashed,
           expanded: openBuckets.stashed,
           onToggle: () => setOpenBuckets((o) => ({ ...o, stashed: !o.stashed })),
@@ -3005,7 +3004,7 @@ function SessionListPanelImpl({
           // shouldShowInInbox filter, so a `cast kill`ed row keeps arriving
           // here. See inboxFilters.ts on why conflating the stashed and the
           // closed loses the one difference that matters operationally.
-          label: t("Closed"),
+          label: t("Archive"),
           items: filteredDismissed,
           expanded: openBuckets.dismissed,
           onToggle: () => setOpenBuckets((o) => ({ ...o, dismissed: !o.dismissed })),

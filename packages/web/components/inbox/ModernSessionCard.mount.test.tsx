@@ -43,6 +43,7 @@ const { offlineConvexClient } = await import("../../test-helpers/offlineConvex")
 const { ThemeContext } = await import("../ThemeProvider");
 const { useInboxStore } = await import("../../store/inboxStore");
 const { SessionCard } = await import("./SessionCard");
+const { SessionDoneHost, requestDone } = await import("./SessionActions");
 
 const NOW = Date.now();
 const ID = "jx7000000000000000000000000000mc1";
@@ -114,10 +115,10 @@ describe("the Modern card, mounted", () => {
     expect(host.querySelector("[data-sv-title]")!.textContent).toBe("Fix the auth race");
   });
 
-  test("its three actions sit in one row, Close last, and each reaches its handler", async () => {
+  test("Hide and Done sit beside Pin and Label", async () => {
     const tools = host.querySelector("[data-mc-tools]")!;
     const buttons = [...tools.querySelectorAll("button")];
-    expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual(["Pin", "Label session", "Close"]);
+    expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual(["Pin", "Label session", "Hide", "Done"]);
     // One row: every action is a direct child of the toolbar, which lays
     // them out side by side (flex, no wrap, no column).
     expect(buttons.every((b) => b.parentElement === tools)).toBe(true);
@@ -130,10 +131,27 @@ describe("the Modern card, mounted", () => {
     const openPalette = useInboxStore.getState().openPalette;
     useInboxStore.setState({ openPalette: (() => { opened = true; }) as any });
     calls.length = 0;
-    for (const b of buttons) await press(b);
+    for (const b of buttons.filter((button) => button.getAttribute("aria-label") !== "Hide")) await press(b);
     useInboxStore.setState({ openPalette });
     expect(calls).toEqual([`pin ${ID}`, `close ${ID}`]);
     expect(opened).toBe(true);
+  });
+
+  test("Done asks before stopping a busy session and cancel keeps it in the inbox", async () => {
+    const saved = useInboxStore.getState().sessions;
+    useInboxStore.setState({ sessions: { ...saved, [ID]: { ...row, is_idle: false } } });
+    try {
+      await act(async () => { root.render(<ConvexProvider client={convex}><SessionDoneHost />{card({ onClose: () => requestDone([ID]) })}</ConvexProvider>); });
+      await press(host.querySelector('[aria-label="Done"]'));
+      expect(document.querySelector("[data-switch-confirm]")?.textContent).toContain("Done");
+      const cancel = [...document.querySelectorAll("button")].find(b => b.textContent?.includes("Keep running"));
+      await press(cancel!);
+      expect(document.querySelector("[data-switch-confirm]")).toBeNull();
+      expect(useInboxStore.getState().sessions[ID]?.inbox_dismissed_at).toBeFalsy();
+    } finally {
+      useInboxStore.setState({ sessions: saved });
+      await act(async () => { root.render(card()); });
+    }
   });
 
   test("opens on a click and on Enter; the right-click menu gets the row", async () => {
@@ -175,10 +193,10 @@ describe("the Modern card, mounted", () => {
     expect(mutations).toBe(0);
   });
 
-  test("a set-aside card offers Restore and Kill in the same row", async () => {
+  test("a set-aside card offers Restore and Done in the same row", async () => {
     await act(async () => { root.render(card({ variant: "stashed", onRestore: (id: string) => calls.push(`restore ${id}`), onKill: (id: string) => calls.push(`kill-aside ${id}`), onClose: undefined, onPin: undefined })); });
     const tools = host.querySelector("[data-mc-tools]")!;
-    expect([...tools.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"))).toEqual(["Restore", "Kill"]);
+    expect([...tools.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"))).toEqual(["Restore", "Done"]);
     expect(host.querySelector("[data-session-id]")!.getAttribute("data-mc-status")).toBe("stashed");
     calls.length = 0;
     for (const b of tools.querySelectorAll("button")) await press(b);

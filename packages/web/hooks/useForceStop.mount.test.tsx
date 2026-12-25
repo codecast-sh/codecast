@@ -64,7 +64,7 @@ describe("Force stop from inside a conversation", () => {
 
       // Nothing in flight: still a dialog (the item says "…"), as a plain one-session Kill.
       const idle = await press(quiet._id, "Done one");
-      expect(idle.text).toContain("Kill session");
+      expect(idle.text).toContain("Finish session?");
       expect(idle.text).not.toContain("Triggers");
       await idle.done(true);
       expect(killed).toEqual([working._id, quiet._id]);

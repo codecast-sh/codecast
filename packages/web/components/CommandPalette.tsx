@@ -131,7 +131,7 @@ import type { WorkbenchSnapshot } from "../store/workbench";
 import { useCurrentUser } from "../hooks/useCurrentUser";
 import { getLabelColor, DEFAULT_LABELS } from "../lib/labelColors";
 import { toast } from "sonner";
-import { animatedCloseSessions, animatedSetSessionRest, toggleSessionsLikeFirst, undoAsOne } from "../store/undoActions";
+import { animatedSetSessionRest, toggleSessionsLikeFirst, undoAsOne } from "../store/undoActions";
 import { gestureToast } from "../store/undoStack";
 import { counted } from "../store/undo/labels";
 
@@ -377,7 +377,7 @@ function palettePerson(row: TeammateWhereabouts, following: boolean, session?: {
 // The undo label of a per-session palette verb run over a selection.
 const PALETTE_SESSION_VERB: Record<string, string> = {
   session_restore: "Restored",
-  session_stash: "Stashed",
+  session_stash: "Hidden",
   session_dim: "Dimmed",
   session_unsnooze: "Woke",
   session_defer: "Deferred",
@@ -385,7 +385,6 @@ const PALETTE_SESSION_VERB: Record<string, string> = {
 
 const PALETTE_REST_VERDICT: Partial<Record<string, UserRest>> = {
   session_dormant: "dormant",
-  session_done: "done",
   session_needs_input: "needs_input",
 };
 
@@ -2449,9 +2448,8 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
       // A kill waits on the cards' collapse and records its own entry then
       // (one undo, one sound, one notice), so it is never wrapped in a group
       // that closes before it lands.
-      else if (actionKey === "session_close") void animatedCloseSessions(ids);
       else if (actionKey === "session_kill") {
-        const ledger = killReviewOf(targets as InboxSession[], Object.values(state.agentTasks ?? {}) as TaskRow[]);
+        const ledger = killReviewOf(targets as InboxSession[], Object.values(state.agentTasks ?? {}) as TaskRow[], Date.now(), state.sessions);
         if (ledger) { setKillReview({ ids, ledger }); return; }
         killManyWithNotice(ids);
       }

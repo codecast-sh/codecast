@@ -31,7 +31,7 @@ export function HiddenSessionRow({ session, variant, onPress, onRestore, onKill,
         <RNView style={sessionStyles.titleRow}>
           <FontAwesome
             name={closed ? "times-circle" : "archive"}
-            accessibilityLabel={closed ? "Closed" : "Stashed"}
+            accessibilityLabel={closed ? "Archived" : "Hidden"}
             size={10}
             color={Theme.textMuted0}
             style={{ marginRight: 6 }}
@@ -51,9 +51,8 @@ export function HiddenSessionRow({ session, variant, onPress, onRestore, onKill,
             <FontAwesome name="level-up" size={13} color={Theme.cyan} />
           </TouchableOpacity>
           {onKill && (
-            <TouchableOpacity onPress={onKill} accessibilityLabel="Kill" hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }} activeOpacity={0.6}>
-              {/* The web's Kill mark (a square), never a Close X: the reflex must not carry over. */}
-              <FontAwesome name="square-o" size={13} color={Theme.red} />
+            <TouchableOpacity onPress={onKill} accessibilityLabel="Done" hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }} activeOpacity={0.6}>
+              <FontAwesome name="times" size={13} color={Theme.red} />
             </TouchableOpacity>
           )}
         </RNView>

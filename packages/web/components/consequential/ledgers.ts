@@ -357,7 +357,7 @@ export function killSessionsLedger(r: { total: number; working: string[]; lost?:
   const few = (xs: string[]) => xs.slice(0, 4).concat(xs.length > 4 ? [`+${xs.length - 4} more`] : []);
   const one = r.total === 1;
   return {
-    name: one ? "Kill session" : `Kill ${r.total} sessions`,
+    name: one ? "Finish session?" : `Finish ${r.total} sessions?`,
     subject: r.subject ?? (w ? `${w} working now` : `${r.total} sessions`),
     shift: ["Running", "Ended"],
     figures: [
@@ -371,7 +371,7 @@ export function killSessionsLedger(r: { total: number; working: string[]; lost?:
       ...(q ? [{ k: "Queued", v: one ? "Messages dropped" : `Dropped in ${plural(q, "session")}`, tone: "warn" as const }] : []),
       { k: "To undo", v: w ? "Restore · that work lost" : "Restore · triggers re-arm" },
     ],
-    confirm: one ? "Kill it" : `Kill ${r.total}`,
+    confirm: one ? "Done" : `Finish ${r.total}`,
     keep: w ? "Keep running" : one ? "Keep it" : "Keep them",
   };
 }

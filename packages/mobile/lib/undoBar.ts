@@ -234,7 +234,7 @@ export function holdKill(id: string) {
       else keepAsked(ids, open);
     },
   });
-  const title = `Killing ${sessionTitle(useInboxStore.getState(), id)}`;
+  const title = `Finishing ${sessionTitle(useInboxStore.getState(), id)}`;
   const durationMs = advice ? UNDO_BAR_MS + CLOSE_ADVICE_HOLD_MS : UNDO_BAR_MS;
   key = show({ title, durationMs, tone: 'kill', onUndo });
   held = { id, key, timer: runKillAfter(key, durationMs) };

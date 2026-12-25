@@ -20,6 +20,7 @@ import { anyApi } from "convex/server";
 import schema from "./schema";
 import { allModules } from "./testModules.testkit";
 import { hashToken } from "./apiTokens";
+import { classifyUserSend, queuedBy } from "./lib/userSend";
 
 async function world() {
   const t = convexTest(schema, allModules);
@@ -232,4 +233,20 @@ test("a continuation an older handoff nested under the seat is held as a workflo
   const after = await plan();
   expect(after.skipped).toEqual([]);
   expect(after.rows.map((r: any) => String(r.conversation_id))).toEqual([String(stuck)]);
+}, 60_000);
+
+test("a scripted role wake reaches the seat without counting as the token owner's typing", async () => {
+  const w = await world();
+  const args = { api_token: "ashot-token", role_id: String(w.role._id), message: "Check the new events" };
+  const seat = await read(w.t, w.seed.seat);
+  for (const automated of [true, false]) {
+    const wake = await w.t.mutation(anyApi.orgRoles.wake, { ...args, ...(automated ? { automated } : {}) });
+    const row = await read(w.t, wake.pending_message_id);
+    expect(row.conversation_id).toBe(w.seed.seat);
+    expect(row.content).toContain(args.message);
+    expect(row.human === true).toBe(!automated);
+    const turn = { role: "user", content: row.content, queued: queuedBy(row) };
+    expect(Boolean(classifyUserSend(seat, turn))).toBe(!automated);
+    if (automated) expect(classifyUserSend(seat, { ...turn, queued: undefined })).toBeNull();
+  }
 }, 60_000);

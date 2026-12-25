@@ -37,9 +37,9 @@ const flushUntil = async (ready: () => boolean, budgetMs = 3_000) => {
   return ready();
 };
 
-function fakeConvex() {
+function fakeConvex(uploadReady?: Promise<void>) {
   const client = offlineConvexClient("https://example.convex.cloud");
-  (client as any).mutation = async () => "https://upload.test/storage";
+  (client as any).mutation = async () => { await uploadReady; return "https://upload.test/storage"; };
   (client as any).query = async () => null;
   (client as any).watchQuery = () => ({
     onUpdate: () => () => {},
@@ -148,3 +148,35 @@ test("fork and send carries the composer's images into the fork", async () => {
 test("sending with a message selected carries the composer's images into the fork", async () => {
   await forkSendWithImage("selection");
 }, 30_000);
+
+test("Send and stash waits for the image before stashing the session", async () => {
+  let finish!: () => void;
+  const { client, restore } = fakeConvex(new Promise<void>(resolve => { finish = resolve; }));
+  const events: string[] = [];
+  const drop = { current: null as ((files: File[]) => void) | null };
+  const { MessageInput } = await import("../MessageInput");
+  const container = w.document.createElement("div");
+  w.document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(() => root.render(
+      <ConvexProvider client={client}>
+        <MessageInput conversationId={PARENT_ID} status="active" isSessionReady
+          onDropFiles={drop} onDidSend={() => events.push("send")}
+          onSendAndDismiss={() => events.push("stash")} />
+      </ConvexProvider>,
+    ));
+    await act(() => { drop.current!([new File([new Uint8Array(64)], "shot.png", { type: "image/png" })]); });
+    await act(() => { container.querySelector<HTMLButtonElement>('button[aria-label="Send and stash"]')!.click(); });
+    await flush();
+    expect(events).toEqual([]);
+    finish();
+    await flushUntil(() => events.length === 2);
+    expect(events).toEqual(["send", "stash"]);
+  } finally {
+    finish();
+    await act(() => root.unmount());
+    container.remove();
+    restore();
+  }
+});
