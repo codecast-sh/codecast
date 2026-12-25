@@ -15,6 +15,7 @@ import {
   permissionEffect,
   permissionLabel,
   reviewRequest,
+  shownAddress,
   type AppInfo,
   type ConsentRequest,
 } from "../installedApps";
@@ -183,5 +184,18 @@ describe("the install deep link", () => {
     expect(parseInstallDeepLink("codecast://install/a/b")).toBeNull();
     expect(parseInstallDeepLink("codecast://install/")).toBeNull();
     expect(parseInstallDeepLink("not a url")).toBeNull();
+  });
+});
+
+describe("the address a sheet or a row shows", () => {
+  test("is the host the page opens from when main named one, and the public link as before when not", () => {
+    expect(shownAddress({ pageAddress: "pages.example.com/cli/a/k3j2h4" }, "https://codecast.example.com/a/k3j2h4")).toBe("pages.example.com/cli/a/k3j2h4");
+    expect(shownAddress({}, "https://codecast.sh/a/k3j2h4")).toBe("codecast.sh/a/k3j2h4");
+    expect(shownAddress({ pageAddress: "" }, "https://codecast.sh/a/k3j2h4")).toBe("codecast.sh/a/k3j2h4");
+  });
+
+  test("heads the install sheet's review", () => {
+    const own = { ...req("install", info(), ["notifications"]), pageAddress: "pages.example.com/k3j2h4" };
+    expect(consentLedger(own, new Set<AppPermission>(["notifications"]), shownAddress(own, "https://codecast.example.com/a/k3j2h4"), "win32").subject).toBe("pages.example.com/k3j2h4");
   });
 });
