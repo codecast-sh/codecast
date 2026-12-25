@@ -165,8 +165,9 @@ const onQuestion = (screen: Screen): boolean => !!screen && isAskUserQuestionMen
 
 /** A menu that is clearly a permission or a terminal dialog: no wording of the agent's own question draws these. */
 const isPermissionScreen = (screen: NonNullable<Screen>): boolean => !!screen.isConfirmation || !!screen.unnumbered || /\bdo you want to\b/i.test(screen.question);
-/** The plan's own menu ("Would you like to proceed?"): a question's answer must not land on it either. */
-const isPlanScreen = (screen: NonNullable<Screen>): boolean => /\b(?:would you like to proceed|ready to code)\b/i.test(screen.question);
+/** The plan's own menu ("Would you like to proceed?" over "auto-accept edits" and "keep planning"): a question's answer must not land on it either. */
+const isPlanScreen = (screen: NonNullable<Screen>): boolean =>
+  /\b(?:would you like to proceed|ready to code)\b/i.test(screen.question) && screen.options.some((o) => /\b(?:auto-accept|manually approve|keep planning|clear context)\b/i.test(o.label));
 
 /**
  * Whether the pane shows a menu that cannot be `call`'s. The transcript trails the screen: a question

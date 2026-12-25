@@ -134,6 +134,8 @@ describe("a question's answer on the menus Claude Code draws", () => {
     expect(screenIsAnothers(ask, terminalMenu)).toBe(true);
     expect(screenIsAnothers(ask, selectList)).toBe(true);
     expect(screenIsAnothers(ask, planMenu)).toBe(true);
+    // A question of the agent's that happens to ask "Would you like to proceed?" is still a question.
+    expect(screenIsAnothers(ask, { question: "Would you like to proceed with the migration?", options: options("Now", "Tomorrow", "Write your own answer") })).toBe(false);
     expect(screenIsAnothers(ask, { question: "Ship it?", options: options("Yes", "No") })).toBe(false);
     expect(screenIsAnothers(ask, questionMenu)).toBe(false);
     expect(screenIsAnothers(ask, null)).toBe(false);
