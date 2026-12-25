@@ -105,6 +105,7 @@ import { beforeOrNamed, emailHidden, findMemberByName, inboxNamer, namerFor, per
 import { inboxMemoGet, inboxOwnersOf, makeMemoGet, ownersModelOnMemo, stampWorkItems, userMembershipsMemo, withInboxOwners } from "./lib/inboxOwners";
 export { makeMemoGet, type InboxEnrichSkip };
 import { handoffsByParent, listedHandoff, listingRule, nestedOnParentCard, newestChildren, parentOwnedChildFields, sentOnParentCard, spellAbsentAsNull, withAdoptedChildren, type InboxEnrichSkip } from "./lib/ownedChildRows";
+import { dialogRowFields } from "./lib/terminalDialog";
 import { releaseDeadParentChildrenLater } from "./lib/deadParentRelease";
 import { hideConversationForViewer, mayHideForViewer, unhideConversationForViewer, viewerHiddenConversationIds } from "./inboxHides";
 import { approxMessageBytes, clipNavigatorRow, filterUserMessages, isImportNotice, isNavigableUserMessage, navPromptField, navPromptPatch, toNavigatorRow, type FilteredUserMessage } from "./userMessagesFilter";
@@ -8880,9 +8881,7 @@ async function enrichInboxSessionRow(
     // The raw stamp beside its twin: the defer action writes it on the row for
     // its dispatch, so the row carries the server's value back.
     inbox_deferred_at: conv.inbox_deferred_at ?? null,
-    dialog_count: conv.dialog_count ?? null,
-    dialog_key: conv.dialog_key ?? null,
-    dialog_machine: conv.dialog_machine ?? null,
+    ...dialogRowFields(conv),
     // The user's own rest verdict, current per userRestOf (the raw stamp rides
     // along so the client re-checks currency as updated_at moves), and the
     // settle classifier's verdict, current per isSettleVerdictCurrent — the
@@ -9130,9 +9129,7 @@ async function buildSubagentChildRow(child: any, maps: InboxSessionMaps, now: nu
     // The pin and wake facts placement reads (PLACEMENT_ROW_FIELDS), carried as
     // the top-level row carries them: the server places a child from its doc,
     // the web from this row, so a missing one splits the two.
-    dialog_count: child.dialog_count ?? null,
-    dialog_key: child.dialog_key ?? null,
-    dialog_machine: child.dialog_machine ?? null,
+    ...dialogRowFields(child),
     armed_trigger_kind: child.armed_trigger_kind ?? null,
     parked_wake_kind: child.parked_wake_kind ?? null,
     pending_since: child.pending_since ?? null,
