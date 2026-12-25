@@ -5399,6 +5399,9 @@ export default defineSchema({
     ),
     // Published artifact slug (cast publish) carrying a full HTML report.
     report_slug: v.optional(v.string()),
+    // The pages a run named when it asked through another account's session (askCore), and the account it asked as:
+    // that account alone vouches for them, the card's own for every other page (lib/decisionAccess cardFilesPage).
+    run_pages: v.optional(v.object({ by: v.id("users"), slugs: v.array(v.string()) })),
     // A change card (the-line-end-to-end.md LE10, shared/contracts/changeCard.ts):
     // the web renders it natively in place of a report. Validated on ask.
     card: v.optional(v.any()),
