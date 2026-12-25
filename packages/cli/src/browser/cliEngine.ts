@@ -1957,17 +1957,18 @@ frames are superseded before anyone reads them.`,
         } catch (err) {
           die((err as Error).message);
         }
-        const tabs = raw.filter((t) => t.cast && (o.all || t.sessions?.includes(c.session)));
-        if (!tabs.length) console.log(fmt.muted("  no agent tabs in your Chrome"));
+        // A named tab (--tab) of this same agent is its own tab too, whichever one this command was run for.
+        const siblingIn = (sessions: string[] = []) => sessions.find((sid) => ownerOfSessionKey(sid) === ownerOfSessionKey(c.session));
+        const tabs = raw.filter((t) => t.cast && (o.all || siblingIn(t.sessions)));
+        if (!tabs.length) console.log(fmt.muted(o.all ? "  no agent tabs in your Chrome" : "  this session has no tabs in your Chrome (--all lists other agents')"));
         const clean = await titlesForReading(c, tabs.some((t) => t.sessions?.includes(c.session)));
         for (const t of tabs) {
           const mine = (t.sessions ?? []).includes(c.session);
-          // A named tab (--tab) of this same agent: its own tab, still this agent's.
-          const sibling = (t.sessions ?? []).find((sid) => ownerOfSessionKey(sid) === ownerOfSessionKey(c.session));
+          const sibling = siblingIn(t.sessions);
           const who = mine ? "this session" : sibling ? `this agent's tab ${(routedTab(sibling)?.name ?? tabNameOf(sibling)) || "(default)"}` : (t.sessions ?? []).join(", ") || "no session";
           console.log(`  ${mine ? "*" : "~"} [${t.id}] ${clean(`${t.title || t.url} - ${t.url}`)}  ${fmt.muted(who)}`);
         }
-        console.log(fmt.muted("  * = this session's, ~ = another agent's — `cast browser tab switch <id>` shares one with this session; the human's own tabs are never listed"));
+        console.log(fmt.muted("  * = this session's, ~ = another tab, named beside it — `cast browser tab switch <id>` shares one with this session; the human's own tabs are never listed"));
         process.exit(0);
       }
       const code = await runVerb("tab", ["list"], c);
@@ -2233,7 +2234,7 @@ Before any page is open, the size is kept and applied by the next \`open\`.`,
       await closeSessionTab(session);
       console.log(isPaneSession(session) ? `${OK} let go of the desktop pane; it stays open for the human` : `${OK} closed this session's tab`);
       if (isPaneSession(session)) return;
-      const swept = describeReap(await reapEngineOrphans({ force: true, keep: o.all ? null : session, idleMs: o.all ? 0 : undefined }));
+      const swept = describeReap(await reapEngineOrphans({ force: !!o.all, keep: o.all ? null : session, idleMs: o.all ? 0 : undefined }));
       if (swept) console.log(fmt.muted(`  ${swept}`));
       if (isRealSession(session)) return;
       if (o.all) {

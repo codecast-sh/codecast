@@ -37,6 +37,7 @@ import { authorizesTeardown, type LivenessVerdict } from "@codecast/shared/contr
 import { bridgeEndpoint } from "./bridge/host.js";
 import { routedBridge, bridgeEndpointIfConfigured, engineBrowserFor } from "./bridge/real.js";
 import { defaultConfigDir } from "../config/configDir.js";
+import { setStage } from "./deadline.js";
 
 /** How long a browser whose owner is `unverifiable` may sit untouched. */
 export const ENGINE_IDLE_MS = 2 * 60 * 60 * 1000;
@@ -49,7 +50,7 @@ export const ENGINE_IDLE_MS = 2 * 60 * 60 * 1000;
  * costs the agent one `cast browser open`.
  */
 export const TAB_IDLE_MS = 30 * 60 * 1000;
-/** Startup-path reaps are throttled to this; `stop --all` and tests force. */
+/** Reaps on `open` and a plain `stop` are throttled to this; `start`, `stop --all` and tests force. */
 const THROTTLE_MS = 5 * 60 * 1000;
 
 export interface EngineSessionInfo {
@@ -132,19 +133,39 @@ export function sessionRegistryDir(): string {
   return path.join(defaultConfigDir(), "session-registry");
 }
 
-/** Newest mtime of a transcript for this session id under any project, or 0. */
-export function transcriptMtime(id: string, projectsDir = path.join(os.homedir(), ".claude", "projects")): number {
-  let newest = 0;
-  try {
-    for (const dir of fs.readdirSync(projectsDir)) {
-      try {
-        newest = Math.max(newest, fs.statSync(path.join(projectsDir, dir, `${id}.jsonl`)).mtimeMs);
-      } catch {
-        /* not this project */
-      }
+/**
+ * Every transcript under the projects folder, by session id, from one listing of each project.
+ * Looking one id up in every project costs as much as listing them all (6 to 8 s for 833 projects
+ * on a loaded Mac), and a pass asks about a dozen agents or more: `stop` ran past its 90 s (ct-117506).
+ */
+function indexTranscripts(projectsDir: string): Map<string, string[]> {
+  const byId = new Map<string, string[]>();
+  const names = (dir: string): string[] => {
+    try {
+      return fs.readdirSync(dir);
+    } catch {
+      return []; // not a folder, or gone meanwhile
     }
-  } catch {
-    /* no transcripts here */
+  };
+  for (const project of names(projectsDir)) {
+    for (const name of names(path.join(projectsDir, project))) {
+      if (!name.endsWith(".jsonl")) continue;
+      const id = name.slice(0, -".jsonl".length);
+      byId.set(id, [...(byId.get(id) ?? []), path.join(projectsDir, project, name)]);
+    }
+  }
+  return byId;
+}
+
+/** Newest mtime among these files, or 0. */
+function newestMtime(files: string[]): number {
+  let newest = 0;
+  for (const file of files) {
+    try {
+      newest = Math.max(newest, fs.statSync(file).mtimeMs);
+    } catch {
+      /* removed since the listing */
+    }
   }
   return newest;
 }
@@ -154,7 +175,10 @@ export const TRANSCRIPT_FRESH_MS = 30 * 60 * 1000;
 
 export function scanLiveOwners(opts: { registryDir?: string; projectsDir?: string; now?: number } = {}): LiveOwners {
   const registryDir = opts.registryDir ?? sessionRegistryDir();
+  const projectsDir = opts.projectsDir ?? path.join(os.homedir(), ".claude", "projects");
   const now = opts.now ?? Date.now();
+  // Listed on the first agent the registry cannot vouch for, then shared by the rest of the pass.
+  let transcripts: Map<string, string[]> | undefined;
   let panes: Set<string> | null = null;
   try {
     // Every server's panes, each named the way ownerKey names it (paneOwnerId).
@@ -179,7 +203,8 @@ export function scanLiveOwners(opts: { registryDir?: string; projectsDir?: strin
       } catch {
         /* no registry entry */
       }
-      if (now - transcriptMtime(id, opts.projectsDir) < TRANSCRIPT_FRESH_MS) return "live";
+      transcripts ??= indexTranscripts(projectsDir);
+      if (now - newestMtime(transcripts.get(id) ?? []) < TRANSCRIPT_FRESH_MS) return "live";
       return "unverifiable";
     },
   };
@@ -488,6 +513,7 @@ export async function reapEngineOrphans(opts: ReapOptions = {}): Promise<ReapRep
       /* no stamp yet */
     }
   }
+  setStage("closing tabs that ended sessions left open");
   try {
     fs.mkdirSync(engineHome(), { recursive: true });
     fs.writeFileSync(stampPath(), String(now));
