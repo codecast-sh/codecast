@@ -489,8 +489,8 @@ export async function readLaptopEnvironment(ledger: ParityLedger, deps: Inventor
     const scope = readSyncScope(root, deps.config);
     let snap: SnapshotResult;
     try {
-      // The carry pushes every branch, so their commits are read too.
-      if (!deps.snapshot) leftBehindInRepo(root, undefined, ["HEAD", "--branches"]);
+      // A first carry bundles every ref, tags included, so all their commits are read.
+      if (!deps.snapshot) leftBehindInRepo(root);
       snap = deps.snapshot
         ? await deps.snapshot(root, scope, !deps.dryRun)
         : await runSide<SnapshotResult>({ op: "snapshot", cwd: root, scope, skippedLimit: 1_000_000, agentPaths: true, ...(deps.dryRun ? { listOnly: true } : { commit: true, ref: ENV_SNAPSHOT_REF }) });

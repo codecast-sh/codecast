@@ -224,7 +224,7 @@ async function snapshotOnce(commit, ref) {
         // A Python virtualenv under any name (env/, .env-py/) is rebuilt like .venv.
         const rebuilt = !lifted && (REBUILT.has(e.name) || /^dist-/.test(e.name) || fs.existsSync(path.join(cwd, r, "pyvenv.cfg")));
         if (rebuilt && !alwaysInside(r)) { skipped.push({ path: r + "/", reason: "rebuilt" }); continue; }
-        if (fs.existsSync(path.join(cwd, r, ".git")) && !lifted) { skipped.push({ path: r + "/", reason: "repo" }); continue; }
+        if ((fs.existsSync(path.join(cwd, r, ".git")) || ["HEAD", "objects", "refs"].every((n) => fs.existsSync(path.join(cwd, r, n)))) && !lifted) { skipped.push({ path: r + "/", reason: "repo" }); continue; }
         await walk(r, inRebuilt || rebuilt);
       } else if (e.isSymbolicLink()) {
         if (!indexed.has(r)) untracked.push({ path: r, bytes: 0 });

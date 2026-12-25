@@ -204,18 +204,25 @@ describe("credential files that stay on the laptop", () => {
       put(`nested/repo/${NAMED}`);
       git("init", "-q");
       git("add", "-A");
-      await held("nested/repo/.git");
+      await held("nested");
       git("commit", "-qm", "oops");
       git("rm", "-qr", NAMED.split("/")[0]!);
       git("commit", "-qm", "gone");
-      await held("nested");
-      await held("nested/repo/.git/objects");
+      for (const p of [".git", ".git/objects", ".git/HEAD"]) await held(`nested/repo/${p}`);
+      // Bare, and with the commit reachable from nothing: only an object still holds the file.
+      execFileSync("git", ["clone", "-q", "--bare", path.join(root, "nested/repo"), path.join(root, "bare/app.git")]);
+      for (const p of ["bare", "bare/app.git", "bare/app.git/objects"]) await held(p);
       expect(asks).toEqual([]);
 
       put("plain/dist/a.js", "1\n");
       execFileSync("git", ["init", "-q", path.join(root, "plain/repo")]);
       await expect(ask("pull", "plain")).rejects.toThrow("reached the host");
-      expect(asks).toEqual(["sent"]);
+      // The repository's files go and its store does not.
+      await expect(ask("pull", "nested")).rejects.toThrow("reached the host");
+      expect(asks).toEqual(["sent", "sent"]);
+      const sent = execFileSync("bash", ["-c", `${packCommand(root, ["nested", "plain"], false)} | tar -tf -`], { encoding: "utf-8", env: { ...process.env, COPYFILE_DISABLE: "1" } });
+      expect(sent).toContain("plain/dist/a.js");
+      expect(sent).not.toContain(".git");
     } finally { fs.rmSync(home, { recursive: true, force: true }); }
   });
 });

@@ -31,7 +31,7 @@ export const FOLDER_EXCLUDED_NAMES: readonly string[] = ["node_modules", ".git",
  */
 export const SENT_REFS: readonly string[] = ["--exclude=refs/codecast/*", "--exclude=refs/stash", "--all"];
 
-const refuse = (why: string): Error => new Error(`refused to move: ${why}; nothing was copied`);
+const refuse = (why: string): Error => new Error(`refused: ${why}; nothing was copied`);
 
 /** The names that stay: the defaults and this machine's own. Throws when its config cannot be read. */
 export function leaveBehindNames(configFile = sharedConfigFile(defaultConfigDir())): string[] {
@@ -126,20 +126,21 @@ function existsUnlinked(root: string, rel: string): boolean {
   return true;
 }
 
-/** Throws when a repository's own store holds a named file: staged, or in a commit no remote has. */
-function refuseStoreHolding(repo: string, names: readonly string[]): void {
-  const staged = gitList(repo, ["ls-files", "-z", "--cached", "--", ...namedPathspecs(names)])[0];
-  if (staged) throw refuse(`the repository in ${repo} holds ${staged}, which must stay on this machine`);
-  refuseCommitsHolding(repo, ["--all", "--reflog"], names);
-}
+const isDir = (p: string) => !!fs.statSync(p, { throwIfNoEntry: false })?.isDirectory();
+
+/** Whether a folder is git's own store: a `.git`, a bare repository, or a submodule's. */
+const isGitStore = (dir: string) => fs.existsSync(path.join(dir, "HEAD")) && isDir(path.join(dir, "objects")) && isDir(path.join(dir, "refs"));
+
+const storeStays = (dir: string) => refuse(`${dir} is a git store, whose objects can hold a file that must stay on this machine even when no commit does; fetch the branch or commit you need instead`);
 
 /**
  * The named file or folder that a file or folder sent on its own would carry,
  * or null: by its name, by the name of what it links to, because a named path
  * beside it leads there through a link, or because it holds one. Everything in
- * a folder is looked at, since all of it is sent.
+ * a folder is looked at, since all of it is sent but its `.git` folders, which
+ * are added to `gits`. Throws when the path is, is in, or holds any other git store.
  */
-export function leftBehindInPath(file: string, names = leaveBehindNames()): string | null {
+export function leftBehindInPath(file: string, names = leaveBehindNames(), gits: string[] = []): string | null {
   const real = deepestRealPathSync(file);
   if (isLeftBehind("/", file.slice(1), names) || isLeftBehind("/", real.slice(1), names)) return file;
   const stat = fs.statSync(real, { throwIfNoEntry: false });
@@ -153,17 +154,20 @@ export function leftBehindInPath(file: string, names = leaveBehindNames()): stri
     }
     if (at === path.dirname(at)) break;
   }
-  const store = /^(.*)\/\.git(?:\/objects(?:\/.*)?)?$/.exec(real);
-  if (store) refuseStoreHolding(store[1] || "/", names);
-  return stat.isDirectory() ? leftBehindInFolder(real, names, true)[0] ?? null : null;
+  for (let at = real; ; at = path.dirname(at)) {
+    if (fold(path.basename(at)) === ".git" || isGitStore(at)) throw storeStays(at);
+    if (at === path.dirname(at)) break;
+  }
+  return stat.isDirectory() ? leftBehindInFolder(real, names, gits)[0] ?? null : null;
 }
 
 /**
  * The named files and folders anywhere under a folder that moves as files, as absolute
  * paths. Throws when part of it cannot be read. A folder that is not there
- * holds none. `everything` looks in the folders a move never carries too.
+ * holds none. With `gits`, the folders a move never carries are looked in too,
+ * every `.git` found is added to it unread, and any other git store throws.
  */
-export function leftBehindInFolder(dir: string, names = leaveBehindNames(), everything = false): string[] {
+export function leftBehindInFolder(dir: string, names = leaveBehindNames(), gits?: string[]): string[] {
   if (!fs.existsSync(dir)) return [];
   const root = fs.realpathSync(dir);
   const holder = names.find((n) => fold(`${root}/`).includes(`/${fold(n)}/`));
@@ -171,6 +175,7 @@ export function leftBehindInFolder(dir: string, names = leaveBehindNames(), ever
   const found: string[] = [];
   const parts = names.map((n) => n.split("/"));
   const visit = (at: string): void => {
+    if (gits && isGitStore(at)) throw storeStays(at);
     let entries: fs.Dirent[];
     try {
       entries = fs.readdirSync(at, { withFileTypes: true });
@@ -179,8 +184,8 @@ export function leftBehindInFolder(dir: string, names = leaveBehindNames(), ever
       throw refuse(`${at} cannot be read, so it may hold a file to leave behind`);
     }
     for (const e of entries) {
-      if (everything && e.name === ".git" && e.isDirectory()) refuseStoreHolding(at, names);
-      if (e.name === ".git" || (!everything && FOLDER_EXCLUDED_NAMES.includes(e.name))) continue;
+      if (e.name === ".git") { gits?.push(path.join(at, e.name)); continue; }
+      if (!gits && FOLDER_EXCLUDED_NAMES.includes(e.name)) continue;
       const file = path.join(at, e.name);
       if (isLeftBehind(root, path.relative(root, file), names) && !e.isSymbolicLink()) found.push(file);
       else if (e.isDirectory()) visit(file);

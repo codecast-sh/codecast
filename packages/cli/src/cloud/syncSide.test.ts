@@ -94,9 +94,10 @@ describe("what travels", () => {
     write(d, "web/dist-ssr/x.js", "built\n");
     fs.mkdirSync(path.join(d, "inner"));
     git(path.join(d, "inner"), "init", "-q");
+    git(d, "init", "-q", "--bare", "store.git");
     const r = await snap(d, { scope: { maxFileBytes: 400 * 1024 } });
     expect(files(d, r.tree)).toEqual([".env", ".gitignore", "a.txt", "dist/keep.js", "run.log"]);
-    expect(Object.fromEntries(r.skipped.map((s) => [s.path, s.reason]))).toEqual({ "node_modules/": "rebuilt", "dist/": "rebuilt", "web/dist-ssr/": "rebuilt", "big.bin": "large", "app.sock": "live", "renders/film.mp4": "media", "bin/tool": "binary", "inner/": "repo" });
+    expect(Object.fromEntries(r.skipped.map((s) => [s.path, s.reason]))).toEqual({ "node_modules/": "rebuilt", "dist/": "rebuilt", "web/dist-ssr/": "rebuilt", "big.bin": "large", "app.sock": "live", "renders/film.mp4": "media", "bin/tool": "binary", "inner/": "repo", "store.git/": "repo" });
   });
 
   test("untracked agent config is the home mirror's and stays put, unnamed; tracked agent files still travel", async () => {

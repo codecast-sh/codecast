@@ -276,15 +276,16 @@ async function pullCheckout(args: SyncRequestArgs, host: RemoteHost, scope?: Syn
 /**
  * The tar that packs a pull. A folder from outside the repo leaves out keys,
  * token files and stores at any depth inside it; a repo's own files all go.
+ * No `.git` goes from either: its objects can hold a file that stays here.
  */
 export function packCommand(fromRoot: string, rels: string[], outside: boolean): string {
-  const excludes = outside ? FETCH_EXCLUDED_NAMES.map((n) => `--exclude=${shq(n)}`).join(" ") + " " : "";
-  return `tar -C ${shq(fromRoot)} ${excludes}-cf - -- ${rels.map(shq).join(" ")}`;
+  const excludes = [".git", ...(outside ? FETCH_EXCLUDED_NAMES : [])].map((n) => `--exclude=${shq(n)}`).join(" ");
+  return `tar -C ${shq(fromRoot)} ${excludes} -cf - -- ${rels.map(shq).join(" ")}`;
 }
 
-/** Throws when a path the host asks for is, holds, or leads to a credential file that stays on this laptop. */
-function refuseLeftBehind(m: { asked: string; from: string }): void {
-  const held = leftBehindInPath(m.from);
+/** Throws when a path the host asks for is, holds, or leads to a credential file that stays on this laptop. `gits` gets each `.git` inside it. */
+function refuseLeftBehind(m: { asked: string; from: string }, gits?: string[]): void {
+  const held = leftBehindInPath(m.from, undefined, gits);
   if (held) throw new Error(held === m.from ? `${m.asked} stays on the laptop; a sync never carries it` : `${held} stays on the laptop; a sync never carries it, so name the parts of ${m.asked} you need`);
 }
 
@@ -295,7 +296,8 @@ async function pullPaths(args: SyncRequestArgs, host: RemoteHost, where: Paramet
   const present = mapped.filter((_, i) => sizes[i]!.kind !== "missing");
   const total = sizes.reduce((n, s) => n + (s.bytes ?? 0), 0);
   if (total > PULL_HARD_CAP_BYTES) throw new Error(`that is ${mb(total)}, over the ${mb(PULL_HARD_CAP_BYTES)} a pull carries; name smaller parts`);
-  for (const m of mapped) refuseLeftBehind(m);
+  const gits: string[] = [];
+  for (const m of mapped) refuseLeftBehind(m, gits);
   // One tar stream per root, unpacked in the matching place on the host.
   const groups = new Map<string, { fromRoot: string; toRoot: string; rels: string[]; outside: boolean }>();
   for (const m of present) {
@@ -314,6 +316,7 @@ async function pullPaths(args: SyncRequestArgs, host: RemoteHost, where: Paramet
     lines: [
       present.length ? `brought ${present.length} path${present.length === 1 ? "" : "s"} from the laptop` : "nothing brought",
       ...present.map((m) => `  ← ${m.asked}${size(m) ? ` (${mb(size(m)!)})` : ""}${m.outside ? ` into ${m.to}` : ""}`),
+      ...listed(gits.map((g) => `  left on the laptop: ${g}, so this copy has no git history`)),
       ...(missing.length ? [`not on the laptop: ${missing.map((m) => m.asked).join(", ")}`] : []),
     ],
   };
