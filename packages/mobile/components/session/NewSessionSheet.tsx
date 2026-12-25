@@ -5,7 +5,8 @@
 // The sheet opens with the keyboard down so every choice is in view; agent,
 // machine, folder, model and the rest are pre-filled and only need a tap when
 // the default is wrong.
-import { StyleSheet, TouchableOpacity, View as RNView, Modal, ScrollView, KeyboardAvoidingView, Platform } from 'react-native';
+import { StyleSheet, TouchableOpacity, View as RNView, ScrollView, KeyboardAvoidingView, Platform } from 'react-native';
+import { CoverModal } from '@/components/CoverModal';
 import { TextInput, Text as RNText } from '@/components/Themed';
 import { Component, useEffect, useState, useRef, useMemo, type ReactNode } from 'react';
 import { router as appRouter, useRouter } from 'expo-router';
@@ -498,7 +499,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
   );
 
   return (
-    <Modal visible={visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
+    <CoverModal visible={visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
       {/* An Android Modal renders outside the app's root view, so the
           composer's gesture-handler send button needs a root of its own. */}
       <GestureHandlerRootView style={{ flex: 1 }}>
@@ -726,7 +727,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
         />
       </KeyboardAvoidingView>
       </GestureHandlerRootView>
-    </Modal>
+    </CoverModal>
   );
 }
 

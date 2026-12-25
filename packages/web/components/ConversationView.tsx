@@ -61,6 +61,8 @@ import { StableContextCards } from "./StableContextCards";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { cssZoomOf } from "../lib/cssZoom";
 import { RevealAncestryCtx, RevealInBandCtx, useHostsReveal, useRevealAncestryWith } from "../lib/revealHost";
+import { useTranscriptShows } from "../lib/readAloud/useTranscriptShows";
+import { useBandComposer } from "./conversation/useBandComposer";
 import { MenuKeyCaps, ShortcutTooltip } from "./KeyboardShortcutsHelp";
 import { stashAfterSend, toggleSessionsLikeFirst } from "../store/undoActions";
 import { MenuTarget, noteRowVerbActed, rowVerbIds } from "../lib/hoverTarget";
@@ -203,7 +205,7 @@ import { VaultReadyLine } from "./conversation/blocks/VaultRequestCard";
 import { AgentSwitchDivider, BashCommandBlock, ContextRecoveryDivider, ChatWakeBlock, CommandMessageBlock, SlashCommandChip, CompactionSummaryBlock, EscalationDivider, FoldedPromptBlock, HuddleSummaryBlock, InterruptStatusLine, MachineMoveDivider, NudgeLine, ReviveDivider, ScheduledTaskBlock, SessionMessageBlock, SkillExpansionBlock, SystemBlock, TaskNotificationLine, TeammateEventsBlock, WorkflowEventBlock, WorkflowTaskBlock } from "./conversation/blocks/systemBlocks";
 import { CompactTurnCard } from "./conversation/blocks/compactTurnCard";
 import { AgentWorkingBubble, AssistantBlock, CompactCollapsedTurn, ForkSeedMark, GitDiffPanel, StoryTimelineView, ThreadSummaryView, UserPrompt } from "./conversation/blocks/turnBlocks";
-import { cleanChatOf, cleanKeepsSystemRow, cleanMainLines, type MainLine } from "../lib/cleanThread";
+import { cleanChatOf, cleanKeepsSystemRow, cleanMainLines, readAloudSourceOf, type MainLine } from "../lib/cleanThread";
 import { COMPACT_TAIL_HEIGHT, EMPTY_CHILD_CONVERSATIONS, EMPTY_RECEIPT_ENTRIES } from "../lib/conversationTurnDefaults";
 import { FOLD_KEPT_USER_KINDS, canAnchorForkChips, classifyUserMessage, directUserOf, cleanStickyContent, stickyCommand, extractCompactionSummaryContent, isAlwaysVisibleToolCall, isHiddenStubMessage, isStickyWorthy, isToolReceiptRow, normalizePendingContent, parseCastCommand, parseWorkflowEventContent, sameStringArray, stripSystemTags } from "./conversation/classify";
 import { formatMessagePartsForCopy, useRelativeTime } from "../lib/conversationFormat";
@@ -3787,15 +3789,9 @@ const ConversationViewInner = (
   // in it checks before showing a conversation (lib/revealHost).
   const revealAncestry = useRevealAncestryWith(conversation?._id ?? "");
   const inRevealBand = useContext(RevealInBandCtx);
-  // Inside a reveal band the transcript is the point: the composer waits
-  // behind a small button until the reader means to write (or a draft exists).
-  const [bandComposerOpen, setBandComposerOpen] = useState(() => !!conversation?.draft_message);
-  const focusBandComposerRef = useRef(false);
-  useLayoutEffect(() => {
-    if (!bandComposerOpen || !focusBandComposerRef.current) return;
-    focusBandComposerRef.current = false;
-    messageInputRef.current?.querySelector("textarea")?.focus();
-  }, [bandComposerOpen]);
+  const [bandComposerOpen, openBandComposer] = useBandComposer(!!conversation?.draft_message, messageInputRef);
+  // Which conversation this transcript draws, for the voice that reads in it (lib/readAloud/transcripts).
+  const transcriptRef = useTranscriptShows(effectiveConversationId);
   // Keyed on the conversation as well as the band: one instance of this view
   // serves every session the inbox selects, and a fold left over from the
   // session that hosted a band used to follow the reader to the next one.
@@ -4314,11 +4310,11 @@ const ConversationViewInner = (
       const onCollapseTurn = foldTurns && turnKey && isTurnFirst ? collapseTurnHandlerFor(msg, turnKey) : undefined;
 
       const relevantToolResults = relevantToolResultsFor(msg);
-
       const assistantBlock = (
         <AssistantBlock
           key={msg._id}
           content={clean ? clean.text : msg.content}
+          storedContent={readAloudSourceOf(msg, clean)}
           timestamp={msg.timestamp}
           thinking={clean ? undefined : msg.thinking}
           showThinking={showThinking}
@@ -4531,7 +4527,7 @@ const ConversationViewInner = (
     <ImageGalleryProvider conversationId={conversation?._id} onJumpToMessage={scrollToMessageById} quotable={showMessageInput && effectiveIsOwner}>
     <ReviewComposerContext.Provider value={reviewComposer}>
     <TeamProposalContext.Provider value={teamProposals}>
-    <main data-cc-conversation data-cc-context={showSessionContext ? "" : undefined} data-reveal-chrome={inRevealBand ? "band" : hostingReveal ? "host" : undefined} className="relative flex flex-col bg-sol-bg h-full overflow-x-clip" style={commentRailW ? { paddingRight: commentRailW } : undefined} onDragEnter={handleDragEnter} onDragOver={handleDragOver} onDragLeave={handleDragLeave} onDrop={handleDrop}>
+    <main ref={transcriptRef} data-cc-conversation data-cc-context={showSessionContext ? "" : undefined} data-reveal-chrome={inRevealBand ? "band" : hostingReveal ? "host" : undefined} className="relative flex flex-col bg-sol-bg h-full overflow-x-clip" style={commentRailW ? { paddingRight: commentRailW } : undefined} onDragEnter={handleDragEnter} onDragOver={handleDragOver} onDragLeave={handleDragLeave} onDrop={handleDrop}>
       {isDragging && !isHostedAgentType(conversation?.agent_type) && (
         <div className="absolute inset-0 z-50 flex items-center justify-center bg-sol-bg/95" style={{ animation: "fadeIn 150ms ease-out" }}>
           <div className="border-2 border-dashed border-sol-cyan rounded-xl p-12 text-center">
@@ -5629,10 +5625,7 @@ const ConversationViewInner = (
             <div className="flex justify-end px-4 pb-3 pt-1">
               <button
                 type="button"
-                onClick={() => {
-                  focusBandComposerRef.current = true;
-                  setBandComposerOpen(true);
-                }}
+                onClick={openBandComposer}
                 className="flex items-center gap-1.5 rounded-full border border-sol-border bg-sol-bg-alt px-3 py-1 text-xs text-sol-text-muted transition-colors hover:border-sol-blue/50 hover:text-sol-text"
               >
                 <MessageSquare className="h-3.5 w-3.5" />

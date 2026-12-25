@@ -11,6 +11,7 @@ import { isOrphanOrSubagent, type WorkState } from "./inboxFilters";
 import { nestParentIdOf } from "./ccAccountsShared";
 import { derivePresenceState } from "./presenceState";
 import { WORKING_SET_RECENCY_MS, addressesAgent, inboxEpoch, extractRepoFromRemoteUrl, parseThreadStateStatus, threadStateHeadline, type ThreadStateStatus } from "@codecast/shared/contracts";
+import { pagePictureUrl, storageUrl } from "./lib/sessionMedia";
 import { accessJudgeFor, canAccessDoc, workspaceKey } from "./lib/access";
 import { userCanAccessRole } from "./lib/orgAccess";
 import { workspaceHasFeature } from "./lib/teamFeatureGuard";
@@ -813,9 +814,6 @@ function actorCache(ctx: Ctx) {
   };
 }
 
-const storageUrl = async (ctx: any, storageId: any): Promise<string | undefined> =>
-  storageId && ctx.storage?.getUrl ? (await ctx.storage.getUrl(storageId)) ?? undefined : undefined;
-
 /** Whose rows the feed windows: every member of the scope's team, or the
  *  caller alone in a personal workspace. One read of the memberships. */
 async function scopeMemberIds(ctx: Ctx, resolved: ResolvedScope): Promise<Id<"users">[]> {
@@ -1266,7 +1264,7 @@ export async function computeScopeFeed(
   for (const row of page) {
     if (row.kind === "artifact") {
       const a = await ctx.db.get(row.id as any);
-      row.image_url = a?.kind === "image" ? await storageUrl(ctx, a.storage_id) : await storageUrl(ctx, a?.thumb_storage_id);
+      row.image_url = await pagePictureUrl(ctx, a as any);
     } else if (row.kind === "session") {
       const img = await ctx.db.query("conversation_images")
         .withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", row.id))

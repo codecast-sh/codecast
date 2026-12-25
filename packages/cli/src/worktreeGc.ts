@@ -364,6 +364,7 @@ export async function commitRunLeftovers(tree: string, name: string, message: st
  */
 export async function releaseTree(repoRoot: string, worktreePath: string, hooks?: TrashHooks): Promise<void> {
   refuseHeld(worktreePath);
+  await (await import("./launchPaths.js")).requireUnusedLaunchPaths(worktreePath);
   // `git worktree prune` never drops a locked entry: a tree trashed while locked stays listed,
   // and its branch stays checked out by a ghost no `git worktree add` can get past. Claude Code
   // locks its agent worktrees with the agent's pid.

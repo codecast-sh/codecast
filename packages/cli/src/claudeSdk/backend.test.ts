@@ -529,3 +529,25 @@ test("a resume's model and effort replace the start's, and an empty answer keeps
   expect(withFlags(withFlags(args, "--model", ["--model", "opus"]), "--effort", ["--effort", "high"])).toEqual(["--permission-mode", "default", "--model", "opus", "--effort", "high"]);
   expect(withFlags(args, "--model", [])).toEqual(args);
 });
+
+test("a saved missing wrapper is ignored on resume and removed from the registry", async () => {
+  const world = fakeWorld(["text"]);
+  worlds.push(world);
+  const spec = world.spec({ resume: true, spawnPrefix: [path.join(world.dir, "removed", "cast"), "_disclaimed", "--"] });
+  fs.writeFileSync(path.join(world.hostDir, "conversations.json"), JSON.stringify({ conv1: { sessionId: spec.sessionId, hostId: spec.sessionId, spec } }));
+  const b = makeBackend(world);
+  const client = await b.backend.ensure("conv1");
+  expect(client?.state?.init?.version).toBe("2.1.319");
+  expect(b.backend.specFor("conv1")?.spawnPrefix).toBeUndefined();
+  const saved = JSON.parse(fs.readFileSync(path.join(world.hostDir, "conversations.json"), "utf8"));
+  expect(saved.conv1.spec.spawnPrefix).toBeUndefined();
+}, T);
+
+test("a failed start carries its stderr into the daemon's failure reason", async () => {
+  const world = fakeWorld([]);
+  worlds.push(world);
+  const executable = path.join(world.dir, "fails-to-start");
+  fs.writeFileSync(executable, "#!/bin/sh\necho 'agent startup diagnostic' >&2\nexit 1\n", { mode: 0o755 });
+  const b = makeBackend(world);
+  await expect(b.backend.start("conv1", world.spec({ executable }))).rejects.toThrow("agent startup diagnostic");
+}, T);
