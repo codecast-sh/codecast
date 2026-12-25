@@ -81,6 +81,18 @@ describe("what travels", () => {
     expect(all.agentPaths).toEqual([".claude"]);
   });
 
+  test("a bare repository stays whatever an always pattern says; a file git tracks inside one travels", async () => {
+    const d = repo();
+    write(d, "vendor/lib.js", "1\n");
+    for (const n of ["app.git", "fixture.git"]) git(d, "init", "-q", "--bare", `vendor/${n}`);
+    git(d, "add", "-f", "vendor/fixture.git/HEAD");
+    for (const always of [["vendor"], ["vendor/app.git"], ["vendor/app.git/HEAD", "vendor/lib.js"], ["*"]]) {
+      const r = await snap(d, { scope: { always } });
+      expect(files(d, r.tree).filter((f) => f.startsWith("vendor/"))).toEqual(["vendor/fixture.git/HEAD", "vendor/lib.js"]);
+      expect(r.skipped).toContainEqual({ path: "vendor/app.git/", reason: "repo" });
+    }
+  });
+
   test("gitignored files travel; dependency folders, oversized files, process files and nested repos stay", async () => {
     const d = repo();
     write(d, ".env", "SECRET=1\n");

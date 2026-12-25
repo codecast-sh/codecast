@@ -154,9 +154,10 @@ export function leftBehindInPath(file: string, names = leaveBehindNames(), gits:
     }
     if (at === path.dirname(at)) break;
   }
+  // Up to the nearest checkout: a worktree can sit inside the bare repository it belongs to.
   for (let at = real; ; at = path.dirname(at)) {
     if (fold(path.basename(at)) === ".git" || isGitStore(at)) throw storeStays(at);
-    if (at === path.dirname(at)) break;
+    if (at === path.dirname(at) || fs.existsSync(path.join(at, ".git"))) break;
   }
   return stat.isDirectory() ? leftBehindInFolder(real, names, gits)[0] ?? null : null;
 }
