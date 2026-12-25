@@ -350,3 +350,150 @@ test("a standing session that is a registered one is never failed over", async (
   expect((await w.t.run((ctx: any) => ctx.db.get(w.conv))).owner_device_id).toBe("jason-mac");
   expect(await notices(w.t, w.seed.ashot)).toEqual([]);
 });
+
+// A role that stays on its machine (org_roles.stays_put): the sweep never
+// moves it, whatever is wrong, and its owner still hears about it once.
+type World = Awaited<ReturnType<typeof world>>;
+const stay = (w: World, on = true) => w.asAshot.mutation(anyApi.orgRoles.setStaysPut, { role_id: String(w.role._id), on });
+const state = (w: World) => w.t.run(async (ctx: any) => ({ conv: await ctx.db.get(w.conv), role: await ctx.db.get(w.role._id) }));
+const patchMac = (w: World, fields: Record<string, unknown>) => w.t.run(async (ctx: any) => {
+  const mac = (await ctx.db.query("devices").collect()).find((d: any) => d.device_id === "jason-mac");
+  await ctx.db.patch(mac._id, fields);
+});
+const setFloor = (w: World, value: string) => w.t.run((ctx: any) => ctx.db.insert("system_config", { key: "min_cli_version", value, updated_at: w.now }));
+/** A sweep later on, with the cloud host still beating. */
+const sweepAt = async (w: World, now: number) => {
+  await w.t.run(async (ctx: any) => { const c = (await ctx.db.query("devices").collect()).find((d: any) => d.device_id === "cloud-1"); await ctx.db.patch(c._id, { last_seen: now }); });
+  return sweep(w.t, now);
+};
+const queueWake = (w: World) => w.t.run((ctx: any) => ctx.db.insert("pending_messages", { conversation_id: w.conv, from_user_id: w.seed.ashot, owner_user_id: w.seed.jason, content: "wake", status: "pending", origin: "scheduler", created_at: w.now, retry_count: 0 } as any));
+
+const TROUBLES: Array<[string, number, (w: World) => Promise<unknown>, string]> = [
+  ["offline", ROLE_FAILOVER_QUIET_MS + MIN, async () => {}, "went offline for over 1 hour"],
+  ["freezing", 10_000, (w) => patchMac(w, { loop_freeze_1h_ms: 200_000 }), "kept freezing"],
+  ["below_floor", 10_000, async (w) => { await setFloor(w, "1.5.0"); await patchMac(w, { cli_version: "1.4.0" }); }, "runs a cast version below the floor"],
+  ["pane_refused", 10_000, (w) => w.t.run((ctx: any) => ctx.db.patch(w.conv, { pane_refused_at: w.now - 5000 })), "stopped taking input"],
+];
+
+for (const [reason, macQuietMs, harm, words] of TROUBLES) {
+  test(`stays put, ${reason}: nothing moves across sweeps, and the owner hears once with Move now's machine`, async () => {
+    const w = await world({ macQuietMs });
+    await harm(w);
+    await stay(w);
+    expect((await sweep(w.t, w.now)).outcomes).toEqual([expect.objectContaining({ reason, moved: false })]);
+    expect((await sweepAt(w, w.now + 5 * MIN)).outcomes).toEqual([]);
+    const { conv, role } = await state(w);
+    expect(conv.owner_device_id).toBe("jason-mac");
+    expect(role.failover).toMatchObject({ reason, kept: true, from: { label: "Jason's MacBook" }, next: { device_id: "cloud-1" } });
+    expect(role.failover.to).toBeUndefined();
+    const lines = await notices(w.t, w.seed.ashot);
+    expect(lines).toHaveLength(1);
+    expect(lines[0].message).toStartWith("@agent-quality is waiting: Jason's MacBook ");
+    expect(lines[0].message).toContain(words);
+    expect(lines[0].message).toEndWith("it is set to stay on its machine. Move now on its page takes it to cloud-1.");
+  });
+
+  test(`free to move, ${reason}: the sweep moves it and records why and from where`, async () => {
+    const w = await world({ macQuietMs });
+    await harm(w);
+    expect((await sweep(w.t, w.now)).outcomes).toEqual([expect.objectContaining({ reason, moved: true, to: "cloud-1" })]);
+    const { conv, role } = await state(w);
+    expect(conv.owner_device_id).toBe("cloud-1");
+    expect(role.moves).toEqual([{ at: expect.any(Number), reason, from: { device_id: "jason-mac", label: "Jason's MacBook" }, to: { device_id: "cloud-1", label: "cloud-1" } }]);
+  });
+}
+
+test("stays put with nothing queued: an offline machine shows on the role, and the owner hears when work waits", async () => {
+  const w = await world({ macQuietMs: ROLE_FAILOVER_QUIET_MS + MIN, queued: false });
+  await stay(w);
+  await sweep(w.t, w.now);
+  expect((await state(w)).role.failover).toMatchObject({ reason: "offline", kept: true, idle: true });
+  expect(await notices(w.t, w.seed.ashot)).toHaveLength(0);
+  await queueWake(w);
+  await sweepAt(w, w.now + 5 * MIN);
+  await sweepAt(w, w.now + 10 * MIN);
+  expect((await state(w)).role.failover.idle).toBeUndefined();
+  expect(await notices(w.t, w.seed.ashot)).toHaveLength(1);
+});
+
+test("stays put, frozen and then offline: the owner hears again, since the machine now takes nothing", async () => {
+  const w = await world({ macQuietMs: 10_000 });
+  await patchMac(w, { loop_freeze_1h_ms: 200_000 });
+  await stay(w);
+  await sweep(w.t, w.now);
+  await patchMac(w, { last_seen: w.now - ROLE_FAILOVER_QUIET_MS - MIN });
+  await sweepAt(w, w.now + 5 * MIN);
+  await sweepAt(w, w.now + 10 * MIN);
+  expect((await notices(w.t, w.seed.ashot)).map((n: any) => /offline/.test(n.message))).toEqual([false, true]);
+});
+
+test("the line of a role that stays put clears once its machine serves again", async () => {
+  const w = await world({ macQuietMs: ROLE_FAILOVER_QUIET_MS + MIN });
+  await stay(w);
+  await sweep(w.t, w.now);
+  await patchMac(w, { last_seen: Date.now() });
+  await sweep(w.t, Date.now());
+  expect((await state(w)).role.failover).toBeUndefined();
+});
+
+test("turned off again, the next sweep moves it", async () => {
+  const w = await world({ macQuietMs: ROLE_FAILOVER_QUIET_MS + MIN });
+  await stay(w);
+  await sweep(w.t, w.now);
+  await stay(w, false);
+  await sweepAt(w, w.now + 5 * MIN);
+  const { conv, role } = await state(w);
+  expect(conv.owner_device_id).toBe("cloud-1");
+  expect(role.failover).toMatchObject({ to: { device_id: "cloud-1" } });
+  expect(role.failover.kept).toBeUndefined();
+});
+
+test("a move by hand still works on a role that stays put, and is recorded", async () => {
+  const w = await world({ macQuietMs: ROLE_FAILOVER_QUIET_MS + MIN });
+  await stay(w);
+  await sweep(w.t, w.now);
+  await w.asAshot.mutation(anyApi.orgRoles.move, { role_id: String(w.role._id), device_id: "cloud-1" });
+  const { conv, role } = await state(w);
+  expect(conv.owner_device_id).toBe("cloud-1");
+  expect(role).toMatchObject({ stays_put: true, moves: [{ from: { label: "Jason's MacBook" }, to: { label: "cloud-1" }, by: w.seed.ashot }] });
+  expect(role.moves[0].reason).toBeUndefined();
+  expect(role.failover).toBeUndefined();
+});
+
+test("Move now takes it to the named machine, keeps the setting, and offers Move back", async () => {
+  const w = await world({ macQuietMs: ROLE_FAILOVER_QUIET_MS + MIN });
+  await stay(w);
+  await sweep(w.t, w.now);
+  const press = (as: any, device_id = "cloud-1") => as.mutation(anyApi.roleFailover.moveNow, { role_id: String(w.role._id), device_id });
+  await expect(press(w.t.withIdentity({ subject: `${w.seed.jason}|test` }))).rejects.toThrow(/Only an admin/);
+  // A laptop is not a machine the line would name.
+  await expect(press(w.asAshot, "ashot-mac")).rejects.toThrow("That machine can't take it now");
+  await press(w.asAshot);
+  const { conv, role } = await state(w);
+  expect(conv.owner_device_id).toBe("cloud-1");
+  expect(role).toMatchObject({ stays_put: true, failover: { reason: "offline", from: { device_id: "jason-mac" }, to: { device_id: "cloud-1" }, cross_user: true }, moves: [{ reason: "offline", by: w.seed.ashot }] });
+  expect(role.failover.kept).toBeUndefined();
+  await expect(press(w.asAshot)).rejects.toThrow("not waiting on its machine");
+});
+
+test("a move back is not undone within the hour while the machine still freezes", async () => {
+  const w = await world({ macQuietMs: 10_000 });
+  await patchMac(w, { loop_freeze_1h_ms: 200_000 });
+  await shareMac(w);
+  await sweep(w.t, w.now);
+  await w.asAshot.mutation(anyApi.roleFailover.moveBack, { role_id: String(w.role._id) });
+  const moved = Date.now();
+  await patchMac(w, { last_seen: moved + 55 * MIN });
+  await sweepAt(w, moved + 55 * MIN);
+  expect((await state(w)).conv.owner_device_id).toBe("jason-mac");
+  await patchMac(w, { last_seen: moved + 62 * MIN });
+  await sweepAt(w, moved + 62 * MIN);
+  expect((await state(w)).conv.owner_device_id).toBe("cloud-1");
+});
+
+test("only someone who runs the role sets whether it stays", async () => {
+  const w = await world({ macQuietMs: MIN });
+  const asJason = w.t.withIdentity({ subject: `${w.seed.jason}|test` });
+  await expect(asJason.mutation(anyApi.orgRoles.setStaysPut, { role_id: String(w.role._id), on: true })).rejects.toThrow(/Only an admin/);
+  expect((await state(w)).role.stays_put).toBeUndefined();
+});

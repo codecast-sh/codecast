@@ -586,6 +586,7 @@ export const OTHER_ROW_DELETES: Readonly<Record<string, string>> = {
   restoreSession: "the viewer's inbox hide row; the server writes it on a stash or dismiss and no client collection holds hide rows",
   moveSessionToDevice: "managed_sessions rows of the old device, reported by daemons; the client never inserts managedSessions rows",
   moveOrgRoleBack: "managed_sessions rows of the standing session's old device, as moveSessionToDevice",
+  moveOrgRoleNow: "managed_sessions rows of the standing session's old device, as moveSessionToDevice",
   setSecretAskFirst: "secret_approvals rows, created by agents asking for a secret; no client collection holds them",
   setAccountDevices: "account_pool_copies a device no longer may hold, recorded by daemons; the client only patches the pool row's device_ids",
   setRoomLocked: "room knocks, created by a guest's server knock; the client never inserts roomKnocks rows",

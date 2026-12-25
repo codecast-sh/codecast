@@ -289,6 +289,8 @@ export type OrgUpdateRoleInput = {
   hires_freely?: boolean;
   // Containment; dispatch routes it to orgRoles.setKeepsReportsInside.
   keeps_reports_inside?: boolean;
+  // Whether the failover leaves it where it is; dispatch routes it to orgRoles.setStaysPut.
+  stays_put?: boolean;
 };
 
 export type OrgSliceActions = DecisionAreasSliceActions & {
@@ -388,6 +390,8 @@ type OrgServerVerbs<R> = {
   provisionOrgRole: (roleId: string) => R;
   /** Return a failed-over role to the host it left: roleFailover.moveBack. */
   moveOrgRoleBack: (roleId: string) => void;
+  /** Take a role that stays on its machine to the one its line names: roleFailover.moveNow. */
+  moveOrgRoleNow: (roleId: string, deviceId: string) => void;
   /** Leave a failed-over role where the move put it and clear its line: roleFailover.keepHere. */
   keepOrgRoleHere: (roleId: string) => void;
   /** A template role's setup item (H3): orgTemplates.setup. */
@@ -940,7 +944,7 @@ export function orgIntentNoticeText(intent: OrgIntent, reason: "refused" | "expi
     // server's value either way).
     case "line": return reason === "refused" ? `Setting the line to ${intent.slug} ${tail}; put back.` : "";
     case "retireRole": return `Retiring @${intent.handle} ${tail}; the role is back.`;
-    case "moveBack": return intent.keep ? `Keeping @${intent.handle} on ${intent.from.to?.label ?? "its new host"} ${tail}.` : `Moving @${intent.handle} back to ${intent.from.from.label} ${tail}.`;
+    case "moveBack": return intent.now ? `Moving @${intent.handle} to ${intent.from.next?.label ?? "its new machine"} ${tail}.` : intent.keep ? `Keeping @${intent.handle} on ${intent.from.to?.label ?? "its new host"} ${tail}.` : `Moving @${intent.handle} back to ${intent.from.from.label} ${tail}.`;
     case "moveSession": return `Moving the session ${tail}; it is back where it was.`;
     case "moveRole": return `Moving the role ${tail}; it is back where it was.`;
     case "movePerson": return `Moving the person ${tail}; they are back where they were.`;
@@ -1061,7 +1065,7 @@ export function dropRejectedOrgIntent(state: { orgIntents: OrgIntent[]; dropOrgI
     (action === "setOrgPersonProfile" && i.kind === "personProfile" && i.user_id === args[1] && sameValue(shortProfileKeys(i.fields), shortProfileKeys((args[2] as PersonShortProfile | undefined) ?? {}))) ||
     (action === "setOrgRoleManagers" && i.kind === "roleManagers" && i.role_id === args[0]) ||
     (action === "setRoleLine" && i.kind === "line" && i.role_id === args[0] && i.slug === args[1]) ||
-    ((action === "moveOrgRoleBack" || action === "keepOrgRoleHere") && i.kind === "moveBack" && i.role_id === args[0] && !!i.keep === (action === "keepOrgRoleHere")) ||
+    (i.kind === "moveBack" && i.role_id === args[0] && action === (i.now ? "moveOrgRoleNow" : i.keep ? "keepOrgRoleHere" : "moveOrgRoleBack")) ||
     ((action === "undoOrgChange" || action === "redoOrgChange") && i.kind === "undoChange" && i.batch === args[0] && i.redo === (action === "redoOrgChange")));
   for (const i of reverts) { state.revertOrgIntent(i.id); notices.push(orgIntentNoticeText(i, "refused")); }
   const revised = orgVerdictRevisedNotice(error);
@@ -1573,7 +1577,12 @@ export function createOrgSlice(): OrgSliceImpl {
     }),
 
     keepOrgRoleHere: action(function (this: OrgDraft, roleId: string) {
-      const intent = this.orgTree && moveBackIntent(this.orgTree, roleId, intentId(), true);
+      const intent = this.orgTree && moveBackIntent(this.orgTree, roleId, intentId(), "keep");
+      if (intent) { applyOrgIntent(this.orgTree!, intent); pushIntent(this, intent); }
+    }),
+
+    moveOrgRoleNow: action(function (this: OrgDraft, roleId: string, _deviceId: string) {
+      const intent = this.orgTree && moveBackIntent(this.orgTree, roleId, intentId(), "now");
       if (intent) { applyOrgIntent(this.orgTree!, intent); pushIntent(this, intent); }
     }),
 

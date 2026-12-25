@@ -25,11 +25,11 @@ const { RoleFailoverNote } = await import("./RoleFailoverNote");
 const base = { at: 1, reason: "offline" as const, owner_user_id: "me", from: { device_id: "mac", label: "Jason's MacBook", user_id: "jason" }, to: { device_id: "c1", label: "cloud-1", user_id: "me" } };
 const nameOf = (id: string) => (id === "jason" ? "Jason" : "someone");
 
-async function mount(failover: any, onMoveBack?: () => void, back: "ok" | "offline" | "not_yours" | null = "ok", onKeep?: () => void) {
+async function mount(failover: any, onMoveBack?: () => void, back: "ok" | "offline" | "not_yours" | null = "ok", onKeep?: () => void, onMoveNow?: (deviceId: string) => void) {
   const host = document.createElement("div");
   document.body.appendChild(host);
   const root = createRoot(host);
-  await act(async () => { root.render(React.createElement(RoleFailoverNote, { role: { handle: "agent-quality", name: "Agent Quality" }, failover, viewerId: "me", nameOf, onMoveBack, onKeep, back })); });
+  await act(async () => { root.render(React.createElement(RoleFailoverNote, { role: { handle: "agent-quality", name: "Agent Quality" }, failover, viewerId: "me", nameOf, onMoveBack, onKeep, onMoveNow, back })); });
   return { host, unmount: () => act(async () => root.unmount()) };
 }
 
@@ -98,5 +98,46 @@ test("a host still offline holds the button and marks the host", async () => {
 test("a viewer who may not move it sees the line without the button", async () => {
   const { host, unmount } = await mount(base, undefined);
   expect(host.querySelector("[data-failover-back]")).toBeNull();
+  await unmount();
+});
+
+const kept = { ...base, to: undefined, kept: true, from: { device_id: "mac", label: "studio-mac", user_id: "me" }, next: { device_id: "c1", label: "cloud-1", user_id: "me" } };
+
+test("a role that stays on its machine says what is wrong with it, and Move now takes one press on the same account", async () => {
+  const went: string[] = [];
+  const { host, unmount } = await mount(kept, undefined, null, undefined, (d) => went.push(d));
+  expect(host.querySelector("[data-head-failover]")?.getAttribute("data-head-failover")).toBe("kept");
+  expect(host.textContent).toContain("Waiting");
+  expect(host.textContent).toContain("went offline");
+  expect(host.querySelector("[data-failover-kept]")?.textContent).toBe("stays on its machine");
+  await act(async () => { (host.querySelector("[data-failover-now]") as HTMLButtonElement).click(); });
+  expect(went).toEqual(["c1"]);
+  await unmount();
+});
+
+test("Move now onto another account asks first", async () => {
+  const went: string[] = [];
+  const { host, unmount } = await mount({ ...kept, next: { ...kept.next, user_id: "jason" } }, undefined, null, undefined, (d) => went.push(d));
+  await act(async () => { (host.querySelector("[data-failover-now]") as HTMLButtonElement).click(); });
+  expect(went).toEqual([]);
+  const review = document.querySelector("[data-switch-review]")!;
+  expect(review.getAttribute("data-switch-review")).toBe("Move @agent-quality now");
+  expect(review.textContent).toContain("Jason");
+  await act(async () => { (review.querySelector("[data-switch-confirm]") as HTMLButtonElement).click(); });
+  expect(went).toEqual(["c1"]);
+  await unmount();
+});
+
+test("a role that stays put with nothing waiting still says its machine can't work, and with no machine to take it offers no move", async () => {
+  const { host, unmount } = await mount({ ...kept, idle: true, reason: "below_floor", next: undefined }, undefined, null, undefined, () => {});
+  expect(host.textContent).toContain("Can't work");
+  expect(host.textContent).toContain("no always-on machine can run it");
+  expect(host.querySelector("[data-failover-now]")).toBeNull();
+  await unmount();
+});
+
+test("a viewer who may not move it sees the held line without Move now", async () => {
+  const { host, unmount } = await mount(kept);
+  expect(host.querySelector("[data-failover-now]")).toBeNull();
   await unmount();
 });

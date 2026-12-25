@@ -1653,6 +1653,8 @@ export const brief = query({
         icon: role.icon ?? null, team_id: role.team_id ?? null,
         trust: trustOf(role), reports_to: role.reports_to, review_backend: role.review_backend ?? null,
         authority: role.authority ?? [],
+        // Where it may run and where it has been (roleFailover.ts).
+        stays_put: role.stays_put === true, moves: role.moves ?? [], failover: role.failover ?? null,
         standing_short_id: standing?.short_id ?? null, standing_conversation_id: standing?._id ?? null,
         checked_at: role.checked_at ?? null,
         // The rooms it follows (agent-channels.md C1): `cast brief` reads

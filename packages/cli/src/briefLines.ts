@@ -10,6 +10,7 @@ import { isWholeWorkspaceRole } from "@codecast/shared/contracts/orgLead";
 import { usedOf } from "@codecast/shared/contracts/orgCapacity";
 import { roleIdentity } from "@codecast/shared/contracts/orgIdentity";
 import { autonomyOn, autonomyWords } from "@codecast/shared/contracts/roleAutonomy";
+import { ROLE_STAYS_LABEL, roleFailoverHeldWords, roleFailoverReasonWords, roleFailoverTag, roleMoveWhy, type RoleFailover, type RoleMove } from "@codecast/shared/contracts/roleFailover";
 import { formatDateSmart, formatShortDate, relTimeShort } from "@codecast/shared/time";
 import { metricClimbLines } from "@codecast/shared/contracts/rolePlaybook";
 import { WAKE_TUNE_HINT, playbookGuideLines, roleWakeOf, wakeWords, type RoleWake } from "@codecast/shared/contracts/rolePlaybook";
@@ -45,6 +46,17 @@ export function standingSessionLine(role: { standing_short_id?: string | null; r
   const word = (standing?.state_status ?? standing?.state ?? "").replace("_", " ");
   const state = standing ? `${word ? ` · ${word}` : ""}${standing.state_line ? ` · ${standing.state_line}` : ""}` : "";
   return `  ${c.dim}standing session: ${role.standing_short_id ?? "none"}${state}${routineLine(role.routine, now)}${c.reset}`;
+}
+
+/** Where the role runs (roleFailover.ts): whether it stays on its machine, what
+ *  is wrong with that machine now, and its last moves with why and from where. */
+export function roleMachineLines(role: { stays_put?: boolean; failover?: RoleFailover | null; moves?: RoleMove[] }, now: number): string[] {
+  const f = role.failover;
+  return [
+    `  ${c.dim}${ROLE_STAYS_LABEL.toLowerCase()}: ${role.stays_put ? "on" : "off"}${c.reset}`,
+    ...(f && !f.to ? [`  ${c.yellow}${roleFailoverTag(f).toLowerCase()}: ${f.from.label} ${roleFailoverReasonWords(f.reason)}, and ${roleFailoverHeldWords(f)}${c.reset}`] : []),
+    ...(role.moves ?? []).map((m) => `  ${c.dim}moved ${m.from.label} → ${m.to.label} ${formatDateSmart(m.at, now)}: ${roleMoveWhy(m, null)}${c.reset}`),
+  ];
 }
 
 /** The initiatives the role serves, as `cast brief` prints them: the ones it

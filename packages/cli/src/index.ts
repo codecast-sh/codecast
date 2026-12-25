@@ -142,7 +142,7 @@ import { AuthServer } from "./authServer.js";
 import { makeVerifier, registerAuthRequest, startRelayPoller } from "./authRelay.js";
 import { c, fmt, icons, UNVERIFIABLE_MARK } from "./colors.js";
 import { printChatMessage } from "./chatPrint.js";
-import { authorityLine, briefHandLine, briefInitiativeLines, briefTextLines, roleLine, standingSessionLine } from "./briefLines.js";
+import { authorityLine, briefHandLine, briefInitiativeLines, briefTextLines, roleLine, standingSessionLine, roleMachineLines } from "./briefLines.js";
 import { wakeWords } from "@codecast/shared/contracts/rolePlaybook";
 import { parkedNote, planReadiness, stuckAdvice, stuckNote } from "./planReadiness.js";
 import { listedBlockers, listedReady } from "./listedReadiness.js";
@@ -14308,6 +14308,7 @@ roleGroup
     console.log(authorityLine(brief.role, Date.now()));
     console.log(`  ${c.dim}used today: ${usedOf(u.wakes, u.caps.wakes_per_day)} wakes · ${usedOf(u.hands, u.caps.hands_per_day)} sessions started · ${usedOf(u.tokens, u.caps.tokens_per_day)} tokens${u.uncounted_sessions ? ` · tokens not counted for ${u.uncounted_sessions} session${u.uncounted_sessions === 1 ? "" : "s"}` : ""}${c.reset}`);
     console.log(standingSessionLine(brief.role, brief.facts.standing, Date.now()));
+    for (const line of roleMachineLines(brief.role, Date.now())) console.log(line);
     for (const line of briefInitiativeLines(brief.facts.initiatives ?? [], Date.now())) console.log(line);
     for (const h of brief.facts.hands) console.log(briefHandLine(h));
   });
@@ -14456,6 +14457,24 @@ roleGroup
     if (options.json) { console.log(JSON.stringify(result, null, 2)); return; }
     const acct = result.cross_user ? ` ${c.dim}(now runs under your account)${c.reset}` : "";
     console.log(`${c.green}✓${c.reset} @${result.handle} ${c.dim}→ device${c.reset} ${c.magenta}${result.label || deviceLabel()}${c.reset}${acct}`);
+  });
+
+// Whether codecast may move the role off a machine in trouble. Off, it stays
+// where it is and its owner is told; `cast role move` and Move now still work.
+roleGroup
+  .command("failover")
+  .description("Whether codecast moves a role off a machine that is offline, frozen, too old or refusing input: on (the default) | off, it stays on its machine and you are told when that machine is in trouble")
+  .argument("<handle>", "@handle, or-N, or id")
+  .argument("<on|off>", "on | off")
+  .option("--team <name|id>", "Team workspace")
+  .option("--json", "Machine-readable output")
+  .action(async (handle: string, word: string, options: any) => {
+    if (word !== "on" && word !== "off") { console.error(`Say on or off: cast role failover ${handle} on|off`); process.exit(1); }
+    const role_id = await resolveRoleId(handle, options.team);
+    // The stored setting is the other way round: the role stays put.
+    const result = await cliPost("/cli/role/failover", { role_id, on: word === "off", from_session: callingSession() });
+    if (options.json) { console.log(JSON.stringify(result, null, 2)); return; }
+    console.log(`${c.green}✓${c.reset} @${result.handle} failover: ${c.bold}${word}${c.reset} ${c.dim}${word === "off" ? "it stays on its machine until a person moves it" : "codecast moves it when its machine is in trouble"}${c.reset}`);
   });
 
 // The one switch a role has (org-staffing.md S23.1): on, it starts work in

@@ -5,7 +5,7 @@
 import type { WorkState } from "@codecast/shared/contracts";
 import type { OrgTenureSpec } from "@codecast/shared/contracts/orgProposal";
 import type { RoleIcon } from "@codecast/shared/contracts/roleIcon";
-import type { RoleFailover } from "@codecast/shared/contracts/roleFailover";
+import type { RoleFailover, RoleMove } from "@codecast/shared/contracts/roleFailover";
 
 export type StateCounts = Record<WorkState, number>;
 
@@ -152,6 +152,10 @@ export type OrgRole = {
   hires_freely?: boolean;
   /** Containment: on, the roles reporting to this one keep their scopes inside its area. Off unless a person turns it on. */
   keeps_reports_inside?: boolean;
+  /** On, the failover never moves its standing session; a person still can. Off unless a person turns it on. */
+  stays_put?: boolean;
+  /** Its standing session's last moves between machines, newest first. */
+  moves?: RoleMove[];
   /** Knowledge handoff (org-staffing.md S32): which role this one succeeded
    *  for which area, and when the outgoing role handed over the rest. */
   succeeded?: OrgSuccession[];

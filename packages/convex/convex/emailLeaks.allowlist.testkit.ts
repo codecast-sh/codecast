@@ -330,6 +330,7 @@ export const ALLOWED = new Map<string, Allowed>([
   ["orgRoles.ts:setKeepsReportsInside", row(1, "an org role row")],
   ["orgRoles.ts:setLine", row(1, "an org role row")],
   ["orgRoles.ts:setReports", row(1, "an org role row")],
+  ["orgRoles.ts:setStaysPut", row(1, "an org role row")],
   ["orgRoles.ts:updateRole", row(3, "an org role row")],
   ["orgSplit.ts:performSplitRole", row(1, "an org role row")],
   ["orgTemplateLearning.ts:performFileLearned", match(1)],

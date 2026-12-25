@@ -250,7 +250,25 @@ export const orgTables = {
       to: v.optional(v.object({ device_id: v.string(), label: v.string(), user_id: v.id("users") })),
       // The move changed the account it runs and bills under.
       cross_user: v.optional(v.boolean()),
+      // Nothing moved because the role stays put; `idle` until work waits,
+      // which is when the owner is told; `next` is where Move now would go.
+      kept: v.optional(v.boolean()),
+      idle: v.optional(v.boolean()),
+      next: v.optional(v.object({ device_id: v.string(), label: v.string(), user_id: v.id("users") })),
     })),
+    // On, the failover sweep never moves this role's standing session, for
+    // any reason; a person still can. Off (absent) unless a person turns it on.
+    stays_put: v.optional(v.boolean()),
+    // The standing session's last moves, newest first (lib/roleMoves.ts): when,
+    // from where to where, and why. The newest one also times the sweep's
+    // pause, so a move back is not undone within the hour.
+    moves: v.optional(v.array(v.object({
+      at: v.number(),
+      from: v.object({ device_id: v.string(), label: v.string() }),
+      to: v.object({ device_id: v.string(), label: v.string() }),
+      reason: v.optional(v.union(v.literal("offline"), v.literal("below_floor"), v.literal("freezing"), v.literal("pane_refused"))),
+      by: v.optional(v.id("users")),
+    }))),
     // When the hourly sweep first saw each goal in the brief (orgGoals.goalKey
     // to a time). A role rewrites its brief at every wake, so the brief's own
     // age says nothing about how long a goal has sat with nothing matched.
