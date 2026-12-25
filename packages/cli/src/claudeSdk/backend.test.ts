@@ -8,7 +8,7 @@ import { ClaudeSdkBackend, START_PAUSE_MAX_MS, imagesFromTags, SdkQuestionOpenEr
 import { fakeWorld, until, type FakeWorld } from "./testing/harness.js";
 import { sdkHostPaths } from "./paths.js";
 import { LateAnswerError, lateAnswerNotice } from "../lateAnswer.js";
-import { plainStartTrouble } from "./startFailure.js";
+import { cannotStart, plainStartTrouble } from "./startFailure.js";
 import { clearPromptHolds, endResumeParks, RESUME_PARK_AFTER, resumeParkRemainingMs, setForcedPastDialog } from "../pendingPromptHold.js";
 import type { SdkActivity, SdkPermissionAnswer, SdkPermissionRequest } from "./protocol.js";
 
@@ -566,7 +566,7 @@ describe("a session that keeps failing to start", () => {
     const b = makeBackend(world, undefined, {
       castArgv: () => { seen.tries++; return castArgv; },
       shellPrefix: () => { if (!seen.works) throw new Error("spawn failed\n  Not logged in"); return ""; },
-      unableToStart: (_c, cause) => seen.shown.push(cause),
+      unableToStart: (_c, told) => seen.shown.push(told),
       resumed: () => { seen.resumed++; },
     });
     return { backend: b.backend, seen };
@@ -579,7 +579,7 @@ describe("a session that keeps failing to start", () => {
       await expect(i % 2 ? backend.ensure("conv1") : backend.deliver("conv1", `m${i}`, "hi", undefined, { machine: true })).rejects.toMatchObject({ holdReason: TOLD });
     }
     expect(seen.tries).toBe(RESUME_PARK_AFTER);
-    expect(seen.shown).toEqual([TOLD]);
+    expect(seen.shown).toEqual([cannotStart(TOLD)]);
     const wait = resumeParkRemainingMs("conv1");
     expect(wait).toBeGreaterThan(60_000);
 
@@ -598,6 +598,13 @@ describe("a session that keeps failing to start", () => {
     expect(seen.resumed).toBe(1);
   }, T);
 
+  test("a person who asks for the start is told why it failed the first time", async () => {
+    const { backend, seen } = broken();
+    await expect(backend.ensure("conv1", { userInitiated: true })).rejects.toMatchObject({ told: cannotStart(TOLD) });
+    expect(seen.shown).toEqual([cannotStart(TOLD)]);
+    expect(resumeParkRemainingMs("conv1")).toBe(0);
+  }, T);
+
   test("a fixed cause ends the wait: a sign-in at once, a folder when it is back, anything else within ten minutes", async () => {
     const { backend, seen } = broken();
     for (let i = 0; i < RESUME_PARK_AFTER + 6; i++) await expect(backend.ensure("conv1", { userInitiated: true })).rejects.toThrow("could not start");
@@ -612,7 +619,7 @@ describe("a session that keeps failing to start", () => {
     fs.renameSync(cwd, `${cwd}-away`);
     (backend as unknown as { deps: ClaudeSdkBackendDeps }).deps.resumeCwd = async () => ({ refused: "no checkout here" });
     const shown = seen.shown.length;
-    await expect(backend.ensure("conv1", { userInitiated: true })).rejects.toMatchObject({ holdReason: `its folder ${cwd} is not on this machine` });
+    await expect(backend.ensure("conv1", { userInitiated: true })).rejects.toMatchObject({ holdReason: `its folder ${cwd} is not on this machine`, told: "no checkout here" });
     expect(seen.shown).toHaveLength(shown);
     expect(resumeParkRemainingMs("conv1")).toBeGreaterThan(0);
     fs.renameSync(`${cwd}-away`, cwd);

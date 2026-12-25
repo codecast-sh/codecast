@@ -102,8 +102,8 @@ export interface ClaudeSdkBackendDeps {
   sessionChanged: (conversationId: string, previous: string, next: string) => void;
   /** A new host took the session up again after the old one stopped. The server may have reaped its row in the meantime, so it registers again. */
   resumed: (conversationId: string, sessionId: string) => void;
-  /** Starts keep failing and machines now wait between tries: tell the person why. */
-  unableToStart?: (conversationId: string, reason: string) => void;
+  /** A start the person asked for failed, or starts keep failing and machines now wait between tries: show them `told`. */
+  unableToStart?: (conversationId: string, told: string) => void;
   /** The session has no question open any more (answered, interrupted, or the host is gone): a message held for it can go. */
   questionClosed?: (conversationId: string) => void;
   /** Claude Code is older than the backend needs; the daemon falls back to tmux. */
@@ -409,15 +409,18 @@ export class ClaudeSdkBackend {
   }
 
   /** Count a start that failed; past the threshold machines wait longer after each (noteResumeFailure). */
-  private startFailed(conversationId: string, raw: string, why: { missing?: string } = {}): SdkStartError {
-    const { missing } = why;
+  private startFailed(conversationId: string, raw: string, why: { missing?: string; asked?: boolean } = {}): SdkStartError {
+    const { missing, asked } = why;
     const reason = missing ? `its folder ${missing} is not on this machine` : plainStartTrouble(raw, this.bindings.get(conversationId)?.spec.agent);
     this.deps.log(`[claude-sdk] ${conversationId.slice(0, 12)} did not start: ${raw}`);
     // A binding dropped meanwhile (a Claude too old for this backend) has nothing left to start here.
-    const waits = this.bindings.has(conversationId) && noteResumeFailure(conversationId, reason, this.deps.log, Date.now(), { maxMs: START_PAUSE_MAX_MS, ...(missing ? { fixed: () => fs.existsSync(missing) } : {}) }) > 0;
+    if (!this.bindings.has(conversationId)) return new SdkStartError(reason, raw, raw);
+    const waits = noteResumeFailure(conversationId, reason, this.deps.log, Date.now(), { maxMs: START_PAUSE_MAX_MS, ...(missing ? { fixed: () => fs.existsSync(missing) } : {}) }) > 0;
     // A missing folder was told by resumeCwd, with what to do about it.
-    if (waits && !missing) this.deps.unableToStart?.(conversationId, reason);
-    return new SdkStartError(reason, raw);
+    if (missing) return new SdkStartError(reason, raw, raw);
+    const failed = new SdkStartError(reason, raw);
+    if (waits || asked) this.deps.unableToStart?.(conversationId, failed.told);
+    return failed;
   }
 
   /**
@@ -459,7 +462,7 @@ export class ClaudeSdkBackend {
       const { accountPinBy: _held, ...rest } = binding;
       this.bindings.set(conversationId, { ...rest, hostId: spec.sessionId, spec, account, ...(accountPinBy ? { accountPinBy } : {}) });
       this.save();
-      const client = await this.launch(conversationId, spec, account, accountPinBy).catch((err) => { throw this.startFailed(conversationId, err instanceof Error ? err.message : String(err)); });
+      const client = await this.launch(conversationId, spec, account, accountPinBy).catch((err) => { throw this.startFailed(conversationId, err instanceof Error ? err.message : String(err), { asked: opts.userInitiated }); });
       clearResumeFailures(conversationId, this.deps.log);
       this.deps.resumed(conversationId, this.bindings.get(conversationId)?.sessionId ?? spec.sessionId);
       return client;

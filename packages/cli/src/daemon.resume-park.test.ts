@@ -4,7 +4,8 @@
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { cleanupFixtures, fixture } from "./test-helpers/machinePromptFixture";
 import { clearPromptHolds, clearResumeFailures, noteResumeFailure, setPendingRedrive, resumeParkRemainingMs, RESUME_PARK_AFTER, RESUME_PARK_MAX_MS } from "./pendingPromptHold";
-import { SdkStartError } from "./claudeSdk/startFailure";
+import { cannotStart, SdkStartError } from "./claudeSdk/startFailure";
+import { cutDaemon } from "./test-helpers/cutDaemon";
 import { ForeignWriterHoldError } from "./foreignSessionWriter";
 import { hibernationConcurrencyForTests as daemon } from "./daemon.js";
 import { isolateCodecastDir } from "./test-helpers/codecastDir.js";
@@ -192,6 +193,31 @@ describe("delivery into an SDK session that cannot start", () => {
     await f.scan([{ ...typed, delivery_disposition_reason: CAUSE }]);
     expect(tried).toHaveLength(RESUME_PARK_AFTER + 2);
   }, 30_000);
+});
+
+test("Resume and Restart of an SDK session that cannot start leave the plain reason on it, never the raw one", async () => {
+  const shown: string[] = [];
+  const answers: Array<string | undefined> = [];
+  let fails: () => Error = () => new SdkStartError("Claude is signed out on this machine", "exited with code 1\nInvalid API key");
+  const cut = await cutDaemon(["executeRemoteCommand"], {
+    USER_RESUME: {}, codexAppServerInstance: null, claudeProfileProblem: async () => undefined,
+    folderFetchFailures: { forgetConversation: () => {} }, markLaunched: () => {}, backendSwitchHeld: () => false,
+    cloudAgents: { forConversation: () => null }, log: () => {}, commandLogContext: () => "", processedCommandIds: new Set(), OUTCOME_LOGGED_COMMANDS: new Set(),
+    takePrimedClaim: async () => ({ claimed: true }), dropClaim: () => {}, holdClaim: () => {}, logConvexFailure: () => {}, clearConversationDeliveryAndResumeState: async () => {},
+    // The real backend shows its own failed starts (claudeSdk/backend.test.ts).
+    claudeSdkBackend: { ownsIn: async () => true, ensure: async () => { throw fails(); } },
+    syncServiceRef: { setSessionError: async (_: string, error: string) => { shown.push(error); } },
+    postCommandResult: async (_site: string, _token: string, _id: string, _result?: string, error?: string) => { answers.push(error); },
+  });
+  const press = () => cut.executeRemoteCommand("cmd", "resume_session", { convex_url: "https://x.convex.cloud", auth_token: "t" },
+    JSON.stringify({ session_id: "sid", conversation_id: "conv", agent_type: "claude_code", project_path: "/w" }));
+  await press();
+  expect(shown).toEqual([]);
+  expect(answers).toEqual([cannotStart("Claude is signed out on this machine")]);
+  // Any other refusal is shown here, since nothing else has.
+  fails = () => new Error("may not be resumed now");
+  await press();
+  expect(shown).toEqual(["Could not resume the Claude SDK session: may not be resumed now"]);
 });
 
 describe("a resume a person asked for", () => {

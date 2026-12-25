@@ -8995,6 +8995,8 @@ async function executeRemoteCommand(
               result = JSON.stringify({ sdk_session: sdkSession });
             } else error = `No Claude SDK session for ${conversationId}`;
           } catch (err) {
+            // The backend has already shown why a start failed, in plain words.
+            if (err instanceof SdkStartError) { error = err.told; break; }
             error = `Could not resume the Claude SDK session: ${err instanceof Error ? err.message : String(err)}`;
             syncServiceRef?.setSessionError(conversationId, error).catch(() => {});
           }
@@ -33191,7 +33193,7 @@ async function main(): Promise<void> {
       const cwd = claudeSdkBackend?.specFor(convId)?.cwd;
       if (cwd) void bindSdkSession(convId, next, cwd).catch((err) => log(`[claude-sdk] rebind failed: ${err instanceof Error ? err.message : String(err)}`));
     },
-    unableToStart: (convId, reason) => void syncService.setSessionError(convId, `This session can't start: ${reason}. It is tried again every few minutes, and at once when you send a message or press Resume.`, { force: true }).catch(logConvexFailure),
+    unableToStart: (convId, told) => void syncService.setSessionError(convId, told, { force: true }).catch(logConvexFailure),
     resumed: (convId, sessionId) => {
       noteSdkResume(sessionId);
       syncService.setSessionError(convId).catch(logConvexFailure);

@@ -15,9 +15,15 @@ export function plainStartTrouble(raw: string, agent: "claude" | "grok" = "claud
   return TROUBLES.find(([pattern]) => pattern.test(said))?.[1](name) ?? `${name} stops while it is starting`;
 }
 
-/** A session that could not be started, or is waiting after too many failed starts. `holdReason` is what the person reads. */
+/** What a session that cannot start says. No promise of a try on its own: machines make one only while a message waits. */
+export const cannotStart = (reason: string) => `This session can't start: ${reason}. It is tried again as soon as you send a message or press Resume.`;
+
+/**
+ * A session that could not be started, or is waiting after too many failed starts. `holdReason` is why, on a message that
+ * waits; `told` is the whole answer to a person who asked for the start. The message holds the raw reason, for the log.
+ */
 export class SdkStartError extends Error {
-  constructor(readonly holdReason: string, raw = holdReason) {
+  constructor(readonly holdReason: string, raw = holdReason, readonly told = cannotStart(holdReason)) {
     super(`the session could not start: ${raw}`);
   }
 }
