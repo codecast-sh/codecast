@@ -148,7 +148,9 @@ export const awsProvider: HostProvider = {
   },
   impaired(host) {
     const status = aws(["ec2", "describe-instance-status", "--instance-ids", host.id], host.region, host.profile)?.InstanceStatuses?.[0];
-    return status?.InstanceStatus?.Status === "impaired";
+    if (status?.InstanceStatus?.Status !== "impaired") return undefined;
+    const since = Math.min(...(status.InstanceStatus.Details ?? []).map((d: { ImpairedSince?: string }) => Date.parse(d.ImpairedSince ?? "")).filter(Number.isFinite));
+    return { since: Number.isFinite(since) ? since : null };
   },
   reboot(host) {
     aws(["ec2", "reboot-instances", "--instance-ids", host.id], host.region, host.profile);

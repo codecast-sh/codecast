@@ -23,9 +23,10 @@ afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
 
 /** `shared`: the AWS two machines have in common. `holdWrite`: create-tags leaves the file `say`, then lands once `until` is there.
  *  `tagWrite`: AWS refuses it, or another machine's claim lands while it is on its way. */
-interface Case { devices?: object[] | "down"; tag?: string; tagWrite?: "refused" | "raced"; reboot?: "refused"; shared?: string; holdWrite?: { say: string; until: string } }
+/** `running`: the flows on the machine; `impaired`: for how many minutes, or that AWS does not say. */
+interface Case { running?: number | "down"; impaired?: number | "unsaid"; devices?: object[] | "down"; tag?: string; tagWrite?: "refused" | "raced"; reboot?: "refused"; shared?: string; holdWrite?: { say: string; until: string } }
 let n = 0;
-async function wake({ devices = [device()], tag, tagWrite, reboot, shared, holdWrite }: Case): Promise<{ calls: string[]; reboots: number; tag: string; error?: string }> {
+async function wake({ running = 0, impaired = 2, devices = [device()], tag, tagWrite, reboot, shared, holdWrite }: Case): Promise<{ calls: string[]; reboots: number; told: any[]; tag: string; error?: string }> {
   const home = path.join(dir, String(n++));
   const bin = path.join(home, ".local", "bin");
   fs.mkdirSync(bin, { recursive: true });
@@ -43,7 +44,7 @@ async function wake({ devices = [device()], tag, tagWrite, reboot, shared, holdW
 echo "$*" >> "${f("calls")}"
 case "$*" in
   *describe-instances*) echo "{\\"Reservations\\":[{\\"Instances\\":[{\\"State\\":{\\"Name\\":\\"running\\"},\\"PublicIpAddress\\":\\"203.0.113.9\\",\\"Tags\\":$(cat "${f("tags")}")}]}]}";;
-  *describe-instance-status*) echo '{"InstanceStatuses":[{"InstanceStatus":{"Status":"impaired"}}]}';;
+  *describe-instance-status*) echo '{"InstanceStatuses":[{"InstanceStatus":{"Status":"impaired","Details":[{"Name":"reachability","Status":"failed"${impaired === "unsaid" ? "" : `,"ImpairedSince":"${ago(impaired)}"`}}]}}]}';;
   *create-tags*) ${holdWrite ? `touch "${f(holdWrite.say)}"; for i in $(seq 100); do [ -f "${f(holdWrite.until)}" ] && break; sleep 0.1; done; ` : ""}${write};;
   *delete-tags*) ${edit("tags.filter((t) => !given.some((g) => g.Key === t.Key))")};;
   *reboot-instances*) ${reboot === "refused" ? `echo "An error occurred (UnauthorizedOperation)" >&2; exit 254` : ""}
@@ -54,9 +55,16 @@ esac
   fs.writeFileSync(path.join(bin, "ssh"), `#!/bin/sh\n[ -f "${f("rebooted")}" ] && exit 0\nexit 255\n`, { mode: 0o755 });
   const { stdout } = await promisify(execFile)(process.execPath, ["-e", `
     import { mock } from "bun:test";
-    const devices = ${JSON.stringify(devices)};
+    const devices = ${JSON.stringify(devices)}, told = [];
     mock.module(${JSON.stringify(path.resolve(import.meta.dir, "../remote/convexClient.ts"))}, () => ({
-      convexClient: async () => ({ token: "t", api: { devices: { listDevices: "listDevices" } }, client: { query: async () => { if (devices === "down") throw new Error("server unreachable"); return devices; } } }),
+      convexClient: async () => ({ token: "t", api: { devices: { listDevices: "listDevices" }, hostReboots: { runningFlows: "runningFlows", tellRunOwners: "tellRunOwners" } }, client: {
+        query: async (name, args) => {
+          if (name === "runningFlows") { if (${JSON.stringify(running)} === "down") throw new Error("server unreachable"); return { running: args.device_ids.includes("dev-1") ? ${JSON.stringify(running)} : 0 }; }
+          if (devices === "down") throw new Error("server unreachable");
+          return devices;
+        },
+        mutation: async (name, args) => { told.push({ name, ...args, rebooted: require("fs").existsSync(${JSON.stringify(f("rebooted"))}) }); },
+      } }),
     }));
     const { ensureUp } = await import(${JSON.stringify(path.resolve(import.meta.dir, "../browser/cloudHost.ts"))});
     const real = Date.now; const late = globalThis.setTimeout;
@@ -65,7 +73,7 @@ esac
     globalThis.setTimeout = (fn, ms, ...a) => { skipped += ms ?? 0; return late(fn, 0, ...a); };
     let error;
     try { await ensureUp(${JSON.stringify(HOST)}); } catch (e) { error = e.message; }
-    console.log(JSON.stringify({ error }));
+    console.log(JSON.stringify({ error, told }));
     process.exit(0);
   `], { env: { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}`, CODECAST_CONVERSATION_ID: "jx-asker" }, timeout: 30_000 });
   const calls = fs.readFileSync(f("calls"), "utf-8").trim().split("\n");
@@ -102,6 +110,31 @@ describe("ensureUp on a running host whose OS stopped answering", () => {
     expect(r.reboots).toBe(0);
     expect(r.error).toContain("i-0abc is running but never accepted SSH at 203.0.113.9; its OS is not responding and codecast did not reboot it");
     expect(r.error).toContain(why);
+  }, 40_000);
+});
+
+describe("a machine with a flow running on it", () => {
+  test.each<[string, Case, string]>([
+    ["impaired for 2 minutes", { running: 1 }, "1 flow is running on it, so it has until "],
+    ["impaired for 2 minutes, its flows unreadable", { running: "down" }, "could not read whether a flow is running on it, so it has until "],
+    ["impaired since AWS does not say when", { running: 2, impaired: "unsaid" }, "2 flows are running on it, and AWS does not say since when"],
+  ])("is left alone while %s", async (_name, c, why) => {
+    const r = await wake(c);
+    expect(r.reboots).toBe(0);
+    expect(r.error).toContain(why);
+    expect(r.told).toEqual([]);
+    expect(r.calls.some((x) => x.includes("create-tags"))).toBe(false);
+  }, 40_000);
+
+  test.each<[string, Case]>([["", { running: 1, impaired: 11 }], [" and its flows unreadable", { running: "down", impaired: 11 }]])("is restarted once impaired for 10 minutes%s, and its runs' owners are told after", async (_name, c) => {
+    const r = await wake(c);
+    expect(r.error).toBeUndefined();
+    expect(r.reboots).toBe(1);
+    expect(r.told).toEqual([{ name: "tellRunOwners", api_token: "t", device_ids: ["dev-1"], machine: "Worker", impaired_since: expect.any(Number), rebooted: true }]);
+  }, 40_000);
+
+  test("is left to a person when reserved, however long it is down", async () => {
+    expect((await wake({ running: 1, impaired: 60, devices: [device({ reserved_for: "holds" })] })).reboots).toBe(0);
   }, 40_000);
 });
 
@@ -158,7 +191,7 @@ describe("the 15 minutes between two automatic reboots", () => {
           remove: (_h: CloudHost, ids: string[]) => { slow(); for (const id of ids) delete tags[id]; },
         },
       } as unknown as HostProvider;
-      return autoReboot(HOST as unknown as CloudHost, provider, { devices: async () => [device()] as unknown as HostDeviceRow[], now: () => now, sleep: async (ms) => { now += settle ?? ms; }, asker: () => "machine a" });
+      return autoReboot(HOST as unknown as CloudHost, provider, now, { running: async () => 0, tell: async () => {}, devices: async () => [device()] as unknown as HostDeviceRow[], now: () => now, sleep: async (ms) => { now += settle ?? ms; }, asker: () => "machine a" });
     };
     return { ask, tags, reboots: () => reboots, now: () => now, pass: (ms: number) => { now += ms; } };
   }
