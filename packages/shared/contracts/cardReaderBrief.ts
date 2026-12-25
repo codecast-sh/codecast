@@ -57,6 +57,8 @@ them to understand the card, that is your finding.
    it, the moment at fault marked, and beside it the same case after the
    change, produced by running it. An after written in prose, a paraphrase, a
    cropped excerpt that drops what matters, or an after nobody ran, fails.
+   People shown by role, their own words marked as retold, are as they should
+   be: a page keeps real people unnamed.
 6. **The numbers hold up.** Each number on the card is on the page with what
    it counted, out of how many, and where from, and the two match. A cause is
    either shown to have been tested or called a reading.
@@ -173,7 +175,8 @@ Rebuild each number, quote, name, time and before or after from its source:
 run the \`data-source\` command, open the record it names, read the commit or
 the run. For each:
 
-- a quote is word for word what someone wrote or said, and who said it;
+- a quote is word for word what someone wrote or said, and who said it; words
+  the page marks as retold say what the source says, with nothing added;
 - a count says what it counted, out of how many, from where, and you get the
   same figure; it is the same everywhere it appears;
 - every after shown for a change came from a recorded run of that change, not
