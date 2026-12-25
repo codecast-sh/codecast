@@ -272,6 +272,7 @@ export function buildNonClaudeResumeCommand(
     agentType,
     modelAlias: effectiveModel ? findModelOption(agentType, effectiveModel)?.cliAlias : undefined,
     requestedEffort: effectiveEffort,
+    priorArgs: RESUME_CARRIES_LAUNCH_FLAGS.has(agentType) && opts.args ? opts.args.trim().split(/\s+/).filter(Boolean) : undefined,
   });
   const withFlags = (args?: string | null, permFlags?: string | null): string => {
     let extra = args || "";

@@ -446,7 +446,7 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
         : sessionTitle ?? `Change from session ${preview?.session ?? "here"}`);
       const checkoutGitDir = opts.checkout ? spawnSync("git", ["-C", top, "rev-parse", "--absolute-git-dir"], { encoding: "utf-8" }).stdout.trim() : "";
       // Every refusal reading can find, asked before anything is made; a dry run prints the plan first, then the same words.
-      const start = await checkFlowStart({ top, graph, branch, pr: !!opts.pr, task, taskNamed: !!opts.task, preview, carryUnpushed: opts.carryUnpushed, checkoutGitDir, placedOn: placed?.name }, deps)
+      const start = await checkFlowStart({ top, graph, branch, pr: !!opts.pr, task, taskNamed: !!opts.task, preview, carryUnpushed: opts.carryUnpushed, checkoutGitDir, placedOn: placed }, deps)
         .catch((err: unknown) => ({ refused: err instanceof Error ? err.message : String(err) }));
       if (opts.dryRun) {
         const on = branch ? `branch ${branch}` : preview ? `session ${preview.session}'s own edits` : pass ? "the shared checkout's uncommitted pass" : `task ${task}`;

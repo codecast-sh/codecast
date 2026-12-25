@@ -395,6 +395,8 @@ export interface ResumeRow {
   gate_decision_id?: string | null;
   gate_choices?: Array<{ key: string; label: string; target?: string }> | null;
   waiting_on_session?: { node_id: string } | null;
+  /** Who may read the run (`team:<id>`, `user:<id>`); `team_id` only routes it. */
+  workspace?: string | null;
   team_id?: string | null;
   no_subject?: boolean | null;
   /** A trial run's card waiting at its gate (lineTrial.ts): asked of nobody, so no decision id, but asked all the same. */

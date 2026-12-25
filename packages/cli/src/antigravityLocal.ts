@@ -18,8 +18,22 @@ import { Database } from "bun:sqlite";
 import { atomicWriteFile } from "./atomicWrite.js";
 import { antigravityCwdFromWorkspaceUris, antigravityDataDirFromTranscript } from "./antigravityPaths.js";
 
-export function antigravityDataDir(home: string = os.homedir()): string {
+export function antigravityDataDir(home: string = process.env.HOME || os.homedir()): string {
   return path.join(home, ".gemini", "antigravity-cli");
+}
+
+/** The saved display-label `model` in ~/.gemini/antigravity-cli/settings.json
+ *  (e.g. "Gemini Neon (High)", "Orchestrator (Neon)"), or undefined if absent. */
+export function readAntigravitySettingsModel(home?: string): string | undefined {
+  try {
+    const raw = fs.readFileSync(path.join(antigravityDataDir(home), "settings.json"), "utf8");
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && typeof parsed.model === "string" && parsed.model.trim()
+      ? parsed.model.trim()
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function normalizeFolder(cwd: string): string {

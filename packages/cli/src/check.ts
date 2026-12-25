@@ -53,10 +53,10 @@ import { memoryDeath, oomKillCount } from "./repoNeed.js";
 import { CHECK_HEAP_ENV, TSC_HEAP_MB, heapCapMb, heapDeath, isHeapFatal, isNativeFrame, isNoNode, noNodeLine, pathWithNode, tscNodeOptions } from "./checkHeap.js";
 import { CheckFailure, deathKind, phantomErrors, type ModuleResolver } from "./checkOutcome.js";
 import { peakOfPids, recordPeak, type Peak } from "./watcherMemory.js";
-import { EVICTED_LINE, repoOf, startWhenSlotFrees, withRoomNow } from "./checkCapacity.js";
+import { EVICTED_LINE, REPLACED_LINE, repoOf, startWhenSlotFrees, withRoomNow } from "./checkCapacity.js";
 import { diskVersionsPath, missingRoots, filesNotAsChecked, treeTypeScript, unlistedChanges } from "./checkFreshness.js";
 export * from "./checkCapacity.js";
-import { readCheckConfig, type CheckProject } from "./checkConfig.js";
+import { projectHeapMb, readCheckConfig, type CheckProject } from "./checkConfig.js";
 
 export * from "./checkConfig.js";
 export { readBuildInfo, filesNotAsChecked, unlistedChanges, missingRoots } from "./checkFreshness.js";
@@ -215,6 +215,8 @@ export interface WatchState {
   repo?: string;
   /** The most memory the watcher and its tsc have held, as of its last pass. */
   peakRssBytes?: number;
+  /** The heap cap its tsc runs with, which bounds what the watcher can grow to. */
+  heapMb?: number;
   /** A one-shot `bun check` run (checkBun.ts), not a watcher: the ask that started it knows it by runId. */
   checker?: "bun";
   runId?: string;
@@ -547,7 +549,9 @@ export async function runWatcher(root: string, project: string, tsconfig: string
   const own = tscInTree(root, tsconfig);
   const repo = repoOf(root);
   const treeId = treeIdentity(root, tsconfig) ?? undefined;
-  const state: WatchState = { pid: process.pid, project, tsconfig, root, repo, treeId, startedAt: Date.now(), inProgress: true, askedAt: Date.now(), ...(own ? { tsc: own } : {}) };
+  const nodeOptions = tscNodeOptions(process.env.NODE_OPTIONS, Math.max(Number(process.env[CHECK_HEAP_ENV]) || 0, projectHeapMb(root, project) ?? 0));
+  const heapMb = heapCapMb(nodeOptions);
+  const state: WatchState = { pid: process.pid, project, tsconfig, root, repo, treeId, heapMb, startedAt: Date.now(), inProgress: true, askedAt: Date.now(), ...(own ? { tsc: own } : {}) };
   // Marks where this watcher's log begins, so an ask never reads an earlier watcher's last words as this one's.
   console.log(`watcher ${process.pid} started (${new Date(state.startedAt).toISOString()})`);
   writeWatchState(dir, state);
@@ -564,7 +568,7 @@ export async function runWatcher(root: string, project: string, tsconfig: string
       state.peakRssBytes = Math.max(state.peakRssBytes ?? 0, sample());
       // The watcher's peak so far, not this pass's: an incremental pass after a full build (RSS off macOS can fall
       // between them) must not teach admission a size smaller than the build it will face again.
-      recordPeak(repo, project, { at: Date.now(), bytes: state.peakRssBytes, outcome: "clean", root });
+      recordPeak(repo, project, { at: Date.now(), bytes: state.peakRssBytes, outcome: "clean", root, heapMb });
     },
   });
   // footprint's figure is a lifetime peak, so the sample at the pass's end (onDone) misses nothing; one a minute keeps a
@@ -584,7 +588,6 @@ export async function runWatcher(root: string, project: string, tsconfig: string
   // directory's watch; one reached only by import is not (ct-62781: Union's
   // mobile program reaches ../backend, and an Implement round looped on
   // exports present on disk).
-  const nodeOptions = tscNodeOptions(process.env.NODE_OPTIONS, process.env[CHECK_HEAP_ENV]);
   const child = spawn(own ?? "tsc", ["--noEmit", "--watch", "--watchFile", "useFsEventsOnParentDirectory", "--preserveWatchOutput", "--pretty", "false", "--incremental", "--tsBuildInfoFile", buildInfoPath(dir), "-p", path.join(root, tsconfig)], {
     cwd: path.dirname(path.join(root, tsconfig)),
     stdio: ["ignore", "pipe", "pipe"],
@@ -625,8 +628,9 @@ export async function runWatcher(root: string, project: string, tsconfig: string
   let ending = false;
   const stop = (signal: NodeJS.Signals): void => {
     // An ask waiting on this watcher reads the last line as why it went, so a reason already there stays last: tsc's
-    // own, or the one an eviction wrote before its signal.
-    if (!ending && !lastLogLine(dir)?.startsWith(EVICTED_LINE)) console.log(`stopped by ${signal} from outside (${eventsPath()} names who, when cast did)`);
+    // own, or the one whoever stopped it for another watcher wrote before the signal.
+    const last = lastLogLine(dir);
+    if (!ending && !last?.startsWith(EVICTED_LINE) && !last?.startsWith(REPLACED_LINE)) console.log(`stopped by ${signal} from outside (${eventsPath()} names who, when cast did)`);
     child.kill("SIGTERM");
     try {
       removeOwnState(dir, process.pid);
@@ -647,7 +651,7 @@ export async function runWatcher(root: string, project: string, tsconfig: string
       else if (code === 127 && isNoNode([...tail, rest])) console.log(noNodeLine());
       // A death by memory starts the learning over: the next watcher reserves the whole ceiling. A full heap is tsc's
       // own cap, not the machine's memory: recorded, but it neither resets the learning nor asks for the ceiling.
-      if (killed ?? heap) recordPeak(repo, project, { at: Date.now(), bytes: Math.max(passPeak, state.peakRssBytes ?? 0, 1), outcome: killed ? "oom" : "heap", root });
+      if (killed ?? heap) recordPeak(repo, project, { at: Date.now(), bytes: Math.max(passPeak, state.peakRssBytes ?? 0, 1), outcome: killed ? "oom" : "heap", root, heapMb });
       resolve();
     });
     // A tsc that never starts (none in the tree and none on PATH) emits only
@@ -690,8 +694,7 @@ export interface CheckResult {
   globalTsc: boolean;
   /** Answered by a `bun check` run, which took runMs. */
   checker?: "bun";
-  runMs?: number;
-}
+  runMs?: number;}
 
 export type WatcherStarter = (root: string, project: CheckProject) => void;
 
@@ -735,7 +738,7 @@ export const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeou
 export async function checkProject(
   target: CheckProject,
   root: string,
-  opts: { start?: WatcherStarter; budgetMs?: number; fresh?: boolean; note?: (line: string) => void; maxWatchers?: number; kill?: (pid: number) => void; protect?: ReadonlySet<string>; unseenGraceMs?: number; queueWaitMs?: number; conversation?: string } = {},
+  opts: { start?: WatcherStarter; budgetMs?: number; fresh?: boolean; note?: (line: string) => void; maxWatchers?: number; kill?: (pid: number) => void; protect?: ReadonlySet<string>; unseenGraceMs?: number; queueWaitMs?: number; conversation?: string; /** Called once its watcher runs. */ onUp?: () => void } = {},
 ): Promise<CheckResult> {
   const project = target.name;
   const dir = watchDir(root, project);
@@ -759,14 +762,14 @@ export async function checkProject(
     // replaced rather than trusted.
     if (state && (state.tsconfig !== target.tsconfig || state.checker)) {
       note(state.checker ? `${project} now checks with a tsc watcher; stopping its bun check run` : `the ${project} project now names ${target.tsconfig}, not ${state.tsconfig}; restarting its watcher`);
-      await stopWatcher(dir, state.pid, kill);
+      await replaceWatcher(dir, state.pid, kill);
       state = null;
     }
     // A watcher built on a tree since replaced at this path watches deleted directories and would answer stale forever.
     if (state?.treeId && treeIdentity(root, target.tsconfig) !== state.treeId) {
       note(`the ${project} watcher was built on a tree since replaced at ${root}; restarting it`);
       logWatcherEvent("stop", { project, root }, "its tree was replaced");
-      await stopWatcher(dir, state.pid, kill);
+      await replaceWatcher(dir, state.pid, kill);
       fs.rmSync(diskVersionsPath(dir), { force: true });
       state = null;
     }
@@ -784,6 +787,7 @@ export async function checkProject(
   let logFrom = logSize();
   const startOne = () => startWhenSlotFrees(target, root, { ...opts, start: opts.start ?? startDetachedWatcher, note, kill, deadline });
   if (!state || !isPidAlive(state.pid)) started = await startOne();
+  opts.onUp?.();
   // A stale answer gets one restart from the files alone before it is reported; --fresh already was one.
   let restarted = !!opts.fresh;
   // Mark the ask, which keeps the watcher alive.
@@ -797,6 +801,19 @@ export async function checkProject(
   let behind = null as { finishedAt: number; since: number } | null;
   for (;;) {
     const s = readWatchState(dir);
+    // Another ask on this tree (a second --fresh, say) is putting a new watcher in this one's place: that is no death,
+    // and the new one's answer is this ask's too. A Ship run's Check once ended on it, seconds into its retry with a
+    // larger heap, because its reviewer ran the same retry in the same tree (ct-118263).
+    if (!s && lastLogLine(dir, logFrom)?.startsWith(REPLACED_LINE)) {
+      note(`another check replaced the ${project} watcher; following the new one`);
+      logFrom = logSize();
+      started = (await startOne()) || started;
+      behind = null;
+      deadSince = null;
+      const next = readWatchState(dir);
+      if (next) writeWatchState(dir, { ...next, askedAt: Date.now() });
+      continue;
+    }
     if (!s) throw withRoomNow(watcherDeath(project, dir, "went away", logFrom), root, project);
     // A watcher killed outright leaves its state behind, marked mid-pass. Its
     // pid can also change while it starts (it relaunches itself under
@@ -883,9 +900,15 @@ export async function checkProject(
   }
 }
 
+/** stopWatcher, for an ask that then starts another in its place: the log says so first, for the asks still on this one. */
+async function replaceWatcher(dir: string, pid: number, kill: (pid: number) => void): Promise<void> {
+  try { fs.appendFileSync(logPath(dir), `${REPLACED_LINE}\n`); } catch {}
+  await stopWatcher(dir, pid, kill);
+}
+
 /** Stop the project's watcher, if one runs, and throw away the build state its successor would start from. */
 async function retireWithBuildState(dir: string, state: WatchState | null, kill: (pid: number) => void): Promise<void> {
-  if (state) await stopWatcher(dir, state.pid, kill);
+  if (state) await replaceWatcher(dir, state.pid, kill);
   discardBuildState(dir);
 }
 
@@ -1008,7 +1031,7 @@ export async function stopWatchersAndWait(tree: string, waitMs = 5_000): Promise
  */
 export const eventsPath = (): string => path.join(checkHome(), "events.log");
 
-export function logWatcherEvent(event: "ask" | "start" | "evict" | "stop" | "idle-exit", w: { project: string; root: string }, detail = ""): void {
+export function logWatcherEvent(event: "ask" | "start" | "answer" | "evict" | "stop" | "idle-exit", w: { project: string; root: string }, detail = ""): void {
   try {
     fs.mkdirSync(checkHome(), { recursive: true });
     fs.appendFileSync(eventsPath(), `${new Date().toISOString()} ${event} ${w.project} ${w.root}${detail ? ` ${detail}` : ""}\n`);

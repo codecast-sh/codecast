@@ -55,6 +55,7 @@ import { automaticOutcome, automaticReviewFor, claimHead, countedWithoutRun, typ
 import { automaticReviewValidator } from "./lib/automaticReviewValidator";
 import { GITHUB, rest } from "./lib/githubRest";
 import { readLanding, readPull, shownStatus, wholeKey } from "./lib/changeApprovalReads";
+import { getInstallationToken } from "./lib/githubAppToken";
 
 /** GitHub cuts a status description at 140 characters. */
 const DESCRIPTION_MAX = 140;
@@ -184,7 +185,7 @@ async function evaluateCore(ctx: any, args: { repository: string; post: boolean 
   const landing: { sha: string; title: string; first_sha?: string } | null = "run_id" in args ? await ctx.runQuery(internal.changeApprovals.landingOf, { repository, run_id: args.run_id }) : null;
   if ("run_id" in args && !landing) return { opted: true, open: false };
   const subject: Subject = "run_id" in args ? { run_id: args.run_id } : { pr_number: args.pr_number };
-  const minted: { token: string; permissions?: Record<string, string> } = await ctx.runAction(internal.githubApp.getInstallationToken, { installation_id: gate.installation_id });
+  const minted: { token: string; permissions?: Record<string, string> } = await getInstallationToken(ctx, { installation_id: gate.installation_id });
   const read = landing ? await readLanding(repository, landing.sha, minted.token, gate.judges_path, landing.title) : await readPull(repository, (subject as { pr_number: number }).pr_number, minted.token, gate.judges_path);
   if (!read.open) return { opted: true, open: false };
   // A landing carried off its first commit: that commit's judged diff, which a press or a pre-build yes approved, is read

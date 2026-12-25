@@ -27,6 +27,7 @@ import { cardAsRead, cardProse, evidenceGone, fateWords, goneWhere, proposalAsRe
 import { receivedWords } from "@codecast/shared/contracts/moments";
 import { PROPOSAL_VERDICT_KEY } from "@codecast/shared/contracts/proposalCard";
 import { problemListName } from "../../lib/line/problemTable";
+import { useJumpToDecisionAsk } from "../../hooks/useJumpToDecisionAsk";
 import { trialWords } from "../../lib/line/fixDecision";
 
 /** The card pieces size to their own column (changeCard.css reads the `cc` container). */
@@ -296,6 +297,7 @@ function StaleGate({ node }: { node: string }) {
  */
 function TrialDecisionFrame({ card: c, question, answer, children }: { card: TrialCardRow; question: string; answer: React.ReactNode; children?: React.ReactNode }) {
   const d = c.decision;
+  const jumpToSession = useJumpToDecisionAsk(d?.session?._id, d?._id, question, true);
   return (
     <div className="flex flex-col gap-6 lg:flex-row lg:items-start" data-trial-decision={d?.short_id ?? d?._id ?? c.short_id} data-trial-frame={d ? "session" : c.card ? "change" : c.proposal ? "proposal" : "gate"}>
       <div className="min-w-0 flex-1">
@@ -307,7 +309,17 @@ function TrialDecisionFrame({ card: c, question, answer, children }: { card: Tri
         <section data-trial-answer>{answer}</section>
         <div className="rounded-md border border-sol-border/40 p-3">
           {d?.session && c.status === "waiting" && (
-            <Link href={`/conversation/${d.session._id}`} className="mb-3 flex items-center gap-1.5 text-[12px] text-sol-blue hover:underline" data-trial-session title={[d.session.title, d.session.short_id].filter(Boolean).join(" · ") || undefined}>
+            <Link
+              href={`/conversation/${d.session._id}`}
+              onClick={(e) => {
+                if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+                e.preventDefault();
+                void jumpToSession();
+              }}
+              className="mb-3 flex items-center gap-1.5 text-[12px] text-sol-blue hover:underline"
+              data-trial-session
+              title={[d.session.title, d.session.short_id].filter(Boolean).join(" · ") || undefined}
+            >
               <MessageSquare className="h-3.5 w-3.5" /> Talk to the session presenting this {c.proposal && !c.card ? "proposal" : c.card ? "fix" : "question"}
             </Link>
           )}

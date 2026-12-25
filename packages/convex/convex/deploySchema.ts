@@ -215,6 +215,11 @@ export const deployTables = {
     // Land pushes onto the branch only a commit this pool passed as a landing run (`cast ci gate`, landingCi.ts);
     // absent is off. Switched here, never by a commit, so a dead pool cannot block the change that turns it off.
     landing_gate: v.optional(v.object({ on: v.boolean(), at: v.number(), by: v.string() })),
+    // The pool controller's last pass with work waiting, or that failed: what it did and the hosts it found (ciPool.recordPass).
+    last_pass: v.optional(v.object({ saw: v.string(), at: v.number() })),
+    // The standing alert that no host picks up a landing's CI (ciUnclaimed.ts): the request it named and when it was
+    // told. Absent once a host claims again.
+    unclaimed: v.optional(v.object({ lease_id: v.id("ci_leases"), told_at: v.number() })),
     last_host: v.string(),
     registered_at: v.number(),
     updated_at: v.number(),

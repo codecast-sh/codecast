@@ -170,8 +170,9 @@ describe('mobileRouteForUrl', () => {
     expect(mobileEntityRoute('call', 'cl-117')).toBe('/recording/cl-117');
     expect(mobileEntityRoute('call', 'cl-117@2:30')?.startsWith('/recording/cl-117?t=150')).toBe(true);
     expect(mobileEntityRoute('call', 'cl-117:5-9')).toBe('/recording/cl-117?turns=5-9');
-    // A pasted call page link keeps its moment.
+    // A pasted call page link keeps its moment or recap section.
     expect(mobileRouteForUrl('https://codecast.sh/calls/cl-117?t=150')?.startsWith('/recording/cl-117?t=150')).toBe(true);
+    expect(mobileRouteForUrl('https://codecast.sh/calls/cl-117?part=topic-2')).toBe('/recording/cl-117?part=topic-2');
   });
 
   test('a trigger opens its own screen, by short id or Convex id', () => {

@@ -18,10 +18,10 @@
 import type { AgentClientId, CloudSessionSyncField, HeartbeatTeamPolicy, VaultInfo } from "@codecast/shared/contracts";
 import { policyRefusal } from "./managedPolicy.js";
 
-/** How aggressively a client skips approval prompts. Codex is the only client
- *  with a distinct `full_auto`; the others use `default`/`bypass`, but the union
- *  is shared so the map can be keyed openly by client id. */
-export type AgentPermissionMode = "default" | "full_auto" | "bypass";
+/** How aggressively a client skips approval prompts. Codex has `full_auto` and
+ *  Antigravity has `auto` (--mode auto); the others use `default`/`bypass`, and
+ *  the union is shared so the map can be keyed openly by client id. */
+export type AgentPermissionMode = "default" | "full_auto" | "auto" | "bypass";
 
 /** Per-client permission mode overrides, keyed by client id so an Nth client is a
  *  map entry rather than a new named field. */
@@ -51,11 +51,8 @@ export interface Config extends CloudSessionSyncSettings {
   web_url?: string;
 
   // --- Working-tree snapshots (daemon.ts sweepWipSnapshots) ---
-  // Publish each session's working tree to a hidden ref on its own git remote so
-  // a session reparented onto another machine arrives with its uncommitted work
-  // (see wipSnapshot.ts). Default ON. Set false to stop this machine pushing
-  // snapshots entirely — for a machine whose repos shouldn't receive them, or to
-  // silence the loop without unwinding the code.
+  // Opt in to automatic Rewind snapshots and their hidden Git remote refs.
+  // A fresh clone on another machine needs a saved snapshot to restore uncommitted work.
   wip_snapshots_enabled?: boolean;
 
   // --- Level sweep (daemon.ts sweepLevelCheckouts, land/levelSweep.ts) ---

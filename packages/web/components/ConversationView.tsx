@@ -37,6 +37,7 @@ import { extractSessionImages, mergeSessionImages, type SessionImageEntry } from
 import { isRemoteImageSrc } from "../lib/trustedImageOrigins";
 import { getShareTokenScope, shareTokenArg } from "../lib/shareTokenScope";
 import { ReferenceScopeContext } from "../lib/entityDisplay";
+import { DecisionHomeSessionContext } from "../lib/decisionHomeSession";
 import { useRecordConversationOpen } from "../lib/accessLogOpen";
 import { BrowserPaneOfferChip } from "./browser/BrowserPaneOfferChip";
 import { SessionCanvasToggle } from "./conversation/SessionCanvasToggle";
@@ -4514,6 +4515,7 @@ const ConversationViewInner = (
     <RevealAncestryCtx.Provider value={revealAncestry}>
     <ChatWakeContext.Provider value={chatWakeMap}>
     <DecisionReviewsContext.Provider value={decisionReviews}>
+    <DecisionHomeSessionContext.Provider value={conversation?._id ?? null}>
     <HostedAskingContext.Provider value={hostedAsking === true}>
     <HostedCardShownContext.Provider value={hostedOwnCard}>
     <ImageGalleryProvider conversationId={conversation?._id} onJumpToMessage={scrollToMessageById} quotable={showMessageInput && effectiveIsOwner}>
@@ -5514,50 +5516,61 @@ const ConversationViewInner = (
           </div>
           )}
           {replyStreamDrawable && <ReplyStreamFeeder conversationId={convexConvId!} teamId={(conversation as any)?.team_id ?? null} />}
-          {/* Other people's drafts, live, where they will land. */}
-          {!hasMoreBelow && conversation && composerPresenceEnabled(conversation) && (
-            <div style={{ marginTop: -(VIRTUAL_PADDING_END - 16) }}><GhostDrafts conversationId={conversation._id.toString()} populate={effectiveIsOwner ? (t, o) => populateInputRef.current?.(t, o) : undefined} /></div>
-          )}
-          {/* Later pages exist only in target mode (a deep-linked window); in
-              normal mode hasMoreBelow is always false, so the first-page load
-              that lights isLoadingNewer never shows this. It also shows under
-              a message painted from the session row while the rest loads. */}
-          {(hasMoreBelow || provisionalLoading) && (
-            <div className="conv-col w-full mx-auto px-4 sm:px-5 md:px-6">
-              <ThreadTailLoader loading={!!isLoadingNewer || provisionalLoading} />
-            </div>
-          )}
-          {handedOffTo && !hasMoreBelow && (
-            <div className="conv-col mx-auto px-4 sm:px-5 md:px-6">
-              <SessionHandoffNotice details={handedOffTo} convLink={convLink} navigateToSession={navigateToSession} />
-            </div>
-          )}
-          {continuationChildren.length > 0 && !hasMoreBelow && (() => {
-            return (
-              <div className="conv-col mx-auto px-2 sm:px-3 md:px-4 pt-3 pb-8">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-mark text-sol-text-secondary uppercase tracking-wider font-medium">Continued in</span>
-                  {continuationChildren.map((child) => (
-                    <Link
-                      key={child._id}
-                      href={convLink(child._id)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs bg-sol-cyan/15 text-sol-text-secondary border border-sol-cyan/30 hover:bg-sol-cyan/25 hover:text-sol-text transition-colors max-w-[400px]"
-                    >
-                      <svg className="w-2.5 h-2.5 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 7l5 5m0 0l-5 5m5-5H6" />
-                      </svg>
-                      <span className="truncate min-w-0">{child.title}</span>
-                    </Link>
-                  ))}
-                </div>
+          {/* Tail items sit 16px below the last virtual row (inside the
+              virtualizer's trailing paddingEnd breathing room) rather than
+              100px below it. `relative` places this wrapper above the
+              positioned virtualizer box in CSS hit-testing so links and
+              buttons pulled into paddingEnd stay clickable. */}
+          <div
+            data-conversation-tail
+            className="relative"
+            style={listDrawn && !hasMoreBelow ? { marginTop: -(VIRTUAL_PADDING_END - 16) } : undefined}
+          >
+            {/* Other people's drafts, live, where they will land. */}
+            {!hasMoreBelow && conversation && composerPresenceEnabled(conversation) && (
+              <GhostDrafts conversationId={conversation._id.toString()} populate={effectiveIsOwner ? (t, o) => populateInputRef.current?.(t, o) : undefined} />
+            )}
+            {/* Later pages exist only in target mode (a deep-linked window); in
+                normal mode hasMoreBelow is always false, so the first-page load
+                that lights isLoadingNewer never shows this. It also shows under
+                a message painted from the session row while the rest loads. */}
+            {(hasMoreBelow || provisionalLoading) && (
+              <div className="conv-col w-full mx-auto px-4 sm:px-5 md:px-6">
+                <ThreadTailLoader loading={!!isLoadingNewer || provisionalLoading} />
               </div>
-            );
-          })()}
-          {conversation && isOwner && strandedNeedsFolder && (
-            <div className="conv-col mx-auto px-2 sm:px-3 md:px-4 pt-3 pb-8">
-              <ProjectSwitcher conversation={conversation} headline />
-            </div>
-          )}
+            )}
+            {handedOffTo && !hasMoreBelow && (
+              <div className="conv-col mx-auto px-4 sm:px-5 md:px-6">
+                <SessionHandoffNotice details={handedOffTo} convLink={convLink} navigateToSession={navigateToSession} />
+              </div>
+            )}
+            {continuationChildren.length > 0 && !hasMoreBelow && (() => {
+              return (
+                <div className="conv-col mx-auto px-2 sm:px-3 md:px-4 pt-3 pb-8">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-mark text-sol-text-secondary uppercase tracking-wider font-medium">Continued in</span>
+                    {continuationChildren.map((child) => (
+                      <Link
+                        key={child._id}
+                        href={convLink(child._id)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs bg-sol-cyan/15 text-sol-text-secondary border border-sol-cyan/30 hover:bg-sol-cyan/25 hover:text-sol-text transition-colors max-w-[400px]"
+                      >
+                        <svg className="w-2.5 h-2.5 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 7l5 5m0 0l-5 5m5-5H6" />
+                        </svg>
+                        <span className="truncate min-w-0">{child.title}</span>
+                      </Link>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
+            {conversation && isOwner && strandedNeedsFolder && (
+              <div className="conv-col mx-auto px-2 sm:px-3 md:px-4 pt-3 pb-8">
+                <ProjectSwitcher conversation={conversation} headline />
+              </div>
+            )}
+          </div>
           </>
         )}
 
@@ -5913,6 +5926,7 @@ const ConversationViewInner = (
     </ImageGalleryProvider>
     </HostedCardShownContext.Provider>
     </HostedAskingContext.Provider>
+    </DecisionHomeSessionContext.Provider>
     </DecisionReviewsContext.Provider>
     </ChatWakeContext.Provider>
     </RevealAncestryCtx.Provider>

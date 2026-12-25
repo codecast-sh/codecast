@@ -71,7 +71,7 @@ describe("workflow/runner (a hand the daemon parks while it waits on its wake)",
         reads++;
         const passed = minutesAt(reads) * 60_000;
         if (passed) { setSystemTime(new Date(Date.now() + passed)); awakeShift += passed; }
-        return reply({ sessions: [{ id: "conv_hand", message_count: reads < 9 ? 90 : 120, ...rowAt(reads) }] });
+        return reply({ sessions: [{ id: "conv_hand", message_count: reads < 9 ? 90 : 120, stopped: null, ...rowAt(reads) }] });
       }
       if (route === "/cli/sessions/state/get") return reply(pinAt(reads));
       const down = () => new Response("{}", { status: 503 });
@@ -176,7 +176,7 @@ describe("workflow/runner (a hand the daemon parks while it waits on its wake)",
     minutesAt = (n) => n > 5 ? 10 : 0;
     rowAt = (n) => n < 3 ? { work_state: "working", is_live: true, agent_status: "working" }
       : n < 5 ? { work_state: "dormant", is_live: true, agent_status: "dormant" }
-      : { work_state: "needs_input", agent_status: "stopped" };
+      : { work_state: "needs_input", agent_status: "stopped", ...(kills() ? { stopped: { at: 1, cause: "cli:kill", by: null, run_id: "run-1", gone_at: 2, machine_away: false } } : {}) };
     pinAt = () => dormant;
     expect(await run()).toBe("failed");
     expect(sentToHand().length).toBe(1);

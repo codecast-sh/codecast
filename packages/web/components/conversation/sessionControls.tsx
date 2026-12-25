@@ -302,15 +302,11 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
   // The current folder as a project: its row's other machines' checkouts ride
   // along, so the machine row can say which machines hold it.
   const currentProject = useMemo(() => projectOfPath(currentPath, recentProjects), [currentPath, recentProjects]);
-  const otherProjects = useMemo(() => {
-    const currentName = currentPath ? repoName(currentPath) : null;
-    return recentProjects.filter((p) => p.path !== currentPath && (!currentName || repoName(p.path) !== currentName));
-  }, [recentProjects, currentPath]);
-
-  // Resting row: the current project plus at most 4 you actually use most.
-  // Machine-root suggestions (never-used folders, shown grayed) stay out of
-  // this row entirely — they're reachable through "other".
-  const visibleProjects = useMemo(() => frequentProjectChips(otherProjects), [otherProjects]);
+  const visibleProjects = useMemo(() => frequentProjectChips(recentProjects, currentPath), [recentProjects, currentPath]);
+  const remainingProjects = useMemo(() => {
+    const shown = new Set(visibleProjects.map((p) => repoName(p.path).toLowerCase()));
+    return browseProjectOrder(recentProjects.filter((p) => !shown.has(repoName(p.path).toLowerCase())));
+  }, [recentProjects, visibleProjects]);
 
   // --- keyboard picker ---------------------------------------------------
   // The chip row doubles as a keyboard listbox. It is dormant for mouse users
@@ -359,10 +355,9 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
   // by name rather than reading as "no match"; recents and typed paths stay.
   const folderListUnreachable = !!filter.trim() && !cloudMode && !!(listingUnreachable || foundDirs?.unreachable);
 
-  // While navigating with the keyboard: ALL recent projects (current first —
-  // the full fetched list, not just the 6 default chips), or — once the user
-  // types — a live filter across them. Reuses the modal's match rule. When
-  // the text instead NAMES a directory, a synthetic "open this folder" entry
+  const hiddenCount = Math.min(remainingProjects.length, BROWSE_MAX - visibleProjects.length + (currentPath ? 1 : 0));
+
+  // Typing filters all projects. A synthetic "open this folder" entry
   // rides at the end so ANY folder is reachable, not just previously-used ones:
   // an explicit path (absolute or ~/…) always offers it; a bare name resolves
   // against the project base and offers it only when nothing in recents matches
@@ -386,22 +381,11 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
     // list; everything else (rarely-used projects, then the machines' never-
     // used project folders) sits behind the one "N more folders" row until
     // expanded, capped at BROWSE_MAX. Typing still searches all of them.
-    const base: { path: string; extra?: boolean }[] = currentPath ? [{ path: currentPath }] : [];
     const head = visibleProjects.map((p) => ({ path: p.path }));
-    if (!showSuggested) return base.concat(head);
-    const shown = new Set(head.map((p) => p.path));
-    const rest = browseProjectOrder(otherProjects)
-      .filter((p) => !shown.has(p.path))
-      .slice(0, BROWSE_MAX - head.length)
-      .map((p) => ({ path: p.path, extra: true }));
-    return base.concat(head, rest);
-  }, [filter, recentProjects, currentPath, otherProjects, visibleProjects, homeDir, projectBase, showSuggested, diskListing, foundDirs]);
+    if (!showSuggested) return head;
+    return head.concat(remainingProjects.slice(0, hiddenCount).map((p) => ({ path: p.path, extra: true })));
+  }, [filter, recentProjects, currentPath, remainingProjects, visibleProjects, hiddenCount, homeDir, projectBase, showSuggested, diskListing, foundDirs]);
 
-  // How many folders the collapsed picker is holding back: the expander's count.
-  const hiddenCount = Math.max(0, Math.min(otherProjects.length, BROWSE_MAX) - visibleProjects.length);
-
-  // Where the "more folders" divider renders once expanded
-  // (-1 → no divider).
   const firstExtraIdx = useMemo(() => pickList.findIndex((p) => (p as { extra?: boolean }).extra), [pickList]);
 
   // Distinguish "you typed the folder you're already in" from a real miss.
@@ -418,11 +402,11 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
   const focusPicker = useCallback(() => {
     prevFocusRef.current = document.activeElement as HTMLElement | null;
     setFilter("");
-    setHi(0);
+    setHi(Math.max(0, visibleProjects.findIndex((p) => p.path === currentPath)));
     setShowSuggested(false);
     setPicking(true);
     return true;
-  }, []);
+  }, [visibleProjects, currentPath]);
 
   // The composer's held-send notice asks for this session's picker.
   useWatchEffect(() => onFolderPickRequest([conversation._id, storeSession?._id], focusPicker), [conversation._id, storeSession?._id, focusPicker]);
@@ -875,24 +859,18 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
           </>
         ) : (
           <>
-            {currentPath && (
-              <button
-                onClick={() => handleSwitch(currentPath)}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-md border border-sol-cyan/60 bg-sol-cyan/15 text-sol-cyan font-medium transition-all"
-                title={currentPath}
-              >
-                <FolderGlyph />
-                <span>{currentName}</span>
-                <SharedWithMark {...sharedWith.get(currentPath)} />
-              </button>
-            )}
-            {visibleProjects.map((p: { path: string }) => {
+            {visibleProjects.map((p) => {
               const name = repoName(p.path);
+              const selected = p.path === currentPath;
               return (
                 <button
                   key={p.path}
-                  onClick={() => pickProject(p)}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-md border border-sol-border/40 text-sol-text-dim hover:text-sol-text hover:border-sol-cyan/40 hover:bg-sol-cyan/5 transition-all"
+                  onClick={() => selected ? handleSwitch(p.path) : pickProject(p)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-md border transition-all ${
+                    selected
+                      ? "border-sol-cyan/60 bg-sol-cyan/15 text-sol-cyan font-medium"
+                      : "border-sol-border/40 text-sol-text-dim hover:text-sol-text hover:border-sol-cyan/40 hover:bg-sol-cyan/5"
+                  }`}
                   title={p.path}
                 >
                   <FolderGlyph />

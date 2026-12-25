@@ -333,7 +333,7 @@ export function RecapCard({
               </div>
             )}
           </div>
-          {!live && <RecapFullNotes notes={notes} status={notesStatus} segments={segments} onJump={onJump} />}
+          {!live && <RecapFullNotes notes={notes} status={notesStatus} segments={segments} onJump={onJump} callId={callId} focus={focus} />}
         </div>
       </Fold>
     </section>

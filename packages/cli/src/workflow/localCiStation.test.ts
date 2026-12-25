@@ -157,12 +157,43 @@ describe("Local CI station: the change on top of the newest main", () => {
   }, 60_000);
 });
 
+describe("Local CI station: before a red goes to the session", () => {
+  // Stands in for scripts/ci/local-main-check.ts: says what it was asked, and exits as CHECK_EXIT says.
+  const CHECK = `console.log("asked " + process.argv.slice(2).join(" ")); process.exit(Number(process.env.CHECK_EXIT)); // "--tree"\n`;
+  const red = (check: string) => {
+    const s = setup({ "guard.txt": "red, this change's own\n", "scripts/ci/local-main-check.ts": check });
+    return s;
+  };
+  test("a red the check clears does not go to the session; one it does not clear does", () => {
+    const s = red(CHECK);
+    const cleared = runStation(s, { task_id: "ct-1" }, { CHECK_EXIT: "0" });
+    expect(cleared.out).toContain(`--tree ${s.repo} --until `);
+    expect(cleared.code).toBe(0);
+    expect(runStation(s, { task_id: "ct-1" }, { CHECK_EXIT: "1" }).code).toBe(1);
+    // A check that crashed judged nothing, so the red stands.
+    expect(runStation(s, { task_id: "ct-1" }, { CHECK_EXIT: "2" }).code).toBe(1);
+  }, 60_000);
+
+  test("a tree whose check predates --tree keeps its red, and the check never runs", () => {
+    const r = runStation(red(CHECK.replace(' // "--tree"', "")), {}, { CHECK_EXIT: "0" });
+    expect(r.code).toBe(1);
+    expect(r.out).not.toContain("asked");
+  }, 60_000);
+
+  test("a green run asks nothing", () => {
+    const s = setup({ "feature.txt": "new\n", "scripts/ci/local-main-check.ts": CHECK });
+    const r = runStation(s, {}, { CHECK_EXIT: "1" });
+    expect(r.code).toBe(0);
+    expect(r.out).not.toContain("asked");
+  }, 60_000);
+});
+
 // Back from a fix that changed nothing, a round is judged by the last run's verdict against main instead of a second
 // full run. A run killed for memory leaves the change it was judging on record and no verdict, and the change went on
 // to Land with no test run on it (ct-116717's kill showed it).
 describe("Local CI station: back from a fix that changed nothing", () => {
   const unmoved = { sent_back_from: "checks_fix", "checks_fix.moved": "false" };
-  const CHECK = `console.log("judged the last verdict against main");\n`;
+  const CHECK = `console.log("judged the last verdict against main " + process.argv.slice(2).join(" "));\n`;
   const onMain = (changeFiles: Record<string, string>) => {
     const s = setup(changeFiles);
     git(s.repo, "rebase", "-q", "origin/main");
@@ -194,6 +225,10 @@ describe("Local CI station: back from a fix that changed nothing", () => {
     expect(runStation(s).code).toBe(1);
     const r = runStation(s, unmoved);
     expect(r.out).toContain("judged the last verdict against main");
+    // Killed at the station's limit, the check would hold nothing: it is told when to be done.
+    const until = Number(/ --until (\d+)/.exec(r.out)?.[1]);
+    expect(until - Date.now() / 1000).toBeGreaterThan(30 * 60);
+    expect(until - Date.now() / 1000).toBeLessThan(40 * 60);
     expect(r.out).not.toContain("ran in");
     expect(r.code).toBe(0);
   }, 60_000);

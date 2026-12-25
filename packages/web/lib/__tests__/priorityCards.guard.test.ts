@@ -71,6 +71,7 @@ const CLASSIFIED: Record<string, Kind> = {
   "components/line/widgets/LineDecision.tsx:LineDecisionBody": { ignores: "a line run's gate; a card is never a flow decision" },
   "components/line/widgets/OriginTrail.tsx:OriginTrail": { ignores: "a line card's path from its problem; a priority card has none" },
   "components/org/orgDecisions.ts:orgDecisions": { ignores: "pure over the items it is handed; useOrgAsks leaves cards out (a chokepoint below)" },
+  "components/trial/TrialCardBody.tsx:TrialDecisionFrame": { ignores: "a trial run's own card; a priority card is never a trial card" },
   "components/simple/lane.ts:isOpenApproval": { ignores: "a session's own approval, never a decide row" },
   "hooks/inboxWarm.ts:warmDecisionsSig": { ignores: "prefetch order only; warming a session draws nothing" },
   "hooks/inboxWarm.ts:warmOrder": { ignores: "prefetch order only; warming a session draws nothing" },

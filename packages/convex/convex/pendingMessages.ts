@@ -22,7 +22,7 @@ import { verifyApiToken } from "./apiTokens";
 import { Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { HOSTED_IMAGE_REFUSAL, HOSTED_INPUT_MAX_CHARS, type WakeCause } from "@codecast/shared/contracts/assistant";
-import { callerFirst, distinctShortRef, findConversationByAnyRef, findConversationByAnyRefWhere } from "./conversationSessionLookup";
+import { callerFirst, distinctShortRef, findConversationByAnyRef, findConversationByAnyRefWhere, nameTwins, otherShortIdMatches } from "./conversationSessionLookup";
 import { checkConversationAccess, standsWithRunner } from "./privacy";
 import { hasGrantedSendAccess } from "./collab";
 import { ackAssignmentOnEngage, addSessionOwnerRow, conversationHasHumanStarter, listSessionOwnerIds, listSessionPartyIds, syncPrimaryOwnerCache } from "./sessionOwners";
@@ -884,39 +884,56 @@ async function wroteTo(ctx: { db: any }, writer: any, recipient: any): Promise<b
 const ledBy = (c: any, leadId: string): boolean =>
   [c?.parent_conversation_id, c?.spawned_by_conversation_id].some((id) => id && String(id) === leadId);
 
+const REFUSED_RANK = 10;
+const KILLED_PENALTY = 4;
+const isKilled = (conversation: any): boolean => wakeCost({ ...conversation, ...wakeFieldsOf(conversation) }, Date.now()).killed;
+
 // The session a send (and `cast send --status`) addresses: a role handle's
 // standing session, else the ref, among sessions the caller may message or
 // that wrote to the sender. A short id collides often, so a shared one
 // resolves to the sender's lead, then its worker, then the caller's own
 // sessions, then a teammate's; among either, one that wrote to the sender
-// first, then the newest. Newest alone sent 117 workers' reports to a newer
-// twin of their lead (2026-11-17) and a notice for the caller's own session to
-// a teammate's (jx7fw61, 2026-11-30). A reply needs no rank: a sender whose
+// first. A killed session with no such tie to the sender (not its lead, its
+// worker or one that wrote to it) comes after every live one, unless the send
+// says `wake`: then it may be the one meant. Taking the newest sent 117
+// workers' reports to a newer twin of their lead (2026-11-17) and a notice for
+// the caller's own session to a teammate's (jx7fw61, 2026-11-30). When the
+// first two rank equal nothing says which one the sender means, so `shared`
+// lists them and no target is chosen: the newest took a message for the
+// Release Captain (jx73fq8, 2026-12-24). A reply needs no rank: a sender whose
 // short id is shared signs its header with a longer prefix (distinctShortRef).
-async function resolveSendTarget(ctx: { db: any }, authUserId: Id<"users">, to: string, sender: any | null): Promise<{ target: any | null; role: boolean }> {
+async function resolveSendTarget(ctx: { db: any }, authUserId: Id<"users">, to: string, sender: any | null, wake?: boolean): Promise<{ target: any | null; role: boolean; shared?: string }> {
   const roleTarget = await standingSessionForHandle(ctx, authUserId, to);
   if (roleTarget) return { target: (await canSendProductMessage(ctx, authUserId, roleTarget)) ? roleTarget : null, role: true };
-  const target = await findConversationByAnyRefWhere(
-    ctx,
-    to,
-    async (conversation) =>
-      await canSendProductMessage(ctx, authUserId, conversation)
-        || (!!sender && await wroteTo(ctx, conversation, sender) && await standsWithRunner(ctx, authUserId, conversation.user_id)),
-    async (conversation) => {
-      // A session the send below would refuse (ended, or inside its parent's
-      // process) ranks after every one it would take: when it shares a short
-      // id with a live session, the live one is who the sender means.
-      const refused = !!conversation.ended_at || (!!sender && runsInParentProcess(conversation) && conversation.parent_released_at == null);
-      return (refused ? 10 : 0) + await sendRank(conversation);
-    },
-  );
-  return { target, role: false };
+  const maySend = (conversation: any) => canSendProductMessage(ctx, authUserId, conversation);
+  const accept = async (conversation: any) =>
+    await maySend(conversation)
+      || (!!sender && await wroteTo(ctx, conversation, sender) && await standsWithRunner(ctx, authUserId, conversation.user_id));
+  const target = await findConversationByAnyRefWhere(ctx, to, accept, rank);
+  if (!target) return { target, role: false };
+  const equals: any[] = [];
+  const others = await otherShortIdMatches(ctx, to, target);
+  const best = others.length ? await rank(target) : REFUSED_RANK;
+  // Every match refused: the send says why the first one is.
+  if (best < REFUSED_RANK) for (const other of others) if (await accept(other) && await rank(other) === best) equals.push(other);
+  if (!equals.length) return { target, role: false };
+  const named = await nameTwins(ctx, to, [target, ...equals], async (c) =>
+    [(await maySend(c)) && c.title, isKilled(c) && "killed"].filter(Boolean).join(", "));
+  return { target: null, role: false, shared: `${to.trim()} names ${named.length} sessions you can message: ${named.join(", ")}. Use the longer id of the one you mean.` };
+
+  async function rank(conversation: any): Promise<number> {
+    // A session the send below would refuse (ended, or inside its parent's
+    // process) ranks after every one it would take: when it shares a short
+    // id with a live session, the live one is who the sender means.
+    const refused = !!conversation.ended_at || (!!sender && runsInParentProcess(conversation) && conversation.parent_released_at == null);
+    return (refused ? REFUSED_RANK : 0) + await sendRank(conversation);
+  }
 
   async function sendRank(conversation: any): Promise<number> {
     if (sender && ledBy(sender, String(conversation._id))) return 0;
     if (sender && ledBy(conversation, String(sender._id))) return 1;
     const wrote = !!sender && await wroteTo(ctx, conversation, sender);
-    return 2 + 2 * callerFirst(authUserId)(conversation) + (wrote ? 0 : 1);
+    return 2 + 2 * callerFirst(authUserId)(conversation) + (wrote ? 0 : 1) + (!wake && !wrote && isKilled(conversation) ? KILLED_PENALTY : 0);
   }
 }
 
@@ -983,12 +1000,13 @@ export async function performSessionSend(
   const ownSender = fromRef ? await findConversationByAnyRef(ctx, fromRef, authUserId) : null;
   // A role's standing session (named by handle, or resolved by `cast role wake`)
   // is never held as killed or idle below.
-  const { target, role: roleTarget } = args.target ? { target: args.target, role: true } : await resolveSendTarget(ctx, authUserId, args.to, ownSender);
+  const { target, role: roleTarget, shared } = args.target ? { target: args.target, role: true, shared: undefined } : await resolveSendTarget(ctx, authUserId, args.to, ownSender, args.wake);
+  if (shared) throw new Error(`Not sent. ${shared}`);
   if (!target) {
     throw new Error(`No session found for "${args.to}" (you can only message your own sessions, sessions shared with your team, sessions whose owner granted you send access, or a session that messaged yours)`);
   }
   if (target.ended_at) {
-    throw new Error(`Session ${target.short_id ?? target._id.toString().slice(0, 7)} has ended; the message was not sent`);
+    throw new Error(`Session ${await distinctShortRef(ctx, target)} has ended; the message was not sent`);
   }
   // Only the parent's own tools reach a session inside its process; a line
   // from another session would land in the parent's pane, or start a second
@@ -997,8 +1015,8 @@ export async function performSessionSend(
   // `cast send` the parent's notice names goes through.
   if (fromRef && !args.direct && runsInParentProcess(target) && target.parent_released_at == null) {
     const parent = target.parent_conversation_id ? await ctx.db.get(target.parent_conversation_id) : null;
-    const parentShort = parent ? (parent.short_id ?? String(parent._id).slice(0, 7)) : "its parent";
-    throw new Error(`${target.short_id ?? target._id.toString().slice(0, 7)} runs inside ${parentShort}'s process; message its parent instead.`);
+    const parentShort = parent ? await distinctShortRef(ctx, parent) : "its parent";
+    throw new Error(`${await distinctShortRef(ctx, target)} runs inside ${parentShort}'s process; message its parent instead.`);
   }
 
   const isCrossUser = target.user_id.toString() !== authUserId.toString();
@@ -1015,7 +1033,7 @@ export async function performSessionSend(
       return {
         message_id: null,
         suggestion_id: suggestionId,
-        to_short_id: target.short_id ?? target._id.toString().slice(0, 7),
+        to_short_id: await distinctShortRef(ctx, target),
         from_short_id: "unknown",
         cross_user: isCrossUser,
         target_live: true,
@@ -1106,7 +1124,7 @@ export async function performSessionSend(
     const ownWorker = [target.spawned_by_conversation_id, target.parent_conversation_id]
       .some((id) => id != null && String(id) === String(senderConversation._id));
     if (cost.killed && !ownWorker) {
-      throw new Error(killedSendMessage(target.short_id ?? String(target._id).slice(0, 7), cost));
+      throw new Error(killedSendMessage(await distinctShortRef(ctx, target), cost));
     }
   }
 
@@ -1153,7 +1171,7 @@ export async function performSessionSend(
 
   return {
     message_id: messageId,
-    to_short_id: target.short_id ?? target._id.toString().slice(0, 7),
+    to_short_id: await distinctShortRef(ctx, target),
     from_short_id: fromShortId,
     cross_user: isCrossUser,
     target_live: targetLive,
@@ -1230,7 +1248,8 @@ export const SEND_STATUS_LIMIT = 10;
 async function sendPair(ctx: { db: any }, authUserId: Id<"users">, args: { to: string; from: string }) {
   const sender = await findConversationByAnyRef(ctx, args.from, authUserId);
   if (!sender) throw new Error(`Sender session "${args.from}" not found; pass --from <your session short id>`);
-  const { target } = await resolveSendTarget(ctx, authUserId, args.to, sender);
+  const { target, shared } = await resolveSendTarget(ctx, authUserId, args.to, sender);
+  if (shared) throw new Error(shared);
   if (!target) throw new Error(`No session found for "${args.to}" that you can message`);
   return { sender, target };
 }
@@ -1242,7 +1261,7 @@ export async function sendStatusFor(
 ): Promise<{ to_short_id: string; sends: SendStatusRow[] }> {
   const { sender, target } = await sendPair(ctx, authUserId, args);
   const rows = (await sendRowsInto(ctx, sender._id, target, SEND_STATUS_LIMIT)).slice(0, SEND_STATUS_LIMIT);
-  return { to_short_id: target.short_id ?? String(target._id).slice(0, 7), sends: rows.map(sendStatusRow) };
+  return { to_short_id: await distinctShortRef(ctx, target), sends: rows.map(sendStatusRow) };
 }
 
 // `cast send <session> --cancel [ref]`, this session's own sends only. One
@@ -1256,7 +1275,7 @@ export async function cancelSendsFor(
   const rows = await sendRowsInto(ctx, sender._id, target, SEND_HISTORY_READ_LIMIT);
   const picked = rows.filter((row) => (args.ref ? sendRef(row) === args.ref : !isTerminalPendingStatus(row.status)));
   if (args.ref && picked.length !== 1) throw new Error(`No send from this session to "${args.to}" has ref ${args.ref}; cast send ${args.to} --status lists them`);
-  return { to_short_id: target.short_id ?? String(target._id).slice(0, 7), sends: await cancelRows(picked, (row) => cancelPendingMessageForUser(ctx, authUserId, row.conversation_id, { messageId: row._id })) };
+  return { to_short_id: await distinctShortRef(ctx, target), sends: await cancelRows(picked, (row) => cancelPendingMessageForUser(ctx, authUserId, row.conversation_id, { messageId: row._id })) };
 }
 
 export const cancelSends = mutation({
