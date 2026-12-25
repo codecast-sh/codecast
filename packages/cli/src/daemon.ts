@@ -6952,16 +6952,43 @@ function liveClaudePaneOf(conversationId: string): LiveClaudeSession | undefined
   return liveClaudeSessions().find((s) => names.has(s.id));
 }
 
-// A credential change must preserve the same work and timers as a manual park.
-async function parkForAccountSwitch(conversationId: string, hint?: string) {
-  const bound = claudeSdkBackend?.sessionFor(conversationId);
-  if (bound && hint && hint !== bound) return { error: "session changed" };
-  const session = bound ?? hint ?? buildReverseConversationCache(readConversationCache())[conversationId];
-  if (!session) return { error: "unknown session" };
-  if (bound ? !claudeSdkBackend?.isRunning(conversationId) : !await findSessionProcess(session, "claude")) {
-    return { result: "no_process" };
+/** What a restart onto another account would cut in this session's running process, or null: a timer, a subagent, a background job, or an SDK host's turn. */
+async function accountSwitchHold(conversationId: string, sessionId: string, io: HibernationPassIo): Promise<string | null> {
+  const host = claudeSdkBackend?.isRunning(conversationId) ? claudeSdkBackend.hostSnapshot(conversationId) : undefined;
+  // A terminal that shows only a limit dialog also reads as mid-turn, so a turn counts only where the host reports it.
+  if (host && MID_TURN_AGENT_STATUSES.has(host.status)) return "mid-turn";
+  const proc = host ? null : await findSessionProcess(sessionId, "claude");
+  if (!host && !proc) return null;
+  const transcript = host ? io.sdkTranscript?.(sessionId) : findSessionFile(sessionId)?.path;
+  if (!transcript) return "transcript-unknown";
+  const startedAt = host ? host.startedAt : Date.parse((await snapshotProcessTableAsync({ timeout: 3000 })).find((p) => p.pid === proc!.pid)?.startedAt ?? "");
+  return inProcessWorkRefusal(sessionId, transcript, Number.isFinite(startedAt) ? startedAt : -Infinity);
+}
+
+/**
+ * Stop a session parked on the old login, so its next start reads the new one.
+ * The session goes on, so programs it runs in its own tmux sessions stay up.
+ * Only live work and timers keep it running (`held` says which). Being pinned,
+ * open in a terminal or just resumed does not: its process would answer on the
+ * old account until it ends. A timer that Codecast can take over moves with the park.
+ */
+export async function restartForAccountSwitch(conversationId: string, hint?: string, overrides: Partial<HibernationPassIo> = {}): Promise<{ stopped: boolean; held?: string }> {
+  const sessionId = claudeSdkBackend?.sessionFor(conversationId) ?? hint ?? buildReverseConversationCache(readConversationCache())[conversationId];
+  const io = { ...productionHibernationIo, ...overrides };
+  const held = sessionId ? await accountSwitchHold(conversationId, sessionId, io).catch(() => "work-unreadable") : null;
+  if (held) {
+    if (held !== "local-timer" || !claudeSdkBackend?.isRunning(conversationId)) return { stopped: false, held };
+    const refused = await parkStoppedSdkHost(sessionId!, conversationId, {
+      ...io,
+      lifecycle: async (conv, session) => {
+        const life = await io.lifecycle(conv, session);
+        return life && { ...life, inboxPinnedAt: null, hasPendingMessages: false };
+      },
+    });
+    return refused ? { stopped: false, held: refused } : { stopped: true };
   }
-  return hibernateSessionNow(session, conversationId);
+  const { result } = await killConversationBackends(conversationId, "continues", sessionId);
+  return { stopped: !!result && result !== "no_process" && result !== "no_session" };
 }
 
 async function killConversationBackends(
@@ -8824,7 +8851,9 @@ async function executeRemoteCommand(
             }
             const request = parsed.codex_switch;
             switchCodexAccount(request.profile, request);
-            await settleCodexMain();
+            // The login has moved. The app-server restarts once its running
+            // turns end, and every later turn settles it again before it starts.
+            void settleCodexMain().catch((err) => log(`[ACCOUNTS] Codex still finishing a turn on the previous login: ${err instanceof Error ? err.message : String(err)}`));
             // The scheduled server check resumes still-parked sessions on
             // their owning machines once the new meters arrive. The Claude
             // queue below only knows how to read Claude transcripts.
@@ -8982,13 +9011,12 @@ async function executeRemoteCommand(
           let killed = 0;
           for (const convId of owed) {
             try {
-              const out = await parkForAccountSwitch(convId, sessionIds[convId]);
-              if (out.error) {
+              const out = await restartForAccountSwitch(convId, sessionIds[convId]);
+              if (out.held) {
                 held.add(convId);
-                log(`[ACCOUNTS] Kept ${shortId(convId)} running: ${out.error}`);
-              } else if (out.result === "hibernated") killed++;
+                log(`[ACCOUNTS] Kept ${shortId(convId)} running until its work ends: ${out.held}`);
+              } else if (out.stopped) killed++;
             } catch (err) {
-              held.add(convId);
               log(`[ACCOUNTS] Teardown failed for ${String(convId).slice(0, 12)}: ${err instanceof Error ? err.message : String(err)}`);
             }
           }
@@ -9004,7 +9032,7 @@ async function executeRemoteCommand(
             // double-queue.
             const clientIdOf = (convId: string) => continueClientIds[convId] || `acct-switch-${commandId}-${convId}`;
             offered = continues.offer(
-              [...conversationIds, ...followIds].filter(id => !held.has(id)).map((convId) => ({ conversationId: convId, sessionId: sessionIds[convId], clientId: clientIdOf(convId) })),
+              [...conversationIds, ...followIds].map((convId) => ({ conversationId: convId, sessionId: sessionIds[convId], clientId: clientIdOf(convId), ...(held.has(convId) ? { held: true } : {}) })),
             );
             untrackSwitchQueue(beforeQueue);
             continued = await continues.drain();
@@ -24357,6 +24385,15 @@ async function sdkHibernationPass(io: HibernationPassIo, policy: HibernationPoli
   });
 }
 
+/** An SDK host stopped by a limit. The limit ended this very resume, so it supersedes the resume's grace period. */
+function limitedSdkCandidate(sessionId: string, conversationId: string, io: HibernationPassIo): HibernationCandidate {
+  return { ...sdkHibernationCandidate(sessionId, conversationId, io, io.now()), resumedAgoMs: Infinity };
+}
+
+function parkStoppedSdkHost(sessionId: string, conversationId: string, io: HibernationPassIo): Promise<string | null> {
+  return parkSdkCandidate(limitedSdkCandidate(sessionId, conversationId, io), io);
+}
+
 // Only a finished turn whose limit the server has recorded may skip the
 // normal idle and resume delays. The server still decides when to continue.
 let limitCursor = 0;
@@ -24377,15 +24414,12 @@ export async function parkLimitedHosts(overrides: Partial<HibernationPassIo> = {
     const { sessionId, conversationId } = limited[limitCursor++ % limited.length];
     const errorAt = backend.hostSnapshot(conversationId)?.lastError?.at;
     if (!errorAt || errorAt < (lastResumeAt.get(sessionId) ?? 0)) continue;
-    const cand = sdkHibernationCandidate(sessionId, conversationId, io, io.now());
-    // A terminal limit on this very resume supersedes its grace period.
-    cand.resumedAgoMs = Infinity;
-    if (hibernationBlockReason(cand)) continue;
+    if (hibernationBlockReason(limitedSdkCandidate(sessionId, conversationId, io))) continue;
     const life = await io.lifecycle(conversationId, sessionId);
     if (life?.limitedSession?.session !== sessionId || life.limitedSession.device !== deviceId()) continue;
     const current = backend.hostSnapshot(conversationId);
     if (current?.lastError?.at !== errorAt || current.lastError.kind !== "rate_limit") continue;
-    if (!await parkSdkCandidate(cand, { ...io, lifecycle: async () => life })) parked++;
+    if (!await parkStoppedSdkHost(sessionId, conversationId, { ...io, lifecycle: async () => life })) parked++;
   }
   if (parked) reaperLog(`parked ${parked} rate-limited SDK hosts`, false);
   return parked;
@@ -25660,6 +25694,10 @@ function switchContinues(): Promise<SwitchContinueQueue> {
       // Its own sample, taken when a start is due: the 30s resource tick is too slow to pace by.
       sample: () => ["darwin", "linux"].includes(process.platform) ? sampleMemory() : Promise.resolve(null),
       parkOf: switchParkOf,
+      restart: async (conversationId, sessionId) =>
+        conversationDeliveryActive.has(conversationId) || (sessionId && resumeInFlight.has(sessionId))
+          ? "delivery-active"
+          : (await restartForAccountSwitch(conversationId, sessionId)).held ?? null,
       enqueue: async (conversationId, clientId) => {
         if (!syncServiceRef) return false;
         try {

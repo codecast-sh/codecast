@@ -73,6 +73,7 @@ export const ALLOWED = new Map<string, Allowed>([
       ["accountSwitch.ts:removeAccountProfile", account(3)],
   ["accountSwitch.ts:reportMintFlow", account(2)],
   ["accountSwitch.ts:requestAccountSwitch", account(11)], // the target the person sent, resolved back from a pooled copy's label to the real login,
+  ["accountSwitch.ts:requestCodexSwitch", account(3)],
   ["accountSwitch.ts:requestLoginFlow", account(4)], // the answer names a pooled copy by its sharer when they hide the login, the daemon is sent the real one,
   ["accountSwitch.ts:spentTargetRefusal", account(7)],
   ["accountSwitch.ts:switchAheadCheck", account(7)],

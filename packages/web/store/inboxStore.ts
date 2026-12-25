@@ -281,6 +281,8 @@ export type AccountSwitchArgs = {
   include_subagents?: boolean;
   continue_client_ids?: Record<string, string>;
   conversation_ids?: string[];
+  /** Which login moves; absent is Claude. */
+  provider?: "codex";
 };
 
 import { stampSessionCommand } from "./sessionCommandStamp";
@@ -12889,6 +12891,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
       device_id: args.device_id ?? null,
       conversation_id: args.conversation_ids?.length === 1 ? args.conversation_ids[0] : null,
       profile: intent?.profile ?? args.profile, email: intent?.email ?? args.email,
+      ...(args.provider ? { provider: args.provider } : {}),
     });
   }),
 

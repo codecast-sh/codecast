@@ -246,7 +246,7 @@ function sameLogin(a: CodexProfileMeta, b: CodexProfileMeta): boolean {
 
 /** Keep the newest outgoing grant before changing the file Codex reads.
  * A queued switch names both ends so a later sign-in invalidates it. */
-export function switchCodexAccount(name: string, expected?: { from: string; to: string }): string {
+export function switchCodexAccount(name: string, expected?: { from: string; to: string; by_hand?: boolean }): string {
   const index = readProfileIndex();
   if (!VALID_PROFILE_NAME.test(name) || !Object.hasOwn(index.profiles, name)) {
     throw new CodexAccountError("Unknown Codex profile");
@@ -258,7 +258,8 @@ export function switchCodexAccount(name: string, expected?: { from: string; to: 
   if (!raw || !target.usable || !sameLogin(target, index.profiles[name])) {
     throw new CodexAccountError("Saved Codex login is missing or changed");
   }
-  if (expected && index.profiles[name].reserved_for) throw new CodexAccountError("Codex profile is reserved");
+  // A reservation keeps automatic switching away, not the person who made it.
+  if (expected && !expected.by_hand && index.profiles[name].reserved_for) throw new CodexAccountError("Codex profile is reserved");
   if (expected && (!expected.from || !expected.to || active.email !== expected.from || target.email !== expected.to)) {
     throw new CodexAccountError("Codex login changed since the switch was requested");
   }

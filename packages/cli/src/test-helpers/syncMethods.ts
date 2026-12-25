@@ -14,7 +14,7 @@ export const KEYED = [
   "requestFolderExport", "pushReplyStream", "reportFolderDrift", "noteFolderDrift", "reportPeerTransfer", "folderExportOutcomes",
   "discardFolderBundle", "requestSessionExport", "sessionExportOutcomes", "discardSessionBundle", "ingestLocalRepo", "updateGitState",
   "recordGitActivity", "answerLocalRead", "executionControlMutation", "executionControlQuery", "subscribeExecutionControlQuery",
-  "enqueueUserMessage", "markInteractive", "recordOpencodeStoreProfile", "linkSessions", "killFinishedConversation", "linkSpawnedBy",
+  "enqueueUserMessage", "transferLoop", "markInteractive", "recordOpencodeStoreProfile", "linkSessions", "killFinishedConversation", "linkSpawnedBy",
   "linkPlanHandoff", "syncPlanFromPlanMode", "syncTaskFromPlanMode", "updateTaskStatus", "getPlanSnippet", "addMessage", "addMessages",
   "deleteMessagesByUuid", "updateSyncCursor", "getSyncCursor", "updateTitle", "updateAgentTitle", "setCloudAgentArchived",
   "setAvailableSkills", "updateProjectPath", "updateSessionId", "getInjectFrame", "getSessionFiling", "getConversationOwner",

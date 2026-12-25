@@ -770,10 +770,6 @@ export class SyncService {
   // like the composer's messages.
   // Resolves to the queued row's id, or null when the server declined it (a
   // crash revive under recovery mode "off").
-  transferLoop(ticket: import("./loopTransfer.js").LoopTicket, probe: boolean): Promise<"ready" | "scheduled" | "stale"> {
-    return this.mutate("pendingMessages:transferLoop", { ...ticket, probe, api_token: this.apiToken });
-  }
-
   async enqueueUserMessage(conversationId: string, content: string, clientId?: string, opts: { human?: boolean } = {}): Promise<string | null> {
     await this.throttle();
     const queued = await this.mutate("pendingMessages:sendMessageToSession" as any, {
@@ -784,6 +780,11 @@ export class SyncService {
       api_token: this.apiToken,
     });
     return queued === null || queued === undefined ? null : String(queued);
+  }
+
+  /** Hand a parked session's armed wakeup to the server's scheduler. A probe only asks whether it would be taken. */
+  transferLoop(ticket: import("./loopTransfer.js").LoopTicket, probe: boolean): Promise<"ready" | "scheduled" | "stale"> {
+    return this.mutate("pendingMessages:transferLoop", { ...ticket, probe, api_token: this.apiToken });
   }
 
   // After this (primary) daemon pushes a CHANGED credential to the remote

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { classifyCodexTranscriptTail, classifyTranscriptTail, findCachedSessionIdForConversation, findSessionFile, workflowAgentTranscriptPathFor, isInterruptControlMessage, paneReconcileTarget, preferLiveSessionId, reconciledStatus, resetSessionFileIndexForTests, refreshSessionFileIndex, primeSessionFileIndexAtBoot, learnSessionFile, awaitRecentSessionFile, ageSessionFileIndexForTests, resumeShortId, transcriptTailLastRealRole, permissionBlockedRecoveryTarget, registerManagedStartedSession, isSessionPaneTracked, trackSessionPaneForTests } from "./daemon.js";
+import { classifyCodexTranscriptTail, classifyTranscriptTail, findCachedSessionIdForConversation, findSessionFile, workflowAgentTranscriptPathFor, isInterruptControlMessage, paneReconcileTarget, preferLiveSessionId, reconciledStatus, resetSessionFileIndexForTests, refreshSessionFileIndex, primeSessionFileIndexAtBoot, awaitRecentSessionFile, ageSessionFileIndexForTests, resumeShortId, transcriptTailLastRealRole, permissionBlockedRecoveryTarget, registerManagedStartedSession, isSessionPaneTracked, trackSessionPaneForTests } from "./daemon.js";
 import { classifyLivePaneFor, classifyTmuxLiveState, glyphlessPromptPattern, extractTmuxLiveRegion } from "./tmuxPaneState.js";
 import { AGENT_CLIENTS } from "@codecast/shared/contracts";
 import type { TranscriptTurnState } from "./daemon.js";
@@ -765,29 +765,6 @@ describe("session file index: no cold sync walk on the loop while a refresh is i
   // boot index was still empty, and the recent scan only reads directories
   // changed since that empty install. The resume path then rebuilt the
   // transcript from the server over the real file.
-  test("the watcher can deliver a known transcript before the boot walk finishes", async () => {
-    const home = fs.mkdtempSync(path.join(os.tmpdir(), "cc-index-hit-"));
-    const previous = process.env.HOME;
-    process.env.HOME = home;
-    resetSessionFileIndexForTests();
-    const warm = primeSessionFileIndexAtBoot();
-    try {
-      const file = path.join(home, "live.jsonl");
-      fs.writeFileSync(file, "{}\n");
-      learnSessionFile("live", { path: file, agentType: "claude" });
-      let finished = false;
-      void warm.then(() => { finished = true; });
-      const first = await awaitRecentSessionFile("live");
-      expect(finished).toBe(false);
-      expect(first?.path).toBe(file);
-    } finally {
-      await warm;
-      process.env.HOME = previous;
-      resetSessionFileIndexForTests();
-      fs.rmSync(home, { recursive: true, force: true });
-    }
-  });
-
   test("the awaited lookup finds an old transcript while the boot walk is still in flight", async () => {
     const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "cc-index-await-"));
     const prevHome = process.env.HOME;

@@ -31,6 +31,8 @@ export type SessionCommandRow = {
   to_label?: string;
   profile?: string;
   email?: string;
+  /** An account switch of the machine's Codex login; absent is Claude's. */
+  provider?: "codex";
   // A line edit (store/lineSlice.ts): the project, the edits and the keys they touch.
   project_id?: string;
   edits?: unknown[];

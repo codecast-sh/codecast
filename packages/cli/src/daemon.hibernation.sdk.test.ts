@@ -11,7 +11,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import {
   clearHibernationPark, flushHibernationStamps, hibernateSessionNow, noteSdkResume, publishHookStatus, resetHibernationRefusalsForTests,
-  parkLimitedHosts, runHibernationPass, sdkHostStopped, sessionParkStateForTests, setClaudeSdkBackendForTests, setSyncServiceForTests,
+  parkLimitedHosts, restartForAccountSwitch, runHibernationPass, sdkHostStopped, sessionParkStateForTests, setClaudeSdkBackendForTests, setSyncServiceForTests,
   type HibernationPassIo,
 } from "./daemon.js";
 import { DEFAULT_SDK_IDLE_PARK_MS, HIBERNATE_RESUME_GRACE_MS, expectHibernationExit, hibernationPolicyFor, sdkHostedSessions } from "./hibernation.js";
@@ -38,6 +38,7 @@ function fixture(world: FakeWorld) {
     updateSessionAgentStatus: async (...args: unknown[]) => { writes.push({ status: args[1], hibernatedAt: args[6] }); return true; },
     markSessionCompleted: async (id: string) => { completed.push(id); },
     cancelPermissionRequest: async () => true,
+    resetInjectedMessages: async () => {},
   } as unknown as SyncService;
   const turnsEnded: number[] = [];
   // The daemon's own handlers where the test can reach them: the host's
@@ -356,4 +357,42 @@ test("a fresh limit parks only after server confirmation, then resumes on delive
   await f.backend.deliver(f.conv, "m2", prompt);
   await idleAfterTurn(f, 2);
   expect(world.fakeLog().filter(l => l.startsWith("spawn ")).at(-1)).toContain("--resume=");
+}, T);
+
+
+test("an account switch restarts a limited session whatever its inbox says, and keeps one whose timer nobody can take over", async () => {
+  const world = fakeWorld(["limit", "text", "text"]);
+  const f = fixture(world);
+  const prompt = "Reply with exactly the word pong and nothing else.";
+  await f.backend.start(f.conv, world.spec({ conversationId: f.conv }));
+  await f.backend.deliver(f.conv, "m1", prompt);
+  await idleAfterTurn(f, 1);
+  // Just resumed, pinned and with a message waiting: each refuses an idle park, none is work a restart cuts.
+  noteSdkResume(f.sessionId);
+  const watched = { ...life, inboxPinnedAt: 1, hasPendingMessages: true };
+  const first = f.hostPid();
+  expect(await hibernateSessionNow(f.sessionId, f.conv, { ...f.io, lifecycle: async () => watched })).toMatchObject({ error: expect.stringContaining("not parked") });
+  expect(await restartForAccountSwitch(f.conv, f.sessionId, f.io)).toEqual({ stopped: true });
+  expect(await f.hostAlive(first)).toBe(false);
+  await f.backend.deliver(f.conv, "m2", prompt);
+  await idleAfterTurn(f, 2);
+
+  const now = Date.now();
+  const loop = { status: "armed" as const, armed_at: now, event_at: now, wakeup_at: now + 1_800_000, prompt };
+  for (const [type, block] of [
+    ["assistant", { type: "tool_use", id: "timer", name: "ScheduleWakeup", input: { delaySeconds: 1800, prompt } }],
+    ["user", { type: "tool_result", tool_use_id: "timer", content: "scheduled" }],
+  ]) fs.appendFileSync(f.transcript, JSON.stringify({ type, sessionId: f.sessionId,
+    timestamp: new Date(now).toISOString(), message: { content: [block] } }) + "\n");
+  let ready = false;
+  const second = f.hostPid();
+  const io = { ...f.io, lifecycle: async () => ({ ...watched, loopState: loop }),
+    transfers: new LoopTransfers(path.join(world.dir, "journal"), async () => ready ? "ready" : "stale", async () => f.hostAlive(second)) };
+  expect(await restartForAccountSwitch(f.conv, f.sessionId, io)).toEqual({ stopped: false, held: "loop-not-accepted" });
+  expect(await f.hostAlive(second)).toBe(true);
+  // Once the server takes the timer, the pinned session moves with it.
+  ready = true;
+  expect(await restartForAccountSwitch(f.conv, f.sessionId, io)).toEqual({ stopped: true });
+  expect(await f.hostAlive(second)).toBe(false);
+  expect(fs.readdirSync(path.join(world.dir, "journal"))).toHaveLength(1);
 }, T);

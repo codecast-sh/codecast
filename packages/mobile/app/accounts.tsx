@@ -45,6 +45,7 @@ function MachineAccounts({ device, single }: { device: AccountDevice; single: bo
   const signIn = useClaudeSignIn();
   const fleet = { activeEmail: device.active_email, launchProfile: device.launch_profile };
   const sw = useMachineSwitchState({ deviceId: device.device_id, ...fleet });
+  const codexSw = useMachineSwitchState({ deviceId: device.device_id, provider: 'codex', activeEmail: device.codex_accounts?.active_email });
   const [codexOpen, setCodexOpen] = useState(false);
   const machine = device.label || 'This computer';
   const usable = device.online && !device.is_remote;
@@ -93,7 +94,19 @@ function MachineAccounts({ device, single }: { device: AccountDevice; single: bo
     showActionSheet(p.email ?? p.name, items);
   };
 
-  const codex = device.codex_accounts?.profiles?.[0];
+  const codexProfiles = device.codex_accounts?.profiles ?? [];
+  const activeCodex = codexProfiles.find((p) => p.email === device.codex_accounts?.active_email) ?? codexProfiles[0];
+  const onCodexRow = (p: (typeof codexProfiles)[number]) => {
+    if (p === activeCodex) return setCodexOpen((o) => !o);
+    const blocked = machineSwitchBlock({ isActive: false, online: device.online, isRemote: device.is_remote, thisProfile: p.name });
+    if (blocked || !device.codex_accounts?.can_switch) {
+      appAlert(p.email ?? p.name, blocked?.label ?? `Update codecast on ${machine} to switch Codex accounts.`);
+      return;
+    }
+    showActionSheet(p.email ?? p.name, [
+      { label: `Switch Codex on ${machine} to ${p.email ?? p.name}`, onPress: () => void codexSw.request(p.name, p.email) },
+    ]);
+  };
   return (
     <>
       <SettingsGroup title={single ? undefined : `${machine}${device.online ? '' : ' · offline'}`}>
@@ -114,11 +127,20 @@ function MachineAccounts({ device, single }: { device: AccountDevice; single: bo
             <RNText style={[styles.label, { color: Theme.accent }]}>Sign in to Claude</RNText>
           </TouchableOpacity>
         )}
-        {codex && (
-          <AccountRow label="Codex" sub={codex.email} usage={codex.usage} now={now} onPress={() => setCodexOpen((o) => !o)} />
-        )}
+        {codexProfiles.map((p) => (
+          <AccountRow
+            key={`codex:${p.name}`}
+            label="Codex"
+            sub={p.email}
+            usage={p.usage}
+            now={now}
+            current={codexProfiles.length > 1 && p === activeCodex}
+            switching={codexSw.switching === p.name}
+            onPress={() => onCodexRow(p)}
+          />
+        ))}
       </SettingsGroup>
-      {sw.outcome?.kind === 'error' && <RNText style={[styles.note, { color: Theme.red }]}>{sw.outcome.message}</RNText>}
+      {[sw, codexSw].map((s, i) => s.outcome?.kind === 'error' && <RNText key={i} style={[styles.note, { color: Theme.red }]}>{s.outcome.message}</RNText>)}
       <RNView style={styles.flows}>
         {[undefined, ...device.profiles.map((p) => p.name)].map((profile) =>
           loginFlowPhase(device.login_flow, now, profile) !== 'idle' ? (

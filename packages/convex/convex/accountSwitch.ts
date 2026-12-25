@@ -383,6 +383,9 @@ export const requestAccountSwitch = mutation({
     // the swapping machine's switch_account row, so the row the click painted
     // settles when that daemon reports; a replayed request queues nothing.
     request_id: v.optional(v.string()),
+    // Which login moves. Absent is Claude; "codex" moves the machine's Codex
+    // login and nothing else.
+    provider: v.optional(v.literal("codex")),
     // Refuse a target whose meter shows no room, naming accounts that have
     // some. `cast accounts use --continue` sends it (and leaves it off on
     // --force): agents run that command from machines whose own view of the
@@ -395,6 +398,7 @@ export const requestAccountSwitch = mutation({
     if (!userId) throw new Error("Authentication failed: invalid token or session");
     const replay = args.request_id !== undefined && await findSessionCommandByRequest(ctx, userId, args.request_id);
     if (replay) return { devices: 1, conversations: 0, unreachable: 0, command_ids: [replay._id], replayed: true };
+    if (args.provider === "codex") return await requestCodexSwitch(ctx, userId, args);
     const { masks, wanted } = await requestedLogin(ctx, userId, args);
 
     const now = Date.now();
@@ -588,6 +592,32 @@ async function spentTargetRefusal(
     `. ${room.length ? `Accounts with room: ${room.join(", ")}.` : "No saved account has room right now."}` +
     " Switch anyway with --force."
   );
+}
+
+/** A person moves one machine's Codex login to a saved account. Running turns finish on the old one; no session is restarted. */
+async function requestCodexSwitch(
+  ctx: { db: any },
+  userId: Id<"users">,
+  args: { profile?: string; device_id?: string; request_id?: string },
+) {
+  const now = Date.now();
+  const { online, primary } = await listOnlineDevices(ctx, userId, now);
+  const device = args.device_id ? online.find((d) => d.device_id === args.device_id) : primary;
+  if (!device) throw new Error("That device's daemon is offline");
+  const accounts = device.codex_accounts;
+  if (!accounts?.can_switch) throw new Error("This machine cannot switch Codex accounts");
+  const to = accounts.profiles.find((p) => p.name === args.profile)?.email;
+  if (!to) throw new Error("That Codex account is not saved on this machine");
+  if (!accounts.active_email) throw new Error("Sign in to Codex on this machine first");
+  const commandId: Id<"daemon_commands"> = await ctx.db.insert("daemon_commands", {
+    user_id: userId, target_device_id: device.device_id, command: "switch_account", created_at: now,
+    args: JSON.stringify({
+      codex_switch: { profile: args.profile, from: accounts.active_email, to, by_hand: true },
+      continue_blocked: false,
+    }),
+    ...(args.request_id !== undefined ? { request_id: args.request_id } : {}),
+  });
+  return { devices: 1, conversations: 0, unreachable: 0, command_ids: [commandId] };
 }
 
 const SWITCH_CONTINUE_POLL_MS = 3_000;
@@ -2552,7 +2582,7 @@ export const listAccountProfiles = query({
     const legacyCodexAccounts = (
       cu: any,
     ):
-      | { active_email?: string; active_expires_at?: number; profiles: Array<{ name: string; email?: string; subscription?: string; usage?: any }> }
+      | { active_email?: string; active_expires_at?: number; can_switch?: boolean; profiles: Array<{ name: string; email?: string; subscription?: string; usage?: any }> }
       | undefined => {
       if (!cu || typeof cu !== "object") return undefined;
       const { plan_type, ...usage } = cu;

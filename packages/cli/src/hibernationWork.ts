@@ -4,6 +4,9 @@ import { openTaskStart } from "./backgroundTaskStart.js";
 type Block = { type?: string; id?: string; name?: string; input?: { run_in_background?: unknown; task_id?: unknown; stop?: unknown; delaySeconds?: unknown; prompt?: unknown }; tool_use_id?: string; content?: unknown; text?: string; is_error?: unknown };
 type Row = { type?: string; sessionId?: string; timestamp?: unknown; operation?: string; content?: unknown; attachment?: { prompt?: unknown }; message?: { content?: unknown }; toolUseResult?: unknown };
 
+/** A wakeup can fire a little before its exact due time. */
+const LOOP_FIRE_SLACK_MS = 30_000;
+
 export class HibernationWorkScan {
   private pending = new Set<string>();
   private open = new Set<string>();
@@ -16,8 +19,10 @@ export class HibernationWorkScan {
   /** TaskStop call id to the task it asked to stop. */
   private stops = new Map<string, string>();
   // Local timers can be ahead of the server's loop state. Keep uncertain
-  // schedules alive for the lifetime of this process.
+  // schedules alive for the lifetime of this process. A wakeup is one-shot, so
+  // the fire that follows its due time ends it.
   private timers = new Map<string, "loop" | "cron" | "stop">();
+  private loopDue = new Map<string, number>();
   private confirmedLoop?: string;
   private matchingLoop?: string;
   private unknown = false;
@@ -36,6 +41,11 @@ export class HibernationWorkScan {
     if (row.sessionId && row.sessionId !== this.sessionId) return;
     if (row.type === "system" && (row as { subtype?: string }).subtype === "scheduled_task_fire") {
       this.matchingLoop = undefined;
+      // A cron's fire looks the same, so with one armed nothing is ruled out.
+      if (![...this.timers.values()].includes("cron")) {
+        const firedAt = typeof row.timestamp === "string" ? Date.parse(row.timestamp) : NaN;
+        for (const [id, due] of this.loopDue) if (due <= firedAt) this.timers.delete(id);
+      }
     }
     if (row.type === "queue-operation") {
       if (row.operation === "remove") this.completed(row.content);
@@ -61,6 +71,7 @@ export class HibernationWorkScan {
           if (this.transfer && block.name === "ScheduleWakeup" && block.id && !block.input?.stop &&
             at === this.transfer.armed_at && typeof delay === "number" && at + delay * 1000 === this.transfer.wakeup_at &&
             this.transfer.prompt?.trim() && this.transfer.prompt === block.input?.prompt) this.matchingLoop = block.id;
+          if (block.id && typeof delay === "number") this.loopDue.set(block.id, at + Math.min(3600, Math.max(60, delay)) * 1000 - LOOP_FIRE_SLACK_MS);
           if (!block.id) this.unknown = true;
           else this.timers.set(block.id, block.name === "CronCreate" ? "cron" : block.input?.stop === true ? "stop" : "loop");
         }

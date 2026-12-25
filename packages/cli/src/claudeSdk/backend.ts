@@ -606,10 +606,12 @@ export class ClaudeSdkBackend {
     });
   }
 
+  /** What the running host last reported about itself: its pid, session, status and last error. */
   hostSnapshot(conversationId: string) {
     return this.live.get(conversationId)?.client.state;
   }
 
+  /** When the running host started (ms), before the Claude it runs. */
   hostStartedAt(conversationId: string): number | undefined {
     return this.live.get(conversationId)?.client.state?.startedAt;
   }

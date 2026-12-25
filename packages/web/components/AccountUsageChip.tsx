@@ -46,7 +46,7 @@ type ProfileRow = {
   pool_share_id?: string;
 };
 
-function ClaudeSwitchControl({
+function AccountSwitchControl({
   profile,
   email,
   loginExpired,
@@ -193,6 +193,12 @@ export function AccountUsageChip() {
     activeEmail: device?.active_email,
     launchProfile: device?.launch_profile,
   });
+  const codexSw = useMachineAccountSwitch({
+    deviceId: device?.device_id,
+    provider: "codex",
+    activeEmail: device?.codex_accounts?.active_email,
+  });
+  const switches = { claude: sw, codex: codexSw };
   const closeSoon = () => {
     pointerInside.current = false;
     if (closeTimer.current) clearTimeout(closeTimer.current);
@@ -200,6 +206,7 @@ export function AccountUsageChip() {
       if (pointerInside.current) return;
       setOpen(false);
       sw.clearOutcome();
+      codexSw.clearOutcome();
     }, 160);
   };
   const profiles: ProfileRow[] = device?.profiles ?? [];
@@ -269,9 +276,9 @@ export function AccountUsageChip() {
   // Only a re-check clears the stamp, so an old one keeps claiming "everything
   // is spent" after the windows rolled — read it against the clock.
   const exhausted = isExhaustionCurrent(state?.exhausted_at, [...profiles, ...codexProfiles], now);
-  const handleSwitch = (profile: string, email?: string) => {
+  const handleSwitch = (provider: "claude" | "codex") => (profile: string, email?: string) => {
     setOpen(true);
-    void sw.switchTo(profile, email);
+    void switches[provider].switchTo(profile, email);
   };
   const panelOpen = open;
 
@@ -313,7 +320,7 @@ export function AccountUsageChip() {
                 {profileLabel(e.p.name)}
                 {(e.p.subscription ?? e.p.tier) ? ` · ${e.p.subscription ? planTypeLabel(e.p.subscription) : e.p.tier}` : ""}
               </span>
-              {e.provider === "claude" && sw.switching === e.p.name ? (
+              {switches[e.provider].switching === e.p.name ? (
                 <span className="inline-flex shrink-0 items-center gap-1 text-meta font-medium text-sol-cyan">
                   <span className="h-2 w-2 animate-spin rounded-full border-2 border-sol-cyan/30 border-t-sol-cyan" aria-hidden />
                   switching…
@@ -329,18 +336,16 @@ export function AccountUsageChip() {
                 >
                   {e.provider === "claude" && device.launch_profile === e.p.name && !device.fleet_store ? "active · token" : "active"}
                 </span>
-              ) : e.provider === "claude" ? (
-                // Codex rows are display-only for now — switching the
-                // machine's Codex account is the follow-up (auth.json swap).
-                <ClaudeSwitchControl
+              ) : e.provider === "claude" || device.codex_accounts?.can_switch || device.is_remote ? (
+                <AccountSwitchControl
                   profile={e.p.name}
                   email={e.p.email}
                   loginExpired={!!e.p.login_expired_at}
                   tokenLive={profileHasSetupToken(e.p, now)}
                   online={device.online}
                   isRemote={device.is_remote}
-                  switching={sw.switching !== null}
-                  onSwitch={handleSwitch}
+                  switching={switches[e.provider].switching !== null}
+                  onSwitch={handleSwitch(e.provider)}
                 />
               ) : null}
             </div>
@@ -474,8 +479,9 @@ export function AccountUsageChip() {
           </div>
         </div>
 
-        {(sw.switching || sw.outcome) && (
+        {[sw, codexSw].map((sw, i) => (sw.switching || sw.outcome) && (
           <div
+            key={i}
             className={`shrink-0 border-b px-3 py-2 text-meta leading-snug ${
               sw.outcome?.kind === "error"
                 ? "border-sol-red/30 bg-sol-red/10 text-sol-red"
@@ -499,7 +505,7 @@ export function AccountUsageChip() {
               </>
             )}
           </div>
-        )}
+        ))}
 
         <div className="max-h-[60rem] min-h-0 flex-1 space-y-2 overflow-y-auto px-3 py-2">
           {activeGroups.length > 0 && (

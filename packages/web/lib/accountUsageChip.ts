@@ -23,6 +23,7 @@ export type AccountChipDevice = {
   profiles: AccountChipProfile[];
   codex_accounts?: {
     active_email?: string;
+    can_switch?: boolean;
     profiles: AccountChipProfile[];
   };
 };
