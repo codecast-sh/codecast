@@ -6988,7 +6988,8 @@ program
 
     if (options.follow) {
       console.log(`Following ${logFile} (Ctrl+C to stop)\n`);
-      const tail = spawn("tail", ["-f", "-n", options.lines === undefined ? "50" : lines === Infinity ? "+1" : String(lines), logFile], {
+      // -F, not -f: a Linux daemon rotates its log by rename (logRotation.ts).
+      const tail = spawn("tail", ["-F", "-n", options.lines === undefined ? "50" : lines === Infinity ? "+1" : String(lines), logFile], {
         stdio: "inherit",
       });
 

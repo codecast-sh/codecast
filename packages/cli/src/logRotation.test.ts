@@ -37,3 +37,26 @@ test("a Linux daemon rotates at start and keeps checking; a Mac leaves it to the
   for (let i = 0; i < 100 && fs.existsSync(file); i++) await Bun.sleep(5);
   expect(fs.readFileSync(`${file}.1`, "utf8")).toBe("y".repeat(20));
 });
+
+test("cast logs -f keeps printing after the log rotates", async () => {
+  const home = path.join(dir, "home");
+  const log = path.join(home, ".codecast", "daemon.log");
+  fs.mkdirSync(path.dirname(log), { recursive: true });
+  fs.writeFileSync(log, "before\n");
+  const child = Bun.spawn([process.execPath, "--no-env-file", path.join(import.meta.dir, "main.ts"), "logs", "-f"], {
+    env: { PATH: process.env.PATH!, HOME: home, NODE_ENV: "test", CODECAST_NO_AUTOSTART: "1" }, stdin: "ignore", stdout: "pipe", stderr: "ignore",
+  });
+  let out = "";
+  const reading = (async () => { for await (const chunk of child.stdout) out += new TextDecoder().decode(chunk); })();
+  const shows = async (text: string) => { for (let i = 0; i < 200 && !out.includes(text); i++) await Bun.sleep(50); return out.includes(text); };
+  try {
+    expect(await shows("before")).toBe(true);
+    expect(rotateLog(log, 1)).toBe(true);
+    fs.appendFileSync(log, "after\n");
+    expect(await shows("after")).toBe(true);
+  } finally {
+    child.kill("SIGINT");
+    await child.exited;
+    await reading;
+  }
+}, 30_000);
