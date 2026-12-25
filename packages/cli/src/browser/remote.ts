@@ -105,6 +105,13 @@ function sshArgs(host: RemoteHost): string[] {
 }
 
 /**
+ * Where ssh runs here. The tunnel, the launch and the shared master (opened by
+ * whichever command comes first) live as long as the remote browser. Left in
+ * the caller's directory, they kept `cast ws destroy` from removing that worktree.
+ */
+const sshCwd = () => os.homedir();
+
+/**
  * Run one command on the remote and return its stdout.
  *
  * execFileSync throws a generic "Command failed" whose message omits the
@@ -119,6 +126,7 @@ export function remoteExec(host: RemoteHost, command: string, timeoutMs = 30_000
       encoding: "utf-8",
       timeout: timeoutMs,
       stdio: ["ignore", "pipe", "pipe"],
+      cwd: sshCwd(),
     }).trim();
   } catch (err) {
     const e = err as { stderr?: string | Buffer; status?: number; signal?: string; message?: string };
@@ -137,7 +145,7 @@ export function remoteExec(host: RemoteHost, command: string, timeoutMs = 30_000
  */
 export function remoteExecAsync(host: RemoteHost, command: string, opts: { input?: string; timeoutMs?: number } = {}): Promise<string> {
   return new Promise((resolve, reject) => {
-    const child = spawn("ssh", [...sshArgs(host), sshDestination(host), command], { stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn("ssh", [...sshArgs(host), sshDestination(host), command], { stdio: ["pipe", "pipe", "pipe"], cwd: sshCwd() });
     let out = "";
     let err = "";
     child.stdout?.on("data", (d: Buffer) => { out += d; });
@@ -168,6 +176,7 @@ function launchDetached(host: RemoteHost, command: string): void {
   const child = spawn("ssh", [...sshArgs(host), "-n", sshDestination(host), command], {
     stdio: ["ignore", "ignore", "ignore"],
     detached: true,
+    cwd: sshCwd(),
   });
   child.on("error", () => {});
   child.unref();
@@ -292,7 +301,7 @@ export async function startRemoteBrowser(
 
   // Bind the remote CDP port to loopback here. `-N` runs no command, so the
   // process exists only to hold the forward open.
-  const tunnel = (opts.spawn ?? spawn)("ssh", cdpTunnelArgs(host, opts.localPort, remotePort), { stdio: ["ignore", "ignore", "ignore"], detached: true });
+  const tunnel = (opts.spawn ?? spawn)("ssh", cdpTunnelArgs(host, opts.localPort, remotePort), { stdio: ["ignore", "ignore", "ignore"], detached: true, cwd: sshCwd() });
   tunnel.unref();
   if (!tunnel.pid) throw new Error("could not start the SSH tunnel");
 
