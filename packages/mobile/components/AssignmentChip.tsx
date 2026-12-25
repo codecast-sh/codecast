@@ -4,7 +4,6 @@ import {
   useState } from 'react';
 import { Image,
   KeyboardAvoidingView,
-  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -12,6 +11,7 @@ import { Image,
   TouchableOpacity,
   View,
 } from 'react-native';
+import { CoverModal } from '@/components/CoverModal';
 import { Text, TextInput } from '@/components/Themed';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import * as Haptics from 'expo-haptics';
@@ -206,7 +206,7 @@ export function AssignmentChip({
         </View>
       </Pressable>
 
-      <Modal
+      <CoverModal
         visible={sheetVisible}
         transparent
         animationType="slide"
@@ -280,7 +280,7 @@ export function AssignmentChip({
           </Pressable>
         </Pressable>
         </KeyboardAvoidingView>
-      </Modal>
+      </CoverModal>
     </>
   );
 }
