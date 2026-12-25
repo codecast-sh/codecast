@@ -16,9 +16,9 @@ import {
 } from "./readAloudReply";
 
 /** Nothing in the way: the agent is done, this window is shown, no microphone, no other window, no read going. */
-const CLEAR: ReplyFacts = { status: "idle", live: false, hasPending: false, awaitingInput: false, blockingDecisions: 0, visible: true, microphone: false, otherWindow: false, playing: false };
+const CLEAR: ReplyFacts = { status: "idle", live: false, hasPending: false, toolCallOpen: false, awaitingInput: false, blockingDecisions: 0, visible: true, microphone: false, otherWindow: false, playing: false };
 /** A reply that has held still, was seen and written a moment ago, after the conversation was opened. */
-const FRESH: ReplyTiming = { stillFor: 5_000, seenAgo: 5_000, ownAgo: 6_000, beforeOpen: -5_000 };
+const FRESH: ReplyTiming = { stillFor: 5_000, seenAgo: 5_000, ownAgo: 6_000, beforeOpen: -5_000, sawWork: false };
 
 const READ: ReplyVerdict = { say: "read" };
 const SKIP: ReplyVerdict = { say: "skip" };
@@ -35,6 +35,7 @@ const TABLE: Array<[name: string, facts: Partial<ReplyFacts>, timing: Partial<Re
   ["starting", { status: "starting", live: true }, {}, wait(null)],
   ["working on a row the app no longer holds live is still an open turn", { status: "working", live: false }, {}, wait(null)],
   ["a message waits for the agent", { hasPending: true }, {}, wait(null)],
+  ["a tool call has not come back, on a row with no status: the line above it is narration", { status: undefined, live: true, toolCallOpen: true }, { stillFor: 600_000 }, wait(null)],
   ["a permission waits on the person", { status: "permission_blocked", live: true }, {}, wait(null)],
   ["a question the agent asked is open", { awaitingInput: true }, {}, wait(null)],
   ["a decision that blocks the agent is open", { blockingDecisions: 1 }, {}, wait(null)],
@@ -50,18 +51,19 @@ const TABLE: Array<[name: string, facts: Partial<ReplyFacts>, timing: Partial<Re
   ["written just inside the fresh time: read", {}, { ownAgo: REPLY_FRESH_MS }, READ],
   ["written just past it: not new", {}, { ownAgo: REPLY_FRESH_MS + 1 }, SKIP],
   ["first seen too long ago: not new", {}, { seenAgo: REPLY_FRESH_MS + 1 }, SKIP],
-  ["written before the conversation was opened: history", {}, { beforeOpen: CLOCK_SKEW_MS + 1 }, SKIP],
-  ["written a minute before it was opened, a clock may run so far behind: read", {}, { beforeOpen: 60_000 }, READ],
+  ["written a second before the conversation was opened: history", {}, { beforeOpen: 1_000 }, SKIP],
+  ["stamped a minute before it was opened by an agent seen at work since: its clock runs behind, read", {}, { beforeOpen: 60_000, sawWork: true }, READ],
+  ["stamped further back than a clock runs behind: history", {}, { beforeOpen: CLOCK_SKEW_MS + 1, sawWork: true }, SKIP],
   ["stamped ahead of this clock: new", {}, { ownAgo: -60_000 }, READ],
   ["not new beats a hidden window: it is passed over now", { visible: false }, { ownAgo: 3 * 3_600_000 }, SKIP],
 
   // This window
-  ["a hidden window waits for the window", { visible: false }, {}, wait(null)],
+  ["finished while the window was hidden: passed over", { visible: false }, {}, SKIP],
   ["an open microphone waits for it to close", { microphone: true }, {}, wait(null)],
   ["another window's pressed read plays: wait and look again, never drop", { otherWindow: true }, {}, wait(OTHER_WINDOW_RECHECK_MS)],
   ["a read is going here: never cut it, wait for the voice to be free", { playing: true }, {}, wait(null)],
   ["a read going here and a stale reply: the stale one is passed over, not queued", { playing: true }, { ownAgo: REPLY_FRESH_MS + 1 }, SKIP],
-  ["a hidden window and an open microphone: wait for the window", { visible: false, microphone: true, otherWindow: true }, {}, wait(null)],
+  ["a hidden window and an open microphone: passed over", { visible: false, microphone: true, otherWindow: true }, {}, SKIP],
   ["an open turn beats everything else", { status: "working", visible: false, microphone: true, otherWindow: true }, { ownAgo: 3 * 3_600_000 }, wait(null)],
   ["a reply still settling is not passed over yet, old or not", {}, { stillFor: 0, ownAgo: 3 * 3_600_000 }, wait(REPLY_SETTLE_MS)],
 ];
@@ -167,7 +169,8 @@ describe("createReplyWatcher", () => {
 
   test("a reply a clock behind the agent's machine stamped a minute early is still new", () => {
     const { look, advance } = watch();
-    look([]);
+    look([], { status: "working", live: true });
+    advance(REPLY_QUIET_MS);
     const stamped = [msg("a", -60_000, "Stamped a minute behind.")];
     look(stamped);
     advance(2000);
@@ -184,6 +187,19 @@ describe("createReplyWatcher", () => {
     expect(look(synced).read).toEqual([]);
     advance(60_000);
     expect(look(synced).read).toEqual([]);
+  });
+
+  test("a reply finished a minute before the conversation was opened, and synced after, is not read", () => {
+    const { look, advance } = watch();
+    // Opened from a notification: the cache has no such reply yet, and its row may still say the agent works.
+    for (const first of [{}, { status: "working", live: true }]) {
+      look([msg("y", -86_400_000)], first, JSON.stringify(first));
+      advance(REPLY_QUIET_MS - 1000);
+      const synced = [msg("y", -86_400_000), msg("r", -60_000, "Done a minute ago.")];
+      look(synced, {}, JSON.stringify(first));
+      advance(5000);
+      expect(look(synced, {}, JSON.stringify(first)).read).toEqual([]);
+    }
   });
 
   test("a reply written before the conversation was opened is history, a few minutes or hours", () => {
@@ -208,29 +224,35 @@ describe("createReplyWatcher", () => {
     expect(look(answered).read).toEqual(["r"]);
   });
 
-  test("a hidden window waits, and the reply is read when the window is back while it is still new", () => {
-    const { look, advance } = watch();
-    look([msg("h", -9_000)]);
-    const messages = [msg("h", -9_000), msg("r", 100, "Done while you were away.")];
-    look(messages, { visible: false });
-    advance(2000);
-    // Held still, but the window may not speak: nothing is read and nothing is lost.
-    expect(look(messages, { visible: false })).toEqual({ read: [], recheckIn: null });
-    advance(60_000);
-    expect(look(messages, { visible: true }).read).toEqual(["r"]);
+  test("what finished while the window was hidden is not read when it is back, held already or synced after", () => {
+    for (const synced of ["while hidden", "after"]) {
+      const { look, advance } = watch();
+      look([msg("h", -9_000)]);
+      const messages = [msg("h", -9_000), msg("r", 100, "Done while you were away.")];
+      look(synced === "after" ? [msg("h", -9_000)] : messages, { visible: false });
+      advance(2000);
+      expect(look(synced === "after" ? [msg("h", -9_000)] : messages, { visible: false })).toEqual({ read: [], recheckIn: null });
+      advance(60_000);
+      if (synced === "after") look([msg("h", -9_000)]);
+      expect(look(messages).read).toEqual([]);
+      advance(5000);
+      expect(look(messages).read).toEqual([]);
+    }
   });
 
-  test("a reply that waited too long for the window is not read when it is back", () => {
+  test("back in front of a turn that is still running, its answer is read", () => {
     const { look, advance } = watch();
-    look([msg("h", -9_000)]);
-    const messages = [msg("h", -9_000), msg("r", 100, "Done while you were away.")];
-    look(messages, { visible: false });
+    look([msg("h", -9_000)], { status: "working", live: true });
+    look([msg("h", -9_000)], { visible: false, status: "working", live: true });
+    advance(60_000);
+    const back = [msg("h", -9_000), msg("n", 30_000, "Said while you were away.")];
+    look(back, { status: "working", live: true });
+    advance(10_000);
+    const answered = [...back, msg("r", 69_000, "All done.")];
+    look(answered, { status: "working", live: true });
+    look(answered);
     advance(2000);
-    look(messages, { visible: false });
-    advance(REPLY_FRESH_MS + 1000);
-    expect(look(messages, { visible: true }).read).toEqual([]);
-    advance(5000);
-    expect(look(messages, { visible: true }).read).toEqual([]);
+    expect(look(answered).read).toEqual(["r"]);
   });
 
   test("an open microphone makes the reply wait, and it is read when the microphone closes", () => {

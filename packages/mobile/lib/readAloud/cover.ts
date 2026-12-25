@@ -71,7 +71,7 @@ export function coverWhile(closed: Promise<unknown>): void {
   closed.then(down, down);
 }
 
-/** While `covered` is true, the voice is stopped: it stops as the cover comes up, and a new reply waits until it is gone. */
+/** While `covered` is true, the voice is stopped: it stops as the cover comes up, and a reply that finishes under it is not read. */
 export function useReadAloudCover(covered: boolean): void {
   useEffect(() => {
     if (!covered) return;

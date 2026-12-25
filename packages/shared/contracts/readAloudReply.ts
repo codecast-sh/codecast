@@ -6,10 +6,14 @@
 //
 // A reply is read when the agent's turn is over, the reply has held still, it
 // is new (first seen a moment ago, written a moment ago, and not before the
-// conversation was opened) and nothing forbids a voice right now (a hidden or
-// covered window, an open microphone, a read already going here or in another
-// window). A reply that must wait does, and is read when it may if it is still
-// new. One that is not new is passed over for good.
+// conversation was opened) and nothing forbids a voice right now (an open
+// microphone, a read already going here or in another window). A reply that must
+// wait does, and is read when it may if it is still new. One that is not new is
+// passed over for good.
+//
+// A window that is hidden or covered has left the conversation: coming back
+// opens it again, and what the agent finished meanwhile is history. Nothing
+// starts to speak because someone returned to a window.
 //
 // A read in progress is never cut. The watcher only ever holds the newest
 // reply of a turn (what the turn said before it is passed over), so waiting for
@@ -23,7 +27,7 @@ export const REPLY_SETTLE_MS = 1_500;
 export const REPLY_QUIET_MS = 4_000;
 /** A reply first seen, or written, longer ago than this is not new any more. */
 export const REPLY_FRESH_MS = 5 * 60_000;
-/** How far behind this device's clock the agent's machine may stamp a reply written after the conversation was opened. */
+/** How far behind this device's clock the agent's machine may stamp a reply written after the conversation was opened, once the agent was seen at work in it. */
 export const CLOCK_SKEW_MS = 2 * 60_000;
 /** While another window's pressed read plays, a reply looks again this often. */
 export const OTHER_WINDOW_RECHECK_MS = 1_000;
@@ -36,6 +40,8 @@ export type ReplyFacts = {
   live: boolean;
   /** A message waits for the agent. */
   hasPending: boolean;
+  /** The newest thing the agent did is a tool call that has not come back (toolCallIsWork). */
+  toolCallOpen: boolean;
   /** A question the agent asked is open. */
   awaitingInput: boolean;
   /** Pending decisions the agent is blocked on. One that blocks nothing is not counted. */
@@ -60,20 +66,22 @@ export type ReplyTiming = {
   ownAgo: number;
   /** How long before the conversation was opened its own timestamp lies. Negative when after. */
   beforeOpen: number;
+  /** The agent was seen at work since the conversation was opened, for as long as a settled turn needs to look settled: only then may a reply stamped before that be a clock running behind. */
+  sawWork: boolean;
 };
 
 export type ReplyTurn = "open" | "live" | "over";
 
 /**
- * Where the agent's turn stands. open: it is at work (an active status, a
- * message waiting for it) or waits on the person (a question, a permission, a
+ * Where the agent's turn stands. open: it is at work (an active status, a tool
+ * call that has not come back, a message waiting for it) or waits on the person (a question, a permission, a
  * decision that blocks it): nothing is read. live: its status says it is done
  * but the app still holds the row live (the idle grace, which a daemon's idle
  * can come a moment before the answer syncs): the reply holds still longer.
  * over: the rest.
  */
-export function replyTurnOf(f: Pick<ReplyFacts, "status" | "live" | "hasPending" | "awaitingInput" | "blockingDecisions">): ReplyTurn {
-  if (f.blockingDecisions > 0 || f.awaitingInput || f.hasPending) return "open";
+export function replyTurnOf(f: Pick<ReplyFacts, "status" | "live" | "hasPending" | "toolCallOpen" | "awaitingInput" | "blockingDecisions">): ReplyTurn {
+  if (f.blockingDecisions > 0 || f.awaitingInput || f.hasPending || f.toolCallOpen) return "open";
   if (f.status === "permission_blocked" || (f.status !== undefined && ACTIVE_AGENT_STATUSES.has(f.status))) return "open";
   return f.live ? "live" : "over";
 }
@@ -81,9 +89,9 @@ export function replyTurnOf(f: Pick<ReplyFacts, "status" | "live" | "hasPending"
 export type ReplyVerdict =
   /** Read it now. */
   | { say: "read" }
-  /** Not yet. `again` is when to ask again, null when what it waits for will say so itself (the turn ending, the window shown, the microphone closing, the voice freed). */
+  /** Not yet. `again` is when to ask again, null when what it waits for will say so itself (the turn ending, the microphone closing, the voice freed). */
   | { say: "wait"; again: number | null }
-  /** It is not new: passed over for good. */
+  /** It is not new, or nobody had the conversation in front when it was finished: passed over for good. */
   | { say: "skip" };
 
 /** May this reply be read now: the one rule. Pure, the same on the web and on the phone. */
@@ -92,8 +100,8 @@ export function mayReadReply(f: ReplyFacts, t: ReplyTiming, settleMs: number = R
   if (turn === "open") return { say: "wait", again: null };
   const need = turn === "live" ? Math.max(settleMs, REPLY_QUIET_MS) : settleMs;
   if (t.stillFor < need) return { say: "wait", again: need - t.stillFor };
-  if (t.seenAgo > REPLY_FRESH_MS || t.ownAgo > REPLY_FRESH_MS || t.beforeOpen > CLOCK_SKEW_MS) return { say: "skip" };
-  if (!f.visible || f.microphone || f.playing) return { say: "wait", again: null };
+  if (!f.visible || t.seenAgo > REPLY_FRESH_MS || t.ownAgo > REPLY_FRESH_MS || t.beforeOpen > (t.sawWork ? CLOCK_SKEW_MS : 0)) return { say: "skip" };
+  if (f.microphone || f.playing) return { say: "wait", again: null };
   if (f.otherWindow) return { say: "wait", again: OTHER_WINDOW_RECHECK_MS };
   return { say: "read" };
 }
@@ -111,7 +119,9 @@ export type ReplyWatcher = {
    * before it was opened that turns up later (a page of history, a reconnect). Two or more rows arriving at
    * once into a conversation that was empty (a cache that fills in after the
    * first look) are history too, and so is a reply written before the
-   * conversation was opened (less the skew of a clock). Nothing is read while
+   * conversation was opened (less the skew of a clock, once the agent was seen
+   * at work). A look with the window hidden or covered forgets all of it, so
+   * the next one opens the conversation again. Nothing is read while
    * the turn is open, and then only its last reply (the lines it wrote between
    * tool calls are the agent narrating, not the answer). `facts` are what the
    * runtime collects for mayReadReply.
@@ -132,6 +142,9 @@ export function createReplyWatcher(opts: { now?: () => number; settleMs?: number
   let emptyAtOpen = false;
   /** A row has shown up since: what fills in later is not a cache catching up. */
   let sawRows = false;
+  /** Since when the turn has been open, and whether it stayed so long enough to be more than a row that had not caught up. */
+  let workSince: number | null = null;
+  let sawWork = false;
   const baseline = new Set<string>();
   const done = new Set<string>();
   const waiting = new Map<string, { length: number; since: number }>();
@@ -143,6 +156,8 @@ export function createReplyWatcher(opts: { now?: () => number; settleMs?: number
     openedAt = null;
     emptyAtOpen = false;
     sawRows = false;
+    workSince = null;
+    sawWork = false;
     baseline.clear();
     done.clear();
     waiting.clear();
@@ -157,7 +172,17 @@ export function createReplyWatcher(opts: { now?: () => number; settleMs?: number
         conv = conversationId;
       }
       if (!conv || !ready) return { read: [], recheckIn: null };
+      if (!facts.visible) {
+        // Out of sight is out of the conversation: coming back opens it again.
+        reset();
+        return { read: [], recheckIn: null };
+      }
       const t = now();
+      if (replyTurnOf(facts) === "open") workSince ??= t;
+      else if (workSince !== null) {
+        if (t - workSince >= REPLY_QUIET_MS) sawWork = true;
+        workSince = null;
+      }
       if (openedAt === null) {
         // First sight of this conversation: everything here is history.
         openedAt = t;
@@ -198,7 +223,7 @@ export function createReplyWatcher(opts: { now?: () => number; settleMs?: number
       const since = waiting.get(last.id)!.since;
       const verdict = mayReadReply(
         facts,
-        { stillFor: t - since, seenAgo: t - (arrived.get(last.id) ?? t), ownAgo: t - last.timestamp, beforeOpen: openedAt - last.timestamp },
+        { stillFor: t - since, seenAgo: t - (arrived.get(last.id) ?? t), ownAgo: t - last.timestamp, beforeOpen: openedAt - last.timestamp, sawWork },
         opts.settleMs,
       );
       if (verdict.say === "wait") return { read: [], recheckIn: verdict.again };

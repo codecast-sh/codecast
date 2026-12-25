@@ -280,7 +280,7 @@ test("a read in progress is never cut: the newest reply waits for it, and the on
   await ui.unmount();
 }, 30_000);
 
-test("a hidden window reads nothing, and the reply is read when the window is back while it is still new", async () => {
+test("a hidden window reads nothing, and coming back to it starts nothing: only what finishes after that is read", async () => {
   seed(AUTO, [HISTORY]);
   const ui = await mount(<ReadAloudRuntime />);
   setVisibility("hidden");
@@ -288,8 +288,12 @@ test("a hidden window reads nothing, and the reply is read when the window is ba
   await settle(WHILE);
   silent();
   setVisibility("visible");
-  await until(() => spoken.length > 0, "read when the window is back");
   expect(visibility).toBe("visible");
+  await settle(WHILE);
+  silent();
+  await append(reply(3, "Done while you watch."));
+  await until(() => spoken.length > 0, "the next reply is read");
+  expect(spoken.join(" ")).toContain("Done while you watch.");
   await ui.unmount();
 }, 30_000);
 
@@ -456,6 +460,47 @@ test("the right to a reply goes back when this window did not read it, so the ot
   const other = await claimReply(mid(2));
   expect(other).not.toBeNull();
   other!();
+  await ui.unmount();
+}, 30_000);
+
+test("a tab from before new replies were read, which never says its read ended, holds them back for a minute only", async () => {
+  const { listenForClaims, voiceHeldElsewhere } = await import("../../../lib/readAloud/crossWindow");
+  listenForClaims(() => {});
+  const other = new BroadcastChannel("codecast.readAloud");
+  const real = Date.now;
+  try {
+    other.postMessage({ claim: "an-older-tab" });
+    await settle(100);
+    expect(voiceHeldElsewhere()).toBe(true);
+    Date.now = () => real() + 61_000;
+    expect(voiceHeldElsewhere()).toBe(false);
+    // A window that says when it is over is waited for longer.
+    Date.now = real;
+    other.postMessage({ hold: "another-window" });
+    await settle(100);
+    Date.now = () => real() + 61_000;
+    expect(voiceHeldElsewhere()).toBe(true);
+  } finally {
+    Date.now = real;
+    other.postMessage({ release: "another-window" });
+    await settle(100);
+    other.close();
+  }
+});
+
+test("a line above a tool call that has not come back is not read, on a row whose status nobody reports", async () => {
+  seed(AUTO, [HISTORY]);
+  const ui = await mount(<ReadAloudRuntime />);
+  const row = (o: object) => act(async () => useInboxStore.setState((s: any) => ({ sessions: { ...s.sessions, [CONV]: { ...s.sessions[CONV], ...o } } })));
+  const at = Date.now() - 3_600_000;
+  await row({ updated_at: at, last_role_is_user: false, activity: { at: Date.now(), tool: "Bash" } });
+  await append(reply(2, "Let me run the tests."));
+  await settle(5_000);
+  silent();
+  await row({ activity: null });
+  await append(reply(3, "All of them pass."));
+  await until(() => spoken.length > 0, "the answer is read");
+  expect(spoken.join(" ")).not.toContain("Let me run");
   await ui.unmount();
 }, 30_000);
 

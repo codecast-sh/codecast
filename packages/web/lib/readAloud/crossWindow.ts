@@ -9,13 +9,15 @@ const CHANNEL = "codecast.readAloud";
 export const REPLY_LOCK_MS = REPLY_FRESH_MS + CLOCK_SKEW_MS;
 /** A read elsewhere that never said it ended (a closed window) is forgotten after this. */
 const HELD_MS = 10 * 60_000;
+/** A tab from before new replies were read says when its read starts and never when it ends: it is waited for this long. */
+const CLAIMED_MS = 60_000;
 
 type Slot = {
   channel: BroadcastChannel | null | undefined;
   id: string;
   onClaim: (() => void) | null;
-  /** The window whose read is playing, and since when. */
-  held: { by: string; at: number } | null;
+  /** The window whose read is playing, and until when that is believed. */
+  held: { by: string; until: number } | null;
 };
 const slot: Slot = { channel: undefined, id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`, onClaim: null, held: null };
 
@@ -27,9 +29,9 @@ function open(): BroadcastChannel | null {
       const m = e.data;
       if (!m || typeof m !== "object") return;
       if (typeof m.claim === "string" && m.claim !== slot.id) {
-        slot.held = { by: m.claim, at: Date.now() };
+        slot.held = { by: m.claim, until: Date.now() + CLAIMED_MS };
         slot.onClaim?.();
-      } else if (typeof m.hold === "string" && m.hold !== slot.id) slot.held = { by: m.hold, at: Date.now() };
+      } else if (typeof m.hold === "string" && m.hold !== slot.id) slot.held = { by: m.hold, until: Date.now() + HELD_MS };
       else if (typeof m.release === "string" && slot.held?.by === m.release) slot.held = null;
     };
     slot.channel = ch;
@@ -47,11 +49,12 @@ export function listenForClaims(onClaim: () => void): void {
   open();
 }
 
-/** This window's read starts: the others stop. */
+/** This window's read starts: the others stop, and wait until it says it is over. */
 export function claimVoiceAcrossWindows(): void {
   try {
     open()?.postMessage({ claim: slot.id });
   } catch {}
+  holdVoiceAcrossWindows();
 }
 
 /** This window reads a new reply: the other windows' new replies wait, and nothing of theirs stops. */
@@ -70,7 +73,7 @@ export function releaseVoiceAcrossWindows(): void {
 
 /** Whether another window is playing a read: a new reply waits. */
 export function voiceHeldElsewhere(): boolean {
-  return !!slot.held && Date.now() - slot.held.at < HELD_MS;
+  return !!slot.held && Date.now() < slot.held.until;
 }
 
 /**

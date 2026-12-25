@@ -53,7 +53,7 @@ mock.module('@/constants/Theme', () => ({
 mock.module('@/lib/readAloud/composerRoom', () => ({ PILL_BUTTON: 32, PILL_MARGIN: 6, PILL_PADDING: 4, setPillShowing: () => {} }));
 mock.module('@/lib/popups', () => ({ appAlert: (t: string) => void alerts.push(t) }));
 mock.module('@/lib/calls/callManager', () => ({ subscribeCall: () => () => {} }));
-mock.module('@/lib/recorder', () => ({ subscribeRecorder: () => () => {} }));
+mock.module('@/lib/recorder', () => ({ subscribeRecorder: (l: () => void) => (micListeners.add(l), () => micListeners.delete(l)) }));
 
 // The stand-in player: records what it is asked, and plays until the test ends it.
 const alerts: string[] = [];
@@ -67,6 +67,13 @@ const setState = (next: Partial<typeof state>) => {
 };
 let auto = false;
 let busy: string | null = null;
+/** How often the screen asked for a read that could not start: the rule should have waited. */
+let refused = 0;
+const micListeners = new Set<() => void>();
+const setBusy = (next: string | null) => {
+  busy = next;
+  micListeners.forEach((l) => l());
+};
 mock.module('@/lib/readAloud/player', () => ({
   bindReadAloudConvex: () => () => {},
   handReadAloudOver: () => {},
@@ -74,7 +81,10 @@ mock.module('@/lib/readAloud/player', () => ({
   readAloudIsAuto: () => auto && state.phase !== 'idle',
   readAloudState: () => state,
   startAutoReadAloud: (req: { conversationId: string; messageId: string; text: string }) => {
-    if (busy || state.phase !== 'idle' || app !== 'active') return false;
+    if (busy || state.phase !== 'idle' || app !== 'active') {
+      refused++;
+      return false;
+    }
     started.push(req);
     auto = true;
     setState({ messageId: req.messageId, phase: 'playing' });
@@ -143,6 +153,7 @@ beforeEach(() => {
   app = 'active';
   focus = true;
   busy = null;
+  refused = 0;
   auto = false;
   started.length = 0;
   calls.length = 0;
@@ -215,7 +226,7 @@ test('a read in progress is never cut: the newest reply waits for it, and only t
   expect(started.map((s) => s.text)).toEqual(['Second new reply.']);
 });
 
-test('the app in the background, or a screen under another one, reads nothing and the reply is read when it is back', async () => {
+test('the app in the background, or a screen under another one, reads nothing, and coming back starts nothing', async () => {
   seed(AUTO, [HISTORY]);
   await mount();
   await TestRenderer.act(async () => setApp('background'));
@@ -223,7 +234,10 @@ test('the app in the background, or a screen under another one, reads nothing an
   await settle(WHILE);
   expect(started).toEqual([]);
   await TestRenderer.act(async () => setApp('active'));
-  await until(() => started.length > 0, 'read once the app is back');
+  await settle(WHILE);
+  expect(started).toEqual([]);
+  await append(reply(4, 'Done while you watch.'));
+  await until(() => started.length > 0, 'the next reply is read');
   await TestRenderer.act(async () => setState({ messageId: null, phase: 'idle' }));
   await TestRenderer.act(async () => setFocus(false));
   await append(reply(3, 'Said under another screen.'));
@@ -231,7 +245,7 @@ test('the app in the background, or a screen under another one, reads nothing an
   expect(started.length).toBe(1);
 });
 
-test('a cover over the screen holds the reply back until it is gone', async () => {
+test('what finishes under a cover is not read, and the next reply is once it is gone', async () => {
   seed(AUTO, [HISTORY]);
   await mount();
   function Cover() {
@@ -244,16 +258,23 @@ test('a cover over the screen holds the reply back until it is gone', async () =
   await settle(WHILE);
   expect(started).toEqual([]);
   await TestRenderer.act(async () => c.unmount());
-  await until(() => started.length > 0, 'read once the cover is gone');
+  await settle(WHILE);
+  expect(started).toEqual([]);
+  await append(reply(3, 'And the build is green.'));
+  await until(() => started.length > 0, 'the next reply is read');
+  expect(started.map((s) => s.text)).toEqual(['And the build is green.']);
 });
 
-test('a call, a recording or dictation holds a reply back, and a reply that waited too long is not read at all', async () => {
+test('a call, a recording or dictation holds a reply back, and it is read once the microphone closes', async () => {
   seed(AUTO, [HISTORY]);
   await mount();
-  busy = 'Not while recording';
+  await TestRenderer.act(async () => setBusy('Not while recording'));
   await append(reply(2, 'Done, the tests pass.'));
   await settle(WHILE);
   expect(started).toEqual([]);
+  expect(refused).toBe(0);
+  await TestRenderer.act(async () => setBusy(null));
+  await until(() => started.length > 0, 'read once the microphone closes');
   expect(alerts).toEqual([]);
 });
 
