@@ -7,8 +7,9 @@ import { freePort } from "../instance.js";
 import { bridgeHostPidsOnPort } from "./host.js";
 
 // The bridge host and the Chrome it drives serve every session on the machine and
-// outlive the one that started them, and so do the ssh processes of a remote browser. Left in that session's directory, they kept
-// `cast ws destroy` from removing the worktree. macOS starts them through launchd
+// outlive the one that started them, and so do the ssh processes of a remote
+// browser, the engine's daemon and the flight recorder. Left in that session's
+// directory, they kept `cast ws destroy` from removing the worktree. macOS starts them through launchd
 // and `open`, which do not pass the directory on.
 test.if(process.platform === "linux")("the bridge host does not run in the directory it was started from", async () => {
   const tree = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "cast-host-cwd-")));
@@ -89,6 +90,35 @@ esac
       // The shared connection runs in the directory of whichever command opened it.
       expect(args).not.toMatch(/ControlMaster|ControlPath/);
     }
+  } finally {
+    fs.rmSync(tree, { recursive: true, force: true });
+  }
+}, 60_000);
+
+test("the engine and the flight recorder do not run in the directory they were started from", async () => {
+  const tree = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "cast-engine-cwd-")));
+  const standIn = (name: string) => {
+    fs.writeFileSync(path.join(tree, name), `#!/bin/sh\ncat > /dev/null\n{ pwd -P; echo "$*"; } > "${tree}/${name}.part" && mv "${tree}/${name}.part" "${tree}/${name}.seen"\n`, { mode: 0o755 });
+    return path.join(tree, name);
+  };
+  const script = `const { runEngine } = await import(${JSON.stringify(path.join(import.meta.dir, "../engine.ts"))});
+    const { launchRecorder } = await import(${JSON.stringify(path.join(import.meta.dir, "../flightRecorder.ts"))});
+    runEngine(["pdf", "page.pdf"], { cdp: "ws://127.0.0.1:1/x", session: "t" });
+    process.argv[1] = ${JSON.stringify(standIn("cast"))};
+    await launchRecorder({ sock: ${JSON.stringify(path.join(tree, "none.sock"))} }, ${JSON.stringify(path.join(tree, "log"))}).catch(() => {});
+    process.exit(0);`;
+  try {
+    const run = Bun.spawnSync([process.execPath, "--no-env-file", "-e", script], {
+      cwd: tree,
+      env: { ...process.env, CODECAST_DIR: path.join(tree, "config"), CAST_BROWSER_ENGINE: standIn("engine"), PATH: `${tree}:${process.env.PATH}` },
+      stderr: "pipe",
+    });
+    expect({ exit: run.exitCode, err: run.stderr.toString() }).toEqual({ exit: 0, err: "" });
+    const seen = (name: string) => fs.readFileSync(path.join(tree, `${name}.seen`), "utf-8").split("\n");
+    const home = fs.realpathSync(os.homedir());
+    expect({ engine: seen("engine")[0], recorder: seen("cast")[0] }).toEqual({ engine: home, recorder: home });
+    expect(seen("engine")[1]).toStartWith(`pdf ${path.join(tree, "page.pdf")} `);
+    expect(seen("cast")[1]).toBe("browser flight run");
   } finally {
     fs.rmSync(tree, { recursive: true, force: true });
   }
