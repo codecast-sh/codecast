@@ -268,6 +268,26 @@ describe("cast ws destroy refuses a tree that holds work", () => {
   }, 60_000);
 });
 
+describe("a destroy that fails after its tree was moved", () => {
+  for (const sameName of [false, true]) test(`gives the tree back to git where it stands${sameName ? ", a worktree added under its name meanwhile left alone" : ""}`, async () => {
+    const tree = await make("back");
+    const other = path.join(base, "elsewhere", "back");
+    const real = fs.renameSync;
+    // The workspace's record is dropped last, after git's own.
+    const rename = spyOn(fs, "renameSync").mockImplementation((from, to) => {
+      if (!String(to).includes("_released-")) return real(from, to);
+      if (sameName) git("worktree", "add", "-q", "-b", "other", other, "main");
+      throw new Error("the last step failed");
+    });
+    try { await expect(destroyWorkspace(repoRoot, "back")).rejects.toThrow(/the last step failed/); } finally { rename.mockRestore(); }
+    git("worktree", "prune");
+    expect(run(tree, "rev-parse", "--abbrev-ref", "HEAD")).toBe("codecast/back");
+    expect(run(tree, "status", "--porcelain")).toBe("");
+    expect(git("worktree", "list", "--porcelain")).toContain(`worktree ${tree}\n`);
+    if (sameName) expect(run(other, "rev-parse", "--abbrev-ref", "HEAD")).toBe("other");
+  });
+});
+
 describe("the check again just before the delayed delete", () => {
   const told: Array<{ mark: DestroyMark; body: string }> = [];
   const tell = async (mark: DestroyMark, body: string) => { told.push({ mark, body }); return "test"; };

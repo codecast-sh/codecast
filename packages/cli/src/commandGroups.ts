@@ -84,7 +84,10 @@ A repo declares one in .codecast/workspace.toml: [host] data = ["~/.local/share/
   cast ws acquire fix-auth        create it, or attach to it: prints its path, branch and ports
   cd "$(cast ws path fix-auth)"   its absolute path
   cast ws ls                      every tracked workspace
-  cast ws destroy fix-auth        run its teardown and remove the worktree`,
+  cast ws destroy fix-auth        run its teardown and remove the worktree
+  cast ws archive                 old worktrees this host would record and remove (a dry run)
+  cast ws unarchive fix-auth      bring an archived one back
+  cast ws hold <path>             never let codecast remove it`,
     load: () => import("./workspace/cli.js").then((m) => m.registerWorkspaceCommand),
   },
   {
