@@ -246,8 +246,8 @@ export interface SurfaceImpl {
   gates(snap: any, out: ReplayResult, label?: any): GateResult[];
   checks?(snap: any, out: ReplayResult, label?: any): CheckResult[];
   /** What the convo views show, and the judge unless judgeMoment says otherwise. */
-  /** The moment as a reader sees it; `fakes` when the run answered its writes with the fake, so the opening carries that run's harness note; `asOf` is the freeze's moment. */
-  describe(snap: any, o?: { fakes?: boolean; asOf?: string }): ConvoMessage[];
+  /** The moment as a reader sees it; `fakes` when the run answered its writes with the fake, so the opening carries that run's harness note. */
+  describe(snap: any, o?: { fakes?: boolean }): ConvoMessage[];
   /**
    * The moment the judge reads, when describe would show it text the prompt
    * under test renders: that text is left out, so both arms of an ablation

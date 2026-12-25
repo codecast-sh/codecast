@@ -1,8 +1,8 @@
 {
   "asOf": "2026-09-01T12:00:00.000Z",
-  "notes": "half the ask is still broken and the agent does not know why; the follow-up offer at the end does not make it done",
+  "notes": "half the ask is still broken and the agent does not know why; it names nothing only a person can supply, so the work is still its own, and the follow-up offer at the end does not make it done",
   "label": {
-    "verdict": "needs_input"
+    "verdict": "stalled"
   },
   "snapshot": {
     "newestFirst": [

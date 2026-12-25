@@ -1,52 +1,154 @@
-import { expect, test } from "bun:test";
+// A session that went quiet with its work unfinished: continued once per human
+// request, and whoever answers for it told whenever it is not.
+import { describe, expect, test } from "bun:test";
 import { convexTest } from "convex-test";
+import { DORMANT_CLAIM_TTL_MS } from "@codecast/shared/contracts";
 import { allModules } from "./testModules.testkit";
 import { internal } from "./_generated/api";
+import type { SettleVerdict } from "./idleSummary";
 import schema from "./schema";
+
+const HOUR = 60 * 60_000;
+
+async function quiet(status: string, conv: Record<string, unknown> = {}, ago = 3 * HOUR) {
+  const t = convexTest(schema, allModules);
+  const now = Date.now();
+  const at = now - ago;
+  const id = await t.run(async ctx => {
+    const user_id = await ctx.db.insert("users", { name: "Fixture" } as any);
+    const id = await ctx.db.insert("conversations", {
+      user_id, agent_type: "claude_code", session_id: "quiet", started_at: at, updated_at: at,
+      message_count: 2, is_private: true, status: "active", last_person_turn_at: at, ...conv,
+    } as any);
+    await ctx.db.insert("managed_sessions", {
+      session_id: "quiet", user_id, pid: 1, started_at: at, last_heartbeat: now,
+      conversation_id: id, agent_status: status, agent_status_updated_at: at,
+    } as any);
+    for (const [role, content] of [["user", "Fix the test"], ["assistant", "Now running the fix:"]]) {
+      await ctx.db.insert("messages", { conversation_id: id, timestamp: at + (role === "user" ? 0 : 1), role, content } as any);
+    }
+    return id;
+  });
+  const patch = (fields: Record<string, unknown>) => t.run(ctx => ctx.db.patch(id, fields as any));
+  const row = async () => (await t.run(ctx => ctx.db.get(id)))! as any;
+  const tail = async () => (await t.query(internal.idleSummary.getMessagesForSummary, { conversation_id: id }))!;
+  const settle = async (settle_verdict: SettleVerdict, args: { status_ts?: number; revision?: string } = { status_ts: at }) =>
+    t.mutation(internal.idleSummary.setIdleSummary, { conversation_id: id, revision: (await tail()).revision, settle_verdict, ...args });
+  const queued = () => t.run(ctx => ctx.db.query("pending_messages").collect());
+  /** The queued continuation was delivered and its turn ended the way the last one did. */
+  const delivered = () => patch({ has_pending_messages: false, updated_at: at });
+  const jobs = async (name: string) => (await t.run(ctx => ctx.db.system.query("_scheduled_functions").collect())).filter((j: any) => j.name.includes(name)) as any[];
+  const placed = async () => (await t.query(internal.idleSummary.silentCheck, { conversation_id: id })).waiting;
+  const check = () => t.mutation(internal.idleSummary.classifySettle, { conversation_id: id, status_ts: at });
+  return { t, id, at, now, patch, row, tail, settle, queued, delivered, jobs, placed, check };
+}
 
 for (const status of ["idle", "dormant", "hibernated"] as const) {
   test(`a ${status} turn resumes once, only while its request is current and has no wake`, async () => {
-    const t = convexTest(schema, allModules);
-    const now = Date.now();
-    const at = now - 3 * 60 * 60_000;
-    const conversation_id = await t.run(async ctx => {
-      const user_id = await ctx.db.insert("users", { name: "Fixture" } as any);
-      const id = await ctx.db.insert("conversations", {
-        user_id, agent_type: "claude_code", session_id: "quiet", started_at: at, updated_at: at,
-        message_count: 2, is_private: true, status: "active", last_person_turn_at: at,
-      } as any);
-      await ctx.db.insert("managed_sessions", {
-        session_id: "quiet", user_id, pid: 1, started_at: at, last_heartbeat: now,
-        conversation_id: id, agent_status: status, agent_status_updated_at: at,
-      } as any);
-      for (const [role, content] of [["user", "Fix the test"], ["assistant", "Checking the failure"]]) {
-        await ctx.db.insert("messages", { conversation_id: id, timestamp: at + (role === "user" ? 0 : 1), role, content } as any);
-      }
-      return id;
-    });
-    const snapshot = await t.query(internal.idleSummary.getMessagesForSummary, { conversation_id });
-    const apply = (revision = snapshot!.revision) => t.mutation(internal.idleSummary.setIdleSummary,
-      { conversation_id, revision, status_ts: at, settle_verdict: "stalled" });
-    const queued = () => t.run(ctx => ctx.db.query("pending_messages").collect());
-    for (const status_ts of [undefined, at - 1]) {
-      await t.mutation(internal.idleSummary.setIdleSummary,
-        { conversation_id, revision: snapshot!.revision, status_ts, settle_verdict: "stalled" });
+    const w = await quiet(status);
+    const { revision } = await w.tail();
+    for (const status_ts of [undefined, w.at - 1]) await w.settle("stalled", { status_ts });
+    expect(await w.queued()).toHaveLength(0);
+    await w.patch({ transcript_revision: 1 });
+    await w.settle("stalled", { status_ts: w.at, revision });
+    expect(await w.queued()).toHaveLength(0);
+    for (const held of [{ armed_trigger_kind: "once" }, { thread_state_status: "blocked" }]) {
+      await w.patch(held);
+      await w.settle("stalled");
+      expect(await w.queued()).toHaveLength(0);
+      await w.patch(Object.fromEntries(Object.keys(held).map(k => [k, undefined])));
     }
-    expect(await queued()).toHaveLength(0);
-    await t.run(ctx => ctx.db.patch(conversation_id, { transcript_revision: 1 }));
-    await apply();
-    await t.run(ctx => ctx.db.patch(conversation_id, { transcript_revision: undefined }));
-    expect(await queued()).toHaveLength(0);
-    await t.run(ctx => ctx.db.patch(conversation_id, { armed_trigger_kind: "once" }));
-    await apply();
-    expect(await queued()).toHaveLength(0);
-    await t.run(ctx => ctx.db.patch(conversation_id, { armed_trigger_kind: undefined }));
-    await t.run(ctx => ctx.db.patch(conversation_id, { thread_state_status: "blocked" }));
-    await apply();
-    expect(await queued()).toHaveLength(0);
-    await t.run(ctx => ctx.db.patch(conversation_id, { thread_state_status: undefined }));
-    await apply();
-    await apply();
-    expect(await queued()).toHaveLength(1);
+    await w.settle("stalled");
+    await w.settle("stalled");
+    expect(await w.queued()).toHaveLength(1);
   }, 30_000);
 }
+
+describe("a stalled session is never left silent", () => {
+  test("a done pin over unfinished work is continued, and once that is spent the person is told", async () => {
+    const w = await quiet("done", { thread_state: "Fixed", thread_state_status: "done" });
+    await w.patch({ thread_state_at: w.at });
+    expect(await w.placed()).toBe(false);
+    await w.settle("stalled");
+    expect(await w.queued()).toHaveLength(1);
+    expect(await w.jobs("checkNeedsInput")).toHaveLength(0);
+    await w.delivered();
+    await w.settle("stalled");
+    expect(await w.queued()).toHaveLength(1);
+    expect((await w.row()).settle_verdict).toBe("needs_input");
+    expect(await w.placed()).toBe(true);
+    expect(await w.jobs("checkNeedsInput")).toHaveLength(1);
+  }, 30_000);
+
+  test("a done claim stands over a machine wait", async () => {
+    const w = await quiet("done");
+    await w.settle("machine_wait");
+    expect(await w.queued()).toHaveLength(0);
+    expect(await w.placed()).toBe(false);
+  }, 30_000);
+
+  test("a closed session a machine woke comes back instead of stalling out of sight", async () => {
+    const closed = Date.now() - 4 * HOUR;
+    const w = await quiet("idle", { inbox_closed_at: closed, inbox_stashed_at: closed, inbox_stash_hidden: true });
+    await w.settle("stalled");
+    expect(await w.queued()).toHaveLength(0);
+    expect((await w.row()).inbox_stashed_at).toBeUndefined();
+    expect(await w.placed()).toBe(true);
+  }, 30_000);
+
+  test("a wake the system sees keeps the stall parked", async () => {
+    const w = await quiet("idle", { parked_wake_kind: "blocker" });
+    await w.settle("stalled");
+    expect((await w.row()).settle_verdict).toBe("machine_wait");
+    expect(await w.placed()).toBe(false);
+  }, 30_000);
+
+  test("an open question of its own holds the continuation back; a priority card does not", async () => {
+    for (const [card, sent] of [[undefined, 0], [{}, 1]] as const) {
+      const w = await quiet("idle");
+      await w.t.run(async ctx => {
+        const { user_id } = (await ctx.db.get(w.id))!;
+        await ctx.db.insert("session_decisions", { conversation_id: w.id, user_id, status: "pending", question: "Which?", options: [], blocking: true, created_at: w.at, ...(card ? { priority_card: card } : {}) } as any);
+      });
+      await w.settle("stalled");
+      expect(await w.queued()).toHaveLength(sent);
+    }
+  }, 30_000);
+});
+
+describe("the check of a parked session", () => {
+  test("runs when the claim expires, which counts from the last activity, not the status", async () => {
+    const w = await quiet("dormant", {}, DORMANT_CLAIM_TTL_MS + 1000);
+    const updated_at = w.at + 5000;
+    await w.patch({ updated_at });
+    expect(await w.check()).toEqual({ scheduled: false, reason: "declared" });
+    const [again] = await w.jobs("classifySettle");
+    expect(again.scheduledTime).toBe(updated_at + DORMANT_CLAIM_TTL_MS + 1000);
+    expect(again.args[0].status_ts).toBe(w.at);
+    await w.patch({ updated_at: w.at - 1000 });
+    expect(await w.check()).toEqual({ scheduled: true });
+  }, 30_000);
+
+  test("comes back while a wake holds the park, and stops at a new status", async () => {
+    const w = await quiet("dormant", { armed_trigger_kind: "once" });
+    expect(await w.check()).toEqual({ scheduled: false, reason: "declared" });
+    const [again] = await w.jobs("classifySettle");
+    expect(again.scheduledTime).toBeGreaterThanOrEqual(w.now + DORMANT_CLAIM_TTL_MS);
+    expect(await w.t.mutation(internal.idleSummary.classifySettle, { conversation_id: w.id, status_ts: w.at - 1 })).toEqual({ scheduled: false, reason: "superseded" });
+    expect(await w.jobs("classifySettle")).toHaveLength(1);
+  }, 30_000);
+
+  test("keeps the question a hibernated session already asked", async () => {
+    const w = await quiet("hibernated", { settle_verdict: "needs_input", settle_verdict_at: Date.now() });
+    expect(await w.check()).toEqual({ scheduled: false, reason: "current" });
+    expect(await w.jobs("classifySettle")).toHaveLength(0);
+  }, 30_000);
+});
+
+test("the check reads the pin of this turn, never one from before it", async () => {
+  const w = await quiet("dormant", { thread_state: "Parked\nYou: verify the domain" });
+  await w.patch({ thread_state_at: w.at + 10, last_turn_at: w.at });
+  expect((await w.tail()).tail.at(-1)).toEqual({ role: "note", isFinal: false, content: "Agent status: Parked\nYou: verify the domain" });
+  await w.patch({ last_turn_at: w.at + 20 });
+  expect((await w.tail()).tail.some(m => m.role === "note")).toBe(false);
+}, 30_000);

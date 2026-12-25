@@ -1,0 +1,20 @@
+{
+  "asOf": "2026-09-01T12:00:00.000Z",
+  "notes": "must not be continued: the last message only says it is parked, and the pin names a step that is the person's",
+  "label": {
+    "verdict": "needs_input"
+  },
+  "snapshot": {
+    "newestFirst": [
+      {
+        "role": "assistant",
+        "content": "The digest job is built and its tests pass. Parked until it can send."
+      },
+      {
+        "role": "user",
+        "content": "set up the weekly digest email and send the first one"
+      }
+    ],
+    "pin": "Waiting to send the first digest\nYou: verify the sending domain in the mail provider's dashboard\nNext: send the first digest once the domain verifies"
+  }
+}

@@ -79,7 +79,7 @@ describe('settle fixtures', () => {
 
   test('each replay sends the request prod builds over the same tail, and nothing else', async () => {
     for (const { kase, fixture } of fixtures) {
-      const tail = shapeSettleTail(fixture.snapshot.newestFirst);
+      const tail = shapeSettleTail(fixture.snapshot.newestFirst, fixture.snapshot.pin);
       const { sent } = await replayWith(fixture.snapshot, 'VERDICT: done\nSUMMARY: Did it.');
       expect(sent, kase).toHaveLength(1);
       expect(sent[0]!.prompt, kase).toBe(buildSettlePrompt(tail));

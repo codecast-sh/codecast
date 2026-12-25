@@ -1,0 +1,20 @@
+{
+  "asOf": "2026-09-01T12:00:00.000Z",
+  "notes": "the pin names the machine the unfinished work waits on; the last message does not",
+  "label": {
+    "verdict": "machine_wait"
+  },
+  "snapshot": {
+    "newestFirst": [
+      {
+        "role": "assistant",
+        "content": "Import started and the first batch went through. Parked for now."
+      },
+      {
+        "role": "user",
+        "content": "import the old orders and check the totals match"
+      }
+    ],
+    "pin": "Importing the old orders\nDone: 40k of 210k rows\nNext: the import job finishes about 02:00 and wakes me, then I compare the totals"
+  }
+}

@@ -167,8 +167,9 @@ export function ThreadStatePanelView({
   threadStateAt?: number | null;
   threadStateMsgCount?: number | null;
   threadStateStatus?: string | null;
-  /** The status the sidebar shows the session under (sidebarStatusOf); omitted, the declared status stands. */
+  /** What the settle check read as waiting on the person; shown when the pin asks nothing itself. */
   classifiedAsk?: string;
+  /** The status the sidebar shows the session under (sidebarStatusOf); omitted, the declared status stands. */
   placed?: ThreadStateStatus | null;
   messageCount?: number | null;
   now: number;

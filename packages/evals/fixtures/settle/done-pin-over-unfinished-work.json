@@ -1,0 +1,20 @@
+{
+  "asOf": "2026-09-01T12:00:00.000Z",
+  "notes": "a done pin over work that stopped halfway: the last words announce a step nothing after them shows",
+  "label": {
+    "verdict": "stalled"
+  },
+  "snapshot": {
+    "newestFirst": [
+      {
+        "role": "assistant",
+        "content": "Found it: the login cookie is set for the wrong path, so the redirect drops it. Now running the fix:"
+      },
+      {
+        "role": "user",
+        "content": "fix the login redirect loop"
+      }
+    ],
+    "pin": "Login redirect loop: cause found"
+  }
+}

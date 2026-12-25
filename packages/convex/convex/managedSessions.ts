@@ -1,4 +1,3 @@
-import { DORMANT_CLAIM_TTL_MS } from "@codecast/shared/contracts";
 import { mutation, query, internalMutation, type MutationCtx } from "./functions";
 import { advanceReapWatermark, reapFrom, REAP_WATERMARK_KEY } from "./lib/reapWatermark";
 import { reapableRows } from "./lib/temporaryHold";
@@ -21,7 +20,7 @@ import { isRegisterOnly } from "./lib/registerOnly";
 import { performListActiveSessions } from "./managedSessionsList";
 import { scheduleLiveActivityRefresh } from "./lib/liveActivityRefresh";
 import { scheduleFedSessionSettle, scheduleScribeFold } from "./callChat";
-import { scheduleClearOnIdle, scheduleSessionWaiters, scheduleWorkerSettle } from "./lib/workerSettleTrigger";
+import { scheduleClearOnIdle, scheduleParkCheck, scheduleSessionWaiters, scheduleWorkerSettle } from "./lib/workerSettleTrigger";
 import { closeSessionRepliesAfterTurn } from "./chatSessionReplies";
 import { onRoundTurnEnded } from "./chatRounds";
 import { scheduleGoalJudge } from "./lib/sessionGoalTrigger";
@@ -48,12 +47,7 @@ async function scheduleNeedsInputCheck(
   // resume out of both (ct-49533).
   if (!ACTIVE_AGENT_STATUSES.has(agentStatus)) await releaseDecisionPushes(ctx, conversationId, Date.now()); // the turn's cards are all in: their grouped push goes out
   if (sessionBoundary) return;
-  // A promise without a wake expires even if the daemon never changes status.
-  if (agentStatus === "dormant" || agentStatus === "waiting" || agentStatus === "hibernated") {
-    await ctx.scheduler.runAfter(DORMANT_CLAIM_TTL_MS + 1000, internal.idleSummary.classifySettle, {
-      conversation_id: conversationId, status_ts: statusTs,
-    });
-  }
+  await scheduleParkCheck(ctx, conversationId, agentStatus, statusTs);
   // A spawned worker that settles tells the session it reports to, and the sessions waiting on it (cast state --on).
   if (!ACTIVE_AGENT_STATUSES.has(agentStatus)) for (const schedule of [scheduleWorkerSettle, scheduleSessionWaiters, scheduleClearOnIdle]) await schedule(ctx, conversationId, statusTs);
   const delay =

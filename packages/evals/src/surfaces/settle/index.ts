@@ -16,6 +16,8 @@ type SettleRow = Pick<MessageRow, 'role' | 'content'> & Partial<Omit<MessageRow,
 export interface SettleSnap {
   /** The rows prod's getMessagesForSummary hands shapeSettleTail: the newest SETTLE_TAIL_MESSAGES, newest first. */
   newestFirst: SettleRow[];
+  /** What the agent had pinned on that turn (conversations.thread_state). Fixtures only: a session's past pins are not kept, so a captured moment has none. */
+  pin?: string;
 }
 
 export interface SettleLabel {
@@ -26,7 +28,7 @@ export interface SettleLabel {
 const REF_FORMS = `settle@ takes a fixture or a session line, like settle@fixture:<case> or settle@jx7c6zk:142 (${SESSION_LINE_FORMS})`;
 
 /** The request prod posts for this moment. */
-export const settleRequestFor = (snap: SettleSnap) => settleRequest(shapeSettleTail(snap.newestFirst));
+export const settleRequestFor = (snap: SettleSnap) => settleRequest(shapeSettleTail(snap.newestFirst, snap.pin));
 
 /** Fixtures carry no clock; their rows read as a minute apart, ending here. */
 const FIXTURE_CLOCK = Date.parse('2026-09-01T12:00:00.000Z');
@@ -76,6 +78,7 @@ const settle: SurfaceImpl = {
 
   describe(snap: SettleSnap): ConvoMessage[] {
     const rows = [...snap.newestFirst].reverse();
+    if (snap.pin) rows.push({ role: 'system', content: `Agent status: ${snap.pin}` });
     return toConvoMessages(rows.map((r, i) => ({ ...r, line: r.line ?? i + 1, timestamp: r.timestamp ?? FIXTURE_CLOCK - (rows.length - 1 - i) * 60_000 })));
   },
 

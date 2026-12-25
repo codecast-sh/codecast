@@ -35,6 +35,7 @@ const CLASSIFIED: Record<string, Kind> = {
   "sessionDecisions.ts:carriedHops": { ignores: "reads withdrawn rows of one task; a card has no task" },
   "lib/roleRouteUp.ts:routeUpWaitingSession": { handles: "a card in the session does not count as its open question" },
   "lib/agentOwnerWaits.ts:routeWaitToAgentOwner": { handles: "a card in the session does not count as its open question" },
+  "lib/recoverQuietTurn.ts:recoverQuietTurn": { handles: "a card in the session does not hold back its own unfinished work" },
   "sessionOwnership.ts:rehomeSessions": { handles: "a card in the session does not keep it in front" },
   "workflow_runs.ts:openDecisionOf": { handles: "a run's station card is never the priority card" },
   "workflow_runs.ts:withdrawOpenGate": { handles: "a run that ends never withdraws the card" },

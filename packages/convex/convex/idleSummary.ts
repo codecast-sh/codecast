@@ -1,12 +1,13 @@
 import { recoverQuietTurn } from "./lib/recoverQuietTurn";
-import { closeReturnsOnDone, isClosedSession, settleHideFields } from "@codecast/shared/contracts";
+import { isParkedStatus, scheduleParkCheck } from "./lib/parkCheck";
+import { closeReturnsOnDone, isClosedSession, isSettleVerdictCurrent, settleHideFields, type WorkState } from "@codecast/shared/contracts";
 import { resurfaceViewerClosesOnSettle } from "./lib/viewerTriage";
 import { internalMutation, internalAction, internalQuery } from "./functions";
 import { routeUpWaitingSession, type RoutedWait } from "./lib/roleRouteUp";
 import { agentOwnerFor, routeWaitToAgentOwner } from "./lib/agentOwnerWaits";
 import { escalateWait } from "./lib/inboxOwners";
 import { deriveConversationVerdict } from "./lib/conversationVerdict";
-import { declaredBlocked } from "@codecast/shared/contracts/inboxPlacement";
+import { declaredBlocked, rowPinPredatesTurn } from "@codecast/shared/contracts/inboxPlacement";
 import { v } from "convex/values";
 import { scheduleClearOnSettle } from "./lib/prClearSettle";
 import { internal } from "./_generated/api";
@@ -65,6 +66,10 @@ export function isUsableIdleSummary(text: string): boolean {
 // parks nothing by itself: placement files it dormant only while the system
 // sees a wake (classifyWorkState, verifiedWake), else needs_input, so a bare
 // "CI is running, I'll check back" with nothing armed still reaches a human.
+//
+// "stalled" is unfinished work the agent can go on with by itself. It is never
+// stored: the session is continued once per human request, and one that cannot
+// be is stored as what is left to wait for (storedVerdict).
 export const SETTLE_VERDICTS = ["done", "needs_input", "machine_wait", "stalled"] as const;
 export type SettleVerdict = (typeof SETTLE_VERDICTS)[number];
 
@@ -118,9 +123,22 @@ export const setIdleSummary = internalMutation({
   handler: (ctx, args) => performSetIdleSummary(ctx, args),
 });
 
-export async function placedNeedsInput(ctx: any, conv: any): Promise<boolean> {
+async function placedState(ctx: any, conv: any): Promise<WorkState> {
   const session = await ctx.db.query("managed_sessions").withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conv._id)).first();
-  return (await deriveConversationVerdict(ctx, conv, session, Date.now())).state === "needs_input";
+  return (await deriveConversationVerdict(ctx, conv, session, Date.now())).state;
+}
+
+export async function placedNeedsInput(ctx: any, conv: any): Promise<boolean> {
+  return (await placedState(ctx, conv)) === "needs_input";
+}
+
+/** The verdict a row keeps. A stall the session was continued for, or that a wake the system sees will end, waits on a
+ *  machine. Any other is its person's to move: a done claim over it is refuted and whoever answers for it is told. */
+async function storedVerdict(ctx: any, conv: any, verdict: SettleVerdict, continued: boolean): Promise<Exclude<SettleVerdict, "stalled">> {
+  if (verdict !== "stalled") return verdict;
+  if (continued) return "machine_wait";
+  const waits = await placedState(ctx, { ...conv, settle_verdict: "machine_wait", settle_verdict_at: Date.now() });
+  return waits === "dormant" ? "machine_wait" : "needs_input";
 }
 
 /** A turn that settled on an ask goes to the agent that reads the session first: under the owners model its agent
@@ -147,36 +165,36 @@ export async function refutedDone(ctx: any, conv: any): Promise<boolean> {
 
 export async function performSetIdleSummary(ctx: any, args: { conversation_id: any; revision?: string; status_ts?: number; idle_summary?: string; settle_verdict?: SettleVerdict; silent?: boolean }): Promise<void> {
   {
+    let continued = false;
     if (args.revision) {
       const current = await ctx.db.get(args.conversation_id);
       if (!current || revisionOf(current) !== args.revision || current.inbox_killed_at || isClosedSession(current)) return;
       // Only a live status transition owns a wake. Summary refreshes and
       // historical backfills must never restart old conversations.
-      if (args.status_ts !== undefined && (args.settle_verdict === "stalled" || args.settle_verdict === "machine_wait")) {
-        await recoverQuietTurn(ctx, current, args.status_ts);
+      if (args.status_ts !== undefined && !args.silent && (args.settle_verdict === "stalled" || args.settle_verdict === "machine_wait")) {
+        continued = await recoverQuietTurn(ctx, current, args.status_ts, args.settle_verdict);
       }
     }
+    const verdict = args.settle_verdict && (await storedVerdict(ctx, await ctx.db.get(args.conversation_id), args.settle_verdict, continued));
     const patch: Record<string, unknown> = {};
     if (args.idle_summary !== undefined) patch.idle_summary = args.idle_summary;
     // Stamped now, after the settle it describes, so isSettleVerdictCurrent
     // holds until the next turn bumps updated_at past it.
-    if (args.settle_verdict !== undefined) {
-      // A stall is an instruction to the agent. Only an actual human ask
-      // may become the question shown above the composer.
-      patch.settle_verdict = args.settle_verdict === "stalled" ? "machine_wait" : args.settle_verdict;
+    if (verdict !== undefined) {
+      patch.settle_verdict = verdict;
       patch.settle_verdict_at = Date.now();
     }
     if (Object.keys(patch).length) await ctx.db.patch(args.conversation_id, patch);
     // A session its pull request already ended for, now read as finished, may leave the inbox (prSessionClear.ts).
     // A silent correction only changes how the row files, so it can be undone.
-    if (args.settle_verdict === "done" && !args.silent) await scheduleClearOnSettle(ctx, args.conversation_id);
+    if (verdict === "done" && !args.silent) await scheduleClearOnSettle(ctx, args.conversation_id);
     // A session under a role that ended a turn asking something in prose tells
     // its role now that the verdict says so (org-staffing.md S28); stalls and
     // declared blocks were routed at settle time (notifications).
     // A machine_wait with no wake the system sees files needs_input
     // (classifyWorkState), so its role and its people hear it the same way.
-    const conv = args.settle_verdict === "needs_input" || args.settle_verdict === "machine_wait" ? await ctx.db.get(args.conversation_id) : null;
-    if (conv && (args.settle_verdict === "needs_input" || (await placedNeedsInput(ctx, conv)))) {
+    const conv = verdict === "needs_input" || verdict === "machine_wait" ? await ctx.db.get(args.conversation_id) : null;
+    if (conv && (verdict === "needs_input" || (await placedNeedsInput(ctx, conv)))) {
       // The turn asked the person something: a closed session a machine woke
       // comes back, a role's, anchor's or standing trigger's home included
       // (settleHideFields; an ordinary one came back at the settle).
@@ -231,6 +249,8 @@ export function shapeFinalMessage(text: string): string {
 // graded on is what it sees in prod.
 export function shapeSettleTail(
   newestFirst: Array<{ role?: string; content?: string | null; tool_results?: unknown[] | null; tool_calls?: unknown[] | null }>,
+  /** What the agent pinned on this turn (`cast state`): it can name a wait, or a step that is the person's, that no message says. */
+  pin?: string | null,
 ): SettleTailMessage[] {
   const kept = newestFirst.filter(isSummarizableMessage).reverse();
   const lastAssistant = [...kept].reverse().find((m) => m.role === "assistant");
@@ -263,6 +283,7 @@ export function shapeSettleTail(
   if (haltedMidCall && shaped.length) {
     shaped.push({ role: "note", isFinal: false, content: "After the final message the agent issued a tool call and stopped before it returned — it halted mid-work with no closing message." });
   }
+  if (pin && shaped.length) shaped.push({ role: "note", isFinal: false, content: `Agent status: ${pin}` });
   return shaped;
 }
 
@@ -282,10 +303,7 @@ export const getMessagesForSummary = internalQuery({
       .take(SETTLE_TAIL_MESSAGES);
     const conv = await ctx.db.get(args.conversation_id);
     if (!conv) return null;
-    const tail = shapeSettleTail(messages as any[]);
-    if (conv.thread_state && conv.thread_state_at && conv.thread_state_at >= (conv.last_turn_at ?? conv.last_person_turn_at ?? 0)) {
-      tail.push({ role: "note", isFinal: false, content: "Agent status: " + conv.thread_state });
-    }
+    const tail = shapeSettleTail(messages as any[], rowPinPredatesTurn(conv) ? null : conv.thread_state);
     return { tail, revision: revisionOf(conv) };
   },
 });
@@ -312,7 +330,7 @@ done means the requested outcome was delivered. An audit asked for as an audit i
 
 machine_wait means work is underway or scheduled and the next event belongs to a machine or worker. A person must have no outstanding action. Name the event and expected timing if known.
 
-stalled means the person already authorized the unfinished work and the agent can safely continue it now without another decision. A plan or partial result on the way to an explicitly requested implementation leaves work for the agent. Check for a pending operation before concluding a turn was interrupted. Never infer permission from a tool call, an agent's proposal or silence.
+stalled means the person already authorized the unfinished work and the agent can safely continue it now without another decision. A failure the agent has not solved yet is still its own work, unless what it lacks can only come from a person. A plan or partial result on the way to an explicitly requested implementation leaves work for the agent. Check for a pending operation before concluding a turn was interrupted. Never infer permission from a tool call, an agent's proposal or silence.
 
 Start the summary with a verb. For needs_input address the person directly with the precise action and its object. Include the alternatives or missing value and what it unlocks. For other outcomes describe the delivery, outstanding operation or next safe step. Stay under 300 characters and omit secrets.
 
@@ -420,7 +438,9 @@ export async function settleCheckRefusal(ctx: any, conv: any, args: { status_ts?
   const st = session?.agent_status;
   // The live check revisits an expired wait even when a verdict predates the
   // loss of its wake; a live wake or a finished hibernated turn needs no call.
-  if (!args.silent && (st === "dormant" || st === "waiting" || st === "hibernated")) {
+  // An ask it already read stands until the person answers it.
+  if (!args.silent && isParkedStatus(st)) {
+    if (conv.settle_verdict === "needs_input" && isSettleVerdictCurrent(conv)) return { scheduled: false, reason: "current" };
     return (await placedNeedsInput(ctx, conv)) ? null : { scheduled: false, reason: st === "hibernated" ? "status_hibernated" : "declared" };
   }
   if (st === "dormant" || st === "waiting") return { scheduled: false, reason: "declared" };
@@ -443,8 +463,15 @@ export async function settleCheckRefusal(ctx: any, conv: any, args: { status_ts?
 export const classifySettle = internalMutation({
   args: { conversation_id: v.id("conversations"), status_ts: v.optional(v.number()) },
   handler: async (ctx, args) => {
-    const refusal = await settleCheckRefusal(ctx, await ctx.db.get(args.conversation_id), args);
-    if (refusal) return refusal;
+    const conv = await ctx.db.get(args.conversation_id);
+    const refusal = await settleCheckRefusal(ctx, conv, args);
+    if (refusal) {
+      // Still parked: the wake that holds it can be lost later.
+      if (args.status_ts !== undefined && (refusal.reason === "declared" || refusal.reason === "status_hibernated") && (await placedState(ctx, conv)) === "dormant") {
+        await scheduleParkCheck(ctx, args.conversation_id, "dormant", args.status_ts);
+      }
+      return refusal;
+    }
     await ctx.scheduler.runAfter(0, internal.idleSummary.generateIdleSummary, { conversation_id: args.conversation_id, status_ts: args.status_ts });
     return { scheduled: true };
   },
