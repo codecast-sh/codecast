@@ -1,10 +1,12 @@
 import { useRef, useState } from 'react';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
+import { isParkedDispatchError } from '@codecast/web/store/mutativeMiddleware';
+import { showNotice } from '@/lib/undoBar';
 import { SettingsGroup, ToggleRow } from './SettingsUI';
 
 /**
  * Keep this person's email from teammates (users.hide_email, off until turned on; convex lib/personNaming.ts).
- * One press writes through the store's setHideEmail, which paints currentUser first; a refused write puts it back.
+ * One press writes through the store's setHideEmail, which paints currentUser first; a refused write puts it back and says so.
  * The server's answer says whether the press also changed the person's name, and the group says so in one line
  * under it. A write queued offline has no answer here (the store rejects it as parked), so it shows no line.
  */
@@ -21,12 +23,14 @@ export function HideEmailGroup() {
         // Only the newest press speaks: an earlier one may answer after it.
         if (press === presses.current && answer?.name_changed && answer.name) setNamed({ on: enabled, name: answer.name });
       },
-      () => {},
+      (e: unknown) => {
+        if (!isParkedDispatchError(e)) showNotice("Couldn't save. Try again");
+      },
     );
   };
   const line = named
     ? named.on
-      ? `Your name is now ${named.name}, because the old one was part of your address`
+      ? `Your name is now ${named.name}, because the old one came from your address`
       : `Your name is ${named.name} again`
     : undefined;
   return (

@@ -36,7 +36,7 @@ export function HideEmailRow() {
           {named && (
             <span role="status" className="mt-1 block text-sol-text">
               {named.on
-                ? t("Your name is now {name}, because the old one was part of your address", { name: named.name })
+                ? t("Your name is now {name}, because the old one came from your address", { name: named.name })
                 : t("Your name is {name} again", { name: named.name })}
             </span>
           )}

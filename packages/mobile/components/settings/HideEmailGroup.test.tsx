@@ -8,6 +8,11 @@ mock.module('@/components/settings/SettingsUI', () => ({
   ToggleRow: host('ToggleRow'),
 }));
 
+const notices: string[] = [];
+mock.module('@/lib/undoBar', () => ({ showNotice: (text: string) => { notices.push(text); } }));
+let parked = false;
+mock.module('@codecast/web/store/mutativeMiddleware', () => ({ isParkedDispatchError: () => parked }));
+
 let storeState: any = {};
 const listeners = new Set<() => void>();
 const setStore = (next: any) => { storeState = { ...storeState, ...next }; listeners.forEach((l) => l()); };
@@ -31,6 +36,8 @@ beforeAll(async () => {
 });
 beforeEach(() => {
   writes.length = 0;
+  notices.length = 0;
+  parked = false;
   refused = false;
   answer = null;
   listeners.clear();
@@ -79,12 +86,21 @@ test('a press writes true and paints at once, a press back writes false', async 
   expect(rows()[0].props.value).toBe(false);
 });
 
-test('a refused write goes back', async () => {
+test('a refused write goes back and says so', async () => {
   refused = true;
   const rows = await mount();
   await TestRenderer.act(async () => { rows()[0].props.onValueChange(true); });
   expect(writes).toEqual([true]);
   expect(rows()[0].props.value).toBe(false);
+  expect(notices).toEqual(["Couldn't save. Try again"]);
+});
+
+test('a write parked while offline says nothing: it is still delivered', async () => {
+  refused = true;
+  parked = true;
+  const rows = await mount();
+  await TestRenderer.act(async () => { rows()[0].props.onValueChange(true); });
+  expect(notices).toEqual([]);
 });
 
 test('turning it on says the name changed, with the new name', async () => {
@@ -92,7 +108,7 @@ test('turning it on says the name changed, with the new name', async () => {
   const rows = await mount();
   expect(rows.footnote()).toBeUndefined();
   await TestRenderer.act(async () => { rows()[0].props.onValueChange(true); });
-  expect(rows.footnote()).toBe('Your name is now Teammate, because the old one was part of your address');
+  expect(rows.footnote()).toBe('Your name is now Teammate, because the old one came from your address');
 });
 
 test('turning it off says the name is back', async () => {

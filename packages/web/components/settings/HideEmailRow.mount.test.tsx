@@ -122,7 +122,7 @@ describe("HideEmailRow", () => {
     expect(line(m)).toBeNull();
     await m.click();
     await settle();
-    expect(line(m)).toBe("Your name is now Teammate, because the old one was part of your address");
+    expect(line(m)).toBe("Your name is now Teammate, because the old one came from your address");
     await m.unmount();
   });
 

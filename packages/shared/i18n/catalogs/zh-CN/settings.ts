@@ -187,6 +187,6 @@ export const settingsZhCN: Record<string, string> = {
   // Hide my email (Settings > Profile)
   "Hide my email from teammates": "对队友隐藏我的邮箱",
   "Team admins still see it on the team page. Text written before stays as it was, except task comments, project updates and plan notes.": "团队管理员仍可在团队页面看到。此前写下的文字保持原样，任务评论、项目动态和计划备注除外。",
-  "Your name is now {name}, because the old one was part of your address": "你的名字现在是 {name}，因为之前的名字包含你的邮箱地址",
+  "Your name is now {name}, because the old one came from your address": "你的名字现在是 {name}，因为之前的名字包含你的邮箱地址",
   "Your name is {name} again": "你的名字又是 {name} 了",
 };
