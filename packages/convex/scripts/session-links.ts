@@ -33,13 +33,12 @@
 //   (none)  what was changed, as id and time
 //   -sent   each batch, as it is sent
 //   -left   each session left as it is for a reason, with the reason
-//   -open   each of the person's sessions in the team that `messages`,
-//           `private` or `under` looked at and on which a link still opens,
-//           whatever became of the session, and who made the link. That
-//           holds for a run that refuses to start, and for the named sessions
-//           `under` goes down from, which it counts apart (named_...). A session
-//           outside the person and team is only in -left: its links are not
-//           looked at.
+//   -open   each session `messages`, `private` or `under` met on which a link
+//           opens at the end of the run, and who made it. It is read from the
+//           links themselves once the run is over, however it ends, so after a
+//           dry run it is today's state. If that read fails, the screen says
+//           INCOMPLETE. Of a session outside the person and team nothing is
+//           told but the reason in -left.
 // The first batch that fails ends the run; running a step again skips what is
 // done.
 import { spawnSync } from "node:child_process";
@@ -58,7 +57,8 @@ const STEPS = {
 } as const;
 type Mode = keyof typeof STEPS;
 type Opts = { mode: Mode; user: string; team: string; go: boolean; first?: string[]; only?: string[] };
-type Row = { id: string; result: string; at?: number; on_profile?: boolean; links?: number; link_on?: boolean; links_on?: number; others_on?: number; by?: string[]; running?: boolean };
+type Open = { id: string; link_on: boolean; links_on: number; others_on: number; by: string[] };
+type Row = { id: string; result: string; at?: number; on_profile?: boolean; links?: number; link_on?: boolean; running?: boolean };
 
 /** Full session ids in a text, each once, in order. */
 export const idsIn = (text: string): string[] => [...new Set(text.match(/\bjx7[0-9a-z]{29}\b/g) ?? [])];
@@ -68,49 +68,62 @@ export const records = (mode: Mode, rows: Row[]): Record<string, object[]> => ({
   [mode]: rows.filter((r) => r.result === "done").map((r) => ({ id: r.id, at: r.at })),
   [`${mode}-would`]: rows.filter((r) => r.result === "would").map((r) => ({ id: r.id })),
   [`${mode}-left`]: rows.filter((r) => !/^(done|would|already_)/.test(r.result)).map((r) => ({ id: r.id, why: r.result })),
-  [`${mode}-open`]: rows.filter((r) => r.link_on || r.links_on || r.others_on).map((r) => ({ id: r.id, result: r.result, link_on: r.link_on, links_on: r.links_on, others_on: r.others_on, by: r.by })),
 });
 
-export async function sweepLinks(o: Opts, run: Run, trying: (ids: string[]) => void, keep: (rows: Row[], onlyOpen?: boolean) => void, say: (line: string) => void, pause = PAUSE_MS): Promise<Record<string, number>> {
+export async function sweepLinks(o: Opts, run: Run, trying: (ids: string[]) => void, keep: (rows: Row[]) => void, keepOpen: (rows: Open[]) => void, say: (line: string) => void, pause = PAUSE_MS): Promise<Record<string, number>> {
   const scope = { user_id: o.user, team_id: o.team };
   const { find, write, batch: BATCH } = STEPS[o.mode];
   let ids = o.only ?? [];
   const total: Record<string, number> = { sessions: ids.length };
-  const others = new Set<string>();
   const add = (k: string, n = 1) => (total[k] = (total[k] ?? 0) + n);
-  /** What stays open on these sessions, counted under names of their own when they are not the ones this run is for. */
-  const tellOpen = (rows: Row[], of = "") => {
-    for (const r of rows) {
-      if (r.links_on) add(`${of}message_links_still_on`, r.links_on);
-      if (r.others_on) add(`${of}other_peoples_message_links_still_on`, r.others_on);
-      if (r.link_on) add(`${of}own_link_still_on`);
-      for (const person of r.by ?? []) others.add(person);
-    }
-    if (others.size) total.other_people = others.size;
+  // Every session this run asks about or writes, noted before the call, so a lost answer loses none.
+  const met = new Set<string>();
+  const ask = async (fn: string, ids: string[], more = {}): Promise<Row[]> => {
+    for (const id of ids) met.add(id);
+    return run(`sessionLinkSweep:${fn}`, { ...scope, ...more, ids });
   };
-  /** Answers a real run got before writing. Each is replaced by the write's own answer; one still here when a run stops is told then. */
-  const asked = new Map<string, Row>();
+  const look = (ids: string[]) => ask("look", ids, { step: write });
   const tell = (rows: Row[]) => {
     keep(rows);
     for (const r of rows) {
-      asked.delete(r.id);
       add(r.result);
       if (r.on_profile) add("on_public_profile");
       if (r.links) add("message_links", r.links);
       if (r.running) add("agent_at_work_now");
     }
-    tellOpen(rows);
   };
-  const look = async (batch: string[]): Promise<Row[]> => run("sessionLinkSweep:look", { ...scope, step: write, ids: batch });
+  /** What opens now on every session this run met, read once the run is over. The only source for what is still open. */
+  const tellOpen = async () => {
+    const ids = [...met], people = new Set<string>();
+    let asked = 0;
+    try {
+      for (; asked < ids.length; asked += BATCH) {
+        const rows: Open[] = await run("sessionLinkSweep:stillOpen", { ...scope, ids: ids.slice(asked, asked + BATCH) });
+        keepOpen(rows);
+        for (const r of rows) {
+          if (r.link_on) add("own_link_still_on");
+          if (r.links_on) add("message_links_still_on", r.links_on);
+          if (r.others_on) add("other_peoples_message_links_still_on", r.others_on);
+          for (const person of r.by) people.add(person);
+        }
+        if (people.size) total.other_people = people.size;
+      }
+    } catch (e) {
+      say(`INCOMPLETE: what is still open was read for ${asked} of ${ids.length} sessions only`);
+      throw e;
+    }
+  };
 
   const work = async () => {
     if (find && !o.only) {
-      const met = new Set<string>(), found: string[] = [];
+      const seen = new Set<string>(), found: string[] = [];
       for (let cursor: string | null = null, page; ; cursor = page.cursor) {
         page = await run(`sessionLinkSweep:${find}`, { ...scope, cursor });
         // A session can come back on a later page.
-        const fresh = <T,>(list: T[], id: (x: T) => string) => list.filter((x) => !met.has(id(x)) && met.add(id(x)));
-        found.push(...fresh<string>(page.ids, (id) => id));
+        const fresh = <T,>(list: T[], id: (x: T) => string) => list.filter((x) => !seen.has(id(x)) && seen.add(id(x)));
+        const ids = fresh<string>(page.ids, (id) => id);
+        found.push(...ids);
+        for (const id of ids) met.add(id);
         const left = fresh<Row>(page.left_out, (r) => r.id);
         keep(left);
         for (const { result } of left) add(`left_out_${result}`);
@@ -125,8 +138,6 @@ export async function sweepLinks(o: Opts, run: Run, trying: (ids: string[]) => v
       const from: string[] = [];
       for (let i = 0; i < ids.length; i += BATCH) {
         const named = await look(ids.slice(i, i + BATCH));
-        keep(named, true);
-        tellOpen(named, "named_sessions_");
         from.push(...named.filter((r) => r.result === "already_private" || (!o.go && r.result === "would")).map((r) => r.id));
       }
       const seen = new Set(ids), found: string[] = [];
@@ -145,7 +156,7 @@ export async function sweepLinks(o: Opts, run: Run, trying: (ids: string[]) => v
           }
         }
         level = [...new Set(next)].filter((id) => !seen.has(id));
-        for (const id of level) seen.add(id), found.push(id);
+        for (const id of level) seen.add(id), met.add(id), found.push(id);
         total.sessions = found.length;
       }
       say(`went down from ${from.length} of the ${ids.length} named sessions, found ${found.length} under them`);
@@ -153,28 +164,28 @@ export async function sweepLinks(o: Opts, run: Run, trying: (ids: string[]) => v
     }
     // Nothing is made private while one of these sessions can still be opened by its own link.
     if (write === "makePrivate" && o.go) {
-      for (let i = 0; i < ids.length; i += BATCH) for (const r of await look(ids.slice(i, i + BATCH))) asked.set(r.id, r);
-      const on = [...asked.values()].filter((r) => r.result === "would" && r.link_on).length;
+      let on = 0;
+      for (let i = 0; i < ids.length; i += BATCH) on += (await look(ids.slice(i, i + BATCH))).filter((r) => r.result === "would" && r.link_on).length;
       if (on) throw new Error(`nothing changed, ${on} of these sessions still have their own link on: run off first`);
     }
     for (let i = 0; i < ids.length; i += BATCH) {
       const batch = ids.slice(i, i + BATCH);
       if (o.go) trying(batch);
-      tell(await (o.go ? run(`sessionLinkSweep:${write}`, { ...scope, ids: batch }) : look(batch)));
+      tell(await (o.go ? ask(write, batch) : look(batch)));
       if (o.go && i + BATCH < ids.length) await new Promise((r) => setTimeout(r, pause));
       if ((i / BATCH) % 10 === 9) say(`${Math.min(i + BATCH, ids.length)} of ${ids.length}: ${JSON.stringify(total)}`);
     }
   };
-  // However a run ends, what it learned until then is counted here and is in the files.
+  let failed: unknown;
   try {
     await work();
   } catch (e) {
-    keep([...asked.values()], true);
-    tellOpen([...asked.values()]);
-    say(`stopped, up to here: ${JSON.stringify(total)}`);
-    throw e;
+    failed = e;
   }
-  say(`${o.go ? "finished" : "dry run, nothing changed"}: ${JSON.stringify(total)}`);
+  // However a run ends. The step for the sessions' own links speaks of those alone.
+  if (o.mode !== "off") await tellOpen().catch((e) => (failed ??= e));
+  say(`${failed ? "stopped, up to here" : o.go ? "finished" : "dry run, nothing changed"}: ${JSON.stringify(total)}`);
+  if (failed) throw failed;
   return total;
 }
 
@@ -202,10 +213,11 @@ if (import.meta.main) {
     chmodSync(file, 0o600);
   };
   const trying = (ids: string[]) => write(`${mode}-sent`, [{ sent_at: Date.now(), ids }]);
-  const keep = (rows: Row[], onlyOpen = false) => {
-    for (const [name, lines] of Object.entries(records(mode as Mode, rows))) if (!onlyOpen || name.endsWith("-open")) write(name, lines);
+  const keepOpen = (rows: Open[]) => write(`${mode}-open`, rows);
+  const keep = (rows: Row[]) => {
+    for (const [name, lines] of Object.entries(records(mode as Mode, rows))) write(name, lines);
   };
-  await sweepLinks({ mode: mode as Mode, user: f.user, team: f.team, go: f.go!, first: read(f.first), only: read(f.only) }, run, trying, keep, (l) => console.log(l)).catch((e) => {
+  await sweepLinks({ mode: mode as Mode, user: f.user, team: f.team, go: f.go!, first: read(f.first), only: read(f.only) }, run, trying, keep, keepOpen, (l) => console.log(l)).catch((e) => {
     console.error(`stopped: ${e.message}. Batches sent before this are done and listed in <dir>. One that failed after it was sent may have gone through: its ids end the -sent file, and the audit rows say.`);
     process.exit(1);
   });
