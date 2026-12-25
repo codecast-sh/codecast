@@ -59,7 +59,7 @@
   "triggers": {
     "config": {
       "task_enabled": true,
-      "task_version": "9"
+      "task_version": "10"
     },
     "stdout": "* Triggers — installed in ~/.claude/CLAUDE.md\n",
     "wroteClaudeMd": true,
@@ -95,7 +95,7 @@
   "state": {
     "config": {
       "state_enabled": true,
-      "state_version": "9"
+      "state_version": "10"
     },
     "stdout": "* Thread State — installed in ~/.claude/CLAUDE.md\n",
     "wroteClaudeMd": true,

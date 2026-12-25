@@ -220,14 +220,14 @@ Triggers run follow-up work later: checking CI, reviewing PRs, continuing a long
 
 The prompt is the run's whole brief, shown as markdown. Use a line for a simple job, or a goal, steps and constraints. Pass \`-\` to read it from stdin.
 
-**Where a run happens.** A follow-up that continues this work and fires once or a few times runs here, the default: each firing arrives as a new turn with the full history. A standing duty that repeats (a monitor, a digest, a sweep) gets \`--spawn\`, a fresh session per run, because an inline repeat reloads this whole history every time and buries the thread. A fresh run knows only its prompt and the last run's summary.
+**One conversation owns the work.** Keep every trigger for the same ongoing case in this session (the default), including recurring checks, replies, reviews and tracker updates. They need the same history and one place to decide what has already been handled. Check \`cast trigger ls\` first. When an existing worker can act on the same items, move that duty here before adding anything. Change its schedule in place with \`cast trigger update <id> --for <session>\` so two sessions cannot act on the same item. Gate frequent checks with an event or \`--precheck\`. Schedule renewal before a subscription expires if the work will outlast it.
 
-**Where results go.** \`--spawn\` runs are this session's workers, never independent inbox threads. You own their follow-up. Once runs post here quietly; repeating runs stay quiet unless they fail, die without reporting, or complete \`--needs-attention\`. Each run ends with \`cast trigger complete <id> --summary -\`. Keep findings on existing work, not new report-only tasks. \`--needs-attention\` wakes the parent for a required human action.
+**Independent jobs.** Use \`--spawn\` only when a fresh worker can finish the entire job from its brief and last summary, without sharing decisions or actions with this session. A routine repeating worker's summary never reaches this thread. A one-time worker posts here quietly. A failure, exit without reporting or \`--needs-attention\` wakes the parent. Reserve \`--needs-attention\` for a required human action. Finish each run with \`cast trigger complete <id> --summary -\`. Keep findings on existing work.
 
 \`\`\`bash
 cast trigger add "Check if CI is green on main" --in 30m
 cast trigger add "Respond to new PR review comments" --on pr_comment
-cast trigger add "Review open PRs and summarize findings" --every 4h --spawn
+cast trigger add "Scan public docs for broken links" --every 4h --spawn
 cast trigger ls | show | update | pause | run | cancel | log <tr-id>
 \`\`\`
 
@@ -525,9 +525,11 @@ Pin a short state on this session saying where the work stands. The human sees i
 
 \`done\` and \`dormant\` cover only the turn that declares them, and a message from the human takes the pin down, so declare again at the end of each turn. Never park an ask in prose and go dormant: queue it with \`cast decide\`, then declare dormant.
 
-The first line says where the work stands **now**, for a reader with no context: one thought, about 60 characters, plain words; if it waits on someone, name them. Then up to three lines, one line each, only when they carry something:
+A worker report or automatic wake is a chance to act internally. If the person has nothing new to act on or learn, finish quietly after setting \`cast state --status\`. When a reply matters, tell them what changed. Leave standing questions in the pin.
 
-- \`You:\` what the human must do or decide: the card, link or choice, never a command to type
+The first line says where the work stands **now**, for a reader with no context: one thought, about 60 characters, plain words; if it waits on someone, name them. Include only the details that matter. The pin holds the current questions across turns. Keep it within 1,200 characters, giving questions priority over progress.
+
+- \`You:\` one line per open question. Write each question in full with the choices or facts needed to answer it. Keep its decision card for answering and remove the question once settled.
 - \`Done:\` what is finished, short items joined by \` · \`; proof counts ("tests green")
 - \`Next:\` what happens next and when, in local time: the running job, your next step, or what wakes you
 
