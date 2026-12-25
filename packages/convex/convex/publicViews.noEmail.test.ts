@@ -215,7 +215,7 @@ describe("published page scripts", () => {
       title: "T", updatedAt: 1, shareUrl: "https://x.test/a", version: 1, currentVersion: 1,
       metaUrl: "https://x.test/a?meta=1", apiBase: "https://x.test", slug: "s", commentsEnabled: true,
     } as any);
-    const editor = editorPage({ slug: "s", title: "T", kind: "html", source: "<p/>", version: 1, apiBase: "https://x.test", shareUrl: "https://x.test/a" });
+    const editor = editorPage({ slug: "s", title: "T", kind: "html", source: "<p/>", version: 1, apiBase: "https://x.test", shareUrl: "https://x.test/a", pictureBase: "https://x.test/a/", gateQuery: "" });
     for (const html of [bar, editor]) {
       expect(html.length).toBeGreaterThan(1000);
       expect(html).not.toContain('split("@")');

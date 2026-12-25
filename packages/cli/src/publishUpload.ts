@@ -66,11 +66,11 @@ export function pathsToUpload(files: Array<{ path: string; size: number }>, entr
 }
 
 export async function uploadLargeFiles(deps: PublishDeps, payload: PublishPayload): Promise<void> {
-  if (payload.kind !== "bundle" || !payload.files) return;
+  if (!payload.files) return;
   const inline = payload.files.filter((f) => f.content_b64 !== undefined);
   const bytes = new Map(inline.map((f) => [f.path, Buffer.from(f.content_b64!, "base64")]));
-  const entry = payload.entryHtmlPath ? path.relative(payload.source_path, payload.entryHtmlPath).split(path.sep).join("/") : null;
-  const chosen = new Set(pathsToUpload(inline.map((f) => ({ path: f.path, size: bytes.get(f.path)!.byteLength })), entry));
+  const entry = payload.kind === "bundle" && payload.entryHtmlPath ? path.relative(payload.source_path, payload.entryHtmlPath).split(path.sep).join("/") : null;
+  const chosen = new Set(pathsToUpload(inline.map((f) => ({ path: f.path, size: bytes.get(f.path)!.byteLength })), entry, INLINE_BUDGET_BYTES - Buffer.byteLength(payload.content ?? "")));
   for (const f of payload.files) {
     if (!chosen.has(f.path)) continue;
     const b = bytes.get(f.path)!;
