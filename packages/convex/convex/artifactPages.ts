@@ -19,6 +19,7 @@ const PIN_PATH = `<path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><cir
 import { escAttr, escHtml } from "./htmlEscape";
 import { MD_THEME_CSS } from "./artifactMarkdown";
 import { PAGE_AGENT_LABELS, PAGE_AGENT_PICKUP_MS, PAGE_HOSTED_JS } from "@codecast/shared/contracts";
+import { PAGE_PICTURE_SOURCE } from "@codecast/shared/contracts/pagePictures";
 import { PAGE_GATE_SIGNAL } from "@codecast/shared/render";
 import { PAGE_VIEWS_CSS, PAGE_VIEWS_JS } from "./lib/pageViews";
 import { PAGE_READING_SCRIPT } from "./lib/pageReading";
@@ -2155,6 +2156,9 @@ export function editorPage(o: {
   version: number;
   apiBase: string;
   shareUrl: string;
+  /** Where the page's own pictures answer, and the gate keys they need (contracts/pagePictures). */
+  pictureBase: string;
+  gateQuery: string;
 }): string {
   const isMd = o.kind === "markdown";
   const previewEl = isMd
@@ -2257,9 +2261,11 @@ ${topRow(`${o.title} — edit`, o.shareUrl, "← Back")}
     closeList();
     return out.join("\\n");
   };
+  var picRe=new RegExp(${JSON.stringify(PAGE_PICTURE_SOURCE)},"g"),picBase=${JSON.stringify(o.pictureBase)},picQuery=${JSON.stringify(o.gateQuery ? `?${o.gateQuery}` : "")};
   var render=function(){
-    if(IS_MD){pv.innerHTML=mdr(ed.value);}
-    else{pv.srcdoc=ed.value;}
+    var shown=ed.value.replace(picRe,function(p){return picBase+p+picQuery;});
+    if(IS_MD){pv.innerHTML=mdr(shown);}
+    else{pv.srcdoc=shown;}
   };
   var rt=null;
   ed.addEventListener("input",function(){

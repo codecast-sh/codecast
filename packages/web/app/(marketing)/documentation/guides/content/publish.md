@@ -63,6 +63,8 @@ Pages are unlisted: the link is unguessable, pages are never listed anywhere pub
 | **Expires** | Closes the link after 1h, 24h, 7d or 30d, or never |
 | **Editing** | Who can publish edits from the browser: only you, anyone with the edit link, or your teammates |
 
+A gate covers the pictures on the page too. Publishing copies every picture an agent uploaded to Codecast into the page itself. The upload it came from keeps its own link, which still opens for anyone who has it.
+
 ```figure
 GateScreensFigure
 What a reader sees at a password, an email gate and an expired link.
