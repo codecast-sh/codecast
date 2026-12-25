@@ -213,6 +213,34 @@ function withOwner(error: unknown, info: { componentStack?: string }): Error {
   return Object.assign(e, { owner });
 }
 
+// Renders outside act until no Suspense boundary is still loading. Inside act React never yields: with two lazy
+// components loading at once (the shell's call effects and a pane's page) it retries one boundary, then the other,
+// forever, so neither import can finish and no test limit can fire. That hung CI's web shard until the job's own limit,
+// about every second run with a cold transpile cache (ct-118379). A browser yields between retries. An error no boundary
+// caught fails the mount at once, as act does.
+async function settleLazies(root: unknown, uncaught: Error[], render: () => void): Promise<void> {
+  type Fiber = { tag: number; memoizedState: unknown; child: Fiber | null; sibling: Fiber | null };
+  const SUSPENSE = 13;
+  const loading = (f: Fiber | null): boolean => {
+    for (; f; f = f.sibling) if ((f.tag === SUSPENSE && f.memoizedState !== null) || loading(f.child)) return true;
+    return false;
+  };
+  const tree = () => (root as { _internalRoot: { current: Fiber } })._internalRoot.current;
+  const env = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+  env.IS_REACT_ACT_ENVIRONMENT = false;
+  try {
+    render();
+    const deadline = Date.now() + 60_000;
+    do {
+      await new Promise((r) => setTimeout(r, 5));
+      if (uncaught.length) throw uncaught[0];
+      if (Date.now() > deadline) throw new Error("The surface was still loading a lazy component 60s after it mounted");
+    } while (!tree().child || loading(tree().child));
+  } finally {
+    env.IS_REACT_ACT_ENVIRONMENT = true;
+  }
+}
+
 export async function mountSurface(node: React.ReactNode): Promise<MountedSurface> {
   const React = await import("react");
   const { createRoot } = await import("react-dom/client");
@@ -225,9 +253,8 @@ export async function mountSurface(node: React.ReactNode): Promise<MountedSurfac
     onCaughtError: (error: unknown, info: { componentStack?: string }) => caught.push(withOwner(error, info)),
     onUncaughtError: (error: unknown, info: { componentStack?: string }) => uncaught.push(withOwner(error, info)),
   });
-  await act(async () => {
-    root.render(node);
-  });
+  await settleLazies(root, uncaught, () => root.render(node));
+  await act(async () => {});
   // A second pass lets effects that subscribe after the first commit
   // (feeders gated on a settled flag, lazy panels) run and fail too.
   await act(async () => {
