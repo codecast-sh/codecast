@@ -55,3 +55,47 @@ export function movePagePictures(text: string, moved: ReadonlyMap<string, string
 export function addressPagePictures(text: string, base: string, query: string): string {
   return text.replace(new RegExp(PAGE_PICTURE_SOURCE, "g"), (path) => `${base}${path}${query ? `?${query}` : ""}`);
 }
+
+/** The end of the tag at `at`: the first ">" outside a quoted attribute value. */
+function tagEnd(html: string, at: number): number {
+  for (let i = at + 1; i < html.length; i++) {
+    if (html[i] === ">") return i + 1;
+    if (html[i] !== "=") continue;
+    while (/\s/.test(html[i + 1] ?? "")) i++;
+    const quote = html[i + 1];
+    if (quote !== '"' && quote !== "'") continue;
+    const close = html.indexOf(quote, i + 2);
+    if (close < 0) return html.length;
+    i = close;
+  }
+  return html.length;
+}
+
+/** Html or svg as served. A tag, script or style gets the address with the
+ * reader's keys; words the reader sees get it without them, so a screenshot or
+ * a copied paragraph of a locked page gives no key away. */
+export function addressMarkupPictures(html: string, base: string, query: string): string {
+  if (!query || !pagePicturesIn(html).length) return addressPagePictures(html, base, query);
+  const parts: string[] = [];
+  let at = 0;
+  const take = (end: number, keys: string) => {
+    parts.push(addressPagePictures(html.slice(at, end), base, keys));
+    at = end;
+  };
+  const markup = /<!--|<(script|style)\b|<[a-z/!?]/gi;
+  for (let m = markup.exec(html); m; m = markup.exec(html)) {
+    take(m.index, "");
+    let end = tagEnd(html, m.index);
+    if (m[0] === "<!--") end = html.indexOf("-->", m.index + 4) + 3;
+    else if (m[1]) {
+      const close = new RegExp(`</${m[1]}`, "gi");
+      close.lastIndex = end;
+      end = close.exec(html)?.index ?? html.length;
+    }
+    if (end < at + 3) end = html.length; // a comment nothing closes
+    take(end, query);
+    markup.lastIndex = end;
+  }
+  take(html.length, "");
+  return parts.join("");
+}

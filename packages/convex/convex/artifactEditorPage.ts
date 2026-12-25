@@ -120,9 +120,10 @@ ${topRow(`${o.title} — edit`, o.shareUrl, "← Back")}
   };
   var picRe=new RegExp(${JSON.stringify(PAGE_PICTURE_SOURCE)},"g"),picBase=${JSON.stringify(o.pictureBase)},picQuery=${JSON.stringify(o.gateQuery ? `?${o.gateQuery}` : "")};
   var render=function(){
-    var shown=ed.value.replace(picRe,function(p){return picBase+p+picQuery;});
-    if(IS_MD){pv.innerHTML=mdr(shown);}
-    else{pv.srcdoc=shown;}
+    var address=function(p){return picBase+p+picQuery;};
+    // mdr escapes every quote in words, so a quoted part is an address in a link.
+    if(IS_MD){pv.innerHTML=mdr(ed.value).replace(/"[^"]*"/g,function(q){return q.replace(picRe,address);});}
+    else{pv.srcdoc=ed.value.replace(picRe,address);}
   };
   var rt=null;
   ed.addEventListener("input",function(){

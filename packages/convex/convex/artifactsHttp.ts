@@ -34,7 +34,7 @@ import { CAST_PLAYER_JS } from "./lib/castPlayer";
 import { CAST_MOTION_JS } from "./lib/castMotion";
 import { CAST_DATA_JS } from "./lib/castData";
 import { pageUsesData } from "@codecast/shared/contracts/pageData";
-import { addressPagePictures, canNamePictures, isPagePicturePath, movePagePictures } from "@codecast/shared/contracts/pagePictures";
+import { addressMarkupPictures, addressPagePictures, canNamePictures, isPagePicturePath, movePagePictures } from "@codecast/shared/contracts/pagePictures";
 import { appIconProblem, appIconSize, parsePageApp, type PageApp } from "@codecast/shared/contracts/pageApp";
 import { monogramPng } from "./lib/appIcon";
 import { servePageData, type PageDataSet } from "./pageData";
@@ -1403,8 +1403,9 @@ export const serve = httpAction(async (ctx, request) => {
     let body: Blob | string = blob;
     if (canNamePictures(path) && asset.size <= MAX_DOCUMENT_BYTES) {
       const text = await blob.text();
+      const address = /\.(html?|svg)$/i.test(path) ? addressMarkupPictures : addressPagePictures;
       // SVG is XML, where a bare & is an error that hides the whole image.
-      const shown = addressPagePictures(text, pictureBase(version), /\.svg$/i.test(path) ? gateQuery.replaceAll("&", "&amp;") : gateQuery);
+      const shown = address(text, pictureBase(version), /\.svg$/i.test(path) ? gateQuery.replaceAll("&", "&amp;") : gateQuery);
       if (shown !== text) body = shown;
     }
     return new Response(body, {
@@ -1539,7 +1540,7 @@ export const serve = httpAction(async (ctx, request) => {
     html = injectBase(html, doc.version < artifact.version ? `_v/${doc.version}/` : "./");
   }
   if (kind !== "markdown") html = injectPageTheme(html);
-  html = addressPagePictures(html, pictureBase(doc.version), gateQuery);
+  html = addressMarkupPictures(html, pictureBase(doc.version), gateQuery);
   html = injectPlayer(html, apiBase);
   html = injectMotion(html, apiBase);
   html = injectData(html, `${apiBase}/cli/a/${artifact.slug}/_data${gateQuery ? `?${gateQuery}` : ""}`, apiBase, artifact.slug);

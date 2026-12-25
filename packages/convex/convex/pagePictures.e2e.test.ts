@@ -266,6 +266,56 @@ for (const name of ["team.html", "team.md"]) {
 
 const shows = async (address: string, bytes: Buffer) => (await get(address)).bytes.equals(bytes);
 
+test("a picture's bare address stays a link in markdown, and no key shows in a page's words", async () => {
+  const bytes = png("w");
+  const url = picture(bytes);
+  const links = [`Full size: ${url}.`, url, `<${url}>`, `**${url}**`, `[${url}](${url})`, `| a |\n|--|\n| ${url} |`];
+  const md = await publish(write("words.md", [`# Words`, ...links, `\`${url}\``].join("\n\n")));
+  const html = await publish(write("words.html", `<title>W</title><a title="a > b" href="${url}">${url}</a><script>var s = "${url}";</script><p>${url}</p>`));
+  /** What a reader sees: the page's text without its tags and scripts. */
+  const words = (page: string) => page.replace(/<(script|style)[\s\S]*?<\/\1>/g, "").replace(/<(?:"[^"]*"|[^">])*>/g, " ");
+  const anchors = (page: string) => [...page.matchAll(/<a (?:title="a > b" )?href="([^"]*\/_pic\/[^"]*)">([^<]*)<\/a>/g)];
+  for (const [slug, count, printed] of [[md.slug, links.length, links.length + 1], [html.slug, 1, 2]] as const) {
+    const open = anchors(await read(slug));
+    expect(open).toHaveLength(count);
+    for (const [, href, shown] of open) expect(shown).toBe(href);
+    expect(own(words(await read(slug)))).toHaveLength(printed);
+
+    await lock(slug);
+    const k = await unlock(slug, "open sesame");
+    const page = await read(slug, `?k=${k}`);
+    const locked = anchors(page);
+    expect(locked).toHaveLength(count);
+    for (const [, href, shown] of locked) {
+      expect(href).toBe(`${shown}?k=${k}`);
+      expect(await shows(own(`"${href}"`)[0], bytes)).toBe(true);
+    }
+    expect(own(words(page))).toHaveLength(printed);
+    expect(words(page)).not.toContain(k);
+    expect(words(page)).not.toContain("&lt;");
+  }
+  expect(await read(html.slug, `?k=${await unlock(html.slug, "open sesame")}`)).toMatch(/var s = "[^"]*\/_pic\/[^"]*\?k=/);
+});
+
+test("an agent reading a page over MCP gets picture addresses it can open", async () => {
+  const bytes = png("r");
+  const { slug } = await publish(write("agent.md", `![swatch](${picture(bytes)})`));
+  const site = process.env.CONVEX_SITE_URL;
+  process.env.CONVEX_SITE_URL = origin;
+  try {
+    const res = await t.fetch("/cli/mcp", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${api_token}` },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "read_page", arguments: { page: slug } } }),
+    });
+    const { text } = (await res.json()).result.structuredContent;
+    expect(await shows(own(text)[0], bytes)).toBe(true);
+  } finally {
+    if (site === undefined) delete process.env.CONVEX_SITE_URL;
+    else process.env.CONVEX_SITE_URL = site;
+  }
+});
+
 test("a folder's pages, stylesheet, script and data file all show the page's own copy, from the root and from a subfolder", async () => {
   const bytes = png("c");
   const url = picture(bytes);
