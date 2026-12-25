@@ -24,7 +24,7 @@ describe("the session link runner", () => {
     const f = fake(Array.from({ length: 60 }, (_, i) => id(i)));
     const kept: unknown[] = [], said: string[] = [];
     const total = await sweepLinks({ ...base, mode: "off", go: false }, f.run, () => {}, (r) => kept.push(...r), (l) => said.push(l), 0);
-    expect(total).toEqual({ sessions: 60, would: 60 });
+    expect(total).toEqual({ sessions: 60, left_out_another_team: 1, would: 60 });
     expect(f.calls.every((c) => isLook(c.fn) && c.step === "turnOff")).toBe(true);
     expect(kept.length).toBe(1 + 60);
     expect(said.join("\n")).not.toContain("jx7");
@@ -44,7 +44,7 @@ describe("the session link runner", () => {
     const kept: unknown[] = [], sent: string[][] = [];
     const said: string[] = [];
     await expect(sweepLinks({ ...base, mode: "off", go: true }, f.run, (ids) => sent.push(ids), (r) => kept.push(...r), (l) => said.push(l), 0)).rejects.toThrow("boom");
-    expect(said.at(-1)).toBe('up to here: {"sessions":60,"done":25}');
+    expect(said.at(-1)).toBe('stopped, up to here: {"sessions":60,"left_out_another_team":1,"done":25}');
     expect(kept.length).toBe(1 + 25);
     // The failed batch is on record too: its write may have gone through.
     expect(sent.map((b) => b.length)).toEqual([25, 25]);
@@ -116,15 +116,39 @@ describe("the session link runner", () => {
     test("of the named sessions `under` goes down from, apart from those it is for", async () => {
       for (const really of [false, true]) {
         const { total, kept } = await go("under", really, { [id(1)]: { result: "already_private", ...open } });
-        expect(total).toEqual({ sessions: 1, [really ? "done" : "would"]: 1, ...Object.fromEntries(Object.entries(told).map(([k, n]) => [`named_sessions_${k}`, n])) });
+        expect(total).toEqual({ sessions: 1, [really ? "done" : "would"]: 1, ...Object.fromEntries(Object.entries(told).map(([k, n]) => [`named_sessions_${k}`, n])), other_people: 1 });
         expect(kept[0]).toMatchObject({ onlyOpen: true, rows: [{ id: id(1) }] });
         expect(kept.slice(1).flatMap((k) => k.rows.map((r) => r.id))).toEqual([id(2)]);
+      }
+    });
+    test("of a run that breaks off, wherever it does", async () => {
+      // Seven named sessions, all with open links, one under each; the run breaks at call n. Every answer it got is counted and kept.
+      const only = Array.from({ length: 7 }, (_, i) => id(i));
+      for (const mode of ["private", "under"] as const) for (const really of [false, true]) for (const link_on of [false, true]) {
+        for (let breakAt = 1, ended = false; !ended; breakAt++) {
+          let calls = 0;
+          const got = new Set<string>(), kept = new Set<string>(), said: string[] = [];
+          const run: Run = (fn, a: any) => {
+            if (++calls === breakAt) throw new Error("boom");
+            if (fn.endsWith(":under")) return { ids: a.ids.filter((i: string) => only.includes(i)).map((i: string) => id(100 + only.indexOf(i))), more: [] };
+            for (const i of a.ids) got.add(i);
+            return a.ids.map((i: string) => ({ id: i, result: mode === "under" && only.includes(i) ? "already_private" : isLook(fn) ? "would" : "done", links_on: 1, link_on }));
+          };
+          const end = await sweepLinks({ ...base, mode, go: really, only }, run, () => {}, (rows) => rows.forEach((r: any) => kept.add(r.id)), (l) => said.push(l), 0).catch((e) => e.message as string);
+          const refused = String(end).startsWith("nothing changed");
+          const counts = JSON.parse(said.at(-1)!.replace(/^[^{]*/, ""));
+          const counted = (counts.message_links_still_on ?? 0) + (counts.named_sessions_message_links_still_on ?? 0);
+          expect(said.at(-1)).toMatch(end === "boom" || refused ? /^stopped, up to here/ : /^(finished|dry run)/);
+          expect(counted).toBe(kept.size);
+          expect(kept).toEqual(got);
+          ended = end !== "boom";
+        }
       }
     });
     test("of a run that refuses to start", async () => {
       const { total, kept, said } = await go("private", true, { [id(1)]: { result: "would", ...open } });
       expect(total).toContain("nothing changed, 1 of these sessions");
-      expect(said.at(-1)).toBe(`refused, nothing changed: ${JSON.stringify({ sessions: 1, message_links_still_on: 2, other_peoples_message_links_still_on: 1, own_link_still_on: 1 })}`);
+      expect(said.at(-1)).toBe(`stopped, up to here: ${JSON.stringify({ sessions: 1, message_links_still_on: 2, other_peoples_message_links_still_on: 1, own_link_still_on: 1, other_people: 1 })}`);
       expect(kept).toMatchObject([{ onlyOpen: true, rows: [{ id: id(1), link_on: true }] }]);
     });
   });

@@ -73,24 +73,8 @@ export const records = (mode: Mode, rows: Row[]): Record<string, object[]> => ({
 
 export async function sweepLinks(o: Opts, run: Run, trying: (ids: string[]) => void, keep: (rows: Row[], onlyOpen?: boolean) => void, say: (line: string) => void, pause = PAUSE_MS): Promise<Record<string, number>> {
   const scope = { user_id: o.user, team_id: o.team };
-  let ids = o.only ?? [];
   const { find, write, batch: BATCH } = STEPS[o.mode];
-  if (find && !o.only) {
-    const met = new Set<string>(), found: string[] = [], leftOut: Record<string, number> = {};
-    for (let cursor: string | null = null, page; ; cursor = page.cursor) {
-      page = await run(`sessionLinkSweep:${find}`, { ...scope, cursor });
-      // A session can come back on a later page.
-      const fresh = <T,>(list: T[], id: (x: T) => string) => list.filter((x) => !met.has(id(x)) && met.add(id(x)));
-      found.push(...fresh<string>(page.ids, (id) => id));
-      const left = fresh<Row>(page.left_out, (r) => r.id);
-      keep(left);
-      for (const { result } of left) leftOut[result] = (leftOut[result] ?? 0) + 1;
-      if (!page.cursor) break;
-    }
-    const first = new Set(o.first ?? []), here = new Set(found);
-    ids = [...(o.first ?? []).filter((id) => here.has(id)), ...found.filter((id) => !first.has(id))];
-    say(`links on: ${found.length}, named first: ${[...first].filter((id) => here.has(id)).length} of ${first.size}, left out: ${JSON.stringify(leftOut)}`);
-  }
+  let ids = o.only ?? [];
   const total: Record<string, number> = { sessions: ids.length };
   const others = new Set<string>();
   const add = (k: string, n = 1) => (total[k] = (total[k] ?? 0) + n);
@@ -100,70 +84,96 @@ export async function sweepLinks(o: Opts, run: Run, trying: (ids: string[]) => v
       if (r.links_on) add(`${of}message_links_still_on`, r.links_on);
       if (r.others_on) add(`${of}other_peoples_message_links_still_on`, r.others_on);
       if (r.link_on) add(`${of}own_link_still_on`);
+      for (const person of r.by ?? []) others.add(person);
     }
+    if (others.size) total.other_people = others.size;
   };
-  const look = async (batch: string[]): Promise<Row[]> => run("sessionLinkSweep:look", { ...scope, step: write, ids: batch });
-  const judge = async (list: string[]) => {
-    const rows: Row[] = [];
-    for (let i = 0; i < list.length; i += BATCH) rows.push(...(await look(list.slice(i, i + BATCH))));
-    return rows;
-  };
-  if (o.mode === "under") {
-    const named = await judge(ids);
-    keep(named, true);
-    tellOpen(named, "named_sessions_");
-    const from = named.filter((r) => r.result === "already_private" || (!o.go && r.result === "would")).map((r) => r.id);
-    const seen = new Set(ids), found: string[] = [];
-    for (let level = from; level.length; ) {
-      const next: string[] = [];
-      for (let i = 0; i < level.length; i += BATCH) {
-        const { ids: few, more } = await run("sessionLinkSweep:under", { ids: level.slice(i, i + BATCH) });
-        next.push(...few);
-        for (const id of more) {
-          for (let cursor: string | null = null, page; ; cursor = page.cursor) {
-            page = await run("sessionLinkSweep:underOne", { id, cursor });
-            next.push(...page.ids);
-            if (!page.cursor) break;
-          }
-        }
-      }
-      level = [...new Set(next)].filter((id) => !seen.has(id));
-      for (const id of level) seen.add(id), found.push(id);
-    }
-    say(`went down from ${from.length} of the ${ids.length} named sessions, found ${found.length} under them`);
-    total.sessions = (ids = found).length;
-  }
-  // Nothing is made private while one of these sessions can still be opened by its own link.
-  if (write === "makePrivate" && o.go) {
-    const rows = await judge(ids);
-    const on = rows.filter((r) => r.result === "would" && r.link_on).length;
-    if (on) {
-      keep(rows, true);
-      tellOpen(rows);
-      say(`refused, nothing changed: ${JSON.stringify(total)}`);
-      throw new Error(`nothing changed, ${on} of these sessions still have their own link on: run off first`);
-    }
-  }
-  for (let i = 0; i < ids.length; i += BATCH) {
-    const batch = ids.slice(i, i + BATCH);
-    if (o.go) trying(batch);
-    const rows: Row[] = await (async () => (o.go ? run(`sessionLinkSweep:${write}`, { ...scope, ids: batch }) : look(batch)))().catch((e) => {
-      say(`up to here: ${JSON.stringify(total)}`);
-      throw e;
-    });
+  /** Answers a real run got before writing. Each is replaced by the write's own answer; one still here when a run stops is told then. */
+  const asked = new Map<string, Row>();
+  const tell = (rows: Row[]) => {
     keep(rows);
     for (const r of rows) {
+      asked.delete(r.id);
       add(r.result);
       if (r.on_profile) add("on_public_profile");
       if (r.links) add("message_links", r.links);
       if (r.running) add("agent_at_work_now");
-      for (const person of r.by ?? []) others.add(person);
     }
     tellOpen(rows);
-    if (o.go && i + BATCH < ids.length) await new Promise((r) => setTimeout(r, pause));
-    if ((i / BATCH) % 10 === 9) say(`${Math.min(i + BATCH, ids.length)} of ${ids.length}: ${JSON.stringify(total)}`);
+  };
+  const look = async (batch: string[]): Promise<Row[]> => run("sessionLinkSweep:look", { ...scope, step: write, ids: batch });
+
+  const work = async () => {
+    if (find && !o.only) {
+      const met = new Set<string>(), found: string[] = [];
+      for (let cursor: string | null = null, page; ; cursor = page.cursor) {
+        page = await run(`sessionLinkSweep:${find}`, { ...scope, cursor });
+        // A session can come back on a later page.
+        const fresh = <T,>(list: T[], id: (x: T) => string) => list.filter((x) => !met.has(id(x)) && met.add(id(x)));
+        found.push(...fresh<string>(page.ids, (id) => id));
+        const left = fresh<Row>(page.left_out, (r) => r.id);
+        keep(left);
+        for (const { result } of left) add(`left_out_${result}`);
+        total.sessions = found.length;
+        if (!page.cursor) break;
+      }
+      const first = new Set(o.first ?? []), here = new Set(found);
+      ids = [...(o.first ?? []).filter((id) => here.has(id)), ...found.filter((id) => !first.has(id))];
+      if (first.size) say(`${[...first].filter((id) => here.has(id)).length} of the ${first.size} named first have a link on`);
+    }
+    if (o.mode === "under") {
+      const from: string[] = [];
+      for (let i = 0; i < ids.length; i += BATCH) {
+        const named = await look(ids.slice(i, i + BATCH));
+        keep(named, true);
+        tellOpen(named, "named_sessions_");
+        from.push(...named.filter((r) => r.result === "already_private" || (!o.go && r.result === "would")).map((r) => r.id));
+      }
+      const seen = new Set(ids), found: string[] = [];
+      total.sessions = 0;
+      for (let level = from; level.length; ) {
+        const next: string[] = [];
+        for (let i = 0; i < level.length; i += BATCH) {
+          const { ids: few, more } = await run("sessionLinkSweep:under", { ids: level.slice(i, i + BATCH) });
+          next.push(...few);
+          for (const id of more) {
+            for (let cursor: string | null = null, page; ; cursor = page.cursor) {
+              page = await run("sessionLinkSweep:underOne", { id, cursor });
+              next.push(...page.ids);
+              if (!page.cursor) break;
+            }
+          }
+        }
+        level = [...new Set(next)].filter((id) => !seen.has(id));
+        for (const id of level) seen.add(id), found.push(id);
+        total.sessions = found.length;
+      }
+      say(`went down from ${from.length} of the ${ids.length} named sessions, found ${found.length} under them`);
+      ids = found;
+    }
+    // Nothing is made private while one of these sessions can still be opened by its own link.
+    if (write === "makePrivate" && o.go) {
+      for (let i = 0; i < ids.length; i += BATCH) for (const r of await look(ids.slice(i, i + BATCH))) asked.set(r.id, r);
+      const on = [...asked.values()].filter((r) => r.result === "would" && r.link_on).length;
+      if (on) throw new Error(`nothing changed, ${on} of these sessions still have their own link on: run off first`);
+    }
+    for (let i = 0; i < ids.length; i += BATCH) {
+      const batch = ids.slice(i, i + BATCH);
+      if (o.go) trying(batch);
+      tell(await (o.go ? run(`sessionLinkSweep:${write}`, { ...scope, ids: batch }) : look(batch)));
+      if (o.go && i + BATCH < ids.length) await new Promise((r) => setTimeout(r, pause));
+      if ((i / BATCH) % 10 === 9) say(`${Math.min(i + BATCH, ids.length)} of ${ids.length}: ${JSON.stringify(total)}`);
+    }
+  };
+  // However a run ends, what it learned until then is counted here and is in the files.
+  try {
+    await work();
+  } catch (e) {
+    keep([...asked.values()], true);
+    tellOpen([...asked.values()]);
+    say(`stopped, up to here: ${JSON.stringify(total)}`);
+    throw e;
   }
-  if (others.size) total.other_people = others.size;
   say(`${o.go ? "finished" : "dry run, nothing changed"}: ${JSON.stringify(total)}`);
   return total;
 }
