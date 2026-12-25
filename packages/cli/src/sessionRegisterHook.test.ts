@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -54,6 +54,18 @@ describe("session-register hook", () => {
     expect(c.tty).toBe("ttys001");
     expect(typeof c.pid).toBe("number");
     expect(c.pid).toBeGreaterThan(0);
+  });
+
+  test("a hook killed mid-write leaves the claim before it whole", () => {
+    run({ session_id: "reg-killed", hook_event_name: "SessionStart" });
+    const before = claim("reg-killed");
+    // No file may grow: the shell opens its target, then dies on the first byte it writes.
+    const killed = spawnSync("bash", ["-c", 'ulimit -f 0; exec bash "$0"', hookFile], {
+      input: JSON.stringify({ session_id: "reg-killed", hook_event_name: "SessionStart" }),
+      env: { ...process.env, CODECAST_SDK_SESSION: "", HOME: home, CODECAST_DIR: path.join(home, ".codecast"), PATH: `${bin}:${process.env.PATH}` },
+    });
+    expect(killed.status).not.toBe(0);
+    expect(claim("reg-killed")).toEqual(before);
   });
 
   test("accepts grok camelCase sessionId", () => {

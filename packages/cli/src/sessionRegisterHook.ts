@@ -58,7 +58,11 @@ mkdir -p "$REGISTRY_DIR"
 # pane env at every spawn and resume, so a claim carrying a superseded token
 # names a process the pane has already replaced (ct-49532). Empty for a session
 # codecast did not launch, which stays as unfenced as it was before.
-echo "{\\"pid\\":\$CLAUDE_PID,\\"tty\\":\\"\$TTY\\",\\"ts\\":$(date +%s),\\"term\\":\\"\${TERM_PROGRAM:-unknown}\\",\\"launch_token\\":\\"\${CODECAST_LAUNCH_TOKEN:-}\\"}" > "$REGISTRY_DIR/$SESSION_ID.json"
+# Written beside the claim and renamed over it: a hook killed mid-write would
+# leave an empty claim, and one unreadable claim stops the daemon's strict read
+# (hookClaimsForPid, fresh) for every process on the machine.
+CLAIM_TMP="$REGISTRY_DIR/$SESSION_ID.json.$$.tmp"
+echo "{\\"pid\\":\$CLAUDE_PID,\\"tty\\":\\"\$TTY\\",\\"ts\\":$(date +%s),\\"term\\":\\"\${TERM_PROGRAM:-unknown}\\",\\"launch_token\\":\\"\${CODECAST_LAUNCH_TOKEN:-}\\"}" > "$CLAIM_TMP" && mv -f "$CLAIM_TMP" "$REGISTRY_DIR/$SESSION_ID.json"
 }
 `;
 

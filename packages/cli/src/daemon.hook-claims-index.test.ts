@@ -27,10 +27,13 @@ describe("indexHookClaims", () => {
     write(dir, "daemon.json", { pid: 3, ts: 3, src: "daemon" }, 0, now);
     write(dir, "live.json", { pid: 4, term: "iTerm", ts: 4, launch_token: "tok" }, 0, now);
     write(dir, "notes.txt", "x", 0, now);
+    const killedWrite = write(dir, "live.json.77.tmp", "", 8 * DAY, now);
+    write(dir, "live.json.78.tmp", { pid: 5, term: "iTerm", ts: 5 }, 0, now);
 
     const { files, byPid, pruned } = await indexHookClaims(dir, new Map(), now);
-    expect(pruned).toBe(1);
+    expect(pruned).toBe(2);
     expect(fs.existsSync(dead)).toBe(false);
+    expect(fs.existsSync(killedWrite)).toBe(false);
     expect([...files.keys()].sort()).toEqual(["daemon.json", "live.json"]);
     expect(byPid.get(4)).toEqual([{ sessionId: "live", ts: 4, launchToken: "tok" }]);
     expect(byPid.has(3)).toBe(false);
