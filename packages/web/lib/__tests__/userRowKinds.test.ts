@@ -51,3 +51,17 @@ describe("user row kinds", () => {
     expect(msgs.slice(1).map((m) => kinds.get(m._id)?.kind)).toEqual(["vault_ready", "decision_answer", "normal"]);
   });
 });
+
+// Rows stored before the summary was filed at its compaction carry its earlier
+// time, so the row after the boundary can be a real prompt.
+test("a prompt right after a compaction boundary is a prompt, and the summary is the summary", () => {
+  const msgs = [
+    row("user", "This session is being continued from a previous conversation that ran out of context. Summary."),
+    row("assistant", "Working."),
+    row("system", "Conversation compacted", { subtype: "compact_boundary" }),
+    row("user", "Rename the button"),
+  ];
+  const { kinds } = kindsOf(msgs);
+  expect(kinds.get(msgs[0]._id)?.kind).toBe("compaction_summary");
+  expect(kinds.get(msgs[3]._id)?.kind).toBe("normal");
+});

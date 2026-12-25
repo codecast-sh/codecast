@@ -442,6 +442,48 @@ describe("generateClaudeCodeJsonl", () => {
     expect(texts[0]).toContain("the latest compaction summary (message 6)");
   });
 
+  // Claude Code can write a summary ahead of time and compact later. The rows
+  // in between are not in the summary; Claude keeps them verbatim beside it.
+  describe("a summary written ahead of its compaction", () => {
+    const big = "y".repeat(8000);
+    const covered = Array.from({ length: 40 }, (_, i) => ({ role: "assistant", content: `covered ${i} ${big}`, timestamp: at(i) }));
+    const kept = [
+      { role: "user", content: "ask while the summary waited", timestamp: at(41) },
+      ...Array.from({ length: 30 }, (_, i) => ({ role: "assistant", content: `kept ${i} ${big}`, timestamp: at(42 + i) })),
+    ];
+    const boundary = { role: "system", content: "Conversation compacted", subtype: "compact_boundary", timestamp: at(80) };
+    const after = Array.from({ length: 5 }, (_, i) => ({ role: "assistant", content: `after ${i}`, timestamp: at(81 + i) }));
+    // The row as stored before it was filed at its compaction, and as stored now.
+    const early: ExportResult["messages"] = [...covered, { role: "user", content: summaryText(9), timestamp: at(40) }, ...kept, boundary, ...after];
+    const filed: ExportResult["messages"] = [...covered, ...kept, boundary, { role: "user", content: summaryText(9), timestamp: at(80), covers_until: at(40) }, ...after];
+    const rebuild = (messages: ExportResult["messages"], budget: number) => {
+      const data: ExportResult = { conversation: conv("jx7early", messages.length), messages };
+      return chatOf(generateClaudeCodeJsonl(data, { tailMessages: chooseClaudeTailMessagesForTokenBudget(data, budget) }).jsonl).map(textOf);
+    };
+    const named = (texts: string[], word: string) => texts.filter((t) => t.startsWith(`${word} `)).map((t) => t.split(" ").slice(0, 2).join(" "));
+
+    for (const [shape, messages] of [["stored early", early], ["stored at its compaction", filed]] as const) {
+      test(`${shape}: with room, every row the summary does not cover comes back`, () => {
+        const texts = rebuild(messages, 120_000);
+        expect(texts.filter((t) => t === summaryText(9)).length).toBe(1);
+        expect(named(texts, "kept").length).toBe(30);
+        expect(named(texts, "after").length).toBe(5);
+        // Before the summary's coverage ends, only the preserved stretch.
+        expect(named(texts, "covered").length).toBe(9);
+      });
+
+      test(`${shape}: a tight budget opens on the summary and keeps the ask since it`, () => {
+        const texts = rebuild(messages, 40_000);
+        expect(texts[1]).toBe(summaryText(9));
+        expect(texts.filter((t) => t === summaryText(9)).length).toBe(1);
+        expect(texts[2]).toBe("ask while the summary waited");
+        expect(named(texts, "covered")).toEqual([]);
+        expect(named(texts, "kept").at(-1)).toBe("kept 29");
+        expect(named(texts, "kept").length).toBe(19);
+      });
+    }
+  });
+
   test("a long role thread rebuilds inside the token budget", () => {
     // The shape that broke a move: thousands of machine wakes, dozens of
     // compaction summaries and long human asks around one small live context.

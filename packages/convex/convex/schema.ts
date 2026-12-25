@@ -2230,6 +2230,10 @@ export default defineSchema({
     // this is per-message; conversations.model is only the last-known value.
     model: v.optional(v.string()),
     timestamp: v.number(),
+    // On a compaction summary written ahead of its compaction: when it was
+    // written. `timestamp` is where it was inserted; the rows between are not
+    // in the summary, so a rebuilt transcript keeps them (cli jsonlGenerator).
+    covers_until: v.optional(v.number()),
     tokens_used: v.optional(v.number()),
     usage: v.optional(v.object({
       input_tokens: v.number(),

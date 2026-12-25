@@ -1484,6 +1484,7 @@ export class SyncService {
     model?: string;
     usage?: import("./parser.js").ClaudeUsage;
     apiMessageId?: string;
+    coversUntil?: number;
   }): Promise<string> {
     await this.throttle();
     await this.rescueLocalImageLinks([params]);
@@ -1557,6 +1558,7 @@ export class SyncService {
           timestamp: params.timestamp,
           usage: params.usage,
           api_message_id: params.apiMessageId,
+          covers_until: params.coversUntil,
           api_token: this.apiToken,
         }
       );
@@ -1580,6 +1582,7 @@ export class SyncService {
       model?: string;
     usage?: import("./parser.js").ClaudeUsage;
     apiMessageId?: string;
+      coversUntil?: number;
     /** The uuid the turn was sent under, when Claude recorded it under its own (parser.ts ParsedMessage.sourceUuid). Read by the ledger stamp; never uploaded. */
     sourceUuid?: string;
     /** Set by the ledger stamp below; a caller never passes it. */
@@ -1666,6 +1669,7 @@ export class SyncService {
         timestamp: msg.timestamp,
         usage: msg.usage,
         api_message_id: msg.apiMessageId,
+        covers_until: msg.coversUntil,
         ...(msg.deliveryIds?.length ? { delivery_ids: msg.deliveryIds } : {}),
       });
       preparedIndexes?.set(preparedMessages[preparedMessages.length - 1], inputIndex);

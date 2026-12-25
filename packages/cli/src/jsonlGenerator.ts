@@ -29,6 +29,9 @@ export interface ExportedMessage {
   /** Server-side message classification (e.g. "workflow_event") — set on rows the
    * server injects into a conversation, never on rows synced from a transcript. */
   subtype?: string;
+  /** On a compaction summary written ahead of its compaction: when it was
+   * written (ISO). The rows after that are not in it. */
+  covers_until?: string;
 }
 
 /**
@@ -141,6 +144,18 @@ export function latestCompactionSummaryIndex(messages: ExportedMessage[]): numbe
   return -1;
 }
 
+/** Where the summary's coverage ends: the first row it does not cover. Usually
+ *  the summary's own place; earlier when it was written ahead of its
+ *  compaction, whose rows in between Claude Code keeps beside it. */
+function summaryCoverageEnd(messages: ExportedMessage[], summaryIndex: number): number {
+  const coversUntil = messages[summaryIndex]?.covers_until;
+  if (!coversUntil) return summaryIndex;
+  const until = Date.parse(coversUntil);
+  let end = summaryIndex;
+  while (end > 0 && Date.parse(messages[end - 1].timestamp) > until) end -= 1;
+  return end;
+}
+
 /** The human instructions in messages[from, to) a rebuild surfaces, newest
  *  first up to IMPORT_INSTRUCTION_TOKENS, returned in order. */
 function keptInstructions(messages: ExportedMessage[], from: number, to: number): ExportedMessage[] {
@@ -161,6 +176,7 @@ export function chooseClaudeTailMessagesForTokenBudget(data: ExportResult, budge
   const messages = data.messages;
   if (messages.length === 0) return 0;
   const summaryIndex = latestCompactionSummaryIndex(messages);
+  const coverageEnd = Math.max(0, summaryCoverageEnd(messages, summaryIndex));
 
   // Reserve room for the import notice, the latest compaction summary and the
   // instructions we prepend — those are surfaced no matter where the tail
@@ -168,7 +184,7 @@ export function chooseClaudeTailMessagesForTokenBudget(data: ExportResult, budge
   // over everything after the summary (not just up to the eventual cutoff) is
   // a safe over-estimate: it only shortens the tail slightly, it never
   // overflows the window.
-  const reservedRows = new Set(keptInstructions(messages, summaryIndex + 1, messages.length));
+  const reservedRows = new Set(keptInstructions(messages, coverageEnd, messages.length));
   if (summaryIndex >= 0) reservedRows.add(messages[summaryIndex]);
   let reserved = estimateTokensFromText(CODECAST_IMPORT_NOTICE_PREFIX) + 512;
   for (const m of reservedRows) reserved += estimateTokensForMessage(m);
@@ -182,7 +198,7 @@ export function chooseClaudeTailMessagesForTokenBudget(data: ExportResult, budge
     // fall inside the tail.
     const t = reservedRows.has(messages[i]) ? 0 : estimateTokensForMessage(messages[i]);
     if (count > 0 && used + t > budget) break;
-    if (i < summaryIndex) {
+    if (i < coverageEnd) {
       preserved += t;
       if (preserved > IMPORT_PRESERVED_TOKENS) break;
     }
@@ -479,13 +495,15 @@ export function applyImportTailTrim(data: ExportResult, tailMessages: number | u
   // below are directly usable in the notice's `cast read` hint.
   const cutoffIndex = originalCount - tailMessages; // tail begins here (0-based)
   const tailStartLine = cutoffIndex + 1;            // 1-based, `cast read` numbering
-  const tail = messages.slice(cutoffIndex);
-  // The latest compaction summary covers everything before it, so a cut past
-  // it keeps the summary and only the human instructions since; a cut short of
-  // it keeps it inside the tail and needs nothing prepended.
+  // The latest compaction summary covers everything before its coverage end, so
+  // a cut past that opens on the summary and only the human instructions since;
+  // a cut short of it keeps the summary inside the tail and needs nothing
+  // prepended.
   const summaryIndex = latestCompactionSummaryIndex(messages);
-  const summary = summaryIndex >= 0 && summaryIndex < cutoffIndex ? [messages[summaryIndex]] : [];
-  const earlierInstructions = keptInstructions(messages, summaryIndex + 1, cutoffIndex);
+  const coverageEnd = Math.max(0, summaryCoverageEnd(messages, summaryIndex));
+  const summary = summaryIndex >= 0 && coverageEnd < cutoffIndex ? [messages[summaryIndex]] : [];
+  const tail = messages.slice(cutoffIndex).filter((m) => !summary.includes(m));
+  const earlierInstructions = keptInstructions(messages, coverageEnd, cutoffIndex);
 
   const convRef = data.conversation.id;
   const kept = earlierInstructions.length;

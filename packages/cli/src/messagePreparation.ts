@@ -17,6 +17,7 @@ export type PreparationMessage = {
   images?: PreparationImage[];
   files?: SyncFile[];
   subtype?: string;
+  coversUntil?: number;
   model?: string;
 };
 export type PreparationOrigin = 'transcript' | 'service';
@@ -48,6 +49,7 @@ export function beginMessagePreparation(messages: PreparationMessage[], origin: 
     files: msg.files,
     subtype: msg.subtype,
     model: msg.model,
+    coversUntil: msg.coversUntil,
   });
 }
 
@@ -88,5 +90,6 @@ export function finishPreparationMessage(msg: PreparationMessage) {
     subtype: msg.subtype,
     model: msg.model,
     timestamp: msg.timestamp,
+    covers_until: msg.coversUntil,
   };
 }

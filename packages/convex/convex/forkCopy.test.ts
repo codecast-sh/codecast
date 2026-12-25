@@ -145,6 +145,7 @@ describe("advanceForkCopy", () => {
     // A teammate's send into the source session — attribution must follow the
     // message into the fork, and owner-typed rows must stay unattributed.
     messages[2].from_user_id = "teammate_user";
+    messages[1].covers_until = 5;
     const source = { _id: "srcAttr", messages };
     const h = makeHarness(source, {
       _id: "forkAttr",
@@ -158,6 +159,7 @@ describe("advanceForkCopy", () => {
     const copied = h.insertedMessagesByFork.get("forkAttr")!;
     expect(copied[2].from_user_id).toBe("teammate_user");
     expect(copied[0].from_user_id).toBeUndefined();
+    expect(copied[1].covers_until).toBe(5);
   });
 
   test("exactly FORK_BATCH_DOCS messages completes in two rounds (one extra empty batch)", async () => {

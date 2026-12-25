@@ -127,6 +127,9 @@ export interface ParsedMessage {
    *  fresh uuid, and the uuid codecast sent it with is attachment.source_uuid.
    *  The echo ledger pairs an exact-uuid delivery by either. */
   sourceUuid?: string;
+  /** On a compaction summary written ahead of its compaction: when it was
+   *  written. It covers nothing after that, so a rebuild keeps those rows. */
+  coversUntil?: number;
 }
 
 export interface ClaudeUsage {
@@ -248,10 +251,16 @@ export function extractMessages(entries: ClaudeSessionEntry[], onEmit?: ClaudeEm
   let lastDequeue: { content: string; timestamp: number; receiptTimestamp: number; timestampPresent: boolean; nativeTimestamp: unknown } | null = null;
   let lastEmittedTimestamp = 0;
   let lastEmittedReceiptTimestamp = 0;
+  let latestEntryTimestamp = 0;
 
   for (const entry of entries) {
     const timestamp = entry.timestamp ? new Date(entry.timestamp).getTime() : Date.now();
     const receiptTimestamp = entry.timestamp ? timestamp : 0;
+    // Claude Code can write a compaction summary ahead of time and insert it
+    // when it compacts, up to an hour later, still stamped with the time it was
+    // written. It belongs where it was inserted, right after its boundary.
+    const insertedAt = entry.isCompactSummary ? Math.max(timestamp, latestEntryTimestamp) : timestamp;
+    latestEntryTimestamp = Math.max(latestEntryTimestamp, receiptTimestamp);
 
     if (entry.type === "system") {
       if (entry.content && entry.subtype) {
@@ -444,7 +453,8 @@ export function extractMessages(entries: ClaudeSessionEntry[], onEmit?: ClaudeEm
         uuid: entry.uuid,
         role,
         content: textContent,
-        timestamp,
+        timestamp: insertedAt,
+        ...(insertedAt > timestamp ? { coversUntil: timestamp } : {}),
         thinking: thinking || undefined,
         toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
         toolResults: toolResults.length > 0 ? toolResults : undefined,
@@ -457,7 +467,7 @@ export function extractMessages(entries: ClaudeSessionEntry[], onEmit?: ClaudeEm
       });
       onEmit?.(messages[messages.length - 1], entry, receiptTimestamp);
       lastEmittedReceiptTimestamp = Math.max(lastEmittedReceiptTimestamp, receiptTimestamp);
-      lastEmittedTimestamp = Math.max(lastEmittedTimestamp, timestamp);
+      lastEmittedTimestamp = Math.max(lastEmittedTimestamp, insertedAt);
     }
 
     // Remember whether this was a slash-command invocation so the next entry (its isMeta
