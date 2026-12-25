@@ -15,9 +15,9 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { codecastPath } from "../codecastDir.js";
 import { execFileAsync } from "../proc.js";
-import { locateWorktree } from "../worktreeEnv.js";
-import { deleteInBackground, trashWhile } from "../workspace/trash.js";
+import { nestedKeepReason } from "../workspace/nestedTrees.js";
 import { heldReason } from "../workspace/treePolicy.js";
+import { releaseTree } from "../worktreeGc.js";
 import { withWorkingIndex, type FileVerdict, type TreeReport } from "./scan.js";
 
 export const ARCHIVE_REF_PREFIX = "refs/codecast/land-archive/";
@@ -76,6 +76,9 @@ export async function pruneTree(tree: TreeReport, repoRoot: string): Promise<Pru
   if (held) return { path: tree.path, archived: null, branchRef: null, error: held };
   const needed = await (await import("../launchPaths.js")).launchPathKeepReason(tree.path);
   if (needed) return { path: tree.path, archived: null, branchRef: null, error: `kept: ${needed}` };
+  // Asked before anything is archived; the release asks again.
+  const nested = await nestedKeepReason(tree.path, repoRoot);
+  if (nested) return { path: tree.path, archived: null, branchRef: null, error: nested };
   let archived: string | null = null;
   if (tree.files.length > 0) {
     const dir = archiveDir();
@@ -98,13 +101,7 @@ export async function pruneTree(tree: TreeReport, repoRoot: string): Promise<Pru
     await git(repoRoot, ["update-ref", branchRef, tree.head]);
   }
 
-  const ws = locateWorktree(tree.path);
-  const workspaces = await import("../workspace/index.js");
-  if (ws && ws.repoRoot.replace(/\/+$/, "") === repoRoot.replace(/\/+$/, "") && workspaces.readState(ws.repoRoot, ws.name)) {
-    await workspaces.releaseWorkspace(ws.repoRoot, ws.name);
-  } else {
-    deleteInBackground(await trashWhile(tree.path, () => git(repoRoot, ["worktree", "prune"])), repoRoot);
-  }
+  await releaseTree(repoRoot, tree.path);
   if (tree.branch) await git(repoRoot, ["branch", "-D", tree.branch]).catch(() => "");
   return { path: tree.path, archived, branchRef };
 }

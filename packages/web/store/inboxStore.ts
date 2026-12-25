@@ -4379,8 +4379,10 @@ export function projectReplicaInbox(
 // Result memo, one slot per (scope, focus) so the badges' forced-"mine" call
 // and the panel's scoped call don't evict each other on alternating renders.
 // `sessions` is the collection identity the fast path checks alongside the
-// placement key; `val` also seeds the stable-ref reuse below.
-const _placedMemo = new Map<string, { key: unknown[]; sessions: Record<string, InboxSession>; val: PlacedInbox }>();
+// placement keys (`dataKey` + `timeKey`); `val` also seeds the stable-ref reuse
+// below. `now` and `held` keep the slot's memo monotonic in time for a fixed
+// `dataKey` so a lagging coarse clock never rewinds `lastPlacedInbox` / `sidebarStatusOf`.
+const _placedMemo = new Map<string, { dataKey: unknown[]; timeKey: unknown[]; sessions: Record<string, InboxSession>; now: number; held: number | null; val: PlacedInbox }>();
 const PLACED_MEMO_CAP = 8;
 
 // A surface that reads the last placement (sidebarStatusOf) re-reads when the
@@ -4390,7 +4392,7 @@ const PLACED_MEMO_CAP = 8;
 let _placedVersion = 0;
 let _placedNotifyQueued = false;
 const _placedListeners = new Set<() => void>();
-function writePlacedMemo(slot: string, entry: { key: unknown[]; sessions: Record<string, InboxSession>; val: PlacedInbox }): void {
+function writePlacedMemo(slot: string, entry: { dataKey: unknown[]; timeKey: unknown[]; sessions: Record<string, InboxSession>; now: number; held: number | null; val: PlacedInbox }): void {
   const changed = _placedMemo.get(slot)?.val !== entry.val;
   _placedMemo.set(slot, entry);
   if (!changed) return;
@@ -4602,7 +4604,8 @@ export function placeInboxRows(
   if (isDraft(state)) state = currentDraft(state);
   // While the liveness facts are held (livenessHeldAt), every time-driven term
   // is read at the moment they were last known current, never past it.
-  const now = Math.min(opts.now ?? Date.now(), state.livenessHeldAt ?? Infinity);
+  const held = state.livenessHeldAt ?? null;
+  const now = Math.min(opts.now ?? Date.now(), held ?? Infinity);
   const scope = opts.scope ?? state.clientState.ui?.inbox_scope ?? "mine";
   const showOld = resolveShowOld(state.clientState.ui);
   const meId = state.currentUser?._id?.toString?.() ?? null;
@@ -4612,24 +4615,30 @@ export function placeInboxRows(
   const pendingCreates = state.pendingSessionCreates ?? EMPTY_PLACEMENT_OBJ;
   const decisions = state.sessionDecisions ?? (EMPTY_PLACEMENT_OBJ as Record<string, SessionDecisionItem>);
   const slot = `${scope}\x1f${focusedId ?? ""}`;
-  // The PLACEMENT key: every input a verdict, the membership or the fold can
-  // depend on, heartbeat-blind. Equal keys mean nothing can have moved.
-  const key = [
+  // The PLACEMENT keys: every input a verdict, the membership or the fold can
+  // depend on, heartbeat-blind. Kept in two arrays (`dataKey` for store state,
+  // `timeKey` for `now`-derived terms) so the older-clock guard below compares
+  // store-state identity directly without positional indices.
+  const dataKey = [
     sessionsWakeSig(state.sessions),
     membershipTimeSig(state.sessions),
-    placementDeadlineSig(state, now),
-    showOld, meId, teamInboxIds, epoch,
+    showOld, meId, teamInboxIds,
     state.sessionsWithQueuedMessages,
     pendingSendWakeSig(state.pendingMessages),
-    [...sessionsWithPendingSend(state.pendingMessages, now, state.sessions)].sort().join(","), // which still move placement (pending_send overlay)
     Object.keys(pendingCreates).sort().join(","),
     placementDecisionsSig(decisions),
     state.questionResolutions,
     state.newSessionHolds,
     state.killedShelf?.ids,
   ];
+  const timeKey = [
+    placementDeadlineSig(state, now),
+    epoch,
+    [...sessionsWithPendingSend(state.pendingMessages, now, state.sessions)].sort().join(","), // which still move placement (pending_send overlay)
+  ];
   const memo = _placedMemo.get(slot);
-  const sameKey = memo != null && memo.key.length === key.length && key.every((v, i) => Object.is(v, memo.key[i]));
+  const sameDataKey = memo != null && memo.dataKey.length === dataKey.length && dataKey.every((v, i) => Object.is(v, memo.dataKey[i]));
+  const sameKey = sameDataKey && memo.timeKey.length === timeKey.length && timeKey.every((v, i) => Object.is(v, memo.timeKey[i]));
   // Equal keys mean no placement moved. A heartbeat mints a new sessions ref
   // without touching the key, and the contract is fresh rows: the cached
   // answer is handed back with the changed rows swapped in, unless one of them
@@ -4638,7 +4647,7 @@ export function placeInboxRows(
     if (memo.sessions === state.sessions) return memo.val;
     const refreshed = refreshPlacedRows(memo, state.sessions, now);
     if (refreshed) {
-      writePlacedMemo(slot, { key, sessions: state.sessions, val: refreshed });
+      writePlacedMemo(slot, { dataKey, timeKey, sessions: state.sessions, now: Math.max(memo.now, now), held, val: refreshed });
       return refreshed;
     }
   }
@@ -5141,10 +5150,18 @@ export function placeInboxRows(
     assertPlacementParity(state, { scope, focusedId, epoch, now, scoped, askingOf, inFlight, placements, membership });
   }
 
-  writePlacedMemo(slot, { key, sessions: state.sessions, val });
-  if (_placedMemo.size > PLACED_MEMO_CAP) {
-    const first = _placedMemo.keys().next().value;
-    if (first !== undefined && first !== slot) _placedMemo.delete(first);
+  // Never walk a slot's memo backwards in time for the same store state and
+  // liveness hold: a caller on a lagging coarse clock still gets its own
+  // placement back, but leaves the newer memo and placedInboxVersion alone so
+  // surfaces reading sidebarStatusOf (ThreadStatePanel, pinned cards) cannot
+  // flicker across a deadline (e.g. AGENT_IDLE_GRACE_MS: Needs you ↔ In progress).
+  const olderClock = sameDataKey && memo!.held === held && now < memo!.now;
+  if (!olderClock) {
+    writePlacedMemo(slot, { dataKey, timeKey, sessions: state.sessions, now, held, val });
+    if (_placedMemo.size > PLACED_MEMO_CAP) {
+      const first = _placedMemo.keys().next().value;
+      if (first !== undefined && first !== slot) _placedMemo.delete(first);
+    }
   }
   return val;
 }

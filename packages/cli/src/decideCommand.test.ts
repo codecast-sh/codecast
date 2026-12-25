@@ -622,3 +622,40 @@ describe("cast decide question read-back", () => {
     expect(capture(() => printPreview(undefined, [], undefined, "x".repeat(300), undefined, "kept"))).not.toContain("among dozens");
   });
 });
+
+// A card's page goes through the same picture copy as `cast publish`
+// (publishPictures.ts), so whatever closes the page closes its pictures.
+describe("cast decide --report with a stored picture", () => {
+  it("publishes the page with the picture as a file of its own", async () => {
+    const site = "https://x.test";
+    const picture = `${site}/api/storage/0b1f7c52-9d1e-4a57-8f0a-2f7f3a1c9e44`;
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cast-decide-picture-"));
+    const page = path.join(dir, "page.html");
+    fs.writeFileSync(page, `<title>T</title><img src="${picture}">`);
+    const published: any[] = [];
+    const realFetch = globalThis.fetch;
+    const realLog = console.log;
+    console.log = () => {};
+    globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      if (String(url) === picture) return new Response(png);
+      if (String(url).endsWith("/cli/artifacts/publish")) published.push(JSON.parse(String(init!.body)));
+      return new Response(JSON.stringify({ slug: "abc123", url: `${site}/a/abc123` }), { status: 200 });
+    }) as typeof fetch;
+    try {
+      const { Command } = await import("commander");
+      const { registerDecideCommand } = await import("./decideCommand.js");
+      const program = new Command();
+      program.exitOverride();
+      registerDecideCommand(program, { getCliEndpoint: () => ({ siteUrl: site, apiToken: "t" }), detectCurrentSessionId: () => "s1" } as any);
+      await program.parseAsync(["node", "cast", "decide", "edit", "sd-1", "--report", page]);
+    } finally {
+      globalThis.fetch = realFetch;
+      console.log = realLog;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+    expect(published).toHaveLength(1);
+    expect(published[0].files).toMatchObject([{ from: [picture], content_b64: png.toString("base64") }]);
+    expect(published[0].files[0].path).toMatch(/^_pic\/[0-9a-f]{32}\.png$/);
+  });
+});

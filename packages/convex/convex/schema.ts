@@ -5950,6 +5950,8 @@ export default defineSchema({
     ci_redrain_at: v.optional(v.number()),
   })
     .index("by_delivery_id", ["delivery_id"])
+    // Nothing reads by_processed. Convex refuses to drop an index this large unless the deploy is run with
+    // --allow-deleting-large-indexes, which Land does not pass, so it goes in a deploy of its own.
     .index("by_processed", ["processed"])
     .index("by_ci_pending", ["ci_repository", "processed"]),
 

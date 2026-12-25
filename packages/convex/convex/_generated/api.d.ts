@@ -32,6 +32,7 @@ import type * as apns from "../apns.js";
 import type * as apnsProviderToken from "../apnsProviderToken.js";
 import type * as apnsVoip from "../apnsVoip.js";
 import type * as appConnections from "../appConnections.js";
+import type * as artifactEditorPage from "../artifactEditorPage.js";
 import type * as artifactMarkdown from "../artifactMarkdown.js";
 import type * as artifactPageShell from "../artifactPageShell.js";
 import type * as artifactPages from "../artifactPages.js";
@@ -1254,6 +1255,7 @@ declare const fullApi: ApiFromModules<{
   apnsProviderToken: typeof apnsProviderToken;
   apnsVoip: typeof apnsVoip;
   appConnections: typeof appConnections;
+  artifactEditorPage: typeof artifactEditorPage;
   artifactMarkdown: typeof artifactMarkdown;
   artifactPageShell: typeof artifactPageShell;
   artifactPages: typeof artifactPages;
