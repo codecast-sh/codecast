@@ -16,7 +16,7 @@ import { useSyncTaskExternalEvents, useExternalEvents, externalEventsOldestFirst
 import { type ExternalEventRecord } from "../../../lib/externalEvents";
 import { useOpenLinkedSession } from "../../../hooks/useOpenLinkedSession";
 import { DetailSplitLayout } from "../../../components/DetailSplitLayout";
-import { IssueLink } from "../../../components/tasks/IssueLink";
+import { TaskIssueLink } from "../../../components/tasks/IssueLink";
 import { TrackerFields } from "../../../components/tasks/TrackerFields";
 import { useIssueSyncSources } from "../../../hooks/useSyncIssueSyncSources";
 import { PaneLoader } from "../../../components/PaneLoader";
@@ -607,7 +607,7 @@ export function TaskDetailContent({ taskId, variant = "page", onClose, onOpen, c
               <div className="grid grid-cols-[7rem_1fr] items-start px-4 py-1.5 hover:bg-sol-bg-alt/30 transition-colors">
                 <span className="text-xs text-sol-text-dim pt-0.5">Issue</span>
                 <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-sol-text-muted min-w-0">
-                  <IssueLink external={data.external} />
+                  <TaskIssueLink external={data.external} />
                   {data.external.state_name && <span>{data.external.state_name}</span>}
                   {data.external.assignee_label && !data.assignee && (
                     <span className="text-sol-text-dim">assigned to {data.external.assignee_label}</span>

@@ -32,7 +32,7 @@ import {
   PRIORITY_CONFIG,
 } from "@/components/TaskItem";
 import { PriorityMark, TaskStatusMark } from "@/components/marks";
-import { TaskFacts } from "@/components/tasks/TaskFacts";
+import { TaskTitleLines } from "@/components/tasks/TaskTitleLines";
 
 type TaskStatus = keyof typeof STATUS_CONFIG;
 type TaskPriority = keyof typeof PRIORITY_CONFIG;
@@ -204,7 +204,7 @@ export default function TaskDetailScreen() {
           </TouchableOpacity>
         )}
 
-        <TaskFacts task={task} />
+        <TaskTitleLines task={task} />
 
         {/* A task a flow run works: the whole flow, every station one tap away. */}
         {task.workflow_run_id ? <FlowContext runId={task.workflow_run_id} style={{ marginBottom: Spacing.md }} /> : null}

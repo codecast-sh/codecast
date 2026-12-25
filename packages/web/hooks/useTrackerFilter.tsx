@@ -6,7 +6,7 @@ import { TrackerIcon } from "../components/tasks/TrackerIcon";
 import { useT } from "./useI18n";
 import { useTrackerSources } from "./useSyncIssueSyncSources";
 import {
-  CODECAST_TRACKER, REMOVED_PROJECT, compareTrackers, mixesTrackers, parseTrackerFilter, trackerCounts, trackerOf, trackerScopeCounts, trackerScopeNoun, trackerScopes, unlistedPlaceLabel, usedTrackers,
+  CODECAST_TRACKER, REMOVED_PROJECT, compareTrackers, keepsTrackerScope, parseTrackerFilter, rowTrackerMarks, trackerCounts, trackerOf, trackerScopeCounts, trackerScopeNoun, trackerScopes, unlistedPlaceLabel, usedTrackers,
   type TrackerTask,
 } from "../lib/taskTracker";
 import { TRACKER_ORDER, trackerName } from "../lib/trackerLook";
@@ -60,9 +60,8 @@ export function useTrackerFilter({ rows, counted, filtered, trackerFilter, scope
         ...ids.map((id) => ({ key: id, label: trackerName(id), face: <TrackerIcon id={id} className="w-3.5 h-3.5" />, count: counts[id] || 0 })),
       ],
       onChange: (v: string) => {
-        const next = parseTrackerFilter(v);
         // The scope belongs to one tracker: it stays only while that one is the only pick.
-        setParam({ tracker: v, ...(next.length === 1 && next[0] === single ? {} : { tracker_scope: "" }) });
+        setParam({ tracker: v, ...(keepsTrackerScope(trackerFilter, v) ? {} : { tracker_scope: "" }) });
       },
     });
     const placeName = (label: string) => (label === REMOVED_PROJECT ? t(REMOVED_PROJECT) : label);
@@ -84,12 +83,9 @@ export function useTrackerFilter({ rows, counted, filtered, trackerFilter, scope
     return out;
   }, [trackers, picked, single, counted, rows, sources, trackerFilter, scope, setParam, t]);
 
-  // True: the list mixes trackers, so every row names its own. False: the group
-  // header or the one picked tracker already says it. Unset leaves rows as they
-  // always were: rows that happen to share a tracker keep a synced row's mark,
-  // because nothing else on the screen names it.
+  // Whether rows name their tracker (lib/taskTracker rowTrackerMarks).
   const rowIcons = useMemo(
-    () => (grouped || picked.length === 1 ? false : mixesTrackers(filtered) || undefined),
+    () => rowTrackerMarks(filtered, { grouped, picked: picked.length }),
     [grouped, picked.length, filtered],
   );
 
