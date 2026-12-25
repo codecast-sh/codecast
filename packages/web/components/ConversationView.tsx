@@ -107,6 +107,7 @@ import { LocalMirrorChip } from "./LocalMirror";
 import { PreviousRoleSeats } from "./conversation/PreviousRoleSeats";
 import { AssignedToYouBanner, useOwnersFromStore, type HandoffInfo } from "./OwnersBadge";
 import { useSyncSessionOwners } from "../hooks/useSyncSessionOwners";
+import { useSyncOpenSessionLiveness } from "../hooks/useSyncOpenSessionLiveness";
 import { OwnersMenuItem, OwnersSheet } from "./OwnersMenu";
 import { ThreadSuggestions } from "./org/SuggestionSet";
 import { TmuxAttachPill } from "./TmuxAttachPill";
@@ -1271,6 +1272,7 @@ const ConversationViewInner = (
   const ownersApi = useOwnersFromStore(pendingConvId);
   // The owners model's read (session_owners): fed while open.
   useSyncSessionOwners(pendingConvId);
+  useSyncOpenSessionLiveness(pendingConvId);
   // The owners menu as a sheet, from the session menu on a narrow header.
   const [ownersSheetOpen, setOwnersSheetOpen] = useState(false);
   const handoffMeId = ownersApi.currentUser?._id?.toString?.();
