@@ -205,7 +205,7 @@ test("Resume and Restart of an SDK session that cannot start leave what the pers
   let owner: string | null = "this-machine";
   let fails: (() => Error) | null = () => new SdkStartError("Claude is signed out on this machine", "exited with code 1\nInvalid API key");
   const cut = await cutDaemon(["executeRemoteCommand", "showStartRefusal"], {
-    USER_RESUME: {}, deviceId: () => "this-machine", codexAppServerInstance: null, claudeProfileProblem: async () => undefined,
+    USER_RESUME: {}, deviceId: () => "this-machine", agentRunsHere: async () => false, codexAppServerInstance: null, claudeProfileProblem: async () => undefined,
     folderFetchFailures: { forgetConversation: () => {} }, markLaunched: () => {}, backendSwitchHeld: () => false,
     cloudAgents: { forConversation: () => null }, log: () => {}, commandLogContext: () => "", processedCommandIds: new Set(), OUTCOME_LOGGED_COMMANDS: new Set(),
     takePrimedClaim: async () => ({ claimed: true }), dropClaim: () => {}, holdClaim: () => {}, logConvexFailure: () => {}, clearConversationDeliveryAndResumeState: async () => {},
@@ -252,12 +252,29 @@ test("the SDK backend's own refusals go through the same owner check", () => {
   expect(source).toContain("void showStartRefusal(convId, claudeTooOld(version, minimum));");
 });
 
+test("a missing agent is told on a parked session, never on one that still runs", async () => {
+  const refuse = async (running: boolean) => {
+    const asked: unknown[][] = [];
+    const shown: unknown[][] = [];
+    const cut = await cutDaemon(["refuseMissingAgent", "showStartRefusal"], {
+      log: () => {}, logConvexFailure: () => {}, codexAppServerInstance: null, claudeMissingError: async () => "Claude Code is not installed.",
+      deviceId: () => "this-machine", agentRunsHere: async (...args: unknown[]) => { asked.push(args); return running; },
+      syncServiceRef: { getConversationOwner: async () => "this-machine", setSessionError: async (...args: unknown[]) => { shown.push(args); } },
+    });
+    expect(await cut.refuseMissingAgent("claude", "resume_session", "conv", "sid")).toBe("Claude Code is not installed.");
+    expect(asked).toEqual([["conv", "sid"]]);
+    return shown;
+  };
+  expect(await refuse(false)).toEqual([["conv", "Claude Code is not installed.", { force: true }]]);
+  expect(await refuse(true)).toEqual([]);
+});
+
 describe("a resume refused because its folder is not here", () => {
   for (const remote of [null, "git@github.com:acme/app.git"]) {
-    const refuse = async (owner: string | null) => {
+    const refuse = async (owner: string | null, runsHere: () => Promise<boolean> = async () => false) => {
       const shown: Array<{ error?: string; force: boolean }> = [];
-      const cut = await cutDaemon(["refuseResumeNoLocalCheckout"], {
-        log: () => {}, deviceId: () => "this-machine", folderFetchFailure: () => undefined, remakeFailure: () => undefined,
+      const cut = await cutDaemon(["refuseResumeNoLocalCheckout", "showStartRefusal"], {
+        log: () => {}, logConvexFailure: () => {}, agentRunsHere: runsHere, deviceId: () => "this-machine", folderFetchFailure: () => undefined, remakeFailure: () => undefined,
         syncServiceRef: {
           getConversationOwner: async () => owner, getProjectInfo: async () => ({ git_remote_url: remote }),
           setSessionError: async (_: string, error?: string, opts?: { force?: boolean }) => { shown.push({ error, force: !!opts?.force }); },
@@ -271,6 +288,11 @@ describe("a resume refused because its folder is not here", () => {
       const { told, shown } = await refuse("this-machine");
       expect(told).toContain("/tmp/gone/work");
       expect(shown).toEqual([{ error: told, force: true }]);
+    });
+
+    test(`${kind}: a session still running here never shows it, and the server decides when that is not known`, async () => {
+      expect((await refuse("this-machine", async () => true)).shown).toEqual([]);
+      expect((await refuse("this-machine", async () => { throw new Error("ps gave no answer"); })).shown.map((s) => s.force)).toEqual([false]);
     });
 
     test(`${kind}: a machine that does not own it never overrides the one that may be running it`, async () => {

@@ -907,15 +907,28 @@ async function regenerationCwd(data: ExportResult, cwdOverride?: string): Promis
   });
 }
 
+/** Whether an agent runs this session on this machine now: in an SDK host, on the Codex app server, in a pane or outside one. */
+async function agentRunsHere(conversationId: string, sessionId: string | undefined): Promise<boolean> {
+  if (claudeSdkBackend?.isRunning(conversationId) || appServerConversations.has(conversationId)) return true;
+  const session = sessionId ?? buildReverseConversationCache(readConversationCache())[conversationId];
+  if (!session) return false;
+  const agentType = resolveResumeAgentType(undefined, findSessionFile(session, { staleOk: true })?.agentType);
+  const live = await resolveLiveTmuxTarget(conversationId, session, agentType, resumeTmuxName(agentType, session));
+  return !!live.tmuxTarget || !!live.proc;
+}
+
 /**
- * Write why a session did not start here. Its machine's word always lands: a parked session still
- * beats, and the server drops an unforced error while one is fresh. A session another machine owns
- * may be running there, so nothing is written; with no known owner the server's check decides.
+ * Write why a session did not start here. The word of the machine that owns it always lands: a
+ * parked session still beats, and the server drops an unforced error while one is fresh. Nothing
+ * is written on a session that runs, here or on another machine that owns it. When either is not
+ * known, the server's check decides.
  */
-async function showStartRefusal(conversationId: string, told: string): Promise<void> {
+async function showStartRefusal(conversationId: string, told: string, sessionId?: string): Promise<void> {
   const owner = await syncServiceRef?.getConversationOwner(conversationId).catch(() => null);
   if (owner && owner !== deviceId()) return log(`[OWNER] ${conversationId.slice(0, 12)} did not start here, owned by ${owner.slice(0, 8)}: not shown`);
-  await syncServiceRef?.setSessionError(conversationId, told, { force: !!owner }).catch(logConvexFailure);
+  const running = await agentRunsHere(conversationId, sessionId).catch(() => null);
+  if (running) return log(`[REMOTE] ${conversationId.slice(0, 12)} already runs here, not shown on it: ${told}`);
+  await syncServiceRef?.setSessionError(conversationId, told, { force: !!owner && running === false }).catch(logConvexFailure);
 }
 
 // When a resume can't be placed in a real local checkout, mirror start_session:
@@ -938,8 +951,6 @@ async function refuseResumeNoLocalCheckout(
       log(`[REMOTE] resume ${short}: no local checkout for ${recordedCwd ?? "<unknown>"}, owned by ${owner.slice(0, 8)} — staying silent`);
       return refused;
     }
-    // Forced as in showStartRefusal: a parked session still beats.
-    const ours = owner === deviceId();
     // The checkout is here; only the session's own worktree could not be made again (isolatedStart.ts).
     const unmade = remakeFailure(conversationId);
     const info = await syncServiceRef.getProjectInfo(conversationId).catch(() => null);
@@ -949,9 +960,9 @@ async function refuseResumeNoLocalCheckout(
     // runner (a move just handed it here), so silence would leave it stopped
     // with nothing on screen: name the folder this machine lacks instead.
     if (!unmade && !noLocalCheckoutBannerActionable({ remote, recordedPath: recordedCwd })) {
-      if (ours && recordedCwd) {
+      if (owner === deviceId() && recordedCwd) {
         const err = missingResumeFolderError(recordedCwd, peerFailure, cantTravel);
-        syncServiceRef.setSessionError(conversationId, err, { force: ours }).catch(() => {});
+        await showStartRefusal(conversationId, err, sessionId);
         log(`[REMOTE] resume refused for ${short}: ${err}`);
         return err;
       }
@@ -961,7 +972,7 @@ async function refuseResumeNoLocalCheckout(
       return refused;
     }
     const err = unmade ?? noLocalCheckoutError(remote, recordedCwd);
-    syncServiceRef.setSessionError(conversationId, err, { force: ours }).catch(() => {});
+    await showStartRefusal(conversationId, err, sessionId);
     log(`[REMOTE] resume refused for ${short}: ${err}`);
     return err;
   }
@@ -7256,12 +7267,12 @@ function commandLogContext(args: string | undefined): string {
 }
 
 /** Why this machine cannot start or resume the agent (its CLI is not installed), also put on the session's banner. */
-async function refuseMissingAgent(agentType: AgentClientId, command: string, conversationId: string | undefined): Promise<string | undefined> {
+async function refuseMissingAgent(agentType: AgentClientId, command: string, conversationId: string | undefined, sessionId?: string): Promise<string | undefined> {
   const error = agentType === "claude" ? await claudeMissingError() : agentType === "codex" && codexAppServerInstance?.binaryMissing
     ? "Codex is not installed. Install it from https://codex.openai.com then restart your daemon." : null;
   if (!error) return undefined;
   log(`[REMOTE] ${command} refused: ${error}`);
-  if (conversationId) syncServiceRef?.setSessionError(conversationId, error).catch(() => {});
+  if (conversationId) await showStartRefusal(conversationId, error, sessionId);
   return error;
 }
 
@@ -9135,7 +9146,7 @@ async function executeRemoteCommand(
         const normalizedResumeAgent = fromConvexAgentType(parsed.agent_type);
         const resumeAgentType: AgentClientId | undefined =
           normalizedResumeAgent === "claude" ? undefined : normalizedResumeAgent;
-        if (resumeAgentType === undefined && (error = await refuseMissingAgent("claude", "resume_session", conversationId))) break;
+        if (resumeAgentType === undefined && (error = await refuseMissingAgent("claude", "resume_session", conversationId, sessionId))) break;
         // Skip if a resume is already in flight for this session. An in-place
         // agent switch must not join that promise: it is the OLD agent, and
         // adopting it would silently no-op the switch.
@@ -26840,6 +26851,10 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
     } else if (agentType === "gemini" && !recordedCwd) {
       cwd = process.env.HOME || "/tmp";
     } else {
+      // The probe above ran only with an agent type given: an agent still running outlives its folder, and is left alone.
+      const live = await resolveLiveTmuxTarget(conversationId, sessionId, agentType, resumeTmuxName(agentType, sessionId));
+      if (await reuseLiveSession(live, agentType)) return true;
+      if (refuseSecondCopy(live)) return false;
       await refuseResumeNoLocalCheckout(sessionId, conversationId, recordedCwd);
       return false;
     }
