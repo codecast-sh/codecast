@@ -36,7 +36,8 @@ import { conversationOfSessionRef, writingSessionOfRef } from "./conversationSes
 import { roleStartsOnItsOwn } from "./lib/orgCaps";
 import { roleOfConversation } from "./lib/actor";
 import { headOfPeopleIn, routingLeadRole, userCanAccessRole, userCanAdminRole } from "./lib/orgAccess";
-import { approvalOutsideOwners, findDecision, isAskingSession, ownedDecision, planReviewRefusal, sameReviewCard, resolvedSummary, runAsksThrough, userMayRead } from "./lib/decisionAccess";
+import { approvalOutsideOwners, decisionPageSlugs, findDecision, isAskingSession, ownedDecision, planReviewRefusal, sameReviewCard, resolvedSummary, runAsksThrough, userMayRead } from "./lib/decisionAccess";
+import { missingOptionPage, validateShape } from "./lib/decisionShape";
 import { gateMirror, gateResponseOf, optionMoves, pinnedGateChoices } from "./lib/gateChoices";
 import { ciEditStamp } from "./lib/ciApproval";
 import { categoryFor, isHumanOnlyCategory, isProtectedCategory } from "./lib/decisionCategory";
@@ -79,7 +80,7 @@ import { escalateIfWaitedOn } from "./lib/cardWaiters";
 import { takesAnswerFrom } from "@codecast/shared/contracts/decisionChecking";
 import { heldDeliveryOf, nextReadFields, OPEN_DECISION_STATUSES, openDecisions, pagelessCardRefusal, readCheckApplies, readDetail, rereadOnEdit, stopSparedReaders } from "./lib/cardReaders";
 import { deliverCard } from "./decisionReaders";
-import { CARD_GATE_NODE_ID, optionVerdict, validateChangeCard, type ChangeCard } from "@codecast/shared/contracts/changeCard";
+import { CARD_GATE_NODE_ID, optionVerdict, type ChangeCard } from "@codecast/shared/contracts/changeCard";
 import { approvalCardRefusal, approvalStampFor, relayedShipRefusal, settleCardApproval } from "./lib/changeApprovalRows";
 
 export const optionValidator = v.object({
@@ -1171,43 +1172,6 @@ export type AskArgs = {
   as_station?: any;
 };
 
-// An option's page (the-line.md L6) must be a published page: a mistyped
-// file path would otherwise be stored as a slug and render a dead card.
-async function missingOptionPage(ctx: Ctx, options: Array<{ page_slug?: string }>): Promise<string | null> {
-  for (let i = 0; i < options.length; i++) {
-    const slug = options[i]?.page_slug;
-    if (!slug) continue;
-    const page = await ctx.db.query("artifacts").withIndex("by_slug", (q: any) => q.eq("slug", slug)).first();
-    if (!page) return `Option ${i + 1}: no page ${slug}`;
-  }
-  return null;
-}
-
-// A card is held to the same contract `cast card build` checks, so a
-// decision never carries one the web cannot draw.
-function invalidCard(card: unknown): string | null {
-  if (card === undefined) return null;
-  const checked = validateChangeCard(card);
-  return checked.ok ? null : `Invalid change card: ${checked.errors.slice(0, 5).join("; ")}`;
-}
-
-function validateShape(kind: DecisionKind, args: { question: string; options: any[]; default_option?: number; form?: any; card?: unknown }): string | null {
-  if (args.question.trim().length === 0) return "Empty question";
-  const cardError = invalidCard(args.card);
-  if (cardError) return cardError;
-  if (kind === "form") {
-    if (!args.form || args.form.fields.length === 0) return "A form decision needs at least one field";
-    const keys = args.form.fields.map((f: any) => f.key);
-    if (new Set(keys).size !== keys.length) return "Form field keys must be unique";
-  // One option is a single course: the person takes it or answers in their own words.
-  } else if (args.options.length < 1) return "At least one option required";
-  if (args.options.length > 9) return "At most nine options (they map to keys 1-9)";
-  if (args.default_option !== undefined && (args.default_option < 0 || args.default_option >= args.options.length)) {
-    return "default_option out of range";
-  }
-  return null;
-}
-
 // The ask, as a plain function so tests drive it against the fake db.
 // The decision's long body as a docs row. A re-ask of an open question
 // updates the row it already has instead of orphaning a new one.
@@ -1253,10 +1217,13 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
   const asking = await writingSessionOfRef(ctx, args.session_id, auth.userId);
   const conversation = asking.conversation;
   if (!conversation) return { error: asking.error ?? "Session not found" };
+  let run_pages: DecisionRow["run_pages"];
   if (conversation.user_id.toString() !== auth.userId.toString()) {
     // A run on another account's machine (a role's run on the team's line pool) asks its own decisions through the
     // session that started it, the role's standing session, as that session's account (as pauseAtGateCore does).
     if (!(await runAsksThrough(ctx, auth.userId, args.workflow_run_id, conversation._id))) return { error: "Unauthorized: not your session" };
+    const slugs = decisionPageSlugs(args as any);
+    if (slugs.length) run_pages = { by: auth.userId, slugs };
     auth = { userId: conversation.user_id };
   }
 
@@ -1359,6 +1326,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
       options: args.options,
       context_md: args.context_md,
       report_slug: args.report_slug,
+      run_pages,
       card: args.card,
       run,
       blocking: args.blocking ?? true,
@@ -1422,6 +1390,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
     options: args.options,
     form: args.form,
     report_slug: args.report_slug,
+    ...(run_pages ? { run_pages } : {}),
     card: args.card,
     ...(run ? { run } : {}),
     ...(args.plan_review ? { plan_review: args.plan_review } : {}),

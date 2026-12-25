@@ -65,6 +65,14 @@ export function decisionPageSlugs(row: Pick<DecisionRow, "report_slug" | "option
   return [row.report_slug, ...(row.options ?? []).map((o: { page_slug?: string }) => o.page_slug)].filter((s): s is string => !!s);
 }
 
+/** Whether the card filed this page and may open it for its readers: it names the page, and the page belongs to the
+ *  account that named it there. That is the card's own account, except for the pages a run named through another
+ *  account's session (run_pages): the run's account vouches for those, never the account it asked through. */
+export function cardFilesPage(row: Pick<DecisionRow, "report_slug" | "options" | "user_id" | "run_pages">, page: Pick<Doc<"artifacts">, "slug" | "user_id">): boolean {
+  const namedBy = row.run_pages?.slugs.includes(page.slug) ? row.run_pages.by : row.user_id;
+  return decisionPageSlugs(row).includes(page.slug) && String(namedBy) === String(page.user_id);
+}
+
 // The row an agent may act on: it must exist and belong to the token's user.
 // A decision id is the handle `cast decide` printed; the session id is only a
 // sanity check (an agent must not edit another session's question by id).
