@@ -5,12 +5,15 @@
 // daemon captures the pane and acts on what these return.
 import { isUsageLimitDialog } from "@codecast/shared/contracts";
 
+/** `labelRest`: the rows a label wraps onto beside a side preview, where its first row is all that `label` holds. */
+type MenuOption = { label: string; description?: string; labelRest?: string };
+
 // `unnumbered`: the menu's rows carry no digits, so an answer must move the
 // highlight (selectHighlightedOption) rather than press a digit. `detail`: the
 // dialog's own explanatory text between its title and its options. `misnumbered`:
 // the rows' own numbers, only when they do not count 1, 2, 3 …: the menu was not read
 // whole, and a row's place in the list is not the key that picks it.
-export type InteractivePrompt = { question: string; options: Array<{ label: string; description?: string }>; isConfirmation?: boolean; header?: string; firstOptionIdx?: number; multiSelect?: boolean; unnumbered?: boolean; detail?: string; askUserQuestion?: boolean; misnumbered?: number[] };
+export type InteractivePrompt = { question: string; options: MenuOption[]; isConfirmation?: boolean; header?: string; firstOptionIdx?: number; multiSelect?: boolean; unnumbered?: boolean; detail?: string; askUserQuestion?: boolean; misnumbered?: number[] };
 
 // Unicode "Box Drawing" block (┌┐└┘─│ …). An AskUserQuestion option's `preview`
 // renders as a box to the RIGHT of the options; tmux capture-pane flattens those
@@ -18,6 +21,7 @@ export type InteractivePrompt = { question: string; options: Array<{ label: stri
 // Such content is never an option's own description — we drop it so a scraped card
 // never carries box-drawing glyphs (the full-fidelity card comes from the JSONL).
 const BOX_DRAWING_CHARS = /[─-╿]/;
+const BOX_TO_END = /\s*[─-╿].*$/;
 
 // Newer AskUserQuestion menus print a short label "chip" on its own line above the
 // question — e.g. "□ Stale pending policy". The glyph is a box/ballot character
@@ -220,7 +224,7 @@ export function parseInteractivePrompt(text: string, structural = false): Intera
   // menu reads as two options with no cursor — enough to miss the menu entirely
   // and let the readiness poll declare the pane idle while a modal is up.
   const optionPattern = /^\s*[❯›>)]*\s*(\d+)[.)]\s+(.+?)(?:\s{2,}(.+?))?$/;
-  const options: Array<{ label: string; description?: string }> = [];
+  const options: MenuOption[] = [];
   let firstOptionIdx = -1;
   let lastOptionIdx = -1;
   let gapCount = 0;
@@ -235,6 +239,7 @@ export function parseInteractivePrompt(text: string, structural = false): Intera
   // continuation lines BELOW the numbered label. We scan bottom-up, so those
   // lines arrive before their option; buffer them and attach on the next match.
   let pendingDesc: string[] = [];
+  let pendingLabel: string[] = [];
   // The numbers the option rows carry on screen, in step with `options`.
   const numbers: number[] = [];
   const countsFromOne = () => numbers.every((n, at) => n === at + 1);
@@ -250,10 +255,11 @@ export function parseInteractivePrompt(text: string, structural = false): Intera
       if (/^\s*[❯›>]\s*\d/.test(lines[i])) hasCursorIndicator = true;
       if (CHECKBOX_PREFIX.test(m[2])) hasCheckbox = true;
       const label = m[2]
+        .replace(BOX_TO_END, "")             // a label that reaches the side preview
         .replace(CHECKBOX_PREFIX, "")        // multiSelect checkbox: "[ ]" / "[x]" / "☐"
         .replace(/\s*[✓✗✔☑]\s*/g, "")        // stray selection glyphs anywhere
         .trim();
-      if (label.length > 200) { pendingDesc = []; continue; }
+      if (label.length > 200) { pendingDesc = []; pendingLabel = []; continue; }
       // A same-line trailing segment is a real description only if it isn't the
       // right-hand preview box flattened onto this row (see BOX_DRAWING_CHARS).
       const inlineDesc = m[3]?.trim();
@@ -267,8 +273,9 @@ export function parseInteractivePrompt(text: string, structural = false): Intera
       const description = SYNTHETIC_OPTION.test(label)
         ? undefined
         : descParts.length ? descParts.join(" ") : undefined;
-      if (label) { options.unshift({ label, description }); numbers.unshift(Number(m[1])); }
+      if (label) { options.unshift({ label, description, ...(pendingLabel.length ? { labelRest: pendingLabel.join(" ") } : {}) }); numbers.unshift(Number(m[1])); }
       pendingDesc = [];
+      pendingLabel = [];
       gapCount = 0;
     } else if (options.length > 0) {
       const trimmed = lines[i].trim();
@@ -285,6 +292,9 @@ export function parseInteractivePrompt(text: string, structural = false): Intera
         // Indented continuation line = description for the option just above it.
         pendingDesc.unshift(trimmed);
       } else if (!trimmed || isIndented || isSeparator || isBoxArt) {
+        // Left of the preview is the label's own column.
+        const beside = isBoxArt ? trimmed.replace(BOX_TO_END, "") : "";
+        if (beside) pendingLabel.unshift(beside);
         gapCount++;
         if (gapCount > 8) break;
       } else {
@@ -292,6 +302,14 @@ export function parseInteractivePrompt(text: string, structural = false): Intera
       }
     }
   }
+
+  // The scan starts at the last option, so the rows its label wraps onto beside a preview are below it.
+  const lastRest: string[] = [];
+  for (let i = lastOptionIdx + 1; lastOptionIdx >= 0 && i < lines.length && BOX_DRAWING_CHARS.test(lines[i]) && !isSeparatorLine(lines[i].trim()); i++) {
+    const beside = lines[i].trim().replace(BOX_TO_END, "");
+    if (beside) lastRest.push(beside);
+  }
+  if (lastRest.length && options.length) options[options.length - 1].labelRest = lastRest.join(" ");
 
   // Structural gate for both paths: a live composer/spinner below the candidate
   // proves the pane is NOT blocked on a dialog — the "menu"/"hint" is scrolled
@@ -593,7 +611,7 @@ export function resolveInteractiveQuestions(prompt: InteractivePrompt, sidecar: 
     question: prompt.question,
     ...(prompt.header ? { header: prompt.header } : {}),
     ...(prompt.detail ? { detail: prompt.detail } : {}),
-    options: prompt.options,
+    options: prompt.options.some((o) => o.labelRest) ? prompt.options.map(({ labelRest, ...option }) => (labelRest ? { ...option, label: `${option.label} ${labelRest}` } : option)) : prompt.options,
     ...(prompt.isConfirmation ? { isConfirmation: true } : {}),
     // The terminal's own dialog (a confirmation, folder trust, an unnumbered
     // /model list), not the agent's question menu: it takes no typed words, so

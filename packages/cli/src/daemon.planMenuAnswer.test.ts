@@ -173,7 +173,7 @@ describe("an answer names one line, or nothing is pressed", () => {
       for (const yes of ["yes", "Yes", " yes "]) expect(await type(yes, rows)).toMatchObject({ pressed: [], reason: "not-a-line" });
     }
     const { notice } = await type("yes", BYPASS);
-    expect(notice).toContain("Your message was not sent: a typed answer to Claude's plan menu has to be one whole line of it, or that line's number. No key was pressed.");
+    expect(notice).toContain("Your message was not sent: a typed answer has to be one whole line of the menu on screen, or that line's number. No key was pressed.");
     expect(notice).toContain("kept so you can send it again");
   }, 30_000);
 

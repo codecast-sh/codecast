@@ -10,8 +10,12 @@
 // The clients keep sending those payloads, because older apps and daemons stay
 // in use. This reads the intent out of the payload, finds the line of the menu
 // on the screen that says it, and presses that line's own number.
+//
+// The same holds for every other answer that carries words, on every menu: the
+// words pick the line, and the number it came with is no more than where that
+// line stood on another screen (lineThatSays).
 import { isAskUserQuestionMenu, type InteractivePrompt } from "./interactivePrompt.js";
-import { pollMenuSteps, selectDialogOption, type PollMessage } from "./pollMessage.js";
+import { pollMenuSteps, type PollMessage } from "./pollMessage.js";
 import { bareLine } from "./typedPollAnswer.js";
 
 export type PlanIntent = "clear" | "keep" | "changes";
@@ -51,7 +55,7 @@ const KEY_INTENT: Record<string, PlanIntent> = { "1": "clear", "3": "keep", "4":
 
 const words = (label: string) => label.trim().replace(/\s+/g, " ");
 // A line's whole text: in a narrow window it wraps, and the parser reads the rest as its description.
-const lineOf = (o: InteractivePrompt["options"][number]) => words(o.description ? `${o.label} ${o.description}` : o.label);
+const lineOf = (o: InteractivePrompt["options"][number]) => words([o.label, o.labelRest ?? o.description].filter(Boolean).join(" "));
 
 const isStart = (label: string) => CLEAR_LINE.test(label) || KEEP_LINE.test(label) || OTHER_START_LINE.test(label);
 
@@ -95,28 +99,68 @@ const NO_LINE: Record<PlanIntent, PlanRefusal> = { clear: "no-clear-line", keep:
 
 type Steps = Array<{ key: string; text?: string }>;
 
+// An option as a card names it: every client has always sent the label without this mark, and the screen parser takes the ticks out.
+const said = (text: string) => bareLine(text.replace(/\s*[✓✗✔☑]\s*/g, "").replace(" (Recommended)", ""));
+
 /**
- * An answer to a plan menu that is not one of the plan card's own: a card the daemon read off
- * the screen, a person's typed reply, or an answer meant for another dialog. It presses the one
- * line it names. Its own key is never the fallback: 1 and Enter are the bypass line on many menus.
- *
- * What a person typed names a line only by being that line, or its number. A sentence that holds
- * the line's words can say the opposite ("don't pick yes, auto-accept edits"), put a condition on
- * it, or open several lines ("yes"), and the option it was read as (typedPollAnswer) hides that.
+ * Whether this line of the menu says exactly these words. A wrapped line reads as a label and a description. On a
+ * question a description can also be the option's own, so there the words may end anywhere past the label's row.
  */
-function ownLine(menu: InteractivePrompt, poll: PollMessage, steps: Steps): { steps: Steps } | { refuse: PlanRefusal } {
-  if (menu.misnumbered || menu.options.length > 9) return { refuse: "menu-unread" };
-  // A number no plan card sends: "2" is a different line on each menu.
-  if (poll.display === undefined) return { refuse: steps.length === 1 && /^\d+$/.test(steps[0].key) ? "number-alone" : "no-such-line" };
-  const lines = menu.options.map((o) => [bareLine(o.label), bareLine(lineOf(o))]);
-  const typed = poll.typed === undefined ? null : bareLine(poll.typed);
-  const named = (text: string, at: number[]) => lines.flatMap((line, i) => (at.some((which) => line[which] === text) ? [i] : []));
-  const shown = named(bareLine(String(poll.display)), [0, 1]);
-  // A typed number was read off the card of its time: the line it stood for then must be the line it is now.
-  const fits = typed === null ? shown : /^\d$/.test(typed) ? shown.filter((i) => i + 1 === Number(typed)) : named(typed, [1]);
+function says(line: InteractivePrompt["options"][number], text: string, question = false, confirmation = false): boolean {
+  const [label, whole] = [said(line.label), said(lineOf(line))];
+  // "Continue (confirm)" on a confirmation's card is "Continue" when the person typed it.
+  if (confirmation && label.replace(/ \([^)]*\)$/, "") === text) return true;
+  return label === text || whole === text || (question && text.startsWith(`${label} `) && `${whole} `.startsWith(`${text} `));
+}
+
+/**
+ * Whether what a person typed is this line, whole. A sentence that holds the line's words can say the opposite ("don't
+ * pick yes, auto-accept edits"), put a condition on it, or open several lines ("yes"). A Yes or No line has no
+ * description, so rows under it are the rest of the line.
+ */
+const isLine = (line: InteractivePrompt["options"][number], text: string) =>
+  said(lineOf(line)) === text || (said(line.label) === text && !(line.description && /^(?:yes|no)\b/.test(text)));
+
+/**
+ * An answer that carries words, on any menu: it presses the one line on screen that says exactly those words, by the
+ * number that line shows. Its own key was read off another screen, and is never the fallback: a plan answer that arrives
+ * when an edit prompt is up would press "2", which allows every edit. An answer meant for another dialog, a line that is
+ * there twice and a line cut off the screen press nothing.
+ */
+function lineThatSays(menu: InteractivePrompt, poll: PollMessage, steps: Steps): { steps: Steps } | { refuse: PlanRefusal } {
+  const question = isAskUserQuestionMenu(menu);
+  const numbers = menu.misnumbered ?? menu.options.map((_, i) => i + 1);
+  const at = (fits: (line: InteractivePrompt["options"][number], i: number) => boolean) => menu.options.flatMap((line, i) => (fits(line, i) ? [i] : []));
+  const none = { refuse: menu.misnumbered ? "menu-unread" : poll.typed === undefined ? "no-such-line" : "not-a-line" } as const;
+  const display = said(String(poll.display));
+  let fits = at((line) => says(line, display, question, menu.isConfirmation));
+  if (poll.typed !== undefined && !menu.isConfirmation) {
+    const typed = said(poll.typed);
+    // The line it was read as on the card of its time must be the line it is now: a "yes" or a "1" typed for one dialog is not an answer to the next.
+    fits = fits.filter((i) => (/^\d$/.test(typed) ? numbers[i] === Number(typed) : isLine(menu.options[i], typed)));
+  }
   if (fits.length > 1) return { refuse: "two-lines" };
-  if (!fits.length || steps.length !== 1) return { refuse: typed === null ? "no-such-line" : "not-a-line" };
-  return { steps: [{ key: String(fits[0] + 1) }] };
+  if (!fits.length || steps.length !== 1) return none;
+  if (menu.isConfirmation) return { steps: [{ key: fits[0] === 0 ? "Enter" : "Escape" }] };
+  // Two digits would press the first of them.
+  return numbers[fits[0]] <= 9 ? { steps: [{ key: String(numbers[fits[0]]) }] } : { refuse: "menu-unread" };
+}
+
+/**
+ * A card's answer to several questions, or to one that takes several picks: a digit for each, and the labels joined into
+ * one text. Only the first question is on screen, so its picks are what can be compared: each must be the label at that
+ * number, and the text must start with them. The rest of the keys then belong to the same form.
+ */
+function formFits(menu: InteractivePrompt, poll: PollMessage, steps: Steps): boolean {
+  const digits = steps.slice(0, steps.findIndex((step) => !/^\d$/.test(step.key)) >>> 0).map((step) => Number(step.key));
+  const picks = menu.multiSelect ? digits : digits.slice(0, 1);
+  const numbers = menu.misnumbered ?? menu.options.map((_, i) => i + 1);
+  const labels = picks.map((n) => menu.options[numbers.indexOf(n)]).map((line) => (line ? said(line.labelRest ? lineOf(line) : line.label) : null));
+  const display = said(String(poll.display));
+  const ends = (rest: string) => /^(?:$|,| )/.test(rest); // a wrapped label goes on past its first row
+  const starts = labels.some((label) => label !== null && display.startsWith(label) && ends(display.slice(label.length)));
+  // Picks are sent in the order of their numbers and named in the order they were ticked.
+  return starts && labels.every((label) => label !== null && `, ${display}`.split(`, ${label}`).slice(1).some(ends));
 }
 
 /**
@@ -129,27 +173,27 @@ function ownLine(menu: InteractivePrompt, poll: PollMessage, steps: Steps): { st
  *  - `refuse`: the answer has no line here (a menu that was not read whole, a
  *    permission prompt where a plan menu was, a wording this reads as nothing, two
  *    lines that say it). A start line is never the answer to a request for changes;
- *  - null: not a plan answer at all, so the poll's own steps go on.
- * An answer that names a line in the menu's own words (a card read off the screen, a
- * typed reply) was numbered by the line's place in a list, which is another line's number
- * once the menu was not read whole. A plan menu then gets no key at all, and any other
- * numbered menu gets the number the line shows on screen. A plan menu read whole gets a
- * key only when exactly one of its lines fits (ownLine).
+ *  - any other answer with words presses the one line that says them (lineThatSays);
+ *  - null: an answer without words, whose own keys go on. A plan menu takes no bare number but the plan card's.
  */
 export function planLine(menu: InteractivePrompt, poll: PollMessage): { steps: Steps; kept?: ContextKept } | { refuse: PlanRefusal } | null {
-  if (menu.unnumbered) return null;
-  // A question's card knows the question's own options, so its numbers are right whatever was read here. A typed reply was read off this screen.
-  if (isAskUserQuestionMenu(menu) && !(menu.misnumbered && poll.typed)) return null;
-  const intent = planIntent(poll, menu);
   const steps = pollMenuSteps(poll);
-  if (!intent && looksLikePlanMenu(menu)) return ownLine(menu, poll, steps);
-  if (!intent && steps.some((step) => /^\d+$/.test(step.key))) {
-    const row = steps.length === 1 && poll.display !== undefined ? selectDialogOption(menu.options, steps[0].key, poll.display) : undefined;
-    const number = row && (menu.misnumbered ?? menu.options.map((_, i) => i + 1))[menu.options.indexOf(row)];
-    if (number && number <= 9) return { steps: [{ key: String(number) }] };
-    if (number || menu.misnumbered) return { refuse: "menu-unread" };
+  if (!steps.length) return null;
+  const worded = poll.display !== undefined;
+  // The rows carry no digits: the daemon moves the highlight to the row that says the words. Any other key has to name a row as well.
+  if (menu.unnumbered) return worded && steps.some((step) => !/^\d+$/.test(step.key)) && !menu.options.some((line) => says(line, said(String(poll.display)))) ? { refuse: "no-such-line" } : null;
+  const question = isAskUserQuestionMenu(menu);
+  // A question menu is known by its free-text row, whose wording changes between builds, so a form is refused only where none can be: on a plan and on a Yes or No.
+  const form = question || !menu.options.some((line) => /^(?:yes|no)\b/i.test(line.label));
+  if (form && worded && (poll.multi || steps.length > 1)) return formFits(menu, poll, steps) ? { steps } : { refuse: menu.misnumbered ? "menu-unread" : "no-such-line" };
+  const intent = question ? null : planIntent(poll, menu);
+  if (!intent) {
+    const plan = !question && looksLikePlanMenu(menu);
+    if (plan && (menu.misnumbered || menu.options.length > 9)) return { refuse: "menu-unread" };
+    if (worded) return lineThatSays(menu, poll, steps);
+    if (plan) return { refuse: steps.length === 1 && /^\d+$/.test(steps[0].key) ? "number-alone" : "no-such-line" };
+    return menu.misnumbered && !question ? { refuse: "menu-unread" } : null;
   }
-  if (!intent) return null;
   // A line's place is its number only on a menu read from its line 1, and a two digit number would press its first digit.
   if (menu.misnumbered || menu.options.length > 9) return { refuse: "menu-unread" };
   const press = ([line]: number[]) => ({ steps: [{ key: String(line + 1) }] });

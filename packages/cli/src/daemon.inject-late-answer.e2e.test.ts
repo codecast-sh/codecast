@@ -225,9 +225,9 @@ test.skipIf(!Bun.which("tmux"))("after /clear the delivery's own session is judg
 }, 120_000);
 
 // "Send again" sends the person's words as a message. Typed at a question menu, the converter would read "Cap at 2 full suites"
-// in them as the option and press it. Marked as a Send again, they wait for the menu to close.
+// as the option and press it. Marked as a Send again, they wait for the menu to close.
 test.skipIf(!Bun.which("tmux"))("a Send again is not turned into a key by the question menu on screen", async () => {
-  const words = "Cap at 2 full suites, but only after the slow tier is done";
+  const words = "Cap at 2 full suites";
   const { pane, state, target, done } = sessionWithDialog([call("q2", "AskUserQuestion", Date.now() - 5000)], { freeTextRow: "Type something else" });
   try {
     await waitFor(() => pane.capturePane().includes("Esc to cancel"));

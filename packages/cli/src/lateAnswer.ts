@@ -48,7 +48,7 @@ export type LateReason =
   | "not-in-transcript"
   | "sent-before-open";
 
-/** The plan menu on screen has no line that says what the answer means (planMenu.ts). The answer was in time. */
+/** The menu on screen has no line that says what the answer means (planMenu.ts). */
 export type RefusedReason = LateReason | PlanRefusal;
 
 const SENTENCE: Record<RefusedReason, string> = {
@@ -60,9 +60,9 @@ const SENTENCE: Record<RefusedReason, string> = {
   "no-clear-line": "Claude's menu has no line that clears the context",
   "no-keep-line": "Claude's menu has no line that starts with the context kept",
   "no-changes-line": "Claude's menu has no line that asks for changes",
-  "no-such-line": "Claude's plan menu has no line that says that",
-  "not-a-line": "a typed answer to Claude's plan menu has to be one whole line of it, or that line's number",
-  "two-lines": "more than one line of Claude's menu says that, and none was guessed",
+  "no-such-line": "the menu on screen has no line that says that",
+  "not-a-line": "a typed answer has to be one whole line of the menu on screen, or that line's number",
+  "two-lines": "more than one line of the menu on screen says that, and none was guessed",
   "number-alone": "a number alone names no line of Claude's plan menu",
 };
 
@@ -72,7 +72,7 @@ const LATE_REASONS: Record<LateReason, true> = { "no-longer-waiting": true, "ano
 /** Thrown instead of pressing a key. Terminal (never retried): a retry only gets later, and the menu does not change. */
 export class LateAnswerError extends UndeliverableMessageError {
   constructor(readonly reason: RefusedReason, readonly poll: PollMessage) {
-    super(`${isPlanRefusal(reason) ? "plan answer not sent" : "late answer"}: ${SENTENCE[reason]}`);
+    super(`${isPlanRefusal(reason) ? "answer not sent" : "late answer"}: ${SENTENCE[reason]}`);
   }
 }
 
@@ -81,7 +81,7 @@ export function lateAnswerNotice(err: LateAnswerError): string {
   const { poll } = err;
   // Words the person typed that the daemon read as an option (typedPollAnswer) keep their own text: the option's label is not what they wrote.
   const what = poll.typed ? "Your message" : poll.display ? `Your answer "${poll.display}"` : "Your answer";
-  // An answer in time is not "too late": a plan menu with no line for it says so in its own words.
+  // Not known to be late: a menu with no line for it says so in its own words.
   const said = isPlanRefusal(err.reason) ? `${what} was not sent: ${SENTENCE[err.reason]}. No key was pressed.` : `${what} came too late and was not sent: ${SENTENCE[err.reason]}. No key was pressed.`;
   return formatLateAnswerNotice({ said, notes: (poll.typed ?? poll.text ?? "").trim(), call: poll.tool_use_id });
 }

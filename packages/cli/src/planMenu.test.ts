@@ -98,11 +98,11 @@ describe("the payloads as clients send them", () => {
 describe("what is not a plan answer goes on as it was", () => {
   const planMenu = screen(planPane(PLAN_MENUS[5].rows));
 
-  test("a question menu keeps its own keys, even for an option named like a plan button", () => {
+  test("a question's own option is picked, even one named like a plan button", () => {
     const question = screen(["Which one?", "❯ 1. Start (keep context)", "  2. Start (clear context)", "  3. Type something.", "  4. Chat about this", "Enter to select · ↑/↓ to navigate · Esc to cancel"].join("\n"));
     expect(isAskUserQuestionMenu(question)).toBe(true);
     const body = { __cc_poll: true, keys: ["2"], display: "Start (clear context)" };
-    expect(planLine(question, poll(body))).toBeNull();
+    expect(planLine(question, poll(body))).toEqual({ steps: [{ key: "2" }] });
   });
 
   test("a plain option of a plain menu keeps its key", () => {
@@ -114,11 +114,14 @@ describe("what is not a plan answer goes on as it was", () => {
   test("a menu with no numbers keeps its own path", () => {
     const unnumbered = { ...planMenu, unnumbered: true };
     expect(press(unnumbered, SENT.keep)).toEqual({ steps: [{ key: "3" }], dropped: [] });
+    // Escape is Cancel on such a list, so the Cancel of a confirmation that has gone is not pressed on it.
+    expect(press(unnumbered, { __cc_poll: true, keys: ["Escape"], display: "Cancel (cancel)" })).toEqual({ steps: null, dropped: ["no-such-line"] });
+    expect(press(unnumbered, { __cc_poll: true, keys: ["Escape"] })).toEqual({ steps: [{ key: "Escape" }], dropped: [] });
   });
 
-  test("steps with more than one key are the poll's own, and on a plan menu, which takes one, they are refused", () => {
+  test("steps with more than one key belong to a question's form: any other menu takes one, and refuses them", () => {
     const two = { __cc_poll: true, keys: ["1", "2"], display: "Start (keep context)" };
-    expect(press(screen("Ship the change?\n❯ 1. Deploy\n  2. Deny\nEnter to select · Esc to cancel"), two).steps).toEqual([{ key: "1" }, { key: "2" }]);
+    expect(press(screen("Ship the change?\n❯ 1. Deploy\n  2. Deny\nEnter to select · Esc to cancel"), two)).toEqual({ steps: null, dropped: ["no-such-line"] });
     expect(press(planMenu, two)).toEqual({ steps: null, dropped: ["no-such-line"] });
   });
 });

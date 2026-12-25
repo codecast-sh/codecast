@@ -454,7 +454,7 @@ describe("the words of a refused answer", () => {
   const menu = { options: options("Red", "Blue", "Type something else") };
 
   test("words the daemon read as an option are kept as the person wrote them, in the notice", () => {
-    const words = "Make the blue header taller and add a footer";
+    const words = "BLUE";
     const answer = parsePollMessage(typedPollAnswer({ ...menu, toolUseId: "q" }, words)!)!;
     expect(answer.display).toBe("Blue");
     const notice = parseLateAnswerNotice(lateAnswerNotice(new LateAnswerError("no-longer-waiting", answer)))!;

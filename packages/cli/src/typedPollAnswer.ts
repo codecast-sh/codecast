@@ -54,10 +54,11 @@ export function typedPollAnswer(prompt: TypedPrompt, content: string): string | 
     const labelHead = (i: number) => prompt.options[i] ? norm(prompt.options[i].label).split(" (")[0] : null;
     const confirmHead = labelHead(0);
     const cancelHead = labelHead(1);
-    if (/^(continue|enter|yes|ok|confirm|proceed|accept|y|1)$/.test(text) || (confirmHead && text.includes(confirmHead))) {
+    const whole = (i: number) => prompt.options[i] && norm(prompt.options[i].label);
+    if (/^(continue|enter|yes|ok|confirm|proceed|accept|y|1)$/.test(text) || text === confirmHead || text === whole(0)) {
       return JSON.stringify({ __cc_poll: true, keys: ["Enter"], display: "Continue", ...typedOf(content), ...callOf(prompt) });
     }
-    if (/^(cancel|escape|esc|no|quit|n|2)$/.test(text) || (cancelHead && text.includes(cancelHead))) {
+    if (/^(cancel|escape|esc|no|quit|n|2)$/.test(text) || text === cancelHead || text === whole(1)) {
       return JSON.stringify({ __cc_poll: true, keys: ["Escape"], display: "Cancel", ...typedOf(content), ...callOf(prompt) });
     }
     return null;
@@ -72,7 +73,10 @@ export function typedPollAnswer(prompt: TypedPrompt, content: string): string | 
   } else {
     idx = labels.indexOf(text);
     if (idx < 0) idx = labels.findIndex(l => bareLine(l) === bareLine(text));
-    if (idx < 0) idx = labels.findIndex(l => text.includes(l) || (l.startsWith(text) && /\W/.test(l.charAt(text.length))));
+    if (idx < 0) idx = labels.findIndex(l => l.replace(" (recommended)", "") === text);
+    // The agent's question takes words too, so a sentence that only holds an option's words goes to it whole (typedMenuReply).
+    const question = !!prompt.toolUseId || isAskUserQuestionMenu(prompt);
+    if (idx < 0 && !question) idx = labels.findIndex(l => text.includes(l) || (l.startsWith(text) && /\W/.test(l.charAt(text.length))));
   }
   if (idx < 0) return null;
   return JSON.stringify({ __cc_poll: true, keys: [String(numbers[idx])], display: prompt.options[idx].label, ...typedOf(content), ...callOf(prompt) });
