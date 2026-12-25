@@ -1,6 +1,7 @@
+import type { LoopState } from "@codecast/shared/contracts";
 import { openTaskStart } from "./backgroundTaskStart.js";
 
-type Block = { type?: string; id?: string; name?: string; input?: { run_in_background?: unknown; task_id?: unknown }; tool_use_id?: string; content?: unknown; text?: string; is_error?: unknown };
+type Block = { type?: string; id?: string; name?: string; input?: { run_in_background?: unknown; task_id?: unknown; stop?: unknown; delaySeconds?: unknown; prompt?: unknown }; tool_use_id?: string; content?: unknown; text?: string; is_error?: unknown };
 type Row = { type?: string; sessionId?: string; timestamp?: unknown; operation?: string; content?: unknown; attachment?: { prompt?: unknown }; message?: { content?: unknown }; toolUseResult?: unknown };
 
 export class HibernationWorkScan {
@@ -14,6 +15,11 @@ export class HibernationWorkScan {
   private teammates = new Map<string, string>();
   /** TaskStop call id to the task it asked to stop. */
   private stops = new Map<string, string>();
+  // Local timers can be ahead of the server's loop state. Keep uncertain
+  // schedules alive for the lifetime of this process.
+  private timers = new Map<string, "loop" | "cron" | "stop">();
+  private confirmedLoop?: string;
+  private matchingLoop?: string;
   private unknown = false;
 
   /**
@@ -24,10 +30,13 @@ export class HibernationWorkScan {
    * An orphan the park would reach makes parkPlanRefusal refuse
    * (park-reaches-beyond-agent); one it would not reach keeps running.
    */
-  constructor(private sessionId: string, private processStartMs = -Infinity) {}
+  constructor(private sessionId: string, private processStartMs = -Infinity, private transfer?: LoopState) {}
 
   consume(row: Row): void {
     if (row.sessionId && row.sessionId !== this.sessionId) return;
+    if (row.type === "system" && (row as { subtype?: string }).subtype === "scheduled_task_fire") {
+      this.matchingLoop = undefined;
+    }
     if (row.type === "queue-operation") {
       if (row.operation === "remove") this.completed(row.content);
       return;
@@ -47,6 +56,14 @@ export class HibernationWorkScan {
     for (const block of content as Block[]) {
       if (!block || typeof block !== "object") continue;
       if (row.type === "assistant" && block.type === "tool_use") {
+        if (!earlierProcess && (block.name === "ScheduleWakeup" || block.name === "CronCreate")) {
+          const delay = block.input?.delaySeconds;
+          if (this.transfer && block.name === "ScheduleWakeup" && block.id && !block.input?.stop &&
+            at === this.transfer.armed_at && typeof delay === "number" && at + delay * 1000 === this.transfer.wakeup_at &&
+            this.transfer.prompt?.trim() && this.transfer.prompt === block.input?.prompt) this.matchingLoop = block.id;
+          if (!block.id) this.unknown = true;
+          else this.timers.set(block.id, block.name === "CronCreate" ? "cron" : block.input?.stop === true ? "stop" : "loop");
+        }
         // An Agent call is pending until an answer says what became of it. An
         // async launch notice opens the agent until a notification under its id
         // says it ended. A teammate's "Spawned successfully" starts a teammate,
@@ -69,6 +86,17 @@ export class HibernationWorkScan {
       if (row.type === "user" && block.type === "tool_result") {
         const text = typeof block.content === "string" ? block.content : Array.isArray(block.content)
           ? block.content.map((part: { text?: string }) => part?.text ?? "").join("\n") : "";
+        if (block.tool_use_id && this.timers.has(block.tool_use_id)) {
+          if (block.is_error === true) this.timers.delete(block.tool_use_id);
+          else if (block.tool_use_id === this.matchingLoop) this.confirmedLoop = block.tool_use_id;
+          else if (this.timers.get(block.tool_use_id) === "stop") {
+            for (const [id, kind] of this.timers) {
+              if (kind === "loop") this.timers.delete(id);
+              if (id === block.tool_use_id) break;
+            }
+            this.timers.delete(block.tool_use_id);
+          }
+        }
         // The row's toolUseResult describes its one tool result.
         const toolUseResult = results === 1 && row.toolUseResult && typeof row.toolUseResult === "object" ? row.toolUseResult as Record<string, unknown> : undefined;
         const started = openTaskStart(text, toolUseResult);
@@ -111,6 +139,10 @@ export class HibernationWorkScan {
 
   reason(): string | null {
     if (this.unknown || this.pending.size > 0) return "background-work-unproven";
+    if (this.transfer) {
+      if (!this.confirmedLoop || this.matchingLoop !== this.confirmedLoop ||
+        this.timers.size !== 1 || this.timers.get(this.confirmedLoop) !== "loop") return "local-timer";
+    } else if (this.timers.size) return "local-timer";
     if (this.teammates.size > 0) return "team-active";
     return this.open.size > 0 ? "open-background-work" : null;
   }

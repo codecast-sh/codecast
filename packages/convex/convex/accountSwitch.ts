@@ -1876,36 +1876,59 @@ export const autoSwitchCheck = internalMutation({
       return at;
     };
 
-    // The Codex pass: the same decision, the Codex inventory, switching OFF.
-    // Codex account switching does not exist yet, so Codex's only recoveries
-    // are a plain continue once its own window rolls and the reset credit the
-    // active Codex account already holds — both local, neither spending
-    // another account's week. That is why it runs BEFORE the Claude flow: a
-    // Claude switch is the expensive move, and it cannot help a Codex session
-    // anyway. With no Codex park this is a no-op and the Claude flow below
-    // behaves exactly as it did.
-    //
-    // No parkedOnActiveAccount filter here: `cc_account` is only ever set on
-    // Claude sessions (the daemon gates the pin on agentType), so a Codex row
-    // never carries one and every Codex park is read — correctly, and as the
-    // only reading available — as the active Codex login's own.
-    //
-    // Returns null only when the Claude flow still has parks of its own to
-    // decide; when Codex is all that is parked it always answers, so the
-    // caller never reaches decideAutoSwitch with an empty target list.
+    // Keep account attempts separate even when two providers use the same
+    // profile name. Only the primary owns the grant. Remote followers get
+    // the updated login through the normal host transfer before their retry.
     const runCodexPass = async () => {
       const soleParks = targets.length === 0;
+      const accounts = primary.codex_accounts;
+      const from = accounts?.active_email;
+      // A separate laptop, or a host that kept its own login, cannot
+      // supply evidence about this grant or resume on its replacement.
+      const followers = codexLimit.filter(c => {
+        if (!c.owner_device_id || c.owner_device_id === primary.device_id) return true;
+        const owner = online.find(d => d.device_id === c.owner_device_id);
+        return owner?.is_remote && !!from && owner.codex_accounts?.active_email === from &&
+          (!accounts?.active_uuid || owner.codex_accounts.active_uuid === accounts.active_uuid);
+      });
+      const waiting = codexLimit.length - followers.length;
+      if (!followers.length) {
+        const retry_at = await bookFollowUp(waiting);
+        return soleParks ? { acted: "wait", next_check_at: retry_at } : { retry_at };
+      }
+      const candidates = accounts?.profiles ?? [];
+      const profiles = candidates.filter(p =>
+        p.email === from || (p.usage && (p.usage.session || p.usage.weekly) && now - p.usage.fetched_at < 30 * 60_000)
+      ).map(p => ({ ...p, name: "codex:" + p.name }));
       const codexDecision = decideAutoSwitch({
         now,
-        resetCredit: codexResetCreditOffer(primary, codexLimit),
-        parkedAt: Math.max(...codexLimit.map(blockedAt)),
+        resetCredit: codexResetCreditOffer(primary, followers),
+        parkedAt: Math.max(...followers.map(blockedAt)),
         activeEmail: primary.codex_accounts?.active_email,
         activeSince: primary.codex_accounts?.active_since,
-        profiles: primary.codex_accounts?.profiles ?? [],
+        profiles,
         attempts,
-        allowSwitch: false,
+        allowSwitch: allowSwitch && !!accounts?.can_switch && !!from && candidates.filter(p => p.email === from).length === 1,
         continueKey: AUTO_SWITCH_CODEX_CONTINUE_KEY,
       });
+
+      if (codexDecision.action === "switch" && from) {
+        const target = accounts?.profiles.find(p => "codex:" + p.name === codexDecision.profile);
+        if (!target?.email) throw new Error("Missing Codex switch target");
+        const commandId = await ctx.db.insert("daemon_commands", {
+          user_id: args.user_id, target_device_id: primary.device_id,
+          command: "switch_account", created_at: now,
+          args: JSON.stringify({
+            codex_switch: { profile: target.name, from, to: target.email },
+            continue_blocked: false,
+          }),
+        });
+        const retryAt = now + AUTO_SWITCH_COOLDOWN_MS + 5_000;
+        const outgoing = profiles.filter(p => p.email === from).map(p => p.name);
+        await recordAction("codex_switch:" + target.name, [codexDecision.profile, ...outgoing], retryAt);
+        await ctx.scheduler.runAt(retryAt, internal.accountSwitch.autoSwitchCheck, again);
+        return { acted: "codex_switch", profile: target.name, conversations: followers.length, commandId };
+      }
 
       if (codexDecision.action === "redeem_reset_credit") {
         // Spend the credit on the machine that holds the login, then revive the
@@ -1917,8 +1940,8 @@ export const autoSwitchCheck = internalMutation({
           command: "switch_account" as const,
           args: JSON.stringify({
             codex_reset_credit: { profile: codexDecision.profile },
-            conversation_ids: codexLimit.map((c) => c._id),
-            session_ids: Object.fromEntries(codexLimit.map((c) => [c._id, c.session_id])),
+            conversation_ids: followers.map((c) => c._id),
+            session_ids: Object.fromEntries(followers.map((c) => [c._id, c.session_id])),
             continue_blocked: true,
           }),
           created_at: now,
@@ -1933,18 +1956,18 @@ export const autoSwitchCheck = internalMutation({
         // A redeem that buys nothing must not strand the sessions.
         await ctx.scheduler.runAt(retryAt, internal.accountSwitch.autoSwitchCheck, again);
         console.log(
-          `autoSwitchCheck: redeeming a Codex reset credit on "${codexDecision.profile}" for ${codexLimit.length} parked conversation(s)`,
+          `autoSwitchCheck: redeeming a Codex reset credit on "${codexDecision.profile}" for ${followers.length} parked conversation(s)`,
         );
-        return { acted: "redeem_reset_credit", profile: codexDecision.profile, conversations: codexLimit.length, commandId };
+        return { acted: "redeem_reset_credit", profile: codexDecision.profile, conversations: followers.length, commandId };
       }
 
       if (codexDecision.action === "continue") {
-        const res = await continueLimitParks(ctx, args.user_id, { blocked: codexLimit, online, primary, now });
+        const res = await continueLimitParks(ctx, args.user_id, { blocked: followers, online, primary, now });
         if (res.probe) state = { ...state, limit_probe: res.probe, throttle_check_at: res.throttle_check_at };
-        await recordContinue(codexLimit, res);
-        await recordAction("codex_continue", [AUTO_SWITCH_CODEX_CONTINUE_KEY], await bookFollowUp(targets.length));
-        console.log(`autoSwitchCheck: continuing ${res.probe ? 1 : codexLimit.length} of ${codexLimit.length} Codex limit-parked conversation(s)`);
-        return { acted: "codex_continue", conversations: codexLimit.length, restarted: res.restarted };
+        await recordContinue(followers, res);
+        await recordAction("codex_continue", [AUTO_SWITCH_CODEX_CONTINUE_KEY], await bookFollowUp(targets.length + waiting));
+        console.log(`autoSwitchCheck: continuing ${res.probe ? 1 : followers.length} of ${followers.length} Codex limit-parked conversation(s)`);
+        return { acted: "codex_continue", conversations: followers.length, restarted: res.restarted };
       }
 
       // Nothing to do for Codex right now, so hand back WHEN to look again:

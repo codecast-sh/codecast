@@ -405,3 +405,28 @@ describe("a foreground command the harness moved to the background after it had 
     expect(scan.reason()).toBeNull();
   });
 });
+
+
+for (const name of ["ScheduleWakeup", "CronCreate"]) {
+  test(`${name} holds the current process even before the server sees the timer`, () => {
+    const scan = new HibernationWorkScan(sid, 1000);
+    scan.consume({ ...call(name), timestamp: new Date(500).toISOString() });
+    expect(scan.reason()).toBeNull();
+    scan.consume(call(name));
+    scan.consume(result("scheduled"));
+    expect(scan.reason()).toBe("local-timer");
+  });
+}
+
+test("only a successful stop releases a loop, and a separate cron still holds", () => {
+  const scan = new HibernationWorkScan(sid);
+  scan.consume(call("ScheduleWakeup"));
+  scan.consume(call("ScheduleWakeup", { stop: true }, "stop"));
+  expect(scan.reason()).toBe("local-timer");
+  scan.consume(result("stopped", "stop"));
+  expect(scan.reason()).toBeNull();
+  scan.consume(call("CronCreate", {}, "cron"));
+  scan.consume(call("ScheduleWakeup", { stop: true }, "stop2"));
+  scan.consume(result("stopped", "stop2"));
+  expect(scan.reason()).toBe("local-timer");
+});

@@ -391,8 +391,16 @@ def main():
                     host_ms = iso_ms(cur.get("last_refresh")) if isinstance(cur, dict) else None
                     mine = f.get("last_refresh")
                     if host_ms is not None and isinstance(mine, (int, float)) and host_ms > mine:
-                        kept.append("codex:host-fresher")
-                        continue
+                        # Refresh times only order snapshots of the same grant.
+                        incoming = json.loads(content)
+                        def account_id(blob):
+                            tokens = blob.get("tokens") if isinstance(blob, dict) else None
+                            value = tokens.get("account_id") if isinstance(tokens, dict) else None
+                            return value if isinstance(value, str) else None
+                        old, new = account_id(cur), account_id(incoming)
+                        if not old or not new or old == new:
+                            kept.append("codex:host-fresher")
+                            continue
                 write_atomic(dest, content, 0o600)
                 written += 1
                 if rel == "~/.codex/auth.json":
