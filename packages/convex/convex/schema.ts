@@ -65,6 +65,7 @@ import { expectationTables } from "./expectationsSchema";
 import { machineResourceTables } from "./machineResourcesSchema";
 import { deviceStartQueueFields, startQueueFields, subagentFleetFields, subagentSlotsTable } from "./startQueuesSchema";
 import { teamHostTables } from "./teamHostsSchema";
+import { voiceFeatureFields } from "./lib/voiceFeatureSchema";
 import { repoReadTables } from "./repoReadSchema";
 import { accountPoolTables } from "./accountPoolSchema";
 import { managedDeviceTables, teamPolicyValidator } from "./managedDevicesSchema";
@@ -243,8 +244,7 @@ export default defineSchema({
     // with it off nothing about their voice is stored and they are never
     // suggested as a speaker. Written only by the person (setVoiceIdEnabled).
     voice_id_enabled: v.optional(v.boolean()),
-    // Whether this person may dictate into text boxes (dictation.ts). Absent is off.
-    dictation_enabled: v.optional(v.boolean()),
+    ...voiceFeatureFields,
     // "anchor" is an anchor's synthetic identity. "slack" is the bridge identity
     // a Slack workspace speaks through when a Slack person has no codecast
     // account (slackSync): one per installation, named after the workspace, and
@@ -5399,6 +5399,9 @@ export default defineSchema({
     ),
     // Published artifact slug (cast publish) carrying a full HTML report.
     report_slug: v.optional(v.string()),
+    // The pages a run named when it asked through another account's session (askCore), and the account it asked as:
+    // that account alone vouches for them, the card's own for every other page (lib/decisionAccess cardFilesPage).
+    run_pages: v.optional(v.object({ by: v.id("users"), slugs: v.array(v.string()) })),
     // A change card (the-line-end-to-end.md LE10, shared/contracts/changeCard.ts):
     // the web renders it natively in place of a report. Validated on ask.
     card: v.optional(v.any()),

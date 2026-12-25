@@ -8,7 +8,8 @@
 // viewer that is itself a modal (the image gallery) can draw it inside; the
 // host mounted at the root wraps it in a modal for every other screen.
 import { useEffect, useRef, useState } from 'react';
-import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, View as RNView } from 'react-native';
+import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, View as RNView } from 'react-native';
+import { CoverModal } from '@/components/CoverModal';
 import Feather from '@expo/vector-icons/Feather';
 import * as Haptics from 'expo-haptics';
 import { create } from 'zustand';
@@ -156,9 +157,9 @@ export function CommentEditorHost() {
   const open = useCommentEditor((s) => s.open);
   const target = open && !open.surface ? open : null;
   return (
-    <Modal visible={!!target} transparent animationType="fade" statusBarTranslucent onRequestClose={dismissCommentEditor}>
+    <CoverModal visible={!!target} transparent animationType="fade" statusBarTranslucent onRequestClose={dismissCommentEditor}>
       {target ? <CommentEditorPanel key={target.id} target={target} /> : null}
-    </Modal>
+    </CoverModal>
   );
 }
 

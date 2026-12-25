@@ -385,6 +385,18 @@ describe("F2 org.scopeFeed", () => {
     expect(rows).toEqual([]);
   });
 
+  test("a page's picture shows in its row, a locked page's does not", async () => {
+    const page = { user_id: ME, size: 1, version: 1, kind: "image", session_conversation_id: S1, created_at: 1, updated_at: NOW - H };
+    const db = fixtures({ artifacts: [
+      { ...page, _id: "art_o", slug: "o1", title: "Open", storage_id: "st_o" },
+      { ...page, _id: "art_l", slug: "l1", title: "Locked", storage_id: "st_l", password_hash: "h" },
+    ] });
+    const { resolved } = await scoped(db);
+    const ctx = { ...ctxOf(db), storage: { getUrl: async (id: string) => `https://storage/${id}` } } as any;
+    const { rows } = await computeScopeFeed(ctx, resolved, { now: NOW, kinds: ["artifact"] });
+    expect(Object.fromEntries(rows.map((r: any) => [r.short_id, r.image_url ?? null]))).toEqual({ o1: "https://storage/st_o", l1: null });
+  });
+
   test("a session image gives the row a thumbnail", async () => {
     const db = fixtures({
       conversation_images: [{ _id: "ci1", conversation_id: S1, image_key: "k", src: "https://img/1.png", message_id: "msg1", seq: 0, timestamp: NOW - H }],
