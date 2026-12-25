@@ -22,7 +22,7 @@ const BUDGETS: Record<string, number> = {
   "idleSummary.ts": 150,
   "notifications.ts": 160,
   "teams.ts": 150,
-  "cloud.ts": 125,
+  "cloud.ts": 126, // 2026-12-24: main sat at 125, and peer-browser handlers (lib/peerBrowser, a leaf over apiTokens + deviceRouting) are the one more
   "capabilities.ts": 60,
   "harnessChanges.ts": 110,
   "devices.ts": 145,

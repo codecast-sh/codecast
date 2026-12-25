@@ -6,9 +6,9 @@
  * ratchet while exposing the same public `api.cloud.*` mutation names.
  */
 
-import { Id } from "../_generated/dataModel";
+import type { Id } from "../_generated/dataModel";
+import { verifyApiToken } from "../apiTokens";
 import { DEVICE_ONLINE_MS } from "../deviceRouting";
-import { deviceTokenCaller } from "../devices";
 import { normalizePeerTailnet } from "@codecast/shared/contracts/peerTransport";
 import {
   PEER_BROWSER_EXEC_TTL_MS,
@@ -51,12 +51,14 @@ async function authenticatePeerRequester(
   fallbackUserId: (ctx: { db: any }, apiToken?: string) => Promise<Id<"users"> | null>,
 ): Promise<Id<"users">> {
   if (apiToken) {
-    const caller = await deviceTokenCaller(ctx, apiToken);
-    if (!caller) throw new Error("Authentication required");
-    if (caller.boundDeviceId && caller.boundDeviceId !== deviceId) {
+    const result = await verifyApiToken(ctx as any, apiToken);
+    if (!result) throw new Error("Authentication required");
+    const row = await ctx.db.get(result.tokenId);
+    const boundDeviceId: string | undefined = row?.device_id ?? undefined;
+    if (boundDeviceId && boundDeviceId !== deviceId) {
       throw new Error("This token is bound to a different machine");
     }
-    return caller.userId;
+    return result.userId;
   }
   const userId = await fallbackUserId(ctx, apiToken);
   if (!userId) throw new Error("Authentication required");
