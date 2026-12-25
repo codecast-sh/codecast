@@ -1,0 +1,43 @@
+/* A plan's Changes view (lib/planChangesDom): marks on the page's own blocks, drawn by attribute so the plan renders as in the
+   normal view. A block that is new carries a green bar in the margin, one that changed an amber bar, one that is gone a red
+   bar and dimmed, struck words. Words that changed are tinted, and the words they replaced are drawn before them from
+   data-was, so they are no text of the page and a selection never quotes them. */
+[data-plan-changes] [data-diff] { position: relative; }
+[data-plan-changes] [data-diff="added"]::before,
+[data-plan-changes] [data-diff="changed"]::before,
+[data-plan-changes] [data-diff="removed"]::before {
+  content: ""; position: absolute; top: 0.1em; bottom: 0.1em; left: -0.85rem; width: 3px; border-radius: 2px; pointer-events: none;
+}
+[data-plan-changes] [data-diff="added"]::before { background: var(--sol-green); }
+[data-plan-changes] [data-diff="changed"]::before { background: var(--sol-yellow); }
+[data-plan-changes] [data-diff="removed"]::before { background: var(--sol-red); }
+[data-plan-changes] tr[data-diff] { position: static; }
+[data-plan-changes] tr[data-diff="added"] > td:first-child { box-shadow: inset 3px 0 0 var(--sol-green); }
+[data-plan-changes] tr[data-diff="changed"] > td:first-child { box-shadow: inset 3px 0 0 var(--sol-yellow); }
+[data-plan-changes] tr[data-diff="removed"] > td:first-child { box-shadow: inset 3px 0 0 var(--sol-red); }
+[data-plan-changes] tr[data-diff]::before { content: none; }
+/* A table sits in a scroller that clips the margin bar: the bar hugs its edge instead, and the tint is left to the changed words. */
+[data-plan-changes] div.overflow-x-auto[data-diff]::before { content: none; }
+/* The table's own margin moves outside the scroller, so the bar is as tall as the table and the page does not shift. */
+[data-plan-changes] div.overflow-x-auto[data-diff] { margin-block: calc(0.75rem + 2em); }
+[data-plan-changes] div.overflow-x-auto[data-diff] > table { margin-block: 0; }
+[data-plan-changes] div.overflow-x-auto[data-diff="added"] { background: none; box-shadow: -4px 0 0 var(--sol-green); }
+[data-plan-changes] div.overflow-x-auto[data-diff="changed"] { background: none; box-shadow: -4px 0 0 var(--sol-yellow); }
+[data-plan-changes] div.overflow-x-auto[data-diff="removed"] { background: none; box-shadow: -4px 0 0 var(--sol-red); }
+[data-plan-changes] [data-diff="added"] { background: color-mix(in srgb, var(--sol-green) 8%, transparent); }
+[data-plan-changes] [data-diff="changed"] { background: color-mix(in srgb, var(--sol-yellow) 7%, transparent); }
+[data-plan-changes] [data-diff="removed"] { background: color-mix(in srgb, var(--sol-red) 7%, transparent); }
+[data-plan-changes] mark[data-diff-word] { background: color-mix(in srgb, var(--sol-green) 22%, transparent); color: inherit; border-radius: 2px; padding: 0 1px; }
+[data-plan-changes] mark[data-was]::before {
+  content: attr(data-was); color: var(--sol-red); text-decoration: line-through; opacity: 0.75; margin-right: 0.25em; background: color-mix(in srgb, var(--sol-red) 12%, transparent);
+}
+[data-plan-changes] mark[data-gone] { background: none; padding: 0; }
+[data-plan-changes] mark[data-gone]::before { margin-right: 0; }
+[data-plan-changes] .plan-gone-text { text-decoration: line-through; opacity: 0.6; }
+[data-plan-changes] .plan-fold { display: flex; align-items: center; gap: 0.5rem; width: 100%; padding: 0.15rem 0.5rem; margin: 0.25rem 0; font-size: 0.75rem; color: var(--sol-text-muted); border: 1px dashed color-mix(in srgb, var(--sol-border) 70%, transparent); border-radius: 0.375rem; background: transparent; cursor: pointer; }
+[data-plan-changes] .plan-fold:hover { color: var(--sol-text); background: color-mix(in srgb, var(--sol-bg-highlight) 60%, transparent); }
+[data-plan-changes] .plan-earlier-note { display: flex; align-items: baseline; gap: 0.5rem; margin: 0.2rem 0 0.2rem 1.25rem; padding: 0.15rem 0.5rem; font-size: 0.75rem; line-height: 1.35; color: var(--sol-text-muted); border: 1px dashed color-mix(in srgb, var(--sol-border) 80%, transparent); border-radius: 0.375rem; }
+[data-plan-changes] .plan-earlier-note .plan-note-body { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+[data-plan-changes] .plan-earlier-note .plan-note-state { display: inline-flex; align-items: center; gap: 0.25rem; white-space: nowrap; font-weight: 600; }
+[data-plan-changes] .plan-earlier-note[data-state="changed"] .plan-note-state { color: var(--sol-yellow); }
+[data-plan-changes] .plan-earlier-note[data-state="untouched"] .plan-note-state { color: var(--sol-text-dim); }

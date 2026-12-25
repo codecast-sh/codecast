@@ -1,0 +1,164 @@
+// The plan page's Changes view reads the store (planRounds, planSentNotes), never a live query. What matters: which earlier
+// rounds it offers, that an earlier round's text is asked for once and then kept, the honest states (loading, unreadable,
+// the same text), the menu choosing another round, the person's own sent notes only, and that losing access drops what was cached.
+import { afterAll, beforeEach, expect, mock, test } from "bun:test";
+import { act } from "react";
+import { JSDOM } from "jsdom";
+import { getFunctionName } from "convex/server";
+import { replaceGlobals } from "../../test-helpers/globals";
+
+const dom = new JSDOM("<!doctype html><html><body></body></html>", { pretendToBeVisual: true });
+const restore = replaceGlobals({ window: dom.window, document: dom.window.document, navigator: dom.window.navigator, HTMLElement: dom.window.HTMLElement, MutationObserver: dom.window.MutationObserver, requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window), cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window), IS_REACT_ACT_ENVIRONMENT: true });
+afterAll(() => { dom.window.close(); restore(); });
+
+type Ask = { round?: number; plan_id?: string };
+const asked: Array<{ name: string; args: Ask | "skip" }> = [];
+let answers: Record<string, unknown> = {};
+const realQuery = { ...(await import("../useQueryNoThrow")) };
+const realSettled = { ...(await import("../useServerAuthSettled")) };
+mock.module("../useQueryNoThrow", () => ({
+  ...realQuery,
+  useQueryNoThrow: (query: any, args: any) => {
+    const name = getFunctionName(query);
+    asked.push({ name, args });
+    const key = args === "skip" ? undefined : name.includes("planRoundOf") ? `round:${args.round}` : "state";
+    return { data: key ? answers[key] : undefined, error: undefined, retry: () => {} };
+  },
+}));
+mock.module("../useServerAuthSettled", () => ({ ...realSettled, useServerAuthSettled: () => true, useServerIdentityLost: () => false }));
+afterAll(() => { mock.module("../useQueryNoThrow", () => realQuery); mock.module("../useServerAuthSettled", () => realSettled); });
+const { createRoot } = await import("react-dom/client");
+const { useInboxStore } = await import("../../store/inboxStore");
+const { usePlanChanges } = await import("../usePlanChanges");
+const { useSyncPlanReview } = await import("../useSyncPlanReview");
+
+const PLAN = "p57aaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const OTHER = "p57cccccccccccccccccccccccccccccc";
+const text = (r: number, extra = "") => `# Plan\n\nRound ${r} says we ship on Monday to everyone${extra}\n\nThe tail stays`;
+const card = (id: string, plan: string, round: number) => ({ _id: id, status: round === 3 ? "pending" : "answered", conversation_id: "k17x", plan_review: { plan_id: plan, round, hash: `h${round}` } });
+const review = { row: card("sd3", PLAN, 3), round: 3, hash: "h3", standing: "waiting" } as any;
+
+let seen: ReturnType<typeof usePlanChanges> = null;
+let current = text(3);
+function Probe() {
+  seen = usePlanChanges(PLAN, review, current);
+  return null;
+}
+async function mount() {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  // The store applies a feed on the next tick, so each render waits for it.
+  const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 40)); });
+  await act(() => root.render(<Probe />));
+  await settle();
+  return { settle, rerender: async () => { await act(() => root.render(<Probe />)); await settle(); }, unmount: () => act(() => root.unmount()) };
+}
+const roundAsks = () => asked.filter((a) => a.name.includes("planRoundOf") && a.args !== "skip");
+
+beforeEach(() => {
+  asked.length = 0;
+  answers = {};
+  seen = null;
+  current = text(3);
+  useInboxStore.setState({ sessionDecisions: { sd1: card("sd1", PLAN, 1), sd2: card("sd2", PLAN, 2), sd3: card("sd3", PLAN, 3), x1: card("x1", OTHER, 1) }, planRounds: {}, planSentNotes: {}, reviewComments: {} } as any);
+});
+
+test("a plan with one round offers no Changes and asks for no text", async () => {
+  useInboxStore.setState({ sessionDecisions: { sd3: card("sd3", PLAN, 3) } } as any);
+  const m = await mount();
+  expect(seen).toBeNull();
+  expect(roundAsks()).toEqual([]);
+  await m.unmount();
+});
+
+test("offers the earlier rounds newest first, compares with the previous one, and asks for its text once", async () => {
+  answers["round:2"] = { round: 2, text: text(2), hash: "h2" };
+  const m = await mount();
+  expect(seen).toMatchObject({ earlier: [2, 1], against: 2, state: "ready", open: false, view: null });
+  expect(roundAsks().map((a) => (a.args as Ask).round)).toContain(2);
+  const before = roundAsks().length;
+  expect(useInboxStore.getState().planRounds[`${PLAN}:2`]).toMatchObject({ plan_id: PLAN, round: 2, hash: "h2", text: text(2) });
+  // The row is held now: the query is skipped, not asked again.
+  await m.rerender();
+  await m.rerender();
+  expect(roundAsks().length).toBe(before);
+  expect(asked.at(-1)!.args).toBe("skip");
+  await m.unmount();
+});
+
+test("a press opens the view with the comparison, a second press closes it", async () => {
+  answers["round:2"] = { round: 2, text: text(2), hash: "h2" };
+  const m = await mount();
+  expect(seen!.counts).toEqual({ added: 0, changed: 1, removed: 0 });
+  await act(() => { seen!.toggle(); });
+  expect(seen!.open).toBe(true);
+  expect(seen!.view?.diff.units.map((u) => u.mark)).toEqual(["same", "changed", "same"]);
+  expect(seen!.view?.against).toBe(2);
+  await act(() => { seen!.toggle(); });
+  expect(seen!.view).toBeNull();
+  await m.unmount();
+});
+
+test("says the text is loading while it is on its way, and unreadable when the server will not give it", async () => {
+  const m = await mount();
+  expect(seen).toMatchObject({ state: "loading", view: null });
+  answers["round:2"] = null;
+  await m.rerender();
+  expect(seen).toMatchObject({ state: "unreadable", view: null });
+  expect(useInboxStore.getState().planRounds[`${PLAN}:2`]).toBeUndefined();
+  await m.unmount();
+});
+
+test("two rounds with the same text say so and open no view", async () => {
+  answers["round:2"] = { round: 2, text: current, hash: "h2" };
+  const m = await mount();
+  expect(seen).toMatchObject({ state: "same", open: false, view: null });
+  await act(() => { seen!.toggle(); });
+  expect(seen!.view).toBeNull();
+  await m.unmount();
+});
+
+test("the menu compares with another earlier round, and the text of that round is asked for", async () => {
+  answers["round:2"] = { round: 2, text: text(2), hash: "h2" };
+  answers["round:1"] = { round: 1, text: text(1, " and more"), hash: "h1" };
+  const m = await mount();
+  await act(() => { seen!.pick(1); });
+  await m.settle();
+  await m.settle();
+  expect(seen!.against).toBe(1);
+  expect(roundAsks().map((a) => (a.args as Ask).round)).toContain(1);
+  expect(seen!.state).toBe("ready");
+  // A round the plan has no card for is not offered.
+  await act(() => { seen!.pick(7); });
+  expect(seen!.against).toBe(2);
+  await m.unmount();
+});
+
+test("the person's sent notes of the round compared with are placed, and nobody else's", async () => {
+  answers["round:2"] = { round: 2, text: text(2), hash: "h2" };
+  const row = (id: string, round: number, plan = PLAN) => ({ _id: id, plan_id: plan, round, quote: "Round 2 says we ship on Monday to everyone", body: id, block_index: 1, created_at: 1, sent_at: 9 });
+  useInboxStore.setState({ planSentNotes: { a: row("a", 2), b: row("b", 1), c: row("c", 2, OTHER) } } as any);
+  const m = await mount();
+  await act(() => { seen!.toggle(); });
+  expect(seen!.view!.notes.map((n) => [n.note._id, n.place.state])).toEqual([["a", "changed"]]);
+  await m.unmount();
+});
+
+test("the feeder keeps the person's own sent notes and drops everything cached for a plan the server stops showing", async () => {
+  useInboxStore.setState({ currentUser: { _id: "u1" } as any, planRounds: { [`${PLAN}:2`]: { _id: `${PLAN}:2`, plan_id: PLAN, round: 2, text: "t", hash: "h" }, [`${OTHER}:1`]: { _id: `${OTHER}:1`, plan_id: OTHER, round: 1, text: "o", hash: "h" } } } as any);
+  const note = (id: string, author: string, sent?: number) => ({ client_id: id, author_id: author, round: 1, quote: "q", body: id, block_index: 0, created_at: 1, updated_at: 1, ...(sent ? { sent_at: sent } : {}) });
+  answers["state"] = { decisions: [], notes: [note("mine-sent", "u1", 5), note("mine-open", "u1"), note("theirs-sent", "u2", 5)] };
+  function Feeder() { useSyncPlanReview(PLAN, undefined); return null; }
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  await act(() => root.render(<Feeder />));
+  expect(Object.keys(useInboxStore.getState().planSentNotes)).toEqual(["mine-sent"]);
+  expect(useInboxStore.getState().planSentNotes["mine-sent"]).toMatchObject({ plan_id: PLAN, round: 1, body: "mine-sent", sent_at: 5 });
+  answers["state"] = null;
+  await act(() => root.render(<Feeder />));
+  expect(useInboxStore.getState().planSentNotes).toEqual({});
+  expect(Object.keys(useInboxStore.getState().planRounds)).toEqual([`${OTHER}:1`]);
+  await act(() => root.unmount());
+});

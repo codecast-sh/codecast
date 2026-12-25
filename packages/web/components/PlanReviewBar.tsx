@@ -13,6 +13,8 @@ import { PLAN_UNSENT_NOTES_MAX } from "@codecast/shared/contracts/planReview";
 import { earlierOverviews, overviewNoteId } from "../lib/planReviewNotes";
 import { planSendableCount, pressPlanCard, type PlanPressNotice } from "../lib/planReviewPress";
 import { EarlierPlanComments } from "./EarlierPlanComments";
+import { PlanChangesToggle } from "./PlanChangesToggle";
+import type { PlanChanges } from "../hooks/usePlanChanges";
 import { PlanOverviewField } from "./PlanOverviewField";
 
 type Notice = PlanPressNotice | null;
@@ -22,7 +24,7 @@ const BAR_BG = { background: "color-mix(in srgb, var(--sol-bg) 92%, transparent)
 const BTN = "inline-flex items-center gap-1.5 text-meta font-medium px-2.5 py-1 rounded-md border transition-colors disabled:opacity-40 disabled:cursor-not-allowed enabled:cursor-pointer";
 
 /** `shownHash` is the hash of the round's text the page draws (webGet doc_round_hash): a press names it, so what was read is what is approved. Without it both buttons wait: there is nothing on screen to name. */
-export function PlanReviewBar({ review, reviewKey, shownHash }: { review: PlanReviewView; reviewKey: string; shownHash?: string }) {
+export function PlanReviewBar({ review, reviewKey, shownHash, changes }: { review: PlanReviewView; reviewKey: string; shownHash?: string; changes?: PlanChanges | null }) {
   const t = useT();
   const planId = String(review.row.plan_review?.plan_id ?? "");
   // How many notes the server would take: a picture or a blank note is none, and Request changes needs one.
@@ -38,6 +40,8 @@ export function PlanReviewBar({ review, reviewKey, shownHash }: { review: PlanRe
   const [notice, setNotice] = useState<Notice>(null);
   const [busy, setBusy] = useState(false);
   const conversationId = review.row.conversation_id;
+  // Beside the round number, in every look the bar has: what changed since an earlier round (only when there is one).
+  const toggle = changes ? <PlanChangesToggle changes={changes} /> : null;
 
   const press = async (verdict: "approve" | "changes") => {
     if (busy) return;
@@ -69,6 +73,7 @@ export function PlanReviewBar({ review, reviewKey, shownHash }: { review: PlanRe
       <Bar tone="green" state="approved">
         <Check className="w-3.5 h-3.5 text-sol-green" />
         <span className="text-meta font-semibold text-sol-green whitespace-nowrap">{t("Round {round} approved", { round: review.round })}</span>
+        {toggle}
         <span className="flex-1" />
         {session}
       </Bar>
@@ -79,6 +84,7 @@ export function PlanReviewBar({ review, reviewKey, shownHash }: { review: PlanRe
       <Bar tone="yellow" state="changes">
         <MessageSquareQuote className="w-3.5 h-3.5 text-sol-yellow" />
         <span className="text-meta font-semibold text-sol-yellow whitespace-nowrap">{t("Round {round}: changes sent", { round: review.round })}</span>
+        {toggle}
         <span className="flex-1" />
         {session}
       </Bar>
@@ -90,6 +96,7 @@ export function PlanReviewBar({ review, reviewKey, shownHash }: { review: PlanRe
     return (
       <Bar tone="dim" state={review.standing === "dismissed" || review.standing === "withdrawn" ? review.standing : "gone"}>
         <span className="text-meta font-semibold text-sol-text-dim truncate" title={says}>{says}</span>
+        {toggle}
         <span className="flex-1" />
         {session}
       </Bar>
@@ -98,6 +105,7 @@ export function PlanReviewBar({ review, reviewKey, shownHash }: { review: PlanRe
   return (
     <Bar tone="yellow" state="waiting" above={commenting || hasOverview || earlier > 0 ? <><EarlierPlanComments reviewKey={reviewKey} round={review.round} />{commenting || hasOverview ? <PlanOverviewField planId={planId} round={review.round} reviewKey={reviewKey} flush={flush} /> : null}</> : null}>
       <span className="text-meta font-semibold text-sol-yellow whitespace-nowrap">{t("Round {round}", { round: review.round })}</span>
+      {toggle}
       <span className="text-meta text-sol-text-muted">{notice?.kind === "full" || (!notice && unsaved > 0) ? t("{count, plural, one {# note was} other {# notes were}} not saved: a plan keeps at most {max} unsent notes of one person. Delete {count, plural, one {a note} other {# notes}}, then try again", { count: notice?.kind === "full" ? notice.count : unsaved, max: PLAN_UNSENT_NOTES_MAX }) : notice?.kind === "not_taken" ? t("{count, plural, one {# note} other {# notes}} could not be saved. Reload the page, then try again", { count: notice.count }) : notice?.kind === "failed" ? t("Didn't go through") : notice?.kind === "none" && count === 0 ? t("Write a note first") : !shownHash ? t("Loading the round") : count > 0 ? t("{count, plural, one {# note} other {# notes}}", { count }) : t("Hover the plan to quote a section")}</span>
       <span className="flex-1" />
       <button type="button" onClick={() => setCommenting((v) => !v)} aria-pressed={commenting || hasOverview} title={t("Comment on the plan")} data-plan-comment="" className={`${BTN} border-sol-border text-sol-text-muted hover:text-sol-text`}><MessageSquare className="w-3.5 h-3.5" />{t("Comment on the plan")}</button>

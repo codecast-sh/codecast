@@ -1,0 +1,241 @@
+// The Changes view of a plan drawn onto the page's own rendering (docs/architecture/plan-review.md P9).
+//
+// The plan is rendered exactly as in the normal view, so the quote units, and with them every note's block index and quote,
+// are the ones the normal view has. This module then marks that DOM, never React's tree: a unit that is new or changed gets
+// `data-diff`, changed words are wrapped in <mark> (the words they replaced ride in `data-was`, drawn by CSS, so they are
+// no text of the page and a selection never quotes them), and slots are put where a removed block sat, under a block that
+// carries an earlier note, and where a quiet stretch folds. A slot is an empty element with `data-reveal-slot`, which
+// lib/quoteUnits does not count as a line; the React layer fills it through a portal. Everything added is taken away again
+// by the returned cleanup. Pure DOM: no React, no store.
+import { getQuoteUnits } from "./quoteUnits";
+import type { PlanDiff, PlanUnit } from "./planRoundDiff";
+
+/** What a slot holds, for the layer that fills it. */
+export type SlotWhat =
+  | { kind: "gone"; old: number }
+  | { kind: "notes"; unit: number }
+  | { kind: "lost" }
+  | { kind: "fold"; id: string; units: number };
+
+export type Slot = { key: string; /** Where the layer draws into. */ target: HTMLElement; what: SlotWhat };
+
+export type DecorateInput = {
+  was: readonly PlanUnit[];
+  now: readonly PlanUnit[];
+  diff: PlanDiff;
+  /** Units of the newer round that carry an earlier note, and units a note of the person's is written on: neither folds. */
+  noted: ReadonlySet<number>;
+  /** Units of the earlier round whose earlier notes are drawn at the removed block. */
+  notedGone: ReadonlySet<number>;
+  /** Earlier notes with no block of their own (an overview comment, a block that cannot be found) go first. */
+  hasLost: boolean;
+  /** The folds the person opened. */
+  opened: ReadonlySet<string>;
+};
+
+/** Stretches of unchanged blocks fold only past this many, and keep one block each side as context. */
+const FOLD_FROM = 4;
+
+const BLOCK = new Set(["P", "LI", "UL", "OL", "DIV", "BLOCKQUOTE", "PRE", "BR", "H1", "H2", "H3", "H4", "H5", "H6", "TR", "TABLE", "HR"]);
+
+/** An element's words the way lib/planRoundDiff reads a unit: whitespace squashed, a table row's cells joined by " | ". `at[i]` is where character i sits (null for one that is only a separator). */
+export function collapsedText(root: HTMLElement): { text: string; at: Array<[Text, number] | null> } {
+  let text = "";
+  const at: Array<[Text, number] | null> = [];
+  const push = (ch: string, where: [Text, number] | null) => { text += ch; at.push(where); };
+  const gap = () => { if (text && !text.endsWith(" ")) push(" ", null); };
+  const walk = (node: Node) => {
+    if (node.nodeType === 3) {
+      const t = node as Text;
+      const v = t.data;
+      for (let i = 0; i < v.length; i++) {
+        if (/\s/.test(v[i])) { gap(); continue; }
+        push(v[i], [t, i]);
+      }
+      return;
+    }
+    if (node.nodeType !== 1) return;
+    const el = node as HTMLElement;
+    if (el.hasAttribute("data-reveal-slot")) return;
+    const cell = el.tagName === "TD" || el.tagName === "TH";
+    if (cell && el.previousElementSibling) { gap(); push("|", null); push(" ", null); }
+    else if (BLOCK.has(el.tagName)) gap();
+    for (const child of Array.from(el.childNodes)) walk(child);
+    if (BLOCK.has(el.tagName)) gap();
+  };
+  walk(root);
+  while (text.endsWith(" ")) { text = text.slice(0, -1); at.pop(); }
+  return { text, at };
+}
+
+/** Wrap the characters [start, end) of an element's collapsed text in one <mark> per text node they touch. `was` rides on the first. */
+function markRange(at: Array<[Text, number] | null>, start: number, end: number, was: string): HTMLElement[] {
+  const spans: Array<{ node: Text; from: number; to: number }> = [];
+  for (let i = start; i < end; i++) {
+    const w = at[i];
+    if (!w) continue;
+    const last = spans[spans.length - 1];
+    if (last && last.node === w[0] && last.to === w[1]) last.to = w[1] + 1;
+    else spans.push({ node: w[0], from: w[1], to: w[1] + 1 });
+  }
+  const made: HTMLElement[] = [];
+  // From the end, so a split never moves a position still to be used.
+  for (let i = spans.length - 1; i >= 0; i--) {
+    const { node, from, to } = spans[i];
+    const mid = from > 0 ? node.splitText(from) : node;
+    if (to - from < mid.data.length) mid.splitText(to - from);
+    const mark = document.createElement("mark");
+    mark.setAttribute("data-diff-word", "");
+    if (i === 0 && was) mark.setAttribute("data-was", was);
+    mid.replaceWith(mark);
+    mark.appendChild(mid);
+    made.push(mark);
+  }
+  return made;
+}
+
+/** An empty marker where words were taken out: it draws the old words before itself and holds no text. */
+function markGone(at: Array<[Text, number] | null>, position: number, was: string): HTMLElement | null {
+  const mark = document.createElement("mark");
+  mark.setAttribute("data-diff-word", "");
+  mark.setAttribute("data-was", was);
+  mark.setAttribute("data-gone", "");
+  let next = position;
+  while (next < at.length && !at[next]) next++;
+  const w = at[next];
+  if (w) {
+    const tail = w[1] > 0 ? w[0].splitText(w[1]) : w[0];
+    tail.parentNode!.insertBefore(mark, tail);
+    return mark;
+  }
+  let prev = position - 1;
+  while (prev >= 0 && !at[prev]) prev--;
+  const p = at[prev];
+  if (!p) return null;
+  p[0].parentNode!.insertBefore(mark, p[0].nextSibling);
+  return mark;
+}
+
+const slotEl = (tag: string): HTMLElement => {
+  const el = document.createElement(tag);
+  el.setAttribute("data-reveal-slot", "");
+  return el;
+};
+
+/** A slot of the shape its neighbours have: a list item between items, a row between rows, a block elsewhere. Returns the element that goes in, and the one to draw into. */
+function makeSlot(shape: "item" | "row" | "block", cols: number): { el: HTMLElement; target: HTMLElement } {
+  if (shape === "item") { const li = slotEl("li"); li.style.listStyle = "none"; return { el: li, target: li }; }
+  if (shape === "row") {
+    const tr = slotEl("tr");
+    const td = document.createElement("td");
+    td.colSpan = Math.max(1, cols);
+    tr.appendChild(td);
+    return { el: tr, target: td };
+  }
+  const div = slotEl("div");
+  return { el: div, target: div };
+}
+
+const rowCells = (row: HTMLElement | undefined) => row?.children.length ?? 1;
+
+/**
+ * Mark the page's DOM for a pair of rounds. `container` is the column the plan's blocks are drawn in. Returns the slots to fill
+ * and a cleanup, or `mismatch` when the page does not hold the units the text says (the marks are then not drawn, never drawn wrong).
+ */
+export function decorateChanges(container: HTMLElement, o: DecorateInput): { slots: Slot[]; cleanup: () => void; mismatch: boolean } {
+  const units = getQuoteUnits(container);
+  const none = { slots: [] as Slot[], cleanup: () => {}, mismatch: units.length !== o.now.length };
+  if (none.mismatch) return none;
+  const undo: Array<() => void> = [];
+  const slots: Slot[] = [];
+  const add = (el: HTMLElement, place: () => void) => { place(); undo.push(() => el.remove()); };
+  const attr = (el: HTMLElement, name: string, value = "") => { el.setAttribute(name, value); undo.push(() => el.removeAttribute(name)); };
+  attr(container, "data-plan-changes");
+  const topOf = (el: HTMLElement): HTMLElement => { let t = el; while (t.parentElement && t.parentElement !== container) t = t.parentElement; return t; };
+
+  // The marks on the units, and the changed words inside the ones that changed.
+  o.diff.units.forEach((u, i) => {
+    if (u.mark === "same") return;
+    const el = units[i];
+    attr(el, "data-diff", u.mark);
+    if (!u.words?.length) return;
+    const { text, at } = collapsedText(el);
+    if (text !== o.now[i].text) return;
+    const made: HTMLElement[] = [];
+    // The last stretch first, so the positions of the ones before it hold.
+    for (let m = u.words.length - 1; m >= 0; m--) {
+      const w = u.words[m];
+      if (w.start === w.end) { const g = markGone(at, w.start, w.was); if (g) made.push(g); }
+      else made.push(...markRange(at, w.start, w.end, w.was));
+    }
+    undo.push(() => { for (const mark of made) { const parent = mark.parentNode; if (!parent) continue; while (mark.firstChild) parent.insertBefore(mark.firstChild, mark); mark.remove(); } });
+  });
+
+  // Where a block that is gone sat: between its neighbours, in the list or table they are in.
+  const goneSlots = new Map<number, HTMLElement>();
+  const placed = new Map<number, HTMLElement>();
+  for (const r of o.diff.removed) {
+    const kind = o.was[r.old].kind;
+    const shape = kind === "item" ? kind : "block";
+    const prev = units[r.before - 1] as HTMLElement | undefined;
+    const next = units[r.before] as HTMLElement | undefined;
+    const same = (u: PlanUnit | undefined) => !!u && u.kind === kind;
+    const { el, target } = makeSlot(shape, rowCells(prev ?? next));
+    attr(el, "data-diff", "removed");
+    const after = placed.get(r.before);
+    if (after) add(el, () => after.after(el));
+    else if (shape !== "block" && same(o.now[r.before - 1]) && prev) add(el, () => prev.after(el));
+    else if (shape !== "block" && same(o.now[r.before]) && next) add(el, () => next.before(el));
+    else if (next) add(el, () => topOf(next).before(el));
+    else add(el, () => container.appendChild(el));
+    placed.set(r.before, el);
+    goneSlots.set(r.old, el);
+    slots.push({ key: `gone:${r.old}`, target, what: { kind: "gone", old: r.old } });
+  }
+
+  // Earlier notes of the person's: under the block they were written on, or at the top when it has none.
+  if (o.hasLost) {
+    const { el, target } = makeSlot("block", 1);
+    add(el, () => container.insertBefore(el, container.firstChild));
+    slots.push({ key: "lost", target, what: { kind: "lost" } });
+  }
+  for (const unit of o.noted) {
+    const el = units[unit];
+    if (!el) continue;
+    const kind = o.now[unit].kind;
+    const shape = kind === "item" ? kind : "block";
+    const made = makeSlot(shape, rowCells(el));
+    add(made.el, () => (shape === "block" ? topOf(el).after(made.el) : el.after(made.el)));
+    slots.push({ key: `notes:${unit}`, target: made.target, what: { kind: "notes", unit } });
+  }
+
+  // Quiet stretches fold: blocks all of whose units are unchanged and carry no note. A removed block or a note slot ends a stretch.
+  if (!o.diff.same) {
+    const owner = new Map<HTMLElement, number[]>();
+    units.forEach((el, i) => { const t = topOf(el); owner.set(t, [...(owner.get(t) ?? []), i]); });
+    const quiet = (el: HTMLElement) => { const us = owner.get(el); return !!us && us.every((i) => o.diff.units[i].mark === "same" && !o.noted.has(i)) && !el.querySelector("[data-reveal-slot]"); };
+    let run: HTMLElement[] = [];
+    const close = () => {
+      if (run.length >= FOLD_FROM) {
+        const hide = run.slice(1, -1);
+        const first = (owner.get(hide[0]) ?? [])[0];
+        const id = `fold:${first}`;
+        if (!o.opened.has(id)) {
+          const count = hide.reduce((n, el) => n + (owner.get(el)?.length ?? 0), 0);
+          const { el, target } = makeSlot("block", 1);
+          add(el, () => hide[0].before(el));
+          for (const h of hide) { h.style.display = "none"; attr(h, "data-diff-fold"); undo.push(() => { h.style.display = ""; }); }
+          slots.push({ key: id, target, what: { kind: "fold", id, units: count } });
+        }
+      }
+      run = [];
+    };
+    for (const child of Array.from(container.children) as HTMLElement[]) {
+      if (child.hasAttribute("data-reveal-slot")) { close(); continue; }
+      if (quiet(child)) run.push(child); else close();
+    }
+    close();
+  }
+
+  return { slots, mismatch: false, cleanup: () => { for (let i = undo.length - 1; i >= 0; i--) undo[i](); } };
+}

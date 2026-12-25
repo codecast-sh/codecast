@@ -28,6 +28,7 @@ import { PlanBoardView } from "../../../components/PlanBoardView";
 import { PlanOriginSession } from "../../../components/PlanOriginSession";
 import { PlanReviewBar } from "../../../components/PlanReviewBar";
 import { usePlanReview, useSyncPlanReview } from "../../../hooks/useSyncPlanReview";
+import { usePlanChanges } from "../../../hooks/usePlanChanges";
 import { planUnderRevision } from "../../../lib/planReview";
 import { EntryTimeline } from "../../../components/EntryTimeline";
 import { PlanGraphView } from "../../../components/PlanGraphView";
@@ -183,6 +184,8 @@ export default function PlanDetailPage() {
   const reviewPlanId = plan?._id ? String(plan._id) : undefined;
   useSyncPlanReview(reviewPlanId, plan?.doc_id ? String(plan.doc_id) : undefined);
   const review = usePlanReview(reviewPlanId);
+  // What changed since an earlier round, when there is one (a toggle in the review bar; the page draws it on its own blocks).
+  const changes = usePlanChanges(reviewPlanId, review, plan?.doc_content);
 
   // The charter (org-staffing.md S7): the store row first, so an inline edit
   // paints in the same tick; the query snapshot fills the rest. The org tree
@@ -260,7 +263,8 @@ export default function PlanDetailPage() {
           placeholder="Write plan details, notes, or documentation..."
           editable={!planUnderRevision(review?.standing)}
           contextType="plan"
-          reviewBar={review ? <PlanReviewBar review={review} reviewKey={`doc:${plan.doc_id}`} shownHash={plan.doc_round_hash} /> : undefined}
+          reviewBar={review ? <PlanReviewBar review={review} reviewKey={`doc:${plan.doc_id}`} shownHash={plan.doc_round_hash} changes={changes} /> : undefined}
+          changes={changes?.view}
           leadContent={
             <>
               <PlanOriginSession plan={plan} className="mb-3" />

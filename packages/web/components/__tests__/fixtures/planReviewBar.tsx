@@ -43,13 +43,13 @@ afterAll(() => useInboxStore.getState()._clearDispatch(owner));
 
 const roots = new WeakMap<HTMLElement, ReturnType<typeof createRoot>>();
 const root = (host: HTMLElement) => roots.get(host)!;
-async function mount(over: Record<string, unknown> = {}, shownHash?: string) {
+async function mount(over: Record<string, unknown> = {}, shownHash?: string, changes?: any) {
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
   roots.set(host, root);
   mounted.push(root);
-  await act(() => root.render(<PlanReviewBar review={view(over)} reviewKey={KEY} shownHash={shownHash} />));
+  await act(() => root.render(<PlanReviewBar review={view(over)} reviewKey={KEY} shownHash={shownHash} changes={changes} />));
   return host;
 }
 const bar = (host: HTMLElement) => host.querySelector<HTMLElement>("[data-plan-review]")!;
@@ -230,4 +230,63 @@ test("while the server holds all the notes it keeps for the person, a note it do
   expect(host.textContent).toContain("1 note was not saved: a plan keeps at most 500 unsent notes of one person. Delete a note, then try again");
   await act(() => { useInboxStore.getState().removeReviewComment(KEY, "h0"); useInboxStore.getState().removeReviewComment(KEY, "extra"); });
   expect(host.textContent).not.toContain("not saved");
+});
+
+const changesOf = (over: Record<string, unknown> = {}) => {
+  const log: Array<[string, unknown?]> = [];
+  const value = { earlier: [1], against: 1, open: false, state: "ready", counts: { added: 2, changed: 1, removed: 0 }, view: null, toggle: () => log.push(["toggle"]), pick: (r: number) => log.push(["pick", r]), ...over };
+  return { value, log };
+};
+
+test("a plan with an earlier round offers Changes beside the round, and one press switches", async () => {
+  const { value, log } = changesOf();
+  const host = await mount({}, "h2", value);
+  const toggle = button(host, "[data-plan-changes-toggle]");
+  expect(toggle.getAttribute("aria-pressed")).toBe("false");
+  expect(toggle.textContent).toContain("+2");
+  expect(toggle.textContent).toContain("~1");
+  expect(toggle.textContent).not.toContain("-0");
+  expect(host.querySelector("[data-plan-changes-round]")).toBeNull();
+  await act(() => toggle.click());
+  expect(log).toEqual([["toggle"]]);
+});
+
+test("with no earlier round the bar has no Changes", async () => {
+  const host = await mount({}, "h2", null);
+  expect(host.querySelector("[data-plan-changes-state]")).toBeNull();
+});
+
+test("more than one earlier round adds a menu that picks the round", async () => {
+  const { value, log } = changesOf({ earlier: [2, 1], against: 2, open: true });
+  const host = await mount({}, "h2", value);
+  expect(button(host, "[data-plan-changes-toggle]").getAttribute("aria-pressed")).toBe("true");
+  const menu = host.querySelector<HTMLSelectElement>("[data-plan-changes-round]")!;
+  expect([...menu.options].map((o) => o.value)).toEqual(["2", "1"]);
+  await act(() => { menu.value = "1"; menu.dispatchEvent(new dom.window.Event("change", { bubbles: true })); });
+  expect(log).toEqual([["pick", 1]]);
+});
+
+test("a round that is loading, unreadable or the same text is a label, never a button", async () => {
+  for (const [state, text] of [["loading", "Changes"], ["unreadable", "Round 1 unavailable"], ["same", "No changes"]] as const) {
+    document.body.innerHTML = "";
+    const { value } = changesOf({ state, counts: undefined });
+    const host = await mount({}, "h2", value);
+    expect(host.querySelector(`[data-plan-changes-state='${state}']`)?.textContent).toBe(text);
+    expect(host.querySelector("[data-plan-changes-toggle]")).toBeNull();
+  }
+});
+
+test("the toggle shows in the approved and changes-sent looks too, and the press still names the current round's hash", async () => {
+  const { value } = changesOf();
+  for (const over of [{ status: "answered", answer: "approve" }, { status: "answered", answer: "changes" }] as Array<Record<string, unknown>>) {
+    document.body.innerHTML = "";
+    const host = await mount(over, "h2", value);
+    expect(host.querySelector("[data-plan-changes-toggle]"), JSON.stringify(over)).not.toBeNull();
+  }
+  useInboxStore.setState({ reviewComments: { [KEY]: [note("a", "split this")] } } as any);
+  document.body.innerHTML = "";
+  const open = changesOf({ open: true });
+  const host = await mount({}, "h2", open.value);
+  await act(async () => { button(host, "[data-option='1']").click(); });
+  expect(presses()[0].args.join(",")).toContain("h2");
 });
