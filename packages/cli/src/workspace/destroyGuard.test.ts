@@ -185,6 +185,33 @@ describe("cast ws destroy refuses a tree that holds work", () => {
     expect(await refusal("busy")).toContain(`1 process with a working directory or an open file in it: pid ${child.pid} (sleep)`);
   }, 60_000);
 
+  // A `find .` from the main checkout walks every worktree. Nine trees were refused for two of them (Dec 25).
+  test("a search passing through holds nothing; a file open for writing, or kept open for reading, does", async () => {
+    const tree = await make("searched");
+    // Holds the tree open as a directory and opens one file after another to read, as a search does.
+    const holder = async (body: string) => {
+      const child = spawn("bun", ["-e", `const fs = require("fs"); const t = process.argv[1]; ${body}; console.log("up"); setInterval(() => {}, 1000);`, tree], { cwd: base, stdio: ["ignore", "pipe", "inherit"] });
+      children.push(child);
+      await new Promise((r) => child.stdout!.once("data", r));
+      return child;
+    };
+    fs.mkdirSync(path.join(tree, "node_modules"));
+    for (let i = 0; i < 40; i++) fs.writeFileSync(path.join(tree, "node_modules", `${i}`), "x");
+    const search = await holder(`fs.openSync(t, "r"); let n = 0, fd; const walk = setInterval(() => { if (fd) fs.closeSync(fd); try { fd = fs.openSync(t + "/node_modules/" + (n++ % 40), "r"); } catch { clearInterval(walk); } }, 100)`);
+    await new Promise((r) => setTimeout(r, 400));
+    expect(await readTreeProcesses([tree])).toEqual([]);
+    const reader = await holder(`fs.openSync(t + "/README.md", "r")`);
+    expect((await readTreeProcesses([tree]))!.map((p) => p.pid)).toEqual([reader.pid!]);
+    reader.kill("SIGKILL");
+    await new Promise((r) => reader.once("exit", r));
+    const writer = await holder(`fs.openSync(t + "/node_modules/0", "a")`);
+    expect(await refusal("searched")).toContain(`1 process with a working directory or an open file in it: pid ${writer.pid} (`);
+    writer.kill("SIGKILL");
+    await new Promise((r) => writer.once("exit", r));
+    expect(search.exitCode).toBeNull();
+    expect(await destroyWorkspace(repoRoot, "searched")).toBe("released");
+  }, 60_000);
+
   // The reading Macs use, run on any machine: there it outlasted the tests' waits looking up each connection's host name.
   test("lsof is asked for no host or port names, and one cut off part way is no answer", async () => {
     const tree = await make("mac");
