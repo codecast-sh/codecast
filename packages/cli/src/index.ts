@@ -15975,7 +15975,7 @@ withMessageEventOptions(trigger.command("add"))
   .option("--mode <mode>", "Agent mode: apply (default, can act) or propose (read-only). Prefer --safe.")
   .option("--project <ref>", "A codecast project this trigger feeds (short id, id or title substring): each run is a turn in the project's main session, found at the firing, and pausing the project pauses it. With --spawn, runs start fresh sessions instead. A path here is read as --project-path")
   .option("--project-path <path>", "Project path for agent cwd")
-  .option("--device <name>", "Machine whose daemon runs this trigger (device id prefix, label or hostname, e.g. studio). Default: this machine. Runs wait while it is offline")
+  .option("--device <name>", "Machine whose daemon runs this trigger (device id prefix, label or hostname, e.g. studio). Default: this machine. Runs wait while it is offline, and happen in that machine's copy of this folder unless --project-path names one")
   .option("--agent <type>", "Agent type: claude (default) or codex", "claude")
   .option("--as <definition>", "Spawned runs launch as this agent definition (cast agent ls): model, effort, tools and prompt")
   .option("--model <model>", "Model for spawned runs (claude: fable, opus, sonnet, haiku; codex: a model id). Default: the agent's saved default. Ignored by runs that inject into a session.")
@@ -16076,16 +16076,21 @@ Examples:
     // --device names one of yours; else a spawning trigger goes to your saved
     // default device when it is online and holds the folder; else this machine.
     let runDeviceId = deviceId();
+    let projectPath: string = options.projectPath || getRealCwd();
     if (options.device || options.spawn) {
       const { convexClient } = await import("./remote/cli.js");
       const { pickOwnDevice } = await import("./migrate/pickDevice.js");
       const { client, token, api } = await convexClient();
       if (options.device) {
         const devices: any[] = await client.query(api.devices.listDevices, { api_token: token });
-        runDeviceId = (await pickOwnDevice(devices, options.device, "--device", () => client.query(api.devices.listAgentBoxes, { api_token: token }))).device_id;
+        const device = await pickOwnDevice(devices, options.device, "--device", () => client.query(api.devices.listAgentBoxes, { api_token: token }));
+        runDeviceId = device.device_id;
+        if (runDeviceId !== deviceId() && !options.projectPath) {
+          projectPath = (await import("./triggerFolder.js")).triggerFolderFor(projectPath, device, !!(options.precheck || options.spawn));
+        }
       } else {
         // A backend without the query answers an error: keep this machine.
-        const saved = await client.query(api.newSessionDefaults.defaultDevice, { api_token: token, project_path: options.projectPath || getRealCwd() }).catch(() => null);
+        const saved = await client.query(api.newSessionDefaults.defaultDevice, { api_token: token, project_path: projectPath }).catch(() => null);
         if (saved) runDeviceId = saved;
       }
     }
@@ -16181,7 +16186,7 @@ Examples:
     } else if (options.spawn) {
       console.error(
         "runs will spawn fresh sessions (no history) in " +
-          (options.projectPath || getRealCwd()) +
+          projectPath +
           ", each linked back to this trigger and to " +
           (options.parent ? options.parent : "this session") +
           " as its parent"
@@ -16189,7 +16194,7 @@ Examples:
     } else if (!originating_conversation_id && !options.for) {
       console.error(
         "note: could not link this trigger to a session, so runs will spawn fresh agents in " +
-          (options.projectPath || getRealCwd()) +
+          projectPath +
           " (use --for <session> to bind one, or pass --spawn to make this explicit)"
       );
     }
@@ -16207,7 +16212,7 @@ Examples:
           originating_session_ref: options.for,
           created_by_session_ref: parentRef,
           target_conversation_id,
-          project_path: options.projectPath || getRealCwd(),
+          project_path: projectPath,
           agent_type: options.agent,
           model: options.model,
           agent_definition: options.as || undefined,
@@ -16529,7 +16534,7 @@ withMessageEventOptions(trigger.command("update"))
   .option("--mode <mode>", "Agent mode: apply (can act) or propose (read-only). Prefer --safe.")
   .option("--project-path <path>", "Project path for agent cwd")
   .addOption(new Option("--project <path>").hideHelp())
-  .option("--device <name>", "Move the trigger to another machine of yours (device id prefix, label or hostname): its daemon runs it from the next firing, with the same id and history")
+  .option("--device <name>", "Move the trigger to another machine of yours (device id prefix, label or hostname): its daemon runs it from the next firing, in that machine's copy of the folder, with the same id and history")
   .option("--agent <type>", "Agent type: claude or codex")
   .option("--model <model>", "Model for spawned runs (claude: fable, opus, sonnet, haiku; codex: a model id); 'default' clears the pin")
   .option("--max-runtime <duration>", "Max runtime (e.g., 10m)")
@@ -16635,7 +16640,14 @@ withMessageEventOptions(trigger.command("update"))
       const { pickOwnDevice } = await import("./migrate/pickDevice.js");
       const { client, token, api } = await convexClient();
       const devices: any[] = await client.query(api.devices.listDevices, { api_token: token });
-      body.created_device_id = (await pickOwnDevice(devices, options.device, "--device", () => client.query(api.devices.listAgentBoxes, { api_token: token }))).device_id;
+      const device = await pickOwnDevice(devices, options.device, "--device", () => client.query(api.devices.listAgentBoxes, { api_token: token }));
+      body.created_device_id = device.device_id;
+      if (body.project_path === undefined) {
+        const row = await fetchTrigger(config, siteUrl, id);
+        const readsFolder = !!(options.precheck ?? row.precheck) || !!options.spawn || !(row.originating_conversation_id || options.for);
+        const there = row.project_path && row.created_device_id !== device.device_id && (await import("./triggerFolder.js")).triggerFolderFor(row.project_path, device, readsFolder);
+        if (there && there !== row.project_path) body.project_path = there;
+      }
     }
 
     if (Object.keys(body).length === 1) {

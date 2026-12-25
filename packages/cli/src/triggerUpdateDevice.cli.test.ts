@@ -6,21 +6,22 @@ import { tmpdir } from 'node:os';
 const root = join(import.meta.dir, '../../..');
 
 const DEVICES = [
-  { device_id: 'a1b2c3d4-0000-4000-8000-000000000001', label: 'macOS - laptop', hostname: 'laptop', online: true },
-  { device_id: 'e5f6a7b8-0000-4000-8000-000000000002', label: 'Linux - build-server', hostname: 'build-server', online: true },
+  { device_id: 'a1b2c3d4-0000-4000-8000-000000000001', label: 'macOS - laptop', hostname: 'laptop', online: true, local_project_roots: ['/Users/me/src/app'] },
+  { device_id: 'e5f6a7b8-0000-4000-8000-000000000002', label: 'Linux - build-server', hostname: 'build-server', online: true, local_project_roots: ['/home/ubuntu/src/app'] },
 ];
 // Longer than a short id, so the CLI takes it as the trigger's own id with no lookup.
 const TASK_ID = 'k57abcdefghijklmnopqrstuvwx';
 
 // Runs `cast trigger update` against a stub backend: the device list answers
 // the Convex query, and the update route records what it was sent.
-async function triggerUpdate(args: string[], stdin?: string) {
+async function triggerUpdate(args: string[], stdin?: string, row: Record<string, unknown> = {}) {
   const updates: any[] = [];
   const server = Bun.serve({
     port: 0,
     fetch: async (req) => {
       const url = new URL(req.url);
       if (url.pathname === '/api/query') return Response.json({ status: 'success', value: DEVICES, logLines: [] });
+      if (url.pathname === '/cli/tasks/list') return Response.json([{ _id: TASK_ID, ...row }]);
       if (url.pathname === '/cli/tasks/update') {
         updates.push(await req.json());
         return Response.json({ success: true, changed: ['created_device_id'] });
@@ -64,6 +65,22 @@ test('trigger update --device with a name no machine has changes nothing', async
   const r = await triggerUpdate(['--device', 'no-such-machine']);
   expect(r.code).toBe(1);
   expect(r.err).toContain('no device matches --device "no-such-machine"');
+  expect(r.updates).toHaveLength(0);
+});
+
+test('trigger update --device moves the folder to the one that machine has', async () => {
+  const moved = await triggerUpdate(['--device', 'laptop'], undefined, { project_path: '/home/ubuntu/src/app', precheck: 'true', created_device_id: DEVICES[1].device_id });
+  expect(moved.err).toBe('');
+  expect(moved.updates[0].project_path).toBe('/Users/me/src/app');
+
+  const named = await triggerUpdate(['--device', 'laptop', '--project-path', '/Users/me/other'], undefined, { project_path: '/home/ubuntu/src/app', precheck: 'true' });
+  expect(named.updates[0].project_path).toBe('/Users/me/other');
+});
+
+test('trigger update --device refuses a gated trigger whose folder that machine lacks', async () => {
+  const r = await triggerUpdate(['--device', 'laptop'], undefined, { project_path: '/home/ubuntu/src/gone', precheck: 'true' });
+  expect(r.code).toBe(1);
+  expect(r.err).toContain('macOS - laptop has no folder matching /home/ubuntu/src/gone');
   expect(r.updates).toHaveLength(0);
 });
 
