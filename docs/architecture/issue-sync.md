@@ -325,7 +325,7 @@ nothing about whose pair is newer, so an expired claimant's late success is
 refused like its late failure. A refused write never hands out the pair it
 fetched: the caller waits for the current owner's write and returns what the
 row holds then, and a disconnected connection yields no credentials at all.
-GitHub via `githubApp.getInstallationToken` for the installation covering
+GitHub via `getInstallationToken` (`lib/githubAppToken.ts`) for the installation covering
 the repo. The reconcile retries parked sources every tick, and a successful
 sync flips a parked source back to active.
 

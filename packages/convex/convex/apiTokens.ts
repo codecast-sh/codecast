@@ -39,6 +39,22 @@ export async function verifyApiToken(
   return auth as { userId: Id<"users">; tokenId: Id<"api_tokens"> } | null;
 }
 
+/**
+ * Authenticate an API token and also return the `device_id` it is bound to (if
+ * any). Callers acting on behalf of a specific device refuse when a bound token
+ * names a different machine.
+ */
+export async function deviceTokenCaller(
+  ctx: { db: any },
+  apiToken?: string,
+): Promise<{ userId: Id<"users">; boundDeviceId?: string } | null> {
+  if (!apiToken) return null;
+  const result = await verifyApiToken(ctx, apiToken);
+  if (!result) return null;
+  const row = await ctx.db.get(result.tokenId);
+  return { userId: result.userId, boundDeviceId: row?.device_id ?? undefined };
+}
+
 // NOTE: a public `createTokenForUser({ user_id, name })` mutation used to live
 // here. It authenticated nobody and minted a working plaintext token for any
 // supplied user_id — a one-call account takeover. It had zero callers (the CLI

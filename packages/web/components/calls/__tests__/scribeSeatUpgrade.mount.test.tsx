@@ -7,6 +7,7 @@ import { ConnectionState, DisconnectReason, RoomEvent } from "livekit-client";
 import { getFunctionName } from "convex/server";
 import { replaceGlobals } from "../../../test-helpers/globals";
 import { closeDomWindow } from "../../../test-helpers/domGlobals";
+import { MAX_OCCUPANCY_ROOMS } from "@codecast/shared/contracts";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "http://localhost" });
 const restoreGlobals = replaceGlobals({
@@ -47,6 +48,7 @@ class FakeRoom {
 mock.module("livekit-client", () => ({ ...realLivekit, Room: FakeRoom }));
 
 const ROOM = "dm:me:them";
+const NO_ROOMS = {};
 const answers: Record<string, unknown> = {
   "calls:getRoomOccupancy": { [ROOM]: [{ user_id: "me", room_key: ROOM }, { user_id: "them", room_key: ROOM }] },
   "transcripts:getLive": { transcript_id: "t1", started_by: null, scribe_beat_at: null, routes: [], tail: [] },
@@ -56,7 +58,13 @@ const answers: Record<string, unknown> = {
 const realQuery = { ...(await import("../../../hooks/useQueryNoThrow")) };
 mock.module("../../../hooks/useQueryNoThrow", () => ({
   ...realQuery,
-  useQueryNoThrow: (q: any, args: unknown) => ({ data: args === "skip" ? undefined : answers[getFunctionName(q)] }),
+  useQueryNoThrow: (q: any, args: any) => {
+    const name = getFunctionName(q);
+    if (args === "skip") return { data: undefined };
+    // The server answers for the rooms it was asked about, up to its cap.
+    if (name === "calls:getRoomOccupancy" && !args.room_keys.slice(0, MAX_OCCUPANCY_ROOMS).includes(ROOM)) return { data: NO_ROOMS };
+    return { data: answers[name] };
+  },
 }));
 const realBase = { ...(await import("../../../hooks/useCallBaseFeeds")) };
 mock.module("../../../hooks/useCallBaseFeeds", () => ({ ...realBase, useCallBaseFeeds: () => ({ enabled: true }) }));
@@ -118,7 +126,7 @@ beforeEach(() => {
   mutations.length = 0;
   tracked.length = 0;
   role = "scribe";
-  useInboxStore.setState((s: any) => ({ ...s, currentUser: { _id: "me", name: "Me" } }));
+  useInboxStore.setState((s: any) => ({ ...s, currentUser: { _id: "me", name: "Me" }, chatRail: [], chatChannels: {}, callOccupancy: {} }));
 });
 
 test("a deliberate join asks to scribe the open record", () =>
@@ -127,6 +135,24 @@ test("a deliberate join asks to scribe the open record", () =>
     await settle();
     expect(starts()).toBe(1);
   }));
+
+// Every DM with a session is a `channel:` room, which sorts ahead of `dm:`. A
+// person with more of them than the server answers for lost the roster of the
+// DM they were seated in, so no window ever asked to transcribe it (ct-116041).
+test("the room I am in keeps its roster behind a rail longer than the server answers for", () => {
+  const ids = Array.from({ length: MAX_OCCUPANCY_ROOMS + 10 }, (_, i) => `c${i}`);
+  useInboxStore.setState((s: any) => ({
+    ...s,
+    chatRail: ids.map((channel_id) => ({ channel_id })),
+    chatChannels: Object.fromEntries(ids.map((_id) => [_id, { _id, kind: "public" }])),
+  }));
+  return mounted(async () => {
+    await act(async () => { await callManager.joinCall(ROOM, { intent: "deliberate" }); });
+    await settle();
+    expect(decisions().at(-1)).toMatchObject({ roster: 2 });
+    expect(starts()).toBe(1);
+  });
+});
 
 test("a listening seat never asks, and asks once its person joins on purpose", () =>
   mounted(async () => {

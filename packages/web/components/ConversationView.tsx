@@ -194,7 +194,8 @@ import { useSessionRestart, ghostRestartContextFor } from "../hooks/useSessionRe
 import { devRenderCount, devCountElements } from "../lib/devRenderCount";
 import { MessageInput } from "./MessageInput";
 import { PlanBlock } from "./conversation/blocks/planBlock";
-import { CastBrowserRowContext, ChatWakeContext, DecisionReviewsContext, HostedAskingContext, HostedCardShownContext } from "../lib/conversationBlockContexts";
+import { JumpEdgeButton } from "./conversation/JumpEdgeButton";
+import { CastBrowserRowContext, ChatWakeContext, DecisionReviewsContext, HostedAskingContext, HostedCardShownContext, LiveTailContext } from "../lib/conversationBlockContexts";
 import { UserIcon } from "./conversation/blocks/shared";
 import { agentColorMap } from "../lib/conversationBlockStyles";
 import { VaultReadyLine } from "./conversation/blocks/VaultRequestCard";
@@ -486,6 +487,11 @@ const ConversationViewInner = (
   const jumpPendingRef = useRef<'start' | 'end' | null>(null);
   const setJumpPending = useCallback((v: 'start' | 'end' | null) => { jumpPendingRef.current = v; _setJumpPending(v); }, []);
   const jumpDirectionRef = useRef<'start' | 'end' | null>(null);
+  // The conversation's live end is not on screen: there is more below, or the
+  // rows are a window around a jump target, where nothing new arrives and a
+  // waiting plan takes no answer. The bottom button is the way back to it, so it
+  // stays even when that window reaches the last message.
+  const endIsElsewhere = !!hasMoreBelow || (!liveTail && !!onJumpToEnd);
   const isPaginatingRef = useRef(false);
   // Armed by a genuine user scroll-up (wheel/touch) and CONSUMED on each
   // older-page load. This is what keeps "scroll to the top → load older" from
@@ -4518,6 +4524,7 @@ const ConversationViewInner = (
     <DecisionHomeSessionContext.Provider value={conversation?._id ?? null}>
     <HostedAskingContext.Provider value={hostedAsking === true}>
     <HostedCardShownContext.Provider value={hostedOwnCard}>
+    <LiveTailContext.Provider value={liveTail}>
     <ImageGalleryProvider conversationId={conversation?._id} onJumpToMessage={scrollToMessageById} quotable={showMessageInput && effectiveIsOwner}>
     <ReviewComposerContext.Provider value={reviewComposer}>
     <TeamProposalContext.Provider value={teamProposals}>
@@ -5719,90 +5726,49 @@ const ConversationViewInner = (
       {timeline.length > 0 && (
         <div data-cc-scroll-tools className="absolute right-3 sm:right-8 z-30 flex items-stretch gap-2.5" style={{ bottom: Math.max(messageInputHeight + 16, 115), transform: commentRailW ? `translateX(-${commentRailW}px)` : undefined, transition: "transform 160ms ease" }}>
           <div className="flex flex-col gap-2">
-              <button
-                onClick={() => {
-                  if (jumpPending === 'start') {
-                    handleCancelJump();
-                  } else if (hasMoreAbove && onJumpToStart) {
-                    jumpDirectionRef.current = 'start';
-                    setJumpPending('start');
-                    onJumpToStart();
-                  } else {
-                    setUserScrolled(true);
-                    paginationCooldownRef.current = Date.now() + 1000;
-                    scrollToEdgeRef.current('top');
-                  }
-                }}
-                className={`group p-1.5 sm:p-2 rounded-full bg-sol-bg-alt border border-sol-border shadow-lg hover:bg-sol-cyan hover:text-white transition-all ${((!isNearTop && isScrollable) || hasMoreAbove || jumpPending === 'start') ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
-                tabIndex={((!isNearTop && isScrollable) || hasMoreAbove || jumpPending === 'start') ? undefined : -1}
-                aria-hidden={((!isNearTop && isScrollable) || hasMoreAbove || jumpPending === 'start') ? undefined : true}
-                aria-label={jumpPending === 'start' ? "Cancel jump to top" : "Scroll to top"}
-                title={jumpPending === 'start' ? "Cancel" : undefined}
-              >
-                {(isLoadingOlder || jumpPending === 'start') ? (
-                  <>
-                    {/* Spinner by default; reveal a cancel (×) on hover so the
-                        in-flight jump can be aborted by clicking it. */}
-                    <svg className="w-4 h-4 sm:w-5 sm:h-5 animate-spin group-hover:hidden" viewBox="0 0 24 24" fill="none">
-                      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
-                    </svg>
-                    <svg className="w-4 h-4 sm:w-5 sm:h-5 hidden group-hover:block" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                    </svg>
-                  </>
-                ) : (
-                  <svg className="w-4 h-4 sm:w-5 sm:h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 10l7-7m0 0l7 7m-7-7v18" />
-                  </svg>
-                )}
-              </button>
-              <button
-                onClick={() => {
-                  if (jumpPending === 'end') {
-                    handleCancelJump();
-                  } else if (hasMoreBelow && onJumpToEnd) {
-                    jumpDirectionRef.current = 'end';
-                    setJumpPending('end');
-                    setGuestStayAtTop(false);
-                    onJumpToEnd();
-                  } else {
-                    setGuestStayAtTop(false);
-                    setUserScrolled(false);
-                    paginationCooldownRef.current = Date.now() + 1000;
-                    scrollToEdgeRef.current('bottom');
-                  }
-                }}
-                className={`group p-1.5 sm:p-2 rounded-full bg-sol-bg-alt border border-sol-border shadow-lg transition-all hover:bg-sol-cyan hover:text-white ${(((userScrolled || guestStayAtTop) && !isNearBottom && isScrollable) || hasMoreBelow || jumpPending === 'end') ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
-                tabIndex={(((userScrolled || guestStayAtTop) && !isNearBottom && isScrollable) || hasMoreBelow || jumpPending === 'end') ? undefined : -1}
-                aria-hidden={(((userScrolled || guestStayAtTop) && !isNearBottom && isScrollable) || hasMoreBelow || jumpPending === 'end') ? undefined : true}
-                aria-label={jumpPending === 'end' ? "Cancel jump to bottom" : "Scroll to bottom"}
-                title={jumpPending === 'end' ? "Cancel" : undefined}
-              >
-                {((isLoadingNewer && hasMoreBelow) || jumpPending === 'end') ? (
-                  <>
-                    {/* Spinner ONLY for a genuine in-flight load of more content
-                        below (target mode: isLoadingNewer && hasMoreBelow) or an
-                        explicit jump-to-end. In normal mode hasMoreBelow is always
-                        false, so the initial-page LoadingFirstPage (which drives
-                        isLoadingNewer) can no longer surface a spurious spinner on
-                        a fresh open — the button shows the static down-chevron.
-                        Reveal a cancel (×) on hover so an in-flight jump can be
-                        aborted by clicking it. */}
-                    <svg className="w-4 h-4 sm:w-5 sm:h-5 animate-spin group-hover:hidden" viewBox="0 0 24 24" fill="none">
-                      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
-                    </svg>
-                    <svg className="w-4 h-4 sm:w-5 sm:h-5 hidden group-hover:block" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                    </svg>
-                  </>
-                ) : (
-                  <svg className="w-4 h-4 sm:w-5 sm:h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 14l-7 7m0 0l-7-7m7 7V3" />
-                  </svg>
-                )}
-              </button>
+            <JumpEdgeButton
+              edge="top"
+              shown={(!isNearTop && isScrollable) || !!hasMoreAbove}
+              jumping={jumpPending === 'start'}
+              loading={!!isLoadingOlder}
+              onPress={() => {
+                if (jumpPending === 'start') {
+                  handleCancelJump();
+                } else if (hasMoreAbove && onJumpToStart) {
+                  jumpDirectionRef.current = 'start';
+                  setJumpPending('start');
+                  onJumpToStart();
+                } else {
+                  setUserScrolled(true);
+                  paginationCooldownRef.current = Date.now() + 1000;
+                  scrollToEdgeRef.current('top');
+                }
+              }}
+            />
+            {/* Loading only for more content below: in normal mode hasMoreBelow is
+                always false, so a fresh open's first page (isLoadingNewer) shows no spinner. */}
+            <JumpEdgeButton
+              edge="bottom"
+              shown={((userScrolled || guestStayAtTop) && !isNearBottom && isScrollable) || endIsElsewhere}
+              jumping={jumpPending === 'end'}
+              loading={!!isLoadingNewer && !!hasMoreBelow}
+              onPress={() => {
+                if (jumpPending === 'end') {
+                  handleCancelJump();
+                  return;
+                }
+                setGuestStayAtTop(false);
+                if (endIsElsewhere && onJumpToEnd) {
+                  jumpDirectionRef.current = 'end';
+                  setJumpPending('end');
+                  onJumpToEnd();
+                } else {
+                  setUserScrolled(false);
+                  paginationCooldownRef.current = Date.now() + 1000;
+                  scrollToEdgeRef.current('bottom');
+                }
+              }}
+            />
           </div>
           {(isScrollable || hasMoreAbove || hasMoreBelow) && (
             <div className="hidden sm:block w-2 self-stretch bg-sol-bg-highlight rounded-full overflow-hidden">
@@ -5924,6 +5890,7 @@ const ConversationViewInner = (
     </TeamProposalContext.Provider>
     </ReviewComposerContext.Provider>
     </ImageGalleryProvider>
+    </LiveTailContext.Provider>
     </HostedCardShownContext.Provider>
     </HostedAskingContext.Provider>
     </DecisionHomeSessionContext.Provider>

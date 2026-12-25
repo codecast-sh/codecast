@@ -38,6 +38,7 @@ import * as path from "node:path";
 import { execFileAsync, execFileSync } from "../proc.js";
 import { procReading } from "../processCwds.js";
 import { destroyMarkOf, removeUnderSweepLock, TRASH_PREFIX, WORKTREES_DIR } from "./trash.js";
+import { branchTaken, moveDir, placeGitDir } from "./gitDirPlace.js";
 
 /** Where each remote's `refs/backup/*` is fetched to: `<BACKUP_REFS><remote>/<rest>`. */
 export const BACKUP_REFS = "refs/codecast/remote-backup/";
@@ -451,16 +452,6 @@ export type DestroyMark = {
   asker: { session: string | null; user: string };
 };
 
-function moveDir(from: string, to: string): void {
-  try {
-    fs.renameSync(from, to);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== "EXDEV") throw err;
-    fs.cpSync(from, to, { recursive: true });
-    fs.rmSync(from, { recursive: true, force: true });
-  }
-}
-
 /**
  * Move a linked worktree's git directory (`<common>/worktrees/<id>`: its HEAD, index and logs) into the tree as its
  * `.git`, its common directory named absolutely. Git still answers for the tree there; `git worktree list` and the
@@ -504,9 +495,9 @@ function branchOf(tree: string): string | null {
   }
 }
 
-/** Undo takeGitDirInto for a tree now at `tree`: its git directory back under the common one, linked both ways, and
- *  `branch` checked out again when it still points at the pinned commit and no other worktree has it. */
-export function giveGitDirBack(tree: string, branch?: string | null): void {
+/** Undo takeGitDirInto for a tree now at `tree`, which will stand at `standsAt`: its git directory back under the common
+ *  one, linked both ways, and `branch` checked out again when it still points at the pinned commit and no other worktree has it. */
+export function giveGitDirBack(tree: string, branch?: string | null, standsAt = tree): void {
   const dotGit = path.join(tree, ".git");
   let common: string;
   try {
@@ -516,24 +507,12 @@ export function giveGitDirBack(tree: string, branch?: string | null): void {
     return; // a clone's own .git, or none
   }
   if (!path.isAbsolute(common)) return;
-  const dir = path.join(common, "worktrees");
-  fs.mkdirSync(dir, { recursive: true });
-  const base = path.basename(tree).replace(/[^A-Za-z0-9._-]/g, "-") || "kept";
-  let id = base;
-  for (let n = 1; fs.existsSync(path.join(dir, id)); n++) id = `${base}${n}`;
-  const admin = path.join(dir, id);
   fs.rmSync(path.join(dotGit, destroyMarkName), { force: true });
-  moveDir(dotGit, admin);
-  fs.writeFileSync(path.join(admin, "commondir"), "../..\n");
-  fs.writeFileSync(path.join(admin, "gitdir"), `${path.join(tree, ".git")}\n`);
-  fs.writeFileSync(dotGit, `gitdir: ${admin}\n`);
-  if (!branch) return;
+  const admin = placeGitDir({ from: dotGit, common, id: path.basename(standsAt).replace(/[^A-Za-z0-9._-]/g, "-") || "kept", tree, standsAt });
+  if (!branch || branchTaken(common, branch)) return;
   try {
-    const run = (...args: string[]) => execFileSync("git", ["-C", tree, ...args], { encoding: "utf-8", env: gitEnv(), stdio: ["ignore", "pipe", "ignore"] }).trim();
-    const taken = run("worktree", "list", "--porcelain").split("\n\n").some((b) => b.includes(`branch refs/heads/${branch}`));
-    if (!taken && run("rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`) === run("rev-parse", "HEAD")) {
-      fs.writeFileSync(path.join(admin, "HEAD"), `ref: refs/heads/${branch}\n`);
-    }
+    const at = (ref: string) => execFileSync("git", ["-C", tree, "rev-parse", "--verify", "--quiet", ref], { encoding: "utf-8", env: gitEnv(), stdio: ["ignore", "pipe", "ignore"] }).trim();
+    if (at(`refs/heads/${branch}^{commit}`) === at("HEAD")) fs.writeFileSync(path.join(admin, "HEAD"), `ref: refs/heads/${branch}\n`);
   } catch { /* the branch is gone or moved: it stays detached at its commit */ }
 }
 
@@ -575,7 +554,7 @@ export function destroyTrashHooks(repoRoot: string, name: string, formerPath: st
     },
     undo: (trash: string) => {
       fs.rmSync(destroyMarkOf(trash, false), { force: true });
-      giveGitDirBack(trash, branch);
+      giveGitDirBack(trash, branch, formerPath);
     },
   };
 }
