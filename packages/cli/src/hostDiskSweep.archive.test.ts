@@ -378,6 +378,16 @@ describe("bringing one back", () => {
   });
 });
 
+test("a tree goes though its git directory holds a socket or pipe, as git's file watcher leaves there", async () => {
+  const { tree } = fullTree();
+  execFileSync("mkfifo", [path.join(git(tree, "rev-parse", "--absolute-git-dir"), "fsmonitor--daemon.ipc")]);
+  age(tree);
+  policy(ON);
+  const r = await sweep();
+  expect(reasonOf(r, tree)).toBeUndefined();
+  expect(r.released).toContain(tree);
+});
+
 describe("a record whose old place git still lists, its folder gone (the daemon died in the middle)", () => {
   const cutShort = async () => {
     const { tree } = fullTree();
@@ -547,7 +557,7 @@ describe("a tree stays, whole and with no record left behind", () => {
     expect(git(repo, "rev-parse", "refs/codecast/cloud/seeded")).toBe(seed);
     expect(JSON.parse(fs.readFileSync(path.join(states, "old", "state.json"), "utf-8")).state).toBe("ready");
   });
-  for (const [what, taken] of [["cannot be put back", false], ["comes back without git's side of it", true]] as const) test(`one that ${what} keeps its record, which brings all of it back`, async () => {
+  test("one that cannot be put back keeps its record, which brings all of it back", async () => {
     const { tree, lost } = fullTree();
     const gitDir = git(tree, "rev-parse", "--absolute-git-dir");
     const before = contents(tree);
@@ -557,16 +567,13 @@ describe("a tree stays, whole and with no record left behind", () => {
     const real = fs.renameSync;
     const rename = spyOn(fs, "renameSync").mockImplementation((from, to) => {
       if (to === gitDir) throw new Error("no way back");
-      if (String(to).includes("_released-")) {
-        if (taken) fs.mkdirSync(gitDir, { recursive: true });
-        throw new Error("the last step failed");
-      }
+      if (String(to).includes("_released-")) throw new Error("the last step failed");
       return real(from, to);
     });
     try {
       expect(reasonOf(await sweep(), tree)).toMatch(/the last step failed.*record stays.*refs\/codecast\/kept\/old\//);
     } finally { rename.mockRestore(); }
-    expect(fs.existsSync(tree)).toBe(taken);
+    expect(fs.existsSync(tree)).toBe(false);
     expect(kept()).toHaveLength(1);
     const { restoreArchived } = await import("./worktreeArchive.js");
     const again = path.join(home, "again");
@@ -575,29 +582,69 @@ describe("a tree stays, whole and with no record left behind", () => {
     expect(git(again, "show", ":both.txt")).toBe("staged version");
     expect(git(again, "cat-file", "-t", lost)).toBe("commit");
   });
+  /** Sweep, with `act` run once while the moved tree is compared again. */
+  const sweepWhile = async (act: (trash: string) => void) => {
+    let ran = 0;
+    const real = fsp.readdir;
+    const readdir = spyOn(fsp, "readdir").mockImplementation(((at: string, o: any) => {
+      if (String(at).includes("_trash-") && !ran++) act(String(at));
+      return real(at, o);
+    }) as any);
+    try { return await sweep(); } finally { readdir.mockRestore(); expect(ran).toBeGreaterThan(0); }
+  };
+  const lateFile = (trash: string) => write(trash, "late.txt", "written late\n");
+  const statusOf = (tree: string) => git(tree, "status", "--porcelain").split("\n").filter((l) => !l.includes("late.txt")).join("\n");
   for (const late of [false, true]) test(`git forgetting missing worktrees while the moved tree is compared again harms nothing${late ? ": a late change still brings all of it back" : ""}`, async () => {
     const { tree } = fullTree();
     const status = git(tree, "status", "--porcelain");
     const before = contents(tree);
     age(tree);
     policy(ON);
-    let pruned = 0;
-    const real = fsp.readdir;
-    const readdir = spyOn(fsp, "readdir").mockImplementation(((at: string, o: any) => {
-      if (String(at).includes("_trash-") && !pruned++) {
-        git(repo, "worktree", "prune");
-        if (late) write(String(at), "late.txt", "written late\n");
-      }
-      return real(at, o);
-    }) as any);
-    let r: Awaited<ReturnType<typeof sweep>>;
-    try { r = await sweep(); } finally { readdir.mockRestore(); }
-    expect(pruned).toBeGreaterThan(0);
+    const r = await sweepWhile((trash) => { git(repo, "worktree", "prune"); if (late) lateFile(trash); });
     if (!late) return expect(r.released).toContain(tree);
     expect(reasonOf(r, tree)).toMatch(/changed while.*late\.txt/);
-    expect(git(tree, "status", "--porcelain").split("\n").filter((l) => !l.includes("late.txt")).join("\n")).toBe(status);
+    expect(statusOf(tree)).toBe(status);
     expect(contents(tree)).toMatchObject(before);
     expect(kept()).toEqual([]);
+  });
+  for (const sameBranch of [false, true]) test(`a worktree of the same name added meanwhile stays its own${sameBranch ? ", the branch it took too" : ""}`, async () => {
+    const { tree } = fullTree();
+    const status = git(tree, "status", "--porcelain");
+    const before = contents(tree);
+    const head = git(tree, "rev-parse", "HEAD");
+    age(tree);
+    policy(ON);
+    const other = path.join(home, "elsewhere", "old");
+    const r = await sweepWhile((trash) => {
+      git(repo, "worktree", "add", "-q", ...(sameBranch ? [other, "codecast/old"] : ["-b", "other", other, "main"]));
+      lateFile(trash);
+    });
+    expect(reasonOf(r, tree)).toMatch(/changed while.*late\.txt/);
+    expect(statusOf(tree)).toBe(status);
+    expect(contents(tree)).toEqual({ ...before, "late.txt": expect.any(String) });
+    expect(git(tree, "rev-parse", "HEAD")).toBe(head);
+    expect(git(tree, "rev-parse", "--abbrev-ref", "HEAD")).toBe(sameBranch ? "HEAD" : "codecast/old");
+    expect(git(repo, "worktree", "list", "--porcelain")).toContain(`worktree ${tree}\n`);
+    git(tree, "commit", "-q", "--allow-empty", "-m", "made in the tree that came back");
+    expect(git(other, "rev-parse", "--abbrev-ref", "HEAD")).toBe(sameBranch ? "codecast/old" : "other");
+    expect(git(other, "rev-parse", "HEAD")).toBe(sameBranch ? head : git(repo, "rev-parse", "main"));
+    expect(git(other, "status", "--porcelain")).toBe("");
+    expect(kept()).toHaveLength(sameBranch ? 1 : 0);
+  });
+  test("a new worktree at its old place is not taken for it, and its record stays", async () => {
+    const { tree } = fullTree();
+    const before = contents(tree);
+    age(tree);
+    policy(ON);
+    const r = await sweepWhile((trash) => { git(repo, "worktree", "add", "-q", "-b", "newer", tree, "main"); lateFile(trash); });
+    expect(reasonOf(r, tree)).toMatch(/record stays/);
+    expect(git(tree, "status", "--porcelain")).toBe("");
+    expect(git(tree, "rev-parse", "--abbrev-ref", "HEAD")).toBe("newer");
+    expect(fs.existsSync(path.join(tree, ".env"))).toBe(false);
+    expect(git(repo, "worktree", "list", "--porcelain").split("\n").filter((l) => l === `worktree ${tree}`)).toHaveLength(1);
+    const { restoreArchived } = await import("./worktreeArchive.js");
+    await restoreArchived(repo, "old", path.join(home, "again"));
+    expect(contents(path.join(home, "again"))).toEqual(before);
   });
   test("a file written between the check and the rename goes back with the tree", async () => {
     const { tree } = fullTree();

@@ -270,6 +270,8 @@ async function survey(repoRoot: string, name: string, tree: string, { idleMs, no
   const common = await real(tree, "--git-common-dir");
   if (common !== await real(repoRoot, "--git-common-dir")) stay("it belongs to another repository");
   if (path.dirname(gitDir) !== path.join(common, "worktrees")) stay("it is not a linked worktree");
+  // Its removal moves that directory with one rename, or not at all.
+  if (fs.statSync(gitDir).dev !== fs.statSync(tree).dev) stay("its git directory is on another disk");
   const half = HALF_DONE.find((f) => fs.existsSync(path.join(gitDir, f)));
   if (half) stay(`${half} stands: an operation is half done`);
   if (fs.existsSync(path.join(gitDir, "index.lock"))) stay("a git command holds its index");

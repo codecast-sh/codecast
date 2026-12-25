@@ -38,7 +38,8 @@ import { codecastPath } from "./codecastDir.js";
 import { treeGitDir } from "./land/hold.js";
 import { MERGED_REF_PREFIX } from "./mergeBack.js";
 import { readState, writeState, type PersistedWorkspaceState } from "./workspace/contract.js";
-import { moveDir, readTreeProcesses } from "./workspace/destroyGuard.js";
+import { readTreeProcesses } from "./workspace/destroyGuard.js";
+import { branchTaken, folderIdentity, placeGitDir } from "./workspace/gitDirPlace.js";
 import { heldReason } from "./workspace/treePolicy.js";
 import { WORKTREES_DIR } from "./workspace/trash.js";
 import { withWorktreeAdd } from "./workspace/worktreeAdd.js";
@@ -177,10 +178,11 @@ type Recorded = Map<string, { mode: string; oid: string }>;
 /**
  * The first way the tree at `at` differs from its record, or null. `gone`: files the release itself takes out (shared
  * links, what a teardown command removes) may be missing. `added`: which files the record lacks are no difference.
+ * `aside`: a folder that is not the tree's, never looked into.
  */
-async function difference(at: string, kept: Pick<Kept, "manifest">, recorded: Recorded, { gone = false, added = () => false }: { gone?: boolean; added?: (rel: string) => boolean } = {}): Promise<string | null> {
+async function difference(at: string, kept: Pick<Kept, "manifest">, recorded: Recorded, { gone = false, added = () => false, aside }: { gone?: boolean; added?: (rel: string) => boolean; aside?: string } = {}): Promise<string | null> {
   const skipped = new Set(kept.manifest.skipped);
-  const { files } = await readDisk(at, kept.manifest.format, (rel) => skipped.has(rel));
+  const { files } = await readDisk(at, kept.manifest.format, (rel) => rel === aside || skipped.has(rel));
   for (const [p, f] of files) {
     const r = recorded.get(p);
     if (!r && added(p)) continue;
@@ -259,25 +261,44 @@ const refused = new Map<string, { used: number; idleMs: number; at: number; reas
 
 /**
  * How a release that failed is undone. The tree's git directory leaves the repository with it, or `git worktree prune`
- * would delete it: moved whole, not a byte of it written, so nothing but a rename stands between the tree and git. The
- * release also drops a seeded tree's snapshot ref, and its branch when nothing was committed there.
+ * would delete it: moved whole, and written to on the way back only where another worktree took its name or branch
+ * meanwhile. The release also drops a seeded tree's snapshot ref, and its branch when nothing was committed there.
  */
 async function undoable(repoRoot: string, tree: string, gitDir: string, s: Survey, state: PersistedWorkspaceState | null) {
   const aside = (trash: string) => path.join(trash, `.codecast-git-${path.basename(gitDir)}`);
   const refs = (await Promise.all([s.branch && `refs/heads/${s.branch}`, state?.startPoint?.startsWith("refs/") && state.startPoint]
     .map(async (ref) => ref ? [ref, await gitTry(repoRoot, ["rev-parse", "--verify", "--quiet", ref])] as const : null))).filter((r) => !!r?.[1]);
+  const isTree = folderIdentity(tree);
+  const isGitDir = folderIdentity(gitDir);
+  let taken = false;
   return {
-    /** First thing once the tree is renamed: from the rename until here, any prune in the repository would take it. */
-    take: (trash: string): string => { moveDir(gitDir, aside(trash)); return aside(trash); },
+    /** Whether what stands at the tree's place is the tree, and not one made there since. */
+    stands: () => folderIdentity(tree) === isTree,
+    /** First thing once the tree is renamed: between the two a prune still takes it, and another worktree its name. */
+    take: (trash: string): string => {
+      if (folderIdentity(gitDir) !== isGitDir) throw new Error("git forgot it as it was moved");
+      fs.renameSync(gitDir, aside(trash));
+      taken = true;
+      return aside(trash);
+    },
     giveBack: (trash: string) => {
-      if (fs.existsSync(gitDir) || !fs.existsSync(aside(trash))) return;
-      fs.mkdirSync(path.dirname(gitDir), { recursive: true }); // git removes it with the last worktree
-      moveDir(aside(trash), gitDir);
+      if (!taken) return;
+      if (fs.existsSync(tree)) throw new Error("another folder stands in its place");
+      const common = path.dirname(path.dirname(gitDir));
+      // Two worktrees on one branch move it under each other: whoever took it meanwhile keeps it, and this one stands at its commit.
+      if (s.branch && branchTaken(common, s.branch)) fs.writeFileSync(path.join(aside(trash), "HEAD"), `${s.head}\n`);
+      placeGitDir({ from: aside(trash), common, id: path.basename(gitDir), tree: trash, standsAt: tree });
     },
     /** Put the refs back, then ask git whether the tree is what was surveyed: only then may its record go. */
     whole: async (): Promise<boolean> => {
+      const at = treeGitDir(tree);
+      if (!at || folderIdentity(at) !== isGitDir) {
+        // Its own is gone, and its name may be another worktree's, now or later: never leave the tree working on that one.
+        fs.writeFileSync(path.join(tree, ".git"), `gitdir: ${gitDir}.gone\n`);
+        return false;
+      }
       for (const r of refs) await gitTry(repoRoot, ["update-ref", r![0], r![1]!, ""]); // only where it is gone
-      return treeGitDir(tree) === gitDir && gitStateOf(gitDir) === s.gitState && await gitTry(tree, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]) === s.head;
+      return gitStateOf(at) === s.gitState && await gitTry(tree, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]) === s.head;
     },
   };
 }
@@ -337,7 +358,7 @@ export async function archiveWorktree(o: { repoRoot: string; name: string; tree:
     await releaseTree(repoRoot, tree, {
       prepare: async (trash) => {
         const taken = back.take(trash);
-        const late = await difference(trash, ref, held, { gone: true, added: (rel) => rel.startsWith(`${path.basename(taken)}/`) || (tearsDown && SETUP_LOG_RE.test(rel)) });
+        const late = await difference(trash, ref, held, { gone: true, aside: path.basename(taken), added: (rel) => tearsDown && SETUP_LOG_RE.test(rel) });
         if (late || gitStateOf(taken) !== s.gitState) stay(`it changed while it was being removed (${late ?? "git moved in it"})`);
         await working(trash);
       },
@@ -352,12 +373,12 @@ export async function archiveWorktree(o: { repoRoot: string; name: string; tree:
     const why = (err as Error).message.split("\n")[0].slice(0, 300);
     // The record goes only once the tree stands and git has it whole. Until then the record may be all there is.
     if (!removed && kept) {
-      const stands = fs.existsSync(tree);
+      const stands = back.stands();
       if (stands) for (const l of links) try { if (!fs.existsSync(l.at)) fs.symlinkSync(l.target, l.at); } catch { /* the next acquire links it */ }
       try { if (stands && state) writeState(repoRoot, { ...state, updatedAt: new Date().toISOString() }); } catch (e) { log(`[WORKTREE-ARCHIVE] ${name}: its workspace record could not be written back: ${(e as Error).message}`); }
       // Before the release began nothing of the tree was touched.
       // Its files are put back whatever git answers: the tree that stays is the one someone finds.
-      const git = !begun || (stands && await back.whole()) ? null : "git does not have it as it was";
+      const git = !begun || (stands && await back.whole().catch(() => false)) ? null : "git does not have it as it was";
       const file = !begun || !stands ? null : await putBack(repoRoot, tree, kept, recorded!).catch((e) => (e as Error).message.split("\n")[0].slice(0, 200));
       const lacks = [git, file].filter(Boolean).join("; ");
       if (lacks) return keep(`${why}; it could not be put back whole (${lacks}), so its record stays: cast ws unarchive ${name} --to <folder> (${kept.ref})`);
@@ -435,9 +456,7 @@ export async function restoreArchived(repoRoot: string, which: string, to?: stri
 
   if (m.branch) {
     const tip = await gitTry(repoRoot, ["rev-parse", "--verify", "--quiet", `refs/heads/${m.branch}`]);
-    // An entry whose folder is gone holds no branch.
-    const taken = (await git(repoRoot, ["worktree", "list", "--porcelain"])).split("\n\n").map((b) => b.split("\n"))
-      .some((b) => b.includes(`branch refs/heads/${m.branch}`) && fs.existsSync(b[0].slice("worktree ".length)));
+    const taken = branchTaken(await git(repoRoot, ["rev-parse", "--path-format=absolute", "--git-common-dir"]), m.branch);
     if (taken || (tip && tip !== m.head)) notes.push(`it is on no branch: ${m.branch} ${taken ? "is checked out elsewhere" : "has moved since"}`);
     else {
       if (!tip) await git(repoRoot, ["branch", "--no-track", m.branch, m.head]);
