@@ -342,6 +342,39 @@ describe("whole-team destroy", () => {
     expect((await t.run((ctx: any) => ctx.db.get(conv))).owner_user_id).toBeUndefined();
   });
 
+  // The team's agent box is a member too, and loses its own team in the same
+  // delete, after some members and before others.
+  test.each(["deleteTeam", "destroyTeam"] as const)("%s releases sessions on the team's agent box, not on a personal one", async (how) => {
+    const { t, admin, member, plainAdmin, plainMember, teamA, plain, as } = await setup();
+    const [team, owner, before] = how === "destroyTeam" ? [teamA, admin, member] : [plain, plainAdmin, plainMember];
+    const { personal } = await t.run(async (ctx: any) => {
+      const seat = (u: Id<"users">) => ctx.db.insert("team_memberships", { user_id: u, team_id: team, role: "member", joined_at: 2 });
+      const box = await ctx.db.insert("users", { name: "Box", is_bot: true, team_id: team });
+      await seat(box);
+      const after = await ctx.db.insert("users", { name: "Eve", team_id: team });
+      await seat(after);
+      const solo = await ctx.db.insert("users", { name: "Solo box", is_bot: true });
+      const own = async (runner: Id<"users">, who: Id<"users">) => {
+        const conv = await ctx.db.insert("conversations", {
+          user_id: runner, owner_user_id: who, agent_type: "claude_code", session_id: crypto.randomUUID(),
+          started_at: 1, updated_at: 1, message_count: 0, status: "completed",
+        });
+        return ctx.db.insert("session_owners", { conversation_id: conv, user_id: who, added_by: who, added_at: 1 });
+      };
+      await own(box, before);
+      await own(box, after);
+      return { personal: await own(solo, before) };
+    });
+    if (how === "destroyTeam") {
+      await as(owner).mutation(api.regulatedDeletion.destroyTeam, { team_id: team, confirm_name: "Acme Health" });
+      await drain(t, deletionOf("team", String(team)));
+    } else {
+      await as(owner).mutation(api.teams.deleteTeam, { team_id: team, confirm_name: "Plain Co" });
+    }
+    for (let i = 0; i < 5; i++) { await new Promise((r) => setTimeout(r, 15)); await t.finishInProgressScheduledFunctions(); }
+    expect((await t.run((ctx: any) => ctx.db.query("session_owners").collect())).map((r: any) => r._id)).toEqual([personal]);
+  });
+
   test("a stalled delete resumes from its recorded roots", async () => {
     const { t, admin, teamA, as } = await setup();
     // More than one pass of work, so the chain is cut mid-way.
