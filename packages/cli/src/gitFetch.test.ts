@@ -7,6 +7,7 @@ import * as path from "node:path";
 import { fetchRemote, removeDeadKeeps, waitAtMost } from "./gitFetch.js";
 import { git as gitWithLimit, resetGitPlaneState, sweepGitPlane, type GitPlaneDeps, type RepoPlaneState } from "./gitPlane.js";
 import { stopGitGroups } from "./gitGroup.js";
+import { originHead } from "./lineDeploy.js";
 import { snapshotProcessTableAsync } from "./processTable.js";
 import { pollUntil } from "./test-helpers/pollUntil.js";
 
@@ -63,7 +64,7 @@ at=$(dirname "$(${REAL_GIT} rev-parse --path-format=absolute --git-common-dir)")
 printf x >> "$at/downloads"
 cat > "$at/pack.$$"
 printf x >> "$at/indexing"
-while [ ! -e "$at/open" ]; do sleep 0.05; done
+while [ ! -e "$at/open" ]; do [ -e "$at/busy" ] || sleep 0.05; done
 exec ${REAL_GIT} "$@" < "$at/pack.$$"
 `, { mode: 0o755 });
     process.env.GIT_EXEC_PATH = bin;
@@ -218,6 +219,102 @@ console.log(JSON.stringify(await waitAtMost(fetchRemote(${JSON.stringify(r.clone
     expect(r.keeps()).toEqual([]);
     expect(fs.existsSync(r.record)).toBe(false);
     process.kill(-dead, "SIGKILL"); // throws had it been ended
+  });
+});
+
+describe.skipIf(process.platform === "win32")("a fetch whose connection died without a word", () => {
+  /** The first `n` connections hang where `how` says; later ones are answered. */
+  const dies = (r: ReturnType<typeof behind>, how: "before any data" | "half way", n = 1) => {
+    const real = git(r.clone, "config", "core.sshCommand"), calls = path.join(dir, "calls"), ssh = path.join(dir, "dies");
+    fs.writeFileSync(calls, "");
+    const part = how === "half way" ? `${REAL_GIT} upload-pack ${r.origin} | { dd bs=1 count=200000 2>/dev/null; exec sleep 600; }` : "exec sleep 600";
+    fs.writeFileSync(ssh, `#!/bin/sh\nprintf x >> ${calls}\n[ $(wc -c < ${calls}) -gt ${n} ] && exec ${real} "$@"\n${part}\n`, { mode: 0o755 });
+    git(r.clone, "config", "core.sshCommand", ssh);
+    r.release();
+    return () => fs.readFileSync(calls, "utf-8").length;
+  };
+  const big = (r: ReturnType<typeof behind>) => {
+    delete process.env.GIT_EXEC_PATH; // git's own index-pack, at its own speed
+    fs.writeFileSync(path.join(r.src, "big"), randomBytes(500_000));
+    r.more("with a big file");
+  };
+  const reached = (calls: () => number) => pollUntil(() => calls() > 0, "the fetch to reach its transport", { ms: 20_000, every: 20 });
+
+  test("gives its place up: a deploy's look at main right behind it gets the current one", async () => {
+    const r = behind();
+    const calls = dies(r, "before any data");
+    const hung = fetchRemote(r.clone, ["origin", "--quiet"], { idleMs: 2_000 });
+    await reached(calls);
+    expect((await originHead(r.clone)).sha).toBe(git(r.src, "rev-parse", "main"));
+    expect(await hung).toMatchObject({ ok: false, timedOut: true, received: false, stderr: expect.stringContaining("origin sent nothing") });
+  });
+
+  test("a caller that joined it asks again for itself, once", async () => {
+    const r = behind();
+    const calls = dies(r, "before any data", 2);
+    const hung = fetchRemote(r.clone, ["origin", "--quiet"], { idleMs: 2_000 });
+    await reached(calls);
+    const joined = fetchRemote(r.clone, ["origin", "--quiet"], { idleMs: 2_000 });
+    expect(await joined).toMatchObject({ ok: false, timedOut: true });
+    expect((await hung).ok).toBe(false);
+    expect(calls()).toBe(2);
+    expect(await fetchRemote(r.clone, ["origin", "--quiet"])).toMatchObject({ ok: true });
+  });
+
+  test("whose starter has exited is ended by the next in line", async () => {
+    const r = behind();
+    const calls = dies(r, "before any data");
+    const script = path.join(dir, "caller.ts");
+    fs.writeFileSync(script, `import { fetchRemote, waitAtMost } from ${JSON.stringify(path.resolve(import.meta.dir, "gitFetch.ts"))};
+await waitAtMost(fetchRemote(${JSON.stringify(r.clone)}, ["origin", "--quiet"], { idleMs: 4000 }), 1500);\n`);
+    expect(spawnSync(process.execPath, [script], { timeout: 40_000 }).status).toBe(0);
+    await reached(calls);
+    const held = JSON.parse(fs.readFileSync(r.record, "utf-8"));
+    // Recorded by a clock that has since been set back.
+    fs.writeFileSync(r.record, JSON.stringify({ ...held, startedAt: Date.now() + 60 * MINUTE }));
+    expect(await fetchRemote(r.clone, ["origin", "--quiet"])).toMatchObject({ ok: true });
+    expect(r.upToDate()).toBe(true);
+    expect((await snapshotProcessTableAsync()).filter((p) => p.pgid === held.pid)).toEqual([]);
+  });
+
+  test("half way through a pack is ended too, and counts as a download", async () => {
+    const r = behind();
+    big(r);
+    dies(r, "half way");
+    expect(await fetchRemote(r.clone, ["origin", "--quiet"], { idleMs: 2_000 })).toMatchObject({ ok: false, timedOut: true, received: true, stderr: expect.stringContaining("stood still") });
+    expect(await fetchRemote(r.clone, ["origin", "--quiet"])).toMatchObject({ ok: true });
+  });
+
+  test("earns no wait: the next sweep asks again", async () => {
+    const r = behind();
+    const calls = dies(r, "before any data");
+    const d = deps({ fetchIdleMs: 2_000, fetchWaitMs: 40_000 });
+    const t0 = Date.now();
+    expect((await sweep([r.clone], t0, d))[0].fetch_ok).toBe(false);
+    expect((await sweep([r.clone], t0 + 1_000, d))[0].fetch_ok).toBe(true);
+    expect(calls()).toBe(2);
+  });
+
+  test("is told from one that indexes a pack it has whole, which runs on", async () => {
+    const r = behind();
+    fs.writeFileSync(path.join(dir, "clone/busy"), "");
+    const run = fetchRemote(r.clone, ["origin", "--quiet"], { idleMs: 3_000 });
+    await downloaded(r);
+    expect(await waitAtMost(run, 8_000)).toBeUndefined();
+    r.release();
+    expect(await run).toMatchObject({ ok: true });
+  });
+
+  test("is told from one that is slow but receiving, which runs on", async () => {
+    const r = behind();
+    big(r);
+    const ssh = path.join(dir, "slow");
+    fs.writeFileSync(ssh, `#!/bin/sh\n${REAL_GIT} upload-pack ${r.origin} | while :; do dd bs=1 count=40000 2>${dir}/dd; grep -q '^0+0' ${dir}/dd && exit; sleep 0.5; done\n`, { mode: 0o755 });
+    git(r.clone, "config", "core.sshCommand", ssh);
+    const began = Date.now();
+    expect(await fetchRemote(r.clone, ["origin", "--quiet"], { idleMs: 2_000 })).toMatchObject({ ok: true });
+    expect(Date.now() - began).toBeGreaterThan(5_000);
+    expect(r.upToDate()).toBe(true);
   });
 });
 

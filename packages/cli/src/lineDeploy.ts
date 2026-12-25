@@ -14,7 +14,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { spawn, spawnSync, type ChildProcess } from "./proc.js";
 import { deployCauseLine, deployNoteHeadline, deployStepCommand, LINE_DEPLOY_GRAPH, LINE_DEPLOY_STEP_LABELS, LINE_DEPLOY_STEPS, LIVE_NO_RUNNER, SEND_CI_RED, SEND_NOTHING_SENT, type DeployTargetBehind, type LineDeployProfile, type LineDeployStep } from "@codecast/shared/contracts/lineDeploy";
-import { fetchRemote, waitAtMost } from "./gitFetch.js";
+import { fetchRemote, MAIN_WAIT_MS, waitAtMost } from "./gitFetch.js";
 import { resolveCastInvocation } from "./castInvocation.js";
 import { behindCommit, stepCheckout } from "./deployAtCommit.js";
 import type { ResolvedLineProfile } from "./lineProfile.js";
@@ -62,11 +62,12 @@ export function expandDeployCommand(command: string, vars: { sha: string; deploy
   return command.replace(/\$(sha|deploy|actor|version)\b/g, (_, k: keyof typeof vars) => q(vars[k] ?? ""));
 }
 
-/** The default branch's head on origin, after a fetch it waits a minute for: what a deploy of main puts out. */
+/** The default branch's head on origin, after a fetch: what a deploy of main puts out. Says so when it is the head as last fetched. */
 export async function originHead(root: string): Promise<{ sha: string | null; branch: string }> {
   const head = spawnSync("git", ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], { cwd: root, encoding: "utf-8" });
   const branch = head.status === 0 ? String(head.stdout).trim().replace(/^origin\//, "") : "main";
-  await waitAtMost(fetchRemote(root, ["--quiet", "origin", branch]), 60_000);
+  const fetched = await waitAtMost(fetchRemote(root, ["--quiet", "origin", branch]), MAIN_WAIT_MS);
+  if (!fetched?.ok) console.error(`origin did not answer; this is ${branch} as last fetched`);
   const sha = spawnSync("git", ["rev-parse", `origin/${branch}`], { cwd: root, encoding: "utf-8" });
   return { sha: sha.status === 0 ? String(sha.stdout).trim() : null, branch };
 }
