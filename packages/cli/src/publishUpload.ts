@@ -8,6 +8,8 @@ import { fmt } from "./colors.js";
 import { formatBytes } from "./publishCommand.js";
 import { apiPost, apiUpload, type PublishDeps } from "./castApi.js";
 import type { PublishPayload } from "./publish.js";
+import { entryPath, INLINE_BUDGET_BYTES, pathsToUpload } from "./publishBudget.js";
+import { takePictures } from "./publishPictures.js";
 
 // Media already uploaded this run, so --watch republishes don't rehash big files.
 const uploadedMedia = new Map<string, string>();
@@ -48,29 +50,14 @@ export async function uploadMedia(deps: PublishDeps, payload: PublishPayload): P
   }
 }
 
-/** File bytes the publish body carries inline. The server decodes them inside a
- * 64 MB heap, so past this the biggest files go up first as raw uploads. */
-export const INLINE_BUDGET_BYTES = 4 * 1024 * 1024;
-
-/** Paths to upload ahead of the publish, biggest first, until the inline rest fits the budget. The entry page always stays inline. */
-export function pathsToUpload(files: Array<{ path: string; size: number }>, entryPath: string | null, budget = INLINE_BUDGET_BYTES): string[] {
-  let inline = files.reduce((sum, f) => sum + f.size, 0);
-  const out: string[] = [];
-  for (const f of [...files].sort((a, b) => b.size - a.size)) {
-    if (inline <= budget) break;
-    if (f.path === entryPath) continue;
-    out.push(f.path);
-    inline -= f.size;
-  }
-  return out;
-}
-
-export async function uploadLargeFiles(deps: PublishDeps, payload: PublishPayload): Promise<void> {
+/** Upload the biggest files ahead of the publish. `keep` names the ones whose text the server has to edit, sent inline. */
+export async function uploadLargeFiles(deps: PublishDeps, payload: PublishPayload, keep: ReadonlySet<string> = new Set()): Promise<void> {
   if (!payload.files) return;
   const inline = payload.files.filter((f) => f.content_b64 !== undefined);
   const bytes = new Map(inline.map((f) => [f.path, Buffer.from(f.content_b64!, "base64")]));
-  const entry = payload.kind === "bundle" && payload.entryHtmlPath ? path.relative(payload.source_path, payload.entryHtmlPath).split(path.sep).join("/") : null;
-  const chosen = new Set(pathsToUpload(inline.map((f) => ({ path: f.path, size: bytes.get(f.path)!.byteLength })), entry, INLINE_BUDGET_BYTES - Buffer.byteLength(payload.content ?? "")));
+  const sizes = inline.map((f) => ({ path: f.path, size: bytes.get(f.path)!.byteLength }));
+  const kept = sizes.filter((f) => keep.has(f.path)).reduce((sum, f) => sum + f.size, Buffer.byteLength(payload.content ?? ""));
+  const chosen = new Set(pathsToUpload(sizes.filter((f) => !keep.has(f.path)), entryPath(payload), INLINE_BUDGET_BYTES - kept));
   for (const f of payload.files) {
     if (!chosen.has(f.path)) continue;
     const b = bytes.get(f.path)!;
@@ -79,4 +66,11 @@ export async function uploadLargeFiles(deps: PublishDeps, payload: PublishPayloa
     delete f.content_b64;
     f.upload_id = upload_id;
   }
+}
+
+/** Everything a page needs stored before its publish request: its pictures as files of its own, its videos, its biggest files. */
+export async function sendFiles(deps: PublishDeps, payload: PublishPayload): Promise<void> {
+  const keep = await takePictures(deps, payload);
+  await uploadMedia(deps, payload);
+  await uploadLargeFiles(deps, payload, keep);
 }

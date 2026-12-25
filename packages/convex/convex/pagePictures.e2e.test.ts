@@ -264,17 +264,76 @@ for (const name of ["team.html", "team.md"]) {
   });
 }
 
-test("a folder's page and its stylesheet both show the page's own copy", async () => {
+const shows = async (address: string, bytes: Buffer) => (await get(address)).bytes.equals(bytes);
+
+test("a folder's pages, stylesheet, script and data file all show the page's own copy, from the root and from a subfolder", async () => {
   const bytes = png("c");
   const url = picture(bytes);
-  write("site/index.html", `<title>Site</title><link rel="stylesheet" href="css/a.css"><img src="${url}">`);
+  write("site/index.html", `<title>Site</title><link rel="stylesheet" href="css/a.css"><script src="app.js"></script><img src="${url}">`);
+  write("site/sub/two.html", `<title>Two</title><script src="../app.js"></script><img src="${url}">`);
   write("site/css/a.css", `body{background:url(${url})}`);
+  write("site/app.js", `document.querySelector("img").src = new URL("${url}").href;`);
+  write("site/data.json", JSON.stringify({ cover: url }));
+  write("site/art.svg", `<svg xmlns="http://www.w3.org/2000/svg"><image href="${url}"/></svg>`);
   const { slug } = await publish(path.join(home, "site"));
-  const [file] = own(await read(slug, "/"));
-  expect((await get(file)).bytes.equals(bytes)).toBe(true);
-  const relative = (await read(slug, "/css/a.css")).match(/url\((.+)\)/)![1];
-  expect((await get(new URL(relative, `https://x/cli/a/${slug}/css/a.css`).pathname)).bytes.equals(bytes)).toBe(true);
   expect((await row(slug)).kind).toBe("bundle");
+  const files = ["/", "/sub/two.html", "/css/a.css", "/app.js", "/data.json", "/art.svg"];
+  // An absolute address is the same picture whichever page loads the script or the data.
+  const addresses = async (query = "") => Promise.all(files.map(async (f) => {
+    const text = await read(slug, f + query);
+    expect(text).not.toContain(url);
+    const found = own(text);
+    expect([f, found.length]).toEqual([f, 1]);
+    return found[0];
+  }));
+  for (const at of await addresses()) expect(await shows(at, bytes)).toBe(true);
+
+  // Locked, each file hands its reader the key, and an address without it opens nothing.
+  await lock(slug);
+  const k = await unlock(slug, "open sesame");
+  for (const at of await addresses(`?k=${k}`)) {
+    expect(at).toContain(`?k=${k}`);
+    expect(await shows(at, bytes)).toBe(true);
+    expect(await shows(at.split("?")[0], bytes)).toBe(false);
+  }
+
+  // Two keys: SVG is XML, which takes no bare "&".
+  expect((await cast(["publish", "set", slug, "--email-gate"])).code).toBe(0);
+  const { e } = await post("/cli/artifacts/email-unlock", { slug, email: "mo@acme.dev" });
+  const art = await read(slug, `/art.svg?k=${k}&e=${e}`);
+  expect(art).toContain(`?k=${k}&amp;e=${e}"`);
+  expect(await shows(own(art)[0].replace("&amp;", "&"), bytes)).toBe(true);
+  expect(await shows(own(await read(slug, `/app.js?k=${k}&e=${e}`))[0], bytes)).toBe(true);
+});
+
+test("a folder whose only page is in a subfolder shows its picture", async () => {
+  const bytes = png("e");
+  write("deep/docs/page.html", `<title>Deep</title><img src="${picture(bytes)}">`);
+  write("deep/notes.txt", "x");
+  const { slug } = await publish(path.join(home, "deep"));
+  const [at] = own(await read(slug, "/"));
+  expect(await shows(at, bytes)).toBe(true);
+});
+
+test("a folder past the inline budget still sends the files that name a picture where the server can edit them", async () => {
+  const bytes = png("f");
+  const url = picture(bytes);
+  const MB = 1024 * 1024;
+  write("heavy/index.html", "<title>Heavy</title>");
+  write("heavy/data.json", JSON.stringify({ cover: url, pad: "x".repeat(2 * MB) }));
+  write("heavy/other.bin", Buffer.alloc(3 * MB));
+  write("heavy/huge.json", JSON.stringify({ cover: url, pad: "x".repeat(5 * MB) }));
+  const { slug, err } = await publish(path.join(home, "heavy"));
+  expect(err).toContain("uploading other.bin");
+  expect(err).toContain(`picture not copied into the page: ${url} (huge.json is 5.0MB, too large to point at a copy)`);
+  expect(await shows(own(JSON.parse(await read(slug, "/data.json")).cover)[0], bytes)).toBe(true);
+  expect(JSON.parse(await read(slug, "/huge.json")).cover).toBe(url);
+});
+
+test("a page saved from its published source is told which picture it does not carry", async () => {
+  const slug = await onePicture("saved.html", png("s"));
+  const { err } = await publish(write("resaved.html", await read(slug, "?src=raw")));
+  expect(err).toMatch(/the page names _pic\/[0-9a-f]{32}\.png, a picture of an already published page that is not here/);
 });
 
 test("a picture that is gone is named, keeps its address, and the publish succeeds", async () => {

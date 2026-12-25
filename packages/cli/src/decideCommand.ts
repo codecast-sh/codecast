@@ -39,9 +39,7 @@ import * as http from "http";
 import * as path from "path";
 import { Option, type Command } from "commander";
 import { apiPost, parseApiAnswer, type PublishDeps } from "./castApi.js";
-import { buildPublishPayload } from "./publish.js";
-import { takePictures } from "./publishPictures.js";
-import { uploadLargeFiles } from "./publishUpload.js";
+import { buildPublishPayload, sendFiles } from "./publish.js";
 import { commentOnDecision } from "./decideComment.js";
 import { stdinText } from "./sendBody.js";
 import { DECISION_KIT_GUIDE, DECISION_KIT_LINE, previewDecisionPage, usesDecisionKit } from "./decisionKit.js";
@@ -626,8 +624,7 @@ async function publishReport(deps: PublishDeps, file: string, sessionId: string)
   const absPath = path.resolve(file);
   if (!fs.existsSync(absPath)) fail(`No such report file: ${file}`);
   const payload = buildPublishPayload(absPath);
-  await takePictures(deps, payload);
-  await uploadLargeFiles(deps, payload);
+  await sendFiles(deps, payload);
   const result = await apiPost(
     deps,
     "/cli/artifacts/publish",

@@ -26,15 +26,15 @@ import {
   teamGatePage,
   sourcePage,
   diffPage,
-  editorPage,
 } from "./artifactPages";
+import { editorPage } from "./artifactEditorPage";
 import { renderMarkdownDocument, restyleMarkdownDocument } from "./artifactMarkdown";
 import { mediaBucketFromEnv, r2Presign } from "./lib/r2";
 import { CAST_PLAYER_JS } from "./lib/castPlayer";
 import { CAST_MOTION_JS } from "./lib/castMotion";
 import { CAST_DATA_JS } from "./lib/castData";
 import { pageUsesData } from "@codecast/shared/contracts/pageData";
-import { addressPagePictures, isPagePicturePath, movePagePictures } from "@codecast/shared/contracts/pagePictures";
+import { addressPagePictures, canNamePictures, isPagePicturePath, movePagePictures } from "@codecast/shared/contracts/pagePictures";
 import { appIconProblem, appIconSize, parsePageApp, type PageApp } from "@codecast/shared/contracts/pageApp";
 import { monogramPng } from "./lib/appIcon";
 import { servePageData, type PageDataSet } from "./pageData";
@@ -417,7 +417,8 @@ type PublishFile = { path: string; bytes?: Uint8Array; upload?: { storage_id: Id
 
 /** The files of a publish: a bundle's, or the pictures an html or markdown page
  * carries (contracts/pagePictures), with the addresses those replace in its
- * text. A Response is the refusal. */
+ * text. A bundle's own text files come back already pointed at the copies.
+ * A Response is the refusal. */
 async function readPublishFiles(
   ctx: ActionCtx,
   userId: Id<"users">,
@@ -450,6 +451,14 @@ async function readPublishFiles(
     const bytes = b64ToBytes(f.content_b64);
     total += bytes.byteLength;
     assets.push({ path, bytes, content_type: contentTypeFor(path) });
+  }
+  if (moved.size) {
+    for (const a of assets) {
+      if (!a.bytes || !canNamePictures(a.path)) continue;
+      const text = new TextDecoder().decode(a.bytes);
+      const out = movePagePictures(text, moved);
+      if (out !== text) a.bytes = new TextEncoder().encode(out);
+    }
   }
   if (!uploadRefs.length) return { assets, claimed: [], total, moved };
   const owned: Array<{ storage_id: Id<"_storage">; size: number; sha256: string }> | null = await ctx.runQuery(internal.artifacts.uploadsOwned, {
@@ -1343,6 +1352,16 @@ export const serve = httpAction(async (ctx, request) => {
     });
   }
 
+  // The keys this reader opened the page with. The page's own files sit behind
+  // the same gates, so an address the page is handed carries them.
+  const gate = new URLSearchParams();
+  if (mToken) gate.set("m", mToken);
+  if (kToken) gate.set("k", kToken);
+  if (artifact.email_gate && q.get("e")) gate.set("e", q.get("e")!);
+  const gateQuery = gate.toString();
+  // Pinned to the version shown, so a copy of the page still open after a republish keeps its pictures.
+  const pictureBase = (version: number) => `${pageServingOrigin(apiBase)}/cli/a/${artifact.slug}/_v/${version}/`;
+
   // --- Asset paths (current or versioned via _v/N/...) ---
   if (tail) {
     let version = artifact.version;
@@ -1381,7 +1400,14 @@ export const serve = httpAction(async (ctx, request) => {
       }
       return new Response(null, { status: 302, headers: { Location: mediaUrl, "Cache-Control": cachePolicy(artifact), "Access-Control-Allow-Origin": "*" } });
     }
-    return new Response(blob, {
+    let body: Blob | string = blob;
+    if (canNamePictures(path) && asset.size <= MAX_DOCUMENT_BYTES) {
+      const text = await blob.text();
+      // SVG is XML, where a bare & is an error that hides the whole image.
+      const shown = addressPagePictures(text, pictureBase(version), /\.svg$/i.test(path) ? gateQuery.replaceAll("&", "&amp;") : gateQuery);
+      if (shown !== text) body = shown;
+    }
+    return new Response(body, {
       status: 200,
       headers: {
         "Content-Type": asset.content_type,
@@ -1492,16 +1518,6 @@ export const serve = httpAction(async (ctx, request) => {
       cachePolicy(artifact),
     );
   }
-
-  // The keys this reader opened the page with. The page's own files sit behind
-  // the same gates, so an address the page is handed carries them.
-  const gate = new URLSearchParams();
-  if (mToken) gate.set("m", mToken);
-  if (kToken) gate.set("k", kToken);
-  if (artifact.email_gate && q.get("e")) gate.set("e", q.get("e")!);
-  const gateQuery = gate.toString();
-  // Pinned to the version shown, so a copy of the page still open after a republish keeps its pictures.
-  const pictureBase = (version: number) => `${pageServingOrigin(apiBase)}/cli/a/${artifact.slug}/_v/${version}/`;
 
   // --- ?edit=1 (always current version) ---
   if (q.get("edit") === "1") {
