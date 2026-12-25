@@ -194,7 +194,7 @@ import { useSessionRestart, ghostRestartContextFor } from "../hooks/useSessionRe
 import { devRenderCount, devCountElements } from "../lib/devRenderCount";
 import { MessageInput } from "./MessageInput";
 import { PlanBlock } from "./conversation/blocks/planBlock";
-import { CastBrowserRowContext, ChatWakeContext, DecisionReviewsContext, HostedAskingContext, HostedCardShownContext } from "../lib/conversationBlockContexts";
+import { CastBrowserRowContext, ChatWakeContext, DecisionReviewsContext, HostedAskingContext, HostedCardShownContext, LiveTailContext } from "../lib/conversationBlockContexts";
 import { UserIcon } from "./conversation/blocks/shared";
 import { agentColorMap } from "../lib/conversationBlockStyles";
 import { VaultReadyLine } from "./conversation/blocks/VaultRequestCard";
@@ -4518,6 +4518,7 @@ const ConversationViewInner = (
     <DecisionHomeSessionContext.Provider value={conversation?._id ?? null}>
     <HostedAskingContext.Provider value={hostedAsking === true}>
     <HostedCardShownContext.Provider value={hostedOwnCard}>
+    <LiveTailContext.Provider value={liveTail}>
     <ImageGalleryProvider conversationId={conversation?._id} onJumpToMessage={scrollToMessageById} quotable={showMessageInput && effectiveIsOwner}>
     <ReviewComposerContext.Provider value={reviewComposer}>
     <TeamProposalContext.Provider value={teamProposals}>
@@ -5924,6 +5925,7 @@ const ConversationViewInner = (
     </TeamProposalContext.Provider>
     </ReviewComposerContext.Provider>
     </ImageGalleryProvider>
+    </LiveTailContext.Provider>
     </HostedCardShownContext.Provider>
     </HostedAskingContext.Provider>
     </DecisionHomeSessionContext.Provider>
