@@ -100,8 +100,9 @@ export interface GitPlaneDeps {
    * wall (gitIdentity.ensureDeviceGitKey bound to the device label). Absent =
    * no fallback identity; auth failures surface as needs_access directly. */
   mintDeviceKey?: () => Promise<string | undefined>;
-  /** How long the sweep waits for a fetch, and how long a fetch may run. Set by tests. */
+  /** How long the sweep waits for a fetch, how long a fetch may run, and how long it may stand still. Set by tests. */
   fetchWaitMs?: number;
+  fetchIdleMs?: number;
   fetchLimitMs?: number;
   log: (line: string) => void;
 }
@@ -213,7 +214,7 @@ export function resetGitPlaneState(): void {
  */
 async function fetchOrigin(root: string, st: OriginState, deps: GitPlaneDeps, now: number): Promise<void> {
   const began = Date.now();
-  const fetch = (env?: NodeJS.ProcessEnv) => fetchRemote(root, ["origin", "--quiet", "--prune"], { env, limitMs: deps.fetchLimitMs });
+  const fetch = (env?: NodeJS.ProcessEnv) => fetchRemote(root, ["origin", "--quiet", "--prune"], { env, limitMs: deps.fetchLimitMs, idleMs: deps.fetchIdleMs });
   let res = await fetch(st.device ? deviceKeyEnv() : gitEnvFor(root));
   let denied = false;
   if (!res.ok && isGitAuthError(res.stderr)) {
@@ -240,9 +241,9 @@ async function fetchOrigin(root: string, st: OriginState, deps: GitPlaneDeps, no
     st.retryMs = undefined;
     return;
   }
-  // The wait is there to spare downloads. A fetch that got no further than asking (offline, refused, no access) cost
-  // nothing, and what stopped it can end any minute, so the next sweep asks again.
-  if (!res.timedOut && !res.received) return;
+  // The wait is there to spare downloads. A fetch that got no further than asking (offline, refused, no access, a
+  // connection that died) cost nothing, and what stopped it can end any minute, so the next sweep asks again.
+  if (!res.received) return;
   st.retryMs = Math.min(st.retryMs ? st.retryMs * 2 : RETRY_FIRST_MS, RETRY_MAX_MS);
   st.retryAt = now + (Date.now() - began) + st.retryMs;
   deps.log(`[GITPLANE] download failed in ${root} (${st.error}); next try in ${Math.round(st.retryMs / 60_000)}m`);

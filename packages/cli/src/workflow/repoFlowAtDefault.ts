@@ -15,7 +15,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { createHash } from "node:crypto";
 import { spawnSync } from "../proc.js";
-import { fetchRemote, waitAtMost } from "../gitFetch.js";
+import { fetchRemote, MAIN_WAIT_MS, waitAtMost } from "../gitFetch.js";
 import { parseWorkflowSource, type ReadFile } from "./parser.js";
 import { defaultFlowsCache } from "./teamFlowIndex.js";
 import { markFlowCopy } from "./flowCopy.js";
@@ -64,10 +64,10 @@ function readSet(src: string, file: string, top: string, read: ReadFile): Map<st
   return seen;
 }
 
-/** Fetch the default branch of `cwd`'s repo, waiting 20s at most: a failed or slower fetch leaves the local ref to read. */
+/** Fetch the default branch of `cwd`'s repo, waiting MAIN_WAIT_MS at most: a failed or slower fetch leaves the local ref to read. */
 export async function fetchDefaultBranch(cwd: string): Promise<void> {
   const [remote, ...branch] = (defaultRef(gitIn(cwd)) ?? "").split("/");
-  if (branch.length) await waitAtMost(fetchRemote(cwd, ["--quiet", remote, branch.join("/")]), 20_000);
+  if (branch.length) await waitAtMost(fetchRemote(cwd, ["--quiet", remote, branch.join("/")]), MAIN_WAIT_MS);
 }
 
 /**

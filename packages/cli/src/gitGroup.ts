@@ -13,8 +13,8 @@ const running = new Set<number>();
 export interface GitGroupOptions {
   env?: NodeJS.ProcessEnv;
   timeoutMs: number;
-  /** Told the child's pid (its group id) as soon as it runs. */
-  onStart?: (pid: number) => void;
+  /** Told the child's pid (its group id) as soon as it runs, and given the way to end the group before the limit. */
+  onStart?: (pid: number, end: () => void) => void;
   /** This process may exit before git does. A caller awaiting the result keeps the event loop alive itself. */
   unref?: boolean;
 }
@@ -25,11 +25,11 @@ export async function runGitGroup(args: string[], opts: GitGroupOptions): Promis
   const child = spawn("git", args, { stdio: ["ignore", "ignore", "pipe"], detached: posix, env: opts.env ?? process.env });
   const pid = child.pid;
   if (pid && posix) running.add(pid);
-  if (pid) opts.onStart?.(pid);
   let stderr = "";
   child.stderr?.on("data", (d) => { if (stderr.length < STDERR_MAX) stderr += String(d); });
   let ending: Promise<void> | undefined;
-  const timer = setTimeout(() => { ending = end(); }, opts.timeoutMs);
+  const stop = () => { ending ??= end(); };
+  const timer = setTimeout(stop, opts.timeoutMs);
   const end = async () => {
     if (pid && posix) {
       // Loaded only here, to keep it off the daemon's boot graph.
@@ -39,6 +39,7 @@ export async function runGitGroup(args: string[], opts: GitGroupOptions): Promis
       if (child.exitCode === null && child.signalCode === null) signalGroup(pid, "SIGKILL");
     } else child.kill("SIGKILL");
   };
+  if (pid) opts.onStart?.(pid, stop);
   if (opts.unref) {
     timer.unref?.();
     child.unref();
