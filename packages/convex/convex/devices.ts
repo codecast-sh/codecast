@@ -1,3 +1,4 @@
+import { recordPoolNames } from "./lib/poolNames";
 import { namerFor } from "./lib/personNaming";
 import { normalizeRemoteAddress } from "@codecast/shared/contracts/remoteUrl";
 import { hostsLineWork } from "./ccSwitchAhead";
@@ -1094,6 +1095,7 @@ export async function performRemoveDevices(
     // consent for that machine as it was, not for whatever returns under its id.
     await performSetDeviceShares(ctx, userId, deviceId, []);
     await ctx.db.delete(device._id);
+    await recordPoolNames(ctx, device.user_id, device.device_id, null, device.cc_accounts);
     await ctx.scheduler.runAfter(0, internal.capabilityState.deleteDeviceState, {
       user_id: userId,
       device_id: deviceId,

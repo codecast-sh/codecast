@@ -58,6 +58,16 @@ export const accountPoolTables = {
     .index("by_share", ["share_id"])
     .index("by_user_device", ["user_id", "device_id"]),
 
+  // Which `pool-` profile on a machine is a copy of which share, one row per machine that has any. The machine reports
+  // it in devices.cc_accounts, but a heartbeat rewrites that row every minute and re-runs every live read of it. This
+  // row is written only when the copies change (lib/poolNames.ts), so the inbox list and an open conversation read it.
+  account_pool_names: defineTable({
+    user_id: v.id("users"),
+    device_id: v.string(),
+    // share_id is absent for a profile of the person's own that happens to start with `pool-`.
+    names: v.array(v.object({ name: v.string(), share_id: v.optional(v.string()) })),
+  }).index("by_user_device", ["user_id", "device_id"]),
+
   // Tokens a person spent on an account, per UTC day: the pool's per-person
   // split. Folded from usage_pending rows that carry the account they ran on
   // (lib/usageDaily.ts), beside the per-person user_usage_daily.
