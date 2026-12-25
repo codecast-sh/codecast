@@ -21,7 +21,7 @@
  *   2. FRESHNESS — fetch origin on a cadence, so origin/<branch> is a fact
  *      about the world rather than about the last time someone ran fetch.
  *      Once per repository however many worktrees it has, in the background
- *      when it is slow, and with a growing wait after a failure.
+ *      when it is slow, and with a growing wait after a download that failed.
  *      Recovery from a failing fetch is reported upstream (same resurrect).
  *   3. MEASURE — ahead/behind vs upstream, published with the device
  *      heartbeat so drift is visible in the UI instead of discovered during
@@ -52,7 +52,7 @@ const GIT_TIMEOUT_MS = 30_000;
 const FETCH_INTERVAL_MS = 10 * 60_000;
 /** How long a sweep waits for a fetch it started. A slower one goes on, and a later sweep reports it. */
 const FETCH_WAIT_MS = 10_000;
-/** The wait after a failed fetch, doubled by each further failure. */
+/** The wait after a fetch that spent a download and failed, doubled by each further one. */
 const RETRY_FIRST_MS = 5 * 60_000;
 const RETRY_MAX_MS = 60 * 60_000;
 /** Concurrent repos per sweep; fetches are network-bound and gentle. */
@@ -184,7 +184,7 @@ interface OriginState {
   needsAccess?: boolean;
   /** The device key is the identity that works. */
   device?: boolean;
-  /** No fetch before this, after a failure; `retryMs` is the wait that set it. */
+  /** No fetch before this, after a download that failed; `retryMs` is the wait that set it. */
   retryAt?: number;
   retryMs?: number;
   /** The fetch under way: the sweep that started it, and that sweep's bounded wait for it. */
@@ -223,7 +223,9 @@ async function fetchOrigin(root: string, st: OriginState, deps: GitPlaneDeps, no
     const pubkey = await deps.mintDeviceKey?.();
     if (pubkey && isSshRemote(st.origin) && !st.device && identityFor(root) !== "device") {
       res = await fetch(deviceKeyEnv());
-      if (res.ok) {
+      // Received means let in: a download that then failed says nothing about access.
+      if (res.ok || res.received) {
+        denied = false;
         st.device = true;
         deps.log(`[GITPLANE] device key is the working identity for ${root}`);
       }
@@ -231,16 +233,19 @@ async function fetchOrigin(root: string, st: OriginState, deps: GitPlaneDeps, no
   }
   st.ok = res.ok;
   st.error = res.ok ? undefined : res.stderr.slice(0, 200);
-  st.needsAccess = !res.ok && denied;
-  if (res.ok) st.fetchedAt = now;
-  if (res.ok || denied) {
-    // A refusal downloads nothing, and access can be granted any minute: the next sweep asks again.
-    st.retryAt = st.retryMs = undefined;
+  st.needsAccess = denied;
+  st.retryAt = undefined;
+  if (res.ok) {
+    st.fetchedAt = now;
+    st.retryMs = undefined;
     return;
   }
+  // The wait is there to spare downloads. A fetch that got no further than asking (offline, refused, no access) cost
+  // nothing, and what stopped it can end any minute, so the next sweep asks again.
+  if (!res.timedOut && !res.received) return;
   st.retryMs = Math.min(st.retryMs ? st.retryMs * 2 : RETRY_FIRST_MS, RETRY_MAX_MS);
   st.retryAt = now + (Date.now() - began) + st.retryMs;
-  if (res.timedOut) deps.log(`[GITPLANE] ${res.stderr} in ${root}; next try in ${Math.round(st.retryMs / 60_000)}m`);
+  deps.log(`[GITPLANE] download failed in ${root} (${st.error}); next try in ${Math.round(st.retryMs / 60_000)}m`);
 }
 
 async function sweepRepo(repo: GitPlaneRepo, deps: GitPlaneDeps, now: number): Promise<RepoPlaneState> {

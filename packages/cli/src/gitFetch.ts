@@ -9,6 +9,14 @@
  *
  * The running fetch is recorded in the repository's git directory. Whoever fetches next waits for it, ends it when it
  * is past its limit with nobody left to do so, and removes the .keep of one that died.
+ *
+ * Fetches with a limit of their own that stay out of here:
+ * - run/hostRunner.ts travels to a host as the source of one function, which can import nothing.
+ * - ciPoolHost.ts and ciRun/command.ts hold the CI mirror's flock, and their limit ends flock alone: git goes on and finishes.
+ * - cloud/transfer.ts fetches into a repository it makes for the purpose and deletes, or on a host over ssh, as
+ *   cloud/env/apply.ts does.
+ * - lineMerge.ts defaultExec, the merge stations' runner, is synchronous and swapped whole by their callers. Its 120s
+ *   still ends git alone.
  */
 
 import * as fs from "node:fs";
@@ -25,31 +33,47 @@ const POLL_MS = 500;
 /** How long a record may lack its pid: the moment between claiming the repository and git starting. */
 const CLAIM_MS = 10_000;
 
-export interface FetchResult { ok: boolean; stderr: string; timedOut: boolean }
+export interface FetchResult {
+  ok: boolean;
+  stderr: string;
+  timedOut: boolean;
+  /** A fetch that failed had begun to receive a pack, so the next one downloads it again. */
+  received: boolean;
+}
 interface FetchRecord { pid?: number; startedAt: number; limitMs: number }
 
 /** The git directory every worktree of `cwd`'s repository shares, or null outside one. */
-export async function gitCommonDir(cwd: string): Promise<string | null> {
+export async function gitCommonDir(cwd: string, env?: NodeJS.ProcessEnv): Promise<string | null> {
+  return (await gitLine(cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"], env)) || null;
+}
+
+/** A local git read's output, or "" when it failed. */
+async function gitLine(cwd: string, args: string[], env?: NodeJS.ProcessEnv): Promise<string> {
   try {
-    const { stdout } = await execFileAsync("git", ["-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"], { encoding: "utf-8", timeout: 30_000 });
-    return stdout.trim() || null;
+    const { stdout } = await execFileAsync("git", ["-C", cwd, ...args], { encoding: "utf-8", timeout: 30_000, ...(env ? { env } : {}) });
+    return stdout.trim();
   } catch {
-    return null;
+    return "";
   }
 }
 
 /** The last fetch asked for per repository, which the next one follows, or joins when it asks the same. */
 const queued = new Map<string, { key: string; run: Promise<FetchResult> }>();
 
-/** `git fetch <args>` in `cwd`, after any fetch the repository already runs. Never prompts, never rejects, and never holds the process open. */
-export async function fetchRemote(cwd: string, args: string[], opts: { env?: NodeJS.ProcessEnv; limitMs?: number } = {}): Promise<FetchResult> {
-  const dir = await gitCommonDir(cwd);
-  if (!dir) return { ok: false, stderr: `not a git repository: ${cwd}`, timedOut: false };
-  const key = JSON.stringify([args, opts.env?.GIT_SSH_COMMAND]);
+/**
+ * `git fetch <args>` in `cwd`, after any fetch the repository already runs. Never prompts, never rejects, and never
+ * holds the process open. One that asks the same as the last one waiting or running takes its answer, unless `fresh`: that answer can predate a push.
+ */
+export async function fetchRemote(cwd: string, args: string[], opts: { env?: NodeJS.ProcessEnv; limitMs?: number; fresh?: boolean } = {}): Promise<FetchResult> {
+  const dir = await gitCommonDir(cwd, opts.env);
+  if (!dir) return { ok: false, stderr: `not a git repository: ${cwd}`, timedOut: false, received: false };
+  // The remotes' URLs too: after a `remote set-url`, the old origin's answer is no answer.
+  const urls = await gitLine(cwd, ["config", "--get-regexp", "^remote\\..*\\.url$"], opts.env);
+  const key = JSON.stringify([args, opts.env?.GIT_SSH_COMMAND, urls]);
   const prior = queued.get(dir);
-  if (prior?.key === key) return prior.run;
+  if (prior?.key === key && !opts.fresh) return prior.run;
   const fetch = () => fetchAlone(dir, cwd, args, opts.env, opts.limitMs ?? FETCH_LIMIT_MS)
-    .catch((e): FetchResult => ({ ok: false, stderr: (e as Error).message, timedOut: false }));
+    .catch((e): FetchResult => ({ ok: false, stderr: (e as Error).message, timedOut: false, received: false }));
   const entry = { key, run: prior ? prior.run.then(fetch) : fetch() };
   queued.set(dir, entry);
   void entry.run.then(() => { if (queued.get(dir) === entry) queued.delete(dir); });
@@ -77,7 +101,7 @@ async function fetchAlone(dir: string, cwd: string, args: string[], env: NodeJS.
   }
   let pid: number | undefined;
   const { code, stderr, timedOut } = await runGitGroup(["-C", cwd, "fetch", ...args], {
-    env: { ...process.env, ...env, GIT_TERMINAL_PROMPT: "0" },
+    env: { ...(env ?? process.env), GIT_TERMINAL_PROMPT: "0" },
     timeoutMs: limitMs,
     unref: true,
     onStart: (started) => {
@@ -86,9 +110,10 @@ async function fetchAlone(dir: string, cwd: string, args: string[], env: NodeJS.
     },
   });
   // A fetch that succeeded removed its own .keep, and may have left git's background maintenance running.
+  let received = false;
   if (code === 0) fs.rmSync(file, { force: true });
-  else await settle(dir, file, { ...claim, pid });
-  return { ok: code === 0, stderr: timedOut ? `git fetch ended after ${Math.round(limitMs / 1000)}s` : stderr, timedOut };
+  else received = await settle(dir, file, { ...claim, pid });
+  return { ok: code === 0, stderr: timedOut ? `git fetch ended after ${Math.round(limitMs / 1000)}s` : stderr, timedOut, received };
 }
 
 function claimRecord(file: string, claim: FetchRecord): boolean {
@@ -127,21 +152,37 @@ async function stillRuns(held: FetchRecord): Promise<boolean> {
   return false;
 }
 
-/** Take a dead fetch's record away, with any .keep it left. An index-pack that outlived it would write one yet, so that ends first. */
-async function settle(dir: string, file: string, held: FetchRecord | null): Promise<void> {
-  if (!held) return;
-  if (held.pid) await endIndexPack(held.pid);
-  removeDeadKeeps(path.join(dir, "objects", "pack"), held.startedAt);
+/**
+ * Take a dead fetch's record away, with any .keep it left. An index-pack that outlived it would write one yet, so that
+ * ends first. Returns whether the fetch had begun to receive a pack: it left an index-pack, a pack or part of one.
+ */
+async function settle(dir: string, file: string, held: FetchRecord | null): Promise<boolean> {
+  if (!held) return false;
+  const packDir = path.join(dir, "objects", "pack");
+  const indexing = held.pid ? await endIndexPack(held.pid) : false;
+  const received = indexing || packsSince(packDir, held.startedAt);
+  removeDeadKeeps(packDir, held.startedAt);
   // Another process may have settled the same dead fetch and claimed the repository since.
   if (readRecord(file)?.startedAt === held.startedAt) fs.rmSync(file, { force: true });
+  return received;
 }
 
-/** End the index-pack a dead fetch left in its process group. Matched by its command too: an old record's group id can be another program's by now. */
-async function endIndexPack(group: number): Promise<void> {
-  if (process.platform === "win32") return;
-  try { process.kill(-group, 0); } catch { return; }
+/** Whether a pack, or the temporary file git receives one into, was written since `since`. */
+function packsSince(packDir: string, since: number): boolean {
+  try {
+    return fs.readdirSync(packDir).some((n) => /^(pack-.*\.pack|tmp_pack_.*)$/.test(n) && (fs.statSync(path.join(packDir, n), { throwIfNoEntry: false })?.mtimeMs ?? 0) >= since - 1_000);
+  } catch {
+    return false; // no packs yet
+  }
+}
+
+/** End the index-pack a dead fetch left in its process group, and say whether there was one. Matched by its command too: an old record's group id can be another program's by now. */
+async function endIndexPack(group: number): Promise<boolean> {
+  if (process.platform === "win32") return false;
+  try { process.kill(-group, 0); } catch { return false; }
   const rows = (await snapshotProcessTableAsync().catch(() => [])).filter((p) => p.pgid === group && / index-pack .*--keep=fetch-pack /.test(p.command));
   await killProcessTree(rows, 5_000);
+  return rows.length > 0;
 }
 
 /**
