@@ -23,11 +23,13 @@ let edge: any;
 let owner: Id<"users">;
 let ahead: number;
 let asked: string[][];
+let sent: unknown[];
 let logged: string[];
 
 beforeEach(async () => {
   ahead = 0;
   asked = [];
+  sent = [];
   logged = [];
   Date.now = () => saved.now() + ahead;
   console.error = (...args: unknown[]) => void logged.push(args.join(" "));
@@ -38,6 +40,7 @@ beforeEach(async () => {
   edge = makeEdge(origin);
   globalThis.fetch = (async (url: any, init: any) => {
     if (String(url) !== "https://a.codecast.sh/_clear") return edge.fetch(url, init);
+    sent.push(JSON.parse(init.body));
     asked.push(JSON.parse(init.body).slugs);
     return edge.at("IAD", "/_clear", init);
   }) as typeof fetch;
@@ -173,6 +176,24 @@ describe("asking the edge", () => {
     expect([asked, edge.purges]).toEqual([[[page.slug]], [[`page-${page.slug}`]]]);
   });
 
+  test("changing one page names only that page to the edge, also when it is tried again", async () => {
+    const page = await publish("alpha words");
+    const other = await publish("gamma words", { force_new: true, source_path: "/w/other" });
+    expect(other.slug).not.toBe(page.slug);
+    await quiet();
+    await open("PDX", `/${other.slug}/`);
+    const purge = { url: "https://api.cloudflare.com/client/v4/zones/zone1/purge_cache", method: "POST", body: { tags: [`page-${page.slug}`] } };
+    edge.purgeAnswer = () => Response.json({ success: false, errors: [] }, { status: 403 });
+    await manage(page, { password: "sample-pass" });
+    await quiet();
+    expect([sent, edge.apiCalls]).toEqual([[{ slugs: [page.slug] }], [purge]]);
+    edge.purgeAnswer = null;
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    await quiet();
+    expect([sent, edge.apiCalls]).toEqual([[{ slugs: [page.slug] }, { slugs: [page.slug] }], [purge, purge]]);
+    expect((await open("PDX", `/${other.slug}/`)).state).toBe("HIT");
+  });
+
   test("a clear that fails says why, is tried again, and then lands", async () => {
     const page = await heldPage();
     edge.purgeAnswer = () => Response.json({ success: false, errors: [{ code: 971, message: "slow down" }] }, { status: 429 });
@@ -230,7 +251,13 @@ describe("asking the edge", () => {
   test("many pages in one change share one run, a hundred to a request, whether or not it works", async () => {
     const slugs = Array.from({ length: 250 }, (_, i) => `sample${String(i).padStart(6, "0")}`);
     const runs = () => t.run((ctx: any) => ctx.db.system.query("_scheduled_functions").collect()).then((all: any[]) => all.filter((f) => f.name.startsWith("pageClears")).length);
-    const change = () => t.mutation(async (ctx: any) => { for (const slug of slugs) await clearHeldCopies(ctx, slug); });
+    // A mutation's clock stands still on Convex.
+    const change = async () => {
+      const [now, at] = [Date.now, Date.now()];
+      Date.now = () => at;
+      await t.mutation(async (ctx: any) => { for (const slug of slugs) await clearHeldCopies(ctx, slug); });
+      Date.now = now;
+    };
     await change();
     expect(await runs()).toBe(1);
     await quiet();

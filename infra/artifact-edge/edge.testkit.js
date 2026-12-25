@@ -27,6 +27,8 @@ export function makeEdge(origin) {
     },
     /** Purge calls Cloudflare took, as tag lists. */
     purges: [],
+    /** Every request made to Cloudflare's API, taken or not. */
+    apiCalls: [],
     /** Set to answer the purge call otherwise. */
     purgeAnswer: null,
     clearsDown: false,
@@ -45,6 +47,7 @@ export function makeEdge(origin) {
       return res;
     },
     fetch: async (url, init) => {
+      if (new URL(url).hostname === "api.cloudflare.com") edge.apiCalls.push({ url: String(url), method: init?.method, body: init?.body && JSON.parse(init.body) });
       if (String(url) !== PURGE_URL) return origin(String(url), init);
       if (edge.purgeAnswer) return edge.purgeAnswer();
       if (init.headers.Authorization !== "Bearer purge-token") return Response.json({ success: false, errors: [{ code: 10000, message: "Authentication error" }] }, { status: 403 });
