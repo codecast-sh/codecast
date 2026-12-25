@@ -25,6 +25,7 @@ import { downloadAttachedFile } from "./attachedFileDownload.js";
 import { mapLimit } from "@codecast/shared/async";
 import { holdConversationForPrompt, isForcedPastDialog, isMachineSent, promptHoldRemainingMs, releasePromptHold, setForcedPastDialog, setMachineSent, setPendingRedrive, noteResumeFailure, resumeParkRemainingMs, clearResumeFailures, explainParkedRow, isLateResend } from "./pendingPromptHold.js";
 import { newlyAsked, typedMenuReply, typedPollAnswer } from "./typedPollAnswer.js";
+import { planMenuSteps } from "./planMenu.js";
 import { closeOwnCommandPanel, confirmModelSwitch, mayOpenPanel, paneDialogQuestion, rememberCommandPanel } from "./commandPanel.js";
 import { codexTurnErrorMessage } from "./codexTurnError.js";
 import { INGEST_CLIENTS, INGEST_WINDOW_ROWS, type IngestJob } from "./workers/ingestTypes.js";
@@ -570,7 +571,6 @@ const execAsync = (cmd: string, opts?: any): Promise<{ stdout: string; stderr: s
     _activeChildren.add(child);
   });
 };
-
 
 // Drop inherited Claude session markers, and fill a missing USER, before SAFE_ENV is captured (see agentEnv.ts).
 nameUser(scrubAgentEnv(process.env));
@@ -1636,7 +1636,6 @@ function resolveCodexPermissionDefaults(config?: Config | null) {
 interface ConversationCache {
   [sessionId: string]: string;
 }
-
 
 interface PendingMessages {
   [sessionId: string]: Array<{
@@ -4093,7 +4092,6 @@ async function executeCommandBatch(
     }
   }
 }
-
 
 let daemonCommandPollInFlight = false;
 // The outage clock feeds self-heal, which restarts the daemon. A failure it
@@ -18805,7 +18803,9 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
       return;
     }
 
-    const menuSteps = pollMenuSteps(poll);
+    // A plan card's answer presses the menu's own line for it, found by its words (planMenu.ts).
+    const menuSteps = planMenuSteps(liveMenu, poll, (why) => log(`${why} in ${target}`));
+    if (!menuSteps) return;
     for (const step of menuSteps) {
       // Enter takes whatever row is highlighted, and this answer names none.
       if (liveMenu.unnumbered && step.key === "Enter") {
