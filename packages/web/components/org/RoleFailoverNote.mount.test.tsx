@@ -141,3 +141,33 @@ test("a viewer who may not move it sees the held line without Move now", async (
   expect(host.querySelector("[data-failover-now]")).toBeNull();
   await unmount();
 });
+
+const old = { ...kept, reason: "below_floor" as const, next: undefined };
+async function mountUpdate(failover: any, state: any) {
+  let pressed = 0;
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  await act(async () => { root.render(React.createElement(RoleFailoverNote, { role: { handle: "a", name: "A" }, failover, viewerId: "me", nameOf, back: null, update: { state, press: async () => { pressed++; } } })); });
+  const button = host.querySelector("[data-failover-update]") as HTMLButtonElement | null;
+  if (button) await act(async () => { button.click(); });
+  const out = { text: host.textContent!, button: button?.textContent?.trim(), pressed };
+  await act(async () => root.unmount());
+  return out;
+}
+
+test("a machine whose Codecast is too old offers Update, and says when it can't be pressed and why", async () => {
+  const ok = await mountUpdate(old, "ok");
+  expect(ok.text).toContain("Codecast there is too old");
+  expect([ok.button, ok.pressed]).toEqual(["Update", 1]);
+  const failed = await mountUpdate(old, "failed");
+  expect([failed.button, failed.pressed]).toEqual(["Retry", 1]);
+  expect(failed.text).toContain("its update failed");
+  const blocked = await mountUpdate({ ...old, update_blocked: "runs from source" }, "blocked");
+  expect(blocked.button).toBeUndefined();
+  expect(blocked.text).toContain("can't update itself: runs from source");
+  const theirs = await mountUpdate({ ...old, from: { ...old.from, user_id: "jason" } }, "not_yours");
+  expect(theirs.button).toBeUndefined();
+  expect(theirs.text).toContain("only Jason can update it");
+  expect((await mountUpdate(old, "updating")).button).toBeUndefined();
+});

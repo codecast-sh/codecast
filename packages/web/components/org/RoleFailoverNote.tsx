@@ -8,9 +8,11 @@
 // changes the account the role runs and bills under goes through the
 // consequential review first.
 import { useState } from "react";
-import { ArrowRight, Check, MonitorUp, TriangleAlert, Undo2 } from "lucide-react";
-import { ROLE_FAILOVER_NO_HOST, ROLE_STAYS_LABEL, moveBackRefusal, roleFailoverBillsUnder, roleFailoverReasonWords, roleFailoverTag, roleMoveNowBillsUnder, type MoveBackState, type RoleFailover } from "@codecast/shared/contracts/roleFailover";
+import { ArrowRight, Check, Download, MonitorUp, TriangleAlert, Undo2 } from "lucide-react";
+import { ROLE_FAILOVER_NO_HOST, ROLE_STAYS_LABEL, moveBackRefusal, roleFailoverBillsUnder, roleFailoverReasonWords, roleFailoverTag, roleHostUpdateWords, roleMoveNowBillsUnder, type MoveBackState, type RoleFailover } from "@codecast/shared/contracts/roleFailover";
+import { useRoleHostUpdate, type RoleHostUpdate } from "../../hooks/useRoleHostUpdate";
 import { useRoleMoveBack } from "../../hooks/useRoleMoveBack";
+import { toast } from "sonner";
 import { cn } from "../../lib/utils";
 import { OrgButton } from "./OrgButton";
 import { SwitchReview } from "../consequential/ConsequentialSwitch";
@@ -34,18 +36,21 @@ type NoteProps = {
  *  is read from their machines in the store. */
 export function RoleFailoverLine(props: NoteProps) {
   const back = useRoleMoveBack(props.failover);
-  return <RoleFailoverNote {...props} back={back} />;
+  const update = useRoleHostUpdate(props.failover);
+  return <RoleFailoverNote {...props} back={back} update={update} />;
 }
 
 /** `back`: what a press would meet (roleMoveBackState). Move back is offered
  *  only to a viewer who can make it: a host they may not use shows who can
- *  instead, and a host still offline shows the button held. */
-export function RoleFailoverNote({ role, failover: f, viewerId, nameOf, onMoveBack, onKeep, onMoveNow, back, className }: NoteProps & { back: MoveBackState | null }) {
+ *  instead, and a host still offline shows the button held. `update`: Update on a
+ *  machine whose Codecast is too old, or why this viewer has none to press. */
+export function RoleFailoverNote({ role, failover: f, viewerId, nameOf, onMoveBack, onKeep, onMoveNow, back, update, className }: NoteProps & { back: MoveBackState | null; update?: RoleHostUpdate | null }) {
   const [reviewing, setReviewing] = useState(false);
   const stuck = !f.to;
   const tone = stuck ? "var(--sol-red)" : "var(--sol-orange)";
   const next = !f.to && f.kept && onMoveNow ? f.next : undefined;
   const nextUnder = roleMoveNowBillsUnder(f, viewerId, nameOf);
+  const updateWords = update && roleHostUpdateWords(f, update.state, nameOf);
   const under = roleFailoverBillsUnder(f, viewerId, nameOf);
   const backRunner = f.from.user_id === viewerId ? "you" : nameOf(f.from.user_id);
   const press = () => (f.cross_user ? setReviewing(true) : onMoveBack?.());
@@ -61,6 +66,7 @@ export function RoleFailoverNote({ role, failover: f, viewerId, nameOf, onMoveBa
         <span className="truncate" style={{ color: "var(--sol-text-muted)" }}>{roleFailoverReasonWords(f.reason)}</span>
         {!f.to && f.kept && <><span className="shrink-0" style={{ color: "var(--sol-text-dim)" }}>·</span><span className="truncate" style={{ color: "var(--sol-text-muted)" }} data-failover-kept>{ROLE_STAYS_LABEL.toLowerCase()}</span></>}
         {stuck && !f.next && <><span className="shrink-0" style={{ color: "var(--sol-text-dim)" }}>·</span><span className="truncate" style={{ color: "var(--sol-text-muted)" }}>{ROLE_FAILOVER_NO_HOST}</span></>}
+        {updateWords && <><span className="shrink-0" style={{ color: "var(--sol-text-dim)" }}>·</span><span className="truncate" style={{ color: "var(--sol-text-muted)" }} data-failover-update-words>{updateWords}</span></>}
         {under && <><span className="shrink-0" style={{ color: "var(--sol-text-dim)" }}>·</span><span className="shrink-0 font-medium" style={{ color: "var(--sol-orange)" }} data-failover-bills>bills under {under}</span></>}
       </span>
       {f.to && onMoveBack && back === "not_yours" && <span className="shrink-0 truncate max-w-[40%]" style={{ color: "var(--sol-text-dim)" }} data-failover-back-who>{moveBackRefusal(f, back, nameOf)}</span>}
@@ -68,6 +74,7 @@ export function RoleFailoverNote({ role, failover: f, viewerId, nameOf, onMoveBa
         <OrgButton size="sm" onClick={press} disabled={back === "offline"} title={back === "offline" ? moveBackRefusal(f, back, nameOf) : undefined} data-failover-back={back}><Undo2 className="w-3 h-3" /> Move back</OrgButton>
       )}
       {f.to && onKeep && <OrgButton size="sm" onClick={onKeep} data-failover-keep><Check className="w-3 h-3" /> Keep here</OrgButton>}
+      {update && (update.state === "ok" || update.state === "failed") && <OrgButton size="sm" onClick={() => update.press().catch((e) => toast.error(e instanceof Error ? e.message : "The update could not be asked for"))} title={`Update Codecast on ${f.from.label}`} data-failover-update={update.state}><Download className="w-3 h-3" /> {update.state === "failed" ? "Retry" : "Update"}</OrgButton>}
       {next && <OrgButton size="sm" onClick={() => (nextUnder ? setReviewing(true) : onMoveNow!(next.device_id))} title={`Move to ${next.label}`} data-failover-now={next.device_id}><MonitorUp className="w-3 h-3" /> Move now</OrgButton>}
       {reviewing && next && (
         <SwitchReview
