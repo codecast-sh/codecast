@@ -13,7 +13,7 @@ import { windowOrgTree } from '@codecast/web/store/orgSlice';
 import type { OrgTree } from '@codecast/web/components/org/orgTypes';
 import { canEditRole } from '@codecast/web/lib/scopePage';
 import { ledgerLines, moveRoleBackLedger } from '@codecast/web/components/consequential/roleOnline';
-import { moveBackRefusal, roleFailoverBillsUnder, roleFailoverReasonWords } from '@codecast/shared/contracts/roleFailover';
+import { ROLE_FAILOVER_NO_HOST, moveBackRefusal, roleFailoverBillsUnder, roleFailoverReasonWords } from '@codecast/shared/contracts/roleFailover';
 import { useRoleMoveBack } from '@codecast/web/hooks/useRoleMoveBack';
 import { appAlert } from '@/lib/popups';
 
@@ -33,7 +33,7 @@ export function RoleFailoverBanner({ roleShortId }: { roleShortId: string | null
   // A role admin, or the account that ran it there (the server's same rule).
   const canMove = !!f.to && (canEditRole(tree, role, meId) || f.from.user_id === meId);
   const refusal = back && back !== 'ok' ? moveBackRefusal(f, back, nameOf) : null;
-  const facts = [roleFailoverReasonWords(f.reason), stuck ? 'no always-on machine' : null, under ? `bills under ${under}` : null, canMove ? refusal : null].filter(Boolean).join(' · ');
+  const facts = [roleFailoverReasonWords(f.reason), stuck ? ROLE_FAILOVER_NO_HOST : null, under ? `bills under ${under}` : null, canMove ? refusal : null].filter(Boolean).join(' · ');
   const moveBack = () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     const go = () => useInboxStore.getState().moveOrgRoleBack(role._id);

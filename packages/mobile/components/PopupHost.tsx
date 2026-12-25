@@ -3,6 +3,7 @@ import {
   Animated, Easing, Keyboard, KeyboardAvoidingView, Modal, PanResponder, Platform, Pressable, ScrollView, StyleSheet,
   View, useWindowDimensions,
 } from 'react-native';
+import { useReadAloudCover } from '@/lib/readAloud/cover';
 import { snoozeAt, snoozeAtLabel, snoozeDay } from '@codecast/shared/contracts/snooze';
 import { monthCells, SNOOZE_TIMES } from '@/lib/snoozePick';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -11,7 +12,7 @@ import * as Haptics from 'expo-haptics';
 import { Text, TextInput } from '@/components/Themed';
 import { Spacing, themedStyles, useTheme } from '@/constants/Theme';
 import { optionalNative } from '@/lib/optionalNative';
-import { closePopup, orderedButtons, outsideTap, shownPopup, usePopups, type AlertButton, type Popup } from '@/lib/popups';
+import { closePopup, orderedButtons, outsideTap, popupKeepsVoice, shownPopup, usePopups, type AlertButton, type Popup } from '@/lib/popups';
 
 // A popup is drawn in its own window above everything, a modal screen or an
 // open sheet included, the way a system alert is. On iOS that window is the
@@ -37,6 +38,8 @@ function PopupView({ popup }: { popup: Popup & { id: number } }) {
   const drag = useRef(new Animated.Value(0)).current;
   const leaving = useRef(false);
   const sheet = popup.kind === 'sheet';
+  // A popup takes every press, so the Stop pill under it is out of reach: the voice ends, except under the menu that holds its Stop.
+  useReadAloudCover(!popupKeepsVoice(popup));
 
   useEffect(() => {
     // The overlay lives in the app's window and the iOS keyboard in a higher
@@ -129,32 +132,41 @@ function SheetBody({ popup, leave }: { popup: Extract<Popup, { kind: 'sheet' }>;
   const Theme = useTheme();
   const insets = useSafeAreaInsets();
   const { height } = useWindowDimensions();
+  const { redraw } = popup;
+  // The app lock takes the sheet down and mounts it again, so it opens on the rows as they are now.
+  const [items, setItems] = useState(() => redraw?.() ?? popup.items);
+  const indented = items.some((it) => it.icon || it.mark);
   return (
     <View style={[styles.sheetWrap, { paddingBottom: Math.max(insets.bottom, Spacing.md) }]}>
       <View style={styles.card}>
         <View style={styles.grabber} />
         {popup.title ? <Text style={styles.sheetTitle} numberOfLines={2}>{popup.title}</Text> : null}
         <Animated.ScrollView style={{ maxHeight: height * 0.6 }} bounces={false}>
-          {popup.items.map((item, i) => (
-            <View key={`${i}:${item.label}`}>
+          {items.map((item, i) => (
+            <View key={redraw ? i : `${i}:${item.label}`}>
             {/* Dividers start where the words do, as the app's lists draw them. */}
-            {i > 0 ? <View style={[styles.rule, popup.items.some((it) => it.icon) && styles.ruleAfterIcon]} /> : null}
+            {i > 0 ? <View style={[styles.rule, indented && styles.ruleAfterIcon]} /> : null}
             <Pressable
               onPress={() => {
                 Haptics.selectionAsync().catch(() => {});
-                leave(item.onPress);
+                if (!redraw) return leave(item.onPress);
+                item.onPress();
+                setItems(redraw());
               }}
               style={({ pressed }) => [styles.row, pressed && styles.pressed]}
               accessibilityRole="button"
               accessibilityState={{ selected: !!item.selected }}
+              // The mark beside a pick's words is silent, and left to itself the row reads it as an empty pause.
+              accessibilityLabel={redraw ? item.label : undefined}
             >
               {item.icon ? (
                 <Feather name={item.icon} size={18} color={item.destructive ? Theme.red : item.selected ? Theme.cyan : Theme.textMuted} style={styles.rowIcon} />
-              ) : null}
+              ) : indented && redraw ? <View style={styles.rowMark}>{item.mark}</View> : null}
               <View style={styles.rowWords}>
                 <Text
                   style={[styles.rowLabel, item.destructive && { color: Theme.red }, item.selected && styles.rowSelected]}
-                  numberOfLines={1}
+                  // A pick's count must survive large text; a menu's action stays on its line.
+                  numberOfLines={redraw ? 2 : 1}
                 >
                   {item.label}
                 </Text>
@@ -172,7 +184,7 @@ function SheetBody({ popup, leave }: { popup: Extract<Popup, { kind: 'sheet' }>;
         style={({ pressed }) => [styles.card, styles.cancel, pressed && styles.pressed]}
         accessibilityRole="button"
       >
-        <Text style={styles.cancelLabel}>Cancel</Text>
+        <Text style={styles.cancelLabel}>{redraw ? 'Done' : 'Cancel'}</Text>
       </Pressable>
     </View>
   );
@@ -380,6 +392,7 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   // Past the icon column (22) and the gap (12).
   ruleAfterIcon: { marginLeft: Spacing.xl + 22 + Spacing.md },
   rowIcon: { width: 22, textAlign: 'center' },
+  rowMark: { width: 22, alignItems: 'center' },
   rowWords: { flex: 1, paddingVertical: 8 },
   rowLabel: { fontSize: 16, fontWeight: '500', color: Theme.text },
   rowDetail: { fontSize: 13, color: Theme.textMuted, marginTop: 2 },

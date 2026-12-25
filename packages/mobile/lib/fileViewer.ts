@@ -163,6 +163,8 @@ export type FileViewerDeps = {
   headersFor: (url: string) => Record<string, string> | null | undefined;
   /** The browser path every unviewable file takes. */
   fallback: (url: string) => void;
+  /** The viewer is about to cover the screen: a read-aloud voice under it could not be stopped. */
+  beforeCover?: () => void;
   now?: () => number;
 };
 
@@ -246,6 +248,7 @@ export function createFileViewer(deps: FileViewerDeps): FileViewer {
     const id = `open-${now()}-${++counter}`;
     active = { key, id, startedAt: tappedAt };
     onState({ kind: 'loading' });
+    deps.beforeCover?.();
     let result: Awaited<ReturnType<FileViewerNative['open']>>;
     try {
       result = await native.open({

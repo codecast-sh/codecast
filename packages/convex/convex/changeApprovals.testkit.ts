@@ -83,7 +83,7 @@ export function github(opts: { judges?: string } = {}) {
 export const installation = { _id: "inst1", installation_id: 42, account_login: "union-ai", repository_selection: "all", team_id: "team1", approval_gate: [{ repository: REPO, judges_path: "outreach/line/change/judges.txt", mode: "shadow" }] };
 
 /** An action ctx whose internal calls run the real handlers over one fake db. */
-export function actionCtx(db: any) {
+export function actionCtx(db: any, permissions: Record<string, string> = { statuses: "write", contents: "write" }) {
   const scheduled: Array<{ name: string; args: any }> = [];
   const mutCtx = { db, scheduler: { runAfter: async (_ms: number, ref: any, args: any) => { scheduled.push({ name: getFunctionName(ref), args }); } } };
   const ctx: any = {
@@ -94,6 +94,7 @@ export function actionCtx(db: any) {
       if (name === "prBaseSweep:openPRsPage") return { prs: [], cursor: null };
       if (name === "changeApprovals:landingOf") return ((await import("./changeApprovals")).landingOf as any)._handler({ db }, args);
       if (name === "vendorCoverage:refusalFor") return ((await import("./vendorCoverage")).refusalFor as any)._handler({ db }, args);
+      if (name === "githubApp:getCachedToken") return { token: "app_tok", expires_at: Date.now() + 3_600_000, permissions };
       throw new Error(`unexpected query ${name}`);
     },
     runMutation: async (ref: any, args: any) => {
@@ -107,7 +108,6 @@ export function actionCtx(db: any) {
     },
     runAction: async (ref: any, args: any) => {
       const name = getFunctionName(ref);
-      if (name === "githubApp:getInstallationToken") return { token: "app_tok", expires_at: 0, permissions: { statuses: "write", contents: "write" } };
       if (name === "githubApi:mergePullRequest") return ((await import("./githubApi")).mergePullRequest as any)._handler({} as any, args);
       throw new Error(`unexpected action ${name}`);
     },

@@ -6,6 +6,7 @@
 import { createFileViewer, type FileViewer } from './fileViewer';
 import { optionalNative } from './optionalNative';
 import { openLink } from './links';
+import { stopReadAloudForCover } from './readAloud/cover';
 import { serverImageSource } from './serverSources';
 import type { FileViewerNative } from '../modules/codecast-file-viewer';
 
@@ -34,6 +35,7 @@ export function sharedFileViewer(): FileViewer {
       // on the server's exact origin. Nothing for any other address.
       headersFor: (url) => serverImageSource(url).headers,
       fallback: openLink,
+      beforeCover: stopReadAloudForCover,
     });
   }
   return shared;

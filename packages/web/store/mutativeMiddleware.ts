@@ -96,6 +96,8 @@ const SINGLETON_KEY = "_";
 // rest of the store wires from. A tab an agent drives sends no window
 // arrangement to the account (store/agentTabArrangement).
 const REGISTRY_MAPS = deriveRegistryMaps(CLIENT_SYNC_REGISTRY as any);
+/** Whether a store key is registered `large`: its rows and locks are sharded (store/pendingLocks.ts). */
+export const isLargeStoreKey = REGISTRY_MAPS.isLarge;
 REGISTRY_MAPS.dispatchFieldTableMap = dispatchFieldMapForThisTab(REGISTRY_MAPS.dispatchFieldTableMap);
 
 const GROUP_CTX: GroupPatchesContext = {

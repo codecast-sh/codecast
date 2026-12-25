@@ -3,8 +3,9 @@
 // once the text wraps. The session screen's reply box (app/session/[id]) and
 // the new session sheet's first message both draw it, so a first message can
 // carry what a reply can.
-import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
-import { StyleSheet, ScrollView, TouchableOpacity, Keyboard, KeyboardAvoidingView, Platform, View as RNView, Image, ActivityIndicator, Modal, useWindowDimensions, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
+import { useEffect, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from 'react';
+import { StyleSheet, ScrollView, TouchableOpacity, Keyboard, KeyboardAvoidingView, Platform, View as RNView, Image, ActivityIndicator, useWindowDimensions, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
+import { CoverModal } from '@/components/CoverModal';
 import { useConvex } from 'convex/react';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import Feather from '@expo/vector-icons/Feather';
@@ -30,6 +31,8 @@ import { appAlert } from '@/lib/popups';
 import { useDictation } from '@/lib/dictation';
 import { DICTATE_SEND_SLOP, DictateControls, sendSlotIsStop } from '@/components/DictateControls';
 import { useKeyboardUp } from '@/hooks/useKeyboardUp';
+import { useKeyboardHeight } from '@/hooks/useKeyboardHeight';
+import { composerInputMax, pillShowing, subscribePillShowing } from '@/lib/readAloud/composerRoom';
 
 // A send with attachments and no text carries this as its content.
 export const IMAGE_ONLY_CONTENT = '[image]';
@@ -241,86 +244,16 @@ export function ComposerTool({ icon, label, onPress, on }: {
   );
 }
 
-export function MessageComposer({
-  field, images, placeholder, placeholderColor, canSend, onSend, sendIcon = 'arrow-up', stop, status, attach = true,
-  tools, error, onDismissError, suggestion, above, cardStyle, inputStyle, onFocusChange, maxLength,
-}: {
-  field: ReturnType<typeof useComposerField>;
-  images: ReturnType<typeof useComposerImages>;
-  placeholder: string;
-  placeholderColor?: string;
-  canSend: boolean;
-  onSend: () => void;
-  /** `check` while the send saves an edit. */
-  sendIcon?: 'arrow-up' | 'check';
-  /** Present while a turn can be stopped: an empty box's send becomes Stop. */
-  stop?: { label: string; onPress: () => void } | null;
-  /** Said in the otherwise empty middle of the button row. */
-  status?: ComposerStatus | null;
-  attach?: boolean;
-  /** More buttons for the bottom row, after attach (ComposerTool). */
-  tools?: ReactNode;
-  error?: string | null;
-  onDismissError?: () => void;
-  /** A suggested reply for the empty box, shown where the words would go. */
-  suggestion?: ComposerSuggestion | null;
-  /** Rows that sit just above the card (slash commands). */
-  above?: ReactNode;
-  cardStyle?: StyleProp<ViewStyle>;
-  inputStyle?: StyleProp<TextStyle>;
-  /** The inline box gained or lost focus (the owners strip shows while it has it). */
-  onFocusChange?: (focused: boolean) => void;
-  /** The most characters the receiver takes (team chat, the hosted assistant).
-   *  Past it the send is held, the text stays in the box, and the count shows
-   *  beside send. The box itself never cuts text (lib/composerLimit). */
-  maxLength?: number;
-}) {
+/** What the turn carries besides text, each with its remove button: the
+ *  recording, the images and the files. `onView` opens an image, by its place
+ *  in the strip. */
+export function AttachmentStrip({ images, onView }: { images: ReturnType<typeof useComposerImages>; onView?: (index: number) => void }) {
   const Theme = useTheme();
-  const insets = useSafeAreaInsets();
-  const { height: winHeight } = useWindowDimensions();
-  const { value: message, onChangeText, epoch, inputRef } = field;
-  const [expanded, setExpanded] = useState(false);
-  const keyboardUp = useKeyboardUp();
-  // Content height of the inline input; the fullscreen affordance only appears
-  // once the text actually wraps, so a one-liner keeps the card minimal.
-  const [inputHeight, setInputHeight] = useState(0);
-  // A send remounts the box (epoch), which starts it short and inline again.
-  useEffect(() => {
-    setInputHeight(0);
-    setExpanded(false);
-  }, [epoch]);
-  // Speech into the box, through the same setter typing uses. A send pressed
-  // mid-recording waits for the last words, then sends what the box holds
-  // (the latest onSend, whose closure has them).
-  const dictation = useDictation({ value: message, onChangeText, inputRef, resetKey: epoch });
-  const onSendRef = useRef(onSend);
-  onSendRef.current = onSend;
-  const limit = composerLimit(message, maxLength);
-  const overRef = useRef(limit.over);
-  overRef.current = limit.over;
-  const send = () => dictation.send(() => { if (!overRef.current) onSendRef.current(); });
-  const showStop = sendSlotIsStop(canSend, !!stop);
-  // The suggestion owns the empty box: its text is the placeholder, so it
-  // wraps and grows the box like typed words, and typing replaces it.
-  const ghost = !message && !showStop && !dictation.active ? suggestion ?? null : null;
-  // The picked image open full screen, by its place in the strip.
-  const [viewing, setViewing] = useState<number | null>(null);
-
-  // Shared between the inline card and the fullscreen editor so both modes show
-  // the same attachments/errors and drive the same send.
-  const errorBannerEl = error ? (
-    <RNView style={styles.errorBanner}>
-      <RNText style={styles.errorBannerText}>{error}</RNText>
-      <TouchableOpacity onPress={onDismissError}>
-        <RNText style={styles.errorBannerDismiss}>x</RNText>
-      </TouchableOpacity>
-    </RNView>
-  ) : null;
-
+  const rec = images.recording;
+  if (!images.selectedImages.length && !rec && !images.files.length) return null;
   // 'always', as every strip in the composer: a tap here never puts the
   // keyboard away, even on a preview between its remove buttons.
-  const rec = images.recording;
-  const imageStripEl = images.selectedImages.length > 0 || rec || images.files.length > 0 ? (
+  return (
     <ScrollView horizontal style={styles.imagePreviewContainer} showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="always">
       {rec && (
         <RNView style={[styles.imagePreview, styles.recordingTile]} accessibilityLabel={`Screen recording, ${formatCallTime(rec.durationMs)}`}>
@@ -345,7 +278,7 @@ export function MessageComposer({
       )}
       {images.selectedImages.map((img, index) => (
         <RNView key={index} style={styles.imagePreview}>
-          <TouchableOpacity activeOpacity={0.8} onPress={() => setViewing(index)} accessibilityRole="imagebutton" accessibilityLabel="View image">
+          <TouchableOpacity activeOpacity={0.8} onPress={onView && (() => onView(index))} disabled={!onView} accessibilityRole="imagebutton" accessibilityLabel="View image">
             <Image source={{ uri: img.uri }} style={styles.previewImage} />
           </TouchableOpacity>
           {img.uploading && (
@@ -387,7 +320,98 @@ export function MessageComposer({
         </RNView>
       ))}
     </ScrollView>
+  );
+}
+
+export function MessageComposer({
+  field, images, placeholder, placeholderColor, canSend, onSend, sendIcon = 'arrow-up', stop, status, attach = true,
+  tools, error, onDismissError, suggestion, above, cardStyle, inputStyle, onFocusChange, maxLength, fit,
+}: {
+  field: ReturnType<typeof useComposerField>;
+  images: ReturnType<typeof useComposerImages>;
+  placeholder: string;
+  placeholderColor?: string;
+  canSend: boolean;
+  onSend: () => void;
+  /** `check` while the send saves an edit. */
+  sendIcon?: 'arrow-up' | 'check';
+  /** Present while a turn can be stopped: an empty box's send becomes Stop. */
+  stop?: { label: string; onPress: () => void } | null;
+  /** Said in the otherwise empty middle of the button row. */
+  status?: ComposerStatus | null;
+  attach?: boolean;
+  /** More buttons for the bottom row, after attach (ComposerTool). */
+  tools?: ReactNode;
+  error?: string | null;
+  onDismissError?: () => void;
+  /** A suggested reply for the empty box, shown where the words would go. */
+  suggestion?: ComposerSuggestion | null;
+  /** Rows that sit just above the card (slash commands). */
+  above?: ReactNode;
+  cardStyle?: StyleProp<ViewStyle>;
+  inputStyle?: StyleProp<TextStyle>;
+  /** The inline box gained or lost focus (the owners strip shows while it has it). */
+  onFocusChange?: (focused: boolean) => void;
+  /** The most characters the receiver takes (team chat, the hosted assistant).
+   *  Past it the send is held, the text stays in the box, and the count shows
+   *  beside send. The box itself never cuts text (lib/composerLimit). */
+  maxLength?: number;
+  /** Where the box sits on the screen, so that the voice's Stop pill is never pushed under the header: the header's bottom edge and what is under the composer. */
+  fit?: { headerBottom: number; reserve: number };
+}) {
+  const Theme = useTheme();
+  const insets = useSafeAreaInsets();
+  const { height: winHeight } = useWindowDimensions();
+  const { value: message, onChangeText, epoch, inputRef } = field;
+  const [expanded, setExpanded] = useState(false);
+  const keyboardUp = useKeyboardUp();
+  // While the Stop pill shows, the box leaves room for it between the header and the keyboard (lib/readAloud/composerRoom).
+  const voice = useSyncExternalStore(subscribePillShowing, pillShowing, pillShowing);
+  const keyboardHeight = useKeyboardHeight(!!fit);
+  const [wholeHeight, setWholeHeight] = useState(0);
+  const [boxHeight, setBoxHeight] = useState(0);
+  const base = Math.round(winHeight * 0.33);
+  const measured = wholeHeight > 0 && boxHeight > 0;
+  const maxInput = fit && voice && measured
+    ? composerInputMax({ base, windowHeight: winHeight, headerBottom: fit.headerBottom, keyboardHeight, reserve: fit.reserve, chrome: wholeHeight - boxHeight, voice })
+    : base;
+  // Content height of the inline input; the fullscreen affordance only appears
+  // once the text actually wraps, so a one-liner keeps the card minimal.
+  const [inputHeight, setInputHeight] = useState(0);
+  // A send remounts the box (epoch), which starts it short and inline again.
+  useEffect(() => {
+    setInputHeight(0);
+    setExpanded(false);
+  }, [epoch]);
+  // Speech into the box, through the same setter typing uses. A send pressed
+  // mid-recording waits for the last words, then sends what the box holds
+  // (the latest onSend, whose closure has them).
+  const dictation = useDictation({ value: message, onChangeText, inputRef, resetKey: epoch });
+  const onSendRef = useRef(onSend);
+  onSendRef.current = onSend;
+  const limit = composerLimit(message, maxLength);
+  const overRef = useRef(limit.over);
+  overRef.current = limit.over;
+  const send = () => dictation.send(() => { if (!overRef.current) onSendRef.current(); });
+  const showStop = sendSlotIsStop(canSend, !!stop);
+  // The suggestion owns the empty box: its text is the placeholder, so it
+  // wraps and grows the box like typed words, and typing replaces it.
+  const ghost = !message && !showStop && !dictation.active ? suggestion ?? null : null;
+  // The picked image open full screen, by its place in the strip.
+  const [viewing, setViewing] = useState<number | null>(null);
+
+  // Shared between the inline card and the fullscreen editor so both modes show
+  // the same attachments/errors and drive the same send.
+  const errorBannerEl = error ? (
+    <RNView style={styles.errorBanner}>
+      <RNText style={styles.errorBannerText}>{error}</RNText>
+      <TouchableOpacity onPress={onDismissError}>
+        <RNText style={styles.errorBannerDismiss}>x</RNText>
+      </TouchableOpacity>
+    </RNView>
   ) : null;
+
+  const imageStripEl = <AttachmentStrip images={images} onView={setViewing} />;
 
   // iOS presents a modal only from the frontmost one, so the gallery opens
   // from whichever of the inline card and the fullscreen editor is showing.
@@ -476,7 +500,7 @@ export function MessageComposer({
   );
 
   return (
-    <>
+    <RNView onLayout={(e) => setWholeHeight(e.nativeEvent.layout.height)}>
       {errorBannerEl}
       {imageStripEl}
       {galleryEl(false)}
@@ -487,8 +511,8 @@ export function MessageComposer({
           ref={inputRef}
           style={[
             styles.textInput,
-            // Grow with the text up to a third of the screen; beyond that it scrolls.
-            { maxHeight: Math.round(winHeight * 0.33) },
+            // Grow with the text up to a third of the screen (less while the voice's pill needs room); beyond that it scrolls.
+            { maxHeight: maxInput },
             inputStyle,
             inputHeight > 44 && !!message && styles.textInputWithExpand,
           ]}
@@ -503,6 +527,7 @@ export function MessageComposer({
           blurOnSubmit={false}
           maxFontSizeMultiplier={CHROME_FONT_CAP}
           onContentSizeChange={(e) => setInputHeight(e.nativeEvent.contentSize.height)}
+          onLayout={(e) => setBoxHeight(e.nativeEvent.layout.height)}
         />
         {/* Only typed text earns it: a long placeholder (a held month's
             sentence) wraps too, and has nothing to expand. */}
@@ -520,7 +545,7 @@ export function MessageComposer({
         {actionsRowEl}
       </RNView>
 
-      <Modal visible={expanded} animationType="slide" onRequestClose={() => setExpanded(false)}>
+      <CoverModal visible={expanded} animationType="slide" onRequestClose={() => setExpanded(false)}>
         {/* Android renders a Modal outside the app's root view; the send
             button is a gesture-handler touchable and needs its own root. */}
         <GestureHandlerRootView style={{ flex: 1 }}>
@@ -560,8 +585,8 @@ export function MessageComposer({
           </RNView>
         </KeyboardAvoidingView>
         </GestureHandlerRootView>
-      </Modal>
-    </>
+      </CoverModal>
+    </RNView>
   );
 }
 

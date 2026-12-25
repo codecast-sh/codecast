@@ -48,7 +48,7 @@ mock.module("convex/react", () => ({
   useQueries: () => ({}),
   useMutation: () => async () => undefined,
   useAction: () => async () => undefined,
-  useConvex: () => ({ query: async () => null, mutation: async () => null }),
+  useConvex: () => ({ query: async () => null, mutation: async () => null, connectionState: () => ({ isWebSocketConnected: true }), subscribeToConnectionState: () => () => {} }),
 }));
 const navigation = await import("next/navigation");
 mock.module("next/navigation", () => ({

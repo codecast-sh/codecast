@@ -7,7 +7,7 @@ import { api, internal } from "./_generated/api";
 import { ownersModelOnMemo } from "./lib/inboxOwners";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { isTeamAdmin, shareATeam } from "./privacy";
-import { dropOwnerRow, endMembership, ownerGrantHolds } from "./lib/teamMembershipEnd";
+import { dropOwnerRow, endMembership, ownerGrantHolds, teamGrants } from "./lib/teamMembershipEnd";
 import { INVITE_CODE_TTL_MS, recordAdminRemoval, removedSinceCodeIssued } from "./lib/teamInvites";
 import {
   currentMembershipVisibility,
@@ -765,7 +765,8 @@ export async function retireTeam(
     deleted_members: roster,
     invite_code_expires_at: now,
   });
-  for (const m of memberships) await endMembership(ctx, m.user_id, team._id, actorId, { teamDeleted: true });
+  const grants = await teamGrants(ctx, team._id);
+  for (const m of memberships) await endMembership(ctx, m.user_id, team._id, actorId, { teamDeleted: true, grants });
   // Mappings owned by non-members (a user removed earlier, a mapping created
   // before their membership ended) would otherwise outlive the team.
   const strays = await ctx.db

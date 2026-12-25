@@ -7,6 +7,8 @@ import * as path from "node:path";
 import { ClaudeSdkBackend, imagesFromTags, SdkQuestionOpenError, type ClaudeSdkBackendDeps } from "./backend.js";
 import { fakeWorld, until, type FakeWorld } from "./testing/harness.js";
 import { sdkHostPaths } from "./paths.js";
+import { LateAnswerError, lateAnswerNotice } from "../lateAnswer.js";
+import { setForcedPastDialog } from "../pendingPromptHold.js";
 import type { SdkActivity, SdkPermissionAnswer, SdkPermissionRequest } from "./protocol.js";
 
 const castArgv = [process.execPath, path.join(import.meta.dir, "..", "main.ts")];
@@ -285,6 +287,23 @@ describe("ClaudeSdkBackend", () => {
     await b.finish();
   }, T);
 
+  // "Send again" on a refused answer sends the person's words as an ordinary message. Taken for the answer of
+  // whatever question is open when it lands, it would deny that question with words the person wrote for another.
+  test("a Send again is held while a question is open, never made its answer, and goes in once it is closed", async () => {
+    const b = await askedQuestion();
+    const words = "Blue buttons should go in step 2 of the plan";
+    await expect(b.backend.deliver("conv1", "m2", words, undefined, { lateResend: true })).rejects.toBeInstanceOf(SdkQuestionOpenError);
+    expect(await b.open()).toEqual(["AskUserQuestion"]);
+    expect(b.closed).toEqual([]);
+    expect(b.activity.some((a) => a.turnCompletedAt)).toBe(false);
+    // The person's own typed message, sent the same way, still answers it.
+    expect(await b.backend.deliver("conv1", "m3", pick, undefined, { machine: false })).toBe("answered");
+    await until(() => b.closed.length > 0, 240_000, "question closed");
+    await until(() => b.activity.some((a) => a.turnCompletedAt), 240_000, "turn end");
+    expect(await b.backend.deliver("conv1", "m2", words, undefined, { lateResend: true })).toBe("sent");
+    await b.finish();
+  }, T);
+
   test("a poll answer reaches the question even when marked as a machine's", async () => {
     const b = await askedQuestion();
     expect(await b.backend.deliver("conv1", "m2", pick, undefined, { machine: true })).toBe("answered");
@@ -414,6 +433,86 @@ describe("ClaudeSdkBackend", () => {
     expect(world.fakeLog().filter((l) => l.startsWith("spawn ")).at(-1)).toContain("--resume=");
     expect(resumed).toEqual([`conv1:${world.spec().sessionId}`]);
   }, T);
+
+  // A person's answer to a plan or a question names the call it answers. It goes to that call only while the
+  // call is the one waiting: a late one never answers what is open by then (the daemon says so; lateAnswer.test.ts).
+  describe("an answer that arrives late", () => {
+    const plan = (over: Record<string, unknown> = {}) => JSON.stringify({ __cc_poll: true, keys: ["1"], display: "Start (clear context)", tool_use_id: "toolu_old_plan", ...over });
+    const requestChanges = JSON.stringify({ __cc_poll: true, keys: ["4"], text: "Split step 2 in two.", display: "Requested changes", tool_use_id: "toolu_old_plan" });
+    const userLines = (world: FakeWorld) => world.fakeLog().filter((l) => l.startsWith("user ")).length;
+
+    // A Bash permission waits and no card of the person's is open.
+    async function permissionWaits() {
+      const world = fakeWorld(["tool-allow"]);
+      worlds.push(world);
+      const b = makeBackend(world);
+      await b.backend.start("conv1", world.spec());
+      await b.backend.deliver("conv1", "m1", "run it");
+      await until(() => b.permissions.length > 0, 240_000, "permission");
+      const pending = async () => (await b.backend.ensure("conv1"))!.state!.pending.map((p) => p.toolName);
+      expect(await pending()).toEqual(["Bash"]);
+      return { ...b, world, pending };
+    }
+
+    test("a plan answered while a permission waits presses nothing and is refused", async () => {
+      const b = await permissionWaits();
+      const before = userLines(b.world);
+      await expect(b.backend.deliver("conv1", "m2", plan())).rejects.toBeInstanceOf(LateAnswerError);
+      expect(await b.pending()).toEqual(["Bash"]);
+      expect(b.activity.some((a) => a.turnCompletedAt)).toBe(false);
+      expect(userLines(b.world)).toBe(before);
+      await b.backend.stop("conv1", { forget: true });
+    }, T);
+
+    test("Request changes against a permission is refused and its notes are never typed into the session", async () => {
+      const b = await permissionWaits();
+      const before = userLines(b.world);
+      const err = await b.backend.deliver("conv1", "m2", requestChanges).catch((e) => e);
+      expect(err).toBeInstanceOf(LateAnswerError);
+      expect(lateAnswerNotice(err)).toContain("Split step 2 in two.");
+      expect(await b.pending()).toEqual(["Bash"]);
+      expect(userLines(b.world)).toBe(before);
+      await b.backend.stop("conv1", { forget: true });
+    }, T);
+
+    test("an answer without an id sent before the permission opened is refused too", async () => {
+      const b = await permissionWaits();
+      setForcedPastDialog("m2", false, { created_at: Date.now() - 10 * 60_000 });
+      await expect(b.backend.deliver("conv1", "m2", plan({ tool_use_id: undefined }))).rejects.toBeInstanceOf(LateAnswerError);
+      expect(await b.pending()).toEqual(["Bash"]);
+      await b.backend.stop("conv1", { forget: true });
+    }, T);
+
+    test("an answer without an id sent after the permission opened goes as it did before", async () => {
+      const b = await permissionWaits();
+      setForcedPastDialog("m2", false, { created_at: Date.now() });
+      // No question is open, so the keys have nothing to press: dropped, as before.
+      expect(await b.backend.deliver("conv1", "m2", plan({ tool_use_id: undefined }))).toBe("dropped");
+      expect(await b.pending()).toEqual(["Bash"]);
+      await b.backend.stop("conv1", { forget: true });
+    }, T);
+
+    test("a question's answer in time still answers it, with its id and without one", async () => {
+      for (const withId of [true, false]) {
+        const b = await askedQuestion();
+        const id = (await b.backend.ensure("conv1"))!.state!.pending[0].toolUseId;
+        setForcedPastDialog("m2", false, { created_at: Date.now() });
+        const answer = JSON.stringify({ __cc_poll: true, keys: ["2"], display: "Blue", ...(withId ? { tool_use_id: id } : {}) });
+        expect(await b.backend.deliver("conv1", "m2", answer)).toBe("answered");
+        await until(() => b.closed.length > 0, 240_000, "question closed");
+        await b.backend.stop("conv1", { forget: true });
+      }
+    }, T);
+
+    test("a late answer to an earlier question does not answer the newer one", async () => {
+      const b = await askedQuestion();
+      const stale = JSON.stringify({ __cc_poll: true, keys: ["2"], display: "Blue", tool_use_id: "toolu_earlier_question" });
+      await expect(b.backend.deliver("conv1", "m2", stale)).rejects.toBeInstanceOf(LateAnswerError);
+      expect(await b.open()).toEqual(["AskUserQuestion"]);
+      expect(b.closed).toEqual([]);
+      await b.backend.stop("conv1", { forget: true });
+    }, T);
+  });
 });
 
 test("imagesFromTags reads each tagged image, skipping unknown types", () => {
@@ -430,3 +529,25 @@ test("a resume's model and effort replace the start's, and an empty answer keeps
   expect(withFlags(withFlags(args, "--model", ["--model", "opus"]), "--effort", ["--effort", "high"])).toEqual(["--permission-mode", "default", "--model", "opus", "--effort", "high"]);
   expect(withFlags(args, "--model", [])).toEqual(args);
 });
+
+test("a saved missing wrapper is ignored on resume and removed from the registry", async () => {
+  const world = fakeWorld(["text"]);
+  worlds.push(world);
+  const spec = world.spec({ resume: true, spawnPrefix: [path.join(world.dir, "removed", "cast"), "_disclaimed", "--"] });
+  fs.writeFileSync(path.join(world.hostDir, "conversations.json"), JSON.stringify({ conv1: { sessionId: spec.sessionId, hostId: spec.sessionId, spec } }));
+  const b = makeBackend(world);
+  const client = await b.backend.ensure("conv1");
+  expect(client?.state?.init?.version).toBe("2.1.319");
+  expect(b.backend.specFor("conv1")?.spawnPrefix).toBeUndefined();
+  const saved = JSON.parse(fs.readFileSync(path.join(world.hostDir, "conversations.json"), "utf8"));
+  expect(saved.conv1.spec.spawnPrefix).toBeUndefined();
+}, T);
+
+test("a failed start carries its stderr into the daemon's failure reason", async () => {
+  const world = fakeWorld([]);
+  worlds.push(world);
+  const executable = path.join(world.dir, "fails-to-start");
+  fs.writeFileSync(executable, "#!/bin/sh\necho 'agent startup diagnostic' >&2\nexit 1\n", { mode: 0o755 });
+  const b = makeBackend(world);
+  await expect(b.backend.start("conv1", world.spec({ executable }))).rejects.toThrow("agent startup diagnostic");
+}, T);

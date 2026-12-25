@@ -3253,6 +3253,7 @@ registerSessionParkingCommands(program, { post: cliPost, print: text => console.
 
 import { promptHiddenSecret } from "./hiddenSecret.js";
 import { ACCOUNT_COPY_AUTO_WARNING } from "./accountCopyAutoWarning.js";
+import { GIT_PUSH } from "./gitPush.js";
 import { writeFdSync } from "./syncStdio.js";
 
 const keysCmd = program
@@ -4488,12 +4489,10 @@ accountsCmd
       await verifyActiveIdentity();
       const meta = saveProfile(name);
       console.log(`${c.green}✓${c.reset} saved ${c.cyan}${name}${c.reset} (${meta.email ?? "unknown email"})`);
-      // With a second account saved, the usage-limits guidance is worth
+      // A saved account is a usage reading, so the usage-limits guidance is worth
       // having. It is the user's to turn on, so offer it rather than install it.
-      const config = readConfig() || {};
-      if (config.limits_enabled === undefined && listProfiles().length >= 2) {
-        console.log(`${c.dim}  tip: cast install limits tells your agents to keep working through usage limits${c.reset}`);
-      }
+      const tip = (await import("./limitsTip.js")).limitsGuidanceTip(readConfig());
+      if (tip) console.log(`${c.dim}  ${tip}${c.reset}`);
     } catch (err) {
       console.error(err instanceof CcAccountError ? err.message : String(err));
       process.exit(1);
@@ -11399,6 +11398,8 @@ program
     console.log();
   });
 
+const PUBLIC_BOOKMARK_NOTE = "(public: anyone with this link can read the whole session)";
+
 program
   .command("bookmark")
   .description(
@@ -11407,6 +11408,7 @@ program
     "  cast bookmark jx7c6zk 42                    # bookmark message 42\n" +
     "  cast bookmark jx7c6zk 42 --name auth-fix    # with a name\n" +
     "  cast bookmark jx7c6zk 42 --note \"key insight\" # with a note\n" +
+    "  cast bookmark jx7c6zk 42 --share            # and make the whole session readable by anyone with the link\n" +
     "  cast bookmark --list                        # list all bookmarks\n" +
     "  cast bookmark --delete auth-fix             # delete by name"
   )
@@ -11414,6 +11416,7 @@ program
   .argument("[message-index]", "Message number to bookmark, as `cast read` numbers them (1-indexed)")
   .option("--name <name>", "Name for the bookmark (must be unique)")
   .option("--note <note>", "Optional note for the bookmark")
+  .option("--share", "Also turn on the session's public link: anyone with it can read the whole session")
   .option("--list", "List all bookmarks")
   .option("--delete <name>", "Delete bookmark by name")
   .option("-n, --limit <n>", "Number of bookmarks to list", countOption, 20)
@@ -11461,6 +11464,7 @@ program
           console.log(`    ${bm.message_role}: ${bm.message_preview}...`);
           if (bm.note) console.log(`    Note: ${bm.note}`);
           console.log(`    ${bm.url}`);
+          if (bm.public) console.log(`    ${PUBLIC_BOOKMARK_NOTE}`);
           console.log();
         }
       } catch (error) {
@@ -11518,6 +11522,7 @@ program
           message_index: msgIdx,
           name: options.name,
           note: options.note,
+          share: options.share === true,
         }),
       });
 
@@ -11532,6 +11537,7 @@ program
       const short = result.conversation_id ? String(result.conversation_id).slice(0, 7) : sessionId;
       console.log(`Bookmark created: ${displayName} (${short} msg ${result.message_index})`);
       console.log(result.url);
+      if (result.public) console.log(PUBLIC_BOOKMARK_NOTE);
     } catch (error) {
       console.error("Bookmark failed:", error instanceof Error ? error.message : error);
       process.exit(1);
@@ -20935,7 +20941,7 @@ plan
               console.log(`  ${c.green}merge${c.reset} ${c.cyan}${branch}${c.reset}`);
               totalMerged++;
               await emitOrchEvent(planId, "merge_succeeded", shortId, branch);
-              spawnSync("git", ["push", "origin", "main"], { stdio: ["pipe", "pipe", "pipe"], cwd: getRealCwd() });
+              spawnSync("git", [...GIT_PUSH, "origin", "main"], { stdio: ["pipe", "pipe", "pipe"], cwd: getRealCwd() });
             } else {
               console.log(`  ${c.yellow}merge-conflict${c.reset} ${c.cyan}${branch}${c.reset} -- needs manual resolution`);
               await emitOrchEvent(planId, "merge_failed", shortId, `Conflict on ${branch}`);

@@ -68,9 +68,42 @@ and already holds ports 80 and 443.
 - **Postgres lives in its own project**, `/srv/postgres`, from
   `infra/host/postgres/docker-compose.yml`. It is a separate compose project on
   the shared external `codecast` network.
+- **Caddy also reads rules that exist only on the host**, `*.caddy` in
+  `/srv/caddy/config/local`. If a path answers 403 and the Caddyfile does not
+  say why, look there. See "Rules on the host" below.
 
-Both mean that `docker compose up -d` in `/srv/convex` is NOT how you restart
+The first two mean that `docker compose up -d` in `/srv/convex` is NOT how you restart
 this stack. Restart one container by name instead.
+
+## Rules on the host
+
+`/srv/caddy/config/local/*.caddy` (inside the container `/config/local`) holds
+rules that stay out of this repository. No file is fine. A rebuilt host needs
+the directory copied over from the old one.
+
+To change one, check first, then have Caddy reread its files:
+
+```bash
+docker exec codecast-caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+docker kill -s USR1 codecast-caddy
+docker logs --since 10s codecast-caddy 2>&1 | grep "config from file"
+```
+
+- **Never leave a file there that does not pass `validate`.** The signal still
+  succeeds and Caddy keeps serving the old rules, but its next start exits 1
+  and `convex.codecast.sh` stays down. The log says `successfully reloaded` or
+  `failed to reload`.
+- The reread needs no restart, but it closes every open sync connection once;
+  clients reconnect by themselves.
+- A bare `respond` loses to the `handle` blocks of the Caddyfile, so put each
+  rule in a `handle` of its own, with the braces on separate lines:
+
+```caddy
+@blocked path /some/path
+handle @blocked {
+	respond 403
+}
+```
 
 ## Getting the image back
 

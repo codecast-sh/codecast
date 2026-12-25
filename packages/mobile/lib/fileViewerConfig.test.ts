@@ -27,6 +27,7 @@ mock.module('./optionalNative', () => ({ optionalNative: () => (nativePresent ? 
 mock.module('./links', () => ({ openLink: (url: string) => { links.push(url); } }));
 
 const { setServerSourceHeaders } = await import('./serverSources');
+const { bindReadAloudCover } = await import('./readAloud/cover');
 const config = await import('./fileViewerConfig');
 
 const SERVER = 'https://codecast.example.test';
@@ -89,6 +90,19 @@ describe('the headers a file request carries', () => {
     setServerSourceHeaders(SERVER, []);
     await open(`${SERVER}/api/files/abc`);
     expect(opened[0].headers).toEqual({});
+  });
+});
+
+describe('a voice reading a reply aloud', () => {
+  test('stops when the viewer opens over the conversation, before the file is asked for', async () => {
+    const order: string[] = [];
+    const unbind = bindReadAloudCover(() => order.push('voice stopped'));
+    const plain = fakeNative.open;
+    fakeNative.open = async () => { order.push('opened'); return { status: 'closed' }; };
+    expect(await open(`${SERVER}/api/files/abc`)).toBe('closed');
+    fakeNative.open = plain;
+    unbind();
+    expect(order).toEqual(['voice stopped', 'opened']);
   });
 });
 

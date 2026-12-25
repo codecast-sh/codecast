@@ -54,15 +54,18 @@ import {
   sync,
   bindUndoStore,
   type DurableCreateContinuation,
+  isLargeStoreKey,
 } from "./mutativeMiddleware";
 import { holdEarlySettle, noteRetiredAck, sameLockValue, takeEarlySettle } from "./replicatedFieldPolicy";
 import { shadowSyncTable, withLiveShadow } from "./liveShadow";
-import { afterCommit, deleteRow, freezeTable, hasRow, rekeyUndoIds, sameShape, seenValue, withoutUndo } from "@platform/engine";
+import { afterCommit, deleteRow, freezeTable, hasRow, rekeyUndoIds, rowOf, sameShape, seenValue, withoutUndo } from "@platform/engine";
 import { isAckSettledLockKey } from "./ackSettledLocks";
 import { adoptWorkspaceSnapshot, createWorkspace, serializeWorkspace, hydrateWorkspace, autoAllowed as wsAutoAllowedPure, isSessionRailOpen, isCommentRailOpen, SESSION_LIST_PANE, TERMINAL_PANE, type PersistedWorkspace, showPane, hidePane, togglePane, setPresentation as wsSetPresentationPure, setSize as wsSetSizePure, type WorkspaceState, type SlotId, type Pane, type Presentation } from "./workspace";
 import { applyWorkbench as applyWorkbenchPure, captureStage, captureViews, captureWorkbench, chipFilterOf, resolveWorkbenchFilter, snapshotViews, type WorkbenchSnapshot } from "./workbench";
 import { declareViewNav, freshHomeLaunchPending, hasViewNavigated, recordNavEvent, settleFreshHomeLaunch, type ViewNavSource } from "./viewNav";
 import { applySyncTable, applySyncRecord, applySyncPatch, applyShapeLocks, noteAckedLock, type PendingEntry } from "./syncProtocol";
+import { dropLock, lockAt, lockEntries } from "./pendingLocks";
+import { createLargeSync } from "./largeSync";
 import { syncTransaction } from "./syncTransaction";
 import { installStoreListenerCensus } from "./storeListenerCensus";
 import { current, isDraft, original } from "mutative";
@@ -402,6 +405,7 @@ import { createProjectUpdatesSlice, type ProjectUpdatesSliceActions } from "./pr
 import { createRepoIconsSlice, type RepoIconsSliceActions } from "./repoIconsSlice";
 import { createProjectRepoLinksSlice, type ProjectRepoLinksSliceActions } from "./projectRepoLinksSlice";
 import { createVoiceSettingsSlice, type VoiceSettingsSliceActions, type VoiceSettingsSliceState } from "./voiceSettingsSlice";
+import { createModelSettingsSlice, type ModelSettingsSliceActions } from "./modelSettingsSlice";
 import { createPhoneSettingsSlice, type PhoneSettingsSliceActions, type PhoneSettingsSliceState } from "./phoneSettingsSlice";
 import { createLineWorkflowSlice, type LineWorkflowSliceActions } from "./lineWorkflowSlice";
 import { createLineSlice, type LineSliceActions } from "./lineSlice";
@@ -6606,7 +6610,7 @@ function dropGuestKnock(draft: any, guestId: string): void {
 // RegisteredCollectionSlots: every collection in CLIENT_SYNC_REGISTRY gets a
 // typed `Record<string, any>` slot here by registration alone; the explicit
 // fields below narrow the ones with a real row type.
-interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSliceActions, ProjectUpdatesSliceActions, RepoIconsSliceActions, ProjectRepoLinksSliceActions, VoiceSettingsSliceActions, VoiceSettingsSliceState, PhoneSettingsSliceActions, PhoneSettingsSliceState, LineWorkflowSliceActions, LineSliceActions, PrioritiesSliceActions, TrialSliceActions, ExpectationsSliceActions, OpsSliceActions, McpSliceActions, LiveArtifactsSliceActions, MeetingBotsSliceActions, HuddleSliceActions, AgentConnectionsSliceActions, SessionOwnersSliceActions, DecisionReexplainSliceActions, SessionTagSliceActions, ClaudeProfileSliceActions, AgentProfileSliceActions, ShareLinkSliceActions, ComposeSliceState, Omit<RegisteredCollectionSlots, keyof ChatSliceState | keyof OrgSliceState> {
+interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSliceActions, ProjectUpdatesSliceActions, RepoIconsSliceActions, ProjectRepoLinksSliceActions, VoiceSettingsSliceActions, VoiceSettingsSliceState, PhoneSettingsSliceActions, PhoneSettingsSliceState, ModelSettingsSliceActions, LineWorkflowSliceActions, LineSliceActions, PrioritiesSliceActions, TrialSliceActions, ExpectationsSliceActions, OpsSliceActions, McpSliceActions, LiveArtifactsSliceActions, MeetingBotsSliceActions, HuddleSliceActions, AgentConnectionsSliceActions, SessionOwnersSliceActions, DecisionReexplainSliceActions, SessionTagSliceActions, ClaudeProfileSliceActions, AgentProfileSliceActions, ShareLinkSliceActions, ComposeSliceState, Omit<RegisteredCollectionSlots, keyof ChatSliceState | keyof OrgSliceState> {
   sessions: Record<string, InboxSession>;
   pending: Record<string, PendingEntry>;
   currentSessionId: string | null;
@@ -7989,7 +7993,6 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   revokeTeamReadKey: (teamId: string, keyId: string) => void;
   revokeDeviceEnrollment: (teamId: string, enrollmentId: string) => void;
   restoreDeviceEnrollment: (teamId: string, enrollmentId: string) => void;
-  setDefaultModel: (agentClient: string, model: string | null) => void;
   updateNotificationSettings: (patch: { notifications_enabled?: boolean; notification_preferences?: Record<string, any>; muted_members?: string[]; muted_projects?: string[]; muted_folders?: string[]; machine_wide_presence?: boolean; sessions_read_dms?: boolean }) => void;
   /** "Only my top priorities" (convex priorityFocus.set): one workspace's line, a top N or null for All. */
   setPriorityFocus: (workspace: string, top: number | null) => void;
@@ -8933,6 +8936,8 @@ const SYNC_REGISTRY: Record<string, SyncOpts> = Object.fromEntries(
     { ...REGISTRY_SYNC_OPTS[key], ...STORE_SYNC_OPTS[key] } as SyncOpts,
   ]),
 );
+
+const largeSync = createLargeSync(SYNC_REGISTRY as any);
 
 // Rename pending protection entries from oldId → newId so field
 // overrides survive the stub-to-Convex ID transition.
@@ -9997,8 +10002,8 @@ const ACK_DERIVED_TWINS: Record<string, string> = CONVERSATION_FIELD_TWINS;
 // (replicatedFieldPolicy.ts).
 
 function retireAckedLockInDraft(draft: any, key: string, restore = true): void {
-  const entry = draft.pending[key] as any;
-  delete draft.pending[key];
+  const entry = lockAt(draft, key) as any;
+  dropLock(draft, key);
   noteRetiredAck(key, entry?.ts);
   if (!restore || entry?.type !== "field" || !entry.seen?.length) return;
   // An absent field is recorded as a sentinel that survives JSON (engine F35).
@@ -10007,7 +10012,7 @@ function retireAckedLockInDraft(draft: any, key: string, restore = true): void {
   const fieldAt = key.lastIndexOf(":");
   const storeAt = key.indexOf(":");
   if (storeAt < 0 || fieldAt <= storeAt) return;
-  const row = draft[key.slice(0, storeAt)]?.[key.slice(storeAt + 1, fieldAt)];
+  const row = rowOf(draft[key.slice(0, storeAt)], key.slice(storeAt + 1, fieldAt));
   const field = key.slice(fieldAt + 1);
   if (!row || typeof row !== "object" || !sameShape(row[field], entry.value)) return;
   if (newest === undefined) delete row[field];
@@ -10076,7 +10081,7 @@ function stampSyncAckInDraft(
   if (!patches || typeof patches !== "object" || !Array.isArray(ack) || ack.length === 0) return false;
   const compact = ack.map((a) => ({ s: a.scope_key, p: a.position }));
   const stamp = (key: string) => {
-    const entry = draft.pending[key] as any;
+    const entry = lockAt(draft, key) as any;
     if (!entry) return;
     if (compact.some((a) => (draft.syncMeta[syncLogScopeMetaKey(a.s)]?.cursor ?? 0) >= a.p)) {
       retireAckedLockInDraft(draft, key);
@@ -10092,7 +10097,7 @@ function stampSyncAckInDraft(
       for (const storeKey of storeKeys) {
         for (const [field, sentValue] of Object.entries(fields as Record<string, any>)) {
           const key = `${storeKey}:${docId}:${field}`;
-          const entry = draft.pending[key] as any;
+          const entry = lockAt(draft, key) as any;
           if (!entry) continue;
           // Guard by VALUE, not send-time ordering: an outbox redrive or
           // retry invokes the binding long after the write was drafted, so a
@@ -10651,7 +10656,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     if (!rows) return;
     const now = Date.now();
     for (const { id, field, value, ts = now, ack } of entries) {
-      const row = rows[id];
+      const row = rowOf(rows, id);
       if (!row) continue;
       // Lock only a value that landed: the merge may have kept a fresher
       // local value (an in-flight write of this window's own).
@@ -10671,7 +10676,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     const table = (this as any)[key];
     if (!table) return;
     for (const id of ids) {
-      if (this.pending[`${key}:${id}`]?.type === "include") continue;
+      if (lockAt(this, `${key}:${id}`, "include")?.type === "include") continue;
       // The host evicted a detail row past its cap (evictDetailRows); this
       // window has it on screen, and its own reader is what keeps it there.
       if (isDetailPinned(key, id)) continue;
@@ -10680,8 +10685,8 @@ const inboxStoreConfig = (set: any, get: any) => ({
       // thread may be closed (so nothing pins it), and a later list push only
       // refreshes threads the store still holds, so the comment would vanish
       // from this window until the thread is read again.
-      if (holdsUnsentComment(table[id])) continue;
-      if (table[id] !== undefined) delete table[id];
+      if (holdsUnsentComment(rowOf(table, id))) continue;
+      if (rowOf(table, id) !== undefined) deleteRow(table, id);
     }
   }),
 
@@ -11877,7 +11882,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
         dropSessionInDraft(this, id, now);
       } else {
         const coll = (this as any)[collection] as Record<string, any> | undefined;
-        if (coll && id in coll) delete coll[id];
+        if (hasRow(coll, id)) deleteRow(coll!, id);
         this.pending[`${collection}:${id}`] = { type: "exclude", ts: now };
       }
     }
@@ -11900,14 +11905,13 @@ const inboxStoreConfig = (set: any, get: any) => ({
   releaseSettledFieldLocks: sync(function (this: Draft, ids: string[]) {
     const now = Date.now();
     const wanted = new Set(ids);
-    const pending = (original(this) as InboxStoreState).pending;
-    for (const [key, entry] of Object.entries(pending)) {
+    for (const [key, entry] of lockEntries(original(this))) {
       if ((entry as any)?.type !== "field") continue;
       const parts = key.split(":");
       if (parts.length < 3 || !wanted.has(parts[1])) continue;
       const ts = (entry as any).ts;
       if (ts == null || now - ts < HIDDEN_OVERRIDE_SETTLE_MS) continue;
-      delete this.pending[key];
+      dropLock(this, key);
     }
   }),
 
@@ -11925,7 +11929,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
 
   clearFeedExcludes: sync(function (this: Draft, collection: FeedCollection, ids: string[]) {
     for (const id of ids) {
-      if (this.pending[`${collection}:${id}`]?.type === "exclude") delete this.pending[`${collection}:${id}`];
+      if (lockAt(this, `${collection}:${id}`, "exclude")?.type === "exclude") dropLock(this, `${collection}:${id}`, "exclude");
       if (collection === "sessions" && this.pending[`conversations:${id}`]?.type === "exclude") {
         delete this.pending[`conversations:${id}`];
       }
@@ -11994,17 +11998,17 @@ const inboxStoreConfig = (set: any, get: any) => ({
   // that write, so an acknowledgement must not land one of them.
   forgetLockSeen: sync(function (this: Draft, keys: string[], rowPrefixes: string[] = []) {
     const forget = (key: string) => {
-      const entry = this.pending[key] as any;
+      const entry = lockAt(this, key) as any;
       if (entry?.type === "field" && entry.seen) delete entry.seen;
     };
     for (const key of keys) forget(key);
     if (rowPrefixes.length > 0) {
-      for (const key of Object.keys(this.pending)) if (rowPrefixes.some((p) => key.startsWith(p))) forget(key);
+      for (const [key] of lockEntries(this)) if (rowPrefixes.some((p) => key.startsWith(p))) forget(key);
     }
   }),
 
   retireAckedPending: sync(function (this: Draft, scopeKey: string, upTo: number, opts?: { restore?: boolean }) {
-    for (const [key, entry] of Object.entries(this.pending)) {
+    for (const [key, entry] of lockEntries(this)) {
       const ackList = (entry as any)?.ack as Array<{ s: string; p: number }> | undefined;
       if (ackList?.some((a) => a.s === scopeKey && a.p <= upTo)) {
         retireAckedLockInDraft(this, key, !!opts?.restore);
@@ -12053,8 +12057,8 @@ const inboxStoreConfig = (set: any, get: any) => ({
   }),
 
   liftScopeExcludes: sync(function (this: Draft, scopeKey: string) {
-    for (const [key, entry] of Object.entries(this.pending)) {
-      if ((entry as any)?.type === "exclude" && (entry as any).scope === scopeKey) delete this.pending[key];
+    for (const [key, entry] of lockEntries(this)) {
+      if ((entry as any)?.type === "exclude" && (entry as any).scope === scopeKey) dropLock(this, key, "exclude");
     }
   }),
 
@@ -13400,6 +13404,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
         if (out.details.length) get().applySyncTableRows(split.key, out.details);
         incoming = out.rows;
       }
+      if (Array.isArray(incoming) && largeSync.liftsExcludes(field, opts as any)) get().clearFeedExcludes(field, incoming.map((r: any) => String(r._id)));
       get().applySyncTableRows(field, incoming, opts);
       if (isDetailKey(field) && Array.isArray(incoming) && incoming.length) evictDetailRows(field, incoming);
     });
@@ -13506,6 +13511,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
         return out;
       });
     }
+    if (isLargeStoreKey(field)) return largeSync.syncTable(this, field, incoming, config as any);
     const syncOpts = (config.isDelta || config.ignoreFields || config.deepFields || config.preserveFields || config.pruneAbsentScope || config.incomingLiftsExcludes)
       ? {
           isDelta: config.isDelta,
@@ -13685,6 +13691,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   },
 
   applySyncRecordRow: sync(function (this: Draft, field: string, id: string, record: any) {
+    if (isLargeStoreKey(field)) return largeSync.syncRecord(this, field, id, record);
     // Apply pending protection: local-first field values win over server
     const { record: protectedRecord, pending: newPending } =
       applySyncRecord(field, id, record, this.pending);
@@ -16610,18 +16617,6 @@ const inboxStoreConfig = (set: any, get: any) => ({
     if (row?.value) row.value = { ...row.value, cap_usd: Math.round(capUsd * 100) / 100 };
   }),
 
-  // The viewer's codecast-wide default model for one agent client
-  // (users.default_models, applied server-side at launch). currentUser is a
-  // localFirst singleton, so the pin holds until the echo and rolls back if
-  // the server refuses.
-  setDefaultModel: action(function (this: Draft, agentClient: string, model: string | null) {
-    if (!this.currentUser) return;
-    const next: Record<string, string> = { ...((this.currentUser as any).default_models ?? {}) };
-    if (model === null) delete next[agentClient];
-    else next[agentClient] = model;
-    (this.currentUser as any).default_models = next;
-  }),
-
   // The viewer's settings on the users row. currentUser is a localFirst
   // singleton: each switch holds until the echo and rolls back (with the
   // standard dispatch toast) if the server refuses, and two quick toggles
@@ -16852,9 +16847,10 @@ const inboxStoreConfig = (set: any, get: any) => ({
     }
     return { transcriptId, seq, key };
   }),
-  // Settings › Voice and Settings › Phone (voiceSettingsSlice, phoneSettingsSlice).
+  // Settings › Voice and Settings › Phone (voiceSettingsSlice, phoneSettingsSlice), and the models a person picks from (modelSettingsSlice).
   ...createVoiceSettingsSlice(),
   ...createPhoneSettingsSlice(),
+  ...createModelSettingsSlice(),
 
   // =====================
   // SELECTORS

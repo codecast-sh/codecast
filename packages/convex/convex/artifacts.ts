@@ -43,13 +43,14 @@ import { pageWorkspace, stampPageWorkspace } from "./lib/pageWorkspace";
 import { pageThreadParticipants, touchThread } from "./threadReads";
 import { evidencePatch, resolveEvidenceBinding } from "./taskEvidence";
 import { eTokenFor, gateFailure, isExpired, isGated, kTokenFor, mTokenFor, mTokenHolder, teamGateMessage } from "./lib/artifactGates";
+import { CLI_LIST_LIMIT, cliListRow, everyPage, toCliRow } from "./lib/artifactList";
 import { regulatedTeamFor, teamPolicyRefusal } from "./lib/teamPolicyGuard";
 import { isRegulatedTeam } from "./lib/accessLog";
 import { purgeRow } from "./lib/purgeTree";
 import { artifactPlan } from "./lib/deletionPlans";
 import { mayDeleteRegulated, startDeletion } from "./regulatedDeletion";
 import { recordRowAccess } from "./lib/accessLog";
-import { decisionPageSlugs, findDecision, userMayRead } from "./lib/decisionAccess";
+import { cardFilesPage, findDecision, userMayRead } from "./lib/decisionAccess";
 import { bumpWindow } from "./ipRateLimit";
 import { pageAppValidator } from "./lib/pageAppValidator";
 import { resolvePageApp, teamAppsPolicy, type AppRelation, type AppsPolicy, type ResolvedPageApp } from "@codecast/shared/contracts/pageApp";
@@ -100,30 +101,6 @@ function historyVersionRow(h: Doc<"artifact_versions">) {
     size: h.size,
     published_at: h.published_at,
     edited_by: h.edited_by ?? null,
-  };
-}
-
-function toCliRow(a: Doc<"artifacts">) {
-  const url = artifactUrl(a.slug);
-  return {
-    slug: a.slug,
-    title: a.title,
-    source_path: a.source_path,
-    size: a.size,
-    version: a.version,
-    kind: a.kind ?? "html",
-    session_short_id: a.session_short_id ?? null,
-    // Evidence binding (the-line.md L6): the web counts a task's pages from
-    // these, so the row carries them.
-    task_id: a.task_id ?? null,
-    plan_id: a.plan_id ?? null,
-    station: a.station ?? null,
-    created_at: a.created_at,
-    updated_at: a.updated_at,
-    url,
-    manage_url: a.owner_key ? `${url}#o=${a.owner_key}` : url,
-    edit_url: a.edit_mode === "link" && a.edit_key ? `${url}#ed=${a.edit_key}` : null,
-    ...accessSummary(a),
   };
 }
 
@@ -1723,8 +1700,6 @@ export const deliverPendingComments = mutation({
 // CLI-facing list/delete (api_token auth)
 // ---------------------------------------------------------------------------
 
-/** `cast publish ls` shows this many of the newest pages. */
-const CLI_LIST_LIMIT = 200;
 /** A path-suffix lookup scans at most this many of the owner's newest pages.
  * Each scanned row is one read and a query may make 4096, so a lookup stays
  * bounded on an account with thousands of pages. */
@@ -1732,38 +1707,26 @@ const SUFFIX_SCAN_LIMIT = 2000;
 /** An ambiguous target answers with at most this many candidates, bare. */
 const AMBIGUOUS_SHOWN = 20;
 
-async function cliListRow(ctx: { db: QueryCtx["db"] }, row: Doc<"artifacts">) {
-  const stats = await ctx.db
-    .query("artifact_stats")
-    .withIndex("by_artifact", (q) => q.eq("artifact_id", row._id))
-    .first();
-  const comments = await ctx.db
-    .query("artifact_comments")
-    .withIndex("by_artifact", (q) => q.eq("artifact_id", row._id))
-    .take(200);
-  return {
-    ...toCliRow(row),
-    views: stats?.view_count ?? 0,
-    last_viewed_at: stats?.last_viewed_at ?? null,
-    comments_open: comments.filter((c) => c.status === "open").length,
-  };
-}
-
 /** The caller's newest 200 pages, or with `target` only the pages that slug,
  * exact path or path suffix names (`path` is the CLI's absolute path for a
  * target that exists on its disk). Every read is bounded: the whole list of a
  * busy account went over Convex's 4096-read limit. A single match comes
  * enriched; an ambiguous one comes bare, at most 20, with `matched` counting
- * them all; `scan_limited` says a suffix search stopped at the newest 2000. */
+ * them all; `scan_limited` says a suffix search stopped at the newest 2000.
+ * With `all`, every page a request at a time (everyPage). */
 export const listFromCLI = query({
   args: {
     api_token: v.string(),
     target: v.optional(v.string()),
     path: v.optional(v.string()),
+    all: v.optional(v.boolean()),
+    cursor: v.optional(v.string()),
+    manage_urls: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token);
     if (!auth) return { error: "Unauthorized" };
+    if (args.all) return await everyPage(ctx, auth.userId, args.cursor ?? null, args.manage_urls === true);
     if (args.target !== undefined || args.path !== undefined) {
       const { rows, scanLimited } = await matchOwnedArtifacts(ctx, auth.userId, args.target ?? args.path!, args.path);
       if (rows.length === 1) return { artifacts: [await cliListRow(ctx, rows[0])], matched: 1 };
@@ -2215,7 +2178,7 @@ async function unlockKeys(
   const owner = artifact.user_id === userId;
   if (artifact.team_gate) {
     if (!owner && !(await isTeamMember(ctx, userId, artifact.team_gate))) return null;
-  } else if (!owner && !(await readsDecisionFiling(ctx, userId, artifact.slug, decision))) {
+  } else if (!owner && !(await readsDecisionFiling(ctx, userId, artifact, decision))) {
     return null;
   }
   return await gateKeysFor(artifact, userId);
@@ -2398,11 +2361,11 @@ export const appInfo = query({
   },
 });
 
-/** Whether the viewer may read the decision `ref` names and that decision filed the page `slug`. */
-async function readsDecisionFiling(ctx: QueryCtx, userId: Id<"users">, slug: string, ref: string | undefined): Promise<boolean> {
+/** Whether the viewer may read the decision `ref` names and that decision filed the page (cardFilesPage). */
+async function readsDecisionFiling(ctx: QueryCtx, userId: Id<"users">, artifact: Doc<"artifacts">, ref: string | undefined): Promise<boolean> {
   if (!ref) return false;
   const row = await findDecision(ctx, ref);
-  return !!row && decisionPageSlugs(row).includes(slug) && (await userMayRead(ctx, userId, row));
+  return !!row && cardFilesPage(row, artifact) && (await userMayRead(ctx, userId, row));
 }
 
 // Viewer metadata for link unfurls and the (legacy) wrapper page. Exposes no

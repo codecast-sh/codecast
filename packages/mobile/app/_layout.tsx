@@ -45,6 +45,7 @@ import { initAnalytics, identifyUser, resetUser, Sentry, trackScreen, wrapRoot }
 import { redactAccessHeadersInSentry } from '@/lib/accessHeadersConfig';
 import { startCallKitBridge, republishVoipToken, notifyCallKitAuth } from '@/lib/calls/callKit';
 import { startPhoneScribe } from '@/lib/calls/phoneScribe';
+import { clearReadAloudClips } from '@/lib/readAloud/available';
 import { STORE_SHOTS } from '@/lib/storeShots/flag';
 import { bootMark } from '@/lib/bootProfile';
 import { BOOT_FONTS } from '@/lib/bootFonts';
@@ -157,6 +158,8 @@ function RootLayout() {
 
   useEffect(() => { if (!STORE_SHOTS) startCallKitBridge(); }, []);
   useEffect(() => { if (!STORE_SHOTS) startPhoneScribe(); }, []);
+  // Clips a killed run left behind are deleted before anything can play (never throws; no-op where the module is missing).
+  useEffect(() => { if (!STORE_SHOTS) clearReadAloudClips(); }, []);
   // A file viewer open that the app was killed in leaves its folder in Caches.
   useEffect(() => { sweepFileViewerLeftovers(); }, []);
 
