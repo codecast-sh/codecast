@@ -231,6 +231,27 @@ test("a typed no is the line that refuses, and nothing that could allow", async 
     ["no", plan3, "held"],
     ["no", planPane(["Yes, auto-accept edits", "Yes, manually approve edits", "No, keep planning"]), "x"], // it takes words too: what to change
   ]) expect({ words, pane, got: await send(words, pane, pane) }).toEqual({ words, pane, got: want });
+  // Opening words choose the one line they open, on a menu that gives no permission.
+  const list = (question: string, ...lines: string[]) => [question, "", ...lines.map((line, i) => `${i ? " " : "❯"} ${i + 1}. ${line}`), "", "Enter to confirm · Esc to exit"].join("\n");
+  const models = list("Select model", "Default (recommended)", "Opus (1M context)", "Fable 5.1", "Sonnet 5", "Sonnet 5 (1M context)");
+  for (const [words, pane, want] of [
+    ["opus", models, "2"],
+    ["fable", models, "3"],
+    ["sonnet", models, "x"], // two lines
+    ["sonnet 5", models, "4"],
+    ["don't use opus", models, "held"],
+    ["resume full session", list("Resume from summary?", "Resume from summary", "Resume full session as-is"), "2"],
+    ["edit prompt", list("Safeguards flagged this message", "Switch to Opus 4.8", "Edit prompt and retry with Fable 5.1"), "2"],
+    // These give permission, and only some of them start with Yes.
+    ["allow", dialog("Allow all edits", "Ask me each time"), "x"],
+    ["always", dialog("Allow once", "Always allow", "Deny"), "x"],
+    ["trust", list("Trust this folder? Codex can read, edit, and run files here.", "Trust and continue", "Back to Agent Command Center"), "x"],
+    ["trust and continue", list("Trust this folder? Codex can read, edit, and run files here.", "Trust and continue", "Back to Agent Command Center"), "1"],
+    ["use this and", list("New MCP server found in .mcp.json: files", "Use this and all future MCP servers in this project", "Use this MCP server", "Continue without using this MCP server"), "x"],
+    ["full", list("Which permission mode?", "Default", "Full access"), "x"],
+    ["bypass", list("Pick a mode", "Default", "Bypass permissions"), "x"],
+    ["deny", dialog("Allow once", "Always allow", "Deny (esc)"), "3"],
+  ]) expect({ words, pane, got: await send(words, pane, pane) }).toEqual({ words, pane, got: want });
   // The no was for one prompt. The next one gets it only if it has the same line.
   expect(await send("no", dialog("Yes, I trust this folder", "No, exit"), dialog("Yes", NO))).toBe("x");
 });

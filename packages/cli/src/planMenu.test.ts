@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { isAskUserQuestionMenu, parseInteractivePrompt, type InteractivePrompt } from "./interactivePrompt.js";
-import { parsePollMessage, pollMenuSteps } from "./pollMessage.js";
+import { parsePollMessage, pollMenuSteps, type PollMessage } from "./pollMessage.js";
 import { looksLikePlanMenu, planIntent, planLine, tellContextKept, type PlanIntent } from "./planMenu.js";
 import { NOT_PLAN_MENUS, numberedPlan, PLAN_MENUS, planPane } from "./test-helpers/planMenuFixtures.js";
 
@@ -266,4 +266,20 @@ test("a menu of more than nine lines gets no plan key: a two digit number would 
   for (const body of Object.values(SENT)) expect(press(menu, body)).toEqual({ steps: null, dropped: ["menu-unread"] });
   expect(press(menu, { __cc_poll: true, keys: ["11"], display: "Yes, manually approve edits" })).toEqual({ steps: null, dropped: ["menu-unread"] });
   expect(press(menu, { __cc_poll: true, keys: ["11"] }).steps).toBeNull();
+});
+
+describe("a card whose question the late check found waiting", () => {
+  const menu = screen(["Which environment?", "", "❯ 1. Production", "  2. Staging", "  3. Type something.", "  4. Chat about this", "", "Enter to select · ↑/↓ to navigate · Esc to cancel"].join("\n"));
+  const form = (keys: string[], display: string, multi = false): PollMessage => ({ keys, display, ...(multi ? { multi } : {}) });
+  test("is trusted for one pick, also at a question that takes several", () => {
+    for (const one of [form(["1"], "Lint"), form(["1", "Right", "Enter"], "Lint", true)]) {
+      expect(planLine(menu, one)).toEqual({ refuse: "no-such-line" });
+      expect(planLine(menu, one, true)).toBeNull();
+    }
+  });
+  test("is not trusted for a form, whose first question may be answered by now", () => {
+    for (const several of [form(["1", "Right", "2", "Enter"], "Lint, Staging", true), form(["1", "2", "Right", "Enter"], "Blue, Lint", true), form(["1", "Right", "1", "Right", "Enter"], "Lint, Ham", true), form(["1", "2", "Enter"], "Lint, Staging")]) {
+      expect({ keys: several.keys, line: planLine(menu, several, true) }).toEqual({ keys: several.keys, line: { refuse: "no-such-line" } });
+    }
+  });
 });

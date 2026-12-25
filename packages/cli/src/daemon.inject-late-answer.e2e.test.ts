@@ -251,6 +251,8 @@ test.skipIf(!Bun.which("tmux"))("a card's number counts for the question the tra
     await expect(injectViaTmux(target, answer({ ...gone, tool_use_id: "q1" }), "claude")).rejects.toBeInstanceOf(LateAnswerError);
     // A form's first key is for its first question, which may have been answered at the terminal by now.
     await expect(injectViaTmux(target, answer({ display: `${gone.display}, Blue`, keys: ["1", "1", "Enter"], tool_use_id: "q2" }), "claude")).rejects.toBeInstanceOf(LateAnswerError);
+    // The same where one of its questions takes several picks, which marks the whole form.
+    await expect(injectViaTmux(target, answer({ display: `${gone.display}, Blue`, keys: ["1", "Right", "2", "Enter"], multi: true, tool_use_id: "q2" }), "claude")).rejects.toBeInstanceOf(LateAnswerError);
     expect(state()).toEqual(UNTOUCHED);
     await injectViaTmux(target, answer({ ...gone, tool_use_id: "q2" }), "claude");
     await waitFor(() => state().picked.length > 0);

@@ -101,17 +101,23 @@ type Steps = Array<{ key: string; text?: string }>;
 /** A line that says no and nothing else: "No, and tell Claude what to do differently", not "No limits". */
 const REFUSAL = /^(?:no|deny|cancel|reject|decline)(?=$|[,.]|\s\()/i;
 
+// A menu that can give permission or trust, by what it asks or by any of its lines. "Always allow" and "Trust and continue" do not start with Yes.
+const GIVES_LEAVE_LINE = /^(?:yes|no|deny|reject|decline|allow|always|accept|approve|proceed|continue|enable|grant|turn on|use this)\b/i;
+const GIVES_LEAVE = /\b(?:trust|permissions?|allow|approve|bypass|mcp servers?|auto[- ]?(?:mode|accept)|do you want to (?:proceed|allow|make|create|use|run))\b/i;
+const givesLeave = (menu: InteractivePrompt) => looksLikePlanMenu(menu) || GIVES_LEAVE.test(menu.question) || menu.options.some((line) => GIVES_LEAVE_LINE.test(line.label) || GIVES_LEAVE.test(lineOf(line)));
+
 /**
  * The lines a person's typed words choose: the ones that are the words, whole. A sentence that holds a line's words can
- * say the opposite ("don't pick yes, auto-accept edits"), put a condition on it, or open several lines ("yes"). A bare
- * "no" is enough for the one line it opens when that line only refuses: it loosens nothing, and the agent waits.
+ * say the opposite ("don't pick yes, auto-accept edits"), put a condition on it, or open several lines ("yes"). On a
+ * menu that gives no permission, such as the list of models, opening words are enough when they open one line. On one
+ * that does, only a bare "no" is, for the one line that only refuses: it loosens nothing, and the agent waits.
  */
 function typedLines(menu: InteractivePrompt, typed: string, question: boolean): number[] {
   const says = linesThatSay(menu.options, typed, { question, typed: true });
   if (says.length || question || looksLikePlanMenu(menu)) return says;
   const text = words(typed).toLowerCase().replace(/[.!]+$/, "");
   const opens = menu.options.flatMap((line, i) => (words(line.label).toLowerCase().startsWith(text) && !/^\w/.test(words(line.label).slice(text.length)) ? [i] : []));
-  return opens.length === 1 && REFUSAL.test(menu.options[opens[0]].label) ? opens : [];
+  return opens.length === 1 && (!givesLeave(menu) || REFUSAL.test(menu.options[opens[0]].label)) ? opens : [];
 }
 
 /**
@@ -176,7 +182,8 @@ export function planLine(menu: InteractivePrompt, poll: PollMessage, answersThis
   // The late check found the question this card answers still open, and a question is on screen: its numbers are that
   // question's own, also for an option that has scrolled off or is drawn in a way the words cannot be compared with.
   // Not a form's: someone may have answered its first question at the terminal, and its first key is for that one.
-  const oneQuestion = poll.multi || (poll.steps ?? poll.keys ?? []).length === 1;
+  // One digit is one question's, with Right and Enter behind it where that takes several picks. "1 2 Right Enter" can be two picks or two questions, and `multi` only says that some question takes several.
+  const oneQuestion = /^\d(?: Right Enter)?$/.test((poll.steps?.map((step) => step.key) ?? poll.keys ?? []).join(" "));
   return line && "refuse" in line && answersThisCall && oneQuestion && poll.typed === undefined && isAskUserQuestionMenu(menu) ? null : line;
 }
 

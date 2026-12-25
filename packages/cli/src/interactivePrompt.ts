@@ -21,9 +21,9 @@ export type InteractivePrompt = { question: string; options: MenuOption[]; isCon
 // Such content is never an option's own description — we drop it so a scraped card
 // never carries box-drawing glyphs (the full-fidelity card comes from the JSONL).
 const BOX_DRAWING_CHARS = /[─-╿]/;
-// The preview is a box: a row counts as beside it when the rows it touches show a corner, or both of its sides. A label with a "─" or "│" of its own is no preview.
 // The dialog's footer, which can follow the last option with no blank row between.
 const KEY_HINT = /\b(?:enter|esc(?:ape)?|tab|ctrl)\b[^()]*\b(?:to|for)\b/i;
+// The preview is a box: a row counts as beside it when the rows it touches show a corner, or both of its sides. A label with a "─" or "│" of its own is no preview.
 const BOX_EDGE = /[┌│└├╭╰┏┃┗┣╔║╚╠]/;
 const BOX_SIDES = /[┌└╭╰┏┗╔╚][─━═]{2,}|[│├┃┣║╠].*[│┤┃┫║╣]\s*$/;
 function besidePreview(lines: string[], at: number): boolean {

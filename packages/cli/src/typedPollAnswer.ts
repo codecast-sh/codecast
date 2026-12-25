@@ -12,7 +12,8 @@
 // contain digits too: "1" otherwise matched "Fable 5.1" in the /model menu.
 //
 // Text names an option by the option's own words: the whole label, or its
-// opening words. A word met in the middle of a label names nothing: "continue"
+// opening words (not on a menu that gives permission: see typedLines in
+// planMenu.ts). A word met in the middle of a label names nothing: "continue"
 // read as "Wait here, then continue automatically at Oct 5 at 3pm".
 //
 // A limit dialog is never answered by text. It is a park whose options are
