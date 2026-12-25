@@ -95,7 +95,7 @@ async function validateBookmarkTarget(
 }
 
 /**
- * Where a listed bookmark opens. /share/* resolves by share token only, so a
+ * Where a bookmark opens. /share/* resolves by share token only, so a
  * session id there is a dead link: a conversation with no share link opens at
  * its own page, which its owner (the only one who can list it) can read.
  */
@@ -112,6 +112,7 @@ export const createFromCLI = mutation({
     message_index: v.number(),
     name: v.optional(v.string()),
     note: v.optional(v.string()),
+    share: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const result = await verifyApiToken(ctx, args.api_token);
@@ -182,17 +183,13 @@ export const createFromCLI = mutation({
       created_at: Date.now(),
     })).result;
 
-    // A bookmark URL is a share link, and every /share/* query resolves by
-    // share token only — the old session_id fallback minted links that opened
-    // an "Invalid Link" page and unfurled nothing. The caller owns the
-    // conversation (checked above) and asked for a shareable link, so mint
-    // one for real, exactly as the Share button (generateShareLink) does.
+    // A bookmark is the owner's own. It opens the whole conversation to anyone
+    // with the link only when asked to, as the Share button does.
     let shareToken = conversation.share_token;
-    if (!shareToken) {
+    if (args.share && !shareToken) {
       shareToken = generateShareToken();
       await claimShareToken(ctx, "conversations", conversation, shareToken, result.userId, args.api_token);
     }
-    const bookmarkUrl = `https://codecast.sh/share/${shareToken}#msg-${args.message_index}`;
 
     return {
       bookmark_id: bookmark,
@@ -200,7 +197,8 @@ export const createFromCLI = mutation({
       conversation_id: conversation._id,
       session_id: conversation.session_id,
       message_index: args.message_index,
-      url: bookmarkUrl,
+      url: bookmarkUrl({ _id: conversation._id, share_token: shareToken }, args.message_index),
+      public: !!shareToken,
     };
   },
 });

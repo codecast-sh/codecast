@@ -200,7 +200,7 @@ cast ask "how does X work"        # query across sessions
 # Handoff & tracking
 cast handoff                      # context transfer doc
 cast handoff --to codex           # continue in a new session on another agent (or --model opus); links both, pins this one done
-cast bookmark <id> <msg> --name x # shareable link
+cast bookmark <id> <msg> --name x # save a message to come back to
 cast decisions [--search q] | --touching [range] | add "title" --reason "why" --files a.ts,dir/ [--supersedes <id>]
 \`\`\`
 

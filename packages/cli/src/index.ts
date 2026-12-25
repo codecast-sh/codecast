@@ -11406,6 +11406,7 @@ program
     "  cast bookmark jx7c6zk 42                    # bookmark message 42\n" +
     "  cast bookmark jx7c6zk 42 --name auth-fix    # with a name\n" +
     "  cast bookmark jx7c6zk 42 --note \"key insight\" # with a note\n" +
+    "  cast bookmark jx7c6zk 42 --share            # and make the whole session readable by anyone with the link\n" +
     "  cast bookmark --list                        # list all bookmarks\n" +
     "  cast bookmark --delete auth-fix             # delete by name"
   )
@@ -11413,6 +11414,7 @@ program
   .argument("[message-index]", "Message number to bookmark, as `cast read` numbers them (1-indexed)")
   .option("--name <name>", "Name for the bookmark (must be unique)")
   .option("--note <note>", "Optional note for the bookmark")
+  .option("--share", "Also turn on the session's public link: anyone with it can read the whole session")
   .option("--list", "List all bookmarks")
   .option("--delete <name>", "Delete bookmark by name")
   .option("-n, --limit <n>", "Number of bookmarks to list", countOption, 20)
@@ -11517,6 +11519,7 @@ program
           message_index: msgIdx,
           name: options.name,
           note: options.note,
+          share: options.share === true,
         }),
       });
 
@@ -11530,7 +11533,7 @@ program
       const displayName = result.name || "unnamed";
       const short = result.conversation_id ? String(result.conversation_id).slice(0, 7) : sessionId;
       console.log(`Bookmark created: ${displayName} (${short} msg ${result.message_index})`);
-      console.log(result.url);
+      console.log(result.public ? `${result.url}\n(public: anyone with this link can read the whole session)` : result.url);
     } catch (error) {
       console.error("Bookmark failed:", error instanceof Error ? error.message : error);
       process.exit(1);
