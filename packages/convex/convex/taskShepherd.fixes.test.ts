@@ -311,6 +311,24 @@ describe("C9: a message nobody read is not rebuilt for nothing", () => {
     expect(after.wake_stamps).toEqual(before.wake_stamps);
     expect(after.wake_count).toBe(before.wake_count);
   });
+
+  test("a rebuild keeps the tasks the unread message was for, however old what else waits is", async () => {
+    const { w, ids } = await sixTasks();
+    await chain(w);
+    const sent = (await rows(w)).filter((r) => r.sent_at).map((r) => String(r.task_id));
+    const t = await trigger(w);
+    await w.t.run((ctx: any) => ctx.db.patch(t._id, { run_at: Date.now() - 600_000 }));
+    // The sixth task's wait is the oldest of all, and something new comes on the first.
+    const sixth = (await rows(w)).find((r) => !r.sent_at);
+    await w.t.run((ctx: any) => ctx.db.patch(sixth._id, { waits: sixth.waits.map((x: any) => ({ ...x, at: 1 })) }));
+    const c = await w.t.run((ctx: any) => ctx.db.insert("task_comments", { task_id: ids[0], author_user_id: w.ids.mate, author: "Bo", text: "a new word", comment_type: "note", created_at: Date.now() }));
+    await w.t.mutation(taskShepherdInternal.note, { task_id: ids[0], comment_id: c });
+    expect(await chain(w)).toMatchObject({ woken: true });
+    expect((await rows(w)).filter((r) => r.sent_at).map((r) => String(r.task_id))).toEqual(sent);
+    const said = await prompt(w);
+    for (const n of [1, 2, 3, 4, 5]) expect(said).toContain(`on ${n}`);
+    expect(said).not.toContain("on 6");
+  });
 });
 
 describe("C10: a trigger's late news turns nothing off but the trigger it names", () => {

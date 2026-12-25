@@ -71,7 +71,7 @@ A session may shepherd many tasks and has one trigger for all of them: an `agent
 
 - a run going, or a message handed over and not yet picked up: wait on, with the retry delays the pull request shepherd uses. A long run ends the chain after its retry limit and the end of that run starts it again (below), so nothing waits with nobody coming back.
 - the hour's limit spent: held until it allows another (T6).
-- otherwise one message for every task that waits, at most five, the oldest first. The rest keep their waits and go when the run that reads this message ends.
+- otherwise one message for every task that waits, at most five, the oldest first (a rebuild of an unread message starts with the tasks it was for). The rest keep their waits and go when the run that reads this message ends.
 
 **The message is built when it goes out.** Comments that wait are read by their ids, and the rest from the newest back, within a cap of 300 reads and 25 shown. The message says how many were left out.
 
@@ -101,4 +101,4 @@ Every provider today has one: GitHub and Linear webhooks, and Kaneo's per-source
 
 ## T10. Older clients and servers
 
-A CLI against a server without the route says so and changes nothing. An older web ignores the unknown collection and cannot press Tell. The new functions live in `taskShepherd.ts`, and its table in `taskShepherdSchema.ts`, so `schema.ts` grew by two lines. The fields `own_ids` and `kept_why` of the first build are gone from the schema. That build never reached a deployment, so no row holds them.
+A CLI against a server without the route says so and changes nothing. An older web ignores the unknown collection and cannot press Tell. The new functions live in `taskShepherd.ts`, and its table in `taskShepherdSchema.ts`, so `schema.ts` grew by two lines.

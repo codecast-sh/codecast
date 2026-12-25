@@ -249,9 +249,10 @@ export async function fireSession(ctx: Ctx, conversationId: Id<"conversations">,
     return { woken: false, reason: "retry_scheduled" };
   }
 
-  waiting.sort((a, b) => a.row.waits![0].at - b.row.waits![0].at);
   // A message nobody read, still on the trigger, is rebuilt only when something new came, and the rebuild is the same wake.
+  // Its tasks come first: the new text replaces the old, so one left out would count as told without having been read.
   const held = (l: { row: Row }) => l.row.sent_at != null && l.row.trigger_id === trigger._id;
+  waiting.sort((a, b) => Number(held(b)) - Number(held(a)) || a.row.waits![0].at - b.row.waits![0].at);
   const rebuilding = waiting.slice(0, TASK_BATCH_MAX).some(held);
   const stamps = liveStamps(rows, now);
   const freeAt = limitFreeAt(stamps);

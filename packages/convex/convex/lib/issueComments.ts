@@ -77,7 +77,7 @@ export async function upsertComment(ctx: any, taskId: Id<"tasks">, comment: Norm
     updated_at: comment.updated_at,
   };
   if (twin) {
-    // Ours, written before its own id was recorded: it wakes nothing, and its author is codecast's voice in the tracker.
+    // Ours, written before its own id was recorded: it wakes nothing.
     await ctx.db.patch(twin._id, { external });
     return false;
   }

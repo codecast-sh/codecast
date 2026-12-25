@@ -43,9 +43,9 @@ async function labelOf(ctx: Ctx, c: Doc<"task_comments">): Promise<Pick<BriefCom
 const KEPT_WHAT: Record<string, string> = { reopened: "reopened it", assigned: "assigned it", edited: "edited it", unblocked: "its blocker finished", comment: "commented" };
 
 /**
- * The brief of one task, and what happened to its waits. \`waits\` are the ones this message carries: a comment wait whose
+ * The brief of one task, and what happened to its waits. `waits` are the ones this message carries: a comment wait whose
  * comment was told to the session directly, or is its own, has nothing left and is dropped, so the session hears each
- * comment once. \`later\` are waits for comments that reached us after \`now\`: they stay for the next message. \`fresh\` says
+ * comment once. `later` are waits for comments that reached us after `now`: they stay for the next message. `fresh` says
  * the message holds something that reached us after the last one went out.
  */
 export async function gatherBrief(ctx: Ctx, row: Row, task: Doc<"tasks">, now: number): Promise<{ brief: TaskBrief; waits: Wait[]; later: Wait[]; fresh: boolean }> {
