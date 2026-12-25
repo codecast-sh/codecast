@@ -32,6 +32,8 @@ const { offlineConvexClient } = await import("../../../test-helpers/offlineConve
 const { ThemeContext } = await import("../../ThemeProvider");
 const { useInboxStore } = await import("../../../store/inboxStore");
 const { PlanModeBlock } = await import("../blocks/interactiveBlocks");
+const { AssistantBlock } = await import("../blocks/turnBlocks");
+const { buildTurnAggregates } = await import("../../../lib/turnAggregates");
 const { LiveTailContext } = await import("../../../lib/conversationBlockContexts");
 const { PermissionStackView } = await import("../../PermissionCard");
 
@@ -101,3 +103,32 @@ for (const style of ["classic", "modern"] as const) {
     expect(draw(style, false, false).answers()).toHaveLength(0);
   });
 }
+
+// The condensed feed folds a turn's tools into the row of its last words. A
+// waiting plan went with them, so nothing on screen said the agent had stopped.
+test("condensed: a waiting plan stays out of the fold, with its answers on it", () => {
+  const talk = { ...said("m0", { id: "toolu_ls", name: "Bash", input: '{"command":"ls"}' }, 0), content: "Here is my plan." };
+  const enter = said("m0b", { id: "toolu_enter", name: "EnterPlanMode", input: "{}" }, 0);
+  const rows = [talk, enter, planRow] as any[];
+  hold(rows);
+  const turns = buildTurnAggregates({ timeline: rows.map((data) => ({ type: "message", data })) as any, messages: rows, userKindOf: () => undefined, messageAuthors: new Map(), hasMoreBelow: false });
+  expect([...turns.absorbed]).toEqual(["m0b"]);
+  expect(turns.receiptOf.get("m0")!.flatMap((e) => e.tools.map((t) => t.name))).toEqual(["Bash", "EnterPlanMode"]);
+
+  const host = dom.window.document.createElement("div");
+  dom.window.document.body.appendChild(host);
+  root = createRoot(host);
+  const noop = () => {};
+  act(() => root!.render(
+    <ConvexProvider client={offlineConvexClient()}>
+      <MemoryRouter>
+        <ThemeContext.Provider value={{ theme: "light", toggleTheme: noop, visualStyle: "modern", setVisualStyle: noop }}>
+          <LiveTailContext.Provider value={true}>
+            <AssistantBlock content="" timestamp={1} messageId="m1" conversationId={CONV} toolCalls={[plan]} density="condensed" onSendInlineMessage={noop} />
+          </LiveTailContext.Provider>
+        </ThemeContext.Provider>
+      </MemoryRouter>
+    </ConvexProvider>,
+  ));
+  expect([...host.querySelectorAll("button")].map((b) => b.textContent?.trim())).toEqual(expect.arrayContaining(["Start, clear context", "Start, keep context", "Request changes"]));
+});

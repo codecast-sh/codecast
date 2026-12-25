@@ -28,9 +28,15 @@ function waitTarget(on: { kind: string; ref: string; label?: string }): string {
   return on.ref;
 }
 
+/** Who has to answer an open prompt, when an agent does. */
+export const askedOfWords = (by: string | null): string => `on ${by ?? "its lead"} to answer`;
+export const askingWords = (by: string | null): string => `waiting ${askedOfWords(by)}`;
+
 export function sessionActivityWords<T extends DormantTriggerRow>(a: SessionActivity<T>, now: number): string {
   if (a.state !== "sleeping") return a.words;
   switch (a.flavor) {
+    case "asking":
+      return askingWords(a.by);
     case "waiting":
       if (a.on) return `waiting on ${waitTarget(a.on)}`;
       if (a.wake?.kind === "blocker") return "waiting on a blocker landing";
