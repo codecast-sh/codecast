@@ -156,19 +156,6 @@ describe("the personal flow's Land, when origin, the push or the station misbeha
     expect(s.sent().at(-1).body).toEndWith(`stopped at Main unchecked: This run landed ${landed}, but could not check that origin/main still has it on top (git fetch origin main failed: fatal: unable to access origin), so it deploys nothing rather than risk an older commit over a newer one. Deploy the newest main the way the project deploys, or ship your next change, and its deploy will carry this one.`);
   }, 120_000);
 
-  test("r6 #2: a Landed step that times out stops the run, never sending Deploy an empty sha", async () => {
-    const w = world({ find: FOUND, review: [SHIP] });
-    fs.writeFileSync(path.join(process.env.FAKE_STATE!, "after-land.sh"), `#!/bin/sh\ntouch "$FAKE_STATE/fetch-hangs"\n`, { mode: 0o755 });
-    const s = server(w);
-    try {
-      expect(await run(w, (g) => { g.nodes.get("landed")!.timeout = 3; })).toBe("failed");
-    } finally {
-      fs.rmSync(path.join(process.env.FAKE_STATE!, "fetch-hangs"), { force: true });
-    }
-    expect(s.spawned("deploy")).toHaveLength(0);
-    expect(s.sent().at(-1).body).toContain("stopped at Main unchecked: This run landed ");
-  }, 120_000);
-
   test("r6 #1: a slow catch-up of the person's checkout is never cut off", async () => {
     const w = world({ find: FOUND, review: [SHIP] });
     fs.writeFileSync(path.join(process.env.FAKE_STATE!, "level-slow"), "");

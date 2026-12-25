@@ -64,9 +64,6 @@ export const JOB_AREAS: Record<string, Area[]> = {
   // generated api, so a convex change can break the cli typecheck too. The web
   // program reaches electron's window registry.
   typecheck: ["cli", "evals", "web", "convex", "shared", "electron", "playground", "platform"],
-  lint: ["web"],
-  // About 480 of 620 convex test files import web code through convex source.
-  "test-convex": ["convex", "web", "shared", "platform"],
   // About 750 of 1,220 web test files reach convex and 680 reach electron.
   "test-web": ["web", "convex", "electron", "shared", "platform"],
   // Also runs the eval home's unit tests. About 160 files import convex, and
@@ -74,6 +71,9 @@ export const JOB_AREAS: Record<string, Area[]> = {
   // reach the browser extension, which the CLI carries for cloud hosts
   // (browser/hostExtension.ts reads packages/browser-extension/shipped.mjs).
   "test-cli": ["cli", "evals", "convex", "docs", "shared", "platform", "extension"],
+  lint: ["web"],
+  // About 480 of 620 convex test files import web code through convex source.
+  "test-convex": ["convex", "web", "shared", "platform"],
   // The mirror's own job: its package tests, and the drift check. Every other
   // job lists "platform" too, because the mirror is a dependency of all of
   // them and is its own area, not part of "shared".

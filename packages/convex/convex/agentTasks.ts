@@ -959,11 +959,13 @@ export const getDueTasks = query({
     if (!auth) throw new Error("Unauthorized");
 
     const now = Date.now();
-    // This caller's tasks due by now, in run_at order (the order the status
-    // index gave), without reading every other user's schedule on each poll.
+    // This caller's scheduled tasks due by now, in run_at order. A finished
+    // task keeps its run_at, so the status belongs in the range: without it
+    // each poll read every trigger the account ever ran (40 MB, 2026-12-25).
+    // The lower bound leaves out event triggers, which have no run_at.
     const tasks = await ctx.db
       .query("agent_tasks")
-      .withIndex("by_user_run_at", (q) => q.eq("user_id", auth.userId).lte("run_at", now))
+      .withIndex("by_user_status_run_at", (q) => q.eq("user_id", auth.userId).eq("status", "scheduled").gte("run_at", 0).lte("run_at", now))
       .collect();
 
     const limit = args.limit || 5;
@@ -973,7 +975,6 @@ export const getDueTasks = query({
     const watchesPerDevice = new Map<string, number>();
     const dueTasks = [];
     for (const task of tasks) {
-      if (task.status !== "scheduled" || task.user_id !== auth.userId || task.run_at === undefined || !(task.run_at <= now)) continue;
       const device = task.created_device_id ?? "";
       const window = watchPrecheckDue(task) ? watchesPerDevice : perDevice;
       const taken = window.get(device) ?? 0;

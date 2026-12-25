@@ -214,6 +214,8 @@ export const agentTaskTables = {
     .index("by_share_token", ["share_token"])
     .index("by_user_status", ["user_id", "status"])
     .index("by_user_run_at", ["user_id", "run_at"])
+    // A daemon's poll reads only what is due (getDueTasks).
+    .index("by_user_status_run_at", ["user_id", "status", "run_at"])
     .index("by_watch_status_run_at", ["watch", "status", "run_at"])
     .index("by_status_run_at", ["status", "run_at"])
     // The hosted routines a deployment with no cloud wake host still fires.
