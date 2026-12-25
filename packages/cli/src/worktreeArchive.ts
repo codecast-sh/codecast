@@ -530,12 +530,18 @@ async function readRecord(repoRoot: string, { ref, manifest }: Kept): Promise<{ 
   return { files, staged: parents[1] };
 }
 
-/** The first way the tree at `at` differs from its record, or null. `gone`: files the release itself takes out (shared links) may be missing. */
-async function difference(at: string, kept: Kept, recorded: Map<string, { mode: string; oid: string }>, gone = false): Promise<string | null> {
+type Recorded = Map<string, { mode: string; oid: string }>;
+
+/**
+ * The first way the tree at `at` differs from its record, or null. `gone`: files the release itself takes out (shared
+ * links, what a teardown command removes) may be missing. `added`: which files the record lacks are no difference.
+ */
+async function difference(at: string, kept: Pick<Kept, "manifest">, recorded: Recorded, { gone = false, added = () => false }: { gone?: boolean; added?: (rel: string) => boolean } = {}): Promise<string | null> {
   const skipped = new Set(kept.manifest.skipped);
   const { files } = await readDisk(at, kept.manifest.format, (rel) => skipped.has(rel));
   for (const [p, f] of files) {
     const r = recorded.get(p);
+    if (!r && added(p)) continue;
     if (!r) return `${p} is not in the record`;
     if (r.oid !== f.oid || r.mode !== f.mode) return `${p} differs from the record`;
   }
@@ -543,9 +549,65 @@ async function difference(at: string, kept: Kept, recorded: Map<string, { mode: 
   return missing ? `${missing} is recorded but gone` : null;
 }
 
+/** Write the recorded files `paths` into the tree at `target`, over whatever stands there, with their permissions. */
+async function writeFiles(repoRoot: string, target: string, m: Manifest, recorded: Recorded, paths: ReadonlySet<string>): Promise<void> {
+  const place = async (rel: string) => {
+    const at = path.join(target, rel);
+    if (!at.startsWith(`${target}/`)) throw new Error(`the record names a path outside the tree: ${rel}`);
+    await fsp.rm(at, { recursive: true, force: true });
+    await fsp.mkdir(path.dirname(at), { recursive: true });
+    return at;
+  };
+  const stored = new Set(m.store.map((f) => f.path));
+  const byOid = new Map<string, Array<[string, string]>>();
+  for (const [p, r] of recorded) if (paths.has(p) && !stored.has(p)) byOid.set(r.oid, [...(byOid.get(r.oid) ?? []), [p, r.mode]]);
+  await eachBlob(repoRoot, [...byOid.keys()], async (oid, body) => {
+    for (const [p, mode] of byOid.get(oid)!) {
+      const at = await place(p);
+      if (mode === "120000") { await fsp.symlink(Buffer.from(body), at); continue; }
+      await fsp.writeFile(at, body, { flag: "wx" });
+      await fsp.chmod(at, m.perms[p] ?? (mode === "100755" ? 0o755 : 0o644));
+    }
+  });
+  for (const f of m.store) {
+    if (!paths.has(f.path)) continue;
+    const at = await place(f.path);
+    if (f.link !== undefined) { await fsp.symlink(f.link, at); continue; }
+    await storeCopy(storedFile(m.id, f.path), at);
+    await fsp.chmod(at, f.perm);
+  }
+}
+
+/** Whether nothing stands at `rel` in the tree, and every folder above it is a folder or missing: never a link, which may lead out. */
+function isFree(tree: string, rel: string): boolean {
+  const parts = rel.split("/");
+  for (let n = 1; n <= parts.length; n++) {
+    let st: fs.Stats;
+    try { st = fs.lstatSync(path.join(tree, ...parts.slice(0, n))); } catch (err) { return (err as NodeJS.ErrnoException).code === "ENOENT"; }
+    if (n === parts.length || !st.isDirectory()) return false;
+  }
+  return false;
+}
+
+/**
+ * After a release that failed: put back what it took out of the tree (its teardown commands ran there), and answer the
+ * first recorded file that still is not what was recorded, or null when all of them stand. What stands there now is never written over.
+ */
+async function putBack(repoRoot: string, tree: string, kept: Kept, recorded: Recorded): Promise<string | null> {
+  const m = kept.manifest;
+  const skipped = new Set(m.skipped);
+  const { files } = await readDisk(tree, m.format, (rel) => skipped.has(rel));
+  await writeFiles(repoRoot, tree, m, recorded, new Set([...recorded.keys()].filter((p) => !files.has(p) && isFree(tree, p))));
+  for (const d of m.emptyDirs) if (isFree(tree, d)) await fsp.mkdir(path.join(tree, d), { recursive: true });
+  return difference(tree, kept, recorded, { added: () => true });
+}
+
 // ---------------------------------------------------------------------------
 // archive
 // ---------------------------------------------------------------------------
+
+/** The log runSetup writes into the tree, of the teardown commands too (workspace/setup.ts). */
+const SETUP_LOG_RE = /^\.codecast\/logs\/setup-[^/]+\.log$/;
 
 /**
  * A tree refused for what a whole read of it found is read again only when it was used, the days asked for changed, the
@@ -579,7 +641,8 @@ async function undoable(repoRoot: string, tree: string, gitDir: string, s: Surve
 
 /**
  * Record `tree`, check the record, and remove it. `usedNow` is asked last. The branch stays. On any doubt or failure the
- * tree is as it was and no record of it remains; when git cannot be shown to have the tree back whole, the record stays too.
+ * tree is as it was and no record of it remains; when the tree cannot be shown to be back whole, in git and file by file,
+ * the record stays too.
  */
 export async function archiveWorktree(o: { repoRoot: string; name: string; tree: string; reason: string; idleMs: number; usedNow: () => Promise<string | null>; log: (m: string) => void }): Promise<GcVerdict> {
   const { repoRoot, name, tree, log } = o;
@@ -607,12 +670,15 @@ export async function archiveWorktree(o: { repoRoot: string; name: string; tree:
   let kept: Kept | null = null;
   const gitDir = treeGitDir(tree)!;
   const back = await undoable(repoRoot, tree, gitDir, s, state);
+  let recorded: Recorded | null = null;
+  let begun = false;
   let removed = false;
   const links = sharedLinks(state);
+  const tearsDown = !!state?.manifest.teardown?.run?.length;
   try {
     kept = await writeRecord(repoRoot, name, tree, s, o.reason, new Date());
-    const recorded = await readRecord(repoRoot, kept);
-    const off = await difference(tree, kept, recorded.files);
+    const held = recorded = (await readRecord(repoRoot, kept)).files;
+    const off = await difference(tree, kept, held);
     if (off || gitStateOf(gitDir) !== s.gitState) stay(`it changed while it was recorded (${off ?? "git moved in it"})`);
     // Open files too: a writer that sits elsewhere never shows as a working directory.
     const working = async (at: string) => {
@@ -624,9 +690,10 @@ export async function archiveWorktree(o: { repoRoot: string; name: string; tree:
     const using = await o.usedNow();
     if (using) stay(using);
     const ref = kept;
+    begun = true;
     await releaseTree(repoRoot, tree, {
       prepare: async (trash) => {
-        const late = await difference(trash, ref, recorded.files, true);
+        const late = await difference(trash, ref, held, { gone: true, added: (rel) => tearsDown && SETUP_LOG_RE.test(rel) });
         if (late || gitStateOf(gitDir) !== s.gitState) stay(`it changed while it was being removed (${late ?? "git moved in it"})`);
         await working(trash);
         back.take(trash);
@@ -645,7 +712,9 @@ export async function archiveWorktree(o: { repoRoot: string; name: string; tree:
       const stands = fs.existsSync(tree);
       if (stands) for (const l of links) try { if (!fs.existsSync(l.at)) fs.symlinkSync(l.target, l.at); } catch { /* the next acquire links it */ }
       try { if (stands && state) writeState(repoRoot, { ...state, updatedAt: new Date().toISOString() }); } catch (e) { log(`[WORKTREE-ARCHIVE] ${name}: its workspace record could not be written back: ${(e as Error).message}`); }
-      if (!await back.whole()) return keep(`${why}; it could not be put back whole, so its record stays: cast ws unarchive ${name} --to <folder> (${kept.ref})`);
+      // Before the release began nothing of the tree was touched.
+      const lacks = !begun ? null : !stands || !await back.whole() ? "git does not have it as it was" : await putBack(repoRoot, tree, kept, recorded!).catch((e) => (e as Error).message.split("\n")[0].slice(0, 200));
+      if (lacks) return keep(`${why}; it could not be put back whole (${lacks}), so its record stays: cast ws unarchive ${name} --to <folder> (${kept.ref})`);
       try { await dropRecordOf(repoRoot, kept.ref, kept.manifest.id); } catch (e) { log(`[WORKTREE-ARCHIVE] ${name}: its unused record could not be removed: ${(e as Error).message}`); }
     }
     return err instanceof Unrecordable ? keep(why) : refuse(why);
@@ -710,34 +779,10 @@ export async function restoreArchived(repoRoot: string, which: string, to?: stri
 
   // The checkout is most of it; what git's filters or the leftovers made different is written over it, byte for byte.
   const { files } = await readDisk(target, m.format, () => false);
-  const inside = (rel: string) => { const p = path.join(target, rel); if (!p.startsWith(`${target}/`)) throw new Error(`the record names a path outside the tree: ${rel}`); return p; };
-  const clear = (p: string) => fsp.rm(p, { recursive: true, force: true });
-  for (const p of files.keys()) if (!recorded.files.has(p)) await clear(inside(p));
-  const fromStore = new Map(m.store.map((f) => [f.path, f]));
-  const byOid = new Map<string, Array<[string, string]>>();
-  for (const [p, r] of recorded.files) {
-    const now = files.get(p);
-    if (!fromStore.has(p) && (now?.oid !== r.oid || now.mode !== r.mode)) byOid.set(r.oid, [...(byOid.get(r.oid) ?? []), [p, r.mode]]);
-  }
-  await eachBlob(repoRoot, [...byOid.keys()], async (oid, body) => {
-    for (const [p, mode] of byOid.get(oid)!) {
-      const at = inside(p);
-      await clear(at);
-      await fsp.mkdir(path.dirname(at), { recursive: true });
-      if (mode === "120000") { await fsp.symlink(Buffer.from(body), at); continue; }
-      await fsp.writeFile(at, body, { flag: "wx" });
-      await fsp.chmod(at, m.perms[p] ?? (mode === "100755" ? 0o755 : 0o644));
-    }
-  });
-  for (const [p, f] of fromStore) {
-    const at = inside(p);
-    await clear(at);
-    await fsp.mkdir(path.dirname(at), { recursive: true });
-    if (f.link !== undefined) { await fsp.symlink(f.link, at); continue; }
-    await storeCopy(storedFile(m.id, p), at);
-    await fsp.chmod(at, f.perm);
-  }
-  for (const d of m.emptyDirs) await fsp.mkdir(inside(d), { recursive: true });
+  for (const p of files.keys()) if (!recorded.files.has(p)) await fsp.rm(path.join(target, p), { recursive: true, force: true });
+  const stored = new Set(m.store.map((f) => f.path));
+  await writeFiles(repoRoot, target, m, recorded.files, new Set([...recorded.files].filter(([p, r]) => stored.has(p) || files.get(p)?.oid !== r.oid || files.get(p)?.mode !== r.mode).map(([p]) => p)));
+  for (const d of m.emptyDirs) await fsp.mkdir(path.join(target, d), { recursive: true });
   await git(target, ["read-tree", recorded.staged]);
   await git(target, ["update-index", "-q", "--refresh"]).catch(() => "");
 

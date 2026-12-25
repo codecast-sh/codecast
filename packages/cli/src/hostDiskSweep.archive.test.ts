@@ -224,6 +224,74 @@ describe("the other kinds of tree the sweep kept", () => {
   });
 });
 
+describe("a tree whose repository has teardown commands", () => {
+  const withTeardown = (...run: string[]) => {
+    const { tree } = fullTree();
+    write(tree, "data/local.txt", "tracked by nobody\n");
+    fs.mkdirSync(path.join(tree, "data", "empty"));
+    write(repo, ".codecast/workspaces/old/state.json", JSON.stringify({ name: "old", path: tree, branch: "codecast/old", resourceIndex: 1, state: "ready", ports: {}, env: {}, updatedAt: new Date(Date.now() - 10 * DAY).toISOString(), manifest: { ports: {}, env: {}, setup: { install: [], generate: [], migrate: [], copy: [] }, teardown: { run } } }));
+    age(tree);
+    policy(ON);
+    return tree;
+  };
+  /** The tree's own files, without the log codecast writes of the teardown it ran. */
+  const own = (tree: string) => Object.fromEntries(Object.entries(contents(tree)).filter(([p]) => !p.startsWith(".codecast/logs/")));
+  const TEARDOWN = ["rm -rf data .env both.txt src link"];
+  /** Sweep with the release's last step failing, after the teardown ran. */
+  const failing = async (tree: string, meanwhile = () => {}) => {
+    const real = fs.renameSync;
+    const rename = spyOn(fs, "renameSync").mockImplementation((from, to) => {
+      if (!String(to).includes("_released-")) return real(from, to);
+      meanwhile();
+      throw new Error("the last step failed");
+    });
+    try { return reasonOf(await sweep(), tree); } finally { rename.mockRestore(); }
+  };
+  const trashOf = (tree: string) => path.join(path.dirname(tree), fs.readdirSync(path.dirname(tree)).find((n) => n.startsWith("_trash-"))!);
+
+  for (const run of [["true"], TEARDOWN]) test(`goes, with what the teardown took out in its record: ${run[0]}`, async () => {
+    const tree = withTeardown(...run);
+    const before = contents(tree);
+    const r = await sweep();
+    expect(reasonOf(r, tree)).toBeUndefined();
+    expect(r.released).toContain(tree);
+    const { restoreArchived } = await import("./worktreeArchive.js");
+    await restoreArchived(repo, "old");
+    expect(contents(tree)).toEqual(before);
+  });
+  test("gets back what the teardown took out when the release fails after it", async () => {
+    const tree = withTeardown(...TEARDOWN);
+    const before = contents(tree);
+    const mode = fs.statSync(path.join(tree, ".env")).mode;
+    expect(await failing(tree)).toMatch(/the last step failed/);
+    expect(own(tree)).toEqual(before);
+    expect(fs.statSync(path.join(tree, ".env")).mode).toBe(mode);
+    expect(fs.statSync(path.join(tree, "data", "empty")).isDirectory()).toBe(true);
+    expect(git(tree, "show", ":both.txt")).toBe("staged version");
+    expect(kept()).toEqual([]);
+    expect(fs.readdirSync(storeRoot())).toEqual([]);
+  });
+  test("a file written anew where a recorded one stood is left alone, a link never followed out, and the record stays", async () => {
+    const tree = withTeardown(...TEARDOWN);
+    const outside = path.join(home, "outside");
+    fs.mkdirSync(outside);
+    expect(await failing(tree, () => {
+      write(trashOf(tree), "both.txt", "somebody's newer words\n");
+      fs.symlinkSync(outside, path.join(trashOf(tree), "data"));
+    })).toMatch(/the last step failed.*record stays/);
+    expect(fs.readFileSync(path.join(tree, "both.txt"), "utf-8")).toBe("somebody's newer words\n");
+    expect(fs.readdirSync(outside)).toEqual([]);
+    expect(fs.readFileSync(path.join(tree, ".env"), "utf-8")).toContain("super-private-value");
+    expect(kept()).toHaveLength(1);
+  });
+  test("another file the teardown's log stands beside is still a late change", async () => {
+    const tree = withTeardown("mkdir -p .codecast/logs && echo mine > .codecast/logs/notes.txt");
+    expect(reasonOf(await sweep(), tree)).toMatch(/changed while.*notes\.txt/);
+    expect(fs.existsSync(path.join(tree, ".codecast/logs/notes.txt"))).toBe(true);
+    expect(kept()).toEqual([]);
+  });
+});
+
 describe("a worktree inside another", () => {
   const nest = () => {
     const outer = fullTree("outer").tree;
