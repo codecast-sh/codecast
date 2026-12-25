@@ -10,8 +10,12 @@ import os from "node:os";
 import path from "node:path";
 import { convexTest } from "convex-test";
 import schema from "./schema";
+import { api } from "./_generated/api";
+import type { Id } from "./_generated/dataModel";
 import { allModules } from "./testModules.testkit";
 import { hashToken } from "./apiTokens";
+// @ts-expect-error a plain ES module without types
+import edge from "../../../infra/artifact-edge/worker.js";
 
 setDefaultTimeout(120_000);
 
@@ -21,6 +25,7 @@ const stored = new Map<string, Buffer>();
 
 let t: any;
 let api_token: string;
+let owner: Id<"users">;
 let server: http.Server;
 let origin: string;
 let home: string;
@@ -36,8 +41,8 @@ beforeAll(async () => {
   t = convexTest(schema, allModules);
   api_token = "tok_pictures";
   await t.run(async (ctx: any) => {
-    const user_id = await ctx.db.insert("users", { name: "Ada", email: "ada@acme.dev" });
-    await ctx.db.insert("api_tokens", { user_id, token_hash: await hashToken(api_token), name: "mac", created_at: 1, last_used_at: 1 });
+    owner = await ctx.db.insert("users", { name: "Ada", email: "ada@acme.dev" });
+    await ctx.db.insert("api_tokens", { user_id: owner, token_hash: await hashToken(api_token), name: "mac", created_at: 1, last_used_at: 1 });
   });
   server = http.createServer(async (req, res) => {
     const chunks: Buffer[] = [];
@@ -65,11 +70,11 @@ afterAll(() => {
   fs.rmSync(home, { recursive: true, force: true });
 });
 
-function cast(args: string[], stdin = ""): Promise<{ code: number | null; out: string; err: string }> {
+function cast(args: string[], stdin = "", env: Record<string, string> = {}): Promise<{ code: number | null; out: string; err: string }> {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [path.join(import.meta.dir, "../../cli/src/main.ts"), ...args], {
       cwd: home,
-      env: { PATH: process.env.PATH, HOME: home, CODECAST_DIR: path.join(home, ".codecast"), NO_COLOR: "1" } as unknown as NodeJS.ProcessEnv,
+      env: { PATH: process.env.PATH, HOME: home, CODECAST_DIR: path.join(home, ".codecast"), NO_COLOR: "1", ...env } as unknown as NodeJS.ProcessEnv,
       stdio: ["pipe", "pipe", "pipe"],
     });
     child.stdin.end(stdin);
@@ -80,8 +85,8 @@ function cast(args: string[], stdin = ""): Promise<{ code: number | null; out: s
     child.on("close", (code) => resolve({ code, out, err }));
   });
 }
-async function publish(target: string) {
-  const { code, out, err } = await cast(["publish", target, "--json", "--no-thumb"]);
+async function publish(target: string, env?: Record<string, string>) {
+  const { code, out, err } = await cast(["publish", target, "--json", "--no-thumb"], "", env);
   if (code !== 0) throw new Error(`publish failed: ${err}${out}`);
   return { ...JSON.parse(out), err } as { slug: string; version: number; unchanged?: boolean; manage_url: string; err: string };
 }
@@ -147,13 +152,13 @@ for (const [name, kind, show] of [
     expect((await get(own(await read(first.slug))[0])).bytes.equals(a)).toBe(true);
 
     // Locked: a stranger gets no picture, whoever has the password gets each.
-    expect((await cast(["publish", "set", first.slug, "--password-stdin"], "open sesame\n")).code).toBe(0);
+    await lock(first.slug);
     for (const f of [...files, ...edited]) {
       const refused = await get(f);
       expect(refused.type).not.toContain("image");
       expect(refused.bytes.includes(a) || refused.bytes.includes(b)).toBe(false);
     }
-    const { k } = await post("/cli/artifacts/unlock", { slug: first.slug, password: "open sesame" });
+    const k = await unlock(first.slug, "open sesame");
     const unlocked = own(await read(first.slug, `?k=${k}`));
     expect(unlocked).toHaveLength(2);
     const shown = await get(unlocked[0]);
@@ -161,6 +166,101 @@ for (const [name, kind, show] of [
     expect(shown.cache).toBe("private, no-store");
     // The editor's preview shows them too.
     expect(await read(first.slug, `?edit=1&k=${k}`)).toContain(`picQuery="?k=${k}"`);
+  });
+}
+
+const unlock = async (slug: string, password: string) => (await post("/cli/artifacts/unlock", { slug, password })).k as string;
+const lock = async (slug: string) => expect((await cast(["publish", "set", slug, "--password-stdin"], "open sesame\n")).code).toBe(0);
+const onePicture = async (name: string, bytes: Buffer) => (await publish(write(name, `<title>One</title><img src="${picture(bytes)}">`))).slug;
+
+test("a copied picture's address refuses a request without a key", async () => {
+  const bytes = png("k");
+  const slug = await onePicture("key.html", bytes);
+  await lock(slug);
+  const [address] = own(await read(slug, `?k=${await unlock(slug, "open sesame")}`));
+  expect((await get(address)).bytes.equals(bytes)).toBe(true);
+  for (const query of ["", "?k=guess", "?meta=1", "?download=x.png"]) {
+    expect((await get(address.split("?")[0] + query)).bytes.includes(bytes)).toBe(false);
+  }
+});
+
+test("a picture address read while the page was open refuses on the first request after the lock", async () => {
+  const bytes = png("l");
+  const slug = await onePicture("later.html", bytes);
+  const [address] = own(await read(slug));
+  expect((await get(address)).bytes.equals(bytes)).toBe(true);
+  await lock(slug);
+  const refused = await get(address);
+  expect(refused.bytes.includes(bytes)).toBe(false);
+  expect(refused.cache).toBe("private, no-store");
+});
+
+test("the shared web cache keeps no picture of a locked page", async () => {
+  const bytes = png("m");
+  const slug = await onePicture("cached.html", bytes);
+  await lock(slug);
+  const [address] = own(await read(slug, `?k=${await unlock(slug, "open sesame")}`));
+  const real = { fetch: globalThis.fetch, caches: (globalThis as any).caches };
+  const kept = new Map<string, Response>();
+  try {
+    globalThis.fetch = ((url: string) => t.fetch(new URL(url).pathname + new URL(url).search, { method: "GET" })) as typeof fetch;
+    (globalThis as any).caches = { default: {
+      match: async (key: Request) => kept.get(key.url)?.clone(),
+      put: async (key: string, res: Response) => void kept.set(key, res),
+    } };
+    const ask = (at: string) => edge.fetch(new Request(`https://a.codecast.sh${at}`), {}, undefined);
+    const shown = await ask(address);
+    expect(Buffer.from(await shown.arrayBuffer()).equals(bytes)).toBe(true);
+    expect(shown.headers.get("Cache-Control")).toStartWith("private");
+    expect(kept.size).toBe(0);
+    // Without the key it may keep the refusal, never the picture.
+    expect(Buffer.from(await (await ask(address.split("?")[0])).arrayBuffer()).includes(bytes)).toBe(false);
+    for (const res of kept.values()) expect(Buffer.from(await res.arrayBuffer()).includes(bytes)).toBe(false);
+  } finally {
+    globalThis.fetch = real.fetch;
+    (globalThis as any).caches = real.caches;
+  }
+});
+
+for (const name of ["team.html", "team.md"]) {
+  test(`${name} behind the team lock: a member sees its picture, nobody else does`, async () => {
+    const { conv, member, outsider, team } = await t.run(async (ctx: any) => {
+      const member = await ctx.db.insert("users", { name: "Mo", email: "mo@acme.dev" });
+      const outsider = await ctx.db.insert("users", { name: "Oz", email: "oz@other.dev" });
+      const team = await ctx.db.insert("teams", { name: "Clinic", invite_code: crypto.randomUUID(), created_at: 1 });
+      await ctx.db.insert("team_memberships", { user_id: owner, team_id: team, role: "admin", joined_at: 1 });
+      await ctx.db.insert("team_memberships", { user_id: member, team_id: team, role: "member", joined_at: 1 });
+      const conv = await ctx.db.insert("conversations", {
+        user_id: owner, agent_type: "claude_code", session_id: crypto.randomUUID(), started_at: 1, updated_at: 1,
+        message_count: 0, is_private: false, status: "active", team_id: team, team_visibility: "full",
+      });
+      return { conv, member, outsider, team };
+    });
+    const as = (user: string) => t.withIdentity({ subject: `${user}|session` });
+    await as(owner).mutation(api.managedDevices.setTeamPolicy, { team_id: team, policy: { regulated_data: true } });
+    const bytes = png("t");
+    const url = picture(bytes);
+    const { slug } = await publish(write(name, name.endsWith(".md") ? `![x](${url})` : `<title>Team</title><img src="${url}">`), { CODECAST_SESSION_ID: conv });
+    expect((await row(slug)).team_gate).toBe(team);
+
+    const { m } = await as(member).query(api.artifacts.ownerUnlock, { slug });
+    const [address] = own(await read(slug, `?m=${m}`));
+    const shown = await get(address);
+    expect(shown.bytes.equals(bytes)).toBe(true);
+    expect(shown.cache).toBe("private, no-store");
+
+    expect(await as(outsider).query(api.artifacts.ownerUnlock, { slug })).toBeNull();
+    expect(own(await read(slug))).toEqual([]);
+    for (const query of ["", "?m=guess"]) {
+      const refused = await get(address.split("?")[0] + query);
+      expect(refused.status).toBe(404);
+      expect(refused.bytes.includes(bytes)).toBe(false);
+    }
+    // Someone who left the team keeps the address, and it stops answering.
+    await t.run(async (ctx: any) => {
+      for (const r of await ctx.db.query("team_memberships").collect()) if (r.user_id === member) await ctx.db.delete(r._id);
+    });
+    expect((await get(address)).status).toBe(404);
   });
 }
 
