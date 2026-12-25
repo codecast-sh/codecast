@@ -13,6 +13,7 @@
     "./network": "./network/index.ts",
     "./contracts": "./contracts/index.ts",
     "./contracts/agentNotice": "./contracts/agentNotice.ts",
+    "./contracts/sessionNotice": "./contracts/sessionNotice.ts",
     "./contracts/agentAccess": "./contracts/agentAccess.ts",
     "./contracts/accessHeaders": "./contracts/accessHeaders.ts",
     "./contracts/ingestEndpoint": "./contracts/ingestEndpoint.ts",

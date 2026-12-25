@@ -5,6 +5,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } fr
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { sayForkNotices } from "./claudeSdk/forkNotice.js";
 import { hibernationConcurrencyForTests as h, resumeOrRepair, setClaudeSdkBackendForTests, setSyncServiceForTests, trackSessionPaneForTests } from "./daemon.js";
 import type { Config } from "./config/types.js";
 import type { SyncService } from "./syncService.js";
@@ -459,7 +460,12 @@ describe.skipIf(!hasTmux())("a fork of a Claude session resumes on its parent's 
     const impl = {
       pinForResume: async () => pin,
       getProjectInfo: async () => (row ? { ...row, effort: null } : undefined),
-      setSessionError: async (c: string, e?: string, o?: unknown) => { written.push([c, e, o]); },
+      // The notice is a line in the conversation; an error on the session (setSessionError) would mark a healthy fork failed.
+      addMessages: async (p: { conversationId: string; messages: Array<{ messageUuid: string; role: string; subtype: string; content: string }> }) => {
+        for (const m of p.messages) { expect([m.role, m.subtype, m.messageUuid]).toEqual(["system", "informational", `codecast-notice:fork:${p.conversationId}`]); written.push([p.conversationId, m.content, undefined]); }
+        return { inserted: 1, ids: [] };
+      },
+      setSessionError: async () => { throw new Error("a notice is no session error"); },
     };
     setSyncServiceForTests(new Proxy(impl, { get: (t, k) => (k in t ? (t as never)[k] : typeof k === "symbol" || k === "then" ? undefined : async () => undefined) }) as unknown as SyncService);
     return written;
@@ -479,6 +485,7 @@ describe.skipIf(!hasTmux())("a fork of a Claude session resumes on its parent's 
     expect(written[0]![0]).toBe("conv-acct-gone");
     expect(written[0]![1]).toContain("default Claude account");
     expect(written[0]![1]).toContain('"work"');
+    expect(written[0]![1]).toContain("default Claude account");
     // The server's own resume when the copy completes says nothing more.
     await forkCommand("conv-acct-gone", id, { fork_account: "kept" });
     expect(await resume(id, "conv-acct-gone", "")).toBe(true);
@@ -491,11 +498,11 @@ describe.skipIf(!hasTmux())("a fork of a Claude session resumes on its parent's 
     writeTranscript(PARENT, "the parent");
     backend();
     const written = account({ cc_account: null });
-    await forkCommand("conv-acct-elsewhere", id, { fork_account: "elsewhere" });
+    await forkCommand("conv-acct-elsewhere", id, { fork_account: "elsewhere", fork_account_name: "work" });
     expect(await resume(id, "conv-acct-elsewhere", "")).toBe(true);
     await waitFor(() => launches().length === 1, { timeoutMs: 15_000, label: "the tmux launch" });
     expect(written.map(([c]) => c)).toEqual(["conv-acct-elsewhere"]);
-    expect(written[0]![1]).toContain("not on this machine");
+    expect(written[0]![1]).toBe(`The original session is pinned to the Claude account "work". This fork runs on this machine's default account.`);
     fs.rmSync(path.join(projectDir, `${PARENT}.jsonl`), { force: true });
   }, TIMEOUT);
 
@@ -559,9 +566,8 @@ describe.skipIf(!hasTmux())("a fork of a Claude session resumes on its parent's 
     await forkCommand("conv-repair-tmux", forked);
     const outcome = command(forked, "conv-repair-tmux", () => resume(forked, "conv-repair-tmux", ""));
     // The kill clears the resume's tracking: it ends without a pane.
-    h.resumeInFlight.set(forked, Promise.resolve(true));
-    expect(await outcome).toBe("cancelled");
     h.resumeInFlight.delete(forked);
+    expect(await outcome).toBe("cancelled");
     expect(b.calls.start).toHaveLength(0);
     expect(launches()).toHaveLength(0);
     fs.rmSync(path.join(projectDir, `${PARENT}.jsonl`), { force: true });
@@ -573,10 +579,56 @@ describe.skipIf(!hasTmux())("a fork of a Claude session resumes on its parent's 
     const b = backend({ parents: [PARENT] });
     await forkCommand("conv-restart-after-kill", id);
     const killed = command(id, "conv-restart-after-kill", () => resume(id, "conv-restart-after-kill", ""));
-    h.resumeInFlight.set(id, Promise.resolve(true));
-    expect(await killed).toBe("cancelled");
     h.resumeInFlight.delete(id);
+    expect(await killed).toBe("cancelled");
     expect(await command(id, "conv-restart-after-kill", () => resume(id, "conv-restart-after-kill", ""))).toBe("resumed");
     expect(b.calls.start).toHaveLength(1);
+  }, TIMEOUT);
+
+  test("a host that stayed up after its start threw leaves no word that the fork runs in the terminal", async () => {
+    const id = crypto.randomUUID();
+    writeTranscript(id);
+    const b = backend({ parents: [PARENT], failAfterHost: true, stubborn: true });
+    const written = account({ cc_account: null });
+    await forkCommand("conv-stale-note", id);
+    expect(await resume(id, "conv-stale-note", "")).toBe(false);
+    expect(b.bound.size).toBe(1);
+    // The fork does not run in the terminal, so a notice step reached now has nothing to say about one.
+    const said: string[] = [];
+    await sayForkNotices(true, "conv-stale-note", { server: { addMessages: async (p: { messages: Array<{ content: string }> }) => { said.push(...p.messages.map((m) => m.content)); return { inserted: 1, ids: [] }; } } as never, log: () => {} });
+    expect(said).toEqual([]);
+    // A later resume finds the host and uses it.
+    expect(await resume(id, "conv-stale-note", "")).toBe(true);
+    expect(launches()).toHaveLength(0);
+    expect(written).toEqual([]);
+  }, TIMEOUT);
+
+  test("a resume a newer one replaced is not counted as killed, so the repair runs", async () => {
+    const id = crypto.randomUUID();
+    writeTranscript(id);
+    const gate = Promise.withResolvers<void>();
+    const b = backend({ parents: [PARENT], gate: gate.promise });
+    await forkCommand("conv-replaced", id);
+    const outcome = command(id, "conv-replaced", () => resume(id, "conv-replaced", ""));
+    await pollUntil(() => b.calls.start.length > 0, "the host start");
+    // A newer resume took its place and still runs.
+    h.resumeInFlight.set(id, Promise.resolve(true));
+    gate.resolve();
+    expect(await outcome).not.toBe("cancelled");
+  }, TIMEOUT);
+
+  test("a resume a newer one replaced, which has finished, is not counted as killed either", async () => {
+    const id = crypto.randomUUID();
+    writeTranscript(id);
+    const gate = Promise.withResolvers<void>();
+    const b = backend({ parents: [PARENT], gate: gate.promise });
+    await forkCommand("conv-replaced-done", id);
+    const outcome = command(id, "conv-replaced-done", () => resume(id, "conv-replaced-done", ""));
+    await pollUntil(() => b.calls.start.length > 0, "the host start");
+    // The newer resume came and went while this one waited: its end is stamped after this one began.
+    h.resumeInFlight.delete(id);
+    h.lastResumeAt.set(id, Date.now() + 1);
+    gate.resolve();
+    expect(await outcome).not.toBe("cancelled");
   }, TIMEOUT);
 });

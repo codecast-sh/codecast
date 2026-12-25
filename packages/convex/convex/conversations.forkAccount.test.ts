@@ -78,7 +78,7 @@ describe("a fork keeps the pinned Claude account of the session it came from", (
     const { row, commands } = await (await setup({ owner_device_id: "desktop" }, { ownerOnline: false })).fork();
     expect(row.cc_account).toBeUndefined();
     expect(commands.length).toBeGreaterThan(0);
-    for (const c of commands) expect(c.fork_account).toBe("elsewhere");
+    for (const c of commands) expect(c).toMatchObject({ fork_account: "elsewhere", fork_account_name: "work" });
   });
 
   test("another machine and a pin the machine chose: nothing to say", async () => {
@@ -95,6 +95,7 @@ describe("a fork keeps the pinned Claude account of the session it came from", (
     expect(commands.length).toBeGreaterThan(0);
     for (const c of commands) {
       expect(c.fork_account).toBeUndefined();
+      expect(c.fork_account_name).toBeUndefined();
       expect(JSON.stringify(c)).not.toContain("work");
     }
   });
@@ -102,6 +103,12 @@ describe("a fork keeps the pinned Claude account of the session it came from", (
   test("a session on a provider profile has no account to keep", () => {
     const source: any = { user_id: "u1", cc_account: "work", claude_profile: "gateway", owner_device_id: "laptop" };
     expect(claudeAccountFork(source, "u1" as any, "claude", "laptop")).toEqual({ fields: {}, command: {} });
+  });
+
+  test("a parent with no owner device may still land its fork on the right machine: the same person is told the name, the pin is not carried", () => {
+    const source: any = { user_id: "u1", cc_account: "work" };
+    expect(claudeAccountFork(source, "u1" as any, "claude", "laptop")).toEqual({ fields: {}, command: { fork_account: "elsewhere", fork_account_name: "work" } });
+    expect(claudeAccountFork(source, "u2" as any, "claude", "laptop")).toEqual({ fields: {}, command: {} });
   });
 
   test("a fork into another agent keeps nothing", () => {

@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { forkNoticeUuid } from "@codecast/shared/contracts/sessionNotice";
 import {
   advanceForkCopy,
   FORK_BATCH_DOCS,
@@ -453,5 +454,15 @@ describe("advanceForkCopy", () => {
     expect(inserted.length).toBe(2000);
     // No drift_* uuids made it into the fork.
     expect(inserted.every((m) => m.message_uuid?.startsWith("uuid_"))).toBe(true);
+  });
+
+  test("a notice of how the source session opened is not copied, and the copy still finishes", async () => {
+    const messages = makeMessages(4);
+    messages.splice(2, 0, { message_uuid: forkNoticeUuid("src1"), role: "system", subtype: "informational", content: "This fork runs on this machine's default Claude account.", timestamp: 1_000_015 });
+    const h = makeHarness({ _id: "src1", messages }, { _id: "fork1", user_id: "u1", forked_from: "src1", fork_cutoff_timestamp: 9_999_999 });
+    await advanceForkCopy(h.ctx, "fork1");
+    await h.drain();
+    expect(h.insertedMessagesByFork.get("fork1")!.map((m) => m.message_uuid)).toEqual(["uuid_0", "uuid_1", "uuid_2", "uuid_3"]);
+    expect(h.conversations.get("fork1")!.fork_status).toBe("complete");
   });
 });

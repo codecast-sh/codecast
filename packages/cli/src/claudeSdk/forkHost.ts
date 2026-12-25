@@ -227,6 +227,7 @@ export async function startForkInSdk(d: SdkForkDeps, o: ForkStartInput): Promise
   // A host already runs the fork: it resumes there, never beside it.
   if (d.backend.owns(o.conversationId)) {
     settleFork(o.conversationId);
+    noteForkFallback(o.conversationId, undefined);
     await send();
     return "owned";
   }
@@ -251,6 +252,8 @@ export function settleFork(conversationId: string): void {
 
 async function runFork(d: SdkForkDeps, o: ForkStartInput, parentSessionId: string | undefined, send: () => Promise<void>): Promise<ForkStart> {
   const short = o.conversationId.slice(0, 12);
+  // Each attempt says its own outcome: what an earlier one noted is stale once this one decides.
+  noteForkFallback(o.conversationId, undefined);
   const machineDefault = chooseClaudeBackend(undefined, process.env, d.config.claude_backend);
   if (forkBackend({ parentSessionId, backend: d.backend, parentOnThisMachine: (id) => !!d.findSession(id), machineDefault }) !== "sdk") return "tmux";
   const binary = d.binary();
@@ -277,7 +280,6 @@ async function runFork(d: SdkForkDeps, o: ForkStartInput, parentSessionId: strin
     if (pane) return "pane";
   } catch (err) {
     d.log(`[claude-sdk] host for fork ${short} did not start: ${err instanceof Error ? err.message : String(err)}`);
-    noteForkFallback(o.conversationId, err instanceof Error ? err.message : String(err));
     // A throw skips the closing checks of the guard: ask whether the resume may go on, now.
     const may = await guard(async () => true).catch(() => undefined);
     // A throw after the host came up (the binding step) leaves a host without its binding. The tmux
@@ -287,7 +289,10 @@ async function runFork(d: SdkForkDeps, o: ForkStartInput, parentSessionId: strin
       await d.backend.stop(o.conversationId, { forget: true }).catch(() => false);
       if (d.backend.owns(o.conversationId)) return "stopped";
     }
-    return may === true ? "tmux" : "stopped";
+    if (may !== true) return "stopped";
+    // Only here does the fork go to a terminal: a host that stayed up, or a resume that may not go on, leaves no word.
+    noteForkFallback(o.conversationId, err instanceof Error ? err.message : String(err));
+    return "tmux";
   }
   noteForkFallback(o.conversationId, undefined);
   d.log(`[claude-sdk] fork ${short} (${o.sessionId.slice(0, 8)}) runs on the SDK backend, as its parent does`);

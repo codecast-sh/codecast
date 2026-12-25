@@ -6503,7 +6503,7 @@ async function switchConversationBackend(conversationId: string, sessionIdHint: 
     log(`[backend-switch] ${conversationId.slice(0, 12)} stays put: ${outcome.message}`);
     return { error: outcome.message };
   }
-  if (outcome.fellBack) syncServiceRef?.setSessionError(conversationId, `Could not start the direct connection, so this session runs in the terminal: ${outcome.fellBack}`).catch(logConvexFailure);
+  if (outcome.fellBack) await (await import("./claudeSdk/forkNotice.js")).sayBackendFallback(syncServiceRef, conversationId, outcome.fellBack, log);
   log(`[backend-switch] ${conversationId.slice(0, 12)} (${shortId(sessionId)}) runs on ${outcome.backend}${outcome.already ? " (already)" : ""}`);
   return { result: JSON.stringify({ backend: outcome.backend, ...(outcome.already ? { already: true } : {}), ...(outcome.fellBack ? { fell_back: outcome.fellBack } : {}) }) };
 }
@@ -25993,8 +25993,8 @@ async function autoResumeSession(sessionId: string, content: string, titleCache:
   resumeInFlight.set(sessionId, promise);
   resumeInFlightStarted.set(sessionId, Date.now());
   try {
-    const [resumed, fork] = await Promise.all([promise, import("./claudeSdk/forkNotice.js")]);
-    return fork.afterForkResume(resumed, conversationId, { server: syncServiceRef, log, taken: () => resumeInFlight.get(sessionId) !== promise, ended: () => resumeTransferCancelledAt.set(sessionId, ++resumeTransferEpoch) });
+    const [resumed, fork, since] = await Promise.all([promise, import("./claudeSdk/forkNotice.js"), Date.now()]);
+    return fork.afterForkResume(resumed, conversationId, { server: syncServiceRef, log, killed: () => !resumeInFlight.has(sessionId) && (lastResumeAt.get(resumedAs(sessionId, conversationId)) ?? 0) < since, ended: () => resumeTransferCancelledAt.set(sessionId, ++resumeTransferEpoch) });
   } finally {
     if (resumeInFlight.get(sessionId) === promise) {
       lastResumeAt.set(resumedAs(sessionId, conversationId), Date.now());
@@ -26095,7 +26095,7 @@ function serializeSessionStatus(sessionId: string, write: () => Promise<boolean>
 export const hibernationConcurrencyForTests = {
   sendAgentStatus, executeCommandBatch, serializeSessionStatus, sessionStatusQueues, sessionStatusWrites,
   pendingHibernationStamps, hibernationStampWrites, hibernationStampCleared,
-  pendingOpenTaskReports, resumeInFlight, resumeInFlightStarted, autoResumeSession, repairAndResumeSession, accountLifecycleGate,
+  pendingOpenTaskReports, resumeInFlight, resumeInFlightStarted, lastResumeAt, autoResumeSession, repairAndResumeSession, accountLifecycleGate,
   hibernationInFlight, hibernationEvidenceJobs, abandonedEvidenceJobs, subagentActivityByParent, tmuxTargetLocks,
   freshClaims: (pid: number, registryDir: string) => hookClaimsForPid(pid, { fresh: true, registryDir }),
   setResumeInner: (fn: typeof autoResumeSessionInner | null) => { resumeInnerForTests = fn; },
