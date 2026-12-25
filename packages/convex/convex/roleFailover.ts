@@ -32,6 +32,7 @@ import { findPullableConversation } from "./devices";
 import { allRolesInBoundary, requireRole, userCanAdminRole } from "./lib/orgAccess";
 import { moveStandingSession, performMoveRole, standingConversationOf } from "./orgRoles";
 import { explainLastMove } from "./lib/roleMoves";
+import { selfUpdateBlocked } from "./lib/deviceUpdate";
 import { emitNotification } from "./notificationRouter";
 
 export { ROLE_FAILOVER_QUIET_MS };
@@ -47,7 +48,7 @@ const SWEEP_ROLES_CAP = 1000;
 /** A message that has not reached the agent yet. */
 const QUEUED_STATUSES = ["pending", "held"] as const;
 
-type Probe = { device_id: string; last_seen: number; is_remote?: boolean; platform?: string; cloud_host?: any; cli_version?: string; loop_freeze_1h_ms?: number; cloud_wake?: { status: string }; reserved_for?: string };
+type Probe = { device_id: string; last_seen: number; is_remote?: boolean; platform?: string; cloud_host?: any; cli_version?: string; loop_freeze_1h_ms?: number; cloud_wake?: { status: string }; reserved_for?: string } & Parameters<typeof selfUpdateBlocked>[0];
 
 const online = (d: { last_seen: number }, now: number) => now - d.last_seen < DEVICE_ONLINE_MS;
 const probesOf = (rows: Probe[], now: number) => rows.map((d) => ({ ...d, online: online(d, now) }));
@@ -211,14 +212,15 @@ async function performRoleFailover(ctx: any, role: any, now: number, minCliVersi
   const from = device ? hostOf(device) : { device_id: conv.owner_device_id, label: conv.owner_device_id, user_id: conv.user_id };
   const anchor = role.anchor_id ? await ctx.db.get(role.anchor_id) : null;
 
-  if (role.stays_put) return keepInPlace(ctx, role, { now, reason, ownerId, from, last, idle, anchor, next: host ? hostOf(host) : undefined });
+  const update_blocked = (reason === "below_floor" && device && selfUpdateBlocked(device)?.toLowerCase()) || undefined;
+  if (role.stays_put) return keepInPlace(ctx, role, { now, reason, update_blocked, ownerId, from, last, idle, anchor, next: host ? hostOf(host) : undefined });
 
   const stuck = !host;
   // Said once per stuck host; a host appearing later still moves it.
   if (stuck && last && !last.to && last.from.device_id === from.device_id) return null;
   const moved = host ? await performMoveRole(ctx, ownerId, { role_id: String(role._id), device_id: host.device_id }) : null;
   const to = host ? hostOf(host) : undefined;
-  const stored = { at: now, reason, owner_user_id: ownerId, from, ...(to ? { to } : {}), ...(moved?.cross_user ? { cross_user: true } : {}) };
+  const stored = { at: now, reason, owner_user_id: ownerId, from, ...(to ? { to } : update_blocked ? { update_blocked } : {}), ...(moved?.cross_user ? { cross_user: true } : {}) };
   await ctx.db.patch(role._id, { failover: stored });
   if (host) await explainLastMove(ctx, role._id, reason, { byPerson: false });
   await tellOwner(ctx, role, anchor, ownerId, asFailover(stored));
@@ -231,14 +233,14 @@ async function performRoleFailover(ctx: any, role: any, now: number, minCliVersi
  * waits, and again only when the machine stops taking work altogether; a
  * change of anything else rewrites the line in silence.
  */
-async function keepInPlace(ctx: any, role: any, t: { now: number; reason: RoleFailoverReason; ownerId: Id<"users">; from: ReturnType<typeof hostOf>; last: RoleFailover | undefined; idle: boolean; anchor: any; next?: ReturnType<typeof hostOf> }): Promise<FailoverOutcome | null> {
+async function keepInPlace(ctx: any, role: any, t: { now: number; reason: RoleFailoverReason; update_blocked?: string; ownerId: Id<"users">; from: ReturnType<typeof hostOf>; last: RoleFailover | undefined; idle: boolean; anchor: any; next?: ReturnType<typeof hostOf> }): Promise<FailoverOutcome | null> {
   const last = t.last && !t.last.to && t.last.from.device_id === t.from.device_id ? t.last : undefined;
   const told = !!last && !last.idle;
   const tell = !t.idle && (!told || (last!.reason !== t.reason && TOLD_WHILE_IDLE.has(t.reason)));
   // A told line stays told when its queue drains: the next wake is the same trouble.
   const idle = t.idle && !told;
-  if (!tell && last?.kept && last.reason === t.reason && !!last.idle === idle && last.next?.device_id === t.next?.device_id) return null;
-  const stored = { at: t.now, reason: t.reason, owner_user_id: t.ownerId, from: t.from, kept: true, ...(idle ? { idle } : {}), ...(t.next ? { next: t.next } : {}) };
+  if (!tell && last?.kept && last.reason === t.reason && !!last.idle === idle && last.next?.device_id === t.next?.device_id && last.update_blocked === t.update_blocked) return null;
+  const stored = { at: t.now, reason: t.reason, owner_user_id: t.ownerId, from: t.from, kept: true, ...(t.update_blocked ? { update_blocked: t.update_blocked } : {}), ...(idle ? { idle } : {}), ...(t.next ? { next: t.next } : {}) };
   await ctx.db.patch(role._id, { failover: stored });
   if (tell) await tellOwner(ctx, role, t.anchor, t.ownerId, asFailover(stored));
   return { role_id: role._id, handle: role.handle, reason: t.reason, moved: false };

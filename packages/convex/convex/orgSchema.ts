@@ -254,6 +254,8 @@ export const orgTables = {
       // which is when the owner is told; `next` is where Move now would go.
       kept: v.optional(v.boolean()),
       idle: v.optional(v.boolean()),
+      // Too old, and why the machine can't update itself; absent when it can.
+      update_blocked: v.optional(v.string()),
       next: v.optional(v.object({ device_id: v.string(), label: v.string(), user_id: v.id("users") })),
     })),
     // On, the failover sweep never moves this role's standing session, for

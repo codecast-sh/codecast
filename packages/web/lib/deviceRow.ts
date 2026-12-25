@@ -112,3 +112,12 @@ export type Device = {
   peer_links?: Array<import("@codecast/shared/contracts/peerTransport").PeerLinkOutcome & { to_device_id: string; last_relay_ok_at?: number }>;
   online: boolean;
 };
+
+/** A request the daemon has not picked up in this long no longer holds the
+ *  button: an older daemon reports no run, and pressing again is the retry. */
+const UPDATE_HOLD_MS = 10 * 60 * 1000;
+
+/** Whether an update is under way on the machine, so Update waits. */
+export function deviceUpdateHeld(d: Pick<Device, "update_state" | "update_requested_at">, now: number): boolean {
+  return d.update_state === "installing" || (d.update_state === "requested" && now - (d.update_requested_at ?? 0) < UPDATE_HOLD_MS);
+}

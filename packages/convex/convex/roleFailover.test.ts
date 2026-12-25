@@ -19,7 +19,7 @@ import { anyApi } from "convex/server";
 import schema from "./schema";
 import { ROLE_FAILOVER_QUIET_MS, hostTrouble, pickFailoverHost } from "./roleFailover";
 import { performReparentSessionToDevice } from "./devices";
-import { moveBackRefusal, roleFailoverLine, roleMoveBackState } from "@codecast/shared/contracts/roleFailover";
+import { moveBackRefusal, roleFailoverLine, roleHostUpdateState, roleMoveBackState } from "@codecast/shared/contracts/roleFailover";
 
 const MIN = 60_000;
 
@@ -371,7 +371,7 @@ const queueWake = (w: World) => w.t.run((ctx: any) => ctx.db.insert("pending_mes
 const TROUBLES: Array<[string, number, (w: World) => Promise<unknown>, string]> = [
   ["offline", ROLE_FAILOVER_QUIET_MS + MIN, async () => {}, "went offline for over 1 hour"],
   ["freezing", 10_000, (w) => patchMac(w, { loop_freeze_1h_ms: 200_000 }), "kept freezing"],
-  ["below_floor", 10_000, async (w) => { await setFloor(w, "1.5.0"); await patchMac(w, { cli_version: "1.4.0" }); }, "runs a cast version below the floor"],
+  ["below_floor", 10_000, async (w) => { await setFloor(w, "1.5.0"); await patchMac(w, { cli_version: "1.4.0" }); }, "is too old, with work waiting"],
   ["pane_refused", 10_000, (w) => w.t.run((ctx: any) => ctx.db.patch(w.conv, { pane_refused_at: w.now - 5000 })), "stopped taking input"],
 ];
 
@@ -388,9 +388,10 @@ for (const [reason, macQuietMs, harm, words] of TROUBLES) {
     expect(role.failover.to).toBeUndefined();
     const lines = await notices(w.t, w.seed.ashot);
     expect(lines).toHaveLength(1);
-    expect(lines[0].message).toStartWith("@agent-quality is waiting: Jason's MacBook ");
+    expect(lines[0].message).toStartWith("@agent-quality is waiting: ");
+    expect(lines[0].message).toContain("Jason's MacBook ");
     expect(lines[0].message).toContain(words);
-    expect(lines[0].message).toEndWith("it is set to stay on its machine. Move now on its page takes it to cloud-1.");
+    expect(lines[0].message).toEndWith(`it is set to stay on its machine.${reason === "below_floor" ? " Only a teammate can update it." : ""} Move now on its page takes it to cloud-1.`);
   });
 
   test(`free to move, ${reason}: the sweep moves it and records why and from where`, async () => {
@@ -496,4 +497,28 @@ test("only someone who runs the role sets whether it stays", async () => {
   const asJason = w.t.withIdentity({ subject: `${w.seed.jason}|test` });
   await expect(asJason.mutation(anyApi.orgRoles.setStaysPut, { role_id: String(w.role._id), on: true })).rejects.toThrow(/Only an admin/);
   expect((await state(w)).role.stays_put).toBeUndefined();
+});
+
+test("a too old machine that can't update itself says so on the line, whether the role stays or found no other", async () => {
+  for (const stays of [true, false]) {
+    const w = await world({ macQuietMs: 10_000, cloudHost: false });
+    await setFloor(w, "1.5.0");
+    await patchMac(w, { cli_version: "1.4.0", can_self_update: false, distribution: "source" });
+    if (stays) await stay(w);
+    await sweep(w.t, w.now);
+    expect((await state(w)).role.failover).toMatchObject({ reason: "below_floor", update_blocked: "runs from source" });
+    expect((await notices(w.t, w.seed.ashot))[0].message).toContain("It can't update itself: runs from source.");
+  }
+});
+
+test("Update is the machine's own account's, waits for a run under way, and is offered only for a too old machine", () => {
+  const f = { at: 0, reason: "below_floor" as const, owner_user_id: "u1", from: { device_id: "m", label: "Mac", user_id: "u1" }, kept: true };
+  const row = { held: false, failed: false };
+  expect(roleHostUpdateState(f, "u1", row)).toBe("ok");
+  expect(roleHostUpdateState(f, "u1", { held: true, failed: false })).toBe("updating");
+  expect(roleHostUpdateState(f, "u1", { held: false, failed: true })).toBe("failed");
+  expect(roleHostUpdateState(f, "u2", undefined)).toBe("not_yours");
+  expect(roleHostUpdateState({ ...f, update_blocked: "runs from source" }, "u1", row)).toBe("blocked");
+  expect(roleHostUpdateState({ ...f, reason: "freezing" }, "u1", row)).toBeNull();
+  expect(roleFailoverLine("eng", f, "u1", () => "Dana")).toBe("@eng is waiting: Codecast on Mac is too old, with work waiting, and it is set to stay on its machine; no always-on machine can run it. Update on its page brings it up to date.");
 });

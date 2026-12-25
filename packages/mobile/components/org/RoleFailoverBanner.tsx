@@ -13,8 +13,9 @@ import { windowOrgTree } from '@codecast/web/store/orgSlice';
 import type { OrgTree } from '@codecast/web/components/org/orgTypes';
 import { canEditRole } from '@codecast/web/lib/scopePage';
 import { ledgerLines, moveRoleBackLedger } from '@codecast/web/components/consequential/roleOnline';
-import { ROLE_FAILOVER_NO_HOST, ROLE_STAYS_LABEL, moveBackRefusal, roleFailoverBillsUnder, roleFailoverReasonWords, roleFailoverTag, roleMoveNowBillsUnder } from '@codecast/shared/contracts/roleFailover';
+import { ROLE_FAILOVER_NO_HOST, ROLE_STAYS_LABEL, moveBackRefusal, roleFailoverBillsUnder, roleFailoverReasonWords, roleFailoverTag, roleHostUpdateWords, roleMoveNowBillsUnder } from '@codecast/shared/contracts/roleFailover';
 import { useRoleMoveBack } from '@codecast/web/hooks/useRoleMoveBack';
+import { useRoleHostUpdate } from '@codecast/web/hooks/useRoleHostUpdate';
 import { appAlert } from '@/lib/popups';
 
 export function RoleFailoverBanner({ roleShortId }: { roleShortId: string | null | undefined }) {
@@ -24,6 +25,7 @@ export function RoleFailoverBanner({ roleShortId }: { roleShortId: string | null
   const f = role?.failover;
   // Same rule as the server: a host the viewer may start sessions on, and back online.
   const back = useRoleMoveBack(f);
+  const update = useRoleHostUpdate(f);
   if (!role || !f) return null;
   const tree = windowOrgTree(useInboxStore.getState()) as OrgTree | null;
   const nameOf = (id: string) => tree?.people.find((p) => p.user_id === id)?.name || 'a teammate';
@@ -35,7 +37,7 @@ export function RoleFailoverBanner({ roleShortId }: { roleShortId: string | null
   // Move now, on a role that stays on its machine: a role admin's.
   const next = f.kept && !f.to && canEditRole(tree, role, meId) ? f.next : undefined;
   const refusal = back && back !== 'ok' ? moveBackRefusal(f, back, nameOf) : null;
-  const facts = [roleFailoverReasonWords(f.reason), f.kept && stuck ? ROLE_STAYS_LABEL.toLowerCase() : null, stuck && !f.next ? ROLE_FAILOVER_NO_HOST : null, under ? `bills under ${under}` : null, canMove ? refusal : null].filter(Boolean).join(' · ');
+  const facts = [roleFailoverReasonWords(f.reason), f.kept && stuck ? ROLE_STAYS_LABEL.toLowerCase() : null, stuck && !f.next ? ROLE_FAILOVER_NO_HOST : null, update ? roleHostUpdateWords(f, update.state, nameOf) : null, under ? `bills under ${under}` : null, canMove ? refusal : null].filter(Boolean).join(' · ');
   const moveBack = () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     const go = () => useInboxStore.getState().moveOrgRoleBack(role._id);
@@ -63,6 +65,11 @@ export function RoleFailoverBanner({ roleShortId }: { roleShortId: string | null
           </Text>
           <Text style={styles.note} numberOfLines={2}>{facts}</Text>
         </View>
+        {update && (update.state === 'ok' || update.state === 'failed') && (
+          <Pressable onPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); update.press().catch((e) => appAlert('Not updated', e instanceof Error ? e.message : 'Try again')); }} hitSlop={8} style={[styles.act, { borderColor: tone + '66' }]} testID="role-failover-update">
+            <Text style={styles.actText}>{update.state === 'failed' ? 'Retry' : 'Update'}</Text>
+          </Pressable>
+        )}
         {next && (
           <Pressable onPress={moveNow} hitSlop={8} style={[styles.act, { borderColor: tone + '66' }]} testID="role-failover-now">
             <Text style={styles.actText}>Move now</Text>

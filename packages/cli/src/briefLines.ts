@@ -10,7 +10,7 @@ import { isWholeWorkspaceRole } from "@codecast/shared/contracts/orgLead";
 import { usedOf } from "@codecast/shared/contracts/orgCapacity";
 import { roleIdentity } from "@codecast/shared/contracts/orgIdentity";
 import { autonomyOn, autonomyWords } from "@codecast/shared/contracts/roleAutonomy";
-import { ROLE_STAYS_LABEL, roleFailoverHeldWords, roleFailoverReasonWords, roleFailoverTag, roleMoveWhy, type RoleFailover, type RoleMove } from "@codecast/shared/contracts/roleFailover";
+import { ROLE_STAYS_LABEL, roleFailoverHeldWords, roleFailoverReasonOf, roleFailoverTag, roleHostUpdateWords, roleMoveWhy, type RoleFailover, type RoleMove } from "@codecast/shared/contracts/roleFailover";
 import { formatDateSmart, formatShortDate, relTimeShort } from "@codecast/shared/time";
 import { metricClimbLines } from "@codecast/shared/contracts/rolePlaybook";
 import { WAKE_TUNE_HINT, playbookGuideLines, roleWakeOf, wakeWords, type RoleWake } from "@codecast/shared/contracts/rolePlaybook";
@@ -54,7 +54,7 @@ export function roleMachineLines(role: { stays_put?: boolean; failover?: RoleFai
   const f = role.failover;
   return [
     `  ${c.dim}${ROLE_STAYS_LABEL.toLowerCase()}: ${role.stays_put ? "on" : "off"}${c.reset}`,
-    ...(f && !f.to ? [`  ${c.yellow}${roleFailoverTag(f).toLowerCase()}: ${f.from.label} ${roleFailoverReasonWords(f.reason)}, and ${roleFailoverHeldWords(f)}${c.reset}`] : []),
+    ...(f && !f.to ? [`  ${c.yellow}${roleFailoverTag(f).toLowerCase()}: ${roleFailoverReasonOf(f.from.label, f.reason)}, and ${roleFailoverHeldWords(f)}${f.reason !== "below_floor" ? "" : f.update_blocked ? `; ${roleHostUpdateWords(f, "blocked", String)}` : `; update it: cast devices update ${f.from.device_id.slice(0, 8)}`}${c.reset}`] : []),
     ...(role.moves ?? []).map((m) => `  ${c.dim}moved ${m.from.label} → ${m.to.label} ${formatDateSmart(m.at, now)}: ${roleMoveWhy(m, null)}${c.reset}`),
   ];
 }

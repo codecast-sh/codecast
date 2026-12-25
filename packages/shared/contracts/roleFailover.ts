@@ -23,6 +23,8 @@ export type RoleFailover = {
   idle?: boolean;
   /** Kept: the machine Move now would take it to. Absent when none can run it. */
   next?: RoleFailoverHost;
+  /** below_floor: why the machine can't update itself ("runs from source"). Absent when it can. */
+  update_blocked?: string;
 };
 
 /** One move of a role's standing session, newest first on org_roles.moves.
@@ -41,7 +43,7 @@ export const ROLE_MOVES_KEPT = 5;
 
 /** Why a move happened, in a phrase: "cloud-1 kept freezing", "moved by Dana". With no names to hand, "moved by hand". */
 export function roleMoveWhy(m: RoleMove, nameOf: ((userId: string) => string) | null): string {
-  return [m.reason ? `${m.from.label} ${roleFailoverReasonWords(m.reason)}` : null, m.by ? `moved by ${nameOf ? nameOf(m.by) : "hand"}` : null].filter(Boolean).join(", ") || "moved by hand";
+  return [m.reason ? roleFailoverReasonOf(m.from.label, m.reason) : null, m.by ? `moved by ${nameOf ? nameOf(m.by) : "hand"}` : null].filter(Boolean).join(", ") || "moved by hand";
 }
 
 /** What the setting is called wherever it shows. */
@@ -58,7 +60,7 @@ const QUIET_WORDS = ROLE_FAILOVER_QUIET_MS % 3_600_000 === 0
 
 const REASON_WORDS: Record<RoleFailoverReason, string> = {
   offline: `went offline for over ${QUIET_WORDS}`,
-  below_floor: "runs a cast version below the floor",
+  below_floor: "Codecast there is too old",
   freezing: "kept freezing",
   pane_refused: "stopped taking input",
 };
@@ -66,6 +68,30 @@ const REASON_WORDS: Record<RoleFailoverReason, string> = {
 /** Why it moved, as a short phrase about the old host: "went offline for over 1 hour". */
 export function roleFailoverReasonWords(reason: RoleFailoverReason): string {
   return REASON_WORDS[reason];
+}
+
+/** The same with the machine named, for a sentence: "cloud-1 kept freezing", "Codecast on cloud-1 is too old". */
+export function roleFailoverReasonOf(label: string, reason: RoleFailoverReason): string {
+  return reason === "below_floor" ? `Codecast on ${label} is too old` : `${label} ${roleFailoverReasonWords(reason)}`;
+}
+
+/** What Update on the line would meet: `ok`; the last one `failed`; one is `updating`; the machine can't update itself
+ *  (`blocked`); or it is another account's machine, whose person alone may update it (`not_yours`). */
+export type HostUpdateState = "ok" | "failed" | "updating" | "blocked" | "not_yours";
+
+/** Null when an update is not what the role waits on. `row`: the viewer's own roster row for the machine. */
+export function roleHostUpdateState(f: RoleFailover, viewerId: string | null, row: { held: boolean; failed: boolean } | undefined): HostUpdateState | null {
+  if (f.to || f.reason !== "below_floor") return null;
+  if (f.update_blocked) return "blocked";
+  if (f.from.user_id !== viewerId || !row) return "not_yours";
+  return row.held ? "updating" : row.failed ? "failed" : "ok";
+}
+
+/** What the line says of the update, beside the button or instead of it. Null when the button says it all. */
+export function roleHostUpdateWords(f: RoleFailover, state: HostUpdateState, nameOf: (userId: string) => string): string | null {
+  if (state === "blocked") return `can't update itself: ${f.update_blocked}`;
+  if (state === "not_yours") return `only ${nameOf(f.from.user_id)} can update it`;
+  return state === "failed" ? "its update failed" : state === "updating" ? "updating" : null;
 }
 
 /** Who it now runs and bills under, for a move that changed the account, from
@@ -99,11 +125,13 @@ export function roleMoveNowBillsUnder(f: RoleFailover, viewerId: string | null, 
 /** The owner's one line. A move names from, to, why, and the account when it
  *  changed; no host names the old one and why nothing moved. */
 export function roleFailoverLine(handle: string, f: RoleFailover, viewerId: string | null, nameOf: (userId: string) => string): string {
-  const why = roleFailoverReasonWords(f.reason);
-  if (!f.to && f.kept) return `@${handle} is waiting: ${f.from.label} ${why} with work waiting, and ${roleFailoverHeldWords(f)}.${f.next ? ` Move now on its page takes it to ${f.next.label}.` : ""}`;
-  if (!f.to) return `@${handle} is stuck: ${f.from.label} ${why} with work waiting, and ${ROLE_FAILOVER_NO_HOST}.`;
+  const why = `${roleFailoverReasonOf(f.from.label, f.reason)}${f.reason === "below_floor" ? "," : ""} with work waiting`;
+  const update = roleHostUpdateState(f, viewerId, { held: false, failed: false });
+  const how = !update ? "" : update === "ok" ? " Update on its page brings it up to date." : ` It ${roleHostUpdateWords(f, update, nameOf)}.`.replace("It only", "Only");
+  if (!f.to && f.kept) return `@${handle} is waiting: ${why}, and ${roleFailoverHeldWords(f)}.${how}${f.next ? ` Move now on its page takes it to ${f.next.label}.` : ""}`;
+  if (!f.to) return `@${handle} is stuck: ${why}, and ${ROLE_FAILOVER_NO_HOST}.${how}`;
   const under = roleFailoverBillsUnder(f, viewerId, nameOf);
-  return `@${handle} moved from ${f.from.label} to ${f.to.label}: ${f.from.label} ${why} with work waiting.${under ? ` It now runs and bills under ${under}.` : ""}`;
+  return `@${handle} moved from ${f.from.label} to ${f.to.label}: ${why}.${under ? ` It now runs and bills under ${under}.` : ""}`;
 }
 
 /** A host quiet this long is still down: the sweep would move a session off

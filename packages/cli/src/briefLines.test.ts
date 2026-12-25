@@ -133,7 +133,7 @@ test("role show says whether it stays on its machine, what is wrong with that ma
     moves: [{ at: now, from: { device_id: "b", label: "cloud-2" }, to: from, reason: "freezing" }, { at: now, from, to: from, by: "u" }],
   }, now));
   expect(lines[0]).toBe("stays on its machine: on");
-  expect(lines[1]).toBe("waiting: cloud-1 runs a cast version below the floor, and it is set to stay on its machine; no always-on machine can run it");
+  expect(lines[1]).toBe("waiting: Codecast on cloud-1 is too old, and it is set to stay on its machine; no always-on machine can run it; update it: cast devices update a");
   expect(lines[2]).toMatch(/^moved cloud-2 → cloud-1 .*: cloud-2 kept freezing$/);
   expect(lines[3]).toMatch(/: moved by hand$/);
 });
