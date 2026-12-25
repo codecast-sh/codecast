@@ -37,10 +37,13 @@ const restore = async () => {
 const full = () => { throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" }); };
 const makeDue = (t: string) => { const at = new Date(Date.now() - 2 * TRASH_GRACE_MS); fs.utimesSync(t, at, at); };
 const make = () => acquireWorkspace(repo, NAME, { skipSetup: true, skipHooks: true, skipPool: true, noPorts: true });
-async function endRun() {
+/** End the run as a runner from before the list leaves it: its trash does not say where it stood. `current` keeps the name this codecast gives. */
+async function endRun(current = false) {
   const log = console.log;
   console.log = () => {};
+  const before = new Set(trash());
   try { await releaseEndedRunTree(repo, { worktree: NAME }); } finally { console.log = log; }
+  if (!current) for (const t of trash()) if (!before.has(t)) fs.renameSync(t, t.replace(/@.*$/, ""));
 }
 /** Have the host note the listed tree while it stands, then forget the listing, so that its run's end trashes it as an old runner would. */
 function noteWhileItStands() {
@@ -121,7 +124,7 @@ test("a held tree a run trashed goes back whole, and git lists it on its branch"
   expect(git(tree(), "symbolic-ref", "HEAD")).toBe(`refs/heads/codecast/${NAME}`);
   expect(git(tree(), "status", "--porcelain")).toBe("");
   expect(git(repo, "worktree", "list")).toContain(tree());
-  expect(said).toEqual([expect.stringMatching(/put .*change-ct-1 back from the trash/), expect.stringMatching(/change-ct-1: git lists it again on codecast\/change-ct-1$/)]);
+  expect(said).toEqual([expect.stringMatching(/put .*change-ct-1 back from the trash/), expect.stringMatching(/change-ct-1 git lists it again on codecast\/change-ct-1$/)]);
   expect(await restore()).toEqual([]);
 });
 
@@ -278,7 +281,7 @@ test("a tree git gave another name is known by its folder: no sweep deletes it, 
   expect(git(other, "status", "--porcelain")).toBe("");
 });
 
-test("trash that may be a listed tree never noted is kept and named once; trash from after it was missed is swept", async () => {
+test("trash that may be a listed tree never noted is kept and named once, for as long as a listed tree is missing", async () => {
   namesake();
   await make();
   await endRun();
@@ -289,12 +292,11 @@ test("trash that may be a listed tree never noted is kept and named once; trash 
   const tick = heldTrashTick((l) => said.push(l));
   for (let n = 0; n < 3; n++) await tick();
   expect(said).toEqual([expect.stringContaining(`it may be ${t}`)]);
-  expect((await sweepTrashAtLowPriority(root())).swept).toEqual([]);
-
-  // First missed an hour before this one was trashed: it is some other tree.
-  const record = JSON.parse(fs.readFileSync(heldRecordFile(), "utf8"));
-  record.missing[tree()] = fs.statSync(t).mtimeMs - 3_600_000;
-  fs.writeFileSync(heldRecordFile(), JSON.stringify(record));
+  // A listed tree gone from any other place keeps it as well; once none is missing it goes.
+  hold(path.join(base, "gone"));
+  expect(await sweepTrashAtLowPriority(root())).toMatchObject({ swept: [], held: [{ path: t, reason: expect.stringContaining("nothing says where it stood") }] });
+  hold(repo + "-not-there-yet");
+  fs.mkdirSync(repo + "-not-there-yet");
   expect((await sweepTrashAtLowPriority(root())).swept).toEqual([t]);
 });
 
@@ -367,5 +369,85 @@ test("what was noted outlives a list that names the trash itself or cannot be re
   expect(await restore()).toEqual([tree()]);
   hold();
   noteHeldTrees();
-  expect(JSON.parse(fs.readFileSync(heldRecordFile(), "utf8"))).toEqual({ trees: {}, missing: {} });
+  expect(JSON.parse(fs.readFileSync(heldRecordFile(), "utf8"))).toEqual({ trees: {} });
+});
+
+test("trash that says where it stood goes when that is not listed, and goes back when it is, whatever git named it", async () => {
+  namesake();
+  await make();
+  await endRun(true);
+  const [t] = trash();
+  expect(path.basename(t)).toEndWith(`@${NAME}`);
+  hold(tree());
+  makeDue(t);
+  expect((await sweepTrashAtLowPriority(root())).swept).toEqual([]);
+  expect(await restore()).toEqual([tree()]);
+
+  hold();
+  await make();
+  await endRun(true);
+  hold(path.join(root(), "gone"));
+  const [again] = trash();
+  makeDue(again);
+  expect((await sweepTrashAtLowPriority(root())).swept).toEqual([again]);
+});
+
+test("a disk that has another number after a reboot changes nothing: the tree is known and goes back", async () => {
+  namesake();
+  await make();
+  noteWhileItStands();
+  await endRun();
+  hold(tree());
+  const stat = fs.statSync;
+  const spy = spyOn(fs, "statSync").mockImplementation(((p: string, o?: { bigint?: boolean }) => {
+    const st = stat(p, o as object) as unknown as { dev: bigint } | undefined;
+    if (st && o?.bigint) st.dev += 1n;
+    return st;
+  }) as unknown as typeof fs.statSync);
+  try {
+    expect(await restore()).toEqual([tree()]);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+test("a noted tree made again at its path and trashed before the next note is kept and named", async () => {
+  namesake();
+  await make();
+  noteWhileItStands();
+  git(repo, "worktree", "remove", "--force", tree());
+  git(repo, "worktree", "add", "-q", tree(), `codecast/${NAME}`);
+  fs.writeFileSync(path.join(tree(), "notes.local"), "mine\n");
+  await endRun();
+  const [t] = trash();
+  hold(tree());
+  makeDue(t);
+  expect(await restore()).toEqual([]);
+  expect(said).toEqual([expect.stringContaining(`it may be ${t}`)]);
+  expect((await sweepTrashAtLowPriority(root())).swept).toEqual([]);
+  expect(sweepTrashDetached(root(), () => {})).toEqual([]);
+  expect(fs.readFileSync(path.join(t, "notes.local"), "utf8")).toBe("mine\n");
+});
+
+test("a daemon that starts afresh lists a tree put back without its git directory", async () => {
+  const t = await endedRun();
+  hold(tree());
+  fs.renameSync(t, tree()); // the last daemon stopped, or met a full disk, right after the move
+  expect(() => git(tree(), "status")).toThrow();
+  const tick = heldTrashTick((l) => said.push(l));
+  for (let n = 0; n < 3; n++) await tick();
+  expect(said).toEqual([expect.stringContaining("git lists it again")]);
+  expect(git(tree(), "symbolic-ref", "HEAD")).toBe(`refs/heads/codecast/${NAME}`);
+  expect(git(tree(), "status", "--porcelain")).toBe("");
+});
+
+test("a listed tree moved by hand keeps the git directory it has", async () => {
+  await make();
+  const moved = path.join(base, "moved");
+  fs.renameSync(tree(), moved);
+  hold(moved);
+  const link = fs.readFileSync(path.join(moved, ".git"), "utf8");
+  await restore();
+  expect(said).toEqual([]);
+  expect(fs.readFileSync(path.join(moved, ".git"), "utf8")).toBe(link);
 });
