@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from 'react';
-import { ActivityIndicator, FlatList, Image, Modal, StyleSheet, TouchableOpacity, View as RNView, useWindowDimensions, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
+import { ActivityIndicator, FlatList, Image, StyleSheet, TouchableOpacity, View as RNView, useWindowDimensions, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
+import { CoverModal } from '@/components/CoverModal';
 import Animated, { interpolate, runOnJS, useAnimatedStyle, useSharedValue, withDecay, withSpring, withTiming, type SharedValue } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
@@ -320,7 +321,7 @@ export function ImageGallery<T>({ items, useSrc, initialIndex, visible, onClose,
   const current = items[index];
 
   return (
-    <Modal visible transparent animationType="fade" statusBarTranslucent onRequestClose={() => (editing ? dismissCommentEditor() : onClose())} supportedOrientations={['portrait', 'portrait-upside-down', 'landscape-left', 'landscape-right']}>
+    <CoverModal visible transparent animationType="fade" statusBarTranslucent onRequestClose={() => (editing ? dismissCommentEditor() : onClose())} supportedOrientations={['portrait', 'portrait-upside-down', 'landscape-left', 'landscape-right']}>
       <GestureHandlerRootView style={styles.root}>
         <Animated.View style={[StyleSheet.absoluteFill, styles.backdrop, backdropStyle]} />
         <RNView style={styles.center}>
@@ -420,7 +421,7 @@ export function ImageGallery<T>({ items, useSrc, initialIndex, visible, onClose,
         </Animated.View>
         {editing ? <CommentEditorPanel key={editing.id} target={editing} /> : null}
       </GestureHandlerRootView>
-    </Modal>
+    </CoverModal>
   );
 }
 

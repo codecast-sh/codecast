@@ -23,7 +23,7 @@ import { cacheOwnershipVerdict } from "./cacheOwnershipRule";
 import { collectionRowValidator, collectionRowHydrator, isPersistedClientStoreKey } from "./clientSyncRegistry";
 import {
   COLLECTION_TABLES, META_KEYS, COLLECTION_PREFIX, META_PREFIX, CONVMSG_PREFIX, CONVUSERMSG_PREFIX, OUTBOX_KEY,
-  PENDING_INPUT_PREFIX, SPLIT_PREFIX, PER_ROW_META_KEYS, collectionBlobKey, collectionRowKey, readPlan, readPlanSql,
+  PENDING_INPUT_PREFIX, SPLIT_PREFIX, DEVICE_PREFIX, PER_ROW_META_KEYS, collectionBlobKey, collectionRowKey, readPlan, readPlanSql,
   collectReadKeys, isPurgeable, ownedKeysWhere,
 } from "./idbCacheKeys.native";
 import { readRows, readRowsSync } from "./idbCacheRead.native";
@@ -113,6 +113,19 @@ export function _resetPersistedShadow() {
 
 export function flushPersistence(): Promise<void> {
   return writes.flush();
+}
+
+/** Small settings kept on this device alone, read synchronously at boot.
+ *  Writes ride the write-behind, so a tap never waits on SQLite; backgrounding
+ *  the app flushes them (StoreSyncBridge). They belong to the cache's owner:
+ *  another account is never served them, and every purge deletes them. */
+export function deviceStorage(): Pick<globalThis.Storage, "getItem" | "setItem" | "removeItem"> | null {
+  if (typeof Storage?.getItemSync !== "function") return null;
+  return {
+    getItem: key => cacheAccess().serve ? scheduledValue(DEVICE_PREFIX + key) ?? Storage.getItemSync(DEVICE_PREFIX + key) : null,
+    setItem: (key, value) => scheduleWrite(DEVICE_PREFIX + key, () => value),
+    removeItem: key => scheduleRemove(DEVICE_PREFIX + key),
+  };
 }
 
 // A top-level store key is durable iff it maps to a dedicated collection or is

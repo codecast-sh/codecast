@@ -168,7 +168,7 @@ export function pickReclaimableTab(
 }
 
 function unscopedEndpoint(endpoint: CdpEndpoint): CdpEndpoint {
-  return typeof endpoint === "number" ? endpoint : { port: endpoint.port, token: endpoint.token };
+  return typeof endpoint === "number" ? endpoint : { ...(endpoint.host ? { host: endpoint.host } : {}), port: endpoint.port, token: endpoint.token };
 }
 
 export async function listCastTabs(endpoint: CdpEndpoint): Promise<CastTab[]> {
@@ -203,7 +203,7 @@ async function reclaimCastTab(endpoint: CdpEndpoint, session: string, url: strin
   });
   if (!pick) return null;
   if (typeof endpoint === "number" || !endpoint.token) return pick;
-  const granted = await grantTab({ port: endpoint.port, token: endpoint.token }, session, pick.targetId).catch(() => false);
+  const granted = await grantTab({ ...(endpoint.host ? { host: endpoint.host } : {}), port: endpoint.port, token: endpoint.token }, session, pick.targetId).catch(() => false);
   return granted ? pick : null;
 }
 
@@ -213,7 +213,7 @@ export async function ensurePinnedTab(session = engineSession(), url?: string): 
   if (!browser) throw new Error("the browser is unavailable; no tab was opened");
   let bound = readBoundTarget(session);
   if (bound && typeof browser.endpoint !== "number" && browser.endpoint.token && browser.endpoint.session) {
-    const bridge = { port: browser.endpoint.port, token: browser.endpoint.token };
+    const bridge = { ...(browser.endpoint.host ? { host: browser.endpoint.host } : {}), port: browser.endpoint.port, token: browser.endpoint.token };
     const target = bound;
     // The host verifies the grant with a tab listing from the worker, whose
     // process may be frozen (stall.ts): asked once more before it counts.

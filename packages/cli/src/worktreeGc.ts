@@ -49,8 +49,10 @@ import {
   type GitCapabilityStore,
 } from "./gitCapability.js";
 import { execFileAsync } from "./proc.js";
-import { locateWorktree } from "./worktreeEnv.js";
-import { deleteInBackground, trashWhile } from "./workspace/trash.js";
+import { fetchRemote, waitAtMost } from "./gitFetch.js";
+import { locateWorktree, worktreeOwner } from "./worktreeEnv.js";
+import { deleteInBackground, trashWhile, type TrashHooks } from "./workspace/trash.js";
+import { heldReason, refuseHeld } from "./workspace/treePolicy.js";
 import { treeGitDir } from "./land/hold.js";
 import { runSide, type SnapshotResult } from "./cloud/syncSide.js";
 import { MERGED_REF_PREFIX, worktreeMatchesMergedBack } from "./mergeBack.js";
@@ -78,7 +80,8 @@ export function runTreesInUseVia(liveRunIds: () => Promise<ReadonlySet<string> |
 
 export type GcVerdict =
   | { action: "released"; name: string; path: string }
-  | { action: "kept"; name: string; path: string; reason: string }
+  /** `holdsWork`: nobody uses it and only what it holds keeps it, which worktreeArchive.ts can record. */
+  | { action: "kept"; name: string; path: string; reason: string; holdsWork?: boolean }
   | { action: "skipped"; reason: string };
 
 // Why: every git call here runs on the daemon's single loop (the kill path and
@@ -152,7 +155,8 @@ async function fetchPrune(cwd: string, repoKey: string): Promise<void> {
   const run = (async () => {
     try {
       if (!(await git(cwd, ["remote"])).split("\n").includes("origin")) return;
-      await git(cwd, ["fetch", "--prune", "--quiet", "origin"], 10_000);
+      // A slow download goes on without this release, which then judges from the refs on disk.
+      await waitAtMost(fetchRemote(cwd, ["origin", "--quiet", "--prune"]), 10_000);
     } catch {
       /* offline or no remote: decide from the refs we already have */
     }
@@ -240,6 +244,15 @@ async function hostOnlyWorkSince(worktreePath: string, startPoint: string, seedB
   }
 }
 
+/** The innermost worktree `cwd` is in. A plain folder where worktrees are kept is not one: git answers there for the tree around it. */
+function sessionTree(cwd: string): { repoRoot: string; name: string } | null {
+  for (let dir = path.resolve(cwd); dir !== path.dirname(dir); dir = path.dirname(dir)) {
+    const own = worktreeOwner(dir);
+    if (own && (!fs.existsSync(dir) || fs.existsSync(path.join(dir, ".git")))) return own;
+  }
+  return locateWorktree(cwd);
+}
+
 /**
  * Release the worktree a session ran in, if it is a codecast worktree and
  * holds no work. `cwd` may be any path inside the worktree.
@@ -253,10 +266,12 @@ export async function releaseSessionWorktree(
   usedNow?: () => Promise<string | null>,
 ): Promise<GcVerdict> {
   if (!cwd) return { action: "skipped", reason: "no cwd" };
-  const wt = locateWorktree(cwd);
+  const wt = sessionTree(cwd);
   if (!wt) return { action: "skipped", reason: "not a codecast worktree" };
   const worktreePath = path.join(wt.repoRoot, ".codecast", "worktrees", wt.name);
   if (!fs.existsSync(worktreePath)) return { action: "skipped", reason: "already gone" };
+  const held = heldReason(worktreePath);
+  if (held) return { action: "kept", name: wt.name, path: worktreePath, reason: held };
   if (isShared) {
     try {
       if (await isShared(worktreePath)) {
@@ -279,7 +294,7 @@ export async function releaseSessionWorktree(
     const kept = off ? await contentKeepReason(worktreePath, wt.repoRoot) : null;
     if (kept) {
       log(`[WORKTREE-GC] kept ${wt.name}: ${kept} (${off})`);
-      return { action: "kept", name: wt.name, path: worktreePath, reason: kept };
+      return { action: "kept", name: wt.name, path: worktreePath, reason: kept, holdsWork: true };
     }
     return removeWorktree(wt.repoRoot, wt.name, worktreePath, log, { keepBranch: true, usedNow });
   }
@@ -295,7 +310,7 @@ export async function releaseSessionWorktree(
   const reason = await contentKeepReason(worktreePath, wt.repoRoot);
   if (reason) {
     log(`[WORKTREE-GC] kept ${wt.name}: ${reason}`);
-    return { action: "kept", name: wt.name, path: worktreePath, reason };
+    return { action: "kept", name: wt.name, path: worktreePath, reason, holdsWork: true };
   }
   return removeWorktree(wt.repoRoot, wt.name, worktreePath, log, { keepBranch: false, usedNow });
 }
@@ -312,7 +327,7 @@ export async function contentKeepReason(worktreePath: string, repoRoot: string, 
   try {
     // A seeded workspace's state carries the seed the verdict is judged against.
     const ws = await import("./workspace/index.js");
-    const wt = locateWorktree(worktreePath);
+    const wt = worktreeOwner(worktreePath);
     const state = wt ? ws.readState(wt.repoRoot, wt.name) : null;
     probe = await probeWorktree(worktreePath, { repoKey: repoRoot, startPoint: state?.startPoint, seedBase: state?.seedBase, fetch: opts.fetch });
   } catch (err) {
@@ -358,24 +373,32 @@ export async function commitRunLeftovers(tree: string, name: string, message: st
  * using with 116 tracked files gone (ct-52977). The bytes are deleted in the
  * background.
  */
-export async function releaseTree(repoRoot: string, worktreePath: string): Promise<void> {
+export async function releaseTree(repoRoot: string, worktreePath: string, hooks?: TrashHooks): Promise<void> {
+  refuseHeld(worktreePath);
+  await (await import("./launchPaths.js")).requireUnusedLaunchPaths(worktreePath);
+  await (await import("./workspace/nestedTrees.js")).refuseNested(worktreePath, repoRoot);
   // `git worktree prune` never drops a locked entry: a tree trashed while locked stays listed,
   // and its branch stays checked out by a ghost no `git worktree add` can get past. Claude Code
   // locks its agent worktrees with the agent's pid.
-  const gitDir = treeGitDir(worktreePath);
-  const lock = gitDir ? (() => { try { return fs.readFileSync(path.join(gitDir, "locked"), "utf-8").trim(); } catch { return null; } })() : null;
+  const lock = treeLock(worktreePath);
   if (lock !== null) {
     if (lockHolds(lock)) throw new Error(`locked${lock ? `: ${lock}` : ""}`);
     await git(repoRoot, ["worktree", "unlock", worktreePath]);
   }
   const ws = await import("./workspace/index.js");
-  const wt = locateWorktree(worktreePath);
+  const wt = worktreeOwner(worktreePath);
   const state = wt ? ws.readState(wt.repoRoot, wt.name) : null;
   if (wt && state && path.resolve(state.path) === path.resolve(worktreePath)) {
-    await ws.releaseWorkspace(wt.repoRoot, wt.name);
+    await ws.releaseWorkspace(wt.repoRoot, wt.name, hooks);
     return;
   }
-  deleteInBackground(await trashWhile(worktreePath, () => git(repoRoot, ["worktree", "prune"])), repoRoot);
+  deleteInBackground(await trashWhile(worktreePath, () => git(repoRoot, ["worktree", "prune"]), hooks), repoRoot);
+}
+
+/** The reason a worktree is locked with ("" when it gives none), or null when it is not locked. */
+export function treeLock(worktreePath: string): string | null {
+  const gitDir = treeGitDir(worktreePath);
+  try { return gitDir ? fs.readFileSync(path.join(gitDir, "locked"), "utf-8").trim() : null; } catch { return null; }
 }
 
 /** A worktree lock holds while the pid it names is alive; a lock that names none was a person's, and holds. */
@@ -462,9 +485,9 @@ export async function releaseSessionMadeWorktrees(
   const out: GcVerdict[] = [...kept];
   for (const tree of candidates) {
     const name = path.basename(tree);
-    const reason = !cwds
+    const reason = heldReason(tree) ?? (!cwds
       ? "could not read which processes sit in it"
-      : cwds.some((c) => c === tree || c.startsWith(`${tree}/`)) ? "a running process sits in it" : await contentKeepReason(tree, repoRoot);
+      : cwds.some((c) => c === tree || c.startsWith(`${tree}/`)) ? "a running process sits in it" : await contentKeepReason(tree, repoRoot));
     if (reason) {
       out.push({ action: "kept", name, path: tree, reason });
       continue;

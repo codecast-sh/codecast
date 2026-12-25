@@ -108,6 +108,7 @@ function SessionRows({ rows, agentType, conversationId }: { rows: SessionRow[]; 
             {row.msg ? (
               <AssistantBlock
                 content={row.msg.content}
+                storedContent={row.msg.content}
                 timestamp={row.msg.timestamp}
                 images={row.msg.images}
                 messageId={row.msg._id}

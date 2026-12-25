@@ -230,6 +230,7 @@ export const RUN_FEED_CAP = 12;
 export function activitySig(a: SessionActivity): string {
   if (a.state === "working") return `w|${a.words}`;
   if (a.state === "shipping") return `s|${a.stage}|${a.failed ? 1 : 0}|${a.holder ?? ""}|${a.words}`;
+  if (a.flavor === "asking") return `z|asking|${a.hibernated ? 1 : 0}|${a.by ?? ""}`;
   const wake = a.wake;
   const wakeKey = !wake ? ""
     : wake.kind === "trigger" ? `trigger:${wake.row.task.run_at ?? ""}:${wake.row.task.status}:${wake.others}`

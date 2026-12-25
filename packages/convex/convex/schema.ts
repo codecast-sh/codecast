@@ -15,6 +15,7 @@ import { authTables } from "@convex-dev/auth/server";
 import { v } from "convex/values";
 import { AGENT_STATUSES, DAEMON_COMMANDS, TEAM_FEATURE_KEYS, type TeamFeatureKey } from "@codecast/shared/contracts";
 import { secretExtraFields } from "./lib/secretFields";
+import { userModelPreferenceFields } from "./lib/userModelPreferences";
 import { userPrivacyFields } from "./lib/userPrivacyFields";
 import { cloudAutoscaleValidator, cloudHostReportValidator, cloudPlacementProgressValidator, hostReadinessValidator, localMirrorValidator } from "./lib/cloudHostValidators";
 import { openTaskValidator } from "./lib/openTasksValidator";
@@ -64,6 +65,7 @@ import { expectationTables } from "./expectationsSchema";
 import { machineResourceTables } from "./machineResourcesSchema";
 import { deviceStartQueueFields, startQueueFields, subagentFleetFields, subagentSlotsTable } from "./startQueuesSchema";
 import { teamHostTables } from "./teamHostsSchema";
+import { voiceFeatureFields } from "./lib/voiceFeatureSchema";
 import { repoReadTables } from "./repoReadSchema";
 import { accountPoolTables } from "./accountPoolSchema";
 import { managedDeviceTables, teamPolicyValidator } from "./managedDevicesSchema";
@@ -242,8 +244,7 @@ export default defineSchema({
     // with it off nothing about their voice is stored and they are never
     // suggested as a speaker. Written only by the person (setVoiceIdEnabled).
     voice_id_enabled: v.optional(v.boolean()),
-    // Whether this person may dictate into text boxes (dictation.ts). Absent is off.
-    dictation_enabled: v.optional(v.boolean()),
+    ...voiceFeatureFields,
     // "anchor" is an anchor's synthetic identity. "slack" is the bridge identity
     // a Slack workspace speaks through when a Slack person has no codecast
     // account (slackSync): one per installation, named after the workspace, and
@@ -300,19 +301,7 @@ export default defineSchema({
     telemetry_opt_out: v.optional(v.boolean()),
     // Retired with the automatic ask suggestions; kept for the rows that hold it.
     ask_observer_enabled: v.optional(v.boolean()),
-    // Codecast-owned default model per agent client (client id → shared-contract
-    // option key, e.g. { claude: "fable" }). enqueueStartSession applies it when
-    // a launch carries no explicit per-session model, so every managed session
-    // launches with an explicit model flag and the agent's own saved default —
-    // a file any /model one-shot can rewrite — never decides. Set from the
-    // model picker's "Set as default"; validated against findModelOption.
-    default_models: v.optional(v.record(v.string(), v.string())),
-    // The agent clients this user's pickers show (registry ids). Absent means
-    // the registry default (pinnedAgentIds in shared/contracts/agentClients).
-    pinned_agents: v.optional(v.array(v.string())),
-    // The registry ids pinned_agents was chosen from, written with it. A client
-    // missing here was added later and follows its own default.
-    pinned_agents_known: v.optional(v.array(v.string())),
+    ...userModelPreferenceFields,
     notification_preferences: v.optional(v.object({
       team_session_start: v.boolean(),
       mention: v.boolean(),
@@ -3299,6 +3288,18 @@ export default defineSchema({
     })),
     // "Accept direct links" off: folderSync never asks this machine for a direct grant.
     direct_links_off: v.optional(v.boolean()),
+    // True while this desktop machine's Chrome bridge host holds a connected real
+    // Chrome extension (not a cloud host's own Chrome). Lets cloud/team boxes
+    // route `cast browser` to an online signed-in Mac without SSH setup.
+    browser_bridge_ready: v.optional(v.boolean()),
+    // Turned off on this machine (`cast browser extension peer off`):
+    // other devices of the same user may not drive this machine's Chrome.
+    peer_browser_off: v.optional(v.boolean()),
+    // Shared team host device ids explicitly opted in on this desktop
+    // (`cast browser extension peer allow <device-id>`). Stored on the
+    // desktop's own disk and reported via heartbeat so a shared box can never
+    // grant itself access.
+    peer_browser_allowed_devices: v.optional(v.array(v.string())),
     // When this machine asked for folders (folderSync rate limit), inside the window only.
     folder_export_at: v.optional(v.array(v.number())),
   })
@@ -5400,6 +5401,9 @@ export default defineSchema({
     ),
     // Published artifact slug (cast publish) carrying a full HTML report.
     report_slug: v.optional(v.string()),
+    // The pages a run named when it asked through another account's session (askCore), and the account it asked as:
+    // that account alone vouches for them, the card's own for every other page (lib/decisionAccess cardFilesPage).
+    run_pages: v.optional(v.object({ by: v.id("users"), slugs: v.array(v.string()) })),
     // A change card (the-line-end-to-end.md LE10, shared/contracts/changeCard.ts):
     // the web renders it natively in place of a report. Validated on ask.
     card: v.optional(v.any()),
@@ -5926,6 +5930,8 @@ export default defineSchema({
     ci_redrain_at: v.optional(v.number()),
   })
     .index("by_delivery_id", ["delivery_id"])
+    // Nothing reads by_processed. Convex refuses to drop an index this large unless the deploy is run with
+    // --allow-deleting-large-indexes, which Land does not pass, so it goes in a deploy of its own.
     .index("by_processed", ["processed"])
     .index("by_ci_pending", ["ci_repository", "processed"]),
 

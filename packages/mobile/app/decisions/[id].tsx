@@ -310,7 +310,7 @@ function HandoffNote({ row }: { row: SessionDecisionItem }) {
   const by = useInboxStore((s) => {
     const id = up?.by ?? row.passed_to?.by;
     const m = id ? teamMembersOf(s).find((u: any) => String(u._id) === id) : null;
-    return m?.name ?? m?.email ?? null;
+    return m?.name ?? m?.display_name ?? m?.email ?? null;
   });
   if (row.status !== 'pending' || !note) return null;
   return (
@@ -333,7 +333,7 @@ function HandoffPanel({ mode, decisionId, holderKey, onDone }: { mode: 'pass' | 
   const passDecision = useInboxStore((s) => s.passDecision);
   const escalateDecision = useInboxStore((s) => s.escalateDecision);
   const people = useMemo(() => (members ?? []).filter((m: any) => !m.is_bot && String(m._id) !== meId && holderKey !== `user:${m._id}`), [members, meId, holderKey]);
-  const nameOf = (id: string) => { const m = (members ?? []).find((u: any) => String(u._id) === id); return m?.name ?? m?.email ?? 'a teammate'; };
+  const nameOf = (id: string) => { const m = (members ?? []).find((u: any) => String(u._id) === id); return m?.name ?? m?.display_name ?? m?.email ?? 'a teammate'; };
   const upTo = useMemo(() => {
     const owner = holderKey?.startsWith('user:') ? holderKey.slice(5) : meId;
     return rosterEscalationTargets(owner, orgTree, members);
@@ -357,7 +357,7 @@ function HandoffPanel({ mode, decisionId, holderKey, onDone }: { mode: 'pass' | 
             const picked = to === String(m._id);
             return (
               <TouchableOpacity key={String(m._id)} onPress={() => setTo(picked ? null : String(m._id))} style={[styles.person, picked && { borderColor: Theme.blue }]}>
-                <Text style={[styles.personText, picked && { color: Theme.blue }]}>{m.name ?? m.email}</Text>
+                <Text style={[styles.personText, picked && { color: Theme.blue }]}>{m.name ?? m.display_name ?? m.email}</Text>
               </TouchableOpacity>
             );
           })}

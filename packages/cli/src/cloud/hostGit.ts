@@ -76,6 +76,8 @@ export const SSH_CONFIG_BLOCK_START = "# >>> codecast git >>>";
 export const SSH_CONFIG_BLOCK_END = "# <<< codecast git <<<";
 export const PLACEHOLDER_NAME = "codecast";
 export const PLACEHOLDER_EMAIL = "codecast@local";
+/** What a commit goes out under for a person who hides their address and has a GitHub login (shared contracts/teamHosts). */
+const NOREPLY_SUFFIX = "@users.noreply.github.com";
 
 // ---------------------------------------------------------------------------
 // Origin parsing
@@ -181,6 +183,8 @@ export interface HostGitScriptOptions {
   lockWaitSeconds?: number;
   /** Write `identity` only where ~/.gitconfig has no user.email of its own (none, or the placeholder). */
   keepExistingIdentity?: boolean;
+  /** With keepExistingIdentity: an existing email equal to this one is replaced anyway (an identity written from the account's address before it was hidden). */
+  replaceEmail?: string;
   /** Keep ssh's default keys (~/.ssh/id_*) offered beside the device key, for a user whose own key already works. */
   keepDefaultKeys?: boolean;
 }
@@ -259,6 +263,7 @@ GC="$HOME/.gitconfig"
 ID_NAME=${shq(name)}
 ID_EMAIL=${shq(email)}
 KEEP_ID=${opts.keepExistingIdentity ? 1 : 0}
+REPLACE_EMAIL=${shq(opts.replaceEmail ?? "")}
 REPO=${shq(opts.repoPath ?? "")}
 ORIGIN=${shq(opts.origin ?? "")}
 APP_ORIGIN=${shq(opts.appOrigin ?? "")}
@@ -330,14 +335,19 @@ git config --file "$GC" --get-all include.path | grep -Fxq "$HOST_GIT" || git co
 # Either global file counts (~/.gitconfig, else git's XDG one; read by name,
 # since some gits skip the XDG file under --global once ~/.gitconfig exists);
 # an identity is still written to ~/.gitconfig.
+# The address this script wrote last is kept beside it: a GitHub noreply one that it wrote while the person hid their address
+# gives way to theirs once they show it again, and one they set themselves stays.
+wrote_email=$(git config --file "$HOST_GIT" --get codecast.identityEmail 2>/dev/null || true)
+case "$ID_EMAIL" in *${NOREPLY_SUFFIX}|"") ;; *) case "$wrote_email" in *${NOREPLY_SUFFIX}) [ -n "$REPLACE_EMAIL" ] || REPLACE_EMAIL=$wrote_email ;; esac ;; esac
 have_email=$(git config --file "$GC" --get user.email 2>/dev/null || git config --file "\${XDG_CONFIG_HOME:-$HOME/.config}/git/config" --get user.email 2>/dev/null)
-if [ "$KEEP_ID" = 1 ] && [ -n "$have_email" ] && [ "$have_email" != ${shq(PLACEHOLDER_EMAIL)} ]; then
-  :
+if [ "$KEEP_ID" = 1 ] && [ -n "$have_email" ] && [ "$have_email" != ${shq(PLACEHOLDER_EMAIL)} ] && [ "$have_email" != "$REPLACE_EMAIL" ]; then
+  # An address other than the one written last is the person's own now: the record goes, so a noreply address they set later is not taken for ours.
+  [ "$have_email" = "$wrote_email" ] || git config --file "$HOST_GIT" --unset-all codecast.identityEmail 2>/dev/null || true
 elif [ -n "$ID_NAME" ] || [ -n "$ID_EMAIL" ]; then
   # A half nobody gave stays the host's own, else the placeholder's.
   [ -n "$ID_NAME" ] || ID_NAME=$(git config --file "$GC" --get user.name 2>/dev/null || git config --file "\${XDG_CONFIG_HOME:-$HOME/.config}/git/config" --get user.name 2>/dev/null || echo ${shq(PLACEHOLDER_NAME)})
   [ -n "$ID_EMAIL" ] || ID_EMAIL=\${have_email:-${PLACEHOLDER_EMAIL}}
-  git config --file "$GC" user.name "$ID_NAME" && git config --file "$GC" user.email "$ID_EMAIL" && git config --file "$HOST_GIT" push.autoSetupRemote true && identity=mirrored
+  git config --file "$GC" user.name "$ID_NAME" && git config --file "$GC" user.email "$ID_EMAIL" && git config --file "$HOST_GIT" push.autoSetupRemote true && git config --file "$HOST_GIT" codecast.identityEmail "$ID_EMAIL" && identity=mirrored
   # Commits under the placeholder email are nobody's, whatever the name beside it.
   [ "$identity" = mirrored ] && [ "$ID_EMAIL" = ${shq(PLACEHOLDER_EMAIL)} ] && identity=placeholder
 elif [ -z "$have_email" ]; then

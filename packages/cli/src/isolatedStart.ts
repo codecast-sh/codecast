@@ -120,8 +120,8 @@ export async function isolatedResumeCwd(
   if (!conversationId || !name || !recorded) return null;
   const at = `${path.sep}${path.join(WORKTREES_DIR, name)}`;
   const end = recorded.indexOf(at) + at.length;
-  // Only the tree the session itself recorded.
-  if (end < at.length || (recorded.length > end && recorded[end] !== path.sep)) return null;
+  // Only the tree the session itself recorded is made again. One recorded elsewhere still runs in its own where that stands.
+  if (end < at.length || (recorded.length > end && recorded[end] !== path.sep)) return standingTree(conversationId, name, local);
   const repoRoot = recorded.slice(0, end - at.length);
   if (ownCheckout(recorded.slice(0, end))) {
     // Its worktree stands whole, so there is nothing to make: this resume was pointed somewhere else, and is refused.
@@ -147,6 +147,21 @@ export async function isolatedResumeCwd(
     .finally(() => remakes.delete(conversationId));
   remakes.set(conversationId, run);
   return run;
+}
+
+/**
+ * The conversation's own worktree `name` in the repository `local` belongs to, when it stands whole there. A session's
+ * recorded folder can leave its worktree: a Codex session that worked in the main checkout's folder and was then
+ * switched to Claude had every message refused for hours while its worktree stood ready (jx787t2, 2026-12-24).
+ */
+function standingTree(conversationId: string, name: string, local: string): string | null {
+  try {
+    const common = execFileSync("git", ["-C", local, "rev-parse", "--path-format=absolute", "--git-common-dir"], { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    const tree = path.join(path.dirname(common), WORKTREES_DIR, name);
+    return resumableIn(conversationId, tree) ? tree : null;
+  } catch {
+    return null;
+  }
 }
 
 type CreateWorktree = (repoRoot: string, name: string) => Promise<WorktreeResult | { error: string }>;

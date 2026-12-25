@@ -3,6 +3,7 @@
 // of their own, separate from any deploy grant: team admins, members an admin granted it, and a role holding the
 // pause authority (the Release Captain).
 
+import { personNameFor } from "./lib/personNaming";
 import { v } from "convex/values";
 import { mutation, query } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -32,7 +33,7 @@ export async function pauseHolderOf(ctx: any, userId: Id<"users">, teamId: Id<"t
   const m = await ctx.db.query("team_memberships").withIndex("by_user_team", (q: any) => q.eq("user_id", userId).eq("team_id", teamId)).first();
   if (!m || (m.role !== "admin" && !m.production_pause)) return null;
   const user = await ctx.db.get(userId);
-  return { kind: "person", name: user?.name ?? user?.github_username ?? user?.email ?? "someone", user_id: userId };
+  return { kind: "person", name: user ? personNameFor(user, null) : "someone", user_id: userId };
 }
 
 export async function requirePauseHolder(ctx: any, userId: Id<"users">, teamId: Id<"teams">, fromSession?: string): Promise<PauseHolder> {
@@ -159,6 +160,6 @@ export const grant = mutation({
     if (!m) throw new Error(`${args.person} is not a member of this team`);
     await ctx.db.patch(m._id, { production_pause: args.revoke ? undefined : true });
     const user = await ctx.db.get(m.user_id);
-    return { person: user?.name ?? user?.email ?? args.person, holds: !args.revoke || m.role === "admin" };
+    return { person: user ? personNameFor(user, null) : args.person, holds: !args.revoke || m.role === "admin" };
   },
 });

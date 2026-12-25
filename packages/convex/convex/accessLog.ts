@@ -11,6 +11,7 @@ import { internalMutation, internalQuery, mutation, query } from "./functions";
 import type { Id } from "./_generated/dataModel";
 import { recordRowAccess, recordStaffRead } from "./lib/accessLog";
 import { checkConversationAccess } from "./privacy";
+import { beforeOrNamed, personNamer } from "./lib/personNaming";
 import { readableConversation } from "./conversations";
 import { resolveCallRef } from "./callReads";
 import { requireTeamAdmin } from "./lib/access";
@@ -97,6 +98,12 @@ export const recordStaffRun = internalMutation({
       const input = parsed as { uuids?: unknown; dryRun?: unknown } | null;
       parsed = { count: Array.isArray(input?.uuids) ? input.uuids.length : null, dryRun: input?.dryRun !== false };
     }
+    // So is a session link's address: what stays is which sessions.
+    if (/(^|\/)teamLinks(?:\.[jt]s)?:/.test(args.fn)) {
+      const input = parsed as { team_id?: unknown; by?: unknown; ids?: unknown; links?: unknown } | null;
+      const links = Array.isArray(input?.links) ? input.links.map((l) => (l as { id?: unknown } | null)?.id ?? null) : null;
+      parsed = { team_id: input?.team_id ?? null, by: input?.by ?? null, ids: links ?? input?.ids ?? null };
+    }
     return recordStaffRead(ctx, { actor: args.actor, fn: args.fn, args: parsed });
   },
 });
@@ -113,12 +120,13 @@ export const listForTeam = query({
       .withIndex("by_team_at", (q) => q.eq("team_id", args.team_id))
       .order("desc")
       .paginate(args.paginationOpts);
-    const names = new Map<string, { name: string; email: string | null } | null>();
+    const namer = personNamer(ctx, userId);
+    const names = new Map<string, { name: string; address: string | null } | null>();
     const who = async (id: Id<"users">) => {
       const key = String(id);
       if (!names.has(key)) {
         const u = await ctx.db.get(id);
-        names.set(key, u ? { name: u.name || u.email || "Unknown", email: u.email ?? null } : null);
+        names.set(key, u ? { name: await beforeOrNamed(namer, u, u.name || u.email || "Unknown"), address: await namer.address(u) } : null);
       }
       return names.get(key);
     };
@@ -129,7 +137,7 @@ export const listForTeam = query({
         _id: r._id,
         at: r.at,
         actor: person?.name ?? r.actor_label ?? "Unknown",
-        actor_email: person?.email ?? null,
+        actor_email: person?.address ?? null,
         action: r.action,
         object_table: r.object_table,
         object_id: r.object_id,

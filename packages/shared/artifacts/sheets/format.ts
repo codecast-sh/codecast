@@ -38,6 +38,36 @@ export function formatFixed(n: number, dp: number, group = true): string {
   return (neg && rounded !== 0 ? "-" : "") + body;
 }
 
+/** The locale of whoever is reading, for what a file leaves to their system (Excel's built-in short date). Read here and nowhere else; callers that must be fixed pass one in. */
+export const readerLocale = (): string => (typeof navigator !== "undefined" && navigator.language) || "en-US";
+
+const shortDates = new Map<string, Intl.DateTimeFormat>();
+
+/**
+ * Excel's built-in short date (number format 14), which a file names by number only: Excel prints it in the
+ * reader's own regional format, 1/6/2024 in the US and 06/01/2024 in Britain. Only that built-in id means this;
+ * a code of the same letters ("m/d/yyyy") is the code's own and prints as written (formatWithCode).
+ * It is text to look at: a sheet reads 06/01/2024 as June, so whatever leaves the screen is written by formatDate.
+ */
+export function formatSystemShortDate(serial: number, locale: string = readerLocale()): string {
+  let f = shortDates.get(locale);
+  if (!f) {
+    // One calendar for every reader: Thai and Persian locales would otherwise count the year from another start.
+    const parts = { calendar: "gregory", year: "numeric", month: "numeric", day: "numeric", timeZone: "UTC" } as const;
+    try {
+      f = new Intl.DateTimeFormat(locale, parts);
+    } catch {
+      f = new Intl.DateTimeFormat("en-US", parts);
+    }
+    shortDates.set(locale, f);
+  }
+  const d = serialToDate(serial);
+  const at = new Date(0);
+  // setUTCFullYear, not Date.UTC, which reads the years 0 to 99 as 1900 to 1999.
+  at.setUTCFullYear(d.y, d.m - 1, d.d);
+  return f.format(at);
+}
+
 /** A time of day or a duration: 9:05, 14:30:15, or 27:30 past a day (hours keep counting, as a timesheet needs). */
 export function formatTime(v: number): string {
   const total = Math.round(Math.abs(v) * 86400);
@@ -259,21 +289,49 @@ function strip(s: string): string {
 /** Seconds with decimals in a date code: ss.0, s.000, [ss].00. */
 const SECOND_PARTS = /s\]?\.0+/gi;
 
+/** A token that is text, not a code: a quoted run, an escaped character, _x (a blank) or *x (a fill). It decides nothing about what an m beside it means. */
+const isLiteral = (t: string) => /^["\\_*]/.test(t);
+
+/** Which m and mm tokens read as minutes: those after an hour code, or before a seconds one, with only text between. Every other one is a month. */
+function minuteTokens(tokens: string[]): boolean[] {
+  const isMinute = tokens.map(() => false);
+  let afterHour = false;
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i];
+    if (isLiteral(t)) continue;
+    const lower = t.toLowerCase();
+    if (lower === "m" || lower === "mm") {
+      const next = tokens.slice(i + 1).find((x) => !isLiteral(x) && /[a-z]/i.test(x))?.toLowerCase();
+      isMinute[i] = afterHour || !!next?.startsWith("s");
+    }
+    if (/^\[?h+\]?$/.test(lower)) afterHour = true;
+    else if (/[a-z]/i.test(t)) afterHour = false;
+  }
+  return isMinute;
+}
+
 function formatDateCode(serial: number, code: string): string {
   const parts = clampDp((code.replace(/"[^"]*"|\\./g, "").match(SECOND_PARTS)?.[0].split(".")[1] ?? "").length);
+  // [h], [mm], [ss]: elapsed time that keeps counting past a day (a 29:45 timesheet total).
+  const tokens = code.match(/"[^"]*"|\\.|_.|\*.|\[h+\]|\[m+\]|\[s+\]|yyyy|yy|mmmm|mmm|mm|m|dddd|ddd|dd|d|hh|h|ss|s|\.0+|AM\/PM|./gi) ?? [];
+  const minute = minuteTokens(tokens);
+  // A negative time has no clock reading (Excel fills the cell with ####, in its 1900 system), so every code that shows
+  // only hours, minutes and seconds shows a duration, signed: -0:05, -05:28.7, -29:45:36, as nf time and [h] do.
+  // A code with a day, month or year in it keeps the calendar day the serial falls on.
+  const dated = tokens.some((t, i) => /^(yyyy|yy|mmmm|mmm|dddd|ddd|dd|d)$/i.test(t) || (/^mm?$/i.test(t) && !minute[i]));
+  if (serial < 0 && !dated) {
+    const shown = formatDateCode(-serial, code);
+    return Math.round(-serial * 86400 * 10 ** parts) > 0 ? `-${shown}` : shown;
+  }
   // The parts are rounded, so the seconds are read from the rounded time: 28.96 with one place is 29.0.
   const ticks = parts ? Math.round(serial * 86400 * 10 ** parts) : 0;
   if (parts) serial = Math.floor(ticks / 10 ** parts) / 86400;
   const d = serialToDate(serial);
   const ampm = /AM\/PM/i.test(code);
-  // [h], [mm], [ss]: elapsed time that keeps counting past a day (a 29:45 timesheet total).
-  const tokens = code.match(/"[^"]*"|\\.|_.|\*.|\[h+\]|\[m+\]|\[s+\]|yyyy|yy|mmmm|mmm|mm|m|dddd|ddd|dd|d|hh|h|ss|s|\.0+|AM\/PM|./gi) ?? [];
   let out = "";
-  let lastWasHour = false;
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i];
     const lower = t.toLowerCase();
-    const nextIsSecond = tokens.slice(i + 1).find((x) => /[a-z]/i.test(x))?.toLowerCase().startsWith("s");
     if (t.startsWith('"')) out += t.slice(1, -1);
     else if (t.startsWith("\\")) out += t.slice(1);
     else if (t.startsWith("_") || t.startsWith("*")) continue;
@@ -289,8 +347,7 @@ function formatDateCode(serial: number, code: string): string {
     else if (lower === "mmmm") out += MONTHS_LONG[d.m - 1];
     else if (lower === "mmm") out += MONTHS_SHORT[d.m - 1];
     else if (lower === "mm" || lower === "m") {
-      const minute = lastWasHour || nextIsSecond;
-      const n = minute ? d.min : d.m;
+      const n = minute[i] ? d.min : d.m;
       out += lower === "mm" ? String(n).padStart(2, "0") : String(n);
     } else if (lower === "dddd") out += DAYS_LONG[d.dow];
     else if (lower === "ddd") out += DAYS_SHORT[d.dow];
@@ -304,8 +361,6 @@ function formatDateCode(serial: number, code: string): string {
     else if (parts && /^\.0+$/.test(t)) out += `.${String(ticks % 10 ** parts).padStart(parts, "0")}`;
     else if (lower === "am/pm") out += d.h < 12 ? "AM" : "PM";
     else out += t;
-    if (/^\[?h+\]?$/.test(lower)) lastWasHour = true;
-    else if (/[a-z]/i.test(t)) lastWasHour = false;
   }
   return out;
 }

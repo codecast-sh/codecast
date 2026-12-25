@@ -19,15 +19,15 @@ setDefaultTimeout(120_000);
 const PROFILE = { opencode_profile: "go", opencode_profile_model: "opencode-go/kimi-k2.6" };
 
 describe("conversationForAccess", () => {
-  const conversation = { _id: "c", title: "x", ...PROFILE };
+  const conversation = { _id: "c", user_id: "owner1", title: "x", ...PROFILE };
 
   test("the owner keeps the profile", () => {
-    expect(conversationForAccess(conversation, "owner")).toMatchObject(PROFILE);
+    expect(conversationForAccess(conversation, "owner", conversation.user_id)).toMatchObject(PROFILE);
   });
 
   test("a teammate, a summary viewer and a share link never get it", () => {
     for (const access of ["team", "summary", "shared"] as const) {
-      const seen = conversationForAccess(conversation, access) as Record<string, unknown>;
+      const seen = conversationForAccess(conversation, access, conversation.user_id) as Record<string, unknown>;
       expect(seen).not.toHaveProperty("opencode_profile");
       expect(seen).not.toHaveProperty("opencode_profile_model");
       expect(seen.title).toBe("x");

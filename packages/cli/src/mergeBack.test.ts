@@ -52,6 +52,18 @@ describe("mergeBack", () => {
     expect(git(parent, "status", "--porcelain")).toContain("a.txt");
   });
 
+  test("a file that is not UTF-8 and changed on both sides is a conflict, left as the parent has it", async () => {
+    const latin = (...ls: string[]) => Buffer.from(lines(...ls), "latin1");
+    fs.writeFileSync(path.join(parent, "a.txt"), latin("caf\xe9", "two", "three", "four", "five"));
+    git(parent, "commit", "-qam", "latin");
+    git(worker, "reset", "-q", "--hard", "main");
+    const mine = latin("caf\xe9", "two", "three", "four", "PARENT");
+    fs.writeFileSync(path.join(parent, "a.txt"), mine);
+    fs.writeFileSync(path.join(worker, "a.txt"), latin("WORKER caf\xe9", "two", "three", "four", "five"));
+    expect(await mergeBack(worker, parent)).toEqual({ state: "conflict", files: ["a.txt"] });
+    expect(fs.readFileSync(path.join(parent, "a.txt")).equals(mine)).toBe(true);
+  });
+
   test("merges around the parent's own edits to other lines of the same file", async () => {
     write(parent, "a.txt", read(parent, "a.txt").replace("alpha six", "PARENT SIX"));
     write(worker, "a.txt", read(worker, "a.txt").replace("alpha one", "WORKER ONE"));

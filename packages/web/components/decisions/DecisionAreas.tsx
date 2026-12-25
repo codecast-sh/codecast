@@ -41,7 +41,7 @@ function useAdminTeam(workspace: string | null): string | null {
 /** The current map, from the store's roster and projects; it wakes on the areas' own fields only. */
 function useCurrentAreas(): MapRow[] {
   const sig = useInboxStore((s) => teamMembersOf(s).filter((m: any) => !m.is_bot)
-    .map((m: any) => `${m._id}\u0001${m.name ?? m.email ?? ""}\u0001${takesDecisions(m)}\u0001${(m.focus_project_ids ?? []).map((id: string) => `${id}=${(s.projects as any)?.[id]?.title ?? ""}`).join(",")}`).join("\u0002"));
+    .map((m: any) => `${m._id}\u0001${m.name ?? m.display_name ?? m.email ?? ""}\u0001${takesDecisions(m)}\u0001${(m.focus_project_ids ?? []).map((id: string) => `${id}=${(s.projects as any)?.[id]?.title ?? ""}`).join(",")}`).join("\u0002"));
   return useMemo(() => (sig ? sig.split("\u0002") : []).map((line) => {
     const [user_id, name, takes, focus] = line.split("\u0001");
     return {

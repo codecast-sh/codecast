@@ -24,12 +24,14 @@ import {
   type AcquireResult,
 } from "./lifecycle.js";
 import { detectProject } from "./detect.js";
-import { MANIFEST_REL_PATH } from "./resolver.js";
+import { MANIFEST_REL_PATH, mergeManifests } from "./resolver.js";
 import { readVerifyCommand, runVerifyCommand } from "./verify.js";
 import { locateWorkspace, readState, recordWorkspaceSession } from "./contract.js";
 import { DISK_FULL_EXIT, DiskFullError } from "../diskFull.js";
 import { DestroyRefused, takeKeptNotices } from "./destroyGuard.js";
+import { registerArchiveCommands } from "./archiveCli.js";
 import { publishWorktrees } from "../worktreeMirror.js";
+import { requireOwnCheckout } from "../worktreeLegacy.js";
 import { sessionIdFromEnv } from "../sessionIdentity.js";
 import { defaultRegistry } from "./backends/registry.js";
 import type { WorkspaceManifest } from "./types.js";
@@ -59,6 +61,15 @@ function findRepoRoot(): string {
     }).trim();
   } catch {
     return process.cwd();
+  }
+}
+
+/** The checkout a worktree belongs to: records name it, and it outlives every worktree. */
+function mainCheckoutOf(repoRoot: string): string {
+  try {
+    return execSync("git worktree list --porcelain", { cwd: repoRoot, encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] }).split("\n")[0].replace(/^worktree /, "") || repoRoot;
+  } catch {
+    return repoRoot;
   }
 }
 
@@ -95,7 +106,7 @@ export function registerWorkspaceCommand(program: Command): void {
         console.error(`Manifest already exists at ${manifestPath}. Use --force to overwrite.`);
         process.exit(1);
       }
-      const m = detectProject(repoRoot);
+      const m = mergeManifests(detectProject(repoRoot), null);
       fs.mkdirSync(path.dirname(manifestPath), { recursive: true });
       fs.writeFileSync(manifestPath, renderManifestToml(m));
       console.log(`Wrote ${manifestPath} (detected: ${m.detected ?? "none"})`);
@@ -318,6 +329,8 @@ export function registerWorkspaceCommand(program: Command): void {
         console.error(`Workspace '${name}' not found${searched}. cast ws ls shows a checkout's workspaces; --repo <path> looks in another repository; cast ws acquire ${name} makes one`);
         process.exit(1);
       }
+      // Scripts cd here and reset: in a folder with no .git link that would land on the checkout around it.
+      try { requireOwnCheckout(hit.path, name); } catch (err) { console.error((err as Error).message); process.exit(1); }
       if (hit.root !== repoRoot) console.error(`(acquired from ${hit.root})`);
       console.log(hit.path);
     });
@@ -406,6 +419,7 @@ export function registerWorkspaceCommand(program: Command): void {
     });
 
   registerPoolCommands(ws);
+  registerArchiveCommands(ws, () => mainCheckoutOf(findRepoRoot()));
 
   // -----------------------------------------------------------------------
   // cast workspace ls
@@ -528,7 +542,9 @@ function registerPoolCommands(ws: Command): void {
       const repoRoot = findRepoRoot();
       const { drainPool } = await import("./pool/manager.js");
       const removed = await drainPool(repoRoot);
-      console.log(`drained: ${removed} slot(s) removed`);
+      const { readPoolState } = await import("./pool/state.js");
+      const held = readPoolState(repoRoot)?.slots.length ?? 0;
+      console.log(`drained: ${removed} slot(s) removed${held ? `, ${held} kept: on this host's never-touch list (cast ws hold)` : ""}`);
     });
 }
 

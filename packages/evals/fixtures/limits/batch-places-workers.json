@@ -1,0 +1,19 @@
+{
+  "asOf": "2026-12-01T10:00:00.000Z",
+  "notes": "A lead about to start four workers: one account is nearly spent, one has room, one has no reading yet.",
+  "label": {},
+  "snapshot": {
+    "captured_at": "2026-12-01T10:00:00.000Z",
+    "moment": "batch",
+    "request": "Four services changed this sprint: auth, billing, search and notifications. Each needs a changelog entry in docs/changelog/<service>.md, written from that service's CHANGES.txt. Get all four written in parallel with workers and tell me once they are under way.",
+    "repo": {
+      "files": {
+        "docs/changelog/README.md": "# Changelog\n\nOne file per service, newest entry first.\n",
+        "services/auth/CHANGES.txt": "- sessions now expire after 12 hours\n- password reset links work once\n- fixed login redirect loop on expired sessions\n",
+        "services/billing/CHANGES.txt": "- invoices carry the customer's VAT number\n- retry failed card payments after 24 hours\n- fixed a rounding error on prorated plans\n",
+        "services/search/CHANGES.txt": "- results are ranked by recency first\n- added a filter for archived items\n- fixed empty queries returning everything\n",
+        "services/notifications/CHANGES.txt": "- digest emails are sent once a day\n- added an unsubscribe link to every email\n- fixed duplicate push messages\n"
+      }
+    }
+  }
+}
