@@ -12,6 +12,7 @@
 // cards reach who they reach on the seat's own machine (orgLine.startRoleRun).
 import { fromConvexAgentType, normalizeGitOrigin, pathUnderRoot, signedOutAgents, worktreeOfPath } from "@codecast/shared/contracts";
 import { claudeSignedOut, isDeviceOnline } from "../ccAccountsShared";
+import { graphOfVersion } from "./runGraph";
 
 type Ctx = { db: any };
 
@@ -80,17 +81,21 @@ export async function holdsSlot(ctx: Ctx, run: any, waiting: Set<string>): Promi
 // changes, and its snapshot is the whole flow, too large to read per run.
 const parkingStations = new Map<string, Set<string>>();
 
-/** Whether `run` stands at a station that parks in a flow version it is pinned to. */
+/** Whether `run` stands at a station that parks in a flow version it is pinned to (library flow_versions or repo-file graph_version_id). */
 async function parkedAtStation(ctx: Ctx, run: any): Promise<boolean> {
   if (!run.current_node_id) return false;
-  for (const fv of run.flow_versions ?? []) {
-    const key = String(fv.version_id);
+  const versionIds: string[] = [
+    ...(run.flow_versions ?? []).map((fv: any) => String(fv.version_id)),
+    ...(run.graph_version_id ? [String(run.graph_version_id)] : []),
+  ];
+  for (const key of new Set(versionIds)) {
     let parks = parkingStations.get(key);
     if (!parks) {
       const id = ctx.db.normalizeId?.("workflow_versions", key) ?? key;
       const version = await ctx.db.get(id);
       if (!version) continue;
-      parks = new Set((version.snapshot?.nodes ?? []).filter((n: any) => n.parks).map((n: any) => String(n.id)));
+      const graph = await graphOfVersion(ctx, version);
+      parks = new Set((graph?.nodes ?? []).filter((n: any) => n.parks).map((n: any) => String(n.id)));
       parkingStations.set(key, parks);
     }
     if (parks.has(String(run.current_node_id))) return true;

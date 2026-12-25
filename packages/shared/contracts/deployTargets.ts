@@ -142,11 +142,21 @@ export function publishableTarget(t: DeployTarget): Omit<DeployTarget, (typeof C
 export const MAX_DEPLOY_DEADLINE_MS = 24 * 60 * 60_000;
 
 /**
- * The longest a change flow's Deploy stage waits in all, whatever holds a target before its own deadline starts (red
- * main, an `after` target still going out): the longest deadline and an hour. The station parks, so the wait holds no
- * slot; the deploy segment's station times out 15 minutes after it.
+ * The longest a change flow's Deploy stage waits in active (unpaused) time, whatever holds a target before its own
+ * deadline starts (red main, an `after` target still going out): the longest deadline and an hour. Paused time while
+ * production is paused stands still against both target deadlines and this cap. The station parks, so the wait holds
+ * no slot.
  */
 export const DEPLOY_WAIT_CAP_MS = MAX_DEPLOY_DEADLINE_MS + 60 * 60_000;
+
+/**
+ * The longest wall-clock time a change flow's Deploy stage waits while production is paused (7 days). Beyond this,
+ * the wait ends at Still paused (exit 6), saying this wait has lasted 7 days and production is still paused and the
+ * change is on main (never "Deploy stuck" or "Deploy failed"). The deploy segment's station timeout sits 15 minutes
+ * past DEPLOY_PAUSE_CAP_MS + DEPLOY_WAIT_CAP_MS so the station never cuts off a paused wait or its remaining active
+ * wait after the pause lifts.
+ */
+export const DEPLOY_PAUSE_CAP_MS = 7 * 24 * 60 * 60_000;
 
 /**
  * How long a change flow's Deploy stage waits for a target to go live: its `deadline`, else a day for one a person or

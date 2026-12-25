@@ -12,7 +12,7 @@ import { spawn } from "../proc.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { DEPLOY_WAIT_CAP_MS, deployDeadlineMs, fileShipsTo, NOT_YOUR_MACHINE, releaseOrder, type DeployTarget, type TargetPaths } from "@codecast/shared/contracts/deployTargets";
+import { DEPLOY_PAUSE_CAP_MS, DEPLOY_WAIT_CAP_MS, deployDeadlineMs, fileShipsTo, NOT_YOUR_MACHINE, releaseOrder, type DeployTarget, type TargetPaths } from "@codecast/shared/contracts/deployTargets";
 import { mainRedSince, type MainRedPayload } from "@codecast/shared/contracts/mainRed";
 import { deployNoteHeadline } from "@codecast/shared/contracts/lineDeploy";
 import { fetchRemote, waitAtMost } from "../gitFetch.js";
@@ -35,6 +35,12 @@ export type DeployTargetRow = {
   publisher?: { name: string | null; machine: string | null } | null;
   /** What the target exempts (tests), as its last publish said; absent from an older server. */
   unless?: string[];
+  /** Why an automatic deploy pass last skipped this target (deployBehind.ts noteAutoHeld). */
+  auto_held?: { why: string; at: number } | null;
+  /** Active repository-level production pause from `productions[].pause` in `cast line deploy targets --json`. */
+  paused?: { reason?: string; at?: number } | null;
+  /** Repository the target belongs to, when reported by `cast line deploy targets --json`. */
+  repository?: string | null;
 };
 
 export type TargetState =
@@ -300,7 +306,45 @@ export type MainCi = { state: "passed" | "failed" | "running" | "none"; red: str
  * so a station re-run mid-wait keeps them. `stuck` marks a wait that ended at Deploy stuck: a resume of that run is a
  * person asking for another try, which starts a fresh clock.
  */
-export type DeployClock = { sha: string; start: number; since: Record<string, number>; stuck?: boolean };
+export type DeployClock = {
+  sha: string;
+  start: number;
+  since: Record<string, number>;
+  /** Active (unpaused) milliseconds banked per target before a pause. */
+  elapsed?: Record<string, number>;
+  /** Targets paused on the last readable poll, mapped to when the pause began/was seen. */
+  paused?: Record<string, number>;
+  /** Active (unpaused) milliseconds banked toward the 25h overall cap before a pause. */
+  capElapsed?: number;
+  /** When the current active stretch toward the 25h overall cap began (defaults to `start`). */
+  capSince?: number;
+  /** Wall-clock timestamp when the whole wait entered a paused state (all pending watched targets paused). */
+  capPausedAt?: number;
+  stuck?: boolean;
+};
+
+/** Whether a production pause holds this target's send (push targets self-deploy and merge targets already ran). */
+function pauseHeld(d: Duty, row: DeployTargetRow | undefined): { reason?: string; at?: number } | null {
+  if (d.how === "push" || d.how === "merge") return null;
+  if (row?.paused) return { reason: row.paused.reason, at: row.paused.at };
+  if (row?.auto_held?.why && /\bpaused\b/i.test(row.auto_held.why)) return { reason: row.auto_held.why, at: row.auto_held.at };
+  return null;
+}
+
+/** Active (unpaused) milliseconds accumulated for one target so far, or undefined before it ever became ready. */
+function activeElapsedMs(clock: DeployClock, target: string, now: number): number | undefined {
+  const banked = clock.elapsed?.[target];
+  const since = clock.since[target];
+  if (since !== undefined) return (banked ?? 0) + Math.max(0, now - since);
+  return banked;
+}
+
+/** Active (unpaused) milliseconds accumulated toward the 25h overall wait cap. */
+function capActiveMs(clock: DeployClock, now: number): number {
+  const banked = clock.capElapsed ?? 0;
+  if (clock.capPausedAt !== undefined) return banked;
+  return banked + Math.max(0, now - (clock.capSince ?? clock.start));
+}
 
 export type DeployWaitIO = {
   now: () => number;
@@ -333,7 +377,12 @@ export type DeployWaitPlace = { clock: DeployClock; held: string[] };
 /** All a Deploy station hands a newer CLI: the wait's place, and the merged commit and duties it read at the start. */
 type DeployPlace = DeployWaitPlace & { merged: { sha: string; files: string[] }; plan: DeployDuties };
 
-export type DeployWaitResult = { code: 0 | 1 | 3 | 5; line: string };
+export type DeployWaitResult = { code: 0 | 1 | 3 | 5 | 6; line: string };
+
+const days = (ms: number) => {
+  const d = Math.max(1, Math.floor(ms / 86_400_000));
+  return `${d} ${d === 1 ? "day" : "days"}`;
+};
 
 const minutes = (ms: number) => {
   const m = Math.max(0, Math.floor(ms / 60_000));
@@ -366,7 +415,7 @@ export async function awaitDeploy(input: { sha: string; base: string; plan: Depl
   };
   if (!plan.duties.length) return { code: 0, line: `${short} is on main; nothing this run deploys ships its files.${tailOf()}` };
   const kept = io.clock.load();
-  const clock: DeployClock = kept && kept.sha === sha && !kept.stuck ? kept : { sha, start: io.now(), since: {} };
+  const clock: DeployClock = kept && kept.sha === sha && !kept.stuck ? structuredClone(kept) : { sha, start: io.now(), since: {} };
   io.clock.save(clock);
   // Each release target asked for: null while its `cast deploy` runs, then how that ended.
   const sent = new Map<string, { code: number; last: string } | null>();
@@ -460,10 +509,12 @@ export async function awaitDeploy(input: { sha: string; base: string; plan: Depl
         return `red${since ? ` since ${since}` : ""}: ${verdict.red.join(", ") || "a check"}`;
       };
       const batch: string[] = [];
-      let started = false;
+      let clockDirty = false;
       for (const d of duties) {
         const s = states.get(d.target)!;
         if (s.state === "live") continue;
+        const row = rows.find((r) => r.name === d.target);
+        const paused = s.state === "deploying" ? null : pauseHeld(d, row);
         const unasked = d.action === "send" && !sent.has(d.target) && s.state === "waiting";
         // A deploy sends main's head (DP13), so the CI that gates it is CI on that head, not on the merged commit.
         const ciSha = s.state === "deploying" ? s.deploy.sha ?? head : head;
@@ -473,24 +524,61 @@ export async function awaitDeploy(input: { sha: string; base: string; plan: Depl
         const notLive = d.after.filter((a) => sends.has(a) && !live.has(a));
         const heldBy = d.after.filter((a) => !sends.has(a) && !live.has(a) && !outsideLive.get(a));
         const green = !d.ci || verdict?.state === "passed";
-        if (unasked && !heldBy.length && notLive.every((a) => batch.includes(a)) && green && !input.once) batch.push(d.target);
-        // Its deadline starts once it can go out (every `after` target live with the commit, whoever sends it, and,
-        // when gated, main green), so a target red main or an `after` holds does not spend it waiting. A person who
-        // never sends an `after` target ends the wait at that target's own deadline, and the cap bounds the rest.
-        const ready = s.state === "deploying" || (!notLive.length && !heldBy.length && green);
-        if (ready && clock.since[d.target] === undefined) { clock.since[d.target] = now; started = true; }
+        if (unasked && !paused && !heldBy.length && notLive.every((a) => batch.includes(a)) && green && !input.once) batch.push(d.target);
+        // Its deadline runs only while it can go out (every `after` target live, gated main green, and not paused):
+        // time spent paused banks any active time already used and freezes the target's clock until the pause lifts.
+        const ready = s.state === "deploying" || (!paused && !notLive.length && !heldBy.length && green);
+        if (paused) {
+          clock.paused ??= {};
+          if (clock.since[d.target] !== undefined) {
+            clock.elapsed ??= {};
+            clock.elapsed[d.target] = (clock.elapsed[d.target] ?? 0) + Math.max(0, now - clock.since[d.target]);
+            delete clock.since[d.target];
+            clock.paused[d.target] = paused.at ?? now;
+            clockDirty = true;
+          } else if (clock.paused[d.target] === undefined) {
+            clock.paused[d.target] = paused.at ?? now;
+            clockDirty = true;
+          }
+        } else {
+          if (clock.paused?.[d.target] !== undefined) {
+            delete clock.paused[d.target];
+            if (!Object.keys(clock.paused).length) delete clock.paused;
+            clockDirty = true;
+          }
+          if (ready && clock.since[d.target] === undefined) {
+            clock.since[d.target] = now;
+            clockDirty = true;
+          }
+        }
         if (unknown.includes(d.target)) said.set(d.target, { words: "no record on the server, so nothing says when it is live" });
         else if (heldBy.length && s.state !== "deploying") said.set(d.target, { words: `held until ${heldBy.join(", ")} ${heldBy.length > 1 ? "are" : "is"} live with ${short}` });
+        else if (paused) said.set(d.target, { words: "production is paused", detail: paused.reason && !/^production is paused$/i.test(paused.reason) ? paused.reason : undefined });
         else if (verdict && verdict.state !== "passed") said.set(d.target, { words: `waiting on main CI at ${ciSha!.slice(0, 7)}`, detail: await ciWords(ciSha!, d.ci!, verdict) });
         else if (s.state === "deploying") said.set(d.target, { words: deployingWords(s.deploy, short) });
         else if (notLive.length) said.set(d.target, { words: `waiting for ${notLive.join(", ")} to go live first` });
-        else if (d.how === "others") said.set(d.target, { words: `waiting for ${d.by} to send it`, detail: unsentSince(rows.find((r) => r.name === d.target), d.target) });
+        else if (d.how === "others") said.set(d.target, { words: `waiting for ${d.by} to send it`, detail: unsentSince(row, d.target) });
         else if (d.how === "merge") said.set(d.target, { words: `Merge sent it before the merge, but no recorded deploy carries ${short} yet: its send failed or was not recorded (the run's merge.log says which)` });
-        else if (d.how === "release") said.set(d.target, d.action === "send" ? { words: `asking for a deploy of ${short}` } : { words: `waiting for the next \`cast deploy ${d.target}\` or a change run that sends it`, detail: unsentSince(rows.find((r) => r.name === d.target), d.target) });
+        else if (d.how === "release") said.set(d.target, d.action === "send" ? { words: `asking for a deploy of ${short}` } : { words: `waiting for the next \`cast deploy ${d.target}\` or a change run that sends it`, detail: unsentSince(row, d.target) });
         else if (d.how === "push") said.set(d.target, { words: `waiting for its push deploy to carry ${short}` });
         else said.set(d.target, { words: s.state === "waiting" && s.unrun ? `GitHub had no runner free for ${s.unrun}; waiting for the server to send ${short} again` : `waiting for the server to send ${short} once main CI is green` });
       }
-      if (started) io.clock.save(clock);
+      // Pause the 25h overall active cap while every pending watched target is paused (directly or behind a paused `after` target).
+      const pendingWatched = watched().filter((d) => !live.has(d.target));
+      const allPaused = pendingWatched.length > 0 && pendingWatched.every((d) => clock.paused?.[d.target] !== undefined || d.after.some((a) => clock.paused?.[a] !== undefined));
+      if (allPaused) {
+        if (clock.capPausedAt === undefined) {
+          clock.capElapsed = (clock.capElapsed ?? 0) + Math.max(0, now - (clock.capSince ?? clock.start));
+          delete clock.capSince;
+          clock.capPausedAt = now;
+          clockDirty = true;
+        }
+      } else if (clock.capPausedAt !== undefined) {
+        delete clock.capPausedAt;
+        clock.capSince = now;
+        clockDirty = true;
+      }
+      if (clockDirty) io.clock.save(clock);
       if (batch.length) {
         io.progress(`Sending ${batch.join(", ")} for ${short}.`);
         for (const t of batch) sent.set(t, null);
@@ -501,11 +589,27 @@ export async function awaitDeploy(input: { sha: string; base: string; plan: Depl
     // Reads failing since: a stop names the last state it saw and how long it has seen nothing since (ct-114604).
     unread = rows ? null : unread ?? now;
     const waiting = watched().filter((d) => !live.has(d.target));
-    const overCap = now - clock.start > DEPLOY_WAIT_CAP_MS;
-    const missed = waiting.filter((d) => overCap || (clock.since[d.target] !== undefined && now - clock.since[d.target] > d.deadlineMs));
+    // A wait that reaches 7 days wall-clock while production is still paused ends at Still paused (exit 6), never Deploy stuck or Deploy failed.
+    const pausedTargets = waiting.filter((d) => clock.paused?.[d.target] !== undefined);
+    if (now - clock.start > DEPLOY_PAUSE_CAP_MS && pausedTargets.length) {
+      const liveNow = duties.filter((d) => live.has(d.target)).map((d) => `${d.target} ${live.get(d.target)}`);
+      const blind = unread !== null ? `; no read of the deploy targets for ${minutes(now - unread)}` : "";
+      const stopped = `This wait has lasted ${days(DEPLOY_PAUSE_CAP_MS)} and production is still paused; ${short} is on ${input.base} and will go out once the pause lifts (${pausedTargets.map((d) => `${d.target}: ${words(d.target)}${blind}`).join("; ")}).${liveNow.length ? ` Live: ${liveNow.join(", ")}.` : ""}`;
+      clock.stuck = true;
+      io.clock.save(clock);
+      await io.block(`${stopped} Check the pause with \`cast line deploy status\`; once it lifts, the next deploy carries ${short}.`).catch(() => {});
+      return { code: 6, line: stopped };
+    }
+    const overCap = capActiveMs(clock, now) > DEPLOY_WAIT_CAP_MS;
+    const timedOut = (d: Duty) => {
+      if (clock.paused?.[d.target] !== undefined) return false;
+      const used = activeElapsedMs(clock, d.target, now);
+      return used !== undefined && used > d.deadlineMs;
+    };
+    const missed = waiting.filter((d) => overCap || timedOut(d));
     if (missed.length) {
       const liveNow = duties.filter((d) => live.has(d.target)).map((d) => `${d.target} ${live.get(d.target)}`);
-      const after = (d: Duty) => (clock.since[d.target] !== undefined && now - clock.since[d.target] > d.deadlineMs ? `after ${minutes(d.deadlineMs)}` : `after ${minutes(DEPLOY_WAIT_CAP_MS)}, the longest a run waits`);
+      const after = (d: Duty) => (timedOut(d) ? `after ${minutes(d.deadlineMs)}` : `after ${minutes(DEPLOY_WAIT_CAP_MS)}, the longest a run waits`);
       const blind = unread !== null ? `; no read of the deploy targets for ${minutes(now - unread)}` : "";
       const stuck = `Deploy stuck: ${missed.map((d) => `${d.target} is not live with ${short} ${after(d)} (last: ${words(d.target)}${blind})`).join("; ")}.${liveNow.length ? ` Live: ${liveNow.join(", ")}.` : ""}`;
       clock.stuck = true;
@@ -521,7 +625,15 @@ export async function awaitDeploy(input: { sha: string; base: string; plan: Depl
     }
     // Before a target can go out its own deadline has not started: the line says how long it has been held, and what
     // it will get once it can go.
-    const clockOf = (d: Duty) => (clock.since[d.target] !== undefined ? `${minutes(now - clock.since[d.target])} of ${minutes(d.deadlineMs)}` : `held ${minutes(now - clock.start)}, then ${minutes(d.deadlineMs)}`);
+    const clockOf = (d: Duty) => {
+      const pausedAt = clock.paused?.[d.target];
+      if (pausedAt !== undefined) {
+        const banked = clock.elapsed?.[d.target] ?? 0;
+        return banked > 0 ? `paused; ${minutes(banked)} of ${minutes(d.deadlineMs)} used` : `paused ${minutes(now - pausedAt)}, then ${minutes(d.deadlineMs)}`;
+      }
+      const used = activeElapsedMs(clock, d.target, now);
+      return used !== undefined ? `${minutes(used)} of ${minutes(d.deadlineMs)}` : `held ${minutes(now - clock.start)}, then ${minutes(d.deadlineMs)}`;
+    };
     const next = rows
       ? duties.map((d) => `${d.target}: ${live.has(d.target) ? `live in ${live.get(d.target)}` : words(d.target, clockOf(d))}`).join("; ")
       : `Cannot read the deploy targets (cast line deploy targets --json, from the server) for ${waiting.map((d) => d.target).join(", ")}; trying again (${minutes(now - clock.start)} in).`;
@@ -596,7 +708,17 @@ export async function runAwaitDeploy(opts: AwaitDeployOptions, env: AwaitDeployE
     },
     targets: async () => {
       const r = await within(castCmd.cmd, [...castCmd.prefixArgs, "line", "deploy", "targets", "--json"], here(), CALL_MS);
-      try { return JSON.parse(r.out).targets ?? []; } catch { return null; }
+      try {
+        const parsed = JSON.parse(r.out);
+        const rows: DeployTargetRow[] = parsed.targets ?? [];
+        const prods: Array<{ repository?: string; pause?: { reason?: string; at?: number } | null }> = parsed.productions ?? [];
+        if (!prods.length) return rows;
+        const single = prods.length === 1 ? prods[0] : null;
+        return rows.map((row) => {
+          const p = (row.repository ? prods.find((x) => x.repository === row.repository) : null) ?? single;
+          return p?.pause ? { ...row, paused: { reason: p.pause.reason, at: p.pause.at } } : row;
+        });
+      } catch { return null; }
     },
     carries: (deployed) => holds(here(), merged.sha, deployed),
     mainCi: ciOf,
