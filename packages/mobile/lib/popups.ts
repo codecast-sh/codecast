@@ -28,6 +28,8 @@ export type SheetItem = {
   /** Renders a check beside the label: the current pick in a picker sheet. */
   selected?: boolean;
   destructive?: boolean;
+  /** This row stops the voice that is reading: a popup that holds it leaves the voice going. */
+  stopsReading?: boolean;
 };
 
 export type AlertButton = {
@@ -60,6 +62,11 @@ export type Popup =
       onSubmit: (text: string) => void;
     }
   | { kind: 'date'; title: string; onPick: (until: number) => void };
+
+/** Whether a popup leaves the voice of a read-aloud going: only the menu that holds its Stop does. Any other popup takes every press, so the Stop pill under it is out of reach. */
+export function popupKeepsVoice(popup: Popup): boolean {
+  return popup.kind === 'sheet' && popup.items.some((i) => i.stopsReading);
+}
 
 type Shown = Popup & { id: number };
 

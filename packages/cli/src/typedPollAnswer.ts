@@ -12,7 +12,8 @@
 // contain digits too: "1" otherwise matched "Fable 5.1" in the /model menu.
 //
 // Text names an option by the option's own words: the whole label, or its
-// opening words. A word met in the middle of a label names nothing: "continue"
+// opening words (not on a menu that gives permission: see typedLines in
+// planMenu.ts). A word met in the middle of a label names nothing: "continue"
 // read as "Wait here, then continue automatically at Oct 5 at 3pm".
 //
 // A limit dialog is never answered by text. It is a park whose options are
@@ -23,7 +24,7 @@ import { isUsageLimitDialog } from "@codecast/shared/contracts";
 import { isAskUserQuestionMenu } from "./interactivePrompt.js";
 
 // `toolUseId`: the agent's call the menu belongs to, when the transcript named it (a scraped dialog has none).
-type TypedPrompt = { options: Array<{ label: string }>; isConfirmation?: boolean; toolUseId?: string };
+type TypedPrompt = { options: MenuLine[]; isConfirmation?: boolean; toolUseId?: string; misnumbered?: number[] };
 
 type SyncedCalls = { toolCalls?: Array<{ id: string; name: string; input: Record<string, unknown> }>; toolResults?: Array<{ toolUseId: string }> };
 
@@ -43,6 +44,42 @@ const callOf = (prompt: TypedPrompt) => (prompt.toolUseId ? { tool_use_id: promp
 const typedOf = (content: string) => ({ typed: content.trim() });
 const norm = (s: string) => s.replace(/\s+/g, " ").trim().toLowerCase();
 
+export type MenuLine = { label: string; description?: string; labelRest?: string };
+/** A line's whole text: where it wraps, the parser reads the rows after the first as its description, or beside a side preview as `labelRest`. */
+export const wholeLine = (line: MenuLine) => [line.label, line.labelRest ?? line.description].filter(Boolean).join(" ");
+
+/**
+ * Words without what differs between a card and the screen. A label that wraps inside a word (a long path, Japanese,
+ * Chinese) has no space there, so spaces do not count. Every client sends a label without its "(Recommended)", the
+ * parser takes ticks out, and the share of context a plan line names moves while the menu is open.
+ */
+const bare = (s: string) => s.replace(/[\s✓✗✔☑]+/g, "").toLowerCase().replace("(recommended)", "").replace(/\(\d+%used\)/, "");
+const isYesOrNo = (line: MenuLine) => /^(?:yes|no)\b/i.test(line.label);
+
+/**
+ * How well a line says exactly these words: 0 as they stand, 1 but for spaces and case, 2 up to one of its rows, or null.
+ * `question`: the agent's question, whose options have descriptions. A Yes or No of the terminal's own has none, so its
+ * rows belong to the line. A card may still name such a line by its first row, which is all a card read off the screen
+ * holds. A person has to type it whole (`typed`).
+ */
+export function lineSays(line: MenuLine, text: string, { question = false, typed = false } = {}): 0 | 1 | 2 | null {
+  const words = bare(text);
+  if (!words) return null;
+  const own = question || !isYesOrNo(line);
+  const names = [...(typed && !own && line.description ? [] : [line.label]), wholeLine(line)];
+  if (names.some((name) => norm(name) === norm(text))) return 0;
+  if (names.some((name) => bare(name) === words)) return 1;
+  const first = bare(line.label);
+  return own && first && words.startsWith(first) && bare(wholeLine(line)).startsWith(words) ? 2 : null;
+}
+
+/** The lines that say these words best, by place. */
+export function linesThatSay(lines: readonly MenuLine[], text: string, how: { question?: boolean; typed?: boolean } = {}): number[] {
+  const fits = lines.map((line) => lineSays(line, text, how));
+  const best = [0, 1, 2].find((fit) => fits.some((f) => f === fit));
+  return best === undefined ? [] : fits.flatMap((f, i) => (f === best ? [i] : []));
+}
+
 export function typedPollAnswer(prompt: TypedPrompt, content: string): string | null {
   const text = norm(content);
   if (!text || prompt.options.length === 0) return null;
@@ -52,26 +89,33 @@ export function typedPollAnswer(prompt: TypedPrompt, content: string): string | 
     const labelHead = (i: number) => prompt.options[i] ? norm(prompt.options[i].label).split(" (")[0] : null;
     const confirmHead = labelHead(0);
     const cancelHead = labelHead(1);
-    if (/^(continue|enter|yes|ok|confirm|proceed|accept|y|1)$/.test(text) || (confirmHead && text.includes(confirmHead))) {
+    const whole = (i: number) => prompt.options[i] && norm(prompt.options[i].label);
+    if (/^(continue|enter|yes|ok|confirm|proceed|accept|y|1)$/.test(text) || text === confirmHead || text === whole(0)) {
       return JSON.stringify({ __cc_poll: true, keys: ["Enter"], display: "Continue", ...typedOf(content), ...callOf(prompt) });
     }
-    if (/^(cancel|escape|esc|no|quit|n|2)$/.test(text) || (cancelHead && text.includes(cancelHead))) {
+    if (/^(cancel|escape|esc|no|quit|n|2)$/.test(text) || text === cancelHead || text === whole(1)) {
       return JSON.stringify({ __cc_poll: true, keys: ["Escape"], display: "Cancel", ...typedOf(content), ...callOf(prompt) });
     }
     return null;
   }
 
   const labels = prompt.options.map(o => norm(o.label));
+  // The number each row shows: its place, unless the menu was not read from its first line.
+  const numbers = prompt.misnumbered ?? labels.map((_, i) => i + 1);
+  const pick = (i: number) => JSON.stringify({ __cc_poll: true, keys: [String(numbers[i])], display: prompt.options[i].label, ...typedOf(content), ...callOf(prompt) });
   let idx = -1;
   if (/^\d+$/.test(text)) {
-    const n = Number(text);
-    if (n >= 1 && n <= labels.length) idx = n - 1;
+    idx = numbers.indexOf(Number(text));
   } else {
-    idx = labels.indexOf(text);
-    if (idx < 0) idx = labels.findIndex(l => text.includes(l) || (l.startsWith(text) && /\W/.test(l.charAt(text.length))));
+    const question = !!prompt.toolUseId || isAskUserQuestionMenu(prompt);
+    const says = linesThatSay(prompt.options, content, { question, typed: true });
+    // The agent's question takes words too, so any that do not name one option go to it whole (typedMenuReply). On another
+    // dialog the option they come nearest to is only a reading: planMenu.ts presses it when the words are enough.
+    if (question) return says.length === 1 ? pick(says[0]) : null;
+    const start = text.replace(/[.!]+$/, "");
+    idx = says[0] ?? labels.findIndex(l => text.includes(l) || (!!start && l.startsWith(start) && /\W/.test(l.charAt(start.length))));
   }
-  if (idx < 0) return null;
-  return JSON.stringify({ __cc_poll: true, keys: [String(idx + 1)], display: prompt.options[idx].label, ...typedOf(content), ...callOf(prompt) });
+  return idx < 0 ? null : pick(idx);
 }
 
 // A person's message while the agent's question menu is open answers it.

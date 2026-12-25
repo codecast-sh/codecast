@@ -198,7 +198,10 @@ export class ClaudeSdkBackend {
     this.registry = path.join(dir, "conversations.json");
     try {
       const saved = JSON.parse(fs.readFileSync(this.registry, "utf-8")) as Record<string, Binding>;
-      for (const [conv, b] of Object.entries(saved)) if (b?.sessionId && b.spec) this.bindings.set(conv, { ...b, hostId: b.hostId ?? b.sessionId });
+      for (const [conv, b] of Object.entries(saved)) if (b?.sessionId && b.spec) {
+        const { spawnPrefix: _legacy, ...spec } = b.spec;
+        this.bindings.set(conv, { ...b, spec, hostId: b.hostId ?? b.sessionId });
+      }
     } catch {}
   }
 
@@ -286,7 +289,8 @@ export class ClaudeSdkBackend {
       await this.stopHost(conversationId);
       // A start that continues a session Claude already wrote (a switch from tmux, a start naming an
       // old session) keeps the model and effort the session last ran, as every resume does.
-      const spec = launch.resume ? this.withResumeModelEffort(launch) : launch;
+      const { spawnPrefix: _legacy, ...current } = launch;
+      const spec = current.resume ? this.withResumeModelEffort(current) : current;
       this.bindings.set(conversationId, { sessionId: spec.sessionId, hostId: spec.sessionId, spec, account, ...(accountPinBy ? { accountPinBy } : {}), sentAt: {} });
       this.save();
       try {
@@ -315,8 +319,9 @@ export class ClaudeSdkBackend {
     // delivery waiting on it forever.
     const ready = await initialized(client, this.launchOpts.initTimeoutMs ?? 180_000);
     if (!ready) {
+      const reason = client.goneReason;
       await this.stopHost(conversationId);
-      throw new Error(`${spec.agent === "grok" ? "Grok" : "Claude Code"} did not finish starting in its host`);
+      throw new Error(`${spec.agent === "grok" ? "Grok" : "Claude Code"} did not finish starting in its host${reason ? `: ${reason}` : ""}`);
     }
     // The start's own boundary can be reported before this client connected; the snapshot holds it.
     const live = this.live.get(conversationId);
