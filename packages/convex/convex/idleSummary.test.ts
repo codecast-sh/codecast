@@ -79,7 +79,7 @@ describe("buildSettlePrompt / parseSettleReply", () => {
   test("follow-ups offered beyond the asked-for work leave it done", () => {
     const p = buildSettlePrompt(shapeSettleTail([{ role: "assistant", content: "ok" }]));
     expect(p).toContain("An audit asked for as an audit is finished when the report lands (done).");
-    expect(p).toContain("optional follow-ups beyond the request leave it done");
+    expect(p).toContain("Whatever comes after the delivery and goes beyond the ask leaves it done");
     expect(p).not.toContain("even optional");
   });
 
