@@ -11398,6 +11398,8 @@ program
     console.log();
   });
 
+const PUBLIC_BOOKMARK_NOTE = "(public: anyone with this link can read the whole session)";
+
 program
   .command("bookmark")
   .description(
@@ -11462,6 +11464,7 @@ program
           console.log(`    ${bm.message_role}: ${bm.message_preview}...`);
           if (bm.note) console.log(`    Note: ${bm.note}`);
           console.log(`    ${bm.url}`);
+          if (bm.public) console.log(`    ${PUBLIC_BOOKMARK_NOTE}`);
           console.log();
         }
       } catch (error) {
@@ -11533,7 +11536,8 @@ program
       const displayName = result.name || "unnamed";
       const short = result.conversation_id ? String(result.conversation_id).slice(0, 7) : sessionId;
       console.log(`Bookmark created: ${displayName} (${short} msg ${result.message_index})`);
-      console.log(result.public ? `${result.url}\n(public: anyone with this link can read the whole session)` : result.url);
+      console.log(result.url);
+      if (result.public) console.log(PUBLIC_BOOKMARK_NOTE);
     } catch (error) {
       console.error("Bookmark failed:", error instanceof Error ? error.message : error);
       process.exit(1);
