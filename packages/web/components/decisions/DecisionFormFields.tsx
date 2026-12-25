@@ -1,7 +1,7 @@
 "use client";
 
 import type { SessionDecisionItem } from "../../store/inboxStore";
-import { formValueWords, type DecisionFormField } from "@codecast/shared/contracts/decisionForm";
+import { formValueWords, unconfirmedWords, type DecisionFormField } from "@codecast/shared/contracts/decisionForm";
 import { ANSWER_WORDS } from "../../lib/decisionAnswer";
 import { SelectBox } from "../ui/select-box";
 
@@ -67,6 +67,14 @@ export function DecisionFormFields({ fields, values, missing, onValue }: {
   );
 }
 
+const MARK = "text-meta px-1.5 py-0.5 rounded border border-sol-yellow/50 text-sol-yellow";
+
+/** The mark on a list's row whose form answer holds fields nobody is known to have chosen; hovering names them. */
+export function UnconfirmedMark({ decision }: { decision: Pick<SessionDecisionItem, "form" | "answer_unconfirmed"> }) {
+  const words = unconfirmedWords(decision);
+  return words ? <span className={`shrink-0 ${MARK}`} data-unconfirmed title={words}>{ANSWER_WORDS.unconfirmed}</span> : null;
+}
+
 /** A form's answer on record, a field that nobody is known to have chosen marked beside its value. */
 export function RecordedFormAnswer({ decision }: { decision: Pick<SessionDecisionItem, "form" | "answer_json" | "answer_unconfirmed"> }) {
   const label = (key: string) => decision.form?.fields.find((f) => f.key === key)?.label ?? key;
@@ -77,7 +85,7 @@ export function RecordedFormAnswer({ decision }: { decision: Pick<SessionDecisio
           <dt className="text-sol-text-dim">{label(k)}</dt>
           <dd className="text-sol-text">
             {formValueWords(v)}
-            {decision.answer_unconfirmed?.includes(k) && <span className="ml-2 text-meta px-1.5 py-0.5 rounded border border-sol-yellow/50 text-sol-yellow" data-unconfirmed title="Sent by an older version of the app, which fills this in by itself">{ANSWER_WORDS.unconfirmed}</span>}
+            {decision.answer_unconfirmed?.includes(k) && <span className={`ml-2 ${MARK}`} data-unconfirmed title="Sent by an older version of the app, which fills this in by itself">{ANSWER_WORDS.unconfirmed}</span>}
           </dd>
         </div>
       ))}

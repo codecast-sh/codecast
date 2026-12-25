@@ -180,7 +180,8 @@ function GenericAnswerControls({
         else if (kind === "multi") togglePick(n);
         return;
       }
-      if (e.key === "Enter" && target?.closest?.("[data-form-field] button")) return; // Enter picks the focused side of a yes/no
+      // Enter picks the focused side of a yes/no; on the side already picked, as a click leaves it, it sends the form.
+      if (e.key === "Enter" && target?.closest?.('[data-form-field] button:not([aria-checked="true"])')) return;
       if (e.key === "Enter" && kind !== "single") { e.preventDefault(); e.stopImmediatePropagation(); submit(); return; }
       if ((e.key === "t" || e.key === "T") && takesWords) {
         e.preventDefault(); e.stopImmediatePropagation();
