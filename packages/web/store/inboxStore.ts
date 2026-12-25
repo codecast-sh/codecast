@@ -1,4 +1,5 @@
 import { resourceOffloadStubs, cancelResourceBatch, requeueMigrationBatch } from "./resourceOffloadActions";
+import { slotsLeaveOut, type InboxProjectionStamp, type SessionsProjectionSlot } from "./livenessSlots";
 import { UNPARKED, type ParkFields } from "@codecast/shared/contracts/decisionPark";
 import { setFocusTop, type PriorityFocus } from "@codecast/shared/contracts/priorityFocus";
 import { movedQueueOrder, queueOrder, renumberQueue } from "../lib/workQueue";
@@ -3036,38 +3037,7 @@ export function filterInboxScopeFromState(st: TeamInboxIdsState & {
 
 // ── Projection stamps: checking data, never render sources (C1/C6) ──────────
 
-// One stamped row from the overlay payload: the server's placement of a
-// projection MEMBER. Stored per scope in sessionsProjection, NEVER on the
-// session row.
-export type InboxProjectionStamp = {
-  bucket: InboxBucket;
-  work_state: WorkState;
-  asking: boolean;
-  below_fold: boolean;
-  // A client recompute scheduling hint and payload staleness signal; the
-  // stale_bucket twin is never rendered.
-  bucket_stale_at: number | null;
-  stale_bucket: InboxBucket | null;
-};
-
-export type SessionsProjectionSlot = {
-  // The payload's projection version — compared against the client's own
-  // INBOX_PROJECTION_VERSION before any diff (deploy skew = silence + metric).
-  v: number;
-  // The payload's epoch: the compare evaluates the shared module AT this clock.
-  epoch: number;
-  // Receipt time on the monotonic clock — payload age for the compare gates.
-  receivedAtMono: number;
-  tally: { shown: InboxTally; folded: InboxTally };
-  set_digest: string | null;
-  truncated: InboxTruncation[];
-  stamps: Record<string, InboxProjectionStamp>;
-  /** Rows the payload carried facts for without a stamp (a shown lead's live workers). */
-  unstamped?: Record<string, true>;
-};
-
-/** The liveness scope of the open conversation's own read: it speaks for one session, not for its children. */
-export const OPEN_SESSION_SCOPE = "open";
+export type { InboxProjectionStamp, SessionsProjectionSlot } from "./livenessSlots";
 
 // The overlay-owned FACT fields as the client preserve list: the base list and
 // every other sessions channel carry null for these (the server strips them),
@@ -3093,17 +3063,15 @@ const INBOX_FACT_FIELD_SET: ReadonlySet<string> = new Set(INBOX_FACT_FIELDS);
 // status is undefined once the managed row is gone, the key is absent from
 // the payload, and a stale "stopped" would otherwise outlive it and file a
 // declared-done session under Needs You on this replica alone.
-// The open session's own read (`carriedOnly`) is not that writer: it leaves alone what it does not carry.
-function mergeOverlayFacts(target: Record<string, unknown>, incoming: Record<string, unknown>, pending: Record<string, PendingEntry>, carriedOnly: boolean): Record<string, PendingEntry> {
-  const keys = carriedOnly ? INBOX_FACT_FIELDS.filter((key) => key in incoming) : INBOX_FACT_FIELDS;
+function mergeOverlayFacts(target: Record<string, unknown>, incoming: Record<string, unknown>, pending: Record<string, PendingEntry>): Record<string, PendingEntry> {
   const { fields: facts, pending: nextPending } = applySyncPatch("sessions", String(target._id), {
-    ...Object.fromEntries(keys.map((key) => [key, incoming[key] ?? null])),
+    ...Object.fromEntries(INBOX_FACT_FIELDS.map((key) => [key, incoming[key] ?? null])),
     ...incoming,
   }, [], pending);
   // An equal structured fact keeps the row's own object: a decoded payload
   // hands every one over fresh, and a new identity reads as a change to every
   // reader that compares by reference (row memos, wake signatures).
-  for (const key of keys) {
+  for (const key of INBOX_FACT_FIELDS) {
     const next = facts[key] === undefined ? null : facts[key];
     if (!sameOverlayValue(target[key], next)) target[key] = next;
   }
@@ -3161,18 +3129,16 @@ function applyHeldOverlayFacts(sessions: Record<string, unknown>, pending: Recor
     for (const id in held) {
       const target = sessions[id] as Record<string, unknown> | undefined;
       if (!target) continue;
-      pending = mergeOverlayFacts(target, held[id], pending, scope === OPEN_SESSION_SCOPE);
+      pending = mergeOverlayFacts(target, held[id], pending);
       delete held[id];
     }
   }
   return pending;
 }
-/** No feed that is running carries this session's liveness. False until the personal one has arrived. */
-export function livenessFeedsLeaveOut(state: Pick<InboxStoreState, "sessionsProjection" | "clientState">, id: string): boolean {
-  const { mine, ...rest } = state.sessionsProjection;
-  const ui = state.clientState.ui;
-  const team = ui?.inbox_scope === "team" ? rest[`team:${ui.active_team_id ?? ""}`] : undefined;
-  return !!mine && ![mine, team].some((slot) => slot?.stamps[id] || slot?.unstamped?.[id]);
+/** No running feed carries this session's liveness: the personal one, and the team's while its board is up. */
+export function livenessFeedsLeaveOut(s: Pick<InboxStoreState, "sessionsProjection" | "clientState">, id: string): boolean {
+  const ui = s.clientState.ui;
+  return slotsLeaveOut(s.sessionsProjection, ui?.inbox_scope === "team" ? ["mine", `team:${ui.active_team_id ?? ""}`] : ["mine"], id);
 }
 export function __resetHeldOverlayFactsForTests(): void {
   _heldOverlayFacts = {};
@@ -10652,7 +10618,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
         held[id] = row as Record<string, unknown>;
         continue;
       }
-      this.pending = mergeOverlayFacts(target, row as Record<string, unknown>, this.pending, scopeKey === OPEN_SESSION_SCOPE);
+      this.pending = mergeOverlayFacts(target, row as Record<string, unknown>, this.pending);
     }
     _heldOverlayFacts[scopeKey] = held;
     const projection = payload?.projection;

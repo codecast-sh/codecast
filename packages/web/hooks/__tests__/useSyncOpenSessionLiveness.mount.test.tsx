@@ -22,13 +22,17 @@ const restoreGlobals = replaceGlobals({
 
 const ID = "jx7open".padEnd(32, "0");
 const asked: unknown[] = [];
-const ANSWER = { liveness: { [ID]: { agent_status: "permission_blocked", claude_backend: "sdk", is_connected: true } } };
+const answers = new Map<string, unknown>();
+const answer = (id: string) => {
+  if (!answers.has(id)) answers.set(id, { liveness: { [id]: { agent_status: "permission_blocked", claude_backend: "sdk", is_connected: true } } });
+  return answers.get(id);
+};
 const queryNoThrow = { ...(await import("../useQueryNoThrow")) };
 mock.module("../useQueryNoThrow", () => ({
   ...queryNoThrow,
   useQueryNoThrow: (fn: any, args: unknown) => {
     asked.push(args === "skip" ? "skip" : [getFunctionName(fn), args]);
-    return { data: args === "skip" ? undefined : ANSWER, error: undefined };
+    return { data: args === "skip" ? undefined : answer((args as any).conversation_id), error: undefined };
   },
 }));
 const authSettled = { ...(await import("../useServerAuthSettled")) };
@@ -55,9 +59,9 @@ beforeEach(() => {
   } as any);
 });
 
-function Probe() {
-  useSyncOpenSessionLiveness(ID);
-  return <span>{useClaudeBackend(ID).backend}</span>;
+function Probe({ id = ID }: { id?: string }) {
+  useSyncOpenSessionLiveness(id);
+  return <span>{useClaudeBackend(id).backend}</span>;
 }
 async function open() {
   const host = document.createElement("div");
@@ -111,4 +115,33 @@ test("before the overlay has arrived, nothing is asked: it may cover the session
   useInboxStore.setState({ sessionsProjection: {} } as any);
   await open();
   expect(asked.every((a) => a === "skip")).toBe(true);
+});
+
+// The store tells mounted readers of a bulk write in a batch, a moment later.
+const toldOfRows = () => act(async () => { await new Promise((r) => setTimeout(r, 400)); });
+
+test("two open conversations whose rows land last each get their own status", async () => {
+  const OTHER = "jx7other".padEnd(32, "0");
+  const row = (id: string) => ({ _id: id, user_id: "me", agent_status: null, claude_backend: null, updated_at: 1, message_count: 3 });
+  useInboxStore.setState({ sessions: {} } as any);
+  const root = createRoot(document.createElement("div"));
+  await act(async () => root.render(<><Probe /><Probe id={OTHER} /></>));
+  await act(async () => { useInboxStore.getState().syncTable("sessions", [row(ID), row(OTHER)] as any); });
+  await toldOfRows();
+  const { sessions } = useInboxStore.getState();
+  expect([sessions[ID].agent_status, sessions[OTHER].agent_status]).toEqual(["permission_blocked", "permission_blocked"]);
+  await act(async () => root.unmount());
+});
+
+test("a feed that starts to carry the session before its row lands has the only word", async () => {
+  const base = useInboxStore.getState().sessions[ID];
+  useInboxStore.setState({ sessions: {} } as any);
+  const root = createRoot(document.createElement("div"));
+  await act(async () => root.render(<Probe />));
+  await act(async () => { feed("mine", { agent_status: "working", claude_backend: "sdk" }); });
+  await act(async () => { useInboxStore.getState().syncTable("sessions", [base]); });
+  await toldOfRows();
+  expect(useInboxStore.getState().sessions[ID].agent_status).toBe("working");
+  expect(asked.every((a) => a === "skip")).toBe(true);
+  await act(async () => root.unmount());
 });

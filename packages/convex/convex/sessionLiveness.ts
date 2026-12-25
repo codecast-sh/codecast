@@ -8,8 +8,8 @@
 // Every open tab may hold one, so it reads this session alone, by index, and
 // never its children: a lead's page would re-run on every child's beat. What
 // the children decide (producing_until, the child_ rollup, placement) is the
-// overlays' to say, so it is left out here, and the store's merge for this
-// read touches only the facts it carries (applyInboxLivenessPayload).
+// overlays' to say, so it is left out here, and the client writes only the
+// facts this read carries (useSyncOpenSessionLiveness).
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { inboxEpoch } from "@codecast/shared/contracts";

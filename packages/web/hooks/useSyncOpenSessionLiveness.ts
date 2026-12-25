@@ -7,7 +7,7 @@
 import { useCallback } from "react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { isConvexId } from "@codecast/shared/entities";
-import { livenessFeedsLeaveOut, OPEN_SESSION_SCOPE, useInboxStore } from "../store/inboxStore";
+import { livenessFeedsLeaveOut, useInboxStore } from "../store/inboxStore";
 import { useConvexSync } from "./useConvexSync";
 import { useQueryNoThrow } from "./useQueryNoThrow";
 import { useServerAuthSettled } from "./useServerAuthSettled";
@@ -15,8 +15,9 @@ import { useServerAuthSettled } from "./useServerAuthSettled";
 export function useSyncOpenSessionLiveness(conversationId: string | null | undefined): void {
   const id = conversationId && isConvexId(conversationId) ? conversationId : null;
   const authSettled = useServerAuthSettled();
-  const leftOut = useInboxStore((s) => !!id && !!s.currentUser && livenessFeedsLeaveOut(s, id));
-  const { data } = useQueryNoThrow(api.sessionLiveness.forOpen, id && authSettled && leftOut ? { conversation_id: id } : "skip");
-  // Facts for a row still on its way are held until it lands.
-  useConvexSync(data, useCallback((read: any) => useInboxStore.getState().applyInboxLivenessPayload(OPEN_SESSION_SCOPE, read), []));
+  // Asked once the row is here: its answer is never held, so none can land late over a feed's.
+  const ask = useInboxStore((s) => !!id && !!s.currentUser && !!s.sessions[id] && livenessFeedsLeaveOut(s, id));
+  const { data } = useQueryNoThrow(api.sessionLiveness.forOpen, id && authSettled && ask ? { conversation_id: id } : "skip");
+  // syncOverlay writes only the fields it is given: what the feeds say of the session's workers stands.
+  useConvexSync(data, useCallback((read: any) => useInboxStore.getState().syncOverlay("sessions", read.liveness), []));
 }
