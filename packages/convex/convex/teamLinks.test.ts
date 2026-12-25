@@ -60,6 +60,18 @@ describe("a team's session links", () => {
     expect(await s.go({})).toEqual({ on_public_profile: 1 });
   });
 
+  test("leaves a link turned on after the given time, and turns off one that was on before it", async () => {
+    const s = await setup();
+    const since = Date.now() - 1000;
+    const minted = (id: any, created_at: number) => s.t.run((ctx: any) => ctx.db.insert("authority_events", { kind: "share_link_minted", actor_user_id: s.member, share_table: "conversations", conversation_id: id, created_at }));
+    await minted((await s.row(s.members))._id, since + 1);
+    await minted((await s.row(s.admins))._id, since - 1);
+    expect(await s.go({ since, go: false })).toEqual({ on_public_profile: 1, turned_on_since: 1, would: 2 });
+    expect(await s.go({ since })).toEqual({ on_public_profile: 1, turned_on_since: 1, done: 2 });
+    expect((await s.row(s.members)).share_token).toBe(uuid(1));
+    expect((await s.row(s.admins)).share_token).toBeUndefined();
+  });
+
   test("with a list, touches only the sessions on it", async () => {
     const s = await setup();
     expect(await s.go({ only: `${s.members}\n${s.other}` })).toEqual({ named_without_a_link_here: 1, done: 1 });
