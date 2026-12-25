@@ -13,6 +13,7 @@
 
 import { parseJsonBlock } from "@codecast/shared/contracts/modelCall";
 import { CHEAP_MODEL, type SurfaceRequest } from "./anthropic";
+import { fenceRecord } from "./recordFence";
 import { renderAskLine, type AskLine } from "./sessionAsk";
 import { clipText } from "./wellFormed";
 
@@ -127,16 +128,9 @@ export function recapRequest(input: RecapInput): { request: SurfaceRequest; sour
       ? `The stretch is too long to read whole. These are its newest ${input.lines?.length ?? 0} messages, oldest first.`
       : `${input.lines?.length ?? 0} messages, oldest first.`;
   }
-  // A transcript or a title can quote the closing tag, in any case; break it so the record cannot end early.
-  const closing = new RegExp(`</${RECORD_TAG}`, "gi");
-  const escape = (s: string) => s.replace(closing, (m) => `<\\/${m.slice(2)}`);
   const prompt = `${extent}
 
-<${RECORD_TAG}>
-Session: ${escape(input.title)}
-
-${escape(text)}
-</${RECORD_TAG}>`;
+${fenceRecord(RECORD_TAG, `Session: ${input.title}\n\n${text}`)}`;
   return { request: { model: CHEAP_MODEL, max_tokens: 900, system: RECAP_SYSTEM_PROMPT, prompt, output_schema: RECAP_SCHEMA }, sources, text };
 }
 

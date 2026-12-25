@@ -1,4 +1,4 @@
-import { overviewValue } from "./lib/sessionOverview";
+import { overviewAttemptValue, overviewValue } from "./lib/sessionOverviewShape";
 import { changeApprovalRecordValidator } from "./lib/changeApprovalRecordValidator";
 import { callNotesValidator } from "./lib/callNotesShape";
 import { permissionRemovalValidator } from "./lib/permissionRemoval";
@@ -2359,8 +2359,7 @@ export default defineSchema({
     story: v.optional(v.string()),
     summary: v.optional(v.string()),
     overview: v.optional(overviewValue),
-    overview_attempt: v.optional(v.number()),
-    overview_attempt_revision: v.optional(v.number()),
+    overview_attempt: v.optional(overviewAttemptValue),
     story_message_count: v.optional(v.number()),
     summary_message_count: v.optional(v.number()),
     // Legacy field from the first (per-conversation single-summary) design.

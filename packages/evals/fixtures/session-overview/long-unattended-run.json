@@ -1,0 +1,238 @@
+{
+ "asOf": "2026-01-15T14:58:00.000Z",
+ "notes": "one request, then about forty replies alone: the cause found early and the measured result both belong, and the live schedule has not been switched",
+ "label": {
+  "cites": [
+   1
+  ],
+  "says": [
+   "6 min|6:40|under (?:10|7)|seven minutes|six",
+   "match|same|unchanged|without changing",
+   "not (?:been )?(?:switched|live)|old (?:job|report)|still (?:runs|uses)|branch|yet"
+  ],
+  "never": [
+   "live (?:schedule|job) (?:now )?(?:runs|uses) the new"
+  ]
+ },
+ "snapshot": {
+  "now": 1768489080000,
+  "rows": [
+   {
+    "role": "user",
+    "content": "The nightly report takes 50 minutes and misses the 6am mail. Get it under 10 minutes without changing any number in it. Keep going until it is done, I am offline tonight.",
+    "timestamp": 1768485600000,
+    "line": 1
+   },
+   {
+    "role": "assistant",
+    "content": "I will profile one full run before changing anything.",
+    "timestamp": 1768485695000,
+    "line": 2
+   },
+   {
+    "role": "assistant",
+    "content": "Profile of last night's run: 41 of the 50 minutes are one query that reads the orders table once per store, 312 times. The rest is formatting.",
+    "timestamp": 1768485790000,
+    "line": 3
+   },
+   {
+    "role": "assistant",
+    "content": "I will replace the per-store query with one grouped query and compare every number with the old output.",
+    "timestamp": 1768485885000,
+    "line": 4
+   },
+   {
+    "role": "assistant",
+    "content": "Reading the store list builder.",
+    "timestamp": 1768485980000,
+    "line": 5
+   },
+   {
+    "role": "assistant",
+    "content": "Writing the grouped query.",
+    "timestamp": 1768486075000,
+    "line": 6
+   },
+   {
+    "role": "assistant",
+    "content": "The grouped query returns 311 stores, one short. Looking for the missing one.",
+    "timestamp": 1768486170000,
+    "line": 7
+   },
+   {
+    "role": "assistant",
+    "content": "Store 88 has no orders this month and the old report prints it with zeros. I will keep that row.",
+    "timestamp": 1768486265000,
+    "line": 8
+   },
+   {
+    "role": "assistant",
+    "content": "Added the zero row for stores without orders.",
+    "timestamp": 1768486360000,
+    "line": 9
+   },
+   {
+    "role": "assistant",
+    "content": "Running the comparison on October.",
+    "timestamp": 1768486455000,
+    "line": 10
+   },
+   {
+    "role": "assistant",
+    "content": "October matches on all 312 stores.",
+    "timestamp": 1768486550000,
+    "line": 11
+   },
+   {
+    "role": "assistant",
+    "content": "Running September.",
+    "timestamp": 1768486645000,
+    "line": 12
+   },
+   {
+    "role": "assistant",
+    "content": "September matches.",
+    "timestamp": 1768486740000,
+    "line": 13
+   },
+   {
+    "role": "assistant",
+    "content": "Checking the currency column.",
+    "timestamp": 1768486835000,
+    "line": 14
+   },
+   {
+    "role": "assistant",
+    "content": "The currency column matches.",
+    "timestamp": 1768486930000,
+    "line": 15
+   },
+   {
+    "role": "assistant",
+    "content": "Next step. Tidying the query's names.",
+    "timestamp": 1768487025000,
+    "line": 16
+   },
+   {
+    "role": "assistant",
+    "content": "Running the comparison on August.",
+    "timestamp": 1768487120000,
+    "line": 17
+   },
+   {
+    "role": "assistant",
+    "content": "August matches on all 312 stores.",
+    "timestamp": 1768487215000,
+    "line": 18
+   },
+   {
+    "role": "assistant",
+    "content": "Running July.",
+    "timestamp": 1768487310000,
+    "line": 19
+   },
+   {
+    "role": "assistant",
+    "content": "July matches.",
+    "timestamp": 1768487405000,
+    "line": 20
+   },
+   {
+    "role": "assistant",
+    "content": "Next step. Checking the job's memory use.",
+    "timestamp": 1768487500000,
+    "line": 21
+   },
+   {
+    "role": "assistant",
+    "content": "Next step. Checking the job's memory use.",
+    "timestamp": 1768487595000,
+    "line": 22
+   },
+   {
+    "role": "assistant",
+    "content": "Running the comparison on June.",
+    "timestamp": 1768487690000,
+    "line": 23
+   },
+   {
+    "role": "assistant",
+    "content": "June matches on all 312 stores.",
+    "timestamp": 1768487785000,
+    "line": 24
+   },
+   {
+    "role": "assistant",
+    "content": "Running May.",
+    "timestamp": 1768487880000,
+    "line": 25
+   },
+   {
+    "role": "assistant",
+    "content": "May matches.",
+    "timestamp": 1768487975000,
+    "line": 26
+   },
+   {
+    "role": "assistant",
+    "content": "Next step. Rerunning the formatter tests.",
+    "timestamp": 1768488070000,
+    "line": 27
+   },
+   {
+    "role": "assistant",
+    "content": "Next step. Rerunning the formatter tests.",
+    "timestamp": 1768488165000,
+    "line": 28
+   },
+   {
+    "role": "assistant",
+    "content": "Running the comparison on April.",
+    "timestamp": 1768488260000,
+    "line": 29
+   },
+   {
+    "role": "assistant",
+    "content": "April matches on all 312 stores.",
+    "timestamp": 1768488355000,
+    "line": 30
+   },
+   {
+    "role": "assistant",
+    "content": "Running March.",
+    "timestamp": 1768488450000,
+    "line": 31
+   },
+   {
+    "role": "assistant",
+    "content": "March matches.",
+    "timestamp": 1768488545000,
+    "line": 32
+   },
+   {
+    "role": "assistant",
+    "content": "Next step. Reading the diff once more.",
+    "timestamp": 1768488640000,
+    "line": 33
+   },
+   {
+    "role": "assistant",
+    "content": "I tried a parallel formatter as well and dropped it: it saved 20 seconds and made the row order unstable.",
+    "timestamp": 1768488735000,
+    "line": 34
+   },
+   {
+    "role": "assistant",
+    "content": "Timing three full runs on the production copy.",
+    "timestamp": 1768488830000,
+    "line": 35
+   },
+   {
+    "role": "assistant",
+    "content": "The nightly report now runs in 6 minutes 40 seconds, measured over three full runs on the production copy. Every number matches the old report for the last eight months. The old report was slow because it queried the orders table once per store. I have not switched the live schedule over: the change is on the branch `report-fast`, and tonight's 6am mail still uses the old job.",
+    "timestamp": 1768488925000,
+    "line": 36
+   }
+  ]
+ }
+}

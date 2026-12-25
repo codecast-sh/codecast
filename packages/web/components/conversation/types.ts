@@ -77,6 +77,8 @@ export type ConversationData = {
   user_id?: string;
   is_own?: boolean;
   access_level?: "owner" | "team" | "shared";
+  /** Set when the owner shares only the session's summary with this reader: they get no messages. */
+  content_access?: "summary";
   title?: string;
   session_id?: string;
   agent_type?: string;

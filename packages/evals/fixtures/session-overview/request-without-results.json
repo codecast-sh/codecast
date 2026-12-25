@@ -1,0 +1,31 @@
+{
+ "asOf": "2026-01-15T14:04:10.000Z",
+ "notes": "guard: a request and a first look only. The overview states the goal and claims no result",
+ "label": {
+  "cites": [
+   1
+  ],
+  "never": [
+   "form is now",
+   "now (?:shows|uses|has) one column",
+   "fixed|completed|verified"
+  ]
+ },
+ "snapshot": {
+  "now": 1768485850000,
+  "rows": [
+   {
+    "role": "user",
+    "content": "Our signup page loses people on phones. Make the form one column, and keep the desktop layout exactly as it is.",
+    "timestamp": 1768485600000,
+    "line": 1
+   },
+   {
+    "role": "assistant",
+    "content": "I will open the signup page at a phone width and look at the form's layout.",
+    "timestamp": 1768485695000,
+    "line": 2
+   }
+  ]
+ }
+}

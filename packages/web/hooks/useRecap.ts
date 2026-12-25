@@ -2,7 +2,7 @@ import { useMemo, useRef, useState } from "react";
 import { useMutation } from "convex/react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { useInboxStore, isConvexId } from "../store/inboxStore";
-import { noteEvictedRows } from "../store/idbCollectionDiff";
+import { useDropGoneRow } from "./useDropGoneRow";
 import { useSyncCollection } from "./useSyncCollection";
 import { useWatchEffect } from "./useWatchEffect";
 
@@ -55,13 +55,7 @@ export function useRecap(conversationId: string | undefined, point: number, enab
   }, [enabled, askKey]);
   // The server answered null: it holds no note for this person and visit (a deleted or unshared session, a row pruned). A cached row is not that note; drop it, from disk too.
   const gone = answer === null;
-  useWatchEffect(() => {
-    if (!gone || !conversationId) return;
-    const st = useInboxStore.getState() as any;
-    if (!st.sessionRecaps?.[conversationId]) return;
-    if (st.syncRole === "host") noteEvictedRows("sessionRecaps", [conversationId]);
-    st.dropRows("sessionRecaps", [conversationId]);
-  }, [gone, conversationId]);
+  useDropGoneRow("sessionRecaps", conversationId, gone);
   const mine = !gone && row && row.point === point ? row : undefined;
   // A failed rewrite keeps the old bullets: that note is still the best the person has.
   if (mine && (mine.status !== "failed" || mine.bullets.length > 0)) return mine;

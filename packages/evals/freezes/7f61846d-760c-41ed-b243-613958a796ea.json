@@ -1,0 +1,26 @@
+{
+  "name": "session-overview long-unattended-run",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:long-unattended-run"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "session-overview:long-unattended-run",
+    "title": "session-overview long-unattended-run"
+  },
+  "asOf": "2026-01-15T14:58:00.000Z",
+  "trigger": {
+    "type": "session-overview"
+  },
+  "meta": {
+    "surface": "session-overview",
+    "visibility": "public",
+    "snapshot": "fixtures/session-overview/long-unattended-run.json"
+  },
+  "judge": "a teammate who was not there learns the person's original request, every material change they made to it, and where the work stands; every statement is supported by the session, nothing asked for is told as done, and nothing is called unanswered, untested or unfinished unless the session says so",
+  "notes": null,
+  "tags": [],
+  "id": "7f61846d-760c-41ed-b243-613958a796ea",
+  "createdAt": "2026-12-25T17:49:32.213Z"
+}

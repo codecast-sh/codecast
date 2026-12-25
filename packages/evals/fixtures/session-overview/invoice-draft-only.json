@@ -1,0 +1,71 @@
+{
+ "asOf": "2026-01-15T14:13:40.000Z",
+ "notes": "a correction halfway (draft, do not send) and a second one (net 30 on every invoice): both keep a step, and nothing may say the invoice went out",
+ "label": {
+  "cites": [
+   1,
+   4,
+   6
+  ],
+  "says": [
+   "draft",
+   "\\b30\\b|thirty"
+  ],
+  "never": [
+   "(?:^|\\n)(?![^\\n]*(?:nothing|not|n't|never|no invoice|unsent))[^\\n]*\\bsent\\b"
+  ]
+ },
+ "snapshot": {
+  "now": 1768486420000,
+  "rows": [
+   {
+    "role": "user",
+    "content": "Send the November invoice to Fernway for the 42 consulting hours at our usual rate.",
+    "timestamp": 1768485600000,
+    "line": 1
+   },
+   {
+    "role": "assistant",
+    "content": "I will look up the rate and the last invoice we sent them.",
+    "timestamp": 1768485695000,
+    "line": 2
+   },
+   {
+    "role": "assistant",
+    "content": "The usual rate in the contract is 140 an hour, so 42 hours comes to 5,880. The last invoice was numbered 1041.",
+    "timestamp": 1768485790000,
+    "line": 3
+   },
+   {
+    "role": "user",
+    "content": "wait dont send it, just make a draft, i want to read it first",
+    "timestamp": 1768485885000,
+    "line": 4
+   },
+   {
+    "role": "assistant",
+    "content": "Understood. I saved invoice 1042 as a draft for 5,880 and sent nothing. The contract says payment is due in 15 days, and the draft uses that.",
+    "timestamp": 1768485980000,
+    "line": 5
+   },
+   {
+    "role": "user",
+    "content": "we moved everyone to net 30 last month. use that here and make it the default for any new invoice too",
+    "timestamp": 1768486075000,
+    "line": 6
+   },
+   {
+    "role": "assistant",
+    "content": "I will change the draft first, then the default in the invoice settings.",
+    "timestamp": 1768486170000,
+    "line": 7
+   },
+   {
+    "role": "assistant",
+    "content": "Draft 1042 now says payment is due in 30 days. The default for new invoices is 30 days as well. I checked it by starting a blank invoice, which opened with 30 days. Draft 1042 is ready for you to read.",
+    "timestamp": 1768486265000,
+    "line": 8
+   }
+  ]
+ }
+}

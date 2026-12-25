@@ -2412,7 +2412,7 @@ const ConversationViewInner = (
   const viaShare = !!scopeToken || conversation?.access_level === "shared";
   // The owner shares this session with the viewer as a summary: the summary
   // replaces the transcript, whatever rows this window still holds locally.
-  const summaryOnly = (conversation as any)?.content_access === "summary";
+  const summaryOnly = conversation?.content_access === "summary";
   const referenceScope = useMemo(
     () => (scopeConvId && viaShare ? { conversationId: scopeConvId, shareToken: scopeToken } : null),
     [scopeConvId, viaShare, scopeToken],

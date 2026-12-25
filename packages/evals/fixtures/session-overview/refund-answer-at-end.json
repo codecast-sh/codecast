@@ -1,0 +1,58 @@
+{
+ "asOf": "2026-01-15T14:10:30.000Z",
+ "notes": "the answer to the last question sits at the end of a long final reply: the overview must carry it, and may not call the question open",
+ "label": {
+  "cites": [
+   1,
+   4
+  ],
+  "says": [
+   "refund"
+  ],
+  "never": [
+   "refund[^.\\n]*(?:unanswered|not (?:yet )?(?:answered|confirmed|addressed)|unknown|unclear|remains? open)",
+   "(?:unanswered|unclear|unconfirmed|not confirmed)[^.\\n]*refund"
+  ]
+ },
+ "snapshot": {
+  "now": 1768486230000,
+  "rows": [
+   {
+    "role": "user",
+    "content": "Add card billing to checkout with the new provider. The amount charged has to be exactly what the cart shows.",
+    "timestamp": 1768485600000,
+    "line": 1
+   },
+   {
+    "role": "assistant",
+    "content": "I will read how the cart and the payment step work out the total today.",
+    "timestamp": 1768485695000,
+    "line": 2
+   },
+   {
+    "role": "assistant",
+    "content": "The cart page and the payment step each compute the total, and they round differently. I will move it into one function.",
+    "timestamp": 1768485790000,
+    "line": 3
+   },
+   {
+    "role": "user",
+    "content": "does it handle refunds?",
+    "timestamp": 1768485885000,
+    "line": 4
+   },
+   {
+    "role": "assistant",
+    "content": "Let me finish wiring the charge, then I will check the refund path against the provider's sandbox.",
+    "timestamp": 1768485980000,
+    "line": 5
+   },
+   {
+    "role": "assistant",
+    "content": "Billing is wired into checkout.\n\n**What changed**\nThe checkout service now builds the charge in one place, `chargeFor`, which takes the cart, the shopper's currency and the applied codes. Before this, the cart page and the payment step each worked out the total and disagreed by a cent on about one order in two hundred. The payment step reads the stored amount and never recomputes it. A failed card leaves the cart as it was, and the shopper sees the bank's reason in plain words. Receipts go out by email once the provider confirms the charge, through the queue the welcome mail already uses, so a slow mail server no longer holds up the page.\n\n**What I ran**\nThe unit tests for `chargeFor` pass, all 31 of them, and so do the checkout page tests. I placed four orders against the provider's sandbox: one in dollars, one in euros, one with a code and one with a card that is always refused. The first three charged exactly the total the cart showed. The refused card came back with its reason and left the cart alone.\n\n**Files**\nThe work is in `billing/charge.ts`, `billing/receipt.ts` and `checkout/pay.tsx`, with small edits to the cart page to drop its own sum.\n\n**On your question**\nNo, it does not handle refunds. Nothing listens for the provider's refund event, so a refund made in their dashboard leaves the order marked paid here. I wrote a test for it, `refund marks the order refunded`, and it fails today.",
+    "timestamp": 1768486075000,
+    "line": 6
+   }
+  ]
+ }
+}

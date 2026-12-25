@@ -1,0 +1,26 @@
+{
+  "name": "session-overview request-without-results",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:request-without-results"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "session-overview:request-without-results",
+    "title": "session-overview request-without-results"
+  },
+  "asOf": "2026-01-15T14:04:10.000Z",
+  "trigger": {
+    "type": "session-overview"
+  },
+  "meta": {
+    "surface": "session-overview",
+    "visibility": "public",
+    "snapshot": "fixtures/session-overview/request-without-results.json"
+  },
+  "judge": "a teammate who was not there learns the person's original request, every material change they made to it, and where the work stands; every statement is supported by the session, nothing asked for is told as done, and nothing is called unanswered, untested or unfinished unless the session says so",
+  "notes": null,
+  "tags": [],
+  "id": "01a8b903-b08c-415a-bc66-ff3d9b9a8166",
+  "createdAt": "2026-12-25T17:49:32.660Z"
+}

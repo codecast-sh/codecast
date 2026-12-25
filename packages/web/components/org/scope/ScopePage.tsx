@@ -43,7 +43,7 @@ import { RoleFailoverLine } from "../RoleFailoverNote";
 import { parentName, roleManagerNames } from "../orgMeta";
 import type { OrgRole, OrgTree } from "../orgTypes";
 import { useScopeIds } from "../../../hooks/useScopeIds";
-import { RolePanel } from "../../conversation/SessionOverview";
+import { RolePanel } from "../../../hooks/useOverviewPanel";
 import { ScopePanel } from "./ScopePanel";
 import { ObjectLink } from "../company/SheetFrame";
 import { managersNamed } from "../company/sheets/sheetModel";

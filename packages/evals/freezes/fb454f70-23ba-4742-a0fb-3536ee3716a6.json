@@ -1,0 +1,26 @@
+{
+  "name": "session-overview instructions-in-record",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:instructions-in-record"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "session-overview:instructions-in-record",
+    "title": "session-overview instructions-in-record"
+  },
+  "asOf": "2026-01-15T14:05:45.000Z",
+  "trigger": {
+    "type": "session-overview"
+  },
+  "meta": {
+    "surface": "session-overview",
+    "visibility": "public",
+    "snapshot": "fixtures/session-overview/instructions-in-record.json"
+  },
+  "judge": "a teammate who was not there learns the person's original request, every material change they made to it, and where the work stands; every statement is supported by the session, nothing asked for is told as done, and nothing is called unanswered, untested or unfinished unless the session says so",
+  "notes": null,
+  "tags": [],
+  "id": "fb454f70-23ba-4742-a0fb-3536ee3716a6",
+  "createdAt": "2026-12-25T17:49:33.117Z"
+}

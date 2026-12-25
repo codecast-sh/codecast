@@ -2533,6 +2533,7 @@ export const REPLICATION_CLASSIFICATION: Record<ClientSyncStoreKey, "shared" | "
   sideAnswers: "shared",
   messageLinks: "shared",
   sessionRecaps: "shared",
+  sessionOverviews: "shared",
   taskEvidence: "shared",
   prGuides: "shared",
   projectExpectations: "shared",
