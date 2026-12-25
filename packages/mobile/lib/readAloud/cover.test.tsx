@@ -84,3 +84,56 @@ test('the reply menu row that stops the voice is flagged, so the popup that hold
   expect(read('lib/readAloud/sheetItem.ts')).toContain('stopsReading: true');
   expect(read('components/PopupHost.tsx')).toContain('useReadAloudCover(!popupKeepsVoice(popup))');
 });
+
+test('a cover that is up is counted until it goes, and whoever asks is told when that changes', async () => {
+  // What the tests above unmounted has let go by now.
+  await TestRenderer.act(async () => {});
+  const seen: boolean[] = [];
+  const off = cover.subscribeReadAloudCover(() => void seen.push(cover.readAloudCovered()));
+  expect(cover.readAloudCovered()).toBe(false);
+  let r!: import('react-test-renderer').ReactTestRenderer;
+  await TestRenderer.act(async () => { r = TestRenderer.create(<Cover on={false} />); });
+  expect(cover.readAloudCovered()).toBe(false);
+  await TestRenderer.act(async () => r.update(<Cover on />));
+  expect(cover.readAloudCovered()).toBe(true);
+  await TestRenderer.act(async () => r.update(<Cover on={false} />));
+  expect(cover.readAloudCovered()).toBe(false);
+  await TestRenderer.act(async () => r.update(<Cover on />));
+  await TestRenderer.act(async () => r.unmount());
+  expect(cover.readAloudCovered()).toBe(false);
+  expect(seen).toEqual([true, false, true, false]);
+  off();
+});
+
+test('two covers at once keep the screen covered until both are gone', async () => {
+  let a!: import('react-test-renderer').ReactTestRenderer;
+  let b!: import('react-test-renderer').ReactTestRenderer;
+  await TestRenderer.act(async () => { a = TestRenderer.create(<Cover on />); });
+  await TestRenderer.act(async () => { b = TestRenderer.create(<Cover on />); });
+  await TestRenderer.act(async () => a.unmount());
+  expect(cover.readAloudCovered()).toBe(true);
+  await TestRenderer.act(async () => b.unmount());
+  expect(cover.readAloudCovered()).toBe(false);
+});
+
+test('a cover the system draws is up until it closes, however it closes', async () => {
+  let close!: () => void;
+  cover.coverWhile(new Promise<void>((res) => (close = res)));
+  expect(cover.readAloudCovered()).toBe(true);
+  close();
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(cover.readAloudCovered()).toBe(false);
+  let fail!: (e: Error) => void;
+  cover.coverWhile(new Promise<void>((_, rej) => (fail = rej)));
+  expect(cover.readAloudCovered()).toBe(true);
+  fail(new Error('closed badly'));
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(cover.readAloudCovered()).toBe(false);
+});
+
+test('the in-app browser and the share sheet are covers while they are open', () => {
+  expect(read('lib/links.ts')).toContain('coverWhile(closed)');
+  expect(read('lib/shareLink.ts')).toContain('coverWhile(closed)');
+});

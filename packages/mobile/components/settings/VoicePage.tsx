@@ -45,6 +45,9 @@ export function VoicePage() {
 
   const readAloud = user?.read_aloud === 'on';
   const setReadAloud = (v: boolean) => void useInboxStore.getState().setReadAloud(v).catch(failed);
+  // Read new replies rests on Read aloud (same voice, key and limit): its row shows only while that is on.
+  const readReplies = readAloud && user?.read_aloud_replies === 'on';
+  const setReadReplies = (v: boolean) => void useInboxStore.getState().setReadAloudReplies(v).catch(failed);
 
   const set = (v: boolean) => void useInboxStore.getState().setVoiceIdEnabled(v).catch(failed);
   const flip = (v: boolean) => {
@@ -82,6 +85,7 @@ export function VoicePage() {
       {readAloudAvailable() || readAloud ? (
         <SettingsGroup footnote="Press and hold a reply, then choose Read aloud.">
           <ToggleRow label="Read aloud" value={readAloud} onValueChange={setReadAloud} />
+          {readAloud ? <ToggleRow label="Read new replies" value={readReplies} onValueChange={setReadReplies} /> : null}
         </SettingsGroup>
       ) : null}
       <SettingsGroup footnote="Stores samples of your voice. Only you see them.">

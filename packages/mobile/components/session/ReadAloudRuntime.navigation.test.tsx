@@ -28,6 +28,8 @@ mock.module('@/constants/Theme', () => ({
   themedStyles: (build: (t: typeof palette) => Record<string, unknown>) => new Proxy({}, { get: (_t, key: string) => build(palette)[key] }),
   useTheme: () => palette,
 }));
+// The new-replies watcher is tested apart (ReadAloudRuntime.replies.test.tsx): it is not mounted here.
+mock.module('./ReadNewReplies', () => ({ ReadNewReplies: () => null }));
 mock.module('@/lib/readAloud/composerRoom', () => ({ PILL_BUTTON: 32, PILL_MARGIN: 6, PILL_PADDING: 4, setPillShowing: () => {} }));
 mock.module('@/lib/readAloud/cover', () => ({ bindReadAloudCover: () => () => {} }));
 mock.module('@/lib/popups', () => ({ appAlert: () => {} }));
@@ -60,6 +62,7 @@ mock.module('@/lib/readAloud/player', () => ({
     if (slot.id === from) slot.id = to;
   },
   readAloudBusy: () => null,
+  readAloudIsAuto: () => false,
   readAloudState: () => state,
   stopReadAloud: () => {
     slot.playing = false;

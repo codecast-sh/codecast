@@ -4,6 +4,10 @@
 // keeps this one mounted, so losing focus counts as leaving), a huddle, a room
 // recording, the switch going off. Dictation stops it where it starts
 // (lib/dictationHost).
+//
+// New replies (Settings › Voice › Read new replies): ReadNewReplies is mounted
+// only while that switch is on and this screen is in front. A read of one ends
+// with the switch, like any other read.
 import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { ActivityIndicator, StyleSheet, TouchableOpacity, View as RNView } from 'react-native';
 import { useIsFocused, useNavigation } from '@react-navigation/native';
@@ -18,7 +22,8 @@ import { subscribeCall } from '@/lib/calls/callManager';
 import { subscribeRecorder } from '@/lib/recorder';
 import { bindReadAloudCover } from '@/lib/readAloud/cover';
 import { PILL_BUTTON, PILL_MARGIN, PILL_PADDING, setPillShowing } from '@/lib/readAloud/composerRoom';
-import { bindReadAloudConvex, handReadAloudOver, readAloudBusy, readAloudState, stopReadAloud, stopReadAloudFor, subscribeReadAloud } from '@/lib/readAloud/player';
+import { ReadNewReplies } from './ReadNewReplies';
+import { bindReadAloudConvex, handReadAloudOver, readAloudBusy, readAloudIsAuto, readAloudState, stopReadAloud, stopReadAloudFor, subscribeReadAloud } from '@/lib/readAloud/player';
 
 /** A huddle or a room recording started or ended: the busy check is asked again. */
 const subscribeMic = (cb: () => void) => {
@@ -41,6 +46,10 @@ function stopForScreen(conversationId: string) {
 export function ReadAloudRuntime({ conversationId }: { conversationId: string }) {
   const convex = useConvex();
   const on = useInboxStore((s) => (s.currentUser as { read_aloud?: 'on' } | null | undefined)?.read_aloud === 'on');
+  const replies = useInboxStore((s) => {
+    const me = s.currentUser as { read_aloud?: string; read_aloud_replies?: string } | null | undefined;
+    return me?.read_aloud === 'on' && me.read_aloud_replies === 'on';
+  });
   const focused = useIsFocused();
   const navigation = useNavigation();
   const state = useSyncExternalStore(subscribeReadAloud, readAloudState, () => READ_ALOUD_IDLE);
@@ -74,6 +83,10 @@ export function ReadAloudRuntime({ conversationId }: { conversationId: string })
   useEffect(() => {
     if (!on || busy) stopReadAloud();
   }, [on, busy]);
+  // Read new replies turned off: a reply being read that way ends with it.
+  useEffect(() => {
+    if (!replies && readAloudIsAuto()) stopReadAloud();
+  }, [replies]);
 
   useEffect(() => {
     if (focused && state.error) appAlert(state.error);
@@ -86,18 +99,23 @@ export function ReadAloudRuntime({ conversationId }: { conversationId: string })
     return () => setPillShowing(false);
   }, [showing]);
 
-  if (!showing) return null;
   const loading = state.phase === 'loading';
+  // The watcher keeps its place whether or not the pill shows: moving it would mount it again, and what it has seen would be history.
   return (
-    <RNView style={styles.anchor}>
-      <RNView style={styles.pill} accessibilityRole="summary" accessibilityState={{ busy: loading }}>
-        {loading ? <ActivityIndicator size="small" color={Theme.textMuted} /> : <Feather name="volume-2" size={14} color={Theme.textMuted} />}
-        <RNText style={styles.label} numberOfLines={1} maxFontSizeMultiplier={CHROME_FONT_CAP}>{loading ? 'Loading voice' : 'Reading aloud'}</RNText>
-        <TouchableOpacity onPress={stopReadAloud} accessibilityLabel="Stop reading" hitSlop={8} style={styles.stop}>
-          <RNView style={styles.stopSquare} />
-        </TouchableOpacity>
-      </RNView>
-    </RNView>
+    <>
+      {replies && focused ? <ReadNewReplies key={conversationId} conversationId={conversationId} /> : null}
+      {showing ? (
+        <RNView style={styles.anchor}>
+          <RNView style={styles.pill} accessibilityRole="summary" accessibilityState={{ busy: loading }}>
+            {loading ? <ActivityIndicator size="small" color={Theme.textMuted} /> : <Feather name="volume-2" size={14} color={Theme.textMuted} />}
+            <RNText style={styles.label} numberOfLines={1} maxFontSizeMultiplier={CHROME_FONT_CAP}>{loading ? 'Loading voice' : 'Reading aloud'}</RNText>
+            <TouchableOpacity onPress={stopReadAloud} accessibilityLabel="Stop reading" hitSlop={8} style={styles.stop}>
+              <RNView style={styles.stopSquare} />
+            </TouchableOpacity>
+          </RNView>
+        </RNView>
+      ) : null}
+    </>
   );
 }
 
