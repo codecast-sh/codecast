@@ -15,7 +15,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { type HeldFileLock, tryFileLockSync } from "../lockFile.js";
 import { execFileAsync, spawn } from "../proc.js";
-import { unmarkedHeld } from "./heldRecord.js";
+import { unassignedHeld } from "./heldRecord.js";
 import { heldReason, refuseHeld } from "./treePolicy.js";
 
 export const TRASH_PREFIX = "_trash-";
@@ -129,10 +129,18 @@ export async function worktreeRoots(checkout: string): Promise<string[]> {
   return roots;
 }
 
+/** A name for trash of the folder called `was`, which it carries after an `@` for formerPathOf; without it when the folder's name leaves no room. */
+function trashName(prefix: string, was: string | null): string {
+  const plain = `${prefix}${randomUUID()}`;
+  return was && Buffer.byteLength(was) <= 200 ? `${plain}@${was}` : plain;
+}
+
+const folderIn = (trash: string): string | null => /^[^@]*@(.+)$/.exec(path.basename(trash))?.[1] ?? null;
+
 /** Rename `target` to a trash sibling and return the new path. Throws, with it untouched, when the host's never-touch list covers it. */
 export function moveToTrash(target: string): string {
   refuseHeld(target);
-  const trashPath = path.join(path.dirname(target), `${TRASH_PREFIX}${randomUUID()}`);
+  const trashPath = path.join(path.dirname(target), trashName(TRASH_PREFIX, path.basename(target)));
   fs.renameSync(target, trashPath);
   // Why: a rename leaves the directory's own mtime untouched, and the sweep
   // ages trash by mtime — without this an idle worktree is swept at once.
@@ -169,30 +177,32 @@ export async function trashWhile(tree: string, finish: () => Promise<unknown>, h
   return trash;
 }
 
-/** Where the tree in `trash` stood, as the mark of its destroy says; null without one. */
-export function markedPathOf(trash: string): string | null {
+/** Where the tree in `trash` stood, as the mark of its destroy or its name says; null for trash an older codecast made. */
+export function formerPathOf(trash: string): string | null {
   for (const inGitDir of [true, false]) {
     try {
       const former = JSON.parse(fs.readFileSync(destroyMarkOf(trash, inGitDir), "utf-8"))?.formerPath;
       if (typeof former === "string") return former;
     } catch { /* no mark here */ }
   }
-  return null;
+  const was = folderIn(trash);
+  return was && path.join(path.dirname(trash), was);
 }
 
 /**
- * Whether the never-touch list covers this trash: where it lies, or where the tree stood. Only a destroy marks its
- * trash. A run's end does not, and a runner that started on an older codecast never asks the list, so the rest is told
- * by what the host noted of its listed trees while they stood (heldRecord.ts), and by the name git gave the tree.
+ * Why no sweep may delete this trash, or null: the never-touch list covers where it lies, or where the tree stood. A
+ * runner that started on an older codecast never asks the list, and its trash does not say where it stood, so that is
+ * told by what the host noted of its listed trees (heldRecord.ts), and what cannot be told is kept.
  */
-export function trashHeld(trash: string): boolean {
-  if (heldReason(trash)) return true;
-  const former = markedPathOf(trash);
-  return former ? !!heldReason(former) : unmarkedHeld(trash);
+export function trashHeld(trash: string): string | null {
+  const former = formerPathOf(trash);
+  return heldReason(trash) ?? (former ? heldReason(former) : unassignedHeld(trash));
 }
 
-function trashIn(dir: string, now = Date.now()): { due: string[]; young: string[] } {
-  const found = { due: [] as string[], young: [] as string[] };
+type KeptTrash = { path: string; reason: string };
+
+function trashIn(dir: string, now = Date.now()): { due: string[]; young: string[]; held: KeptTrash[] } {
+  const found = { due: [] as string[], young: [] as string[], held: [] as KeptTrash[] };
   let entries: string[];
   try {
     entries = fs.readdirSync(dir);
@@ -202,7 +212,11 @@ function trashIn(dir: string, now = Date.now()): { due: string[]; young: string[
   for (const entry of entries) {
     if (!entry.startsWith(TRASH_PREFIX)) continue;
     const full = path.join(dir, entry);
-    if (trashHeld(full)) continue;
+    const reason = trashHeld(full);
+    if (reason) {
+      found.held.push({ path: full, reason });
+      continue;
+    }
     try {
       const grace = entry.startsWith(SWEEPING_PREFIX) ? SWEEP_RETRY_MS : entry.startsWith(CHECKING_PREFIX) ? CHECK_RETRY_MS : TRASH_GRACE_MS;
       (now - fs.statSync(full).mtimeMs < grace ? found.young : found.due).push(full);
@@ -249,7 +263,7 @@ function removeDetached(paths: readonly string[], run: SpawnDetached, platform: 
  *  when it cannot go there: another disk, or a repository with no worktrees root, where no sweep may ever look. */
 function leaveForSweep(trash: string, repoRoot: string): string | null {
   if (path.dirname(trash).endsWith(`/${WORKTREES_DIR}`)) return trash;
-  const kept = path.join(repoRoot, WORKTREES_DIR, path.basename(trash));
+  const kept = path.join(repoRoot, WORKTREES_DIR, trashName(TRASH_PREFIX, null)); // it stood elsewhere, so its name would mislead
   try {
     fs.renameSync(trash, kept);
     return kept;
@@ -300,7 +314,7 @@ export function sweepTrashDetached(dirs: string | readonly string[], run: SpawnD
 
 /** Rename due trash to a claim under `prefix`, stamped now; null when it went meanwhile or another sweep claimed it. */
 function claimTrash(full: string, prefix: string): string | null {
-  const claim = path.join(path.dirname(full), `${prefix}${randomUUID()}`);
+  const claim = path.join(path.dirname(full), trashName(prefix, folderIn(full)));
   try {
     fs.renameSync(full, claim);
   } catch {
@@ -367,12 +381,12 @@ export async function removeUnderSweepLock(tree: string): Promise<boolean> {
 }
 
 /** Delete trash siblings in `dir` older than the grace period, at background IO priority, and wait for it. `waiting` is
- *  the due trash left for a later sweep because another delete holds the sweep lock. */
-export async function sweepTrashAtLowPriority(dir: string, run: Run = runFile, platform = process.platform): Promise<{ swept: string[]; young: string[]; waiting: string[] }> {
-  const { due, young } = trashIn(dir);
-  if (!due.length) return { swept: [], young, waiting: [] };
+ *  the due trash left for a later sweep because another delete holds the sweep lock, `held` what the never-touch list keeps. */
+export async function sweepTrashAtLowPriority(dir: string, run: Run = runFile, platform = process.platform): Promise<{ swept: string[]; young: string[]; waiting: string[]; held: KeptTrash[] }> {
+  const { due, young, held } = trashIn(dir);
+  if (!due.length) return { swept: [], young, waiting: [], held };
   const lock = takeSweepLock(dir);
-  if (!lock) return { swept: [], young, waiting: due };
+  if (!lock) return { swept: [], young, waiting: due, held };
   const plain = due.filter((full) => !isMarked(full));
   try {
     await removeAtLowPriority(plain, run, platform);
@@ -388,5 +402,5 @@ export async function sweepTrashAtLowPriority(dir: string, run: Run = runFile, p
     const reaped = await reapDestroyed(claim).catch(() => null);
     if (reaped?.deleted && !fs.existsSync(claim)) swept.push(full);
   }
-  return { swept, young, waiting: [] };
+  return { swept, young, waiting: [], held };
 }
