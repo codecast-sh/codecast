@@ -40,7 +40,7 @@ describe("a machine's message and an open question on the SDK backend", () => {
     await f.scan([{ _id: "second", content: "cast send note" }]);
     expect(f.events).toEqual(["hold:wake"]);
     await f.scan([{ _id: "typed", content: "do it later", human: true }]);
-    expect(sdk.delivered).toEqual([{ id: "typed", machine: false, forced: false }]);
+    expect(sdk.delivered).toEqual([{ id: "typed", machine: false, lateResend: false, forced: false }]);
     const redrive = { n: 0 };
     setPendingRedrive(() => { redrive.n++; });
     expect([releasePromptHold("conv"), redrive.n]).toEqual([true, 1]);
