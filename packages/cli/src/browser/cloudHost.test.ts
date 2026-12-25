@@ -209,6 +209,10 @@ describe("cast run and a reserved host", () => {
     expect(refused).toContain('CAST_RUN_RESERVED="<why>" cast run --host i-1');
     // Refused before anything is dialed or sent.
     expect(refused).not.toContain("127.0.0.1");
+    // An alarm shows the first line alone, so the refusal is that line, with -q too, and stdout holds nothing before it.
+    for (const said of [refused, await cast("-q", "--host", "i-1", "--", "true")]) {
+      expect(said.split("\n")[0]).toBe("cast: i-1 is reserved for one job (Backup of the holds) and takes no other run");
+    }
     expect(await cast("--host", "i-2", "--", "true")).not.toContain("reserved for one job");
     const list = await cast("hosts");
     expect(list).toMatch(/i-1 .*RESERVED, not for other work: Backup of the holds/);
