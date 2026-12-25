@@ -5,6 +5,7 @@ import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
 import * as os from "os";
+import { execFileSync } from "node:child_process";
 import { parseWorkflowSource } from "./parser.js";
 import { runWorkflow, type RunOptions } from "./runner.js";
 import { writeFrozenChange } from "./flowChangeFile.js";
@@ -98,6 +99,8 @@ describe("workflow/runner (what a free entry tells the server)", () => {
   const runId = "run-free-report";
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cast-wf-free-report-"));
+    // A repository keeps its runs' files in its own git directory. Outside one they share a temp folder with every other test's runs.
+    execFileSync("git", ["init", "-q", tmpDir]);
     origLog = console.log; console.log = () => {};
     origFetch = globalThis.fetch;
     calls = []; onReport = () => {};
@@ -109,7 +112,7 @@ describe("workflow/runner (what a free entry tells the server)", () => {
       return new Response(JSON.stringify(route.endsWith("/poll-gate") ? { status: "running" } : {}), { status: 200 });
     }) as typeof fetch;
   });
-  afterEach(() => { console.log = origLog; globalThis.fetch = origFetch; fs.rmSync(tmpDir, { recursive: true, force: true }); fs.rmSync(lineRunsRoot(tmpDir), { recursive: true, force: true }); });
+  afterEach(() => { console.log = origLog; globalThis.fetch = origFetch; fs.rmSync(tmpDir, { recursive: true, force: true }); });
 
   // Merge exits with the next code in `codes` each time it runs: 10 is "still in line" (free), 11 spends a visit.
   const land = (codes: number[]) => {
