@@ -169,7 +169,7 @@ async function fetchAlone(dir: string, cwd: string, args: string[], opts: FetchO
 /**
  * Whether a running fetch is at work. Once per `idleMs` it looks at the fetch's process group. One that runs none of
  * git's own programs, and left no pack since it began, waits on an origin that sends nothing. Any other is
- * at work while its processes use CPU or its pack grows: a connection can also die half way.
+ * at work while its processes use CPU, read, or its pack grows: a connection can also die half way.
  */
 class FetchWatch {
   received = false;
@@ -206,8 +206,8 @@ class FetchWatch {
     const receiving = group.some((p) => RECEIVING.test(p.command));
     this.received ||= receiving || packs !== "";
     if (!this.received && !group.some((p) => CHECKING.test(p.command))) return "idle";
-    // Another process's packs count only beside a program of this fetch that takes one.
-    const mark = JSON.stringify([group.map((p) => [p.pid, p.cpu]), receiving && packs]);
+    // Where reads are not known, the pack's size tells, and another process's packs count only beside a program that takes one.
+    const mark = JSON.stringify([group.map((p) => [p.pid, p.cpu, p.read]), receiving && !group.some((p) => p.read) && packs]);
     if (mark === this.mark) return "idle";
     this.mark = mark;
     this.since = Date.now();
@@ -216,12 +216,12 @@ class FetchWatch {
 }
 type FetchState = "working" | "idle" | "gone" | "unknown";
 
-/** The processes of a group with the CPU time each has used, or null when ps gave no answer. */
-async function groupRows(group: number): Promise<Array<{ pid: number; cpu: string; command: string }> | null> {
+/** The processes of a group with the CPU time each has used and what git's own have read, or null when ps gave no answer. */
+async function groupRows(group: number): Promise<Array<{ pid: number; cpu: string; read: string; command: string }> | null> {
   try {
     const { stdout } = await execFileAsync("ps", ["-axww", "-o", "pid=,pgid=,time=,command="], { encoding: "utf-8", timeout: 15_000, maxBuffer: 64 * 1024 * 1024 });
     const rows = [...String(stdout).matchAll(/^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/gm)];
-    return rows.length ? rows.filter((m) => Number(m[2]) === group).map((m) => ({ pid: Number(m[1]), cpu: m[3], command: m[4] })) : null;
+    return rows.length ? rows.filter((m) => Number(m[2]) === group).map((m) => ({ pid: Number(m[1]), cpu: m[3], read: bytesRead(m[1], m[4]), command: m[4] })) : null;
   } catch {
     return null;
   }
@@ -246,6 +246,20 @@ function readRecord(file: string): FetchRecord | null {
     try { return JSON.parse(text) as FetchRecord; } catch { return { startedAt, limitMs: FETCH_LIMIT_MS }; }
   } catch {
     return null;
+  }
+}
+
+/**
+ * On Linux, how much a git process has read, pipes included; "" elsewhere. ps there counts CPU in whole seconds, which
+ * a slow download of a small pack (unpack-objects, which leaves no file to watch) never reaches. The transport is left
+ * out: an ssh goes on reading keepalives when no data comes.
+ */
+function bytesRead(pid: string, command: string): string {
+  if (process.platform !== "linux" || !/^(\S*\/)?git[\s-]/.test(command)) return "";
+  try {
+    return /^rchar: (\d+)/m.exec(fs.readFileSync(`/proc/${pid}/io`, "utf-8"))?.[1] ?? "";
+  } catch {
+    return ""; // it has ended
   }
 }
 
