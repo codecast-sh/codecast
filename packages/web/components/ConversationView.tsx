@@ -22,6 +22,7 @@ import { dragCarriesPane } from "../lib/stage";
 import { useRouter } from "next/navigation";
 import { useLayoutEffect, useRef, useState, useMemo, useReducer, useImperativeHandle, forwardRef, useCallback, memo, useContext, Fragment, Suspense, type ForwardedRef } from "react";
 import { useTranscriptRowHolds } from "../hooks/useTranscriptRowHolds";
+import { useTapMessageActions } from "../hooks/useTapMessageActions";
 import { useMountEffect } from "../hooks/useMountEffect";
 import { useEventListener } from "../hooks/useEventListener";
 import { useWatchEffect } from "../hooks/useWatchEffect";
@@ -527,6 +528,7 @@ const ConversationViewInner = (
   const newItemIdsRef = useRef<Set<string>>(new Set());
   const mountTimeRef = useRef(Date.now());
   const [shareSelectionMode, setShareSelectionMode] = useState(false);
+  useTapMessageActions(containerRef, !shareSelectionMode);
   const [selectedMessageIds, setSelectedMessageIds] = useState<Set<string>>(new Set());
   const [isCreatingShareLink, setIsCreatingShareLink] = useState(false);
   const [shareIncludeConversation, setShareIncludeConversation] = useState(false);
