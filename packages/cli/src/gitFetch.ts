@@ -17,6 +17,7 @@
  *   cloud/env/apply.ts does.
  * - lineMerge.ts defaultExec, the merge stations' runner, is synchronous and swapped whole by their callers. Its 120s
  *   still ends git alone.
+ * - packages/convex/scripts/gated-push.ts, the backend's dev watcher, runs outside this package. Its 20s ends git alone too.
  */
 
 import * as fs from "node:fs";
