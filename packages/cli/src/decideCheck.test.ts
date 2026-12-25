@@ -7,7 +7,7 @@ import * as path from "path";
 import { execFileSync } from "child_process";
 import { readersFromRoster, readersSpawnInput, repoAddendum } from "./decideCheck";
 import { READER_ANGLES, readerBrief, withAddendum, type CardToRead } from "@codecast/shared/contracts/cardReaderBrief";
-import { describeRead, formatDecisionList, pageAccessLine, pickDecisionTarget, type DecisionRow } from "./decideCommand";
+import { describeRead, formatDecisionList, openAttached, pageAccessLine, pickDecisionTarget, type DecisionRow } from "./decideCommand";
 
 const card: CardToRead = { handle: "sd-42", version: 2, question: "Should a declined card get one retry?", report_url: "https://codecast.sh/a/abc123", task: "ct-9", asked_in: "jx7abcd" };
 
@@ -40,6 +40,22 @@ describe("each reader's brief", () => {
     expect(pageAccessLine([{ url, card_only: false }], false)).toContain("keeps the access it had");
     // A page attached by its link was not published here: nothing to say.
     expect(pageAccessLine([{ url }], false)).toBeNull();
+  });
+
+  test("a page attached by link or slug that is open is named, with what to do for a closed one", () => {
+    const published = [{ slug: "abc123" }, { slug: "file01", card_only: false }];
+    const given = ["abc123", "def456", "file01", undefined];
+    const open = openAttached({ open_pages: ["abc123", "def456", "file01", "older1"] }, given, published);
+    expect(open).toEqual(["abc123", "def456"]);
+    const line = pageAccessLine([{ slug: "abc123" } as any], false, open)!;
+    expect(line).toContain("stays open to anyone with the link");
+    expect(line).toContain("/a/abc123");
+    expect(line).toContain("/a/def456");
+    expect(line).toContain("a file name never published before");
+    expect(line).not.toContain("\n");
+    // Opened on purpose, or a server that does not say: no line.
+    expect(pageAccessLine([], true, open)).toBeNull();
+    expect(openAttached({}, given, published)).toEqual([]);
   });
 
   test("the cold reader is not told where the card came from; the record reader is", () => {

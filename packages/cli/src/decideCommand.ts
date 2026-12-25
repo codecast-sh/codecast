@@ -33,6 +33,7 @@
 // contract, so it reuses cliFetch auth and the artifact publish payload builder rather than its own plumbing.
 import { RUN_OPTIONS, commandLine, parseRunCommand } from "@codecast/shared/contracts/commandRun";
 import { invalidImpact } from "@codecast/shared/contracts/decisionImpact"; import { UNPASSED_LABEL, unpassedNote } from "@codecast/shared/contracts/decisionChecking";
+import { pageShareUrl } from "@codecast/shared/entities";
 import { invalidCategory } from "@codecast/shared/contracts/decisionCategory";
 import * as fs from "fs";
 import * as http from "http";
@@ -645,14 +646,23 @@ async function publishReport(deps: PublishDeps, file: string, sessionId: string,
   return { slug: result?.slug, url: result?.url, card_only: result?.card_only };
 }
 
-/** Who the pages just published open for, in one line; null when none was published from a file. */
-export function pageAccessLine(published: Array<{ url?: string; card_only?: boolean }>, asked: boolean): string | null {
+/** Who the card's pages open for: a line for the ones just published from a file, and one for each kind attached by link
+ *  or slug that the server says is open (`open`). Null when there is nothing to say. */
+export function pageAccessLine(published: Array<{ url?: string; card_only?: boolean }>, asked: boolean, open: string[] = []): string | null {
   const files = published.filter((p) => p.card_only !== undefined);
-  if (!files.length) return null;
   const kept = files.filter((p) => !p.card_only);
-  if (!kept.length) return "  Page opens for: you and the people who can read this card, signed in. For anyone else: --public.";
-  if (asked) return "  Page opens for: anyone with the link (--public), unless it carries another lock.";
-  return `  Page access unchanged: ${kept.map((p) => p.url).join(", ")} was published from this file before, so it keeps the access it had, which may be anyone with the link. For a page only this card's readers can open, save it under a new file name and attach that.`;
+  const lines: string[] = [];
+  if (files.length && !kept.length) lines.push("  Page opens for: you and the people who can read this card, signed in. For anyone else: --public.");
+  else if (files.length && asked) lines.push("  Page opens for: anyone with the link (--public), unless it carries another lock.");
+  else if (files.length) lines.push(`  Page access unchanged: ${kept.map((p) => p.url).join(", ")} was published from this file before, so it keeps the access it had, which may be anyone with the link. For a page only this card's readers can open, save it under a new file name and attach that.`);
+  if (open.length && !asked) lines.push(`  Page stays open to anyone with the link, later versions too: ${open.map(pageShareUrl).join(", ")}. For a page only this card's readers can open, attach the file itself, not a link, under a file name never published before.`);
+  return lines.join("\n") || null;
+}
+
+/** The pages this command attached by link or slug that anyone with the link can open. */
+export function openAttached(result: { open_pages?: string[] }, given: Array<string | undefined>, published: Array<{ slug?: string; card_only?: boolean }>): string[] {
+  const fromFile = new Set(published.filter((p) => p.card_only !== undefined).map((p) => p.slug));
+  return (result.open_pages ?? []).filter((slug) => given.includes(slug) && !fromFile.has(slug));
 }
 
 /** What posting or editing a read card started, and what the writer does next. */
@@ -770,7 +780,7 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
     )
     .option("--question <text>", stdinText("edit: replace the question"))
     .option("--context <text>", stdinText("Markdown context for someone who never saw this session, read on a phone that folds it after about 150px. Short labelled parts: what happened (who or what found it, when, and why it is a problem), before and after (the words or screen a person got, quoted, and the same moment after the change), how many it reaches out of how many, the main downside, and who recommends what. Every sentence carries a fact; anything more goes on the page. No ids, file paths or names this work coined"))
-    .option("--report <file|slug|url>", "The decision's page, built with cast decide kit (cast decide brief says what it holds), published as its body; a slug or codecast url attaches an existing page. Every card that waits on a person needs one: two fresh readers read the card and page before anyone is asked")
+    .option("--report <file|slug|url>", "The decision's page, built with cast decide kit (cast decide brief says what it holds), published as its body; a slug or codecast url attaches an existing page with the access it has. Every card that waits on a person needs one: two fresh readers read the card and page before anyone is asked")
     .option("--public", "Open the card's page, and its option pages, to anyone who has the link, signed in or not. Without it a new page opens only for you and the people who can read the card. For someone outside them who must see it, and nothing private on it")
     .option("--proposal <xp-N>", "The expectations proposal this decision settles: an answer opening with Apply lands it, one opening with Keep closes it, any other course leaves it open for you")
     .option("--run <command>", "Ask permission for any cast command only your person may run (a grant, a spend, a publish, a pairing, a setting on their laptop): the question says in plain words what will happen, the card asks Yes or Not now with the command only as a small terminal line at its foot, and Yes runs it as theirs; its output comes back as the answer. Never ask them to type a cast command instead")
@@ -1088,7 +1098,7 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
           fail("Nothing to change. Pass --question, -o, --context, --report, --card, --doc, --kind, --task, --station, --stack, --category, --impact, --option-page, --advisory --default <n>, or --blocking.");
         }
         const result = await decideApi(deps, { action: "edit", session_id: sessionId, decision_id: target, ...payload });
-        const access = pageAccessLine(published, !!options.public);
+        const access = pageAccessLine(published, !!options.public, openAttached(result, [payload.report_slug, ...(optionList ?? []).map((o) => o.page_slug)], published));
         // A read card that changed is a new version: fresh readers read it before anyone is asked.
         const readers = result.reread ? await startReaders((body, route) => decideApi(deps, body, route), target, sessionId).catch((err) => ({ error: err instanceof Error ? err.message : String(err) })) : null;
         if (options.json) {
@@ -1191,7 +1201,7 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
         console.log(fmt.muted(`  ladder: ${ladder.length} role${ladder.length === 1 ? "" : "s"} (${ladder.filter((h) => h.woken).length} woken${ladder.some((h) => h.skipped) ? `, ${ladder.filter((h) => h.skipped).length} skipped` : ""}); people: ${result.people ?? 1}`));
       }
       printPreview(question, optionList, defaultOption, contextMd, reportUrl, reportSlug, pageUrls, runLine !== undefined);
-      const access = pageAccessLine(published, !!options.public);
+      const access = pageAccessLine(published, !!options.public, openAttached(result, [reportSlug, ...optionList.map((o) => o.page_slug)], published));
       if (access) console.log(fmt.muted(access));
 
       if (runLine !== undefined) {

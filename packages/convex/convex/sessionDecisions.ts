@@ -1384,7 +1384,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
       session_title: conversation.title,
       project_path: conversation.project_path,
     });
-    await bindCardPages(ctx, existing._id, pageOwners);
+    const open_pages = await bindCardPages(ctx, existing._id, pageOwners);
     if (!checked) await syncDecisionInbox(ctx, existing._id, given ?? people, now, queue, { announce: !area.byArea });
     const updated = await ctx.db.get(existing._id);
     if (!checked && queue && area.newOwner && updated) await noticeAreaOwner(ctx, area.newOwner, updated, conversation.user_id);
@@ -1399,6 +1399,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
       holder: updated?.holder,
       stack: stack ? { id: stack._id, short_id: stack.short_id } : undefined,
       doc_id: docId,
+      ...(open_pages.length ? { open_pages } : {}),
       other_open: staleOpen(existing._id),
     };
   }
@@ -1454,7 +1455,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
     session_title: conversation.title,
     project_path: conversation.project_path,
   });
-  await bindCardPages(ctx, id, pageOwners);
+  const open_pages = await bindCardPages(ctx, id, pageOwners);
   // The role hears first; when it cannot, the decision is the people's.
   // A role whose recommendation carried over from the card this one replaces has said its piece: the people see it now.
   const carried = !!hears && hops.some((h) => String(h.role_id) === String(hears._id) && h.recommendation !== undefined);
@@ -1472,6 +1473,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
     id,
     short_id,
     updated: false,
+    ...(open_pages.length ? { open_pages } : {}),
     category,
     holder,
     grant_id: grant?._id,
@@ -1643,7 +1645,7 @@ export const edit = mutation({
       ...joined,
       updated_at: now,
     });
-    await bindCardPages(ctx, row._id, [auth.userId]);
+    const open_pages = await bindCardPages(ctx, row._id, [auth.userId]);
     // The holder follows the category and the stack's delegate.
     if (category !== row.category || joinsStack) {
       const updated = await ctx.db.get(row._id);
@@ -1658,6 +1660,7 @@ export const edit = mutation({
       task: task ? { id: task._id, short_id: task.short_id, station: args.station ?? task.status_id ?? task.status } : undefined,
       stack: stack ? { id: stack._id, short_id: stack.short_id } : undefined,
       doc_id: docId,
+      ...(open_pages.length ? { open_pages } : {}),
     };
   },
 });
