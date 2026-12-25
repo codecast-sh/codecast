@@ -184,7 +184,7 @@ import {
   setFavoriteWithRevision,
   toggleFavoriteWithRevision,
 } from "./favoriteViewWrites";
-import { attachSenderIdentities, conversationAuthorForAccess, formatSlugAsTitle, generateShareToken, isNonEmptyMessage, personNameForAccess, publicPersonLabel, publicPersonName, publicPreviewFields, publicTranscriptMessages } from "./lib/conversationBasics";
+import { attachSenderIdentities, conversationAuthorForAccess, firstPersonWords, formatSlugAsTitle, generateShareToken, isNonEmptyMessage, personNameForAccess, publicPersonLabel, publicPersonName, publicPreviewFields, publicTranscriptMessages } from "./lib/conversationBasics";
 import { inheritLink } from "./lib/priorityLinkWrite";
 import { parseServesHint } from "@codecast/shared/contracts/priorities";
 import { priorityOfNest } from "./lib/prioritySessionRow";
@@ -5681,17 +5681,6 @@ export const PRIVATE_PAGE_ROWS = 100;
 const PRIVATE_PAGE_BYTES = 4_000_000;
 /** What a CLI that does not page (up to 1.1.676) gets: its newest private sessions, in one answer. */
 export const PRIVATE_UNPAGED_ROWS = 500;
-
-/** The words an untitled private session is listed under: its first message from a person, clipped. */
-async function firstPersonWords(ctx: QueryCtx, conversationId: Id<"conversations">): Promise<string> {
-  const messages = await ctx.db
-    .query("messages")
-    .withIndex("by_conversation_timestamp", (q) => q.eq("conversation_id", conversationId))
-    .order("asc")
-    .take(5);
-  const text = messages.find((m) => m.role === "user" && !m.tool_results?.length && m.content?.trim())?.content?.trim() ?? "";
-  return text.length > 120 ? `${clipText(text, 120)}...` : text;
-}
 
 /**
  * The caller's private sessions, the newest first. With `cursor` (null for the

@@ -1,5 +1,5 @@
-// Small pure helpers conversations.ts uses for share links, titles from
-// session slugs, telling a real message from an empty one, and naming the
+// Small helpers conversations.ts uses for share links, titles from session
+// slugs and first messages, telling a real message from an empty one, and naming the
 // people in a conversation to whoever is reading it.
 //
 // The naming helpers themselves live in sendAttribution.ts, which every entry
@@ -7,7 +7,9 @@
 // (entryClosure.test.ts holds those entries to a budget). They are re-exported
 // here for the modules that read people's names.
 
+import { clipText } from "./wellFormed";
 import type { Id } from "../_generated/dataModel";
+import type { QueryCtx } from "../functions";
 import type { AccessLevel } from "../privacy";
 import { personNameForAccess, publicPersonLabel, publicTranscriptMessages } from "../sendAttribution";
 import { personNamer, type Namer } from "./personNaming";
@@ -16,6 +18,17 @@ export { NEUTRAL_PERSON, personNameForAccess, publicPersonLabel, publicPersonNam
 
 export function generateShareToken(): string {
   return crypto.randomUUID();
+}
+
+/** The words an untitled session is listed under: its first message from a person, clipped. */
+export async function firstPersonWords(ctx: QueryCtx, conversationId: Id<"conversations">): Promise<string> {
+  const messages = await ctx.db
+    .query("messages")
+    .withIndex("by_conversation_timestamp", (q) => q.eq("conversation_id", conversationId))
+    .order("asc")
+    .take(5);
+  const text = messages.find((m) => m.role === "user" && !m.tool_results?.length && m.content?.trim())?.content?.trim() ?? "";
+  return text.length > 120 ? `${clipText(text, 120)}...` : text;
 }
 
 export function formatSlugAsTitle(slug: string): string {
