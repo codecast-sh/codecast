@@ -581,9 +581,28 @@ Machines on your tailnet need no token if they skip the proxy. With split DNS, `
 
 A browser pane sends the headers too, when it opens a page on one of those two addresses and for what that page loads from them. No other site open in a pane gets them, and neither does a background worker, since any site can have one there.
 
-One limit on the desktop app. Apps you install in Codecast run in their own storage, apart from the app's windows, and send no headers, so a request they make to your server meets the proxy without a token. Let the paths they call through the proxy, as in the table above.
+One limit on the desktop app. Apps you install in Codecast run in their own storage, apart from the app's windows. They send the headers to their own page host only (see [Installed apps from your server](#installed-apps-from-your-server)), so a request they make to your web or Convex address meets the proxy without a token. Let the paths they call through the proxy, as in the table above.
 
 Two limits on the phone. A published page opened in the app sends the headers on its first load only. The page's own images, stylesheets, scripts, fonts and video then load through the session cookie the proxy sets, if that cookie has `SameSite=None` or no `SameSite` at all (the default in Cloudflare Access). They do not load when the cookie is `Lax` or `Strict`, or when the proxy sets none, as Cloudflare does with strict service token authentication on. A `fetch` that the page itself makes to your server does not get through in any of these cases. The notification extension's push prefetch does not send the headers or a client certificate yet, so a conversation loads its new rows when the app opens instead of before.
+
+### Installed apps from your server
+
+A published page can be installed from its Share menu as a desktop app ("Install as app"). With your server chosen in Codecast > Server, the app opens from the address your server names for its pages, and keeps that address: switching servers later moves nothing. Apps installed from codecast.sh are unchanged.
+
+| System | Installing from your own server |
+|--------|--------------------------------|
+| Windows | Works. The app is a window of its own, in its own storage. |
+| Linux | Works the same way as Windows. |
+| macOS | Not yet. The install says it is not available for your own server and records nothing. Apps installed from codecast.sh keep working. |
+| Phone | Installed apps are a desktop feature. |
+
+Where the pages open from is your server's own answer. Codecast asks the server you chose, over https and with that server's saved access headers, where `/a/<slug>` sends a viewer: `ARTIFACT_EDGE_URL` when you set it, otherwise your backend's own `/cli/a/<slug>`. The address never comes from a page, a link or the environment. A server that cannot say (an older version) or that sends its pages to `a.codecast.sh` is refused with a message that says so. Codecast never falls back to codecast.sh.
+
+If your proxy needs headers, give the pages a host of their own. An installed page runs with access to its own origin, and the proxy usually sets a cookie for the whole host once it lets a request in, so a page on the backend's own address could reach the rest of the backend with that cookie. So with headers saved for the server, an install whose page address is the backend's own origin is refused. The backend's own origin is your web host, your Convex address (the one entered under Access Headers) and its `.convex.site` twin, and any address under `/cli/`, which is where the default lands. Set `ARTIFACT_EDGE_URL` to a host of its own behind the same proxy, for example `https://pages.yourdomain.com`, and make that host serve the same paths as `a.codecast.sh` does, `/<slug>` and what it loads. With no headers saved, a page on the backend's own address can be installed.
+
+The app sends the headers saved for its own server to its page host only: the document, its icon, its scripts, images, `fetch` calls and sockets, never to another origin and never after a redirect. They stay in the Codecast process and your computer's secure store, never in the app, its files or its page. After you switch servers, the app still uses its own server's headers and never the new one's. If you remove them from Access Headers, or remove the server, the app stops and says so, with a button to Access Headers (it offers to switch to that server first when another is chosen). If the proxy refuses the page (a 401, a 403 or a redirect to a sign-in page) the window says so, names the host and links to Access Headers. It never opens the sign-in page and never tries another address.
+
+Limits. A service worker the page registers, a cross-origin iframe and a request no page made get no headers. A page's calls to your web or Convex address meet the proxy without a token, so let those paths through, as above. Installed apps present no client certificate, and Codecast's own requests for the page address, the facts and the icon use neither the certificate nor the system's proxy settings, so a server behind client-certificate checks cannot install apps yet. The install confirmation names the host and path the page opens from.
 
 ### Behind a proxy that asks for a client certificate
 
