@@ -14,6 +14,7 @@
 import { TRIAGE_CONVERSATION_FIELDS, deriveLiveAt, isPollResponsePayload, underOwnersModel, withSafetyBlock } from "@codecast/shared/contracts";
 import { isConvexId } from "../lib/entityLinks";
 import { settingsDataKey } from "../lib/settingsData";
+import { sendHeldReason } from "@codecast/shared/contracts/inboxPlacement";
 import { liveFactsOf } from "../lib/liveness";
 
 // The exact overlay alphabet, per the pinned contract:
@@ -119,6 +120,14 @@ export function answerHeldSince(row: Parameters<typeof liveFactsOf>[0] | undefin
   return row.agent_status_updated_at;
 }
 
+// Whether the row's queued message is held on a terminal screen: the machine
+// answered this window's send, so it is on nobody's way and moves no placement.
+export function sendIsHeld(row: Parameters<typeof liveFactsOf>[0] | undefined, now: number): boolean {
+  if (!row?.send_held) return false;
+  const facts = liveFactsOf(row);
+  return sendHeldReason(facts, deriveLiveAt(facts, now).agent_status) !== null;
+}
+
 // Whether a conversation still holds a row this window alone knows about: an
 // unsent, in-flight or failed send. A settled row is on the server already,
 // so dropping the conversation's cache loses nothing. The prunes that skip a
@@ -147,6 +156,7 @@ export function sessionsWithPendingSend(
 ): Set<string> {
   const ids = new Set<string>();
   for (const id in pendingMessages) {
+    if (sendIsHeld(sessions?.[id], now)) continue;
     if (convHasPendingSend(pendingMessages[id], now, answerHeldSince(sessions?.[id], now))) ids.add(id);
   }
   return ids;
