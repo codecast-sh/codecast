@@ -270,7 +270,25 @@ function removeFile(root: string, rel: string): void {
   }
 }
 
-type LevelOptions = { rewritten?: boolean; dryRun?: boolean; worktreeBase?: Map<string, string | null>; onWrite?: (rel: string) => void };
+type LevelOptions = { rewritten?: boolean; dryRun?: boolean; from?: string; worktreeBase?: Map<string, string | null>; onWrite?: (rel: string) => void };
+
+/**
+ * Run `fn` as the only level of the checkout at `cwd`. Git locks each index write separately; this holds the checkout
+ * across a level's snapshot, writes and rollback. What a level is worked out from (HEAD, the recorded bases) is read
+ * inside `fn`: read before the wait, it describes the checkout as it was before the level ahead moved it.
+ */
+export async function withLevelLock<T>(cwd: string, fn: (root: string, gitDir: string) => Promise<T>): Promise<T> {
+  const root = await git(cwd, ["rev-parse", "--show-toplevel"]);
+  const gitDir = await git(root, ["rev-parse", "--absolute-git-dir"]);
+  const release = await acquireFileLock(path.join(gitDir, "codecast", "level.lock"), {
+    staleMs: Number.POSITIVE_INFINITY, signals: false, what: "cast land level",
+  });
+  try {
+    return await fn(root, gitDir);
+  } finally {
+    release();
+  }
+}
 
 /**
  * Move the checkout at `cwd` to `target`. With `rewritten`, the branch's own
@@ -281,27 +299,22 @@ type LevelOptions = { rewritten?: boolean; dryRun?: boolean; worktreeBase?: Map<
  * when that is not HEAD's: a file frozen and shipped while an agent kept
  * typing descends from the frozen blob, so the merge must start there or
  * every later keystroke reads as a conflict with the shipped version.
+ *
+ * `from` is the HEAD the caller built `target` and `worktreeBase` on: a
+ * checkout that has moved off it is refused, since levelling it would take
+ * back whatever moved it.
  */
 export async function levelCheckout(cwd: string, target: string, opts: LevelOptions = {}): Promise<LevelResult> {
-  const root = await git(cwd, ["rev-parse", "--show-toplevel"]);
-  // Git locks each index write separately. Hold the checkout across the
-  // snapshot, writes and any rollback so a second level reads the new HEAD.
-  const dir = await git(root, ["rev-parse", "--absolute-git-dir"]);
-  const release = await acquireFileLock(path.join(dir, "codecast", "level.lock"), {
-    staleMs: Number.POSITIVE_INFINITY, signals: false, what: "cast land level",
-  });
-  try {
-    return await levelLocked(root, target, opts);
-  } finally {
-    release();
-  }
+  return withLevelLock(cwd, (root) => levelLocked(root, target, opts));
 }
 
-async function levelLocked(root: string, target: string, opts: LevelOptions): Promise<LevelResult> {
+/** levelCheckout for a caller already inside withLevelLock. */
+export async function levelLocked(root: string, target: string, opts: LevelOptions): Promise<LevelResult> {
   const from = await git(root, ["rev-parse", "HEAD"]);
   const to = await git(root, ["rev-parse", `${target}^{commit}`]);
   const empty: LevelResult = { ok: true, from, to, written: [], deleted: [], absorbed: [], merged: [], kept: [], conflicts: [] };
   if (from === to) return empty;
+  if (opts.from && opts.from !== from) return { ...empty, ok: false, reason: `HEAD moved from ${opts.from.slice(0, 9)} to ${from.slice(0, 9)} after ${to.slice(0, 9)} was built, so nothing was written; run again` };
   const branch = await gitTry(root, ["symbolic-ref", "-q", "HEAD"]);
   if (!branch) return { ...empty, ok: false, reason: "HEAD is detached: level moves a branch" };
   if (!opts.rewritten && (await gitTry(root, ["merge-base", "--is-ancestor", from, to])) === null) {
