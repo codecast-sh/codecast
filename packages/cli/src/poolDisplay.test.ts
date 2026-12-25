@@ -66,6 +66,8 @@ function castWith({ profiles, tokens }: { profiles: Record<string, object>; toke
   // a stand-in for `claude`, which a sign-in would run: it says what it was asked and stops
   fs.mkdirSync(path.join(home, "bin"));
   fs.writeFileSync(path.join(home, "bin", "claude"), '#!/bin/sh\necho "claude $@"\nexit 1\n', { mode: 0o755 });
+  // and one for a Mac's `security`, whose real answer lands in the output: no item is there, a write goes through
+  fs.writeFileSync(path.join(home, "bin", "security"), '#!/bin/sh\ncase "$1" in find-*) exit 44;; esac\nexit 0\n', { mode: 0o755 });
   fs.writeFileSync(path.join(home, ".codecast", "cc-accounts.json"), JSON.stringify({ profiles: Object.fromEntries(Object.entries(profiles).map(([k, v]: any) => [k, (({ name: _n, ...rest }) => rest)(v)])) }));
   const env = { PATH: `${path.join(home, "bin")}:${process.env.PATH}`, HOME: home, CODECAST_DIR: path.join(home, ".codecast") };
   for (const name of tokens) {
