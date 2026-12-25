@@ -15,6 +15,7 @@ import { authTables } from "@convex-dev/auth/server";
 import { v } from "convex/values";
 import { AGENT_STATUSES, DAEMON_COMMANDS, TEAM_FEATURE_KEYS, type TeamFeatureKey } from "@codecast/shared/contracts";
 import { secretExtraFields } from "./lib/secretFields";
+import { userModelPreferenceFields } from "./lib/userModelPreferences";
 import { userPrivacyFields } from "./lib/userPrivacyFields";
 import { cloudAutoscaleValidator, cloudHostReportValidator, cloudPlacementProgressValidator, hostReadinessValidator, localMirrorValidator } from "./lib/cloudHostValidators";
 import { openTaskValidator } from "./lib/openTasksValidator";
@@ -301,19 +302,7 @@ export default defineSchema({
     telemetry_opt_out: v.optional(v.boolean()),
     // Retired with the automatic ask suggestions; kept for the rows that hold it.
     ask_observer_enabled: v.optional(v.boolean()),
-    // Codecast-owned default model per agent client (client id → shared-contract
-    // option key, e.g. { claude: "fable" }). enqueueStartSession applies it when
-    // a launch carries no explicit per-session model, so every managed session
-    // launches with an explicit model flag and the agent's own saved default —
-    // a file any /model one-shot can rewrite — never decides. Set from the
-    // model picker's "Set as default"; validated against findModelOption.
-    default_models: v.optional(v.record(v.string(), v.string())),
-    // The agent clients this user's pickers show (registry ids). Absent means
-    // the registry default (pinnedAgentIds in shared/contracts/agentClients).
-    pinned_agents: v.optional(v.array(v.string())),
-    // The registry ids pinned_agents was chosen from, written with it. A client
-    // missing here was added later and follows its own default.
-    pinned_agents_known: v.optional(v.array(v.string())),
+    ...userModelPreferenceFields,
     notification_preferences: v.optional(v.object({
       team_session_start: v.boolean(),
       mention: v.boolean(),

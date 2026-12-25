@@ -25,6 +25,7 @@ import { downloadAttachedFile } from "./attachedFileDownload.js";
 import { mapLimit } from "@codecast/shared/async";
 import { holdConversationForPrompt, isForcedPastDialog, isMachineSent, promptHoldRemainingMs, releasePromptHold, setForcedPastDialog, setMachineSent, setPendingRedrive, noteResumeFailure, resumeParkRemainingMs, clearResumeFailures, explainParkedRow, isLateResend } from "./pendingPromptHold.js";
 import { newlyAsked, typedMenuReply, typedPollAnswer } from "./typedPollAnswer.js";
+import { planMenuSteps, tellContextKept } from "./planMenu.js";
 import { closeOwnCommandPanel, confirmModelSwitch, mayOpenPanel, paneDialogQuestion, rememberCommandPanel } from "./commandPanel.js";
 import { codexTurnErrorMessage } from "./codexTurnError.js";
 import { INGEST_CLIENTS, INGEST_WINDOW_ROWS, type IngestJob } from "./workers/ingestTypes.js";
@@ -305,6 +306,7 @@ import {
   type ProcessOwnership,
   type ProcessSessionClaim,
 } from "./sessionProcessMatcher.js";
+import { isSharedCodexServer } from "./codexSharedServer.js";
 import { getPosition, setPosition } from "./positionTracker.js";
 import { TokenDecryptError } from "./tokenEncryption.js";
 import { bearerFromStored, secretFromStored } from "./bearerToken.js";
@@ -572,7 +574,6 @@ const execAsync = (cmd: string, opts?: any): Promise<{ stdout: string; stderr: s
     _activeChildren.add(child);
   });
 };
-
 
 // Drop inherited Claude session markers, and fill a missing USER, before SAFE_ENV is captured (see agentEnv.ts).
 nameUser(scrubAgentEnv(process.env));
@@ -1639,7 +1640,6 @@ interface ConversationCache {
   [sessionId: string]: string;
 }
 
-
 interface PendingMessages {
   [sessionId: string]: Array<{
     uuid?: string;
@@ -2252,7 +2252,7 @@ const lastHookStatus = new Map<string, HookStatusData>();
 function currentAgentStatus(sessionId: string): AgentStatus | undefined {
   return lastSentAgentStatus.get(sessionId) ?? lastHookStatus.get(sessionId)?.status;
 }
-const pendingInteractivePrompts = new Map<string, { timestamp: number; options: Array<{ label: string; description?: string }>; isConfirmation?: boolean; deniesAt?: number; terminalDialog?: boolean; toolUseId?: string }>();
+const pendingInteractivePrompts = new Map<string, { timestamp: number; options: Array<{ label: string; description?: string }>; isConfirmation?: boolean; deniesAt?: number; terminalDialog?: boolean; toolUseId?: string; misnumbered?: number[] }>();
 // Last synthetic-prompt uuid emitted per session. The heartbeat clears the pending
 // guard whenever the pane momentarily stops showing a menu, so a resumed session that
 // re-renders the same blocking menu would otherwise re-emit (and re-surface, since the
@@ -4095,7 +4095,6 @@ async function executeCommandBatch(
     }
   }
 }
-
 
 let daemonCommandPollInFlight = false;
 // The outage clock feeds self-heal, which restarts the daemon. A failure it
@@ -16361,7 +16360,7 @@ async function checkForInteractivePrompt(
         // still re-emits instead of being swallowed by the re-emit guard.
         const bannerUuid = `limit-dialog-${sessionId}-${digest}-${Math.floor(now / 3_600_000)}`;
         if (lastEmittedSyntheticPrompt.get(sessionId) === bannerUuid) return;
-        pendingInteractivePrompts.set(sessionId, { timestamp: now, options: prompt.options, isConfirmation: !!prompt.isConfirmation });
+        pendingInteractivePrompts.set(sessionId, { timestamp: now, options: prompt.options, isConfirmation: !!prompt.isConfirmation, misnumbered: prompt.misnumbered });
         // If the CLI already wrote its own limit banner for this park (it does
         // when the limit cuts a turn mid-flight), that banner syncs via the
         // watcher and is the park signal — suppressing the card is the whole
@@ -16420,7 +16419,7 @@ async function checkForInteractivePrompt(
 
     const now = Date.now();
     const deniesAt = autoDenyDeadline(paneContent, now) ?? undefined;
-    pendingInteractivePrompts.set(sessionId, { timestamp: now, options: prompt.options, isConfirmation: prompt.isConfirmation, deniesAt, terminalDialog });
+    pendingInteractivePrompts.set(sessionId, { timestamp: now, options: prompt.options, isConfirmation: prompt.isConfirmation, deniesAt, terminalDialog, misnumbered: prompt.misnumbered });
 
     // Content-deterministic id: the same prompt detected by racing callers
     // upserts to one server row instead of N duplicate poll cards. A menu we
@@ -18767,8 +18766,8 @@ async function restoreSuspendedAgent(target: string, exec: typeof tmuxExec): Pro
 }
 
 // Loaded on the first poll answer, off the boot graph (lateAnswer.ts). A module-level name for the same reason as restoreSuspendedAgent.
-async function refuseLateAnswer(target: string, poll: NonNullable<ReturnType<typeof parsePollMessage>>, agentType: AgentClientId | undefined, delivery: TmuxDeliveryIdentity | undefined, screen: InteractivePrompt | null): Promise<InteractivePrompt | null> {
-  return (await import("./lateAnswer.js")).refuseLateTmuxAnswer(target, poll, agentType, delivery, screen, { tmuxExec, findSessionFile: awaitRecentSessionFile, log, readScreen: () => paneInteractivePrompt(target) });
+async function refuseLateAnswer(target: string, poll: NonNullable<ReturnType<typeof parsePollMessage>>, agentType: AgentClientId | undefined, delivery: TmuxDeliveryIdentity | undefined, screen: InteractivePrompt | null, onConfirmed: () => void): Promise<InteractivePrompt | null> {
+  return (await import("./lateAnswer.js")).refuseLateTmuxAnswer(target, poll, agentType, delivery, screen, { tmuxExec, findSessionFile: awaitRecentSessionFile, log, readScreen: () => paneInteractivePrompt(target), onConfirmed });
 }
 
 async function injectViaTmuxInner(target: string, content: string, agentType?: AgentClientId, opts?: TmuxInjectionOptions): Promise<void> {
@@ -18789,7 +18788,8 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
     let liveMenu = await paneInteractivePrompt(target);
     // The person's own words. The menu can close while the check waits for the transcript, so they are not tied to the first look.
     const fallbackText = (poll.typed || poll.text || pollDeclineText(poll) || "").trim();
-    if (liveMenu || !fallbackText) liveMenu = await refuseLateAnswer(target, poll, agentType, opts?.delivery, liveMenu);
+    let answersThisCall = false;
+    if (liveMenu || !fallbackText) liveMenu = await refuseLateAnswer(target, poll, agentType, opts?.delivery, liveMenu, () => { answersThisCall = true; });
     if (!liveMenu) {
       if (!fallbackText) {
         log(`Interactive menu no longer on screen in ${target}; dropped stale poll keys`);
@@ -18826,7 +18826,8 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
       return;
     }
 
-    const menuSteps = pollMenuSteps(poll);
+    // A plan card's answer presses the menu's own line for it, by its words, or says there is none (planMenu.ts).
+    const { steps: menuSteps, kept } = await planMenuSteps(liveMenu, poll, answersThisCall);
     for (const step of menuSteps) {
       // Enter takes whatever row is highlighted, and this answer names none.
       if (liveMenu.unnumbered && step.key === "Enter") {
@@ -18879,6 +18880,8 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
         await new Promise(resolve => setTimeout(resolve, 500));
       }
     }
+    // Not waited for: the pane is locked here, and a slow server would hold the next message to it.
+    if (kept) void tellContextKept(syncServiceRef, opts?.delivery?.conversationId, kept, log);
     log(`Injected poll response via tmux to ${target}`);
     return;
   }
@@ -20838,7 +20841,7 @@ async function stopSessionProcessesOutsideTree(sessionId: string): Promise<Resou
   const byPid = new Map(procs.map((p) => [p.pid, p]));
   const rows = (await snapshotProcessTableAsync({ timeout: 10_000 })).filter((r) => {
     const p = byPid.get(r.pid);
-    return p && r.command.includes(p.name.slice(0, 15));
+    return p && r.command.includes(p.name.slice(0, 15)) && !isSharedCodexServer(r.command);
   });
   const depth = (r: ProcRow) => { let d = 0; for (let c = byPid.get(r.ppid); c && d < 64; c = byPid.get(c.ppid)) d++; return d; };
   rows.sort((a, b) => depth(b) - depth(a));

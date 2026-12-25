@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { parseInteractivePrompt, jsonlHasPendingAskUserQuestion, spendLimitDialogBanner, usageLimitMenuBanner, jsonlTailEndsWithLimitBanner } from "./daemon.js";
+import { resolveInteractiveQuestions } from "./interactivePrompt.js";
 import { classifyApiErrorBanner } from "@codecast/shared/contracts";
 
 // Regression coverage for dropped Q&A descriptions: Claude Code's AskUserQuestion
@@ -216,6 +217,12 @@ describe("parseInteractivePrompt option descriptions", () => {
     expect(prompt!.options.map(o => o.label)).toEqual([
       "I'll bump the volume",
       "Proceed now, watch disk,",
+      "Let me inspect disk first",
+    ]);
+    // Beside the preview a label wraps, and the card shows it whole.
+    expect(resolveInteractiveQuestions(prompt!, null)[0].options.map((o: { label: string }) => o.label)).toEqual([
+      "I'll bump the volume (Recommended)",
+      "Proceed now, watch disk, abort if needed",
       "Let me inspect disk first",
     ]);
     // The core invariant: no box-drawing characters anywhere in the parsed card.

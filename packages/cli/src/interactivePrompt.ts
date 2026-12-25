@@ -5,10 +5,15 @@
 // daemon captures the pane and acts on what these return.
 import { isUsageLimitDialog } from "@codecast/shared/contracts";
 
+/** `labelRest`: the rows a label wraps onto beside a side preview, where its first row is all that `label` holds. */
+type MenuOption = { label: string; description?: string; labelRest?: string };
+
 // `unnumbered`: the menu's rows carry no digits, so an answer must move the
 // highlight (selectHighlightedOption) rather than press a digit. `detail`: the
-// dialog's own explanatory text between its title and its options.
-export type InteractivePrompt = { question: string; options: Array<{ label: string; description?: string }>; isConfirmation?: boolean; header?: string; firstOptionIdx?: number; multiSelect?: boolean; unnumbered?: boolean; detail?: string; askUserQuestion?: boolean };
+// dialog's own explanatory text between its title and its options. `misnumbered`:
+// the rows' own numbers, only when they do not count 1, 2, 3 …: the menu was not read
+// whole, and a row's place in the list is not the key that picks it.
+export type InteractivePrompt = { question: string; options: MenuOption[]; isConfirmation?: boolean; header?: string; firstOptionIdx?: number; multiSelect?: boolean; unnumbered?: boolean; detail?: string; askUserQuestion?: boolean; misnumbered?: number[] };
 
 // Unicode "Box Drawing" block (┌┐└┘─│ …). An AskUserQuestion option's `preview`
 // renders as a box to the RIGHT of the options; tmux capture-pane flattens those
@@ -16,6 +21,28 @@ export type InteractivePrompt = { question: string; options: Array<{ label: stri
 // Such content is never an option's own description — we drop it so a scraped card
 // never carries box-drawing glyphs (the full-fidelity card comes from the JSONL).
 const BOX_DRAWING_CHARS = /[─-╿]/;
+// The dialog's footer, which can follow the last option with no blank row between.
+const KEY_HINT = /\b(?:enter|esc(?:ape)?|tab|ctrl)\b[^()]*\b(?:to|for)\b/i;
+// The preview is a box: a row counts as beside it when the rows it touches show a corner, or both of its sides. A label with a "─" or "│" of its own is no preview.
+const BOX_EDGE = /[┌│└├╭╰┏┃┗┣╔║╚╠]/;
+const BOX_SIDES = /[┌└╭╰┏┗╔╚][─━═]{2,}|[│├┃┣║╠].*[│┤┃┫║╣]\s*$/;
+function besidePreview(lines: string[], at: number): boolean {
+  if (!BOX_EDGE.test(lines[at] ?? "")) return false;
+  for (const step of [-1, 1]) for (let i = at; BOX_EDGE.test(lines[i] ?? ""); i += step) if (BOX_SIDES.test(lines[i])) return true;
+  return false;
+}
+/** A row without the preview beside it. The box starts where its corner is; characters two cells wide shift that, and there the first edge is taken. */
+function leftOfPreview(lines: string[], at: number): string {
+  const row = lines[at];
+  let column = row.search(BOX_EDGE);
+  if (!/[\u1100-\u115f\u2e80-\uffef]|\p{Extended_Pictographic}/u.test(row)) {
+    for (const step of [-1, 1]) for (let i = at; BOX_EDGE.test(lines[i] ?? ""); i += step) {
+      const corner = lines[i].search(/[┌└╭╰┏┗╔╚][─━═]{2,}/);
+      if (corner >= 0 && BOX_EDGE.test(row[corner] ?? "")) column = corner;
+    }
+  }
+  return row.slice(0, column).trimEnd();
+}
 
 // Newer AskUserQuestion menus print a short label "chip" on its own line above the
 // question — e.g. "□ Stale pending policy". The glyph is a box/ballot character
@@ -218,7 +245,7 @@ export function parseInteractivePrompt(text: string, structural = false): Intera
   // menu reads as two options with no cursor — enough to miss the menu entirely
   // and let the readiness poll declare the pane idle while a modal is up.
   const optionPattern = /^\s*[❯›>)]*\s*(\d+)[.)]\s+(.+?)(?:\s{2,}(.+?))?$/;
-  const options: Array<{ label: string; description?: string }> = [];
+  const options: MenuOption[] = [];
   let firstOptionIdx = -1;
   let lastOptionIdx = -1;
   let gapCount = 0;
@@ -233,10 +260,18 @@ export function parseInteractivePrompt(text: string, structural = false): Intera
   // continuation lines BELOW the numbered label. We scan bottom-up, so those
   // lines arrive before their option; buffer them and attach on the next match.
   let pendingDesc: string[] = [];
+  let pendingLabel: string[] = [];
+  // The numbers the option rows carry on screen, in step with `options`.
+  const numbers: number[] = [];
+  const countsFromOne = () => numbers.every((n, at) => n === at + 1);
 
   for (let i = lines.length - 1; i >= 0; i--) {
-    const m = lines[i].match(optionPattern);
+    const preview = besidePreview(lines, i);
+    const m = (preview ? leftOfPreview(lines, i) : lines[i]).match(optionPattern);
     if (m) {
+      // The menu ends at its own line 1. Numbered text can sit right above it: the steps of a plan that fills
+      // the window were read as more options, and the answer's key was then the wrong line's (#699).
+      if (hasCursorIndicator && numbers.length >= 2 && countsFromOne()) break;
       if (lastOptionIdx < 0) lastOptionIdx = i;
       firstOptionIdx = i;
       if (/^\s*[❯›>]\s*\d/.test(lines[i])) hasCursorIndicator = true;
@@ -245,12 +280,14 @@ export function parseInteractivePrompt(text: string, structural = false): Intera
         .replace(CHECKBOX_PREFIX, "")        // multiSelect checkbox: "[ ]" / "[x]" / "☐"
         .replace(/\s*[✓✗✔☑]\s*/g, "")        // stray selection glyphs anywhere
         .trim();
-      if (label.length > 200) { pendingDesc = []; continue; }
+      if (label.length > 200) { pendingDesc = []; pendingLabel = []; continue; }
       // A same-line trailing segment is a real description only if it isn't the
       // right-hand preview box flattened onto this row (see BOX_DRAWING_CHARS).
-      const inlineDesc = m[3]?.trim();
+      const inline = m[3]?.trim();
+      // Beside a preview there are no descriptions, so what follows a double space is the label's own.
+      if (preview && inline) pendingLabel.unshift(inline);
       const descParts = [
-        inlineDesc && !BOX_DRAWING_CHARS.test(inlineDesc) ? inlineDesc : undefined,
+        preview ? undefined : inline,
         ...pendingDesc,
       ].filter((s): s is string => !!s);
       // The synthetic "Type something" / "Chat about this" rows never have a real
@@ -259,8 +296,9 @@ export function parseInteractivePrompt(text: string, structural = false): Intera
       const description = SYNTHETIC_OPTION.test(label)
         ? undefined
         : descParts.length ? descParts.join(" ") : undefined;
-      if (label) options.unshift({ label, description });
+      if (label) { options.unshift({ label, description, ...(pendingLabel.length ? { labelRest: pendingLabel.join(" ") } : {}) }); numbers.unshift(Number(m[1])); }
       pendingDesc = [];
+      pendingLabel = [];
       gapCount = 0;
     } else if (options.length > 0) {
       const trimmed = lines[i].trim();
@@ -272,11 +310,14 @@ export function parseInteractivePrompt(text: string, structural = false): Intera
       const isSeparator = /^[─━═\-_]{3,}$/.test(trimmed);
       // A row carrying any box-drawing glyph is the side-panel preview, not a
       // continuation of the option's description — treat it as a gap, not text.
-      const isBoxArt = BOX_DRAWING_CHARS.test(trimmed);
+      const isBoxArt = BOX_DRAWING_CHARS.test(trimmed) && (preview || !/[\p{L}\p{N}]/u.test(trimmed));
       if (trimmed && isIndented && !isSeparator && !isBoxArt && trimmed.length <= 300) {
         // Indented continuation line = description for the option just above it.
         pendingDesc.unshift(trimmed);
       } else if (!trimmed || isIndented || isSeparator || isBoxArt) {
+        // Left of the preview is the label's own column.
+        const beside = preview ? leftOfPreview(lines, i).trim() : "";
+        if (beside) pendingLabel.unshift(beside);
         gapCount++;
         if (gapCount > 8) break;
       } else {
@@ -284,6 +325,18 @@ export function parseInteractivePrompt(text: string, structural = false): Intera
       }
     }
   }
+
+  // The scan starts at the last option, so the rows its text wraps onto are below it.
+  const last = options[options.length - 1];
+  const rest: string[] = [];
+  const beside = lastOptionIdx >= 0 && besidePreview(lines, lastOptionIdx + 1);
+  for (let i = lastOptionIdx + 1; last && lastOptionIdx >= 0 && i < lines.length; i++) {
+    if (beside ? !besidePreview(lines, i) : !/^\s{4,}\S/.test(lines[i]) || BOX_DRAWING_CHARS.test(lines[i]) || KEY_HINT.test(lines[i])) break;
+    const text = (beside ? leftOfPreview(lines, i) : lines[i]).trim();
+    if (text) rest.push(text);
+  }
+  if (rest.length && beside) last.labelRest = [last.labelRest, ...rest].filter(Boolean).join(" ");
+  else if (rest.length && !SYNTHETIC_OPTION.test(last.label)) last.description = [last.description, ...rest].filter(Boolean).join(" ");
 
   // Structural gate for both paths: a live composer/spinner below the candidate
   // proves the pane is NOT blocked on a dialog — the "menu"/"hint" is scrolled
@@ -294,7 +347,7 @@ export function parseInteractivePrompt(text: string, structural = false): Intera
     if (hasCursorIndicator || hasFooter) {
       const { header, question } = extractPromptHeading(lines, firstOptionIdx);
       const auq = askUserQuestionFooter(lines, lastOptionIdx);
-      return { question, options, firstOptionIdx, ...(header ? { header } : {}), ...(hasCheckbox ? { multiSelect: true } : {}), ...(auq ? { askUserQuestion: true } : {}) };
+      return { question, options, firstOptionIdx, ...(header ? { header } : {}), ...(hasCheckbox ? { multiSelect: true } : {}), ...(auq ? { askUserQuestion: true } : {}), ...(countsFromOne() ? {} : { misnumbered: numbers }) };
     }
   }
 
@@ -585,7 +638,7 @@ export function resolveInteractiveQuestions(prompt: InteractivePrompt, sidecar: 
     question: prompt.question,
     ...(prompt.header ? { header: prompt.header } : {}),
     ...(prompt.detail ? { detail: prompt.detail } : {}),
-    options: prompt.options,
+    options: prompt.options.some((o) => o.labelRest) ? prompt.options.map(({ labelRest, ...option }) => (labelRest ? { ...option, label: `${option.label} ${labelRest}` } : option)) : prompt.options,
     ...(prompt.isConfirmation ? { isConfirmation: true } : {}),
     // The terminal's own dialog (a confirmation, folder trust, an unnumbered
     // /model list), not the agent's question menu: it takes no typed words, so

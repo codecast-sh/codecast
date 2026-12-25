@@ -4635,6 +4635,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
                     messageCount={conversation.message_count}
                     canEdit={!!conversation.is_own}
                     showToast={showToast}
+                    ownerDeviceId={(conversation as any).owner_device_id}
                   />
                 ) : null}
                 {conversation.git_branch && (
