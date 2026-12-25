@@ -11,6 +11,7 @@ import { setForcedPastDialog } from "./pendingPromptHold.js";
 import { typedMenuReply } from "./typedPollAnswer.js";
 import { parseInteractivePrompt } from "./interactivePrompt.js";
 import { shellQuote, spawnHarness, waitFor } from "./test-helpers/messagingHarness.js";
+import { PLAN_MENUS, planPane } from "./test-helpers/planMenuFixtures.js";
 
 // A plan or a question answered from a card that was open a while ago (a phone back
 // online, a send retried until it landed) pressed its keys into whatever the terminal
@@ -41,7 +42,7 @@ afterEach(() => {
 });
 
 /** A pane showing an open dialog, a session whose transcript is `lines`. */
-function sessionWithDialog(lines: string[], opts: { freeTextRow?: string; stamp?: string; extra?: Record<string, string[]> } = {}) {
+function sessionWithDialog(lines: string[], opts: { freeTextRow?: string; stamp?: string; extra?: Record<string, string[]>; screen?: string } = {}) {
   const project = join(home, ".claude", "projects", "-late-answer");
   mkdirSync(project, { recursive: true });
   writeFileSync(join(project, `${SESSION}.jsonl`), lines.join("\n") + "\n");
@@ -49,7 +50,10 @@ function sessionWithDialog(lines: string[], opts: { freeTextRow?: string; stamp?
   const cwd = mkdtempSync(join(tmpdir(), "codecast-late-answer-"));
   const statePath = join(cwd, "state.json");
   const fixture = fileURLToPath(new URL("./test-helpers/questionMenuTui.ts", import.meta.url));
-  const pane = spawnHarness({ cwd, jsonlPath: statePath, command: `exec bun ${[fixture, statePath, ...(opts.freeTextRow ? [opts.freeTextRow] : [])].map(shellQuote).join(" ")}` });
+  // `screen`: a fixed pane (it takes no key and records none), for a menu the stand-in does not draw.
+  if (opts.screen) writeFileSync(join(cwd, "screen.txt"), opts.screen);
+  const command = opts.screen ? `cat ${shellQuote(join(cwd, "screen.txt"))}; exec sleep 300` : `exec bun ${[fixture, statePath, ...(opts.freeTextRow ? [opts.freeTextRow] : [])].map(shellQuote).join(" ")}`;
+  const pane = spawnHarness({ cwd, jsonlPath: statePath, command });
   spawnSync("tmux", ["set-option", "-t", pane.tmuxSession, "@codecast_session_id", opts.stamp ?? SESSION]);
   const state = (): { menuOpen: boolean; declined: number; picked: string[]; delivered: string[] } => JSON.parse(readFileSync(statePath, "utf8"));
   return { pane, state, target: `${pane.tmuxSession}:0.0`, done: () => { pane.tearDown(); rmSync(cwd, { recursive: true, force: true }); } };
@@ -115,6 +119,21 @@ test.skipIf(!Bun.which("tmux"))("a plan the transcript still shows open is not a
     await waitFor(() => pane.capturePane().includes("Esc to cancel"));
     await expect(injectViaTmux(target, answer({ tool_use_id: "plan" }), "claude")).rejects.toMatchObject({ reason: "another-waits" });
     expect(state()).toEqual(UNTOUCHED);
+  } finally {
+    done();
+  }
+}, 60_000);
+
+// The late check comes first: a plan card answered after its plan went, on a menu that also has no line for it, is told it came too late.
+test.skipIf(!Bun.which("tmux"))("a late plan answer on a menu with no clear line is refused as late, not as lacking the line", async () => {
+  const noClear = PLAN_MENUS.find((m) => m.clear === null)!;
+  const { pane, target, done } = sessionWithDialog(permissionWaits(), { screen: planPane(noClear.rows) });
+  try {
+    await waitFor(() => pane.capturePane().includes("Would you like to proceed?"));
+    const err = await injectViaTmux(target, answer({ tool_use_id: "plan" }), "claude").then(() => null, (e: unknown) => e);
+    expect(err).toBeInstanceOf(LateAnswerError);
+    expect(err).toMatchObject({ reason: "no-longer-waiting" });
+    expect(lateAnswerNotice(err as LateAnswerError)).toContain("came too late");
   } finally {
     done();
   }
@@ -206,9 +225,9 @@ test.skipIf(!Bun.which("tmux"))("after /clear the delivery's own session is judg
 }, 120_000);
 
 // "Send again" sends the person's words as a message. Typed at a question menu, the converter would read "Cap at 2 full suites"
-// in them as the option and press it. Marked as a Send again, they wait for the menu to close.
+// as the option and press it. Marked as a Send again, they wait for the menu to close.
 test.skipIf(!Bun.which("tmux"))("a Send again is not turned into a key by the question menu on screen", async () => {
-  const words = "Cap at 2 full suites, but only after the slow tier is done";
+  const words = "Cap at 2 full suites";
   const { pane, state, target, done } = sessionWithDialog([call("q2", "AskUserQuestion", Date.now() - 5000)], { freeTextRow: "Type something else" });
   try {
     await waitFor(() => pane.capturePane().includes("Esc to cancel"));
@@ -216,6 +235,28 @@ test.skipIf(!Bun.which("tmux"))("a Send again is not turned into a key by the qu
     setForcedPastDialog("again-1", false, { created_at: Date.now(), client_id: "late-answer_1700000000000" });
     await expect(injectViaTmux(target, words, "claude", { delivery: { messageId: "again-1", conversationId: "conv-late", sessionId: SESSION } })).rejects.toThrow("human answer");
     expect(state()).toEqual(UNTOUCHED);
+  } finally {
+    done();
+  }
+}, 60_000);
+
+// A window too short for the question scrolls its first option away, and the card still offers it. When the transcript
+// shows that very question waiting, its number is the question's own.
+test.skipIf(!Bun.which("tmux"))("a card's number counts for the question the transcript shows waiting, though its line is not on screen", async () => {
+  const { pane, state, target, done } = sessionWithDialog([call("q2", "AskUserQuestion", Date.now() - 5000)]);
+  try {
+    await waitFor(() => pane.capturePane().includes("Esc to cancel"));
+    const gone = { display: "An option that scrolled off" };
+    await expect(injectViaTmux(target, answer(gone), "claude")).rejects.toBeInstanceOf(LateAnswerError);
+    await expect(injectViaTmux(target, answer({ ...gone, tool_use_id: "q1" }), "claude")).rejects.toBeInstanceOf(LateAnswerError);
+    // A form's first key is for its first question, which may have been answered at the terminal by now.
+    await expect(injectViaTmux(target, answer({ display: `${gone.display}, Blue`, keys: ["1", "1", "Enter"], tool_use_id: "q2" }), "claude")).rejects.toBeInstanceOf(LateAnswerError);
+    // The same where one of its questions takes several picks, which marks the whole form.
+    await expect(injectViaTmux(target, answer({ display: `${gone.display}, Blue`, keys: ["1", "Right", "2", "Enter"], multi: true, tool_use_id: "q2" }), "claude")).rejects.toBeInstanceOf(LateAnswerError);
+    expect(state()).toEqual(UNTOUCHED);
+    await injectViaTmux(target, answer({ ...gone, tool_use_id: "q2" }), "claude");
+    await waitFor(() => state().picked.length > 0);
+    expect(state().picked).toEqual(["1"]);
   } finally {
     done();
   }

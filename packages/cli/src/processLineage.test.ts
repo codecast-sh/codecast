@@ -101,6 +101,38 @@ describe("ProcessLineage + reapTargets", () => {
   });
 });
 
+// Codex 0.180: the first Codex terminal opened starts the server every other one connects to. Closing that pane when it
+// went idle took the server, and three other sessions stopped on "Couldn't reconnect to the app server" (Dec 25).
+describe("Codex's shared server", () => {
+  const BIN = "/Users/x/.codex/packages/app-server-daemon/releases/0.180.0-aarch64-apple-darwin/bin/codex";
+  const SERVER = `${BIN} app-server --listen unix:// --analytics-default-enabled --managed-daemon`;
+  const cells: Array<[number, number, number, string, number, string]> = [
+    [800, 1, 800, "ttys028", 1, "-bash"],
+    [810, 800, 810, "ttys028", 2, "/Users/x/.bun/bin/codex resume 01a29f8a"],
+    [811, 810, 810, "ttys028", 3, "node mcp-server.js"],
+    [820, 810, 820, "??", 3, SERVER],
+    [821, 810, 821, "??", 3, `${BIN} app-server daemon pid-update-loop`],
+    [830, 820, 830, "??", 90, "/bin/zsh -lc npm test"],
+  ];
+  const procs = cells.map(([pid, ppid, pgid, , s, command]) => row(pid, ppid, pgid, at(s), command));
+  const lineage = new ProcessLineage();
+  lineage.observe(new Map(cells.map(([pid, ppid, pgid, tty, s, command]) => [pid, info(pid, ppid, pgid, tty, at(s), command)])), (p) => /codex( |$)/.test(p.command ?? ""));
+  const kill = (table: ProcRow[], root: number) =>
+    reapTargets(table, [root], { selfPid: 99999, uid: 501, descendsFrom: (r, t, all) => lineage.descendsFrom(r, t, all) }).targets.map((t) => t.pid).sort();
+
+  test("closing the pane that started it leaves it running, with its updater and what it runs for other sessions", () => {
+    expect(kill(procs, 800)).toEqual([800, 810, 811]);
+  });
+
+  test("a command that outlived the server is not the pane's either", () => {
+    expect(kill(procs.filter((p) => p.pid !== 820).map((p) => (p.pid === 830 ? { ...p, ppid: 1 } : p)), 800)).toEqual([800, 810, 811]);
+  });
+
+  test("the app server the daemon runs for itself is no shared server", () => {
+    expect(kill(procs.map((p) => (p.pid === 820 ? { ...p, command: "/Users/x/.bun/bin/codex app-server" } : p)), 800)).toContain(820);
+  });
+});
+
 // A background tool shell (`npm run dev`, 400) was seen under the agent with
 // npm (410) in its group. Between two samples npm forked the server (420), and
 // then the shell, npm and the agent all exited. The server was never seen under
