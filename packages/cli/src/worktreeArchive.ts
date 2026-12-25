@@ -27,6 +27,10 @@
  * socket, an unreadable file, a lock, too much to copy. Every file is read and hashed here, never taken from git's stat
  * cache; the finished record is read back and compared with the tree; and the comparison runs once more after the tree
  * was renamed into the trash, where a difference puts it back. Then only does its delete start.
+ *
+ * Known limit: the tree and its git directory move in two renames, one right after the other, and go back the same way. A
+ * `git worktree prune` that lands exactly between the two still deletes the git directory. The files then stand without
+ * git, tied to no other worktree, and the record stays: `cast ws unarchive <name> --to <folder>` brings all of it back.
  */
 
 import { createHash } from "node:crypto";
