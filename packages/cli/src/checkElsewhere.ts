@@ -94,6 +94,8 @@ export interface ElsewhereDeps {
   refusal: () => string | null;
   /** Aborted once the answer no longer matters: nothing more is asked or added, and a run on a host is cancelled. */
   signal?: AbortSignal;
+  /** Whether this machine has a registered host at all, looked at or not. */
+  registered?: () => Promise<boolean>;
   /** Add one of this person's own hosts for checks, none of `have` (hosts/adopt.ts adoptForCheck). */
   adopt: (have: string[]) => Promise<{ adopted?: { id: string }; why?: string; noOther?: true }>;
   /** `cast check <projects>` on that host through `cast run`, waiting at most `maxWaitS`. */
@@ -147,6 +149,7 @@ export function failureSaid(stderr: string): string | undefined {
 }
 
 const NO_HOST = "no other machine is registered to take it (`cast run hosts` lists none)";
+const NONE_FREE = "no registered host is known to be free for any work (`cast run hosts` says why)";
 
 export async function checkElsewhere(projects: string[], needGb: number, deps: ElsewhereDeps, budgetS = ELSEWHERE_BUDGET_S): Promise<ElsewhereResult> {
   const began = Date.now();
@@ -204,10 +207,9 @@ export async function checkElsewhere(projects: string[], needGb: number, deps: E
     if (deps.signal?.aborted || !tried.every((t) => t.full) || budgetS - elapsedS() < MIN_HOST_WAIT_S) break;
     const { adopted, why, noOther } = await deps.adopt([...looked]);
     if (noOther) allSeen = true;
-    if (!adopted && why) {
-      if (tried.length) deps.note(`every host is full, and no other was added: ${why}`);
-      else none = `${NO_HOST}, and none was added: ${why}`;
-    }
+    if (!adopted && tried.length && why) deps.note(`every host is full, and no other was added: ${why}`);
+    // None was looked at: a registered one is reserved, or nobody could say whether it is.
+    if (!adopted && !tried.length) none = `${(await deps.registered?.()) ? NONE_FREE : NO_HOST}${why ? `, and none was added: ${why}` : ""}`;
     if (!adopted || looked.has(adopted.id)) break;
     added.add(adopted.id);
   }
@@ -288,6 +290,7 @@ export const realDeps = (root: string, note: (line: string) => void, signal?: Ab
     if (process.env.CAST_RUN_LOCAL_HOST) return hosts;
     return [...hosts, ...(await checkHostRoom()).filter((c) => !hosts.some((h) => h.id === c.id))];
   },
+  registered: async () => (await import("./browser/cloudHost.js")).readHosts().length > 0,
   adopt: async (have) => {
     if (process.env.CAST_RUN_LOCAL_HOST) return { why: "CAST_RUN_LOCAL_HOST stands in for every host" };
     const r = await (await import("./hosts/adopt.js")).adoptForCheck(note, { have, signal });

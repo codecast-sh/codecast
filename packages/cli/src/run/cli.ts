@@ -34,6 +34,9 @@ import {
 } from "./client.js";
 import type { HostInfoWire, RunStateWire } from "./hostRunner.js";
 
+/** Why a run may go to a host reserved for one job. An environment variable, so a script can carry it before every machine has a cast that asks. */
+const RESERVED_WHY = "CAST_RUN_RESERVED";
+
 export const RUN_USAGE = `Usage: cast run [options] -- <command...>
 
 Run one command on a cloud host against this checkout as it is now (uncommitted
@@ -46,7 +49,8 @@ edited here during the run is kept, and the host's copy goes to
 the run no longer makes stays. Files git ignores (.env and the like) stay here.
 
 Options:
-  --host [id]          a registered host (cast remote hosts); default: the least loaded one that has room
+  --host [id]          a registered host (cast remote hosts); default: the least loaded one that has room.
+                       One reserved for one job is refused unless ${RESERVED_WHY}="<why>" is set
   --max-wait <sec>     stop waiting after this long and exit 124; the run continues
   --detach             print the run id once the host accepts it, and return (cast run wait brings its outputs back)
   --env KEY[=VALUE]    pass an environment variable (this machine's value when no =); kept with the run on the host for a day
@@ -162,7 +166,7 @@ function hostRecord(cloud: CloudHost): RunRecord["host"] {
  * with room, else the default host woken. With `wake: false` (a dry run)
  * nothing is started: a stopped host is reported as the one a run would wake.
  */
-type Chosen = { host: RunRecord["host"]; info?: HostInfoWire; wouldWake?: boolean; sticky?: CloudHost };
+type Chosen = { host: RunRecord["host"]; info?: HostInfoWire; wouldWake?: boolean; sticky?: CloudHost; reservedWhy?: string };
 
 const dialable = async (hosts: CloudHost[]) => {
   const ok = await Promise.all(hosts.map((h) => dialsWithoutWakingNow(h)));
@@ -219,18 +223,21 @@ async function chooseHost(flag: string | true | undefined, needGb: number, log: 
   if (typeof flag === "string") {
     // A check host is used where it stands, never woken.
     const check = readHosts().some((h) => h.id === flag) ? undefined : readCheckHosts().find((h) => h.id === flag);
-    try {
-      const named = check ?? resolveCloudHost(flag);
-      // Asked now: the id may come from a brief or an old listing, and nothing here has read the reservation since.
-      const [now] = await hostReservations(undefined, undefined, [named]);
-      if (now!.host.reservedFor) log(`${flag} is reserved for one job (${now!.host.reservedFor}); unless this run is part of it, cancel it and leave --host out`);
-      else if (!now!.told) log(`${flag} may be reserved for one job: its reservation could not be read`);
-      return check ? { host: hostRecord(check) } : await up(named);
-    } catch (e) {
-      throw new InfraError((e as Error).message, "cast remote hosts lists the registered hosts; the command did not start");
-    }
+    const refused = (e: unknown) => new InfraError((e as Error).message, "cast remote hosts lists the registered hosts; the command did not start");
+    let named: CloudHost;
+    try { named = check ?? resolveCloudHost(flag); } catch (e) { throw refused(e); }
+    // Asked now: the id may come from a brief or an old listing, and nothing here has read the reservation since.
+    const [now] = await hostReservations(undefined, undefined, [named]);
+    const job = now!.host.reservedFor;
+    const why = process.env[RESERVED_WHY]?.trim();
+    if (job && !why) throw new InfraError(`${flag} is reserved for one job (${job}) and takes no other run`, `leave --host out and cast picks a host (a typecheck: cast check <project> --elsewhere). Only when this run is part of that job, say why: ${RESERVED_WHY}="<why>" cast run --host ${flag} …`);
+    if (job) log(`${flag} is reserved for one job (${job}); this run goes there because: ${why}`);
+    else if (!now!.told) log(`${flag} may be reserved for one job: its reservation could not be read`);
+    const reservedWhy = job ? { reservedWhy: why } : {};
+    if (check) return { host: hostRecord(check), ...reservedWhy };
+    try { return { ...(await up(named)), ...reservedWhy }; } catch (e) { throw refused(e); }
   }
-  // A host reserved for one job (devices.reserved_for) takes runs only when named with --host.
+  // A host reserved for one job (devices.reserved_for) takes runs only when named with --host, with the reason (RESERVED_WHY).
   const open = await hostsOpenToRuns();
   if (!open.length && readHosts().length) throw new InfraError("no registered host is known to be free for any work: each is reserved for one job, or its reservation could not be read", "cast run hosts says which; the command did not start");
   const cands = await dialable(pickable(open));
@@ -383,6 +390,7 @@ async function mainAction(args: string[]): Promise<number> {
       ...(flags.maxUploadMb ? { maxUploadMb: flags.maxUploadMb } : {}),
       ...(flags.queueWaitS ? { queueWaitS: flags.queueWaitS } : {}),
       quiet: flags.quiet,
+      ...(c.reservedWhy ? { reservedWhy: c.reservedWhy } : {}),
       timings: { pickMs },
       onId: (id) => { runId = id; },
       onPrepared: (id) => { preparedId = id; },
@@ -449,6 +457,7 @@ function showRun(rec: RunRecord, state: RunStateWire | null, json: boolean, unre
   const lines = [
     `${rec.id}  ${rec.argv.join(" ")}`,
     `host      ${rec.host.id}${state ? ` (${state.host})` : ""}, slot ${state?.slot ?? "-"}`,
+    ...(rec.reservedWhy ? [`reserved  this run went there because: ${rec.reservedWhy}`] : []),
     `state     ${state ? state.phase : unreachable ? `unknown: ${rec.host.id} is ${unreachable}${rec.code !== undefined ? ` (last seen exit ${rec.code})` : ""}` : "gone from the host"}${state?.code !== undefined ? `, exit ${state.code}` : ""}${state?.reason ? ` (${state.reason})` : ""}`,
     `snapshot  ${rec.sha.slice(0, 10)}${rec.dirty ? " with uncommitted work" : ""}, ${fmtBytes(rec.uploadBytes ?? 0)} sent`,
     ...(state?.deps ? [`deps      ${state.deps.clone === "none" ? "none" : `${state.deps.warm ? "warm" : `cold (install ${fmtMs(state.deps.installMs ?? 0)})`}, ${state.deps.clone}`}`] : []),
