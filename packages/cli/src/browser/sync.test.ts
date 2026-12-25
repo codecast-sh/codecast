@@ -130,6 +130,13 @@ describe("on the cloud host", () => {
     expect(h.out.at(-1)).toContain(DATACENTER_IP_NOTE);
     expect(h.calls.queries).toBe(0);
   });
+  test("a sleeping manager's refusal keeps its name and gets the same retry line", async () => {
+    const h = harness({ mutationError: "[CONVEX M(cloud:requestBrowserSync)] [Request ID: abc] Server Error\nUncaught Error: MacBook-Pro-4 manages this host and is not one of your online laptops right now. Wake it and retry, or name another laptop with --via <device-id>\n  at handler (../convex/cloud.ts:400:3)" });
+    expect(await runBrowserSync("github.com", opts, h.deps)).toBe(1);
+    expect(h.err[0]).toContain("MacBook-Pro-4 manages this host");
+    expect(h.err[0]).toContain("--via <device-id>");
+    expect(h.err[1]).toContain("retry once your laptop is awake");
+  });
   test("a missing server function (old CLI/server pair) names the update", async () => {
     const h = harness({ mutationError: "[CONVEX M(cloud:requestBrowserSync)] Server Error\nCould not find public function for 'cloud:requestBrowserSync'" });
     expect(await runBrowserSync("github.com", opts, h.deps)).toBe(1);
