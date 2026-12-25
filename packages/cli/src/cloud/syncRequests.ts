@@ -26,9 +26,9 @@ import { gitSshUrl, remoteHome, shq, sshBase, sshDestination, sshShell, type Rem
 import { mergeTrees, overlayTree, sshHostSide } from "./liveSync.js";
 import type { LiveSyncJobs } from "./liveSyncJobs.js";
 import { FETCH_EXCLUDED_NAMES, homeLoginReason } from "./mirror/discovery.js";
-import { groupSyncSkipped } from "@codecast/shared/contracts";
+import { groupSyncSkipped, syncFetchable } from "@codecast/shared/contracts";
 import { GIT_PUSH } from "../gitPush.js";
-import { isLeftBehind, leaveBehindNames, leftBehindInFolder, refuseCommitsHolding } from "../remote/leaveBehind.js";
+import { leftBehindInPath, refuseCommitsHolding } from "../remote/leaveBehind.js";
 import { describeSkipped, runRemoteSide, runSide, type LandResult, type LsEntry, type Skipped, type SnapshotResult, type SyncScope } from "./syncSide.js";
 
 /** Nothing a single pull carries may be bigger than this; past it the answer names the size. */
@@ -159,7 +159,7 @@ export async function handleSyncRequest(args: SyncRequestArgs, deps: SyncRequest
 
 /**
  * What stayed on one machine, in a few lines: dependency folders as one
- * count, then the rest largest first, then how to get any of it.
+ * count, then credential files, then the rest largest first, then how to get what can be fetched.
  */
 export function skippedLines(label: string, skipped: Skipped[], fetchable = false): string[] {
   if (!skipped.length) return [];
@@ -169,7 +169,7 @@ export function skippedLines(label: string, skipped: Skipped[], fetchable = fals
     ...(rebuilt.length ? [`  ${rebuilt.length} dependency or build folder${rebuilt.length === 1 ? "" : "s"} (${rebuilt.slice(0, 3).map((s) => s.path).join(", ")}${rebuilt.length > 3 ? ", …" : ""}): rebuilt on each machine`] : []),
     ...named.map((s) => `  ${describeSkipped(s)}`),
     ...(more ? [`  …and ${more} more`] : []),
-    ...(fetchable && named.length ? ["  cast sync pull <path> brings any of these here"] : []),
+    ...(fetchable && syncFetchable(named) !== "none" ? [`  cast sync pull <path> brings any of these here${syncFetchable(named) === "some" ? ", except the credential files" : ""}`] : []),
   ];
 }
 
@@ -282,13 +282,10 @@ export function packCommand(fromRoot: string, rels: string[], outside: boolean):
   return `tar -C ${shq(fromRoot)} ${excludes}-cf - -- ${rels.map(shq).join(" ")}`;
 }
 
-/** Throws when a pulled path is, holds, or links to a credential file that stays on this laptop. */
-function refuseLeftBehind(m: { asked: string; from: string; fromRoot: string; rel: string }, kind: LsEntry["kind"]): void {
-  const names = leaveBehindNames();
-  const real = deepestRealPathSync(m.from);
-  const held = isLeftBehind(m.fromRoot, m.rel, names) || isLeftBehind(path.dirname(real), path.basename(real), names) ? m.asked
-    : kind === "dir" ? leftBehindInFolder(m.from, names)[0] : undefined;
-  if (held) throw new Error(`${held} stays on the laptop; a sync never carries it${held === m.asked ? "" : `, so name the parts of ${m.asked} you need`}`);
+/** Throws when a path the host asks for is, holds, or leads to a credential file that stays on this laptop. */
+function refuseLeftBehind(m: { asked: string; from: string }): void {
+  const held = leftBehindInPath(m.from);
+  if (held) throw new Error(held === m.from ? `${m.asked} stays on the laptop; a sync never carries it` : `${held} stays on the laptop; a sync never carries it, so name the parts of ${m.asked} you need`);
 }
 
 async function pullPaths(args: SyncRequestArgs, host: RemoteHost, where: Parameters<typeof mapPath>[1]): Promise<SyncAnswer> {
@@ -296,9 +293,9 @@ async function pullPaths(args: SyncRequestArgs, host: RemoteHost, where: Paramet
   const sizes = await runSide<LsEntry[]>({ op: "ls", cwd: args.local_root, paths: mapped.map((m) => m.from) });
   const missing = mapped.filter((_, i) => sizes[i]!.kind === "missing");
   const present = mapped.filter((_, i) => sizes[i]!.kind !== "missing");
-  mapped.forEach((m, i) => refuseLeftBehind(m, sizes[i]!.kind));
   const total = sizes.reduce((n, s) => n + (s.bytes ?? 0), 0);
   if (total > PULL_HARD_CAP_BYTES) throw new Error(`that is ${mb(total)}, over the ${mb(PULL_HARD_CAP_BYTES)} a pull carries; name smaller parts`);
+  for (const m of mapped) refuseLeftBehind(m);
   // One tar stream per root, unpacked in the matching place on the host.
   const groups = new Map<string, { fromRoot: string; toRoot: string; rels: string[]; outside: boolean }>();
   for (const m of present) {
@@ -347,7 +344,8 @@ async function diff(args: SyncRequestArgs, deps: SyncRequestDeps, host: RemoteHo
   if (!p) throw new Error("diff names one path");
   // With a sync running, the laptop's side of a repo file is its laptop copy; otherwise the checkout.
   const copy = deps.jobs.describe(args.conversation_id)?.dir;
-  const m = mapPath(p, copy ? { ...where, localRoot: copy } : where);
+  const m = { asked: p, ...mapPath(p, copy ? { ...where, localRoot: copy } : where) };
+  refuseLeftBehind(m);
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "codecast-diff-"));
   try {
     const label = m.rel.split(path.sep).join("/");

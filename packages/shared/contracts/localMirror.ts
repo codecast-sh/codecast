@@ -33,13 +33,19 @@ export const SYNC_SKIP_WORDS: Record<SyncSkipReason, string> = {
 
 /**
  * What stayed behind, the way both the CLI and the app list it: dependency
- * and build folders as one group, then everything else largest first, the
- * first `shown` of them named and the rest counted.
+ * and build folders as one group, then credential files, then everything else
+ * largest first, the first `shown` of them named and the rest counted.
  */
 export function groupSyncSkipped<T extends { path: string; reason: SyncSkipReason; bytes?: number }>(items: readonly T[], shown = 8): { rebuilt: T[]; named: T[]; more: number } {
   const rebuilt = items.filter((s) => s.reason === "rebuilt");
-  const rest = items.filter((s) => s.reason !== "rebuilt").sort((a, b) => (b.bytes ?? 0) - (a.bytes ?? 0));
+  const rest = items.filter((s) => s.reason !== "rebuilt").sort((a, b) => Number(b.reason === "credential") - Number(a.reason === "credential") || (b.bytes ?? 0) - (a.bytes ?? 0));
   return { rebuilt, named: rest.slice(0, shown), more: Math.max(0, rest.length - shown) };
+}
+
+/** Whether `cast sync pull` can bring what stayed behind: all of it, all but the credential files, or none. */
+export function syncFetchable(items: readonly { reason: SyncSkipReason }[]): "all" | "some" | "none" {
+  const kept = items.filter((s) => s.reason === "credential").length;
+  return kept === items.length ? "none" : kept ? "some" : "all";
 }
 
 /** "big.mov (300 MB): over the per-file limit". */

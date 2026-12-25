@@ -260,7 +260,7 @@ A failed step is reported with its output and retried on the next wake; it never
 
 ## `[sync]`
 
-What travels between the laptop and a cloud host when a session starts there and while its folder is kept in step (`cloud/syncSide.ts`). By default the whole working folder travels, gitignored files like `.env` included, since both machines are the person's own. What stays on its own machine, each for a reason `cast sync status` names: dependency and build folders the host rebuilds (`node_modules`, `.venv`, `target`, `dist`, `dist-*`, `.next`, …), untracked audio and video (renders, recordings), untracked compiled programs (they run only where they were built), an untracked file over 100 MB, the largest untracked files while the lot is over 1 GB, files a running process owns (sockets, database journals), nested repositories, and per-machine folders (codecast's worktrees and logs, other agent tools' worktrees, a local Convex backend). A tracked file always travels. This table adjusts that for the repo:
+What travels between the laptop and a cloud host when a session starts there and while its folder is kept in step (`cloud/syncSide.ts`). By default the whole working folder travels, gitignored files like `.env` included, since both machines are the person's own. A short list of credential files never does (below). What stays on its own machine, each for a reason `cast sync status` names: dependency and build folders the host rebuilds (`node_modules`, `.venv`, `target`, `dist`, `dist-*`, `.next`, …), untracked audio and video (renders, recordings), untracked compiled programs (they run only where they were built), an untracked file over 100 MB, the largest untracked files while the lot is over 1 GB, files a running process owns (sockets, database journals), nested repositories, and per-machine folders (codecast's worktrees and logs, other agent tools' worktrees, a local Convex backend). A tracked file always travels. This table adjusts that for the repo:
 
 ```toml
 [sync]
@@ -268,9 +268,9 @@ always = ["fixtures/big.bin", "node_modules/@local"]   # travel even where a def
 never = ["data/local.db", "*.sqlite"]                  # stay on their own machine
 ```
 
-A pattern with no `/` matches a name at any depth; `**` crosses folders. A person's own patterns go in `cast config sync_always` and `cast config sync_never` (comma-separated) and add to the repo's. Anything that stayed behind can still be fetched on request: `cast sync pull <path>`.
+A pattern with no `/` matches a name at any depth; `**` crosses folders. A person's own patterns go in `cast config sync_always` and `cast config sync_never` (comma-separated) and add to the repo's. Anything else that stayed behind can still be fetched on request: `cast sync pull <path>`.
 
-Moving a session to another machine (`cast migrate`, `cast remote push`) copies the `[setup] copy` files with the checkout, except a short built-in list of credential files such as `packages/convex/.env.local`, which stay on this machine. `cast config move_leave_behind "path/one,path/two"` names more files or folders by exact path, relative to the repository. The move prints what it left. It refuses before copying anything when it cannot keep one here: git tracks or does not ignore the file, an unpushed commit holds it, it is reached through a symlink, or the config cannot be read.
+A built-in list of credential files, `packages/convex/.env.local` and `outreach/backend/.env`, stays on its own machine. `cast config move_leave_behind "path/one,path/two"` adds files or folders by exact path, relative to the repository. The list holds for a cloud start, a synced folder, `cast cloud`, `cast sync pull` and `cast sync diff`, and for moving a session to another machine (`cast migrate`, `cast remote push`), which otherwise copies the `[setup] copy` files with the checkout. No `always` pattern lifts it. What stayed is printed, or listed in `cast sync status`. Nothing is copied when codecast cannot keep such a file here: git tracks it, an unpushed commit holds it, it is reached through a symlink, or the config cannot be read. A move also refuses one git does not ignore.
 
 ## `backend`
 

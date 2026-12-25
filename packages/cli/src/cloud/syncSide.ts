@@ -168,7 +168,20 @@ const matches = (list, rel) => list.some((m) => m.re.test(rel) || (m.base && rel
 // Credential files that stay on their own machine, matched as remote/leaveBehind.ts isLeftBehind does.
 const fold = (p) => p.normalize("NFC").toLowerCase();
 const credentials = req.credentials.map(fold);
-const isCredential = (rel) => { const file = fold(path.join(cwd, rel)), under = fold("/" + rel + "/"); return credentials.some((n) => file.endsWith("/" + n) || under.includes("/" + n + "/")); };
+const roots = [...new Set([cwd, fs.existsSync(cwd) ? fs.realpathSync(cwd) : cwd])];
+const isCredential = (rel) => { const under = fold("/" + rel + "/"); return credentials.some((n) => roots.some((r) => fold(path.join(r, rel)).endsWith("/" + n)) || under.includes("/" + n + "/")); };
+// The credential file reached through the link at rel, a folder on the way to it: its contents are then somewhere under another name too.
+const credentialThrough = (rel) => {
+  const file = fold(path.join(cwd, rel));
+  for (const n of req.credentials) {
+    const parts = n.split("/");
+    for (let i = 1; i < parts.length; i++) {
+      const rest = parts.slice(i).join("/");
+      if (file.endsWith("/" + fold(parts.slice(0, i).join("/"))) && fs.existsSync(path.join(cwd, rel, rest))) return rel + "/" + rest;
+    }
+  }
+  return null;
+};
 // A dir some always pattern reaches into must be walked, not skipped whole.
 const alwaysInside = (rel) => (scope.always || []).some((p) => String(p).replace(/^\.\//, "").startsWith(rel + "/"));
 
@@ -199,6 +212,8 @@ async function snapshotOnce(commit, ref) {
         skipped.push({ path: e.isDirectory() ? r + "/" : r, reason: "credential" });
         continue;
       }
+      const through = e.isSymbolicLink() && credentialThrough(r);
+      if (through) throw new Error(through + " is reached through the link " + r + ", so a file that must stay on its own machine may also be here under another name; nothing was copied");
       const lifted = matches(always, r);
       if (inRebuilt && !lifted && !alwaysInside(r)) { if (!indexed.has(r)) skipped.push({ path: e.isDirectory() ? r + "/" : r, reason: "rebuilt" }); continue; }
       if (!lifted && matches(never, r)) { if (!indexed.has(r)) skipped.push({ path: e.isDirectory() ? r + "/" : r, reason: "never" }); continue; }

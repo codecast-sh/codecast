@@ -346,6 +346,30 @@ describe("credential files stay on their own machine", () => {
     await expect(snap(linked)).rejects.toThrow("is a link");
   });
 
+  test("one reached through a linked parent folder stops the read, at the root or in a copy; a link that leads to none does not", async () => {
+    for (const at of ["", "copy/"]) {
+      const d = repo();
+      write(d, "real/.env.local", "ADMINKEY\n");
+      fs.mkdirSync(path.dirname(path.dirname(path.join(d, at, CONVEX))), { recursive: true });
+      fs.symlinkSync(path.join(d, "real"), path.dirname(path.join(d, at, CONVEX)));
+      await expect(snap(d)).rejects.toThrow(`${at}${CONVEX} is reached through the link`);
+      fs.renameSync(path.join(d, "real/.env.local"), path.join(d, "real/other"));
+      expect(files(d, (await snap(d)).tree)).toContain("real/other");
+    }
+  });
+
+  test("the folder itself reached through a link is known by where it really is", async () => {
+    const top = fs.mkdtempSync(path.join(os.tmpdir(), "sync-side-top-"));
+    dirs.push(top);
+    const real = path.join(top, path.dirname(CONVEX));
+    fs.mkdirSync(path.dirname(real), { recursive: true });
+    fs.renameSync(repo(), real);
+    write(real, ".env.local", "ADMINKEY\n");
+    const alias = path.join(top, "alias");
+    fs.symlinkSync(real, alias);
+    for (const cwd of [real, alias]) expect(files(real, (await snap(cwd)).tree)).not.toContain(".env.local");
+  });
+
   test("the host is told this machine's own names", () => {
     const d = repo();
     write(d, SECOND, "ADMINKEY\n");

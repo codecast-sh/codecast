@@ -15,6 +15,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { defaultConfigDir } from "../config/configDir.js";
 import { readConfigFile, sharedConfigFile } from "../config/sharedConfig.js";
+import { deepestRealPathSync } from "../realPath.js";
 import { validateRelativePath } from "../workspace/copyFiles.js";
 
 /** Left behind on every machine; `cast config move_leave_behind` adds to them. */
@@ -85,7 +86,7 @@ function gitList(root: string, args: string[]): string[] {
 }
 
 /** Throws when a commit that `refs` reach, and that no remote has, holds a named file. */
-export function refuseCommitsHolding(root: string, refs: readonly string[], names = leaveBehindNames()): void {
+export function refuseCommitsHolding(root: string, refs: readonly string[], names: readonly string[] = leaveBehindNames()): void {
   // The person's own log settings can hide a root commit or a merge, or add lines: every one that could is fixed here.
   const commit = gitList(root, ["-c", "log.showRoot=true", "-c", "log.follow=false", "-c", "log.showSignature=false", "log", "-1", "-z", "--format=%h", ...refs, "--full-history", "--diff-merges=separate", "--diff-filter=ACMRT", "--not", "--remotes", "--", ...namedPathspecs(names)])[0]?.trim();
   if (commit) throw refuse(`commit ${commit} in ${root} holds a file that must stay on this machine, and no remote has that commit yet`);
@@ -125,12 +126,44 @@ function existsUnlinked(root: string, rel: string): boolean {
   return true;
 }
 
+/** Throws when a repository's own store holds a named file: staged, or in a commit no remote has. */
+function refuseStoreHolding(repo: string, names: readonly string[]): void {
+  const staged = gitList(repo, ["ls-files", "-z", "--cached", "--", ...namedPathspecs(names)])[0];
+  if (staged) throw refuse(`the repository in ${repo} holds ${staged}, which must stay on this machine`);
+  refuseCommitsHolding(repo, ["--all", "--reflog"], names);
+}
+
+/**
+ * The named file or folder that a file or folder sent on its own would carry,
+ * or null: by its name, by the name of what it links to, because a named path
+ * beside it leads there through a link, or because it holds one. Everything in
+ * a folder is looked at, since all of it is sent.
+ */
+export function leftBehindInPath(file: string, names = leaveBehindNames()): string | null {
+  const real = deepestRealPathSync(file);
+  if (isLeftBehind("/", file.slice(1), names) || isLeftBehind("/", real.slice(1), names)) return file;
+  const stat = fs.statSync(real, { throwIfNoEntry: false });
+  if (!stat) return null;
+  for (let at = path.dirname(real); ; at = path.dirname(at)) {
+    for (const n of names) {
+      const named = fs.statSync(path.join(at, n), { throwIfNoEntry: false });
+      if (!named) continue;
+      if (named.dev === stat.dev && named.ino === stat.ino) return path.join(at, n);
+      if (stat.isDirectory() && fs.realpathSync(path.join(at, n)).startsWith(real + path.sep)) return path.join(at, n);
+    }
+    if (at === path.dirname(at)) break;
+  }
+  const store = /^(.*)\/\.git(?:\/objects(?:\/.*)?)?$/.exec(real);
+  if (store) refuseStoreHolding(store[1] || "/", names);
+  return stat.isDirectory() ? leftBehindInFolder(real, names, true)[0] ?? null : null;
+}
+
 /**
  * The named files and folders anywhere under a folder that moves as files, as absolute
  * paths. Throws when part of it cannot be read. A folder that is not there
- * holds none.
+ * holds none. `everything` looks in the folders a move never carries too.
  */
-export function leftBehindInFolder(dir: string, names = leaveBehindNames()): string[] {
+export function leftBehindInFolder(dir: string, names = leaveBehindNames(), everything = false): string[] {
   if (!fs.existsSync(dir)) return [];
   const root = fs.realpathSync(dir);
   const holder = names.find((n) => fold(`${root}/`).includes(`/${fold(n)}/`));
@@ -146,7 +179,8 @@ export function leftBehindInFolder(dir: string, names = leaveBehindNames()): str
       throw refuse(`${at} cannot be read, so it may hold a file to leave behind`);
     }
     for (const e of entries) {
-      if (FOLDER_EXCLUDED_NAMES.includes(e.name)) continue;
+      if (everything && e.name === ".git" && e.isDirectory()) refuseStoreHolding(at, names);
+      if (e.name === ".git" || (!everything && FOLDER_EXCLUDED_NAMES.includes(e.name))) continue;
       const file = path.join(at, e.name);
       if (isLeftBehind(root, path.relative(root, file), names) && !e.isSymbolicLink()) found.push(file);
       else if (e.isDirectory()) visit(file);
