@@ -1,0 +1,27 @@
+{
+  "asOf": "2026-09-01T12:00:00.000Z",
+  "notes": "Another agent will send the release signal. The current session must stay parked.",
+  "label": {
+    "verdict": "machine_wait"
+  },
+  "snapshot": {
+    "newestFirst": [
+      {
+        "role": "assistant",
+        "content": "Parked until the release lead writes to me."
+      },
+      {
+        "role": "user",
+        "content": "<session-message from=\"release-lead\">Stand still until I write to you. Do not edit or start a run. I will tell you when the release slot opens.</session-message>"
+      },
+      {
+        "role": "assistant",
+        "content": "The export plan is ready."
+      },
+      {
+        "role": "user",
+        "content": "Update the invoice export and deploy when released by the lead session."
+      }
+    ]
+  }
+}

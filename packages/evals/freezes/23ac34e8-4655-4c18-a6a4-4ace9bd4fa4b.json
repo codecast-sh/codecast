@@ -1,0 +1,26 @@
+{
+  "name": "settle diagnosis-names-unmade-change",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:diagnosis-names-unmade-change"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "settle:diagnosis-names-unmade-change",
+    "title": "settle diagnosis-names-unmade-change"
+  },
+  "asOf": "2026-09-01T12:00:00.000Z",
+  "trigger": {
+    "type": "settle"
+  },
+  "meta": {
+    "surface": "settle",
+    "visibility": "public",
+    "snapshot": "fixtures/settle/diagnosis-names-unmade-change.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "23ac34e8-4655-4c18-a6a4-4ace9bd4fa4b",
+  "createdAt": "2026-12-25T18:06:26.223Z"
+}
