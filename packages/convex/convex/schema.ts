@@ -5928,7 +5928,6 @@ export default defineSchema({
     ci_redrain_at: v.optional(v.number()),
   })
     .index("by_delivery_id", ["delivery_id"])
-    .index("by_processed", ["processed"])
     .index("by_ci_pending", ["ci_repository", "processed"]),
 
   // Pull request comments deleted on GitHub, so an older event of one that comes late does not store it again
