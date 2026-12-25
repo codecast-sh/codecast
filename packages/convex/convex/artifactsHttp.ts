@@ -26,14 +26,15 @@ import {
   teamGatePage,
   sourcePage,
   diffPage,
-  editorPage,
 } from "./artifactPages";
+import { editorPage } from "./artifactEditorPage";
 import { renderMarkdownDocument, restyleMarkdownDocument } from "./artifactMarkdown";
 import { mediaBucketFromEnv, r2Presign } from "./lib/r2";
 import { CAST_PLAYER_JS } from "./lib/castPlayer";
 import { CAST_MOTION_JS } from "./lib/castMotion";
 import { CAST_DATA_JS } from "./lib/castData";
 import { pageUsesData } from "@codecast/shared/contracts/pageData";
+import { addressMarkupPictures, addressPagePictures, canNamePictures, isPagePicturePath, movePagePictures } from "@codecast/shared/contracts/pagePictures";
 import { appIconProblem, appIconSize, parsePageApp, type PageApp } from "@codecast/shared/contracts/pageApp";
 import { monogramPng } from "./lib/appIcon";
 import { servePageData, type PageDataSet } from "./pageData";
@@ -156,6 +157,8 @@ const CONTENT_TYPES: Record<string, string> = {
   gif: "image/gif",
   svg: "image/svg+xml",
   webp: "image/webp",
+  avif: "image/avif",
+  bmp: "image/bmp",
   ico: "image/x-icon",
   woff: "font/woff",
   woff2: "font/woff2",
@@ -347,6 +350,11 @@ export function injectData(html: string, dataUrl: string, apiBase: string, slug?
   return html.slice(0, at) + tag + html.slice(at);
 }
 
+/** The hash of a single page: its text and the pictures it carries, so one that gains a missing picture is a new version. */
+async function pageHash(text: string, files: Array<{ path: string }>): Promise<string> {
+  return await sha256Hex([text, ...files.map((f) => f.path).sort()].join("\n"));
+}
+
 /** A page's content hash with its live query set folded in: publish and rollback agree on it. */
 async function withDataHash(contentHash: string, setJson: string): Promise<string> {
   return setJson ? await sha256Hex(`${contentHash}\ndata:${setJson}`) : contentHash;
@@ -410,6 +418,66 @@ export const upload = httpAction(async (ctx, request) => {
   }
 });
 
+type PublishFile = { path: string; bytes?: Uint8Array; upload?: { storage_id: Id<"_storage">; size: number; sha256: string }; content_type: string };
+
+/** The files of a publish: a bundle's, or the pictures an html or markdown page
+ * carries (contracts/pagePictures), with the addresses those replace in its
+ * text. A bundle's own text files come back already pointed at the copies.
+ * A Response is the refusal. */
+async function readPublishFiles(
+  ctx: ActionCtx,
+  userId: Id<"users">,
+  kind: string,
+  files: any[],
+): Promise<Response | { assets: PublishFile[]; claimed: Id<"_storage">[]; total: number; moved: Map<string, string> }> {
+  const assets: PublishFile[] = [];
+  const moved = new Map<string, string>();
+  const seen = new Set<string>();
+  const uploadRefs: Array<{ path: string; storage_id: Id<"_storage"> }> = [];
+  let total = 0;
+  for (const f of files) {
+    const path = typeof f?.path === "string" ? normalizeAssetPath(f.path) : null;
+    if (!path) return json({ error: `Invalid bundle path: ${JSON.stringify(f?.path ?? null)}` }, 400);
+    if (kind !== "bundle" && !isPagePicturePath(path)) return json({ error: `A single page carries only its pictures, not ${path}: publish the folder` }, 400);
+    if (seen.has(path)) return json({ error: `Duplicate bundle path: ${path}` }, 400);
+    seen.add(path);
+    if (Array.isArray(f.from)) for (const url of f.from) moved.set(String(url), path);
+    if (f.media_url !== undefined) {
+      if (!isOwnMediaUrl(f.media_url)) return json({ error: `Bad media URL for ${path}` }, 400);
+      const pointer = JSON.stringify({ url: f.media_url, size: typeof f.size === "number" ? f.size : null, type: contentTypeFor(path) });
+      assets.push({ path, bytes: new TextEncoder().encode(pointer), content_type: MEDIA_POINTER_TYPE });
+      continue;
+    }
+    if (typeof f.upload_id === "string") {
+      uploadRefs.push({ path, storage_id: f.upload_id as Id<"_storage"> });
+      continue;
+    }
+    if (typeof f.content_b64 !== "string") return json({ error: `Missing content for ${path}` }, 400);
+    const bytes = b64ToBytes(f.content_b64);
+    total += bytes.byteLength;
+    assets.push({ path, bytes, content_type: contentTypeFor(path) });
+  }
+  if (moved.size) {
+    for (const a of assets) {
+      if (!a.bytes || !canNamePictures(a.path)) continue;
+      const text = new TextDecoder().decode(a.bytes);
+      const out = movePagePictures(text, moved);
+      if (out !== text) a.bytes = new TextEncoder().encode(out);
+    }
+  }
+  if (!uploadRefs.length) return { assets, claimed: [], total, moved };
+  const owned: Array<{ storage_id: Id<"_storage">; size: number; sha256: string }> | null = await ctx.runQuery(internal.artifacts.uploadsOwned, {
+    user_id: userId,
+    storage_ids: uploadRefs.map((u) => u.storage_id),
+  });
+  if (!owned) return json({ error: "Unknown upload: upload the bundle's files again" }, 400);
+  owned.forEach((o, i) => {
+    total += o.size;
+    assets.push({ path: uploadRefs[i].path, upload: o, content_type: contentTypeFor(uploadRefs[i].path) });
+  });
+  return { assets, claimed: owned.map((o) => o.storage_id), total, moved };
+}
+
 export const publish = httpAction(async (ctx, request) => {
   // Uploads this publish claimed: attached to the new version on success, deleted otherwise.
   let claimed: Id<"_storage">[] = [];
@@ -445,56 +513,22 @@ export const publish = httpAction(async (ctx, request) => {
     let docHtml: string;
     let contentHash: string;
     let sourceText: string | undefined;
-    let assetInputs: Array<{ path: string; bytes?: Uint8Array; upload?: { storage_id: Id<"_storage">; size: number; sha256: string }; content_type: string }> = [];
+    const read = await readPublishFiles(ctx, who.user_id, kind, Array.isArray(files) ? files : []);
+    if (read instanceof Response) return read;
+    claimed = read.claimed;
+    let assetInputs = read.assets;
+    const total = read.total + (kind === "bundle" ? 0 : new TextEncoder().encode(content).byteLength);
+    if (total > MAX_ARTIFACT_BYTES) {
+      return json({ error: `${kind === "bundle" ? "Bundle" : "The page with its pictures"} is ${(total / 1024 / 1024).toFixed(1)}MB — the limit is ${MAX_ARTIFACT_MB}MB total.` }, 413);
+    }
 
     if (kind === "markdown") {
-      sourceText = content as string;
-      contentHash = await sha256Hex(sourceText);
+      sourceText = movePagePictures(content, read.moved);
+      contentHash = await pageHash(sourceText, assetInputs);
       docHtml = await renderMarkdownDocument(sourceText, title);
     } else if (kind === "bundle") {
-      const seen = new Set<string>();
-      let entryHtml: string | null = null;
-      let entryPath: string | null = null;
-      const htmlCandidates: string[] = [];
-      let total = 0;
-      const uploadRefs: Array<{ path: string; storage_id: Id<"_storage"> }> = [];
-      for (const f of files) {
-        const path = typeof f?.path === "string" ? normalizeAssetPath(f.path) : null;
-        if (!path) return json({ error: `Invalid bundle path: ${JSON.stringify(f?.path ?? null)}` }, 400);
-        if (seen.has(path)) return json({ error: `Duplicate bundle path: ${path}` }, 400);
-        seen.add(path);
-        if (f.media_url !== undefined) {
-          if (!isOwnMediaUrl(f.media_url)) return json({ error: `Bad media URL for ${path}` }, 400);
-          const pointer = JSON.stringify({ url: f.media_url, size: typeof f.size === "number" ? f.size : null, type: contentTypeFor(path) });
-          assetInputs.push({ path, bytes: new TextEncoder().encode(pointer), content_type: MEDIA_POINTER_TYPE });
-          continue;
-        }
-        if (/\.html?$/i.test(path)) htmlCandidates.push(path);
-        if (typeof f.upload_id === "string") {
-          uploadRefs.push({ path, storage_id: f.upload_id as Id<"_storage"> });
-          continue;
-        }
-        if (typeof f.content_b64 !== "string") return json({ error: `Missing content for ${path}` }, 400);
-        const bytes = b64ToBytes(f.content_b64);
-        total += bytes.byteLength;
-        assetInputs.push({ path, bytes, content_type: contentTypeFor(path) });
-      }
-      if (uploadRefs.length) {
-        const owned = await ctx.runQuery(internal.artifacts.uploadsOwned, {
-          user_id: who.user_id,
-          storage_ids: uploadRefs.map((u) => u.storage_id),
-        });
-        if (!owned) return json({ error: "Unknown upload: upload the bundle's files again" }, 400);
-        claimed = owned.map((o) => o.storage_id);
-        owned.forEach((o, i) => {
-          total += o.size;
-          assetInputs.push({ path: uploadRefs[i].path, upload: o, content_type: contentTypeFor(uploadRefs[i].path) });
-        });
-      }
-      if (total > MAX_ARTIFACT_BYTES) {
-        return json({ error: `Bundle is ${(total / 1024 / 1024).toFixed(1)}MB — the limit is ${MAX_ARTIFACT_MB}MB total.` }, 413);
-      }
-      entryPath = htmlCandidates.includes("index.html")
+      const htmlCandidates = assetInputs.map((a) => a.path).filter((p) => /\.html?$/i.test(p));
+      const entryPath = htmlCandidates.includes("index.html")
         ? "index.html"
         : htmlCandidates.length === 1
           ? htmlCandidates[0]
@@ -504,7 +538,7 @@ export const publish = httpAction(async (ctx, request) => {
       }
       const entry = assetInputs.find((a) => a.path === entryPath)!;
       if (!entry.bytes) return json({ error: `The entry page ${entryPath} must be sent inline, not uploaded` }, 400);
-      entryHtml = new TextDecoder().decode(entry.bytes);
+      const entryHtml = new TextDecoder().decode(entry.bytes);
       assetInputs = assetInputs.filter((a) => a.path !== entryPath);
       // Hash over the canonical file list so any file change bumps a version.
       const parts: string[] = [];
@@ -518,8 +552,8 @@ export const publish = httpAction(async (ctx, request) => {
       contentHash = await sha256Hex(parts.join("\n"));
       docHtml = entryHtml;
     } else {
-      docHtml = content as string;
-      contentHash = await sha256Hex(docHtml);
+      docHtml = movePagePictures(content, read.moved);
+      contentHash = await pageHash(docHtml, assetInputs);
     }
 
     const size = new TextEncoder().encode(docHtml).byteLength;
@@ -826,12 +860,12 @@ async function performRollback(ctx: ActionCtx, slug: string, targetVersion: numb
   let contentHash: string;
   const kind = past.kind ?? "html";
   if (kind === "markdown" && sourceText !== undefined) {
-    contentHash = await sha256Hex(sourceText);
+    contentHash = await pageHash(sourceText, assets);
   } else if (kind === "bundle") {
     const parts = [`index.html:${await sha256Hex(mainText)}`, ...assetHashes.sort()];
     contentHash = await sha256Hex(parts.join("\n"));
   } else {
-    contentHash = await sha256Hex(mainText);
+    contentHash = await pageHash(mainText, assets);
   }
   // The restored version's app manifest and live queries come back with it.
   contentHash = await withAppHash(contentHash, past.app);
@@ -879,7 +913,7 @@ export const rollback = httpAction(async (ctx, request) => {
 
 /** Shared edit-version pipeline for the link editor and the web editor:
  * render+hash per kind, size check, unchanged short-circuit (which deletes the
- * just-stored markdown source blob), bundle asset carry-forward as blob copies
+ * just-stored markdown source blob), asset carry-forward as blob copies
  * (ownership invariant), appendVersion. Auth and edited_by resolution stay
  * with the callers. */
 export async function applyEditVersion(
@@ -889,17 +923,18 @@ export async function applyEditVersion(
   editedBy: string | undefined,
 ): Promise<{ version: number; unchanged?: boolean } | { error: string }> {
   const kind = artifact.kind ?? "html";
+  const current = await ctx.runQuery(internal.artifacts.assetsForVersion, { artifact_id: artifact._id, version: artifact.version });
 
   let docHtml: string;
   let contentHash: string;
   let sourceStorageId;
   if (kind === "markdown") {
-    contentHash = await sha256Hex(content);
+    contentHash = await pageHash(content, current);
     docHtml = await renderMarkdownDocument(content, artifact.title);
     sourceStorageId = await ctx.storage.store(new Blob([content], { type: "text/markdown; charset=utf-8" }));
   } else {
     docHtml = content;
-    contentHash = await sha256Hex(docHtml);
+    contentHash = await pageHash(docHtml, current);
   }
   const size = new TextEncoder().encode(docHtml).byteLength;
   if (size > MAX_DOCUMENT_BYTES) return { error: `Content exceeds the ${MAX_DOCUMENT_MB}MB limit` };
@@ -910,21 +945,15 @@ export async function applyEditVersion(
 
   const storageId = await ctx.storage.store(new Blob([docHtml], { type: "text/html; charset=utf-8" }));
 
-  // Bundles: the editor edits the entry page; assets carry forward as blob
-  // copies (ownership invariant).
+  // The editor edits the page's text; its files (a bundle's assets, a single
+  // page's pictures) carry forward as blob copies (ownership invariant).
   const assets = [];
-  if (kind === "bundle") {
-    const current = await ctx.runQuery(internal.artifacts.assetsForVersion, {
-      artifact_id: artifact._id,
-      version: artifact.version,
-    });
-    for (const a of current) {
-      const blob = await ctx.storage.get(a.storage_id);
-      if (!blob) continue;
-      const buf = await blob.arrayBuffer();
-      const id = await ctx.storage.store(new Blob([buf], { type: a.content_type }));
-      assets.push({ path: a.path, storage_id: id, content_type: a.content_type, size: a.size });
-    }
+  for (const a of current) {
+    const blob = await ctx.storage.get(a.storage_id);
+    if (!blob) continue;
+    const buf = await blob.arrayBuffer();
+    const id = await ctx.storage.store(new Blob([buf], { type: a.content_type }));
+    assets.push({ path: a.path, storage_id: id, content_type: a.content_type, size: a.size });
   }
 
   const result: { version: number } = await ctx.runMutation(internal.artifacts.appendVersion, {
@@ -1325,6 +1354,16 @@ export const serve = httpAction(async (ctx, request) => {
     });
   }
 
+  // The keys this reader opened the page with. The page's own files sit behind
+  // the same gates, so an address the page is handed carries them.
+  const gate = new URLSearchParams();
+  if (mToken) gate.set("m", mToken);
+  if (kToken) gate.set("k", kToken);
+  if (artifact.email_gate && q.get("e")) gate.set("e", q.get("e")!);
+  const gateQuery = gate.toString();
+  // Pinned to the version shown, so a copy of the page still open after a republish keeps its pictures.
+  const pictureBase = (version: number) => `${pageServingOrigin(apiBase)}/cli/a/${artifact.slug}/_v/${version}/`;
+
   // --- Asset paths (current or versioned via _v/N/...) ---
   if (tail) {
     let version = artifact.version;
@@ -1363,7 +1402,15 @@ export const serve = httpAction(async (ctx, request) => {
       }
       return new Response(null, { status: 302, headers: { Location: mediaUrl, "Cache-Control": cachePolicy(artifact), "Access-Control-Allow-Origin": "*" } });
     }
-    return new Response(blob, {
+    let body: Blob | string = blob;
+    if (canNamePictures(path) && asset.size <= MAX_DOCUMENT_BYTES) {
+      const text = await blob.text();
+      const address = /\.(html?|svg)$/i.test(path) ? addressMarkupPictures : addressPagePictures;
+      // SVG is XML, where a bare & is an error that hides the whole image.
+      const shown = address(text, pictureBase(version), /\.svg$/i.test(path) ? gateQuery.replaceAll("&", "&amp;") : gateQuery);
+      if (shown !== text) body = shown;
+    }
+    return new Response(body, {
       status: 200,
       headers: {
         "Content-Type": asset.content_type,
@@ -1481,7 +1528,7 @@ export const serve = httpAction(async (ctx, request) => {
     const source = await loadText(sourceId);
     if (source === null) return notFound("Source missing");
     return htmlResponse(
-      editorPage({ slug, title: artifact.title, kind, source, version: artifact.version, apiBase, shareUrl }),
+      editorPage({ slug, title: artifact.title, kind, source, version: artifact.version, apiBase, shareUrl, pictureBase: pictureBase(artifact.version), gateQuery }),
       200,
       "no-store",
     );
@@ -1495,16 +1542,10 @@ export const serve = httpAction(async (ctx, request) => {
     html = injectBase(html, doc.version < artifact.version ? `_v/${doc.version}/` : "./");
   }
   if (kind !== "markdown") html = injectPageTheme(html);
+  html = addressMarkupPictures(html, pictureBase(doc.version), gateQuery);
   html = injectPlayer(html, apiBase);
   html = injectMotion(html, apiBase);
-  {
-    const gate = new URLSearchParams();
-    if (mToken) gate.set("m", mToken);
-    if (kToken) gate.set("k", kToken);
-    if (artifact.email_gate && q.get("e")) gate.set("e", q.get("e")!);
-    const qs = gate.toString();
-    html = injectData(html, `${apiBase}/cli/a/${artifact.slug}/_data${qs ? `?${qs}` : ""}`, apiBase, artifact.slug);
-  }
+  html = injectData(html, `${apiBase}/cli/a/${artifact.slug}/_data${gateQuery ? `?${gateQuery}` : ""}`, apiBase, artifact.slug);
   // An installed app is the page itself: no bar (and with it no live-reload
   // banner, since the host reloads itself), never cached anywhere shared.
   if (host) return pageDocResponse(html, CACHE_PROTECTED, doc.version, true);
