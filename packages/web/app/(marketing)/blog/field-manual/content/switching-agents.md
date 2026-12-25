@@ -87,7 +87,7 @@ What codecast does on a limit is a per-machine choice under Settings → Claude 
 
 On a laptop, every session codecast runs reads its Claude login from one shared store. A switch rewrites that store, and every running session picks up the new account within about 30 seconds, mid-turn, without a restart. Machines set up this way also switch ahead: they leave an account at 95% of its 5-hour window (97% of the weekly one) before anything gets parked. Workers follow their lead, since a Claude worker runs inside its lead's process.
 
-Codex accounts can be saved, but switching between them isn't supported yet. A Codex session recovers by continuing after its window resets.
+Saved Codex accounts switch the same way, from the header chip on the web or the phone's Accounts screen, and **Switch automatically** covers them too. A Codex turn that is already running finishes on the old account, and the next turn uses the new one. With no other Codex account that has room, a Codex session continues after its window resets.
 
 ## Another machine: moving to a cloud host
 

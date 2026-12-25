@@ -54,7 +54,9 @@ With the feature on, an agent that gets Claude Code's "limit approaching" warnin
 
 ## Codex
 
-Codex accounts show in the header chip with their 5 hour and weekly windows, and a Codex session that hits its limit is parked and resumed the same way. Switching between Codex accounts isn't in the app yet.
+Codex accounts show in the header chip with their 5 hour and weekly windows, and a Codex session that hits its limit is parked and resumed the same way. Once a computer has more than one Codex account saved, you can switch between them from the header chip on the web or the **Accounts** screen on the phone. **Continue, and switch accounts automatically** covers Codex too: when the account in use runs out, codecast moves that computer to the saved Codex account with the most room, and the chip says which account it moved to and why.
+
+A Codex turn that is already running finishes on the old account. The next turn uses the new one.
 
 ## When something is off
 

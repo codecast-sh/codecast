@@ -143,13 +143,12 @@ export const CONTINUE_BANNER_KINDS: readonly string[] = ["limit", "throttle", "c
 // continue and the revive actions are all built on its account inventory.
 //
 // codex earns the kinds whose cure needs no Claude credential. "limit" is the
-// plan window: a plain continue once it rolls, or a reset credit redeemed on
-// the same account (codex account SWITCHING does not exist yet, so the
-// recovery loop runs the codex decision with switching off). "throttle" is the
-// per-minute cap, healed by the same paced continue. "safety" is a park with
-// no cure at all — it earns the badge and the hint, and every revive filters
-// it out. Auth is deliberately absent: a codex login is not fixed by the
-// Claude credential the auth branch swaps.
+// plan window: a switch to another saved Codex account with room, a plain
+// continue once it rolls, or a reset credit redeemed on the same account.
+// "throttle" is the per-minute cap, healed by the same paced continue.
+// "safety" is a park with no cure at all — it earns the badge and the hint,
+// and every revive filters it out. Auth is deliberately absent: a codex login
+// is not fixed by the Claude credential the auth branch swaps.
 const BLOCKED_KINDS_BY_AGENT: Readonly<Record<string, ReadonlySet<string>>> = {
   claude_code: BLOCKED_BANNER_KINDS,
   codex: new Set(["limit", "throttle", "safety", "context"]),

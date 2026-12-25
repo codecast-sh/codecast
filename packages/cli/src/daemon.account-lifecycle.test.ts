@@ -580,7 +580,9 @@ test("a claude started by hand restarts on a switch unless its process holds wor
     findSessionFile: () => ({ path: "/t.jsonl", agentType: "claude" }),
     snapshotProcessTableAsync: async () => [{ pid: 7, startedAt: started }],
     inProcessWorkRefusal: async (_id: string, _file: string, since: number) => { expect(since).toBe(1_800_000_000_000); return work; },
-    killConversationBackends: async (conv: string, session: string) => { killed.push(`${conv}:${session}`); return { result: running ? "killed_sigkill" : "no_process" }; },
+    killConversationBackends: async (conv: string, fate: string, session: string) => {
+      expect(fate).toBe("continues"); // its own tmux programs stay up (sideSessions.ts)
+      killed.push(`${conv}:${session}`); return { result: running ? "killed_sigkill" : "no_process" }; },
   }) as (conv: string, session: string) => Promise<{ stopped: boolean; held?: string }>;
   expect(await restart("c", "s")).toEqual({ stopped: true });
   work = "open-background-work";

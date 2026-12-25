@@ -29,16 +29,17 @@ export type DecisionTarget = { name?: string; email?: string; usage?: CcUsage | 
 // The record every recovery leaves on the primary's auto-switch state, so the
 // park card and the notification can say what happened and where the sessions
 // went: the loop's switches, continues, proposals and exhaustions, and the
-// recoveries a person started by hand.
+// recoveries a person started by hand. `accounts` is the inventory of the
+// provider that parked: the machine's Claude accounts or its Codex ones.
 export function recoveryDecision(
-  primary: Doc<"devices">,
+  accounts: Doc<"devices">["cc_accounts"],
   kind: RecoveryDecisionKind,
   parkedCount: number,
   now: number,
   target?: DecisionTarget,
 ) {
-  const activeEmail = fleetAccount(primary.cc_accounts, now).email;
-  const activeUsage = primary.cc_accounts?.profiles?.find((p) => p.email && p.email === activeEmail)?.usage;
+  const activeEmail = fleetAccount(accounts, now).email;
+  const activeUsage = accounts?.profiles?.find((p) => p.email && p.email === activeEmail)?.usage;
   const pct = target ? usageStanding(target.usage, now).percent : null;
   return {
     kind,
@@ -85,7 +86,7 @@ export async function recordManualRecovery(
       // A switch with nothing parked still names its target, so the hold has
       // a decision to keep even when the banner was already empty.
       last_decision: blocked.length > 0 || switching
-        ? recoveryDecision(device, switching ? "switch" : "continue", blocked.length, now, target ?? { email: targetEmail })
+        ? recoveryDecision(device.cc_accounts, switching ? "switch" : "continue", blocked.length, now, target ?? { email: targetEmail })
         : undefined,
       exhausted_at: undefined,
       attempts: appendAttempts(state.attempts, continueKeys(blocked), now),
