@@ -1,7 +1,7 @@
 // Vault payloads: the size limit counts bytes, and a value at the limit
 // survives encryption whole.
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { decryptSecret, encryptSecret } from "./secrets";
+import { decryptSecret, encryptSecret } from "./lib/secretCrypto";
 import { SECRET_PAYLOAD_MAX, validatePayload } from "@codecast/shared/contracts/secrets";
 
 const KEY_ENV = "CONNECTION_SECRETS_KEY";

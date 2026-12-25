@@ -32,6 +32,7 @@ const { offlineConvexClient } = await import("../../../test-helpers/offlineConve
 const { ThemeContext } = await import("../../ThemeProvider");
 const { useInboxStore } = await import("../../../store/inboxStore");
 const { PlanModeBlock } = await import("../blocks/interactiveBlocks");
+const { LiveTailContext } = await import("../../../lib/conversationBlockContexts");
 const { PermissionStackView } = await import("../../PermissionCard");
 
 const CONV = "planpassed".padEnd(32, "0");
@@ -47,7 +48,7 @@ afterAll(() => { closeDomWindow(dom); restoreGlobals(); });
 const hold = (rows: unknown[]) => act(() => { useInboxStore.setState((s: any) => ({ messages: { ...s.messages, [CONV]: rows } }) as any); });
 
 /** The plan's card, and under it the permission request the session waits on when `asking`. */
-function draw(style: "classic" | "modern", asking: boolean) {
+function draw(style: "classic" | "modern", asking: boolean, liveTail = true) {
   const sent: string[] = [];
   const host = dom.window.document.createElement("div");
   dom.window.document.body.appendChild(host);
@@ -57,7 +58,7 @@ function draw(style: "classic" | "modern", asking: boolean) {
     <ConvexProvider client={offlineConvexClient()}>
       <MemoryRouter>
         <ThemeContext.Provider value={{ theme: "light", toggleTheme: noop, visualStyle: style, setVisualStyle: noop }}>
-          <div data-plan><PlanModeBlock tool={plan} conversationId={CONV} messageId="m1" onSendMessage={(c) => sent.push(c)} /></div>
+          <LiveTailContext.Provider value={liveTail}><div data-plan><PlanModeBlock tool={plan} conversationId={CONV} messageId="m1" onSendMessage={(c) => sent.push(c)} /></div></LiveTailContext.Provider>
           {asking && <PermissionStackView pending={[{ _id: "p1", tool_name: "Bash", arguments_preview: "rm -rf dist", status: "pending" as const }]} inflight={new Set<string>()} onApprove={noop} onDeny={noop} onApproveAll={noop} onDenyAll={noop} />}
         </ThemeContext.Provider>
       </MemoryRouter>
@@ -95,6 +96,10 @@ for (const style of ["classic", "modern"] as const) {
     expect(draw(style, false).answers()).toHaveLength(0);
   });
 
+  test(`${style}: off the live tail a plan the store still ends on offers none`, () => {
+    hold([planRow]);
+    expect(draw(style, false, false).answers()).toHaveLength(0);
+  });
   test(`${style}: a plan with no text to read offers only Request changes`, () => {
     for (const input of ["{", JSON.stringify({ plan: " " }), "{}"]) {
       const blank = { ...planRow, tool_calls: [{ ...plan, input }] };
@@ -107,7 +112,7 @@ for (const style of ["classic", "modern"] as const) {
         <ConvexProvider client={offlineConvexClient()}>
           <MemoryRouter>
             <ThemeContext.Provider value={{ theme: "light", toggleTheme: noop, visualStyle: style, setVisualStyle: noop }}>
-              <PlanModeBlock tool={{ ...plan, input }} conversationId={CONV} messageId="m1" onSendMessage={(c) => sent.push(c)} />
+              <LiveTailContext.Provider value><PlanModeBlock tool={{ ...plan, input }} conversationId={CONV} messageId="m1" onSendMessage={(c) => sent.push(c)} /></LiveTailContext.Provider>
             </ThemeContext.Provider>
           </MemoryRouter>
         </ConvexProvider>,

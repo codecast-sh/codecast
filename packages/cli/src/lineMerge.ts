@@ -9,6 +9,7 @@
 // exits 0 with one line saying why: an approved task whose merge is left to
 // a person is not a failed run.
 
+import { GIT_PUSH } from "./gitPush.js";
 import { spawnSync } from "./proc.js";
 import { withIndexLockRecoverySync } from "./gitIndexLock.js";
 
@@ -111,9 +112,9 @@ export function mergeBranch(args: { cwd: string; branch: string; into: string; p
     const undone = undoneChanges(exec, cwd, exec("git", ["rev-parse", `origin/${into}`], cwd).stdout.trim(), landing.sha, { head: sha });
     if (undone.length) return { kind: "left", reason: undoneReason(branch, into, undone) };
     // CODECAST_SHIP_PUSH tells the repository's pre-push hook this is the line's own landing, not a hand push.
-    const push = exec("git", ["push", "origin", `${landing.sha}:refs/heads/${into}`], cwd, { CODECAST_SHIP_PUSH: "1" });
+    const push = exec("git", [...GIT_PUSH, "origin", `${landing.sha}:refs/heads/${into}`], cwd, { CODECAST_SHIP_PUSH: "1" });
     if (push.status === 0) {
-      exec("git", ["push", "origin", "--delete", branch], cwd);
+      exec("git", [...GIT_PUSH, "origin", "--delete", branch], cwd);
       return { kind: "merged", sha: landing.sha, into, via: "push" };
     }
     // Another push reached the default branch after the fetch (a merge, a run's record commit): read it again.
@@ -200,7 +201,7 @@ export function mergePullRequest(exec: Exec, cwd: string, args: { pr: string; br
     if (!merged) return { reason: `gh pr merge failed: ${firstLine(merge)}` };
   }
   const landed = landedSha(exec, cwd, args.pr, args.into, args.wait);
-  if ("sha" in landed) exec("git", ["push", `--force-with-lease=refs/heads/${args.branch}:${args.head}`, "origin", "--delete", args.branch], cwd);
+  if ("sha" in landed) exec("git", [...GIT_PUSH, `--force-with-lease=refs/heads/${args.branch}:${args.head}`, "origin", "--delete", args.branch], cwd);
   return landed;
 }
 

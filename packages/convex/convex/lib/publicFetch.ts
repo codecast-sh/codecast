@@ -1,11 +1,13 @@
 // A fetch from our servers to a page someone named: a link preview, or the
 // hosted assistant's fetch_page. Every hop of a redirect passes the same
 // public-host check as the link itself (parseLinkPreviewUrl: no private or
-// literal IP hosts, no credentials in the URL, none of our own pages), and the
+// literal IP hosts, no credentials in the URL, none of our own pages; then
+// lib/guardedFetch: every address the name resolves to is public), and the
 // body is read only up to a byte cap, so a hostile URL can neither reach
 // inside the network nor hand back an unbounded body.
 import type { PublicPage } from "@platform/assistant/web";
 import { parseLinkPreviewUrl } from "@codecast/shared/entities";
+import { dohResolver, fetchTargetRefusal, type Resolver } from "./guardedFetch";
 
 export interface PublicFetchOptions {
   maxBytes: number;
@@ -18,6 +20,8 @@ export interface PublicFetchOptions {
   stopAt?: RegExp;
   /** The fetch to use; tests pass a fake. */
   fetch?: typeof fetch;
+  /** Tests pass a fake; the default resolves over DNS-over-HTTPS. */
+  resolve?: Resolver;
 }
 
 /** A page as text; the shape @platform/assistant's fetch_page reads. */
@@ -27,9 +31,11 @@ export type { PublicPage };
  *  page, the server refuses, or the content type is not one `accept` takes. */
 export async function fetchPublicPage(start: string, opts: PublicFetchOptions): Promise<PublicPage | null> {
   const doFetch = opts.fetch ?? fetch;
+  const resolve = opts.resolve ?? dohResolver();
   let url = parseLinkPreviewUrl(start);
   if (!url) return null;
   for (let hop = 0; hop <= (opts.maxRedirects ?? 5); hop++) {
+    if (await fetchTargetRefusal(url, resolve)) return null;
     const resp = await doFetch(url, {
       redirect: "manual",
       signal: AbortSignal.timeout(opts.timeoutMs),

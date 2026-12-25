@@ -1016,6 +1016,8 @@ export default defineSchema({
     team_visibility: v.optional(v.union(v.literal("summary"), v.literal("full"), v.literal("private"))),
     status: v.union(v.literal("active"), v.literal("completed")),
     share_token: v.optional(v.string()),
+    // When it last became private: links to its messages made before then are closed (lib/shareToken.ts).
+    message_links_closed_at: v.optional(v.number()),
     // The owner lets anonymous viewers of the share link suggest messages
     // (guestSuggestions.ts). Each one waits for the owner to send it.
     guest_suggestions: v.optional(v.boolean()),
@@ -6071,8 +6073,15 @@ export default defineSchema({
     // share_token (minted at share time if the sharer owns the conversation).
     include_conversation_link: v.optional(v.boolean()),
     created_at: v.number(),
+    // The session the messages are in. Absent on older links, placed by message_id.
+    conversation_id: v.optional(v.id("conversations")),
+    // Turned off, when and by whom. A closed link never opens again.
+    revoked_at: v.optional(v.number()),
+    revoked_by: v.optional(v.id("users")),
   })
-    .index("by_share_token", ["share_token"]),
+    .index("by_share_token", ["share_token"])
+    .index("by_conversation", ["conversation_id"])
+    .index("by_user_conversation", ["user_id", "conversation_id"]),
 
   system_config: defineTable({
     key: v.string(),

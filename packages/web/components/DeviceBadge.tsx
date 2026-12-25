@@ -47,7 +47,7 @@ import {
 } from "./ui/dropdown-menu";
 import { TEAM_ICONS, TeamIcon } from "./TeamIcon";
 import { SwitchReview } from "./consequential/ConsequentialSwitch";
-import { teamMachineMoveLedger } from "./consequential/teamMachineMoveLedger";
+import { teamMachineMoveLedger, teamMachineRunner } from "./consequential/teamMachineMoveLedger";
 import { teamRowNames, useTeamMachines, type TeamMachine } from "../hooks/useTeamMachines";
 
 import { useWatchEffect } from "../hooks/useWatchEffect";
@@ -325,7 +325,7 @@ export function TeamMachineMoveReview({ conversationId }: { conversationId: stri
     <SwitchReview
       ledger={teamMachineMoveLedger({
         machine: deviceDisplayName(m.machine),
-        runner: m.machine.bot_name ? null : m.machine.runner_name,
+        runner: teamMachineRunner(m.machine),
         subject: "This session",
         from: m.from,
       })}

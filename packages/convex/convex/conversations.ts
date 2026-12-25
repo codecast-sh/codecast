@@ -1,3 +1,4 @@
+import { DAEMON_COMMAND_TTL_MS } from "@codecast/shared/contracts";
 import { hasDeliverableMessage } from "./lib/closeAside";
 import { rowAsks } from "./lib/rowAsks";
 import { parkedNow } from "./lib/decisionRing";
@@ -4438,6 +4439,7 @@ export const resolveConversation = query({
   },
 });
 
+// A lookup: it answers with the session's address and changes nothing.
 export const getSessionLinks = mutation({
   args: {
     session_id: v.string(),
@@ -4459,15 +4461,8 @@ export const getSessionLinks = mutation({
       return { error: "Session not found" };
     }
 
-    let shareToken = conversation.share_token;
-    if (!shareToken) {
-      shareToken = generateShareToken();
-      await claimShareToken(ctx, "conversations", conversation, shareToken, authUserId, args.api_token);
-    }
-
     return {
       conversation_id: conversation._id,
-      share_token: shareToken,
       title: conversation.title,
       slug: conversation.slug,
       started_at: conversation.started_at,
@@ -12429,7 +12424,7 @@ export const cliRestartSession = mutation({
     const conv = await resolveCommandableSession(ctx, userId, args.session, "restart");
     const { wasHidden, rearmed } = await resurfaceHiddenSession(ctx, conv, userId);
     const { deduplicated } = await enqueueKillAndResume(ctx, conv.user_id, conv, {
-      forceReconstitute: !!args.repair,
+      explicitRestart: true, forceReconstitute: !!args.repair,
     });
 
     return {
@@ -14102,20 +14097,21 @@ export async function resolveRestartTarget(
 }
 
 // Enqueue the kill→resume daemon command pair for a conversation, deduped
-// against an already-pending resume. Shared by restartSession (gentle resume
-// ladder on the daemon) and repairSession (force reconstitution from DB).
+// against an already-pending restart. Explicit Codex restarts rebuild history
+// with current settings; automatic recovery omits explicitRestart.
 export async function enqueueKillAndResume(
   ctx: MutationCtx,
   userId: Id<"users">,
-  conv: { _id: Id<"conversations">; session_id?: string; project_path?: string; git_root?: string; agent_type?: string; fork_status?: string; fork_daemon_args?: string; register_only?: boolean; model?: string; model_from_default?: string },
+  conv: { _id: Id<"conversations">; session_id?: string; project_path?: string; git_root?: string; agent_type?: string; owner_device_id?: string; fork_status?: string; fork_daemon_args?: string; register_only?: boolean; model?: string; model_from_default?: string },
   // requestId: the client's id for this restart (store restartSession).
   // It lands on the resume row, the one whose outcome IS the restart's, so the
   // row the click painted settles from it. A replayed request queues nothing.
   // start: fields a row still waiting in the work queue starts with instead of
   // its stored ones (a folder move's new folder). Only for that row: a
   // restart of a running session ignores it.
-  opts: { forceReconstitute?: boolean; switchAgent?: boolean; model?: string; effort?: string; requestId?: string; cause?: string; start?: Record<string, unknown> } = {},
+  opts: { explicitRestart?: boolean; forceReconstitute?: boolean; switchAgent?: boolean; model?: string; effort?: string; requestId?: string; cause?: string; start?: Record<string, unknown> } = {},
 ) {
+  opts = { ...opts, forceReconstitute: opts.forceReconstitute || (opts.explicitRestart && conv.agent_type === "codex") };
   if (conv.register_only) throw new Error("codecast does not resume a registered session");
   if (opts.cause) noteWriteCause(ctx, opts.cause);
   const now = Date.now();
@@ -14156,8 +14152,35 @@ export async function enqueueKillAndResume(
     .collect();
 
   const changesModel = opts.model !== undefined || opts.effort !== undefined;
+  // A plain resume has no stop ahead of it. Replace it before rebuilding so
+  // the new kill runs first and the old thread cannot keep editing unseen.
+  const replaced = new Set<string>();
+  let carriedArgs: Record<string, unknown> = {};
+  let carriedDevice: string | undefined;
+  if (opts.forceReconstitute && !opts.switchAgent) {
+    for (const command of pendingCommands) {
+      if (command.command !== "resume_session" || command.claimed_by ||
+          extractDaemonCommandConversationId(command.args) !== conv._id.toString()) continue;
+      const hasKill = pendingCommands.some(kill => kill.command === "kill_session" &&
+        extractDaemonCommandConversationId(kill.args) === conv._id.toString() &&
+        now - kill._creationTime < DAEMON_COMMAND_TTL_MS &&
+        kill.created_at < command.created_at &&
+        !pendingCommands.some(resume => resume.command === "resume_session" &&
+          extractDaemonCommandConversationId(resume.args) === conv._id.toString() &&
+          resume.created_at > kill.created_at && resume.created_at < command.created_at));
+      if (!hasKill) {
+        if (!conv.owner_device_id || !command.target_device_id || command.target_device_id === conv.owner_device_id) {
+          carriedArgs = { ...carriedArgs, ...JSON.parse(command.args || "{}") };
+          carriedDevice = command.target_device_id ?? carriedDevice;
+        }
+        await ctx.db.patch(command._id, { executed_at: now, error: "Superseded by restart; this resume did not execute", result: JSON.stringify({ superseded_by_restart: true }) });
+        replaced.add(command._id);
+      }
+    }
+  }
   const candidates = pendingCommands.filter(command => {
-    if ((changesModel || opts.switchAgent) && command.claimed_by) return false;
+    if (replaced.has(command._id)) return false;
+    if ((changesModel || opts.switchAgent || opts.forceReconstitute) && command.claimed_by) return false;
     if (!opts.switchAgent) return true;
     if (extractDaemonCommandConversationId(command.args) !== conv._id.toString()) return false;
     const args = JSON.parse(command.args || "{}");
@@ -14168,15 +14191,18 @@ export async function enqueueKillAndResume(
     command: "resume_session",
     now,
   })) {
-    if (changesModel) {
+    if (changesModel || opts.forceReconstitute) {
       const queued = candidates.find(command => hasRecentPendingDaemonCommand([command], {
         conversationId: conv._id.toString(), command: "resume_session", now,
       }));
       if (queued) {
         await ctx.db.patch(queued._id, {
+          ...(conv.owner_device_id ? { target_device_id: conv.owner_device_id } : {}),
           args: JSON.stringify({
+            ...carriedArgs,
             ...JSON.parse(queued.args || "{}"),
             ...modelArgs,
+            ...(opts.forceReconstitute ? { force_reconstitute: true } : {}),
             ...(opts.effort !== undefined ? { effort: opts.effort } : {}),
           }),
         });
@@ -14212,8 +14238,9 @@ export async function enqueueKillAndResume(
   await ctx.db.insert("daemon_commands", {
     user_id: userId,
     command: "resume_session",
+    target_device_id: conv.owner_device_id ?? carriedDevice,
     request_id: opts.requestId,
-    args: JSON.stringify(resumeArgs),
+    args: JSON.stringify({ ...carriedArgs, ...resumeArgs }),
     created_at: now + 1,
   });
 
@@ -14361,7 +14388,7 @@ export const restartSession = mutation({
     // Daemon commands are polled by the RUNNER's daemon — for a second-party
     // owner restarting a session run by another account, address the commands
     // to the runner, not the caller (same routing as dispatch.resumeSession).
-    await enqueueKillAndResume(ctx, conv.user_id, conv, { requestId: args.request_id, cause: "restart" });
+    await enqueueKillAndResume(ctx, conv.user_id, conv, { requestId: args.request_id, cause: "restart", explicitRestart: true });
     return { conversation_id: conv._id, restored };
   },
 });

@@ -31,6 +31,7 @@ import { INBOX_FACT_FIELDS } from "@codecast/shared/contracts";
 import { CACHE_SCHEMA_VERSION, writePatchesToIDB } from "./idbCache";
 import { followerPersistencePatches } from "./followerPersistence";
 import { withLiveShadow } from "./liveShadow";
+import { lockEntries } from "./pendingLocks";
 import { syncTransaction } from "./syncTransaction";
 import type { GestureMessage } from "./gestureBridge";
 import {
@@ -441,7 +442,7 @@ function applyUpdatesToStoreInner(updates: ReplicationUpdate[], opts?: { optimis
         // Every lock this window holds on the sibling's rows, which the merge
         // below would read as a value echo and retire.
         const entries: Array<{ id: string; field: string; value: unknown; ts?: number; ack?: unknown }> = [];
-        const pendingEntries = Object.entries(current.pending);
+        const pendingEntries = lockEntries(current);
         for (const row of u.upserts) {
           const prefix = `${u.key}:${String(row._id)}:`;
           for (const [k, entry] of pendingEntries) {

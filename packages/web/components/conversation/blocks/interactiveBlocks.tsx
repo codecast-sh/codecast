@@ -1,4 +1,4 @@
-import { useState, Fragment } from "react";
+import { useContext, useState, Fragment } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { pressable } from "../../ops/parts";
 import { Button } from "../../ui/button";
@@ -26,6 +26,7 @@ import { ModernImage } from "./ModernImage";
 import { ModernMonitorRow, ModernThinking } from "./ModernEventRows";
 import { ModernPlanMode } from "./ModernPlanMode";
 import { planPlace } from "../../../lib/planPlace";
+import { LiveTailContext } from "../../../lib/conversationBlockContexts";
 import { ModernAskUserQuestion } from "./ModernAskUserQuestion";
 import { forgetModernAskSent, markModernAskSent } from "../../../lib/modernAskSent";
 import { AnswerProposals, MyProposalStatus } from "../teamProposals";
@@ -160,7 +161,9 @@ export function PlanModeBlock({ tool, result, conversationId, messageId, onSendM
   const isEnter = isEnterPlanTool(tool.name);
   const isExit = isExitPlanTool(tool.name);
   // The answers press a menu key in the session, so an older plan with no result has none: its key would answer what the agent asks now.
-  const current = useInboxStore((s) => !conversationId || (isExit && !result && planPlace(s.messages[conversationId], tool.id) === "current"));
+  // A window drawn around a jump keeps the store's rows where they were, and they say nothing of what the agent asks now.
+  const liveTail = useContext(LiveTailContext);
+  const current = useInboxStore((s) => !conversationId || (liveTail && isExit && !result && planPlace(s.messages[conversationId], tool.id) === "current"));
   const isWaitingForApproval = planWaiting({ exit: isExit, resulted: !!result, canAnswer: !!onSendMessage, sent: false, current });
   const [sent, setSent] = useState(false);
   const modern = useIsModernStyle();

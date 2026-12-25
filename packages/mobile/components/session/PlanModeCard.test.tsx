@@ -23,6 +23,7 @@ const palette = new Proxy({}, { get: (_t, k) => `color:${String(k)}` });
 mock.module('@/constants/Theme', () => ({ themedStyles: (build: (t: unknown) => unknown) => build(palette), useTheme: () => palette }));
 mock.module('expo-haptics', () => ({ impactAsync: () => {}, ImpactFeedbackStyle: { Light: 'l', Medium: 'm' } }));
 mock.module('@expo/vector-icons/FontAwesome', () => ({ default: host('Icon') }));
+const { LiveTailContext } = await import('@codecast/web/lib/conversationBlockContexts');
 const sheets: Array<Array<{ label: string }>> = [];
 mock.module('@/lib/popups', () => ({ showActionSheet: (_t: unknown, items: Array<{ label: string }>) => { sheets.push(items); }, appAlert: () => {} }));
 // The markdown body and its fold are drawn elsewhere; here they are the plan's own text.
@@ -83,11 +84,11 @@ afterEach(() => { mounted.splice(0).forEach((r) => TestRenderer.act(() => r.unmo
 
 type Props = Partial<React.ComponentProps<typeof import('./PlanModeCard').PlanModeCard>>;
 let id = 0;
-function render(props: Props = {}, Card: typeof PlanModeCard = PlanModeCard) {
+function render(props: Props = {}, Card: typeof PlanModeCard = PlanModeCard, liveTail = true) {
   const tool = props.tool ?? callOf('call-new');
   let r!: import('react-test-renderer').ReactTestRenderer;
   TestRenderer.act(() => {
-    r = TestRenderer.create(<Card tool={tool} conversationId={CONV} messageId="m1" noteBatchId={CONV} canAnswer {...props} />);
+    r = TestRenderer.create(<LiveTailContext.Provider value={liveTail}><Card tool={tool} conversationId={CONV} messageId="m1" noteBatchId={CONV} canAnswer {...props} /></LiveTailContext.Provider>);
   });
   mounted.push(r);
   return r;
@@ -108,6 +109,15 @@ const setStore = (patch: unknown) => TestRenderer.act(() => { useInboxStore.setS
 const withNewest = (tool: { id: string }) => setStore({ messages: { [CONV]: [{ _id: 'm1', role: 'assistant', content: '', timestamp: 1, tool_calls: [{ id: tool.id, name: 'ExitPlanMode', input: '{}' }] }] } } as never);
 
 describe('PlanModeCard', () => {
+  test('in a window around a jump a plan the store still ends on offers no answers, and its notes stay', () => {
+    const tool = fresh();
+    withNewest(tool);
+    setStore({ reviewComments: { [CONV]: [note('a', 'one')] } });
+    expect(labels(render({ tool }, PlanModeCard, false)).filter((l) => /Start|Request changes/.test(l))).toEqual([]);
+    expect(batch()).toEqual(['a@m1#plan']);
+    expect(labels(render({ tool })).filter((l) => /Start|Request changes/.test(l))).toHaveLength(3);
+  });
+
   test('a waiting plan shows its text, with its title said once, and three answers; Request changes starts disabled', () => {
     const tool = fresh(); withNewest(tool);
     const r = render({ tool });
