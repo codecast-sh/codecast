@@ -907,6 +907,17 @@ async function regenerationCwd(data: ExportResult, cwdOverride?: string): Promis
   });
 }
 
+/**
+ * Write why a session did not start here. Its machine's word always lands: a parked session still
+ * beats, and the server drops an unforced error while one is fresh. A session another machine owns
+ * may be running there, so nothing is written; with no known owner the server's check decides.
+ */
+async function showStartRefusal(conversationId: string, told: string): Promise<void> {
+  const owner = await syncServiceRef?.getConversationOwner(conversationId).catch(() => null);
+  if (owner && owner !== deviceId()) return log(`[OWNER] ${conversationId.slice(0, 12)} did not start here, owned by ${owner.slice(0, 8)}: not shown`);
+  await syncServiceRef?.setSessionError(conversationId, told, { force: !!owner }).catch(logConvexFailure);
+}
+
 // When a resume can't be placed in a real local checkout, mirror start_session:
 // stay silent if another device owns the conversation (it will run it), else
 // surface "clone it first" on the conversation. Never falls back to $HOME.
@@ -927,8 +938,7 @@ async function refuseResumeNoLocalCheckout(
       log(`[REMOTE] resume ${short}: no local checkout for ${recordedCwd ?? "<unknown>"}, owned by ${owner.slice(0, 8)} — staying silent`);
       return refused;
     }
-    // A parked session still beats, and the server drops an unforced error while one is fresh. No
-    // other machine can be running a session this one owns, so its refusal is always written.
+    // Forced as in showStartRefusal: a parked session still beats.
     const ours = owner === deviceId();
     // The checkout is here; only the session's own worktree could not be made again (isolatedStart.ts).
     const unmade = remakeFailure(conversationId);
@@ -9079,7 +9089,7 @@ async function executeRemoteCommand(
             } else error = `No Claude SDK session for ${conversationId}`;
           } catch (err) {
             error = err instanceof SdkStartError ? err.told : `Could not resume the Claude SDK session: ${err instanceof Error ? err.message : String(err)}`;
-            syncServiceRef?.setSessionError(conversationId, error, { force: err instanceof SdkStartError }).catch(() => {});
+            await showStartRefusal(conversationId, error);
           }
           break;
         }
@@ -33298,7 +33308,7 @@ async function main(): Promise<void> {
       const cwd = claudeSdkBackend?.specFor(convId)?.cwd;
       if (cwd) void bindSdkSession(convId, next, cwd).catch((err) => log(`[claude-sdk] rebind failed: ${err instanceof Error ? err.message : String(err)}`));
     },
-    unableToStart: (convId, told) => void syncService.setSessionError(convId, told, { force: true }).catch(logConvexFailure),
+    unableToStart: (convId, told) => void showStartRefusal(convId, told),
     resumed: (convId, sessionId) => {
       noteSdkResume(sessionId);
       syncService.setSessionError(convId).catch(logConvexFailure);
@@ -33317,7 +33327,7 @@ async function main(): Promise<void> {
     stopped: (convId, sessionId, reason, abandonedCards) => sdkHostStopped(syncService, convId, sessionId, reason, abandonedCards),
     questionClosed: (convId) => void releasePromptHold(convId),
     tooOld: (convId, sessionId, version, minimum) => {
-      syncService.setSessionError(convId, claudeTooOld(version, minimum), { force: true }).catch(logConvexFailure);
+      void showStartRefusal(convId, claudeTooOld(version, minimum));
       sendAgentStatus(syncService, convId, sessionId, "stopped");
     },
   });

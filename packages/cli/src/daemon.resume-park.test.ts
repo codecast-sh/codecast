@@ -1,6 +1,7 @@
 // A conversation whose session cannot be resumed (another process outside
 // Codecast runs it, or every resume fails) must stop being retried at full rate:
 // each queued message used to resume on its own clock, forever.
+import fs from "node:fs";
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { cleanupFixtures, fixture } from "./test-helpers/machinePromptFixture";
 import { clearPromptHolds, clearResumeFailures, noteResumeFailure, setPendingRedrive, resumeParkRemainingMs, RESUME_PARK_AFTER, RESUME_PARK_MAX_MS } from "./pendingPromptHold";
@@ -201,15 +202,16 @@ test("Resume and Restart of an SDK session that cannot start leave what the pers
   const forced: boolean[] = [];
   const answers: Array<string | undefined> = [];
   const results: Array<string | undefined> = [];
+  let owner: string | null = "this-machine";
   let fails: (() => Error) | null = () => new SdkStartError("Claude is signed out on this machine", "exited with code 1\nInvalid API key");
-  const cut = await cutDaemon(["executeRemoteCommand"], {
-    USER_RESUME: {}, codexAppServerInstance: null, claudeProfileProblem: async () => undefined,
+  const cut = await cutDaemon(["executeRemoteCommand", "showStartRefusal"], {
+    USER_RESUME: {}, deviceId: () => "this-machine", codexAppServerInstance: null, claudeProfileProblem: async () => undefined,
     folderFetchFailures: { forgetConversation: () => {} }, markLaunched: () => {}, backendSwitchHeld: () => false,
     cloudAgents: { forConversation: () => null }, log: () => {}, commandLogContext: () => "", processedCommandIds: new Set(), OUTCOME_LOGGED_COMMANDS: new Set(),
     takePrimedClaim: async () => ({ claimed: true }), dropClaim: () => {}, holdClaim: () => {}, logConvexFailure: () => {}, clearConversationDeliveryAndResumeState: async () => {},
     claudeSdkBackend: { ownsIn: async () => true, ensure: async () => { if (fails) throw fails(); return {}; }, sessionFor: () => "sid", specFor: () => ({ cwd: "/w" }) },
     bindSdkSession: async () => {},
-    syncServiceRef: { setSessionError: async (_: string, error: string, opts?: { force?: boolean }) => { shown.push(error); forced.push(!!opts?.force); } },
+    syncServiceRef: { getConversationOwner: async () => owner, setSessionError: async (_: string, error: string, opts?: { force?: boolean }) => { shown.push(error); forced.push(!!opts?.force); } },
     postCommandResult: async (_site: string, _token: string, _id: string, result?: string, error?: string) => { answers.push(error); results.push(result); },
   });
   const press = () => cut.executeRemoteCommand("cmd", "resume_session", { convex_url: "https://x.convex.cloud", auth_token: "t" },
@@ -223,12 +225,31 @@ test("Resume and Restart of an SDK session that cannot start leave what the pers
   expect(shown).toEqual([cannotStart("Claude is signed out on this machine"), "The session's folder /w isn't on this machine.", "Could not resume the Claude SDK session: may not be resumed now"]);
   expect(answers).toEqual(shown);
   // The server drops an unforced error from a session that beat lately, and a parked one still beats.
-  expect(forced).toEqual([true, true, false]);
+  expect(forced).toEqual([true, true, true]);
+
+  // The gates before the start read the owner too, but let it through when that read fails or the
+  // session moves meanwhile. It may be running fine on its own machine.
+  owner = "other-machine";
+  fails = () => new SdkStartError("its folder /w is not on this machine", "no folder", "The session's folder /w isn't on this machine.");
+  await press();
+  expect(answers).toHaveLength(4);
+  expect(shown).toHaveLength(3);
+  // No known owner: the server decides by the heartbeat.
+  owner = null;
+  await press();
+  expect(shown).toHaveLength(4);
+  expect(forced.at(-1)).toBe(false);
 
   // A start that worked reads as one to `cast wake` and the web.
   fails = null;
   await press();
   expect(sessionCommandOutcome({ command: "resume_session", executed_at: 1, result: results.at(-1), error: answers.at(-1) })).toEqual({ state: "succeeded", message: "resumed" });
+});
+
+test("the SDK backend's own refusals go through the same owner check", () => {
+  const source = fs.readFileSync(new URL("./daemon.ts", import.meta.url), "utf8");
+  expect(source).toContain("unableToStart: (convId, told) => void showStartRefusal(convId, told),");
+  expect(source).toContain("void showStartRefusal(convId, claudeTooOld(version, minimum));");
 });
 
 describe("a resume refused because its folder is not here", () => {
