@@ -78,8 +78,9 @@ export async function planReplay({d,home,getPosition,setPosition,claudeLine}:any
   assert.equal(creates.length,4);assert.equal((await docOf('plan-a')).content,plan('Five'));
   review.batch=true;
   // _scheduled leaves out syncOutbox:drain, the sync log's own delivery job. Anything else a save scheduled would show.
-  // plan_versions: one row for each version sent. doc_snapshots: the doc's text; sync_actions and sync_heads: the log that moves an open client's copy of the doc and plan. Neither tells a person anything.
-  sameCounts(baseline,await counts(),['doc_snapshots','sync_actions','sync_heads','plan_versions']);
+  // plan_versions: one row for each version sent. doc_snapshots: the doc's text; sync_actions and sync_heads: the log that moves an open client's copy of the doc and plan. plan_rounds: one round for each version. None of them tells a person anything.
+  sameCounts(baseline,await counts(),['doc_snapshots','sync_actions','sync_heads','plan_versions','plan_rounds']);
+  assert.deepEqual((await rows('plan_rounds')).map((r:any)=>r.round),(await rows('plan_versions')).map((_:any,i:number)=>i+1));
   assert.equal(baseline._scheduled,(await counts())._scheduled);
 
   // 4. the transcript read again, in this process and after a restart, sends nothing
