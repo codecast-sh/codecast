@@ -28,6 +28,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { relIn, SHELL_TOOLS, shellWrites, type SessionEdits } from "../land/attribute.js";
+import { normalizeAntigravityToolCall } from "../antigravityTranscript.js";
 import { getAllSyncRecords } from "../syncLedger.js";
 import type { Frozen } from "../land/commitGroups.js";
 import { git } from "../wipSnapshot.js";
@@ -75,13 +76,17 @@ export function writesTo(transcripts: string[], root: string, rels: readonly str
   };
   for (const file of transcripts) {
     let cwd = root;
+    let pendingAgy: string[] = [];
     for (const line of linesOf(file)) {
-      const isError = line.includes("\"is_error\":true");
-      if (!isError && !(line.includes("\"tool_use\"") && names.some((name) => line.includes(name)))) continue;
+      const isClaudeError = line.includes("\"is_error\":true");
+      const isAgyResult = pendingAgy.length > 0 && line.includes("\"GENERIC\"");
+      const hasClaudeCall = line.includes("\"tool_use\"") && names.some((name) => line.includes(name));
+      const hasAgyCall = line.includes("\"tool_calls\"") && line.includes("\"PLANNER_RESPONSE\"");
+      if (!isClaudeError && !isAgyResult && !hasClaudeCall && !hasAgyCall) continue;
       let obj: any;
       try { obj = JSON.parse(line); } catch { continue; }
       if (typeof obj?.cwd === "string") cwd = obj.cwd;
-      const at = Date.parse(obj?.timestamp) || 0;
+      const at = Date.parse(obj?.timestamp ?? obj?.created_at) || 0;
       for (const block of Array.isArray(obj?.message?.content) ? obj.message.content : []) {
         if (block?.type === "tool_result" && block.is_error) failed.add(String(block.tool_use_id));
         if (block?.type !== "tool_use") continue;
@@ -98,6 +103,43 @@ export function writesTo(transcripts: string[], root: string, rels: readonly str
         } else if (SHELL_TOOLS.has(block.name) && typeof input.command === "string") {
           for (const rel of shellWrites(input.command, cwd, root)) add(rel, { at, other: "a shell command", text: input.command }, id);
         }
+      }
+      if (obj?.type === "GENERIC") {
+        const id = pendingAgy.shift();
+        const status = typeof obj.status === "string" ? obj.status.toUpperCase() : "";
+        if (id && (status === "ERROR" || status === "CANCELED" || status === "CANCELLED")) failed.add(id);
+      } else if (obj?.type === "PLANNER_RESPONSE" && Array.isArray(obj.tool_calls)) {
+        const step = typeof obj.step_index === "number" ? obj.step_index : 0;
+        pendingAgy = [];
+        obj.tool_calls.forEach((raw: any, i: number) => {
+          const id = `agy-${step}-${i}`;
+          pendingAgy.push(id);
+          if (!raw || typeof raw !== "object" || typeof raw.name !== "string") return;
+          let rawArgs: Record<string, unknown> = {};
+          if (raw.args && typeof raw.args === "object" && !Array.isArray(raw.args)) rawArgs = raw.args;
+          else if (typeof raw.args === "string") {
+            try {
+              const parsed = JSON.parse(raw.args);
+              if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) rawArgs = parsed;
+            } catch {}
+          }
+          const norm = normalizeAntigravityToolCall(raw.name, rawArgs);
+          if (norm.name === "Edit" || norm.name === "MultiEdit" || norm.name === "Write") {
+            const p = norm.input.file_path;
+            if (typeof p !== "string") return;
+            const rel = relIn(root, path.resolve(cwd, p), cwd);
+            if (!rel) return;
+            // Antigravity's edit_file replaces every occurrence of Target.
+            if (norm.name === "Edit") add(rel, { at, edits: [{ ...(norm.input as any), replace_all: true }] }, id);
+            else if (norm.name === "MultiEdit" && Array.isArray(norm.input.edits)) {
+              add(rel, { at, edits: (norm.input.edits as any[]).map((e) => ({ ...e, replace_all: true })) }, id);
+            } else {
+              add(rel, { at, other: `a ${norm.name} call`, text: typeof norm.input.content === "string" ? norm.input.content : undefined }, id);
+            }
+          } else if (SHELL_TOOLS.has(norm.name) && typeof norm.input.command === "string") {
+            for (const rel of shellWrites(norm.input.command, cwd, root)) add(rel, { at, other: "a shell command", text: norm.input.command }, id);
+          }
+        });
       }
     }
   }
@@ -254,7 +296,7 @@ type Replay = { ok: true; content: string; clean: boolean } | { ok: false; why: 
  * none of `w`'s uncommitted lines are missing from the result.
  */
 function replayWriter(base: string, frozen: string, windows: number[], w: Writer): Replay {
-  if (w.client !== "claude") return { ok: false, why: `${w.id} is a ${w.client} session, whose edits are not replayed`, opaque: true };
+  if (w.client !== "claude" && w.client !== "antigravity") return { ok: false, why: `${w.id} is a ${w.client} session, whose edits are not replayed`, opaque: true };
   const { ops, lastSeen } = w.writes;
   if (!ops.length || lastSeen < w.lastWrite) return { ok: false, why: `${w.id} wrote it in a way its transcripts do not show`, opaque: true };
   const opaque = ops.some((op) => "other" in op && op.at > (windows.at(-1) ?? 0));

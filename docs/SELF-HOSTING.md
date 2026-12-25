@@ -195,7 +195,7 @@ Instead of Railway, you can run the backend on a single machine with the compose
 
 - Postgres is not in this compose file. Production runs it as its own compose project (`infra/host/postgres`), which also creates the external `codecast` docker network the backend joins. Run Postgres on that network as `postgres`, or change `POSTGRES_URL` to point at yours.
 - The `Caddyfile` serves `convex.codecast.sh` and gets its certificate through a Cloudflare DNS challenge, which is why `caddy.Dockerfile` builds Caddy with the Cloudflare module and the compose `caddy` service reads a Cloudflare token file. Put your own hostname in it. With DNS elsewhere, drop the `acme_dns` line, the custom build and the token file, and the stock `caddy:2` image gets a certificate on its own once your DNS points at the machine.
-- `mem_limit: 128g` and the concurrency values in `.env.example` are production's, set for a much larger machine (192 vCPUs and 1,536 GB of RAM today). Lower them to fit yours.
+- The backend's `mem_limit` and the concurrency values in `.env.example` were set for a much larger machine than most (production has 192 vCPUs and 1,536 GB of RAM today). Lower them to fit yours.
 - Copy `.env.example` to `.env`, then replace the codecast.sh origins and the placeholders. A new instance needs its own `INSTANCE_SECRET` (`openssl rand -hex 32`). Keep the transaction limits from Step 1e.
 
 Once the backend runs, `docker compose exec backend ./generate_admin_key.sh` prints the admin key ([Convex's self-hosting guide](https://github.com/get-convex/convex-backend/tree/main/self-hosted) has the details). Steps 1e to 1h then apply as written, with 1e's variables going into `.env`.
@@ -719,7 +719,7 @@ Each is off until its variables are set on the Convex deployment (`npx convex en
 | Issue trackers on a private network | `ISSUE_SYNC_ALLOWED_PRIVATE_HOSTS` (unset by default: full refusal, see below) |
 | Shared MCP servers on a private network | `MCP_ALLOWED_PRIVATE_HOSTS` (unset by default: full refusal, see below) |
 | Gmail and other Google connectors | `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET` |
-| Token-based connections (stored API tokens) | `CONNECTION_SECRETS_KEY` (rotating it orphans every stored token) |
+| Token-based connections (stored API tokens) | `CONNECTION_SECRETS_KEY` (also encrypts the Vault, mod secrets and Kaneo webhook secrets; changing it on its own makes all of them unreadable, so replace it by the steps in [vault.md](architecture/vault.md#replacing-the-key)). `CONNECTION_SECRETS_KEY_PREVIOUS` is set only during a replacement. |
 | iOS push notifications | `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_AUTH_KEY`, `APNS_ENV` |
 | Published-page video and audio | `R2_ENDPOINT`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET` (default `codecast-media`), `MEDIA_PUBLIC_BASE` (the bucket's public URL, default `https://media.codecast.sh`) |
 | Screen and call recordings | `R2_ENDPOINT`, `CALL_REC_R2_BUCKET`, `CALL_REC_R2_ACCESS_KEY_ID`, `CALL_REC_R2_SECRET_ACCESS_KEY` (a private bucket with its own token) |

@@ -11,8 +11,8 @@ const TONE: Record<StatusNotice["tone"], { stripe: string; icon: string }> = {
 
 /**
  * Bottom-left home for transient status notices (see useStatusNotice):
- * offline, storage degraded, CLI offline, a machine not delivering, tmux
- * missing. `inRail` is the foot of the open sidebar: the stack takes its own
+ * offline, storage degraded, CLI offline, tmux missing. `inRail` is the foot of
+ * the open sidebar: the stack takes its own
  * room there and the rail scrolls above it, so no row is ever under a notice.
  * With no sidebar it floats over the viewport corner opposite the sonner
  * toasts, so a status that comes and goes never shifts the page. On a phone

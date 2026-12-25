@@ -45,6 +45,7 @@ const DELIVERY_BOUNDARIES: Record<string, string> = {
   "lib/triggerMatch.ts#scheduleTriggerMatch": "matches event triggers, which start new sessions",
   "dispatch.ts#startSessionAsComposer": "starts a new session for a trigger",
   "handoff.ts#moveSeatToContinuation": "a role's seat moving to a handoff's continuation; deletes only the old seat's anchor, owner and triage rows, which the server made",
+  "lib/answererInbox.ts#putInAnswerersInbox": "adds the answerer's own owner row after an answer in their own words; it never removes one, and the walk reaches a removal only through the shared owners writer (writeOwnersChange)",
   "lib/issueProviders/kaneoSweep.ts#sweepMissing": "the pull side's sweep of issues gone from a Kaneo board, run after a full pull; the walk reaches it from every push through the adapter table, and what it deletes the tracker removed, not a client action",
 };
 

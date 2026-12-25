@@ -4,6 +4,7 @@
 // Verdicts is the real one. The server is a fake that plays the reviewer, which pins its verdict with the round's
 // nonce as the real prompt asks, and the session the change came from, which commits its fix to the branch when a
 // brief reaches it. Each test file calls useChangeFlowSandbox() once.
+import { rowAfterKill, unresolvedInbox } from "../test-helpers/stoppedRow";
 import { afterAll, beforeAll } from "bun:test";
 import { execFileSync } from "../proc.js";
 import { pointCodecastDir } from "../test-helpers/codecastDir.js";
@@ -241,7 +242,8 @@ export function server(w: ReturnType<typeof world>) {
     }
     if (route === "/cli/inbox") {
       const id = body.session_ids?.[0];
-      return reply({ sessions: [{ id, work_state: "done", is_live: id === CONV, is_killed: false, message_count: id === CONV ? messages : dead.has(id) ? 0 : 4 }] });
+      if (id !== CONV && !pins.has(id) && !dead.has(id)) return reply(unresolvedInbox());
+      return reply({ sessions: [rowAfterKill(calls, { id, work_state: "done", is_live: id === CONV, is_killed: false, message_count: id === CONV ? messages : dead.has(id) ? 0 : 4, ...(id === CONV || dead.has(id) ? {} : { thread_state_status: "done" }) })] });
     }
     if (route === "/cli/sessions/state/get") return reply(pins.get(body.session) ?? null);
     if (route === "/cli/messages/send") {

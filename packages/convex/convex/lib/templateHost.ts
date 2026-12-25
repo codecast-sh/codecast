@@ -10,11 +10,18 @@ export async function templateHostOf(ctx: { db: any }, c: { standing_role_id?: a
   return row ? { machine: row.host.machine, dir: row.host.dir, ...(row.host.device_id ? { device_id: row.host.device_id } : {}) } : null;
 }
 
-/** Why this session may not move to that device, or null: the single-session moves' form of the planner's rule. */
-export async function templateMoveRefusal(ctx: { db: any }, conv: { standing_role_id?: any; user_id?: any } | null | undefined, targetDeviceId: string): Promise<string | null> {
+type PinnedRow = { standing_role_id?: any; user_id?: any } | null | undefined;
+
+/** The planner's rule for one session, read once and asked of any number of devices: why it may not move there, or null. */
+export async function templateMoveRefusals(ctx: { db: any }, conv: PinnedRow): Promise<(targetDeviceId: string) => string | null> {
   const host = await templateHostOf(ctx, conv);
-  if (!host) return null;
+  if (!host) return () => null;
   // The home is one of the session owner's machines; a team machine is never it unless the instance names its id.
   const devices: any[] = conv?.user_id ? await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", conv.user_id)).collect() : [];
-  return templateHostRefusal(host, targetDeviceId, devices);
+  return (targetDeviceId) => templateHostRefusal(host, targetDeviceId, devices);
+}
+
+/** Why this session may not move to that device, or null: the single-session moves' form of the planner's rule. */
+export async function templateMoveRefusal(ctx: { db: any }, conv: PinnedRow, targetDeviceId: string): Promise<string | null> {
+  return (await templateMoveRefusals(ctx, conv))(targetDeviceId);
 }

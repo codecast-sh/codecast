@@ -24,7 +24,7 @@ import { isParkedDecision, type ParkedOn } from '@codecast/shared/contracts/deci
 import { parkedOnOf, useParkCandidates } from '@codecast/web/hooks/useParkCandidates';
 import { appPickDate } from '@/lib/popups';
 import { wakesLabel } from '@codecast/web/lib/priorities';
-import { CHECKING_LABEL, CHECKING_NEXT, CHECKING_YOURS, isCheckingDecision } from '@codecast/shared/contracts/decisionChecking';
+import { CHECKING_LABEL, CHECKING_NEXT, CHECKING_YOURS, isCheckingDecision, UNPASSED_LABEL, unpassedNote } from '@codecast/shared/contracts/decisionChecking';
 
 import { DecisionThread } from '@/components/decisions/DecisionThread';
 import { DecisionReexplain } from '@/components/decisions/DecisionReexplain';
@@ -32,6 +32,8 @@ import { useViewerReexplain } from '@codecast/web/lib/decisionReexplain';
 import { FlowContext } from '@/components/flow/FlowContext';
 import { DecisionSource } from '@/components/decisions/DecisionSource';
 import { openToViewer, useDecisionAnswer } from '@/components/decisions/DecisionCard';
+import { isOwnWordsTalk } from '@codecast/web/lib/decisionAnswer';
+import { useOpenSessionAfterTalk } from '@/hooks/useOpenSessionAfterTalk';
 import { teamMembersOf } from '@codecast/web/lib/activeTeam';
 
 // One `cast decide` at a time. The queue (useDecisionQueue) is the same model
@@ -87,7 +89,16 @@ export default function DecisionScreen() {
   }, [nextId, router]);
 
   const source = item ?? row;
-  const answer = useDecisionAnswer(source, decisionId, goNext);
+  const openAfterTalk = useOpenSessionAfterTalk('replace');
+  const afterAnswer = useCallback((input: DecisionAnswerInput) => {
+    const convId = item?.conversationId ?? row?.conversation_id;
+    if (convId && isOwnWordsTalk(row ?? { workflow_run_id: item?.runId }, input)) {
+      openAfterTalk(convId);
+      return;
+    }
+    goNext();
+  }, [item?.conversationId, item?.runId, row, openAfterTalk, goNext]);
+  const answer = useDecisionAnswer(source, decisionId, afterAnswer);
 
   if (!source) {
     return (
@@ -145,6 +156,16 @@ export default function DecisionScreen() {
           <QueueChip item={item} now={now} />
           <Text style={styles.question} selectable>{item.question}</Text>
           {row && isCheckingDecision(row) ? <Text style={styles.muted}>{`${CHECKING_LABEL}. ${CHECKING_YOURS}`}</Text> : null}
+          {row?.unpassed ? (
+            <>
+              <Text style={[styles.muted, { color: Theme.yellow }]}>{`${UNPASSED_LABEL}. ${unpassedNote(row.unpassed)}`}</Text>
+              {(row.checks ?? []).filter((c) => c.findings && c.verdict !== 'pass').map((c) => (
+                <CollapsibleBody key={c.angle} fadeColor={Theme.bg} height={72} labels={['Read what they found', 'Show less']} toggleColor={Theme.blue}>
+                  <MarkdownContent text={c.findings} baseStyle={styles.context} />
+                </CollapsibleBody>
+              ))}
+            </>
+          ) : null}
           {row ? <HandoffNote row={row} /> : null}
           {row ? <ParkNote row={row} now={now} /> : null}
           {askingSessionLine(item) ? (

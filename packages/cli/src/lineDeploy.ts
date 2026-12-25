@@ -9,6 +9,7 @@
 // of the shipped line-deploy graph (DP8): `cast line deploy step` runs one,
 // and a failed one comes back to the line through `cast line deploy return`.
 
+import { pauseLine, type DeployPauseView } from "@codecast/shared/contracts/deployPause";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { spawn, spawnSync, type ChildProcess } from "./proc.js";
@@ -682,10 +683,12 @@ export function devPushLine(p: TargetDevPush, now: number = Date.now()): string 
   ].filter(Boolean).join(" · ");
 }
 
-export function formatTargets(view: { targets: any[] }, now: number = Date.now()): string {
+export function formatTargets(view: { targets: any[]; productions?: Array<{ repository: string; pause: DeployPauseView | null }> }, now: number = Date.now()): string {
   if (!view.targets.length) return "No deploy targets published. Declare one as a [[target]] in .codecast/deploy.toml, then: cast line deploy targets --publish";
   const out: string[] = [];
   const short = (s: string | null | undefined) => (s ? s.slice(0, 9) : "-");
+  const paused = new Map((view.productions ?? []).flatMap((p) => (p.pause ? [[p.repository, p.pause] as const] : [])));
+  for (const p of paused.values()) out.push(`${pauseLine(p)} Paused ${agoWords(now - p.at)}, ${new Date(p.at).toLocaleString()}.`);
   for (const t of view.targets) {
     const live = t.live ? `${t.live.short_id} ${short(t.live.sha)}${t.live.version ? ` ${t.live.version}` : ""}, ${new Date(t.live.live_at ?? t.live.created_at).toLocaleString()}` : "nothing recorded live";
     out.push(`${t.name}  live: ${live}${t.open ? `  · ${t.open.short_id} ${t.open.status}` : ""}`);
@@ -708,6 +711,10 @@ export function formatTargets(view: { targets: any[] }, now: number = Date.now()
       if (!waiting) out.push(`  nothing else waiting`);
       else {
         out.push(`  ${waiting} commit${waiting === 1 ? "" : "s"} waiting, CI on main's head ${q.head_ci}`);
+        // Why they wait: the pause (a push target deploys itself, so none holds it), else what the automatic deploy last said.
+        if (t.runs === "here" && paused.has(t.repository)) out.push(`  held: production is paused`);
+        else if (t.auto_held) out.push(`  not sent: ${t.auto_held.why} (since ${agoWords(now - t.auto_held.at)})`);
+        if (t.behind) out.push(`  behind main past its deadline: ${short(t.behind.sha)} passed CI ${agoWords(now - t.behind.passed_at)}`);
         for (const g of groupQueueBySession(next)) {
           out.push(`    ${g.session ? `${g.session.short_id} ${g.session.title ?? ""}` : "(no session)"}  CI ${g.ci}`);
           for (const c of g.commits.slice(0, 5)) out.push(`      ${short(c.sha)} ${c.ci.padEnd(7)} ${c.subject}${c.tasks.length ? `  ${c.tasks.map((x: any) => x.short_id).filter(Boolean).join(" ")}` : ""}`);

@@ -12,9 +12,10 @@ import { countSessionSend } from "./lib/sessionSendDaily";
 import { sessionListedToTeam, sessionSharedWithTeam } from "./lib/prioritySessionVisibility";
 import type { Id } from "./_generated/dataModel";
 import { orderItems } from "@codecast/shared/contracts/priorityDerive";
-import { CY_TOKEN, DAY, NOW, TOKEN, pri, rowsOf, world } from "./prioritiesWorld.testkit";
+import { CY_TOKEN, DAY, NOW, TOKEN, holdClock, pri, rowsOf, world } from "./prioritiesWorld.testkit";
 
 setDefaultTimeout(60_000);
+holdClock();
 
 describe("reads", () => {
   test("the owner and a teammate holding the workspace key see a priority; someone outside it does not", async () => {

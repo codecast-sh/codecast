@@ -24,6 +24,7 @@ import type { CloudHost } from "../browser/cloudHost.js";
 import { HOST_TOOLS_PATH, hostInstalls } from "../cloud/hostTools.js";
 import {
   gitIgnoredPatterns,
+  leftInPath,
   gitRootOf,
   hostFactLine,
   isWorktree,
@@ -34,6 +35,7 @@ import {
   ssh,
   type RemoteHost,
 } from "../remote/session-move.js";
+import { leftBehindInFolder, leftBehindInRepo } from "../remote/leaveBehind.js";
 import { sessionFootprint, type Footprint } from "./footprint.js";
 import { hostLoginGap, hostRoom } from "./hosts.js";
 
@@ -118,6 +120,15 @@ export async function rehearseMove(sessionId: string, ctx: RehearseContext): Pro
   } else {
     const ignored = gitIgnoredPatterns(s.cwd).length;
     transfer = { method: "files", bytes: transferBytes(s.cwd), ...(ignored ? { note: "leaves what git ignores" } : {}) };
+  }
+
+  // The move refuses when it cannot tell what stays here; say so now.
+  try {
+    const left = repo ? leftBehindInRepo(root) : leftBehindInFolder(s.cwd);
+    for (const p of ctx.bring ?? []) left.push(...leftInPath(path.resolve(p)));
+    if (left.length) transfer.note = [transfer.note, `leaves here: ${left.join(", ")}`].filter(Boolean).join("; ");
+  } catch (err) {
+    blockers.push(err instanceof Error ? err.message : String(err));
   }
 
   const gap = await hostLoginGap(async () => ctx.host);

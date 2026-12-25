@@ -4,7 +4,8 @@
 #
 #   bash switch.sh check <image>   reads only (and boots the image beside production, with no network or data)
 #   bash switch.sh go <image>      the same checks, then the switch, detached: losing the shell changes nothing
-#   bash switch.sh back            puts back the compose file the last `go` saved, detached
+#   bash switch.sh back            puts back the compose file the last `go` saved, detached; with AGAIN=1 it restarts the
+#                                  backend even when the old image already serves, to apply what changed in .env
 #   bash switch.sh log             the last run's log; its final line starts with DONE, UNDONE, REFUSED or STUCK
 #
 # The old container is stopped and removed before compose creates the new one. Left to `docker compose up`, a container
@@ -17,7 +18,7 @@ DIR=${DIR:-/srv/convex} FILE=${FILE:-docker-compose.yml} SERVICE=${SERVICE:-back
 RUNS=${RUNS:-/root/convex-switch} STOP_LIMIT=${STOP_LIMIT:-600} SHIM_AFTER=${SHIM_AFTER:-240} LIMIT=${LIMIT:-180} UNDO_LIMIT=${UNDO_LIMIT:-1800}
 QUERY=${QUERY:-auth:signInProviders} HTTP_ACTION=${HTTP_ACTION:-/.well-known/oauth-protected-resource}
 NODE_ACTION=${NODE_ACTION:-} # codecast has no Node action, so production has none to ask
-ACCEPT_DRIFT=${ACCEPT_DRIFT:-}
+ACCEPT_DRIFT=${ACCEPT_DRIFT:-} AGAIN=${AGAIN:-}
 cmd=${1:-} new=${2:-}
 self=$(realpath "$0") # before leaving the directory a relative path starts from
 cd "$DIR" || exit 2
@@ -192,6 +193,7 @@ back() {
   cat "$run/$FILE" >"$FILE"
   old=$(config "s['image']") memory=$(cat "$run/memory")
   local t=$SECONDS
+  [ ! "$AGAIN" ] || { undoing=1; say "stopping the backend, to start it again"; clear_old $((t + STOP_LIMIT)); }
   undo && end DONE "the old image is serving, $((SECONDS - t)) s later"
   end STUCK "the old image is not back: Docker needs a person"
 }
@@ -205,11 +207,11 @@ case $cmd in
     cp "$self" "$run/switch.sh" || { echo "NOT STARTED: cannot copy $self"; exit 1; }
     systemd-run --quiet --collect --unit convex-switch -p StandardOutput="append:$run/log" -p StandardError="append:$run/log" \
       -E DIR="$DIR" -E FILE="$FILE" -E SERVICE="$SERVICE" -E URL="$URL" -E STOP_LIMIT="$STOP_LIMIT" -E SHIM_AFTER="$SHIM_AFTER" -E LIMIT="$LIMIT" -E UNDO_LIMIT="$UNDO_LIMIT" -E QUERY="$QUERY" \
-      -E HTTP_ACTION="$HTTP_ACTION" -E NODE_ACTION="$NODE_ACTION" -E ACCEPT_DRIFT="$ACCEPT_DRIFT" -E HOME=/root -E run="$run" \
+      -E HTTP_ACTION="$HTTP_ACTION" -E NODE_ACTION="$NODE_ACTION" -E ACCEPT_DRIFT="$ACCEPT_DRIFT" -E AGAIN="$AGAIN" -E HOME=/root -E run="$run" \
       /bin/bash "$run/switch.sh" "run-$cmd" "$new" || exit 1
     ln -sfn "$run" "$RUNS/last"; echo "running detached; log: $run/log" ;;
   run-go) switch ;;
   run-back) back ;;
   log) cat "$RUNS/last/log" ;;
-  *) sed -n '2,12p' "$0"; exit 2 ;;
+  *) sed -n '2,13p' "$0"; exit 2 ;;
 esac

@@ -126,11 +126,28 @@ export async function runSteps(
   return results;
 }
 
+/**
+ * A step as a flow prints it: the text of a `type` or `fill` and the choice of
+ * a `select` stay out, because the plan may come from a pipe and the text may
+ * be a card number or a password.
+ */
+export function stepLabel(step: string): string {
+  const [verb, ...rest] = tokenize(step);
+  if (!["type", "fill", "select"].includes(verb ?? "") || rest.some((a) => /^--vault\b/.test(a))) return step;
+  const words = rest.filter((a) => !a.startsWith("--"));
+  // The first word is the target when it is a ref, or reads as a selector with text after it; else it is the text.
+  const first = words[0] ?? "";
+  const isTarget = /^[#@]e\d+$/.test(first) || (words.length > 1 && /^(?:input|textarea|select|form|div)?[#.\[]\D/.test(first));
+  const target = isTarget ? first : undefined;
+  const flags = rest.filter((a) => /^--(submit|clear|per-key|no-shot|no-capture|json|stdin)$/.test(a));
+  return [verb, target, words.length > (target ? 1 : 0) ? "[text]" : undefined, ...flags].filter(Boolean).join(" ");
+}
+
 /** One line per step with its output indented under it, then the tally.
  *  Returns the number of failed steps. */
 export function printStepResults(results: StepResult[], planLength: number, startedAt: number): number {
   for (const r of results) {
-    console.log(`${r.ok ? fmt.success(icons.check) : fmt.error(icons.cross)} ${fmt.highlight(r.step)}`);
+    console.log(`${r.ok ? fmt.success(icons.check) : fmt.error(icons.cross)} ${fmt.highlight(stepLabel(r.step))}`);
     const body = r.ok ? r.output : (r.error ?? "");
     if (body) console.log(body.split("\n").map((l) => `    ${l}`).join("\n"));
   }

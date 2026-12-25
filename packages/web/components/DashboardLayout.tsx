@@ -46,7 +46,6 @@ import { ThemeIntroAnywhere } from "./theme/ThemeIntroAnywhere";
 import { NativeAppBanner } from "./NativeAppBanner";
 import { SetupNudgeBanner } from "./setup/SetupNudgeBanner";
 import { CliOfflineBanner } from "./CliOfflineBanner";
-import { MachineWaitNotices } from "./MachineWaitNotices";
 import { MachineResourceFeeders } from "./resources/MachineResourceFeeders";
 import { NotificationNudgeBanner } from "./NotificationNudgeBanner";
 import { TeamSharingNudgeBanner } from "./TeamSharingNudgeBanner";
@@ -221,7 +220,6 @@ const ShellBanners = memo(function ShellBanners({ sidebarHidden }: { sidebarHidd
       <FeatureOfferAnywhere />
       <ThemeIntroAnywhere />
       <CliOfflineBanner />
-      <MachineWaitNotices />
       <TmuxMissingBanner />
       <SeatBanner />
       {/* The nudges share one slot, in priority order: only the first that

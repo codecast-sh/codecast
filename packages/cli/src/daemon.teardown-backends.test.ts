@@ -153,4 +153,11 @@ describe("teardownConversationBackends", () => {
     expect(d.calls.killedTmux).toEqual([]);
     expect(d.calls.deletedStarted).toEqual([]);
   });
+
+  // A run waits for a kill's answer before it starts another session: a turn still running in Codex is not gone (ct-117025).
+  test("an interrupt Codex did not take is reported", async () => {
+    const d = makeDeps({ interruptActiveTurn: async () => { throw new Error("timeout"); } });
+    bindCodex(d, "conv-1", "thread-x");
+    expect(await teardownConversationBackends("conv-1", d.deps)).toMatchObject({ killedAppServer: true, interruptError: "timeout" });
+  });
 });
