@@ -486,6 +486,11 @@ const ConversationViewInner = (
   const jumpPendingRef = useRef<'start' | 'end' | null>(null);
   const setJumpPending = useCallback((v: 'start' | 'end' | null) => { jumpPendingRef.current = v; _setJumpPending(v); }, []);
   const jumpDirectionRef = useRef<'start' | 'end' | null>(null);
+  // The conversation's live end is not on screen: there is more below, or the
+  // rows are a window around a jump target, where nothing new arrives and a
+  // waiting plan takes no answer. The bottom button is the way back to it, so it
+  // stays even when that window reaches the last message.
+  const endIsElsewhere = hasMoreBelow || (!liveTail && !!onJumpToEnd);
   const isPaginatingRef = useRef(false);
   // Armed by a genuine user scroll-up (wheel/touch) and CONSUMED on each
   // older-page load. This is what keeps "scroll to the top → load older" from
@@ -5762,7 +5767,7 @@ const ConversationViewInner = (
                 onClick={() => {
                   if (jumpPending === 'end') {
                     handleCancelJump();
-                  } else if (hasMoreBelow && onJumpToEnd) {
+                  } else if (endIsElsewhere && onJumpToEnd) {
                     jumpDirectionRef.current = 'end';
                     setJumpPending('end');
                     setGuestStayAtTop(false);
@@ -5774,9 +5779,9 @@ const ConversationViewInner = (
                     scrollToEdgeRef.current('bottom');
                   }
                 }}
-                className={`group p-1.5 sm:p-2 rounded-full bg-sol-bg-alt border border-sol-border shadow-lg transition-all hover:bg-sol-cyan hover:text-white ${(((userScrolled || guestStayAtTop) && !isNearBottom && isScrollable) || hasMoreBelow || jumpPending === 'end') ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
-                tabIndex={(((userScrolled || guestStayAtTop) && !isNearBottom && isScrollable) || hasMoreBelow || jumpPending === 'end') ? undefined : -1}
-                aria-hidden={(((userScrolled || guestStayAtTop) && !isNearBottom && isScrollable) || hasMoreBelow || jumpPending === 'end') ? undefined : true}
+                className={`group p-1.5 sm:p-2 rounded-full bg-sol-bg-alt border border-sol-border shadow-lg transition-all hover:bg-sol-cyan hover:text-white ${(((userScrolled || guestStayAtTop) && !isNearBottom && isScrollable) || endIsElsewhere || jumpPending === 'end') ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
+                tabIndex={(((userScrolled || guestStayAtTop) && !isNearBottom && isScrollable) || endIsElsewhere || jumpPending === 'end') ? undefined : -1}
+                aria-hidden={(((userScrolled || guestStayAtTop) && !isNearBottom && isScrollable) || endIsElsewhere || jumpPending === 'end') ? undefined : true}
                 aria-label={jumpPending === 'end' ? "Cancel jump to bottom" : "Scroll to bottom"}
                 title={jumpPending === 'end' ? "Cancel" : undefined}
               >
