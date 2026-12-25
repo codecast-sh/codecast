@@ -9,7 +9,10 @@
 //     `member.user.email`, `(await ctx.db.get(id))?.email`, `byId.get(id)?.email`,
 //     `x ? x.email : null`, `{ email: m.email }` in a map), `["email"]`,
 //     `alternate_emails`, or a stored copy such as `.author_email`
-//   - destructures one: `const { email } = user`, or by assignment: `({ email } = user)`
+//   - destructures one: `const { email } = user`
+//   - calls a function of packages/shared that does either itself (`memberHandle(user)`, whose handle is the part before
+//     the @ for a person with no GitHub username), by its name, through a namespace or as a callback (`rows.map(f)`).
+//     That file is never scanned, so the call is counted as the read, whatever is handed to it
 //   - spreads a users row (`{ ...user }`, `[...users]`), rests one
 //     (`const { password, ...rest } = user`) or copies one with `Object.assign`,
 //     `structuredClone` or `JSON.stringify`
@@ -55,7 +58,8 @@
 //     sixteen). The scan stops following at that depth and says nothing. Six are followed.
 //   - what a function called where it is written returns (`(async () => await ctx.db.get(id))()`).
 //   - a row pushed into a list that is not a name (`(groups[key] ??= []).push(u)`).
-//   - what a helper from an npm package hands back (`asyncMap(ids, (id) => ctx.db.get(id))` of convex-helpers).
+//   - what a helper from an npm package hands back (`asyncMap(ids, (id) => ctx.db.get(id))` of convex-helpers), and what
+//     one reads off a value the scan does not know to be a row. Only this folder and packages/shared are read.
 //   - a row got through `Array.fromAsync(ids, (id) => ctx.db.get(id))`: only `Promise.all` and `allSettled` are followed.
 //   - a row picked apart by a function of the tree through a key held in a variable (`pick(u, ["email"])` with
 //     `o[k]` inside): the call is followed, the computed key is not read as an address.
@@ -110,8 +114,22 @@ const READS: Record<string, string> = {
   "a stored copy by element access": 'const a = row["author_email"];',
 };
 const PROBES: Record<string, string> = {};
+/** A public query that answers with `expr`, for each teammate row `u`, with what `imports` brings in from packages/shared. */
+const viaShared = (imports: string, expr: string) =>
+  `${imports}\n${HEAD}export const f = query({ args: { id: v.id("users") }, handler: async (ctx, args) => {\nconst u: any = await ctx.db.get(args.id);\nreturn { a: ${expr} };\n} });\n`;
 for (const [i, code] of Object.values(READS).entries()) PROBES[`read${i}`] = stmt(code);
 Object.assign(PROBES, {
+  sharedReader: viaShared('import { memberHandle } from "@codecast/shared/chat";', "memberHandle(u)"),
+  sharedReaderAny: `import { memberHandle } from "@codecast/shared/chat";\nexport const f = (person: any) => ({ handle: memberHandle(person) });\n`,
+  sharedReaderReexported: viaShared('import { memberHandle } from "./chatText";', "memberHandle(u)"),
+  // A file of packages/shared that exists only here, one function for each way of reading.
+  "../../shared/readers": `const local = (p: any) => p.email;\nexport const nested = (p: any) => local(p);\nexport const destructured = ({ email }: any) => email;\nexport const byKey = (p: any) => p["email"];\nexport const none = (p: any) => p.name;\n`,
+  ...Object.fromEntries(["nested", "destructured", "byKey", "none"].map((f) => [`sharedReader_${f}`, `import { ${f} } from "@codecast/shared/readers.probe";\nexport const f = (person: any) => ${f}(person);\n`])),
+  sharedReaderCallback: `import { memberHandle } from "@codecast/shared/chat";\nexport const f = (people: any[]) => people.map(memberHandle);\n`,
+  sharedReaderNamespace: `import * as Chat from "@codecast/shared/chat";\nexport const f = (person: any) => Chat.memberHandle(person);\n`,
+  sharedReaderSpelled: `import { memberHandle } from "@codecast/shared/chat";\nexport const f = (person: any) => memberHandle({ name: person.name, email: person.email });\n`,
+  sharedOther: viaShared('import { botHandle } from "@codecast/shared/chat";', "botHandle(u.name)"),
+  silentPackageReader: `import { handleOf } from "some-package";\nexport const f = (person: any) => handleOf(person);\n`,
   destructure: stmt("const { email } = row;"),
   destructureRenamed: stmt("const { name, email: address } = row;"),
   destructureParam: stmt("const g = ({ email }: any) => email;"),
@@ -205,8 +223,12 @@ Object.assign(PROBES, {
 const CALL_HEAD = `${HEAD}import { personNameFor } from "./lib/personNaming";\n`;
 const DEEP_LOAD = `${HEAD}async function load(ctx: any, id: Id<"users">) { return await ctx.db.get(id); }\n`;
 /** The query of the fifth review: a row got in a mapped callback, then filtered and sliced inside the returned object. */
-const deep = (get: string) =>
-  `export const f = query({ args: {}, handler: async (ctx) => {\nconst memberships = await ctx.db.query("team_memberships").collect();\nconst rows = await Promise.all(memberships.map(async (m) => {\n${get}\nreturn { role: m.role, user };\n}));\nreturn { members: rows.filter((r) => r.user).slice(0, 20) };\n} });\n`;
+const deepBody = (get: string) =>
+  `const memberships = await ctx.db.query("team_memberships").collect();\nconst rows = await Promise.all(memberships.map(async (m) => {\n${get}\nreturn { role: m.role, user };\n}));\nreturn { members: rows.filter((r) => r.user).slice(0, 20) };`;
+const deep = (get: string) => `export const f = query({ args: {}, handler: async (ctx) => {\n${deepBody(get)}\n} });\n`;
+/** The same query in a top-level helper of the file, the last of `via` called by the handler and each calling the one before it. */
+const deepShared = (...via: string[]) =>
+  `${DEEP_LOAD}const listMembers = async (ctx: any) => {\n${deepBody("const user = await load(ctx, m.user_id);")}\n};\n${via.map((n, k) => `const ${n} = async (ctx: any) => await ${via[k - 1] ?? "listMembers"}(ctx);\n`).join("")}export const f = query({ args: {}, handler: async (ctx) => await ${via.at(-1) ?? "listMembers"}(ctx) });\n`;
 const USERS_ALL = 'const users = await ctx.db.query("users").collect();';
 Object.assign(PROBES, {
   // `.page` of a users query is rows.
@@ -257,6 +279,11 @@ Object.assign(PROBES, {
   deepCallWithRow: `${HEAD}const s1 = (u: any) => ({ u });\nconst s2 = (u: any) => { const k = s1(u); return k; };\nconst s3 = (u: any) => { const k = s2(u); return { k }; };\n${deep("const user = s3(await ctx.db.get(m.user_id));")}`,
   deepNamespace: `${HEAD}import * as Users from "./nsTarget.probe";\n${deep("const user = await Users.loadUser(ctx, m.user_id);")}`,
   deepMapper: `${HEAD}const s1 = (u: any) => ({ u });\nconst s2 = (u: any) => { const k = s1(u); return k; };\n${deep("const user = [await ctx.db.get(m.user_id)].map(s2);")}`,
+  deepShared: deepShared(),
+  deepSharedTwice: deepShared("roster"),
+  deepApiRef: fn("const rows = (await Promise.all([1].map(async () => { const user = await ctx.runQuery(api.users.getCurrentUser, {}); return user ? { user } : null; }))).filter((r: any) => r).slice(0, 5);\nreturn rows;", "{}", "action").replace(HEAD, HEAD + 'import { api } from "./_generated/api";\n'),
+  // Three helpers down the limit stops the scan, so what the read of the last copy gave up on must not be kept for the return.
+  testedCopy: `${DEEP_LOAD}const pick = async (ctx: any, id: Id<"users">) => {\nconst user = await load(ctx, id);\nconst a1 = user; const a2 = a1; const a3 = a2; const a4 = a3; const a5 = a4; const a6 = a5; const a7 = a6;\nif (!a7) return { none: a7 };\nreturn user;\n};\nconst second = async (ctx: any, id: Id<"users">) => await pick(ctx, id);\nconst third = async (ctx: any, id: Id<"users">) => await second(ctx, id);\n${fn("return await third(ctx, args.id);").slice(HEAD.length)}`,
   localCycle: fn("const a = async (n: number): Promise<any> => { const r = n ? await b(n - 1) : null; return r ?? (await ctx.db.get(args.id)); };\nconst b = async (n: number): Promise<any> => { const s = await a(n); return s; };\nconst first = { ...(await a(1)) };\nreturn { second: await b(1) };"),
   localCycleB: fn("const a = async (n: number): Promise<any> => { const r = n ? await b(n - 1) : null; return r ?? (await ctx.db.get(args.id)); };\nconst b = async (n: number): Promise<any> => { const s = await a(n); return s; };\nconst first = { ...(await b(1)) };\nreturn { second: await a(1) };"),
   silentCalledInPlace: fn("return await (async () => await ctx.db.get(args.id))();"),
@@ -343,9 +370,9 @@ test("a split entry gives each part its own count and reason, and a `next` part 
     expect({ key, bare: a.parts!.filter((p) => !p.why.trim() || p.n < 1).length }).toEqual({ key, bare: 0 });
     expect({ key, kind: a.kind }).toEqual({ key, kind: a.parts!.some((p) => p.kind === "next") ? "next" : a.parts![0].kind });
   }
-  // The places the review named write a name into a stored or sent text: none keeps a `next` part, they name no address.
+  // The four places the review named are closed, each with its own `server` part and none left for later.
   for (const key of ["teamDiscovery.ts:requestToJoin", "teams.ts:addTeamMember", "slackSync.ts:pushContext", "artifacts.ts:submitComments"]) {
-    expect({ key, next: ALLOWED.get(key)?.kind === "next" }).toEqual({ key, next: false });
+    expect({ key, next: ALLOWED.get(key)?.parts?.some((p) => p.kind === "next") ?? false }).toEqual({ key, next: false });
   }
 });
 
@@ -360,9 +387,14 @@ test("the scan finds every shape the guard exists for", () => {
   expect(kinds("okAssignOther")).toEqual([]);
 });
 
-test("the helpers in packages/shared are scanned, under their own keys", () => {
-  expect([...FOUND.keys()].some((k) => k.startsWith("shared/chat/handles.ts:"))).toBe(true);
-  expect([...FOUND.keys()].every((k) => !k.startsWith("../"))).toBe(true);
+test("a call to a shared function that reads the address is a read, however it is reached", () => {
+  for (const probe of ["sharedReader", "sharedReaderAny", "sharedReaderReexported", "sharedReader_nested", "sharedReader_destructured", "sharedReader_byKey", "sharedReaderCallback", "sharedReaderNamespace"]) {
+    expect({ probe, kinds: kinds(probe) }).toEqual({ probe, kinds: ["read"] });
+  }
+  // The address spelled out in the call is the one read, not two.
+  expect(kinds("sharedReaderSpelled")).toEqual(["read"]);
+  expect(kinds("sharedOther")).toEqual([]);
+  expect(kinds("sharedReader_none")).toEqual([]);
 });
 
 test("a public function that returns a users row is found, whatever the id or the variable is called", () => {
@@ -461,8 +493,7 @@ test("a second read in a listed function, an unlisted one, and a stale entry all
 });
 
 // Each of these gave an address to someone other than its owner. It is no longer `next`: either it names no address now, or
-// the address stays on purpose and the PR lists it as an exception (the product needs it). The two that name a person by
-// address when they have no name are the labels branch's.
+// the address stays on purpose and the PR lists it as an exception (the product needs it).
 test("what reached another person, another person's machine or a connected product is closed or written down", () => {
   const closed = [
     "teamHosts.ts:accountGitIdentity", // a person who hides gets a no-reply address and a name that is not the address
@@ -473,8 +504,10 @@ test("what reached another person, another person's machine or a connected produ
     "issueSync.ts:taskPushContext",
     "issueSync.ts:newTaskPushContext",
     "http.ts:(top level)", // /cli/search and /cli/feed answer with what the namer gives the caller
-    "accountSwitch.ts:recoveryDecision", // the switch notice names the logins to the device's owner only
+    "lib/recoveryRecord.ts:recoveryDecision", // the switch notice names the logins to the device's owner only
     "lineTrial.ts:trialQuota", // the trial's login goes to the person who turned the trial on only
+    "orgProposals.ts:get", // the author is named through the namer
+    "orgProposals.ts:readProposal",
     "conversations.ts:searchForCLI", // the rows /cli/search answers with carry no owner_email or author_email
     "conversations.ts:feedForCLI",
     "chat.ts:listPeople", // a hider's handle is built from their name and the end of their id, never the part before the @
@@ -492,7 +525,6 @@ test("what reached another person, another person's machine or a connected produ
   ];
   for (const unit of closed) expect({ unit, kind: ALLOWED.get(unit)?.kind }).not.toEqual({ unit, kind: "next" });
   for (const unit of closed) expect({ unit, listed: ALLOWED.has(unit) }).toEqual({ unit, listed: true });
-  for (const unit of ["orgProposals.ts:get", "orgProposals.ts:readProposal"]) expect({ unit, kind: ALLOWED.get(unit)?.kind }).toEqual({ unit, kind: "next" });
 });
 
 test("the four shapes of the fourth review are found: .page, a helper inside the handler, a named loader, a named mapper", () => {
@@ -551,14 +583,16 @@ test("an id is no row, a type that indexes a row is no row, and a held member an
 });
 
 test("a function called deep inside an expression is followed, whatever wraps it, and two local functions that call each other are judged in any order", () => {
-  for (const probe of ["deepCall", "deepCallNested", "deepCallWithRow", "deepNamespace", "deepMapper"]) expect({ probe, found: kinds(probe).includes("return") }).toEqual({ probe, found: true });
+  for (const probe of ["deepCall", "deepCallNested", "deepCallWithRow", "deepNamespace", "deepMapper", "deepShared", "deepSharedTwice", "deepApiRef"]) expect({ probe, found: kinds(probe).includes("return") }).toEqual({ probe, found: true });
   expect(kinds("deepCallOther")).toEqual([]);
+  // What a chain gave up on at the limit is not remembered: a read of the last copy does not hide the row itself.
+  expect(kinds("testedCopy")).toEqual(["return"]);
   expect(kinds("localCycle")).toEqual(["return", "spread"]);
   expect(kinds("localCycleB")).toEqual(["return", "spread"]);
 });
 
 test("what stays silent is exactly what the header names, and nothing else is claimed", () => {
-  for (const name of ["silentComputedKey", "silentHolderIntoCall", "silentHolderReceiver", "silentAnyValidator", "silentRunWithRow", "silentRunAfterRow", "silentPickFromHolder", "silentSink", "silentLongChain", "silentCalledInPlace", "silentPushIntoGroup", "silentPackageHelper", "silentBuilderObject", "silentFromAsync", "silentPickByKey", "silentInternalRow", "silentWholeDevices", "silentWholeShares", "silentWholeCommits", "silentWholeReplays", "silentWholeComments", "anyParameterStore"]) {
+  for (const name of ["silentComputedKey", "silentHolderIntoCall", "silentHolderReceiver", "silentAnyValidator", "silentRunWithRow", "silentRunAfterRow", "silentPickFromHolder", "silentSink", "silentLongChain", "silentCalledInPlace", "silentPushIntoGroup", "silentPackageHelper", "silentPackageReader", "silentBuilderObject", "anyParameterStore", "silentFromAsync", "silentPickByKey", "silentInternalRow", "silentWholeDevices", "silentWholeShares", "silentWholeCommits", "silentWholeReplays", "silentWholeComments"]) {
     expect({ name, kinds: kinds(name) }).toEqual({ name, kinds: [] });
   }
 });

@@ -53,7 +53,7 @@ for (const hide of [false, true]) {
       expect(work.email).toBe(hide ? label(w.work) : WORK);
       expect(alias.email).toBe(hide ? label(w.alias) : ALIAS);
       expect(seat.email).toBe(SEAT);
-      if (hide) expect(JSON.stringify(rows.filter((r) => String(r._id) !== String(w.seat)).map((r) => [r.email, r.share_key, r.profile_name]))).not.toMatch(/mia\.cole|shared\.work/);
+      if (hide) expect(JSON.stringify(rows.filter((r) => String(r._id) !== String(w.seat)))).not.toMatch(/mia\.cole|shared\.work/);
       // the sharer reads her own login either way
       const own = (await w.as(w.mia).query(api.accountPool.listPool, {})) as any[];
       expect(own.find((r) => String(r._id) === String(w.mine)).email).toBe(MIA);

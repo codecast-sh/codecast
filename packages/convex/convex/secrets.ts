@@ -36,6 +36,7 @@ import { notifyAsked } from "./lib/secretAskNotice";
 import { decryptSecret, encryptSecret, previousDigestOf, secretDigestOf } from "./lib/secretCrypto";
 import { consumePresence } from "./lib/presence";
 import { namerFor } from "./lib/personNaming";
+import { pageRedactionFeed, type PagedRedactionFeed } from "./lib/redactionPages";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { isConversationOwner } from "./privacy";
 import { pickOnlineLocalDevice } from "./cloud";

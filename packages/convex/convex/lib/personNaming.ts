@@ -18,7 +18,8 @@
 // server and reads the row directly; this is for what a query RETURNS or STORES.
 // A label written onto a row (a notification title, a comment's author) is named
 // for no viewer (`personNameFor(user, null)`): it is read later by people nobody
-// has proved yet, so it never holds an address.
+// has proved yet, so it never holds the address of a person who hides theirs. A
+// person who hides nothing is named in it as they were before the setting existed.
 // Where main wrote only the part before the @, or the text leaves the team (GitHub, Slack,
 // an invite), the name is `publicPersonName(user) ?? <the old word>`: a chosen name or a GitHub
 // login, never an address or a part of one (personNameNull.guard.test.ts lists the rest).
@@ -122,12 +123,6 @@ const holdsAddress = (person: PersonRow, text: string): boolean => {
 
 /** The name somebody outside the team sees for a person, or null when they have shown none: a name they chose, then
  *  their GitHub username. The one copy: sendAttribution re-exports it. */
-export function publicPersonName(u: PersonRow): string | null {
-  return u?.name?.trim() || u?.github_username || null;
-}
-
-/** The name somebody outside the team sees for a person, or null when they have shown none: a name they chose (never one that
- *  is an address), then their GitHub username. The one copy: personLabel and sendAttribution re-export it. */
 export function publicPersonName(u: PersonRow): string | null {
   const name = u?.name?.trim();
   // Nothing but an @ or characters nobody sees (a lone @, a zero-width space) is no name.

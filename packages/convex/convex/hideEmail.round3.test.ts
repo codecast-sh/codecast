@@ -152,7 +152,7 @@ describe("the invite mail names the inviter to an outsider", () => {
       await w.as(w.ada).mutation(api.teams.sendInviteEmail, { team_id: w.team, email: "new.person@example.org" });
       const sent = await w.t.run(async (ctx) => (await ctx.db.system.query("_scheduled_functions").collect()).map((f: any) => f.args?.[0]).filter((a: any) => a?.to === "new.person@example.org"));
       expect(sent).toHaveLength(1);
-      expect(sent[0].inviter_name).toBe("A teammate");
+      expect(sent[0].inviter_name).toBe("A teammate"); // an outsider gets a chosen name or a login, never any part of an address
       expect(sent[0].inviter_email).toBe(hide ? undefined : "ada.admin@example.dev");
     });
   }

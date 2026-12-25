@@ -29,7 +29,7 @@ export const MUTATION_VIEWERS: Viewer[] = ["hider", "teammate"];
  *  with the copy still there, the share gone and the copy removed, or the share alive and the copy gone. */
 export type PoolState = "shared" | "unshared" | "removed" | "copyGone";
 
-export async function sweepWorld(opts: { hide?: boolean; coOwner?: boolean; viaSetting?: boolean; pool?: PoolState } = {}) {
+export async function sweepWorld(opts: { hide?: boolean; coOwner?: boolean; viaSetting?: boolean; pool?: PoolState; order?: "asc" | "desc" | number } = {}) {
   const pool = opts.pool ?? "shared";
   const w = await hideWorld(opts.hide !== false);
   // The name hiding replaced is kept on her row and spells her address: no answer carries it, hers included.
@@ -179,14 +179,29 @@ export async function sweepWorld(opts: { hide?: boolean; coOwner?: boolean; viaS
     }
     return a;
   };
-  const modules = async () => (await Promise.all(Object.entries(allModules)
+  // Which module a call reaches first changes what the world holds when the next one runs, so the order is part of the test:
+  // sorted by path (the glob's own order is the file system's), or the reverse, or a seeded shuffle.
+  const ordered = (m: (readonly [string, Record<string, any>])[]) => {
+    const asc = [...m].sort((x, y) => (x[0] < y[0] ? -1 : 1));
+    if (opts.order === undefined || opts.order === "asc") return asc;
+    if (opts.order === "desc") return asc.reverse();
+    let seed = opts.order;
+    const rand = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 2 ** 32);
+    return asc.map((x) => [rand(), x] as const).sort((x, y) => x[0] - y[0]).map((x) => x[1]);
+  };
+  const modules = async () => ordered((await Promise.all(Object.entries(allModules)
     .filter(([p]) => !/_generated/.test(p))
     .map(async ([p, load]) => [p.replace(/^\.\//, "").replace(/\.[jt]s$/, ""), await load().catch(() => null)] as const)))
-    // Sorted by path: the glob's own order is the file system's, and which module a call reaches first changes what the
-    // world holds when the next one runs.
-    .filter((m): m is readonly [string, Record<string, any>] => !!m[1])
-    .sort((a, b) => (a[0] < b[0] ? -1 : 1));
-  return { w, ids, filled, seeded, tables: Object.keys(tables).length, people, caller, argsFor, modules };
+    .filter((m): m is readonly [string, Record<string, any>] => !!m[1]));
+  // The share links the fill made: one token per table that has one. A function that takes a token is called with each of
+  // them as well, so a public share of every kind is read by whoever asks (the anonymous reader first among them).
+  const shareTokens: string[] = await w.t.run(async (ctx: any) => {
+    const out = new Set<string>();
+    for (const table of Object.keys(schema.tables)) for (const d of await ctx.db.query(table).collect()) for (const f of ["share_token", "token"]) if (typeof d[f] === "string" && d[f].startsWith("tok-0001-")) out.add(d[f]);
+    return [...out];
+  });
+  await w.t.run((ctx: any) => ctx.db.patch(w.mia, { username: "mia-c", public_profile_enabled: true }));
+  return { w, ids, filled, seeded, tables: Object.keys(tables).length, people, caller, argsFor, modules, shareTokens };
 }
 
 /** Where the marker sits in a value, as `path=text`. */

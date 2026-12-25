@@ -23,7 +23,7 @@
 // pool profile's meter goes through poolUsageOverlay, which keeps the newer
 // of the holder's heartbeat and the drawing machine's probe.
 
-import { namerFor, personNamer } from "./lib/personNaming";
+import { loginFor, namerFor, personNamer } from "./lib/personNaming";
 import { mutation, query } from "./functions";
 import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -36,7 +36,6 @@ export { normalizeEmail };
 import { dayStartUtc } from "./lib/userSend";
 import { isCiReservation } from "@codecast/shared/contracts";
 import { Share } from "./lib/personalShares";
-import { loginFor, namerFor } from "./lib/personNaming";
 import { poolMasks } from "./lib/poolLogins";
 
 type Ctx = { db: any };
@@ -500,7 +499,7 @@ export const poolForDevice = query({
         // The login stays for the daemon. A person who hides it is named by their name, and the machine shows the copy by `label`.
         email: share.email, hidden: masks?.shareLabel(String(share._id)) !== undefined, label: masks?.profileLabel(String(share._id)),
         name: poolProfileName(await loginFor(namerFor(ctx, userId), share.email, contributor)),
-        contributor_name: contributor ? await namerFor(ctx, userId).name(contributor) : "a teammate", // a hider is named by their name, never the part before the @
+        contributor_name: contributor ? await namerFor(ctx, userId).name(contributor) : "a teammate", // never an address the device's owner may not read
         tier: holder?.tier,
         subscription: holder?.subscription,
         token_stored_at: copy.token_stored_at,
@@ -711,17 +710,16 @@ export const listPool = query({
     if (!userId) return [];
     const memberships = await ctx.db.query("team_memberships").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
     const cutoff = dayStartUtc(Date.now() - (POOL_SPLIT_DAYS - 1) * 24 * 3600_000);
-    const namer = personNamer(ctx, userId);
+    const [namer, masks] = [personNamer(ctx, userId), await poolMasks(ctx, userId)];
     const names = new Map<string, string>();
     const nameOf = async (id: Id<"users">) => {
       const key = String(id);
       if (!names.has(key)) {
         const u = await ctx.db.get(id);
-        names.set(key, u ? await namerFor(ctx, userId).name(u) : "Someone"); // a person who hides their address is named by their name, never by it
+        names.set(key, u ? await namer.name(u) : "Someone");
       }
       return names.get(key)!;
     };
-    const masks = await poolMasks(ctx, userId);
     const rowFor = async (share: Share, memberIds: Set<string>) => {
       const login = masks.shareLabel(share._id) ?? share.email; // a hider's own address is named by them, not shown
       const holder = holderProfile(await holderDevice(ctx, share), share.email);

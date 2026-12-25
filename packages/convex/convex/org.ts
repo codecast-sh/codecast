@@ -1,4 +1,4 @@
-import { beforeOrNamed, personNameFor, personNamer, type Namer } from "./lib/personNaming";
+import { beforeOrNamed, namerFor, personNamer, type Namer } from "./lib/personNaming";
 import { query } from "./functions";
 import { memberHandle } from "@codecast/shared/chat";
 import { isWholeWorkspaceRole } from "@codecast/shared/contracts/orgLead";
@@ -812,7 +812,7 @@ function actorCache(ctx: Ctx, readerId: Id<"users">) {
     const roleId = ctx.db.normalizeId("org_roles", key);
     const p: Promise<FeedActor | undefined> = (roleId ? ctx.db.get(roleId) : ctx.db.get(userId)).then(async (u: any) => !u ? undefined
       : roleId ? { name: u.name ?? "", is_bot: true }
-      : { name: u.name ?? (u.hide_email === true ? personNameFor(u, null) : u.email ?? ""), image: u.github_avatar_url || u.image || undefined, is_bot: !!u.bot_kind || undefined }).catch(() => undefined);
+      : { name: u.name ?? (u.hide_email === true ? await namer.name(u) : u.email ?? ""), image: u.github_avatar_url || u.image || undefined, is_bot: !!u.bot_kind || undefined }).catch(() => undefined);
     users.set(key, p);
     return p;
   };

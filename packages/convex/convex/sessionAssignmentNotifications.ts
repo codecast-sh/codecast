@@ -2,7 +2,6 @@ import { personNameFor } from "./lib/personNaming";
 import { deliverSessionNotification } from "./lib/sessionNotify";
 import { listSessionPartyIds } from "./sessionOwners";
 import { sessionLabel } from "./lib/sessionLabel";
-import { personNameFor } from "./lib/personNaming";
 
 export async function notifySessionAssigned(
   ctx: any,

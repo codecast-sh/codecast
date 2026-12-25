@@ -3,6 +3,7 @@
 // so the Convex bundler does not deploy it. emailLeaks.scan.testkit.ts walks the tree and asks it.
 import ts from "typescript";
 import { join } from "node:path";
+import { type Target, functionNamed } from "./emailLeaks.shared.testkit";
 import { ROOT, Tree, type Source, type Tables, tablesInType, unionOf, unwrap, validatorTable } from "./emailLeaks.tree.testkit";
 import { type Def, type Seed, type V, ADDERS, ASSIGNMENTS, CALLBACK_METHODS, COPIERS, DB_ONLY, DB_READERS, HARMLESS_CONSTRUCTORS, HARMLESS_FUNCTIONS, HARMLESS_OBJECTS, KNOWN_ID_SOURCES, KNOWN_METHODS, LIST_KEEPERS, MAX_DEPTH, PREDICATE_METHODS, QUERY_METHODS, STRING_METHODS, fnOf, isFunctionDecl, isFunctionLiteral, isFunctionNode, hold, localFunctionsIn, joinV, literalHandler, paramTakesRow, rank, registrationOf, returnsOf, rootIdentifier, typedV } from "./emailLeaks.names.testkit";
 
@@ -306,26 +307,8 @@ export class Analysis {
   }
 
   /** The function a name stands for, here or imported. */
-  functionNamed(name: string): { node: ts.Node; src: Source } | null {
-    const local = this.src.defs.get(name);
-    if (local) return { node: fnOf(local), src: this.src };
-    const imp = this.src.imports.get(name);
-    return imp ? this.exportedFunction(imp.file, imp.name, 0) : null;
-  }
-
-  /** The function a file exports under a name: defined there, re-exported (`export { f } from`, `import { f }; export { f }`) or starred (`export * from`). */
-  private exportedFunction(file: string, name: string, hop: number): { node: ts.Node; src: Source } | null {
-    const other = this.tree.load(file);
-    if (!other || hop > 4) return null;
-    const def = other.defs.get(name);
-    if (def) return { node: fnOf(def), src: other };
-    const again = other.imports.get(name);
-    if (again) return this.exportedFunction(again.file, again.name, hop + 1);
-    for (const star of other.stars) {
-      const found = this.exportedFunction(star, name, hop + 1);
-      if (found) return found;
-    }
-    return null;
+  functionNamed(name: string): Target | null {
+    return functionNamed(this.tree, this.src, name);
   }
 
   // ---- rows ----
@@ -336,11 +319,11 @@ export class Analysis {
     return null;
   }
 
-  /** Whether a function found this deep in an expression is followed. Past the limit only the outermost analysis goes on, and the answer is not kept. */
+  /** Whether a function found this deep in an expression is followed. Past the limit the outermost analysis and the two inside it go on, and the answer is not kept. */
   private follows(depth: number): boolean {
     if (this.depth + depth < MAX_DEPTH + 4) return true;
     this.cut();
-    return this.depth === 0;
+    return this.depth <= 2;
   }
 
   /** What an expression is. */
@@ -797,4 +780,3 @@ export class Analysis {
     return v;
   }
 }
-

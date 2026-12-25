@@ -5,7 +5,9 @@
 // A hit is one of
 //   read         `.email`, `["email"]`, `.alternate_emails`, or a stored copy named
 //                like one (`.author_email`, `.owner_email`) read off anything;
-//                writes (`row.email = x`) excepted
+//                writes (`row.email = x`) excepted; and a call that hands something to
+//                a function outside this folder that does such a read itself
+//                (`memberHandle(user)` of packages/shared), since the scan never visits it
 //   destructure  `const { email } = user`, `({ email }) =>`, `({ author_email }) =>`
 //   spread       `{ ...user }`, `[...users]`, or a users row handed to
 //                `Object.assign`, `structuredClone` or `JSON.stringify`
@@ -36,21 +38,13 @@ import { existsSync, readdirSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { ROOT, Tree, type Source, schemaFieldTables } from "./emailLeaks.tree.testkit";
 import { Analysis } from "./emailLeaks.rows.testkit";
-import { COPIERS, type V, isFunctionNode, literalHandler, registrationOf, returnsOf } from "./emailLeaks.names.testkit";
+import { sharedAddressRead } from "./emailLeaks.shared.testkit";
+import { COPIERS, type V, isAddressName, isFunctionNode, literalHandler, registrationOf, returnsOf } from "./emailLeaks.names.testkit";
 
 export { ROOT };
 
 export type HitKind = "read" | "destructure" | "spread" | "rest" | "return" | "unresolved";
 export type Hit = { unit: string; kind: HitKind; line: number; pos: number; end: number; why?: string };
-
-// Names ending like an address that are settings or index names, not addresses.
-const NOT_ADDRESSES = new Set(["hide_email", "match_people_by_email", "by_email"]);
-
-/** A property name that holds an address: `email`, and a stored copy such as `author_email` or `alternate_emails`. */
-export function isAddressName(name: string): boolean {
-  return !NOT_ADDRESSES.has(name) && (name === "email" || /_emails?$/.test(name));
-}
-
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The scan
@@ -121,6 +115,7 @@ function hitsOf(tree: Tree, fields: Map<string, Set<string>>, src: Source): Hit[
       } else if (ts.isNewExpression(n)) {
         if (facts().rowIntoUnknownCall(n)) add("unresolved", n, facts().rowIntoUnknownCall(n)!);
       } else if (ts.isCallExpression(n)) {
+        if (sharedAddressRead(tree, src, n)) add("read", n, "a shared function that reads the address");
         if (!COPIERS.has(calleeName(n)) && facts().rowIntoUnknownCall(n)) add("unresolved", n, facts().rowIntoUnknownCall(n)!);
         if (COPIERS.has(calleeName(n))) for (const arg of n.arguments) flag("spread", arg, facts().verdict(arg));
         const handler = publicHandler(n);
@@ -168,25 +163,6 @@ function sourcePaths(): string[] {
   return out.filter((p) => relative(ROOT, p) !== "lib/personNaming.ts");
 }
 
-const SHARED = join(ROOT, "../../shared");
-
-/** The helpers in packages/shared that take a users row (the handle, the git identity, the owner and goal matchers). Their keys read `shared/<path>`. */
-function sharedPaths(): string[] {
-  const out: string[] = [];
-  (function walk(dir: string) {
-    for (const name of readdirSync(dir)) {
-      if (name === "node_modules" || name === "dist" || name === "ratchet" || name.startsWith(".")) continue;
-      const path = join(dir, name);
-      if (statSync(path).isDirectory()) walk(path);
-      else if (name.endsWith(".ts") && !/\.test\.ts$|\.testkit\.ts$|\.d\.ts$/.test(name)) out.push(path);
-    }
-  })(SHARED);
-  return out;
-}
-
-/** The name a file goes by in the list: relative to this folder, and `shared/<path>` for a helper in packages/shared. */
-const fileKey = (path: string): string => (path.startsWith(SHARED) ? `shared/${relative(SHARED, path)}` : relative(ROOT, path));
-
 /** Scans the tree, and the probe modules (which exist only in memory and sit beside the real files). */
 export function scan(probes: Record<string, string> = {}): ScanResult {
   const virtual = new Map(Object.entries(probes).map(([name, text]) => [probePath(name), text]));
@@ -194,10 +170,10 @@ export function scan(probes: Record<string, string> = {}): ScanResult {
   const fields = schemaFieldTables(tree);
   const found = new Map<string, number>();
   const detail = new Map<string, Hit[]>();
-  for (const path of [...sourcePaths(), ...sharedPaths()]) {
+  for (const path of sourcePaths()) {
     const src = tree.load(path);
     if (!src) continue;
-    const file = fileKey(path);
+    const file = relative(ROOT, path);
     for (const h of hitsOf(tree, fields, src)) {
       const key = `${file}:${h.unit}`;
       found.set(key, (found.get(key) ?? 0) + 1);

@@ -76,7 +76,7 @@ import { canOwnerOrTeamAccess } from "./privacy";
 import { recoveryFleet } from "./lib/hostRecovery";
 import { AUTO_SWITCH_COOLDOWN_MS, appendAttempts, othersMovedHold, recordManualRecovery, recordOthersMoved, recoveryDecision, type DecisionTarget, type RecoveryDecisionKind } from "./lib/recoveryRecord";
 import { capPass, claimRecoveryPass, isPassPark, readRecoveryPass, recoveryTurns, type RecoveryDelivery } from "./lib/recoveryPass";
-import { withSafetyBlock, peggedWindowLabel, oauthApprovalCode, fleetModels, DAEMON_COMMAND_TTL_MS, isUsageExhausted, exhaustedLabel, peggedWindow, formatCountdown, standingLabel } from "@codecast/shared/contracts";
+import { withSafetyBlock, oauthApprovalCode, fleetModels, DAEMON_COMMAND_TTL_MS, isUsageExhausted, exhaustedLabel, peggedWindow, formatCountdown, standingLabel } from "@codecast/shared/contracts";
 import { usageMayBlockAnyModel } from "./lib/modelRoom";
 import { spendCapsOf } from "./lib/spendCaps";
 import { runsOnClaudeProfile } from "./sessionLaunch";
@@ -466,7 +466,8 @@ export const requestAccountSwitch = mutation({
       continueBlocked: args.continue_blocked !== false,
       now,
       continueClientIds: args.continue_client_ids,
-      switchFleetHosts: !!(wanted.profile || wanted.email),
+      // Different selections can use different accounts in the same gesture.
+      switchFleetHosts: !selected && !!(wanted.profile || wanted.email),
     });
     // A switch that no device could execute is a failure, not a quiet no-op:
     // tell the caller which machines lack the account instead of letting the
@@ -503,23 +504,22 @@ export const requestAccountSwitch = mutation({
     }
 
     if (res.devices > 0 || res.messaged > 0) {
-      const targeted: Doc<"devices">[] = [];
-      for (const id of res.commandIds) {
-        const row = await ctx.db.get(id);
-        const device = row
-          ? onlineById.get(row.target_device_id) ?? (primary?.device_id === row.target_device_id ? primary : undefined)
-          : undefined;
-        if (device) targeted.push(device);
-      }
-      if (primary) targeted.push(primary);
       const email = wanted.email ?? targetAccountEmail(primary?.cc_accounts, { profile: wanted.profile, email: wanted.email });
-      await stampManualRecovery(
-        ctx,
-        targeted,
-        blocked,
-        now,
-        (wanted.profile || wanted.email) ? { profile: wanted.profile, email } : undefined,
-      );
+      const switchTo = (wanted.profile || wanted.email) ? { profile: wanted.profile, email } : undefined;
+      const acted = new Set(res.deviceIds);
+      // A whole-fleet switch to the account the primary already runs on sends
+      // it nothing to do, and still says where the person wants the fleet.
+      if (primary && !selected && email && fleetAccount(primary.cc_accounts, now).email === email) acted.add(primary.device_id);
+      // Each machine decides from its own row (recoveryFleet), so each one that
+      // was acted on holds the target. A machine sent no switch never arrives on
+      // that account, and waiting for it to would stop its recovery
+      // (awaitsManualTarget), so it records none: one press can send the
+      // primary to one account and another machine to a second.
+      for (const id of acted) {
+        const device = onlineById.get(id);
+        if (device) await recordManualRecovery(ctx, device, blocked, now, switchTo);
+      }
+      if (primary && !acted.has(primary.device_id)) await recordOthersMoved(ctx, primary, blocked, now);
     }
 
     return {
@@ -2574,6 +2574,11 @@ export const listAccountProfiles = query({
           // off the keychain login (fleetAccount); absent = the login.
           launch_profile: masks.name(d.cc_accounts?.launch_profile, d.device_id),
           fleet_store: d.cc_accounts?.fleet_store,
+          waiting_for_restart: d.cc_accounts?.waiting_for_restart,
+          // When the machine last said so. A dead machine writes nothing to run
+          // this query again, so the client ages the queue by its own clock.
+          // Sent only beside a queue, so an idle machine's beat changes nothing.
+          waiting_seen_at: d.cc_accounts?.waiting_for_restart?.length ? d.last_seen : undefined,
           login_flow: masks.flow(d.cc_login_flow, d.device_id),
           session_tokens: true,
           mint_flow: masks.flow(d.cc_mint_flow, d.device_id),
