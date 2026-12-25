@@ -90,3 +90,11 @@ describe("reportPaneRefused", () => {
     expect((await rows(t, sender))[0].content).toContain("never reached it");
   });
 });
+
+test("automatic Codex seat recovery preserves its thread policy", async () => {
+  const { t, target, message } = await setup({ seat: true });
+  await t.run(ctx => ctx.db.patch(target, { agent_type: "codex" }));
+  await t.mutation(reportPaneRefused, { message_id: message, api_token: TOKEN });
+  const resume = (await commands(t)).find((c: any) => c.command === "resume_session");
+  expect(JSON.parse(resume.args).force_reconstitute).toBeUndefined();
+});

@@ -152,7 +152,20 @@ jobs:
       # A new import from another workspace fails the build with "Could not resolve"; add that workspace here.
       - name: Install dependencies
         shell: bash
-        run: bun install --frozen-lockfile --filter ./packages/cli --filter ./packages/convex --filter ./packages/shared
+        env:
+          RELEASE_RUNNER: ${{ vars.CLI_RELEASE_RUNNER }}
+        run: |
+          set -euo pipefail
+          # The disposable Mac starts cold. Compile without signing while Bun installs.
+          # The signing Mac already keeps its compiler output between releases.
+          if [[ "$RELEASE_RUNNER" != codecast ]]; then
+            bun packages/cli/scripts/compile-computer-helper.ts &
+            helper_pid=$!
+          fi
+          failed=0
+          bun install --frozen-lockfile --filter ./packages/cli --filter ./packages/convex --filter ./packages/shared || failed=1
+          if [[ -n "${helper_pid:-}" ]]; then wait "$helper_pid" || failed=1; fi
+          exit "$failed"
 
       # Codecast's release signs on Ashot's Main Mac, whose login keychain holds
       # the Developer ID identity; the certificate is never exported. The runner

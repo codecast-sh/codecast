@@ -58,7 +58,7 @@ export function watcherStatus(): WatcherStatus {
     bunRuns: live.filter(isBunRun).length,
     bunRunCap: bunRunCap(),
     watchers,
-    learned: learnedSizes(cap.ceilingBytes, cap.coldBytes),
+    learned: learnedSizes(cap.ceilingOf, cap.coldBytes),
   };
 }
 

@@ -2500,7 +2500,7 @@ async function driveRun(
     }
     await parker?.stop();
     const kept = subjectKept(graph, state.completed, current);
-    if (kept) console.log(`${c.dim}  the session the change came from stays: the run ended at ${current.label}${kept === current ? "" : `, past ${kept.label}`}, which leaves something for a person${c.reset}`);
+    if (kept) console.log(`${c.dim}  the session the change came from stays: the run ended at ${current.label}${kept === current ? "" : `, past ${kept.label}`}${c.reset}`);
     const retired = kept ? null : await retireSubject(options, state.context, cwd);
     if (options.runId) {
       await reportProgress(options, {
@@ -2932,10 +2932,9 @@ async function runNodeLoop(
   return current;
 }
 
-/** The station or end of a finished run that keeps its subject (`keep_subject`): the end itself first, else one it passed. */
+/** The station or end of a finished run that keeps its subject (`keep_subject`): a passed station first, else the end itself. */
 export function subjectKept(graph: WorkflowGraph, completed: ReadonlyArray<string>, end: WorkflowNode): WorkflowNode | null {
-  if (end.keep_subject) return end;
-  return completed.map((id) => graph.nodes.get(id)).find((n) => n?.keep_subject) ?? null;
+  return completed.map((id) => graph.nodes.get(id)).find((n) => n?.keep_subject) ?? (end.keep_subject ? end : null);
 }
 
 /**
