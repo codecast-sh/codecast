@@ -57,6 +57,22 @@ describe("levelCheckout", () => {
     expect(results.filter(r => r.from !== r.to)).toHaveLength(1);
   });
 
+  test("a target built on a HEAD the checkout has since left is refused, and the commit made since stays", async () => {
+    const { shared, upstream } = setup({ "a.ts": "a\n", "b.ts": "b\n" });
+    const built = sh(shared, "rev-parse", "HEAD");
+    upstream({ "b.ts": "b2\n" });
+    write(shared, "a.ts", "committed since\n");
+    sh(shared, "commit", "-qam", "made since");
+    const since = sh(shared, "rev-parse", "HEAD");
+    const r = await levelCheckout(shared, "origin/main", { rewritten: true, from: built });
+    expect(r.ok).toBe(false);
+    expect(r.reason).toContain("HEAD moved");
+    expect(sh(shared, "rev-parse", "HEAD")).toBe(since);
+    expect(read(shared, "a.ts")).toBe("committed since\n");
+    expect(read(shared, "b.ts")).toBe("b\n");
+    expect((await levelCheckout(shared, "origin/main", { rewritten: true, from: since })).ok).toBe(true);
+  });
+
   test("moves a dirty checkout onto upstream and keeps every local edit", async () => {
     const { shared, upstream } = setup({ "a.ts": "a\n", "b.ts": "b\n", "c.ts": "c\n" });
     upstream({ "b.ts": "b2\n", "new.ts": "new\n" });
