@@ -473,7 +473,10 @@ export interface WalletSummary extends WalletSummaryFigures<PlanId> {
   /** Whether Stripe holds a customer for this person (any plan or top-up was
    *  bought), so the billing portal has something to show. */
   billing_account: boolean;
+  /** This period's charges by conversation: the usage `used_usd` counts, so
+   *  the list and the meter above it never disagree. */
   conversations: WalletConversationLine[];
+  /** The newest credits, refunds and resets, whatever period they fell in. */
   account: WalletAccountLine[];
 }
 
@@ -483,10 +486,13 @@ const SUMMARY_ACCOUNT_LINES = 10;
 
 /** A summary as it reads at `now` (walletRules.summaryAt): once its period
  *  has ended it shows the next one, the rule a write applies through
- *  `ensureWallet`. The server applies it when it reads and the client again on
- *  its clock (useWallet). Returns the same object while the period runs. */
+ *  `ensureWallet`. The next period has no charge yet (a charge rolls the
+ *  stored wallet first), so its conversation list is empty. The server applies
+ *  it when it reads and the client again on its clock (useWallet). Returns the
+ *  same object while the period runs. */
 export function summaryAt(summary: WalletSummary, now: number): WalletSummary {
-  return rules.summaryAt(summary, now);
+  const read = rules.summaryAt(summary, now);
+  return read === summary ? summary : { ...read, conversations: [] };
 }
 
 /** The plan screen's numbers for one person. */
@@ -498,8 +504,15 @@ export async function walletSummary(ctx: QueryCtx, userId: Id<"users">, now = Da
   const rows = await ctx.db.query("wallet_ledger").withIndex("by_user_at", (q) => q.eq("user_id", userId)).order("desc").take(SUMMARY_LEDGER_ROWS);
   const byConversation = new Map<string, WalletConversationLine>();
   const account: WalletAccountLine[] = [];
+  // Newest first, so every charge before the first `period_reset` met is one
+  // the meter still counts. The reset row marks that moment and `period_start`
+  // does not: a paid period starts when Stripe says, a little before its
+  // invoice arrives and resets the usage.
+  let thisPeriod = true;
   for (const row of rows) {
-    if (row.kind === "charge" && row.conversation_id) {
+    if (row.kind === "period_reset") thisPeriod = false;
+    if (row.kind === "charge") {
+      if (!thisPeriod || !row.conversation_id) continue;
       const line = byConversation.get(row.conversation_id);
       if (line) {
         line.cost_usd = money(line.cost_usd + row.amount_usd);
