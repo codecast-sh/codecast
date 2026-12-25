@@ -17,8 +17,10 @@ import type { SdkLaunchSpec } from "./options.js";
 import { sdkHostDir, writeFileAtomic } from "./paths.js";
 import { askAnswerFromPoll, AUTO_ALLOW_TOOLS, planAnswerFromPoll, QUESTION_TOOLS } from "./pollAnswer.js";
 import type { SdkActivity, SdkImage, SdkPermissionAnswer, SdkPermissionRequest, SdkTurnError } from "./protocol.js";
+import { MINIMUM_CLAUDE_VERSION, versionAtLeast } from "./session.js";
+import { claudeTooOld, plainStartTrouble, SdkStartError } from "./startFailure.js";
 import { parsePollMessage } from "../pollMessage.js";
-import { answerSentAt } from "../pendingPromptHold.js";
+import { answerSentAt, clearResumeFailures, noteResumeFailure, resumeFailureCause, resumeParkRemainingMs } from "../pendingPromptHold.js";
 import { descendantRows, snapshotProcessTableAsync } from "../processTable.js";
 import type { LivenessVerdict } from "@codecast/shared/contracts";
 import { SDK_QUESTION_HOLD_REASON } from "@codecast/shared/contracts/deliveryHold";
@@ -34,6 +36,9 @@ export function resumeLeavesSdkFolder(bindingCwd: string | undefined, projectPat
   const real = (p: string) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
   return real(bindingCwd) !== real(projectPath);
 }
+
+/** The longest a machine waits between tries at a session that keeps failing to start, so one whose cause was fixed is soon back. */
+export const START_PAUSE_MAX_MS = 10 * 60_000;
 
 /** Who chose a session's Claude account: a person (`--account`) or the machine. */
 /** Who chose the pin: a person, the machine (it yields when spent), or a trigger (it never moves and never falls back). */
@@ -99,6 +104,8 @@ export interface ClaudeSdkBackendDeps {
   sessionChanged: (conversationId: string, previous: string, next: string) => void;
   /** A new host took the session up again after the old one stopped. The server may have reaped its row in the meantime, so it registers again. */
   resumed: (conversationId: string, sessionId: string) => void;
+  /** A start the person asked for failed, or starts keep failing and machines now wait between tries: show them `told`. */
+  unableToStart?: (conversationId: string, told: string) => void;
   /** The session has no question open any more (answered, interrupted, or the host is gone): a message held for it can go. */
   questionClosed?: (conversationId: string) => void;
   /** Claude Code is older than the backend needs; the daemon falls back to tmux. */
@@ -192,6 +199,7 @@ export class ClaudeSdkBackend {
   private readonly locks = new Map<string, Promise<unknown>>();
   /** Conversations whose start is queued or running: the SDK owns them before their binding exists. */
   private readonly starting = new Set<string>();
+  private readonly tooOldHosts = new WeakSet<SdkHostClient>();
   private readonly registry: string;
 
   constructor(private readonly deps: ClaudeSdkBackendDeps, private readonly dir: string = sdkHostDir(), private readonly launchOpts: { noLaunchd?: boolean; startTimeoutMs?: number; initTimeoutMs?: number } = {}) {
@@ -294,7 +302,9 @@ export class ClaudeSdkBackend {
       this.bindings.set(conversationId, { sessionId: spec.sessionId, hostId: spec.sessionId, spec, account, ...(accountPinBy ? { accountPinBy } : {}), sentAt: {} });
       this.save();
       try {
-        return await this.launch(conversationId, spec, account, accountPinBy);
+        const client = await this.launch(conversationId, spec, await this.deps.shellPrefix(account, spec.agent ?? "claude", accountPinBy, spec));
+        clearResumeFailures(conversationId, this.deps.log);
+        return client;
       } catch (err) {
         // A start that did not come up leaves nothing behind for a queued delivery to resume.
         this.forget(conversationId);
@@ -311,13 +321,22 @@ export class ClaudeSdkBackend {
     return { ...spec, args: withFlags(withFlags(spec.args, "--model", model), "--effort", effort) };
   }
 
-  private async launch(conversationId: string, spec: SdkLaunchSpec, account?: string, accountPinBy?: AccountPinBy): Promise<SdkHostClient> {
-    const client = await launchSdkHost(spec, { memoryError: (message, agentAlive) => this.deps.memoryError?.(conversationId, message, agentAlive), castArgv: this.deps.castArgv(), shellPrefix: await this.deps.shellPrefix(account, spec.agent ?? "claude", accountPinBy, spec), dir: this.dir, log: this.deps.log, noLaunchd: this.launchOpts.noLaunchd, startTimeoutMs: this.launchOpts.startTimeoutMs });
+  private async launch(conversationId: string, spec: SdkLaunchSpec, shellPrefix: string): Promise<SdkHostClient> {
+    const client = await launchSdkHost(spec, { memoryError: (message, agentAlive) => this.deps.memoryError?.(conversationId, message, agentAlive), castArgv: this.deps.castArgv(), shellPrefix, dir: this.dir, log: this.deps.log, noLaunchd: this.launchOpts.noLaunchd, startTimeoutMs: this.launchOpts.startTimeoutMs });
     this.adopt(conversationId, client);
     // Up means Claude answered initialize. A Claude that never does (a stuck MCP server, a login
     // wait) is a failed start, so the caller falls back to tmux or retries, instead of every
     // delivery waiting on it forever.
     const ready = await initialized(client, this.launchOpts.initTimeoutMs ?? 180_000);
+    // The host reports its Claude before it stops an old one, and that report can be the last this client hears.
+    const version = client.state?.init?.version ?? null;
+    if (spec.agent !== "grok" && (client.goneReason === "too_old" || (version && !versionAtLeast(version, MINIMUM_CLAUDE_VERSION)))) {
+      this.refuseTooOld(conversationId, client, version, MINIMUM_CLAUDE_VERSION);
+      await this.stopHost(conversationId);
+      this.forget(conversationId);
+      clearResumeFailures(conversationId, this.deps.log);
+      throw new Error(claudeTooOld(version, MINIMUM_CLAUDE_VERSION));
+    }
     if (!ready) {
       const reason = client.goneReason;
       await this.stopHost(conversationId);
@@ -328,6 +347,16 @@ export class ClaudeSdkBackend {
     const snapshot = client.state?.activity;
     if (live && !live.heard && snapshot) this.deps.activity(conversationId, this.bindings.get(conversationId)?.sessionId ?? client.sessionId, snapshot, spec.env.CODECAST_LAUNCH_TOKEN);
     return client;
+  }
+
+  /** Claude Code is older than this backend needs: drop the session from it and say so, once a host. */
+  private refuseTooOld(conversationId: string, client: SdkHostClient, version: string | null, minimum: string): void {
+    if (this.tooOldHosts.has(client)) return;
+    this.tooOldHosts.add(client);
+    this.deps.log(`[claude-sdk] Claude Code ${version ?? "?"} is older than ${minimum}; ${conversationId.slice(0, 12)} falls back to tmux`);
+    const sessionId = this.bindings.get(conversationId)?.sessionId ?? client.sessionId;
+    void this.stop(conversationId, { forget: true });
+    this.deps.tooOld(conversationId, sessionId, version, minimum);
   }
 
   /** Wire a connected host's events into the daemon. */
@@ -381,12 +410,7 @@ export class ClaudeSdkBackend {
     client.on("result", (r) => {
       if (r.isError && r.error) this.deps.turnError(conversationId, current(), r.error);
     });
-    client.on("too_old", (version, minimum) => {
-      this.deps.log(`[claude-sdk] Claude Code ${version ?? "?"} is older than ${minimum}; ${conversationId.slice(0, 12)} falls back to tmux`);
-      const sessionId = current();
-      void this.stop(conversationId, { forget: true });
-      this.deps.tooOld(conversationId, sessionId, version, minimum);
-    });
+    client.on("too_old", (version, minimum) => this.refuseTooOld(conversationId, client, version, minimum));
     client.on("gone", (reason) => {
       for (const c of prompts.values()) c.abort();
       prompts.clear();
@@ -401,8 +425,26 @@ export class ClaudeSdkBackend {
     client.on("state", replay);
   }
 
-  /** The running host for a conversation: the live one, a host a previous daemon started, or a resumed one. */
-  async ensure(conversationId: string, opts: { userInitiated?: boolean } = {}): Promise<SdkHostClient | null> {
+  /** Count a start that failed; past the threshold machines wait longer after each (noteResumeFailure). */
+  private startFailed(conversationId: string, raw: string, why: { missing?: string; asked?: boolean } = {}): SdkStartError {
+    const { missing, asked } = why;
+    const reason = missing ? `its folder ${missing} is not on this machine` : plainStartTrouble(raw, this.bindings.get(conversationId)?.spec.agent);
+    this.deps.log(`[claude-sdk] ${conversationId.slice(0, 12)} did not start: ${raw}`);
+    // A binding dropped meanwhile (a Claude too old for this backend) has nothing left to start here.
+    if (!this.bindings.has(conversationId)) return new SdkStartError(reason, raw, raw);
+    const waits = noteResumeFailure(conversationId, reason, this.deps.log, Date.now(), { maxMs: START_PAUSE_MAX_MS, ...(missing ? { fixed: () => fs.existsSync(missing) } : {}) }) > 0;
+    // A missing folder was told by resumeCwd, with what to do about it.
+    if (missing) return new SdkStartError(reason, raw, raw);
+    const failed = new SdkStartError(reason, raw);
+    if (waits || asked) this.deps.unableToStart?.(conversationId, failed.told);
+    return failed;
+  }
+
+  /**
+   * The running host for a conversation: the live one, a host a previous daemon started, or a resumed one.
+   * While starts keep failing, only a person's try (`userInitiated`, or `person` for a message they sent) starts another.
+   */
+  async ensure(conversationId: string, opts: { userInitiated?: boolean; person?: boolean } = {}): Promise<SdkHostClient | null> {
     const l = this.live.get(conversationId);
     if (l && !l.client.gone && !this.locks.has(conversationId)) return l.client;
     return this.withLock(conversationId, async () => {
@@ -419,6 +461,7 @@ export class ClaudeSdkBackend {
         if (activity) this.deps.activity(conversationId, this.bindings.get(conversationId)?.sessionId ?? attached.sessionId, activity, binding.spec.env.CODECAST_LAUNCH_TOKEN);
         return attached;
       }
+      if (!opts.userInitiated && !opts.person && resumeParkRemainingMs(conversationId) > 0) throw new SdkStartError(resumeFailureCause(conversationId)!);
       // Decided here, under the lock, so a message that queued behind a kill cannot bring the session back.
       if (!await this.deps.mayResume(conversationId, binding.sessionId, !!opts.userInitiated)) {
         throw new Error(`the Claude SDK session for ${conversationId} may not be resumed now`);
@@ -427,7 +470,7 @@ export class ClaudeSdkBackend {
       const resume = this.deps.transcriptExists(binding.sessionId, binding.spec.cwd, binding.spec.agent ?? "claude");
       this.deps.log(`[claude-sdk] ${resume ? "resuming" : "starting"} ${binding.sessionId.slice(0, 8)} for ${conversationId.slice(0, 12)} in a new host`);
       const placed = fs.existsSync(binding.spec.cwd) ? { cwd: binding.spec.cwd } : await this.deps.resumeCwd(conversationId, binding.sessionId, binding.spec.cwd);
-      if ("refused" in placed) throw new Error(`the Claude SDK session for ${conversationId} cannot resume: ${placed.refused}`);
+      if ("refused" in placed) throw this.startFailed(conversationId, placed.refused, { missing: binding.spec.cwd });
       if (placed.cwd !== binding.spec.cwd) this.deps.log(`[claude-sdk] ${binding.sessionId.slice(0, 8)} ran in ${binding.spec.cwd}, which is gone; resuming in ${placed.cwd}`);
       // The transcript and its model and effort are found under the folder the session ran in.
       const base = { ...binding.spec, sessionId: binding.sessionId, resume };
@@ -439,7 +482,10 @@ export class ClaudeSdkBackend {
       const { accountPinBy: _held, ...rest } = binding;
       this.bindings.set(conversationId, { ...rest, hostId: spec.sessionId, spec, account, ...(accountPinBy ? { accountPinBy } : {}) });
       this.save();
-      const client = await this.launch(conversationId, spec, account, accountPinBy);
+      // Outside the count: what it refuses (a profile that is not on this machine) is no failed start, and says itself what to do.
+      const shellPrefix = await this.deps.shellPrefix(account, spec.agent ?? "claude", accountPinBy, spec);
+      const client = await this.launch(conversationId, spec, shellPrefix).catch((err) => { throw this.startFailed(conversationId, err instanceof Error ? err.message : String(err), { asked: opts.userInitiated }); });
+      clearResumeFailures(conversationId, this.deps.log);
       this.deps.resumed(conversationId, this.bindings.get(conversationId)?.sessionId ?? spec.sessionId);
       return client;
     });
@@ -457,7 +503,7 @@ export class ClaudeSdkBackend {
    */
   /** `uuid` is the id Claude records the user line under (deliveryEchoLedger): the echo settles the send by it. */
   async deliver(conversationId: string, messageId: string, text: string, uuid?: string, from: { machine?: boolean; lateResend?: boolean; forced?: boolean } = {}): Promise<"sent" | "answered" | "dropped"> {
-    const client = await this.ensure(conversationId);
+    const client = await this.ensure(conversationId, { person: !from.machine || from.forced });
     if (!client) throw new Error(`no Claude SDK session for ${conversationId}`);
     const poll = parsePollMessage(text);
     const questions = (client.state?.pending ?? []).filter((p) => QUESTION_TOOLS.has(p.toolName));

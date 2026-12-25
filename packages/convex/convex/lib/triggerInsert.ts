@@ -1,7 +1,8 @@
 // Creating a trigger (insertTask) and arming a role's event trigger, with the
 // checks a new trigger passes. A leaf, so the role route up (lib/roleRouteUp)
 // and the other writers arm triggers without loading agentTasks.ts.
-import { type TaskCtx, refreshArmedTriggerKind, projectQuiet, patchTask, scheduleProjectFire } from "./agentTaskRows";
+import { type TaskCtx, followArmedTrigger, projectQuiet, patchTask, scheduleProjectFire } from "./agentTaskRows";
+import { armedTriggerKindFor } from "../dormancy";
 import { type HostedRoutine, hostedRoutineRefusal, hostedOwnerRefusal, hostedHomeStamp, hostedWallCadence } from "../assistant/routines";
 import type { Doc, Id } from "../_generated/dataModel";
 import { isHostedAgentType, isChatTriggerEvent, isPageTriggerEvent, projectChannelRefusal } from "@codecast/shared/contracts";
@@ -203,7 +204,7 @@ export async function insertTask(ctx: TaskCtx, userId: Id<"users">, args: NewTas
     if (named) await makePermanent(ctx, named, "schedule");
   }
   if (args.originating_conversation_id && !projectInline) {
-    await refreshArmedTriggerKind(ctx, args.originating_conversation_id as Id<"conversations">);
+    await followArmedTrigger(ctx, args.originating_conversation_id as Id<"conversations">, "none", armedTriggerKindFor([await ctx.db.get(taskId)]));
   }
   if (project && !paused) {
     // Born into a quiet project, it waits with the project's others.

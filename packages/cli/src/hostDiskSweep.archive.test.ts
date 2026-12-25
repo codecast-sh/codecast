@@ -167,6 +167,18 @@ describe("a tree nobody used for days", () => {
     expect(files).toBeGreaterThanOrEqual(5);
   });
 
+  test("a record's name an earlier one has is left to it, and the tree stays", async () => {
+    policy(ON);
+    const { tree } = fullTree();
+    const held = git(repo, "rev-parse", "HEAD");
+    const refs = Array.from({ length: 120 }, (_, s) => `refs/codecast/kept/old/${new Date(Date.now() + s * 1000).toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15)}`);
+    for (const ref of refs) git(repo, "update-ref", ref, held);
+    await sweep();
+    expect(kept().sort()).toEqual(refs.sort());
+    expect(fs.existsSync(tree)).toBe(true);
+    expect(fs.readdirSync(storeRoot())).toEqual([]);
+  });
+
   test("a plain push of the repository, tags and all branches, carries no record", async () => {
     fullTree();
     policy(ON);

@@ -2,7 +2,7 @@ import { parseGoalMessage } from "@codecast/shared/contracts/sessionGoal";
 import { isCommandMessage, isStrippedCommand, isSkillExpansion, isBackgroundAgentStoppedNotice, backgroundAgentStoppedName, parseBashInput, parseBashOutput, commandExpansionName, isCodexTurnAbortedMessage, isInterruptNotice } from "../../lib/conversationProcessor";
 import { hasAgentSetupMarker, isBootstrapPrompt, isPollResponsePayload, parseScreenRecordingMessage, parseWorkflowHarnessFrame, sessionMessageIntentOf } from "@codecast/shared/contracts";
 import { classifyApiErrorBanner, isNoResponseStub, CLIENT_ERROR_BANNER_PREFIX, parseDecisionAnswer, parseVaultReady, isSessionEscalationMessage, parseSessionEscalation, isAgentSwitchNotice, parseAgentSwitchNotice, isMachineSwitchNotice, parseMachineSwitchNotice, isModelSwitchCommandName, isModelSwitchStdout, modelSwitchStdoutLabel } from "@codecast/shared/contracts";
-import { isAskTool, isPlanWriteToolCall, isShellTool } from "@codecast/shared/render";
+import { isAskTool, isExitPlanTool, isPlanWriteToolCall, isShellTool } from "@codecast/shared/render";
 import { isBackgroundBashToolCall, parseTaskNotificationBlock } from "../monitorRows";
 import { isCompactionSummaryMessage, stripMentionContext, stripPastedContent } from "@codecast/shared/contracts";
 import { jointAuthors, parseJointMessage } from "@codecast/shared/contracts/jointMessage";
@@ -609,8 +609,9 @@ export function isAlwaysVisibleToolCall(tc: ToolCall, result?: { content?: strin
   // live, a flow the session defined) stays visible like a running workflow.
   // A `cast vault request` card holds the field the person fills. A workflow
   // agent's StructuredOutput is what its whole session was run to produce.
+  // A plan handed in for approval holds the buttons that answer it.
   if (hasAgentSetupMarker(result?.content)) return true;
-  return isPlanWriteToolCall(tc) || tc.name === "StructuredOutput" || isAskTool(tc.name) || tc.name === "SendUserFile" || tc.name === "Monitor" || tc.name === "monitor" || tc.name === "Workflow" || tc.name === "workflow" || tc.name === "ScheduleWakeup" || isBackgroundBashToolCall(tc) || isDecideCastCommand(parseCastCommand(tc)) || isFlowObjectCastCommand(parseCastCommand(tc)) || isVaultRequestCastCommand(parseCastCommand(tc)) || isSayToolCall(tc) || isTextToolCall(tc);
+  return isPlanWriteToolCall(tc) || tc.name === "StructuredOutput" || isAskTool(tc.name) || isExitPlanTool(tc.name) || tc.name === "SendUserFile" || tc.name === "Monitor" || tc.name === "monitor" || tc.name === "Workflow" || tc.name === "workflow" || tc.name === "ScheduleWakeup" || isBackgroundBashToolCall(tc) || isDecideCastCommand(parseCastCommand(tc)) || isFlowObjectCastCommand(parseCastCommand(tc)) || isVaultRequestCastCommand(parseCastCommand(tc)) || isSayToolCall(tc) || isTextToolCall(tc);
 }
 
 /** A `cast text`: words sent to a person's phone, addressed to them like a sent file. */
@@ -630,11 +631,11 @@ export function isSayToolCall(tc: ToolCall): boolean {
 
 // What a clean thread keeps of an agent's tool calls beside its `cast say`s:
 // the ones addressed to the person or waiting on them (a question, a
-// decision, a field to fill, a delivered file, a setup card to act on).
+// plan, a decision, a field to fill, a delivered file, a setup card to act on).
 export function isCleanVisibleToolCall(tc: ToolCall, result?: { content?: string }): boolean {
   if (hasAgentSetupMarker(result?.content)) return true;
   const cast = parseCastCommand(tc);
-  return isAskTool(tc.name) || tc.name === "SendUserFile" || isDecideCastCommand(cast) || isVaultRequestCastCommand(cast) || textSendOf(cast) !== null;
+  return isAskTool(tc.name) || isExitPlanTool(tc.name) || tc.name === "SendUserFile" || isDecideCastCommand(cast) || isVaultRequestCastCommand(cast) || textSendOf(cast) !== null;
 }
 
 // A row that is nothing but tool calls: one-line receipts, not prose. The

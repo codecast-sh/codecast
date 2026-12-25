@@ -2268,10 +2268,8 @@ export async function applyTaskUpdate(
   if (args.tune_why !== undefined) patch.tune_why = args.tune_why.trim() || undefined;
 
   // Routing. Clearing the binding (null) turns an inject trigger into a spawn
-  // trigger and back; --wake rides along. The old home's armed_trigger_kind is
-  // refreshed by patchTask below, the new home by hand after it, because
-  // patchTask reads the binding off the PRE-edit row and so cannot see a
-  // home this edit is moving the trigger TO.
+  // trigger and back; --wake rides along. patchTask below keeps
+  // armed_trigger_kind in step on both homes, the old one and the new.
   if (args.originating_conversation_id !== undefined) {
     // A role's trigger lives on its seat and follows whoever runs it
     // (roleTriggerRunnerOf); moving it would take it out of the role.
@@ -2375,10 +2373,6 @@ export async function applyTaskUpdate(
   await appendRevision(ctx, task, actor, changed);
 
   await patchTask(ctx, task, { ...patch, ...parkedRunDroppedBy(task, patch, changed) }); // the owner's change wins over a parked run
-  const newHome = patch.originating_conversation_id as Id<"conversations"> | undefined;
-  if (newHome && newHome.toString() !== task.originating_conversation_id?.toString()) {
-    await refreshArmedTriggerKind(ctx, newHome);
-  }
   if (promptChanged) {
     await ctx.scheduler?.runAfter(0, internal.agentTasks.generateDisplaySummary, { task_id: task._id });
   }

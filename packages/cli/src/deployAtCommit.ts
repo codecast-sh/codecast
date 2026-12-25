@@ -143,6 +143,7 @@ export function keptTree(target: string): (repo: string, at: string) => Promise<
     const { readState } = await import("./workspace/contract.js");
     const { acquireWorkspace, healWorkspace, releaseWorkspace } = await import("./workspace/lifecycle.js");
     const { stopSteps } = await import("./workflow/mergeScratch.js");
+    const { ownCheckout } = await import("./worktreeLegacy.js");
     const onSignal = (sig: NodeJS.Signals) => {
       // A stopped step's command goes before the process does; the tree stays for the next deploy.
       void stopSteps().finally(() => { unlock(); process.exit(sig === "SIGINT" ? 130 : 143); });
@@ -157,7 +158,8 @@ export function keptTree(target: string): (repo: string, at: string) => Promise<
       const manifest = resolveManifest(repo);
       const state = readState(repo, name);
       const sameSetup = !!state && JSON.stringify(state.manifest.setup) === JSON.stringify(manifest.setup);
-      const moved = sameSetup && fs.existsSync(state.path) && (await gitTry(state.path, ["reset", "-q", "--hard", at])) !== null && (await gitTry(state.path, ["clean", "-fdq"])) !== null;
+      // One that lost its .git link is made again: the reset would land on the checkout around it.
+      const moved = sameSetup && ownCheckout(state.path) && (await gitTry(state.path, ["reset", "-q", "--hard", at])) !== null && (await gitTry(state.path, ["clean", "-fdq"])) !== null;
       let treePath: string;
       if (moved) treePath = state.path;
       else {
