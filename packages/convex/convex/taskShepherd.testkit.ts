@@ -39,6 +39,9 @@ export type ShepherdWorld = Awaited<ReturnType<typeof shepherdWorld>>;
  */
 export async function addComment(w: ShepherdWorld, fields: Record<string, unknown>) {
   const table = "task_comments";
+  // convex-test stamps a row with the integer clock, so a comment written in the same millisecond as a message went out
+  // ties with it. A real _creationTime has a fraction and never ties: a comment here arrives a moment after what came before.
+  await new Promise((r) => setTimeout(r, 2));
   return await w.t.run((ctx: any) =>
     ctx.db.insert(table, { task_id: w.ids.task, author: "someone", text: "an answer", comment_type: "note", created_at: Date.now() + 1, ...fields }));
 }
@@ -48,3 +51,15 @@ export const shepherdRow = (w: ShepherdWorld) =>
 
 export const triggers = (w: ShepherdWorld) =>
   w.t.run((ctx: any) => ctx.db.query("agent_tasks").collect()).then((rows) => (rows as any[]).filter((r) => r.event_filter?.event_type === "task_shepherd"));
+
+/** Let what the writes scheduled (a note, a trigger's news) run. */
+export async function settleScheduled(w: ShepherdWorld) {
+  await new Promise((r) => setTimeout(r, 20));
+  await w.t.finishInProgressScheduledFunctions();
+}
+
+/** A CLI token for a user of the world. */
+export async function tokenFor(w: ShepherdWorld, user: string, token: string) {
+  const { hashToken } = await import("./apiTokens");
+  await w.t.run(async (ctx: any) => ctx.db.insert("api_tokens", { user_id: user, token_hash: await hashToken(token), name: "cli", created_at: Date.now(), last_used_at: Date.now() }));
+}

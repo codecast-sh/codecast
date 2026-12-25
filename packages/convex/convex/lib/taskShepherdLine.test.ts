@@ -33,8 +33,12 @@ describe("the line", () => {
     expect(line.limited_until).toBe(stamps[0] + 3_600_000);
   });
 
-  test("a comment kept for the briefing says why", () => {
-    expect(shepherdLine(row({ kept_why: "unnamed" }), null, [], NOW).kept).toMatch(/did not say enough/);
+  test("what is kept is a short list of who, where and what, and what a read message carried is not on it", () => {
+    const kept = [{ at: NOW - 500, why: "unnamed", where: "linear", who: "mia", comment_id: "c1" }, { at: NOW - 20, why: "role", where: "github", who: "rando", reason: "edited", detail: "title" }];
+    expect(shepherdLine(row({ kept }), { status: "scheduled" } as any, [], NOW).kept).toEqual([{ who: "mia", where: "linear", what: "comment" }, { who: "rando", where: "github", what: "edited" }]);
+    expect(shepherdLine(row({ kept: [] }), null, [], NOW).kept).toBeUndefined();
+    const sent = row({ kept, sent_at: NOW - 100 });
+    expect(shepherdLine(sent, { status: "scheduled", last_run_at: NOW - 50 } as any, [], NOW).kept).toEqual([{ who: "rando", where: "github", what: "edited" }]);
   });
 });
 
@@ -60,6 +64,9 @@ describe("waits, stamps and a message that was never read", () => {
     const sent = row({ sent_at: 100, waits: [wait(50), wait(150)] });
     expect(delivered(sent, { last_run_at: 120 } as any)).toBe(true);
     expect(settledRow(sent, { status: "scheduled", last_run_at: 120 } as any)).toMatchObject({ told_at: 100, sent_at: undefined, waits: [wait(150)] });
+    // What was kept and reached us before the message went out is told with it; later is still kept.
+    const withKept = row({ sent_at: 100, kept: [{ at: 90, why: "role", where: "github" }, { at: 130, why: "role", where: "github" }] });
+    expect(settledRow(withKept, { status: "scheduled", last_run_at: 120 } as any)?.kept).toEqual([{ at: 130, why: "role", where: "github" }]);
     expect(settledRow(sent, { status: "scheduled", run_at: 100 } as any)).toBeNull();
     expect(settledRow(sent, { status: "scheduled" } as any)).toEqual({ sent_at: undefined });
     expect(settledRow(sent, { status: "paused" } as any)).toEqual({ sent_at: undefined });

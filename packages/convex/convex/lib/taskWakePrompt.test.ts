@@ -46,8 +46,9 @@ describe("the task wake message", () => {
   });
 
   test("older comments are counted, and a comment kept back says why", () => {
-    const text = buildTaskWakePrompt([brief({ older: 12, kept: "the tracker did not say who wrote a comment" })], NOW);
-    expect(text).toContain("12 older ones");
+    const text = buildTaskWakePrompt([brief({ older: 12, kept: [{ label: "mia, Linear", what: "commented" }], older_more: true })], NOW);
+    expect(text).toContain("12+ older ones");
+    expect(text).toContain("mia, Linear commented");
     expect(text).toContain("Kept for this briefing");
   });
 

@@ -16,10 +16,32 @@ export const taskWakeReasonValidator = v.union(
   v.literal("unblocked"),
 );
 
-/** One thing that waits to be told. A comment names its row, and the message reads the words from there. */
+/**
+ * One thing that waits to be told. A comment names its row, and the message reads the words from there. `at` is when it
+ * reached us, never the tracker's own clock: a comment written before a message went out that arrives after it is
+ * still news, and only our own clock can say which side of the message it fell on.
+ */
 export const taskWaitValidator = v.object({
   reason: taskWakeReasonValidator,
   at: v.number(),
+  detail: v.optional(v.string()),
+  comment_id: v.optional(v.id("task_comments")),
+});
+
+/**
+ * Something that may not wake the session and is no agent's, no bot's and no owner's word: a person the tracker did not
+ * name enough (`unnamed`) or who has no role on the repository (`role`). It waits on the row for the next message, and
+ * the person whose shepherd it is can send it now (taskShepherd.tell). `at` is when it reached us.
+ */
+export const taskKeptValidator = v.object({
+  at: v.number(),
+  why: v.union(v.literal("role"), v.literal("unnamed")),
+  /** The tracker it came from, as the provider key ("github", "linear", "kaneo") or "codecast". */
+  where: v.string(),
+  /** Who the tracker said wrote it, when it said. */
+  who: v.optional(v.string()),
+  /** A change names its reason and detail, a comment its row. */
+  reason: v.optional(taskWakeReasonValidator),
   detail: v.optional(v.string()),
   comment_id: v.optional(v.id("task_comments")),
 });
@@ -51,7 +73,7 @@ export const taskShepherdTables = {
     /** The trigger that carried the last message, and when it went. Until a run claims it the message is unread. */
     trigger_id: v.optional(v.id("agent_tasks")),
     sent_at: v.optional(v.number()),
-    /** What the last confirmed message covered: comments written up to here were told. */
+    /** What the last confirmed message covered: comments that reached us up to here (their `_creationTime`) were told. */
     told_at: v.optional(v.number()),
     last_wake_at: v.optional(v.number()),
     last_wake_reason: v.optional(taskWakeReasonValidator),
@@ -60,10 +82,8 @@ export const taskShepherdTables = {
     wake_stamps: v.optional(v.array(v.number())),
     /** The mark of the chain that will look at this session's waits (lib/taskShepherdWake). */
     chain_until: v.optional(v.number()),
-    /** Accounts in the tracker that are codecast's own voice here: they sent a comment codecast pushed, and wake nothing. */
-    own_ids: v.optional(v.array(v.string())),
-    /** A comment kept for the next briefing because the tracker did not say enough about its author, and why. */
-    kept_why: v.optional(v.string()),
+    /** What was kept because it may not wake the session (see taskKeptValidator), oldest first, capped. */
+    kept: v.optional(v.array(taskKeptValidator)),
     created_at: v.number(),
     updated_at: v.number(),
   })

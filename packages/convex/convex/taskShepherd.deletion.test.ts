@@ -23,4 +23,15 @@ describe("what deletes a shepherd row", () => {
     const found = paths(teamDeletionSteps(), "task_shepherds");
     expect(found.filter((p) => p.join("/") === "tasks/by_task").length).toBe(2);
   });
+
+  test("a shepherd row's deletion stands its session's trigger down, from a task's plan and a session's", async () => {
+    const hook = (nodes: ReadonlyArray<PurgeNode>) => {
+      const found: PurgeNode[] = [];
+      const walk = (n: PurgeNode) => { if (n.table === "task_shepherds") found.push(n); n.children?.forEach(walk); };
+      nodes.forEach(walk);
+      return found;
+    };
+    for (const node of hook(teamDeletionSteps())) expect(node.before).toBeDefined();
+    for (const node of hook(conversationRowPlan())) expect(node.before).toBeDefined();
+  });
 });

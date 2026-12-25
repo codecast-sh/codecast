@@ -11,21 +11,23 @@ import type { TrackerWho } from "./taskWakeAuthor";
 
 type Ctx = { db: any; scheduler?: { runAfter: (ms: number, fn: any, args: any) => Promise<unknown> } };
 
-/** Who made a change, as the writer knows them: a codecast user and the session they wrote from. */
-export type ChangeBy = { user_id?: Id<"users">; conversation_id?: Id<"conversations"> };
+/**
+ * Who made a change, as the writer knows them: a codecast user and the session they wrote from. `agent` says an
+ * agent made it (a session's call, a role, an automatic handoff): an agent's change never wakes a shepherd, whoever's
+ * agent it is. A person's own press in the app names a user and no session and no agent.
+ */
+export type ChangeBy = { user_id?: Id<"users">; conversation_id?: Id<"conversations">; agent?: boolean };
 
 export type NoteChange = { reason: "reopened" | "assigned" | "edited" | "unblocked"; detail?: string };
 
-/** A change the tracker made, with what the tracker says of who made it (lib/taskWakeAuthor trackerActorMayWake). */
-export type TrackerActor = { name?: string; bot?: boolean; role?: string; provider: string };
+/** A change the tracker made, with what the tracker says of who made it (lib/taskWakeAuthor trackerCommentVerdict). */
+export type TrackerActor = TrackerWho;
 
 export type Note = {
   /** A comment landed (a person's in codecast, or the tracker's). */
   comment_id?: Id<"task_comments">;
   /** The tracker's word on who wrote that comment, when it came from a tracker. */
   author?: TrackerWho;
-  /** A comment codecast pushed came back: this tracker account is codecast's own voice there. */
-  echo_of?: string;
   changes?: NoteChange[];
   /** The task moved to this status category (a done or dropped one releases the shepherd). */
   closed?: "done" | "dropped";
@@ -38,6 +40,12 @@ export type Note = {
 async function shepherdOf(ctx: Ctx, taskId: Id<"tasks">) {
   const [row] = await ctx.db.query("task_shepherds").withIndex("by_task", (q: any) => q.eq("task_id", taskId)).take(1);
   return row ?? null;
+}
+
+/** Does the task's shepherd hold this comment as kept for want of a name? Then a sighting that says more may change its verdict. */
+export async function shepherdKeepsUnnamed(ctx: Ctx, taskId: Id<"tasks">, commentId: Id<"task_comments">): Promise<boolean> {
+  const row = await shepherdOf(ctx, taskId);
+  return !!row?.enabled && (row.kept ?? []).some((k: any) => String(k.comment_id ?? "") === String(commentId) && k.why === "unnamed");
 }
 
 /** Tell the task's shepherd, if it has one: judged and recorded a moment later, in a mutation of its own. */
@@ -70,4 +78,13 @@ export async function shepherdNoteWrite(ctx: Ctx, task: any, updates: Record<str
   const { changes, closed } = shepherdChanges(task, updates);
   if (!changes?.length && !closed) return;
   await shepherdNote(ctx, task._id, { ...(changes?.length ? { changes } : {}), ...(closed ? { closed } : {}), ...who });
+}
+
+/** A task goes (support delete): its shepherd rows go with it, and a session that shepherded nothing else stands its trigger down. */
+export async function deleteTaskAndShepherds(ctx: Ctx, taskId: Id<"tasks">): Promise<void> {
+  for (const row of await ctx.db.query("task_shepherds").withIndex("by_task", (q: any) => q.eq("task_id", taskId)).collect()) {
+    await ctx.db.delete(row._id);
+    await ctx.scheduler?.runAfter(0, (internal as any).taskShepherd.rowsGone, { conversation_id: row.conversation_id });
+  }
+  await ctx.db.delete(taskId);
 }

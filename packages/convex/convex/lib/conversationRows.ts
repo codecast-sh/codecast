@@ -1,6 +1,7 @@
 // The rows that belong to one conversation, for every path that deletes one
 // (sessionDelete's purge, a regulated team's permanent delete). One list, so
 // the paths cannot disagree about what a session owns.
+import { internal } from "../_generated/api";
 import { settleTaskWaits } from "../taskWaits";
 
 // Every table whose rows belong to one conversation, with the index leading on
@@ -75,5 +76,9 @@ export async function conversationRowEffects(ctx: any, table: string, row: any):
   // waiting on it, so their owners re-plan (task-graph.md TG2).
   if (table === "session_decisions" && row.status === "pending") {
     await settleTaskWaits(ctx, row, { status: "withdrawn" });
+  }
+  // A session that goes (its own delete, or its account's) leaves no shepherd trigger running for tasks it no longer holds.
+  if (table === "task_shepherds") {
+    await ctx.scheduler?.runAfter(0, (internal as any).taskShepherd.rowsGone, { conversation_id: row.conversation_id });
   }
 }

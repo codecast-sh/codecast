@@ -4,7 +4,7 @@ import { paginationOptsValidator } from "convex/server";
 import { internalMutation, mutation, query, type MutationCtx, type QueryCtx } from "./functions";
 import { verifyApiToken } from "./apiTokens";
 import { patchTask } from "./lib/taskWrite";
-import { shepherdNote } from "./lib/taskShepherdNote";
+import { deleteTaskAndShepherds, shepherdNote } from "./lib/taskShepherdNote";
 import { unlandedChange } from "./lib/unlandedChange";
 import { releaseEndedRun, type RunEnd } from "./lib/runHold";
 import { projectFromPlan, sessionDefaultProject } from "./lib/planFiling";
@@ -523,7 +523,7 @@ export async function moveTaskStatus(
   }
   // The fake test db patches the row in place: afterStatusMove reads the old status.
   const before = { ...task };
-  await patchTask(ctx, task, updates, o.actorType === "system" ? undefined : { user_id: o.actorUserId, conversation_id: o.conversationId });
+  await patchTask(ctx, task, updates, o.actorType === "system" ? undefined : { user_id: o.actorUserId, conversation_id: o.conversationId, agent: o.actorType === "agent" || !!o.conversationId }); // an agent's move wakes no shepherd
   await afterStatusMove(ctx, before, next, o.actorUserId, o.conversationId, o.runEnd);
   return moved;
 }
@@ -685,7 +685,7 @@ export async function handOpenTasksUpChain(ctx: any, role: any, actorUserId: Id<
  *  both go through here. */
 export async function handTask(ctx: any, task: any, to: string, actorUserId: Id<"users">, actorName: string, now = Date.now(), opts: { quiet?: boolean } = {}): Promise<void> {
   await recordTaskChange(ctx, task._id, byUser(actorUserId), [["assignee", task.assignee, to]], now);
-  await patchTask(ctx, task, { assignee: to, updated_at: now }, { user_id: actorUserId });
+  await patchTask(ctx, task, { assignee: to, updated_at: now }, { user_id: actorUserId, agent: true });
   await announceAssignment(ctx, { task, assignee: to, actorUserId, actorName, via: "human", quiet: opts.quiet });
 }
 
@@ -2456,7 +2456,7 @@ export const update = mutation({
     const changedBy: TaskChangeBy = { user_id: actor.user_id, actor_type: actor.kind === "role" ? "agent" : "user", conversation_id: linkedConvId };
     await recordTaskChange(ctx, task._id, changedBy, trackFields, now);
 
-    await patchTask(ctx, task, updates, { user_id: auth.userId, conversation_id: linkedConvId });
+    await patchTask(ctx, task, updates, { user_id: auth.userId, conversation_id: conv?._id ?? linkedConvId, agent: !!args.conversation_id || actor.kind === "role" });
     if (priorityNote) await insertTaskComment(ctx, task._id, { author: actor.name || "unknown", text: priorityNote, comment_type: "note", conversation_id: conv?._id }, auth.userId);
     await schedulePushKeptTask(ctx, task, updates);
     if (hold) await noteMovedPastHold(ctx, task, hold, nextStatus ?? task.status, actor.name || "unknown", auth.userId);
@@ -4944,7 +4944,7 @@ export const adminDeleteTask = internalMutation({
         .collect();
       for (const row of rows) await ctx.db.delete(row._id);
     }
-    await ctx.db.delete(task._id);
+    await deleteTaskAndShepherds(ctx, task._id);
     return { found: true, title: task.title, user_id: task.user_id, created_from: task.created_from_conversation ?? null, conversation_ids: task.conversation_ids ?? [] };
   },
 });

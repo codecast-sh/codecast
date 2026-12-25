@@ -95,6 +95,8 @@ export const normalizedIssueValidator = v.object({
   actor: v.optional(v.string()),
   actor_bot: v.optional(v.boolean()),
   actor_role: v.optional(v.string()),
+  actor_id: v.optional(v.string()),
+  actor_email: v.optional(v.string()),
   deleted: v.optional(v.boolean()),
   seen: v.optional(v.record(v.string(), v.string())),
 });
@@ -359,6 +361,8 @@ export const onLinearEvent = internalMutation({
       deleted: action === "remove",
       actor: payload?.actor?.name,
       actor_bot: payload?.actor?.type != null ? String(payload.actor.type).toLowerCase() !== "user" : undefined,
+      actor_id: payload?.actor?.id != null ? String(payload.actor.id) : undefined,
+      actor_email: typeof payload?.actor?.email === "string" ? payload.actor.email : undefined,
       now,
     });
     await applyRemoteInner(ctx, {
@@ -698,7 +702,7 @@ async function updateTaskFromIssue(
   await recordTaskChange(ctx, task._id, SYNC, fields.map((f): TaskFieldChange => [f, task[f], diff[f]]), now);
   await ctx.db.patch(task._id, patch);
   // The task's shepherd hears a tracker's edit as far as the tracker names who made it (lib/taskWakeAuthor).
-  await shepherdNoteWrite(ctx, task, patch, { tracker: { provider: issue.provider, name: issue.actor, bot: issue.actor_bot, role: issue.actor_role } });
+  await shepherdNoteWrite(ctx, task, patch, { tracker: { provider: issue.provider, name: issue.actor, id: issue.actor_id, login: issue.actor, email: issue.actor_email, bot: issue.actor_bot, role: issue.actor_role } });
   if (movesCriticalPath(task, patch)) await linkedTaskMoved(ctx, task, patch);
 
   if (diff.status && task.plan_id) {

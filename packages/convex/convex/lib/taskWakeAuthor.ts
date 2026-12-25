@@ -10,11 +10,12 @@
 //   Linear  the comment names a user and no bot actor, external user or integration (`author_bot: false`).
 //   Kaneo   the comment carries a workspace member's user id (`author_bot: false`).
 //   Both    neither says an author's role, and a webhook carries no email, so a person who cannot be told from the
-//           owner (no email, or the owner's own) wakes nothing: the comment waits for the next briefing and the line
-//           says why. A comment from an account that sent one codecast pushed (own_ids) is codecast's own voice.
+//           owner (no email, or the owner's own) wakes nothing: it is KEPT on the shepherd row, the line says how
+//           many and from whom, and the owner may press "Tell the session". No account is ever learned as codecast's
+//           own voice from a comment: codecast cannot tell whose connection pushed it.
 //
-// A change of title, description, assignee or state follows the same rule as far as the tracker names its actor: a bot
-// or the owner's own name never wakes it, and a change that names nobody does.
+// A change of title, description, assignee or state is judged by the same function. A tracker that names nobody
+// (the reconcile, the Linear pull, Kaneo) wakes nothing: the change is kept, never dropped and never a wake.
 
 import type { Doc } from "../_generated/dataModel";
 import { resolveActorUserIdForTeam } from "../pull_requests";
@@ -26,6 +27,8 @@ export type TrackerWho = {
   id?: string;
   login?: string;
   email?: string;
+  /** The name the tracker shows, for the line. */
+  name?: string;
   /** True: a bot or an integration. False: the tracker says a person. Absent: it does not say. */
   bot?: boolean;
   /** GitHub's author_association, or the tracker's word for the standing. */
@@ -39,11 +42,9 @@ export type ShepherdOwner = {
   email?: string;
   githubLogin?: string;
   githubId?: string;
-  /** Tracker accounts that wrote what codecast pushed (task_shepherds.own_ids). */
-  ownIds: readonly string[];
 };
 
-/** Why a tracker comment woke nothing, for the line. */
+/** Why a tracker comment or change woke nothing. Only `role` and `unnamed` are kept for the briefing. */
 export type KeptWhy = "bot" | "own" | "role" | "unnamed";
 
 export type Verdict = { wake: true } | { wake: false; why: KeptWhy };
@@ -53,20 +54,19 @@ const hasRole = (role: string | undefined) => ROLES.has(String(role ?? "").toUpp
 const same = (a: string | undefined, b: string | undefined) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
 const isBotLogin = (login: string | undefined) => !!login && login.toLowerCase().endsWith("[bot]");
 
-export function ownerOf(user: Pick<Doc<"users">, "_id" | "name" | "email" | "github_username" | "github_id"> | null, ownIds: readonly string[] = []): ShepherdOwner | null {
+export function ownerOf(user: Pick<Doc<"users">, "_id" | "name" | "email" | "github_username" | "github_id"> | null): ShepherdOwner | null {
   if (!user) return null;
-  return { userId: String(user._id), name: user.name ?? undefined, email: user.email ?? undefined, githubLogin: user.github_username ?? undefined, githubId: user.github_id ? String(user.github_id) : undefined, ownIds };
+  return { userId: String(user._id), name: user.name ?? undefined, email: user.email ?? undefined, githubLogin: user.github_username ?? undefined, githubId: user.github_id ? String(user.github_id) : undefined };
 }
 
-/** Is this the owner's own account in the tracker, or one that speaks for codecast there? */
+/** Is this the owner's own account in the tracker? */
 export function isOwnVoice(who: TrackerWho, owner: ShepherdOwner): boolean {
-  if (who.id && owner.ownIds.includes(who.id)) return true;
   if (who.provider === "github") return same(who.login, owner.githubLogin) || (!!who.id && !!owner.githubId && who.id === owner.githubId);
   return same(who.email, owner.email);
 }
 
 /**
- * May a comment written in a tracker wake the shepherd? `teammate` says the author is a codecast user of the task's
+ * May a comment or a change made in a tracker wake the shepherd? One rule for both: the tracker must name who did it. `teammate` says the author is a codecast user of the task's
  * team other than the owner (known by their linked GitHub account, or by email).
  */
 export function trackerCommentVerdict(who: TrackerWho, owner: ShepherdOwner, teammate: boolean): Verdict {
@@ -83,15 +83,6 @@ export function trackerCommentVerdict(who: TrackerWho, owner: ShepherdOwner, tea
   return who.email && owner.email ? { wake: true } : { wake: false, why: "unnamed" };
 }
 
-/** The same rule for a change the tracker made: a named bot or the owner's own name wakes nothing, nobody named does. */
-export function trackerActorMayWake(actor: { name?: string; bot?: boolean; role?: string; provider: string }, owner: ShepherdOwner): boolean {
-  if (actor.bot === true || isBotLogin(actor.name)) return false;
-  if (actor.name && (same(actor.name, owner.githubLogin) || same(actor.name, owner.name) || same(actor.name, owner.email))) return false;
-  // GitHub names the standing of an author who edited their own issue: a stranger's own issue can be reopened by its author.
-  if (actor.provider === "github" && actor.role !== undefined && !hasRole(actor.role)) return false;
-  return true;
-}
-
 /** A codecast user of the task's team, other than the owner, whom the tracker's account maps to. */
 export async function isTeammate(ctx: Ctx, task: Pick<Doc<"tasks">, "team_id">, who: TrackerWho, owner: ShepherdOwner): Promise<boolean> {
   if (!task.team_id) return false;
@@ -105,10 +96,8 @@ export async function isTeammate(ctx: Ctx, task: Pick<Doc<"tasks">, "team_id">, 
   return !!userId && String(userId) !== owner.userId;
 }
 
-/** What the line says when a comment was kept for the briefing and woke nothing. */
-export const KEPT_TEXT: Record<KeptWhy, string> = {
-  bot: "a bot's comment is kept for the next briefing",
-  own: "the owner's own words wake nothing",
-  role: "a comment from someone with no role on the repository is kept for the next briefing",
-  unnamed: "the tracker did not say enough about who wrote a comment, so it is kept for the next briefing",
+/** Who and where, for a kept item: "mia, Linear". */
+export const keptLabel = (k: { who?: string; where: string }): string => {
+  const place = k.where === "github" ? "GitHub" : k.where === "linear" ? "Linear" : k.where === "kaneo" ? "Kaneo" : k.where;
+  return k.who ? `${k.who}, ${place}` : place;
 };

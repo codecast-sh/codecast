@@ -3,9 +3,9 @@
 import { describe, expect, test } from "bun:test";
 import { githubActorStanding, linearCommentIsBot, normalizeGithubComment, normalizeGithubIssue, normalizeLinearComment, normalizeLinearIssue } from "./issueMapping";
 import { normalizeKaneoComment } from "./issueProviders/kaneoMapping";
-import { ownerOf, trackerActorMayWake, trackerCommentVerdict, isOwnVoice, type TrackerWho } from "./taskWakeAuthor";
+import { ownerOf, trackerCommentVerdict, isOwnVoice, keptLabel, type TrackerWho } from "./taskWakeAuthor";
 
-const owner = ownerOf({ _id: "u1" as any, name: "Ada", email: "ada@example.test", github_username: "ada-gh", github_id: "42" } as any, ["own-1"])!;
+const owner = ownerOf({ _id: "u1" as any, name: "Ada", email: "ada@example.test", github_username: "ada-gh", github_id: "42" } as any)!;
 const unlinked = ownerOf({ _id: "u1" as any, name: "Ada", email: "ada@example.test" } as any)!;
 const github = (c: any): TrackerWho => { const n = normalizeGithubComment(c, "I_1"); return { provider: "github", id: n.author_id, login: n.author_login, bot: n.author_bot, role: n.author_role }; };
 
@@ -40,8 +40,12 @@ describe("GitHub says the role of the author", () => {
     expect(trackerCommentVerdict(who, unlinked, true)).toEqual({ wake: true });
   });
 
-  test("an account that sent what codecast pushed is codecast's own voice", () => {
-    expect(isOwnVoice({ provider: "github", id: "own-1", login: "pusher" }, owner)).toBe(true);
+  test("no account is codecast's own voice but the owner's: a pushing account is judged as anyone's", () => {
+    // Codecast cannot tell whose connection pushed a comment, so an account that sent one is never learned as the owner's.
+    expect(isOwnVoice({ provider: "github", id: "own-1", login: "pusher" }, owner)).toBe(false);
+    expect(trackerCommentVerdict({ provider: "github", id: "own-1", login: "pusher", role: "COLLABORATOR", bot: false }, owner, false)).toEqual({ wake: true });
+    // And one that cannot be told from the owner is kept, not dropped.
+    expect(trackerCommentVerdict({ provider: "kaneo", id: "own-1", bot: false }, owner, false)).toEqual({ wake: false, why: "unnamed" });
   });
 
   test("the actor of an issue event: the author's own association, collaborator for anyone else, a bot named", () => {
@@ -53,11 +57,26 @@ describe("GitHub says the role of the author", () => {
     expect(normalizeGithubIssue({ node_id: "I_1", number: 1, title: "t", state: "open", html_url: "u", user: { login: "rando" } } as any, "acme/widgets", { actor: "rando", actor_bot: false, actor_role: "NONE" } as any)).toMatchObject({ actor_role: "NONE" });
   });
 
-  test("a change by a stranger who is not the author wakes nothing it should not: a reopen by an author with no role", () => {
-    expect(trackerActorMayWake({ provider: "github", name: "rando", role: "NONE" }, owner)).toBe(false);
-    expect(trackerActorMayWake({ provider: "github", name: "maint", role: "COLLABORATOR" }, owner)).toBe(true);
-    expect(trackerActorMayWake({ provider: "github", name: "ada-gh", role: "COLLABORATOR" }, owner)).toBe(false);
-    expect(trackerActorMayWake({ provider: "github", name: "x[bot]" }, owner)).toBe(false);
+  test("a change is judged as a comment is: a stranger's is kept, a maintainer's wakes, the owner's and a bot's are dropped", () => {
+    const actor = (extra: Record<string, unknown>): TrackerWho => ({ provider: "github", bot: false, ...extra });
+    expect(trackerCommentVerdict(actor({ login: "rando", role: "NONE" }), owner, false)).toEqual({ wake: false, why: "role" });
+    expect(trackerCommentVerdict(actor({ login: "maint", role: "COLLABORATOR" }), owner, false)).toEqual({ wake: true });
+    expect(trackerCommentVerdict(actor({ login: "ada-gh", role: "COLLABORATOR" }), owner, false)).toEqual({ wake: false, why: "own" });
+    expect(trackerCommentVerdict(actor({ login: "x[bot]", bot: undefined }), owner, false)).toEqual({ wake: false, why: "bot" });
+    // An owner with no linked GitHub account cannot be told from a maintainer: kept, never a wake.
+    expect(trackerCommentVerdict(actor({ login: "maint", role: "COLLABORATOR" }), unlinked, false)).toEqual({ wake: false, why: "unnamed" });
+  });
+
+  test("a Linear actor's display name proves nothing: only the address tells the owner from anyone", () => {
+    const actor: TrackerWho = { provider: "linear", name: "Ada Lovelace", bot: false };
+    expect(trackerCommentVerdict(actor, owner, false)).toEqual({ wake: false, why: "unnamed" });
+    expect(trackerCommentVerdict({ ...actor, email: "ada@example.test" }, owner, false)).toEqual({ wake: false, why: "own" });
+    expect(trackerCommentVerdict({ provider: "linear" }, owner, false)).toEqual({ wake: false, why: "unnamed" });
+  });
+
+  test("a kept item is labelled by who and where", () => {
+    expect(keptLabel({ who: "mia", where: "linear" })).toBe("mia, Linear");
+    expect(keptLabel({ where: "github" })).toBe("GitHub");
   });
 });
 

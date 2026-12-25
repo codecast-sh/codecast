@@ -51,7 +51,7 @@ describe("a comment from a tracker", () => {
     expect((await waits(w)).length).toBe(1);
   });
 
-  test("an echo of a comment codecast pushed wakes nothing, and nor does the account's next comment", async () => {
+  test("an echo of a comment codecast pushed wakes nothing, and no account is learned from it", async () => {
     const w = await shepherded();
     await owned(w);
     // The owner's session wrote it in codecast; GitHub shows it back as written by the pushing account.
@@ -59,10 +59,11 @@ describe("a comment from a tracker", () => {
     await w.t.run((ctx: any) => upsertComment(ctx, w.ids.task, github("c3", "COLLABORATOR", { body: "Which queue?", author_id: "777", author_login: "codecast-pusher" })));
     await settle(w);
     expect(await waits(w)).toEqual([]);
-    expect((await shepherdRow(w)).own_ids).toContain("777");
+    expect(await shepherdRow(w)).not.toHaveProperty("own_ids");
+    // The pushing account may be a teammate's connection: its next comment follows the normal rule (a collaborator wakes).
     await w.t.run((ctx: any) => upsertComment(ctx, w.ids.task, github("c4", "COLLABORATOR", { body: "pushed again", author_id: "777", author_login: "codecast-pusher" })));
     await settle(w);
-    expect(await waits(w)).toEqual([]);
+    expect(await reasons(w)).toEqual(["comment"]);
   });
 
   test("a Linear comment first seen without an email is judged again when it comes back with one", async () => {
@@ -71,20 +72,37 @@ describe("a comment from a tracker", () => {
     await w.t.run((ctx: any) => upsertComment(ctx, w.ids.task, linear()));
     await settle(w);
     expect(await waits(w)).toEqual([]);
-    expect((await shepherdRow(w)).kept_why).toBe("unnamed");
+    expect((await shepherdRow(w)).kept).toMatchObject([{ why: "unnamed", where: "linear", who: "Bo" }]);
     await w.t.run((ctx: any) => upsertComment(ctx, w.ids.task, linear({ author_email: "bo@example.test" })));
     await settle(w);
     expect(await reasons(w)).toEqual(["comment"]);
+    // It is judged now, so it is no longer kept.
+    expect((await shepherdRow(w)).kept ?? []).toEqual([]);
   });
 
-  test("a comment codecast pushed, whose id was already linked, is learned from its echo", async () => {
+  test("a sighting that cannot change anything schedules nothing: only a comment still kept as unnamed is judged again", async () => {
+    const w = await shepherded();
+    const linear = (extra: Record<string, unknown> = {}) => ({ provider: "linear", id: "lc9", issue_id: "i1", body: "from Bo", author: "Bo", author_id: "lu_1", author_bot: false, author_email: "bo@example.test", created_at: Date.now() + 5, ...extra }) as any;
+    const notes = async () => (await w.t.run((ctx: any) => ctx.db.system.query("_scheduled_functions").collect())).filter((f: any) => String(f.name).includes("taskShepherd")).length;
+    await w.t.run((ctx: any) => upsertComment(ctx, w.ids.task, linear()));
+    await settle(w);
+    const after = await notes();
+    expect(after).toBeGreaterThan(0);
+    // The pull sees the same comment again with the same email, a wake already recorded: nothing to judge.
+    for (let i = 0; i < 3; i++) await w.t.run((ctx: any) => upsertComment(ctx, w.ids.task, linear()));
+    await settle(w);
+    expect(await notes()).toBe(after);
+    expect((await waits(w)).length).toBe(1);
+  });
+
+  test("a comment codecast pushed, whose id was already linked, wakes nothing and teaches nothing", async () => {
     const w = await shepherded();
     await owned(w);
     await w.t.run((ctx: any) => ctx.db.insert("task_comments", { task_id: w.ids.task, author: "Ada", author_user_id: w.ids.owner, text: "linked", comment_type: "note", created_at: Date.now() + 1, external: { provider: "github", id: "c5" } }));
     await w.t.run((ctx: any) => upsertComment(ctx, w.ids.task, github("c5", "COLLABORATOR", { body: "linked", author_id: "888" })));
     await settle(w);
     expect(await waits(w)).toEqual([]);
-    expect((await shepherdRow(w)).own_ids).toContain("888");
+    expect(await shepherdRow(w)).not.toHaveProperty("own_ids");
   });
 });
 
@@ -136,17 +154,32 @@ describe("a change made in a tracker", () => {
     normalizeLinearIssue({ id: "issue_uuid_1", identifier: "LIN-1", number: 1, url: "https://linear.app/acme/issue/LIN-1/x", title: "Pick a queue", description: "Which queue?", priority: 0, state: { id: "s", name: "Todo", type: "unstarted" }, team: { id: "tm", key: "LIN" }, labels: [], createdAt: "2026-09-01T10:00:00.000Z", updatedAt: new Date(Date.now() + 60_000).toISOString(), ...over }, opts as any);
   const apply = (w: ShepherdWorld, i: unknown) => w.t.mutation((internal as any).issueSync.applyRemote, { issue: i });
 
-  test("a person's retitle wakes it, a named bot's does not, one that names nobody does", async () => {
+  test("a teammate's retitle wakes it, a named bot's does not, one that names nobody or only a name is kept", async () => {
     const w = await linked();
-    await apply(w, issue({ title: "Renamed by a person" }, { actor: "Zoe" }));
+    await apply(w, issue({ title: "Renamed by a teammate" }, { actor: "Bo", actor_bot: false, actor_email: "bo@example.test" }));
     await settle(w);
     expect(await reasons(w)).toEqual(["edited"]);
     await apply(w, issue({ title: "Renamed by a bot", updatedAt: new Date(Date.now() + 120_000).toISOString() }, { actor: "Zap", actor_bot: true }));
     await settle(w);
     expect((await waits(w)).length).toBe(1);
+    expect((await shepherdRow(w)).kept ?? []).toEqual([]);
+    // The 15-minute reconcile and the pull name nobody: the change is kept, never a wake.
     await apply(w, issue({ description: "Said by nobody", updatedAt: new Date(Date.now() + 180_000).toISOString() }));
     await settle(w);
-    expect(await reasons(w)).toEqual(["edited", "edited"]);
+    // A Linear display name proves nothing about who it is, whatever it looks like.
+    await apply(w, issue({ title: "By a name", updatedAt: new Date(Date.now() + 240_000).toISOString() }, { actor: "Ada", actor_bot: false }));
+    await settle(w);
+    expect(await reasons(w)).toEqual(["edited"]);
+    // One entry per kind of change and tracker: the newer sighting says who.
+    expect((await shepherdRow(w)).kept).toMatchObject([{ why: "unnamed", where: "linear", who: "Ada", reason: "edited", detail: "title and description" }]);
+  });
+
+  test("the owner's own edit from the tracker, by the address, wakes nothing and is not kept", async () => {
+    const w = await linked();
+    await apply(w, issue({ title: "My own title" }, { actor: "Ada", actor_bot: false, actor_email: "ada@example.test" }));
+    await settle(w);
+    expect(await waits(w)).toEqual([]);
+    expect((await shepherdRow(w)).kept ?? []).toEqual([]);
   });
 
   test("a label or a priority from the tracker wakes nothing", async () => {

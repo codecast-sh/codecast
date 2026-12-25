@@ -30,10 +30,12 @@ export type TaskBrief = {
   comments: BriefComment[];
   /** Comments older than the ones shown that the message does not carry. */
   older: number;
+  /** The read stopped at its cap: there are more than `older` says. */
+  older_more?: boolean;
   /** Current description, when a wait says it changed. */
   description?: string;
-  /** A comment kept for this briefing that woke nothing, and why. */
-  kept?: string;
+  /** What was kept for this briefing because it was no reason to wake the session: who, where, what they did. */
+  kept?: Array<{ label: string; what: string }>;
 };
 
 const ago = (at: number, now: number) => {
@@ -65,10 +67,10 @@ function section(b: TaskBrief, now: number): string[] {
   for (const w of unique.values()) lines.push(`- ${happened(w, b.waits.filter((x) => x.reason === "comment").length || b.comments.length)} (${ago(w.at, now)})`);
   if (b.description !== undefined) lines.push("", fence("task description, now reading", `of ${b.short_id}`, b.description || "(empty)", DESCRIPTION_CHARS));
   if (b.comments.length) {
-    lines.push("", `Comments since you were last told${b.older ? ` (${b.older} older ones are on the task, \`cast task show ${inlineForeignText(b.short_id)}\`)` : ""}:`);
+    lines.push("", `Comments since you were last told${b.older ? ` (${b.older}${b.older_more ? "+" : ""} older ones are not shown, they are on the task, \`cast task show ${inlineForeignText(b.short_id)}\`)` : ""}:`);
     for (const c of b.comments) lines.push(fence(`${c.where} comment by @${inlineForeignText(c.author)} (${inlineForeignText(c.standing)}, ${ago(c.at, now)})`, `on ${b.short_id}`, c.text, COMMENT_CHARS));
   }
-  if (b.kept) lines.push("", `Kept for this briefing, not a reason to wake you: ${b.kept}.`);
+  if (b.kept?.length) lines.push("", `Kept for this briefing, not a reason to wake you: ${b.kept.map((k) => `${inlineForeignText(k.label)} ${k.what}`).join("; ")}.`);
   return lines;
 }
 

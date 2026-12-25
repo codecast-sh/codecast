@@ -46,6 +46,9 @@ export type NormalizedIssue = {
   /** What the tracker says about the actor (lib/taskWakeAuthor): a bot or an integration, and their standing where it names one. */
   actor_bot?: boolean;
   actor_role?: string;
+  /** The actor's account id and address where the delivery carries them (a Linear user's, a GitHub sender's id). */
+  actor_id?: string;
+  actor_email?: string;
   deleted?: boolean;
   /**
    * For a provider that stamps no update time (Kaneo): what the provider held
@@ -166,7 +169,7 @@ function ts(value: unknown, fallback: number): number {
  */
 export function normalizeLinearIssue(
   data: any,
-  opts: { deleted?: boolean; actor?: string; actor_bot?: boolean; now?: number } = {},
+  opts: { deleted?: boolean; actor?: string; actor_bot?: boolean; actor_id?: string; actor_email?: string; now?: number } = {},
 ): NormalizedIssue {
   const now = opts.now ?? Date.now();
   const teamKey: string | undefined = data?.team?.key;
@@ -199,6 +202,8 @@ export function normalizeLinearIssue(
     remote_created_at: data?.createdAt ? ts(data.createdAt, now) : undefined,
     actor: opts.actor,
     actor_bot: opts.actor_bot,
+    actor_id: opts.actor_id,
+    actor_email: opts.actor_email,
     // Trashed and archived issues are gone from every Linear view; the
     // remove webhook says `trashed`, an archive arrives as an update carrying
     // `archivedAt`. Either is the issue leaving (S6).
@@ -254,7 +259,7 @@ export function githubStateFor(category: string): { state: string; state_reason?
 export function normalizeGithubIssue(
   issue: any,
   repoFullName: string,
-  opts: { deleted?: boolean; actor?: string; actor_bot?: boolean; actor_role?: string; now?: number } = {},
+  opts: { deleted?: boolean; actor?: string; actor_bot?: boolean; actor_role?: string; actor_id?: string; now?: number } = {},
 ): NormalizedIssue {
   const now = opts.now ?? Date.now();
   const assignee = issue?.assignees?.[0] ?? issue?.assignee ?? undefined;
@@ -279,6 +284,7 @@ export function normalizeGithubIssue(
     actor: opts.actor,
     actor_bot: opts.actor_bot,
     actor_role: opts.actor_role,
+    actor_id: opts.actor_id,
     deleted: opts.deleted || undefined,
   };
 }
@@ -288,13 +294,14 @@ export function normalizeGithubIssue(
  * person. Only the author of an issue can edit it without write access, so a sender who is not its author holds a role
  * on the repository (`COLLABORATOR` stands for that), and the author's own standing is the association GitHub gives.
  */
-export function githubActorStanding(payload: any): { actor_bot?: boolean; actor_role?: string } {
+export function githubActorStanding(payload: any): { actor_bot?: boolean; actor_role?: string; actor_id?: string } {
   const sender = payload?.sender;
   if (!sender?.login) return {};
   const isAuthor = !!payload?.issue?.user?.login && String(sender.login).toLowerCase() === String(payload.issue.user.login).toLowerCase();
   return {
     actor_bot: sender.type === "Bot" || String(sender.login).toLowerCase().endsWith("[bot]"),
     actor_role: isAuthor ? payload.issue.author_association : "COLLABORATOR",
+    ...(sender.id != null ? { actor_id: String(sender.id) } : {}),
   };
 }
 

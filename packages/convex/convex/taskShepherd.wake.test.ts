@@ -15,6 +15,9 @@ const fire = async (w: ShepherdWorld) => {
   return w.t.mutation(taskShepherdInternal.wake, { conversation_id: w.ids.session, attempt: 1, chain: row.chain_until ?? 0 });
 };
 const trigger = async (w: ShepherdWorld) => (await triggers(w))[0];
+/** The trigger tells the shepherd what became of it (lib/agentTaskRows followTaskShepherdTrigger), naming itself. */
+const changed = async (w: ShepherdWorld, mode: string) =>
+  w.t.mutation(taskShepherdInternal.triggerChanged, { conversation_id: w.ids.session, trigger_id: (await trigger(w))._id, mode });
 /** A teammate's comment, noted. */
 async function hear(w: ShepherdWorld, text: string, fields: Record<string, unknown> = {}) {
   const id = await addComment(w, { author_user_id: w.ids.mate, author: "Bo", text, ...fields });
@@ -23,8 +26,10 @@ async function hear(w: ShepherdWorld, text: string, fields: Record<string, unkno
 }
 /** A run claims the trigger: the message was heard. */
 const claim = async (w: ShepherdWorld) => {
+  // convex-test stamps rows a fraction past the clock, so a claim is a few ms after the message it reads.
+  await new Promise((r) => setTimeout(r, 4));
   const t = await trigger(w);
-  await w.t.run((ctx: any) => ctx.db.patch(t._id, { last_run_at: Date.now() + 1, firing_claimed_at: Date.now() + 1, run_at: undefined, status: "scheduled" }));
+  await w.t.run((ctx: any) => ctx.db.patch(t._id, { last_run_at: Date.now(), firing_claimed_at: Date.now(), run_at: undefined, status: "scheduled" }));
 };
 
 describe("one message", () => {
@@ -147,7 +152,7 @@ describe("nothing is lost", () => {
     expect((await shepherdRow(w)).waits.length).toBe(1);
     expect(await w.as(w.ids.owner).query(taskShepherdApi.forTask, { task_id: "ct-1" })).toMatchObject({ state: "paused", waiting: 1 });
     await w.t.run((ctx: any) => ctx.db.patch(t._id, { status: "scheduled" }));
-    await w.t.mutation(taskShepherdInternal.triggerChanged, { conversation_id: w.ids.session, mode: "resume" });
+    await changed(w, "resume");
     expect(await fire(w)).toMatchObject({ woken: true });
     expect((await trigger(w)).prompt).toContain("while paused");
   });
@@ -159,7 +164,7 @@ describe("nothing is lost", () => {
     const t = await trigger(w);
     await w.t.run((ctx: any) => ctx.db.patch(t._id, { run_at: undefined, status: "scheduled", prompt: "something else" }));
     await hear(w, "and one more");
-    await w.t.mutation(taskShepherdInternal.triggerChanged, { conversation_id: w.ids.session, mode: "resume" });
+    await changed(w, "resume");
     expect(await fire(w)).toMatchObject({ woken: true });
     const prompt = (await trigger(w)).prompt;
     expect(prompt).toContain("cancelled in flight");
@@ -169,10 +174,10 @@ describe("nothing is lost", () => {
   test("a killed session switches the shepherd off with its waits kept, the undo brings it back and wakes", async () => {
     const w = await shepherded();
     await hear(w, "before the kill");
-    await w.t.mutation(taskShepherdInternal.triggerChanged, { conversation_id: w.ids.session, mode: "killed" });
+    await changed(w, "killed");
     expect(await shepherdRow(w)).toMatchObject({ enabled: false, off_reason: "killed" });
     expect((await shepherdRow(w)).waits.length).toBe(1);
-    await w.t.mutation(taskShepherdInternal.triggerChanged, { conversation_id: w.ids.session, mode: "rearm" });
+    await changed(w, "rearm");
     expect(await shepherdRow(w)).toMatchObject({ enabled: true });
     expect(await fire(w)).toMatchObject({ woken: true });
     expect((await trigger(w)).prompt).toContain("before the kill");
@@ -180,7 +185,7 @@ describe("nothing is lost", () => {
 
   test("a person who stands the trigger down turns the shepherd off, and the line says why", async () => {
     const w = await shepherded();
-    await w.t.mutation(taskShepherdInternal.triggerChanged, { conversation_id: w.ids.session, mode: "spent" });
+    await changed(w, "spent");
     expect(await w.as(w.ids.owner).query(taskShepherdApi.forTask, { task_id: "ct-1" })).toMatchObject({ enabled: false, off_reason: "stopped", state: "off" });
   });
 });
@@ -232,6 +237,9 @@ describe("one message for several tasks", () => {
     const prompt = (await trigger(w)).prompt as string;
     expect(["on one", "on 2", "on 3", "on 4", "on 5", "on 6"].filter((s) => prompt.includes(s)).length).toBe(5);
     await claim(w);
+    // Nothing waits on a timer for the sixth: the end of the run that read the message starts its chain.
+    expect((await w.t.run((ctx: any) => ctx.db.query("task_shepherds").collect())).filter((r: any) => r.chain_until)).toEqual([]);
+    await changed(w, "ended");
     const left = (await w.t.run((ctx: any) => ctx.db.query("task_shepherds").collect())).find((r: any) => r.chain_until);
     expect(left).toBeTruthy();
     expect(await w.t.mutation(taskShepherdInternal.wake, { conversation_id: w.ids.session, attempt: 1, chain: left.chain_until })).toMatchObject({ woken: true });

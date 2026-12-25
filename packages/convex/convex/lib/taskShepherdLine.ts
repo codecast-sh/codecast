@@ -3,7 +3,6 @@
 
 import type { Doc } from "../_generated/dataModel";
 import { delivered, holdsUnread, limitFreeAt, TASK_WAKES_PER_HOUR } from "./taskShepherdWake";
-import { KEPT_TEXT, type KeptWhy } from "./taskWakeAuthor";
 
 type Row = Doc<"task_shepherds">;
 
@@ -18,11 +17,15 @@ export type ShepherdLine = {
   /** When the hour allows the next message, while limited. */
   limited_until?: number;
   per_hour: number;
-  kept?: string;
+  /** What is kept because it may not wake the session, short: who and where, and what they did. */
+  kept?: Array<{ who?: string; where: string; what: "comment" | "reopened" | "assigned" | "edited" | "unblocked" }>;
 };
 
 export function shepherdLine(row: Row, trigger: Pick<Doc<"agent_tasks">, "status" | "run_at" | "last_run_at" | "firing_claimed_at"> | null, stamps: number[], now: number): ShepherdLine {
-  const base = { per_hour: TASK_WAKES_PER_HOUR, ...(row.kept_why ? { kept: KEPT_TEXT[row.kept_why as KeptWhy] ?? row.kept_why } : {}) };
+  // What the last message carried and a run read is told already, settled or not.
+  const told = row.sent_at != null && delivered(row, trigger);
+  const kept = (row.kept ?? []).filter((k) => !told || k.at > row.sent_at!).map((k) => ({ ...(k.who ? { who: k.who } : {}), where: k.where, what: k.comment_id ? ("comment" as const) : (k.reason ?? "edited") }));
+  const base = { per_hour: TASK_WAKES_PER_HOUR, ...(kept.length ? { kept } : {}) };
   if (!row.enabled) return { state: "off", waiting: 0, ...base };
   const waits = row.waits ?? [];
   const fresh = row.sent_at != null && delivered(row, trigger) ? waits.filter((w) => w.at > row.sent_at!).length : waits.length;

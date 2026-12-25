@@ -7,9 +7,12 @@
 // holding until it allows another, otherwise every task that waits goes out in one message, at most five.
 //
 // Nothing is lost on the way. A message is never cleared from the rows when it is handed to the trigger: its waits stay
-// until a run claims the trigger (`settleSent`), so a trigger that is paused, cancelled or killed before anyone read the
+// until a run claims the trigger (`settledRow`), so a trigger that is paused, cancelled or killed before anyone read the
 // message hands everything back the next time anything looks. Comments are read from the task by a watermark
-// (`told_at`), so the same comment is told once however many times the message is rebuilt.
+// (`told_at`) on the time they reached us (`_creationTime`, never a tracker's own clock), so the same comment is told
+// once however many times the message is rebuilt. A message nobody has read is rebuilt only when something new came, and
+// a rebuild is the same wake: no stamp. What did not fit in a message waits for the run that reads it to end
+// (taskShepherd.triggerChanged "ended"), never for a timer.
 
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
@@ -24,6 +27,7 @@ import { buildStandingPrompt, buildTaskWakePrompt } from "./taskWakePrompt";
 
 type Row = Doc<"task_shepherds">;
 type Wait = NonNullable<Row["waits"]>[number];
+export type Kept = NonNullable<Row["kept"]>[number];
 type Ctx = { db: any; scheduler?: any };
 type Result = { woken: boolean; reason?: string };
 
@@ -33,6 +37,8 @@ export const TASK_WAKES_PER_HOUR = 6;
 export const TASK_BATCH_MAX = 5;
 /** Waits one row keeps. Past it the oldest go; their comments are still read from the task. */
 export const MAX_WAITS = 30;
+/** Kept items one row holds. Past it the oldest go; a kept comment is still read from the task with the next message. */
+export const MAX_KEPT = 10;
 const HOUR_MS = 60 * 60 * 1000;
 export const TRIGGER_EVENT = "task_shepherd";
 
@@ -44,6 +50,12 @@ export function withWait(waits: readonly Wait[], wait: Wait): { waits: Wait[]; c
   const next = [...kept, wait].sort((a, b) => a.at - b.at);
   const cut = Math.max(0, next.length - MAX_WAITS);
   return { waits: next.slice(cut), cut };
+}
+
+/** Add a kept item: one per comment, one per kind of change. Oldest first, capped. */
+export function withKept(kept: readonly Kept[], item: Kept): Kept[] {
+  const rest = kept.filter((k) => (item.comment_id ? String(k.comment_id ?? "") !== String(item.comment_id) : k.comment_id != null || k.reason !== item.reason || (k.detail ?? "") !== (item.detail ?? "") || k.where !== item.where));
+  return [...rest, item].sort((a, b) => a.at - b.at).slice(-MAX_KEPT);
 }
 
 /** When this session's messages went out inside the hour, each time once, oldest first. */
@@ -70,9 +82,39 @@ export const holdsUnread = (row: Pick<Row, "sent_at">, trigger: Carrier): boolea
  */
 export function settledRow(row: Row, trigger: Carrier): Partial<Row> | null {
   if (row.sent_at == null) return null;
-  if (delivered(row, trigger)) return { waits: (row.waits ?? []).filter((w) => w.at > row.sent_at!), told_at: row.sent_at, sent_at: undefined };
+  if (delivered(row, trigger)) {
+    const kept = (row.kept ?? []).filter((k) => k.at > row.sent_at!);
+    return { waits: (row.waits ?? []).filter((w) => w.at > row.sent_at!), kept: kept.length ? kept : undefined, told_at: row.sent_at, sent_at: undefined };
+  }
   if (holdsUnread(row, trigger) || trigger?.status === "running") return null;
   return { sent_at: undefined };
+}
+
+/** The trigger that carried a row's message: the session's own when the row names it, else what the row names. */
+async function carrierOf(ctx: Ctx, row: Row, trigger?: Carrier & { _id?: Id<"agent_tasks"> }): Promise<Carrier> {
+  if (!row.trigger_id) return trigger ?? null;
+  if (trigger && (trigger as any)._id === row.trigger_id) return trigger;
+  return await ctx.db.get(row.trigger_id);
+}
+
+/** Settle a row's sent message now (what was heard is told, the rest owed again) and return the row as it stands. */
+export async function settleRow(ctx: Ctx, row: Row, trigger?: Carrier): Promise<Row> {
+  if (row.sent_at == null) return row;
+  const patch = settledRow(row, await carrierOf(ctx, row, trigger as any));
+  if (!patch) return row;
+  await ctx.db.patch(row._id, patch);
+  return { ...row, ...patch } as Row;
+}
+
+/**
+ * A row stops being woken for: what its last message said and was heard is settled first (so the comments it carried
+ * are not told again after a reopen or an undo), what was not heard stays owed, and the message's stamp goes either way.
+ */
+export async function settleBeforeOff(ctx: Ctx, row: Row): Promise<Row> {
+  const settled = await settleRow(ctx, row);
+  if (settled.sent_at == null) return settled;
+  await ctx.db.patch(row._id, { sent_at: undefined });
+  return { ...settled, sent_at: undefined } as Row;
 }
 
 /* ---------------- the trigger ---------------- */
@@ -124,6 +166,31 @@ export async function recordWait(ctx: Ctx, row: Row, wait: Wait, now: number): P
   await startChain(ctx, row, rows, now);
 }
 
+/** Keep something on a row that may not wake the session: no chain starts, it goes out with the next message. */
+export async function recordKept(ctx: Ctx, row: Row, item: Kept, now: number): Promise<void> {
+  await ctx.db.patch(row._id, { kept: withKept(row.kept ?? [], item), updated_at: now });
+}
+
+/** Move what is kept into the waits, so the session hears it now: the person's own say, which needs no other check. */
+export async function tellKept(ctx: Ctx, row: Row, now: number): Promise<number> {
+  const kept = row.kept ?? [];
+  if (kept.length === 0) return 0;
+  let waits: Wait[] = row.waits ?? [];
+  let cut = 0;
+  for (const k of kept) {
+    const wait: Wait = k.comment_id
+      ? { reason: "comment", at: k.at, detail: k.who, comment_id: k.comment_id }
+      : { reason: k.reason ?? "edited", at: Math.max(now, (row.sent_at ?? 0) + 1), detail: k.detail };
+    const next = withWait(waits, wait);
+    waits = next.waits;
+    cut += next.cut;
+  }
+  await ctx.db.patch(row._id, { waits, kept: undefined, ...(cut ? { waits_cut: (row.waits_cut ?? 0) + cut } : {}), updated_at: now });
+  const rows: Row[] = await ctx.db.query("task_shepherds").withIndex("by_conversation", (q: any) => q.eq("conversation_id", row.conversation_id)).collect();
+  await startChain(ctx, row, rows, now);
+  return kept.length;
+}
+
 /* ---------------- the wake ---------------- */
 
 /** Why a row can no longer be woken for, or null when it still can. A row whose task or access is gone is off for good. */
@@ -139,7 +206,9 @@ async function whyOff(ctx: Ctx, row: Row): Promise<{ task: Doc<"tasks"> | null; 
 export async function fireSession(ctx: Ctx, conversationId: Id<"conversations">, attempt: number, chain: number): Promise<Result> {
   const rows: Row[] = await ctx.db.query("task_shepherds").withIndex("by_conversation", (q: any) => q.eq("conversation_id", conversationId)).collect();
   if (!rows.some((r) => r.chain_until === chain)) return { woken: false, reason: "stale" };
-  const now = Date.now();
+  // The message covers what reached us up to this instant. A wait a note stamped a moment after this call began is
+  // already on the rows: the instant is never before the newest of them, so a settle by it cannot drop one the message missed.
+  const now = Math.max(Date.now(), ...rows.flatMap((r) => [...(r.waits ?? []).map((w) => w.at), ...(r.kept ?? []).map((k) => k.at)]));
   const clearChain = async () => { for (const r of rows) if (r.chain_until != null) await ctx.db.patch(r._id, { chain_until: undefined }); };
   const conversation: Doc<"conversations"> | null = await ctx.db.get(conversationId);
   if (!conversation) { await clearChain(); return { woken: false, reason: "no_session" }; }
@@ -147,8 +216,11 @@ export async function fireSession(ctx: Ctx, conversationId: Id<"conversations">,
   const live: Array<{ row: Row; task: Doc<"tasks"> }> = [];
   for (const row of rows.filter((r) => r.enabled)) {
     const { task, off } = await whyOff(ctx, row);
-    if (off || !task) await ctx.db.patch(row._id, { enabled: false, off_reason: off, waits: undefined, sent_at: undefined, chain_until: undefined, updated_at: now });
-    else live.push({ row, task });
+    if (off || !task) {
+      // What the last message said and was heard is settled before the row goes off: a reopen must not tell it again.
+      const settled = await settleBeforeOff(ctx, row);
+      await ctx.db.patch(row._id, { enabled: false, off_reason: off, waits: undefined, kept: undefined, sent_at: undefined, chain_until: undefined, ...(settled.told_at !== row.told_at ? { told_at: settled.told_at } : {}), updated_at: now });
+    } else live.push({ row, task });
   }
   if (live.length === 0) { await retireTrigger(ctx, conversationId); await clearChain(); return { woken: false, reason: "disabled" }; }
 
@@ -159,15 +231,16 @@ export async function fireSession(ctx: Ctx, conversationId: Id<"conversations">,
 
   // What the last message became. A heard one is told; one the trigger no longer holds is owed again.
   for (const l of live) {
-    const carrier = l.row.trigger_id ? (l.row.trigger_id === trigger._id ? trigger : await ctx.db.get(l.row.trigger_id)) : trigger;
-    const settled = settledRow(l.row, carrier);
-    if (settled) { await ctx.db.patch(l.row._id, settled); l.row = { ...l.row, ...settled } as Row; }
+    l.row = await settleRow(ctx, l.row, trigger);
+    // A row that sent nothing yet holds the trigger that is there now (the trigger events name it).
+    if (l.row.sent_at == null && l.row.trigger_id !== trigger._id) { await ctx.db.patch(l.row._id, { trigger_id: trigger._id }); l.row = { ...l.row, trigger_id: trigger._id } as Row; }
   }
   const waiting = live.filter((l) => l.row.waits?.length);
   if (waiting.length === 0) { await clearChain(); return { woken: false, reason: "nothing" }; }
 
-  // A run going, or a message handed over a moment ago and not picked up: wait on. A run has a limit, a pickup has none
-  // (the grace ends and the message is taken back by being built again).
+  // A run going, or a message handed over a moment ago and not picked up: wait on. A run has a limit, and when it is
+  // spent the end of that run starts the chain again (taskShepherd.triggerChanged "ended"), so nothing is left with
+  // nobody coming back. A pickup has no limit: the grace ends and the message is looked at again.
   if (triggerBusy(trigger, now)) {
     const running = trigger.status === "running";
     if (running && attempt >= MAX_WAKE_RETRIES) { await clearChain(); return { woken: false, reason: "still_running" }; }
@@ -176,9 +249,13 @@ export async function fireSession(ctx: Ctx, conversationId: Id<"conversations">,
     return { woken: false, reason: "retry_scheduled" };
   }
 
+  waiting.sort((a, b) => a.row.waits![0].at - b.row.waits![0].at);
+  // A message nobody read, still on the trigger, is rebuilt only when something new came, and the rebuild is the same wake.
+  const held = (l: { row: Row }) => l.row.sent_at != null && l.row.trigger_id === trigger._id;
+  const rebuilding = waiting.slice(0, TASK_BATCH_MAX).some(held);
   const stamps = liveStamps(rows, now);
   const freeAt = limitFreeAt(stamps);
-  if (freeAt != null) {
+  if (freeAt != null && !rebuilding) {
     // The hour is spent: one call when it allows another, not a poll. What waits keeps waiting, and goes with that message.
     const mark = freeAt + 1000 + Math.random();
     await ctx.db.patch(rows.find((r) => r.chain_until === chain)!._id, { chain_until: mark });
@@ -186,41 +263,39 @@ export async function fireSession(ctx: Ctx, conversationId: Id<"conversations">,
     return { woken: false, reason: "limited" };
   }
 
-  waiting.sort((a, b) => a.row.waits![0].at - b.row.waits![0].at);
-  const briefs: Array<{ l: (typeof live)[number]; brief: Awaited<ReturnType<typeof gatherBrief>>["brief"]; reason: Wait["reason"] }> = [];
-  const heard: Row[] = [];
+  const briefs: Array<{ l: (typeof live)[number]; brief: Awaited<ReturnType<typeof gatherBrief>>["brief"]; reason: Wait["reason"]; fresh: boolean; later: Wait[] }> = [];
+  const heard: Array<{ row: Row; later: Wait[] }> = [];
   for (const l of waiting) {
     if (briefs.length >= TASK_BATCH_MAX) break;
-    const { brief, waits } = await gatherBrief(ctx, l.row, l.task, now);
+    const { brief, waits, later, fresh } = await gatherBrief(ctx, l.row, l.task, now);
     // What the session already heard (a comment handed to it directly) leaves nothing to say.
-    if (waits.length === 0) { heard.push(l.row); continue; }
-    briefs.push({ l: { ...l, row: { ...l.row, waits } as Row }, brief, reason: waits[waits.length - 1].reason });
+    if (waits.length === 0) { heard.push({ row: l.row, later }); continue; }
+    briefs.push({ l: { ...l, row: { ...l.row, waits } as Row }, brief, reason: waits[waits.length - 1].reason, fresh, later });
   }
-  for (const row of heard) await ctx.db.patch(row._id, { waits: [], updated_at: now });
+  for (const h of heard) await ctx.db.patch(h.row._id, { waits: h.later, updated_at: now });
   if (briefs.length === 0) { await clearChain(); return { woken: false, reason: "delivered_directly" }; }
+  if (!briefs.some((b) => b.fresh)) { await clearChain(); return { woken: false, reason: "unread_held" }; }
 
   await patchTask(ctx as any, trigger, { prompt: buildTaskWakePrompt(briefs.map((b) => b.brief), now), status: "scheduled", run_at: now });
   const sentRows = new Set<string>();
-  for (const { l, reason } of briefs) {
+  const again = briefs.some((b) => held(b.l));
+  for (const { l, reason, later } of briefs) {
     sentRows.add(String(l.row._id));
     await ctx.db.patch(l.row._id, {
-      waits: l.row.waits,
+      waits: [...l.row.waits!, ...later],
       sent_at: now,
       trigger_id: trigger._id,
       last_wake_at: now,
       last_wake_reason: reason,
-      // A message built again before anyone read it is the same wake.
-      wake_count: (l.row.wake_count ?? 0) + (rows.find((r) => r._id === l.row._id)?.sent_at != null ? 0 : 1),
-      wake_stamps: [...liveStamps([l.row], now), now].slice(-TASK_WAKES_PER_HOUR),
-      kept_why: undefined,
+      // The row as it stands after the settle: one whose message was heard counts this as a new message, one built again does not.
+      wake_count: (l.row.wake_count ?? 0) + (l.row.sent_at != null ? 0 : 1),
+      // A message built again before anyone read it is the same wake: it adds no stamp.
+      ...(again ? {} : { wake_stamps: [...liveStamps([l.row], now), now].slice(-TASK_WAKES_PER_HOUR) }),
       chain_until: undefined,
       updated_at: now,
     });
   }
-  // The rest of the session's rows keep the stamp too: the hour counts this session's messages, not one row's.
-  for (const r of rows) if (!sentRows.has(String(r._id))) await ctx.db.patch(r._id, { chain_until: undefined });
-  // Tasks that did not fit keep their waits and get a chain of their own: the next message goes when this run has been read.
-  const left = waiting.filter((l) => !sentRows.has(String(l.row._id)) && !heard.some((h) => h._id === l.row._id));
-  if (left.length) await startChain(ctx, left[0].row, [], now);
+  // The rest of the session's rows keep their waits: what did not fit goes when the run that reads this message ends.
+  for (const r of rows) if (!sentRows.has(String(r._id)) && r.chain_until != null) await ctx.db.patch(r._id, { chain_until: undefined });
   return { woken: true };
 }
