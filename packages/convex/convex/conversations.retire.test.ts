@@ -2,6 +2,7 @@ import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { convexTest } from "convex-test";
 import schema from "./schema";
 import { api } from "./_generated/api";
+import { normalizeThreadState } from "@codecast/shared/contracts";
 import { hashToken } from "./apiTokens";
 import { allModules } from "./testModules.testkit";
 
@@ -51,6 +52,16 @@ describe("the run reads its subject even when it is killed", () => {
     expect(named[0].last_person_turn_at).toBe(1_234);
     const listed = (await t.query(api.conversations.inboxForCLI, { api_token: TOKEN, show_all: true }) as any).sessions;
     expect(listed[0]).not.toHaveProperty("last_person_turn_at");
+  });
+
+  // A driver pipes the reviewer's pinned verdict into jq; the display cap cut it mid-string.
+  test("a row named by id gives its json report whole; a listing keeps the capped pin", async () => {
+    const report = JSON.stringify({ verdict: "changes", findings: ["x".repeat(2_000)] });
+    const pin = normalizeThreadState(`Reviewed.\n\`\`\`json\n${report}\n\`\`\``);
+    const { t } = await setup({ thread_state: pin, thread_state_status: "done", thread_state_at: Date.now(), thread_state_result: report });
+    const read = async (args: object) => ((await t.query(api.conversations.inboxForCLI, { api_token: TOKEN, show_all: true, ...args }) as any).sessions[0].thread_state as string);
+    expect(await read({ session_ids: ["jx7subj"] })).toBe(`Reviewed.\n\`\`\`json\n${report}\n\`\`\``);
+    expect(await read({})).toBe(pin);
   });
 });
 
