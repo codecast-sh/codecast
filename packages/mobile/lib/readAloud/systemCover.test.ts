@@ -13,7 +13,16 @@ mock.module('expo-web-browser', () => ({
   WebBrowserPresentationStyle: { PAGE_SHEET: 'pageSheet' },
 }));
 mock.module('expo-router', () => ({ router: {} }));
-mock.module('@/lib/linkRoutes', () => ({ mobileRouteForUrl: () => null }));
+// links.ts passes all of these on, so each has to be there.
+mock.module('@/lib/linkRoutes', () => ({
+  mobileRouteForUrl: () => null,
+  mobileEntityRoute: () => null,
+  shortenUrl: (url: string) => url,
+  trimUrlTail: (url: string) => url,
+  urlPattern: () => /x^/g,
+  URL_SOURCE: 'x^',
+  MOBILE_ENTITY_ROUTE: {},
+}));
 mock.module('@/lib/tabNavigation', () => ({ goToTab: () => {}, isTabAddress: () => false }));
 mock.module('@/constants/Theme', () => ({ Theme: { blue: '#00f', bg: '#fff' } }));
 mock.module('@/lib/serverConfig', () => ({ BOOT_SERVER: {} }));
