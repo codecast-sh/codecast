@@ -1,7 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { resolveCloudBrowserRoute, tryPeerBrowserExec } from "./browserClient.js";
+import { startBridgeHost } from "../browser/bridge/host.js";
+import { FakeExtension, TEST_TOKEN } from "../browser/bridge/host.testutil.js";
+import { hashHostToken } from "../browser/bridge/hostClients.js";
+import { freePort } from "../browser/instance.js";
+import { resolveCloudBrowserRoute, tryPeerBrowserExec, writePeerLinkFile } from "./browserClient.js";
 import { relayedLoopbackNote } from "./browserRoute.js";
 import { isolateCodecastDir, type IsolatedCodecastDir } from "../test-helpers/codecastDir.js";
 import { onPersonsMachineEachTest } from "../test-helpers/personsMachine.js";
@@ -67,3 +71,36 @@ describe("relayedLoopbackNote", () => {
     expect(relayedLoopbackNote(["open", "http://127.0.0.1:3000/"], "✗ timed out", "MacBook-Pro")).toBeNull();
   });
 });
+
+// A linked desktop's Chrome is driven from here, with no relay in between: the
+// engine reports the refused connection itself.
+test("a refused local page over the direct link says the same", async () => {
+  const token = "ab".repeat(32);
+  const hostId = "peer-box-12345678";
+  const host = await startBridgeHost({ port: await freePort(), token: TEST_TOKEN, hostClients: () => ({ [hostId]: { hash: hashHostToken(token), label: "box", mintedAt: Date.now() } }) });
+  const ext = await new FakeExtension([]).connect(host.port);
+  const engine = path.join(codecastDir.dir, "fake-agent-browser");
+  fs.writeFileSync(engine, `#!/bin/sh
+case "$*" in
+  *--version*) echo "agent-browser 0.34.0" ;;
+  *"session list"*) echo '{"sessions":[]}' ;;
+  "tab "*) echo '[{"id":"t1","url":"about:blank","title":"","active":true}]' ;;
+  "open "*) echo "✗ Navigation failed: net::ERR_CONNECTION_REFUSED" >&2; exit 1 ;;
+esac
+`, { mode: 0o755 });
+  writePeerLinkFile({ v: 1, port: host.port, token, hostId, laptop: "MacBook-Pro", device: "mac-1", linkedAt: Date.now(), expiresAt: Date.now() + 60_000 }, path.join(codecastDir.dir, "browser"));
+  try {
+    const child = Bun.spawn([process.execPath, "--no-env-file", path.join(import.meta.dir, "../main.ts"), "browser", "open", "http://127.0.0.1:40323/", "--no-shot"], {
+      env: { PATH: process.env.PATH!, HOME: codecastDir.dir, CODECAST_DIR: codecastDir.dir, NODE_ENV: "test", CODECAST_NO_AUTOSTART: "1", CODECAST_CLOUD: "1", CAST_BROWSER_ENGINE: engine, AGENT_BROWSER_SOCKET_DIR: path.join(codecastDir.dir, "sock"), CLAUDE_CODE_SESSION_ID: "dddd1111-2222-3333-4444-555555555551" },
+      stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 25_000, killSignal: "SIGKILL",
+    });
+    const [code, err] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+    expect(err).toContain("ERR_CONNECTION_REFUSED");
+    expect(err).toContain("127.0.0.1 is MacBook-Pro and not this host");
+    expect(err).toContain("cast browser --on host open 'http://127.0.0.1:40323/'");
+    expect(code).toBe(1);
+  } finally {
+    ext.ws.close();
+    await host.close();
+  }
+}, 30_000);

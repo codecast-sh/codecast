@@ -607,7 +607,7 @@ export async function resolveCloudBrowserRoute(
 
 /**
  * A page this host serves on its own loopback, opened in a desktop's Chrome
- * over the relay: there 127.0.0.1 is the desktop, so Chrome reports a refused
+ * from here: there 127.0.0.1 is the desktop, so Chrome reports a refused
  * connection and nothing says why. Null when that is not what failed.
  */
 export function relayedLoopbackNote(argv: readonly string[], output: string, laptop: string): string | null {
@@ -615,6 +615,14 @@ export function relayedLoopbackNote(argv: readonly string[], output: string, lap
   const local = argv.join(" ").match(/(?:https?:\/\/)?(?:localhost|127\.0\.0\.1|\[::1\]):\d+[^\s"']*/i)?.[0];
   if (!local) return null;
   return `this page ran in ${laptop}'s Chrome, where ${new URL(/^http/i.test(local) ? local : `http://${local}`).hostname} is ${laptop} and not this host. Open what this host serves in its own Chrome: cast browser --on host open '${local}'`;
+}
+
+/** The desktop whose Chrome this command drives over the direct link, set by the pre-action. */
+let linkedDesktop: string | null = null;
+
+/** The same note for a page the direct link opened: that Chrome is on the desktop too. */
+export function linkedLoopbackNote(argv: readonly string[], output: string): string | null {
+  return linkedDesktop ? relayedLoopbackNote(argv, output, linkedDesktop) : null;
 }
 
 /** What the desktop answered, with the note above when it explains the failure. */
@@ -662,5 +670,6 @@ export async function runCloudBrowserPreAction(opts: {
     process.exit(route.code);
   }
   if (route.notice) console.error(fmt.muted(route.notice));
+  linkedDesktop = route.choice?.mode === "laptop" ? route.choice.laptop : null;
   return { choice: route.choice, destination: route.destination };
 }
