@@ -129,9 +129,11 @@ function SheetBody({ popup, leave }: { popup: Extract<Popup, { kind: 'sheet' }>;
   const Theme = useTheme();
   const insets = useSafeAreaInsets();
   const { height } = useWindowDimensions();
-  const { redraw } = popup;
+  const { redraw, subscribe } = popup;
   // The app lock takes the sheet down and mounts it again, so it opens on the rows as they are now.
   const [items, setItems] = useState(() => redraw?.() ?? popup.items);
+  // Held only while the sheet is up: a sheet that follows its rows asks to be told when they change.
+  useEffect(() => (redraw && subscribe ? subscribe(() => setItems(redraw())) : undefined), [redraw, subscribe]);
   const indented = items.some((it) => it.icon || it.mark);
   return (
     <View style={[styles.sheetWrap, { paddingBottom: Math.max(insets.bottom, Spacing.md) }]}>

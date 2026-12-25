@@ -54,6 +54,14 @@ function tap(label: RegExp | string) {
   });
 }
 
+/** What PopupHost does for a sheet that follows its rows: it listens while it is mounted. Returns what it drew and how often. */
+function mountSheet() {
+  const sheet = top()!;
+  const seen = { redraws: 0, stop: () => {}, labels: () => sheet.items.map((i) => i.label) };
+  seen.stop = sheet.subscribe!(() => { seen.redraws += 1; sheet.items = sheet.redraw!(); });
+  return seen;
+}
+
 beforeEach(() => { sources = []; rows = ALL; popups.usePopups.setState({ queue: [], held: false }); });
 
 describe('the Tracker row of the sheet', () => {
@@ -120,5 +128,37 @@ describe('the Tracker row of the sheet', () => {
     expect(mount().menu.marks).toBe(true);
     expect(mount({ filter: 'github', scope: '' }).menu.marks).toBe(false);
     expect(mount({ filter: '', scope: '' }, true).menu.marks).toBe(false);
+  });
+
+  test('an open sheet draws again when the counts it shows change, with no tap', () => {
+    rows = [own, gh('acme/api')];
+    const s = mount();
+    TestRenderer.act(() => s.menu.openTrackers());
+    const sheet = mountSheet();
+    expect(sheet.labels()).toEqual(['Any', 'codecast (1)', 'GitHub (1)']);
+    rows = ALL;
+    s.redraw();
+    expect(sheet.redraws).toBe(1);
+    expect(sheet.labels()).toEqual(['Any', 'codecast (1)', 'GitHub (2)', 'Linear (1)']);
+  });
+
+  test('a change to a task field the sheet does not show redraws nothing', () => {
+    const s = mount();
+    TestRenderer.act(() => s.menu.openTrackers());
+    const sheet = mountSheet();
+    // The same rows, each a new object with another title, identifier and id: nothing the sheet draws.
+    rows = ALL.map((r) => ({ ...r, id: `${r.id}-edited`, title: 'edited', ...(r.external ? { external: { ...r.external, identifier: 'X-1' } } : {}) })) as typeof ALL;
+    s.redraw();
+    expect(sheet.redraws).toBe(0);
+  });
+
+  test('nothing listens while the sheet is closed, and a closed sheet is not drawn again', () => {
+    const s = mount();
+    TestRenderer.act(() => s.menu.openTrackers());
+    const sheet = mountSheet();
+    sheet.stop(); // PopupHost unmounts the sheet: Done, a tap outside, the app lock
+    rows = [own];
+    s.redraw();
+    expect(sheet.redraws).toBe(0);
   });
 });
