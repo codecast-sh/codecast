@@ -203,9 +203,10 @@ test("Resume and Restart of an SDK session that cannot start leave what the pers
   const answers: Array<string | undefined> = [];
   const results: Array<string | undefined> = [];
   let owner: string | null = "this-machine";
+  let running: boolean | null = false;
   let fails: (() => Error) | null = () => new SdkStartError("Claude is signed out on this machine", "exited with code 1\nInvalid API key");
-  const cut = await cutDaemon(["executeRemoteCommand", "showStartRefusal", "showSdkStartRefusal"], {
-    USER_RESUME: {}, deviceId: () => "this-machine", agentRunsHere: async () => false, codexAppServerInstance: null, claudeProfileProblem: async () => undefined,
+  const cut = await cutDaemon(["executeRemoteCommand", "showStartRefusal"], {
+    USER_RESUME: {}, deviceId: () => "this-machine", agentRunsHere: async () => running, codexAppServerInstance: null, claudeProfileProblem: async () => undefined,
     folderFetchFailures: { forgetConversation: () => {} }, markLaunched: () => {}, backendSwitchHeld: () => false,
     cloudAgents: { forConversation: () => null }, log: () => {}, commandLogContext: () => "", processedCommandIds: new Set(), OUTCOME_LOGGED_COMMANDS: new Set(),
     takePrimedClaim: async () => ({ claimed: true }), dropClaim: () => {}, holdClaim: () => {}, logConvexFailure: () => {}, clearConversationDeliveryAndResumeState: async () => {},
@@ -234,6 +235,18 @@ test("Resume and Restart of an SDK session that cannot start leave what the pers
   await press();
   expect(answers).toHaveLength(4);
   expect(shown).toHaveLength(3);
+  // A session that runs keeps a clean face; one whose host is up but slow to answer is left to the server.
+  owner = "this-machine";
+  running = true;
+  fails = () => new Error("Claude SDK host 7 for sid is running but not answering: timeout");
+  await press();
+  expect(answers.at(-1)).toContain("not answering");
+  expect(shown).toHaveLength(3);
+  running = null;
+  await press();
+  expect(forced.splice(3)).toEqual([false]);
+  shown.splice(3);
+  running = false;
   // No known owner: the server decides by the heartbeat.
   owner = null;
   await press();
@@ -250,6 +263,7 @@ test("the SDK backend's own refusals go through the same owner check", () => {
   const source = fs.readFileSync(new URL("./daemon.ts", import.meta.url), "utf8");
   expect(source).toContain("unableToStart: (convId, told) => void showSdkStartRefusal(convId, told),");
   expect(source).toContain("void showSdkStartRefusal(convId, claudeTooOld(version, minimum));");
+  expect(source).toContain("refuseResumeNoLocalCheckout(sessionId, convId, cwd, { stopped: true })");
 });
 
 test("a missing agent is told on a parked session, never on one that still runs", async () => {

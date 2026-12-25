@@ -907,9 +907,11 @@ async function regenerationCwd(data: ExportResult, cwdOverride?: string): Promis
   });
 }
 
-/** Whether an agent runs this session on this machine now: in an SDK host, on the Codex app server, in a pane or outside one. */
-async function agentRunsHere(conversationId: string, sessionId: string | undefined): Promise<boolean> {
+/** Whether an agent runs this session on this machine now: in an SDK host, on the Codex app server, in a pane or outside one.
+ *  Null while its SDK host is not known to be gone: one that is up but does not answer, or is starting. */
+async function agentRunsHere(conversationId: string, sessionId: string | undefined): Promise<boolean | null> {
   if (claudeSdkBackend?.isRunning(conversationId) || appServerConversations.has(conversationId)) return true;
+  if (claudeSdkBackend && !authorizesTeardown(await claudeSdkBackend.hostVerdict(conversationId))) return null;
   const session = sessionId ?? buildReverseConversationCache(readConversationCache())[conversationId];
   if (!session) return false;
   const agentType = resolveResumeAgentType(undefined, findSessionFile(session, { staleOk: true })?.agentType);
@@ -931,7 +933,7 @@ async function showStartRefusal(conversationId: string, told: string, known: { s
   await syncServiceRef?.setSessionError(conversationId, told, { force: !!owner && running === false }).catch(logConvexFailure);
 }
 
-/** The SDK backend's refusals: it has ruled the session's host out, and that host still counts as running while it shuts down. */
+/** What the SDK backend itself refuses, from inside a start: it has ruled the session's host out, though that host may still be shutting down. */
 const showSdkStartRefusal = (conversationId: string, told: string) => showStartRefusal(conversationId, told, { stopped: true });
 
 // When a resume can't be placed in a real local checkout, mirror start_session:
@@ -941,6 +943,7 @@ async function refuseResumeNoLocalCheckout(
   sessionId: string,
   conversationId: string | undefined,
   recordedCwd: string | undefined,
+  known: { stopped?: boolean } = {},
 ): Promise<string> {
   const short = sessionId.slice(0, 8);
   // What the refused command reports as its error, so whoever sent it (a move,
@@ -965,7 +968,7 @@ async function refuseResumeNoLocalCheckout(
     if (!unmade && !noLocalCheckoutBannerActionable({ remote, recordedPath: recordedCwd })) {
       if (owner === deviceId() && recordedCwd) {
         const err = missingResumeFolderError(recordedCwd, peerFailure, cantTravel);
-        await showStartRefusal(conversationId, err, { sessionId });
+        await showStartRefusal(conversationId, err, { sessionId, ...known });
         log(`[REMOTE] resume refused for ${short}: ${err}`);
         return err;
       }
@@ -975,7 +978,7 @@ async function refuseResumeNoLocalCheckout(
       return refused;
     }
     const err = unmade ?? noLocalCheckoutError(remote, recordedCwd);
-    await showStartRefusal(conversationId, err, { sessionId });
+    await showStartRefusal(conversationId, err, { sessionId, ...known });
     log(`[REMOTE] resume refused for ${short}: ${err}`);
     return err;
   }
@@ -9103,7 +9106,7 @@ async function executeRemoteCommand(
             } else error = `No Claude SDK session for ${conversationId}`;
           } catch (err) {
             error = err instanceof SdkStartError ? err.told : `Could not resume the Claude SDK session: ${err instanceof Error ? err.message : String(err)}`;
-            await showSdkStartRefusal(conversationId, error);
+            await showStartRefusal(conversationId, error, { sessionId });
           }
           break;
         }
@@ -33307,7 +33310,7 @@ async function main(): Promise<void> {
       return { account: pin.cc_account ?? undefined, ...(pin.cc_account_auto ? { pinBy: "machine" as const } : {}) };
     },
     mayResume: async (convId, sessionId, userInitiated) => !backendSwitchHeld(convId, sessionId) && resumeAllowed(sessionId, convId, userInitiated ? { userInitiated: true } : undefined),
-    resumeCwd: async (convId, sessionId, cwd) => { const placed = await resolveResumeCwdOrRefuse({ recordedCwd: cwd, conversationId: convId }); return placed ? { cwd: placed } : { refused: await refuseResumeNoLocalCheckout(sessionId, convId, cwd) }; },
+    resumeCwd: async (convId, sessionId, cwd) => { const placed = await resolveResumeCwdOrRefuse({ recordedCwd: cwd, conversationId: convId }); return placed ? { cwd: placed } : { refused: await refuseResumeNoLocalCheckout(sessionId, convId, cwd, { stopped: true }) }; },
     transcriptExists: (sessionId, cwd, agent) => agent === "grok" ? findSessionFile(sessionId, { staleOk: true })?.agentType === "grok"
       : !!claudeTranscriptFor(sessionId) || fs.existsSync(claudeTranscriptAt(claudeProjectDirName(cwd), sessionId)),
     // Grok records no delivery uuid, so a resend after a host death is decided by the host's own message-id dedupe alone.
