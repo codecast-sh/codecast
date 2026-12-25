@@ -1,6 +1,6 @@
 // The commands around archived worktrees and the never-touch list, as a person or the daemon's host runs them, and the
 // removal paths outside the disk sweep that must honour the list.
-import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, beforeEach, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -8,6 +8,7 @@ import * as path from "node:path";
 import { isolateCodecastDir, type IsolatedCodecastDir } from "../test-helpers/codecastDir.js";
 import { sweepHostDisk } from "../hostDiskSweep.js";
 import { planArchive } from "../worktreeArchivePlan.js";
+import { printPlan } from "./archiveCli.js";
 import { readTreePolicy, treePolicyFile } from "./treePolicy.js";
 
 setDefaultTimeout(60_000);
@@ -63,7 +64,12 @@ test("the dry run names what would go and the room it frees, and changes nothing
   const objects = git(repo, "count-objects");
   const plan = (paths: string[] = []) => planArchive({ home, idleMs: 3 * 86_400_000, live: async () => ({ inUsePaths: paths, liveSessionIds: new Set() }), runTreesInUse: async () => new Set() });
   const { trees, freed } = await plan([two]);
-  expect(trees.find((t) => t.path === one)?.archive).toMatchObject({ files: 2, stored: 1 });
+  expect(trees.find((t) => t.path === one)?.archive).toMatchObject({ files: 2, private: [".env"] });
+  const said: string[] = [];
+  const log = spyOn(console, "log").mockImplementation((l: string) => void said.push(l));
+  try { printPlan(trees, freed); } finally { log.mockRestore(); }
+  expect(said.filter((l) => l.includes("outside git"))).toEqual(["    outside git  .env"]);
+  expect(said.join("\n")).not.toContain("K=v");
   expect(trees.find((t) => t.path === two)?.stays).toBe("a live session sits in it");
   if (process.platform === "linux") expect(freed!).toBeGreaterThan(300_000);
   // A file with another name outside the trees gives no room back.

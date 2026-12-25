@@ -33,7 +33,10 @@ function describePolicy(p: TreePolicy): string {
 
 export function printPlan(trees: readonly PlannedTree[], freed: number | null): void {
   const go = trees.filter((t) => t.archive);
-  for (const t of go) console.log(`would archive  ${t.path}  (${t.archive!.files} file(s), ${gb(t.archive!.bytes)} to keep, unused ${t.archive!.idleDays} days)`);
+  for (const t of go) {
+    console.log(`would archive  ${t.path}  (${t.archive!.files} file(s), ${gb(t.archive!.bytes)} to keep, unused ${t.archive!.idleDays} days)`);
+    for (const p of t.archive!.private) console.log(`    outside git  ${p}`);
+  }
   for (const t of trees) if (!t.archive) console.log(`stays          ${t.path}  (${t.stays})`);
   const keep = go.reduce((n, t) => n + t.archive!.bytes, 0);
   console.log(`\n${go.length} of ${trees.length} worktrees would be archived, keeping ${gb(keep)} of leftovers${freed === null ? "" : ` and freeing ${gb(freed)} (space shared by hard links with what stays is not counted)`}. Nothing was changed.`);

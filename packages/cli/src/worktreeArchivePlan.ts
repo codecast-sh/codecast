@@ -17,7 +17,8 @@ import { TRASH_PREFIX, WORKTREES_DIR } from "./workspace/trash.js";
 import { surveyTree } from "./worktreeArchive.js";
 import { runTreesInUseVia, type RunTreesInUse } from "./worktreeGc.js";
 
-export type PlannedTree = { path: string; archive?: { files: number; bytes: number; idleDays: number; stored: number }; stays?: string };
+/** `private`: the files that would be copied outside git, by path in the tree; what they hold is never shown. */
+export type PlannedTree = { path: string; archive?: { files: number; bytes: number; idleDays: number; private: string[] }; stays?: string };
 type Live = { inUsePaths: string[]; liveSessionIds: Set<string> };
 
 /** The live sessions the server holds on this machine, as the daemon reads them. */
@@ -67,7 +68,7 @@ export async function planArchive(o: { home: string; idleMs: number; live?: () =
     if (blocked) return [...inner, { path: tree, stays: `${path.basename(blocked.path)}, a worktree inside it, stays` }];
     const s = await surveyTree(repo, name, tree, { idleMs: o.idleMs, estimate: true });
     if ("stays" in s) return [...inner, { path: tree, stays: s.stays }];
-    return [...inner, { path: tree, archive: { files: s.toGit.length + s.toStore.length + s.deleted.length, stored: s.toStore.length, bytes: s.bytes, idleDays: Math.floor((Date.now() - s.lastUsed) / 86_400_000) } }];
+    return [...inner, { path: tree, archive: { files: s.toGit.length + s.toStore.length + s.deleted.length, private: [...s.toStore].sort(), bytes: s.bytes, idleDays: Math.floor((Date.now() - s.lastUsed) / 86_400_000) } }];
   };
   const trees = (await mapLimit(await worktreesOf(o.home), 2, plan)).flat();
   return { trees, freed: o.sizes === false ? null : await freedBy(trees.filter((t) => t.archive).map((t) => t.path)) };

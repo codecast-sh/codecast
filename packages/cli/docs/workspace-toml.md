@@ -235,7 +235,7 @@ A cloud host's disk sweep releases a worktree nobody uses once main holds everyt
 With archiving on, a worktree with no live session, process or run, unused for `idle_days`, is recorded and then removed. The record is a commit under `refs/codecast/kept/` in the repository (its HEAD, what was staged, the working files, and commits only its reflog named). Files git ignores, and files that look like credentials, never go into git: they are copied to `~/.codecast/kept-trees/`, readable by the owner alone. Installs and caches are left out. The record is compared with the worktree file by file before the removal and once more after it is moved to the trash. Whatever cannot be recorded or compared keeps the worktree, and the daemon's log says why.
 
 ```bash
-cast ws archive                      # what this host would archive, changing nothing
+cast ws archive                      # what this host would archive, and which files go outside git; changes nothing
 cast ws archive --on --idle-days 3   # let the disk sweep do it here (--off stops it)
 cast ws archived                     # this repository's records
 cast ws unarchive fix-auth           # bring one back, with its branch and staged changes
