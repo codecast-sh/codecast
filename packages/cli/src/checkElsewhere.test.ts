@@ -243,6 +243,13 @@ describe("no machine has room: cast check names every machine tried", () => {
     expect(outputSummary(`✗ convex: this machine could not check convex\ncast: hint: ${words!.words}\n`, undefined, 400)).toContain("no machine could check convex: this one");
   });
 
+  test("with hosts registered but none known to be free, it says that, not that none is registered", async () => {
+    const { deps } = machines([], {});
+    const r = await checkRefusedElsewhere("/wt", [refusedHere("web")], { ...deps, registered: async () => true, adopt: async () => ({ why: "your machines could not be listed" }) }, () => null);
+    expect(r!.words).toContain("no registered host is known to be free for any work (`cast run hosts` says why), and none was added: your machines could not be listed");
+    expect(r!.words).not.toContain("no other machine is registered");
+  });
+
   test("with no other machine registered, it says so rather than naming none", async () => {
     const { deps } = machines([], {});
     const r = await checkRefusedElsewhere("/wt", [refusedHere("web")], deps, () => null);

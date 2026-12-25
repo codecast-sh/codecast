@@ -182,14 +182,15 @@ describe("hostsOpenToRuns: a run cast places by itself", () => {
 });
 
 describe("cast run and a reserved host", () => {
-  const cast = async (...args: string[]) => {
+  const castWith = (env: Record<string, string>) => async (...args: string[]) => {
     const child = Bun.spawn([process.execPath, path.join(import.meta.dir, "..", "index.ts"), "run", ...args], {
-      cwd: path.join(import.meta.dir, "..", ".."), env: { ...process.env, CODECAST_DIR: dir, CODECAST_NO_AUTOSTART: "1" }, stdout: "pipe", stderr: "pipe",
+      cwd: path.join(import.meta.dir, "..", ".."), env: { ...process.env, CODECAST_DIR: dir, CODECAST_NO_AUTOSTART: "1", ...env }, stdout: "pipe", stderr: "pipe",
     });
     const [out, err] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()]);
     return out + err;
   };
 
+  const cast = castWith({});
   // Nothing listens for the ssh each command tries: what it says about the reservation comes before or beside that.
   const at = (id: string): CloudHost => ({ ...base, id, address: "127.0.0.1", keyPath: path.join(dir, "no-key"), forwardAgent: false, provider: "scaleway-mac" });
   /** A server that says i-1 is reserved and i-2 is not, while `during` runs. */
@@ -203,11 +204,24 @@ describe("cast run and a reserved host", () => {
   test("naming a host asks the server: a reservation this machine never read is said, and one since lifted is not", () => withServer(async () => {
     writeHosts([at("i-1"), { ...at("i-2"), reservedFor: "lifted since" }]);
     // Apart, so neither can learn it from what the other recorded.
-    expect(await cast("--host", "i-1", "--", "true")).toContain("i-1 is reserved for one job (Backup of the holds)");
+    const refused = await cast("--host", "i-1", "--", "true");
+    expect(refused).toContain("i-1 is reserved for one job (Backup of the holds) and takes no other run");
+    expect(refused).toContain('CAST_RUN_RESERVED="<why>" cast run --host i-1');
+    // Refused before anything is dialed or sent.
+    expect(refused).not.toContain("127.0.0.1");
     expect(await cast("--host", "i-2", "--", "true")).not.toContain("reserved for one job");
     const list = await cast("hosts");
     expect(list).toMatch(/i-1 .*RESERVED, not for other work: Backup of the holds/);
     expect(list).not.toMatch(/i-2 .*(RESERVED|reservation unknown)/);
+  }), 60_000);
+
+  test("a run that says why it is part of the job goes to the reserved host, and a blank reason is none", () => withServer(async () => {
+    writeHosts([at("i-1")]);
+    const as = (why: string) => castWith({ CAST_RUN_RESERVED: why })("--host", "i-1", "--", "true");
+    const [said, blank] = await Promise.all([as("the nightly backup itself"), as("  ")]);
+    expect(said).toContain("this run goes there because: the nightly backup itself");
+    expect(said).not.toContain("takes no other run");
+    expect(blank).toContain("takes no other run");
   }), 60_000);
 
   test("with the registry locked, what the server said still decides: a named run goes on, and the default host is never the reserved one", () => withServer(async () => {

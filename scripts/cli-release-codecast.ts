@@ -190,7 +190,8 @@ function runWorkflow(where: string, label: string, sha: string, workflow: string
   const child = local
     ? spawn(cast, [...castPre, ...runArgs], { detached: true, stdio: ["ignore", "pipe", "pipe"] })
     : host
-      ? spawn(cast, [...castPre, ...hostRunArgs(host, runArgs, config)], { cwd: hostRunSeed(config), stdio: ["ignore", "pipe", "pipe"] })
+      // A release goes to the host it names even while that host is reserved: a reservation must not stop releases.
+      ? spawn(cast, [...castPre, ...hostRunArgs(host, runArgs, config)], { cwd: hostRunSeed(config), stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, CAST_RUN_RESERVED: "a codecast CLI release finalizes on this host" } })
       : spawn("ssh", ["-o", "BatchMode=yes", where, `bash -lc ${quoted(["cast", ...runArgs].map(quoted).join(" "))}`], { detached: true, stdio: ["pipe", "pipe", "pipe"] });
   if (!host && child.pid) running.add(child.pid);
   if (!local && !host) {
