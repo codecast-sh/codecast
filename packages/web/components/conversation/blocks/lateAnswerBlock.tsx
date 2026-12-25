@@ -3,12 +3,16 @@
 import { AlertTriangle } from "lucide-react";
 import type { LateAnswerNotice } from "@codecast/shared/contracts/lateAnswer";
 import { useLateAnswerResend } from "../../../hooks/useLateAnswerResend";
+import { useMountEffect } from "../../../hooks/useMountEffect";
 import { formatFullTimestamp, formatRelativeTime } from "../../../lib/conversationFormat";
+import { noteCallRefused } from "../../../lib/lateRefusals";
 import { Button } from "../../ui/button";
 
 export function LateAnswerBlock({ notice, conversationId, timestamp }: { notice: LateAnswerNotice; conversationId?: string; timestamp?: number }) {
   "use no memo"; // formatRelativeTime() reads the clock as this renders; compiled, the time shown would stop moving.
   const { offered, sent, send } = useLateAnswerResend(notice.notes, conversationId, timestamp);
+  // The card that sent the refused answer is open again.
+  useMountEffect(() => { if (notice.call && timestamp) noteCallRefused(notice.call, timestamp); });
   return (
     <div data-late-answer className="mb-3 rounded border-l-2 border-sol-orange/50 bg-sol-orange/5 px-3 py-2 text-xs" data-cc-row="error" data-cc-row-tone="warn">
       <div className="flex min-w-0 items-center gap-2" data-cc-row-head>
