@@ -8,13 +8,16 @@ Usage: python3 measure.py [--data DIR] [--out FILE] [--days 7] [--trend-days 14]
 One run = one change-flow run (workflow_name == "change"). Repo comes from the run's project_path.
 Start = run created_at (the Ship press). Live:
   codecast repo: the Deploy segment's Live station completed (every target the change touched is live).
-  union repo: Land's Merged station completed (landed on main); landing → deployed reported beside it (codecast's deploys rows).
+  union repo: Land's or Drive's Merged station completed (landed on main); landing → deployed reported beside it (codecast's deploys rows)
+    for the landings whose commit the run recorded. A Drive run records none, so those are counted apart (no_commit).
 
 node_statuses keep only each station's LAST visit (started_at/completed_at) plus a visit count, so:
   - time inside a station's last visit is attributed to that station;
   - time covered by no last visit is a gap, labelled by the station that came next. In a run where some
     station was visited more than once, a gap may hold earlier visits as well as waiting; such runs are
     flagged `multi` and their gaps are reported apart from single-pass runs' gaps.
+  - a Drive run does its fix rounds, retests and CI inside one station visited once, so its rounds are unknown:
+    `multi` and `retests` are None, and it counts neither as single-pass nor as multi-pass.
 """
 import json, sys, time, re, collections, os
 
@@ -48,7 +51,7 @@ def repo_of(r):
 
 # ── station -> stage ─────────────────────────────────────────────────────────
 # kind: work (a machine or reviewer doing the step), fix (the change's own session fixing findings),
-# person (waiting on a human card), wait (a station whose job is waiting), book (bookkeeping, seconds)
+# mixed (one station holding work, fixes and waiting the record cannot split), person (waiting on a human card), wait (a station whose job is waiting), book (bookkeeping, seconds)
 def stage(node):
     n = node
     if n in ("start", "exit", "stopped"): return ("(bookkeeping)", "book")
@@ -64,6 +67,7 @@ def stage(node):
     if n == "land__rebase": return ("Land: rebase", "work")
     if n == "land__ship": return ("Land: lease + land", "work")
     if n in ("direct_deploy__wait", "deploy__wait"): return ("Deploy: until live", "wait")
+    if n == "drive__drive": return ("Drive to main (review, CI, fixes, land)", "mixed")
     if n in ("pr", "land__push", "land__pr"): return ("Push / PR", "work")
     if n in ("ci", "land__ci", "land__ci_alone"): return ("CI", "work")
     if n in ("land__prompt_panel", "land__prompt_review"): return ("Prompt panel", "work")
@@ -131,8 +135,9 @@ def live_at(r, repo):
             n = ns.get(k)
             if n and n.get("status") == "completed" and n.get("completed_at"): return n["completed_at"]
         return None
-    n = ns.get("land__landed")
-    if n and n.get("status") == "completed" and n.get("completed_at"): return n["completed_at"]
+    for k in ("land__landed", "drive__merged"):
+        n = ns.get(k)
+        if n and n.get("status") == "completed" and n.get("completed_at"): return n["completed_at"]
     if r.get("merge", {}).get("at") and not r.get("merge", {}).get("outside"): return r["merge"]["at"]
     return None
 
@@ -282,7 +287,8 @@ for r in runs:
     t0 = r["created_at"]
     t1 = live_at(r, repo)
     visits = {k: (v.get("visits") or 1) for k, v in ns.items()}
-    multi = any(v > 1 for k, v in visits.items() if stage(k)[1] != "book")
+    drive = "drive__drive" in ns
+    multi = None if drive else any(v > 1 for k, v in visits.items() if stage(k)[1] != "book")
     row = {
         "id": r["_id"], "task": r.get("task_id"), "repo": repo, "team": r.get("team_id"), "created_at": t0,
         "status": r["status"], "node": r.get("current_node_id"), "fail_reason": (r.get("fail_reason") or "")[:300],
@@ -302,9 +308,9 @@ for r in runs:
         row["targets"] = codecast_targets(r) if t1 else None
     else:
         row["land_rounds"] = visits.get("land__push", visits.get("pr", 0))
-        row["check_trips"] = max(0, row["land_rounds"] - 1) if row["land_rounds"] else None
+        row["check_trips"] = max(0, row["land_rounds"] - 1) if row["land_rounds"] and not drive else None
         row["trip_causes"] = {k: visits.get(k, 0) for k in ("fix", "fix_conflict", "revise", "direct_revise", "direct_conflict") if k in ns}
-        row["retests"] = visits.get("land__retest", 0)
+        row["retests"] = None if drive else visits.get("land__retest", 0)
         row["merge_tries"] = visits.get("land__merge", 0)
         row["station_rebases"] = len(r.get("station_rebases") or [])
         row["lease"] = lease_for(r["_id"])
@@ -346,7 +352,7 @@ def agg(repo):
         kind = "gap" if nm.startswith("gap") else STAGE_KIND.get(nm, "book")
         stages.append({"stage": nm, "kind": kind, "runs": len(hit), "p50_all": pct(vals, 50), "p90_all": pct(vals, 90),
                        "p50_hit": pct(hit, 50), "p90_hit": pct(hit, 90), "sum_ms": sum(vals),
-                       "sum_single_ms": sum(x["stages"].get(nm, 0) for x in live if not x["multi"]),
+                       "sum_single_ms": sum(x["stages"].get(nm, 0) for x in live if x["multi"] is False),
                        "sum_multi_ms": sum(x["stages"].get(nm, 0) for x in live if x["multi"]),
                        "top_runs": [x["id"] for x in sorted(live, key=lambda x: -x["stages"].get(nm, 0))[:5]]})
     stages.sort(key=lambda s: -s["sum_ms"])
@@ -364,8 +370,9 @@ def agg(repo):
     out = {
         "runs": len(rs), "live": len(live), "ends": ends.most_common(),
         "p50_ms": pct(tot, 50), "p90_ms": pct(tot, 90), "p75_ms": pct(tot, 75),
-        "single_pass": {"n": sum(1 for x in live if not x["multi"]), "p50_ms": pct([x["total_ms"] for x in live if not x["multi"]], 50), "p90_ms": pct([x["total_ms"] for x in live if not x["multi"]], 90)},
+        "single_pass": {"n": sum(1 for x in live if x["multi"] is False), "p50_ms": pct([x["total_ms"] for x in live if x["multi"] is False], 50), "p90_ms": pct([x["total_ms"] for x in live if x["multi"] is False], 90)},
         "multi_pass": {"n": sum(1 for x in live if x["multi"]), "p50_ms": pct([x["total_ms"] for x in live if x["multi"]], 50), "p90_ms": pct([x["total_ms"] for x in live if x["multi"]], 90)},
+        "unknown_rounds": sum(1 for x in live if x["multi"] is None),
         "per_change": {"n": len(per_task), "p50_ms": pct([p["ms"] for p in per_task], 50), "p90_ms": pct([p["ms"] for p in per_task], 90),
                        "multi_run": sum(1 for p in per_task if p["runs"] > 1)},
         "stages": stages, "trips_live": sorted(trips.items()), "trips_all": sorted(trips_all.items()),
@@ -404,12 +411,12 @@ def agg(repo):
                      "live_since_data": sum(1 for x in live if CI_DATA_FROM and x["created_at"] >= CI_DATA_FROM)}
         dl = [x["deploy"] for x in live if x.get("deploy")]
         got = [d for d in dl if d.get("deploy_run")]
-        out["deploy"] = {"n": len(got), "undeployed": sum(1 for d in dl if not d.get("deploy_run")),
+        out["deploy"] = {"n": len(got), "no_commit": sum(1 for x in live if not x["landed_sha"]), "undeployed": sum(1 for d in dl if not d.get("deploy_run")),
                          "dispatch_p50": pct([d["dispatched_ms"] for d in got], 50), "dispatch_p90": pct([d["dispatched_ms"] for d in got], 90),
                          "deployed_p50": pct([d["deployed_ms"] for d in got], 50), "deployed_p90": pct([d["deployed_ms"] for d in got], 90),
                          "data_from": min((d["created_at"] for d in union_live_deploys), default=None)}
-        out["retests"] = sorted(collections.Counter(x["retests"] for x in live).items())
-        out["retests_all"] = sorted(collections.Counter(x["retests"] for x in rs).items())
+        out["retests"] = sorted(collections.Counter(x["retests"] for x in live if x["retests"] is not None).items())
+        out["retests_all"] = sorted(collections.Counter(x["retests"] for x in rs if x["retests"] is not None).items())
         out["merge_tries"] = sorted(collections.Counter(x["merge_tries"] for x in live).items())
         out["trip_causes"] = dict(sum((collections.Counter(x["trip_causes"]) for x in live), collections.Counter()))
     import datetime

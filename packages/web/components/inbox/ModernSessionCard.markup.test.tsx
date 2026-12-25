@@ -45,6 +45,13 @@ const readState = mockInboxStore(() => ({
   blockedReviveRequestedAt: {},
   conversations: {},
   sessions: { "c-lead": { _id: "c-lead", title: "Webhook retry rewrite" } },
+  workflowRuns: {
+    "r-deploying": { _id: "r-deploying", spawner_conversation_id: "c-deploying", takes_change: true, status: "running", current_node_id: "deploy__wait", node_statuses: [{ node_id: "deploy__wait", started_at: 5, result_preview: "web: dp-19 sending 4a6e413 (2m of 30m)" }], created_at: 10 },
+    "r-live": { _id: "r-live", spawner_conversation_id: "c-live", takes_change: true, status: "completed", current_node_id: "exit", workspace: "team:T1", merge: { sha: "a".repeat(40) }, node_statuses: [{ node_id: "deploy__wait", status: "completed" }], created_at: 10 },
+  },
+  teamDeploys: {
+    "dp-19": { _id: "dp-19", short_id: "dp-19", status: "live", target: "web", workspace: "team:T1", sessions: [{ conversation_id: "c-live" }], created_at: 12, live_at: 12 },
+  },
 }), {
   useTrackedStore: () => readState(),
 });
@@ -360,6 +367,31 @@ describe("the Modern session card", () => {
     expect(html).not.toContain('title="Pinned"');
     const nested = render({ _id: "c-sub-mark", is_subagent: true, parent_conversation_id: "c-lead", is_idle: false, agent_status: "working" } as never, { variant: "working", underParent: true });
     expect(nested).toContain('data-mark="inbox.spawned"');
+  });
+
+  test("deploying and live state sits as a toned chip on the right of line 1, shrinks on narrow cards, and is never duplicated on line 3", async () => {
+    const deploying = render({ _id: "c-deploying" });
+    const dLine1 = deploying.slice(deploying.indexOf("data-mc-line1"), deploying.indexOf("data-mc-line2"));
+    const dLine3 = deploying.slice(deploying.indexOf("data-mc-line3"));
+    expect(dLine1).toContain('data-session-ship="Deploying"');
+    expect(dLine1).toContain('data-tone="working"');
+    expect(dLine1).toContain('data-mark="inbox.ship"');
+    // Both the Mark wrapper and .ssc must shrink so narrow cards keep the time and marks beside it visible.
+    const shipMark = dLine1.match(/<span[^>]*data-mark="inbox\.ship"[^>]*>/)?.[0] ?? "";
+    expect(shipMark).toContain("min-w-0");
+    expect(shipMark).toContain("shrink");
+    expect(shipMark).not.toContain("shrink-0");
+    const shipCss = await Bun.file(new URL("../ship/ship.css", import.meta.url)).text();
+    const sscRule = shipCss.match(/\.ssc\s*\{[^}]*\}/)?.[0] ?? "";
+    expect(sscRule).toContain("flex-shrink: 1");
+    expect(sscRule).toContain("min-width: 0");
+    expect(dLine1).not.toMatch(/animate-(ping|pulse|spin|bounce)/);
+    expect(dLine3).not.toContain('data-mc-chip="ship"');
+    const live = render({ _id: "c-live" });
+    const lLine1 = live.slice(live.indexOf("data-mc-line1"), live.indexOf("data-mc-line2"));
+    expect(lLine1).toContain('data-session-ship="Live"');
+    expect(lLine1).toContain('data-tone="ok"');
+    expect(lLine1).toContain(`/deploys?team=T1&amp;sha=${"a".repeat(40)}`);
   });
 
   test("text stays on the type scale", () => {

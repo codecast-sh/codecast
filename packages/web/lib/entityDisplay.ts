@@ -11,7 +11,7 @@ import { useInboxStore } from "../store/inboxStore";
 import { useSyncOrgProposal } from "../hooks/useSyncOrgProposals";
 import { useCallPlaces } from "../hooks/useSyncCalls";
 import { callTitle } from "./calls/roomLabels";
-import { useNamedFlow } from "../hooks/useFlowObject";
+import { useFlowReference } from "../hooks/useFlowObject";
 import { usePriorityDetail, useSyncPriorityDetail } from "../hooks/usePriorityDetail";
 import { teamMembersOf } from "./activeTeam";
 const api = _api as any;
@@ -304,8 +304,8 @@ export function useEntityResolution(rawRef: string, typeProp?: EntityType): Enti
   // A deploy (`dp-N`, or the url of the Actions run carrying it) seeds from the deploys in the store; the query covers
   // one the viewer's line and Deploys page never fed.
   const { data: deploy } = useQueryNoThrow(api.deploys.get, live && type === "deploy" ? { ref: rawId } : "skip");
-  // A flow (`flow:change`) is the pool's flow of that slug, shipped or the team's, else the viewer's own of that name.
-  const { flow: namedFlow } = useNamedFlow(live && type === "flow" ? flowSlugOf(rawId) : null);
+  // A flow (`flow:change`) is the flow of that name where it is read, shipped or the team's, else the viewer's own.
+  const namedFlow = useFlowReference(live && type === "flow" ? flowSlugOf(rawId) : null);
   const flow = useMemo(() => (namedFlow ? { ...namedFlow, _id: namedFlow.workflowId ?? rawId, short_id: `flow:${namedFlow.slug}`, title: namedFlow.label } : namedFlow), [namedFlow, rawId]);
   // A priority (`pri-N`) is store-fed like a proposal: the feeder syncs
   // priorities.show into priorityDetails and the reader lays it over the

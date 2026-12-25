@@ -118,13 +118,13 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
                 card says its verdict once, as the card's last line with who
                 and when, so the header keeps only the age. */}
             {/* A settled priority card says its own answer ("Accepted none"), so the header names no status word. */}
-            {!outcome && !banner && !(priorityCard && !pending) && (
+            {!outcome && (!banner || (pending && decision.unpassed)) && !(priorityCard && !pending) && (
               // Words in the wait's tone, not a box: the headline under it is the thing to read.
               <span className={pending && waitsOnViewer(decision, meId) ? (decision.blocking ? "text-sol-yellow" : "text-sol-blue") : "text-sol-text-dim"}>
                 {decisionWaitLabel(decision, meId)}
               </span>
             )}
-            <span>{!outcome && !banner && !(priorityCard && !pending) && "· "}asked {formatTimeAgo(decision.created_at, now)}</span>
+            <span>{!outcome && (!banner || (pending && decision.unpassed)) && !(priorityCard && !pending) && "· "}asked {formatTimeAgo(decision.created_at, now)}</span>
             {snooze && !snoozeBelow && <><span>·</span>{snooze}</>}
             {decision.resolved_at && !outcome && !banner && !settled && <span>· resolved {formatTimeAgo(decision.resolved_at, now)}</span>}
             {/* A line card answered Ship: the deploy that put its fix live (deploys.md). */}

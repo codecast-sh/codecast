@@ -116,7 +116,7 @@ export const COMPARISONS: Comparison[] = [
         ],
         cons: [
           "No one button flow to commit, push and open a pull request; that happens through the agent or cast pr.",
-          "A fork branches the conversation but not the files, so there is no rewind of the working tree to an earlier message.",
+          "A fork branches the conversation but not the files. Restoring files is a separate step and needs the optional Rewind snapshots.",
           "No built in terminal or editor: you keep using your own.",
           "The desktop app is macOS only and the phone app is iOS only.",
           "Some agents lack capabilities: Gemini has no live state detection, and OpenCode, Grok and Muse launched from the web run without permission prompts.",
@@ -518,19 +518,19 @@ export const COMPARISONS: Comparison[] = [
       {
         dimension: "File history",
         codecast:
-          "Git, plus a diff for every edit the agent made through its tools, plus snapshots of the whole working tree on a hidden git ref",
+          "Git and a diff for each edit the agent makes through its tools. Optional Rewind snapshots save the working tree on a hidden Git ref.",
         competitor:
           "DeltaDB records every edit to every file in order, whoever made it: the agent, a shell command or a person's editor",
       },
       {
         dimension: "Rewind",
-        codecast: "Fork the conversation from any message; the fork's files start from the current checkout",
+        codecast: "Fork the conversation from any message. With saved Rewind snapshots, you can also restore the session’s files.",
         competitor: "Revert the conversation and the files together to any earlier point",
       },
       {
         dimension: "The working tree for teammates",
         codecast:
-          "Teammates see the transcript and the diffs live; the tree itself travels as a snapshot when a session moves to another machine or a cloud host",
+          "Teammates see the transcript and diffs live. With automatic snapshots enabled, a fresh clone can restore the last saved working tree.",
         competitor:
           "Every participant gets a checkout that stays synced with the thread; browser participants open any file with no clone",
       },
@@ -625,8 +625,8 @@ export const COMPARISONS: Comparison[] = [
           "MIT licensed with a backend you can host yourself; per conversation privacy and optional encryption the server cannot read.",
         ],
         cons: [
-          "The history of each edit is rebuilt from the agent's tool calls, so an edit made by a shell command, a formatter or a person's editor appears only at the next snapshot or commit.",
-          "A fork branches the conversation but not the files: there is no rewind of the working tree to the state it had at an earlier message.",
+          "Codecast builds edit history from tool calls. Other changes appear in a commit or, if enabled, a Rewind snapshot.",
+          "A fork branches the conversation but not the files. Restoring them is a separate step and needs the optional Rewind snapshots.",
           "Teammates do not get a continuously synced copy of the working tree, and the web app shows diffs, not the whole tree.",
           "Comments anchor to a file and line at a commit, so they do not follow a passage when the code moves.",
           "Drafts are private to the person typing; presence is coarse; nobody edits files inside the conversation.",
@@ -669,15 +669,15 @@ export const COMPARISONS: Comparison[] = [
         points: [
           {
             label: "A file history that is the ground truth",
-            text: "DeltaDB records every change to every file in the thread, in order, whoever made it. Codecast's history of each edit is rebuilt from the agent's tool calls, so a change made by a shell command, a formatter or a person's editor is missing until the next snapshot of the tree or the next commit.",
+            text: "DeltaDB records changes from any source in order. Codecast records edits from tool calls. Shell commands, formatters and manual edits appear in commits or optional Rewind snapshots.",
           },
           {
             label: "Rewind of the conversation and the files together",
-            text: "Delta reverts a thread to any earlier point and the working tree goes with it. Codecast forks a conversation from any message, but the fork's files start from the current checkout, not from the state the files had at that message.",
+            text: "Delta reverts a thread to any earlier point and the working tree goes with it. Codecast forks a conversation from any message, but the fork's files start from the current checkout. Restoring the files is a separate step, needs optional Rewind snapshots turned on beforehand, and is accurate to the turn.",
           },
           {
             label: "A working tree that stays synced for everyone",
-            text: "Each Delta participant gets a checkout that follows the thread, and a browser participant can open any file with no clone. Codecast syncs the transcript and the diffs live, and carries the real tree between machines as a snapshot on a hidden git ref, but that is a transfer at one moment and the web app shows diffs, not the tree.",
+            text: "Each Delta participant gets a checkout that follows the thread, and browser participants can open files without a clone. Codecast syncs transcripts and diffs live. Optional Rewind snapshots transfer the saved working tree between machines.",
           },
           {
             label: "People editing files inside the thread",
@@ -757,7 +757,7 @@ export const COMPARISONS: Comparison[] = [
         heading: "Isolation and git",
         paragraphs: [
           "Both products let you choose. Delta defaults to an isolated checkout for each thread under .delta, runs a prepare script when it creates one, and lets you point a thread at your existing folder instead, where threads are no longer isolated from each other. Codecast defaults to your checkout and gives you a git worktree on request: cast ws acquire copies env files, allocates ports and runs the project's setup commands, and a warm pool can keep worktrees ready.",
-          "Delta moves commits between machines itself, through a second remote named local that points at your own repository, so a teammate can pick up a branch without origin. Codecast uses git for the same job: a snapshot of the real working tree, uncommitted and untracked files included, goes to a hidden ref on your remote and is restored on the other machine. Codecast's route needs a shared remote; Delta's does not.",
+          "Delta moves commits between machines through a second remote named local that points at your own repository. Codecast can restore uncommitted work on another machine when automatic Rewind snapshots are enabled. The machines need access to the same Git remote.",
         ],
       },
       {

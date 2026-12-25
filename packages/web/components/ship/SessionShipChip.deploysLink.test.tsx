@@ -30,4 +30,16 @@ describe("the session ship chip's link into Deploys", () => {
     expect(html).toStartWith("<span");
     expect(html).toContain("In review");
   });
+
+  test("deploying and live chips use a solid dot with no animation classes", () => {
+    for (const ship of [
+      { words: "Deploying · web", tone: "working" as const, deploy: "dp-4" },
+      { words: "Deploy queued · web", tone: "working" as const },
+      { words: "Live · web", tone: "ok" as const, deploy: "dp-4" },
+    ]) {
+      const html = renderToStaticMarkup(<SessionShipChip ship={ship} />);
+      expect(html).not.toMatch(/animate-(ping|pulse|spin|bounce)/);
+      expect(html).not.toContain("data-deploying");
+    }
+  });
 });

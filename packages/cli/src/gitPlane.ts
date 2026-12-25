@@ -49,7 +49,7 @@ const GIT_TIMEOUT_MS = 30_000;
 const FETCH_INTERVAL_MS = 10 * 60_000;
 /** Concurrent repos per sweep; fetches are network-bound and gentle. */
 const SWEEP_CONCURRENCY = 3;
-/** Heartbeat payload cap — a device with more repos reports the busiest ones. */
+/** How many swept checkouts a heartbeat carries; which, and what comes beside them, is gitPlaneReport.ts's to say. */
 export const GIT_PLANE_REPORT_CAP = 20;
 
 /** One repo's git-plane state, as published with the device heartbeat. */
@@ -289,21 +289,24 @@ async function sweepRepo(repo: GitPlaneRepo, deps: GitPlaneDeps, now: number): P
 /**
  * One pass over every repo that currently hosts sessions. Never throws; a repo
  * whose git calls all fail simply reports origin_ok=false with the error.
+ * Answers busiest first: the checkouts with the most conversations lead.
  */
 export async function sweepGitPlane(
   repos: GitPlaneRepo[],
   deps: GitPlaneDeps,
   now: number = Date.now(),
 ): Promise<RepoPlaneState[]> {
-  const results: RepoPlaneState[] = [];
+  repos = [...repos].sort((a, b) => b.conversationIds.length - a.conversationIds.length);
+  const results: RepoPlaneState[] = new Array(repos.length);
   let i = 0;
   const workers = Array.from({ length: Math.min(SWEEP_CONCURRENCY, repos.length) }, async () => {
     while (i < repos.length) {
-      const repo = repos[i++];
+      const at = i++;
+      const repo = repos[at];
       try {
-        results.push(await sweepRepo(repo, deps, now));
+        results[at] = await sweepRepo(repo, deps, now);
       } catch (e) {
-        results.push({ root: repo.root, origin_ok: false, error: (e as Error)?.message?.slice(0, 200) });
+        results[at] = { root: repo.root, origin_ok: false, error: (e as Error)?.message?.slice(0, 200) };
       }
     }
   });

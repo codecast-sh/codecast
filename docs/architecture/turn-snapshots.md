@@ -2,9 +2,8 @@
 
 The transcript records the edits an agent made through its Edit and Write
 tools. It does not see an edit made by a shell command, a formatter, a test
-that rewrites a fixture, or a person in their own editor. The working tree is
-the only ground truth, so the daemon records the tree itself at the end of
-every turn. This is the one idea taken whole from Zed's Delta (its DeltaDB
+that rewrites a fixture, or a person in their own editor. When automatic snapshots are enabled,
+the daemon records the working tree at the end of each turn. This is the one idea taken whole from Zed's Delta (its DeltaDB
 records every edit from any source); codecast gets the same history from git
 at a fraction of the cost, and the objects never leave the person's own
 repository.
@@ -53,7 +52,10 @@ copying the real index (its stat cache is what makes the first pass cheap).
 - one snapshot per checkout: turn ends within 1.5 s share a pass;
 - adaptive: a pass over 5 s parks turn snapshots for that checkout for ten
   minutes; the 5 minute sweep still runs and now uses the same index;
-- `wip_snapshots_enabled: false` in the config turns both off.
+- both are off by default. Enable Automatic snapshots in Settings > Daemon >
+  Rewind on the session's machine (`wip_snapshots_enabled: true`). Turning it
+  off keeps saved history available. Edits made after the last snapshot
+  cannot travel with a fresh clone through this mechanism.
 
 Under heavy load a snapshot can lag its turn by seconds and include the start
 of the next turn. A rewind is therefore accurate to the turn, not to the

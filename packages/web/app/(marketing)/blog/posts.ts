@@ -24,6 +24,16 @@ export type BlogPost = {
 
 export const ALL_POSTS: BlogPost[] = [
   {
+    slug: "record-every-huddle",
+    title: "Record every huddle without anyone pressing Record",
+    dek: "A team admin can now have every new huddle record its video and audio from the start. Everyone in the call sees that it is recording and anyone can stop it, and if live transcription never starts, the transcript is read from the video.",
+    author: "the codecast team",
+    date: "2026-12-23",
+    readingMinutes: 4,
+    cover: { src: "/blog/record-every-huddle/in-call.webp", alt: "A Codecast huddle with three people, a red REC mark in the header and a thread line saying the team records every huddle" },
+    next: { href: "/documentation/calls", label: "Read the calls guide" },
+  },
+  {
     slug: "start-an-agent-on-a-task",
     title: "Start an agent on a task in one click",
     dek: "Agents file follow-up tasks at the end of a session, and each one now has a Start button on its page and on its hover card. One press starts a session on the task with your usual agent, or resumes the session that already worked it, and the page stays where it is.",
@@ -175,7 +185,7 @@ export const ALL_POSTS: BlogPost[] = [
     slug: "the-tree-at-the-end-of-every-turn",
     next: { href: "/blog/one-repository-twenty-checkouts", label: "Workspaces, the previous post" },
     title: "The tree at the end of every turn",
-    dek: "A transcript shows the edits an agent made with its editing tools. It never sees what a shell command, a formatter or a person changed. Codecast now records the whole working tree at the end of every turn, as git commits you can diff and rewind to.",
+    dek: "A transcript shows the edits an agent made with its editing tools. It never sees what a shell command, a formatter or a person changed. With Rewind turned on, codecast records the whole working tree at the end of every turn, as git commits you can diff and rewind to.",
     author: "the codecast team",
     date: "2026-10-07",
     readingMinutes: 6,

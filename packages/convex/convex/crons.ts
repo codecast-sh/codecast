@@ -72,7 +72,9 @@ crons.interval(
 
 crons.interval(
   "process github comment webhooks",
-  { minutes: 1 },
+  // The only reader of a pull request's conversation comments. A batch stays small because a stored delivery can be
+  // large, so a backlog is worked off by running often.
+  { seconds: 15 },
   internal.githubWebhooks.processCommentWebhooks,
   { limit: 50 }
 );
@@ -512,6 +514,8 @@ crons.interval("deploy waiting fixes as the line's role", { minutes: 10 }, (inte
 // Deploy targets (deploys.md DP11, DP13): read each json live reader (a release's latest.json), and send the targets that go out by themselves when CI on main is green.
 crons.interval("read deploy targets' live readers", { minutes: 5 }, (internal as any).deployTargets.pollLiveReaders, {});
 crons.interval("deploy targets that go out on green CI", { minutes: 10 }, (internal as any).deployTargets.autoDeployTargets, {});
+// A target whose live commit stays behind main past its deadline: one event and one notice to its owner (deployBehind.ts).
+crons.interval("deploy targets behind main", { minutes: 10 }, (internal as any).deployBehind.check, {});
 crons.interval("codecast's deploy queue: send what waits once nothing is going out", { minutes: 2 }, (internal as any).deployDispatch.sweep, {});
 crons.interval("deploy sends no daemon picked up: move them to a standby machine or cut them on GitHub", { minutes: 2 }, (internal as any).deploySenders.sweepUnclaimedSends, {});
 crons.interval("production pauses: lift what a green commit ended, remind who lifts the rest", { minutes: 5 }, (internal as any).deployRollback.sweep, {});

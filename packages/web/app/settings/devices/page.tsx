@@ -32,6 +32,7 @@ import { MachineWaitingSessions } from "../../../components/settings/MachineWait
 import { useSyncTeamMachines } from "../../../hooks/useSyncTeamMachines";
 import { useMachineWaits } from "../../../hooks/useMachineWaits";
 import { waitingFirst } from "../../../lib/machineWait";
+import { checkoutMeasured } from "@codecast/shared/contracts";
 
 type RepoPlane = NonNullable<Device["git_plane"]>[number];
 
@@ -448,6 +449,7 @@ const CHECKOUTS_SHOWN = 30;
 /** Everything a machine reports plus what a person set on it. Shared by the
  *  full card and by an inactive row once it is opened. */
 function DeviceDetails({ d }: { d: Device }) {
+  const measured = (d.git_plane ?? []).filter(checkoutMeasured);
   return (
     <>
       <div className="mt-1 text-meta text-sol-text-dim font-mono truncate">{d.label}</div>
@@ -464,9 +466,9 @@ function DeviceDetails({ d }: { d: Device }) {
       </div>
       <DeviceFreezeLine d={d} />
       {d.is_remote && <CloudHostPanel d={d} />}
-      {(d.git_plane?.length ?? 0) > 0 && (
+      {measured.length > 0 && (
         <ul className="mt-2 space-y-1">
-          {d.git_plane!.map((r) => (
+          {measured.map((r) => (
             <RepoPlaneRow key={r.root} r={r} />
           ))}
         </ul>

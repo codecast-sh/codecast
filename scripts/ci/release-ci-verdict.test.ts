@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { chainVerdict, decidingRow, runnerRow, verdictProblem, verdictState, type VerdictRow } from "./release-ci-verdict.ts";
+import { chainVerdict, readChainVerdict, decidingRow, runnerRow, verdictProblem, verdictState, type VerdictRow } from "./release-ci-verdict.ts";
 
 const A = "a".repeat(40);
 const B = "b".repeat(40);
@@ -65,6 +65,21 @@ describe("chainVerdict: a source the pool superseded is judged by the later main
   const C = "c".repeat(40);
   const running = (sha: string): VerdictRow => ({ ...green(sha), status: "in_progress", conclusion: null });
   const red = (sha: string): VerdictRow => ({ ...green(sha), conclusion: "failure" });
+  test("only starts the async descendant lookup if the source can use it", async () => {
+    let reads = 0;
+    const later = async () => {
+      reads++;
+      return [red(C), green(B)];
+    };
+    for (const own of [running(A), green(A), red(A)]) {
+      expect(await readChainVerdict(A, own, later)).toEqual(chainVerdict(A, own, []));
+    }
+    expect(reads).toBe(0);
+    for (const own of [null, { ...green(A), conclusion: "cancelled" }]) {
+      expect(await readChainVerdict(A, own, later)).toEqual({ state: "green", row: green(B) });
+    }
+    expect(reads).toBe(2);
+  });
   test("the source's own verdict decides when it has one", () => {
     expect(chainVerdict(A, green(A), [red(B)])).toEqual({ state: "green", row: green(A) });
     expect(chainVerdict(A, red(A), [green(B)])).toEqual({ state: "red", row: red(A) });

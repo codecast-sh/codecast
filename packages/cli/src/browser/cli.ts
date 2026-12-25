@@ -35,13 +35,15 @@ import { BrowserNotLive, explainConnectionLoss, isReachable, isTabUnresponsive }
 import {
   browserHome, listRealProfiles, type ChromeChannel,
 } from "./profile.js";
+import { answerText, readFieldValues, recordingForReading, shootMasked } from "./fieldValues.js";
+import { hideInTitle, hideUrlFields, sweepFieldValues } from "./redaction.js";
 import { matchRefs, nearMatches, pickOrdinal, refLabel, snapshotJson, snapshotPage, splitOrdinalQuery } from "./snapshot.js";
 import {
   click, clickAt, evaluate, focus, hover, locate, pressKey,
   screenshot, scroll, selectOption, type, uploadFiles,
 } from "./actions.js";
 import { clearViewport, DEVICES, setViewport } from "./devices.js";
-import { armRecorder, clearRecording, readRecording } from "./observe.js";
+import { armRecorder, clearRecording } from "./observe.js";
 import { emitFailureContext } from "./capture.js";
 import { pageViewportCapture, parseViewport, runViewportRow, ViewportArgError, viewportChoices } from "./viewports.js";
 import { defaultShotPath, imageSize, shotJson, writeShotFile } from "./shotFile.js";
@@ -193,7 +195,7 @@ async function currentUrl(page: PageSession): Promise<string | null> {
  */
 function describeTab(t: CdpTarget, mine: boolean, otherOwner: boolean): string {
   const mark = mine ? fmt.success("*") : otherOwner ? fmt.warning("~") : " ";
-  return `${mark} ${fmt.muted(shortTabId(t.targetId))}  ${(t.title || "(untitled)").slice(0, 46).padEnd(46)} ${fmt.muted(t.url.slice(0, 66))}`;
+  return `${mark} ${fmt.muted(shortTabId(t.targetId))}  ${hideInTitle(t.title || "(untitled)").slice(0, 46).padEnd(46)} ${fmt.muted(hideUrlFields(t.url).slice(0, 66))}`;
 }
 
 /** Split live tabs into "mine" and "another agent's" for display. */
@@ -206,7 +208,7 @@ function ownership(state: InstanceState, sessionId: string | null) {
 
 /** Print the page header every action shares, so the agent always knows where it is. */
 function pageLine(url: string, title: string): string {
-  return `${fmt.highlight(title || "(untitled)")}\n${fmt.muted(url)}`;
+  return `${fmt.highlight(hideInTitle(title || "(untitled)"))}\n${fmt.muted(hideUrlFields(url))}`;
 }
 
 
@@ -764,7 +766,7 @@ export function registerBrowserCommand(program: Command, deps: PublishDeps): voi
               raiser.close();
             }
           }
-          console.log(`${OK} active real tab: ${target.title || target.url}`);
+          console.log(`${OK} active real tab: ${hideInTitle(target.title || target.url)}`);
         });
         return;
       }
@@ -779,7 +781,7 @@ export function registerBrowserCommand(program: Command, deps: PublishDeps): voi
           const page = await driver.attach(target.targetId);
           await driver.conn.send("Page.bringToFront", {}, page.sessionId).catch(() => {});
         }
-        console.log(`${OK} active tab: ${target.title || target.url}`);
+        console.log(`${OK} active tab: ${hideInTitle(target.title || target.url)}`);
       } catch (err) {
         die(explainConnectionLoss((err as Error).message));
       } finally {
@@ -795,7 +797,7 @@ export function registerBrowserCommand(program: Command, deps: PublishDeps): voi
         await inReal(async (bridge, conn) => {
           const target = resolveRealTarget(await listRealTargets(bridge), o.tab, me());
           await conn.send("Target.closeTarget", { targetId: target.targetId });
-          console.log(`${OK} closed real tab ${shortTabId(target.targetId)} (${target.title || target.url})`);
+          console.log(`${OK} closed real tab ${shortTabId(target.targetId)} (${hideInTitle(target.title || target.url)})`);
         });
         return;
       }
@@ -806,7 +808,7 @@ export function registerBrowserCommand(program: Command, deps: PublishDeps): voi
         await driver.detach(target.targetId);
         await driver.conn.send("Target.closeTarget", { targetId: target.targetId });
         if (state.activeTargetId === target.targetId) writeState({ ...state, activeTargetId: null });
-        console.log(`${OK} closed ${target.title || target.url}`);
+        console.log(`${OK} closed ${hideInTitle(target.title || target.url)}`);
       } catch (err) {
         die(explainConnectionLoss((err as Error).message));
       } finally {
@@ -844,17 +846,19 @@ export function registerBrowserCommand(program: Command, deps: PublishDeps): voi
     .option("-s, --selector <sel>", "Only this element's subtree (CSS selector, main frame)")
     .option("--max-chars <n>", "Truncate beyond this many characters", "40000")
     .option("--no-frames", "Skip child frames")
+    .option("--redact-values", "Hide every field value (passwords, codes and card details always are)")
     .option("--json", "Print {url, refs, text} instead of the human layout")
     .option("--tab <id>", "Act on a specific tab")
-    .action(async (o: { interactive?: boolean; selector?: string; maxChars: string; frames: boolean; json?: boolean; tab?: string }) => {
+    .action(async (o: { interactive?: boolean; selector?: string; maxChars: string; frames: boolean; redactValues?: boolean; json?: boolean; tab?: string }) => {
       await act(o, async (page) => {
         const snap = await snapshotPage(page, {
           interactiveOnly: o.interactive,
           selector: o.selector,
           maxChars: parseInt(o.maxChars, 10),
           frames: o.frames,
+          redactValues: o.redactValues,
         });
-        if (o.json) return console.log(JSON.stringify(snapshotJson(snap)));
+        if (o.json) return console.log(hideUrlFields(JSON.stringify(snapshotJson(snap))));
         console.log(pageLine(snap.url, snap.title));
         console.log("");
         console.log(snap.text || fmt.muted("(nothing in the accessibility tree — the page may still be loading)"));
@@ -898,7 +902,7 @@ export function registerBrowserCommand(program: Command, deps: PublishDeps): voi
     .action(async (o: { tab?: string; maxChars: string }) => {
       await act(o, async (page) => {
         const max = parseInt(o.maxChars, 10);
-        const text = (await evaluate(page, `document.body ? document.body.innerText : ""`)) as string;
+        const text = sweepFieldValues((await evaluate(page, `document.body ? document.body.innerText : ""`)) as string, await readFieldValues(page));
         console.log(text.slice(0, max));
         if (text.length > max) console.log(fmt.muted(`\n… ${text.length - max} more chars`));
       });
@@ -927,7 +931,7 @@ export function registerBrowserCommand(program: Command, deps: PublishDeps): voi
           return runViewportRow(pageViewportCapture(page), o.viewports, state.viewportByTab?.[page.targetId], o, deps)
             .catch((err) => die(err.message, err instanceof ViewportArgError ? err.hint : undefined));
         }
-        const buf = await screenshot(page, {
+        const buf = await shootMasked(page, {
           fullPage: o.full,
           ref: o.ref ? parseInt(o.ref.replace(/^#?e/, ""), 10) : undefined,
           format: o.jpeg ? "jpeg" : "png",
@@ -985,8 +989,8 @@ export function registerBrowserCommand(program: Command, deps: PublishDeps): voi
     const r = await settle(page, { timeoutMs: 8000 });
     const snap = await snapshotPage(page, { maxChars: 1 });
     if (snap.url !== before.url) {
-      console.log(`  → navigated to ${fmt.highlight(snap.title || snap.url)}`);
-      console.log(`    ${fmt.muted(snap.url)}`);
+      console.log(`  → navigated to ${fmt.highlight(hideInTitle(snap.title || snap.url))}`);
+      console.log(`    ${fmt.muted(hideUrlFields(snap.url))}`);
       // An in-page action carried the tab somewhere new. By now the page is
       // already there, and yanking it back would break a shared browser's
       // flows — so this path warns and records rather than blocking.
@@ -1048,7 +1052,7 @@ export function registerBrowserCommand(program: Command, deps: PublishDeps): voi
         await type(page, refOf(ref), text, {
           clear: o.clear, submit: o.submit, perKey: o.perKey, delayMs: parseInt(o.delay, 10),
         });
-        console.log(`${OK} typed ${JSON.stringify(text.slice(0, 60))} into #e${refOf(ref)}${o.submit ? " and submitted" : ""}`);
+        console.log(`${OK} typed ${text.length} character${text.length === 1 ? "" : "s"} into #e${refOf(ref)}${o.submit ? " and submitted" : ""}`);
         // Keystrokes into a field are mid-flow — the page that matters is the
         // one a submit produces, so a plain `type` takes no auto shot.
         await reportAfter(page, before, o.submit ? o.shot : false);
@@ -1098,7 +1102,7 @@ export function registerBrowserCommand(program: Command, deps: PublishDeps): voi
       await act(o, async (page) => {
         const before = await snapshotPage(page, { maxChars: 1 });
         await selectOption(page, refOf(ref), value);
-        console.log(`${OK} selected ${JSON.stringify(value)}`);
+        console.log(`${OK} selected the option in #e${refOf(ref)}`);
         await reportAfter(page, before, o.shot);
       });
     });
@@ -1194,8 +1198,7 @@ export function registerBrowserCommand(program: Command, deps: PublishDeps): voi
     .option("--tab <id>", "Act on a specific tab")
     .action(async (expression: string, o: { tab?: string }) => {
       await act(o, async (page) => {
-        const v = await evaluate(page, expression);
-        console.log(typeof v === "string" ? v : JSON.stringify(v, null, 2));
+        console.log(await answerText(page, await evaluate(page, expression), 2));
       });
     });
 
@@ -1293,7 +1296,7 @@ A step with no ref uses whatever the last \`find\` matched.`,
           // Reuse the same capture and navigate paths the single commands use,
           // so a batched shot behaves identically — downscale, inline marker.
           capture: async (args) => {
-            const buf = await screenshot(page, { fullPage: args.includes("--full") });
+            const buf = await shootMasked(page, { fullPage: args.includes("--full") });
             const out = defaultShotPath();
             // The flow prints its own line per step and inlines the picture
             // itself, so this writer only has to downscale and secure the file.
@@ -1313,13 +1316,13 @@ A step with no ref uses whatever the last \`find\` matched.`,
             const already = await currentUrl(page);
             if (already !== null && sameDocument(already, target)) {
               const snap = await snapshotPage(page, { maxChars: 1 });
-              return `already on ${snap.title || snap.url}`;
+              return `already on ${hideInTitle(snap.title || snap.url)}`;
             }
             await conn.send("Page.navigate", { url: target }, page.sessionId);
             await settle(page);
             const snap = await snapshotPage(page, { maxChars: 1 });
             const landed = auditLanding({ url: snap.url, tab: page.targetId, session: me(), via: "batch", policy });
-            return `${snap.title || "(untitled)"} — ${snap.url}${landed ? `\n! ${landed}` : ""}`;
+            return `${hideInTitle(snap.title || "(untitled)")} — ${hideUrlFields(snap.url)}${landed ? `\n! ${landed}` : ""}`;
           },
         };
 
@@ -1365,7 +1368,7 @@ A step with no ref uses whatever the last \`find\` matched.`,
           await clearRecording(page);
           return console.log(`${OK} cleared`);
         }
-        const rec = await readRecording(page);
+        const rec = await recordingForReading(page);
         if (!rec.armed) {
           console.log(`${WARN} could not read this page's console (the recorder did not install).`);
           return;
@@ -1399,7 +1402,7 @@ A step with no ref uses whatever the last \`find\` matched.`,
     .option("--tab <id>", "Act on a specific tab")
     .action(async (o: { tab?: string }) => {
       await act(o, async (page) => {
-        const rec = await readRecording(page);
+        const rec = await recordingForReading(page);
         if (!rec.dialogs?.length) return console.log(fmt.muted("(the page opened no dialogs)"));
         for (const d of rec.dialogs) {
           console.log(`${fmt.muted(`+${(d.t / 1000).toFixed(1)}s`)} ${d.kind.padEnd(12)} ${d.message}`);
@@ -1420,7 +1423,7 @@ A step with no ref uses whatever the last \`find\` matched.`,
     .option("--tab <id>", "Act on a specific tab")
     .action(async (o: any) => {
       await act(o, async (page) => {
-        const rec = await readRecording(page);
+        const rec = await recordingForReading(page);
         if (!rec.armed) {
           console.log(`${WARN} could not read this page's network (the recorder did not install).`);
           return;

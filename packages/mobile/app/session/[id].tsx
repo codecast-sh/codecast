@@ -10,6 +10,8 @@ import { ConversationSlideOut, useConversationDrawer } from '@/components/inbox/
 import { StyleSheet, FlatList, ActivityIndicator, ScrollView, TouchableOpacity, Keyboard, KeyboardAvoidingView, Platform, Share, View as RNView, Image, Pressable, Modal, Animated, Easing, Dimensions, InteractionManager, type LayoutChangeEvent } from 'react-native';
 import { TextInput, Text as RNText } from '@/components/Themed';
 import { useLocalSearchParams, Stack, useRouter, useFocusEffect, router } from 'expo-router';
+import { useRoute } from '@react-navigation/native';
+import { noteSessionScreen } from '@/lib/sessionScreens';
 import { useQuery, useMutation, useConvex } from 'convex/react';
 import { api } from '@codecast/convex/convex/_generated/api';
 import { Id } from '@codecast/convex/convex/_generated/dataModel';
@@ -63,6 +65,7 @@ import { WorkflowEventBlock, parseWorkflowEventContent } from '@/components/sess
 import { MessageTickRail, MessageListButton } from '@/components/session/MessageTickRail';
 import { StickyPromptBanner, type StickyPrompt } from '@/components/session/StickyPromptBanner';
 import { useConversationMessages } from '@codecast/web/hooks/useConversationMessages';
+import { useMessageLinksItem } from '@/hooks/useMessageLinksItem';
 import { useMessageJump } from '@/hooks/useMessageJump';
 import { useRecapSessionRow } from '@/hooks/useRecapSessionRow';
 import { useJumpLanding } from '@/hooks/useJumpLanding';
@@ -2853,6 +2856,11 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   useEffect(() => {
     if (missingLookup.row) useInboxStore.getState().seedSession(missingLookup.row);
   }, [missingLookup.row]);
+  // Talking to this session from a decision card comes back to this screen
+  // instead of stacking a second one (useOpenSessionAfterTalk).
+  const routeKey = useRoute().key;
+  const shownId = String(storeConv?._id ?? id);
+  useEffect(() => noteSessionScreen(routeKey, shownId), [routeKey, shownId]);
   const currentUserEmail = useInboxStore((s) => s.currentUser?.email as string | undefined);
   // null: the server will not hand it over (deleted, or private to someone
   // else). A failed lookup is also settled: nothing is known about the row, so
@@ -3331,6 +3339,8 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   // anyone with the link can open it; everyone gets the one link to copy,
   // hand to another app through the system share sheet, or send to a chat.
   // Opening the link to anyone asks first; closing it is one press.
+  const openLinkedMessageRef = useRef<(messageId: string) => void>(() => {});
+  const messageLinksItem = useMessageLinksItem(id as string, (messageId) => openLinkedMessageRef.current(messageId), showToast);
   const handleShareConversation = useCallback(() => {
     if (!conversation || !id) return;
     const convId = id as Id<"conversations">;
@@ -3395,6 +3405,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
           ]);
         },
       });
+      items.push(messageLinksItem());
     }
     if (chatOn) {
       items.push({
@@ -3419,7 +3430,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
       },
     );
     showActionSheet('Sharing', items);
-  }, [conversation, id, chatOn, publicRefusal, generateShareLink, setPrivacy, setTeamVisibility, setShareLink, showToast]);
+  }, [conversation, id, chatOn, publicRefusal, generateShareLink, setPrivacy, setTeamVisibility, setShareLink, showToast, messageLinksItem]);
 
   const searchLower = searchQuery.toLowerCase();
   const searchMatchList = useMemo(() => {
@@ -3505,6 +3516,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
     setPendingScrollId,
     onUnreachable: undimList,
   });
+  useEffect(() => { openLinkedMessageRef.current = jumpToMessage; }, [jumpToMessage]);
 
   // Deep links and jumps outside the window settle here: once the target is
   // in the loaded window, scroll to it and light the highlight

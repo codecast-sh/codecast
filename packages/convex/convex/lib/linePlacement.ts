@@ -10,7 +10,7 @@
 // account's machine runs and bills as that account, the way any session placed
 // on a teammate's machine does, and the seat's person stays its owner, so its
 // cards reach who they reach on the seat's own machine (orgLine.startRoleRun).
-import { fromConvexAgentType, normalizeGitOrigin, pathUnderRoot, signedOutAgents } from "@codecast/shared/contracts";
+import { fromConvexAgentType, normalizeGitOrigin, pathUnderRoot, signedOutAgents, worktreeOfPath } from "@codecast/shared/contracts";
 import { claudeSignedOut, isDeviceOnline } from "../ccAccountsShared";
 
 type Ctx = { db: any };
@@ -202,7 +202,8 @@ type PoolAsk = {
  * takes the team's pool. With neither, the gap says why.
  *
  * The repository is the one the runner's machines report for the folder, else the one the role's sessions recorded: a
- * machine reports only checkouts with live sessions, and a lead's folder can be on a machine that is gone (Union's
+ * machine reports its checkouts with live sessions and the main checkouts among its project folders, and a lead's
+ * folder can be in neither, or on a machine that is gone (Union's
  * @agent-quality, Dec 20: 14 runs started nowhere and a fix refused while the line's machines offered its repository).
  */
 export async function findLinePool(ctx: Ctx, o: PoolAsk): Promise<LinePool | PoolGap> {
@@ -223,7 +224,10 @@ export async function findLinePool(ctx: Ctx, o: PoolAsk): Promise<LinePool | Poo
   }
   const origin = checkout && normalizeGitOrigin(checkout.origin);
   if (!checkout || !origin) return { gap: "no_repository", folder };
-  const subpath = folder.slice(checkout.root.length).replace(/^\/+/, "");
+  // A worktree no row names is found through its main checkout: the folder is then the one inside the worktree.
+  const worktree = worktreeOfPath(folder)?.path;
+  const top = worktree && pathUnderRoot(worktree, checkout.root) ? worktree : checkout.root;
+  const subpath = folder.slice(top.length).replace(/^\/+/, "");
   const offers = (d: any) => (d.line_slots ?? []).some((s: any) => s.origin === origin);
   const outOf = (ds: any[]) => ds.filter(offers).map((device) => ({ device, missing: isDeviceOnline(device, now) ? missingAgentOn(device, needs, now) : null })).filter((d) => d.missing || !isDeviceOnline(d.device, now));
   const own = await slotsFor(ctx, devices, origin, now, needs, o.known);

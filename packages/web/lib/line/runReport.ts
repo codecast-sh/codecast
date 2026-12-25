@@ -476,6 +476,8 @@ const DOES: Record<string, string> = {
   rebase: "Puts the branch on the default branch and checks it again",
   ship: "Lands the change the project's way",
   ci_red: "Stops when CI stays red after three rounds back to the builder, and leaves the problem open",
+  unshipped: "Stops when an approved change was not landed, keeps its approval and files a task for whoever answers for the landing",
+  in_line: "Stops when the landing line stayed too long, keeping the approval",
   merge: "Merges the branch",
   watch: "Watches for the problem to come back",
 };
