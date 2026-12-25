@@ -14,7 +14,7 @@
 //               session composer, so a message sent from the dock is the same
 //               message sent from the conversation.
 //
-// Answer, discard and kill are HELD for two seconds before they commit: the
+// Answer, Hide and Done are HELD for two seconds before they commit: the
 // card shows what is about to happen with a draining bar, and Esc takes it
 // back. A dock answers in one keystroke, which makes a wrong keystroke cheap
 // to make; the hold makes it cheap to undo, without the agent ever seeing the
@@ -314,15 +314,15 @@ function DockCard({ entry, entries, onGo, onClose }: { entry: DockEntry; entries
     }
     hold({ label: `Answered "${opt.label}"`, tone: "ok", commit: () => decision.answer(opt.index), picked: n });
   }, [options, hold, decision, onGo, after]);
-  // Stash takes the agent out of the inbox and leaves it running (the inbox's
-  // own Stash); on a question it dismisses the question and the agent keeps
-  // waiting. Kill is the one that stops the agent.
+  // Hide takes the agent out of the inbox and leaves it working (the inbox's
+  // own Hide); on a question it dismisses the question and the agent keeps
+  // waiting. Done is the one that stops the agent.
   const discard = useCallback(() => hold({
-    label: item ? "Dismissed" : "Stashed",
+    label: item ? "Dismissed" : "Hidden",
     tone: "quiet",
     commit: () => (item ? decision.dismiss() : stashSession(entry.id)),
   }), [hold, item, decision, stashSession, entry.id]);
-  const kill = useCallback(() => hold({ label: "Agent killed", tone: "kill", commit: () => killWithCloseAdvice(entry.id) }), [hold, entry.id]);
+  const kill = useCallback(() => hold({ label: "Done", tone: "kill", commit: () => killWithCloseAdvice(entry.id) }), [hold, entry.id]);
 
   useCardKeys({
     onClose: () => (held ? setHeld(null) : onClose()),
@@ -423,12 +423,12 @@ function DockCard({ entry, entries, onGo, onClose }: { entry: DockEntry; entries
               Open agent
             </button>
             {!item && (
-              <button onClick={kill} title="Stop the agent and take it out of your inbox" className="flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs text-sol-red hover:bg-sol-red/15">
-                Kill agent <KeyCap size="xs" tone="glass">X</KeyCap>
+              <button onClick={kill} title="Stop work and keep the transcript" className="flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs text-sol-red hover:bg-sol-red/15">
+                Done <KeyCap size="xs" tone="glass">X</KeyCap>
               </button>
             )}
-            <button onClick={discard} title={item ? "Dismiss the question; the agent keeps waiting" : "Take it out of your inbox; the agent keeps running"} className="flex items-center gap-1.5 rounded-full bg-white/90 px-2.5 py-1 text-xs font-medium text-black hover:bg-white">
-              {item ? "Dismiss" : "Stash"} <KeyCap size="xs" tone="onLight">E</KeyCap>
+            <button onClick={discard} title={item ? "Dismiss the question; the agent keeps waiting" : "Keep working in the background"} className="flex items-center gap-1.5 rounded-full bg-white/90 px-2.5 py-1 text-xs font-medium text-black hover:bg-white">
+              {item ? "Dismiss" : "Hide"} <KeyCap size="xs" tone="onLight">E</KeyCap>
             </button>
           </div>
         </div>

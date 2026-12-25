@@ -4,6 +4,7 @@
 // What stays here is motion (rows collapse out and grow back in) and the
 // grouping that makes a multi-row gesture one undo.
 import { askRetireInstead } from "../lib/seatKill";
+import { disarmRows } from "../lib/hoverTarget";
 import { soundDormant } from "../lib/sounds";
 import { isFavoriteInStore, useInboxStore, type InboxSession } from "./inboxStore";
 import type { UserRest } from "@codecast/shared/contracts";
@@ -151,7 +152,7 @@ function keepAsked(ids: string[], open: boolean): void {
  *  advice: for a surface with no card to collapse (the agent dock), which
  *  kills a seat too rather than asking to retire it. */
 export function killWithCloseAdvice(id: string): void {
-  withCloseAdvice(startCloseAdvice([id], "Killed", { receiptMs: UNDO_RECEIPT_MS, keep: keepAsked }), () => useInboxStore.getState().killSession(id));
+  withCloseAdvice(startCloseAdvice([id], { receiptMs: UNDO_RECEIPT_MS, keep: keepAsked }), () => useInboxStore.getState().killSession(id));
 }
 
 /** Animate a session card sliding out, then stash or kill it. */
@@ -159,7 +160,7 @@ export function animatedHideSession(id: string, mode: HideSessionMode) {
   void animatedHideSessions([id], mode);
 }
 
-/** Send and stash. The send may be what creates the session (the new-session
+/** Send and hide. The send may be what creates the session (the new-session
  *  page), so the stash waits for its real id: a stash on the placeholder is
  *  lost when the real row replaces it. */
 export function stashAfterSend(id: string) {
@@ -175,7 +176,8 @@ export function stashAfterSend(id: string) {
 export async function animatedHideSessions(ids: string[], mode: HideSessionMode): Promise<{ ids: string[]; advice: PendingCloseAdvice | null }> {
   const list = mode === "kill" ? ids.filter((id) => !askRetireInstead(id)) : ids;
   if (list.length === 0) return { ids: list, advice: null };
-  const advice = mode === "kill" ? startCloseAdvice(list, "Killed", { receiptMs: UNDO_RECEIPT_MS, keep: keepAsked }) : null;
+  disarmRows(list);
+  const advice = mode === "kill" ? startCloseAdvice(list, { receiptMs: UNDO_RECEIPT_MS, keep: keepAsked }) : null;
   await afterSessionExits(list, () => withCloseAdvice(advice, () => {
     const store = useInboxStore.getState();
     if (mode === "kill") {
@@ -193,24 +195,6 @@ export async function animatedHideSessions(ids: string[], mode: HideSessionMode)
     }
   }));
   return { ids: list, advice };
-}
-
-/** Close a selection as one gesture: every card collapses out, then each is
- *  set aside (mid-turn) or closed (store closeSessions), as one undo. A role's
- *  own session closes like any other; nothing asks to retire it. */
-export async function animatedCloseSessions(ids: string[]): Promise<void> {
-  if (ids.length === 0) return;
-  const advice = startCloseAdvice(ids, "Closed", { receiptMs: UNDO_RECEIPT_MS, keep: keepAsked });
-  await afterSessionExits(ids, () => withCloseAdvice(advice, () => {
-    const store = useInboxStore.getState();
-    if (ids.length === 1) store.closeSession(ids[0]!);
-    else if (ids.length <= KILL_DISPATCH_ROWS) store.closeSessions(ids);
-    else {
-      undoAsOne(`Closed ${counted(ids.length, "session")}`, () => {
-        for (let i = 0; i < ids.length; i += KILL_DISPATCH_ROWS) store.closeSessions(ids.slice(i, i + KILL_DISPATCH_ROWS));
-      });
-    }
-  }));
 }
 
 /** File sessions under a rest verdict the way stash moves them: each card
@@ -245,7 +229,7 @@ export function fileSessionsAsRest(ids: string[], rest: UserRest): Promise<void>
   const rows = ids.map((id) => store.sessions[id]).filter((row): row is InboxSession => !!row);
   const live = rows.filter((row) => !row.inbox_killed_at);
   if (live.length === 0) {
-    if (rows.length) toast.error("A killed session can't be filed — restore it first");
+    if (rows.length) toast.error("An archived session can't be filed. Restore it first");
     return Promise.resolve();
   }
   return animatedSetSessionRest(live.map((row) => row._id), rest);

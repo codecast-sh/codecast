@@ -62,7 +62,7 @@ import { requireInitiative } from "./lib/initiativeRef";
 import { projectTasks, projectTasksIn } from "./lib/projectWork";
 import { taskCommentsWithSessionInfo, type CommentSessionCache } from "./lib/commentSessionInfo";
 import { bucketTs } from "./presenceState";
-import { canSendProductMessage, enqueuePendingMessage, tellRole } from "./pendingMessages";
+import { canSendProductMessage, enqueuePendingMessage, refusedAsDone, tellRole } from "./pendingMessages";
 import { addConversationToWorkItem, linkConversationToEntityBestEffort, linkedEntityIdsForConversation } from "./conversationLinks";
 import { agentCommentLevelOf, dropThreadRead, postedByFlowStep, taskCommentAuthorKind, taskCommentIsNews, taskThreadParticipants, touchThread, type TaskCommentAuthorKind } from "./threadReads";
 import { extractMentionHandles } from "@codecast/shared/chat";
@@ -2565,7 +2565,7 @@ async function deliverCommentToOwner(
   const [owner] = await boundSessionsOf(ctx, task);
   if (!owner) return null;
   if (!(await isSessionWorking(ctx, owner, Date.now()))) return null;
-  if (!(await canSendProductMessage(ctx, c.actorId, owner))) return null;
+  if (!(await canSendProductMessage(ctx, c.actorId, owner)) || await refusedAsDone(ctx, c.actorId, owner)) return null;
   await enqueuePendingMessage(ctx, owner, c.actorId, {
     content: formatTaskCommentMessage({ task: task.short_id, title: task.title ?? "", from: c.from, body: c.text.trim() }),
     client_id: `task-comment:${c.commentId}`,

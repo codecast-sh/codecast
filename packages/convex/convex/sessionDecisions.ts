@@ -29,7 +29,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { emitNotification } from "./notificationRouter";
 import { nextShortId } from "./counters";
 import { internal } from "./_generated/api";
-import { enqueuePendingMessage, reachableRole, tellRole } from "./pendingMessages";
+import { enqueuePendingMessage, reachableRole, refusedAsDone, tellRole } from "./pendingMessages";
 import { wakeHostedConversation } from "./pendingMessageWrites";
 import { sayIntoSession } from "./lib/sessionTell";
 import { conversationOfSessionRef, writingSessionOfRef } from "./conversationSessionLookup";
@@ -844,8 +844,8 @@ export async function finalizeAnswer(
   // open gate (the runner's poll reads gate_response instead). A failure
   // gate on a run that is already failed is still delivered to its asker.
   // A silent card (a pointer) is cleared by the answer and delivers nothing.
-  const delivered = (opts.deliver || !!row.workflow_run_id) && !consumed && !row.silent;
-  if (delivered) await deliverAnswer(ctx, row, verdict, by);
+  const delivered = (opts.deliver || !!row.workflow_run_id) && !consumed && !row.silent
+    && await deliverAnswer(ctx, row, verdict, by);
   // `resumed_run` tells a caller the run took the answer (the-line.md L4), so
   // the CLI can say "the run resumes" instead of promising a message.
   return { already_resolved: false, answer_label: label, delivered, resumed_run: consumed };
@@ -853,11 +853,12 @@ export async function finalizeAnswer(
 
 // The "Decision: …" user message into the asking session, the one delivery
 // for every server path (finalizeAnswer, settleClientResolution).
-async function deliverAnswer(ctx: Ctx, row: DecisionRow, verdict: Verdict, by: Pick<AnsweredBy, "kind" | "user_id">, detail?: string) {
+async function deliverAnswer(ctx: Ctx, row: DecisionRow, verdict: Verdict, by: Pick<AnsweredBy, "kind" | "user_id">, detail?: string): Promise<boolean> {
   const label = answerLabel(row, verdict);
-  if (verdict.status !== "answered" || !label) return;
+  if (verdict.status !== "answered" || !label) return false;
   const conversation = await ctx.db.get(row.conversation_id);
-  if (!conversation) return;
+  // The answer stands on the card; a session someone finished is not reopened by a teammate's.
+  if (!conversation || (by.user_id && await refusedAsDone(ctx, by.user_id, conversation))) return false;
   await enqueuePendingMessage(ctx, conversation, by.user_id ?? conversation.user_id, {
     content: formatDecisionAnswer({ id: String(row._id), question: row.question, answer: label, detail }),
     client_id: decisionAnswerClientId(String(row._id)),
@@ -869,6 +870,7 @@ async function deliverAnswer(ctx: Ctx, row: DecisionRow, verdict: Verdict, by: P
     // session_decisions row.
     wake_cause: "approval",
   });
+  return true;
 }
 
 // A gate decision resumes its run (the-line.md L4): gate_response is the
@@ -952,7 +954,7 @@ async function settleResolution(ctx: Ctx, row: DecisionRow, verdict: Verdict, by
     if (conversation) await wakeHostedConversation(ctx, conversation, "approval");
   }
   // A Run (`cast decide --run`) goes to the session's machine; its answer is delivered with the result (lib/commandRuns.ts).
-  const ran = await settleCommandRun(ctx, row as any, verdict, by, now, (detail) => deliverAnswer(ctx, row, verdict, by, detail));
+  const ran = await settleCommandRun(ctx, row as any, verdict, by, now, async (detail) => { await deliverAnswer(ctx, row, verdict, by, detail); });
   return (await settleGateRun(ctx, row, verdict, by, now)) || ran;
 }
 

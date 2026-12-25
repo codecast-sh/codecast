@@ -39,7 +39,7 @@ function reasonTooltip(name: string, reason: MachineWaitReason, count: number, a
     case "overloaded":
       return tActive("{machine}'s daemon is overloaded and slow to pick up queued messages ({age}).", { machine: name, age });
     case "stalled":
-      return tActive("{machine} is online, but {count, plural, one {# session hasn't} other {# sessions haven't}} picked up queued messages (oldest {age}). Move them, restart the daemon, or kill stale ones.", { machine: name, count, age });
+      return tActive("{machine} is online, but {count, plural, one {# session hasn't} other {# sessions haven't}} picked up queued messages (oldest {age}). Move them, restart the daemon, or finish stale ones.", { machine: name, count, age });
     case "unreachable":
       return tActive("{machine} is not in your active machine roster ({age}).", { machine: name, age });
   }
@@ -335,7 +335,7 @@ export function StuckMachineLaneRow({
                   className="ml-auto shrink-0 rounded px-1.5 py-0.5 text-mark text-sol-text-dim hover:bg-sol-red/10 hover:text-sol-red transition-colors modern:rounded-control"
                   title={t("Stop selected sessions and cancel queued messages")}
                 >
-                  {t("Kill {count}", { count: selectedIds.size })}
+                  {t("Finish {count}", { count: selectedIds.size })}
                 </button>
               )}
             </div>
@@ -362,7 +362,7 @@ export function StuckMachineLaneRow({
                       className="shrink-0 rounded px-1.5 py-0.5 text-mark text-sol-text-dim hover:bg-sol-red/10 hover:text-sol-red transition-colors modern:rounded-control"
                       title={t("Stop selected sessions and cancel queued messages")}
                     >
-                      {t("Kill {count}", { count: selectedIds.size })}
+                      {t("Finish {count}", { count: selectedIds.size })}
                     </button>
                   )}
                 </div>
@@ -394,8 +394,8 @@ export function StuckMachineLaneRow({
                       type="button"
                       onClick={() => handleKill([row._id])}
                       className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-sol-text-dim opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-sol-red/10 hover:text-sol-red transition-opacity"
-                      title={t("Kill session (cancels queued messages)")}
-                      aria-label={t("Kill {title}", { title })}
+                      title={t("Done: stop it and cancel its queued messages")}
+                      aria-label={t("Finish {title}", { title })}
                     >
                       <X className="h-3 w-3" />
                     </button>

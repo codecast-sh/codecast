@@ -80,7 +80,7 @@ export function Report() {
           <Body>
             {outcome === "clean"
               ? <>Nobody needs to act. The run folds into the trigger&apos;s run history, where every firing links to the conversation it produced.</>
-              : <>The run declares itself blocked and stays in the inbox until you have read it. If its session was stashed or killed, it is pulled back into the queue. A trigger whose runs start fresh also wakes the session that set it.</>}
+              : <>The run declares itself blocked and stays in the inbox until you have read it. If its session was hidden, it comes back into the queue. A trigger whose runs start fresh also wakes the session that set it.</>}
           </Body>
         </div>
         <div className="rounded-2xl p-4 sm:p-6" style={{ backgroundColor: SOL.base3, border: `1px solid ${SOL.base2}` }}>

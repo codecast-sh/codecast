@@ -41,7 +41,7 @@ describe("parked convCommand caller policy", () => {
     );
     // Any other failure is still reported: once, in words (toastWriteError
     // stays quiet only when the dispatch failure toast already said it).
-    expect(globalPanel).toContain('toastWriteError(err, "Kill failed")');
+    expect(globalPanel).toContain('toastWriteError(err, "Could not finish the session")');
   });
 
   test("fire-and-forget session controls observe their asyncAction rejection", async () => {

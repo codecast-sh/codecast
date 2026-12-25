@@ -1,11 +1,11 @@
-// Before a priority's line closes, stashes or snoozes a session, the store
+// Before a priority's line finishes or snoozes a session, the store
 // must hold that session's row: the inbox's actions write by patching it
 // (hideSessionInDraft, setSessionSnoozeInDraft), and an absent row patches
 // nothing, so the press would do nothing anywhere. A priority lists the
 // viewer's old sessions the inbox window no longer holds, so each one missing
 // is fetched as a real inbox row (api.conversations.getConversation, the deep
 // link's path) and seeded without moving the view; a bare stub would lack the
-// facts Close reads to tell a set-aside from a kill (a pending wake). Both
+// facts Done's review reads (a turn in progress, a pending wake). Both
 // apps call it, so it imports by relative path only.
 import { api } from "@codecast/convex/convex/_generated/api";
 import { sessionRowFromConversation, useInboxStore } from "../store/inboxStore";

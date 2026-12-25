@@ -568,8 +568,7 @@ export const styles = themedStyles((Theme) => StyleSheet.create({
   swipeContainer: {
     overflow: 'hidden',
   },
-  // Close is done looking at it (store closeSession: a turn in progress
-  // finishes, triggers stay) — neutral slate, not destructive red.
+  // The swipe hides: the agent keeps working, so neutral slate, not destructive red.
   swipeBehind: {
     position: 'absolute',
     top: 0,

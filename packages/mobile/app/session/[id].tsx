@@ -3813,11 +3813,11 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
     router.back();
   }, [id, stashSession, router]);
 
-  // Force stop: the inbox's Kill (reviewedKill, the web's review when it
+  // Done: the inbox's own (reviewedKill, the web's review when it
   // would cut something off, else straight behind the undo bar), from inside
-  // the conversation, for an agent the composer's Stop does not reach.
-  const canForceStop = !!conversation?.is_own && !hosted && !!conversation?.session_id && conversation?.status === 'active' && !!id && isConvexId(id);
-  const handleForceStop = useCallback(() => {
+  // the conversation, which also ends an agent the composer's Stop does not reach.
+  const canFinish = !!conversation?.is_own && !hosted && !!conversation?.session_id && conversation?.status === 'active' && !!id && isConvexId(id);
+  const handleDone = useCallback(() => {
     if (!id) return;
     const st = useInboxStore.getState();
     const row = st.sessions[id] ?? { ...conversation, _id: id };
@@ -3978,7 +3978,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
     ],
     [
       ...(isRealConversation && internals ? [{ key: 'restart', label: isRestarting ? 'Restarting…' : 'Restart session', icon: 'rotate-cw' as const, onPress: () => { if (!isRestarting) restartSession(); } }] : []),
-      ...(canForceStop ? [{ key: 'force-stop', label: 'Done', icon: 'x' as const, destructive: true, onPress: handleForceStop }] : []),
+      ...(canFinish ? [{ key: 'done', label: 'Done', icon: 'x' as const, destructive: true, onPress: handleDone }] : []),
       ...(terminalReachable && terminalMine ? [{ key: 'terminal', label: 'Terminal', icon: 'terminal' as const, onPress: openTerminal }] : []),
       ...(conversation?.session_id && internals ? [{ key: 'resume', label: 'Copy resume command', icon: 'clipboard' as const, onPress: handleCopyResume }] : []),
     ],

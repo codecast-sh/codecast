@@ -22,29 +22,24 @@ export function InboxGesturesFigure() {
   );
   return (
     <Stage minWidth={680}>
-      <Sheet w={760} h={300} label="Stash moves a session out of the inbox while it keeps running; a scheduled wake or another session's message brings a plain stash back; a hidden stash returns only when it needs you; close stops a finished session and keeps its triggers, which run it out of sight; it comes back when it is done or needs you, when you write to it, or on Restore">
+      <Sheet w={760} h={300} label="Hide moves a session out of the inbox while its agent keeps working, and it returns when it needs you or you write to it; Done ends the session, cancels its triggers and keeps the transcript in the archive, and it returns only when an owner writes to it or restores it">
         {(arrow) => (
           <>
             {node(300, 20, 160, "inbox", "you see it", SOL.blue, 0.1)}
-            {node(30, 150, 210, "stashed", "agent keeps running", SOL.cyan, 0.5)}
-            {node(275, 150, 210, "stashed and hidden", "agent keeps running", SOL.violet, 0.8)}
-            {node(520, 150, 210, "closed", "stopped, triggers kept", SOL.base01, 1.1)}
+            {node(90, 150, 230, "Hidden", "agent keeps working", SOL.violet, 0.5)}
+            {node(440, 150, 230, "Archive", "stopped, transcript kept", SOL.base01, 0.9)}
 
-            <Arrow head={arrow()} d="M298 56C200 60 170 100 165 144" at={0.6} />
-            {label(198, 112, "Stash", SOL.base02, 0.7, "start")}
-            <Arrow head={arrow()} d="M365 78V144" at={0.9} />
-            {label(358, 116, "Stash and hide", SOL.base02, 1.0, "end")}
-            <Arrow head={arrow()} d="M462 56C560 60 590 100 595 144" at={1.2} />
-            {label(562, 112, "Close", SOL.base02, 1.3, "end")}
+            <Arrow head={arrow()} d="M298 60C240 66 224 100 222 144" at={0.6} />
+            {label(246, 112, "Hide", SOL.base02, 0.7, "start")}
+            <Arrow head={arrow()} d="M462 60C520 66 536 100 538 144" at={1.0} />
+            {label(514, 112, "Done", SOL.base02, 1.1, "end")}
 
-            <Arrow head={arrow()} d="M90 148C90 80 180 36 296 34" at={1.6} color={SOL.cyan} dashed />
-            <Arrow head={arrow()} d="M400 148V82" at={1.9} color={SOL.violet} dashed />
-            <Arrow head={arrow()} d="M680 148C680 80 580 36 464 34" at={2.2} color={SOL.base1} dashed />
+            <Arrow head={arrow()} d="M140 148C140 80 210 36 296 34" at={1.6} color={SOL.violet} dashed />
+            <Arrow head={arrow()} d="M620 148C620 80 550 36 464 34" at={1.9} color={SOL.base1} dashed />
 
             {[
-              { x: 135, color: SOL.cyan, lines: ["back on a wake, a message,", "or when it asks for you"] },
-              { x: 380, color: SOL.violet, lines: ["back only when it needs you:", "blocked, flagged, or stalled"] },
-              { x: 625, color: SOL.base01, lines: ["back when done, needs you,", "you write, or on Restore"] },
+              { x: 205, color: SOL.violet, lines: ["back when it needs you,", "or you write to it"] },
+              { x: 555, color: SOL.base01, lines: ["back when you write to it,", "or on Restore"] },
             ].map((c, i) => (
               <text key={i} x={c.x} y={226} textAnchor="middle" fontSize="10" fill={c.color} className="bj-fade" style={t(1.7 + i * 0.3)}>
                 <tspan x={c.x}>{c.lines[0]}</tspan>

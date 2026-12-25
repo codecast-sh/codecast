@@ -601,7 +601,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
         <RNView style={styles.emptyInbox}>
           <FontAwesome name="inbox" size={32} color={Theme.textMuted0} />
           <RNText style={styles.emptyText}>Inbox zero</RNText>
-          <RNText style={styles.emptySubtext}>All sessions stashed, closed, or idle</RNText>
+          <RNText style={styles.emptySubtext}>Every session is hidden, done or idle</RNText>
         </RNView>
       ) }];
     }

@@ -8,7 +8,7 @@ import { useHeaderPlacement } from "../../hooks/useDrawnInSplit";
  * last stop went wrong, the verdict takes its place (the press painted the
  * session idle, so the status would say it stopped) with the one action that
  * fixes it: press stop again, or restart a session with no agent to stop,
- * with Force stop beside it for an agent the stop could not reach. While a
+ * with Done beside it for an agent the stop could not reach. While a
  * turn runs, a Stop sits beside the status, where a person looks first.
  * Its own component so the verdict's clock re-renders only this.
  */
@@ -21,7 +21,7 @@ export function SessionStatusSlot({
   live,
   onRestart,
   onStop,
-  onForceStop,
+  onDone,
 }: {
   conversationId: string | undefined;
   agentStatus: string | undefined;
@@ -31,7 +31,7 @@ export function SessionStatusSlot({
   /** Present while a turn runs that this viewer can stop. */
   onStop?: () => void;
   /** Present when this viewer can end the agent process (the session's owner). */
-  onForceStop?: () => void;
+  onDone?: () => void;
 }) {
   const { row, verdict } = useInterruptVerdict(conversationId);
   // A row the rail draws under Working by its own work, Shipping or Sleeping
@@ -80,9 +80,9 @@ export function SessionStatusSlot({
       >
         {failed ? "Restart" : "Stop again"}
       </button>
-      {onForceStop && (
-        <button type="button" data-cc-force-stop onClick={onForceStop} title="End the agent process" className={`${CHIP} border-sol-red/40 text-sol-red hover:bg-sol-red/10`}>
-          Force stop
+      {onDone && (
+        <button type="button" data-cc-header-done onClick={onDone} title="Stop work and keep the transcript" className={`${CHIP} border-sol-red/40 text-sol-red hover:bg-sol-red/10`}>
+          Done
         </button>
       )}
     </span>

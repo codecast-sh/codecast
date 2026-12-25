@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { closeFactsFrom, closeTooltip, type GatheredCloseFacts } from "./closeKind";
+import { closeFactsFrom, closeEffect, type GatheredCloseFacts } from "./closeKind";
 
 const NOW = 1_800_000_000_000;
 const quiet: GatheredCloseFacts = { inFlight: null, armedTriggers: 0, runLive: false, inProcessRun: false, takesDown: 0 };
@@ -28,7 +28,7 @@ describe("closeFactsFrom", () => {
   test("a live flow run it started waits it, unless the run runs inside its own process", () => {
     const f = closeFactsFrom({}, { ...quiet, runLive: true }, NOW);
     expect(f.waitingOnRun).toBe(true);
-    expect(closeTooltip(f)).toBe("Close: stops it, its run goes on, back when it's done or needs you");
+    expect(closeEffect(f)).toBe("stops it, its run goes on, back when it's done or needs you");
     expect(closeFactsFrom({}, { ...quiet, runLive: true, inProcessRun: true }, NOW).waitingOnRun).toBe(false);
   });
 

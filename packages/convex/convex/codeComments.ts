@@ -28,7 +28,7 @@ import { commitUrl, normalizeRepository, shortSha } from "./lib/gitRefs";
 import { isRevokedGithubToken } from "./lib/githubRest";
 import { withPrParts } from "./lib/prParts";
 import { resolveMentions, resolveSessionMentions } from "./lib/mentionResolve";
-import { canSendProductMessage, enqueuePendingMessage } from "./pendingMessages";
+import { canSendProductMessage, enqueuePendingMessage, refusedAsDone } from "./pendingMessages";
 import { webBaseUrl } from "./lib/slackOAuth";
 import { touchThread } from "./threadReads";
 import type { MutationCtx } from "./_generated/server";
@@ -273,6 +273,7 @@ async function fanOutCodeComment(
   const sessions = await resolveSessionMentions(ctx, comment.content, (conversation) =>
     canSendProductMessage(ctx, opts.actorId, conversation), opts.actorId);
   for (const conversation of sessions) {
+    if (await refusedAsDone(ctx, opts.actorId, conversation)) continue;
     await enqueuePendingMessage(ctx, conversation, opts.actorId, {
       content: buildCodeCommentPrompt({
         actorName,

@@ -120,11 +120,8 @@ export function requestCloseAdvice(call: (sessions: string[]) => ReturnType<Advi
   });
 }
 
-export type CloseVerb = "Closed" | "Killed";
-
 /** One gesture's pending advice, from the moment it is pressed until its bar comes down. */
 export type PendingCloseAdvice = {
-  verb: CloseVerb;
   /** Every session the gesture closed. */
   ids: string[];
   /** The ones asked about (closeAdviceTargets). */
@@ -180,10 +177,10 @@ export type CloseAdviceCard = {
  * The card a gesture's undo bar becomes, or null when no closed session asked
  * the person anything (a close or skip verdict, an error, a timeout): the bar
  * stays the plain receipt.
- *   one asked:   `Closed “X”` (`and N more` in a bulk), the reason, Undo / Open
- *   K≥2 asked:   `Closed N sessions`, `K asked you something`, Undo / Keep K
+ *   one asked:   `Finished “X”` (`and N more` in a bulk), the reason, Undo / Open
+ *   K≥2 asked:   `Finished N sessions`, `K asked you something`, Undo / Keep K
  */
-export function closeAdviceCard(advice: Pick<PendingCloseAdvice, "verb" | "ids" | "targets" | "titles" | "triggers">, results: AfterCloseResult[] | null): CloseAdviceCard | null {
+export function closeAdviceCard(advice: Pick<PendingCloseAdvice, "ids" | "targets" | "titles" | "triggers">, results: AfterCloseResult[] | null): CloseAdviceCard | null {
   const targets = new Set(advice.targets);
   const asked = (results ?? []).filter((r) => r.verdict === "needs_you" && targets.has(r.session));
   const askedIds = [...new Set(asked.map((r) => r.session))];
@@ -194,14 +191,14 @@ export function closeAdviceCard(advice: Pick<PendingCloseAdvice, "verb" | "ids" 
     const id = askedIds[0]!;
     const more = n > 1 ? ` and ${n - 1} more` : "";
     return {
-      title: `${advice.verb} ${quoted(advice.titles[id], "session")}${more}`,
+      title: `Finished ${quoted(advice.titles[id], "session")}${more}`,
       ask: askLine(asked.find((r) => r.session === id)?.reason),
       triggers,
       action: { label: "Open", sessions: [id], open: true },
     };
   }
   return {
-    title: `${advice.verb} ${counted(n, "session")}`,
+    title: `Finished ${counted(n, "session")}`,
     ask: `${askedIds.length} asked you something`,
     triggers,
     action: { label: `Keep ${askedIds.length}`, sessions: askedIds, open: false },

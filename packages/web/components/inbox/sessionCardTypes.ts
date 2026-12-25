@@ -149,7 +149,7 @@ export type SessionCardViewProps = {
   ship?: SessionShip | null;
   /** A plain click opens; the panel reads the event for ⌘/shift selection gestures. */
   onSelect: (session: InboxSession, e?: React.MouseEvent) => void;
-  /** A live card's Close (store closeSession): sets a running session aside, closes the rest. */
+  /** A live card's Done (lib/requestDone): asks first when something would be lost, then ends it. */
   onClose?: (id: string) => void;
   onDefer?: (id: string) => void;
   onPin?: (id: string, e: React.MouseEvent) => void;

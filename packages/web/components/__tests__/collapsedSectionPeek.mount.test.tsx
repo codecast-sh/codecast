@@ -137,9 +137,9 @@ test("an open section draws its cards without the peek mark", async () => {
   host.remove();
 });
 
-// Closed (and Stashed) sit at the bottom of the rail, closed by default: they
+// Archive (and Hidden) sit at the bottom of the rail, closed by default: they
 // peek the open session the same way instead of opening for it.
-test("the open session peeks out of the closed Closed group, which stays closed", async () => {
+test("the open session peeks out of the folded Archive, which stays closed", async () => {
   const closed = (_id: string, title: string) => ({ ...row(_id, title), inbox_dismissed_at: NOW - 30_000, inbox_closed_at: NOW - 30_000 });
   useInboxStore.setState({ sessions: { [A]: closed(A, "Alpha"), [B]: closed(B, "Bravo") }, collapsedSections: {} } as any);
   const host = document.createElement("div");
@@ -148,10 +148,10 @@ test("the open session peeks out of the closed Closed group, which stays closed"
   const render = (active: string | null) => act(async () => root.render(
     <MemoryRouter initialEntries={["/inbox"]}><SessionListPanel activeSessionId={active} /></MemoryRouter>,
   ));
-  const head = () => [...host.querySelectorAll("[data-sv-hidden-label]")].find((el) => el.textContent?.startsWith("Closed"));
+  const head = () => [...host.querySelectorAll("[data-sv-hidden-label]")].find((el) => el.textContent?.startsWith("Archive"));
 
   await render(A);
-  expect(head()?.textContent).toBe("Closed (2)");
+  expect(head()?.textContent).toBe("Archive (2)");
   expect(peekRowOf(host, A)).not.toBeNull();
   expect(cardOf(host, B)).toBeNull();
 

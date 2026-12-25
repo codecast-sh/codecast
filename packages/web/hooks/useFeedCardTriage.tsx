@@ -13,7 +13,7 @@
 import { createContext, useContext } from "react";
 import type React from "react";
 import { useInboxStore } from "../store/inboxStore";
-import { requestDone } from "../components/inbox/SessionActions";
+import { requestDone } from "../lib/requestDone";
 import { animatedHideSessions } from "../store/undoActions";
 import { selectionIdsFor, useInboxSelection } from "../lib/inboxSelection";
 import { isSessionSetAside } from "../lib/sessionRetirement";

@@ -28,6 +28,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { api, internal } from "./_generated/api";
 import { canSendProductMessage, enqueuePendingMessage, getAuthenticatedUserId, tellRole } from "./pendingMessages";
+import { endedByDone } from "./pendingMessageWrites";
 import { canOwnerOrTeamAccess, isConversationOwner, isTeamAdmin, isTeamMember } from "./privacy";
 import { activeTeamMembershipFor, makePermanentFromChat } from "./lib/access";
 import { requireTeamFeature, teamHasFeature } from "./lib/teamFeatureGuard";
@@ -3763,7 +3764,7 @@ async function maybeRelayToOriginSession(
     conversation = (await findConversationByAnyRefWhere(ctx, root.origin_session_id, () => true)) ?? conversation;
   }
   if (!conversation) return no("session_not_found");
-  if (conversation.inbox_killed_at && (participant || root.bound_session_id === String(conversation._id))) return no("session_ended");
+  if (conversation.inbox_killed_at && (participant || root.bound_session_id === String(conversation._id) || endedByDone(conversation))) return no("session_ended");
   // A member of a room that takes turns hears this thread through its round.
   const roomRows = await channelAgentRows(ctx, opts.channel._id);
   if (roomTakesTurns(opts.channel, roomRows) && roomRows.some((row) => String(row.conversation_id) === String(conversation._id))) {

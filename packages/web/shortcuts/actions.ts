@@ -30,7 +30,7 @@ import { useTriageActions } from "../components/triage/useTriageActions";
 import { toggleTriageBarCompact } from "../components/triage/graduation";
 import { checkMilestone } from "../tips/useTips";
 import { menuVerb, noteKeyboardNavigation, noteRowVerbActed, rowVerbIds, watchHoverTarget } from "../lib/hoverTarget";
-import { requestDone } from "../components/inbox/SessionActions";
+import { requestDone } from "../lib/requestDone";
 import { animatedHideSessions, fileSessionsAsRest, toggleSessionsLikeFirst } from "../store/undoActions";
 import { switchToWorkbench, sortedWorkbenches } from "../lib/workbenchSwitch";
 import { nextInPinnedStage, openSessionInPinnedStage, pinnedStageTarget } from "../lib/stage";
@@ -279,7 +279,9 @@ export function useGlobalShortcutActions() {
   }, [runVerb, triage]));
 
   useShortcutAction('session.close', useCallback(() => {
-    runVerb(true, (id, advance) => triage.hide(id, "close", "key", advance),
+    // Done may ask first: the row stays the target until its sessions really
+    // leave (animatedHideSessions disarms it).
+    runVerb(false, (id, advance) => triage.hide(id, "close", "key", advance),
       requestDone);
   }, [runVerb, triage]));
 

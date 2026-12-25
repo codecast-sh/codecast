@@ -158,6 +158,12 @@ export function noteRowVerbActed(removed: boolean): void {
   if (removed) hovered = null;
 }
 
+/** These sessions are leaving the list: a row armed for one of them is
+ *  disarmed, so its chord cannot fire again on a row that is going. */
+export function disarmRows(ids: readonly string[]): void {
+  if (hovered && ids.includes(hovered.getAttribute("data-row-verbs") ?? "")) hovered = null;
+}
+
 /** The sessions a row verb acts on, given `focused`, the card the surface
  *  acts on when nothing else claims the key (the rule at the top). Empty
  *  means do nothing; when another row's toolbar is why, a hint says so.

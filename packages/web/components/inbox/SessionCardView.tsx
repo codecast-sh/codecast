@@ -4,7 +4,7 @@ import { SessionTaskChip } from "../work/SessionTaskChip";
 import { Pin, Star, Workflow, X } from "lucide-react";
 import { runHref } from "../../lib/decisionLinks";
 import Link from "next/link";
-import { withSafetyBlock, isClosedSession, isClosedHidden, isDimmed, underOwnersModel, type UserRest } from "@codecast/shared/contracts";
+import { withSafetyBlock, isClosedSession, isDimmed, underOwnersModel, type UserRest } from "@codecast/shared/contracts";
 import { NOTICE_DOT, NOTICE_ROW_WORD } from "../../lib/hostedNotice";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { drawsNested, formatIdleDuration, formatRowTime, sessionCardTitle } from "../../lib/sessionCard";
@@ -500,11 +500,6 @@ export function SessionCardView({
                 <SessionAgentIcon row={session} profile={profile} className="w-3.5 h-3.5" />
               </span>
             ) : null}
-            </span>
-          )}
-          {isStashed && isClosedHidden(session) && (
-            <span className="flex-shrink-0 flex items-center text-sol-text-dim" title="Closed">
-              <X className="w-3 h-3" aria-label="Closed" />
             </span>
           )}
           {/* Unread sits in the card's left margin, beside the title, so it

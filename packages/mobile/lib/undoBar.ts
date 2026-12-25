@@ -227,7 +227,7 @@ export function holdKill(id: string) {
     undone = true;
     if (!endHoldOf(key)) withoutUndo(() => useInboxStore.getState().restoreSession(id));
   };
-  const advice = startCloseAdvice([id], 'Killed', {
+  const advice = startCloseAdvice([id], {
     receiptMs: UNDO_BAR_MS,
     keep: (ids, open) => {
       if (endHoldOf(key)) openAtLastMessage(id);
@@ -244,7 +244,7 @@ export function holdKill(id: string) {
 
 /** A gesture's bar with Undo, which takes back the history entry `entryId`. */
 export function showUndo(label: string, entryId: string) {
-  // A Close or Kill hands its pending close advice to the bar it raises.
+  // A Done hands its pending close advice to the bar it raises.
   const advice = claimCloseAdvice();
   const [title, note] = splitLabelNote(label);
   const onUndo = () => { undoEntry(entryId); };
@@ -280,17 +280,19 @@ function openAtLastMessage(id: string) {
   (focusedOpeners.at(-1) ?? openSession)?.(id, lastMessageId(id));
 }
 
-/** Close advice's second answer for a Close or a Kill that ran: bring back
+/** Close advice's second answer for a Done that ran: bring back
  *  only `ids`, and for Open, open it at its last message. */
 function keepAsked(ids: string[], open: boolean) {
   restoreAsked(ids, !open);
   if (open) openAtLastMessage(ids[0]!);
 }
 
-/** Close `id` (the swipe, the menu), asking close advice beside it. */
-export function closeWithAdvice(id: string) {
-  const advice = startCloseAdvice([id], 'Closed', { receiptMs: UNDO_BAR_MS, keep: keepAsked });
-  withCloseAdvice(advice, () => useInboxStore.getState().closeSession(id));
+/** Done for several sessions already confirmed by name (Clear finished): they
+ *  end at once as one undo, asking close advice beside it. */
+export function finishSessions(ids: string[]) {
+  if (!ids.length) return;
+  const advice = startCloseAdvice(ids, { receiptMs: UNDO_BAR_MS, keep: keepAsked });
+  withCloseAdvice(advice, () => useInboxStore.getState().killSessions(ids));
 }
 
 function awaitCloseAdvice(key: number, entry: Advised) {

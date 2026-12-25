@@ -91,7 +91,7 @@ type ClassifiedSession = Session & {
 const BUCKET_STYLES: Record<Bucket, { label: string; text: string; dot: string }> = {
   hibernated: { label: "hibernated", text: "text-sol-blue", dot: "bg-sol-blue" },
   active: { label: "active",       text: "text-sol-blue",   dot: "bg-sol-blue" },
-  idle:   { label: "idle · kill?", text: "text-sol-yellow", dot: "bg-sol-yellow" },
+  idle:   { label: "idle · done?", text: "text-sol-yellow", dot: "bg-sol-yellow" },
   dead:   { label: "dead",         text: "text-sol-text-dim",  dot: "bg-sol-border" },
 };
 
@@ -575,7 +575,7 @@ export function SessionsView() {
     working: bulkRows.filter((s) => s.conversation_id && s.workState === "working").map((s) => s.conversation_title || s.tmux_session || s.session_id.slice(0, 12)),
   });
   const bulkKillLedger: SwitchLedger = bulkKillCount === 0
-    ? { name: `Prune ${count(bulkPruneCount, "stale row")}`, subject: "No process left to kill", shift: null, figures: [{ value: String(bulkPruneCount), label: "prune" }], rows: [{ k: "Pruned", v: count(bulkPruneCount, "stale row") }], confirm: `Prune ${bulkPruneCount}`, keep: "Keep them" }
+    ? { name: `Prune ${count(bulkPruneCount, "stale row")}`, subject: "No process left to stop", shift: null, figures: [{ value: String(bulkPruneCount), label: "prune" }], rows: [{ k: "Pruned", v: count(bulkPruneCount, "stale row") }], confirm: `Prune ${bulkPruneCount}`, keep: "Keep them" }
     : bulkPruneCount > 0
       ? { ...bulkKillBase, rows: [...bulkKillBase.rows, { k: "Pruned", v: count(bulkPruneCount, "stale row") }] }
       : bulkKillBase;
@@ -615,8 +615,8 @@ export function SessionsView() {
         <Button variant="outline" size="sm" disabled={!parkCandidates.length} onClick={park} aria-haspopup="dialog" title="Request parking for your idle sessions in this view; the daemon checks safety again">Hibernate idle ({parkCandidates.length})</Button>
         {reviews.park}
         {bulkRows.length > 0 && (
-          <Button variant="red" size="sm" onClick={kill} aria-haspopup="dialog" title="Kill every session in the current view (terminates tmux + claude + child processes)">
-            Kill all {bulkRows.length}
+          <Button variant="red" size="sm" onClick={kill} aria-haspopup="dialog" title="Stop every session in this view and keep the transcripts">
+            Finish all {bulkRows.length}
           </Button>
         )}
         {reviews.kill}
@@ -778,8 +778,8 @@ export function SessionsView() {
                         {/* Triage state — the agent's relationship to you. Loud
                             for the actionable states; idle stays quiet. */}
                         {session.dismissed ? (
-                          <span className="text-meta font-mono px-1.5 py-0.5 rounded border border-sol-border/50 text-sol-text-muted bg-sol-bg-highlight/40 shrink-0" title={session.killed ? "killed (hidden from inbox, agent torn down)" : "stashed (hidden from inbox, agent alive)"}>
-                            {session.killed ? "killed" : "stashed"}
+                          <span className="text-meta font-mono px-1.5 py-0.5 rounded border border-sol-border/50 text-sol-text-muted bg-sol-bg-highlight/40 shrink-0" title={session.killed ? "In the archive; its work stopped" : "Out of your inbox; the agent keeps working"}>
+                            {session.killed ? "archived" : "hidden"}
                           </span>
                         ) : (session.workState === "needs_input" || session.workState === "working") && (
                           <span className={`text-meta font-mono px-1.5 py-0.5 rounded border shrink-0 ${WORK_STATE_STYLES[session.workState].cls}`}>
@@ -818,19 +818,19 @@ export function SessionsView() {
                                   ? "text-sol-text-muted hover:text-sol-green hover:bg-sol-green/10 hover:border-sol-green/30"
                                   : "text-sol-text-dim hover:text-sol-text-secondary hover:bg-sol-bg-highlight/50 hover:border-sol-border/60"
                               }`}
-                              title={session.dismissed ? "Restore to inbox" : "Stash from inbox (keeps agent running)"}
+                              title={session.dismissed ? "Restore to inbox" : "Keep working in the background"}
                             >
-                              {session.dismissed ? "Restore" : "Stash"}
+                              {session.dismissed ? "Restore" : "Hide"}
                             </button>
                           </>
                         )}
 
-                        {/* Action: kill a live session, prune a dead row */}
+                        {/* Action: Done with a live session, prune a dead row */}
                         {!isBusy && session.bucket === "dead" ? (
                           <button
                             onClick={() => handlePrune(session)}
                             className="px-2 py-1 text-meta text-sol-text-dim hover:text-sol-text-secondary hover:bg-sol-bg-highlight/50 rounded transition-colors border border-transparent hover:border-sol-border/60 shrink-0"
-                            title="Remove this stale row (no live process to kill)"
+                            title="Remove this stale row (no live process to stop)"
                           >
                             Prune
                           </button>
@@ -838,9 +838,9 @@ export function SessionsView() {
                           <button
                             onClick={() => handleKill(session)}
                             className="px-2 py-1 text-meta text-sol-text-dim hover:text-sol-red hover:bg-sol-red/10 rounded transition-colors border border-transparent hover:border-sol-red/30 shrink-0"
-                            title="Kill this session"
+                            title="Stop work and keep the transcript"
                           >
-                            Kill
+                            Done
                           </button>
                         ) : null}
                         {isBusy && (

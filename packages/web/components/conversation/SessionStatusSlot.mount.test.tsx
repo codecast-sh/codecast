@@ -57,7 +57,7 @@ test("the status shows until a stop goes wrong; then the verdict and its fix tak
   m.React.act(() => m.root.unmount());
 });
 
-test("a running turn offers Stop beside the status, and a stop that went wrong offers Force stop", async () => {
+test("a running turn offers Stop beside the status, and a stop that went wrong offers Done", async () => {
   const m = await mount();
   m.useInboxStore.setState({ sessionCommands: {} } as any);
   const presses: string[] = [];
@@ -65,7 +65,7 @@ test("a running turn offers Stop beside the status, and a stop that went wrong o
   const draw = () => m.React.act(() => {
     m.root.render(m.React.createElement(SessionStatusSlot, {
       conversationId: CONV, agentStatus: "working", disconnected: false, live: false, onRestart: () => presses.push("restart"),
-      onStop: () => presses.push("stop"), onForceStop: () => presses.push("force"),
+      onStop: () => presses.push("stop"), onDone: () => presses.push("done"),
     }));
   });
   draw();
@@ -76,9 +76,9 @@ test("a running turn offers Stop beside the status, and a stop that went wrong o
 
   m.stop({ requested_at: Date.now() - 2_000, executed_at: Date.now(), error: "No running process for session ab" });
   draw();
-  const force = document.querySelector("[data-cc-force-stop]") as HTMLButtonElement;
-  expect(force?.textContent).toBe("Force stop");
-  m.React.act(() => { force.click(); });
-  expect(presses).toEqual(["stop", "force"]);
+  const end = document.querySelector("[data-cc-header-done]") as HTMLButtonElement;
+  expect(end?.textContent).toBe("Done");
+  m.React.act(() => { end.click(); });
+  expect(presses).toEqual(["stop", "done"]);
   m.React.act(() => m.root.unmount());
 });

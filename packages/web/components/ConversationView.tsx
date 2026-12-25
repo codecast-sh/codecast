@@ -1068,7 +1068,7 @@ const ConversationViewInner = (
   const [mapDrill, setMapDrill] = useState<string | null>(null);
 
   const timelineRef = useRef<any[]>([]);
-  // "Send and stash" outside the inbox queue (the conversation page, a stage
+  // "Send and hide" outside the inbox queue (the conversation page, a stage
   // pane): the queue passes its own handler with its advance logic; here the
   // viewer's own session simply hides after the send. Guests and non-owners
   // can't triage, so they get no button.
@@ -3754,10 +3754,9 @@ const ConversationViewInner = (
   // A session with an agent process of its own (not a cloud agent's): the one a restart or a resume command reaches.
   // A share guest has no machine for a resume command to run on, and the hosted assistant has no process at all.
   const hasLocalAgent = !guest && !!conversation?.session_id && !cloudAgentActions.cloud && !isHostedAgentType(conversation?.agent_type);
-  const { turnRunning: headerTurnRunning, stopTurn: stopTurnFromHeader, canForceStop, requestForceStop, dialogs: stopDialogs } = useSessionStopControls({ conversationId: conversation?._id, title: truncatedTitle || "This session", owner: !!isOwner && hasLocalAgent, canEscape: !!effectiveIsOwner && hasLocalAgent, active: conversation?.status === "active", agentStatus: managedSession?.agent_status, disconnected: isSessionDisconnected, isThinking, isConversationLive, sendEscape: handleSendEscape });
+  const { turnRunning: headerTurnRunning, stopTurn: stopTurnFromHeader, canFinish, requestDone, dialogs: stopDialogs } = useSessionStopControls({ conversationId: conversation?._id, owner: !!isOwner && hasLocalAgent, canEscape: !!effectiveIsOwner && hasLocalAgent, active: conversation?.status === "active", agentStatus: managedSession?.agent_status, disconnected: isSessionDisconnected, isThinking, isConversationLive, sendEscape: handleSendEscape });
   usePaletteSessionCommands(conversation?._id, [
     { key: "view_stop", label: "Stop turn", icon: PaletteStop, available: headerTurnRunning, run: stopTurnFromHeader },
-    { key: "view_force_stop", label: "Force stop…", icon: PaletteStop, available: canForceStop, run: requestForceStop },
     ...cloudAgentActions.palette,
     { key: "view_restart", label: "Restart session", icon: PaletteRestart, available: !!isOwner && hasLocalAgent, run: handleRestartSession },
     { key: "view_profile_pin", label: conversation?.profile_pinned_at ? "Unpin from public profile" : "Pin to public profile", icon: PalettePin, available: !!isOwner, run: togglePublicProfilePin },
@@ -4619,7 +4618,7 @@ const ConversationViewInner = (
 
         // A hosted conversation says its state once, in the composer's status
         // line (HostedStatusLine) or its approval card, never as a header pill.
-        status={isHostedAgentType(conversation?.agent_type) ? null : <><SessionStatusSlot conversationId={conversation?._id} agentStatus={managedSession?.agent_status} disconnected={isSessionDisconnected} live={isConversationLive} onRestart={handleRestartSession} onStop={headerTurnRunning ? stopTurnFromHeader : undefined} onForceStop={canForceStop ? requestForceStop : undefined} /><DormantWakeChip conversationId={conversation?._id} /><RewindStagedChip conversationId={conversation?._id} forkedFrom={conversation?.forked_from} /></>}
+        status={isHostedAgentType(conversation?.agent_type) ? null : <><SessionStatusSlot conversationId={conversation?._id} agentStatus={managedSession?.agent_status} disconnected={isSessionDisconnected} live={isConversationLive} onRestart={handleRestartSession} onStop={headerTurnRunning ? stopTurnFromHeader : undefined} onDone={canFinish ? requestDone : undefined} /><DormantWakeChip conversationId={conversation?._id} /><RewindStagedChip conversationId={conversation?._id} forkedFrom={conversation?.forked_from} /></>}
 
         // The facts strip: what this session is (agent and model), where
         // its code sits, and what it is for (task, plan, workflow run),
@@ -5028,7 +5027,7 @@ const ConversationViewInner = (
                         {isHeaderRestarting ? "Restarting…" : "Restart session"}
                       </DropdownMenuItem>
                     )}
-                    <StopMenuItems onStop={headerTurnRunning ? stopTurnFromHeader : undefined} onForceStop={canForceStop ? requestForceStop : undefined} />
+                    <StopMenuItems onStop={headerTurnRunning ? stopTurnFromHeader : undefined} onDone={canFinish ? requestDone : undefined} />
                     {isOwner && (
                       <>
                         {/* One row for the whole session control panel (model,

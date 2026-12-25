@@ -148,10 +148,10 @@ export function ModernSessionsRow({ row, inbox, now, busy, expanded, parking, on
             ) : (
               <>
                 {row.conversation_id && <Button variant="ghost" size="xs" onClick={onPin} title={row.pinned ? "Unpin" : "Pin to the top of the inbox"}>{row.pinned ? "Unpin" : "Pin"}</Button>}
-                {row.conversation_id && <Button variant="ghost" size="xs" onClick={onStash} title={row.dismissed ? "Restore to the inbox" : "Stash from the inbox; the agent keeps running"}>{row.dismissed ? "Restore" : "Stash"}</Button>}
+                {row.conversation_id && <Button variant="ghost" size="xs" onClick={onStash} title={row.dismissed ? "Restore to the inbox" : "Keep working in the background"}>{row.dismissed ? "Restore" : "Hide"}</Button>}
                 {row.bucket === "dead"
-                  ? <Button variant="ghost" size="xs" onClick={onPrune} title="Remove this stale row (no live process to kill)">Prune</Button>
-                  : row.conversation_id && <Button variant="ghost" size="xs" onClick={onKill} className="hover:text-sol-red" title="Kill this session">Kill</Button>}
+                  ? <Button variant="ghost" size="xs" onClick={onPrune} title="Remove this stale row (no live process to stop)">Prune</Button>
+                  : row.conversation_id && <Button variant="ghost" size="xs" onClick={onKill} className="hover:text-sol-red" title="Stop work and keep the transcript">Done</Button>}
               </>
             )}
           </span>

@@ -147,8 +147,8 @@ describe("the Modern session card", () => {
     expect(word(render({ _id: "c-n" }, { sectionStatus: "blocked" }))).toBe("Needs you");
     expect(word(render({ _id: "c-d" }, { sectionStatus: "done" }))).toBe("Done");
     expect(word(render({ _id: "c-p" }, { sectionStatus: "dormant" }))).toBe("Sleeping");
-    expect(word(render({ _id: "c-s" }, { variant: "stashed", onRestore: noop, onKill: noop, onClose: undefined, onPin: undefined }))).toBe("Stashed");
-    expect(word(render({ _id: "c-k" }, { variant: "dismissed", onRestore: noop, onKill: noop, onClose: undefined, onPin: undefined }))).toBe("Closed");
+    expect(word(render({ _id: "c-s" }, { variant: "stashed", onRestore: noop, onKill: noop, onClose: undefined, onPin: undefined }))).toBe("Hidden");
+    expect(word(render({ _id: "c-k" }, { variant: "dismissed", onRestore: noop, onKill: noop, onClose: undefined, onPin: undefined }))).toBe("Archived");
   });
 
   // Under the owners model a wait its agent owner answers files under Working

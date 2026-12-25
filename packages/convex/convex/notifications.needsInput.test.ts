@@ -556,16 +556,6 @@ describe("needs-input check — stall rule for hidden sessions", () => {
     expect(tables.conversations[0].inbox_stashed_at).toBeUndefined();
   });
 
-  test("a delayed stop check respects a later stash", async () => {
-    const { ctx, tables } = settledIdleWorld({
-      conv: { inbox_stashed_at: now, inbox_stash_hidden: true },
-      session: { agent_status: "stopped", agent_status_updated_at: now - 5000 },
-    });
-    const res = await performNeedsInputCheck(ctx as any, { conversation_id: "conv1", status_ts: now - 5000 });
-    expect(res.reason).toBe("hidden");
-    expect(tables.conversations[0].inbox_stashed_at).toBe(now);
-  });
-
   test("a dead process (stopped with content) un-stashes", async () => {
     const { ctx, tables } = settledIdleWorld({
       conv: { inbox_stashed_at: 111 },

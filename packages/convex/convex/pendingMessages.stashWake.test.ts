@@ -33,7 +33,7 @@ describe("stash wake rules at enqueue", () => {
       expect(conv.inbox_killed_at).toBe(60);
       expect(tables.pending_messages.at(-1).status).toBe("cancelled");
     }
-    await enqueuePendingMessage(ctx as any, conv, "u2" as any, { content: "ping", human: true });
+    await expect(enqueuePendingMessage(ctx as any, conv, "u2" as any, { content: "ping", human: true })).rejects.toThrow("Its owner can reopen it");
     expect(conv.status).toBe("completed");
     await enqueuePendingMessage(ctx as any, conv, "u1" as any, { content: "resume", human: true });
     expect(conv.status).toBe("active");

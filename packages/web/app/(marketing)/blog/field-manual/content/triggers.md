@@ -46,7 +46,7 @@ A run ends with a summary and a verdict on whether a person needs to act. If not
 - **Usage limits pause, they do not fail.** The run parks and resumes when the window resets, context intact, retries unspent.
 - **Failures retry** three times with backoff, then the trigger is marked failed, one click from the transcript.
 - **Each firing runs once,** even with several machines online, under a time cap.
-- **Killing a session cancels its triggers;** restoring it re-arms them.
+- **Done cancels a session's triggers;** restoring the session arms them again.
 
 Runs execute on the machine where the trigger was armed. A sleeping laptop runs what came due when it wakes; for work around the clock, arm triggers from a cloud host.
 

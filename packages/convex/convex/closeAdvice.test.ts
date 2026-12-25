@@ -6,7 +6,7 @@ import { allModules } from "./testModules.testkit";
 import { api, internal } from "./_generated/api";
 import { hashToken } from "./apiTokens";
 import { teamFeatureOffMessage } from "./lib/teamFeatureGuard";
-import { closeTooltip, type CloseFacts } from "@codecast/shared/contracts/closeKind";
+import { closeEffect, type CloseFacts } from "@codecast/shared/contracts/closeKind";
 import { classifyNamedWorkState } from "./conversations";
 import { adviceFromFacts, buildCloseAdvicePrompt, gatherCloseAdviceInput, parseCloseAdvice, type SessionFacts } from "./closeAdvice";
 
@@ -16,14 +16,14 @@ const NOW = Date.now();
 const none: CloseFacts = { inFlight: null, role: false, returnsOnDone: true, triggers: 0, parkedWake: null, waitingOnRun: false, takesDown: 0 };
 
 describe("adviceFromFacts", () => {
-  test("closing loses nothing in flight or armed, and says so in the Close tooltip's words", () => {
+  test("closing loses nothing in flight or armed, and says so in plain words", () => {
     const cases: Array<Partial<CloseFacts>> = [
       { inFlight: "live" }, { inFlight: "nested" }, { inFlight: "background" }, { inFlight: "loop" }, { inFlight: "limit" },
       { triggers: 2 }, { parkedWake: "blocker" }, { parkedWake: "wait", role: true }, { waitingOnRun: true },
     ];
     for (const c of cases) {
       const f = { ...none, ...c };
-      expect(adviceFromFacts(f)).toEqual({ verdict: "close", reason: closeTooltip(f).replace(/^Close: /, ""), decided_by: "facts" });
+      expect(adviceFromFacts(f)).toEqual({ verdict: "close", reason: closeEffect(f), decided_by: "facts" });
     }
     expect(adviceFromFacts({ ...none, inFlight: "live" })?.reason).toBe("hides it, back when it's done or needs you");
     expect(adviceFromFacts({ ...none, parkedWake: "blocker" })?.reason).toBe("stops it, wakes when its blocker clears, back when it's done or needs you");

@@ -854,31 +854,31 @@ function TriggerDetail({
         </span>
       </div>
 
-      {/* The triage-verb contract, stated where the user decides. Stash vs
-          dismiss/kill do different things to a trigger and nothing else in
+      {/* The triage-verb contract, stated where the user decides. Hide and
+          Done do different things to a trigger and nothing else in
           the UI says so at the moment of choice. */}
       {ARMED_STATUSES.has(primary.status) && (
         <p className="text-meta leading-relaxed text-sol-text-dim/80 border-t border-sol-border/20 pt-1.5">
           {isLoop ? (
             <>
               The agent set its own wakeup and controls this loop from inside the session — message it to steer or stop it.{" "}
-              <span className="text-sol-text-dim font-medium">Stash</span> keeps it looping quietly out of your queue;{" "}
-              <span className="text-sol-text-dim font-medium">dismiss/kill</span> tears the session — and its loop — down.
+              <span className="text-sol-text-dim font-medium">Hide</span> keeps it looping quietly out of your inbox;{" "}
+              <span className="text-sol-text-dim font-medium">Done</span> ends the session and its loop.
             </>
           ) : primary.originating_conversation_id === conversationId ? (
             <>
-              <span className="text-sol-text-dim font-medium">Stash</span> keeps this session running quietly — the trigger still fires here, out of your queue.{" "}
-              <span className="text-sol-text-dim font-medium">Dismiss/kill</span> retires the session and cancels this trigger.
+              <span className="text-sol-text-dim font-medium">Hide</span> keeps this session working out of your inbox, and the trigger still fires here.{" "}
+              <span className="text-sol-text-dim font-medium">Done</span> ends the session and cancels this trigger.
             </>
           ) : isRun ? (
             <>
-              Dismissing this run leaves the trigger armed — the next run replaces it.{" "}
+              Done on this run leaves the trigger armed, and the next run replaces it.{" "}
               <span className="text-sol-text-dim font-medium">Cancel</span> above stops future runs.
             </>
           ) : (
             <>
-              <span className="text-sol-text-dim font-medium">Stash</span> keeps the target session running quietly.{" "}
-              <span className="text-sol-text-dim font-medium">Dismiss/kill</span> on it cancels this trigger.
+              <span className="text-sol-text-dim font-medium">Hide</span> keeps the target session working out of your inbox.{" "}
+              <span className="text-sol-text-dim font-medium">Done</span> on it cancels this trigger.
             </>
           )}
         </p>

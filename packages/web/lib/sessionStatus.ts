@@ -71,8 +71,8 @@ export const SESSION_STATUS: Record<SessionStatus, SessionStatusMeta> = {
   shipping: { word: "Shipping", text: "text-sol-text-muted", color: "var(--sol-text-muted)", mark: "rocket", meaning: "Its change is on its way from CI to live" },
   dormant: { word: "Sleeping", text: "text-[color:color-mix(in_srgb,var(--sol-class-blue)_55%,var(--sol-text-dim))]", color: DORMANT_COLOR, mark: "moon", meaning: "Asleep until something wakes it" },
   idle: { word: "Idle", text: "text-sol-text-dim", color: "var(--sol-text-dim)", mark: "ring", meaning: "Nothing running, nothing asked" },
-  stashed: { word: "Stashed", text: "text-sol-text-dim", color: "var(--sol-text-dim)", mark: "aside", meaning: "Set aside; the agent may still run" },
-  killed: { word: "Closed", text: "text-sol-text-dim", color: "var(--sol-text-dim)", mark: "cross", meaning: "Stopped and filed away" },
+  stashed: { word: "Hidden", text: "text-sol-text-dim", color: "var(--sol-text-dim)", mark: "aside", meaning: "Out of your inbox; the agent keeps working" },
+  killed: { word: "Archived", text: "text-sol-text-dim", color: "var(--sol-text-dim)", mark: "cross", meaning: "Work stopped; the transcript is kept" },
 };
 
 /** A plan's derived state (shared derivePlanState) in the session vocabulary:

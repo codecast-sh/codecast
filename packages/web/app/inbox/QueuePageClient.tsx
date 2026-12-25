@@ -631,7 +631,7 @@ export function QueuePageClient() {
     advanceToNext();
   }, [advanceToNext]);
 
-  // "Send and stash": the message needs a live agent to process it, so this
+  // "Send and hide": the message needs a live agent to process it, so this
   // hides without killing — never the killing dismiss.
   const handleSendAndDismiss = useCallback(() => {
     if (currentSessionId) stashAfterSend(currentSessionId);

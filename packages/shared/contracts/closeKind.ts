@@ -142,7 +142,6 @@ export function closeEffect(f: CloseFacts): string {
   }
 }
 
-export const closeTooltip = (f: CloseFacts): string => `Close: ${closeEffect(f)}`;
 
 /** The Close facts as a Kill leaves them (convex cleanup.ts): a Kill cuts off
  *  what is in flight and retires the session, canceling its triggers and

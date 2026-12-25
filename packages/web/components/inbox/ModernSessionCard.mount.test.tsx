@@ -43,7 +43,8 @@ const { offlineConvexClient } = await import("../../test-helpers/offlineConvex")
 const { ThemeContext } = await import("../ThemeProvider");
 const { useInboxStore } = await import("../../store/inboxStore");
 const { SessionCard } = await import("./SessionCard");
-const { SessionDoneHost, requestDone } = await import("./SessionActions");
+const { SessionDoneHost } = await import("./SessionActions");
+const { requestDone } = await import("../../lib/requestDone");
 
 const NOW = Date.now();
 const ID = "jx7000000000000000000000000000mc1";

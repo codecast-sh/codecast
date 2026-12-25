@@ -15,7 +15,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { canAccessDoc } from "./lib/access";
 import { resolveMentions, resolveSessionMentions } from "./lib/mentionResolve";
-import { canSendProductMessage, enqueuePendingMessage } from "./pendingMessages";
+import { canSendProductMessage, enqueuePendingMessage, refusedAsDone } from "./pendingMessages";
 import { siteUrl } from "./lib/siteUrl";
 import { artifactSpec, askAgentBrief, type ArtifactOp, type ArtifactType } from "@codecast/shared/artifacts";
 import { mayEditLive, type Caller } from "./lib/liveArtifactAccess";
@@ -97,6 +97,7 @@ export async function notifyLiveComments(
     if (caller.kind === "person" && !c.sent_to && mayEdit) {
       const sessions = await resolveSessionMentions(ctx, c.text, (conv) => canSendProductMessage(ctx, caller.userId, conv), caller.userId);
       for (const conv of sessions.slice(0, 3)) {
+        if (await refusedAsDone(ctx, caller.userId, conv)) continue;
         named = true;
         const brief = askAgentBrief({
           prompt: c.text,
