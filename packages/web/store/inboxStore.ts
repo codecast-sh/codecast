@@ -1,6 +1,6 @@
 import { resourceOffloadStubs, cancelResourceBatch, requeueMigrationBatch } from "./resourceOffloadActions";
 import { slotsLeaveOut, type InboxProjectionStamp, type SessionsProjectionSlot } from "./livenessSlots";
-import { UNPARKED, type ParkFields } from "@codecast/shared/contracts/decisionPark";
+import { UNPARKED, type ParkFields } from "@codecast/shared/contracts/decisionPark"; import { leavesFieldsOut } from "@codecast/shared/contracts/decisionForm";
 import { setFocusTop, type PriorityFocus } from "@codecast/shared/contracts/priorityFocus";
 import { movedQueueOrder, queueOrder, renumberQueue } from "../lib/workQueue";
 import { planSyncChange } from "@codecast/shared/team/syncPlan";
@@ -1619,9 +1619,9 @@ export type DecisionKind = "single" | "multi" | "rank" | "form";
 // What the web hands answerDecision: one index (single), a typed answer, a
 // list of indexes (multi / rank) or a key→value map (form), or a dismissal.
 // `presence`: the passkey grant string an Ask first Approve spends; it rides
-// the dispatch's arguments to the server's gate and is written to no row.
-export type DecisionAnswerInput = { index?: number; text?: string; json?: any; presence?: string } | { dismiss: true };
-export type DecisionFormField = { key: string; label: string; type: "text" | "number" | "select" | "bool"; options?: string[] };
+// the dispatch's arguments to the server's gate and is written to no row. So does `chosen`: the person answered every
+// field of the form, where an older app may have filled some in (shared/contracts/decisionForm).
+export type DecisionAnswerInput = { index?: number; text?: string; json?: any; presence?: string; chosen?: true } | { dismiss: true };
 export type DecisionHop = { role_id: string; recommendation?: number; note?: string; at: number; passed_at?: number };
 // `via`: the session that carried a person's answer at their word (cast decide answer --for-human).
 export type DecisionParty = { kind: "user" | "role" | "policy"; id: string; via?: string };
@@ -1668,7 +1668,8 @@ export type SessionDecisionItem = {
   category?: string;
   category_proposed?: string;
   doc_id?: string;
-  form?: { fields: DecisionFormField[] };
+  form?: import("@codecast/shared/contracts/decisionForm").DecisionForm;
+  answer_unconfirmed?: string[]; // keys of the form fields an older app may have sent untouched (convex lib/decisionFormAnswer)
   task_id?: string;
   station?: string;
   stack_id?: string;
@@ -17000,7 +17001,7 @@ function answerDecisionDraft(draft: Draft, decisionId: string, answer: DecisionA
   const row = draft.sessionDecisions[decisionId];
   // Open (pending, or still with its readers, whose people the page lets answer: takesAnswerFrom), or an answer on
   // record a person is changing (answerOpenToChange): the new pick is one more message, naming the answer it replaces.
-  if (!row || (row.status !== "pending" && row.status !== "checking" && ("dismiss" in answer || !answerOpenToChange(row)))) return;
+  if (!row || (row.status !== "pending" && row.status !== "checking" && ("dismiss" in answer || !answerOpenToChange(row))) || (!("dismiss" in answer) && leavesFieldsOut(row, answer))) return;
   const replaced = row.status === "answered" ? decisionAnswerLabel(row, { answer_index: row.answer_index, answer_text: row.answer_text, answer_json: row.answer_json }) : undefined;
   // A typed answer still waiting for its pause must not write the draft back.
   cancelDraftWrite(decisionDraftKey(decisionId));
@@ -17012,12 +17013,13 @@ function answerDecisionDraft(draft: Draft, decisionId: string, answer: DecisionA
     return;
   }
   const answerText = decisionAnswerLabel(row, { answer_index: answer.index ?? (Array.isArray(answer.json) ? answer.json[0] : undefined), answer_text: answer.text, answer_json: answer.json });
-  // Picking the answer already on record changes nothing and tells the agent nothing.
-  if (replaced !== undefined && answerText === replaced) return;
+  // Picking the answer already on record changes nothing and tells the agent nothing, unless it confirms one it was told to doubt.
+  const confirms = replaced !== undefined && answerText === replaced;
+  if (confirms && !row.answer_unconfirmed?.length) return;
   row.status = "answered";
   row.answer_index = answer.index ?? (Array.isArray(answer.json) ? answer.json[0] : undefined);
   row.answer_text = answer.text;
-  row.answer_json = answer.json;
+  row.answer_json = answer.json; row.answer_unconfirmed = undefined;
   row.resolved_at = now;
   // The chosen option enters the session as a normal user message so the
   // parked agent resumes with it — same rail as typing into the composer,
@@ -17032,7 +17034,7 @@ function answerDecisionDraft(draft: Draft, decisionId: string, answer: DecisionA
   // against its ask and link back to the `cast decide` call.
   // A silent card (a staffing proposal's pointer, org-staffing.md S4) is
   // cleared by the answer and delivers nothing: the author is not woken.
-  const content = answerText && !row.silent ? formatDecisionAnswer({ id: decisionId, question: row.question, answer: answerText, ...(replaced ? { detail: `This changes my earlier answer, which was: ${replaced}` } : {}) }) : undefined;
+  const content = answerText && !row.silent ? formatDecisionAnswer({ id: decisionId, question: row.question, answer: answerText, ...(replaced ? { detail: confirms ? "This confirms my earlier answer." : `This changes my earlier answer, which was: ${replaced}` } : {}) }) : undefined;
   const convId = row.conversation_id;
   // A Run on a `cast decide --run` card (commandRun.ts) is the server's to
   // deliver, with the command's output, once the machine has run it.

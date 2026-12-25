@@ -59,6 +59,7 @@ import { tellTaskWaiters } from "./lib/waitingOn";
 import { insertTaskComment } from "./tasks";
 import { settleIncidentRuns } from "./flowStops";
 import { answerLabel, userMayRead, verdictOfRow, type Verdict } from "./sessionDecisions";
+import { waitNoteOf } from "./lib/decisionFormAnswer";
 import {
   isTerminalTaskStatus,
   isUnblocked,
@@ -106,7 +107,8 @@ async function answeredNote(ctx: Ctx, row: Doc<"session_decisions">, verdict: Ve
   const shared = !!label && (ws.type === "personal"
     ? await userMayRead(ctx, ws.userId, row)
     : !!conv && workspacesMatch(workspaceForConversation(conv), ws));
-  return waitMetNote("decision", { atOnce, ...(shared ? { answer: unmention(inlineForeignText(label).slice(0, 120)) } : {}) });
+  const unsure = waitNoteOf(row, shared);
+  return waitMetNote("decision", { atOnce, ...(shared ? { answer: unmention(inlineForeignText(label).slice(0, 120)) } : {}) }) + (unsure ? `; ${unmention(inlineForeignText(unsure))}` : "");
 }
 
 /** An answer quoted in a system note addresses nobody: "@bob" there would

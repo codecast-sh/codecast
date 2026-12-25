@@ -1,6 +1,7 @@
 import type { Id } from "./_generated/dataModel";
 import { cleanFrameLabel, formatUserMessage, neutralizeFrameTags, restoreFrameTags } from "@codecast/shared/contracts";
 import { formatJointMessage, parseJointMessage } from "@codecast/shared/contracts/jointMessage";
+import { withUnconfirmedNote } from "./lib/decisionFormAnswer";
 import type { AccessLevel } from "./privacy";
 import { NEUTRAL_TEAMMATE, personNamer, publicPersonName, type Namer } from "./lib/personNaming";
 
@@ -64,9 +65,11 @@ const USER_PART_RE = /<user-message\s+from="([^"]*)"[^>]*>([\s\S]*?)<\/user-mess
  * when it is a joint turn or a taken suggestion the server can vouch for (it
  * names the sender, or matches that person's live draft in this composer, as
  * jointTurnBody rules); every other frame tag is neutralized, which reads
- * the same in the transcript.
+ * the same in the transcript. An app sends a decision's answer here too, and a
+ * form answer it could not vouch for first gains the fields to confirm.
  */
 export async function composerSendContent(ctx: { db: any }, conversationId: Id<"conversations">, senderUserId: Id<"users">, content: string): Promise<string> {
+  content = await withUnconfirmedNote(ctx, conversationId, content);
   if (neutralizeFrameTags(content) === content) return content;
   const sender: any = await ctx.db.get(senderUserId);
   const own = ownSignatures(sender);

@@ -51,8 +51,9 @@ export function normalizeVerdict(row: DecisionRow, raw: Verdict): Verdict | { er
   const values = raw.answer_json;
   if (!values || typeof values !== "object" || Array.isArray(values)) return { error: "form answer needs key=value pairs" };
   const fields = row.form?.fields ?? [];
+  const left = fields.filter((f) => values[f.key] === undefined || values[f.key] === null);
+  if (left.length) return { error: `form field${left.length === 1 ? "" : "s"} missing: ${left.map((f) => f.key).join(", ")}` };
   for (const f of fields) {
-    if (!(f.key in values)) return { error: `form field missing: ${f.key}` };
     const val = values[f.key];
     // Each value must match the field's declared type: the CLI coerces by
     // that type, and the web sends typed inputs; anything else is refused.
