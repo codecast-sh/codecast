@@ -3340,7 +3340,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   // hand to another app through the system share sheet, or send to a chat.
   // Opening the link to anyone asks first; closing it is one press.
   const openLinkedMessageRef = useRef<(messageId: string) => void>(() => {});
-  const messageLinksItem = useMessageLinksItem(conversation?.is_own ? (id as string) : undefined, (messageId) => openLinkedMessageRef.current(messageId));
+  const messageLinksItem = useMessageLinksItem(id as string, (messageId) => openLinkedMessageRef.current(messageId), showToast);
   const handleShareConversation = useCallback(() => {
     if (!conversation || !id) return;
     const convId = id as Id<"conversations">;
@@ -3405,8 +3405,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
           ]);
         },
       });
-      const messageLinks = messageLinksItem();
-      if (messageLinks) items.push(messageLinks);
+      items.push(messageLinksItem());
     }
     if (chatOn) {
       items.push({
