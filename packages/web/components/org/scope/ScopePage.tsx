@@ -43,6 +43,7 @@ import { RoleFailoverLine } from "../RoleFailoverNote";
 import { parentName, roleManagerNames } from "../orgMeta";
 import type { OrgRole, OrgTree } from "../orgTypes";
 import { useScopeIds } from "../../../hooks/useScopeIds";
+import { RolePanel } from "../../conversation/SessionOverview";
 import { ScopePanel } from "./ScopePanel";
 import { ObjectLink } from "../company/SheetFrame";
 import { managersNamed } from "../company/sheets/sheetModel";
@@ -233,6 +234,7 @@ export function ScopePageInner({ id, session, href }: { id: string; session?: Se
   const cleanChatOn = useInboxStore((st) => cleanChatOf((st as any).anchors, standingId ?? undefined));
   const setAnchorCleanChat = useInboxStore((st) => st.setAnchorCleanChat);
   const cleanChat = useMemo(() => (seatAnchorId && canEditBrief ? { on: cleanChatOn, onToggle: () => setAnchorCleanChat(seatAnchorId, !cleanChatOn) } : null), [seatAnchorId, canEditBrief, cleanChatOn, setAnchorCleanChat]);
+  const closeForOverview = useCallback(() => setPanelOpen(false), []);
   const togglePanel = useCallback(() => setPanelOpen((v) => !v), []);
   const openRetire = useCallback(() => setRetireOpen(true), []);
   const paused = role?.status === "paused";
@@ -388,15 +390,17 @@ export function ScopePageInner({ id, session, href }: { id: string; session?: Se
           {role?.failover && <RoleFailoverLine role={role} failover={role.failover} viewerId={me?.user_id ?? meId} nameOf={(id) => tree?.people.find((p) => p.user_id === id)?.name || "a teammate"} className={cn("mx-3 mt-2")} {...(canEdit || role.failover.from.user_id === (me?.user_id ?? meId) ? { onMoveBack: () => store().moveOrgRoleBack(role._id), onKeep: () => store().keepOrgRoleHere(role._id) } : {})} />}
           {standingId ? (
             <div className="flex-1 min-h-0">
-              <InboxConversation
-                isIdle={!!(standing as any)?.is_idle}
-                sessionError={(standing as any)?.session_error}
-                lastUserMessage={(standing as any)?.last_user_message}
-                {...paneProps}
-                sessionId={standingId}
-                seat={seat}
-                autoFocusInput={!phone}
-              />
+              <RolePanel.Provider value={panelOpen ? closeForOverview : null}>
+                <InboxConversation
+                  isIdle={!!(standing as any)?.is_idle}
+                  sessionError={(standing as any)?.session_error}
+                  lastUserMessage={(standing as any)?.last_user_message}
+                  {...paneProps}
+                  sessionId={standingId}
+                  seat={seat}
+                  autoFocusInput={!phone}
+                />
+              </RolePanel.Provider>
             </div>
           ) : role ? (
             <ScopeUnseated role={role} tree={tree} canEdit={canEdit} hostName={hostName} busy={provisioning} onProvision={provision} onOpenBoard={() => setPanelOpen(true)} />

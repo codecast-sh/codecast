@@ -1,10 +1,15 @@
+import { threadStateShown, threadStateCardLine } from "@codecast/shared/contracts";
+import type { Id } from "./_generated/dataModel";
+import type { QueryCtx } from "./_generated/server";
+import { evidenceOf, overviewDue, overviewPrompt, overviewValue, readOverview, type Evidence } from "./lib/sessionOverview";
+import { approxMessageBytes, MESSAGE_SCAN_BYTE_LIMIT } from "./userMessagesFilter";
 import { v } from "convex/values";
 import { query, action, internalQuery, internalMutation, internalAction } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { canAccessConversation } from "./lib/access";
 import { isLowSignalPrompt } from "./lib/titleText";
-import { CHEAP_MODEL, callModel } from "./lib/anthropic";
+import { CHEAP_MODEL, STRONG_MODEL, callModel, callModelMetered } from "./lib/anthropic";
 import type { VendorGate } from "./lib/vendorGuard";
 
 // Story and Summary are chunked first-person retellings of a session. Rather
@@ -408,5 +413,128 @@ export const generateStoryInternal = internalAction({
       generated_at: Date.now(),
     });
     return { ok: true };
+  },
+});
+
+// The side panel shares the session's cache and access boundary with Story.
+// Its own clock keeps a Story refresh from delaying an overview update.
+async function overviewState(ctx: QueryCtx, id: Id<"conversations">, user: Id<"users">) {
+  const conv = await ctx.db.get(id);
+  if (!conv || !await canAccessConversation(ctx, user, conv)) return null;
+  const row = await ctx.db.query("conversation_summaries")
+    .withIndex("by_conversation_id", q => q.eq("conversation_id", id)).unique();
+  const count = conv.message_count;
+  const revision = conv.transcript_revision ?? count;
+  // A failed or denied call leaves the transcript usable. Only new
+  // evidence warrants another automatic attempt.
+  const due = row?.overview_attempt_revision === revision ? null
+    : overviewDue(count, revision, row?.overview, row?.overview_attempt);
+  const status = threadStateShown(conv, count) && conv.thread_state
+    ? `${conv.thread_state_status ?? ""} ${threadStateCardLine(conv.thread_state)}`.trim()
+    : undefined;
+  return { row, count, revision, due, indexed: !!conv.nav_prompts_indexed_at, status };
+}
+
+export const getOverview = query({
+  args: { conversation_id: v.id("conversations") },
+  handler: async (ctx, args) => {
+    const user = await getAuthUserId(ctx);
+    const state = user && await overviewState(ctx, args.conversation_id, user);
+    if (!state) return null;
+    return { overview: state.row?.overview ?? null, due: state.due };
+  },
+});
+
+// One atomic reservation across tabs. Keep the last good draft while writing
+// its replacement. Re-read prior citations from source to avoid recursively
+// condensing a paraphrase and carrying a mistake through every revision.
+export const beginOverview = internalMutation({
+  args: { conversation_id: v.id("conversations"), user: v.id("users") },
+  handler: async (ctx, { conversation_id, user }) => {
+    const state = await overviewState(ctx, conversation_id, user);
+    const attempt = Date.now();
+    if (!state || state.due === null || state.due > attempt) return null;
+    const { row, count, revision, indexed } = state;
+    const lines = new Map<string, Evidence>();
+    const prompts = () => indexed
+      ? ctx.db.query("messages").withIndex("by_conversation_nav_prompt", q => q.eq("conversation_id", conversation_id).eq("nav_prompt", true))
+      : ctx.db.query("messages").withIndex("by_conversation_role_timestamp", q => q.eq("conversation_id", conversation_id).eq("role", "user"));
+    const replies = (before?: number) => ctx.db.query("messages")
+      .withIndex("by_conversation_role_timestamp", q => {
+        const range = q.eq("conversation_id", conversation_id).eq("role", "assistant");
+        return before === undefined ? range : range.lt("timestamp", before);
+      });
+    let through = 0;
+    async function scan(source: typeof prompts, order: "asc" | "desc", limit: number, budget = MESSAGE_SCAN_BYTE_LIMIT) {
+      let bytes = 0, seen = 0, kept = 0;
+      for await (const m of source().order(order)) {
+        through = Math.max(through, m.timestamp);
+        const entry = evidenceOf(m);
+        if (entry) {
+          lines.set(entry.id, entry);
+          kept++;
+        }
+        bytes += approxMessageBytes(m);
+        if (kept >= limit || ++seen >= 100 || bytes >= budget) break;
+      }
+    }
+    await scan(prompts, "asc", 4);
+    await scan(prompts, "desc", 12);
+    // A head and tail alone lose the answer that prompted a correction.
+    // Sample the last reply before the most recent changes of direction.
+    const asks = [...lines.values()].sort((a, b) => a.at - b.at);
+    for (const ask of asks.slice(1).slice(-5)) {
+      await scan(() => replies(ask.at), "desc", 1, MESSAGE_SCAN_BYTE_LIMIT / 5);
+    }
+    // A long run of autonomous work can push the answer to the last
+    // human question out of the tail as well.
+    const latest = asks.at(-1);
+    if (latest) {
+      await scan(() => ctx.db.query("messages").withIndex("by_conversation_role_timestamp",
+        q => q.eq("conversation_id", conversation_id).eq("role", "assistant").gt("timestamp", latest.at)),
+        "asc", 3, MESSAGE_SCAN_BYTE_LIMIT / 2);
+    }
+    await scan(replies, "desc", 16);
+    await scan(replies, "asc", 3);
+    let historyBytes = 0;
+    for (const step of row?.overview?.steps ?? []) {
+      if (historyBytes >= MESSAGE_SCAN_BYTE_LIMIT) break;
+      if (lines.has(step.id)) continue;
+      const source = await ctx.db.get(step.id);
+      if (source) historyBytes += approxMessageBytes(source);
+      const entry = source?.conversation_id === conversation_id && evidenceOf(source);
+      if (entry) lines.set(entry.id, entry);
+    }
+    const id = row?._id ?? await ctx.db.insert("conversation_summaries", { conversation_id, generated_at: attempt });
+    await ctx.db.patch(id, { overview_attempt: attempt, overview_attempt_revision: revision });
+    return { id, attempt, count, revision, through, status: state.status, lines: [...lines.values()].sort((a,b) => a.at - b.at) };
+  },
+});
+
+export const finishOverview = internalMutation({
+  args: { id: v.id("conversation_summaries"), attempt: v.number(), overview: overviewValue },
+  handler: async (ctx, { id, attempt, overview }) => {
+    const row = await ctx.db.get(id);
+    if (row?.overview_attempt === attempt) await ctx.db.patch(id, { overview });
+  },
+});
+
+export const generateOverview = action({
+  args: { conversation_id: v.id("conversations") },
+  handler: async (ctx, { conversation_id }): Promise<void> => {
+    const user = await getAuthUserId(ctx);
+    if (!user) return;
+    const draft = await ctx.runMutation(internal.storyMode.beginOverview, { conversation_id, user });
+    if (!draft?.lines.length) return;
+    const { id, attempt, lines, status, ...snapshot } = draft;
+    const result = await callModelMetered({
+      model: STRONG_MODEL, prompt: overviewPrompt(lines, status), max_tokens: 850,
+      label: "Session overview", timeout_ms: 60_000, gate: { ctx, scope: { conversationId: conversation_id } },
+    });
+    if (!result.reply) return;
+    const body = readOverview(stripModelPreamble(result.reply.text), lines);
+    await ctx.runMutation(internal.storyMode.finishOverview, {
+      id, attempt, overview: { ...snapshot, ...body, generated: Date.now() },
+    });
   },
 });

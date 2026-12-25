@@ -1,3 +1,5 @@
+import { SessionOverview, useOverviewToggle } from "./conversation/SessionOverview";
+import { usePanelLayout, PANEL_W } from "../hooks/usePanelLayout";
 import { useState, useRef, useMemo, useCallback, Suspense } from "react";
 import { useMountEffect } from "../hooks/useMountEffect";
 import { useDragGatedLayoutPersist } from "../hooks/useDragGatedLayoutPersist";
@@ -280,13 +282,22 @@ export function ConversationDiffLayout({
     ) : headerExtra;
   }, [changes, diffPanelOpen, hideDiff, headerExtra]);
 
+  const { layout: overviewLayout, measureRef } = usePanelLayout();
+  const { open, toggle, close } = useOverviewToggle(
+    !guest && !hideHeader && !isMobile && !commentRailW && (!diffPanelOpen || hideDiff)
+      && !!conversation?._id && isConvexId(conversation._id) && conversation.access_level !== "shared",
+  );
+  const end = useMemo(() => toggle
+    ? <div className="flex items-center gap-1">{headerEnd}{toggle}</div>
+    : headerEnd, [headerEnd, toggle]);
+
   const conversationViewProps = {
     ref: conversationRef,
     conversation,
     backHref: backHrefProp || "/team/activity",
     headerExtra: combinedHeaderExtra,
     headerLeft,
-    headerEnd,
+    headerEnd: end,
     commits: commits || EMPTY_LIST,
     pullRequests: pullRequests || EMPTY_LIST,
     hasMoreAbove,
@@ -354,8 +365,22 @@ export function ConversationDiffLayout({
   // Desktop: diff panel closed - simple layout
   if (!diffPanelOpen || hideDiff) {
     return (
-      <div className={`${heightClass} w-full overflow-y-auto relative`}>
-        <ConversationView {...conversationViewProps} />
+      <div ref={measureRef} className={`${heightClass} w-full relative flex`}>
+        <div className="flex-1 min-w-0 h-full overflow-y-auto relative">
+          <ConversationView {...conversationViewProps} />
+        </div>
+        {open && (
+          <div className={`border-l border-sol-border/40 ${overviewLayout === "side" ? "shrink-0" : "absolute z-20 inset-y-0 right-0 shadow-xl"}`}
+            style={{ width: PANEL_W, maxWidth: "95%" }}>
+            <SessionOverview key={conversation._id} conversation={conversation} close={close}
+              jump={(messageId, at) => {
+                if (overviewLayout !== "side") close();
+                useInboxStore.getState().requestNavigate(conversation._id, {
+                  scrollToMessageId: messageId, scrollToMessageTimestamp: at,
+                });
+              }} />
+          </div>
+        )}
       </div>
     );
   }
