@@ -13,6 +13,7 @@ import { cliSessionClassifier, recencyRankOf, type RecencyRank } from "./cliSess
 import { mutation, query, internalMutation, internalQuery, type QueryCtx, type MutationCtx } from "./functions";
 import { v } from "convex/values";
 import { clipText } from "./lib/wellFormed";
+import { resolveFirstMessageTitles } from "./lib/provisionalTitle";
 import { commandModelArgs, enqueueStartSession, launchModelKeyOf, modelIsFromDefault, resolveOwnerDevice } from "./lib/startQueue";
 import { fleetRowFields, subagentEnded } from "./subagentFleet";
 import { fixedPinRefusal, leaveStartQueue, pinKeptFrom, startQueuedForResume } from "./lib/startQueue";
@@ -713,35 +714,6 @@ async function foldWorkersUnderParents(
     folded.add(c.conv._id.toString());
   }
   return [...candidates, ...added].filter((c) => !folded.has(c.conv._id.toString()));
-}
-
-// First-message fetch only feeds a title fallback, so it's only needed for
-// the title-less conversations that actually made the displayed slice.
-async function resolveFirstMessageTitles(ctx: QueryCtx, convs: Doc<"conversations">[]) {
-  const firstMsgByConv = new Map<string, string>();
-  await Promise.all(
-    convs.map(async (conv) => {
-      if (conv.title) return;
-      const firstMessages = await ctx.db
-        .query("messages")
-        .withIndex("by_conversation_timestamp", (q) => q.eq("conversation_id", conv._id))
-        .order("asc")
-        .take(10);
-      for (const msg of firstMessages) {
-        const hasToolResults = msg.tool_results && msg.tool_results.length > 0;
-        if (msg.role === "user" && !hasToolResults) {
-          const text = msg.content?.trim();
-          if (text) {
-            let firstUserMessage = clipText(text, 120);
-            if (text.length > 120) firstUserMessage += "...";
-            firstMsgByConv.set(conv._id.toString(), firstUserMessage);
-            break;
-          }
-        }
-      }
-    })
-  );
-  return firstMsgByConv;
 }
 
 // Hard cap on per-field diff size stored on conversation rows. Daemon already
