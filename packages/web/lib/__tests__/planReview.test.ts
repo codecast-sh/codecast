@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   PLAN_CHOICE, holdsAnswers, isPlanNote, planAnswerOf, planAnswerPayload, planAnswerRow, planCanRequestChanges, planHasText,
-  planNotesFate, planNotesKey, planOfInput, planOutcome, planSendState, planTitle, planWaiting,
+  planNotesFate, planNotesKey, planOfInput, planOutcome, planResultCarries, planSendState, planTitle, planWaiting,
 } from "../planReview";
 import { formatPlanFeedback } from "../quoteFormat";
 
@@ -155,5 +155,16 @@ describe("planSendState and planNotesFate", () => {
     expect(fate(true, "changes", "delivered")).toBe("drop");
     expect(fate(false, "clear", "delivered")).toBe("move");
     expect(planNotesFate({ exit: false, stale: true, sent: null, state: "none" })).toBe("keep");
+  });
+
+  test("notes the plan's own result holds went out, whatever the queue and the card remember", () => {
+    const notes = "> a line\n\ntoo vague";
+    const said = { content: `The user rejected it. The user said:\n${formatPlanFeedback(notes).replace(/\n/g, "  \n")}` };
+    expect(planResultCarries(said, notes)).toBe(true);
+    expect(planResultCarries(said, "> a line\n\nadd tests")).toBe(false);
+    expect(planResultCarries({ content: "User has approved your plan." }, notes)).toBe(false);
+    expect(planResultCarries(said, " ")).toBe(false);
+    expect(planResultCarries(undefined, notes)).toBe(false);
+    expect(planNotesFate({ exit: true, stale: true, sent: null, state: "none", carried: true })).toBe("drop");
   });
 });

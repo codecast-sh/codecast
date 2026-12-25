@@ -13,8 +13,10 @@ import { retryPendingSend, useInboxStore } from '@codecast/web/store/inboxStore'
 import { peekReviewBatch } from '@codecast/web/lib/reviewActions';
 import {
   PLAN_CHOICE, isEnterPlanTool, isExitPlanTool, planAnswerOf, planAnswerPayload, planAnswerRow, planCanRequestChanges,
-  planHasText, planHeld, planNotesFate, planNotesKey, planOfInput, planOutcome, planPlace, planSendState, planTitle, planWaiting, type PlanAnswer,
+  planHasText, planHeld, planNotesFate, planNotesKey, planOfInput, planOutcome, planPlace, planResultCarries, planSendState, planTitle, planWaiting, type PlanAnswer,
 } from '@codecast/web/lib/planReview';
+import { noteCallSent, useRefusedAfterSend } from '@codecast/web/lib/lateRefusals';
+import { LiveTailContext } from '@codecast/web/lib/conversationBlockContexts';
 import { Text as RNText } from '@/components/Themed';
 import { themedStyles, useTheme } from '@/constants/Theme';
 import { showActionSheet } from '@/lib/popups';
@@ -57,11 +59,16 @@ export function PlanModeCard({ tool, result, conversationId, messageId, noteBatc
   // The answer sent from this card that the queue still holds (saved with it, so it
   // survives a relaunch): on its way, refused, or settled with the server.
   const row = useInboxStore((s) => (exit && conversationId ? planAnswerRow(s.messages[conversationId], s.pendingMessages[conversationId], tool.id) : undefined));
-  const sent = remembered ?? (row ? planAnswerOf(row.content) ?? undefined : undefined);
+  const answered = remembered ?? (row ? planAnswerOf(row.content) ?? undefined : undefined);
   // A row missing from the queue says "delivered" only while the plan itself is in these rows: with an
   // old window loaded the queue was not read for this plan, and its notes must not be dropped on that.
   const held = useInboxStore((s) => exit && !!conversationId && planHeld(s.messages[conversationId], tool.id));
-  const state = planSendState(row, !!remembered && held);
+  const queued = planSendState(row, !!remembered && held);
+  // The daemon refused the answer (it came too late, or the plan's menu has no line for it): the plan is open
+  // again. A newer answer still in the queue, on its way or not sent, speaks for the card instead.
+  const refused = useRefusedAfterSend(tool.id) && queued !== 'flight' && queued !== 'failed';
+  const state = refused ? 'none' : queued;
+  const sent = refused ? undefined : answered;
   const waiting = planWaiting({ exit, resulted: !!result, canAnswer: canAnswer && !!conversationId, sent: !!sent, current: place === 'current' });
   const quotable = waiting && !!plan && !!noteBatchId;
   const notes = useInboxStore((s) => (noteBatchId ? (s.reviewComments[noteBatchId] ?? []).filter((c) => c.messageId === key).length : 0));
@@ -79,16 +86,17 @@ export function PlanModeCard({ tool, result, conversationId, messageId, noteBatc
     if (!exit || !noteBatchId || !conversationId) return;
     const s = useInboxStore.getState();
     if (notes) {
-      const fate = planNotesFate({ exit, stale, sent: sent ?? null, state });
+      const fate = planNotesFate({ exit, stale, sent: sent ?? null, state, carried: planResultCarries(result, peekReviewBatch(noteBatchId, key)) });
       if (fate === 'move') s.moveReviewComments(noteBatchId, key, messageId);
       else if (fate === 'drop') (s.reviewComments[noteBatchId] ?? []).filter((c) => c.messageId === key).forEach((c) => s.removeReviewComment(noteBatchId, c.id));
     }
-    if (stale && state === 'failed' && row) {
-      s.removeOptimisticMessage(conversationId, row._clientId ?? row._id);
+    const drop = stale && state === 'failed' && row;
+    if (drop) s.removeOptimisticMessage(conversationId, row._clientId ?? row._id);
+    if (drop || refused) {
       _planSent.delete(sentKey);
       setRemembered(undefined);
     }
-  }, [exit, stale, state, sent, notes, noteBatchId, conversationId, key, messageId, row, sentKey]);
+  }, [exit, stale, state, sent, refused, notes, noteBatchId, conversationId, key, messageId, row, sentKey, result]);
 
   // A long press on a block offers a note on it, under this plan's own key.
   const press = useMemo<MessageLongPress | null>(() => (quotable ? (_copies, unit) => {
@@ -124,6 +132,7 @@ export function PlanModeCard({ tool, result, conversationId, messageId, noteBatc
     // The notes ride the answer and stay in the batch until it is known to have gone: a
     // refused send can be tried again, and a plan that moved on hands them to the tray.
     const batch = a === 'changes' && noteBatchId ? peekReviewBatch(noteBatchId, key) : '';
+    noteCallSent(tool.id);
     _planSent.set(sentKey, a);
     setRemembered(a);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);

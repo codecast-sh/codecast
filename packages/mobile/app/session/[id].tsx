@@ -1793,7 +1793,8 @@ function SystemMessage({ message, conversationId }: { message: Message; conversa
           {warning ? 'warning' : message.subtype.replace(/_/g, ' ')}
         </RNText>
       )}
-      <RNText style={[styles.systemMessageText, warning && styles.systemWarningText]} numberOfLines={2}>{content}</RNText>
+      {/* Whole when it says why a plan started another way than its button: cut, it drops that Claude asks before each edit. */}
+      <RNText style={[styles.systemMessageText, warning && styles.systemWarningText]} numberOfLines={message.subtype === 'plan_context_kept' ? undefined : 2}>{content}</RNText>
     </RNView>
   );
 }

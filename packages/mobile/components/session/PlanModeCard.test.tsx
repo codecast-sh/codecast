@@ -23,6 +23,10 @@ const palette = new Proxy({}, { get: (_t, k) => `color:${String(k)}` });
 mock.module('@/constants/Theme', () => ({ themedStyles: (build: (t: unknown) => unknown) => build(palette), useTheme: () => palette }));
 mock.module('expo-haptics', () => ({ impactAsync: () => {}, ImpactFeedbackStyle: { Light: 'l', Medium: 'm' } }));
 mock.module('@expo/vector-icons/FontAwesome', () => ({ default: host('Icon') }));
+const { planAnswerPayload } = await import('@codecast/web/lib/planReview');
+const { peekReviewBatch } = await import('@codecast/web/lib/reviewActions');
+const { noteCallRefused, resetLateRefusalsForTest } = await import('@codecast/web/lib/lateRefusals');
+const { LiveTailContext } = await import('@codecast/web/lib/conversationBlockContexts');
 const sheets: Array<Array<{ label: string }>> = [];
 mock.module('@/lib/popups', () => ({ showActionSheet: (_t: unknown, items: Array<{ label: string }>) => { sheets.push(items); }, appAlert: () => {} }));
 // The markdown body and its fold are drawn elsewhere; here they are the plan's own text.
@@ -68,6 +72,7 @@ beforeEach(() => {
   sends.length = 0;
   sheets.length = 0;
   blockPress = null;
+  resetLateRefusalsForTest();
   // The real store keeps the queue (pendingMessages), as the app does: only the network is stubbed.
   useInboxStore.setState({
     messages: { [CONV]: [{ _id: 'm1', role: 'assistant', content: '', timestamp: 1, tool_calls: [callOf('call-new')] }] },
@@ -413,5 +418,65 @@ describe('a plan\'s notes', () => {
       pendingMessages: { [CONV]: [{ _id: 'old', _clientId: 'old', role: 'user', content: '{"__cc_poll":true,"keys":["4"],"text":"x","display":"Requested changes"}', timestamp: Date.now(), _isSettled: true }] },
     } as never);
     expect(labels(render({ tool })).slice(0, 2)).toEqual(['Start, clear context', 'Start, keep context']);
+  });
+
+  test('sent back with its notes before the app was closed, the plan drops them instead of handing them on', () => {
+    const tool = fresh(); withNewest(tool);
+    useInboxStore.setState({ reviewComments: { [CONV]: [note('p1', 'too vague'), note('b1', 'keep me', 'm1')] } } as never);
+    const said = `The user rejected the plan. The user said:\n${JSON.parse(planAnswerPayload('changes', peekReviewBatch(CONV, 'm1#plan'))).text}`;
+    render({ tool, result: { content: said, is_error: true } });
+    expect(batch()).toEqual(['b1@m1']);
+  });
+
+  test('delivered counts only while the plan is in these rows: an old window keeps the notes of an answer the queue let go of', () => {
+    const tool = fresh(); withNewest(tool);
+    useInboxStore.setState({ reviewComments: { [CONV]: [note('p1', 'too vague')] } } as never);
+    press(buttons(render({ tool }))[2]);
+    // One write, as opening an old window is: the rows change and the queue of the live tail is not there.
+    setStore({ messages: { [CONV]: [{ _id: 'm0', role: 'user', content: 'older', timestamp: 0 }] }, pendingMessages: {} });
+    expect(batch()).toEqual(['p1@m1#plan']);
+  });
+});
+
+// The daemon presses a plan's key only when it can, and says so in a row that names the call (LateAnswerRail).
+describe('an answer the daemon refused', () => {
+  const settle = () => TestRenderer.act(() => useInboxStore.getState().settleOptimisticMessage(CONV, queue().at(-1)!._clientId!));
+  const refuse = (call: string, at = Date.now()) => TestRenderer.act(() => noteCallRefused(call, at));
+
+  test('opens the plan again with its three answers, and the next one is sent', () => {
+    const tool = fresh(); withNewest(tool);
+    const r = render({ tool });
+    press(buttons(r)[0]);
+    settle();
+    expect(labels(r).some((l) => l.startsWith('Start'))).toBe(false);
+    refuse(tool.id, Date.now() + 5);
+    expect(labels(r)).toEqual(['Start, clear context', 'Start, keep context', 'Request changes']);
+    const later = Date.now() + 10;
+    while (Date.now() < later);
+    press(buttons(r)[1]);
+    expect(sends.map((s) => JSON.parse(s).keys)).toEqual([['1'], ['3']]);
+    // The new answer closes the card again: the refusal was of the first one.
+    expect(labels(r).some((l) => l.startsWith('Start'))).toBe(false);
+  });
+
+  test('a refusal of another call, or one from before this answer, leaves the card answered', () => {
+    const tool = fresh(); withNewest(tool);
+    const r = render({ tool });
+    press(buttons(r)[0]);
+    settle();
+    refuse('toolu_other');
+    refuse(tool.id, Date.now() - 60_000);
+    expect(labels(r).some((l) => l.startsWith('Start'))).toBe(false);
+  });
+
+  test('after a relaunch the refusal does not open a card whose newer answer is still on its way', async () => {
+    const tool = fresh(); withNewest(tool);
+    press(buttons(render({ tool }))[0]);
+    mounted.splice(0).forEach((x) => TestRenderer.act(() => x.unmount()));
+    // The card's memory of the send is gone; the row of the earlier refusal is drawn again.
+    resetLateRefusalsForTest();
+    refuse(tool.id, Date.now() - 60_000);
+    const again = render({ tool }, await relaunched());
+    expect(labels(again).some((l) => l.startsWith('Start'))).toBe(false);
   });
 });

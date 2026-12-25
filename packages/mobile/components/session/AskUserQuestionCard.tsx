@@ -9,6 +9,7 @@ import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { Text as RNText } from '@/components/Themed';
 import { themedStyles, useTheme } from '@/constants/Theme';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
+import { noteCallSent, useRefusedAfterSend } from '@codecast/web/lib/lateRefusals';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
 import { buildPollPayload, pollCardAnswers, pollClosedLabel, pollKeyForOption, pollDeadline, POLL_TIMED_OUT, type PollSelections } from '@codecast/web/lib/pollPayload';
 import { pollAllAnswered, pollNeedsSubmit, tapPollOption } from '@/lib/askPoll';
@@ -42,7 +43,10 @@ function AskUserQuestionCard({ tool, result, conversationId, parsedInput, deadli
   const Theme = useTheme();
 
   const [selections, setSelections] = useState<PollSelections>(() => _askUserSentState.get(tool.id) ?? {});
-  const [sent, setSent] = useState(() => _askUserSentState.has(tool.id));
+  const [sentState, setSent] = useState(() => _askUserSentState.has(tool.id));
+  // The daemon refused the answer this card sent (it came too late, or another dialog covered the question): open again.
+  const refused = useRefusedAfterSend(tool.id);
+  const sent = sentState && !refused;
 
   const questions = (parsedInput.questions || []).map(q => ({ ...q, multiSelect: q.multiSelect ?? q.multi_select }));
   if (questions.length === 0) return null;
@@ -66,6 +70,7 @@ function AskUserQuestionCard({ tool, result, conversationId, parsedInput, deadli
   // the live /poll picker on the daemon to advance the blocked agent.
   const send = (sels: PollSelections, content: string) => {
     if (!conversationId) return;
+    noteCallSent(tool.id);
     _askUserSentState.set(tool.id, sels);
     setSelections(sels);
     setSent(true);
