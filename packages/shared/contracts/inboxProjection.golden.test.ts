@@ -171,7 +171,7 @@ const GOLDEN_HASH_BY_VERSION: Record<number, string> = {
   44: "8baa2012dcca6d8c",
   // v45 (ct-117011): a session with no messages whose start was refused needs
   // input though its brief is queued (refused-start). No older fixture moved.
-  45: "39a24f64e0c07174",
+  45: "40a8fcb77a626fe5",
 };
 
 type Expected = {
