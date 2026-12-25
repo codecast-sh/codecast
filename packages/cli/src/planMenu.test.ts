@@ -116,8 +116,10 @@ describe("what is not a plan answer goes on as it was", () => {
     expect(press(unnumbered, SENT.keep)).toEqual({ steps: [{ key: "3" }], dropped: [] });
   });
 
-  test("steps with more than one key are the poll's own", () => {
-    expect(press(planMenu, { __cc_poll: true, keys: ["1", "2"], display: "Start (keep context)" }).steps).toEqual([{ key: "1" }, { key: "2" }]);
+  test("steps with more than one key are the poll's own, and on a plan menu, which takes one, they are refused", () => {
+    const two = { __cc_poll: true, keys: ["1", "2"], display: "Start (keep context)" };
+    expect(press(screen("Ship the change?\n❯ 1. Deploy\n  2. Deny\nEnter to select · Esc to cancel"), two).steps).toEqual([{ key: "1" }, { key: "2" }]);
+    expect(press(planMenu, two)).toEqual({ steps: null, dropped: ["no-such-line"] });
   });
 });
 

@@ -150,3 +150,62 @@ describe("an answer in the menu's own words", () => {
     expect((await refused(cut, { __cc_poll: true, keys: ["1"] })).reason).toBe("menu-unread");
   }, 30_000);
 });
+
+// Any answer to a plan menu read whole presses a line only when exactly one line fits it. The first line loosens
+// permissions on every build, and it is what "yes", a bare 1 and Enter all came down to.
+describe("one line fits, or nothing is pressed", () => {
+  const BYPASS = ["Yes, and bypass permissions", "Yes, manually approve edits", "Tell Claude what to change"];
+  const CLEAR = ["Yes, clear context (12% used) and bypass permissions", "Yes, and bypass permissions", "Yes, manually approve edits", "Tell Claude what to change"];
+
+  /** A message the person typed while the daemon's card for `card` was open, delivered onto `live`. */
+  async function type(text: string, live: string[], card = planPane(live)) {
+    const f = fixture();
+    const prompt = parseInteractivePrompt(card, true)!;
+    const [session] = f.pendingInteractivePrompts.keys();
+    f.pendingInteractivePrompts.set(session, { timestamp: 0, options: prompt.options, misnumbered: prompt.misnumbered });
+    f.state.menu = planPane(live);
+    const err = await f.deliver(text, "typed").then(() => null, (e: unknown) => e as LateAnswerError);
+    return { pressed: f.events, reason: err?.reason, notice: err && lateAnswerNotice(err) };
+  }
+
+  test("a typed yes, which opens several lines", async () => {
+    for (const rows of [BYPASS, CLEAR, ...PLAN_MENUS.map((m) => m.rows)]) {
+      for (const yes of ["yes", "Yes", " yes "]) expect(await type(yes, rows)).toMatchObject({ pressed: [], reason: "two-lines" });
+    }
+    const { notice } = await type("yes", BYPASS);
+    expect(notice).toContain("Your message was not sent: more than one line of Claude's menu says that, and none was guessed. No key was pressed.");
+    expect(notice).toContain("kept so you can send it again");
+  }, 30_000);
+
+  test("a yes typed for a permission prompt, on a plan menu that opened since", async () => {
+    expect(await type("yes", BYPASS, NOT_PLAN_MENUS[0].screen)).toMatchObject({ pressed: [], reason: "two-lines" });
+    expect(await type("1", BYPASS, NOT_PLAN_MENUS[0].screen)).toMatchObject({ pressed: [], reason: "no-such-line" });
+  }, 30_000);
+
+  test("a label that is not on the menu, whatever key it came with", async () => {
+    for (const keys of [["1"], ["2"], ["Enter"], ["Down", "Enter"], ["1", "2"]]) {
+      for (const rows of [BYPASS, CLEAR]) expect((await refused(planPane(rows), { __cc_poll: true, keys, display: "Yes" })).reason).toBe("no-such-line");
+    }
+    expect((await refused(planPane(BYPASS), { __cc_poll: true, keys: ["Enter"], display: "Continue" })).reason).toBe("no-such-line");
+    expect((await refused(planPane(BYPASS), { __cc_poll: true, keys: ["Enter"] })).reason).toBe("no-such-line");
+  }, 30_000);
+
+  test("a line that is on the menu twice", async () => {
+    const twice = ["Yes, and bypass permissions", "Yes, manually approve edits", "Yes, manually approve edits", "Tell Claude what to change"];
+    for (const key of ["1", "2", "3"]) expect((await refused(planPane(twice), { __cc_poll: true, keys: [key], display: "Yes, manually approve edits" })).reason).toBe("two-lines");
+    expect(await type("Yes, manually approve edits", twice)).toMatchObject({ pressed: [], reason: "two-lines" });
+  }, 30_000);
+
+  test("words that open one line press it, unless that line loosens permissions and they do not say so", async () => {
+    expect(await type("yes, manually approve edits", CLEAR)).toMatchObject({ pressed: ["3"], reason: undefined });
+    expect(await type("Yes, manually", BYPASS)).toMatchObject({ pressed: ["2"], reason: undefined });
+    expect(await type("yes, clear context", CLEAR)).toMatchObject({ pressed: [], reason: "loosens-unsaid" });
+    expect(await type("yes, and", BYPASS)).toMatchObject({ pressed: [], reason: "loosens-unsaid" });
+  }, 30_000);
+
+  test("the person's own choice of a line stands: its number, all of its words, or its row on the card", async () => {
+    expect(await type("2", BYPASS)).toMatchObject({ pressed: ["2"], reason: undefined });
+    expect(await type("yes, and bypass permissions", BYPASS)).toMatchObject({ pressed: ["1"], reason: undefined });
+    expect(await answer(planPane(CLEAR), { __cc_poll: true, keys: ["1"], display: CLEAR[0] })).toEqual(["1"]);
+  }, 30_000);
+});

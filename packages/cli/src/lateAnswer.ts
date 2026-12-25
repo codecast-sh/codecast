@@ -60,7 +60,9 @@ const SENTENCE: Record<RefusedReason, string> = {
   "no-clear-line": "Claude's menu has no line that clears the context",
   "no-keep-line": "Claude's menu has no line that starts with the context kept",
   "no-changes-line": "Claude's menu has no line that asks for changes",
-  "two-lines": "two lines of Claude's menu say that, and neither was guessed",
+  "no-such-line": "Claude's plan menu has no line that says that",
+  "loosens-unsaid": "the line that fits also lets Claude work without asking you, and your answer doesn't say so",
+  "two-lines": "more than one line of Claude's menu says that, and none was guessed",
   "number-alone": "a number alone names no line of Claude's plan menu",
 };
 
