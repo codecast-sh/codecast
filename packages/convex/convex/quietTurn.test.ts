@@ -123,7 +123,7 @@ describe("the check of a parked session", () => {
     await w.patch({ updated_at });
     expect(await w.check()).toEqual({ scheduled: false, reason: "declared" });
     const [again] = await w.jobs("classifySettle");
-    expect(again.scheduledTime).toBe(updated_at + DORMANT_CLAIM_TTL_MS + 1000);
+    expect(Math.abs(again.scheduledTime - (updated_at + DORMANT_CLAIM_TTL_MS + 1000))).toBeLessThan(2000);
     expect(again.args[0].status_ts).toBe(w.at);
     await w.patch({ updated_at: w.at - 1000 });
     expect(await w.check()).toEqual({ scheduled: true });

@@ -15,9 +15,8 @@ export async function scheduleParkCheck(ctx: any, conversationId: Id<"conversati
   if (!isParkedStatus(status)) return;
   const conv: Doc<"conversations"> | null = await ctx.db.get(conversationId);
   if (!conv) return;
-  const now = Date.now();
-  const expires = conv.updated_at + DORMANT_CLAIM_TTL_MS + 1000;
-  await ctx.scheduler.runAt(expires > now ? expires : now + DORMANT_CLAIM_TTL_MS, internal.idleSummary.classifySettle, {
+  const left = conv.updated_at + DORMANT_CLAIM_TTL_MS + 1000 - Date.now();
+  await ctx.scheduler.runAfter(left > 0 ? left : DORMANT_CLAIM_TTL_MS, internal.idleSummary.classifySettle, {
     conversation_id: conversationId,
     status_ts: statusTs,
   });
