@@ -343,7 +343,7 @@ export function SessionItem({ session, isUnread, selected, onPress, onLongPress,
         </Pressable>
       )}
       {compact ? null : undelivered ? (
-        <RNText style={[styles.summaryText, { color: Theme.orange }]} numberOfLines={1}>{withLead}{undelivered}</RNText>
+        <RNText style={[styles.summaryText, { color: Theme.orange }]} numberOfLines={2}>{withLead}{undelivered}</RNText>
       ) : stateView ? (
         // The agent's pinned "where this stands" line (cast state) replaces the
         // generated summary, same rule as the web card. It dims once the
