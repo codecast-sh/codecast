@@ -8,6 +8,8 @@ import { fileURLToPath } from "node:url";
 import { injectViaTmux, resetSessionFileIndexForTests } from "./daemon.js";
 import { LateAnswerError, lateAnswerNotice } from "./lateAnswer.js";
 import { setForcedPastDialog } from "./pendingPromptHold.js";
+import { typedMenuReply } from "./typedPollAnswer.js";
+import { parseInteractivePrompt } from "./interactivePrompt.js";
 import { shellQuote, spawnHarness, waitFor } from "./test-helpers/messagingHarness.js";
 
 // A plan or a question answered from a card that was open a while ago (a phone back
@@ -39,15 +41,16 @@ afterEach(() => {
 });
 
 /** A pane showing an open dialog, a session whose transcript is `lines`. */
-function sessionWithDialog(lines: string[]) {
+function sessionWithDialog(lines: string[], opts: { freeTextRow?: string; stamp?: string; extra?: Record<string, string[]> } = {}) {
   const project = join(home, ".claude", "projects", "-late-answer");
   mkdirSync(project, { recursive: true });
   writeFileSync(join(project, `${SESSION}.jsonl`), lines.join("\n") + "\n");
+  for (const [id, other] of Object.entries(opts.extra ?? {})) writeFileSync(join(project, `${id}.jsonl`), other.join("\n") + "\n");
   const cwd = mkdtempSync(join(tmpdir(), "codecast-late-answer-"));
   const statePath = join(cwd, "state.json");
   const fixture = fileURLToPath(new URL("./test-helpers/questionMenuTui.ts", import.meta.url));
-  const pane = spawnHarness({ cwd, jsonlPath: statePath, command: `exec bun ${[fixture, statePath].map(shellQuote).join(" ")}` });
-  spawnSync("tmux", ["set-option", "-t", pane.tmuxSession, "@codecast_session_id", SESSION]);
+  const pane = spawnHarness({ cwd, jsonlPath: statePath, command: `exec bun ${[fixture, statePath, ...(opts.freeTextRow ? [opts.freeTextRow] : [])].map(shellQuote).join(" ")}` });
+  spawnSync("tmux", ["set-option", "-t", pane.tmuxSession, "@codecast_session_id", opts.stamp ?? SESSION]);
   const state = (): { menuOpen: boolean; declined: number; picked: string[]; delivered: string[] } => JSON.parse(readFileSync(statePath, "utf8"));
   return { pane, state, target: `${pane.tmuxSession}:0.0`, done: () => { pane.tearDown(); rmSync(cwd, { recursive: true, force: true }); } };
 }
@@ -73,7 +76,7 @@ test.skipIf(!Bun.which("tmux"))("the same with an answer from an older app, sent
   const { pane, state, target, done } = sessionWithDialog(permissionWaits());
   try {
     await waitFor(() => pane.capturePane().includes("Esc to cancel"));
-    setForcedPastDialog("old-form-late", false, Date.now() - 10 * MIN);
+    setForcedPastDialog("old-form-late", false, { created_at: Date.now() - 10 * MIN });
     await expect(injectViaTmux(target, answer({}), "claude", { delivery: { messageId: "old-form-late", conversationId: "conv-late" } })).rejects.toBeInstanceOf(LateAnswerError);
     expect(state()).toEqual(UNTOUCHED);
   } finally {
@@ -123,7 +126,7 @@ test.skipIf(!Bun.which("tmux"))("an answer in time still picks its option, with 
     try {
       await waitFor(() => pane.capturePane().includes("Esc to cancel"));
       const id = `in-time-${withId}`;
-      setForcedPastDialog(id, false, Date.now());
+      setForcedPastDialog(id, false, { created_at: Date.now() });
       await injectViaTmux(target, answer({ keys: ["3"], display: "Both: cap 2 + slow tier", ...(withId ? { tool_use_id: "q2" } : {}) }), "claude", { delivery: { messageId: id, conversationId: "conv-late" } });
       await waitFor(() => state().picked.length > 0);
       expect(state()).toMatchObject({ declined: 0, picked: ["3"], delivered: [] });
@@ -132,3 +135,61 @@ test.skipIf(!Bun.which("tmux"))("an answer in time still picks its option, with 
     }
   }
 }, 120_000);
+
+// Claude Code 2.1.357 and 2.1.358 end the question menu with "Type something else". The old check knew only "Type something",
+// read the menu as another dialog, and refused every answer in time, which left the agent blocked.
+test.skipIf(!Bun.which("tmux"))("an answer in time reaches a question menu, whatever its free-text row says", async () => {
+  for (const freeTextRow of ["Type something else", "Write your own answer"]) {
+    const { pane, state, target, done } = sessionWithDialog([call("q2", "AskUserQuestion", Date.now() - 5000)], { freeTextRow });
+    try {
+      await waitFor(() => pane.capturePane().includes("Esc to cancel"));
+      const id = `row-${freeTextRow.length}`;
+      setForcedPastDialog(id, false, { created_at: Date.now() });
+      await injectViaTmux(target, answer({ keys: ["3"], display: "Both: cap 2 + slow tier", tool_use_id: "q2" }), "claude", { delivery: { messageId: id, conversationId: "conv-late" } });
+      await waitFor(() => state().picked.length > 0);
+      expect(state()).toMatchObject({ declined: 0, picked: ["3"], delivered: [] });
+    } finally {
+      done();
+    }
+  }
+}, 120_000);
+
+// /clear gives the session a new id and nothing updates the pane's stamp: it still names the session before.
+test.skipIf(!Bun.which("tmux"))("after /clear the delivery's own session is judged, not the pane's stamp", async () => {
+  const before = "99999999-2222-4333-8444-555555555555";
+  const old = [call("q-before", "AskUserQuestion", Date.now() - 9 * MIN), result("q-before", Date.now() - 8 * MIN)];
+  for (const delivery of [{ messageId: "after-clear", conversationId: "conv-late", sessionId: SESSION }, { messageId: "after-clear", conversationId: "conv-late" }]) {
+    const { pane, state, target, done } = sessionWithDialog([call("q-after", "AskUserQuestion", Date.now() - 5000)], { stamp: before, extra: { [before]: old } });
+    try {
+      await waitFor(() => pane.capturePane().includes("Esc to cancel"));
+      const sent = injectViaTmux(target, answer({ keys: ["3"], display: "Both: cap 2 + slow tier", tool_use_id: "q-after" }), "claude", { delivery });
+      if (delivery.sessionId) {
+        await sent;
+        await waitFor(() => state().picked.length > 0);
+        expect(state()).toMatchObject({ picked: ["3"] });
+      } else {
+        // The old stamp's transcript never shows the question: what the daemon did before the delivery named its session.
+        await expect(sent).rejects.toMatchObject({ reason: "not-in-transcript" });
+        expect(state()).toEqual(UNTOUCHED);
+      }
+    } finally {
+      done();
+    }
+  }
+}, 120_000);
+
+// "Send again" sends the person's words as a message. Typed at a question menu, the converter would read "Cap at 2 full suites"
+// in them as the option and press it. Marked as a Send again, they wait for the menu to close.
+test.skipIf(!Bun.which("tmux"))("a Send again is not turned into a key by the question menu on screen", async () => {
+  const words = "Cap at 2 full suites, but only after the slow tier is done";
+  const { pane, state, target, done } = sessionWithDialog([call("q2", "AskUserQuestion", Date.now() - 5000)], { freeTextRow: "Type something else" });
+  try {
+    await waitFor(() => pane.capturePane().includes("Esc to cancel"));
+    expect(typedMenuReply(parseInteractivePrompt(pane.capturePane())!, words)).toContain('"keys":["1"]');
+    setForcedPastDialog("again-1", false, { created_at: Date.now(), client_id: "late-answer_1700000000000" });
+    await expect(injectViaTmux(target, words, "claude", { delivery: { messageId: "again-1", conversationId: "conv-late", sessionId: SESSION } })).rejects.toThrow("human answer");
+    expect(state()).toEqual(UNTOUCHED);
+  } finally {
+    done();
+  }
+}, 60_000);
