@@ -111,12 +111,14 @@ describe("a card its daemon did not live to close", () => {
     lastEmittedSyntheticPrompt.set(SID, UUID);
     const calls: Added[] = [];
     const pending = new Map<string, any>();
+    // The check catches its own errors, so a helper this list lacks would read as an unreadable screen.
+    const missing: string[] = [];
     let now = 1_000_000, screen: string | Error = IDLE;
     const deps: Record<string, unknown> = {
       ...interactivePrompt, Date: { now: () => now }, setTimeout: (run: () => void) => run(),
       swapHeld: () => false, isSupersededInPass: () => false, resumeSessionCache: new Map([[SID, "pane"]]),
       resumeInFlight: new Set(), expectedHibernationExits: new Set(), restartingSessionIds: new Map(), RESTART_GUARD_TTL_MS: 1,
-      isTmuxSessionMissingError: () => false, handleDeadSession: async () => {}, log: () => {},
+      isTmuxSessionMissingError: () => false, handleDeadSession: async () => {}, log: (line: string) => { if (/is not (defined|a function)/.test(line)) missing.push(line); },
       tmuxExec: async (args: string[]) => {
         if (args[0] === "capture-pane" && screen instanceof Error) throw screen;
         return { stdout: args[0] === "capture-pane" ? screen : "" };
@@ -124,15 +126,16 @@ describe("a card its daemon did not live to close", () => {
       syncServiceRef: stubSync(calls), readConversationCache: () => ({ [SID]: CONV }),
       pendingInteractivePrompts: pending, lastEmittedSyntheticPrompt, syntheticPromptGoneAt: new Map(), closeSyntheticPrompt,
       findSessionFile: () => null, primeOpenTaskScan: async () => {}, reconcileStatusFromPane: () => {},
-      isAgentLoginScreen: () => false, isClaudeBypassWarning: () => false, isCodexUpdateDialog: () => false, isResumeCwdPicker: () => false,
+      isAgentLoginScreen: () => false, isClaudeOnboardingScreen: () => false, isClaudeAutoDefaultOffer: () => false, isClaudeBypassWarning: () => false, isCodexUpdateDialog: () => false, isResumeCwdPicker: () => false,
       usageLimitMenuBanner: () => null, spendLimitDialogBanner: () => null, permissionRecordPending: new Map(),
       sessionHasPendingAskUserQuestion: () => asksInTranscript, autoDenyDeadline: () => null,
       nextSyntheticPromptUuid, interactivePromptMessageUuid: () => UUID, sessionPromptAnchor: () => "",
+      lastSentAgentStatus: new Map(), sendAgentStatus: () => {},
     };
     const check = new Function(...Object.keys(deps), `${code}; return heartbeatHealthCheck;`)(...Object.values(deps)) as (id: string) => Promise<void>;
     return {
       calls, pending,
-      beat: async (shown: string | Error, seconds: number) => { screen = shown; now += seconds * 1000; await check(SID); },
+      beat: async (shown: string | Error, seconds: number) => { screen = shown; now += seconds * 1000; await check(SID); expect(missing).toEqual([]); },
       closed: () => calls.flatMap((c) => c.messages.map((m) => m.messageUuid)),
     };
   }
