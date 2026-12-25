@@ -69,6 +69,25 @@ export function tasksForTracker<T extends TrackerTask>(rows: T[], trackerFilter:
   return rows.filter((t) => picked.includes(trackerOf(t)) && (!narrow || trackerScopesOf(t).includes(narrow)));
 }
 
+/** The scope belongs to one tracker: it stays only while that tracker is the
+ *  one pick, before and after the change. */
+export function keepsTrackerScope(before: string, after: string): boolean {
+  const was = parseTrackerFilter(before);
+  const now = parseTrackerFilter(after);
+  return was.length === 1 && now.length === 1 && was[0] === now[0];
+}
+
+/**
+ * Whether the rows of a list name their tracker. True: it mixes trackers, so
+ * every row names its own (codecast's too). False: the group header or the one
+ * picked tracker already says it. Unset leaves rows as they always were: rows
+ * that happen to share a tracker keep a synced row's mark, because nothing
+ * else on the screen names it.
+ */
+export function rowTrackerMarks(shown: TrackerTask[], opts: { grouped: boolean; picked: number }): boolean | undefined {
+  return opts.grouped || opts.picked === 1 ? false : mixesTrackers(shown) || undefined;
+}
+
 /** Rank by the shared provider order: codecast first, then the providers in
  *  `order`, then anything the list does not know, by name. */
 export function trackerRank(order: readonly string[], id: string): number {
