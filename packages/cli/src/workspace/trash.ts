@@ -15,6 +15,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { type HeldFileLock, tryFileLockSync } from "../lockFile.js";
 import { execFileAsync, spawn } from "../proc.js";
+import { heldReason, refuseHeld } from "./treePolicy.js";
 
 export const TRASH_PREFIX = "_trash-";
 
@@ -116,8 +117,9 @@ export async function worktreeRoots(checkout: string): Promise<string[]> {
   return roots;
 }
 
-/** Rename `target` to a trash sibling and return the new path. */
+/** Rename `target` to a trash sibling and return the new path. Throws, with it untouched, when the host's never-touch list covers it. */
 export function moveToTrash(target: string): string {
+  refuseHeld(target);
   const trashPath = path.join(path.dirname(target), `${TRASH_PREFIX}${randomUUID()}`);
   fs.renameSync(target, trashPath);
   // Why: a rename leaves the directory's own mtime untouched, and the sweep
@@ -155,6 +157,18 @@ export async function trashWhile(tree: string, finish: () => Promise<unknown>, h
   return trash;
 }
 
+/** Whether the never-touch list covers this trash: where it lies, or where the tree stood. */
+function trashHeld(trash: string): boolean {
+  if (heldReason(trash)) return true;
+  for (const inGitDir of [true, false]) {
+    try {
+      const former = JSON.parse(fs.readFileSync(destroyMarkOf(trash, inGitDir), "utf-8"))?.formerPath;
+      if (typeof former === "string" && heldReason(former)) return true;
+    } catch { /* no mark here */ }
+  }
+  return false;
+}
+
 function trashIn(dir: string, now = Date.now()): { due: string[]; young: string[] } {
   const found = { due: [] as string[], young: [] as string[] };
   let entries: string[];
@@ -166,6 +180,7 @@ function trashIn(dir: string, now = Date.now()): { due: string[]; young: string[
   for (const entry of entries) {
     if (!entry.startsWith(TRASH_PREFIX)) continue;
     const full = path.join(dir, entry);
+    if (trashHeld(full)) continue;
     try {
       const grace = entry.startsWith(SWEEPING_PREFIX) ? SWEEP_RETRY_MS : entry.startsWith(CHECKING_PREFIX) ? CHECK_RETRY_MS : TRASH_GRACE_MS;
       (now - fs.statSync(full).mtimeMs < grace ? found.young : found.due).push(full);
@@ -224,6 +239,7 @@ function leaveForSweep(trash: string, repoRoot: string): string | null {
 /** Delete a trashed tree off this process's loop, detached and at background IO priority. While another delete holds
  *  the sweep lock it is left where a sweep of `repoRoot` finds it, or, where none would, deleted all the same. */
 export function deleteInBackground(dir: string, repoRoot: string, run: SpawnDetached = spawnDetached, platform = process.platform): void {
+  if (trashHeld(dir)) return;
   const lock = takeSweepLock(path.dirname(dir));
   if (!lock && leaveForSweep(dir, repoRoot)) return;
   passSweepLock(lock ?? NO_LOCK, removeDetached([dir], run, platform));

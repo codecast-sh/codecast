@@ -154,6 +154,8 @@ import { useConversationApprovals, useConversationWorking } from '@codecast/web/
 import { hideMarkerPoints } from '@codecast/web/lib/imageNotes';
 import { agentDisplayName, agentSupportsFork, contextWindowTokens, isHostedAgentType, parseDecisionAnswer, ACTIVE_AGENT_STATUSES, MID_TURN_AGENT_STATUSES, DECISION_ANSWER_TAG_RE, SAFETY_BLOCK_HINT, CLOUD_AGENT_ACTION_SUBTYPE, parseScheduledTask, withoutStashedRunNote, WORKER_SETTLE_WORDS, policyTeamOf, sessionEscalationCaption, stripPastedContent, stripCompactionProvenance, isPollResponsePayload, personalSettingOn, type VaultReadyMessage } from '@codecast/shared/contracts';
 import { DELIVERY_FAILED_SUBTYPE, parseDeliveryFailedNotice } from '@codecast/shared/contracts/deliveryFailed';
+import { ANSWER_TOO_LATE_SUBTYPE, parseLateAnswerNotice } from '@codecast/shared/contracts/lateAnswer';
+import { LateAnswerRail } from '@/components/session/LateAnswerRail';
 import { MarkdownContent, CodeBlockWithCopy, linkifyPlainText } from '@/components/MarkdownRenderer';
 import { waitingWords } from '@codecast/web/components/triggerCadence';
 import { AnsiText } from '@/components/CodeText';
@@ -1664,6 +1666,11 @@ function SystemMessage({ message, conversationId }: { message: Message; conversa
   if (message.subtype === DELIVERY_FAILED_SUBTYPE) {
     const notice = parseDeliveryFailedNotice(message.content);
     if (notice) return <DeliveryFailedRail notice={notice} conversationId={conversationId} timestamp={message.timestamp} />;
+  }
+
+  if (message.subtype === ANSWER_TOO_LATE_SUBTYPE) {
+    const late = parseLateAnswerNotice(message.content);
+    if (late) return <LateAnswerRail notice={late} conversationId={conversationId} timestamp={message.timestamp} />;
   }
 
   if (message.subtype === 'scheduled_task_prompt' && message.content) {
@@ -4640,6 +4647,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
                     messageCount={conversation.message_count}
                     canEdit={!!conversation.is_own}
                     showToast={showToast}
+                    ownerDeviceId={(conversation as any).owner_device_id}
                   />
                 ) : null}
                 {conversation.git_branch && (

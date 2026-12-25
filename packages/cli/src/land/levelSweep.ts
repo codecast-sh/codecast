@@ -13,6 +13,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { gitTry } from "../wipSnapshot.js";
+import { heldReason } from "../workspace/treePolicy.js";
 import { unshippedPaths, type LevelResult } from "./level.js";
 import { levelWithRecord, pruneLevelBases, recordLevelBases } from "./levelBases.js";
 import type { FrozenChange } from "../workflow/flowChangeFile.js";
@@ -43,6 +44,8 @@ export type LevelSweepOutcome =
  */
 export async function levelOne(root: string, now = Date.now(), opts: { dryRun?: boolean } = {}): Promise<LevelSweepOutcome> {
   if (!shipSpec(root).level) return { root, skipped: "level not enabled" };
+  const held = heldReason(root, true);
+  if (held) return { root, skipped: held };
   const gitDir = await gitTry(root, ["rev-parse", "--absolute-git-dir"]);
   if (!gitDir) return { root, skipped: "not a git checkout" };
   // A linked worktree's git dir lives under the main one's worktrees/.

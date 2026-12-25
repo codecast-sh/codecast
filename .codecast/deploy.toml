@@ -88,7 +88,7 @@ unless = ["**/*.test.ts", "**/*.test.tsx", "**/*.test.js", "**/*.test.cjs", "**/
 # send on that Mac whichever checkout publishes the targets. `scripts/cut-cli-release.sh` alone is GitHub's path.
 # The send names its commit ($sha): the newest waiting commit whose CI is running, passed or not started yet (ct-112573).
 # A red verdict that comes during the cut stops it there.
-run = "scripts/cut-cli-release.sh --runner codecast --mac local --linux host:i-06f5c4ea313ff3584 --deploy-sha $sha"
+run = "scripts/cut-cli-release.sh --runner codecast --mac local --linux host:i-0c3c67768a6569a50 --deploy-sha $sha"
 start = "merge"
 machine = "76e7d3d6801fca2b"
 # When that Mac is offline as the send is asked for, or has not picked it up in four minutes, the server dispatches

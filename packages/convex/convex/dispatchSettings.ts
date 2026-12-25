@@ -36,6 +36,10 @@ export const SETTINGS_SIDE_EFFECTS: Record<string, (ctx: Ctx, userId: unknown, a
   setClearSessionsOnPr: async (ctx, userId, [mode]: [string | null]) => setClearSessionsOnPrFor(ctx, userId as Id<"users">, mode as any),
   // The telemetry opt-out (store setTelemetryOptOut), on the users row.
   setTelemetryOptOut: async (ctx, _userId, [enabled]: [boolean]) => ctx.runMutation!(api.users.setTelemetryOptOut, { enabled: !!enabled }),
+  // One operation on a client's starred, hidden and ordered models (store
+  // setModelPreference paints currentUser.model_preferences first). A refusal
+  // throws and the client's write rolls back.
+  setModelPreference: async (ctx, _userId, [agent, op]: [string, any]) => ctx.runMutation!(api.users.updateModelPreference, { agent, op }),
   // Handoff to Device (store handOffToPhone): the person's phone opens this session the next time it comes to the front.
   handOffToPhone: async (ctx, _userId, [conversationId]: [string]) => ctx.runMutation!(api.phoneHandoff.handOff, { conversation_id: String(conversationId) }),
   // Temporary sessions (store temporarySlice): the session's own header and menu, the Recently expired view and Settings. Each runs

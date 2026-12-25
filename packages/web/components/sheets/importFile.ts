@@ -2,7 +2,7 @@
 // text, or an Excel workbook (.xlsx, one table per worksheet, with formulas,
 // shared strings and date formats). No dependency: an .xlsx is a zip of XML,
 // read here with the browser's DecompressionStream.
-import { detectSeparator, parseDelimited, parseRectA1, serialToDate, shiftFormula, type CellStyle, type CondRule, type DelimitedCap, type ImportTable, type PaletteColor, type Rect } from "@codecast/shared/artifacts/sheets";
+import { detectSeparator, parseDelimited, parseRectA1, serialToDate, shiftFormulaBy, type CellStyle, type CondRule, type DelimitedCap, type ImportTable, type PaletteColor, type Rect } from "@codecast/shared/artifacts/sheets";
 import { PALETTE_HEX } from "./paletteHex";
 import { SheetFileError, unzip, type ZipLimits } from "./xlsxZip";
 
@@ -113,8 +113,12 @@ export function unescapeWhole(raw: string, room: TextRoom): string {
 }
 /** The longest a sheet's name is kept in the preview, in characters (Excel's own is 31). */
 const NAME_MAX = 255;
-/** The longest formula Excel writes. A longer one is ours or damage: it is kept whole (a cut formula is another formula) and spends from the workbook's text, as does each copy of a shared one. */
+/** The longest formula Excel writes. A longer one is ours or damage: it is kept whole (a cut formula is another formula) and spends from the workbook's text. */
 const FORMULA_MAX = 8_192;
+/** The longest copy of a shared formula that is kept without spending: a large sheet of ordinary formulas has a million of them, and is no reason to refuse it. */
+const SHARED_COPY_FREE = 512;
+/** How much shared formula text is held read at once. A read formula weighs a hundred times its text, and a file can list 100,000 different ones. */
+const SHARED_HELD = 250_000;
 const formulaText = (raw: string, room: TextRoom) => (raw.length > FORMULA_MAX ? unescapeWhole(raw, room) : unescape(raw));
 const ATTR_RE = new Map<string, RegExp>();
 /** An attribute's value in a tag's text (which starts with a space). The expressions are kept: a sheet reads this once per cell. */
@@ -129,18 +133,40 @@ export const attr = (tag: string, name: string) => {
  * 32,767 characters. A count past one of these is refused with the import's own error, never cut short,
  * because a list cut short would give a cell another cell's string or format.
  */
-export const LIMIT = { sharedStrings: 1_000_000, formats: 65_490, sheets: 1_000, items: 100_000, options: 1_000_000, arrays: 10_000, styledCells: 2_000_000, gridSlots: 10_000_000, cellText: 32_767, textRuns: 100_000, importText: 100_000_000 } as const;
+export const LIMIT = { sharedStrings: 1_000_000, formats: 65_490, sheets: 1_000, items: 100_000, options: 1_000_000, placedOptions: 4_000_000, arrays: 10_000, styledCells: 2_000_000, gridSlots: 10_000_000, cellText: 32_767, textRuns: 100_000, importText: 100_000_000 } as const;
 
 const tooMany = (what: string) => new SheetFileError(`This workbook has more ${what} than a sheet can hold`, "too-large");
 
 /** The matches of a global pattern in a part, as a list that ends at `max` and refuses a file that goes past it. */
 function listOf<T>(xml: string, re: RegExp, max: number, what: string, pick: (m: RegExpMatchArray) => T): T[] {
+  return listFrom(xml.matchAll(re), max, what, pick);
+}
+
+/** The same, from matches already being read (a block reader's). */
+function listFrom<M, T>(matches: Iterable<M>, max: number, what: string, pick: (m: M) => T): T[] {
   const out: T[] = [];
-  for (const m of xml.matchAll(re)) {
+  for (const m of matches) {
     if (out.length >= max) throw tooMany(what);
     out.push(pick(m));
   }
   return out;
+}
+
+/**
+ * The elements `<tag ...>` of a part, each with what lies up to the next `</tag>`, as the pattern
+ * `<tag\s([^>]*)>([\s\S]*?)</tag>` reads them: [the opening tag, its attributes, the text up to the closing tag]. That pattern,
+ * asked for a tag that never closes, reads to the end of the part and tries the next tag, so a part of a million open tags is a
+ * million readings of the part. Here one search for the closing tag ends the read: with none left, no later tag has one either.
+ */
+function* blocksOf(xml: string, tag: string): Generator<[string, string, string]> {
+  const open = new RegExp(`<${tag}\\s([^>]*)>`, "g");
+  const close = `</${tag}>`;
+  for (let m = open.exec(xml); m; m = open.exec(xml)) {
+    const end = xml.indexOf(close, open.lastIndex);
+    if (end < 0) return;
+    yield [m[0], m[1], xml.slice(open.lastIndex, end)];
+    open.lastIndex = end + close.length;
+  }
 }
 
 /** The raw text of each run of a string item (<si>), in order. A phonetic guide is skipped whole, and a tag that never closes ends the text. */
@@ -402,7 +428,7 @@ function condsOf(xml: string, dxfs: Array<{ color?: PaletteColor; textOnly: bool
     if (quoted !== undefined && !quoted.replaceAll('""', "").includes('"')) return quoted.replaceAll('""', '"');
     return Number.isFinite(Number(t)) && t !== "" ? Number(t) : t;
   };
-  for (const block of xml.matchAll(/<conditionalFormatting\s([^>]*)>([\s\S]*?)<\/conditionalFormatting>/g)) {
+  for (const block of blocksOf(xml, "conditionalFormatting")) {
     const rects: Rect[] = [];
     for (const part of (attr(` ${block[1]}`, "sqref") ?? "").matchAll(/\S+/g)) {
       const rect = parseRectA1(part[0]);
@@ -410,7 +436,7 @@ function condsOf(xml: string, dxfs: Array<{ color?: PaletteColor; textOnly: bool
       if (rects.length >= LIMIT.items) throw tooMany("conditional formats");
       rects.push(rect);
     }
-    const rules = listOf(block[2], /<cfRule\s([^>]*)>([\s\S]*?)<\/cfRule>/g, LIMIT.items, "conditional formats", (r) => {
+    const rules = listFrom(blocksOf(block[2], "cfRule"), LIMIT.items, "conditional formats", (r) => {
       const head = ` ${r[1]}`;
       const look = dxfs[Number(attr(head, "dxfId") ?? -1)];
       // Only the first two formulas of a rule mean anything (between has two).
@@ -597,6 +623,8 @@ async function readWorkbook(bytes: Uint8Array, room: TextRoom): Promise<Imported
   // Marked as text once per shared string: a cell that uses one points at it, and 50,000 cells of a long "=..." do not each hold a copy.
   const sharedText = shared.map(keepAsText);
   let options = 0;
+  /** Options the sheet will hold: each range of a dropdown is a dropdown of its own, with its own copy of the list. */
+  let placed = 0;
   for (const sheet of sheets) {
     const xml = text(sheet.part);
     if (!xml) continue;
@@ -605,7 +633,9 @@ async function readWorkbook(bytes: Uint8Array, room: TextRoom): Promise<Imported
     /** Blocks an array formula fills: Excel writes their values as cells, which the sheet recomputes instead. */
     const arrays: Rect[] = [];
     /** Shared formulas: Excel writes the first of a run in full and the rest by its id; each copy shifts from the first. */
-    const sharedF = new Map<string, { text: string; col: number; row: number }>();
+    const sharedF = new Map<string, { text: string; col: number; row: number; shift?: (dCol: number, dRow: number) => string }>();
+    /** The characters of the shared formulas held read. Past SHARED_HELD they are let go, and one is read again when a later copy asks. */
+    let held = 0;
     for (const { row, col, tag, body } of cellsOf(xml, () => { throw tooMany("columns"); })) {
       if (row > MAX_ROWS) continue;
       const type = attr(tag, "t");
@@ -632,8 +662,18 @@ async function readWorkbook(bytes: Uint8Array, room: TextRoom): Promise<Imported
           sharedF.set(si, { text: formula, col, row });
         }
         else if (first) {
-          formula = shiftFormula(`=${first.text}`, col - first.col, row - first.row).slice(1);
-          if (formula.length > FORMULA_MAX) spend(formula, room);
+          // The first copy reads the formula, and every later one moves it: 49,000 copies of a long formula are not 49,000 readings of it.
+          if (!first.shift) {
+            held += first.text.length;
+            if (held > SHARED_HELD) {
+              for (const f of sharedF.values()) f.shift = undefined;
+              held = first.text.length;
+            }
+            first.shift = shiftFormulaBy(`=${first.text}`);
+          }
+          formula = first.shift(col - first.col, row - first.row).slice(1);
+          // A copy is text the file never wrote, so a long one spends from the workbook's text: 49,000 copies of a formula just under the longest Excel writes are not free.
+          if (formula.length > SHARED_COPY_FREE) spend(formula, room);
         }
       }
       const v = body.match(/<v>([\s\S]*?)<\/v>/)?.[1];
@@ -673,7 +713,7 @@ async function readWorkbook(bytes: Uint8Array, room: TextRoom): Promise<Imported
     const merges = listOf(xml, /<mergeCell\s[^>]*>/g, LIMIT.items, "merged ranges", (mc) => parseRectA1(attr(mc[0], "ref") ?? "")).filter((r): r is Rect => !!r);
     // Dropdowns with their choices written out ("a,b,c"); a list read from a range has nothing to carry over.
     const lists: NonNullable<ImportTable["lists"]> = [];
-    for (const dv of xml.matchAll(/<dataValidation\s([^>]*)>([\s\S]*?)<\/dataValidation>/g)) {
+    for (const dv of blocksOf(xml, "dataValidation")) {
       const head = ` ${dv[1]}`;
       if (attr(head, "type") !== "list") continue;
       // A typed list is at most 255 characters in Excel, but our own export writes one of any length, and it comes back whole.
@@ -691,6 +731,7 @@ async function readWorkbook(bytes: Uint8Array, room: TextRoom): Promise<Imported
         const rect = parseRectA1(part[0]);
         if (!rect) continue;
         if (lists.length >= LIMIT.items) throw tooMany("dropdowns");
+        if ((placed += values.length) > LIMIT.placedOptions) throw tooMany("dropdown options");
         lists.push({ rect, values, strict });
       }
     }

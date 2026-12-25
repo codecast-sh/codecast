@@ -22,7 +22,8 @@ import { enqueueStartSession, ownDevice } from "./lib/startQueue";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { reissueStrandedCloudSpawns } from "./cloudPlacement";
 import { reissueWaitingMigrations, settleLateResume } from "./lib/migrationReissue";
-import { fromConvexAgentType, LOCAL_AGENT_CLIENTS, isPinnableAgentId, pinnableAgentIds, findModelOption, CLOUD_SESSION_SOURCES, cloudSessionSyncSettings } from "@codecast/shared/contracts";
+import { AGENT_MODEL_CONFIG, fromConvexAgentType, LOCAL_AGENT_CLIENTS, isPinnableAgentId, pinnableAgentIds, findModelOption, CLOUD_SESSION_SOURCES, cloudSessionSyncSettings } from "@codecast/shared/contracts";
+import { applyModelPreferenceOp, validateClientModelPreference, validateModelPreferenceOp } from "@codecast/shared/contracts/modelPreferences";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { githubGrantedScopes, githubTokenFor } from "@codecast/shared/contracts/githubScopes";
 import { adminChangesZones, recutChangesDays } from "./lib/changesDirty";
@@ -583,6 +584,9 @@ export const daemonHeartbeat = mutation({
         ...(args.update_available !== undefined ? { update_available: args.update_available || undefined } : {}),
         ...selfUpdateBeatPatch(existingDevice, args),
         ...heartbeatTailnetPatch(existingDevice?.tailnet, args.tailnet),
+        ...(args.browser_bridge_ready !== undefined ? { browser_bridge_ready: args.browser_bridge_ready } : {}),
+        ...(args.peer_browser_off !== undefined ? { peer_browser_off: args.peer_browser_off } : {}),
+        ...(args.peer_browser_allowed_devices !== undefined ? { peer_browser_allowed_devices: args.peer_browser_allowed_devices } : {}),
         // Hash-gated: the daemon only attaches this when it changed, but guard
         // against a resend loop (e.g. a failed-ack daemon) rewriting the ~10KB
         // field every beat anyway.
@@ -1289,6 +1293,29 @@ export const updateDefaultModel = mutation({
     if (args.model === null) delete merged[args.agent];
     else merged[args.agent] = args.model;
     await ctx.db.patch(userId, { default_models: merged });
+  },
+});
+
+// Apply one operation (star, unstar, hide, show, move) to one agent client's
+// stored preference. The client sends what the person did, never the list it
+// holds, so a device that was offline or stale cannot erase an arrangement made
+// elsewhere: the operation lands on the row as it is now. Each operation is
+// idempotent, and the result is checked by the same bounds as any preference
+// (validateClientModelPreference). A refusal, a full list included, throws and
+// the client's optimistic write rolls back.
+export const updateModelPreference = mutation({
+  args: { agent: v.string(), op: v.any() },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Not authenticated");
+    if (!Object.prototype.hasOwnProperty.call(AGENT_MODEL_CONFIG, args.agent)) throw new Error(`Unknown agent client: ${args.agent}`);
+    const op = validateModelPreferenceOp(args.op);
+    const stored = (await ctx.db.get(userId))?.model_preferences ?? {};
+    const next = validateClientModelPreference(applyModelPreferenceOp(stored[args.agent], op));
+    const merged = { ...stored };
+    if (next) merged[args.agent] = next;
+    else delete merged[args.agent];
+    await ctx.db.patch(userId, { model_preferences: merged });
   },
 });
 
