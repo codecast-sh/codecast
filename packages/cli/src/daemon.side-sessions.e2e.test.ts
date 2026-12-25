@@ -17,7 +17,7 @@ import { sessionSocketName } from "./tmuxRoute.js";
 import { tmuxSessionEnvUpdates } from "./processEnv.js";
 import { snapshotProcessTable } from "./processTable.js";
 import { isTmuxServerProcess } from "./tmuxServerProcess.js";
-import { CONTINUING_KILL_CAUSES, fateOfKill } from "./sideSessions.js";
+import { CONTINUING_KILL_CAUSES, fateOfKill, findSideSessions, SIDE_OF_OPTION } from "./sideSessions.js";
 import { executeRemoteCommandForTests as runCommand, primeSessionFileIndexAtBoot, resetSessionFileIndexForTests } from "./daemon.js";
 
 const savedHome = process.env.HOME;
@@ -158,6 +158,46 @@ describe.skipIf(!hasTmux())("a session's side sessions", () => {
     expect(up(s.side)).toBe(false);
   }, 60_000);
 
+  // An agent on the Claude SDK backend or a Codex app-server thread has no pane, and a pane can be gone already.
+  test("a session without a pane killed on purpose takes the program with it, named in the log", async () => {
+    const s = await parkedSession();
+    tmux(["kill-session", "-t", `=${s.pane}`]);
+    await kill(s);
+    expect(await stillRunning([s.programPid])).toEqual([]);
+    expect(up(s.side)).toBe(false);
+    await logged(`ended side session ${s.side} (pid ${s.programPid}): its session ended`);
+  }, 60_000);
+
+  test("a switch of a session without a pane marks and names what it spares, and a kill under another id ends it", async () => {
+    const s = await parkedSession();
+    const other = await parkedSession();
+    tmux(["kill-session", "-t", `=${s.pane}`]);
+    await run("switch_account", { conversation_ids: [s.conversation], session_ids: { [s.conversation]: s.session }, continue_blocked: false });
+    expect(await stillRunning([s.programPid])).toEqual([s.programPid]);
+    expect(tmux(["show-options", "-qv", "-t", s.side, SIDE_OF_OPTION])).toBe(s.conversation);
+    await logged(`left running side session ${s.side} (pid ${s.programPid}): its session continues`);
+    const resumed = randomUUID();
+    fs.writeFileSync(path.join(defaultConfigDir(), "conversations.json"), JSON.stringify({ [resumed]: s.conversation }));
+    await kill({ conversation: s.conversation, session: resumed });
+    expect(await stillRunning([s.programPid, other.programPid])).toEqual([other.programPid]);
+  }, 60_000);
+
+  // tmux copies the id into a session only once the server is told to, which is after the agent's first command started it.
+  test("the session an agent started the tmux server with is its own, and a later one that names nobody is not", async () => {
+    assertIsolatedTmux();
+    const session = randomUUID(), on = ["-L", `first-${process.pid}`];
+    const env = { ...process.env } as Record<string, string>;
+    const sh = (args: string[], extra = {}) => spawnSync("tmux", [...on, ...args], { env: { ...env, ...extra }, encoding: "utf8" });
+    try {
+      sh(["new-session", "-d", "-s", "first", "sleep 904"], { CLAUDE_CODE_SESSION_ID: session });
+      sh(["new-session", "-d", "-s", "second", "sleep 904"]);
+      const tmuxOf = async (args: string[]) => ({ stdout: String(spawnSync("tmux", args, { env, encoding: "utf8" }).stdout) });
+      const find = (sessionId: string) => findSideSessions({ sessionId }, { tmux: tmuxOf, list: (args) => tmuxOf([...on, ...args]), hosts: async () => new Set() });
+      expect((await find(session)).map((side) => side.name)).toEqual(["first"]);
+      expect(await find(randomUUID())).toEqual([]);
+    } finally { sh(["kill-server"]); }
+  }, 60_000);
+
   test("on a tmux server of the session's own, a switch keeps the server for the program and a kill ends both", async () => {
     const s = await parkedSession({ ownServer: true });
     const serverPid = Number(tmux([...s.on, "display-message", "-p", "-t", `=${s.side}:`, "#{pid}"]));
@@ -198,6 +238,20 @@ describe.skipIf(!hasTmux())("a session's side sessions", () => {
     expect(up(s.side)).toBe(false);
     try { process.kill(helperPid, "SIGKILL"); } catch { /* ended with it */ }
   }, 60_000);
+
+  test("a move whose tmux server does not answer reports the program as left running, never as stopped, and leaves it", async () => {
+    const s = await parkedSession();
+    const serverPid = Number(tmux(["display-message", "-p", "-t", `=${s.side}:`, "#{pid}"]));
+    let quiesced: { outside: Array<{ pid?: number; name: string; via: string }> };
+    process.kill(serverPid, "SIGSTOP");
+    try { quiesced = JSON.parse((await run("quiesce_session", { conversation_id: s.conversation, session_id: s.session, mode: "force" })).result!); }
+    finally { process.kill(serverPid, "SIGCONT"); }
+    expect(quiesced.outside).toContainEqual({ pid: s.programPid, name: "sleep (in a tmux pane)", via: "left_running" });
+    expect(quiesced.outside.filter((p) => p.via !== "left_running")).toEqual([]);
+    const released = JSON.parse((await run("release_session", { conversation_id: s.conversation, session_id: s.session })).result!);
+    expect(released).toMatchObject({ stopped: [], left_running: [{ tmux: s.side, pids: [s.programPid] }] });
+    expect(await stillRunning([s.programPid])).toEqual([s.programPid]);
+  }, 180_000);
 
   test("a running tmux server is told from the clients that talk to it", async () => {
     const s = await parkedSession();

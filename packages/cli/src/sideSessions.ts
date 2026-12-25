@@ -7,7 +7,7 @@
 // A stop that spares one also marks it with the conversation: the session can
 // come back under another session id (a rebuild, another agent), or never come
 // back at all, and ending it later still has to find what it left.
-import { tmuxEnvNamesSession } from "./processEnv.js";
+import { SESSION_ENV_KEYS, tmuxEnvNamesSession } from "./processEnv.js";
 import { isCodecastCreatedTmuxName } from "./resumeCommand.js";
 
 /**
@@ -47,33 +47,44 @@ export type SideOwner = { sessionId?: string | null; conversationId?: string | n
 
 type Tmux = (args: string[]) => Promise<{ stdout: string }>;
 
-const LIST_FORMAT = `#{socket_path}|#{${SIDE_OF_OPTION}}|#{session_name}`;
+const LIST_FORMAT = `#{socket_path}|#{${SIDE_OF_OPTION}}|#{session_id}|#{session_name}`;
+
+/**
+ * Whether the session's own agent created it. tmux copies the id into a session's environment only once the server is
+ * told to, so the session an agent started the server with has none: that one is the server's first, and the server's
+ * global environment is the agent's.
+ */
+async function openedBy(sessionId: string, server: string[], name: string, id: string | undefined, tmux: Tmux): Promise<boolean> {
+  const own = (await tmux([...server, "show-environment", "-t", `=${name}`])).stdout;
+  if (tmuxEnvNamesSession(own, sessionId)) return true;
+  if (id !== "$0" || SESSION_ENV_KEYS.some((key) => new RegExp(`^-?${key}\\b`, "m").test(own))) return false;
+  return tmuxEnvNamesSession((await tmux([...server, "show-environment", "-g"])).stdout, sessionId);
+}
 
 /**
  * The side sessions of `owner` among what `list` returns. `hosts` answers which
  * pids carry another live agent: a tmux session holding one is that agent's
- * home now, and is left out. With `markedOnly`, only those a stop has spared.
+ * home now, and is left out.
  */
 export async function findSideSessions(owner: SideOwner, io: {
   tmux: Tmux;
   list: (args: string[]) => Promise<{ stdout: string }>;
   hosts: () => Promise<Set<number>>;
   log?: (message: string) => void;
-}, opts: { markedOnly?: boolean } = {}): Promise<SideSession[]> {
+}): Promise<SideSession[]> {
   const ids = [owner.sessionId, owner.conversationId].filter((id): id is string => !!id);
   if (!ids.length) return [];
   const listing = await io.list(["list-sessions", "-F", LIST_FORMAT]).catch(() => ({ stdout: "" }));
   const out: SideSession[] = [];
   let hosts: Set<number> | undefined;
   for (const line of new Set(listing.stdout.split("\n"))) {
-    const [socket, mark, ...rest] = line.split("|");
+    const [socket, mark, id, ...rest] = line.split("|");
     const name = rest.join("|");
     // A session codecast made is some session's home, never what an agent opened.
     if (!name || isCodecastCreatedTmuxName(name)) continue;
     const server = socket ? ["-S", socket] : [];
     try {
-      if (mark ? !ids.includes(mark) : opts.markedOnly || !owner.sessionId
-        || !tmuxEnvNamesSession((await io.tmux([...server, "show-environment", "-t", `=${name}`])).stdout, owner.sessionId)) continue;
+      if (mark ? !ids.includes(mark) : !owner.sessionId || !(await openedBy(owner.sessionId, server, name, id, io.tmux))) continue;
       const panes = (await io.tmux([...server, "list-panes", "-s", "-t", `=${name}:`, "-F", "#{pane_pid} #{pane_tty} #{pid},#{session_id}"])).stdout
         .split("\n").map((row) => row.trim().split(/\s+/)).filter(([pid]) => Number(pid) > 1).map(([pid, tty, key]) => ({ pid: Number(pid), tty, key: key?.replace("$", "") }));
       hosts ??= await io.hosts();
