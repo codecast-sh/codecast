@@ -20,12 +20,33 @@ export function readKeyedPath(tail: string): { keys: URLSearchParams; tail: stri
   return m ? { keys: new URLSearchParams(m[1].replace(/~/g, "&")), tail: m[2] } : null;
 }
 
+const HREF = /\shref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i;
+
+/** Where a folder page's relative addresses start: `folder` itself, or the
+ * page's own relative base inside it. Null when the page points its base
+ * somewhere outside its folder, which stays as written. */
+function baseHref(markup: string, folder: string): string | null {
+  for (const [tag] of markup.matchAll(/<base\s(?:"[^"]*"|'[^']*'|[^"'>])*>/gi)) {
+    const m = HREF.exec(tag);
+    if (!m) continue;
+    const own = (m[1] ?? m[2] ?? m[3]).trim();
+    if (/^(?:[a-z][a-z0-9+.-]*:|[/\\])/i.test(own)) return null;
+    const { pathname } = new URL(own, "https://page.invalid/in/");
+    return pathname.startsWith("/in/") ? folder + pathname.slice("/in/".length) : null;
+  }
+  return folder;
+}
+
 /** Inject <base> right after <head> for bundle docs so relative asset URLs
- * resolve under the slug (under _k/ behind a lock, and _v/N/ for past versions). */
-export function injectBase(html: string, href: string): string {
-  if (/<base\s/i.test(html)) return html;
-  const headMatch = html.match(/<head[^>]*>/i);
-  if (!headMatch) return `<base href="${href}">` + html;
-  const at = html.indexOf(headMatch[0]) + headMatch[0].length;
-  return html.slice(0, at) + `<base href="${href}">` + html.slice(at);
+ * resolve under the slug (under _k/ behind a lock, and _v/N/ for past versions).
+ * A browser takes the address from the first <base> that has one and the target
+ * from the first that has one, so ours goes ahead of the page's own. */
+export function injectBase(html: string, folder: string): string {
+  // Same length, so an index into it is an index into the page.
+  const markup = html.replace(/<!--[\s\S]*?(?:-->|$)|<(script|style)\b[\s\S]*?(?:<\/\1|$)/gi, (m) => " ".repeat(m.length));
+  const href = baseHref(markup, folder);
+  if (href === null) return html;
+  const head = /<head[^>]*>/i.exec(markup);
+  const at = head ? head.index + head[0].length : 0;
+  return `${html.slice(0, at)}<base href="${href}">${html.slice(at)}`;
 }

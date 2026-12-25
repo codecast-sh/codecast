@@ -1211,8 +1211,8 @@ export const serve = httpAction(async (ctx, request) => {
   if (!slug) return notFound("Page not found");
   const apiBase = apiBaseFrom(request);
   const q = url.searchParams;
-  // Keys in the path meet the same gates as keys in the query.
-  for (const [name, token] of keyed?.keys ?? []) if (!q.has(name)) q.set(name, token);
+  // Keys in the path meet the same gates as keys in the query, and win over one: a file's own query is its author's.
+  for (const [name, token] of keyed?.keys ?? []) q.set(name, token);
   // The page itself has one address, keys in its query: a link back to it from its own files lands there.
   if (keyed && !tail) {
     return new Response(null, { status: 302, headers: { Location: `/cli/a/${slug}/?${q}`, "Cache-Control": CACHE_PROTECTED, "Referrer-Policy": "no-referrer" } });

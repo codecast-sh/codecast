@@ -127,6 +127,47 @@ test("a locked folder's stylesheet shows the picture copied into the page", asyn
   expect((await get(shown.split("?")[0])).text).not.toContain("picture bytes");
 });
 
+/** Where a browser asks for `ref`: from the first <base> outside a comment that has an href, else from the page. */
+const resolve = (html: string, page: string, ref: string) => {
+  const base = html.replace(/<!--[\s\S]*?-->/g, "").match(/<base\s[^>]*?href=["']?([^"'\s>]*)/)?.[1];
+  return new URL(ref, base === undefined ? new URL(page, HOST) : new URL(base, new URL(page, HOST))).href;
+};
+for (const [name, head, ref, path] of [
+  ["only a target", `<base target="_blank">`, "css/site.css", "css/site.css"],
+  ["./", `<base href="./">`, "css/site.css", "css/site.css"],
+  ["a folder, unquoted, after a target", `<base target=_top><base href=css/>`, "site.css", "css/site.css"],
+  ["a base in a comment", `<!-- <base href="https://other.example/"> <head> -->`, "css/site.css", "css/site.css"],
+  ["a base in a script", `<script>var s = '<base href="https://other.example/">';</script>`, "css/site.css", "css/site.css"],
+] as const) {
+  test(`a page with a <base> of its own (${name}) loads its files behind a lock and without one`, async () => {
+    const files = { ...FILES, "index.html": `<!doctype html><html><head>${head}<title>B</title></head><body></body></html>` };
+    const open = await publish({}, files);
+    const locked = await publish(PASSWORD, files);
+    for (const page of [`/cli/a/${open.slug}/`, `/cli/a/${locked.slug}/?${await passwordKey(locked.slug)}`]) {
+      const { text } = await get(page);
+      expect(text).toContain(head);
+      expect((await get(resolve(text, page, ref))).text).toBe(FILES[path]);
+    }
+  });
+}
+
+test("a page whose <base> points outside its folder keeps it, and no key goes there", async () => {
+  for (const href of ["https://other.example/x/", "//other.example/", "/", "../"]) {
+    const { slug } = await publish(PASSWORD, { ...FILES, "index.html": `<head><base href="${href}"></head>` });
+    const { text } = await get(`/cli/a/${slug}/?${await passwordKey(slug)}`);
+    expect([...text.matchAll(/<base [^>]*>/g)].map((m) => m[0])).toEqual([`<base href="${href}">`]);
+  }
+});
+
+test("a file's own query never displaces the reader's key", async () => {
+  const { slug } = await publish({ access: { password: "pw", email_gate: true } });
+  const key = `${await passwordKey(slug)}&e=${(await post("/cli/artifacts/email-unlock", { slug, email: "mo@acme.dev" })).e}`;
+  const { at } = await load(`/cli/a/${slug}/?${key}`);
+  for (const query of ["?x=1", "?k=1", "?e=1", "?k=1&e=1&m=1"]) expect((await get(at["js/app.js"] + query)).text).toBe(FILES["js/app.js"]);
+  // Nor does a good key in the query rescue a wrong one in the path.
+  expect((await get(`${at["js/app.js"].replace(/([ke]=)[^/~]+/g, "$1guess")}?${key}`)).text).not.toContain(FILES["js/app.js"]);
+});
+
 test("one key of two opens nothing", async () => {
   const { slug } = await publish({ access: { password: "pw", email_gate: true } });
   const k = await passwordKey(slug);
