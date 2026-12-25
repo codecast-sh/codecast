@@ -179,6 +179,19 @@ describe("who reads a round's text: the session's readers who also read the plan
     expect(await read(w, w.asAda, one.plan_id)).not.toBeNull();
   });
 
+  test("an earlier round still reads its own words after later rounds replaced the doc, and a round that does not exist reads null", async () => {
+    const w = await world();
+    const one = await w.ask(text("one"));
+    await w.ask(text("two"));
+    await w.ask(text("three"));
+    const at = (round: number) => w.asBea.query(api.reviewNotes.planRoundOf, { plan_id: one.plan_id, round });
+    expect(await at(1)).toMatchObject({ round: 1, text: text("one"), hash: one.hash });
+    expect(await at(2)).toMatchObject({ round: 2, text: text("two") });
+    expect(await at(3)).toMatchObject({ round: 3, text: text("three") });
+    expect(await at(4)).toBeNull();
+    expect(await at(0)).toBeNull();
+  });
+
   test("a share link viewer and a stranger read nothing", async () => {
     const w = await world();
     const one = await w.ask(text("one"));
