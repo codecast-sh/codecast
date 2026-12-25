@@ -53,7 +53,8 @@ afterEach(() => {
   for (const [k, v] of [["CODECAST_DIR", saved.CODECAST_DIR], ["HOME", saved.HOME], ["CODECAST_TRASH_SWEEP_LOCK_DIR", saved.LOCK]] as const) {
     if (v === undefined) delete process.env[k]; else process.env[k] = v;
   }
-  fs.rmSync(home, { recursive: true, force: true });
+  // A released tree's trash is deleted in the background, and an entry that goes meanwhile ends rmSync early without a word.
+  for (let n = 0; n < 20 && fs.existsSync(home); n++) fs.rmSync(home, { recursive: true, force: true });
 });
 
 /** Make everything in a tree, and git's record of it, `days` old; its reflog file keeps today's date, as after a gc. */
