@@ -95,8 +95,15 @@ docker logs --since 10s codecast-caddy 2>&1 | grep "config from file"
   `failed to reload`.
 - The reread needs no restart, but it closes every open sync connection once;
   clients reconnect by themselves.
-- Put a rule in a `handle @matcher { respond 403 }` block. A bare `respond`
-  loses to the `handle` blocks of the Caddyfile.
+- A bare `respond` loses to the `handle` blocks of the Caddyfile, so put each
+  rule in a `handle` of its own, with the braces on separate lines:
+
+```caddy
+@blocked path /some/path
+handle @blocked {
+	respond 403
+}
+```
 
 ## Getting the image back
 
