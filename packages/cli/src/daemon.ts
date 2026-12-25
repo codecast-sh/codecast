@@ -39,6 +39,7 @@ import { cursorPassBoundary, readCodexSessionMetaHeadAsync, readCompleteLines, r
 export { sessionMetaHeadCut, readCodexSessionMetaHeadAsync } from "./transcriptWindow.js";
 export { readCompleteLines, readCompleteLinesSync, cursorPassBoundary, type PassBoundary, type ReadWindowOpts } from "./transcriptWindow.js";
 import { registerAppServerSpawnTracking, TmuxSpawnRegistry } from "./tmuxSpawns.js";
+import { writeFileAtomic } from "./fsAtomic.js";
 import { countTrackedFleet, type FleetCounts } from "./fleetCounts.js";
 import { deadTranscriptBeats, strikeUnknownBeats } from "./heartbeatMembership.js";
 import * as fs from "fs";
@@ -15343,7 +15344,7 @@ function tryRegisterSessionProcess(sessionId: string, agentType: AgentClientId):
       if (!result) return;
       try {
         fs.mkdirSync(registryDir, { recursive: true });
-        fs.writeFileSync(registryFile, JSON.stringify({ pid: result.pid, tty: result.tty, ts: Math.floor(Date.now() / 1000), src: "daemon" }));
+        writeFileAtomic(registryFile, JSON.stringify({ pid: result.pid, tty: result.tty, ts: Math.floor(Date.now() / 1000), src: "daemon" }));
         log(`Opportunistically registered session ${sessionId.slice(0, 8)}: pid=${result.pid}, tty=${result.tty}`);
       } catch {}
       if (syncServiceRef) {
@@ -15550,7 +15551,7 @@ export async function indexHookClaims(
   let names: string[];
   try { names = await fs.promises.readdir(dir); } catch { return { files, byPid, pruned }; }
   await mapLimit(names, 16, async file => {
-    if (!file.endsWith(".json")) return;
+    if (!/\.(json|tmp)$/.test(file)) return; // a .tmp is a claim write that was killed: pruned with the rest, never read
     const full = path.join(dir, file);
     try {
       const mtimeMs = (await fs.promises.stat(full)).mtimeMs;
@@ -15558,7 +15559,7 @@ export async function indexHookClaims(
         await fs.promises.unlink(full).then(() => { pruned++; }, () => {});
         return;
       }
-      if (mtimeMs < cutoffMs) return;
+      if (mtimeMs < cutoffMs || file.endsWith(".tmp")) return;
       let entry = previous.get(file);
       if (!entry || entry.mtimeMs !== mtimeMs) {
         const reg = JSON.parse(await fs.promises.readFile(full, "utf-8"));

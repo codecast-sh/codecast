@@ -48,17 +48,20 @@ export type ImsgEnvelope = {
 // Guids, chat guids and handles go into a command line in the event's read
 // hint, so anything outside this set is refused rather than quoted.
 const SAFE = /^[A-Za-z0-9;:+@._\-]{1,200}$/;
-// A sender is a canonical handle, E.164 or an email: never a ';'.
-const HANDLE = /^(\+\d{8,15}|[A-Za-z0-9+._\-]+@[A-Za-z0-9.\-]+)$/;
+// A chat guid also carries the tag of a filtered sender, `SMS;-;+15551230001(smsft)`.
+const CHAT_GUID = /^[A-Za-z0-9;:+@._\-()]{1,200}$/;
+// A sender is a canonical handle, E.164, a short code or an email: never a ';'.
+const SHORT_CODE = /^\d{3,8}$/;
+const HANDLE = /^(\+\d{8,15}|\d{3,8}|[A-Za-z0-9+._\-]+@[A-Za-z0-9.\-]+)$/;
 
 /** The envelope, or null when the body is not one. Unknown fields (a body a
  *  newer or broken daemon sent) are dropped, never stored or forwarded. */
 export function parseImsgEnvelope(raw: unknown): ImsgEnvelope | null {
   if (!raw || typeof raw !== "object") return null;
   const b = raw as Record<string, unknown>;
-  const s = (x: unknown) => (typeof x === "string" && SAFE.test(x) ? x : null);
+  const s = (x: unknown, safe = SAFE) => (typeof x === "string" && safe.test(x) ? x : null);
   const message_guid = s(b.message_guid);
-  const chat_guid = s(b.chat_guid);
+  const chat_guid = s(b.chat_guid, CHAT_GUID);
   const fromRaw = typeof b.from === "string" ? b.from : null;
   const handle = fromRaw ? canonicalImessageHandle(fromRaw) : null;
   const from = handle && HANDLE.test(handle) ? handle : null;
@@ -68,9 +71,11 @@ export function parseImsgEnvelope(raw: unknown): ImsgEnvelope | null {
   return { message_guid, chat_id: b.chat_id, chat_guid, is_group: b.is_group === true, from, at: b.at };
 }
 
-/** The command a woken run reads the text with: the person for a direct chat, the chat for a group. */
+/** The command a woken run reads the text with: the person for a direct chat, the chat for a group, a filtered sender (its chat is
+ *  apart from the person's own) or a short code (bare digits read as a chat id). */
 export function imsgReadCommand(envelope: Pick<ImsgEnvelope, "is_group" | "from" | "chat_guid">): string {
-  return envelope.is_group ? `cast imsg read '${envelope.chat_guid}'` : `cast imsg read '${envelope.from}'`;
+  const byChat = envelope.is_group || envelope.chat_guid.endsWith(")") || SHORT_CODE.test(envelope.from);
+  return `cast imsg read '${byChat ? envelope.chat_guid : envelope.from}'`;
 }
 
 /** What a run whose session is private to the owner is told: who, which chat, when. Never the text. */

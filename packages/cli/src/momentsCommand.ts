@@ -13,7 +13,7 @@ import path from "node:path";
 import { Option, type Command } from "commander";
 import { fmt } from "./colors.js";
 import { apiPost, type PublishDeps } from "./castApi.js";
-import { JUDGES_DIR, MOMENTS_DIR, fileVersion, judgeHere, noteHostRoot, shadowDir, tickMoments } from "./momentsHost.js";
+import { JUDGES_DIR, MOMENTS_DIR, fileVersion, isLinkedWorktree, judgeHere, noteHostRoot, shadowDir, tickMoments } from "./momentsHost.js";
 import { MOMENT_KIND, durationWords, parseExtractorHeader, publishedFor } from "@codecast/shared/contracts/moments";
 import { parseJudgeSpec } from "@codecast/shared/contracts/judges";
 import { AGENT_LIMITS, type AgentJudgeSpec } from "@codecast/shared/contracts/agentJudges";
@@ -143,6 +143,7 @@ export function registerMomentsCommands(line: Command, deps: PublishDeps): void 
         return;
       }
       if (set.problems.length) fail(`Fix these first:\n${set.problems.map((p) => `  ${p}`).join("\n")}`);
+      if (set.extractors.length && await isLinkedWorktree(root)) fail(`${root} is a git worktree. This machine runs the extractors from the folder they are published from, and they stop when it is removed: publish from the main checkout or a clone that stays.`);
       const { deviceId } = await import("./remote/device.js");
       const result = await apiPost(deps, "/cli/moments/publish", { ...(await scope()), source: options.source, device_id: deviceId(), root, extractors: set.extractors, judges: set.judges.map(({ moment, ...j }) => ({ ...j, moment })) });
       noteHostRoot(root, set.extractors.length > 0);

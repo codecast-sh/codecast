@@ -6,7 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "./proc.js";
-import { extractorLastWords, pruneHostMoments, runExtractor, shadowDir, tickMoments, type MomentClaim } from "./momentsHost.js";
+import { extractorLastWords, isLinkedWorktree, pruneHostMoments, runExtractor, shadowDir, tickMoments, type MomentClaim } from "./momentsHost.js";
 import { readPublishSet } from "./momentsCommand.js";
 
 let root: string;
@@ -216,4 +216,20 @@ describe("one daemon pass", () => {
     expect(fs.existsSync(foreign)).toBe(true);
     expect(fs.existsSync(note)).toBe(true);
   });
+});
+
+test("a linked worktree is told from the checkout it hangs off", async () => {
+  const main = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "moments-main-")));
+  const linked = `${main}-linked`;
+  const git = (...args: string[]) => expect(spawnSync("git", ["-C", main, "-c", "user.name=t", "-c", "user.email=t@example.dev", ...args]).status).toBe(0);
+  try {
+    git("init", "-q");
+    git("commit", "-q", "--allow-empty", "-m", "start");
+    git("worktree", "add", "-q", "--detach", linked);
+    expect(await isLinkedWorktree(main)).toBe(false);
+    expect(await isLinkedWorktree(linked)).toBe(true);
+  } finally {
+    fs.rmSync(linked, { recursive: true, force: true });
+    fs.rmSync(main, { recursive: true, force: true });
+  }
 });

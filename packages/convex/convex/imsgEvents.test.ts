@@ -6,7 +6,7 @@ import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { convexTest } from "convex-test";
 import schema from "./schema";
 import { allModules } from "./testModules.testkit";
-import { IMSG_EVENT_PATH, REDACTED_IMSG_REF, parseImsgEnvelope } from "./imsgEvents";
+import { IMSG_EVENT_PATH, REDACTED_IMSG_REF, imsgReadCommand, parseImsgEnvelope } from "./imsgEvents";
 import { hashToken } from "./apiTokens";
 
 setDefaultTimeout(120_000);
@@ -91,6 +91,22 @@ describe("parseImsgEnvelope", () => {
     const parsed = parseImsgEnvelope({ ...envelope({ from: "Bob@Example.COM" }), text: "secret", attachments: ["a.heic"] });
     expect(parsed).toEqual({ ...envelope({ from: "bob@example.com" }) } as any);
     expect(JSON.stringify(parsed)).not.toContain("secret");
+  });
+
+  test("takes a text from a sender Messages filters as from that number, read by its own chat", () => {
+    const chat_guid = "SMS;-;+15551230001(smsft)";
+    const parsed = parseImsgEnvelope(envelope({ from: "+15551230001(smsft)", chat_guid }));
+    expect(parsed).toMatchObject({ from: "+15551230001", chat_guid });
+    expect(imsgReadCommand(parsed!)).toBe(`cast imsg read '${chat_guid}'`);
+    expect(imsgReadCommand(parseImsgEnvelope(envelope())!)).toBe("cast imsg read '+15551230001'");
+  });
+
+  test("takes a text from a short code, filtered or not, read by its chat since bare digits name a chat id", () => {
+    for (const chat_guid of ["any;-;72345", "any;-;72345(smsft)"]) {
+      const parsed = parseImsgEnvelope(envelope({ from: chat_guid.slice(6), chat_guid }));
+      expect(parsed).toMatchObject({ from: "72345", chat_guid });
+      expect(imsgReadCommand(parsed!)).toBe(`cast imsg read '${chat_guid}'`);
+    }
   });
 
   test("refuses a guid that could not sit safely in a command line", () => {
