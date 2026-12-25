@@ -7,7 +7,7 @@ import { requestedRelease, selfUpdateBlocked } from "./lib/deviceUpdate";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { isClosedSession, isReservedDevice, settingsAfterSnippet, stableModeOf, type DeviceSnippetChange, managedIdsAfter, type ProviderKeyCommand, isAgentSetupTool, type AgentToolSetupStatus, cloudAgentProviderOfSession, isCloudAgentActionName, isCloudAgentLoginState, type CloudAgentLoginStateName } from "@codecast/shared/contracts";
-import { verifyApiToken } from "./apiTokens";
+import { deviceTokenCaller, verifyApiToken } from "./apiTokens";
 import { Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { canAccessConversation } from "./lib/access";
@@ -62,23 +62,6 @@ async function getAuthenticatedUserId(
     if (result) return result.userId;
   }
   return null;
-}
-
-// The caller behind a PRESENTED api token, plus the device that token is bound
-// to (api_tokens.device_id; absent on tokens minted before bindings existed).
-// A browser session is not a machine, so functions that speak for a device
-// (registerDevice, claimDeviceAccount) take a token and nothing else.
-// verifyApiToken has already refused a bound token presented from another
-// device, so `boundDeviceId` is the device this call arrived from.
-export async function deviceTokenCaller(
-  ctx: { db: any },
-  apiToken?: string,
-): Promise<{ userId: Id<"users">; boundDeviceId?: string } | null> {
-  if (!apiToken) return null;
-  const result = await verifyApiToken(ctx, apiToken);
-  if (!result) return null;
-  const row = await ctx.db.get(result.tokenId);
-  return { userId: result.userId, boundDeviceId: row?.device_id ?? undefined };
 }
 
 type ClaimDevice = { is_remote?: boolean; last_seen?: number } | null | undefined;

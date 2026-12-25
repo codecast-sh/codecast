@@ -95,7 +95,7 @@ if git merge-base --is-ancestor "$head" "$now"; then
 else
   [ "$now" = "$main" ] || moved "$base moved to ${now:0:10} since the round put the change on ${main:0:10}"
   printf '%s\n' "$head" > "$pushing"
-  within 180 git push -q origin "$head:refs/heads/$base" > "$dir/land-push.log" 2>&1; code=$?
+  within 180 git push --no-follow-tags -q origin "$head:refs/heads/$base" > "$dir/land-push.log" 2>&1; code=$?
   if [ "$code" -ne 0 ]; then
     said="$(tail -n 3 "$dir/land-push.log" | tr '\n' ' ')"
     [ "$code" -eq 143 ] && said="it did not finish in 180s"

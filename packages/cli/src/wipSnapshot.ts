@@ -38,6 +38,7 @@
  * needs nothing from the database.
  */
 
+import { GIT_PUSH } from "./gitPush.js";
 import { countingSemaphore } from "./semaphore.js";
 import { execFile } from "./proc.js";
 import * as fs from "node:fs";
@@ -323,12 +324,8 @@ export async function pushWipSnapshot(
   const { code, stderr, timedOut } = await runWipPush([
     "-C", cwd,
     ...(partial ? ["-c", "push.negotiate=true"] : []),
-    "push",
+    ...GIT_PUSH,
     "--force",
-    // A person's push.followTags makes git look up every ref origin has. In a
-    // partial clone each one it lacks is a fetch of its own: 39,000 of them on
-    // union-mobile, so the push never ended (ct-117143). It would push their tags too.
-    "--no-follow-tags",
     ...(partial ? ["--no-thin"] : []),
     opts.remote,
     ...opts.conversationIds.map((id) => `${opts.sha}:${wipRef(id)}`),
