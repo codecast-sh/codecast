@@ -305,6 +305,7 @@ import {
   type ProcessOwnership,
   type ProcessSessionClaim,
 } from "./sessionProcessMatcher.js";
+import { isSharedCodexServer } from "./codexSharedServer.js";
 import { getPosition, setPosition } from "./positionTracker.js";
 import { TokenDecryptError } from "./tokenEncryption.js";
 import { bearerFromStored, secretFromStored } from "./bearerToken.js";
@@ -20846,7 +20847,7 @@ async function stopSessionProcessesOutsideTree(sessionId: string): Promise<Resou
   const byPid = new Map(procs.map((p) => [p.pid, p]));
   const rows = (await snapshotProcessTableAsync({ timeout: 10_000 })).filter((r) => {
     const p = byPid.get(r.pid);
-    return p && r.command.includes(p.name.slice(0, 15));
+    return p && r.command.includes(p.name.slice(0, 15)) && !isSharedCodexServer(r.command);
   });
   const depth = (r: ProcRow) => { let d = 0; for (let c = byPid.get(r.ppid); c && d < 64; c = byPid.get(c.ppid)) d++; return d; };
   rows.sort((a, b) => depth(b) - depth(a));
