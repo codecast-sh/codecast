@@ -212,7 +212,7 @@ export async function reviewRows(ctx: Ctx, planId: Id<"plans">, statuses: Readon
 }
 
 /** Where a plan stands for the agent that asks again or checks: the text's round, and what the people said of it. */
-export type PlanStanding = { state: "approved" | "waiting" | "changes" | "new"; round?: number; hash?: string; short_id?: string; /** An approved round whose plan page a person has since changed: the page is no longer the approved text. */ page_edited?: true };
+export type PlanStanding = { state: "approved" | "waiting" | "changes" | "new"; round?: number; hash?: string; short_id?: string; /** The plan, named when the page moved on. */ plan?: string; /** An approved round whose plan page a person has since changed: the page is no longer the approved text. */ page_edited?: true };
 
 /** The standing of exactly this text: the latest round when it has the same hash, and its card. Another text is "new". */
 export async function standingOf(ctx: Ctx, planId: Id<"plans">, hash: string): Promise<PlanStanding> {
