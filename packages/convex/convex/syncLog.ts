@@ -263,12 +263,18 @@ export const STICKY_CARGO_FIELDS: Record<string, readonly string[]> = {
   tasks: ["project_id"],
   plans: ["project_id"],
   docs: ["project_id"],
+  // Whether a trigger's pin names the session's accounts. projectAction decides by it, and a patch with only the account cannot say.
+  conversations: ["cc_pin_fixed"],
 };
+/** A table named here carries its sticky fields only beside a write (or unset) of one of these. */
+const STICKY_BESIDE: Record<string, readonly string[]> = { conversations: SESSION_ACCOUNT_FIELDS };
 
 async function withStickyFields(extra: ActionExtra): Promise<Cargo> {
   const cargo = extra.cargo ?? { partial: true };
   const sticky = extra.table ? STICKY_CARGO_FIELDS[extra.table] : undefined;
   if (!sticky || !cargo.patch || cargo.full) return cargo;
+  const beside = STICKY_BESIDE[extra.table!];
+  if (beside && !beside.some((f) => f in cargo.patch! || cargo.unset?.includes(f))) return cargo;
   const missing = sticky.filter((f) => !(f in cargo.patch!));
   if (!missing.length || !extra.fullDoc) return cargo;
   const doc = await extra.fullDoc();

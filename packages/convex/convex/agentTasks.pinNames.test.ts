@@ -6,7 +6,8 @@ import { api } from "./_generated/api";
 import { hashToken } from "./apiTokens";
 import { conversationForAccess, stampInboxViewerFields } from "./conversations";
 import { ownerPinOverlay } from "./lib/poolLogins";
-import { projectAction } from "./syncLog";
+import { makeChangeTrackedDb } from "./changeLog";
+import { makeSyncAckCollector, projectAction } from "./syncLog";
 import { T0, pinWorld } from "./pinWorld.testkit";
 
 setDefaultTimeout(60_000);
@@ -36,6 +37,38 @@ describe("the fields that name a pinned run's account", () => {
     const mate = { userId: "mate", heldKeys: new Set(["user:mate", "team:t1"]) };
     expect(projectAction(row, mate, true, {}).patch).toEqual({ title: "x", cc_pin_fixed: fixed });
     expect(projectAction({ ...row, patch: { title: "x", cc_account: "fleet", cc_account_model_pin: modelPin } }, mate, true, {}).patch).toMatchObject({ cc_account: "fleet" });
+  });
+
+  // The log's row for a conversation is pruned after 30 days, so the next write starts a new one from its own fields alone.
+  const writeAfterPrune = async (fixed: boolean | undefined, fields: Record<string, unknown>) => {
+    const w = await pinWorld([{ session_id: "run", cc_account: "work-account", codex_account: "work-account", ...(fixed === undefined ? {} : { cc_pin_fixed: fixed }) }]);
+    return w.t.run(async (ctx: any) => {
+      const id = w.ids.convs[0];
+      const team = await ctx.db.insert("teams", { name: "T", created_at: 1, invite_code: "x" } as any);
+      await ctx.db.insert("session_owners", { conversation_id: id, user_id: w.ids.mate, added_by: w.ids.user, added_at: 1 });
+      await ctx.db.patch(id, { team_id: team, is_private: false, team_visibility: "full" });
+      for (const old of await ctx.db.query("sync_actions").collect()) await ctx.db.delete(old._id);
+      await makeChangeTrackedDb(ctx.db, makeSyncAckCollector()).patch(id, fields);
+      const rows = (await ctx.db.query("sync_actions").collect()).filter((r: any) => r.entity_id === String(id));
+      expect(rows.map((r: any) => r.full)).toEqual(rows.map(() => undefined));
+      const seen = (user: string) => projectAction(rows.find((r: any) => r.scope_key === `user:${user}`), { userId: String(user), heldKeys: new Set([`user:${user}`]) }, true, {});
+      return { mate: seen(w.ids.mate), owner: seen(w.ids.user) };
+    });
+  };
+
+  test.each([true, false])("a write of the account alone, on a run whose pin is %p, still carries it to the owner only", async (fixed) => {
+    for (const fields of [{ cc_account: "work-second" }, { codex_account: "someone@example.dev" }, { cc_account_model_pin: modelPin }]) {
+      const { mate, owner } = await writeAfterPrune(fixed, fields);
+      expect(mate.patch).toEqual({ cc_pin_fixed: fixed });
+      expect(owner.patch).toEqual({ ...fields, cc_pin_fixed: fixed });
+    }
+    const gone = await writeAfterPrune(fixed, { cc_account: undefined });
+    expect([gone.mate.patch, gone.mate.unset, gone.owner.unset]).toEqual([{ cc_pin_fixed: fixed }, undefined, ["cc_account"]]);
+  });
+
+  test("an unpinned session's account rides as before, and a write of anything else names no pin", async () => {
+    expect((await writeAfterPrune(undefined, { cc_account: "work-second" })).mate.patch).toEqual({ cc_account: "work-second" });
+    expect((await writeAfterPrune(true, { title: "new" })).mate.patch).toEqual({ title: "new" });
   });
 });
 
