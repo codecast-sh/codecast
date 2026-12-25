@@ -5,6 +5,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:tes
 import { cleanupFixtures, fixture } from "./test-helpers/machinePromptFixture";
 import { clearPromptHolds, clearResumeFailures, noteResumeFailure, setPendingRedrive, resumeParkRemainingMs, RESUME_PARK_AFTER, RESUME_PARK_MAX_MS } from "./pendingPromptHold";
 import { cannotStart, SdkStartError } from "./claudeSdk/startFailure";
+import { sessionCommandOutcome } from "@codecast/shared/contracts";
 import { cutDaemon } from "./test-helpers/cutDaemon";
 import { ForeignWriterHoldError } from "./foreignSessionWriter";
 import { hibernationConcurrencyForTests as daemon } from "./daemon.js";
@@ -197,16 +198,19 @@ describe("delivery into an SDK session that cannot start", () => {
 
 test("Resume and Restart of an SDK session that cannot start leave what the person is told on it, never the raw reason", async () => {
   const shown: string[] = [];
+  const forced: boolean[] = [];
   const answers: Array<string | undefined> = [];
-  let fails: () => Error = () => new SdkStartError("Claude is signed out on this machine", "exited with code 1\nInvalid API key");
+  const results: Array<string | undefined> = [];
+  let fails: (() => Error) | null = () => new SdkStartError("Claude is signed out on this machine", "exited with code 1\nInvalid API key");
   const cut = await cutDaemon(["executeRemoteCommand"], {
     USER_RESUME: {}, codexAppServerInstance: null, claudeProfileProblem: async () => undefined,
     folderFetchFailures: { forgetConversation: () => {} }, markLaunched: () => {}, backendSwitchHeld: () => false,
     cloudAgents: { forConversation: () => null }, log: () => {}, commandLogContext: () => "", processedCommandIds: new Set(), OUTCOME_LOGGED_COMMANDS: new Set(),
     takePrimedClaim: async () => ({ claimed: true }), dropClaim: () => {}, holdClaim: () => {}, logConvexFailure: () => {}, clearConversationDeliveryAndResumeState: async () => {},
-    claudeSdkBackend: { ownsIn: async () => true, ensure: async () => { throw fails(); } },
-    syncServiceRef: { setSessionError: async (_: string, error: string) => { shown.push(error); } },
-    postCommandResult: async (_site: string, _token: string, _id: string, _result?: string, error?: string) => { answers.push(error); },
+    claudeSdkBackend: { ownsIn: async () => true, ensure: async () => { if (fails) throw fails(); return {}; }, sessionFor: () => "sid", specFor: () => ({ cwd: "/w" }) },
+    bindSdkSession: async () => {},
+    syncServiceRef: { setSessionError: async (_: string, error: string, opts?: { force?: boolean }) => { shown.push(error); forced.push(!!opts?.force); } },
+    postCommandResult: async (_site: string, _token: string, _id: string, result?: string, error?: string) => { answers.push(error); results.push(result); },
   });
   const press = () => cut.executeRemoteCommand("cmd", "resume_session", { convex_url: "https://x.convex.cloud", auth_token: "t" },
     JSON.stringify({ session_id: "sid", conversation_id: "conv", agent_type: "claude_code", project_path: "/w" }));
@@ -218,6 +222,41 @@ test("Resume and Restart of an SDK session that cannot start leave what the pers
   await press();
   expect(shown).toEqual([cannotStart("Claude is signed out on this machine"), "The session's folder /w isn't on this machine.", "Could not resume the Claude SDK session: may not be resumed now"]);
   expect(answers).toEqual(shown);
+  // The server drops an unforced error from a session that beat lately, and a parked one still beats.
+  expect(forced).toEqual([true, true, false]);
+
+  // A start that worked reads as one to `cast wake` and the web.
+  fails = null;
+  await press();
+  expect(sessionCommandOutcome({ command: "resume_session", executed_at: 1, result: results.at(-1), error: answers.at(-1) })).toEqual({ state: "succeeded", message: "resumed" });
+});
+
+describe("a resume refused because its folder is not here", () => {
+  for (const remote of [null, "git@github.com:acme/app.git"]) {
+    const refuse = async (owner: string | null) => {
+      const shown: Array<{ error?: string; force: boolean }> = [];
+      const cut = await cutDaemon(["refuseResumeNoLocalCheckout"], {
+        log: () => {}, deviceId: () => "this-machine", folderFetchFailure: () => undefined, remakeFailure: () => undefined,
+        syncServiceRef: {
+          getConversationOwner: async () => owner, getProjectInfo: async () => ({ git_remote_url: remote }),
+          setSessionError: async (_: string, error?: string, opts?: { force?: boolean }) => { shown.push({ error, force: !!opts?.force }); },
+        },
+      });
+      return { told: await cut.refuseResumeNoLocalCheckout("sid", "conv", "/tmp/gone/work") as string, shown };
+    };
+    const kind = remote ? "with a repository to clone" : "with no repository";
+
+    test(`${kind}: the machine that owns the session always shows why, even while its parked session beats`, async () => {
+      const { told, shown } = await refuse("this-machine");
+      expect(told).toContain("/tmp/gone/work");
+      expect(shown).toEqual([{ error: told, force: true }]);
+    });
+
+    test(`${kind}: a machine that does not own it never overrides the one that may be running it`, async () => {
+      expect((await refuse("other-machine")).shown).toEqual([]);
+      expect((await refuse(null)).shown.map((s) => s.force)).toEqual([false]);
+    });
+  }
 });
 
 describe("a resume a person asked for", () => {

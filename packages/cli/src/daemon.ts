@@ -927,6 +927,9 @@ async function refuseResumeNoLocalCheckout(
       log(`[REMOTE] resume ${short}: no local checkout for ${recordedCwd ?? "<unknown>"}, owned by ${owner.slice(0, 8)} — staying silent`);
       return refused;
     }
+    // A parked session still beats, and the server drops an unforced error while one is fresh. No
+    // other machine can be running a session this one owns, so its refusal is always written.
+    const ours = owner === deviceId();
     // The checkout is here; only the session's own worktree could not be made again (isolatedStart.ts).
     const unmade = remakeFailure(conversationId);
     const info = await syncServiceRef.getProjectInfo(conversationId).catch(() => null);
@@ -936,9 +939,9 @@ async function refuseResumeNoLocalCheckout(
     // runner (a move just handed it here), so silence would leave it stopped
     // with nothing on screen: name the folder this machine lacks instead.
     if (!unmade && !noLocalCheckoutBannerActionable({ remote, recordedPath: recordedCwd })) {
-      if (owner === deviceId() && recordedCwd) {
+      if (ours && recordedCwd) {
         const err = missingResumeFolderError(recordedCwd, peerFailure, cantTravel);
-        syncServiceRef.setSessionError(conversationId, err).catch(() => {});
+        syncServiceRef.setSessionError(conversationId, err, { force: ours }).catch(() => {});
         log(`[REMOTE] resume refused for ${short}: ${err}`);
         return err;
       }
@@ -948,7 +951,7 @@ async function refuseResumeNoLocalCheckout(
       return refused;
     }
     const err = unmade ?? noLocalCheckoutError(remote, recordedCwd);
-    syncServiceRef.setSessionError(conversationId, err).catch(() => {});
+    syncServiceRef.setSessionError(conversationId, err, { force: ours }).catch(() => {});
     log(`[REMOTE] resume refused for ${short}: ${err}`);
     return err;
   }
@@ -9072,11 +9075,11 @@ async function executeRemoteCommand(
             if (client && sdkSession && sdkCwd) {
               // Running again: active, connected, claimed and beating, as every tmux resume marks it.
               await bindSdkSession(conversationId, sdkSession, sdkCwd);
-              result = JSON.stringify({ sdk_session: sdkSession });
+              result = JSON.stringify({ resumed: true, sdk_session: sdkSession });
             } else error = `No Claude SDK session for ${conversationId}`;
           } catch (err) {
             error = err instanceof SdkStartError ? err.told : `Could not resume the Claude SDK session: ${err instanceof Error ? err.message : String(err)}`;
-            syncServiceRef?.setSessionError(conversationId, error).catch(() => {});
+            syncServiceRef?.setSessionError(conversationId, error, { force: err instanceof SdkStartError }).catch(() => {});
           }
           break;
         }
