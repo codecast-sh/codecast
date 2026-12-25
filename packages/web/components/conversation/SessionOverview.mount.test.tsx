@@ -9,13 +9,13 @@ import { mockInboxStore } from "../__tests__/mockInboxStore";
 
 const ID = "k97cxdv2nqef5wfm26jvrxf6fd84a30y";
 const story = {
-  now: "Draft saved", through: 20,
+  now: "Draft saved", through: 20, generated: 1,
   steps: [
     { id: "one", at: 10, human: true, text: "Send the invoice." },
     { id: "two", at: 20, human: true, text: "Draft only." },
   ],
 };
-type Row = { overview: typeof story | null; due: number | null; failed: boolean };
+type Row = { overview: typeof story | null; due: number | null; writing: boolean; failed: boolean };
 let row: Row | undefined;
 let answer: Row | null | undefined;
 const navigate = mock(() => {});
@@ -49,7 +49,8 @@ const session = {
     { role: "user", timestamp: 30, content: "Use the new address", _id: "three" },
   ],
 } as unknown as ConversationData;
-const Page = ({ enabled = true }: { enabled?: boolean }) => (
+/** `tick` changes to draw the page again over a new store row. */
+const Page = ({ enabled = true }: { enabled?: boolean; tick?: number }) => (
   <ConversationWithOverview conversation={session} enabled={enabled}>{(end) => <header>{end}</header>}</ConversationWithOverview>
 );
 
@@ -59,7 +60,7 @@ const click = (selector: string) => React.act(async () => document.querySelector
 const text = () => document.body.textContent ?? "";
 
 beforeEach(() => {
-  row = { overview: story, due: null, failed: false };
+  row = { overview: story, due: null, writing: false, failed: false };
   answer = row;
   generated.mockClear();
   navigate.mockClear();
@@ -95,12 +96,34 @@ test("paints the stored story before the server answers", async () => {
 });
 
 test("a summary that failed says so, and Try again asks for it", async () => {
-  row = answer = { overview: null, due: null, failed: true };
+  row = answer = { overview: null, due: null, writing: false, failed: true };
   await render(<Page />);
   await click("[aria-expanded=false]");
   expect(text()).toContain("The summary could not be written.");
   await click("[role=status] button");
   expect(generated).toHaveBeenCalledWith({ conversation_id: ID, retry: true });
+  await click("[aria-label='Dismiss overview']");
+});
+
+test("a call cut off says so until the summary it was writing arrives", async () => {
+  const settled = { overview: story, due: null, writing: false, failed: false };
+  row = answer = { ...settled, failed: true };
+  generated.mockImplementationOnce(async () => { throw new Error("Connection lost while action was in flight"); });
+  await render(<Page />);
+  await click("[aria-expanded=false]");
+  await click("[role=status] button");
+  // Back online, the server is still writing it: no failure yet, and nothing to press.
+  row = answer = { ...settled, writing: true };
+  await render(<Page tick={1} />);
+  expect(document.querySelector("[role=status]")).toBeNull();
+  // It never reached the server.
+  row = answer = settled;
+  await render(<Page tick={2} />);
+  expect(text()).toContain("The summary could not be updated.");
+  // It did, and here is what it wrote.
+  row = answer = { ...settled, overview: { ...story, generated: 2 } };
+  await render(<Page tick={3} />);
+  expect(document.querySelector("[role=status]")).toBeNull();
   await click("[aria-label='Dismiss overview']");
 });
 

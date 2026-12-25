@@ -4,8 +4,8 @@ import schema from "./schema";
 import { api, internal } from "./_generated/api";
 import { allModules } from "./testModules.testkit";
 import type { Id } from "./_generated/dataModel";
-import { clipEnds, overviewDue, overviewRequest, readOverview } from "./lib/sessionOverview";
-import type { Evidence } from "./lib/sessionOverviewShape";
+import { clipEnds, gatherEvidence, overviewDue, overviewRequest, readOverview, type OverviewMessage } from "./lib/sessionOverview";
+import type { Evidence, Overview } from "./lib/sessionOverviewShape";
 
 /** Answer every model call from `reply` for the length of one test, keeping what was sent. */
 async function withModel(reply: () => Response, run: (sent: any[]) => Promise<void>) {
@@ -147,7 +147,7 @@ test("a failed attempt is reported, waits for new messages, and is written again
   let reply = answer({ now: "Asked", steps: [{ line: 9, text: "No such excerpt" }] });
   await withModel(() => reply(), async sent => {
     await mine.action(api.storyMode.generateOverview, { conversation_id });
-    expect(await read()).toEqual({ overview: null, due: null, failed: true });
+    expect(await read()).toEqual({ overview: null, due: null, writing: false, failed: true });
     await mine.action(api.storyMode.generateOverview, { conversation_id });
     expect(sent).toHaveLength(1);
     reply = answer({ now: "Asked", steps: [{ line: 1, text: "Request" }] });
@@ -158,6 +158,65 @@ test("a failed attempt is reported, waits for new messages, and is written again
     expect(sent).toHaveLength(2);
   });
 }, 30000);
+
+const deadlines = async (t: Awaited<ReturnType<typeof sessionWithRevision>>["t"]) =>
+  (await t.run(ctx => ctx.db.system.query("_scheduled_functions").collect())).filter(f => f.name.includes("finishOverview"));
+
+test("a call that dies is failed at its deadline, and can be asked for again at once", async () => {
+  const { t, mine, conversation_id, say, read } = await sessionWithRevision();
+  await say(1);
+  const user = (await t.run(ctx => ctx.db.get(conversation_id)))!.user_id;
+  const draft = (await t.mutation(internal.storyMode.beginOverview, { conversation_id, user }))!;
+  expect(await read()).toEqual({ overview: null, due: null, writing: true, failed: false });
+  // Asked again while the first call may still be running: one call at a time.
+  expect(await t.mutation(internal.storyMode.beginOverview, { conversation_id, user, retry: true })).toBeNull();
+  const [deadline] = await deadlines(t);
+  expect(deadline.args).toEqual([{ id: draft.id, attempt: draft.attempt }]);
+  expect(deadline.scheduledTime - draft.attempt).toBeGreaterThan(90_000);
+  const settle = (overview?: Overview) => t.mutation(internal.storyMode.finishOverview, { id: draft.id, attempt: draft.attempt, overview });
+  await settle();
+  expect(await read()).toEqual({ overview: null, due: null, writing: false, failed: true });
+  await withModel(answer({ now: "Asked", steps: [{ line: 1, text: "Request" }] }), async sent => {
+    await mine.action(api.storyMode.generateOverview, { conversation_id, retry: true });
+    expect(sent).toHaveLength(1);
+    // The dead call's deadline and its late answer both leave the newer attempt alone.
+    await settle();
+    expect(await read()).toMatchObject({ overview: { now: "Asked" }, writing: false, failed: false });
+  });
+}, 30000);
+
+test("the deadline of a call that finished changes nothing", async () => {
+  const { t, mine, conversation_id, say, read } = await sessionWithRevision();
+  await say(1);
+  await withModel(answer({ now: "Asked", steps: [{ line: 1, text: "Request" }] }), async () => {
+    await mine.action(api.storyMode.generateOverview, { conversation_id });
+  });
+  const [deadline] = await deadlines(t);
+  await t.mutation(internal.storyMode.finishOverview, deadline.args[0]);
+  expect(await read()).toMatchObject({ overview: { now: "Asked" }, writing: false, failed: false });
+}, 30000);
+
+test("a session its triggers drove shows how its turns ended, from start to finish", async () => {
+  const rows: OverviewMessage[] = [{ _id: "ask", role: "user", content: "Fix it", timestamp: 0 }];
+  for (let n = 1; n <= 40; n++) {
+    for (let i = 0; i < 5; i++) rows.push({ _id: `r${n}.${i}`, role: "assistant", content: i === 4 ? `Turn ${n} ended` : `Working ${n}`, timestamp: n * 10 + i });
+    rows.push({ _id: `u${n}`, role: "user", content: '<session-message from="jx7abcd">Go on</session-message>', timestamp: n * 10 + 9 });
+  }
+  async function* walk(role: string, order: "asc" | "desc", keep = (_at: number) => true) {
+    const mine = rows.filter(r => r.role === role && keep(r.timestamp));
+    yield* order === "asc" ? mine : mine.reverse();
+  }
+  const { lines } = await gatherEvidence({
+    asks: order => walk("user", order),
+    replies: (order, { before = Infinity, after = -Infinity } = {}) => walk("assistant", order, at => at < before && at > after),
+  });
+  const ended = lines.flatMap(l => l.text.match(/^Turn (\d+) ended/)?.[1] ?? []).map(Number);
+  // No stretch of the session is missing, and the whole stays small enough to read.
+  expect(ended[0]).toBeLessThanOrEqual(5);
+  for (let i = 1; i < ended.length; i++) expect(ended[i] - ended[i - 1]).toBeLessThanOrEqual(5);
+  expect(ended.at(-1)).toBe(40);
+  expect(lines.length).toBeLessThan(45);
+});
 
 test("a long reply keeps its end, the newest ones most of it, and a cut is marked", () => {
   const long = `Started. ${"working ".repeat(300)}Refunds are not handled.`;

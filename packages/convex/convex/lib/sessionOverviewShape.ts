@@ -15,11 +15,12 @@ export const overviewValue = v.object({
   generated: v.number(),
 });
 
-/** The last time a summary was asked for, and the transcript it was asked about. `failed` once that call ended without one. */
+/** The last time a summary was asked for, and the transcript it was asked about. `writing` until that call settles, `failed` once it ended without a summary. */
 export const overviewAttemptValue = v.object({
   at: v.number(),
   count: v.number(),
   revision: v.number(),
+  writing: v.optional(v.boolean()),
   failed: v.optional(v.boolean()),
 });
 

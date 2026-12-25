@@ -17,5 +17,5 @@ export const meta: SurfaceMeta = {
   reps: { check: 5 },
   maxUsdPerRep: 0.05,
   criteria:
-    "a teammate who was not there learns what the person first asked, each change or question the person added, and where the work stands at the end; every statement is supported by the session, nothing only asked for is told as done, and nothing is called unanswered, untested or unfinished unless the session says so. The overview is at most seven short steps and one closing line, so a detail it leaves out counts against it only when the reader would misjudge the request or the outcome",
+    "a teammate who was not there learns the person's original request, every material change they made to it, and where the work stands; every statement is supported by the session, nothing asked for is told as done, and nothing is called unanswered, untested or unfinished unless the session says so",
 };

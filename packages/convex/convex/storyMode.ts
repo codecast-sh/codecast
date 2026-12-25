@@ -1,8 +1,8 @@
 import { threadStateShown, threadStateCardLine } from "@codecast/shared/contracts";
 import type { Id } from "./_generated/dataModel";
 import type { QueryCtx } from "./_generated/server";
-import { ATTEMPT_GAP_MS, evidenceOf, gatherEvidence, overviewDue, overviewRequest, readOverview } from "./lib/sessionOverview";
-import { overviewValue } from "./lib/sessionOverviewShape";
+import { ATTEMPT_LIMIT_MS, CALL_LIMIT_MS, evidenceOf, gatherEvidence, overviewDue, overviewRequest, readOverview, type Excerpt } from "./lib/sessionOverview";
+import { overviewValue, type Overview } from "./lib/sessionOverviewShape";
 import { approxMessageBytes, MESSAGE_SCAN_BYTE_LIMIT } from "./userMessagesFilter";
 import { v } from "convex/values";
 import { query, action, internalQuery, internalMutation, internalAction } from "./_generated/server";
@@ -439,25 +439,30 @@ export const getOverview = query({
     const user = await getAuthUserId(ctx);
     const state = user && await overviewState(ctx, args.conversation_id, user);
     if (!state) return null;
-    return { overview: state.row?.overview ?? null, due: state.due, failed: !!state.row?.overview_attempt?.failed };
+    return { overview: state.row?.overview ?? null, due: state.due, writing: !!state.row?.overview_attempt?.writing, failed: !!state.row?.overview_attempt?.failed };
   },
 });
+
+type OverviewDraft = Pick<Overview, "count" | "revision" | "through"> & {
+  id: Id<"conversation_summaries">;
+  attempt: number;
+  status: string | undefined;
+  lines: Excerpt[];
+};
 
 // One atomic reservation across tabs. Keep the last good draft while writing
 // its replacement. Re-read prior citations from source to avoid recursively
 // condensing a paraphrase and carrying a mistake through every revision.
 export const beginOverview = internalMutation({
-  // `retry`: the person asked again after an attempt that wrote nothing.
+  // `retry`: the person asked again. Only a call still running holds that back.
   args: { conversation_id: v.id("conversations"), user: v.id("users"), retry: v.optional(v.boolean()) },
-  handler: async (ctx, { conversation_id, user, retry }) => {
+  handler: async (ctx, { conversation_id, user, retry }): Promise<OverviewDraft | null> => {
     const state = await overviewState(ctx, conversation_id, user);
     const now = Date.now();
     if (!state) return null;
     const { row, count, revision, indexed } = state;
     const last = row?.overview_attempt;
-    const due = retry && last && overviewDue(count, revision, row?.overview) !== null
-      ? (last.failed ? now : last.at + ATTEMPT_GAP_MS)
-      : state.due;
+    const due = retry && !last?.writing && overviewDue(count, revision, row?.overview) !== null ? now : state.due;
     if (due === null || due > now) return null;
     const { lines, through } = await gatherEvidence({
       asks: order => (indexed
@@ -481,18 +486,25 @@ export const beginOverview = internalMutation({
       if (entry) lines.push(entry);
     }
     const id = row?._id ?? await ctx.db.insert("conversation_summaries", { conversation_id, generated_at: now });
-    await ctx.db.patch(id, { overview_attempt: { at: now, count, revision } });
+    // Nothing a person or an agent said yet (a session of tool rows alone): no call, and no failure.
+    const writing = lines.length > 0;
+    await ctx.db.patch(id, { overview_attempt: { at: now, count, revision, ...(writing ? { writing } : {}) } });
+    // A call that dies (a server restart, a killed action) settles nothing itself, so its deadline does.
+    if (writing) await ctx.scheduler.runAfter(ATTEMPT_LIMIT_MS, internal.storyMode.finishOverview, { id, attempt: now });
     return { id, attempt: now, count, revision, through, status: state.status, lines: lines.sort((a, b) => a.at - b.at) };
   },
 });
 
-/** Settle one attempt: the overview it wrote, or that it wrote none. A newer attempt has the row to itself. */
+/** Settle one attempt: the overview it wrote, or that it wrote none. A newer attempt has the row to itself, and a deadline changes nothing once the call has settled. */
 export const finishOverview = internalMutation({
   args: { id: v.id("conversation_summaries"), attempt: v.number(), overview: v.optional(overviewValue) },
   handler: async (ctx, { id, attempt, overview }) => {
     const last = (await ctx.db.get(id))?.overview_attempt;
-    if (last?.at !== attempt) return;
-    await ctx.db.patch(id, overview ? { overview } : { overview_attempt: { ...last, failed: true } });
+    if (last?.at !== attempt || !(overview || last.writing)) return;
+    const { at, count, revision } = last;
+    await ctx.db.patch(id, overview
+      ? { overview, overview_attempt: { at, count, revision } }
+      : { overview_attempt: { at, count, revision, failed: true } });
   },
 });
 
@@ -502,13 +514,12 @@ export const generateOverview = action({
     const user = await getAuthUserId(ctx);
     if (!user) return;
     const draft = await ctx.runMutation(internal.storyMode.beginOverview, { conversation_id, user, retry });
-    // Nothing a person or an agent said yet (a session of tool rows alone): no story, and no failure.
     if (!draft?.lines.length) return;
     const { id, attempt, lines, status, ...snapshot } = draft;
     try {
       const { reply, error } = await callModelMetered({
         ...overviewRequest(lines, status, attempt),
-        label: "Session overview", timeout_ms: 90_000, gate: { ctx, scope: { conversationId: conversation_id } },
+        label: "Session overview", timeout_ms: CALL_LIMIT_MS, gate: { ctx, scope: { conversationId: conversation_id } },
       });
       if (!reply) throw new Error(error ?? "the model is not configured");
       const overview = { ...snapshot, ...readOverview(reply.text, lines), generated: Date.now() };
