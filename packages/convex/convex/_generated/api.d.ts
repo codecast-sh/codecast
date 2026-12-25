@@ -1170,6 +1170,7 @@ import type * as teamFeatures from "../teamFeatures.js";
 import type * as teamHosts from "../teamHosts.js";
 import type * as teamHostsSchema from "../teamHostsSchema.js";
 import type * as teamKit from "../teamKit.js";
+import type * as teamOwnerRelease from "../teamOwnerRelease.js";
 import type * as teamReadKeys from "../teamReadKeys.js";
 import type * as teamReadKeysSchema from "../teamReadKeysSchema.js";
 import type * as teamScopeSweep from "../teamScopeSweep.js";
@@ -2391,6 +2392,7 @@ declare const fullApi: ApiFromModules<{
   teamHosts: typeof teamHosts;
   teamHostsSchema: typeof teamHostsSchema;
   teamKit: typeof teamKit;
+  teamOwnerRelease: typeof teamOwnerRelease;
   teamReadKeys: typeof teamReadKeys;
   teamReadKeysSchema: typeof teamReadKeysSchema;
   teamScopeSweep: typeof teamScopeSweep;

@@ -14,7 +14,10 @@
  * failures it caused.
  */
 
+import { tokenize } from "@codecast/shared/contracts/stepTokenize";
 import { fmt, icons } from "./colors.js";
+
+export { tokenize };
 
 export interface StepResult {
   step: string;
@@ -23,59 +26,6 @@ export interface StepResult {
   output: string;
   /** Set when the step failed. */
   error?: string;
-}
-
-/** `[aria-label*='Switch workspace']`: a CSS attribute test with a quoted value. */
-const QUOTED_ATTRIBUTE = /\[[\w:-]+\s*[~^$*|]?=\s*(["'])(?:\\.|(?!\1)[^\\])*\1\s*[is]?\s*\]/y;
-
-/**
- * Split a step into arguments, honouring quotes so a typed string may contain
- * spaces: `type #e7 "hello world" --submit`. An apostrophe between two letters
- * or digits (don't, it's) is text, never a quote: steps are typed prose. The
- * quotes inside a CSS attribute test belong to the selector and stay.
- */
-export function tokenize(line: string): string[] {
-  const out: string[] = [];
-  let cur = "";
-  let quote: '"' | "'" | null = null;
-  let has = false;
-  const wordy = (c: string | undefined) => !!c && /[\p{L}\p{N}]/u.test(c);
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    if (ch === "'" && quote !== '"' && wordy(line[i - 1]) && wordy(line[i + 1])) {
-      cur += ch;
-      continue;
-    }
-    if (quote) {
-      if (ch === quote) quote = null;
-      else if (ch === "\\" && line[i + 1] === quote) cur += line[++i];
-      else cur += ch;
-      continue;
-    }
-    if (ch === "[") {
-      QUOTED_ATTRIBUTE.lastIndex = i;
-      const attribute = QUOTED_ATTRIBUTE.exec(line)?.[0];
-      if (attribute) {
-        cur += attribute;
-        i += attribute.length - 1;
-        continue;
-      }
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      has = true;
-      continue;
-    }
-    if (/\s/.test(ch)) {
-      if (cur || has) out.push(cur);
-      cur = "";
-      has = false;
-      continue;
-    }
-    cur += ch;
-  }
-  if (cur || has) out.push(cur);
-  return out;
 }
 
 /** The steps as given, or one per line from stdin when the only step is `-`

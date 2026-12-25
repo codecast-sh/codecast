@@ -1,0 +1,114 @@
+/**
+ * What this host may do with old worktrees: `~/.codecast/host-trees.json`, one file per host, read on every question.
+ *
+ *   {
+ *     "archive": { "on": true, "idle_days": 3 },
+ *     "hold": { "host": "why", "paths": ["~/src/app/.codecast/worktrees/x", { "path": "/srv/folder", "reason": "why" }] }
+ *   }
+ *
+ * `hold` is the never-touch list. A path covers the tree or folder it names, everything under it, and every folder it
+ * stands in (removing that would remove it too); `host` covers the machine. It wins over every way codecast removes a
+ * worktree, a clean one and a forced `cast ws destroy` included: each asks here before it changes anything, and the
+ * rename into the trash and the trash's delete ask again (trash.ts).
+ *
+ * `archive` lets the host disk sweep record and remove old trees that hold leftover work (worktreeArchive.ts). With no
+ * file it is off and nothing is held. A file that cannot be read, or holds a key or value this does not know, holds
+ * everything: a mistyped list must not read as an empty one.
+ */
+
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { codecastPath, homeDir } from "../codecastDir.js";
+
+export const ARCHIVE_IDLE_DAYS = 3;
+
+export type HeldPath = { path: string; reason?: string };
+export type TreePolicy = { archive: { on: boolean; idleDays: number }; hold: { host: string | null; paths: HeldPath[] } };
+
+export const treePolicyFile = () => codecastPath("host-trees.json");
+
+const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+
+function onlyKeys(what: string, v: unknown, keys: readonly string[]): Record<string, unknown> {
+  if (!isRecord(v)) throw new Error(`${what} is not an object`);
+  const odd = Object.keys(v).find((k) => !keys.includes(k));
+  if (odd) throw new Error(`${what} has an unknown key "${odd}"`);
+  return v;
+}
+
+function parsePolicy(text: string): TreePolicy {
+  const raw = onlyKeys("the file", JSON.parse(text), ["archive", "hold"]);
+  const archive = onlyKeys("archive", raw.archive ?? {}, ["on", "idle_days"]);
+  const hold = onlyKeys("hold", raw.hold ?? {}, ["host", "paths"]);
+  const idleDays = archive.idle_days ?? ARCHIVE_IDLE_DAYS;
+  if (archive.on !== undefined && typeof archive.on !== "boolean") throw new Error("archive.on is not true or false");
+  if (typeof idleDays !== "number" || !(idleDays >= 1)) throw new Error("archive.idle_days is not a number of days, 1 or more");
+  const host = hold.host ?? false;
+  if (typeof host !== "boolean" && typeof host !== "string") throw new Error("hold.host is not true, false or a reason");
+  const paths = hold.paths ?? [];
+  if (!Array.isArray(paths)) throw new Error("hold.paths is not a list");
+  return {
+    archive: { on: archive.on === true, idleDays },
+    hold: {
+      host: host === false ? null : host === true || !host.trim() ? "the whole host" : host,
+      paths: paths.map((p): HeldPath => {
+        const entry = typeof p === "string" ? { path: p } : onlyKeys("a hold.paths entry", p, ["path", "reason"]);
+        if (typeof entry.path !== "string") throw new Error("a hold.paths entry names no path");
+        if (entry.reason !== undefined && typeof entry.reason !== "string") throw new Error("a hold.paths reason is not text");
+        const full = entry.path.replace(/^~(?=\/|$)/, homeDir());
+        if (!path.isAbsolute(full)) throw new Error(`hold.paths entry "${entry.path}" is not an absolute path`);
+        return { path: path.resolve(full), ...(entry.reason ? { reason: entry.reason } : {}) };
+      }),
+    },
+  };
+}
+
+/** The host's policy, or why it cannot be read (then everything is held). */
+export function readTreePolicy(): TreePolicy | { unreadable: string } {
+  let text: string;
+  try {
+    text = fs.readFileSync(treePolicyFile(), "utf-8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return { archive: { on: false, idleDays: ARCHIVE_IDLE_DAYS }, hold: { host: null, paths: [] } };
+    return { unreadable: (err as Error).message };
+  }
+  try {
+    return parsePolicy(text);
+  } catch (err) {
+    return { unreadable: (err as Error).message };
+  }
+}
+
+const within = (p: string, dir: string) => p === dir || p.startsWith(dir === "/" ? dir : `${dir}/`);
+
+/** `p` as written and with the symlinks of whatever part of it exists resolved. */
+function spellings(p: string): string[] {
+  const full = path.resolve(p);
+  for (let at = full; ; at = path.dirname(at)) {
+    try {
+      return [...new Set([full, path.join(fs.realpathSync(at), path.relative(at, full))])];
+    } catch {
+      if (at === path.dirname(at)) return [full];
+    }
+  }
+}
+
+/**
+ * Why nothing may touch `target`, a tree or folder, or null when the never-touch list does not cover it. `ownFiles`: the
+ * caller writes only files of `target` itself, so a held tree standing inside it does not count.
+ */
+export function heldReason(target: string, ownFiles = false): string | null {
+  const policy = readTreePolicy();
+  if ("unreadable" in policy) return `this host's never-touch list cannot be read (${treePolicyFile()}: ${policy.unreadable})`;
+  if (policy.hold.host) return `on this host's never-touch list: ${policy.hold.host}`;
+  if (!policy.hold.paths.length) return null;
+  const at = spellings(target);
+  const hit = policy.hold.paths.find((h) => spellings(h.path).some((held) => at.some((t) => within(t, held) || (!ownFiles && within(held, t)))));
+  return hit ? `on this host's never-touch list${hit.reason ? `: ${hit.reason}` : ""}` : null;
+}
+
+/** Throw when `target` is held, before anything of it changes. */
+export function refuseHeld(target: string): void {
+  const held = heldReason(target);
+  if (held) throw new Error(`${path.basename(target)} is kept: ${held}`);
+}

@@ -52,10 +52,11 @@ describe("delivery into a session that can never resume", () => {
   });
 
   test("the delivery loop cancels an UndeliverableMessageError rather than retrying it", () => {
-    const branch = source.indexOf("err instanceof UndeliverableMessageError");
+    const branch = source.indexOf("} else if (err instanceof UndeliverableMessageError");
     expect(branch).toBeGreaterThan(-1);
-    const body = source.slice(branch, branch + 600);
-    expect(body).toContain("cancelPendingMessage(msg._id)");
+    const body = source.slice(branch, source.indexOf("} else {", branch));
+    // The cancel itself is lateAnswer.ts's cancelUndeliverable (tested there), which cancels after any notice is stored.
+    expect(body).toContain("cancelUndeliverable(syncService, msg, err)");
     expect(body).not.toContain("scheduleMessageRetry(");
   });
 });
