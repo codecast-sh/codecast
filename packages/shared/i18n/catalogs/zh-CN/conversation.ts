@@ -45,7 +45,6 @@ export const conversationZhCN: Record<string, string> = {
   "Same session, another agent": "同一会话切换至其他 Agent",
   "Fork as": "分叉为其他 Agent",
   "A copy of this session on another agent": "在其他 Agent 上创建此会话的副本",
-  "A copy on another agent, in a terminal": "在终端中的其他 Agent 上创建副本",
   "Hand off to": "交接给",
   "A fresh session, seeded with a brief": "带着摘要开启一个新会话",
   "Move this session": "迁移此会话",

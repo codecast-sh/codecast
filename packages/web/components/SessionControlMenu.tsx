@@ -31,7 +31,6 @@ import type { AgentOption, MoveVerb } from "../lib/sessionControl";
 import { MOVE_VERBS, moveAgentOptions, sessionMoveVerbs } from "../lib/sessionControl";
 import { useCloudAgentOfConversation } from "./cloudAgents/sessionAgent";
 import { BackendRunsInRows } from "./ClaudeBackendControl";
-import { useClaudeBackend } from "../hooks/useSessionCommands";
 import { canSwitchClaudeBackend } from "../lib/claudeBackendControl";
 import { useT } from "../hooks/useI18n";
 
@@ -298,7 +297,6 @@ export function SessionControlPanel({
   const attempts = (model ? cloudAgentLaunch(agentType, model)?.attempts ?? 0 : 0) > 1 || isCloudAgentBranch(agentType, sessionId);
   const { dispatchAction } = useShortcuts();
   const showBackend = canSwitchClaudeBackend(agentType, sessionId, messageCount);
-  const { backend } = useClaudeBackend(conversationId);
 
   const stateLine = cloudNote
     ?? (!controllable
@@ -421,8 +419,7 @@ export function SessionControlPanel({
               <Icon className="h-3.5 w-3.5 shrink-0 text-sol-text-dim transition-colors group-focus:text-sol-cyan" />
               <span className="flex min-w-0 flex-col">
                 <span className="text-xs text-sol-text">{t(meta.label)}</span>
-                {/* A fork of an SDK session starts in tmux (the SDK path has no fork). */}
-                <span className="truncate text-meta text-sol-text-dim">{verb === "fork" && backend === "sdk" ? t("A copy on another agent, in a terminal") : t(meta.hint)}</span>
+                <span className="truncate text-meta text-sol-text-dim">{t(meta.hint)}</span>
               </span>
               <ChevronRight className="ml-auto h-3 w-3 shrink-0 text-sol-text-dim/60 transition-transform group-focus:translate-x-0.5" />
             </DropdownMenuItem>

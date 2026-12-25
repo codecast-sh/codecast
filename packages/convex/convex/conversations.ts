@@ -13,6 +13,7 @@ import { cliSessionClassifier, recencyRankOf, type RecencyRank } from "./cliSess
 import { mutation, query, internalMutation, internalQuery, type QueryCtx, type MutationCtx } from "./functions";
 import { v } from "convex/values";
 import { clipText } from "./lib/wellFormed";
+import { resolveFirstMessageTitles } from "./lib/provisionalTitle";
 import { commandModelArgs, enqueueStartSession, launchModelKeyOf, modelIsFromDefault, resolveOwnerDevice } from "./lib/startQueue";
 import { fleetRowFields, subagentEnded } from "./subagentFleet";
 import { leaveStartQueue, startQueuedForResume } from "./lib/startQueue";
@@ -28,7 +29,7 @@ import { enqueueCloudSpawn } from "./cloudPlacement";
 import { SHARE_HIDDEN_CONVERSATION_FIELDS } from "./lib/shareHiddenFields";
 import { codexProfileCarry, codexProfileForkTarget } from "./codexProfileLaunch";
 import { refuseOpencodeProfileFork, stampOpencodeStoreProfile } from "./opencodeProfileLaunch";
-import { claudeProfileCarry, claudeProfileForkTarget, claudeProfileModelPatch, orList, profileReconfigure, requireClaudeProfileRestart } from "./sessionLaunch";
+import { claudeAccountFork, claudeProfileCarry, claudeProfileForkTarget, claudeProfileModelPatch, orList, profileReconfigure, requireClaudeProfileRestart } from "./sessionLaunch";
 import { isConversationSafetyBlocked, safetyBlockPatch } from "./conversationSafety";
 import { onFreshApiErrorPark } from "./lib/apiErrorPark";
 import { callerFirst, findConversationBySessionReference, resolveConversationRefRanked, findConversationByAnyRefWhere, findConversationByAnyRef, otherShortIdMatches, distinctShortRef, withDistinctShortIds } from "./conversationSessionLookup";
@@ -714,35 +715,6 @@ async function foldWorkersUnderParents(
     folded.add(c.conv._id.toString());
   }
   return [...candidates, ...added].filter((c) => !folded.has(c.conv._id.toString()));
-}
-
-// First-message fetch only feeds a title fallback, so it's only needed for
-// the title-less conversations that actually made the displayed slice.
-async function resolveFirstMessageTitles(ctx: QueryCtx, convs: Doc<"conversations">[]) {
-  const firstMsgByConv = new Map<string, string>();
-  await Promise.all(
-    convs.map(async (conv) => {
-      if (conv.title) return;
-      const firstMessages = await ctx.db
-        .query("messages")
-        .withIndex("by_conversation_timestamp", (q) => q.eq("conversation_id", conv._id))
-        .order("asc")
-        .take(10);
-      for (const msg of firstMessages) {
-        const hasToolResults = msg.tool_results && msg.tool_results.length > 0;
-        if (msg.role === "user" && !hasToolResults) {
-          const text = msg.content?.trim();
-          if (text) {
-            let firstUserMessage = clipText(text, 120);
-            if (text.length > 120) firstUserMessage += "...";
-            firstMsgByConv.set(conv._id.toString(), firstUserMessage);
-            break;
-          }
-        }
-      }
-    })
-  );
-  return firstMsgByConv;
 }
 
 // Hard cap on per-field diff size stored on conversation rows. Daemon already
@@ -6333,6 +6305,7 @@ export const forkFromMessage = mutation({
       ownerDeviceId: original.owner_device_id ?? null,
     });
     const forkProjectPath = args.cloud_project_path ?? original.project_path;
+    const forkAccount = isPlainFork ? claudeAccountFork(original, userId, daemonAgentType, ownerTarget ?? undefined) : { fields: {}, command: {} };
     // Fast path applies when the fork's history is the parent's transcript
     // verbatim AND the same claude binary will resume it — the daemon copies
     // the parent's JSONL instead of waiting for the server copy + rebuild.
@@ -6372,6 +6345,7 @@ export const forkFromMessage = mutation({
       model_from_default: isAgentSwitch ? undefined : original.model_from_default,
       ...claudeProfileCarry(original, userId, daemonAgentType),
       ...codexProfileCarry(original, userId, daemonAgentType),
+      ...forkAccount.fields,
       started_at: now,
       updated_at: now,
       message_count: 0,
@@ -6409,6 +6383,13 @@ export const forkFromMessage = mutation({
       // Copy-the-JSONL hints. The deferred (post-copy) command may also use
       // them: copy-first is cache-stable even when the rebuild would be safe.
       ...(fastPathEligible ? { fork_fast_path: true, parent_session_id: original.session_id } : {}),
+      // Every other plain Claude fork names its parent as well, so the daemon opens the fork on the
+      // backend (terminal or Agent SDK) the parent runs in. Under its own name: a daemon that
+      // predates this reads parent_session_id as the copy-the-transcript hint and
+      // attributes it to a server, and must see the command it always saw.
+      ...(isPlainFork && daemonAgentType === "claude" && !fastPathEligible ? { fork_of_session_id: original.session_id } : {}),
+      // Whether the source's pinned account came along (carried on the row) or could not (another machine).
+      ...forkAccount.command,
       // Native fork (registry forkCmd): the daemon launches the client's own
       // fork of the parent; it needs the parent's session id.
       ...(isNativeFork ? { parent_session_id: original.session_id } : {}),

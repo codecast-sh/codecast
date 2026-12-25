@@ -140,6 +140,17 @@ describe("isHiddenSystemNotice — Remote Control notices are hidden", () => {
     expect(isHiddenSystemNotice("Unknown command: /loginq. Did you mean /login?", "informational")).toBe(false);
   });
 
+  test("the lines codecast writes about a fork's account draw as ordinary lines", () => {
+    for (const text of [
+      `The original session is pinned to the Claude account "work", which this machine has under that name. This fork runs on this machine's default account.`,
+      "This fork runs on this machine's default Claude account: no saved account named work",
+      "Could not start the direct connection, so this session runs in the terminal: host did not start",
+    ]) {
+      expect(isHiddenSystemNotice(text, "informational")).toBe(false);
+      expect(isWarningSystemNotice(text, "informational")).toBe(false);
+    }
+  });
+
   test("the text alone is not enough — a user typing it is not a notice", () => {
     expect(isHiddenSystemNotice("Remote Control disconnected", undefined)).toBe(false);
     expect(isHiddenSystemNotice("Remote Control disconnected", "local_command")).toBe(false);

@@ -69,6 +69,7 @@ export * from "./agentSwitch";
 export * from "./claudeBackend";
 export * from "./machineSwitch";
 export * from "./forkSeed";
+export * from "./sessionNotice";
 export * from "./teamFeatures";
 export * from "./managedPolicy";
 // Which vendors hold a BAA, so a regulated team's data reaches only those.

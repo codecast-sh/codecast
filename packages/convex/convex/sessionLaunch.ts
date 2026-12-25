@@ -207,6 +207,34 @@ export function claudeProfileCarry(source: Doc<"conversations">, forkerId: Id<"u
 }
 
 /**
+ * What a fork keeps of its source's pinned Claude account. An account is a
+ * name on one machine, so the pin travels only when the same person forks on
+ * the machine that runs the source: the fork row holds it, and the daemon's
+ * resume reads it as it reads any pin. Elsewhere the fork opens on that
+ * machine's own account, and for a pin a person chose the command says so
+ * (`fork_account`, with the account's name: it is the same person's own) so the daemon can say on
+ * the session what it knows once it runs. A
+ * teammate's fork gets neither the pin nor the notice: the account is the
+ * owner's, and its name stays with them. A provider-profile session has its own
+ * credentials, so no account applies to it.
+ */
+export function claudeAccountFork(
+  source: Doc<"conversations">,
+  forkerId: Id<"users">,
+  forkAgentType: string | undefined,
+  targetDeviceId: string | undefined,
+): { fields: { cc_account?: string; cc_account_auto?: boolean }; command: { fork_account?: "kept" | "elsewhere"; fork_account_name?: string } } {
+  const none = { fields: {}, command: {} };
+  if (!source.cc_account || source.claude_profile || fromConvexAgentType(forkAgentType) !== "claude" || source.user_id !== forkerId) return none;
+  const person = source.cc_account_auto !== true;
+  if (!targetDeviceId || targetDeviceId !== source.owner_device_id) return person ? { fields: {}, command: { fork_account: "elsewhere", fork_account_name: source.cc_account } } : none;
+  return {
+    fields: { cc_account: source.cc_account, ...(source.cc_account_auto ? { cc_account_auto: true } : {}) },
+    command: person ? { fork_account: "kept" } : {},
+  };
+}
+
+/**
  * enqueueStartSession's profile step: a conversation created under a profile
  * starts under it or not at all. Null when there is no profile to apply. A
  * refusal lands on the row as its error.

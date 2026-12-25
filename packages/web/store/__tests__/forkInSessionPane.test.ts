@@ -137,6 +137,24 @@ describe("a fork made in a focused session pane opens in that pane", () => {
     expect(holdsPin(paneLeaf())).toBe(true);
   });
 
+  // The line codecast wrote on the parent (which account a fork runs on) is the parent's:
+  // the server copy leaves it out, so the stub must not show it either.
+  it("the stub does not seed the parent's session notice", () => {
+    split({ path: "/priorities", pinned: true });
+    const withNotice = {
+      ...parent,
+      messages: [
+        parent.messages[0],
+        { _id: "n1", message_uuid: `codecast-notice:fork:${P}`, role: "system", content: "This fork runs on this machine's default account.", timestamp: 2 },
+        parent.messages[1],
+      ],
+    };
+    const fork = beginLocalFork(withNotice, "u2", { currentUser: state().currentUser, hasMoreAbove: false })!;
+    const seeded = (state().messages[fork.forkSessionId] ?? []).map((m: any) => m.message_uuid);
+    expect(seeded).toEqual(["u1", "u2"]);
+    expect(state().conversations[fork.forkSessionId]?.message_count ?? state().sessions[fork.forkSessionId]?.message_count).toBe(2);
+  });
+
   // A fork whose create fails leaves the pane on the parent, as before it.
   for (const [how, start] of [
     ["a fork", () => beginLocalFork(parent, "u2", { currentUser: state().currentUser, hasMoreAbove: false })!.ready],
