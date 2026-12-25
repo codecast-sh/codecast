@@ -52,8 +52,10 @@ function takeHref(el: Element): string {
 // export binds to the global window at import time, which yields a dead stub if
 // anything pulls this module in before a DOM exists (SSR, tests).
 let purify: ReturnType<typeof createDOMPurify> | null = null;
+let purifyWindow: Window | null = null;
 function getPurify() {
-  if (purify) return purify;
+  if (purify && purifyWindow === window) return purify;
+  purifyWindow = window;
   purify = createDOMPurify(window);
   purify.addHook("afterSanitizeAttributes", (node) => {
     const el = node as Element;
@@ -112,8 +114,8 @@ function getPurify() {
   return purify;
 }
 
-export function sanitizeCanvasHtml(code: string): string {
-  return getPurify().sanitize(code, PURIFY_CONFIG);
+export function sanitizeCanvasHtml(code: string, decisionKit = false): string {
+  return getPurify().sanitize(code, { ...PURIFY_CONFIG, ...(decisionKit ? { CUSTOM_ELEMENT_HANDLING: { tagNameCheck: /^dk-[a-z-]+$/, attributeNameCheck: /^(data-|aria-)/, allowCustomizedBuiltInElements: false } } : {}) });
 }
 
 export function sanitizeCanvasElement(element: Element): void {

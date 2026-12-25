@@ -9,7 +9,7 @@ import { Layers, ShieldCheck, User } from "lucide-react";
 import type { SessionDecisionItem, DecisionDetailItem } from "../../store/inboxStore";
 import { formatTimeAgo } from "../../lib/messageNavigator";
 import { MarkdownRenderer } from "../tools/MarkdownRenderer";
-import { PublishedPageEmbed } from "../PublishedPageEmbed";
+import { DecisionHtml } from "./DecisionHtml";
 import { AskingSession, CategoryNote, HolderLine } from "./DecisionParties";
 import { DecisionProposalOrigin } from "../org/ProposalAuthorPill";
 import { proposalRefInContext } from "../org/staffingModel";
@@ -94,6 +94,7 @@ export function DecisionBody({ decision, detail, report = true }: { decision: Se
   const doc = gateDoc(detail.doc?.content ?? "") || undefined;
   if (!hasDecisionBody(decision, detail)) return null;
   const context = decision.context_md;
+  if (decision.report_slug && !decision.card) return report ? <DecisionReport decision={decision} /> : null;
   return (
     <>
       {context && (
@@ -110,7 +111,7 @@ export function DecisionBody({ decision, detail, report = true }: { decision: Se
 /** The report a plain decision attached (a change card draws its own proof). */
 export function DecisionReport({ decision, className }: { decision: SessionDecisionItem; className?: string }) {
   if (!decision.report_slug || decision.card) return null;
-  return <div className={className}><PublishedPageEmbed slug={decision.report_slug} decision={decision._id} /></div>;
+  return <div className={className}><DecisionHtml slug={decision.report_slug} decision={decision._id} fallback={decision.context_md ? <MarkdownRenderer content={decision.context_md} /> : null} /></div>;
 }
 
 /** The last lead's recommendation and its reasoning, read before the body: the ladder behind Details keeps the full climb. */

@@ -171,12 +171,12 @@ export default function DecisionScreen() {
           {origin}
 
           {/* The reasoning folds, so the answers stay in reach without scrolling. */}
-          {words ? (
+          {words && !reportSlug ? (
             <CollapsibleBody fadeColor={Theme.bg} height={150} labels={['Read the whole decision', 'Show less']} toggleColor={Theme.blue}>
               <MarkdownContent text={words} baseStyle={styles.context} />
             </CollapsibleBody>
           ) : null}
-          {reportSlug ? <PageEmbed slug={reportSlug} decision={decisionId} kicker="Report" height={360} /> : null}
+          {reportSlug ? <PageEmbed slug={reportSlug} decision={decisionId} whole fallback={words ? <MarkdownContent text={words} baseStyle={styles.context} /> : null} /> : null}
 
           {/* The person's own words lead; the options are shortcuts under them (CC-design-5). */}
           <AnswerControls decisionId={decisionId} decision={{ options, form: source.form, kind, workflow_run_id: row?.workflow_run_id ?? item?.runId, card: row?.card }} onAnswer={answer} look={look} proceedingWith={blocking ? undefined : defaultOption} guarded={(i) => approveNeedsPresence(source, i)} ownWords />

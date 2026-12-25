@@ -22,7 +22,7 @@ import { AskingSessionView, HandoffNote, type AskingSessionRow } from "./Decisio
 import { DecisionSourceLines } from "./DecisionSource";
 import { askingSessionDeps } from "./askingSessionDeps";
 import { OptionPages } from "./OptionPages";
-import { PublishedPageEmbed } from "../PublishedPageEmbed";
+import { DecisionHtml, DecisionHtmlLayout, DecisionHtmlAnswers } from "./DecisionHtml";
 import { RunFallbackLine } from "./RunFallbackLine";
 import { ChangeCardHeadline, ChangeCardView, SepRow, cardAnswerIndexes } from "./ChangeCardView";
 import { MarkdownRenderer } from "../tools/MarkdownRenderer";
@@ -226,6 +226,7 @@ export function DecisionCompactCardView({
   );
 
   return (
+    <DecisionHtmlLayout>
     <div
       data-decision-card={decision.short_id ?? decision._id}
       data-cta={cta ? "true" : undefined}
@@ -348,13 +349,13 @@ export function DecisionCompactCardView({
             otherwise parse ten bodies nobody has opened. A body holding a
             canvas is the exception, since the visual is what the reader came
             for. A change card's own line says what the context would. */}
-        {words && !decision.card && <DecisionWordsPreview words={words} />}
+        {words && !decision.card && !decision.report_slug && <DecisionWordsPreview words={words} />}
         {/* An attached report is the evidence the question rests on, so it
             renders here rather than living one click away on the document
             page. Clipped like the context: a page is taller than a card. */}
         {decision.report_slug && !decision.card && (
           <div className="mt-1" data-decision-report={decision.report_slug}>
-            <PublishedPageEmbed slug={decision.report_slug} decision={decision._id} height={240} />
+            <DecisionHtml slug={decision.report_slug} decision={decision._id} fallback={words ? <DecisionWordsPreview words={words} /> : null} />
           </div>
         )}
         {pageCount > 0 && (
@@ -373,7 +374,7 @@ export function DecisionCompactCardView({
       {pending && !chipsInRow && !folded && (
         <div className={embedded ? "pb-3" : "px-4 pb-3"}>
           {kind === "single" ? (
-            <DecisionAnswerControls decision={decision} onAnswer={onAnswer} onDismiss={onDismiss} keys={keys} size="compact" recommendation={rec} />
+            <DecisionHtmlAnswers><DecisionAnswerControls decision={decision} onAnswer={onAnswer} onDismiss={onDismiss} keys={keys} size="compact" recommendation={rec} /></DecisionHtmlAnswers>
           ) : (
             <Link href={decisionHref(decision)} className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded border border-sol-yellow/40 text-[12px] text-sol-text hover:bg-sol-yellow hover:text-sol-bg transition-colors${m ? ` ${modernButton({ variant: "outline", size: "sm" })}` : ""}${decision.priority_card ? ` ${TOUCH_HEIGHT}` : ""}`} data-decision-open-card={decision.priority_card ? "" : undefined}>
               {decision.priority_card ? "Review the changes" : kind === "multi" ? "Pick several" : kind === "rank" ? "Rank the options" : "Fill in the form"}<ArrowUpRight className="w-3 h-3" />
@@ -388,6 +389,7 @@ export function DecisionCompactCardView({
         <div className={embedded ? "pb-3" : "px-4 pb-3"}><DecisionDiscussion decisionId={decision._id} /></div>
       )}
     </div>
+    </DecisionHtmlLayout>
   );
 }
 
