@@ -8,7 +8,7 @@
 // lib/quoteUnits does not count as a line; the React layer fills it through a portal. Everything added is taken away again
 // by the returned cleanup. Pure DOM: no React, no store.
 import { getQuoteUnits } from "./quoteUnits";
-import type { PlanDiff, PlanUnit } from "./planRoundDiff";
+import type { PlanDiff, PlanUnit, WordMark } from "./planRoundDiff";
 
 /** What a slot holds, for the layer that fills it. */
 export type SlotWhat =
@@ -68,52 +68,62 @@ export function collapsedText(root: HTMLElement): { text: string; at: Array<[Tex
   return { text, at };
 }
 
-/** Wrap the characters [start, end) of an element's collapsed text in one <mark> per text node they touch. `was` rides on the first. */
-function markRange(at: Array<[Text, number] | null>, start: number, end: number, was: string): HTMLElement[] {
-  const spans: Array<{ node: Text; from: number; to: number }> = [];
-  for (let i = start; i < end; i++) {
-    const w = at[i];
-    if (!w) continue;
-    const last = spans[spans.length - 1];
-    if (last && last.node === w[0] && last.to === w[1]) last.to = w[1] + 1;
-    else spans.push({ node: w[0], from: w[1], to: w[1] + 1 });
-  }
-  const made: HTMLElement[] = [];
-  // From the end, so a split never moves a position still to be used.
-  for (let i = spans.length - 1; i >= 0; i--) {
-    const { node, from, to } = spans[i];
-    const mid = from > 0 ? node.splitText(from) : node;
-    if (to - from < mid.data.length) mid.splitText(to - from);
-    const mark = document.createElement("mark");
-    mark.setAttribute("data-diff-word", "");
-    if (i === 0 && was) mark.setAttribute("data-was", was);
-    mid.replaceWith(mark);
-    mark.appendChild(mid);
-    made.push(mark);
-  }
-  return made;
-}
+type Piece = { from: number; to: number; was: string; gone: boolean };
 
-/** An empty marker where words were taken out: it draws the old words before itself and holds no text. */
-function markGone(at: Array<[Text, number] | null>, position: number, was: string): HTMLElement | null {
-  const mark = document.createElement("mark");
-  mark.setAttribute("data-diff-word", "");
-  mark.setAttribute("data-was", was);
-  mark.setAttribute("data-gone", "");
-  let next = position;
-  while (next < at.length && !at[next]) next++;
-  const w = at[next];
-  if (w) {
-    const tail = w[1] > 0 ? w[0].splitText(w[1]) : w[0];
-    tail.parentNode!.insertBefore(mark, tail);
-    return mark;
+/**
+ * Draw a unit's changed words. React owns the text nodes, so none is moved or removed: a node keeps its place and the text before
+ * its first mark, and the marks and the rest of the text go in after it. A late redraw of React's (an id that turns into a pill
+ * once it loads) then finds its node where it left it. Returns what takes the marks away.
+ */
+function drawWords(at: Array<[Text, number] | null>, words: readonly WordMark[]): () => void {
+  const byNode = new Map<Text, Piece[]>();
+  const put = (node: Text, piece: Piece) => { const held = byNode.get(node); if (held) held.push(piece); else byNode.set(node, [piece]); };
+  for (const w of words) {
+    if (w.start === w.end) {
+      // Words that are gone: an empty marker before the next character, or after the last one.
+      let next = w.start;
+      while (next < at.length && !at[next]) next++;
+      let prev = w.start - 1;
+      while (prev >= 0 && !at[prev]) prev--;
+      const spot = at[next] ?? (at[prev] ? ([at[prev]![0], at[prev]![1] + 1] as [Text, number]) : null);
+      if (spot) put(spot[0], { from: spot[1], to: spot[1], was: w.was, gone: true });
+      continue;
+    }
+    let was = w.was;
+    let open: { node: Text; piece: Piece } | null = null;
+    for (let i = w.start; i < w.end; i++) {
+      const c = at[i];
+      if (!c) continue;
+      if (open && open.node === c[0]) { open.piece.to = c[1] + 1; continue; }
+      open = { node: c[0], piece: { from: c[1], to: c[1] + 1, was, gone: false } };
+      put(open.node, open.piece);
+      was = "";
+    }
   }
-  let prev = position - 1;
-  while (prev >= 0 && !at[prev]) prev--;
-  const p = at[prev];
-  if (!p) return null;
-  p[0].parentNode!.insertBefore(mark, p[0].nextSibling);
-  return mark;
+  const undo: Array<() => void> = [];
+  for (const [node, pieces] of byNode) {
+    const whole = node.data;
+    const head = whole.slice(0, pieces[0].from);
+    const added: Node[] = [];
+    pieces.forEach((p, i) => {
+      const mark = document.createElement("mark");
+      mark.setAttribute("data-diff-word", "");
+      if (p.was) mark.setAttribute("data-was", p.was);
+      if (p.gone) mark.setAttribute("data-gone", "");
+      else mark.textContent = whole.slice(p.from, p.to);
+      added.push(mark);
+      const rest = whole.slice(p.to, pieces[i + 1]?.from ?? whole.length);
+      if (rest) added.push(document.createTextNode(rest));
+    });
+    node.after(...added);
+    node.data = head;
+    undo.push(() => {
+      for (const n of added) n.parentNode?.removeChild(n);
+      // React may have written the node since: its words stand.
+      if (node.data === head) node.data = whole;
+    });
+  }
+  return () => undo.forEach((f) => f());
 }
 
 const slotEl = (tag: string): HTMLElement => {
@@ -161,14 +171,7 @@ export function decorateChanges(container: HTMLElement, o: DecorateInput): { slo
     if (!u.words?.length) return;
     const { text, at } = collapsedText(el);
     if (text !== o.now[i].text) return;
-    const made: HTMLElement[] = [];
-    // The last stretch first, so the positions of the ones before it hold.
-    for (let m = u.words.length - 1; m >= 0; m--) {
-      const w = u.words[m];
-      if (w.start === w.end) { const g = markGone(at, w.start, w.was); if (g) made.push(g); }
-      else made.push(...markRange(at, w.start, w.end, w.was));
-    }
-    undo.push(() => { for (const mark of made) { const parent = mark.parentNode; if (!parent) continue; while (mark.firstChild) parent.insertBefore(mark.firstChild, mark); mark.remove(); } });
+    undo.push(drawWords(at, u.words));
   });
 
   // Where a block that is gone sat: between its neighbours, in the list or table they are in.
@@ -238,4 +241,16 @@ export function decorateChanges(container: HTMLElement, o: DecorateInput): { slo
   }
 
   return { slots, mismatch: false, cleanup: () => { for (let i = undo.length - 1; i >= 0; i--) undo[i](); } };
+}
+
+/** Calls back once when the plan's own rendering changes under the marks (a pill that loaded, a highlight that came late). What the view draws itself sits in slots and does not count. */
+export function watchRedraw(container: HTMLElement, changed: () => void): () => void {
+  const inSlot = (n: Node) => !!((n.nodeType === 1 ? (n as Element) : n.parentElement)?.closest("[data-reveal-slot]"));
+  const seen = new MutationObserver((records) => {
+    if (records.every((r) => inSlot(r.target))) return;
+    seen.disconnect();
+    changed();
+  });
+  seen.observe(container, { childList: true, characterData: true, subtree: true });
+  return () => seen.disconnect();
 }

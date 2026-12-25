@@ -1,5 +1,5 @@
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
-import { act } from "react";
+import { act, useState } from "react";
 import { JSDOM } from "jsdom";
 import { replaceGlobals } from "../../test-helpers/globals";
 
@@ -24,14 +24,14 @@ const { getQuoteUnits } = await import("../../lib/quoteUnits");
 const KEY = "doc:d1";
 const note = (id: string, round: number, quote: string, block_index: number, body = `note ${id}`) => ({ _id: id, plan_id: "p1", round, quote, body, block_index, created_at: Number(id.replace(/\D/g, "")) || 1, sent_at: 5 });
 
-async function mount(oldText: string, newText: string, sent: any[] = [], withLayer = true) {
+async function mount(oldText: string, newText: string, sent: any[] = [], withLayer = true, components: any = DOC_MD_COMPONENTS) {
   const host = document.createElement("div");
   document.body.append(host);
   const view = changesView(oldText, newText, 1, sent);
   const root = createRoot(host);
   await act(() => root.render(
     <div className="cc-content">
-      <MarkdownBlocks content={newText} components={DOC_MD_COMPONENTS} remarkPlugins={DOC_MD_REMARK_PLUGINS} />
+      <MarkdownBlocks content={newText} components={components} remarkPlugins={DOC_MD_REMARK_PLUGINS} />
       {withLayer ? <PlanChangesLayer view={view} reviewKey={KEY} /> : null}
     </div>,
   ));
@@ -95,6 +95,41 @@ describe("the plan's own blocks", () => {
     const gone = [...content.querySelectorAll("mark[data-gone]")] as HTMLElement[];
     expect(gone.map((g) => g.getAttribute("data-was"))).toEqual(["b | 2 "]);
     expect(content.querySelector("table")!.textContent).not.toContain("b");
+    await unmount();
+  });
+});
+
+describe("a reference that draws itself again once it loads", () => {
+  // As EntityIdPill does: the bare words first, a pill once the object is known.
+  let load: (name: string | null) => void = () => {};
+  function Late({ children }: { children?: any }) {
+    const [name, setName] = useState<string | null>(null);
+    load = setName;
+    return name ? <b>{name}</b> : <>{children}</>;
+  }
+  const late = { ...DOC_MD_COMPONENTS, code: Late };
+
+  test("words that changed and then became a pill leave nothing behind, and the rest stays marked", async () => {
+    const { units, unmount } = await mount("Fix `alpha` on Monday", "Fix `beta` on Friday", [], true, late);
+    expect([...units()[0].querySelectorAll("mark")].map((m) => m.textContent)).toEqual(["beta", "Friday"]);
+    await act(async () => load("beta"));
+    expect(units()[0].textContent).toBe("Fix beta on Friday");
+    expect([...units()[0].querySelectorAll("mark")].map((m) => m.textContent)).toEqual(["beta", "Friday"]);
+    await act(async () => load("Beta, the long name"));
+    expect(units()[0].textContent).toBe("Fix Beta, the long name on Friday");
+    await act(async () => load(null));
+    expect(units()[0].textContent).toBe("Fix beta on Friday");
+    expect(units()[0].querySelectorAll("mark").length).toBe(2);
+    await unmount();
+  });
+
+  test("switching the view off gives React its own text back", async () => {
+    const { root, content, unmount } = await mount("Fix `alpha` on Monday, please", "Fix `beta` on Friday", [], true, late);
+    await act(() => root.render(<div className="cc-content"><MarkdownBlocks content={"Fix `beta` on Friday"} components={late} remarkPlugins={DOC_MD_REMARK_PLUGINS} /></div>));
+    expect(content.innerHTML).not.toContain("<mark");
+    expect(content.textContent).toBe("Fix beta on Friday");
+    await act(async () => load("beta"));
+    expect(content.textContent).toBe("Fix beta on Friday");
     await unmount();
   });
 });

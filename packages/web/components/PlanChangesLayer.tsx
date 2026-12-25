@@ -8,7 +8,7 @@ import { createPortal } from "react-dom";
 import { ChevronsUpDown, History } from "lucide-react";
 import { useInboxStore } from "../store/inboxStore";
 import { useT } from "../hooks/useI18n";
-import { decorateChanges, type Slot } from "../lib/planChangesDom";
+import { decorateChanges, watchRedraw, type Slot } from "../lib/planChangesDom";
 import type { ChangesView, PlacedNote } from "../lib/planChanges";
 import type { PlanUnit } from "../lib/planRoundDiff";
 import "./planChanges.css";
@@ -41,6 +41,8 @@ export function PlanChangesLayer({ view, reviewKey }: { view: ChangesView; revie
   const anchor = useRef<HTMLDivElement>(null);
   const [slots, setSlots] = useState<Slot[]>([]);
   const [broken, setBroken] = useState(false);
+  // The plan's own rendering changed after it was marked (an id that became a pill): mark it again.
+  const [redraws, setRedraws] = useState(0);
   const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set());
   // The blocks the person has unsent notes on stay open, wherever they sit.
   const written = useInboxStore((s) => (s.reviewComments[reviewKey] ?? []).map((c) => c.blockIndex).filter((i) => i >= 0).sort((a, b) => a - b).join(","));
@@ -52,12 +54,13 @@ export function PlanChangesLayer({ view, reviewKey }: { view: ChangesView; revie
       const made = decorateChanges(root, { was: view.was, now: view.now, diff: view.diff, noted, notedGone: view.notedGone, hasLost: view.hasLost, opened });
       setSlots(made.slots);
       setBroken(made.mismatch);
-      return () => { made.cleanup(); setSlots([]); };
+      const stop = watchRedraw(root, () => setRedraws((n) => n + 1));
+      return () => { stop(); made.cleanup(); setSlots([]); };
     } catch (error) {
       console.warn("[plan changes] could not mark the plan", error);
       setBroken(true);
     }
-  }, [view, noted, opened]);
+  }, [view, noted, opened, redraws]);
   const byUnit = useMemo(() => {
     const map = new Map<number, PlacedNote[]>();
     for (const n of view.notes) if (n.place.unit !== null) map.set(n.place.unit, [...(map.get(n.place.unit) ?? []), n]);
