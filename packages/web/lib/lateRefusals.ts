@@ -24,11 +24,12 @@ export function noteCallRefused(call: string, at: number): void {
   emit();
 }
 
-/** Whether the answer sent for `call` was refused after it was sent, so its card is open again. */
-export function useRefusedAfterSend(call: string): boolean {
+/** Whether the answer sent for `call` was refused after it was sent, so its card is open again. `queuedAt` is when the answer
+ *  the queue still holds was made: the queue outlives this window's memory of the send, and the refusal must be of that one. */
+export function useRefusedAfterSend(call: string, queuedAt = 0): boolean {
   return useSyncExternalStore(
     subscribe,
-    () => { const refused = refusedAt.get(call); return refused !== undefined && refused >= (sentAt.get(call) ?? 0); },
+    () => { const refused = refusedAt.get(call); return refused !== undefined && refused >= Math.max(sentAt.get(call) ?? 0, queuedAt); },
     () => false,
   );
 }

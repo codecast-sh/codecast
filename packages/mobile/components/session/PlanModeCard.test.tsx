@@ -107,6 +107,8 @@ const textOf = (n: import('react-test-renderer').ReactTestInstance): string => n
 const buttons = (r: import('react-test-renderer').ReactTestRenderer) => r.root.findAll((n) => n.type === 'Pressable');
 const press = (b: import('react-test-renderer').ReactTestInstance) => TestRenderer.act(() => { b.props.onPress(); });
 const labels = (r: import('react-test-renderer').ReactTestRenderer) => buttons(r).map((b) => textOf(b));
+// Request changes is dimmed while there is no note to send.
+const dim = (r: import('react-test-renderer').ReactTestRenderer) => [buttons(r)[2].props.style].flat(3).some((x) => x?.opacity === 0.4);
 const note = (idn: string, body: string, messageId = 'm1#plan') => ({ id: idn, messageId, blockIndex: 0, quote: `quote ${idn}`, body, createdAt: 1 });
 // A distinct tool-call id per test: the sent memory is per call, as it is per card on screen.
 const fresh = () => ({ ...callOf(`call-${++id}`) });
@@ -123,13 +125,28 @@ describe('PlanModeCard', () => {
     expect(labels(render({ tool })).filter((l) => /Start|Request changes/.test(l))).toHaveLength(3);
   });
 
-  test('a waiting plan shows its text, with its title said once, and three answers; Request changes starts disabled', () => {
+  test('a waiting plan shows its text, with its title said once, and three answers; Request changes starts dim', () => {
     const tool = fresh(); withNewest(tool);
     const r = render({ tool });
     expect(textOf(r.root.findAll((x) => x.props.accessibilityRole === 'header')[0])).toBe('Plan');
     expect(textOf(r.root.findByProps({ testID: 'plan-text' }))).toBe(PLAN);
     expect(labels(r)).toEqual(['Start, clear context', 'Start, keep context', 'Request changes']);
-    expect(buttons(r)[2].props.disabled).toBe(true);
+    expect(dim(r)).toBe(true);
+  });
+
+  test('Request changes pressed with no note sends nothing and says how to add one, until there is one', () => {
+    const tool = fresh(); withNewest(tool);
+    const r = render({ tool });
+    expect(textOf(r.root)).not.toContain('Hold a line to comment');
+    press(buttons(r)[2]);
+    expect(sends).toEqual([]);
+    expect(queue()).toEqual([]);
+    expect(textOf(r.root)).toContain('Hold a line to comment');
+    expect(labels(r)).toEqual(['Start, clear context', 'Start, keep context', 'Request changes']);
+    setStore({ reviewComments: { [CONV]: [note('p1', 'too vague')] } });
+    expect(textOf(r.root)).not.toContain('Hold a line to comment');
+    press(buttons(r)[2]);
+    expect(sends).toHaveLength(1);
   });
 
   test('one tap on Start sends the web\'s payload, naming the plan\'s call, once, and the card folds', () => {
@@ -164,7 +181,7 @@ describe('PlanModeCard', () => {
     useInboxStore.setState({ reviewComments: { [CONV]: [note('p1', 'too vague'), note('p2', 'add tests'), note('b1', 'about the prose', 'm1'), note('q1', 'another plan', 'm9#plan')] } } as never);
     const r = render({ tool });
     expect(labels(r)[2]).toBe('Request changes · 2');
-    expect(buttons(r)[2].props.disabled).toBe(false);
+    expect(dim(r)).toBe(false);
     press(buttons(r)[2]);
     const sent = JSON.parse(sends[0]);
     expect(sent.keys).toEqual(['4']);
@@ -529,7 +546,7 @@ describe('an answer that left the queue', () => {
 
 // The daemon presses a plan's key only when it can, and says so in a row that names the call (LateAnswerRail).
 describe('an answer the daemon refused', () => {
-  const settle = () => TestRenderer.act(() => useInboxStore.getState().settleOptimisticMessage(CONV, queue().at(-1)!._clientId!));
+  const settle = (answer = queue().at(-1)!._clientId!) => TestRenderer.act(() => useInboxStore.getState().settleOptimisticMessage(CONV, answer));
   const refuse = (call: string, at = Date.now()) => TestRenderer.act(() => noteCallRefused(call, at));
 
   test('opens the plan again with its three answers, and the next one is sent', () => {
@@ -552,11 +569,57 @@ describe('an answer the daemon refused', () => {
     const tool = fresh(); withNewest(tool);
     const r = render({ tool });
     press(buttons(r)[0]);
+    const answer = queue()[0]._clientId!;
     refuse(tool.id, Date.now() + 5);
-    settle();
+    // The refusal has taken it out of the queue by then, so the word that it settled finds nothing.
+    settle(answer);
     expect(labels(r)).toEqual(['Start, clear context', 'Start, keep context', 'Request changes']);
     press(buttons(r)[1]);
     expect(sends.map((s) => JSON.parse(s).keys)).toEqual([['1'], ['3']]);
+  });
+
+  test('opens the plan while the queue still holds that answer, keeps its notes, and forgets it', () => {
+    const tool = fresh(); withNewest(tool);
+    setStore({ reviewComments: { [CONV]: [note('p1', 'too vague')] } });
+    const r = render({ tool });
+    press(buttons(r)[2]);
+    // Not settled: the store hears that from a check that runs once a minute.
+    expect(queue()).toHaveLength(1);
+    refuse(tool.id, Date.now() + 5);
+    expect(labels(r)).toEqual(['Start, clear context', 'Start, keep context', 'Request changes · 1']);
+    expect(batch()).toEqual(['p1@m1#plan']);
+    expect(queue()).toEqual([]);
+  });
+
+  test('the queue\'s late word on the refused answer does not speak for the next one', () => {
+    const tool = fresh(); withNewest(tool);
+    const r = render({ tool });
+    press(buttons(r)[0]);
+    const first = queue()[0]._clientId!;
+    refuse(tool.id, Date.now() + 5);
+    const later = Date.now() + 10;
+    while (Date.now() < later);
+    press(buttons(r)[1]);
+    TestRenderer.act(() => useInboxStore.getState().markOptimisticAsFailed(CONV, first));
+    // The next answer is on its way, and the card says so.
+    expect(queue()).toHaveLength(1);
+    expect(textOf(r.root)).toContain('Start, keep context');
+    expect(labels(r).some((l) => /^Start|^Request/.test(l))).toBe(false);
+    expect(textOf(r.root)).not.toContain('Not sent');
+    // Cancelled, it leaves the card open, and the refused one is not there to be read in its place.
+    TestRenderer.act(() => useInboxStore.getState().removeOptimisticMessage(CONV, queue()[0]._clientId!));
+    expect(labels(r)).toEqual(['Start, clear context', 'Start, keep context', 'Request changes']);
+    expect(textOf(r.root)).not.toContain('Not sent');
+  });
+
+  test('after a relaunch the refusal opens a card whose refused answer the queue still holds', async () => {
+    const tool = fresh(); withNewest(tool);
+    press(buttons(render({ tool }))[0]);
+    mounted.splice(0).forEach((x) => TestRenderer.act(() => x.unmount()));
+    resetLateRefusalsForTest();
+    refuse(tool.id, Date.now() + 5);
+    const again = render({ tool }, await relaunched());
+    expect(labels(again)).toEqual(['Start, clear context', 'Start, keep context', 'Request changes']);
   });
 
   test('a refusal of another call, or one from before this answer, leaves the card answered', () => {
