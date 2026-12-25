@@ -37,6 +37,15 @@ export function folderOnDevice(folder: string, roots: string[]): string | null {
 }
 
 /**
+ * Whether a trigger's runs use its folder: a precheck runs there, and so does a
+ * fresh session. A run is fresh when asked for (--spawn), or when no session and
+ * no project's main session takes it.
+ */
+export function runsInFolder(t: { precheck?: unknown; spawn?: unknown; session?: unknown; project?: unknown }): boolean {
+  return !!t.precheck || !!t.spawn || !(t.session || t.project);
+}
+
+/**
  * The folder to store on a trigger bound to `device`. One that reads its folder
  * (a precheck or a fresh session runs there) is refused when the machine has no
  * match; one that only sends a message keeps the folder it came with.

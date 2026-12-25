@@ -84,6 +84,16 @@ test('trigger update --device refuses a gated trigger whose folder that machine 
   expect(r.updates).toHaveLength(0);
 });
 
+test('trigger update --device lets a project trigger move, unless its runs are fresh', async () => {
+  const row = { project_path: '/home/ubuntu/src/gone', project_id: 'p1', created_device_id: DEVICES[1].device_id };
+  const turns = await triggerUpdate(['--device', 'laptop'], undefined, row);
+  expect(turns.code).toBe(0);
+  expect(turns.updates[0].created_device_id).toBe(DEVICES[0].device_id);
+  const fresh = await triggerUpdate(['--device', 'laptop'], undefined, { ...row, project_spawn: true });
+  expect(fresh.code).toBe(1);
+  expect(fresh.updates).toHaveLength(0);
+});
+
 test('an edit without --device sends no device', async () => {
   const r = await triggerUpdate(['--title', 'Renamed']);
   expect(r.code).toBe(0);

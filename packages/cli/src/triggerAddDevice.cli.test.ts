@@ -52,3 +52,18 @@ test('trigger add --device takes the folder --project-path names', async () => {
   expect(r.code).toBe(0);
   expect(r.body).toMatchObject({ project_path: '/Users/me/src/app', created_device_id: MAC });
 });
+
+// --parent only says who the runs report to: with no session to run in, each
+// run starts a fresh agent in the folder, --spawn typed or not.
+test('trigger add --device refuses a missing folder when the runs are fresh without --spawn', async () => {
+  const r = await triggerAdd(['/Users/me/src/app'], ['--every', '2m']);
+  expect(r.code).toBe(1);
+  expect(r.err).toContain(`studio has no folder matching ${r.cwd}`);
+  expect(r.body).toBeUndefined();
+});
+
+test('trigger add --device keeps a session trigger, whose runs need no folder', async () => {
+  const r = await triggerAdd(['/Users/me/src/app'], ['--every', '2m', '--for', 'jx7297y']);
+  expect(r.code).toBe(0);
+  expect(r.body).toMatchObject({ created_device_id: MAC, originating_session_ref: 'jx7297y' });
+});

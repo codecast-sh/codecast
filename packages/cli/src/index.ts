@@ -16078,6 +16078,7 @@ Examples:
     // default device when it is online and holds the folder; else this machine.
     let runDeviceId = deviceId();
     let projectPath: string = options.projectPath || getRealCwd();
+    let otherDevice: any;
     if (options.device || options.spawn) {
       const { convexClient } = await import("./remote/cli.js");
       const { pickOwnDevice } = await import("./migrate/pickDevice.js");
@@ -16086,9 +16087,7 @@ Examples:
         const devices: any[] = await client.query(api.devices.listDevices, { api_token: token });
         const device = await pickOwnDevice(devices, options.device, "--device", () => client.query(api.devices.listAgentBoxes, { api_token: token }));
         runDeviceId = device.device_id;
-        if (runDeviceId !== deviceId() && !options.projectPath) {
-          projectPath = (await import("./triggerFolder.js")).triggerFolderFor(projectPath, device, !!(options.precheck || options.spawn));
-        }
+        if (runDeviceId !== deviceId() && !options.projectPath) otherDevice = device;
       } else {
         // A backend without the query answers an error: keep this machine.
         const saved = await client.query(api.newSessionDefaults.defaultDevice, { api_token: token, project_path: projectPath }).catch(() => null);
@@ -16173,6 +16172,10 @@ Examples:
     if (options.thread && !target_conversation_id) {
       console.error("Could not resolve current conversation for --thread");
       process.exit(1);
+    }
+    if (otherDevice) {
+      const { runsInFolder, triggerFolderFor } = await import("./triggerFolder.js");
+      projectPath = triggerFolderFor(projectPath, otherDevice, runsInFolder({ ...options, session: originating_conversation_id || options.for, project: projectId }));
     }
     // A trigger without an originating conversation is a SPAWN trigger: each
     // run launches a fresh headless agent instead of injecting into a live
@@ -16645,8 +16648,9 @@ withMessageEventOptions(trigger.command("update"))
       body.created_device_id = device.device_id;
       if (body.project_path === undefined) {
         const row = await fetchTrigger(config, siteUrl, id);
-        const readsFolder = !!(options.precheck ?? row.precheck) || !!options.spawn || !(row.originating_conversation_id || options.for);
-        const there = row.project_path && row.created_device_id !== device.device_id && (await import("./triggerFolder.js")).triggerFolderFor(row.project_path, device, readsFolder);
+        const { runsInFolder, triggerFolderFor } = await import("./triggerFolder.js");
+        const reads = runsInFolder({ precheck: options.precheck ?? row.precheck, spawn: options.spawn || row.project_spawn, session: row.originating_conversation_id || options.for, project: row.project_id });
+        const there = row.project_path && row.created_device_id !== device.device_id && triggerFolderFor(row.project_path, device, reads);
         if (there && there !== row.project_path) body.project_path = there;
       }
     }
