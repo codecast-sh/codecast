@@ -163,8 +163,9 @@ export function waitingCall(scan: Pick<Scan, "unresolved" | "newest">, onQuestio
 
 const onQuestion = (screen: Screen): boolean => !!screen && isAskUserQuestionMenu(screen);
 
-/** A menu that is clearly a permission or a terminal dialog: no wording of the agent's own question draws these. */
-const isPermissionScreen = (screen: NonNullable<Screen>): boolean => !!screen.isConfirmation || !!screen.unnumbered || /\bdo you want to\b/i.test(screen.question);
+/** A permission ("Do you want to ..." over "Yes") or a terminal dialog. The words alone are not enough: an agent asks "Do you want to use Redis or Postgres?" too. */
+const isPermissionScreen = (screen: NonNullable<Screen>): boolean =>
+  !!screen.isConfirmation || !!screen.unnumbered || (/\bdo you want to\b/i.test(screen.question) && screen.options.some((o) => /^\s*yes\b/i.test(o.label)));
 /** The plan's own menu ("Would you like to proceed?" over "auto-accept edits" and "keep planning"): a question's answer must not land on it either. */
 const isPlanScreen = (screen: NonNullable<Screen>): boolean =>
   /\b(?:would you like to proceed|ready to code)\b/i.test(screen.question) && screen.options.some((o) => /\b(?:auto-accept|manually approve|keep planning|clear context)\b/i.test(o.label));
