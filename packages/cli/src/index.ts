@@ -22654,7 +22654,7 @@ workflow
     }
     const { daemonRunGraph, publishDaemonGraph } = await import("./workflow/daemonGraph.js");
     // A step today's flow no longer has is never taken up on the older graph the run holds: runWorkflow settles it (goneStation.ts).
-    const rewritten = resume ? (await import("./workflow/goneStation.js")).flowWithoutStation(run, wf, projectPath) : null;
+    const rewritten = resume ? await (await import("./workflow/goneStation.js")).flowWithoutStation(run, wf, projectPath) : null;
     const { graph, file: graphFile } = rewritten ? { graph: rewritten, file: null } : daemonRunGraph(run, wf, projectPath, deviceId(), resume);
     if (graphFile) {
       await publishDaemonGraph(graphFile, wf, deviceId(), (route, body) => cliPost(route, body, { throwOnError: true }))
