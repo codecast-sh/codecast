@@ -61,6 +61,8 @@ export type ArtifactRow = {
   team_gate?: string | null;
   has_password?: boolean;
   email_gate?: boolean;
+  /** Published with a decision card: opens only for the people who can read that card. */
+  card_only?: boolean;
   expires_at?: number | null;
   edit_mode?: string;
   has_thumb: boolean;
@@ -77,6 +79,7 @@ const KIND_GLYPH: Record<string, { glyph: string; cls: string; label: string }> 
 
 function GateBadges({ a }: { a: ArtifactRow }) {
   const badges: Array<{ icon: React.ReactNode; title: string }> = [];
+  if (a.card_only) badges.push({ icon: <Lock className="w-3 h-3" />, title: "Only people who can read its decision" });
   if (a.has_password) badges.push({ icon: <Lock className="w-3 h-3" />, title: "Password protected" });
   if (a.email_gate) badges.push({ icon: <Mail className="w-3 h-3" />, title: "Email gate" });
   if (a.expires_at)
@@ -161,7 +164,7 @@ export function ArtifactCard({
   const kind = KIND_GLYPH[a.kind] ?? KIND_GLYPH.html;
   // The serve route refuses gated artifacts' capture and content alike (no
   // visual leak), so a gated card shows its kind glyph.
-  const gated = !!a.has_password || !!a.email_gate;
+  const gated = !!a.has_password || !!a.email_gate || !!a.card_only;
   const age = relativeTime(a.updated_at);
   const expired = !!a.expires_at && a.expires_at < Date.now();
   // Opening goes through the sign-in relay so the page knows its reader;

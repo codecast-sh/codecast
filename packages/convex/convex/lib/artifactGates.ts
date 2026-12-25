@@ -17,6 +17,9 @@
 // (artifacts.ownerUnlock / embedInfo), each their own, checked against their
 // current membership whenever it is presented. It is checked before the others, so a
 // password or email wall on top of it never opens it to anyone else.
+//
+// A page published with a decision card (card_gate) is shut the same way and
+// opens with the same token, for the readers of its card (lib/cardPages).
 import { sha256Hex } from "./hash";
 
 export type GatedArtifact = {
@@ -26,6 +29,7 @@ export type GatedArtifact = {
   owner_key?: string | null;
   expires_at?: number | null;
   team_gate?: string | null;
+  card_gate?: readonly unknown[] | null;
 };
 
 export { sha256Hex };
@@ -45,26 +49,32 @@ export async function eTokenFor(owner_key: string, slug: string): Promise<string
   return (await sha256Hex(`${owner_key}:emailgate:${slug}`)).slice(0, 24);
 }
 
-/** A member's token for a team-gated page: `<user id>.<digest>`. The digest
+/** Whether the page opens only for named accounts, each by their own member token: a regulated team's page, or a
+ * decision card's (closed even before its card is posted, when the list is empty). */
+export function isMemberGated(a: { team_gate?: string | null; card_gate?: readonly unknown[] | null }): boolean {
+  return !!a.team_gate || !!a.card_gate;
+}
+
+/** A member's token for a member-gated page: `<user id>.<digest>`. The digest
  * is keyed on owner_key (a secret the page holds), so nobody can mint one for
  * a page or a user; the user id in it is who the token was handed to, and the
  * gate re-checks that person's CURRENT membership on every use
- * (artifacts.teamGateAdmits). So a removed member's token, and any link they
+ * (cardPages.memberGateAdmits). So a removed member's token, and any link they
  * forwarded, stops opening the page the moment they leave. A page without an
  * owner_key has no member token, and its gate stays shut. */
 export async function mTokenFor(
-  a: { slug: string; owner_key?: string | null; team_gate?: string | null },
+  a: { slug: string; owner_key?: string | null; team_gate?: string | null; card_gate?: readonly unknown[] | null },
   userId: string,
 ): Promise<string | null> {
-  if (!a.team_gate || !a.owner_key) return null;
-  return `${userId}.${(await sha256Hex(`${a.owner_key}:team:${a.team_gate}:${a.slug}:${userId}`)).slice(0, 24)}`;
+  if (!isMemberGated(a) || !a.owner_key) return null;
+  return `${userId}.${(await sha256Hex(`${a.owner_key}:${a.team_gate ? `team:${a.team_gate}` : "card"}:${a.slug}:${userId}`)).slice(0, 24)}`;
 }
 
 /** Who a presented member token was handed to, or null when it is not a
  * genuine token for this page. Says nothing about whether they may still
  * open it: that is a membership read the caller makes. */
 export async function mTokenHolder(
-  a: { slug: string; owner_key?: string | null; team_gate?: string | null },
+  a: { slug: string; owner_key?: string | null; team_gate?: string | null; card_gate?: readonly unknown[] | null },
   m: string | null | undefined,
 ): Promise<string | null> {
   const dot = m ? m.indexOf(".") : -1;
@@ -79,11 +89,14 @@ export function teamGateMessage(teamName: string | null | undefined): string {
   return `This page holds ${teamName ?? "a team"}'s regulated data and opens only for its signed-in members`;
 }
 
+/** The words a closed decision page shows anyone who may not open it. */
+export const CARD_GATE_MESSAGE = "This page belongs to a decision and opens only for the people who can read that decision";
+
 /** True when the artifact's own state makes it unreadable without a token.
  * The email wall counts: it is a capture step, not secrecy, but it still
  * stands between an anonymous visitor and the page. */
 export function isGated(a: GatedArtifact, now = Date.now()): boolean {
-  return !!a.team_gate || !!a.password_hash || !!a.email_gate || (!!a.expires_at && now > a.expires_at);
+  return isMemberGated(a) || !!a.password_hash || !!a.email_gate || (!!a.expires_at && now > a.expires_at);
 }
 
 export function isExpired(a: GatedArtifact, now = Date.now()): boolean {
@@ -96,15 +109,15 @@ export async function gateFailure(
   a: GatedArtifact,
   presented: { k?: string; e?: string; m?: string; now?: number },
   // Whether the member token's holder may open the page today (owner, or a
-  // current member of the gate team). Required for a team-gated page: without
-  // it the gate stays shut.
+  // current member of the gate team, or a reader of its card). Required for a
+  // member-gated page: without it the gate stays shut.
   admits?: (holder: string) => Promise<boolean>,
 ): Promise<string | null> {
   const now = presented.now ?? Date.now();
   if (isExpired(a, now)) return "This page has expired";
-  if (a.team_gate) {
+  if (isMemberGated(a)) {
     const holder = await mTokenHolder(a, presented.m);
-    if (!holder || !admits || !(await admits(holder))) return teamGateMessage(null);
+    if (!holder || !admits || !(await admits(holder))) return a.team_gate ? teamGateMessage(null) : CARD_GATE_MESSAGE;
   }
   if (a.password_hash && presented.k !== (await kTokenFor(a.password_hash, a.slug))) {
     return "This page is password protected";

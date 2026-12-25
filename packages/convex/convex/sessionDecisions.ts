@@ -60,6 +60,7 @@ export { buildLadder, workspaceAdmins };
 import { resolveAskedPeople } from "./lib/decisionAudience";
 import { learnFromCardGate } from "./lineLearn";
 import { settleCardWaiting } from "./lineNotices";
+import { bindCardPages, readerPages } from "./lib/cardPages";
 import { gateTrialPages, runOfStation, settleTrialCard, trialDeciderOf, trialProjectOf, trialStackOf, trialStationOf } from "./lib/trialDecision";
 import { linkProposalDecision, proposalToAsk, settleExpectationCard } from "./lib/expectationsApply";
 import { settlePriorityCard } from "./lib/priorityCardApply";
@@ -1219,6 +1220,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
 
   const asking = await writingSessionOfRef(ctx, args.session_id, auth.userId);
   const conversation = asking.conversation;
+  const caller = auth.userId;
   if (!conversation) return { error: asking.error ?? "Session not found" };
   let run_pages: DecisionRow["run_pages"];
   if (conversation.user_id.toString() !== auth.userId.toString()) {
@@ -1231,6 +1233,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
   }
 
   const now = Date.now();
+  const pageOwners = [caller, conversation.user_id];
 
   const bound = await resolveDecisionBindings(ctx, auth.userId, args, { write: true });
   if ("error" in bound) return bound;
@@ -1353,6 +1356,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
       session_title: conversation.title,
       project_path: conversation.project_path,
     });
+    await bindCardPages(ctx, existing._id, pageOwners);
     if (!checked) await syncDecisionInbox(ctx, existing._id, given ?? people, now, queue, { announce: !area.byArea });
     const updated = await ctx.db.get(existing._id);
     if (!checked && queue && area.newOwner && updated) await noticeAreaOwner(ctx, area.newOwner, updated, conversation.user_id);
@@ -1423,6 +1427,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
     session_title: conversation.title,
     project_path: conversation.project_path,
   });
+  await bindCardPages(ctx, id, pageOwners);
   // The role hears first; when it cannot, the decision is the people's.
   // A role whose recommendation carried over from the card this one replaces has said its piece: the people see it now.
   const carried = !!hears && hops.some((h) => String(h.role_id) === String(hears._id) && h.recommendation !== undefined);
@@ -1613,6 +1618,7 @@ export const edit = mutation({
       ...joined,
       updated_at: now,
     });
+    await bindCardPages(ctx, row._id, [auth.userId]);
     // The holder follows the category and the stack's delegate.
     if (category !== row.category || joinsStack) {
       const updated = await ctx.db.get(row._id);
@@ -2154,7 +2160,7 @@ export const showForCli = query({
     const yours = String(row.user_id) === String(auth.userId);
     // Its person also gets what its readers wrote and the presenter's answer to them (readDetail).
     const [shaped] = await withParks(ctx, auth.userId, [row], (r) => cliRowShape(r));
-    return { decision: { ...shaped, context_md: row.context_md, asked_in, yours, ...readDetail(row, yours) }, ...(await decisionContext(ctx, row, auth.userId)) };
+    return { decision: { ...shaped, context_md: row.context_md, asked_in, yours, ...readDetail(row, yours), ...(yours && row.status === "checking" ? { reader_pages: await readerPages(ctx, row, auth.userId) } : {}) }, ...(await decisionContext(ctx, row, auth.userId)) };
   },
 });
 

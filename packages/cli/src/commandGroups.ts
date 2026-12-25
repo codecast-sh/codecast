@@ -236,6 +236,8 @@ Ask flags: --task ct-N (default: the bound task) --station s --stack ds-N --cate
   --proposal xp-N   the expectations proposal it settles (an answer opening Apply lands it, Keep closes it)
   --kind single|multi|rank|form --doc file.md|- --spec spec.json --option-body n=file.md
   --option-page n=file.html|slug|url   a page per option (a file publishes like --report); spec: "page" per option
+  --public         open the card's pages to anyone with the link; without it a new page opens only for
+                   its owner and the people who can read the card
 
 Examples:
   cast decide "Which schema wins?" -o "Frontmatter wins" -o "Path wins" --context -  <<'EOF'

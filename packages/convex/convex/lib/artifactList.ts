@@ -56,6 +56,7 @@ function gateOf(a: Doc<"artifacts">): string {
   const gates = [
     isExpired(a) ? "expired" : null,
     a.team_gate ? "team only" : null,
+    a.card_gate ? "card readers only" : null,
     a.password_hash ? "password" : null,
     a.email_gate ? "email" : null,
   ].filter((g) => g !== null);

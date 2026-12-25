@@ -233,6 +233,8 @@ export interface CardToRead {
   kind?: string;
   form?: DecisionForm;
   report_url?: string;
+  /** The addresses to open a closed page at: each carries the reader's own key, so a browser with no sign-in and curl both open it. */
+  pages?: { report_url?: string; options: Array<{ label: string; url: string }> };
   task?: string;
   asked_in?: string;
   prior_checks?: Array<{ angle: string; verdict: string; findings: string; version: number }>;
@@ -246,7 +248,9 @@ export function readerBrief(angle: ReaderAngle, card: CardToRead, addendum: stri
     `# The card`,
     ``,
     `Card ${card.handle}, version ${card.version}: "${card.question}"`,
-    card.report_url ? `Its page: ${card.report_url}` : `It has no page. That alone is a finding: a card that waits on a person carries one.`,
+    card.report_url ? `Its page: ${card.pages?.report_url ?? card.report_url}` : `It has no page. That alone is a finding: a card that waits on a person carries one.`,
+    ...(card.pages?.options ?? []).map((o) => `The page of the answer "${o.label}": ${o.url}`),
+    ...(card.pages ? [`The page is closed to everyone but the people who can read this card. The address above opens it for you, whatever address the card shows. Everything after its "?" is a key: never write that part into your findings or send it to anyone.`] : []),
     ...(fields.length ? [`The person answers it by filling in this form. Nothing is filled in for them, and it can be sent only once every field has an answer:`, ...fields] : []),
     // The cold reader sees only what the person will; where the card came from is the record reader's to open.
     ...(angle === "record" ? [card.task ? `Its task: ${card.task}` : "", card.asked_in ? `Asked from session ${card.asked_in}.` : ""].filter(Boolean) : []),
