@@ -20,6 +20,8 @@ export const SETTINGS_SIDE_EFFECTS: Record<string, (ctx: Ctx, userId: unknown, a
   // The Shepherd line on a task (store setTaskShepherd): a session of the person's hears the answer on it, or stops.
   setTaskShepherd: async (ctx, _userId, [taskId, conversationId, enabled]: [string, string | undefined, boolean]) =>
     ctx.runMutation!((api as any).taskShepherd.set, { task_id: taskId, ...(conversationId ? { conversation_id: conversationId } : {}), enabled: !!enabled }),
+  // The press that sends what the shepherd kept (store tellTaskShepherd): only the person whose shepherd it is.
+  tellTaskShepherd: async (ctx, _userId, [taskId]: [string]) => ctx.runMutation!((api as any).taskShepherd.tell, { task_id: taskId }),
   // Older tabs may still send these actions.
   setAskObserverEnabled: async () => undefined,
   dismissObserverSuggestion: async () => ({ ok: false }),

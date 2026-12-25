@@ -19,9 +19,12 @@ const cases: Array<{ label: string; id: string; line?: Record<string, unknown>; 
   { label: "Message sent, not read", id: "t3", line: { ...base, state: "sent", waiting: 1 } },
   { label: "Last message read", id: "t4", line: { ...base, state: "told", waiting: 0, wake_count: 3 } },
   { label: "The hour's limit spent", id: "t5", line: { ...base, state: "limited", waiting: 3, limited_until: now + 22 * 60_000 } },
-  { label: "Paused trigger", id: "t6", line: { ...base, state: "paused", waiting: 2 } },
-  { label: "A comment kept for the briefing", id: "t7", line: { ...base, state: "idle", waiting: 0, kept: "the tracker did not say enough about who wrote a comment, so it is kept for the next briefing" } },
-  { label: "A teammate's session (seen by someone who cannot open it)", id: "t8", line: { _id: "t8", task_id: "t8", enabled: true, mine: false } },
+  { label: "Paused: Resume", id: "t6", line: { ...base, state: "paused", waiting: 2, trigger_id: "trig1" } },
+  { label: "One comment kept: Tell the session", id: "t7", line: { ...base, state: "idle", waiting: 0, kept: [{ who: "mia", where: "linear", what: "comment" }] } },
+  { label: "Several kept, and something waits", id: "t8", line: { ...base, state: "waiting", waiting: 1, kept: [{ who: "mia", where: "linear", what: "comment" }, { who: "noor", where: "github", what: "edited" }, { where: "kaneo", what: "edited" }] } },
+  { label: "Off by itself: its session was killed", id: "t9", line: { _id: "t9", task_id: "t9", enabled: false, mine: false, state: "off", off_reason: "killed" } },
+  { label: "Off by itself: access lost", id: "t10", line: { _id: "t10", task_id: "t10", enabled: false, mine: false, state: "off", off_reason: "access" } },
+  { label: "A teammate's session (seen by someone who cannot open it)", id: "t11", line: { _id: "t11", task_id: "t11", enabled: true, mine: false } },
 ];
 
 useInboxStore.setState({
