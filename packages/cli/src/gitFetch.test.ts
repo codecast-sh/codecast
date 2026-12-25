@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -217,6 +218,63 @@ console.log(JSON.stringify(await waitAtMost(fetchRemote(${JSON.stringify(r.clone
     expect(r.keeps()).toEqual([]);
     expect(fs.existsSync(r.record)).toBe(false);
     process.kill(-dead, "SIGKILL"); // throws had it been ended
+  });
+});
+
+test("an offline machine asks on every sweep, and fetches on the first one after it is back", async () => {
+  const r = behind();
+  r.release();
+  const ssh = git(r.clone, "config", "core.sshCommand");
+  const offline = path.join(dir, "offline"), asked = path.join(dir, "asked");
+  fs.writeFileSync(offline, `#!/bin/sh\nprintf x >> ${asked}\necho 'ssh: Could not resolve hostname origin.test' >&2\nexit 255\n`, { mode: 0o755 });
+  git(r.clone, "config", "core.sshCommand", offline);
+  const t0 = Date.now();
+  for (const n of [0, 1, 2, 3, 4]) {
+    expect((await sweep([r.clone], t0 + n * 5 * MINUTE, deps()))[0]).toMatchObject({ fetch_ok: false, needs_access: undefined });
+    expect(fs.readFileSync(asked, "utf-8")).toHaveLength(n + 1);
+  }
+  git(r.clone, "config", "core.sshCommand", ssh);
+  expect((await sweep([r.clone], t0 + 25 * MINUTE, deps()))[0].fetch_ok).toBe(true);
+  expect(r.upToDate()).toBe(true);
+});
+
+test("a download cut off part way counts as one, whatever git says about it", async () => {
+  const r = behind();
+  fs.writeFileSync(path.join(r.src, "big"), randomBytes(500_000)); // a pack of several packets
+  r.more("with a big file");
+  fs.writeFileSync(path.join(dir, "clone/ssh"), `#!/bin/sh\n${REAL_GIT} upload-pack ${r.origin} | { dd bs=1 count=200000 2>/dev/null; kill $$; }\n`, { mode: 0o755 });
+  delete process.env.GIT_EXEC_PATH; // git's own index-pack, at its own speed
+  expect(await fetchRemote(r.clone, ["origin", "--quiet"])).toMatchObject({ ok: false, timedOut: false, received: true });
+});
+
+describe.skipIf(process.platform === "win32")("a fetch asked for while another runs", () => {
+  test("asks the new origin when the remote's URL changed meanwhile", async () => {
+    const r = behind(), other = behind("other");
+    other.release();
+    other.more("only on the new origin");
+    const old = fetchRemote(r.clone, ["origin", "--quiet"]);
+    await downloaded(r);
+    git(r.clone, "remote", "set-url", "origin", `file://${other.origin}`);
+    const moved = fetchRemote(r.clone, ["origin", "--quiet"]);
+    expect(await waitAtMost(moved, 1_000)).toBeUndefined();
+    r.release();
+    expect(await moved).toMatchObject({ ok: true });
+    expect(await moved).not.toBe(await old);
+    expect(git(r.clone, "rev-parse", "origin/main")).toBe(git(other.src, "rev-parse", "main"));
+  });
+
+  test("takes its answer, unless it asked for a fresh one", async () => {
+    const r = behind();
+    const first = fetchRemote(r.clone, ["origin", "--quiet"]);
+    await downloaded(r);
+    const same = fetchRemote(r.clone, ["origin", "--quiet"]);
+    expect(await waitAtMost(same, 1_500)).toBeUndefined(); // it has joined by then
+    const fresh = fetchRemote(r.clone, ["origin", "--quiet"], { fresh: true });
+    expect(await waitAtMost(fresh, 1_000)).toBeUndefined();
+    r.release();
+    expect(await same).toBe(await first);
+    expect(await fresh).toMatchObject({ ok: true });
+    expect(await fresh).not.toBe(await first);
   });
 });
 

@@ -37,6 +37,7 @@ import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { execFileAsync, execFileSync } from "../proc.js";
+import { fetchRemote, waitAtMost } from "../gitFetch.js";
 import { procReading } from "../processCwds.js";
 import { destroyMarkOf, removeUnderSweepLock, TRASH_PREFIX, trashHeld, WORKTREES_DIR } from "./trash.js";
 import { branchTaken, moveDir, placeGitDir } from "./gitDirPlace.js";
@@ -79,6 +80,9 @@ export type JudgeOptions = {
 };
 
 const SHOWN = 3;
+
+/** How long one remote may take to answer. One that does not refuses the destroy. */
+const FETCH_LIMIT_MS = 120_000;
 
 /** Where a tree keeps other checkouts: codecast's worktrees, Claude Code's and Conductor's. Each folder there is one. */
 export const NESTED_TREE_ROOTS: readonly string[] = [WORKTREES_DIR, ".claude/worktrees", ".conductor"];
@@ -125,11 +129,9 @@ export async function fetchRemotes(repoRoot: string): Promise<string | null> {
     const configured = (await git(repoRoot, ["config", "--get-all", `remote.${remote}.fetch`]).catch(() => "")).split("\n").map((s) => s.trim()).filter(Boolean);
     // Refspecs named on the command line replace the configured ones, so those are named too.
     const specs = configured.length ? configured : [`+refs/heads/*:refs/remotes/${remote}/*`];
-    try {
-      await git(repoRoot, ["fetch", "--quiet", "--prune", "--no-tags", remote, ...specs, `+refs/backup/*:${BACKUP_REFS}${remote}/*`], 120_000);
-    } catch (err) {
-      failed.push(`${remote} (${why(err)})`);
-    }
+    // The wait past the limit is for a fetch that first follows another one of this repository.
+    const res = await waitAtMost(fetchRemote(repoRoot, ["--quiet", "--prune", "--no-tags", remote, ...specs, `+refs/backup/*:${BACKUP_REFS}${remote}/*`], { env: gitEnv(), limitMs: FETCH_LIMIT_MS, fresh: true }), FETCH_LIMIT_MS + 30_000);
+    if (!res?.ok) failed.push(`${remote} (${!res || res.timedOut ? "timed out" : why(res)})`);
   }
   return failed.length ? `could not fetch ${failed.join(", ")}` : null;
 }
