@@ -271,6 +271,14 @@ describe("a tree whose repository has teardown commands", () => {
     expect(kept()).toEqual([]);
     expect(fs.readdirSync(storeRoot())).toEqual([]);
   });
+  test("gets it back though git moved in the tree too, and then its record stays", async () => {
+    const tree = withTeardown("rm -rf data .env; git checkout -q -- a.txt");
+    const before = contents(tree);
+    expect(reasonOf(await sweep(), tree)).toMatch(/could not be put back whole.*record stays/);
+    expect(own(tree)).toEqual({ ...before, "a.txt": own(tree)["a.txt"] });
+    expect(fs.readFileSync(path.join(tree, "a.txt"), "utf-8")).toBe("a\n");
+    expect(kept()).toHaveLength(1);
+  });
   test("a file written anew where a recorded one stood is left alone, a link never followed out, and the record stays", async () => {
     const tree = withTeardown(...TEARDOWN);
     const outside = path.join(home, "outside");

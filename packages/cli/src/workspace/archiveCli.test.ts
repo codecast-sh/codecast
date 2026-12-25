@@ -120,7 +120,7 @@ test("the warm pool, cast land prune and the levelling of a checkout honour the 
   const { drainPool } = await import("./pool/manager.js");
   const { writeState } = await import("./contract.js");
   writeState(repo, { name: "pool-0", path: tree, branch: "codecast/pool-0", resourceIndex: 0, state: "ready", ports: {}, env: {}, updatedAt: new Date().toISOString(), manifest: {} as any });
-  writePoolState(repo, { version: 1, updatedAt: new Date().toISOString(), slots: [{ id: "pool-0", workspaceName: "pool-0", state: "ready" }] } as any);
+  writePoolState(repo, { version: 1, updatedAt: new Date().toISOString(), slots: [{ slotId: "pool-0", workspaceName: "pool-0", state: "ready" }] } as any);
   await drainPool(repo);
   expect(fs.readFileSync(path.join(tree, "work.txt"), "utf-8")).toBe("pool-0\n");
 

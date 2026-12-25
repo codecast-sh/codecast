@@ -539,7 +539,9 @@ function registerPoolCommands(ws: Command): void {
       const repoRoot = findRepoRoot();
       const { drainPool } = await import("./pool/manager.js");
       const removed = await drainPool(repoRoot);
-      console.log(`drained: ${removed} slot(s) removed`);
+      const { readPoolState } = await import("./pool/state.js");
+      const held = readPoolState(repoRoot)?.slots.length ?? 0;
+      console.log(`drained: ${removed} slot(s) removed${held ? `, ${held} kept: on this host's never-touch list (cast ws hold)` : ""}`);
     });
 }
 

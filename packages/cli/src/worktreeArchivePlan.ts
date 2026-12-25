@@ -1,6 +1,6 @@
 /**
  * What the host disk sweep would archive if it were on, read without writing anything (`cast ws archive`): the same
- * worktrees, the same "who uses it" questions and the same survey (worktreeArchive.ts surveyTree), and the room it frees.
+ * worktrees, the same "who uses it" questions and the same survey (worktreeSurvey.ts surveyTree), and the room it frees.
  */
 
 import * as fs from "node:fs";
@@ -14,7 +14,7 @@ import { spawn } from "./proc.js";
 import { enumerateLocalRootsAsync } from "./projectRoots.js";
 import { liveRunIdsOf, readLiveRunsOnDevice } from "./workflow/liveRuns.js";
 import { TRASH_PREFIX, WORKTREES_DIR } from "./workspace/trash.js";
-import { surveyTree } from "./worktreeArchive.js";
+import { surveyTree } from "./worktreeSurvey.js";
 import { runTreesInUseVia, type RunTreesInUse } from "./worktreeGc.js";
 
 /** `private`: the files that would be copied outside git, by path in the tree; what they hold is never shown. */
