@@ -21,6 +21,7 @@ import { useStoreOwnersEnv, useSessionRoleFacts } from '@codecast/web/hooks/useO
 import { useSyncOrgTreeFeeder } from '@codecast/web/hooks/useSyncOrgTree';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { requestSessionMove } from '@codecast/web/lib/sessionCommands';
+import { wasDispatchFailureReported } from '@codecast/web/lib/dispatchBinding';
 import { Theme, Spacing, chipText, CHROME_FONT_CAP, CHIP_HEIGHT, themedStyles, useTheme } from '@/constants/Theme';
 import {
   useDevices,
@@ -148,7 +149,7 @@ export function AssignmentChip({
       const name = deviceDisplayName(target);
       showToast(target.is_remote ? `Moving to ${name} — transferring the worktree…` : `Moving to ${name}…`);
       requestSessionMove(conversationId, { device_id: target.device_id, is_remote: target.is_remote, label: name })
-        .catch((e: unknown) => showToast(e instanceof Error ? e.message : String(e)));
+        .catch((e: unknown) => { if (!wasDispatchFailureReported(e)) showToast(e instanceof Error ? e.message : String(e)); });
     },
     [conversationId, showToast],
   );

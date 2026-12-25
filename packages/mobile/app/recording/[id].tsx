@@ -28,6 +28,7 @@ import FontAwesome from '@expo/vector-icons/FontAwesome';
 import * as Haptics from 'expo-haptics';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { isParkedDispatchError } from '@codecast/web/store/mutativeMiddleware';
+import { wasDispatchFailureReported } from '@codecast/web/lib/dispatchBinding';
 import { useCallDetail, useCallPlaces } from '@codecast/web/hooks/useSyncCalls';
 import { callTitle } from '@codecast/web/lib/calls/roomLabels';
 import { speakerColor, speakerShortName } from '@codecast/web/components/calls/speakers';
@@ -215,7 +216,7 @@ export default function RecordingDetailScreen() {
   // (a parked one is queued and delivers on the next drain).
   const saved = (p: unknown) =>
     Promise.resolve(p).catch((e) => {
-      if (!isParkedDispatchError(e)) showNotice("Couldn't save who said that");
+      if (!isParkedDispatchError(e) && !wasDispatchFailureReported(e)) showNotice("Couldn't save who said that");
     });
   const store = () => useInboxStore.getState();
   const assign = (key: string, a: SpeakerAssignment) => saved(store().assignCallSpeaker(id!, key, a));

@@ -1,4 +1,5 @@
 import { captureError } from '@/lib/analytics';
+import { wasDispatchFailureReported } from '@codecast/web/lib/dispatchBinding';
 import { ChangesProvider } from '@codecast/web/components/changes/ChangesContext';
 import { sessionRepository } from '@codecast/web/lib/repoNavigation';
 import { MOVE_VERBS, moveAgentOptions, sessionMoveVerbs } from '@codecast/web/lib/sessionControl';
@@ -2563,6 +2564,7 @@ function MessageInput({ conversationId, isActive, isOwner, draft, autoFocus, hos
       return;
     }
     useInboxStore.getState().sendEscape(conversationId).catch((err: unknown) => {
+      if (wasDispatchFailureReported(err)) return;
       setError(err instanceof Error ? err.message : 'Could not stop the agent');
     });
   };
@@ -2930,7 +2932,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
         else if (status === 'unavailable') showToast("Couldn't send. Check your connection and try again.");
         else if (status === 'cancelled') showToast('This message was cancelled');
       },
-      () => showToast("Couldn't send. Check your connection and try again."),
+      (e) => { if (!wasDispatchFailureReported(e)) showToast("Couldn't send. Check your connection and try again."); },
     );
   }, [id, showToast]);
   const title = hosted ? conversationTitle(conversation) : conversation?.title || 'Conversation';
@@ -3253,7 +3255,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
     const fork = beginLocalFork(forkInputs.current.conversation as any, messageUuid, {
       currentUser: useInboxStore.getState().currentUser,
       hasMoreAbove: forkInputs.current.hasMoreAbove,
-      onError: (message) => appAlert('Fork failed', message),
+      onError: (message, error) => { if (!wasDispatchFailureReported(error)) appAlert('Fork failed', message); },
     });
     if (fork) router.push(`/session/${fork.forkSessionId}`);
   }, [id, router]);
@@ -3899,13 +3901,13 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
         const row = sessionRowFor(conversation._id as string, agentType);
         if (verb === 'switch') {
-          void switchSessionAgent(row, o.type).catch((err) => appAlert('Could not switch agent', err instanceof Error ? err.message : undefined));
+          void switchSessionAgent(row, o.type).catch((err) => { if (!wasDispatchFailureReported(err)) appAlert('Could not switch agent', err instanceof Error ? err.message : undefined); });
           return;
         }
         try {
           const fork = forkSessionAsAgent(row, o.type);
           router.push(`/session/${fork.sessionId}` as any);
-          void fork.ready.catch((err) => appAlert('Could not fork', err instanceof Error ? err.message : undefined));
+          void fork.ready.catch((err) => { if (!wasDispatchFailureReported(err)) appAlert('Could not fork', err instanceof Error ? err.message : undefined); });
         } catch (err) {
           appAlert('Could not fork', err instanceof Error ? err.message : undefined);
         }

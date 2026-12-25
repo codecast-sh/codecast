@@ -7,6 +7,7 @@
 // setVoiceIdEnabled, deleteMyVoiceprints).
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { isParkedDispatchError } from '@codecast/web/store/mutativeMiddleware';
+import { wasDispatchFailureReported } from '@codecast/web/lib/dispatchBinding';
 import { useMyVoiceprint } from '@codecast/web/hooks/useSyncCalls';
 import { ledgerLines } from '@codecast/web/components/consequential/roleOnline';
 import { voiceIdLedger } from '@codecast/web/components/settings/voiceIdLedger';
@@ -30,7 +31,7 @@ export function VoicePage() {
   const on = !!user?.voice_id_enabled;
   const count = mine?.count ?? 0;
   const failed = (e: unknown) => {
-    if (!isParkedDispatchError(e)) showNotice("Couldn't save. Try again");
+    if (!isParkedDispatchError(e) && !wasDispatchFailureReported(e)) showNotice("Couldn't save. Try again");
   };
 
   const dictation = user?.dictation_enabled === true;

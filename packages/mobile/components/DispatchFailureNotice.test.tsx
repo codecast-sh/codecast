@@ -1,0 +1,199 @@
+// A refused write on the phone, drawn: the root line the signed-in app mounts
+// beside the undo bar (app/_layout), over host stand-ins for React Native.
+import { afterEach, beforeAll, beforeEach, describe, expect, jest, mock, spyOn, test } from 'bun:test';
+import React from 'react';
+
+const host = (name: string) => name;
+class Value { interpolate() { return 0; } setValue() {} }
+const announced: string[] = [];
+mock.module('react-native', () => ({
+  Animated: {
+    Value, View: host('View'), add: () => 0,
+    timing: () => ({ start: (done?: (r: { finished: boolean }) => void) => done?.({ finished: false }), stop: () => {} }),
+    spring: () => ({ start: () => {} }),
+  },
+  AccessibilityInfo: { announceForAccessibility: (text: string) => announced.push(text) },
+  AppState: { addEventListener: () => ({ remove: () => {} }) },
+  Easing: { out: () => 0, in: () => 0, linear: 0, cubic: 0 },
+  PanResponder: { create: () => ({ panHandlers: {} }) }, Platform: { OS: 'ios' },
+  StyleSheet: { create: <T,>(s: T) => s, hairlineWidth: 1, absoluteFill: {} },
+  TouchableOpacity: host('TouchableOpacity'), View: host('View'),
+}));
+mock.module('expo-haptics', () => ({
+  impactAsync: async () => {}, notificationAsync: async () => {}, ImpactFeedbackStyle: {}, NotificationFeedbackType: {},
+}));
+mock.module('expo-router', () => ({ router: { push: () => {} } }));
+mock.module('@/components/Themed', () => ({ Text: host('Text'), TextInput: host('TextInput') }));
+const THEME = new Proxy({}, { get: () => '#777' }) as Record<string, string>;
+mock.module('@/constants/Theme', () => ({ Spacing: {}, TAB_BAR_HEIGHT: 0, useTheme: () => THEME, themedStyles: (build: (t: unknown) => unknown) => build(THEME) }));
+const reports: unknown[][] = [];
+mock.module('@/lib/analytics', () => ({ captureError: (...args: unknown[]) => reports.push(args) }));
+
+let TestRenderer: typeof import('react-test-renderer');
+let UndoBarHost: typeof import('./UndoBar').UndoBarHost;
+let DispatchFailureNotice: typeof import('./DispatchFailureNotice').DispatchFailureNotice;
+let applyDispatchFailure: typeof import('@codecast/web/lib/dispatchBinding').applyDispatchFailure;
+let useInboxStore: typeof import('@codecast/web/store/inboxStore').useInboxStore;
+let undoBar: typeof import('@/lib/undoBar');
+let BURST_MS: number;
+
+beforeAll(async () => {
+  (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+  const error = console.error;
+  console.error = (...args: unknown[]) => { if (!String(args[0]).includes('react-test-renderer is deprecated')) error(...args); };
+  TestRenderer = await import('react-test-renderer');
+  undoBar = await import('@/lib/undoBar');
+  ({ UndoBarHost } = await import('./UndoBar'));
+  ({ DispatchFailureNotice } = await import('./DispatchFailureNotice'));
+  ({ applyDispatchFailure } = await import('@codecast/web/lib/dispatchBinding'));
+  ({ useInboxStore } = await import('@codecast/web/store/inboxStore'));
+  ({ BURST_MS } = await import('@/lib/dispatchFailureNotice'));
+}, 120_000);
+
+const REFUSAL = 'Server Error Uncaught Error: convCommand setModel conv=x: Uncaught Error: Not authorized at handler (../../convex/dispatch.ts:1:1)';
+const WORDS = "Set model didn't go through — you don't have access to that session";
+
+function Root({ signedIn }: { signedIn: boolean }) {
+  return (
+    <>
+      <UndoBarHost />
+      {signedIn ? <DispatchFailureNotice /> : null}
+    </>
+  );
+}
+
+let r: import('react-test-renderer').ReactTestRenderer;
+const mount = (signedIn = true) => TestRenderer.act(() => { r = TestRenderer.create(<Root signedIn={signedIn} />); });
+const rerender = (signedIn: boolean) => TestRenderer.act(() => { r.update(<Root signedIn={signedIn} />); });
+const refuse = (action = 'convCommand', args: unknown = ['a', 'setModel'], message = REFUSAL) =>
+  TestRenderer.act(() => { applyDispatchFailure(action, new Error(message), args); });
+const wait = () => TestRenderer.act(() => { jest.advanceTimersByTime(BURST_MS + 1); });
+const lines = () => r.root.findAll((n) => (n.type as unknown) === 'Text').map((n) => ({ text: String(n.props.children), lines: n.props.numberOfLines }));
+
+beforeEach(() => {
+  jest.useFakeTimers();
+  announced.length = 0;
+  reports.length = 0;
+  undoBar.useUndoBar.setState({ item: null, heldKillId: null });
+  useInboxStore.setState({ sessions: {}, conversations: {}, messages: {}, pendingMessages: {}, pending: {}, lastDispatchFailure: null } as any);
+  useInboxStore.getState()._setDispatch(async () => null);
+  spyOn(console, 'error').mockImplementation(() => {});
+  spyOn(console, 'warn').mockImplementation(() => {});
+});
+afterEach(() => {
+  TestRenderer.act(() => { r?.unmount(); });
+  useInboxStore.getState()._clearRuntimeBindings();
+  jest.useRealTimers();
+  jest.restoreAllMocks();
+});
+
+describe('the line on the phone', () => {
+  test('shows a refused write once, in full, and tells VoiceOver', () => {
+    mount();
+    refuse();
+    expect(lines()).toEqual([]);
+    wait();
+    expect(lines()).toEqual([{ text: WORDS, lines: 4 }]);
+    expect(announced).toEqual([WORDS]);
+  });
+
+  test('is reported by action name only', () => {
+    mount();
+    refuse('convCommand', ['a', 'setModel', { typed: 'private words' }]);
+    expect(reports).toHaveLength(1);
+    expect(JSON.stringify(reports)).not.toContain('private words');
+    expect(String((reports[0][0] as Error).message)).toBe('dispatch failed: convCommand');
+  });
+
+  test('does not show the same failure again when the store changes', () => {
+    mount();
+    refuse();
+    wait();
+    TestRenderer.act(() => { useInboxStore.setState({ dispatchErrors: 7 } as any); });
+    wait();
+    expect(lines()).toHaveLength(1);
+    expect(announced).toHaveLength(1);
+  });
+
+  test('a burst is one line', () => {
+    mount();
+    for (let i = 0; i < 5; i++) refuse();
+    wait();
+    expect(lines()).toEqual([{ text: WORDS, lines: 4 }]);
+    expect(announced).toHaveLength(1);
+  });
+
+  test('goes away by itself and can be swiped away', () => {
+    mount();
+    refuse();
+    wait();
+    const item = undoBar.useUndoBar.getState().item!;
+    expect(item.durationMs).toBeGreaterThanOrEqual(5000);
+    TestRenderer.act(() => { undoBar.dismissUndoBar(item.key); });
+    expect(lines()).toEqual([]);
+  });
+
+  test('waits behind a bar that still holds an Undo', () => {
+    mount();
+    undoBar.showUndo('Closed “First”', 'h1');
+    refuse();
+    wait();
+    expect(lines().some((l) => l.text === WORDS)).toBe(false);
+    const key = undoBar.useUndoBar.getState().item!.key;
+    TestRenderer.act(() => { undoBar.dismissUndoBar(key); });
+    expect(lines()).toEqual([{ text: WORDS, lines: 4 }]);
+  });
+});
+
+describe('signed in and signed out', () => {
+  test('shows nothing before the person is signed in', () => {
+    mount(false);
+    refuse();
+    wait();
+    expect(lines()).toEqual([]);
+    expect(reports).toEqual([]);
+  });
+
+  test('a failure from before sign-in is not shown when the line mounts', () => {
+    mount(false);
+    refuse();
+    rerender(true);
+    TestRenderer.act(() => { useInboxStore.setState({ dispatchErrors: 7 } as any); });
+    wait();
+    expect(lines()).toEqual([]);
+  });
+
+  test('sign-out drops a line still waiting', () => {
+    mount();
+    refuse();
+    rerender(false);
+    wait();
+    expect(lines()).toEqual([]);
+  });
+
+  test('the next account does not see the last one\'s failure', () => {
+    mount();
+    refuse();
+    wait();
+    rerender(false);
+    TestRenderer.act(() => { undoBar.useUndoBar.setState({ item: null }); });
+    rerender(true);
+    TestRenderer.act(() => { useInboxStore.setState({ dispatchErrors: 7 } as any); });
+    wait();
+    expect(lines()).toEqual([]);
+  });
+});
+
+describe('what stays silent', () => {
+  test.each([
+    ['a quiet action', 'saveQuoteDrafts', undefined, REFUSAL],
+    ['an action whose caller reports it', 'setRoomRecording', undefined, REFUSAL],
+    ['a send the server already holds', 'sendMessage', ['a', 'hi', undefined, 'c'], 'COMMAND_ID_REUSED'],
+    ['a refusal that is not permanent', 'convCommand', ['a', 'setModel'], 'network timeout'],
+  ])('%s', (_name, action, args, message) => {
+    mount();
+    refuse(action as string, args, message as string);
+    wait();
+    expect(lines()).toEqual([]);
+  });
+});

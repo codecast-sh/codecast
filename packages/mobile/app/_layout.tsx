@@ -53,7 +53,9 @@ import { startForegroundSyncTrace } from '@/lib/foregroundSyncTrace';
 import { setForegroundRoute, startForegroundResume } from '@/lib/foregroundResume';
 import * as Font from 'expo-font';
 import { setTaskErrorReporter } from '@codecast/web/lib/taskActions';
+import { wasDispatchFailureReported } from '@codecast/web/lib/dispatchBinding';
 import { StoreSyncBridge } from '@/components/StoreSyncBridge';
+import { DispatchFailureNotice } from '@/components/DispatchFailureNotice';
 import { useServerBootRecovery, useServerHealth, useServerLinkWhileSignedIn } from '@/lib/serverSwitch';
 import { appAlert } from '@/lib/popups';
 import { getCallSnapshot, subscribeCall } from '@/lib/calls/callManager';
@@ -61,7 +63,7 @@ import { callIsLive, createOtaApplier } from '@/lib/otaApply';
 
 // A task write the server refuses (createTaskAndAdopt drops its stub) says so,
 // as web's toast does.
-setTaskErrorReporter((msg) => appAlert('Task', msg));
+setTaskErrorReporter((msg, error) => { if (!wasDispatchFailureReported(error)) appAlert('Task', msg); });
 
 const TABS_SCREEN_OPTIONS = { headerShown: false, freezeOnBlur: true };
 const CallOverlay = lazy(() => import('@/components/calls/CallOverlay').then((m) => ({ default: m.CallOverlay })));
@@ -487,6 +489,7 @@ function RealAuthGate({ children }: { children: React.ReactNode }) {
   return (
     <>
       {isAuthenticated || isLoading ? <StoreSyncBridge /> : null}
+      {isAuthenticated ? <DispatchFailureNotice /> : null}
       {children}
     </>
   );

@@ -45,6 +45,10 @@ export const UNDO_BAR_MS = 5000;
  *  to dismissUndoBar. */
 export const UNDO_BAR_EXIT_MS = 140;
 const NOTICE_MS = 2500;
+/** A failure is a sentence to read, at any text size: it stays up longer than "Copied". */
+export const FAILURE_MS = 6000;
+/** Lines a failure may take before it is clipped. */
+const FAILURE_LINES = 4;
 
 export type UndoBarItem = {
   /** Each showing has its own key, so the bar restarts its countdown. */
@@ -53,6 +57,8 @@ export type UndoBarItem = {
   note?: string;
   durationMs: number;
   tone: 'quiet' | 'kill';
+  /** Lines the title may take. One, unless a notice carries a sentence (showFailure). */
+  lines?: number;
   onUndo?: () => void;
   /** Close advice's card: what the closed session asked, clamped to two lines. */
   ask?: string;
@@ -147,6 +153,16 @@ function relive(key: number, patch: Partial<Omit<UndoBarItem, 'key' | 'life'>> &
 /** A plain notice on the bar, with nothing to undo ("Copied", "Bookmarked"). */
 export function showNotice(title: string) {
   show({ title, durationMs: NOTICE_MS, tone: 'quiet' });
+}
+
+/**
+ * A write the server refused (lib/dispatchFailureNotice): a notice of its own,
+ * wrapped, held longer. It waits behind a bar that is still inside its undo
+ * window or showing a card, so a failure never costs a gesture its Undo, and
+ * an account change drops it with the rest of the queue.
+ */
+export function showFailure(title: string) {
+  offerCard({ item: { title, durationMs: FAILURE_MS, tone: 'quiet', lines: FAILURE_LINES }, alive: () => true });
 }
 
 /** The bar showing `key` starts to leave on its own (its life ran out, a

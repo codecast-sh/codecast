@@ -20,6 +20,7 @@ mock.module('@/components/sessionFormat', () => ({ formatRelativeTime: () => 'no
 mock.module('@/lib/popups', () => ({ appAlert: () => {} }));
 mock.module('@/lib/undoBar', () => ({ showNotice: () => {} }));
 mock.module('@codecast/web/store/mutativeMiddleware', () => ({ isParkedDispatchError: () => false }));
+mock.module('@codecast/web/lib/dispatchBinding', () => ({ wasDispatchFailureReported: () => false }));
 mock.module('@codecast/web/hooks/useSyncCalls', () => ({ useMyVoiceprint: () => null }));
 mock.module('@codecast/web/components/consequential/roleOnline', () => ({ ledgerLines: () => [] }));
 mock.module('@codecast/web/components/settings/voiceIdLedger', () => ({ voiceIdLedger: () => ({}) }));

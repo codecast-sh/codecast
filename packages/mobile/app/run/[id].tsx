@@ -16,6 +16,7 @@ import { flowName } from '@codecast/shared/contracts/flowPool';
 import { costParts, costUsd, isLineRun } from '@codecast/shared/contracts/changeCard';
 import { publicUrl } from '@codecast/shared/entities';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
+import { wasDispatchFailureReported } from '@codecast/web/lib/dispatchBinding';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
 import { useRunWorkflow, useWorkflowRun } from '@codecast/web/hooks/useSyncWorkflows';
 import { useTaskRuns } from '@codecast/web/hooks/useSyncRuns';
@@ -227,12 +228,12 @@ export default function RunScreen() {
 
   const stop = () => appAlert('Stop this run?', 'It ends now, and its task reads stopped.', [
     { text: 'Keep running', style: 'cancel' },
-    { text: 'Stop', style: 'destructive', onPress: () => { void useInboxStore.getState().stopLineRun(run._id).catch((e: Error) => appAlert('Could not stop', e.message)); } },
+    { text: 'Stop', style: 'destructive', onPress: () => { void useInboxStore.getState().stopLineRun(run._id).catch((e: Error) => { if (!wasDispatchFailureReported(e)) appAlert('Could not stop', e.message); }); } },
   ]);
-  const resume = () => { void useInboxStore.getState().resumeLineRun(run._id).catch((e: Error) => appAlert('Could not resume', e.message)); };
+  const resume = () => { void useInboxStore.getState().resumeLineRun(run._id).catch((e: Error) => { if (!wasDispatchFailureReported(e)) appAlert('Could not resume', e.message); }); };
   const land = () => appAlert(`Rebase and land on ${behind}?`, `The Rebase step puts the branch on ${behind}, checks it, and ships it.`, [
     { text: 'Not now', style: 'cancel' },
-    { text: 'Rebase and land', onPress: () => { void useInboxStore.getState().landLineRun(run._id).catch((e: Error) => appAlert('Could not land', e.message)); } },
+    { text: 'Rebase and land', onPress: () => { void useInboxStore.getState().landLineRun(run._id).catch((e: Error) => { if (!wasDispatchFailureReported(e)) appAlert('Could not land', e.message); }); } },
   ]);
   const answerGate = (text: string) => { const t = text.trim(); if (!t) return; respondToGate(run._id, t); setGateText(''); };
   // Ship again: the session that made the change sends it through the same flow, as the web's Ship again does; a flow
