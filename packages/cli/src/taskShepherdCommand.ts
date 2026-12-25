@@ -1,11 +1,11 @@
-// `cast task shepherd <task> on|off|status`: a session that asked a question on a task and ended its turn hears the
+// `cast task shepherd <task> on|off|status|tell`: a session that asked a question on a task and ended its turn hears the
 // answer when it comes (docs/architecture/task-shepherd.md). The line it prints is the one the web task page shows.
 
 import type { Command } from "commander";
 import { c, fmt } from "./colors.js";
 import type { GraphDeps } from "./taskGraphCommands.js";
 
-export type ShepherdAction = "on" | "off" | "status";
+export type ShepherdAction = "on" | "off" | "status" | "tell";
 
 /** What the server sends of one task's shepherd (convex/taskShepherd.ts LinePayload). A teammate who cannot open the session gets `enabled` alone. */
 export type ShepherdLine = {
@@ -18,7 +18,7 @@ export type ShepherdLine = {
   per_hour?: number;
   last_wake_at?: number;
   wake_count?: number;
-  kept?: string;
+  kept?: Array<{ who?: string; where: string; what: string }>;
   session?: { id: string; short_id?: string; title?: string };
 };
 
@@ -31,6 +31,15 @@ const OFF_WORDS: Record<string, string> = {
   session: "off because its session is gone",
   access: "off because the session's owner can no longer open the task",
 };
+
+const PROVIDERS: Record<string, string> = { github: "GitHub", linear: "Linear", kaneo: "Kaneo" };
+
+/** What is kept, short: "1 kept: mia, Linear". Who and where, never the words. */
+export function keptWords(kept: ShepherdLine["kept"]): string {
+  if (!kept?.length) return "";
+  const names = kept.slice(0, 3).map((k) => [k.who, PROVIDERS[k.where] ?? k.where].filter(Boolean).join(", "));
+  return `${kept.length} kept: ${names.join("; ")}${kept.length > 3 ? ` and ${kept.length - 3} more` : ""}`;
+}
 
 const clock = (at: number) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
@@ -54,7 +63,7 @@ export function shepherdWords(shortId: string, line: ShepherdLine | null | undef
     case "off": break;
   }
   if (line.wake_count) lines.push(`  woke ${line.wake_count} time${line.wake_count === 1 ? "" : "s"}${line.last_wake_at ? `, last at ${clock(line.last_wake_at)}` : ""}`);
-  if (line.kept) lines.push(`  ${line.kept}`);
+  if (line.kept?.length) lines.push(`  ${keptWords(line.kept)}${line.mine === false ? "" : fmt.muted(`  (it goes out with the next message, or now with: cast task shepherd ${shortId} tell)`)}`);
   if (line.state !== "limited" && line.per_hour) lines.push(fmt.muted(`  at most ${line.per_hour} messages an hour, so a chatty issue cannot keep the session running`));
   return lines;
 }
@@ -67,12 +76,12 @@ export function registerTaskShepherdCommand(work: Command, deps: GraphDeps): voi
     .command("shepherd")
     .description("Have a session hear the answer on a task: it wakes when a person comments, the task is reopened or reassigned, its title or description changes, or its last blocker finishes")
     .argument("<task>", "Task short ID")
-    .argument("<action>", "on, off or status")
+    .argument("<action>", "on, off, status or tell (send what was kept now)")
     .option("--for <session>", "The session that shepherds it (default: this one)")
     .option("--json", "Output the answer as JSON")
     .action(async (shortId: string, action: string, options: { for?: string; json?: boolean }) => {
-      if (action !== "on" && action !== "off" && action !== "status") {
-        console.error(`Say on, off or status, not "${action}"`);
+      if (action !== "on" && action !== "off" && action !== "status" && action !== "tell") {
+        console.error(`Say on, off, status or tell, not "${action}"`);
         process.exit(1);
       }
       const session = options.for ?? deps.sessionId() ?? undefined;

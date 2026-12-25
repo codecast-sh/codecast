@@ -25,7 +25,10 @@ describe("the words of the line", () => {
     const limited = strip(shepherdWords("ct-1", { ...base, state: "limited", waiting: 3, limited_until: NOW + 600_000 }, NOW));
     expect(limited).toMatch(/woke 6 times this hour/);
     expect(limited).toContain("3 waiting");
-    expect(strip(shepherdWords("ct-1", { ...base, state: "idle", kept: "a comment is kept for the next briefing" }, NOW))).toContain("kept for the next briefing");
+    const kept = strip(shepherdWords("ct-1", { ...base, state: "idle", kept: [{ who: "mia", where: "linear", what: "comment" }] }, NOW));
+    expect(kept).toContain("1 kept: mia, Linear");
+    expect(kept).toContain("cast task shepherd ct-1 tell");
+    expect(strip(shepherdWords("ct-1", { ...base, mine: false, state: "idle", kept: [{ who: "mia", where: "linear", what: "comment" }] }, NOW))).not.toContain("tell");
     expect(strip(shepherdWords("ct-1", { ...base, state: "idle" }, NOW))).toContain('session jx1 "Queue work"');
   });
 });
@@ -65,6 +68,11 @@ describe("cast task shepherd", () => {
     expect((await run(["ct-1", "off"]))[0].body).toEqual({ short_id: "ct-1", action: "off" });
   });
 
+  test("tell sends what was kept, names no session, and prints the line it leaves", async () => {
+    expect((await run(["ct-1", "tell"]))[0]).toEqual({ path: "/cli/work/shepherd", body: { short_id: "ct-1", action: "tell" } });
+    expect(strip(out)).toContain("ok ct-1 is shepherded by session jx1");
+  });
+
   test("--json prints the answer as it came", async () => {
     await run(["ct-1", "status", "--json"]);
     expect(JSON.parse(out[0]).shepherd.state).toBe("idle");
@@ -85,6 +93,6 @@ describe("cast task shepherd", () => {
     await expect(run(["ct-9", "status"], { cliPost: (async () => ({ task: null, shepherd: null })) as any })).rejects.toThrow("exit 1");
     expect(err[0]).toBe("Task not found: ct-9");
     await expect(run(["ct-1", "maybe"])).rejects.toThrow("exit 1");
-    expect(err[1]).toContain('Say on, off or status');
+    expect(err[1]).toContain('Say on, off, status or tell');
   });
 });
