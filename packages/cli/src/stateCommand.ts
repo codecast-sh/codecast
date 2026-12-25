@@ -17,6 +17,7 @@ import {
   normalizeThreadState,
   threadStateProseCut,
   threadStateResult,
+  threadStateWithReport,
   threadStateRows,
   threadStateAskRow,
   threadStateFreshness,
@@ -288,7 +289,7 @@ EOF
         }
         const tag = statusTag(row.status);
         console.log(`${c.cyan}${row.short_id}${c.reset}${tag ? ` ${tag}` : ""} ${fmt.muted(row.title ?? "")}`);
-        printState(row.state, describeProvenance(row, Date.now()));
+        printState(threadStateWithReport(row.state, row.result), describeProvenance(row, Date.now()));
         return;
       }
 

@@ -173,6 +173,16 @@ describe("a Done pin that hands the person something", () => {
     expect(posts).toEqual(["https://fixture.invalid/cli/sessions/state/set"]);
     expect(fs.existsSync(threadStateStampPath(session))).toBe(true);
   });
+
+  test("show prints a json report whole where the pin's cap cut it", async () => {
+    const report = JSON.stringify({ verdict: "changes", findings: ["x".repeat(2_000)] });
+    const state = `${`Reviewed.\n\`\`\`json\n${report}`.slice(0, 1_199)}…`;
+    globalThis.fetch = (async () => new Response(JSON.stringify({ short_id: "jxfixt1", status: "done", state, result: report }), { status: 200 })) as unknown as typeof fetch;
+    const lines: string[] = [];
+    console.log = (...args: unknown[]) => { lines.push(args.join(" ")); };
+    expect(await runState("show", "jxfixt1")).toBeNull();
+    expect(lines.some((line) => line.includes(report))).toBe(true);
+  });
 });
 
 describe("waitingOnArg", () => {
