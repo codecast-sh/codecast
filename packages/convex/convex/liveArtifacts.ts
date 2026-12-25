@@ -11,6 +11,7 @@
 //
 // Access is the doc's: every entry point resolves the caller (web auth, or the
 // CLI's api_token) and runs requireAccessibleDoc.
+import { publicPersonName } from "./lib/personNaming";
 import { ConvexError, v } from "convex/values";
 import { makeFunctionReference } from "convex/server";
 import { action, internalAction, internalMutation, internalQuery, mutation, query } from "./functions";
@@ -760,7 +761,7 @@ export const sharedElements = query({
       .take(SHARED_ELEMENTS_MAX);
     const user = await ctx.db.get(doc.user_id);
     return {
-      doc: { _id: doc._id, title: doc.title, doc_type: doc.doc_type, updated_at: doc.updated_at, user: user ? { name: user.name, image: user.image } : null },
+      doc: { _id: doc._id, title: doc.title, doc_type: doc.doc_type, updated_at: doc.updated_at, user: user ? { name: publicPersonName(user) ?? undefined, image: user.image } : null },
       elements: rows.filter((r) => !r.deleted).map((r) => ({ ...(r.fields ?? {}), key: r.key, kind: r.kind, rev: r.rev })),
       truncated: rows.length >= SHARED_ELEMENTS_MAX,
     };

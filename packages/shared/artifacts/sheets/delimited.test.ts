@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { detectSeparator, parseDelimited, parseTable } from "./delimited";
+import { heapStats } from "bun:jsc";
+import { detectSeparator, parseDelimited, parseTable, type DelimitedCap } from "./delimited";
 
 describe("separator detection", () => {
   test("a separator inside quotes is part of a value, not a column break", () => {
@@ -65,5 +66,76 @@ describe("a capped read", () => {
 
   test("with no cap the read is the one it always was", () => {
     expect(parseDelimited('a,"b,c"\n1,2\n', ",")).toEqual([["a", "b,c"], ["1", "2"]]);
+  });
+});
+
+describe("a field is cut out whole", () => {
+  // What a read does is counted: the turns it takes follow the fields and the quoted runs, never the characters, so a
+  // 47 MB field is a handful of steps and not 47 million appended characters (a gigabyte and a half of string objects).
+  const big = "x".repeat(2_000_000);
+  const read = (text: string, sep = ",") => {
+    const cap: DelimitedCap = { rows: 100, cols: 100 };
+    const rows = parseDelimited(text, sep, cap);
+    return { rows, steps: cap.steps ?? Infinity };
+  };
+
+  test("one huge field, plain or quoted, takes a few steps", () => {
+    for (const text of [`a,b\n${big},c\nd,e\n`, `a,b\n"${big}",c\nd,e\n`, `a,b\r${big},c\rd,e\r`, `a,b\r\n"${big}",c\r\nd,e\r\n`]) {
+      const { rows, steps } = read(text);
+      expect(rows.map((r) => r.map((v) => v.length))).toEqual([[1, 1], [big.length, 1], [1, 1]]);
+      expect(steps).toBeLessThan(30);
+    }
+  });
+
+  test("a quoted field with a quote every few characters takes a step for each quoted run, not each character", () => {
+    const { rows, steps } = read(`"${'ab""'.repeat(1_000)}",z`);
+    expect(rows[0][0]).toBe('ab"'.repeat(1_000));
+    expect(steps).toBeLessThan(1_100);
+  });
+
+  test("a huge field is one string, not a rope with a cell for each character it was built from", () => {
+    // A field made by adding a character at a time is a rope until something reads it whole, and the rows keep it that long.
+    const field = "x".repeat(1_000_000);
+    for (const text of [`a,b\n${field},c\n`, `a,b\n"${field}",c\n`, `a,b\r\n"${field}",c\r\n`]) {
+      Bun.gc(true);
+      const before = heapStats().objectCount;
+      const rows = parseDelimited(text, ",");
+      Bun.gc(true);
+      const made = heapStats().objectCount - before;
+      expect(rows[1][0]).toHaveLength(field.length);
+      expect(made).toBeLessThan(5_000);
+    }
+  });
+
+  // What each of these reads as is what the read has always made of it.
+  const odd: Array<[string, string, string[][]]> = [
+    ['a,"b"\n', ",", [["a", "b"]]],
+    ['a,"b""c",d', ",", [["a", 'b"c', "d"]]],
+    ['"a""",b', ",", [['a"', "b"]]],
+    ['"""",x', ",", [['"', "x"]]],
+    ['"abc', ",", [['"abc']]],
+    ['a,"bc', ",", [["a", '"bc']]],
+    ['"a"b,c', ",", [['"a"b', "c"]]],
+    ['a"b,c"d', ",", [['a"b', 'c"d']]],
+    ['"a\nb",c\r\n"d\r\ne",f', ",", [["a\nb", "c"], ["d\ne", "f"]]],
+    ["a\rb\r\nc\nd\r", ",", [["a"], ["b"], ["c"], ["d"]]],
+    ["a,b\r\n\r\nc", ",", [["a", "b"], [""], ["c"]]],
+    ['"",""', ",", [["", ""]]],
+    [",,\n,", ",", [["", "", ""], ["", ""]]],
+    ['a;"b;c";d', ";", [["a", "b;c", "d"]]],
+    ['a\t"b\tc"\td', "\t", [["a", "b\tc", "d"]]],
+    ['"a",\n', ",", [["a", ""]]],
+    ['x\n"unclosed,y\nz', ",", [["x"], ['"unclosed', "y"], ["z"]]],
+    ['"a"\r"b"', ",", [["a"], ["b"]]],
+    ['say "hi",24"\n', ",", [['say "hi"', '24"']]],
+    ['"a""', ",", [['"a""']]],
+    ['"', ",", [['"']]],
+    ['a,"', ",", [["a", '"']]],
+    ['"a" ,b', ",", [['"a" ', "b"]]],
+    ["\n\n", ",", [[""], [""]]],
+    ["a\n\n", ",", [["a"], [""]]],
+  ];
+  test.each(odd)("%j with %j reads as %j", (text, sep, expected) => {
+    expect(parseDelimited(text, sep)).toEqual(expected);
   });
 });

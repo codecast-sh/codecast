@@ -3,7 +3,9 @@
 // each queued message used to resume on its own clock, forever.
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { cleanupFixtures, fixture } from "./test-helpers/machinePromptFixture";
-import { clearPromptHolds, clearResumeFailures, noteResumeFailure, resumeParkRemainingMs, RESUME_PARK_AFTER, RESUME_PARK_MAX_MS } from "./pendingPromptHold";
+import { clearPromptHolds, clearResumeFailures, noteResumeFailure, setPendingRedrive, resumeParkRemainingMs, RESUME_PARK_AFTER, RESUME_PARK_MAX_MS } from "./pendingPromptHold";
+import { cannotStart, SdkStartError } from "./claudeSdk/startFailure";
+import { cutDaemon } from "./test-helpers/cutDaemon";
 import { ForeignWriterHoldError } from "./foreignSessionWriter";
 import { hibernationConcurrencyForTests as daemon } from "./daemon.js";
 import { isolateCodecastDir } from "./test-helpers/codecastDir.js";
@@ -141,6 +143,81 @@ describe("delivery into a conversation that cannot be resumed", () => {
     expect(resumes()).toBe(RESUME_PARK_AFTER * 2);
     expect(resumeParkRemainingMs("conv")).toBe(0);
   });
+});
+
+test("a good start after a park sends what waited behind it, at once", () => {
+  let scans = 0;
+  setPendingRedrive(() => { scans++; });
+  noteResumeFailure("conv", WRITER, () => {});
+  clearResumeFailures("conv", () => {});
+  expect(scans).toBe(0);
+  for (let i = 0; i < RESUME_PARK_AFTER; i++) noteResumeFailure("conv", WRITER, () => {});
+  clearResumeFailures("conv", () => {});
+  setPendingRedrive(null);
+  expect(scans).toBe(1);
+});
+
+describe("delivery into an SDK session that cannot start", () => {
+  const CAUSE = "the wrapper is broken";
+  // The backend counts its own failed starts; its side is tested in claudeSdk/backend.test.ts.
+  function unstartable() {
+    const tried: string[] = [];
+    const f = fixture("tmux", true, {
+      owns: () => true, specFor: () => ({}), sessionFor: () => undefined, isRunning: () => true,
+      deliver: async (_conv: string, id: string) => {
+        tried.push(id);
+        noteResumeFailure("conv", CAUSE, () => {});
+        throw new SdkStartError(CAUSE);
+      },
+    });
+    return { f, tried };
+  }
+  const queued = (from: number, count: number) => Array.from({ length: count }, (_, i) => ({ _id: `msg-${from + i}`, content: "continue" }));
+
+  test("a machine's messages wait with the cause; a person's new one is tried once, then waits too", async () => {
+    const { f, tried } = unstartable();
+    await f.scan(queued(0, 8));
+    expect(tried).toHaveLength(RESUME_PARK_AFTER);
+    expect(f.holds.map((hold: { id: string; holdReason?: string }) => [hold.id, hold.holdReason])).toEqual(["msg-4", "msg-5", "msg-6", "msg-7"].map((id) => [id, CAUSE]));
+    expect(f.deps.messageRetryTimers.has("msg-4")).toBe(false);
+
+    const typed = { _id: "typed", content: "are you there", human: true };
+    await f.scan([typed]);
+    expect(tried.at(-1)).toBe("typed");
+    expect(f.holds.at(-1)).toMatchObject({ id: "typed", holdReason: CAUSE });
+    await f.scan([{ ...typed, delivery_disposition_reason: CAUSE }]);
+    await f.scan([{ _id: "older", content: "hello", human: true, retry_count: 2 }]);
+    expect(tried).toHaveLength(RESUME_PARK_AFTER + 1);
+
+    clock += resumeParkRemainingMs("conv");
+    await f.scan([{ ...typed, delivery_disposition_reason: CAUSE }]);
+    expect(tried).toHaveLength(RESUME_PARK_AFTER + 2);
+  }, 30_000);
+});
+
+test("Resume and Restart of an SDK session that cannot start leave what the person is told on it, never the raw reason", async () => {
+  const shown: string[] = [];
+  const answers: Array<string | undefined> = [];
+  let fails: () => Error = () => new SdkStartError("Claude is signed out on this machine", "exited with code 1\nInvalid API key");
+  const cut = await cutDaemon(["executeRemoteCommand"], {
+    USER_RESUME: {}, codexAppServerInstance: null, claudeProfileProblem: async () => undefined,
+    folderFetchFailures: { forgetConversation: () => {} }, markLaunched: () => {}, backendSwitchHeld: () => false,
+    cloudAgents: { forConversation: () => null }, log: () => {}, commandLogContext: () => "", processedCommandIds: new Set(), OUTCOME_LOGGED_COMMANDS: new Set(),
+    takePrimedClaim: async () => ({ claimed: true }), dropClaim: () => {}, holdClaim: () => {}, logConvexFailure: () => {}, clearConversationDeliveryAndResumeState: async () => {},
+    claudeSdkBackend: { ownsIn: async () => true, ensure: async () => { throw fails(); } },
+    syncServiceRef: { setSessionError: async (_: string, error: string) => { shown.push(error); } },
+    postCommandResult: async (_site: string, _token: string, _id: string, _result?: string, error?: string) => { answers.push(error); },
+  });
+  const press = () => cut.executeRemoteCommand("cmd", "resume_session", { convex_url: "https://x.convex.cloud", auth_token: "t" },
+    JSON.stringify({ session_id: "sid", conversation_id: "conv", agent_type: "claude_code", project_path: "/w" }));
+  await press();
+  // A missing folder's refusal is not always shown by the lookup that made it.
+  fails = () => new SdkStartError("its folder /w is not on this machine", "no folder", "The session's folder /w isn't on this machine.");
+  await press();
+  fails = () => new Error("may not be resumed now");
+  await press();
+  expect(shown).toEqual([cannotStart("Claude is signed out on this machine"), "The session's folder /w isn't on this machine.", "Could not resume the Claude SDK session: may not be resumed now"]);
+  expect(answers).toEqual(shown);
 });
 
 describe("a resume a person asked for", () => {

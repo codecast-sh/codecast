@@ -18,8 +18,13 @@ mock.module('@/lib/dictationHost', () => ({ DICTATION_NEEDS_MIC: 'mic', DICTATIO
 mock.module('@/components/Themed', () => ({ Text: host('Text') }));
 mock.module('@/components/sessionFormat', () => ({ formatRelativeTime: () => 'now' }));
 mock.module('@/lib/popups', () => ({ appAlert: () => {} }));
-mock.module('@/lib/undoBar', () => ({ showNotice: () => {} }));
-mock.module('@codecast/web/store/mutativeMiddleware', () => ({ isParkedDispatchError: () => false }));
+const notices: string[] = [];
+mock.module('@/lib/undoBar', () => ({ showNotice: (t: string) => void notices.push(t) }));
+let canPlay = true;
+mock.module('@/lib/readAloud/available', () => ({ readAloudAvailable: () => canPlay }));
+// The store's own reading of a failed write: refused for good, or still queued (a dropped connection, a parked write).
+class Refused extends Error {}
+mock.module('@codecast/web/store/mutativeMiddleware', () => ({ isRefusedDispatchError: (e: unknown) => e instanceof Refused }));
 mock.module('@codecast/web/hooks/useSyncCalls', () => ({ useMyVoiceprint: () => null }));
 mock.module('@codecast/web/components/consequential/roleOnline', () => ({ ledgerLines: () => [] }));
 mock.module('@codecast/web/components/settings/voiceIdLedger', () => ({ voiceIdLedger: () => ({}) }));
@@ -39,10 +44,17 @@ let storeState: any = {};
 const listeners = new Set<() => void>();
 const setStore = (next: any) => { storeState = { ...storeState, ...next }; listeners.forEach((l) => l()); };
 const writes: boolean[] = [];
+const readWrites: boolean[] = [];
+let failWith: Error | null = null;
 mock.module('@codecast/web/store/inboxStore', () => {
   const useInboxStore = (selector: (s: any) => unknown) =>
     React.useSyncExternalStore((l) => { listeners.add(l); return () => listeners.delete(l); }, () => selector(storeState));
   useInboxStore.getState = () => ({
+    setReadAloud: async (v: boolean) => {
+      readWrites.push(v);
+      if (failWith) throw failWith;
+      setStore({ currentUser: { ...storeState.currentUser, read_aloud: v ? 'on' : undefined } });
+    },
     setDictationEnabled: async (v: boolean) => {
       writes.push(v);
       setStore({ currentUser: { ...storeState.currentUser, dictation_enabled: v } });
@@ -62,6 +74,10 @@ beforeAll(async () => {
 });
 beforeEach(() => {
   writes.length = 0;
+  readWrites.length = 0;
+  notices.length = 0;
+  failWith = null;
+  canPlay = true;
   storeState = { currentUser: { _id: 'u1', dictation_enabled: true }, teams: [] };
 });
 
@@ -94,4 +110,46 @@ test('no blocking team: the ordinary line, and it follows the teams live', async
   expect(m.line()).toBe(dictationTeamBlock([CLINIC])!);
   await TestRenderer.act(async () => setStore({ teams: [] }));
   expect(m.line()).toBe('A mic in the message boxes types what you say.');
+});
+
+test('Read aloud is a switch: off by default, one write each way', async () => {
+  const m = await mount();
+  const toggle = () => m.r.root.findAll((n) => n.type === ('ToggleRow' as any) && n.props.label === 'Read aloud')[0]!;
+  expect(toggle().props.value).toBe(false);
+  await TestRenderer.act(async () => { toggle().props.onValueChange(true); });
+  expect([readWrites, toggle().props.value]).toEqual([[true], true]);
+  await TestRenderer.act(async () => { toggle().props.onValueChange(false); });
+  expect([readWrites, toggle().props.value]).toEqual([[true, false], false]);
+});
+
+test('the Read aloud switch says where the action is: on a reply, held down', async () => {
+  const m = await mount();
+  const toggle = m.r.root.findAll((n) => n.type === ('ToggleRow' as any) && n.props.label === 'Read aloud')[0]!;
+  expect(toggle.parent!.props.footnote).toBe('Press and hold a reply, then choose Read aloud.');
+});
+
+test('on a binary that cannot play a clip the Read aloud switch is not offered, unless they are already on', async () => {
+  canPlay = false;
+  const m = await mount();
+  const toggles = () => m.r.root.findAll((n) => n.type === ('ToggleRow' as any)).map((n) => n.props.label);
+  expect(toggles()).not.toContain('Read aloud');
+  // Someone who turned it on before can still turn it off.
+  await TestRenderer.act(async () => setStore({ currentUser: { _id: 'u1', dictation_enabled: true, read_aloud: 'on' } }));
+  expect(toggles()).toContain('Read aloud');
+});
+
+test('a save that cannot reach the server yet says nothing: it is queued and the switch stays', async () => {
+  const m = await mount();
+  const toggle = () => m.r.root.findAll((n) => n.type === ('ToggleRow' as any) && n.props.label === 'Read aloud')[0]!;
+  failWith = new Error('Network request failed');
+  await TestRenderer.act(async () => { toggle().props.onValueChange(true); });
+  expect([readWrites, notices]).toEqual([[true], []]);
+});
+
+test('a save the server refuses for good says so', async () => {
+  const m = await mount();
+  const toggle = () => m.r.root.findAll((n) => n.type === ('ToggleRow' as any) && n.props.label === 'Read aloud')[0]!;
+  failWith = new Refused('Uncaught Error: no');
+  await TestRenderer.act(async () => { toggle().props.onValueChange(true); });
+  expect(notices).toEqual(["Couldn't save. Try again"]);
 });

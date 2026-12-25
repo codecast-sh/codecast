@@ -36,6 +36,7 @@ import { apiPost, type PublishDeps } from "./castApi.js";
 import { fmt } from "./colors.js";
 import { commandGroup } from "./commandGroupLookup.js";
 import { printPublishResult, publishOnce } from "./publish.js";
+import { fetchRemote, waitAtMost } from "./gitFetch.js";
 import { runGit } from "./repoMirror.js";
 import { stdinText } from "./sendBody.js";
 
@@ -134,6 +135,9 @@ export function mergeTreeConflicts(stdout: string): string[] {
   return [...new Set((end < 0 ? rest : rest.slice(0, end)).map((l) => l.trim()).filter(Boolean))];
 }
 
+/** How long a card waits for main to be fetched before it reads main as last fetched. */
+const FETCH_WAIT_MS = 30_000;
+
 /**
  * Where the branch stands against the moving main (origin/main, fetched first
  * when it can be): how far behind, which of its files main changed since the
@@ -143,7 +147,7 @@ export function mergeTreeConflicts(stdout: string): string[] {
  */
 async function branchBase({ cwd, head }: { cwd: string; head: string }, main = "origin/main"): Promise<BranchBase | null> {
   const [remote, ...branch] = main.split("/");
-  if (remote === "origin" && branch.length) await runGit(cwd, ["fetch", "--quiet", "origin", branch.join("/")]).catch(() => {});
+  if (remote === "origin" && branch.length) await waitAtMost(fetchRemote(cwd, ["--quiet", "origin", branch.join("/")]), FETCH_WAIT_MS);
   try {
     const mergeBase = (await runGit(cwd, ["merge-base", main, head])).trim();
     const behind = Number((await runGit(cwd, ["rev-list", "--count", `${head}..${main}`])).trim()) || 0;

@@ -17,6 +17,7 @@
 // between steps as idle, so a wait that never ended would hold the lease while every landing behind it waited. A pool
 // that gives no verdict within its asks or the budget is exit 4: nothing lands, the lease goes to the next in line and
 // the run keeps its place (landSplit.ts poolHold), since a broken host says nothing about the change.
+import { GIT_PUSH } from "../gitPush.js";
 import { jobFamily, realFailures } from "../ciFailures.js";
 import type { Exec } from "../lineMerge.js";
 
@@ -167,7 +168,7 @@ export async function landingCi(a: LandingCiArgs): Promise<LandingCiResult> {
 
   const branch = `land/${a.runId}`;
   const push = (sha: string, to: string) => {
-    const pushed = git("push", "--no-verify", "--force", "origin", `${sha}:refs/heads/${to}`);
+    const pushed = git(...GIT_PUSH, "--no-verify", "--force", "origin", `${sha}:refs/heads/${to}`);
     return pushed.status === 0 ? null : `could not push ${short(sha)} to ${to} for CI (${(pushed.stderr || pushed.stdout).trim().split("\n").pop()})`;
   };
   const pushFailed = push(a.tip, branch);
@@ -265,11 +266,11 @@ export async function landingCi(a: LandingCiArgs): Promise<LandingCiResult> {
       a.log(`CI (${runner}) ended ${short(a.tip)}'s run ${state.conclusion ?? "without a conclusion"}, which says nothing about the change; asking again`);
     }
   } finally {
-    git("push", "--no-verify", "origin", "--delete", branch);
+    git(...GIT_PUSH, "--no-verify", "origin", "--delete", branch);
     // Probes still waiting (the rerun passed, or gave no verdict) are nobody's now: with its branch gone, one no host
     // has started yet ends at once on the host that takes it. Each stops at its next poll.
     probesOver = true;
-    if (probeBranches.size) git("push", "--no-verify", "origin", "--delete", ...probeBranches);
+    if (probeBranches.size) git(...GIT_PUSH, "--no-verify", "origin", "--delete", ...probeBranches);
     probeBranches.clear();
   }
 
@@ -302,7 +303,7 @@ export async function landingCi(a: LandingCiArgs): Promise<LandingCiResult> {
     } catch (err) {
       return unjudged(`could not ask the CI pool (${message(err)})`);
     } finally {
-      if (probeBranches.delete(to)) git("push", "--no-verify", "origin", "--delete", to);
+      if (probeBranches.delete(to)) git(...GIT_PUSH, "--no-verify", "origin", "--delete", to);
     }
   }
 }

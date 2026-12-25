@@ -46,7 +46,7 @@ export function SpeakerSheet({
   }, [target]);
 
   const current = target ? chips.find((c) => c.key === target.key) : undefined;
-  const people = peopleOf(teammates).filter((m) => speakerNameMatches(m.name ?? m.email, query));
+  const people = peopleOf(teammates).filter((m) => speakerNameMatches(m.name ?? m.display_name ?? m.email, query));
   // The recording's other voices that are not teammates (those are in the
   // list above, and a line given to one joins their voice): typed names, and
   // for a line, unknown voices too.
@@ -107,8 +107,8 @@ export function SpeakerSheet({
               <Row
                 key={m._id}
                 onPress={() => pick({ user_id: m._id })}
-                lead={<ChatAvatar author={{ id: m._id, name: m.name || m.email || '?', avatarUrl: m.image || m.github_avatar_url }} size={28} />}
-                label={m.name || m.email || 'Teammate'}
+                lead={<ChatAvatar author={{ id: m._id, name: m.name || m.display_name || m.email || '?', avatarUrl: m.image || m.github_avatar_url }} size={28} />}
+                label={m.name || m.display_name || m.email || 'Teammate'}
                 selected={current?.user_id === m._id && !current.suggested}
               />
             ))}

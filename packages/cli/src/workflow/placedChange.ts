@@ -6,6 +6,7 @@
 // the frozen change, and the target's `cast workflow run-daemon` fetches the
 // branch, makes the run's worktree on it and leaves change.json where the
 // runner reads it, as `cast flow run` does on the asking machine for a local run.
+import { GIT_PUSH } from "../gitPush.js";
 import * as fs from "node:fs";
 import { spawnSync } from "../proc.js";
 import { normalizeGitOrigin } from "@codecast/shared/contracts";
@@ -69,7 +70,7 @@ export function pushChangeBranch(top: string, change: Pick<FrozenChange, "source
   if (change.source === "pr") return null;
   if (originHasBranchAt(top, change.branch)) return null;
   const force = change.source === "session" ? "+" : "";
-  const r = spawnSync("git", ["-C", top, "push", "--quiet", "origin", `${force}refs/heads/${change.branch}:refs/heads/${change.branch}`], { encoding: "utf-8" });
+  const r = spawnSync("git", ["-C", top, ...GIT_PUSH, "--quiet", "origin", `${force}refs/heads/${change.branch}:refs/heads/${change.branch}`], { encoding: "utf-8" });
   if (r.status === 0) return null;
   const said = (r.stderr || r.stdout).trim();
   if (!force && /non-fast-forward|fetch first|rejected/i.test(said)) {

@@ -359,6 +359,37 @@ describe("vault values", () => {
     }
   });
 
+  test("callers that waited on one Vault poll share one build, and a tick that changed nothing keeps the matcher", async () => {
+    let held = [{ name: "prod-db", value: "opaque-Db-Pw-7731xyz" }];
+    let land: (changed: boolean) => void = () => {};
+    const store = new KnownValueStore({
+      ...emptyHome(),
+      env: () => ({}),
+      vault: { values: () => held, refresh: () => new Promise<boolean>((r) => { const prev = land; land = (c) => { prev(c); r(c); }; }) },
+    });
+    try {
+      const first = store.rebuild();
+      expect(store.rebuild()).toBe(first);
+
+      const waiting = Array.from({ length: 20 }, () => store.refreshVault());
+      held = [{ name: "prod-db", value: "rotated-Db-Pw-000111" }];
+      const rebuild = spyOn(store, "rebuild");
+      land(true);
+      await Promise.all(waiting);
+      const matchers = new Set(rebuild.mock.results.map((r) => r.value));
+      expect(matchers.size).toBe(1);
+      expect(matchers.has(first)).toBe(false);
+      expect(redactKnownValues("opaque-Db-Pw-7731xyz rotated-Db-Pw-000111")).toBe("opaque-Db-Pw-7731xyz [redacted:known:prod-db]");
+
+      // A new name for the same value is a change too: the marker carries it.
+      held = [{ name: "prod-db-old", value: "rotated-Db-Pw-000111" }];
+      store.rebuild();
+      expect(redactKnownValues("rotated-Db-Pw-000111")).toBe("[redacted:known:prod-db-old]");
+    } finally {
+      store.stop();
+    }
+  });
+
   test("a refresh still in flight when the store stops installs nothing", async () => {
     let land: (changed: boolean) => void = () => {};
     const store = new KnownValueStore({

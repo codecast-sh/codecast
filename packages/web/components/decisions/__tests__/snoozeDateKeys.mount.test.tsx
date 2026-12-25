@@ -42,8 +42,9 @@ test("Enter in the snooze day or time field on a form decision never answers the
     await act(async () => { field.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
   }
   expect(answers).toEqual([]);
-  // The decision's own Enter still submits from outside the form.
+  // The decision's own Enter still submits from outside the form, once its field is answered.
+  await act(async () => { (container.querySelectorAll('[data-form-field="ok"] button')[1] as HTMLElement).click(); });
   await act(async () => { document.body.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
-  expect(answers).toEqual([{ json: { ok: false } }]);
+  expect(answers).toEqual([{ json: { ok: false }, chosen: true }]);
   await act(() => root.unmount());
 }, 30_000);

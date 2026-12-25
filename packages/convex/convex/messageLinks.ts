@@ -7,13 +7,13 @@ import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { getAuthenticatedUserId } from "./pendingMessages";
 import { isConversationOwner } from "./privacy";
 import { listSessionPartyIds } from "./sessionOwners";
-import { teammateLabel } from "./lib/personLabel";
+import { personNamer } from "./lib/personNaming";
 import { messageLinkOpens, recordMessageLink } from "./lib/shareToken";
 
 const PREVIEW = 80;
 
 /** Every link on a session that still opens, whichever owner made it, newest first. */
-async function openLinks(ctx: Pick<QueryCtx, "db">, conversation: Doc<"conversations">) {
+export async function openLinks(ctx: Pick<QueryCtx, "db">, conversation: Doc<"conversations">) {
   const shares = await ctx.db.query("message_shares").withIndex("by_conversation", (q) => q.eq("conversation_id", conversation._id)).collect();
   // A link made before links named their session is found through its maker
   // and placed by its message. Only an owner's link opens, so only owners are read.
@@ -38,13 +38,14 @@ export const forConversation = query({
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
     const conversation = userId && (await ctx.db.get(args.conversation_id));
     if (!userId || !conversation || !(await isConversationOwner(ctx, userId, conversation))) return [];
+    const namer = personNamer(ctx, userId);
     return await Promise.all((await openLinks(ctx, conversation)).map(async ({ share, message }) => ({
       _id: share._id,
       conversation_id: conversation._id,
       message_id: share.message_id,
       messages: share.message_ids?.length || 1 + (share.context_before ?? 0) + (share.context_after ?? 0),
       preview: (message.content ?? "").replace(/\s+/g, " ").trim().slice(0, PREVIEW),
-      ...(share.user_id === userId ? {} : { by: teammateLabel(await ctx.db.get(share.user_id)) }),
+      ...(share.user_id === userId ? {} : { by: await namer.name(await ctx.db.get(share.user_id)) }),
       created_at: share.created_at,
     })));
   },

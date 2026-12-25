@@ -29,6 +29,7 @@ import type { RunJob, RunSpec } from "../workspace/types.js";
 import { EXIT_BUSY, EXIT_CANCELLED, EXIT_INFRA, EXIT_WAIT_ELAPSED, formatHint } from "../infraExit.js";
 import type { RunSpecWire, RunStateWire } from "./hostRunner.js";
 import { callRunner, collect, InfraError, lastLine, runnerCommand, runnerJsonAsync, runnerProgram, type Transport } from "./transport.js";
+import { GIT_PUSH } from "../gitPush.js";
 import { dropRecord, newRunId, pruneRecords, readRecord, runsDir, saveRecord, type RunRecord } from "./records.js";
 
 export * from "./transport.js";
@@ -499,7 +500,7 @@ export async function submitRun(input: SubmitInput): Promise<RunRecord> {
   input.onPrepared?.(id);
   const ref = `refs/codecast/run/${id}`;
   const target = t.pushTarget(prep.repo);
-  const push = await collect(spawn("git", ["-C", plan.seedCwd, "push", "-q", "--force", "--no-verify", "--", target.url, `${snap.sha}:${ref}`], { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, ...target.env } }), { timeoutMs: 900_000 });
+  const push = await collect(spawn("git", ["-C", plan.seedCwd, ...GIT_PUSH, "-q", "--force", "--no-verify", "--", target.url, `${snap.sha}:${ref}`], { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, ...target.env } }), { timeoutMs: 900_000 });
   if (push.status === 0) input.onId?.(id);
   if (push.status !== 0) dropRecord(id);
   if (push.status !== 0) throw new InfraError(`git push of the snapshot to ${t.label} failed: ${lastLine(push.stderr)}`, "the command did not start; check the host with cast remote hosts", EXIT_INFRA, /Could not resolve|timed out|Connection refused|No route|unreachable/i.test(push.stderr));

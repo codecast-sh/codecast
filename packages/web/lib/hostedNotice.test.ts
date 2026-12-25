@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { foldHostedRetries, hostedStopsSig, lastAskOf, NOTICE_DOT, noticeMove, noticeWords, splitHostedStops, type RetryFoldRow } from "./hostedNotice";
+import { readFileSync } from "node:fs";
+import { foldHostedRetries, hostedStopsSig, lastAskOf, NOTICE_DOT, noticeMove, noticeWords, splitHostedStops, withoutPlanOffer, type RetryFoldRow } from "./hostedNotice";
 
 const ask = (id: string, text = "keep basil alive on a windowsill?"): RetryFoldRow => ({ _id: id, role: "user", content: text, person: true });
 const fail = (id: string): RetryFoldRow => ({ _id: id, role: "assistant", subtype: "notice:error", content: "I can't reach my thinking service.", message_uuid: `notice:${id}` });
@@ -116,5 +117,36 @@ describe("noticeMove", () => {
 
   test("a stop moved past drops the invitation to try again", () => {
     expect(noticeWords("I stopped here. You can ask me to try again.", 0, true)).toBe("I stopped here.");
+  });
+});
+
+describe("withoutPlanOffer", () => {
+  const used = "You've used all of this month's allowance, so I can't work on this yet.";
+
+  test("drops the way to pay or ask, and keeps why it stopped and when it goes on", () => {
+    const starts = `${used} It starts fresh on January 1.`;
+    expect(withoutPlanOffer(`${used} You can move to a bigger plan or add extra credit from Plan, or it starts fresh on January 1.`)).toBe(starts);
+    expect(withoutPlanOffer(`${used} It starts fresh on January 1, or write to us for more.`)).toBe(starts);
+    expect(withoutPlanOffer("Free requests are paused until January 1. You can move to a paid plan from Plan to keep going.")).toBe("Free requests are paused until January 1.");
+  });
+
+  test("an address with its Free plan on another account still says how to go on", () => {
+    const stopped = "This email address already has a Free plan on another Codecast account, so I can't work on this here.";
+    const closed = `${stopped} Sign in with that account to keep going.`;
+    expect(withoutPlanOffer(`${stopped} You can move to a paid plan from Plan to keep going.`)).toBe(closed);
+    expect(withoutPlanOffer(closed)).toBe(closed);
+  });
+
+  test("leaves a notice with no offer alone", () => {
+    const words = "I stopped here because this request reached the most I spend on one go. Tell me to keep going and I'll continue.";
+    expect(withoutPlanOffer(words)).toBe(words);
+  });
+
+  test("the engine still writes the sentences it looks for", () => {
+    const engine = readFileSync(new URL("../../convex/convex/assistant/turns.ts", import.meta.url), "utf8");
+    expect(engine).toContain("You can ${offers} from Plan, or it starts fresh on");
+    expect(engine).toContain(" You can move to a paid plan from Plan to keep going.");
+    expect(engine).toContain(", or write to us for more.");
+    expect(engine).toContain("already has a Free plan on another Codecast account, so I can't work on this here.${planOffer || \" Sign in with that account to keep going.\"}");
   });
 });

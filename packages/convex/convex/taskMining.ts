@@ -1,3 +1,4 @@
+import { personNamer } from "./lib/personNaming";
 import { normalizeRemoteAddress } from "@codecast/shared/contracts/remoteUrl";
 import { v } from "convex/values";
 import { internalMutation, internalQuery, internalAction, query } from "./functions";
@@ -385,10 +386,11 @@ export const webGetTaskDetail = query({
     }
 
     // Get creator info
+    const namer = personNamer(ctx, userId);
     const taskUser = await ctx.db.get(task.user_id);
     const creator = taskUser ? {
       _id: taskUser._id,
-      name: taskUser.name || taskUser.email || "Unknown",
+      name: await namer.name(taskUser),
       image: taskUser.image || taskUser.github_avatar_url,
       github_username: taskUser.github_username,
     } : null;
@@ -402,7 +404,7 @@ export const webGetTaskDetail = query({
     if (task.assignee && !ctx.db.normalizeId("org_roles", task.assignee)) {
       try {
         const assigneeUser = await ctx.db.get(task.assignee as any);
-        if (assigneeUser) assignee_info = { name: (assigneeUser as any).name || (assigneeUser as any).email || "Unknown", image: (assigneeUser as any).image || (assigneeUser as any).github_avatar_url, github_username: (assigneeUser as any).github_username };
+        if (assigneeUser) assignee_info = { name: await namer.name(assigneeUser as any), image: (assigneeUser as any).image || (assigneeUser as any).github_avatar_url, github_username: (assigneeUser as any).github_username };
       } catch {
         assignee_info = { name: task.assignee as string };
       }
@@ -419,7 +421,7 @@ export const webGetTaskDetail = query({
     const historyUsers = new Map<string, { name: string; image?: string; github_username?: string }>();
     for (const uid of historyUserIds) {
       const u = await ctx.db.get(uid);
-      if (u) historyUsers.set(uid.toString(), { name: u.name || u.email || "Unknown", image: u.image || u.github_avatar_url, github_username: u.github_username });
+      if (u) historyUsers.set(uid.toString(), { name: await namer.name(u), image: u.image || u.github_avatar_url, github_username: u.github_username });
     }
 
     const assigneeIds = [...new Set(
@@ -431,7 +433,7 @@ export const webGetTaskDetail = query({
       if (!aid) continue;
       try {
         const u = await ctx.db.get(aid as any);
-        if (u) assigneeNames.set(aid, { name: (u as any).name || (u as any).email || "Unknown", image: (u as any).image || (u as any).github_avatar_url, github_username: (u as any).github_username });
+        if (u) assigneeNames.set(aid, { name: await namer.name(u as any), image: (u as any).image || (u as any).github_avatar_url, github_username: (u as any).github_username });
       } catch {}
     }
 

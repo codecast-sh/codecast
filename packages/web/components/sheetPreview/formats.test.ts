@@ -7,13 +7,13 @@ import { workbookOf } from "./__tests__/xlsxFixture";
 
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
 /** One cell per case: the stored number, shown under a custom format code or a built-in id. */
-async function show(cases: Array<[number, string | number]>, workbookPr?: string): Promise<string[]> {
+async function show(cases: Array<[number, string | number]>, workbookPr?: string, locale = "en-US"): Promise<string[]> {
   const codes = cases.filter(([, f]) => typeof f === "string") as Array<[number, string]>;
   const fmtId = (f: string | number) => (typeof f === "number" ? f : 164 + codes.findIndex(([, c]) => c === f));
   const styles = `<styleSheet><numFmts count="${codes.length}">${codes.map(([, c], i) => `<numFmt numFmtId="${164 + i}" formatCode="${esc(c)}"/>`).join("")}</numFmts><cellXfs count="${cases.length}">${cases.map(([, f]) => `<xf numFmtId="${fmtId(f)}"/>`).join("")}</cellXfs></styleSheet>`;
   const row = cases.map(([n], i) => `<c r="${String.fromCharCode(65 + i)}1" s="${i}"><v>${n}</v></c>`).join("");
   const bytes = workbookOf([{ name: "S", xml: `<sheetData><row r="1">${row}</row></sheetData>` }], { styles, workbookPr });
-  return (await parseSheetPreview(bytes, "a.xlsx")).tabs[0].rows[0];
+  return (await parseSheetPreview(bytes, "a.xlsx", locale)).tabs[0].rows[0];
 }
 
 describe("currency", () => {
@@ -88,6 +88,37 @@ describe("dates", () => {
     const at = 45297.3965625;
     expect(await show([14, 15, 16, 17, 18, 19, 20, 21, 22, 45].map((id) => [at, id]))).toEqual(["1/6/2024", "6-Jan-24", "6-Jan", "Jan-24", "9:31 AM", "9:31:03 AM", "9:31", "9:31:03", "1/6/2024 9:31", "31:03"]);
     expect(await show([[1.24, 46], [328.7 / 86_400, 47], [328.96 / 86_400, 47]])).toEqual(["29:45:36", "05:28.7", "05:29.0"]);
+  });
+
+  test("the built-in short date (14) prints in the reader's locale, and a code of the same letters does not", async () => {
+    const at = 45297.3965625;
+    const cases: Array<[number, string | number]> = [[at, 14], [at, "m/d/yyyy"], [at, 22]];
+    expect(await show(cases, undefined, "en-US")).toEqual(["1/6/2024", "1/6/2024", "1/6/2024 9:31"]);
+    expect(await show(cases, undefined, "en-GB")).toEqual(["06/01/2024", "1/6/2024", "1/6/2024 9:31"]);
+    expect(await show(cases, undefined, "de-DE")).toEqual(["6.1.2024", "1/6/2024", "1/6/2024 9:31"]);
+  });
+
+  test("with no locale given, the reader's own is the browser's", async () => {
+    const real = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    Object.defineProperty(globalThis, "navigator", { value: { language: "de-DE" }, configurable: true });
+    try {
+      const bytes = workbookOf([{ name: "S", xml: `<sheetData><row r="1"><c r="A1" s="0"><v>45297</v></c></row></sheetData>` }], { styles: `<styleSheet><cellXfs count="1"><xf numFmtId="14"/></cellXfs></styleSheet>` });
+      expect((await parseSheetPreview(bytes, "a.xlsx")).tabs[0].rows[0]).toEqual(["6.1.2024"]);
+    } finally {
+      if (real) Object.defineProperty(globalThis, "navigator", real);
+      else delete (globalThis as { navigator?: unknown }).navigator;
+    }
+  });
+
+  test("a file that writes its own code for id 14 is followed as written", async () => {
+    const styles = `<styleSheet><numFmts count="1"><numFmt numFmtId="14" formatCode="dd/mm/yyyy"/></numFmts><cellXfs count="1"><xf numFmtId="14"/></cellXfs></styleSheet>`;
+    const bytes = workbookOf([{ name: "S", xml: `<sheetData><row r="1"><c r="A1" s="0"><v>45297</v></c></row></sheetData>` }], { styles });
+    expect((await parseSheetPreview(bytes, "a.xlsx", "de-DE")).tabs[0].rows[0]).toEqual(["06/01/2024"]);
+  });
+
+  test("the 1904 system and the day Excel counts that 1900 never had still land on the right calendar day", async () => {
+    expect(await show([[1, 14], [61, 14]], undefined, "en-GB")).toEqual(["01/01/1900", "01/03/1900"]);
+    expect(await show([[0, 14]], '<workbookPr date1904="1"/>', "en-GB")).toEqual(["01/01/1904"]);
   });
 
   test("a date code of the file's own is followed as written, the ones close to the sheet's date included", async () => {
