@@ -473,8 +473,12 @@ export interface WalletSummary extends WalletSummaryFigures<PlanId> {
   /** Whether Stripe holds a customer for this person (any plan or top-up was
    *  bought), so the billing portal has something to show. */
   billing_account: boolean;
-  /** This period's charges by conversation: the usage `used_usd` counts, so
-   *  the list and the meter above it never disagree. */
+  /** This period's charges by conversation, from the newest
+   *  SUMMARY_LEDGER_ROWS ledger rows and for at most SUMMARY_CONVERSATIONS
+   *  conversations. A turn writes about three rows, so past about 100 turns
+   *  the older ones are missing here while `used_usd` counts them. A charge is
+   *  listed whole, with the part extra credit paid, which `used_usd` leaves
+   *  out. */
   conversations: WalletConversationLine[];
   /** The newest credits, refunds and resets, whatever period they fell in. */
   account: WalletAccountLine[];
@@ -504,8 +508,8 @@ export async function walletSummary(ctx: QueryCtx, userId: Id<"users">, now = Da
   const rows = await ctx.db.query("wallet_ledger").withIndex("by_user_at", (q) => q.eq("user_id", userId)).order("desc").take(SUMMARY_LEDGER_ROWS);
   const byConversation = new Map<string, WalletConversationLine>();
   const account: WalletAccountLine[] = [];
-  // Newest first, so every charge before the first `period_reset` met is one
-  // the meter still counts. The reset row marks that moment and `period_start`
+  // Newest first, so every charge before the first `period_reset` met was made
+  // since the meter last went to zero. The reset row marks that moment and `period_start`
   // does not: a paid period starts when Stripe says, a little before its
   // invoice arrives and resets the usage.
   let thisPeriod = true;
