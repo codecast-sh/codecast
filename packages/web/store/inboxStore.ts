@@ -1,4 +1,5 @@
 import { resourceOffloadStubs, cancelResourceBatch, requeueMigrationBatch } from "./resourceOffloadActions";
+import { slotsLeaveOut, type InboxProjectionStamp, type SessionsProjectionSlot } from "./livenessSlots";
 import { UNPARKED, type ParkFields } from "@codecast/shared/contracts/decisionPark";
 import { setFocusTop, type PriorityFocus } from "@codecast/shared/contracts/priorityFocus";
 import { movedQueueOrder, queueOrder, renumberQueue } from "../lib/workQueue";
@@ -3036,33 +3037,7 @@ export function filterInboxScopeFromState(st: TeamInboxIdsState & {
 
 // ── Projection stamps: checking data, never render sources (C1/C6) ──────────
 
-// One stamped row from the overlay payload: the server's placement of a
-// projection MEMBER. Stored per scope in sessionsProjection, NEVER on the
-// session row.
-export type InboxProjectionStamp = {
-  bucket: InboxBucket;
-  work_state: WorkState;
-  asking: boolean;
-  below_fold: boolean;
-  // A client recompute scheduling hint and payload staleness signal; the
-  // stale_bucket twin is never rendered.
-  bucket_stale_at: number | null;
-  stale_bucket: InboxBucket | null;
-};
-
-export type SessionsProjectionSlot = {
-  // The payload's projection version — compared against the client's own
-  // INBOX_PROJECTION_VERSION before any diff (deploy skew = silence + metric).
-  v: number;
-  // The payload's epoch: the compare evaluates the shared module AT this clock.
-  epoch: number;
-  // Receipt time on the monotonic clock — payload age for the compare gates.
-  receivedAtMono: number;
-  tally: { shown: InboxTally; folded: InboxTally };
-  set_digest: string | null;
-  truncated: InboxTruncation[];
-  stamps: Record<string, InboxProjectionStamp>;
-};
+export type { InboxProjectionStamp, SessionsProjectionSlot } from "./livenessSlots";
 
 // The overlay-owned FACT fields as the client preserve list: the base list and
 // every other sessions channel carry null for these (the server strips them),
@@ -3159,6 +3134,11 @@ function applyHeldOverlayFacts(sessions: Record<string, unknown>, pending: Recor
     }
   }
   return pending;
+}
+/** No running feed carries this session's liveness: the personal one, and the team's while its board is up. */
+export function livenessFeedsLeaveOut(s: Pick<InboxStoreState, "sessionsProjection" | "clientState">, id: string): boolean {
+  const ui = s.clientState.ui;
+  return slotsLeaveOut(s.sessionsProjection, ui?.inbox_scope === "team" ? ["mine", `team:${ui.active_team_id ?? ""}`] : ["mine"], id);
 }
 export function __resetHeldOverlayFactsForTests(): void {
   _heldOverlayFacts = {};
@@ -10604,6 +10584,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     const liveness = livenessMapOf(payload);
     if (!liveness) return;
     const stamps: Record<string, InboxProjectionStamp> = {};
+    const unstamped: Record<string, true> = {};
     const held: Record<string, Record<string, unknown>> = {};
     const collection = this.sessions;
     // Plain views of the state as this action found it, for the unchanged-row
@@ -10625,7 +10606,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
           bucket_stale_at: row.bucket_stale_at ?? null,
           stale_bucket: row.stale_bucket ?? null,
         };
-      }
+      } else unstamped[id] = true;
       // Field-by-field merge over untyped bags: the payload row is unvalidated
       // wire data and the session row's fact fields are an open set.
       const base = baseSessions[id];
@@ -10650,6 +10631,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
         set_digest: projection.set_digest ?? null,
         truncated: Array.isArray(projection.truncated) ? projection.truncated : [],
         stamps,
+        unstamped,
       };
     }
   }),

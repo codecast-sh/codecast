@@ -6,8 +6,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { isolateCodecastDir, type IsolatedCodecastDir } from "../test-helpers/codecastDir.js";
 import { branchForRemovedTree } from "../workflow/runWorktree.js";
-import { ARCHIVE_BASE_REF_PREFIX, ARCHIVE_REF_PREFIX, archiveDir, archiveName, pruneTree } from "./prune.js";
-import type { TreeReport } from "./scan.js";
+import { ARCHIVE_BASE_REF_PREFIX, ARCHIVE_REF_PREFIX, archiveDir, archiveName, pruneTree, treePatch } from "./prune.js";
+import { treeChanges, type TreeReport } from "./scan.js";
 
 setDefaultTimeout(60_000);
 
@@ -165,4 +165,48 @@ test("a release that fails with part of the tree gone keeps the archive", async 
   await expect(pruneTree(t, repo)).rejects.toThrow("locked");
   expect(fs.existsSync(path.join(t.path, "work.txt"))).toBe(false);
   expectWhole(repo, t, path.join(archiveDir(), `${archiveName(t)}.patch`), "kept");
+});
+
+test("files that are not UTF-8 come back from the archive byte for byte, whatever the person's diff settings", async () => {
+  const repo = makeRepo("app");
+  const latin = (text: string) => Buffer.from(text, "latin1");
+  fs.writeFileSync(path.join(repo, "old.txt"), latin("caf\xe9\nna\xefve\n"));
+  fs.writeFileSync(path.join(repo, "logo.bin"), Buffer.from([0, 1, 2, 255, 254, 10]));
+  const lines = Array.from({ length: 20 }, (_, i) => `line ${i} \r\n`);
+  fs.writeFileSync(path.join(repo, "crlf.txt"), lines.join(""));
+  fs.writeFileSync(path.join(repo, ".gitattributes"), "*.txt diff=shout\n");
+  // A submodule: a commit of another repository, checked out in the tree as a folder of its own.
+  const lib = makeRepo("lib");
+  const pinned = git(lib, "rev-parse", "HEAD");
+  git(lib, "commit", "-q", "--allow-empty", "-m", "newer");
+  const newer = git(lib, "rev-parse", "HEAD");
+  git(repo, "add", "-A");
+  git(repo, "update-index", "--add", "--cacheinfo", `160000,${pinned},sub`);
+  git(repo, "commit", "-qm", "files");
+  const settings = { "diff.shout.textconv": "tr a-z A-Z <", "color.ui": "always", "diff.noprefix": "true", "diff.context": "0", "diff.submodule": "log", "diff.ignoreSubmodules": "all" };
+  for (const [k, v] of Object.entries(settings)) git(repo, "config", k, v);
+  const t = makeTree(repo, path.join(home, "wt", "fix"), "fix", "kept");
+  const held: Record<string, Buffer> = {
+    "old.txt": latin("caf\xe8\nna\xefve\n\xfcber\n"), "new.txt": latin("gar\xe7on, no newline at the end"),
+    "crlf.txt": Buffer.from(lines.join("").replace("line 9 ", "edited")),
+    "logo.bin": Buffer.from(Array.from({ length: 512 }, (_, i) => (i * 7) % 256)), "caf\u00e9.txt": Buffer.from("caf\u00e9\n"),
+  };
+  for (const [file, bytes] of Object.entries(held)) fs.writeFileSync(path.join(t.path, file), bytes);
+  fs.rmSync(path.join(t.path, "sub"), { recursive: true, force: true });
+  git(home, "clone", "-q", lib, path.join(t.path, "sub"));
+  expect((await treeChanges(t.path, t.base)).map((c) => c.path)).toContain("sub");
+  t.files = [...Object.keys(held), "sub", "work.txt"].map((file) => ({ path: file, verdict: file === "work.txt" ? "both" : "only" })) as TreeReport["files"];
+  const only = await treePatch(t, ["only"]);
+  const { archived } = await pruneTree(t, repo);
+
+  const name = path.basename(archived!, ".patch");
+  for (const [n, patch] of [archived!, path.join(home, "only.patch")].entries()) {
+    if (n) fs.writeFileSync(patch, only);
+    const back = path.join(home, `back${n}`);
+    git(repo, "worktree", "add", "-q", "--detach", back, `${ARCHIVE_BASE_REF_PREFIX}${name}`);
+    git(back, "apply", "--index", patch);
+    expect(git(back, "rev-parse", ":sub")).toBe(newer);
+    for (const [file, bytes] of Object.entries(held)) expect(fs.readFileSync(path.join(back, file)).equals(bytes)).toBe(true);
+    expect(fs.existsSync(path.join(back, "work.txt"))).toBe(n === 0);
+  }
 });

@@ -16,6 +16,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { codecastPath } from "../codecastDir.js";
+import { PATCH_FLAGS } from "../gitPatch.js";
 import { execFileAsync } from "../proc.js";
 import { nestedKeepReason } from "../workspace/nestedTrees.js";
 import { heldReason } from "../workspace/treePolicy.js";
@@ -46,22 +47,25 @@ async function git(cwd: string, args: string[], env: NodeJS.ProcessEnv = {}): Pr
  * The tree's change as a binary patch from its base, limited to files of the
  * given verdicts (all of them when `only` is omitted).
  */
-export async function treePatch(tree: TreeReport, only?: FileVerdict[]): Promise<string> {
+export async function treePatch(tree: TreeReport, only?: FileVerdict[]): Promise<Buffer> {
   const files = new Set(tree.files.filter((f) => !only || only.includes(f.verdict)).map((f) => f.path));
-  if (files.size === 0) return "";
-  const whole = await withWorkingIndex(tree.path, (env) => git(tree.path, ["diff", "--cached", "--binary", "--no-renames", tree.base], env));
+  if (files.size === 0) return Buffer.alloc(0);
+  const whole = await withWorkingIndex(tree.path, async (env) => (await execFileAsync("git", ["-C", tree.path, "-c", "core.quotePath=false", "diff", "--cached", ...PATCH_FLAGS, "--no-renames", tree.base], {
+    encoding: "buffer", timeout: 300_000, maxBuffer: 1024 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: "0", ...env },
+  })).stdout as Buffer);
   return only ? filterPatch(whole, files) : whole;
 }
 
 /** Keep the sections of a `git diff` whose path is in `files`. */
-export function filterPatch(patch: string, files: ReadonlySet<string>): string {
-  return patch
+export function filterPatch(patch: Buffer, files: ReadonlySet<string>): Buffer {
+  // Latin-1 gives each byte its own character and back; a path is read as the UTF-8 it is.
+  return Buffer.from(patch.toString("latin1")
     .split(/(?=^diff --git )/m)
     .filter((section) => {
       const m = /^diff --git a\/(.+?) b\/(.+)$/m.exec(section);
-      return !!m && files.has(m[2]);
+      return !!m && files.has(Buffer.from(m[2], "latin1").toString("utf-8"));
     })
-    .join("");
+    .join(""), "latin1");
 }
 
 /** `<date>-<repo>-<tree>`: readable in a listing, and always a name git takes for a ref. Two trees can share it, so claimArchive numbers it. */
@@ -148,7 +152,7 @@ async function keepBranch(repoRoot: string, branch: string, head: string, name: 
 /** Does the tree still hold everything its archive does: the same commit, and the same change to the byte? */
 async function stillWhole(tree: TreeReport, archived: string | null): Promise<boolean> {
   if (!ownCheckout(tree.path) || await refAt(tree.path, "HEAD") !== (tree.head || null)) return false;
-  return !archived || await treePatch(tree) === fs.readFileSync(archived, "utf-8");
+  return !archived || (await treePatch(tree)).equals(fs.readFileSync(archived));
 }
 
 export interface PruneResult { path: string; archived: string | null; branchRef: string | null; error?: string }

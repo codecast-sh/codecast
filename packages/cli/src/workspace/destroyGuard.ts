@@ -38,7 +38,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { execFileAsync, execFileSync } from "../proc.js";
 import { procReading } from "../processCwds.js";
-import { destroyMarkOf, removeUnderSweepLock, TRASH_PREFIX, WORKTREES_DIR } from "./trash.js";
+import { destroyMarkOf, removeUnderSweepLock, TRASH_PREFIX, trashHeld, WORKTREES_DIR } from "./trash.js";
 import { branchTaken, moveDir, placeGitDir } from "./gitDirPlace.js";
 
 /** Where each remote's `refs/backup/*` is fetched to: `<BACKUP_REFS><remote>/<rest>`. */
@@ -662,10 +662,11 @@ export async function reapDestroyed(trash: string, deps: { processes?: ReadProce
 
 /** Delete a judged tree, or leave it for a later sweep, which judges it again, while another delete holds the sweep lock. */
 async function deleteChecked(trash: string): Promise<ReapResult> {
+  if (trashHeld(trash)) return { deleted: false, deferred: ["it is on this host's never-touch list"] }; // held since the sweep claimed it
   return await removeUnderSweepLock(trash) ? { deleted: true } : { deleted: false, deferred: ["another delete is running on this disk"] };
 }
 
-function restoreTrash(trash: string, mark: DestroyMark): string {
+export function restoreTrash(trash: string, mark: DestroyMark): string {
   const stamp = new Date().toISOString().slice(0, 16).replace(/[-:]/g, "").replace("T", "-");
   const parent = path.dirname(mark.formerPath);
   // Where it stood, unless that is taken, or its parent tree went meanwhile: then beside the trash.

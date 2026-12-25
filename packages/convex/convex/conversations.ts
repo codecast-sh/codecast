@@ -10291,7 +10291,7 @@ export const listTeamInboxSessions = query({
 
 // The heartbeat-derived fields the sessionsLiveness overlay ships — the exact set the
 // full row (enrichInboxSessionRow) exposes and the web client merges via syncOverlay.
-type LivenessFields = {
+export type LivenessFields = {
   // The daemon's own status, before any trust rule: every reader (this file's
   // placement included) derives the verdict at its own clock through
   // trustedStatusAt, since a verdict does not replay at a later instant
@@ -10828,7 +10828,7 @@ function producingUntilOf(children: any[], maps: InboxSessionMaps): number | nul
 // deriveLiveAt. The same call a replica makes over the shipped facts, so the
 // stamp, the time flip (placeAt at each deadline) and the replica's render
 // are one function of (facts, t) — sync-convergence C1/C2, ct-47609.
-function deriveLivenessAt(
+export function deriveLivenessAt(
   conv: any,
   maps: InboxSessionMaps,
   reads: LivenessRowReads,
@@ -10988,7 +10988,7 @@ export async function classifyNamedWorkState(
 
 // The reads for one row: the un-backfilled last-role fallback and the AUQ
 // probe are the same newest-message read, so a row pays it at most once.
-async function readLivenessRowInputs(ctx: any, conv: any, maps: InboxSessionMaps, now: number): Promise<LivenessRowReads> {
+export async function readLivenessRowInputs(ctx: any, conv: any, maps: InboxSessionMaps, now: number): Promise<LivenessRowReads> {
   let lastMsgRole: string | undefined = conv.last_message_role;
   let lastUserMessage: string | null = conv.last_message_preview || null;
   let facts: NewestMessageFacts | null | undefined = undefined; // undefined = not read yet
@@ -11723,7 +11723,7 @@ export const getInboxSessionsByIds = query({
 });
 
 // The escalated window's admission for one row (scanInboxConversations).
-async function escalatedToCaller(ctx: any, conv: any, userId: Id<"users">): Promise<boolean> {
+export async function escalatedToCaller(ctx: any, conv: any, userId: Id<"users">): Promise<boolean> {
   if (!escalatedToViewer({ ...conv, owners_model: true }, userId.toString())) return false;
   return (await ownersModelOnMemo(ctx, conv)) && (await checkConversationAccess(ctx, userId, conv)) !== "denied";
 }
