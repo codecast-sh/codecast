@@ -13,7 +13,7 @@
 //   • Every processor records its event through gitEvents.recordGitEvent with a
 //     dedupe key, so a redelivery costs nothing.
 //   • Every stored delivery ends up processed, whether or not anything handled
-//     it. An unhandled row left unprocessed sits in the by_processed index
+//     it. An unhandled row left unprocessed sits in the unprocessed queue
 //     forever and every catch-up sweep pays for it again.
 
 import { fitWebhookPayload } from "./lib/webhookPayload";
@@ -2146,9 +2146,12 @@ export const processCommentWebhooks = internalMutation({
   },
   handler: async (ctx, args) => {
     const limit = args.limit ?? 10;
+    // Only deliveries no CI drain owns (they carry no ci_repository). CI is over 95% of what GitHub sends, about ten
+    // a second: with them in the range, each one stored threw this pass away, so passes ran up to three minutes apart,
+    // and a CI backlog filled the batch ahead of the comments (2026-12-25).
     const events = await ctx.db
       .query("github_webhook_events")
-      .withIndex("by_processed", (q) => q.eq("processed", false))
+      .withIndex("by_ci_pending", (q) => q.eq("ci_repository", undefined).eq("processed", false))
       .take(limit);
 
     const results = [];
@@ -2182,7 +2185,7 @@ export const processCommentWebhooks = internalMutation({
         // A comment delivery is done once handled, whether or not it changed a
         // row: an untracked pull request or our own echo stays that way on every
         // retry. Left unprocessed, such
-        // rows filled the head of by_processed (a bot editing its PR comments,
+        // rows filled the head of the queue (a bot editing its PR comments,
         // 2026-10-16) and this sweep never reached a comment behind them.
         const applied = await handler(ctx, payload);
         await ctx.db.patch(event._id, { processed: true });
@@ -2292,7 +2295,7 @@ async function handleIssueCommentCreated(ctx: any, payload: any): Promise<boolea
 
 // Deliveries past any use. A stored delivery is read for two things only: the
 // duplicate check by delivery_id (GitHub retries within hours) and the
-// unprocessed queues (by_processed, by_ci_pending), which drain within
+// unprocessed queues (by_ci_pending), which drain within
 // minutes. Nothing pruned them, so every delivery stayed forever: 2.9M rows and
 // 63 GB of Postgres on 2026-10-22, about 160k more a day (ct-60898). A page
 // at a time, paced, so the backlog drains without crowding live writes.
