@@ -66,10 +66,11 @@ function castWith({ profiles, tokens }: { profiles: Record<string, object>; toke
   // a stand-in for `claude`, which a sign-in would run: it says what it was asked and stops
   fs.mkdirSync(path.join(home, "bin"));
   fs.writeFileSync(path.join(home, "bin", "claude"), '#!/bin/sh\necho "claude $@"\nexit 1\n', { mode: 0o755 });
-  // and one for a Mac's `security`, whose real answer lands in the output: no item is there, a write goes through
-  fs.writeFileSync(path.join(home, "bin", "security"), '#!/bin/sh\ncase "$1" in find-*) exit 44;; esac\nexit 0\n', { mode: 0o755 });
+  // and one for a Mac's `security`, whose real answer lands in the output: no item is there
+  fs.writeFileSync(path.join(home, "bin", "security"), '#!/bin/sh\nexit 44\n', { mode: 0o755 });
   fs.writeFileSync(path.join(home, ".codecast", "cc-accounts.json"), JSON.stringify({ profiles: Object.fromEntries(Object.entries(profiles).map(([k, v]: any) => [k, (({ name: _n, ...rest }) => rest)(v)])) }));
-  const env = { PATH: `${path.join(home, "bin")}:${process.env.PATH}`, HOME: home, CODECAST_DIR: path.join(home, ".codecast") };
+  // CC_ACCOUNTS_FORCE_FILE: a switch on a Mac writes to the keychain by its full path, and this home has none to write to
+  const env = { PATH: `${path.join(home, "bin")}:${process.env.PATH}`, CC_ACCOUNTS_FORCE_FILE: "1", HOME: home, CODECAST_DIR: path.join(home, ".codecast") };
   for (const name of tokens) {
     const w = spawnSync(process.execPath, ["-e", `import { writeAccountToken } from ${JSON.stringify(path.join(import.meta.dir, "ccAccounts.ts"))}; writeAccountToken(${JSON.stringify(name)}, ${JSON.stringify(TOKEN)});`], { env, encoding: "utf8", timeout: 25_000 });
     expect(w.status).toBe(0);
