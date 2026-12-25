@@ -10,6 +10,7 @@ import { homeDir } from "../codecastDir.js";
 import { writeFileAtomic } from "../fsAtomic.js";
 import { planArchive, type PlannedTree } from "../worktreeArchivePlan.js";
 import { keptStore, listKept, restoreArchived } from "../worktreeArchive.js";
+import { noteHeldTrees } from "./heldRecord.js";
 import { readTreePolicy, treePolicyFile, type TreePolicy } from "./treePolicy.js";
 
 const gb = (n: number) => n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(1)} GB` : n >= 1024 ** 2 ? `${(n / 1024 ** 2).toFixed(1)} MB` : `${Math.ceil(n / 1024)} KB`;
@@ -99,6 +100,7 @@ export function registerArchiveCommands(ws: Command, repoRootHere: () => string)
         if (!fs.existsSync(at)) console.log(`note: nothing is at ${at} now`);
       }
       if (o.host || paths.length) save(p);
+      try { noteHeldTrees(); } catch { /* the daemon notes them within a minute */ }
       if (p.hold.host) console.log(`the whole host: ${p.hold.host}`);
       for (const h of p.hold.paths) console.log(`${h.path}${h.reason ? `  (${h.reason})` : ""}`);
       if (!p.hold.host && !p.hold.paths.length) console.log("(nothing held)");

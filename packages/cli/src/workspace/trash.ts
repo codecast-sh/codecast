@@ -15,6 +15,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { type HeldFileLock, tryFileLockSync } from "../lockFile.js";
 import { execFileAsync, spawn } from "../proc.js";
+import { unmarkedHeld } from "./heldRecord.js";
 import { heldReason, refuseHeld } from "./treePolicy.js";
 
 export const TRASH_PREFIX = "_trash-";
@@ -74,6 +75,17 @@ function takeSweepLock(dir: string): HeldFileLock | null {
     return tryFileLockSync(lock, { staleMs: SWEEP_LOCK_MAX_MS });
   } catch {
     return NO_LOCK;
+  }
+}
+
+/** Run `fn` while no delete runs on the disk holding `dir`; throws while one does. */
+export function betweenDeletes<T>(dir: string, fn: () => T): T {
+  const lock = takeSweepLock(dir);
+  if (!lock) throw new Error("another delete is running on this disk");
+  try {
+    return fn();
+  } finally {
+    lock.release();
   }
 }
 
@@ -157,38 +169,26 @@ export async function trashWhile(tree: string, finish: () => Promise<unknown>, h
   return trash;
 }
 
-/**
- * Where the tree in `trash` stood: what a destroy's mark says, else the folder beside it that its `.git` link names.
- * A run's end trashes with no mark, and a runner that started on an older codecast never asks the never-touch list, so
- * that link is all such trash says of itself. Null when it has neither.
- */
-export function formerPathOf(trash: string): string | null {
+/** Where the tree in `trash` stood, as the mark of its destroy says; null without one. */
+export function markedPathOf(trash: string): string | null {
   for (const inGitDir of [true, false]) {
     try {
       const former = JSON.parse(fs.readFileSync(destroyMarkOf(trash, inGitDir), "utf-8"))?.formerPath;
       if (typeof former === "string") return former;
     } catch { /* no mark here */ }
   }
-  const gitDir = linkedGitDir(trash);
-  return gitDir && path.join(path.dirname(trash), path.basename(gitDir));
+  return null;
 }
 
-/** The git directory (`<common>/worktrees/<id>`) a linked worktree's `.git` file names, there or not; null when `tree` has no such file. */
-export function linkedGitDir(tree: string): string | null {
-  try {
-    const dir = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(path.join(tree, ".git"), "utf-8"))?.[1].trim();
-    const full = dir && path.resolve(tree, dir);
-    return full && path.basename(path.dirname(full)) === "worktrees" ? full : null;
-  } catch {
-    return null;
-  }
-}
-
-/** Whether the never-touch list covers this trash: where it lies, or where the tree stood. */
+/**
+ * Whether the never-touch list covers this trash: where it lies, or where the tree stood. Only a destroy marks its
+ * trash. A run's end does not, and a runner that started on an older codecast never asks the list, so the rest is told
+ * by what the host noted of its listed trees while they stood (heldRecord.ts), and by the name git gave the tree.
+ */
 export function trashHeld(trash: string): boolean {
   if (heldReason(trash)) return true;
-  const former = formerPathOf(trash);
-  return !!former && !!heldReason(former);
+  const former = markedPathOf(trash);
+  return former ? !!heldReason(former) : unmarkedHeld(trash);
 }
 
 function trashIn(dir: string, now = Date.now()): { due: string[]; young: string[] } {

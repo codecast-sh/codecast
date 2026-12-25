@@ -13,37 +13,35 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { execFileAsync } from "../proc.js";
-import { CHECKING_PREFIX, formerPathOf, linkedGitDir, SWEEPING_PREFIX, TRASH_PREFIX, WORKTREES_DIR } from "./trash.js";
-import { readTreePolicy } from "./treePolicy.js";
+import { linkedGitDir, ownGitDir } from "./gitDirPlace.js";
+import { listedPaths, maybeTreesOf, missingHeld, namedPathOf, notedTree, noteHeldTrees } from "./heldRecord.js";
+import { betweenDeletes, CHECKING_PREFIX, markedPathOf, SWEEPING_PREFIX, TRASH_GRACE_MS, TRASH_PREFIX, WORKTREES_DIR } from "./trash.js";
+import { realSpelling } from "./treePolicy.js";
 
-/** The topmost folder missing on the way to `p`, or null when `p` stands. */
-function missingFrom(p: string): string | null {
-  if (fs.existsSync(p)) return null;
-  let at = p;
-  while (!fs.existsSync(path.dirname(at))) at = path.dirname(at);
-  return at;
+/** Whether `trash` is the tree that stood at `former`: known, by its mark or its folder, or only by git's name for it. */
+function isTrashOf(trash: string, former: string): "known" | "named" | null {
+  const marked = markedPathOf(trash);
+  const at = marked ? realSpelling(marked) : notedTree(trash)?.path;
+  if (at) return at === former ? "known" : null;
+  return namedPathOf(trash) === former ? "named" : null;
 }
 
-/** The latest trash of the tree that stood at `former`. A sweep's claim is left out: its delete may have begun. */
-function trashOf(former: string, listed: ReadonlySet<string>): string | null {
-  const dir = path.dirname(former);
-  const found = fs.readdirSync(dir)
-    .filter((n) => n.startsWith(TRASH_PREFIX) && !n.startsWith(SWEEPING_PREFIX) && !n.startsWith(CHECKING_PREFIX))
-    .map((n) => path.join(dir, n))
-    .filter((t) => !listed.has(t) && formerPathOf(t) === former)
-    .map((t) => ({ t, at: fs.statSync(t).mtimeMs }));
-  return found.sort((a, b) => b.at - a.at)[0]?.t ?? null;
-}
+type Missing = { former: string; trash: string | null; maybe: string[] };
 
-/** Each listed tree that is gone and has trash to go back from. Reads only: one stat a listed path, and one folder for each that is gone. */
-export function heldInTrash(): { former: string; trash: string }[] {
-  const policy = readTreePolicy();
-  if ("unreadable" in policy) return [];
-  const listed = new Set(policy.hold.paths.map((h) => h.path));
-  return [...new Set([...listed].map(missingFrom))].flatMap((former) => {
+/** Each listed tree that is gone, with the latest trash of it, or else the trash that may be it. Reads only: one stat a listed path, and one folder for each that is gone. */
+export function heldInTrash(): Missing[] {
+  const listed = listedPaths();
+  return missingHeld(listed).flatMap((former): Missing[] => {
     try {
-      const trash = former && trashOf(former, listed);
-      return trash ? [{ former, trash }] : [];
+      const dir = path.dirname(former);
+      const all = fs.readdirSync(dir).filter((n) => n.startsWith(TRASH_PREFIX)).map((n) => path.join(dir, n)).filter((t) => !listed.has(t));
+      const its = all.flatMap((t) => {
+        const how = isTrashOf(t, former);
+        return how ? [{ t, how, at: fs.statSync(t).mtimeMs }] : [];
+      }).sort((a, b) => Number(b.how === "known") - Number(a.how === "known") || b.at - a.at);
+      if (its.length) return [{ former, trash: its[0].t, maybe: [] }];
+      const maybe = all.filter((t) => !markedPathOf(t) && !notedTree(t) && maybeTreesOf(t).includes(former));
+      return maybe.length ? [{ former, trash: null, maybe }] : [];
     } catch {
       return []; // its trash went meanwhile, or cannot be read: looked at again next time
     }
@@ -61,11 +59,11 @@ export function heldTrashTick(log: (line: string) => void): () => Promise<void> 
   const said = new Map<string, string>();
   /** Trees that stand again and git does not list yet (a full disk, say). */
   const unlisted = new Set<string>();
-  const failed = (tree: string, what: string, err: unknown) => {
-    const line = `[WORKTREE-HELD] ${tree} ${what}: ${String((err as Error)?.message ?? err).split("\n")[0]}`;
-    if (said.get(tree) !== line) log(line);
-    said.set(tree, line);
+  const once = (tree: string, what: string) => {
+    if (said.get(tree) !== what) log(`[WORKTREE-HELD] ${tree} ${what}`);
+    said.set(tree, what);
   };
+  const failed = (tree: string, what: string, err: unknown) => once(tree, `${what}: ${String((err as Error)?.message ?? err).split("\n")[0]}`);
   const list = async (tree: string) => {
     try {
       const how = await relink(tree);
@@ -84,10 +82,14 @@ export function heldTrashTick(log: (line: string) => void): () => Promise<void> 
         if (fs.existsSync(tree)) await list(tree);
         else unlisted.delete(tree);
       }
-      for (const { former, trash } of heldInTrash()) {
+      for (const { former, trash, maybe } of heldInTrash()) {
+        if (!trash) {
+          once(former, `is on this host's never-touch list and gone; it may be ${maybe.join(" or ")}, kept since nothing says which tree that was`);
+          continue;
+        }
         try {
           await asOperation(former, () => putBack(trash, former));
-          log(`[WORKTREE-HELD] put ${former} back from the trash: it is on this host's never-touch list`);
+          log(`[WORKTREE-HELD] put ${former} back from the trash: it is on this host's never-touch list${path.basename(trash).startsWith(SWEEPING_PREFIX) ? "; a delete had claimed it, so files may be missing" : ""}`);
           unlisted.add(former);
           await list(former);
         } catch (err) {
@@ -96,6 +98,12 @@ export function heldTrashTick(log: (line: string) => void): () => Promise<void> 
       }
     } catch (err) {
       failed("a pass", "failed", err);
+    }
+    try {
+      noteHeldTrees();
+      said.delete("the note of what stands");
+    } catch (err) {
+      failed("the note of what stands", "could not be written", err);
     } finally {
       running = false;
     }
@@ -105,6 +113,7 @@ export function heldTrashTick(log: (line: string) => void): () => Promise<void> 
 /** Start the daemon's clock for it. */
 export function startHeldTrashRestorer(log: (line: string) => void, everyMs = HELD_TRASH_INTERVAL_MS): ReturnType<typeof setInterval> {
   const tick = heldTrashTick(log);
+  void tick(); // what stands is noted from the start
   const timer = setInterval(() => { void tick(); }, everyMs);
   timer.unref?.();
   return timer;
@@ -118,46 +127,58 @@ async function asOperation<T>(tree: string, fn: () => Promise<T>): Promise<T> {
   return withWorkspaceOperation(root.slice(0, -WORKTREES_DIR.length - 1), path.basename(tree), fn);
 }
 
-/** Move `trash` back to `former`, which is free. The files are safe from then on, whatever git makes of them (relink). */
+/**
+ * Move `trash` back to `former`, which is free. The files are safe from then on, whatever git makes of them (relink).
+ * Trash that is claimed or due may have been picked for a delete before the tree was listed, so it moves only while no
+ * delete runs; younger trash never was, and waits for nobody.
+ */
 async function putBack(trash: string, former: string): Promise<void> {
   const { readDestroyMark, restoreTrash } = await import("./destroyGuard.js");
-  const mark = readDestroyMark(trash);
-  if (mark) restoreTrash(trash, mark);
-  else fs.renameSync(trash, former);
+  const name = path.basename(trash);
+  const move = () => {
+    const mark = readDestroyMark(trash);
+    if (mark) restoreTrash(trash, mark);
+    else fs.renameSync(trash, former);
+  };
+  const young = !name.startsWith(SWEEPING_PREFIX) && !name.startsWith(CHECKING_PREFIX) && Date.now() - fs.statSync(trash).mtimeMs < TRASH_GRACE_MS;
+  if (young) move();
+  else betweenDeletes(path.dirname(trash), move);
 }
 
 /**
- * Give a tree whose git directory was pruned a new one, and say what git makes of it. Its HEAD went with the old one: a
- * run's tree is made on `codecast/<name>`, and what it held uncommitted was committed there before it was trashed, so
- * that branch is taken, detached when another worktree has it. What differs from it is counted, never changed. The new
- * directory is made whole before it takes its name, so a failure (a full disk) leaves nothing and can be tried again.
+ * Give a tree whose git directory was pruned, or is another tree's by now, a new one, and say what git makes of it. Its HEAD went with the old one, so
+ * it is the one noted while the tree stood, else `codecast/<name>`, the branch a run's tree is made on. What the tree
+ * held uncommitted was committed there before it was trashed. A branch another worktree has checked out is taken
+ * detached. What differs from it is counted, never changed. The new directory is made whole before it takes its name,
+ * so a failure (a full disk) leaves nothing and can be tried again.
  */
 async function relink(tree: string): Promise<string> {
   const admin = linkedGitDir(tree);
   if (!admin) return "it is no git worktree";
-  if (fs.existsSync(admin)) return "git lists it";
+  if (ownGitDir(tree)) return "git lists it";
   const worktrees = path.dirname(admin);
   const common = path.dirname(worktrees);
   const env: NodeJS.ProcessEnv = { ...process.env, LC_ALL: "C" };
   for (const k of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"]) delete env[k];
   const git = async (...args: string[]) => String((await execFileAsync("git", args, { encoding: "utf-8", env, timeout: 120_000, maxBuffer: 64 * 1024 * 1024 })).stdout).trim();
-  const branch = `codecast/${path.basename(tree)}`;
-  const tip = await git("--git-dir", common, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`).catch(() => "");
-  if (!tip) return `git does not list it: there is no branch ${branch}`;
+  const head = notedTree(tree)?.head ?? `ref: refs/heads/codecast/${path.basename(tree)}`;
+  const branch = /^ref: refs\/heads\/(.+)$/.exec(head)?.[1];
+  const tip = await git("--git-dir", common, "rev-parse", "--verify", "--quiet", `${branch ? `refs/heads/${branch}` : head}^{commit}`).catch(() => "");
+  if (!tip) return `git does not list it: there is no ${branch ? `branch ${branch}` : `commit ${head}`}`;
   const { branchTaken, placeGitDir } = await import("./gitDirPlace.js");
-  const taken = branchTaken(common, branch);
+  const taken = !!branch && branchTaken(common, branch);
   fs.mkdirSync(worktrees, { recursive: true }); // git removes it with the last worktree
   const staged = fs.mkdtempSync(path.join(worktrees, "held-"));
   try {
-    fs.writeFileSync(path.join(staged, "HEAD"), taken ? `${tip}\n` : `ref: refs/heads/${branch}\n`);
+    fs.writeFileSync(path.join(staged, "HEAD"), branch && !taken ? `ref: refs/heads/${branch}\n` : `${tip}\n`);
     fs.writeFileSync(path.join(staged, "commondir"), "../..\n");
     fs.writeFileSync(path.join(staged, "gitdir"), `${path.join(tree, ".git")}\n`);
     await git("--git-dir", staged, "--work-tree", tree, "read-tree", "HEAD");
-    placeGitDir({ from: staged, common, id: path.basename(admin), tree, standsAt: tree });
+    placeGitDir({ from: staged, common, id: path.basename(tree), tree, standsAt: tree });
   } catch (err) {
     fs.rmSync(staged, { recursive: true, force: true });
     throw err;
   }
   const differs = await git("-C", tree, "status", "--porcelain").then((s) => s.split("\n").filter(Boolean).length, () => 0);
-  return `git lists it again on ${branch}${taken ? ", detached since another worktree has it" : ""}${differs ? `, with ${differs} path(s) that differ from it` : ""}`;
+  return `git lists it again on ${branch ?? tip.slice(0, 10)}${taken ? ", detached since another worktree has it" : ""}${differs ? `, with ${differs} path(s) that differ from it` : ""}`;
 }

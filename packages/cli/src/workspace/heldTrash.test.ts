@@ -7,11 +7,13 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { pollUntil } from "../test-helpers/pollUntil.js";
+import { tryFileLockSync } from "../lockFile.js";
 import { releaseEndedRunTree } from "../workflow/runWorktree.js";
 import { reapDestroyed } from "./destroyGuard.js";
+import { heldRecordFile, noteHeldTrees } from "./heldRecord.js";
 import { heldTrashTick, startHeldTrashRestorer } from "./heldTrash.js";
 import { acquireWorkspace, destroyWorkspace } from "./lifecycle.js";
-import { CHECKING_PREFIX, sweepTrashAtLowPriority, sweepTrashDetached, TRASH_GRACE_MS } from "./trash.js";
+import { CHECKING_PREFIX, SWEEPING_PREFIX, sweepLockPath, sweepTrashAtLowPriority, sweepTrashDetached, TRASH_GRACE_MS } from "./trash.js";
 
 setDefaultTimeout(60_000);
 
@@ -39,6 +41,18 @@ async function endRun() {
   const log = console.log;
   console.log = () => {};
   try { await releaseEndedRunTree(repo, { worktree: NAME }); } finally { console.log = log; }
+}
+/** Have the host note the listed tree while it stands, then forget the listing, so that its run's end trashes it as an old runner would. */
+function noteWhileItStands() {
+  hold(tree());
+  noteHeldTrees();
+  hold();
+}
+/** Another worktree of the same folder name elsewhere, which takes that name in git. */
+function namesake(): string {
+  const other = path.join(base, "elsewhere", NAME);
+  git(repo, "worktree", "add", "-q", "--detach", other);
+  return other;
 }
 /** The run's tree with a commit, a change it left uncommitted and an ignored file, trashed as its run ends. */
 async function endedRun(): Promise<string> {
@@ -92,6 +106,7 @@ test("no sweep deletes a held tree a run trashed, however old the trash is", asy
   expect(deletes).toEqual([]);
   expect(fs.readFileSync(path.join(t, "notes.local"), "utf8")).toBe("mine\n");
 
+  fs.mkdirSync(path.join(root(), "another"));
   hold(path.join(root(), "another"));
   expect((await sweepTrashAtLowPriority(root())).swept).toEqual([t]);
 });
@@ -241,4 +256,116 @@ test("on a full disk the files go back at once, and git lists the tree at a late
   expect(said).toHaveLength(3);
   expect(said[2]).toContain("git lists it again");
   expect(git(tree(), "status", "--porcelain")).toBe("");
+});
+
+test("a tree git gave another name is known by its folder: no sweep deletes it, and it goes back on its own branch", async () => {
+  const other = namesake();
+  await make();
+  expect(fs.readFileSync(path.join(tree(), ".git"), "utf8").trim()).toEndWith(`/${NAME}1`);
+  git(tree(), "checkout", "-qb", "a-branch-of-its-own");
+  fs.writeFileSync(path.join(tree(), "notes.local"), "mine\n");
+  noteWhileItStands();
+  git(repo, "update-ref", "refs/remotes/origin/main", "HEAD"); // a run's end keeps a branch not its own unless origin has it
+  await endRun();
+  const [t] = trash();
+  hold(tree());
+  makeDue(t);
+  expect((await sweepTrashAtLowPriority(root())).swept).toEqual([]);
+  expect(await restore()).toEqual([tree()]);
+  expect(fs.readFileSync(path.join(tree(), "notes.local"), "utf8")).toBe("mine\n");
+  expect(git(tree(), "symbolic-ref", "HEAD")).toBe("refs/heads/a-branch-of-its-own");
+  expect(git(tree(), "status", "--porcelain")).toBe("");
+  expect(git(other, "status", "--porcelain")).toBe("");
+});
+
+test("trash that may be a listed tree never noted is kept and named once; trash from after it was missed is swept", async () => {
+  namesake();
+  await make();
+  await endRun();
+  const [t] = trash();
+  hold(tree());
+  makeDue(t);
+  expect((await sweepTrashAtLowPriority(root())).swept).toEqual([]);
+  const tick = heldTrashTick((l) => said.push(l));
+  for (let n = 0; n < 3; n++) await tick();
+  expect(said).toEqual([expect.stringContaining(`it may be ${t}`)]);
+  expect((await sweepTrashAtLowPriority(root())).swept).toEqual([]);
+
+  // First missed an hour before this one was trashed: it is some other tree.
+  const record = JSON.parse(fs.readFileSync(heldRecordFile(), "utf8"));
+  record.missing[tree()] = fs.statSync(t).mtimeMs - 3_600_000;
+  fs.writeFileSync(heldRecordFile(), JSON.stringify(record));
+  expect((await sweepTrashAtLowPriority(root())).swept).toEqual([t]);
+});
+
+test("its name in git taken by another worktree meanwhile, the tree gets a git directory of its own", async () => {
+  await endedRun();
+  const other = namesake();
+  fs.writeFileSync(path.join(other, "staged.ts"), "theirs\n");
+  git(other, "add", "staged.ts");
+  const head = git(other, "rev-parse", "HEAD");
+  hold(tree());
+  expect(await restore()).toEqual([tree()]);
+  expect(git(tree(), "rev-parse", "--absolute-git-dir")).not.toBe(git(other, "rev-parse", "--absolute-git-dir"));
+  expect(git(tree(), "symbolic-ref", "HEAD")).toBe(`refs/heads/codecast/${NAME}`);
+  expect(git(tree(), "status", "--porcelain")).toBe("");
+  expect(git(other, "rev-parse", "HEAD")).toBe(head);
+  expect(git(other, "status", "--porcelain")).toBe("A  staged.ts");
+  expect(git(repo, "worktree", "list")).toContain(other);
+});
+
+test("trash a recheck or a sweep claimed goes back once no delete runs on the disk", async () => {
+  for (const prefix of [CHECKING_PREFIX, SWEEPING_PREFIX]) {
+    hold();
+    await make();
+    fs.writeFileSync(path.join(tree(), "notes.local"), "mine\n");
+    if (prefix === CHECKING_PREFIX) await destroyWorkspace(repo, NAME, { force: true, despiteRuns: true });
+    else await endRun();
+    fs.renameSync(trash()[0], path.join(root(), `${prefix}x`));
+    hold(tree());
+    const from = said.length;
+    const tick = heldTrashTick((l) => said.push(l));
+    const lock = tryFileLockSync(sweepLockPath(root())!, { staleMs: 60_000 });
+    await tick();
+    expect(fs.existsSync(tree())).toBe(false);
+    expect(said.at(-1)).toContain("another delete is running on this disk");
+    lock!.release();
+    await tick();
+    expect(fs.readFileSync(path.join(tree(), "notes.local"), "utf8")).toBe("mine\n");
+    expect(said.slice(from).some((l) => l.includes("files may be missing"))).toBe(prefix === SWEEPING_PREFIX);
+    hold();
+    await destroyWorkspace(repo, NAME, { force: true, despiteRuns: true });
+    for (const t of trash()) fs.rmSync(t, { recursive: true });
+  }
+});
+
+test("a tree listed through a symlink goes back, destroyed or ended", async () => {
+  const link = path.join(base, "link");
+  fs.symlinkSync(repo, link);
+  const listed = path.join(link, ".codecast", "worktrees", NAME);
+  await make();
+  await endRun();
+  hold(listed);
+  expect(await restore()).toEqual([tree()]);
+  hold();
+  await destroyWorkspace(repo, NAME, { force: true, despiteRuns: true });
+  hold(listed);
+  expect(await restore()).toEqual([tree()]);
+});
+
+test("what was noted outlives a list that names the trash itself or cannot be read, and goes with the listing", async () => {
+  namesake();
+  await make();
+  noteWhileItStands();
+  await endRun();
+  const [t] = trash();
+  hold(tree(), t);
+  expect(await restore()).toEqual([]);
+  fs.writeFileSync(path.join(process.env.CODECAST_DIR!, "host-trees.json"), "{");
+  noteHeldTrees();
+  hold(tree());
+  expect(await restore()).toEqual([tree()]);
+  hold();
+  noteHeldTrees();
+  expect(JSON.parse(fs.readFileSync(heldRecordFile(), "utf8"))).toEqual({ trees: {}, missing: {} });
 });
