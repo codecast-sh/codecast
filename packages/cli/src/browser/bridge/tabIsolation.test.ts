@@ -8,6 +8,9 @@ import { grantTab, writeBridgeState } from "./host.js";
 import { FakeExtension, testBridgeHost } from "./host.testutil.js";
 import { targetIdOfTab } from "./protocol.js";
 import { isolateCodecastDir, type IsolatedCodecastDir } from "../../test-helpers/codecastDir.js";
+import { onPersonsMachineEachTest } from "../../test-helpers/personsMachine.js";
+
+onPersonsMachineEachTest();
 
 // Every write below lands under browserHome(); keep it out of the human's ~/.codecast.
 let codecastDir: IsolatedCodecastDir;

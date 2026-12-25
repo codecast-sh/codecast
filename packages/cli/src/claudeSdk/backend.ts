@@ -443,9 +443,11 @@ export class ClaudeSdkBackend {
    * while a turn runs). Throws when the host cannot take it, so the daemon retries.
    * While a question is open, a message a machine sent (`machine`) is neither: it throws
    * SdkQuestionOpenError and the daemon holds it, unless `forced` (the person chose to send it anyway).
+   * So is a "Send again" of a refused answer (`lateResend`): its words are no answer to whatever is open now,
+   * and answering with them would deny a question the person never saw.
    */
   /** `uuid` is the id Claude records the user line under (deliveryEchoLedger): the echo settles the send by it. */
-  async deliver(conversationId: string, messageId: string, text: string, uuid?: string, from: { machine?: boolean; forced?: boolean } = {}): Promise<"sent" | "answered" | "dropped"> {
+  async deliver(conversationId: string, messageId: string, text: string, uuid?: string, from: { machine?: boolean; lateResend?: boolean; forced?: boolean } = {}): Promise<"sent" | "answered" | "dropped"> {
     const client = await this.ensure(conversationId);
     if (!client) throw new Error(`no Claude SDK session for ${conversationId}`);
     const poll = parsePollMessage(text);
@@ -455,7 +457,7 @@ export class ClaudeSdkBackend {
     // An answer presses nothing unless the call it answers is the one waiting (lateAnswer.ts).
     const late = poll && (await import("../lateAnswer.js")).lateSdkAnswer(poll, client.state?.pending ?? [], question, answerSentAt(messageId), this.bindings.get(conversationId)?.spec.agent);
     if (late) throw late;
-    if (question && !poll && from.machine && !from.forced) throw new SdkQuestionOpenError();
+    if (question && !poll && (from.machine || from.lateResend) && !from.forced) throw new SdkQuestionOpenError();
     if (question) {
       // Prose instead of an answer closes the question, as typing at the terminal does, and then goes
       // in as the person's own message, so the transcript holds it and the pending row is acknowledged.

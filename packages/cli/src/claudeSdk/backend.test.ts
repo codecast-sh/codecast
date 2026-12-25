@@ -287,6 +287,23 @@ describe("ClaudeSdkBackend", () => {
     await b.finish();
   }, T);
 
+  // "Send again" on a refused answer sends the person's words as an ordinary message. Taken for the answer of
+  // whatever question is open when it lands, it would deny that question with words the person wrote for another.
+  test("a Send again is held while a question is open, never made its answer, and goes in once it is closed", async () => {
+    const b = await askedQuestion();
+    const words = "Blue buttons should go in step 2 of the plan";
+    await expect(b.backend.deliver("conv1", "m2", words, undefined, { lateResend: true })).rejects.toBeInstanceOf(SdkQuestionOpenError);
+    expect(await b.open()).toEqual(["AskUserQuestion"]);
+    expect(b.closed).toEqual([]);
+    expect(b.activity.some((a) => a.turnCompletedAt)).toBe(false);
+    // The person's own typed message, sent the same way, still answers it.
+    expect(await b.backend.deliver("conv1", "m3", pick, undefined, { machine: false })).toBe("answered");
+    await until(() => b.closed.length > 0, 240_000, "question closed");
+    await until(() => b.activity.some((a) => a.turnCompletedAt), 240_000, "turn end");
+    expect(await b.backend.deliver("conv1", "m2", words, undefined, { lateResend: true })).toBe("sent");
+    await b.finish();
+  }, T);
+
   test("a poll answer reaches the question even when marked as a machine's", async () => {
     const b = await askedQuestion();
     expect(await b.backend.deliver("conv1", "m2", pick, undefined, { machine: true })).toBe("answered");
@@ -460,7 +477,7 @@ describe("ClaudeSdkBackend", () => {
 
     test("an answer without an id sent before the permission opened is refused too", async () => {
       const b = await permissionWaits();
-      setForcedPastDialog("m2", false, Date.now() - 10 * 60_000);
+      setForcedPastDialog("m2", false, { created_at: Date.now() - 10 * 60_000 });
       await expect(b.backend.deliver("conv1", "m2", plan({ tool_use_id: undefined }))).rejects.toBeInstanceOf(LateAnswerError);
       expect(await b.pending()).toEqual(["Bash"]);
       await b.backend.stop("conv1", { forget: true });
@@ -468,7 +485,7 @@ describe("ClaudeSdkBackend", () => {
 
     test("an answer without an id sent after the permission opened goes as it did before", async () => {
       const b = await permissionWaits();
-      setForcedPastDialog("m2", false, Date.now());
+      setForcedPastDialog("m2", false, { created_at: Date.now() });
       // No question is open, so the keys have nothing to press: dropped, as before.
       expect(await b.backend.deliver("conv1", "m2", plan({ tool_use_id: undefined }))).toBe("dropped");
       expect(await b.pending()).toEqual(["Bash"]);
@@ -479,7 +496,7 @@ describe("ClaudeSdkBackend", () => {
       for (const withId of [true, false]) {
         const b = await askedQuestion();
         const id = (await b.backend.ensure("conv1"))!.state!.pending[0].toolUseId;
-        setForcedPastDialog("m2", false, Date.now());
+        setForcedPastDialog("m2", false, { created_at: Date.now() });
         const answer = JSON.stringify({ __cc_poll: true, keys: ["2"], display: "Blue", ...(withId ? { tool_use_id: id } : {}) });
         expect(await b.backend.deliver("conv1", "m2", answer)).toBe("answered");
         await until(() => b.closed.length > 0, 240_000, "question closed");

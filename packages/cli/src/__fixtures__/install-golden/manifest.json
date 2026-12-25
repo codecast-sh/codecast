@@ -38,7 +38,7 @@
   "forks": {
     "config": {
       "forks_enabled": true,
-      "forks_version": "9"
+      "forks_version": "10"
     },
     "stdout": "* Forks & Sessions — installed in ~/.claude/CLAUDE.md\n",
     "wroteClaudeMd": true,

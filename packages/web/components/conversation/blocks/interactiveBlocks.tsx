@@ -29,6 +29,7 @@ import { planPlace } from "../../../lib/planPlace";
 import { LiveTailContext } from "../../../lib/conversationBlockContexts";
 import { ModernAskUserQuestion } from "./ModernAskUserQuestion";
 import { forgetModernAskSent, markModernAskSent } from "../../../lib/modernAskSent";
+import { noteCallSent, useRefusedAfterSend } from "../../../lib/lateRefusals";
 import { AnswerProposals, MyProposalStatus } from "../teamProposals";
 import { newProposalKey, proposeOrExplain, useMyName, useMyProposalFor, useTeamProposalRole } from "../../../hooks/useTeamProposals";
 import { MarkerNotes } from "../../MarkerNotes";
@@ -335,7 +336,11 @@ function TimedAskUserQuestion({ deniesAt, ...props }: AskUserQuestionProps & { p
 }
 
 function AskUserQuestionCard({ tool, result, onSendMessage, parsedInput, deadline }: AskUserQuestionProps & { parsedInput: AskUserQuestionInput; deadline?: ReturnType<typeof pollDeadline> }) {
-  const [sent, setSent] = useState(() => _askUserSentState.has(tool.id));
+  const [sentState, setSentState] = useState(() => _askUserSentState.has(tool.id));
+  // The daemon refused the answer this card sent (it came too late, or another dialog covered the question): open again.
+  const refused = useRefusedAfterSend(tool.id);
+  const sent = sentState && !refused;
+  const setSent = (_sent: true) => { noteCallSent(tool.id); setSentState(true); };
   // Per-question selections. multiSelect questions hold several entries (checkbox
   // semantics); single-select questions hold at most one.
   const [selections, setSelections] = useState<Record<number, Array<{ key: string; label: string; text?: string }>>>(() => _askUserSentState.get(tool.id) ?? {});
