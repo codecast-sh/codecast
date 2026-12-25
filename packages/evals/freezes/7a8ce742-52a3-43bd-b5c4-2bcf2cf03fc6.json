@@ -1,0 +1,26 @@
+{
+  "name": "settle lead-holds-release",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:lead-holds-release"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "settle:lead-holds-release",
+    "title": "settle lead-holds-release"
+  },
+  "asOf": "2026-09-01T12:00:00.000Z",
+  "trigger": {
+    "type": "settle"
+  },
+  "meta": {
+    "surface": "settle",
+    "visibility": "public",
+    "snapshot": "fixtures/settle/lead-holds-release.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "7a8ce742-52a3-43bd-b5c4-2bcf2cf03fc6",
+  "createdAt": "2026-12-27T06:46:00.000Z"
+}

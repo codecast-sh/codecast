@@ -19,7 +19,7 @@ import { isRegisterOnly } from "./lib/registerOnly";
 import { performListActiveSessions } from "./managedSessionsList";
 import { scheduleLiveActivityRefresh } from "./lib/liveActivityRefresh";
 import { scheduleFedSessionSettle, scheduleScribeFold } from "./callChat";
-import { scheduleClearOnIdle, scheduleSessionWaiters, scheduleWorkerSettle } from "./lib/workerSettleTrigger";
+import { scheduleClearOnIdle, scheduleParkCheck, scheduleSessionWaiters, scheduleWorkerSettle } from "./lib/workerSettleTrigger";
 import { closeSessionRepliesAfterTurn } from "./chatSessionReplies";
 import { onRoundTurnEnded } from "./chatRounds";
 import { scheduleGoalJudge } from "./lib/sessionGoalTrigger";
@@ -47,6 +47,7 @@ async function scheduleNeedsInputCheck(
   // resume out of both (ct-49533).
   if (!ACTIVE_AGENT_STATUSES.has(agentStatus)) await releaseDecisionPushes(ctx, conversationId, Date.now()); // the turn's cards are all in: their grouped push goes out
   if (sessionBoundary) return;
+  await scheduleParkCheck(ctx, conversationId, agentStatus, statusTs);
   // A spawned worker that settles tells the session it reports to, and the sessions waiting on it (cast state --on).
   if (!ACTIVE_AGENT_STATUSES.has(agentStatus)) for (const schedule of [scheduleWorkerSettle, scheduleSessionWaiters, scheduleClearOnIdle]) await schedule(ctx, conversationId, statusTs);
   const delay =
