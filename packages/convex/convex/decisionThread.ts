@@ -22,6 +22,7 @@
 // who may read the decision, never the author. A person whose thread is
 // already unread is not notified again: one notice per batch of news.
 
+import { emailHidden, namerFor, publicPersonName } from "./lib/personNaming";
 import { internalMutation, mutation, query } from "./functions";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
@@ -166,10 +167,11 @@ async function lineWidgetsNote(ctx: Ctx, row: DecisionRow): Promise<string | nul
   return project ? lineFenceHint(project.short_id ?? String(project._id)) : null;
 }
 
-async function personName(ctx: Ctx, cache: Map<string, string>, id: string): Promise<string> {
+/** `viewer`: who reads the name, or null for text no one reader owns (an agent's prompt), which never carries an address. */
+async function personName(ctx: Ctx, cache: Map<string, string>, id: string, viewer: Id<"users"> | null): Promise<string> {
   if (!cache.has(id)) {
     const u = ctx.db.normalizeId("users", id) ? await ctx.db.get(id) : null;
-    cache.set(id, u?.name || u?.email?.split("@")[0] || "Someone");
+    cache.set(id, viewer ? (emailHidden(u) ? await namerFor(ctx, viewer).name(u) : u?.name || u?.email?.split("@")[0] || "Someone") : publicPersonName(u) ?? "Someone");
   }
   return cache.get(id)!;
 }
@@ -191,7 +193,7 @@ async function askSession(ctx: Ctx, row: DecisionRow, userId: Id<"users">, sessi
   const names = new Map<string, string>();
   const lines: string[] = [];
   for (const c of thread.filter((c) => c.author_kind !== "agent" && !c.decision_event && c.created_at > lastAnswer).slice(-ASK_CONTEXT_ROWS)) {
-    lines.push(`${await personName(ctx, names, String(c.author_user_id ?? ""))}: ${c.content}`);
+    lines.push(`${await personName(ctx, names, String(c.author_user_id ?? ""), null)}: ${c.content}`);
   }
   const from = (await resolveActor(ctx as any, userId, null)).name ?? "A person";
   await makePermanent(ctx, session._id, "decision");
@@ -467,7 +469,7 @@ export type DecisionComment = Pick<CommentRow, "_id" | "content" | "client_id" |
   event_to_names?: string[];
 };
 
-export async function decisionCommentViews(ctx: Ctx, rows: CommentRow[]): Promise<DecisionComment[]> {
+export async function decisionCommentViews(ctx: Ctx, viewer: Id<"users">, rows: CommentRow[]): Promise<DecisionComment[]> {
   const names = new Map<string, string>();
   const sessions = new Map<string, string>();
   const out: DecisionComment[] = [];
@@ -481,13 +483,13 @@ export async function decisionCommentViews(ctx: Ctx, rows: CommentRow[]): Promis
       }
       author_name = sessions.get(key)!;
     } else {
-      author_name = c.author_user_id ? await personName(ctx, names, String(c.author_user_id)) : "Someone";
+      author_name = c.author_user_id ? await personName(ctx, names, String(c.author_user_id), viewer) : "Someone";
     }
     let event_to_names: string[] | undefined;
     if (c.decision_event_to) {
       event_to_names = [];
       for (const id of c.decision_event_to.ids) {
-        if (c.decision_event_to.kind === "user") event_to_names.push(await personName(ctx, names, id));
+        if (c.decision_event_to.kind === "user") event_to_names.push(await personName(ctx, names, id, viewer));
         else {
           const role = ctx.db.normalizeId("org_roles", id) ? await ctx.db.get(id) : null;
           event_to_names.push(role?.name ?? "a role");
@@ -571,7 +573,7 @@ export const thread = query({
       owner: owner
         ? { conversation_id: owner.conversation._id, short_id: owner.conversation.short_id, name: await ownerName(ctx, owner.conversation), via: owner.via }
         : null,
-      comments: await decisionCommentViews(ctx, rows),
+      comments: await decisionCommentViews(ctx, userId, rows),
       read: read ? decisionInboxEntry(read, unreadIn(rows, userId, read.last_read_at), row, rows) : null,
     };
   },
@@ -681,11 +683,11 @@ export const decisionThreadKind = {
     return comments.reduce((n, c) => Math.max(n, c.created_at), 0);
   },
   async load() {},
-  async preview(ctx: Ctx, _userId: Id<"users">, read: ThreadReadRow, cache: object) {
+  async preview(ctx: Ctx, userId: Id<"users">, read: ThreadReadRow, cache: object) {
     const { comments } = await threadOf(ctx, read, cache);
     const newest = comments[comments.length - 1];
     if (!newest) return null;
-    const [view] = await decisionCommentViews(ctx, [newest]);
+    const [view] = await decisionCommentViews(ctx, userId, [newest]);
     return {
       _id: String(newest._id),
       user_id: newest.author_user_id ? String(newest.author_user_id) : undefined,

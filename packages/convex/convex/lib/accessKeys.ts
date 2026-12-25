@@ -424,8 +424,3 @@ export function mentionsOf(content: string, re: RegExp): string[] {
 }
 
 // Loaded by functions.ts on every entry; keep this file free of function definitions.
-
-/** The conversation fields that name the account a trigger's run is held to. A reader who is not the trigger's owner gets
- *  none of them once the run holds a pin (`cc_pin_fixed` is a boolean): every place that hides `cc_account` from such a
- *  reader hides this whole list, so a new field that names the account joins here and nowhere else. */
-export const TRIGGER_PIN_ACCOUNT_FIELDS = ["cc_account", "cc_account_model_pin"] as const;

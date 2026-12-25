@@ -18,6 +18,7 @@
 //     `structuredClone` or `JSON.stringify`
 //   - is a public query, mutation or action whose return type holds a users row,
 //     directly or in a list or an object (`return await ctx.db.get(id)`)
+//   - does any of that in packages/shared, where the helpers that take a users row live (keys `shared/<path>`)
 // What a users row is comes from the table behind an id, never from the name of a
 // variable: the validators (`v.id("users")` in the args), the schema (a field such
 // as `m.user_id` is a users id in every table that has it), a type (`Id<"users">`,
@@ -33,7 +34,7 @@
 // with the exact count and a reason, so a new read fails here until it goes through
 // the helper or is argued onto the list, and a second read in a listed function
 // fails too. A read that went away fails as well, so the list only shrinks. The
-// entries marked `next` are what the surfaces PR of #602 still has to move.
+// entries marked `next` were what the labels part of #602 still had to move: there are none now.
 //
 // What it follows, beyond a plain read: a users row handed to a call is followed into a function of the tree
 // (a local helper, a function declared inside the handler, a named loader or mapper, an import, a namespace
@@ -59,6 +60,15 @@
 //   - a row pushed into a list that is not a name (`(groups[key] ??= []).push(u)`).
 //   - what a helper from an npm package hands back (`asyncMap(ids, (id) => ctx.db.get(id))` of convex-helpers), and what
 //     one reads off a value the scan does not know to be a row. Only this folder and packages/shared are read.
+//   - a row got through `Array.fromAsync(ids, (id) => ctx.db.get(id))`: only `Promise.all` and `allSettled` are followed.
+//   - a row picked apart by a function of the tree through a key held in a variable (`pick(u, ["email"])` with
+//     `o[k]` inside): the call is followed, the computed key is not read as an address.
+//   - an internal function (`internalQuery`, `internalMutation`, `internalAction`) that returns a users row: only a public
+//     function's return is a leak here, and what an internal function hands to a caller is read where the caller uses it.
+//   - a table whose rows hold an address in a field of their own, read and returned whole: `devices` (`cc_accounts`),
+//     `account_shares`, `commits`, `replays` and `artifact_comments` (`author_email`). Only a users row and a literal
+//     `.email`-like field read by name are found, so a whole row of these tables is not. The sweep
+//     (hideEmail.sweep.test.ts) seeds their address fields and reads every public query's answer for them.
 //   - a function registered through an object (`b.query({ ... })`): only a `query`, `mutation` or `action` called by
 //     its name is a public function here.
 //   - an id of a table the scan cannot tell because the argument is `v.any()`. A row got with it is only
@@ -124,6 +134,9 @@ Object.assign(PROBES, {
   destructureRenamed: stmt("const { name, email: address } = row;"),
   destructureParam: stmt("const g = ({ email }: any) => email;"),
   destructureStored: stmt("const g = ({ author_email }: any) => author_email;"),
+  destructureAssign: stmt("let email; ({ email } = row); return email;"),
+  destructureAssignRenamed: stmt("let address; ({ email: address } = row); return address;"),
+  okAssignOther: stmt("let name; ({ name } = row); return name;"),
   // A whole users row, in every shape the review lists. The id of each get comes from the types.
   returnGetByArg: fn("return await ctx.db.get(args.id);"),
   returnGetByTypedId: `${HEAD}import type { QueryCtx } from "./_generated/server";\nconst load = (ctx: QueryCtx, id: Id<"users">) => ctx.db.get(id);\nexport const f = query({ args: {}, handler: async (ctx) => load(ctx, "x" as Id<"users">) });\n`,
@@ -276,6 +289,14 @@ Object.assign(PROBES, {
   silentCalledInPlace: fn("return await (async () => await ctx.db.get(args.id))();"),
   silentPushIntoGroup: fn('const g: any = {};\nconst u = await ctx.db.get(args.id);\n(g["k"] ??= []).push(u);\nreturn g;'),
   silentPackageHelper: fn('return await asyncMap(args.ids, (id) => ctx.db.get(id));', '{ ids: v.array(v.id("users")) }').replace(HEAD, `${HEAD}import { asyncMap } from "convex-helpers";\n`),
+  silentFromAsync: fn('return await Array.fromAsync(args.ids, (id) => ctx.db.get(id));', '{ ids: v.array(v.id("users")) }'),
+  silentPickByKey: `${HEAD}const pick = (o: any, keys: string[]) => Object.fromEntries(keys.map((k) => [k, o[k]]));\nexport const f = query({ args: { id: v.id("users") }, handler: async (ctx, args) => {\nconst u = await ctx.db.get(args.id);\nreturn pick(u, ["email"]);\n} });\n`,
+  silentInternalRow: fn("return await ctx.db.get(args.id);", '{ id: v.id("users") }', "internalQuery"),
+  silentWholeDevices: fn('return await ctx.db.query("devices").collect();', "{}"),
+  silentWholeShares: fn('return await ctx.db.query("account_shares").collect();', "{}"),
+  silentWholeCommits: fn('return await ctx.db.query("commits").collect();', "{}"),
+  silentWholeReplays: fn('return await ctx.db.query("replays").collect();', "{}"),
+  silentWholeComments: fn('return await ctx.db.query("artifact_comments").collect();', "{}"),
   silentBuilderObject: `${HEAD}const b = { query };\nexport const f = b.query({ args: { id: v.id("users") }, handler: async (ctx, args) => await ctx.db.get(args.id) });\n`,
   cycleOrder: fn('let x: any = null;\nlet y: any = await ctx.db.get(args.id);\ny = x;\nx = y;\nconst first = { ...y };\nreturn { ...x };'),
   cycleOrderB: fn('let x: any = null;\nlet y: any = await ctx.db.get(args.id);\ny = x;\nx = y;\nconst first = { ...x };\nreturn { ...y };'),
@@ -333,6 +354,10 @@ test("every listed read still exists, so the list only shrinks", () => {
   expect(problems(FOUND, ALLOWED).stale).toEqual([]);
 });
 
+test("no entry is left for a later change: every one is argued as allowed", () => {
+  expect([...ALLOWED].filter(([, a]) => a.kind === "next").map(([k]) => k)).toEqual([]);
+});
+
 test("every entry says why it is allowed", () => {
   expect([...ALLOWED].filter(([, a]) => !a.why.trim() || a.n < 1).map(([k]) => k)).toEqual([]);
 });
@@ -345,9 +370,9 @@ test("a split entry gives each part its own count and reason, and a `next` part 
     expect({ key, bare: a.parts!.filter((p) => !p.why.trim() || p.n < 1).length }).toEqual({ key, bare: 0 });
     expect({ key, kind: a.kind }).toEqual({ key, kind: a.parts!.some((p) => p.kind === "next") ? "next" : a.parts![0].kind });
   }
-  // The four places the review named keep their `next` part.
+  // The four places the review named are closed, each with its own `server` part and none left for later.
   for (const key of ["teamDiscovery.ts:requestToJoin", "teams.ts:addTeamMember", "slackSync.ts:pushContext", "artifacts.ts:submitComments"]) {
-    expect({ key, next: ALLOWED.get(key)?.parts?.some((p) => p.kind === "next") }).toEqual({ key, next: true });
+    expect({ key, next: ALLOWED.get(key)?.parts?.some((p) => p.kind === "next") ?? false }).toEqual({ key, next: false });
   }
 });
 
@@ -357,6 +382,9 @@ test("the scan finds every shape the guard exists for", () => {
   expect(kinds("destructureRenamed")).toEqual(["destructure"]);
   expect(kinds("destructureParam")).toEqual(["destructure"]);
   expect(kinds("destructureStored")).toEqual(["destructure"]);
+  expect(kinds("destructureAssign")).toEqual(["destructure"]);
+  expect(kinds("destructureAssignRenamed")).toEqual(["destructure"]);
+  expect(kinds("okAssignOther")).toEqual([]);
 });
 
 test("a call to a shared function that reads the address is a read, however it is reached", () => {
@@ -464,35 +492,39 @@ test("a second read in a listed function, an unlisted one, and a stale entry all
   expect(hits("twoFields")).toHaveLength(2);
 });
 
-// Each of these gives an address to someone other than its owner today, so the surfaces PR of #602 has to move it.
-test("what reaches another person, another person's machine or a connected product is marked next", () => {
-  const reaches = [
-    "teamHosts.ts:accountGitIdentity", // claimMember returns the git identity to the daemon of whoever runs the machine
-    "teamHosts.ts:performJoinTeamHost", // the Linux user name comes from the part before the @ and list shows it
-    "sources/app.ts:callContext", // the address goes to the connected product in X-Codecast-Actor
-    "changes.ts:projectCommit", // the commit author's address on the team's changes page
-    "issueSync.ts:providerAssignee", // a teammate's addresses sent to the connected tracker
+// Each of these gave an address to someone other than its owner. It is no longer `next`: either it names no address now, or
+// the address stays on purpose and the PR lists it as an exception (the product needs it).
+test("what reached another person, another person's machine or a connected product is closed or written down", () => {
+  const closed = [
+    "teamHosts.ts:accountGitIdentity", // a person who hides gets a no-reply address and a name that is not the address
+    "teamHosts.ts:performJoinTeamHost", // the Linux user name is not built from a hider's address, or a name that is the address
+    "sources/app.ts:callContext", // a person who hides is the product's actor by id
+    "changes.ts:projectCommit", // the address stays inside the changes pipeline
+    "issueSync.ts:providerAssignee", // sent to the connected tracker to find the person: an exception
     "issueSync.ts:taskPushContext",
     "issueSync.ts:newTaskPushContext",
-    "orgProposals.ts:get", // enrichAuthor's name falls back to the address
+    "http.ts:(top level)", // /cli/search and /cli/feed answer with what the namer gives the caller
+    "lib/recoveryRecord.ts:recoveryDecision", // the switch notice names the logins to the device's owner only
+    "lineTrial.ts:trialQuota", // the trial's login goes to the person who turned the trial on only
+    "orgProposals.ts:get", // the author is named through the namer
     "orgProposals.ts:readProposal",
-    "conversations.ts:searchForCLI", // the rows /cli/search answers with carry owner_email and author_email
-    "conversations.ts:feedForCLI", // the rows /cli/feed answers with carry them too
-    "lib/recoveryRecord.ts:recoveryDecision", // the switch notice names the device owner's login to every owner of the session
-    "chat.ts:listPeople", // a handle is the part before the @ for a person with no GitHub username
-    "chat.ts:dmOthers",
-    "channels/linqInbound.ts:handleInbound",
-    "channels/textRail.ts:resolveTextRecipient",
-    "initiatives.ts:signature",
-    "lib/orgPeopleEvidence.ts:tallyPeopleEvidence",
-    "org.ts:orgPersonRow",
-    "orgPeople.ts:computePersonDetail",
-    "orgPeople.ts:roleReportsOf",
-    "slackSync.ts:teammateHandles", // buildInboundResolver writes it into a mirrored Slack message
-    "accountSwitch.ts:autoSwitchCheck", // the "switch account?" notice names logins to every owner of the session
-    "lineTrial.ts:trialQuota", // the trial page and the stored hold text name the trial owner's login
+    "conversations.ts:searchForCLI", // the rows /cli/search answers with carry no owner_email or author_email
+    "conversations.ts:feedForCLI",
+    "chat.ts:listPeople", // a hider's handle is built from their name and the end of their id, never the part before the @
+    "chat.ts:dmOthers", // the same handle
+    "channels/linqInbound.ts:handleInbound", // the same handle
+    "channels/textRail.ts:resolveTextRecipient", // the same handle
+    "initiatives.ts:signature", // an entry is signed by the name, the GitHub login or Teammate
+    "lib/orgPeopleEvidence.ts:tallyPeopleEvidence", // the same handle
+    "org.ts:orgPersonRow", // the same handle
+    "orgPeople.ts:computePersonDetail", // the same handle
+    "orgPeople.ts:roleReportsOf", // the same handle
+    "slackSync.ts:teammateHandles", // the same handle
+    "accountSwitch.ts:autoSwitchCheck", // the notice names the logins to the device's owner only
+    "lib/switchAsk.ts:notifySwitchAsk", // the same notice
   ];
-  for (const unit of reaches) expect({ unit, kind: ALLOWED.get(unit)?.kind }).toEqual({ unit, kind: "next" });
+  for (const unit of closed) expect({ unit, kind: ALLOWED.get(unit)?.kind }).not.toEqual({ unit, kind: "next" });
+  for (const unit of closed) expect({ unit, listed: ALLOWED.has(unit) }).toEqual({ unit, listed: true });
 });
 
 test("the four shapes of the fourth review are found: .page, a helper inside the handler, a named loader, a named mapper", () => {
@@ -560,7 +592,7 @@ test("a function called deep inside an expression is followed, whatever wraps it
 });
 
 test("what stays silent is exactly what the header names, and nothing else is claimed", () => {
-  for (const name of ["silentComputedKey", "silentHolderIntoCall", "silentHolderReceiver", "silentAnyValidator", "silentRunWithRow", "silentRunAfterRow", "silentPickFromHolder", "silentSink", "silentLongChain", "silentCalledInPlace", "silentPushIntoGroup", "silentPackageHelper", "silentPackageReader", "silentBuilderObject", "anyParameterStore"]) {
+  for (const name of ["silentComputedKey", "silentHolderIntoCall", "silentHolderReceiver", "silentAnyValidator", "silentRunWithRow", "silentRunAfterRow", "silentPickFromHolder", "silentSink", "silentLongChain", "silentCalledInPlace", "silentPushIntoGroup", "silentPackageHelper", "silentPackageReader", "silentBuilderObject", "anyParameterStore", "silentFromAsync", "silentPickByKey", "silentInternalRow", "silentWholeDevices", "silentWholeShares", "silentWholeCommits", "silentWholeReplays", "silentWholeComments"]) {
     expect({ name, kinds: kinds(name) }).toEqual({ name, kinds: [] });
   }
 });

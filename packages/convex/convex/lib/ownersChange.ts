@@ -14,6 +14,7 @@ import { callerFirst, findConversationByAnyRefWhere } from "../conversationSessi
 import { checkConversationAccess } from "../privacy";
 import { isClosedSession } from "@codecast/shared/contracts";
 import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
+import { emailHidden, personNamer, personNameFor, type Namer } from "./personNaming";
 
 // Picker roster cap. The live listOwners subscription must NEVER walk the
 // team — that collect + N user-doc reads is what blew the syscall budget
@@ -67,7 +68,7 @@ export async function resolveOwnerRef(
           q.eq("user_id", candidate._id).eq("team_id", conversation.team_id))
         .first();
       if (!membership) {
-        throw new Error(`${candidate.name || candidate.email || "That user"} isn't a member of this session's team`);
+        throw new Error(`${personNameFor(candidate, null)} isn't a member of this session's team`);
       }
       return candidate;
     }
@@ -86,11 +87,13 @@ export async function resolveOwnerRef(
     null;
   if (!ownerUser) {
     const fuzzy = members.filter(
-      (u) => (u.name || "").toLowerCase().includes(needle) || (u.email || "").toLowerCase().includes(needle)
+      // An address a person hides is not searched by its parts: only their name finds them, or the whole address above.
+      (u) => (u.name || "").toLowerCase().includes(needle) || (!emailHidden(u) && (u.email || "").toLowerCase().includes(needle))
     );
     if (fuzzy.length === 1) ownerUser = fuzzy[0];
     else if (fuzzy.length > 1) {
-      const names = fuzzy.map((u) => u.name || u.email).join(", ");
+      const namer = personNamer(ctx, authUserId);
+      const names = (await Promise.all(fuzzy.map((u) => namer.name(u)))).join(", ");
       throw new Error(`"${ownerRef}" matches multiple team members (${names}) — use an exact email`);
     }
   }
@@ -104,7 +107,7 @@ export async function resolveOwnerRef(
 export function assertHumanOwner(ownerUser: any): void {
   if (ownerUser.is_bot) {
     throw new Error(
-      `${ownerUser.name || ownerUser.email || "That user"} is an agent account — sessions can only be owned by a human team member`
+      `${personNameFor(ownerUser, null)} is an agent account — sessions can only be owned by a human team member`
     );
   }
 }
@@ -364,19 +367,32 @@ export type OwnerCandidate = {
   _id: string;
   name: string | null;
   email: string | null;
+  /** What to call a person who shows no name, without an address they hide. */
+  display_name?: string;
   image: string | null;
   github_avatar_url: string | null;
   is_bot: boolean;
 };
 
-export const toOwnerCandidate = (u: any): OwnerCandidate => ({
-  _id: u._id.toString(),
-  name: u.name ?? null,
-  email: u.email ?? null,
-  image: u.image ?? null,
-  github_avatar_url: u.github_avatar_url ?? null,
-  is_bot: !!u.is_bot,
+/** A person as the picker or the owners list shows them to this reader: the address and the fallback name only as `personNamer` proves the two share a team. */
+export const toOwnerInfo = async (u: any, namer: Namer) => ({
+  user_id: u._id.toString(),
+  name: (u.name ?? null) as string | null,
+  email: await namer.address(u),
+  ...(u.name?.trim() ? {} : { display_name: await namer.name(u) }),
 });
+
+/** A read of a session's owners for a terminal: a person with no name carries the name they are shown by, in `name`, so a `cast` that does not know `display_name` prints it. */
+export function namedForTerminal<T extends { owners?: any[]; people?: any[]; implicit_starter?: any } | null>(read: T): T {
+  if (!read) return read;
+  const fill = (p: any) => (p && !p.name && p.display_name ? { ...p, name: p.display_name } : p);
+  return { ...read, ...(read.owners ? { owners: read.owners.map(fill) } : {}), ...(read.people ? { people: read.people.map(fill) } : {}), ...(read.implicit_starter ? { implicit_starter: fill(read.implicit_starter) } : {}) };
+}
+
+export const toOwnerCandidate = async (u: any, namer: Namer): Promise<OwnerCandidate> => {
+  const { user_id, ...who } = await toOwnerInfo(u, namer);
+  return { _id: user_id, ...who, image: u.image ?? null, github_avatar_url: u.github_avatar_url ?? null, is_bot: !!u.is_bot };
+};
 
 // Who may become an owner of THIS session — the same rule resolveOwnerRef
 // enforces on write: members of the session's team, or only the caller when
@@ -392,11 +408,10 @@ export async function ownerCandidatesFor(
   authUserId: Id<"users">,
   conversation: any,
 ): Promise<OwnerCandidate[]> {
+  const namer = personNamer(ctx, authUserId);
   if (!conversation.team_id) {
     const me = await ctx.db.get(authUserId);
-    return me ? [toOwnerCandidate(me)] : [];
+    return me ? [await toOwnerCandidate(me, namer)] : [];
   }
-  return (await teamMemberDocs(ctx, conversation.team_id, OWNER_CANDIDATE_CAP)).map(
-    toOwnerCandidate,
-  );
+  return Promise.all((await teamMemberDocs(ctx, conversation.team_id, OWNER_CANDIDATE_CAP)).map((u) => toOwnerCandidate(u, namer)));
 }

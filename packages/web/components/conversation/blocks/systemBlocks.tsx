@@ -330,17 +330,14 @@ export function FoldedPromptBlock({ label, preview, content, timestamp, collapse
   );
 }
 
-// A Workflow-tool agent's brief, computed by the workflow script: authored
-// markdown from a machine, so it reads as a brief card (the trigger run's
-// shape in the workflow's cyan) rather than a person's bubble. Long briefs
-// start clipped behind an Expand.
-export function WorkflowTaskBlock({ body, timestamp }: { body: string; timestamp: number }) {
+// Machine-authored Markdown with task links and a collapsible body.
+export function AutomationBlock({ label, body, timestamp }: { label: string; body: string; timestamp: number }) {
   "use no memo"; // formatRelativeTime() reads the clock as this renders; compiled, the time shown would stop moving.
   return (
     <div className="mb-3 rounded border-l-2 border-sol-cyan/60 bg-sol-cyan/5" data-cc-row="brief">
       <div className="flex items-center gap-2 px-3 pt-2 pb-1" data-cc-row-head>
         <Workflow data-cc-row-icon className="w-3.5 h-3.5 text-sol-cyan/70 shrink-0" />
-        <span data-cc-row-verb className="text-mark font-medium tracking-wide uppercase text-sol-cyan/70 shrink-0">Workflow task</span>
+        <span data-cc-row-verb className="text-mark font-medium tracking-wide uppercase text-sol-cyan/70 shrink-0">{label}</span>
         <span data-cc-row-meta className="text-meta text-sol-text-dim ml-auto shrink-0" title={formatFullTimestamp(timestamp)}>{formatRelativeTime(timestamp)}</span>
       </div>
       <CollapsibleBody className="px-3 pb-2 modern:ml-6 modern:mt-0.5 modern:mb-2 modern:rounded-card modern:border modern:border-sol-border modern:bg-[var(--cc-m-tint)] modern:px-4 modern:py-3" toggleClassName="mt-1">

@@ -365,7 +365,7 @@ echo ADD-USER-SELF-OK`;
  * which covers a member who became ready some other way; that run keeps an
  * identity the person set themselves (keepExistingIdentity).
  */
-export function memberGitScript(user: string, identity: { name?: string; email?: string }, opts: { keepExistingIdentity?: boolean } = {}): string {
+export function memberGitScript(user: string, identity: { name?: string; email?: string }, opts: { keepExistingIdentity?: boolean; replaceEmail?: string } = {}): string {
   if (!isLinuxUserName(user)) throw new Error(`not a Linux user name: ${user}`);
   const git = hostGitScript({
     knownHostLines: knownHostLinesFor("github.com").lines,
@@ -375,6 +375,7 @@ export function memberGitScript(user: string, identity: { name?: string; email?:
     identitiesOnly: false,
     keepDefaultKeys: true,
     keepExistingIdentity: opts.keepExistingIdentity === true,
+    replaceEmail: opts.replaceEmail,
   });
   // hostGitScript cuts its own stdin (exec </dev/null), so it cannot be read
   // from stdin as the rest of a script: it runs as one \`bash -c\` argument.

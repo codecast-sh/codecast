@@ -167,7 +167,7 @@ describe("a co-owner of a pinned run's session", () => {
 
   test("the sync log hides the account from a teammate once a person has moved the pin too", () => {
     const row = { position: 1, entity_type: "conversations", entity_id: "c1", op: "upsert", access_owner: "owner", access_grants: ["team:t1"], patch: { title: "x", cc_account: "spare", cc_pin_fixed: false } } as any;
-    expect(projectAction(row, { userId: "mate", heldKeys: new Set(["user:mate", "team:t1"]) }).patch).toEqual({ title: "x", cc_pin_fixed: false });
+    expect(projectAction(row, { userId: "mate", heldKeys: new Set(["user:mate", "team:t1"]) }, true, {}).patch).toEqual({ title: "x", cc_pin_fixed: false });
   });
 });
 
@@ -185,9 +185,9 @@ describe("the raw reads a pinned run's conversation has", () => {
     const row = { position: 1, entity_type: "conversations", entity_id: "c1", op: "upsert", access_owner: "owner", access_grants: ["team:t1"], patch: { title: "x", cc_account: "work-account", cc_pin_fixed: true } } as any;
     const mate = { userId: "mate", heldKeys: new Set(["user:mate", "team:t1"]) };
     const mine = { userId: "owner", heldKeys: new Set(["user:owner"]) };
-    expect(projectAction(row, mate).patch).toEqual({ title: "x", cc_pin_fixed: true });
+    expect(projectAction(row, mate, true, {}).patch).toEqual({ title: "x", cc_pin_fixed: true });
     expect(projectAction(row, mine).patch).toMatchObject({ cc_account: "work-account" });
     // A conversation nobody pinned is shown as before.
-    expect(projectAction({ ...row, patch: { title: "x", cc_account: "fleet" } }, mate).patch).toEqual({ title: "x", cc_account: "fleet" });
+    expect(projectAction({ ...row, patch: { title: "x", cc_account: "fleet" } }, mate, true, {}).patch).toEqual({ title: "x", cc_account: "fleet" });
   });
 });

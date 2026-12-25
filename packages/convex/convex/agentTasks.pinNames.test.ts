@@ -5,7 +5,7 @@ import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { api } from "./_generated/api";
 import { hashToken } from "./apiTokens";
 import { conversationForAccess, stampInboxViewerFields } from "./conversations";
-import { TRIGGER_PIN_ACCOUNT_FIELDS } from "./lib/accessKeys";
+import { ownerPinOverlay } from "./lib/poolLogins";
 import { projectAction } from "./syncLog";
 import { T0, pinWorld } from "./pinWorld.testkit";
 
@@ -17,34 +17,32 @@ const pinnedRow = (fixed: boolean | undefined) => ({ user_id: "owner", title: "t
 const leaks = (value: unknown) => ["work-account", "claude-go"].filter((n) => JSON.stringify(value ?? null).includes(n));
 
 describe("the fields that name a pinned run's account", () => {
-  test("one list holds the account and its model-room pin", () => {
-    expect([...TRIGGER_PIN_ACCOUNT_FIELDS]).toEqual(["cc_account", "cc_account_model_pin"]);
+  // The read every conversation query makes: the row for this access, and the accounts laid back on for a reader the owner hides nothing from.
+  const read = async (row: any, access: "owner" | "team", viewer: string): Promise<any> => ({ ...conversationForAccess(row, access, viewer), ...(await ownerPinOverlay({ db: null }, row, viewer, access, {})) });
+
+  test.each([true, false])("a team read of a run whose pin is %p names neither, where an unpinned session keeps its account", async (fixed) => {
+    expect(leaks(await read(pinnedRow(fixed), "team", "mate"))).toEqual([]);
+    expect(await read(pinnedRow(undefined), "team", "mate")).toMatchObject({ cc_account: "work-account", cc_account_model_pin: modelPin });
   });
 
-  test.each([true, false])("a team read of a run whose pin is %p names neither, where an unpinned session keeps its account", (fixed) => {
-    expect(leaks(conversationForAccess(pinnedRow(fixed), "team"))).toEqual([]);
-    const plain: any = conversationForAccess(pinnedRow(undefined), "team");
-    expect(plain.cc_account).toBe("work-account");
-  });
-
-  test.each([true, false])("a co-owner's read of a run whose pin is %p names neither, and the trigger's owner reads both", (fixed) => {
+  test.each([true, false])("a co-owner's read of a run whose pin is %p names neither, and the trigger's owner reads both", async (fixed) => {
     const row: any = pinnedRow(fixed);
-    expect(leaks(conversationForAccess(row, "owner", "someone-else" as any))).toEqual([]);
-    expect(conversationForAccess(row, "owner", "owner" as any)).toMatchObject({ cc_account: "work-account", cc_account_model_pin: modelPin });
+    expect(leaks(await read(row, "owner", "someone-else"))).toEqual([]);
+    expect(await read(row, "owner", "owner")).toMatchObject({ cc_account: "work-account", cc_account_model_pin: modelPin });
   });
 
   test.each([true, false])("the sync log's cargo of a run whose pin is %p carries neither to a teammate", (fixed) => {
     const row = { position: 1, entity_type: "conversations", entity_id: "c1", op: "upsert", access_owner: "owner", access_grants: ["team:t1"], patch: { title: "x", cc_account: "work-account", cc_account_model_pin: modelPin, cc_pin_fixed: fixed } } as any;
     const mate = { userId: "mate", heldKeys: new Set(["user:mate", "team:t1"]) };
-    expect(projectAction(row, mate).patch).toEqual({ title: "x", cc_pin_fixed: fixed });
-    expect(projectAction({ ...row, patch: { title: "x", cc_account: "fleet", cc_account_model_pin: modelPin } }, mate).patch).toMatchObject({ cc_account: "fleet" });
+    expect(projectAction(row, mate, true, {}).patch).toEqual({ title: "x", cc_pin_fixed: fixed });
+    expect(projectAction({ ...row, patch: { title: "x", cc_account: "fleet", cc_account_model_pin: modelPin } }, mate, true, {}).patch).toMatchObject({ cc_account: "fleet" });
   });
 });
 
 describe("the inbox row a co-owner reads", () => {
   const stamped = async (conv: any, viewer: string) => {
-    const row: any = { cc_account: conv.cc_account, codex_account: "codex-acct" };
-    await stampInboxViewerFields(row, { ...conv, user_id: "owner" }, viewer as any, null, async () => ({ name: "A", email: "a@x.com" }));
+    const row: any = {};
+    await stampInboxViewerFields(row, { ...conv, codex_account: "codex-acct", user_id: "owner" }, viewer as any, null, async () => ({ name: "A", email: "a@x.com" }));
     return row;
   };
 

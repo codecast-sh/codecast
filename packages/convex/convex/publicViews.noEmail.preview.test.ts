@@ -1,5 +1,5 @@
 // A link guest with no display name sends straight into a shared session. The
-// stored previews hold their wrapper with the local part of their address, and
+// stored previews hold their wrapper with the neutral word for a sender who has no name, and
 // their composer presence row is gone, so only the message row says who sent
 // it. Every share-link read of those previews must still name them as the
 // neutral word.
@@ -46,7 +46,7 @@ async function world() {
     await t.run(async (ctx) => {
       await performSessionSend(ctx, gus, { to: short, body: "me too", direct: true });
       const row: any = (await ctx.db.query("pending_messages").collect()).find((p: any) => String(p.conversation_id) === String(conv));
-      expect(row.content).toContain(`from="${LOCAL}"`);
+      expect(row.content).toContain(`from="a teammate"`);
       await ctx.db.insert("messages", { conversation_id: conv, role: "user", content: row.content, timestamp: Date.now() + n, from_user_id: gus } as any);
       await ctx.db.patch(conv, { first_prompt: row.content, last_message_preview: row.content } as any);
     });
@@ -58,11 +58,11 @@ async function world() {
 }
 
 describe("a nameless guest's direct send in the stored previews, no presence row", () => {
-  test("the fixture has no presence row and stores the local part", async () => {
+  test("the fixture has no presence row and stores the neutral word", async () => {
     const { t, conv } = await world();
     const stored: any = await t.run((ctx) => ctx.db.get(conv));
-    expect(stored.first_prompt).toContain(`from="${LOCAL}"`);
-    expect(stored.last_message_preview).toContain(`from="${LOCAL}"`);
+    expect(stored.first_prompt).toContain(`from="a teammate"`);
+    expect(stored.last_message_preview).toContain(`from="a teammate"`);
     expect(await t.run((ctx) => ctx.db.query("doc_presence").collect())).toEqual([]);
   });
 
@@ -97,7 +97,7 @@ describe("a nameless guest's direct send in the stored previews, no presence row
   test("the team reads both fields as stored", async () => {
     const { as, owner, conv } = await world();
     const read: any = await as(owner).query(api.conversations.getConversation, { conversation_id: String(conv) });
-    expect(read.first_prompt).toContain(`from="${LOCAL}"`);
-    expect(read.last_message_preview).toContain(`from="${LOCAL}"`);
+    expect(read.first_prompt).toContain(`from="a teammate"`);
+    expect(read.last_message_preview).toContain(`from="a teammate"`);
   });
 });

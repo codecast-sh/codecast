@@ -378,7 +378,7 @@ export function killSessionsLedger(r: { total: number; working: string[]; lost?:
 
 /** Joining a team machine: a Linux user of your own on a box others share, which its admin can read. */
 export function teamMachineJoinLedger(r: {
-  machine: string; team: string; admin: string; linuxUser: string; members: number;
+  machine: string; team: string; admin: string; linuxUser: string; commitsAs: string; members: number;
   load: { cpu_pct?: number; mem_free_gb: number; mem_total_gb: number; busy: boolean } | null;
   adminOnline: boolean;
 }): SwitchLedger {
@@ -395,6 +395,7 @@ export function teamMachineJoinLedger(r: {
     ],
     rows: [
       { k: "Your user", v: r.linuxUser },
+      { k: "Commits as", v: r.commitsAs },
       { k: "Runs as", v: "You · your Claude account" },
       { k: "Root", v: `${r.admin} (admin)`, tone: "warn" },
       { k: "Installs", v: "Your bun, cast, agent CLIs" },
