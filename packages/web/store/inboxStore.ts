@@ -12,7 +12,6 @@ import { parseStagePinRef, stagePinRowId } from "@codecast/shared/contracts/stag
 import type { InitiativeMetric } from "@codecast/shared/contracts/initiative";
 import { captureError } from "../lib/analytics";
 import type { ResourceOffloadIntent } from "@codecast/shared/contracts/resourceOffloadIntent";
-import { applyModelPreferenceOp, type ModelPreferenceOp, type ModelPreferences } from "@codecast/shared/contracts/modelPreferences";
 import type { CloudPlacementProgress, RewindFilesOp, RewindStagedMark } from "@codecast/shared/contracts";
 import type { RoleIcon } from "@codecast/shared/contracts/roleIcon";
 import { approvesSecretRead, cleanSecretEdit, type SecretMeta, type SecretMetaEdit } from "@codecast/shared/contracts/secrets";
@@ -406,6 +405,7 @@ import { createProjectUpdatesSlice, type ProjectUpdatesSliceActions } from "./pr
 import { createRepoIconsSlice, type RepoIconsSliceActions } from "./repoIconsSlice";
 import { createProjectRepoLinksSlice, type ProjectRepoLinksSliceActions } from "./projectRepoLinksSlice";
 import { createVoiceSettingsSlice, type VoiceSettingsSliceActions, type VoiceSettingsSliceState } from "./voiceSettingsSlice";
+import { createModelSettingsSlice, type ModelSettingsSliceActions } from "./modelSettingsSlice";
 import { createPhoneSettingsSlice, type PhoneSettingsSliceActions, type PhoneSettingsSliceState } from "./phoneSettingsSlice";
 import { createLineWorkflowSlice, type LineWorkflowSliceActions } from "./lineWorkflowSlice";
 import { createLineSlice, type LineSliceActions } from "./lineSlice";
@@ -6610,7 +6610,7 @@ function dropGuestKnock(draft: any, guestId: string): void {
 // RegisteredCollectionSlots: every collection in CLIENT_SYNC_REGISTRY gets a
 // typed `Record<string, any>` slot here by registration alone; the explicit
 // fields below narrow the ones with a real row type.
-interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSliceActions, ProjectUpdatesSliceActions, RepoIconsSliceActions, ProjectRepoLinksSliceActions, VoiceSettingsSliceActions, VoiceSettingsSliceState, PhoneSettingsSliceActions, PhoneSettingsSliceState, LineWorkflowSliceActions, LineSliceActions, PrioritiesSliceActions, TrialSliceActions, ExpectationsSliceActions, OpsSliceActions, McpSliceActions, LiveArtifactsSliceActions, MeetingBotsSliceActions, HuddleSliceActions, AgentConnectionsSliceActions, SessionOwnersSliceActions, DecisionReexplainSliceActions, SessionTagSliceActions, ClaudeProfileSliceActions, AgentProfileSliceActions, ShareLinkSliceActions, ComposeSliceState, Omit<RegisteredCollectionSlots, keyof ChatSliceState | keyof OrgSliceState> {
+interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSliceActions, ProjectUpdatesSliceActions, RepoIconsSliceActions, ProjectRepoLinksSliceActions, VoiceSettingsSliceActions, VoiceSettingsSliceState, PhoneSettingsSliceActions, PhoneSettingsSliceState, ModelSettingsSliceActions, LineWorkflowSliceActions, LineSliceActions, PrioritiesSliceActions, TrialSliceActions, ExpectationsSliceActions, OpsSliceActions, McpSliceActions, LiveArtifactsSliceActions, MeetingBotsSliceActions, HuddleSliceActions, AgentConnectionsSliceActions, SessionOwnersSliceActions, DecisionReexplainSliceActions, SessionTagSliceActions, ClaudeProfileSliceActions, AgentProfileSliceActions, ShareLinkSliceActions, ComposeSliceState, Omit<RegisteredCollectionSlots, keyof ChatSliceState | keyof OrgSliceState> {
   sessions: Record<string, InboxSession>;
   pending: Record<string, PendingEntry>;
   currentSessionId: string | null;
@@ -7993,8 +7993,6 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   revokeTeamReadKey: (teamId: string, keyId: string) => void;
   revokeDeviceEnrollment: (teamId: string, enrollmentId: string) => void;
   restoreDeviceEnrollment: (teamId: string, enrollmentId: string) => void;
-  setDefaultModel: (agentClient: string, model: string | null) => void;
-  setModelPreference: (agentClient: string, op: ModelPreferenceOp) => void;
   updateNotificationSettings: (patch: { notifications_enabled?: boolean; notification_preferences?: Record<string, any>; muted_members?: string[]; muted_projects?: string[]; muted_folders?: string[]; machine_wide_presence?: boolean; sessions_read_dms?: boolean }) => void;
   /** "Only my top priorities" (convex priorityFocus.set): one workspace's line, a top N or null for All. */
   setPriorityFocus: (workspace: string, top: number | null) => void;
@@ -10014,7 +10012,7 @@ function retireAckedLockInDraft(draft: any, key: string, restore = true): void {
   const fieldAt = key.lastIndexOf(":");
   const storeAt = key.indexOf(":");
   if (storeAt < 0 || fieldAt <= storeAt) return;
-  const row = draft[key.slice(0, storeAt)]?.[key.slice(storeAt + 1, fieldAt)];
+  const row = rowOf(draft[key.slice(0, storeAt)], key.slice(storeAt + 1, fieldAt));
   const field = key.slice(fieldAt + 1);
   if (!row || typeof row !== "object" || !sameShape(row[field], entry.value)) return;
   if (newest === undefined) delete row[field];
@@ -16619,40 +16617,6 @@ const inboxStoreConfig = (set: any, get: any) => ({
     if (row?.value) row.value = { ...row.value, cap_usd: Math.round(capUsd * 100) / 100 };
   }),
 
-  // The viewer's codecast-wide default model for one agent client
-  // (users.default_models, applied server-side at launch). currentUser is a
-  // localFirst singleton, so the pin holds until the echo and rolls back if
-  // the server refuses.
-  setDefaultModel: action(function (this: Draft, agentClient: string, model: string | null) {
-    if (!this.currentUser) return;
-    const next: Record<string, string> = { ...((this.currentUser as any).default_models ?? {}) };
-    if (model === null) delete next[agentClient];
-    else next[agentClient] = model;
-    (this.currentUser as any).default_models = next;
-  }),
-
-  // One operation on a client's starred, hidden and ordered models
-  // (users.model_preferences, applied by applyModelPreference in both apps).
-  // The operation, never the list, goes to the server, which applies it to the
-  // row it holds (a device that never saw another's arrangement cannot erase it).
-  // Paints currentUser now with the same function the server runs. An operation
-  // it refuses (a full list) leaves the row as it is, still goes out, and the
-  // server's refusal comes back as the standard dispatch toast.
-  setModelPreference: action(function (this: Draft, agentClient: string, op: ModelPreferenceOp) {
-    if (!this.currentUser) return;
-    const stored: ModelPreferences = (this.currentUser as any).model_preferences ?? {};
-    let result;
-    try {
-      result = applyModelPreferenceOp(stored[agentClient], op);
-    } catch {
-      return;
-    }
-    const next: ModelPreferences = { ...stored };
-    if (result) next[agentClient] = result;
-    else delete next[agentClient];
-    (this.currentUser as any).model_preferences = next;
-  }),
-
   // The viewer's settings on the users row. currentUser is a localFirst
   // singleton: each switch holds until the echo and rolls back (with the
   // standard dispatch toast) if the server refuses, and two quick toggles
@@ -16883,9 +16847,10 @@ const inboxStoreConfig = (set: any, get: any) => ({
     }
     return { transcriptId, seq, key };
   }),
-  // Settings › Voice and Settings › Phone (voiceSettingsSlice, phoneSettingsSlice).
+  // Settings › Voice and Settings › Phone (voiceSettingsSlice, phoneSettingsSlice), and the models a person picks from (modelSettingsSlice).
   ...createVoiceSettingsSlice(),
   ...createPhoneSettingsSlice(),
+  ...createModelSettingsSlice(),
 
   // =====================
   // SELECTORS

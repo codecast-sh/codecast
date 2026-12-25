@@ -43,13 +43,13 @@ export function newDispatchAckState(): DispatchAckState {
 }
 
 /**
- * The locks this write's acknowledgement settles. An owners change and a
- * priority control settle all of theirs. A decision's answer, which the server
+ * The locks this write's acknowledgement settles. An owners change, a priority
+ * control and a model preference operation settle all of theirs. A decision's answer, which the server
  * drops when it comes late, is known by its locks, whichever action gave it:
  * the decision's own page, Ship on a change card, Apply or Keep on a proposal.
  */
 function locksSettledByAck(action: string, locks: ReadonlyArray<{ key: string; lock: string }> = []): string[] {
-  const all = action === "applySessionOwners" || PRIORITY_ACTIONS.has(action);
+  const all = action === "applySessionOwners" || action === "setModelPreference" || PRIORITY_ACTIONS.has(action);
   return locks.filter((l) => all || (l.key.startsWith("sessionDecisions:") && isAckSettledLockKey(l.key))).map((l) => l.lock);
 }
 
@@ -76,10 +76,10 @@ export function makeDispatchBinding(
       (res) => {
         settle({ ok: true });
         if (action === "answerDecision") releaseHeldAnswer(args?.[0], true);
-        // The server has an owners change, a priority control, a model preference
-        // operation or a decision's answer (which it drops when it comes late): the locks it planted
-        // settle on whatever the server answers since (store settleAckedLocks).
-        if ((action === "applySessionOwners" || action === "answerDecision" || action === "setModelPreference" || PRIORITY_ACTIONS.has(action)) && lockIds?.size) useInboxStore.getState().settleAckedLocks([...lockIds]);
+        // The server has the write: the locks it planted settle on whatever
+        // the server answers since (store settleAckedLocks).
+        const settled = locksSettledByAck(action, meta?.locks);
+        if (settled.length) useInboxStore.getState().settleAckedLocks(settled);
         return res;
       },
       (err) => { settle({ err }); throw err; },

@@ -33,7 +33,7 @@ export const ACK_SETTLED_LOCK_FIELDS: Readonly<Record<string, readonly string[] 
   sessions: ["owned_by_me", "implicit_owner", "org_role_id", "owner_session_id", "parent_conversation_id", "adopted_at", "parent_released_at"],
   priorities: "every",
   currentUser: ["model_preferences"],
-  sessionDecisions: ["status", "answer_index", "answer_text", "answer_json", "resolved_at"],
+  sessionDecisions: DECISION_ANSWER_FIELDS,
 };
 
 /** Whether a pending key (`store:id:field`) names a lock its write's acknowledgement settles. */
