@@ -1340,13 +1340,13 @@ async function sideOwnerOf(tmuxSession: string): Promise<SideOwner> {
 const sideTmux = (args: string[]) => tmuxExec(args, { timeout: 3000, killSignal: "SIGKILL" });
 
 /** A session's side sessions, on whichever of this machine's tmux servers they are. */
-function sideSessionsOf(owner: SideOwner, opts: { markedOnly?: boolean } = {}): Promise<SideSession[]> {
+function sideSessionsOf(owner: SideOwner): Promise<SideSession[]> {
   return findSideSessions(owner, {
     tmux: sideTmux,
     list: (args) => listEveryServer(args, (argv) => _execFileAsync("tmux", argv, { timeout: 3000, killSignal: "SIGKILL", env: TMUX_ENV }), TMUX_ENV),
     hosts: () => livePaneHosts(owner.sessionId ?? ""),
     log,
-  }, opts);
+  });
 }
 
 /** Every process of some side sessions, those that left their pane's tree included. */
@@ -1360,16 +1360,22 @@ async function markSideSessions(sides: SideSession[], owner: SideOwner): Promise
   for (const side of sides) await markSideSession(side, owner, sideTmux).catch((err) => log(`[KILL] could not mark side session ${side.name}: ${String(err).split("\n")[0]}`, "warn"));
 }
 
-/** End a conversation's spared side sessions when no pane is left to end them with: a stop that was to continue the
- *  session spared them, and it ended before it ran again. */
-async function endSparedSideSessions(owner: SideOwner, by: string): Promise<void> {
-  const sides = await sideSessionsOf(owner, { markedOnly: true });
+/** Do to a session's side sessions what its stop means for them, when no pane's stop did: the agent ran without one (the
+ *  Claude SDK backend, a Codex app-server thread) or its pane is gone. */
+async function settleSideSessions(owner: SideOwner, fate: SessionFate, by: string): Promise<void> {
+  const sides = await sideSessionsOf(owner);
   if (!sides.length) return;
-  await stopReapPlan(await sideSessionsPlan(sides)).catch(() => 0);
-  for (const side of sides) {
-    await closeSideSession(side, sideTmux).catch(() => {});
-    log(`[KILL] ended side session ${describeSide(side)}: its session ended by=${by}`);
+  if (fate === "continues") await markSideSessions(sides, owner);
+  else {
+    await stopReapPlan(await sideSessionsPlan(sides)).catch(() => 0);
+    await closeReapPlanTmux({ sideSessions: sides });
   }
+  logSides(sides, fate, `by=${by}`);
+}
+
+function logSides(sides: SideSession[], fate: SessionFate, detail: string): void {
+  const [did, why] = fate === "ends" ? ["ended", "its session ended"] : ["left running", "its session continues"];
+  for (const side of sides) log(`[KILL] ${did} side session ${describeSide(side)}: ${why} ${detail}`);
 }
 
 /** Close what a plan leaves of its tmux: the side sessions, and the session's own server. */
@@ -1422,8 +1428,7 @@ export async function killTmuxSessionAndTree(tmuxSession: string, fate: SessionF
   if (plan) await stopReapPlan(plan).catch(() => 0);
   if (plan?.sideSessions.length) {
     if (fate === "ends") await closeReapPlanTmux({ sideSessions: plan.sideSessions });
-    const did = fate === "ends" ? "ended" : "left running", why = fate === "ends" ? "its session ended" : "its session continues";
-    for (const side of plan.sideSessions) log(`[KILL] ${did} side session ${describeSide(side)}: ${why} tmux=${tmuxSession} by=${by}`);
+    logSides(plan.sideSessions, fate, `tmux=${tmuxSession} by=${by}`);
   }
   try {
     await tmuxExec(plan?.server ? ["-L", plan.server, "kill-server"] : ["kill-session", "-t", tmuxSession]);
@@ -6910,7 +6915,7 @@ export async function killLocalPanesForConversation(
     log(`[${context}] Killed tmux ${derivedName} by derived name (session ${derivedSessionId?.slice(0, 8) ?? "?"}) for conversation ${conversationId.slice(0, 12)}`);
     killed++;
   }
-  if (fate === "ends") await endSparedSideSessions({ sessionId, conversationId }, context).catch((err) => log(`[${context}] side session sweep failed: ${String(err).split("\n")[0]}`, "warn"));
+  await settleSideSessions({ sessionId, conversationId }, fate, context).catch((err) => log(`[${context}] side session sweep failed: ${String(err).split("\n")[0]}`, "warn"));
   return killed;
 }
 
@@ -10034,7 +10039,7 @@ async function executeRemoteCommand(
           // (split-brain) — reap every local backend, then clear the in-memory
           // delivery/resume bookkeeping.
           await stopLocalSessionBackends(conversationId, sessionId, "continues").catch(() => {});
-          const leftRunning = await leaveSideSessions({ sessionId, conversationId }, "MOVE");
+          const leftRunning = await leaveInTmux(await movePlan(sessionId, conversationId), { sessionId, conversationId }, "MOVE");
           await clearConversationDeliveryAndResumeState(conversationId, sessionId, "move_to_device").catch(() => {});
           result = JSON.stringify({ moved: true, to: toDeviceId, left_running: leftRunning });
           log(`[MOVE] done — ${sessionId.slice(0, 8)} now owned by ${toDeviceId.slice(0, 8)}`);
@@ -10275,13 +10280,16 @@ async function executeRemoteCommand(
         }
         const hadPane = resumeSessionCache.has(sessionId) || startedSessionTmux.has(conversationId);
         log(`[MIGRATE] quiescing ${sessionId.slice(0, 8)} (${mode}${status ? `, status ${status}` : ""})`);
-        // Named now, stopped at release: a move that fails after this point
-        // restarts the agent here, and a background render must survive that.
-        const sides = await sideSessionsOf({ sessionId, conversationId });
-        const outside = await outsideSideSessions(await sessionProcessesOutsideTree(sessionId).catch(() => [] as ResourceProcess[]), sides);
         await stopLocalSessionBackends(conversationId, sessionId, "continues").catch(() => {});
         await clearConversationDeliveryAndResumeState(conversationId, sessionId, "quiesce_session").catch(() => {});
-        result = JSON.stringify({ quiesced: true, mode, had_pane: hadPane, status: status ?? null, outside: [...sides.map((side) => ({ name: `tmux session ${side.name}`, via: "left_running" })), ...outside.map((p) => ({ pid: p.pid, name: p.name, via: p.detached }))] });
+        // Named now, stopped at release: a move that fails after this point
+        // restarts the agent here, and a background render must survive that.
+        const plan = await movePlan(sessionId, conversationId);
+        result = JSON.stringify({ quiesced: true, mode, had_pane: hadPane, status: status ?? null, outside: [
+          ...plan.sides.map((side) => ({ name: `tmux session ${side.name}`, via: "left_running" })),
+          ...plan.inTmux.map((p) => ({ pid: p.pid, name: `${p.name} (in a tmux pane)`, via: "left_running" })),
+          ...plan.stops.map((p) => ({ pid: p.pid, name: p.name, via: p.detached })),
+        ] });
         break;
       }
       case "run_cast": {
@@ -10386,8 +10394,9 @@ async function executeRemoteCommand(
         // The session goes on elsewhere, and the server can move one by itself when its machine freezes: the programs
         // it left in tmux sessions of its own stay up here until the session is killed.
         await stopLocalSessionBackends(conversationId, sessionId, "continues").catch(() => {});
-        const leftRunning = await leaveSideSessions({ sessionId, conversationId }, "RELEASE");
-        const stopped = sessionId ? await stopSessionProcessesOutsideTree(sessionId, conversationId) : [];
+        const plan = sessionId ? await movePlan(sessionId, conversationId) : { sides: await sideSessionsOf({ conversationId }), inTmux: [], stops: [] };
+        const leftRunning = await leaveInTmux(plan, { sessionId, conversationId }, "RELEASE");
+        const stopped = sessionId ? await stopOutsideTree(sessionId, plan.stops) : [];
         await clearConversationDeliveryAndResumeState(conversationId, sessionId, "release_session").catch(() => {});
         result = JSON.stringify({ released: true, stopped: stopped.map((p) => ({ pid: p.pid, name: p.name, via: p.detached })), left_running: leftRunning });
         break;
@@ -20854,6 +20863,12 @@ async function teardownConversationBackendsLive(
   // Once more after the stop: a hook from the dying process (a tool call
   // posted in the same second) could have reopened it.
   if (!opts.keepTurnClaims) turnClaims().releaseConversation(conversationId);
+  // No pane stopped here, so none marked what the agent left in tmux: the session may come back under another id.
+  // A stop that ends the session settles them once its panes are gone too (killLocalPanesForConversation).
+  if (fate === "continues" && !torn.killedTmux) {
+    const sessionId = sdkSession ?? torn.appServerThreadId ?? buildReverseConversationCache(readConversationCache())[conversationId];
+    if (sessionId) await settleSideSessions({ sessionId, conversationId }, fate, "teardown").catch((err) => log(`[REMOTE] side session sweep failed: ${String(err).split("\n")[0]}`, "warn"));
+  }
   return sdkSession ? { ...torn, killedSdk: sdkSession } : torn;
 }
 
@@ -20896,21 +20911,33 @@ async function outsideSideSessions(procs: ResourceProcess[], sides: SideSession[
   return procs.filter((p) => !inside.has(p.pid) && !keys.has(tmuxSessionKeyOf(p.pid) ?? ""));
 }
 
-/** Leave a moved session's side sessions running here, marked and named: killing the session later ends them. */
-async function leaveSideSessions(owner: SideOwner, context: string): Promise<Array<{ tmux: string; pids: number[] }>> {
-  const sides = await sideSessionsOf(owner);
-  await markSideSessions(sides, owner);
-  for (const side of sides) log(`[${context}] left running side session ${describeSide(side)}: its session continues on another machine`);
-  return sides.map((side) => ({ tmux: side.name, pids: side.panes.map((pane) => pane.pid) }));
+type MovePlan = { sides: SideSession[]; inTmux: ResourceProcess[]; stops: ResourceProcess[] };
+
+/**
+ * What a move does with what a session started outside its agent's tree: the one rule quiesce_session reports by and
+ * release_session acts on. Read once its own panes are closed. A program in tmux stays up and everything else stops.
+ * `inTmux` are those of no side session found: "tmux" is read from the process table alone, so a tmux server that does
+ * not answer, or one session shared with another agent, never costs a program there or has it called stopped.
+ */
+async function movePlan(sessionId: string, conversationId: string): Promise<MovePlan> {
+  const sides = await sideSessionsOf({ sessionId, conversationId });
+  const rest = await outsideSideSessions(await sessionProcessesOutsideTree(sessionId).catch(() => [] as ResourceProcess[]), sides);
+  const inTmux = rest.filter((p) => p.detached === "tmux");
+  const keys = new Set(inTmux.map((p) => tmuxSessionKeyOf(p.pid)).filter(Boolean));
+  return { sides, inTmux, stops: rest.filter((p) => p.detached !== "tmux" && !keys.has(tmuxSessionKeyOf(p.pid))) };
 }
 
-// Stop them, all but what is in a tmux pane: the session's own panes are closed
-// by now, and its side sessions stay up. Rows come from one table read and every pid must still run the
+/** Leave a moved session's programs in tmux running here, marked and named: killing the session later ends them. */
+async function leaveInTmux(plan: MovePlan, owner: SideOwner, context: string): Promise<Array<{ tmux?: string; pids: number[] }>> {
+  await markSideSessions(plan.sides, owner);
+  for (const side of plan.sides) log(`[${context}] left running side session ${describeSide(side)}: its session continues on another machine`);
+  for (const p of plan.inTmux) log(`[${context}] left running ${p.name} (pid ${p.pid}) in a tmux pane: its session continues on another machine`);
+  return [...plan.sides.map((side) => ({ tmux: side.name, pids: side.panes.map((pane) => pane.pid) })), ...plan.inTmux.map((p) => ({ pids: [p.pid] }))];
+}
+
+// Stop what a move stops. Rows come from one table read and every pid must still run the
 // program the attribution named, so a recycled pid is never signalled.
-async function stopSessionProcessesOutsideTree(sessionId: string, conversationId: string): Promise<ResourceProcess[]> {
-  // "tmux" is read from the process table alone, so a tmux server that does not answer never costs a pane its program.
-  const jobs = (await sessionProcessesOutsideTree(sessionId).catch(() => [] as ResourceProcess[])).filter((p) => p.detached !== "tmux");
-  const procs = await outsideSideSessions(jobs, await sideSessionsOf({ sessionId, conversationId }));
+async function stopOutsideTree(sessionId: string, procs: ResourceProcess[]): Promise<ResourceProcess[]> {
   if (procs.length === 0) return [];
   const byPid = new Map(procs.map((p) => [p.pid, p]));
   const rows = (await snapshotProcessTableAsync({ timeout: 10_000 })).filter((r) => {
