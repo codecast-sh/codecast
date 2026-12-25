@@ -8,8 +8,9 @@
 // A leaf module with no imports: the CLI, the page routes and the editor share it.
 
 const DIR = "_pic";
-// Not inside a longer path or word.
-const START = "(?<![\\w./-])";
+// Not inside a longer path or word. The letter of an escape in a script's or
+// JSON string ("Look:\nhttps://...") is no word.
+const START = "(?:(?<![\\w./-])|(?<=\\\\(?:[bfnrtv]|u[0-9a-fA-F]{4})))";
 const PICTURE = `${DIR}\\/[0-9a-f]{32}\\.(?:png|jpeg|gif|webp|avif|bmp)`;
 const PICTURE_PATH = new RegExp(`^${PICTURE}$`);
 const STORED = new RegExp(
@@ -34,6 +35,17 @@ export function storedPictureUrls(text: string, origins: readonly string[]): str
   const urls = new Set<string>();
   for (const [, url, origin] of text.matchAll(STORED)) if (origins.includes(origin)) urls.add(url);
   return [...urls];
+}
+
+/** Storage addresses under `origins` in forms movePagePictures leaves alone, as written: inside a longer address, without a scheme, or with escaped slashes. */
+export function unmovedPictureUrls(text: string, origins: readonly string[]): string[] {
+  const rest = text.replace(STORED, (whole, _url, origin: string) => (origins.includes(origin) ? " " : whole));
+  const slash = "(?:\\\\?\\/|%2F)";
+  const found = origins.flatMap((origin) => {
+    const host = origin.replace(/^https?:\/\//, "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return rest.match(new RegExp(`(?:https?(?::|%3A))?${slash}{2}${host}${slash}api${slash}storage${slash}[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}`, "gi")) ?? [];
+  });
+  return [...new Set(found)];
 }
 
 /** A folder's files whose text can name a picture. */

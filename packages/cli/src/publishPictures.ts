@@ -8,7 +8,7 @@ import type { PublishDeps } from "./castApi.js";
 import { bundleSizeError, formatBytes, PUBLISH_MAX_BYTES } from "./publishCommand.js";
 import type { PublishPayload } from "./publish.js";
 import { entryPath, INLINE_BUDGET_BYTES } from "./publishBudget.js";
-import { canNamePictures, pagePicturePath, pagePicturesIn, storedPictureUrls } from "@codecast/shared/contracts/pagePictures";
+import { canNamePictures, pagePicturePath, pagePicturesIn, storedPictureUrls, unmovedPictureUrls } from "@codecast/shared/contracts/pagePictures";
 
 type Picture = { bytes: Buffer; mediaType: string };
 // A storage address never changes what it holds, so a --watch republish fetches nothing again.
@@ -49,6 +49,14 @@ export async function takePictures(deps: PublishDeps, payload: PublishPayload): 
   for (const at of new Set(texts.flatMap((t) => pagePicturesIn(t.text)))) {
     if (!carried.has(at)) process.stderr.write(fmt.warning(`the page names ${at}, a picture of an already published page that is not here, so it will not show. Put the picture's original address back and publish again\n`));
   }
+
+  const unmoved = new Map(texts.flatMap((t) => unmovedPictureUrls(t.text, origins)).map((url) => [url, "it is not written as a plain https:// address"]));
+  for (const f of files) {
+    if (canNamePictures(f.path) || !f.bytes.includes("api/storage/")) continue;
+    const text = f.bytes.toString("utf-8");
+    for (const url of [...storedPictureUrls(text, origins), ...unmovedPictureUrls(text, origins)]) unmoved.set(url, `addresses in ${f.path} are left as written`);
+  }
+  for (const [url, why] of unmoved) warnKept(url, why);
 
   // The entry page is always sent inline; the others share what is left of the
   // inline budget, smallest first.
