@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { RunOnDeviceItems, TeamMachineMoveReview } from "../DeviceBadge";
+import { RunOnDeviceItems, TeamMachineMoveReview, useRosterDevice } from "../DeviceBadge";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "../ui/dropdown-menu";
 import { ChevronRight } from "lucide-react";
 import { useInboxStore, type InboxSession } from "../../store/inboxStore";
@@ -11,13 +11,12 @@ import { useT } from "../../hooks/useI18n";
 import { sessionCardTitle } from "../../lib/sessionCard";
 import { machineWaitDetail, machineWaitReason, machineWaitStatusLabel } from "../../lib/machineWait";
 import { compactAge } from "../../lib/threadState";
-import { useRosterDevice } from "../DeviceBadge";
 
 const SHOWN = 8;
 
 /** The sessions waiting on this machine, longest wait first, each opening
- *  itself. Draws nothing while the machine is keeping up. */
-export function MachineWaitingSessions({ deviceId, onOpenSession }: { deviceId: string; onOpenSession?: () => void }) {
+ *  itself or moving to another machine. Draws nothing while the machine is keeping up. */
+export function MachineWaitingSessions({ deviceId }: { deviceId: string }) {
   const t = useT();
   const { waits, now } = useMachineWaits();
   const device = useRosterDevice(deviceId);
@@ -27,8 +26,7 @@ export function MachineWaitingSessions({ deviceId, onOpenSession }: { deviceId: 
   if (!wait) return null;
   const statusLabel = machineWaitStatusLabel(machineWaitReason(device));
   const open = (row: InboxSession) => {
-    if (onOpenSession) onOpenSession();
-    else useInboxStore.getState().closeSettingsModal();
+    useInboxStore.getState().closeSettingsModal();
     openSession(row._id);
   };
   return (

@@ -113,20 +113,41 @@ export function machineOutOfService<T extends RetiredProbe & { last_seen: number
 }
 
 /**
- * The machines a picker, a move menu or a machine list shows: every one still
+ * The machines a machine list or a bulk move shows: every one still
  * in service, plus the ones named in `keep` (the machine a session runs on,
  * has picked or is moving to), so their rows still say where it is. A dead VM,
  * a laptop's old install that has not reported in a day, or a cloud host whose
  * instance is gone stays out; Settings → Devices shows it as inactive and
- * removes it.
+ * removes it. Everyday pickers show fewer: everydayMachines.
  */
-export function listedMachines<T extends RetiredProbe & InfrastructureProbe & { device_id: string; last_seen: number }>(
+export function listedMachines<T extends RetiredProbe & { device_id: string; last_seen: number }>(
   machines: readonly T[],
-  keep?: string | null | ReadonlyArray<string | null | undefined>,
+  keep?: MachinesToKeep,
   now = Date.now(),
 ): T[] {
-  const kept = new Set(typeof keep === "string" ? [keep] : (keep ?? []).filter((id): id is string => !!id));
-  return machines.filter((d) => kept.has(d.device_id) || (!isInfrastructureMachine(d) && !machineOutOfService(d, machines as T[], now)));
+  const kept = keptIds(keep);
+  return machines.filter((d) => kept.has(d.device_id) || !machineOutOfService(d, machines as T[], now));
+}
+
+/**
+ * The machines offered when a person chooses where a session runs: the listed
+ * ones without the dedicated workers (isInfrastructureMachine), plus the ones
+ * named in `keep`. Pass the machine the session resolves to, whether or not
+ * it was picked by hand, so the person always sees where it runs.
+ */
+export function everydayMachines<T extends RetiredProbe & InfrastructureProbe & { device_id: string; last_seen: number }>(
+  machines: readonly T[],
+  keep?: MachinesToKeep,
+  now = Date.now(),
+): T[] {
+  const kept = keptIds(keep);
+  return listedMachines(machines, keep, now).filter((d) => kept.has(d.device_id) || !isInfrastructureMachine(d));
+}
+
+type MachinesToKeep = string | null | ReadonlyArray<string | null | undefined>;
+
+function keptIds(keep: MachinesToKeep | undefined): Set<string> {
+  return new Set(typeof keep === "string" ? [keep] : (keep ?? []).filter((id): id is string => !!id));
 }
 
 type InfrastructureProbe = { infrastructure?: boolean; is_remote?: boolean; line_host?: boolean; reserved_for?: string | null };

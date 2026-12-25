@@ -8,7 +8,7 @@ import { useSessionMachines } from "../../hooks/useSessionMachines";
 import { useLocalDeviceId } from "../../hooks/useLocalDeviceId";
 import { useDefaultAgentType } from "../../hooks/usePinnedAgents";
 import { defaultSessionMachineId } from "../../lib/sessionMachines";
-import { listedMachines } from "../../lib/machinePicker";
+import { everydayMachines } from "../../lib/machinePicker";
 import { HAND_AGENTS, handAgentType, handLedger } from "../../lib/handToAgent";
 import type { ChatMessageRow } from "../../store/chatSlice";
 
@@ -64,7 +64,7 @@ export function HandToAgentReview({ channelId, rootKey, message, preview, onClos
   const defaultDevice = useInboxStore((s) => s.clientState.ui?.default_device ?? null);
   const lastPicked = useInboxStore((s) => s.clientState.ui?.last_picked_device_id ?? null);
   const machineId = picked ?? defaultSessionMachineId(devices as any, { projectPath: folder || undefined, defaultDevice, lastPicked, localDeviceId });
-  const machines = useMemo(() => listedMachines(devices as any, machineId) as typeof devices, [devices, machineId]);
+  const machines = useMemo(() => everydayMachines(devices as any, machineId) as typeof devices, [devices, machineId]);
   const machine = machines.find((d) => d.device_id === machineId) ?? null;
 
   const ledger = handLedger({ ...facts, ...(preview ? { preview } : {}), agentType, folder, machine: machine ? deviceDisplayName(machine) : null, machineOffline: !!machine && !(machine as any).online });
