@@ -92,6 +92,51 @@ describe("durable sync delivery through wrapped application saves", () => {
     expect(new Set(db._tables.sync_actions.map((r: any) => r.position)).size).toBe(64);
   });
 
+  test("one scheduled job continues across full batches even when later slots have no job", async () => {
+    const { ctx, db, runJobs, scheduled } = fixture();
+    const collector = makeSyncAckCollector();
+    attachSyncOutbox(ctx, collector);
+    for (let i = 0; i < 65; i++) await collector.enqueue!("user:owner", "tasks", String(i), "upsert", {});
+    expect(scheduled).toHaveLength(1);
+    expect(await runJobs()).toBe(3);
+    expect(db._tables.sync_actions).toHaveLength(65);
+    expect(db._tables.sync_outbox.every((row: any) => !row.pending)).toBe(true);
+  });
+
+  test("a drain reads only through its start time, including when checking for more work", async () => {
+    const { ctx, db, scheduled } = fixture();
+    const first = await save(ctx, { fields: { title: "Ready" } });
+    const later = await save(ctx, { fields: { title: "Later" } });
+    // Model a new key beyond the transaction's snapshot. Reading that part
+    // of the index would make a concurrent insert invalidate this drain.
+    await db.patch(later.receipts[0].id, { updated_at: Date.now() + 60_000 });
+    scheduled.length = 0;
+    await drainSyncOutbox(ctx, first.receipts[0].id);
+    expect(db._tables.sync_actions).toHaveLength(1);
+    expect((await db.get(later.receipts[0].id))?.pending).toBe(true);
+    expect(scheduled).toHaveLength(0);
+  });
+
+  test("a full drain reserves its ordered positions with one head write", async () => {
+    const { ctx, db } = fixture();
+    for (let i = 0; i < 30; i++) await save(ctx, { fields: { title: String(i) } });
+    for (const op of ["scope_removed", "scope_added"] as const) {
+      await enqueueSyncAction(ctx, "user:owner", "scope", "team", op);
+    }
+    const headUpdates = () => db._patched.filter(({ _id }) => _id === db._tables.sync_heads[0]._id);
+    await drainSyncOutbox(ctx, db._tables.sync_outbox[0]._id);
+    expect(db._tables.sync_heads[0].position).toBe(32);
+    expect(headUpdates()).toHaveLength(0); // The insert already includes the entire reservation.
+    const actions = db._tables.sync_actions.sort((a: any, b: any) => a.position - b.position);
+    expect(actions.map((a: any) => a.position)).toEqual(Array.from({ length: 32 }, (_, i) => i + 1));
+    expect(actions.filter((a: any) => a.entity_type === "scope").map((a: any) => a.op)).toEqual(["scope_removed", "scope_added"]);
+    for (const row of db._tables.sync_outbox) expect(actions[row.position - 1].entity_id).toBe(row.entity_id);
+    for (let i = 0; i < 3; i++) await save(ctx, { fields: { title: String(i) } });
+    await deliverAll(ctx);
+    expect(headUpdates()).toHaveLength(1);
+    expect(db._tables.sync_heads[0].position).toBe(35);
+  });
+
   test("superseded writes and unsets coalesce, receipts settle only after delivery", async () => {
     const { ctx, db } = fixture();
     const a = await save(ctx, { fields: { title: "Old", subtitle: "Remove" } });

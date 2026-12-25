@@ -80,7 +80,7 @@ export function useReveal(id: string, version?: number, touchId?: boolean, clear
         }
         const p = res.payload as SecretPayload;
         // Only the Vault panel keeps the seed across a blur.
-        if (shown === shownRef.current) setSeed((p as LoginPayload).totp_seed ?? null);
+        if (shown === shownRef.current && (!clearSeedOnDrop || gen === generation.current)) setSeed((p as LoginPayload).totp_seed ?? null);
         if (gen === generation.current) {
           setPayload(p);
           touch();

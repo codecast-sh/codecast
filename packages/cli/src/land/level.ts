@@ -27,6 +27,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { git, gitTry } from "../wipSnapshot.js";
 import { execFileAsync } from "../proc.js";
+import { acquireFileLock } from "../lockFile.js";
 
 const NULL_SHA = "0000000000000000000000000000000000000000";
 const GITLINK = "160000";
@@ -269,6 +270,8 @@ function removeFile(root: string, rel: string): void {
   }
 }
 
+type LevelOptions = { rewritten?: boolean; dryRun?: boolean; worktreeBase?: Map<string, string | null>; onWrite?: (rel: string) => void };
+
 /**
  * Move the checkout at `cwd` to `target`. With `rewritten`, the branch's own
  * commits may be absent from target by sha because the caller replayed them
@@ -279,8 +282,22 @@ function removeFile(root: string, rel: string): void {
  * typing descends from the frozen blob, so the merge must start there or
  * every later keystroke reads as a conflict with the shipped version.
  */
-export async function levelCheckout(cwd: string, target: string, opts: { rewritten?: boolean; dryRun?: boolean; worktreeBase?: Map<string, string | null>; onWrite?: (rel: string) => void } = {}): Promise<LevelResult> {
+export async function levelCheckout(cwd: string, target: string, opts: LevelOptions = {}): Promise<LevelResult> {
   const root = await git(cwd, ["rev-parse", "--show-toplevel"]);
+  // Git locks each index write separately. Hold the checkout across the
+  // snapshot, writes and any rollback so a second level reads the new HEAD.
+  const dir = await git(root, ["rev-parse", "--absolute-git-dir"]);
+  const release = await acquireFileLock(path.join(dir, "codecast", "level.lock"), {
+    staleMs: Number.POSITIVE_INFINITY, signals: false, what: "cast land level",
+  });
+  try {
+    return await levelLocked(root, target, opts);
+  } finally {
+    release();
+  }
+}
+
+async function levelLocked(root: string, target: string, opts: LevelOptions): Promise<LevelResult> {
   const from = await git(root, ["rev-parse", "HEAD"]);
   const to = await git(root, ["rev-parse", `${target}^{commit}`]);
   const empty: LevelResult = { ok: true, from, to, written: [], deleted: [], absorbed: [], merged: [], kept: [], conflicts: [] };

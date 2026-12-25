@@ -100,7 +100,7 @@ A green `cast check` or a passing test shows that code runs, not that the featur
 
 Why: the owner caught done claims that rested on scores and typechecks while the real outcome was absent.
 
-Evidence [PR-verify-2]: codecast/e2738e6f, codecast/790a2342, codecast/6daad809, codecast/0d9ef32a, codecast/888615d7, codecast/755cd934, codecast/581cec6f, codecast/a8b245ca, codecast/725d13c6, codecast/d705a0c6, codecast/ebce6af8, codecast/0e3c08b1, codecast/b75f8546, codecast/67aaee4b, codecast/82008f00, codecast/7865e28e, codecast/45f858c2, codecast/ae2b94e4.
+Evidence [PR-verify-2]: codecast/e2738e6f, codecast/790a2342, codecast/6daad809, codecast/0d9ef32a, codecast/888615d7, codecast/755cd934, codecast/581cec6f, codecast/a8b245ca, codecast/725d13c6, codecast/d705a0c6, codecast/ebce6af8, codecast/0e3c08b1, codecast/b75f8546, codecast/67aaee4b, codecast/82008f00, codecast/7865e28e, codecast/45f858c2, codecast/ae2b94e4, codecast/2affbfb2.
 
 ## Design
 
@@ -134,7 +134,7 @@ When a person acts on something from one surface (replies from a decision card, 
 
 Why: an action that makes its item vanish, leaves the old selection in place or strands the person in another view reads as broken, and they stop trusting that acting from a card or alert lands anywhere useful.
 
-Evidence [CC-design-1, CC-store-1]: 11 corrections across 11 sessions: codecast/55c400b3, codecast/7d29c234, codecast/76fe128d, codecast/39df5298, codecast/8e5223fc, codecast/8561dae2, codecast/c96a9c00, codecast/1f3d41ae, codecast/88643666, codecast/3908e2bc, codecast/dfcace80.
+Evidence [CC-design-1, CC-store-1]: 14 corrections across 14 sessions: codecast/55c400b3, codecast/7d29c234, codecast/76fe128d, codecast/39df5298, codecast/8e5223fc, codecast/8561dae2, codecast/c96a9c00, codecast/1f3d41ae, codecast/88643666, codecast/3908e2bc, codecast/dfcace80, codecast/37c85d23, codecast/3b43d9e1, codecast/2affbfb2.
 
 ### CC-design-5 Every question takes a free answer, shown first
 
@@ -143,6 +143,14 @@ Wherever the product asks a person something, the most visible way to respond is
 Why: options an agent wrote rarely hold the answer a person has in mind, and a free answer hidden behind a link or a Revise press makes them pick a near miss or give up on the card.
 
 Evidence: 3 corrections across 3 sessions: codecast/b2a3d34d, codecast/7f1330b9, codecast/3904ca65.
+
+### CC-design-6 Every item says where it came from and where it stands
+
+A card, row or message shows who or what produced it (a person, a session, a station, a trigger) and which step of its process it is at, drawn the same way everywhere. Text an agent relayed or a system generated is never drawn as if the person it mentions wrote it.
+
+Why: a person deciding or replying needs to know whose words they are reading and what happens after they act; a misattributed or unplaced item makes them guess.
+
+Evidence: 2 corrections across 2 sessions: codecast/6fa43885, codecast/295241c0.
 
 ## Product
 
@@ -170,7 +178,7 @@ Keep the human's attention for what only they can do. Work an agent delegates or
 
 Why: every row in the needs-input queue costs attention, and inbox noise and needless wakes buried the few asks that mattered and wasted tokens.
 
-Evidence: 48 corrections across 39 sessions: codecast/75340f90, codecast/eb7cdbed, codecast/ac950a1e, codecast/2622f9a4, codecast/b8189b1a, codecast/fb8e21ef, codecast/jx7csbd, codecast/jx76e8h, codecast/jx7bs90, codecast/jx7as3d, codecast/700edf11, codecast/jx7er8q, codecast/7064c786, codecast/c397f70d, codecast/ab9f99a3, codecast/jx72nyf, codecast/jx7ey9r, union-mobile/bb47b784, -Users-ashot-src/c71b7cc8, -Users-ashot-src/421e971d, union-mobile-outreach-backend/d98a708c, codecast/10c015f6, codecast/378a9c20, codecast/88b135ad, codecast/32ae8b13, codecast/0f3d4676, codecast/7bf7bf94, codecast/f596c8b0, codecast/e6536ab5, codecast/4a7919d2, codecast/abe1ff02, codecast/c97da9d2, codecast/66f03e62, codecast/35ee3cae, codecast/1ff45808, codecast/d39fd226, codecast/5366d46b, codecast/81d60a67, codecast/3560d5fa.
+Evidence: 49 corrections across 40 sessions: codecast/75340f90, codecast/eb7cdbed, codecast/ac950a1e, codecast/2622f9a4, codecast/b8189b1a, codecast/fb8e21ef, codecast/jx7csbd, codecast/jx76e8h, codecast/jx7bs90, codecast/jx7as3d, codecast/700edf11, codecast/jx7er8q, codecast/7064c786, codecast/c397f70d, codecast/ab9f99a3, codecast/jx72nyf, codecast/jx7ey9r, union-mobile/bb47b784, -Users-ashot-src/c71b7cc8, -Users-ashot-src/421e971d, union-mobile-outreach-backend/d98a708c, codecast/10c015f6, codecast/378a9c20, codecast/88b135ad, codecast/32ae8b13, codecast/0f3d4676, codecast/7bf7bf94, codecast/f596c8b0, codecast/e6536ab5, codecast/4a7919d2, codecast/abe1ff02, codecast/c97da9d2, codecast/66f03e62, codecast/35ee3cae, codecast/1ff45808, codecast/d39fd226, codecast/5366d46b, codecast/81d60a67, codecast/3560d5fa, codecast/45afb43c.
 
 ### CC-agents-2 A decision card carries its own context
 

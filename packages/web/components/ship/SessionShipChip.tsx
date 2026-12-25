@@ -7,12 +7,14 @@ import Link from "next/link";
 import { shipHref, type SessionShip } from "../../lib/ship/sessionShip";
 import "./ship.css";
 
-export function SessionShipChip({ ship }: { ship: SessionShip | null }) {
+export function SessionShipChip({ ship, className = "" }: { ship: SessionShip | null; className?: string }) {
   if (!ship) return null;
+  const deploying = ship.tone === "working" && /^Deploy/i.test(ship.words);
   // The words are their own flex item: an ellipsis needs a box that can shrink below its text, which the chip's anonymous text is not.
   const body = <><i aria-hidden /><span className="ssc-words">{ship.words}</span></>;
   const href = shipHref(ship);
+  const cls = className ? `ssc ${className}` : "ssc";
   return href
-    ? <Link href={href} className="ssc" data-tone={ship.tone} title={ship.words} onClick={(e) => e.stopPropagation()} data-session-ship={ship.words}>{body}</Link>
-    : <span className="ssc" data-tone={ship.tone} title={ship.words} data-session-ship={ship.words}>{body}</span>;
+    ? <Link href={href} className={cls} data-tone={ship.tone} data-deploying={deploying ? "true" : undefined} title={ship.words} onClick={(e) => e.stopPropagation()} data-session-ship={ship.words}>{body}</Link>
+    : <span className={cls} data-tone={ship.tone} data-deploying={deploying ? "true" : undefined} title={ship.words} data-session-ship={ship.words}>{body}</span>;
 }
