@@ -84,6 +84,7 @@ export function activeCodexSummary(): CodexAuthSummary {
 // ---------------------------------------------------------------------------
 
 export interface CodexProfileMeta {
+  reserved_for?: string;
   email?: string;
   account_id?: string;
   plan?: string;
@@ -115,10 +116,27 @@ const VALID_PROFILE_NAME = /^[a-z0-9][a-z0-9._-]{0,40}$/i;
 /** Snapshot the active login into a named profile dir. Refuses unusable blobs
  * (API-key-only or logged out) so a bad save can't poison a good profile. */
 export function saveCodexProfile(name: string, opts: { autoNamed?: boolean } = {}): CodexProfileMeta & { name: string } {
-  if (!VALID_PROFILE_NAME.test(name)) {
-    throw new CodexAccountError(`Invalid profile name "${name}"`);
+  return storeCodexLogin(name, readActiveCodexAuth(), opts.autoNamed);
+}
+
+/** A second sign-in gets its own temporary CODEX_HOME so a cancelled login
+ * cannot sign the machine out or overwrite the grant its sessions use. */
+export function enrollCodexLogin(raw: string): string {
+  const summary = decodeCodexAuth(raw);
+  if (!summary.usable || !summary.account_id || !summary.email) {
+    throw new CodexAccountError("Sign in with a ChatGPT account to add it to the pool");
   }
-  const raw = readActiveCodexAuth();
+  if (sameLogin(activeCodexSummary(), summary)) {
+    throw new CodexAccountError("This account is already active. Choose another ChatGPT account.");
+  }
+  const index = readProfileIndex();
+  const existing = profileCovering(index, summary);
+  const name = existing?.[0] ?? deriveProfileName(summary.email, Object.keys(index.profiles));
+  return storeCodexLogin(name, raw, !existing).name;
+}
+
+function storeCodexLogin(name: string, raw: string | null, autoNamed?: boolean) {
+  if (!VALID_PROFILE_NAME.test(name)) throw new CodexAccountError("Invalid Codex profile name");
   const summary = decodeCodexAuth(raw);
   if (!raw || !summary.usable) {
     throw new CodexAccountError(
@@ -136,12 +154,21 @@ export function saveCodexProfile(name: string, opts: { autoNamed?: boolean } = {
     account_id: summary.account_id,
     plan: summary.plan,
     saved_at: Date.now(),
-    ...(opts.autoNamed || index.profiles[name]?.auto_named === name ? { auto_named: name } : {}),
+    ...(index.profiles[name]?.reserved_for ? { reserved_for: index.profiles[name].reserved_for } : {}),
+    ...(autoNamed || index.profiles[name]?.auto_named === name ? { auto_named: name } : {}),
   };
   index.profiles[name] = meta;
   writeProfileIndex(index);
   invalidateCodexAccountsCache();
   return { name, ...meta };
+}
+
+export function reserveCodexProfile(name: string, purpose?: string): void {
+  const index = readProfileIndex();
+  if (!Object.hasOwn(index.profiles, name)) throw new CodexAccountError("Unknown Codex profile");
+  index.profiles[name].reserved_for = purpose?.trim() || undefined;
+  writeProfileIndex(index);
+  invalidateCodexAccountsCache();
 }
 
 export function readProfileAuth(name: string): string | null {
@@ -180,9 +207,7 @@ export function resolveCodexAccount(name?: string): CodexAccountTarget {
   const active = activeCodexSummary();
   const index = readProfileIndex();
   const usage = readUsageCache().accounts;
-  const isActive = (meta: CodexProfileMeta): boolean =>
-    !!((active.account_id && meta.account_id === active.account_id) ||
-      (active.email && meta.email === active.email));
+  const isActive = (meta: CodexProfileMeta) => sameLogin(active, meta);
 
   if (name) {
     const meta = index.profiles[name];
@@ -213,6 +238,50 @@ export function resolveCodexAccount(name?: string): CodexAccountTarget {
   };
 }
 
+function sameLogin(a: CodexProfileMeta, b: CodexProfileMeta): boolean {
+  if (a.account_id && b.account_id && a.account_id !== b.account_id) return false;
+  if (a.email && b.email) return a.email === b.email;
+  return !!a.account_id && a.account_id === b.account_id;
+}
+
+/** Keep the newest outgoing grant before changing the file Codex reads.
+ * A queued switch names both ends so a later sign-in invalidates it. */
+export function switchCodexAccount(name: string, expected?: { from: string; to: string }): string {
+  const index = readProfileIndex();
+  if (!VALID_PROFILE_NAME.test(name) || !Object.hasOwn(index.profiles, name)) {
+    throw new CodexAccountError("Unknown Codex profile");
+  }
+  const outgoing = readActiveCodexAuth();
+  const active = decodeCodexAuth(outgoing);
+  const raw = readProfileAuth(name);
+  const target = decodeCodexAuth(raw);
+  if (!raw || !target.usable || !sameLogin(target, index.profiles[name])) {
+    throw new CodexAccountError("Saved Codex login is missing or changed");
+  }
+  if (expected && index.profiles[name].reserved_for) throw new CodexAccountError("Codex profile is reserved");
+  if (expected && (!expected.from || !expected.to || active.email !== expected.from || target.email !== expected.to)) {
+    throw new CodexAccountError("Codex login changed since the switch was requested");
+  }
+  if (active.usable && sameLogin(active, target)) return name;
+  if (outgoing !== null || fs.existsSync(activeAuthPath())) {
+    if (!active.usable || !(active.email || active.account_id)) {
+      throw new CodexAccountError("Cannot preserve the current Codex login");
+    }
+    const previous = profileCovering(index, active);
+    if (previous) saveCodexProfile(previous[0]);
+    else autoSaveActiveCodexProfile();
+  }
+  if (readActiveCodexAuth() !== outgoing || readProfileAuth(name) !== raw) {
+    throw new CodexAccountError("Codex credentials changed during the switch");
+  }
+  atomicWriteFile(activeAuthPath(), raw, { mode: 0o600 });
+  atomicWriteFile(path.join(defaultConfigDir(), "codex-active.json"), JSON.stringify({
+    key: target.account_id || target.email, since: Date.now(),
+  }), { mode: 0o600 });
+  invalidateCodexAccountsCache();
+  return name;
+}
+
 /** The saved profile covering a login, matched by account_id with email as the
  * fallback. One predicate, because "is this account already saved", "which
  * profile do I re-snapshot into" and "which account is this pane on" are the
@@ -223,9 +292,7 @@ function profileCovering(
 ): [string, CodexProfileMeta] | undefined {
   if (!summary.usable || (!summary.account_id && !summary.email)) return undefined;
   return Object.entries(index.profiles).find(
-    ([, meta]) =>
-      (summary.account_id && meta.account_id === summary.account_id) ||
-      (summary.email && meta.email === summary.email),
+    ([, meta]) => sameLogin(summary, meta),
   );
 }
 
@@ -540,12 +607,14 @@ export async function refreshCodexUsageSnapshots(
 
 export interface CodexAccountsHeartbeatPayload {
   active_email?: string;
+  active_since?: number;
   active_uuid?: string; // account_id — same field name as the Claude payload
   /** When the active login's access token runs out: past it, this machine cannot read Codex Cloud until it signs in again. */
   active_expires_at?: number;
   profiles: Array<{
     name: string;
     email?: string;
+    reserved_for?: string;
     subscription?: string; // ChatGPT plan ("pro", "plus", …)
     usage?: Omit<CodexUsageSnapshot, "plan_type">;
   }>;
@@ -570,11 +639,16 @@ const payloadCache = createMtimeGatedCache<CodexAccountsHeartbeatPayload | null>
             // snapshot time (upgrades/downgrades show without a re-login).
             if (plan_type) plan = plan_type;
           }
-          return { name, email: meta.email, subscription: plan, usage: usageOut };
+          return { name, email: meta.email, subscription: plan, usage: usageOut, reserved_for: meta.reserved_for };
         })
         .sort((a, b) => a.name.localeCompare(b.name));
       if (active.email || active.account_id || profiles.length > 0) {
-        value = { active_email: active.email, active_uuid: active.account_id, ...(active.access_expires_at ? { active_expires_at: active.access_expires_at } : {}), profiles };
+        let active_since: number | undefined;
+        try {
+          const stamp = JSON.parse(fs.readFileSync(path.join(defaultConfigDir(), "codex-active.json"), "utf8"));
+          if (stamp.key === (active.account_id || active.email) && Number.isFinite(stamp.since)) active_since = stamp.since;
+        } catch { /* no prior switch */ }
+        value = { active_since, active_email: active.email, active_uuid: active.account_id, ...(active.access_expires_at ? { active_expires_at: active.access_expires_at } : {}), profiles };
       }
     } catch {
       value = null;

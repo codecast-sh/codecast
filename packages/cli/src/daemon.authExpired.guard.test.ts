@@ -65,4 +65,10 @@ describe("the pending subscription and its spread_after", () => {
     const poll = block("const pollPendingNow = () => {", "setInterval(pollPendingNow");
     expect(poll.slice(poll.indexOf(".catch("))).toContain("if (spreadAfter) { spreadAfter = undefined; setupSubscription(); }");
   });
+
+  test("a stuck read or a busy delivery cannot hold the next queue page indefinitely", () => {
+    const poll = block("const pollPendingNow = () => {", "setInterval(pollPendingNow");
+    expect(poll).not.toContain("await handlePendingMessagesUpdate(messages)");
+    expect(poll).toContain("await withTimeout(");
+  });
 });

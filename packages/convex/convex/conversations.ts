@@ -11994,6 +11994,8 @@ export const getConversationLifecycle = query({
       // refuses to park such a session, because nothing resumes a parked pane
       // when the wakeup comes due. Null when it never armed one.
       loop_state: conv.loop_state ?? null,
+      limited_session: conv.pending_api_error && conv.pending_api_error_kind === "limit"
+        ? { session: conv.session_id, device: conv.owner_device_id } : null,
       // The daemon's Codex app-server recovery must not revive a thread after
       // an in-place switch away from Codex (jx7dj4aq: divider landed, Codex
       // still answered). Null when the row has no stamp.

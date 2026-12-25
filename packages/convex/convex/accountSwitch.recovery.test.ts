@@ -168,6 +168,39 @@ describe("Codex limit parks through the backend handler", () => {
   }
   const commandArgs = (f: any) => f.tables.daemon_commands.map((c: any) => JSON.parse(c.args));
 
+  test("auto switches first, then resumes unpinned Codex parks on fresh evidence", async () => {
+    const f = codexFixture();
+    Object.assign(f.device, { cc_auto_switch: true, cc_recovery_ask: false });
+    const host = { ...f.device, _id: "devices_remote", device_id: "remote", is_remote: true,
+      codex_accounts: { active_email: "codex@example.com", profiles: [] } };
+    f.tables.devices.push(host);
+    const accounts = (f.device as any).codex_accounts;
+    accounts.can_switch = true;
+    for (const [name, percent] of [["next", 5], ["busy", 80]] as const) {
+      accounts.profiles.push({ name, email: name + "@example.com", usage: {
+        fetched_at: f.now, session: { percent, resets_at: f.now + 600_000 },
+      } });
+    }
+    f.tables.conversations.push(f.park(), { ...f.park("pinned"), codex_profile: "busy" },
+      { ...f.park("remote"), owner_device_id: "remote" });
+    expect(await f.run()).toMatchObject({ acted: "codex_switch", profile: "next" });
+    expect(commandArgs(f)).toEqual([expect.objectContaining({
+      codex_switch: { profile: "next", from: "codex@example.com", to: "next@example.com" },
+      continue_blocked: false,
+    })]);
+    expect(f.device.cc_auto_switch_state.attempts.map((a: any) => a.profile)).toContain("codex:next");
+    expect(f.scheduled.length).toBeGreaterThan(0);
+    // Simulate the scheduled check after the daemon reports its new login.
+    f.device.cc_auto_switch_state.last_action_at = f.now - 600_000;
+    accounts.active_email = "next@example.com";
+    accounts.active_since = f.now - 5_000;
+    // A host still reporting the old grant must not get a continue.
+    expect(await f.run()).toMatchObject({ acted: "codex_continue", conversations: 1 });
+    expect(f.tables.pending_messages[0].conversation_id).toBe("conversations_codex");
+    expect(f.tables.pending_messages).toHaveLength(1);
+    expect(f.tables.pending_messages[0].conversation_id).not.toBe("pinned");
+  });
+
   test("a parked Codex row reaches the loop instead of falling out as 'nothing blocked'", async () => {
     const f = codexFixture();
     f.tables.conversations.push(f.park());

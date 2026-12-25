@@ -606,7 +606,10 @@ export class ClaudeSdkBackend {
     });
   }
 
-  /** When the running host started (ms), before the Claude it runs. */
+  hostSnapshot(conversationId: string) {
+    return this.live.get(conversationId)?.client.state;
+  }
+
   hostStartedAt(conversationId: string): number | undefined {
     return this.live.get(conversationId)?.client.state?.startedAt;
   }
