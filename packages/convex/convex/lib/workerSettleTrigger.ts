@@ -7,6 +7,8 @@ import { internal } from "../_generated/api";
 import { NEEDS_INPUT_IDLE_CHECK_DELAY_MS } from "../inboxFilters";
 // A third settle: a session its pull request already ended for, done by its pin, is judged again (prSessionClear.ts).
 export { scheduleClearOnIdle } from "./prClearSettle";
+// A parked one is checked again once its wait would have expired.
+export { scheduleParkCheck } from "./parkCheck";
 
 export type WorkerRow = {
   _id: Id<"conversations">;

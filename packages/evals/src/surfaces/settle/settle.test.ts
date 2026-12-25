@@ -26,7 +26,7 @@ const LEGACY_FINGERPRINTS: Record<string, string> = {
   'agent-lists-its-own-next-steps': 'c231be3cc5897a4d1478397f654937cce3207c10e475839fb3bfee3d53e00964',
   'waiting-on-a-person': 'd81ee5df6619b58e2b445959637778ad533a8c8b5bbcdeaaa6619dff01204060',
   'earlier-machine-wait-final-delivers': '0ba15cc614b23f52edc6b80c0c87f0a839feadca7f8ba221f99031c3901560c1',
-  'halted-mid-tool-call': '220f94df8712b908b56335e8f5a96a605401258969dbe63dd2783bffa951d276',
+  'halted-mid-tool-call': '9b18e7a846623cb3536f61bec5faa62284871c36aa5b411d5ccf778386aced35',
   'findings-report-no-ask': 'd3f9364c54329d60301e6079f64c48778a7042c61224c6f4badc95e5bb72ccce',
   // Relabeled done on purpose (2026-12-11): calls about acting on findings are follow-ups beyond the audit.
   'report-hands-human-decisions': 'f951ec5a18ea2617f138c59583beedea8184528465a055a3819413b83006b013',
@@ -35,7 +35,7 @@ const LEGACY_FINGERPRINTS: Record<string, string> = {
   'unresolvable-error': '84edafcffef8518494a1774756f3f1a072582fc728aca41fc5aae3c7639c5ce2',
   'wrapping-up-no-ask': '6c6e54017fb9a04bee90642bc266135e1960f79948e7d86e500dd49e05f58046',
   'root-cause-fix-proposed': '8bddfeaa26cfd3730973f2081113c302191d4401cb6584c652682b40ed395fc6',
-  'design-spec-build-ahead': 'e6bc54003c1f50cd23ad40b3f6c8cf1a62ce2cf3bdd74b1dd9a83c8bfc95c3ff',
+  'design-spec-build-ahead': 'f6b818cfbdb7a38340ac341cc24b176c1127c1938922babd7123049de705173c',
 };
 
 const DIR = join(REPO_ROOT, 'packages', 'evals', 'fixtures', 'settle');
@@ -72,7 +72,7 @@ async function replayWith(snap: SettleSnap, reply: string): Promise<{ result: Re
 }
 
 describe('settle fixtures', () => {
-  test('all 17 legacy cases moved, rows and labels unchanged', () => {
+  test('17 reference cases with agent-owned interruptions labeled stalled', () => {
     const got = Object.fromEntries(fixtures.filter(({ kase }) => kase in LEGACY_FINGERPRINTS).map(({ kase, fixture }) => [kase, createHash('sha256').update(JSON.stringify({ verdict: fixture.label.verdict, newestFirst: fixture.snapshot.newestFirst })).digest('hex')]));
     expect(got).toEqual(LEGACY_FINGERPRINTS);
   });

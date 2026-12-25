@@ -1,0 +1,26 @@
+{
+  "name": "settle waiting-on-person-after-machine",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:waiting-on-person-after-machine"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "settle:waiting-on-person-after-machine",
+    "title": "settle waiting-on-person-after-machine"
+  },
+  "asOf": "2026-09-01T12:00:00.000Z",
+  "trigger": {
+    "type": "settle"
+  },
+  "meta": {
+    "surface": "settle",
+    "visibility": "public",
+    "snapshot": "fixtures/settle/waiting-on-person-after-machine.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "1ebadf46-d3c6-4621-8996-afdc1d336af6",
+  "createdAt": "2026-12-25T17:56:30.121Z"
+}

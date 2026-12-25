@@ -1,0 +1,26 @@
+{
+  "name": "settle waiting-on-ship-run",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:waiting-on-ship-run"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "settle:waiting-on-ship-run",
+    "title": "settle waiting-on-ship-run"
+  },
+  "asOf": "2026-09-01T12:00:00.000Z",
+  "trigger": {
+    "type": "settle"
+  },
+  "meta": {
+    "surface": "settle",
+    "visibility": "public",
+    "snapshot": "fixtures/settle/waiting-on-ship-run.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "1eb2f640-4020-43e6-80ac-1bce3bb9d8c7",
+  "createdAt": "2026-12-25T17:56:30.586Z"
+}
