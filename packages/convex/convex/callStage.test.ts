@@ -70,6 +70,21 @@ describe("call stage pins", () => {
     await expect(as(ids.ben).mutation(api.callStage.pin, { room_key: ids.room, ref: `doc:${ids.mine}` })).rejects.toThrow("No doc");
   });
 
+  test("a pinned page shows its title when it is open; a locked one names itself only to those who see it in their pages", async () => {
+    const { t, ids, as } = await world();
+    await t.run(async (ctx) => {
+      const base = { user_id: ids.ana, owner_key: "k", version: 1, size: 1, created_at: 1, updated_at: 1, storage_id: await (ctx as any).storage.store(new Blob(["x"])) };
+      await ctx.db.insert("artifacts", { ...base, slug: "openpage1", title: "Open notes" } as any);
+      await ctx.db.insert("artifacts", { ...base, slug: "lockedpage", title: "Locked notes", password_hash: "h", workspace: `user:${ids.ana}` } as any);
+    });
+    for (const slug of ["openpage1", "lockedpage"]) await as(ids.ben).mutation(api.callStage.pin, { room_key: ids.room, ref: `https://codecast.sh/a/${slug}` });
+    const titles = async (u: string) => Object.fromEntries((await as(u).query(api.callStage.listPins, { room_key: ids.room })).map((p: any) => [p.slug, p.title]));
+    expect(await titles(ids.ben)).toEqual({ openpage1: "Open notes", lockedpage: null });
+    expect(await titles(ids.ana)).toEqual({ openpage1: "Open notes", lockedpage: "Locked notes" });
+    const lines = await t.run(async (ctx) => (await ctx.db.query("call_chat_messages").collect()).map((m: any) => m.text));
+    expect(lines.join(" ")).not.toContain("Locked notes");
+  });
+
   test("pinning the same thing twice is one pin; past the limit the oldest leaves", async () => {
     const { t, ids, as } = await world();
     await as(ids.ana).mutation(api.callStage.pin, { room_key: ids.room, ref: `doc:${ids.note}` });
