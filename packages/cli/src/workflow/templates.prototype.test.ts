@@ -27,7 +27,7 @@ describe("prototype.cast template", () => {
     expect(resolveWorkflowSource("prototype")?.label).toBe("builtin:prototype");
     expect(validateWorkflow(graph)).toEqual([]);
     expect(graphHash(parseWorkflowFile(path.join(TEMPLATE_DIR, "prototype.cast")))).toBe(graphHash(graph));
-    expect([...graph.nodes.keys()].sort()).toEqual(["card", "card_draft", "card_write", "ci_red", "decide", "drop", "exit", "free", "ground", "implement", "park", "preview", "rebase", "rejected", "reopen", "review", "shape", "ship", "start", "stopped", "unrouted", "verify", "watch"]);
+    expect([...graph.nodes.keys()].sort()).toEqual(["card", "card_draft", "card_write", "ci_red", "decide", "drop", "exit", "free", "ground", "implement", "in_line", "park", "preview", "rebase", "rejected", "reopen", "review", "shape", "ship", "start", "stopped", "unrouted", "unshipped", "verify", "watch"]);
     for (const id of ["verify", "rebase", "ship", "watch", "card_draft", "card", "park", "drop"]) expect(graph.nodes.get(id)!.script).toBe(line.nodes.get(id)!.script);
     expect(graph.nodes.get("ground")!.prompt).toStartWith(line.nodes.get("ground")!.prompt!.trimEnd());
     expect(graph.nodes.get("review")!.prompt).toStartWith(line.nodes.get("review")!.prompt!.trimEnd());
@@ -67,7 +67,7 @@ describe("prototype.cast template", () => {
     const queue = ["start"];
     while (queue.length) for (const n of next(queue.shift()!)) if (!seen.has(n)) { seen.add(n); queue.push(n); }
     expect([...graph.nodes.keys()].filter((id) => !seen.has(id))).toEqual([]);
-    expect([...graph.nodes.keys()].filter((id) => next(id).length === 0).sort()).toEqual(["ci_red", "exit", "rejected", "stopped", "unrouted"]);
+    expect([...graph.nodes.keys()].filter((id) => next(id).length === 0).sort()).toEqual(["ci_red", "exit", "in_line", "rejected", "stopped", "unrouted", "unshipped"]);
   });
 
   test("routing: ground to shape, check to preview, a branch that did not come up back to the builder, Ship through the free station", () => {
@@ -101,6 +101,9 @@ describe("prototype.cast template", () => {
     expect(fired("verify", { ...mockApproved, outcome: "success" })).toEqual(["preview"]);
     expect(fired("review", { ...mockApproved, review_verdict: "approve" })).toEqual(["card_draft"]);
     expect(fired("ship", { outcome: "failure", "ship.exit_code": "7", "ship.json": '{"ci_red_rounds":1}' })).toEqual(["implement"]);
+    // An approved change that did not land ends where the line's does (unlandedShip.test.ts runs both).
+    const ends = (code: string, more = {}) => fired("ship", { outcome: "failure", "ship.exit_code": code, ...more });
+    expect([ends("1"), ends("3"), ends("4"), ends("4", { "ship.free.visits": "3" }), ends("5")]).toEqual([["unshipped"], ["rebase"], ["ship"], ["in_line"], ["exit"]]);
   });
 
   describe("station scripts", () => {

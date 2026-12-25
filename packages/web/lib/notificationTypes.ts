@@ -92,6 +92,8 @@ export const taskTypes = new Set([
   "deploy_dropped_work",
   // An automatic deploy failed and holds its commit (convex deploys.ts onDeployStatus).
   "auto_deploy_failed",
+  // A deploy target stays behind main past its deadline (convex deployBehind.ts).
+  "deploy_behind",
   // Production is still paused and the person lifts it (convex deployPause.ts remindPauses).
   "production_paused",
 ]);
@@ -135,6 +137,7 @@ export const typeLabels: Record<string, string> = {
   cause_reopened: "problem came back",
   deploy_dropped_work: "dropped your work",
   auto_deploy_failed: "automatic deploy failed",
+  deploy_behind: "behind main",
   production_paused: "production still paused",
   decision_answered_for_you: "answered for you",
   decision_passed: "passed you a decision",
@@ -190,6 +193,7 @@ export const typeColors: Record<string, string> = {
   cause_reopened: "text-red-400",
   deploy_dropped_work: "text-sol-orange",
   auto_deploy_failed: "text-red-400",
+  deploy_behind: "text-sol-orange",
   production_paused: "text-sol-orange",
   decision_answered_for_you: "text-sol-yellow",
   decision_passed: "text-sol-yellow",

@@ -3254,6 +3254,7 @@ registerSessionParkingCommands(program, { post: cliPost, print: text => console.
 
 import { promptHiddenSecret } from "./hiddenSecret.js";
 import { ACCOUNT_COPY_AUTO_WARNING } from "./accountCopyAutoWarning.js";
+import { GIT_PUSH } from "./gitPush.js";
 import { writeFdSync } from "./syncStdio.js";
 
 const keysCmd = program
@@ -5966,7 +5967,7 @@ registerSyncVerbs(syncCommand);
 // Every key `cast config` reads and writes: the plain settable ones, then the
 // ones with their own setter below. The help and the unknown-key error both
 // read this list, so they cannot disagree.
-const CONFIG_SETTABLE_KEYS = ["auth_token", "web_url", "user_id", "convex_url", "team_id", "excluded_paths", "claude_args", "codex_args", "browser_capture", "vault_sites", "cloud_mirror_enabled", "cloud_mirror_exclude", "cloud_mirror_include", "sync_always", "sync_never", "session_trailer", "tmux_server_per_session", "level_checkouts_enabled", "messaging_only", "claude_account_copy_auto"] as const;
+const CONFIG_SETTABLE_KEYS = ["auth_token", "web_url", "user_id", "convex_url", "team_id", "excluded_paths", "claude_args", "codex_args", "browser_capture", "vault_sites", "cloud_mirror_enabled", "cloud_mirror_exclude", "cloud_mirror_include", "sync_always", "sync_never", "move_leave_behind", "session_trailer", "tmux_server_per_session", "level_checkouts_enabled", "wip_snapshots_enabled", "messaging_only", "claude_account_copy_auto"] as const;
 const CONFIG_ALL_KEYS: readonly string[] = [...CONFIG_SETTABLE_KEYS, "claude_backend", "subagents.per_session", "subagents.per_machine", "check.per_machine", "check.reserve_gb", "interactive_jobs.per_machine", "local_ci.per_machine", "worktree.per_machine", "materialize.per_machine", "flow.device", "agent"];
 
 program
@@ -6022,7 +6023,9 @@ program
         if (config.cloud_mirror_exclude) console.log(`  cloud_mirror_exclude: ${config.cloud_mirror_exclude}`);
         if (config.sync_always) console.log(`  sync_always: ${config.sync_always}`);
         if (config.sync_never) console.log(`  sync_never: ${config.sync_never}`);
+        if (config.move_leave_behind) console.log(`  move_leave_behind: ${config.move_leave_behind}`);
         if (config.cloud_mirror_include) console.log(`  cloud_mirror_include: ${config.cloud_mirror_include}`);
+        console.log(`  wip_snapshots_enabled: ${config.wip_snapshots_enabled === true}`);
         console.log(`  session_trailer: ${config.session_trailer !== false}`);
         console.log(`  messaging_only: ${messagingOnly(config)}`);
         const fleet = normalizeSubagentCaps(config.subagents);
@@ -6258,7 +6261,7 @@ program
     const settableKeys = CONFIG_SETTABLE_KEYS;
     const sensitiveKeys = ["auth_token"];
     // Keys stored as booleans: the setter takes true/false/1/0 and rejects the rest.
-    const BOOLEAN_CONFIG_KEYS = new Set<string>(["cloud_mirror_enabled", "session_trailer", "tmux_server_per_session", "level_checkouts_enabled", "messaging_only", "claude_account_copy_auto"]);
+    const BOOLEAN_CONFIG_KEYS = new Set<string>(["cloud_mirror_enabled", "session_trailer", "tmux_server_per_session", "level_checkouts_enabled", "wip_snapshots_enabled", "messaging_only", "claude_account_copy_auto"]);
     type SettableKey = (typeof settableKeys)[number];
 
     if (!settableKeys.includes(key as SettableKey)) {
@@ -20938,7 +20941,7 @@ plan
               console.log(`  ${c.green}merge${c.reset} ${c.cyan}${branch}${c.reset}`);
               totalMerged++;
               await emitOrchEvent(planId, "merge_succeeded", shortId, branch);
-              spawnSync("git", ["push", "origin", "main"], { stdio: ["pipe", "pipe", "pipe"], cwd: getRealCwd() });
+              spawnSync("git", [...GIT_PUSH, "origin", "main"], { stdio: ["pipe", "pipe", "pipe"], cwd: getRealCwd() });
             } else {
               console.log(`  ${c.yellow}merge-conflict${c.reset} ${c.cyan}${branch}${c.reset} -- needs manual resolution`);
               await emitOrchEvent(planId, "merge_failed", shortId, `Conflict on ${branch}`);
@@ -22650,7 +22653,9 @@ workflow
       process.exit(1);
     }
     const { daemonRunGraph, publishDaemonGraph } = await import("./workflow/daemonGraph.js");
-    const { graph, file: graphFile } = daemonRunGraph(run, wf, projectPath, deviceId(), resume);
+    // A step today's flow no longer has is never taken up on the older graph the run holds: runWorkflow settles it (goneStation.ts).
+    const rewritten = resume ? (await import("./workflow/goneStation.js")).flowWithoutStation(run, wf, projectPath) : null;
+    const { graph, file: graphFile } = rewritten ? { graph: rewritten, file: null } : daemonRunGraph(run, wf, projectPath, deviceId(), resume);
     if (graphFile) {
       await publishDaemonGraph(graphFile, wf, deviceId(), (route, body) => cliPost(route, body, { throwOnError: true }))
         .catch((err) => console.error(`Could not publish ${graphFile}: ${err instanceof Error ? err.message : err}`));

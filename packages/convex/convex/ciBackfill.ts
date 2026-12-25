@@ -17,6 +17,7 @@ import { CI_RUNS_DAYS, CI_RUNS_KEPT, withCiRuns, type CiRunFact } from "@codecas
 import { normalizeRepository } from "./lib/gitRefs";
 import { defaultBranchCiRun } from "./githubWebhooks";
 import { patchSourceStats } from "./lib/sourceStats";
+import { getInstallationToken } from "./lib/githubAppToken";
 
 const GITHUB_API = "https://api.github.com";
 const DAY = 86_400_000;
@@ -90,7 +91,7 @@ export const forTeam = internalAction({
     const facts: CiRunFact[] = [];
     let repositories = 0;
     for (const installation_id of await ctx.runQuery(internal.ciBackfill.teamInstallations, { team_id: args.team_id })) {
-      const { token } = await ctx.runAction(internal.githubApp.getInstallationToken, { installation_id });
+      const { token } = await getInstallationToken(ctx, { installation_id });
       const listed: any[] = [];
       for (let page = 1; page <= 3; page++) {
         const body = await gh(token, `/installation/repositories?per_page=100&page=${page}`);

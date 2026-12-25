@@ -152,7 +152,20 @@ jobs:
       # A new import from another workspace fails the build with "Could not resolve"; add that workspace here.
       - name: Install dependencies
         shell: bash
-        run: bun install --frozen-lockfile --filter ./packages/cli --filter ./packages/convex --filter ./packages/shared
+        env:
+          RELEASE_RUNNER: ${{ vars.CLI_RELEASE_RUNNER }}
+        run: |
+          set -euo pipefail
+          # The disposable Mac starts cold. Compile without signing while Bun installs.
+          # The signing Mac already keeps its compiler output between releases.
+          if [[ "$RELEASE_RUNNER" != codecast ]]; then
+            bun packages/cli/scripts/compile-computer-helper.ts &
+            helper_pid=$!
+          fi
+          failed=0
+          bun install --frozen-lockfile --filter ./packages/cli --filter ./packages/convex --filter ./packages/shared || failed=1
+          if [[ -n "${helper_pid:-}" ]]; then wait "$helper_pid" || failed=1; fi
+          exit "$failed"
 
       # Codecast's release signs on Ashot's Main Mac, whose login keychain holds
       # the Developer ID identity; the certificate is never exported. The runner
@@ -408,6 +421,10 @@ jobs:
           echo "UPLOADED_AFTER=$uploaded_after" >> "$GITHUB_ENV"
           # Finalize's input when codecast's driver starts it (it reads the job's kept files).
           echo "$uploaded_after" > "$RUNNER_TEMP/uploaded-after"
+          # The signed helper has its own content-addressed key. Start it
+          # during the staging cutoff delay and wait for both uploads below.
+          (cd packages/cli && ./scripts/imsg-upload.sh ../web/binaries) &
+          imsg_pid=$!
           sleep 2
           # Bun's S3 client, not the aws CLI: Homebrew's awscli breaks on the signing Mac whenever macOS and Homebrew's
           # Python disagree about libexpat (packages/cli/scripts/r2-put.ts).
@@ -419,11 +436,11 @@ jobs:
           cd packages/web/binaries
           bun ../../cli/scripts/r2-put.ts "$R2_BUCKET" --zstd \
             "$staging/codecast-darwin-arm64.zst=codecast-darwin-arm64" \
-            "$staging/codecast-darwin-x64.zst=codecast-darwin-x64"
-          cd ../../cli
-          # imsg/<sha256>/imsg, skipped when that key already exists; nothing
-          # points at it until finalize publishes the binaries carrying the hash.
-          ./scripts/imsg-upload.sh ../web/binaries
+            "$staging/codecast-darwin-x64.zst=codecast-darwin-x64" &
+          darwin_pid=$!
+          failed=0
+          for pid in "$imsg_pid" "$darwin_pid"; do wait "$pid" || failed=1; done
+          exit "$failed"
 
       # On codecast's machines the driver starts finalize itself, once this job
       # is green, from the manifest and upload time the job kept.

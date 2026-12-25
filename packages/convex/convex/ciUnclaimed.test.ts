@@ -1,0 +1,224 @@
+// A landing whose CI no pool host picks up alerts @infra and @release once (ct-117789), under convex-test: at five
+// minutes and not before, not again while the outage stands, once more when a host claims; never for a landing in line
+// behind a live run, and still for one behind a run whose host died. Synthetic data only.
+import { afterEach, beforeEach, describe, expect, setDefaultTimeout, setSystemTime, test } from "bun:test";
+import { convexTest } from "convex-test";
+import schema from "./schema";
+import { api, internal } from "./_generated/api";
+import type { Id } from "./_generated/dataModel";
+import { allModules } from "./testModules.testkit";
+import { LEASE_TTL_MS } from "./ciLeases";
+import { HANDOFF_MS, UNCLAIMED_ALERT_MS } from "./ciUnclaimed";
+
+setDefaultTimeout(120_000);
+
+const REPO = "codecast-sh/codecast";
+const T0 = Date.parse("2026-12-23T22:32:00Z");
+const MIN = 60_000;
+const sha = (c: string) => c.repeat(40);
+const ENV = ["CI_POOL_ENABLED", "CI_POOL_ON_DEMAND_HOURS", "CAST_MACHINES_AWS_ACCESS_KEY_ID", "CAST_MACHINES_AWS_SECRET_ACCESS_KEY"] as const;
+const was = Object.fromEntries(ENV.map((k) => [k, process.env[k]]));
+const realFetch = globalThis.fetch;
+
+beforeEach(() => { for (const k of ENV) delete process.env[k]; setSystemTime(new Date(T0)); });
+afterEach(() => {
+  setSystemTime();
+  globalThis.fetch = realFetch;
+  for (const k of ENV) if (was[k] === undefined) delete process.env[k]; else process.env[k] = was[k];
+});
+
+async function world(roles: string[] = ["infra", "release"]) {
+  const t = convexTest(schema, allModules);
+  const { user, team, convs } = await t.run(async (ctx: any) => {
+    const user = await ctx.db.insert("users", { name: "Ana" });
+    const team = await ctx.db.insert("teams", { name: "Acme", features: { org: true }, invite_code: "ACME1234", created_at: 1 });
+    await ctx.db.insert("team_memberships", { user_id: user, team_id: team, role: "admin", joined_at: 1 });
+    await ctx.db.insert("github_app_installations", { installation_id: 1, account_login: "codecast-sh", account_type: "Organization", team_id: team });
+    await ctx.db.insert("ci_pools", { workspace: `team:${team}`, team_id: team, repository: REPO, branch: "main", lanes: ["linux"], last_host: "codecast-ci-4", registered_at: 1, updated_at: 1 });
+    const convs: Record<string, string> = {};
+    for (const handle of roles) {
+      const role = await ctx.db.insert("org_roles", { name: handle, handle, host_user_id: user, team_id: team, scope: { project_ids: [], plan_ids: [] }, status: "active", created_at: 1, updated_at: 1 });
+      const conv = await ctx.db.insert("conversations", { user_id: user, team_id: team, session_id: `sess-${handle}`, agent_type: "claude_code", status: "active", message_count: 1, started_at: 1, updated_at: 1 });
+      const anchor = await ctx.db.insert("anchors", { scope_type: "team", team_id: team, bot_user_id: user, host_user_id: user, conversation_id: conv, name: handle, status: "active", org_role_id: role, created_at: 1 });
+      await ctx.db.patch(role, { anchor_id: anchor });
+      convs[conv] = handle;
+    }
+    return { user, team, convs };
+  });
+  const lease = (c: string, queued_at: number, over: Record<string, unknown> = {}): Promise<Id<"ci_leases">> => t.run(async (ctx: any) => ctx.db.insert("ci_leases", {
+    workspace: `team:${team}`, team_id: team, repository: REPO, sha: sha(c), lane: "linux", event: "pull_request", landing: `land/${c}`, status: "queued", attempts: 0, queued_at, updated_at: queued_at, ...over,
+  }));
+  const running = (host: string, claimed_at: number, heartbeat_at: number) => ({ status: "running", host, run_id: `run-${host}`, attempts: 1, claimed_at, heartbeat_at, updated_at: heartbeat_at });
+  const check = async (ms: number) => { setSystemTime(new Date(ms)); return (await t.mutation(internal.ciUnclaimed.check, {}))[0]; };
+  const told = (): Promise<Array<readonly [string, string]>> => t.run(async (ctx: any) => (await ctx.db.query("pending_messages").collect()).map((m: any) => [convs[m.conversation_id], m.content as string] as const));
+  const claim = async (c: string, ms: number, host = "codecast-ci-4") => {
+    setSystemTime(new Date(ms));
+    return await t.withIdentity({ subject: `${user}|s` }).mutation(api.ciLeases.claim, { repository: REPO, sha: sha(c), lane: "linux", event: "pull_request", host, run_id: `run-${c}` });
+  };
+  return { t, team, lease, running, check, told, claim };
+}
+
+describe("a landing no host picks up", () => {
+  test("alerts both roles at five minutes, once for the outage however many wait, and once more when a host claims", async () => {
+    const w = await world();
+    await w.lease("a", T0);
+    await w.lease("b", T0 + MIN);
+    expect(await w.check(T0 + UNCLAIMED_ALERT_MS - 1)).toBeNull();
+    expect(await w.told()).toEqual([]);
+
+    await w.t.run(async (ctx: any) => {
+      await ctx.db.insert("ci_pool_usage", { repository: REPO, month: "2026-12", on_demand_seconds: 40.24 * 3600, updated_at: T0 });
+      const pool = await ctx.db.query("ci_pools").first();
+      await ctx.db.patch(pool._id, { last_pass: { saw: "codecast-ci-4 refused to start (InsufficientInstanceCapacity)", at: T0 + 4 * MIN } });
+    });
+    expect(await w.check(T0 + UNCLAIMED_ALERT_MS)).toBe("raised");
+    const first = await w.told();
+    expect(first.map(([to]) => to).sort()).toEqual(["infra", "release"]);
+    for (const [, text] of first) {
+      expect(text).toContain(`${"a".repeat(10)} (land/a), asked for 5 minutes ago. 2 landings waiting`);
+      expect(text).toContain("last pass, 1 minute ago: codecast-ci-4 refused to start (InsufficientInstanceCapacity)");
+      expect(text).toContain("40.24 used of 40 approved");
+    }
+
+    // The outage goes on, and another landing joins it: nobody is told again.
+    await w.lease("c", T0 + 6 * MIN);
+    for (const m of [6, 7, 20, 40]) expect(await w.check(T0 + m * MIN)).toBeNull();
+    expect(await w.told()).toHaveLength(2);
+
+    // A host is back and takes one: one note, though the others still wait behind it.
+    expect((await w.claim("a", T0 + 41 * MIN)).claimed).toBe(true);
+    expect(await w.check(T0 + 41 * MIN + 1000)).toBe("cleared");
+    const after = (await w.told()).slice(2);
+    expect(after.map(([to]) => to).sort()).toEqual(["infra", "release"]);
+    expect(after[0]![1]).toContain(`codecast-ci-4 took ${"a".repeat(10)} (land/a), 36 minutes after the alert`);
+    expect(await w.check(T0 + 42 * MIN)).toBeNull();
+    expect(await w.told()).toHaveLength(4);
+  });
+
+  test("a claimed or finished request, and a main push, never alert", async () => {
+    const w = await world();
+    await w.lease("a", T0, { status: "done", conclusion: "success", host: "codecast-ci-4", run_id: "r", attempts: 1, claimed_at: T0 + MIN, updated_at: T0 + 8 * MIN });
+    await w.lease("b", T0, { event: "push", landing: undefined });
+    expect(await w.check(T0 + 30 * MIN)).toBeNull();
+    await w.lease("c", T0, w.running("codecast-ci-4", T0 + MIN, T0 + 30 * MIN));
+    expect(await w.check(T0 + 30 * MIN)).toBeNull();
+    expect(await w.told()).toEqual([]);
+  });
+
+  test("a landing in line behind a live run waits its turn, through the moment between two runs; one whose host died does not hold the alert", async () => {
+    const w = await world();
+    const run = await w.lease("a", T0 - 5 * MIN, w.running("codecast-ci-4", T0 - 4 * MIN, T0 + 6 * MIN));
+    await w.lease("b", T0);
+    expect(await w.check(T0 + 6 * MIN)).toBeNull();
+    // It ended: the host is about to take the next one.
+    await w.t.run((ctx: any) => ctx.db.patch(run, { status: "done", conclusion: "success", updated_at: T0 + 7 * MIN }));
+    expect(await w.check(T0 + 7 * MIN + HANDOFF_MS - 1)).toBeNull();
+    expect(await w.check(T0 + 7 * MIN + HANDOFF_MS)).toBe("raised");
+
+    const dead = await world();
+    await dead.lease("a", T0 - 5 * MIN, dead.running("codecast-ci-4", T0 - 4 * MIN, T0 + 4 * MIN));
+    await dead.lease("b", T0);
+    expect(await dead.check(T0 + 4 * MIN + LEASE_TTL_MS)).toBeNull();
+    expect(await dead.check(T0 + 4 * MIN + LEASE_TTL_MS + 1)).toBe("raised");
+  });
+
+  test("another repository's or lane's running hosts do not hold the alert", async () => {
+    const w = await world();
+    await w.lease("a", T0);
+    await w.lease("b", T0, { ...w.running("union-line-6", T0, T0 + 5 * MIN), repository: "union-ai/union-mobile" });
+    await w.lease("c", T0, { ...w.running("some-mac", T0, T0 + 5 * MIN), lane: "darwin" });
+    expect(await w.check(T0 + 5 * MIN)).toBe("raised");
+  });
+
+  test("a run whose host was taken away waits from then, and with nothing else queued still alerts when nobody requeues it", async () => {
+    const w = await world();
+    await w.lease("a", T0, w.running("codecast-ci-4", T0 + MIN, T0 + 10 * MIN));
+    expect(await w.check(T0 + 14 * MIN)).toBeNull();
+    expect(await w.check(T0 + 15 * MIN)).toBe("raised");
+
+    const back = await world();
+    await back.lease("a", T0, { ...back.running("codecast-ci-4", T0 + MIN, T0 + 10 * MIN) });
+    setSystemTime(new Date(T0 + 10 * MIN));
+    await back.t.mutation(internal.ciLeases.requeueHostLeases, { repository: REPO, hosts: ["codecast-ci-4"] });
+    expect(await back.check(T0 + 14 * MIN)).toBeNull();
+    expect(await back.check(T0 + 15 * MIN)).toBe("raised");
+    // The claim before the alert is not the host coming back.
+    expect(await back.check(T0 + 16 * MIN)).toBeNull();
+  });
+
+  test("fires with no pass on record, saying so; a role that cannot be reached is no excuse for the other, and none reached is tried again", async () => {
+    const w = await world(["release"]);
+    await w.lease("a", T0);
+    expect(await w.check(T0 + 5 * MIN)).toBe("raised");
+    expect((await w.told()).map(([to]) => to)).toEqual(["release"]);
+    expect((await w.told())[0]![1]).toContain("has recorded none yet: it is off, or stops before it can record");
+    expect((await w.told())[0]![1]).toContain("0 used of 40 approved");
+
+    const nobody = await world([]);
+    await nobody.lease("a", T0);
+    expect(await nobody.check(T0 + 5 * MIN)).toBeNull();
+    expect(await nobody.t.run(async (ctx: any) => !!(await ctx.db.query("ci_pools").first()).unclaimed)).toBe(false);
+  });
+
+  test("the every-minute metrics poll runs the check, so it does not hang on the pool's own tick", async () => {
+    const w = await world();
+    await w.t.mutation(internal.metrics.pollDue, {});
+    const names = await w.t.run(async (ctx: any) => (await ctx.db.system.query("_scheduled_functions").collect()).map((f: any) => f.name));
+    expect(names.some((n: string) => n.includes("ciUnclaimed"))).toBe(true);
+  });
+});
+
+describe("the alert says what the pool controller last saw", () => {
+  const instance = (id: string, name: string, spot: boolean, state = "stopped") => `<item><instanceId>${id}</instanceId><instanceState><code>80</code><name>${state}</name></instanceState><instanceType>c8id.16xlarge</instanceType><launchTime>2026-12-23T18:00:00.000Z</launchTime>${spot ? "<instanceLifecycle>spot</instanceLifecycle>" : ""}<tagSet><item><key>Name</key><value>${name}</value></item><item><key>codecast-role</key><value>ci-pool</value></item></tagSet></item>`;
+  const awsError = (code: string) => new Response(`<Response><Errors><Error><Code>${code}</Code><Message>none</Message></Error></Errors></Response>`, { status: 500 });
+  /** The alert after the controller passed each minute up to it (or, `passes`, only that many times), and whether its passes threw. */
+  const alertAfter = async (o: { instances: string; start?: string; list?: string; passes?: number }) => {
+    process.env.CI_POOL_ENABLED = "1";
+    process.env.CI_POOL_ON_DEMAND_HOURS = "0";
+    process.env.CAST_MACHINES_AWS_ACCESS_KEY_ID = "AKIATEST";
+    process.env.CAST_MACHINES_AWS_SECRET_ACCESS_KEY = "secret";
+    globalThis.fetch = (async (_url: unknown, init?: { body?: unknown }) => String(init?.body ?? _url).includes("StartInstances")
+      ? awsError(o.start ?? "InsufficientInstanceCapacity")
+      : o.list ? awsError(o.list) : new Response(`<DescribeInstancesResponse><instancesSet>${o.instances}</instancesSet></DescribeInstancesResponse>`)) as unknown as typeof fetch;
+    const w = await world();
+    await w.lease("a", T0);
+    let threw = 0;
+    for (let m = 0; m < (o.passes ?? 5); m++) {
+      setSystemTime(new Date(T0 + m * MIN + 1000));
+      await w.t.action(internal.ciPool.tick, {}).catch(() => { threw++; });
+    }
+    expect(await w.check(T0 + 5 * MIN)).toBe("raised");
+    return { text: (await w.told())[0]![1], threw };
+  };
+  const SPOT = instance("i-0000000000000004", "codecast-ci-4", true);
+  const ON_DEMAND = instance("i-0000000000000009", "codecast-ci-od-9", false);
+
+  test("a spot host with no capacity, and on-demand hosts past the month's hours", async () => {
+    const { text } = await alertAfter({ instances: SPOT + ON_DEMAND });
+    expect(text).toContain("last pass, 1 minute ago: codecast-ci-4 refused to start (InsufficientInstanceCapacity)");
+    expect(text).toContain("no stopped host would start");
+    expect(text).toContain("on-demand off for 2026-12");
+    expect((await alertAfter({ instances: ON_DEMAND })).text).toContain("none is stopped and allowed to start");
+  });
+
+  test("a host that is up and claims nothing is named, and the healthy controller is not blamed", async () => {
+    const { text, threw } = await alertAfter({ instances: instance("i-0000000000000004", "codecast-ci-4", true, "running") });
+    expect(threw).toBe(0);
+    expect(text).toContain("last pass, 1 minute ago: started nothing. hosts it found: codecast-ci-4 (spot) running, on no run");
+    expect(text).not.toContain("it is off");
+  });
+
+  test("an AWS error that ends the pass is kept, with what the pass did first, and still thrown", async () => {
+    const start = await alertAfter({ instances: SPOT, start: "UnauthorizedOperation" });
+    expect(start.threw).toBe(5);
+    expect(start.text).toContain("last pass, 1 minute ago: the pass failed: UnauthorizedOperation. hosts it found: codecast-ci-4 (spot) stopped");
+    const list = await alertAfter({ instances: "", list: "AuthFailure" });
+    expect(list.threw).toBe(5);
+    expect(list.text).toContain("it could not list its hosts, the pass failed: AuthFailure");
+  });
+
+  test("a controller that stopped passing is said to have, with its last pass", async () => {
+    const { text } = await alertAfter({ instances: SPOT, passes: 1 });
+    expect(text).toContain("has recorded none for 5 minutes: it is off, or stops before it can record. Its last, 5 minutes ago: codecast-ci-4 refused");
+  });
+});

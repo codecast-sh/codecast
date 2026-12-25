@@ -23,7 +23,8 @@ import { ROLE_FAILOVER_QUIET_MS, moveBackRefusal, roleFailoverLine, roleHostQuie
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { LOOP_FREEZE_ALERT_MS } from "./daemonLogs";
 import { getSystemConfig } from "./systemConfig";
-import { listTeamMachines, resolveSessionLaunchDevice } from "./sessionLaunch";
+import { claudeProfileMoveRefusal, listTeamMachines, resolveSessionLaunchDevice } from "./sessionLaunch";
+import { templateMoveRefusals } from "./lib/templateHost";
 import { checkConversationAccess } from "./privacy";
 import { findPullableConversation } from "./devices";
 import { allRolesInBoundary, requireRole, userCanAdminRole } from "./lib/orgAccess";
@@ -114,14 +115,19 @@ async function queuedCount(ctx: any, conversationId: Id<"conversations">): Promi
   return n;
 }
 
-/** The machines `ownerId` may move this session to, each with what the move
- *  would check: their own, and a team machine only for a session they own
- *  (performReparentSessionToDevice refuses the rest). */
+/** The machines `ownerId` may move this session to, by the rules
+ *  performReparentSessionToDevice refuses on: their own, a team machine only
+ *  for a session they own, and of those only one that can run it (a template
+ *  role stays on its checkout's machine, a provider profile needs a machine
+ *  that has it). A machine the move would refuse must never be picked: the
+ *  refusal rolls back the owner's line with it, so a role pinned to a closed
+ *  laptop held its queued work and told nobody (2026-12-24). */
 async function candidateHosts(ctx: any, ownerId: Id<"users">, conv: any): Promise<any[]> {
   const own = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", ownerId)).collect();
   const ownsIt = (await checkConversationAccess(ctx, ownerId, conv)) === "owner";
   const team = ownsIt ? (await listTeamMachines(ctx, ownerId)).map((m) => m.device) : [];
-  return [...own, ...team];
+  const pinnedOff = await templateMoveRefusals(ctx, conv);
+  return [...own, ...team].filter((d) => !pinnedOff(d.device_id) && !claudeProfileMoveRefusal(conv, d));
 }
 
 const hostOf = (d: any) => ({ device_id: d.device_id as string, label: (d.label as string) || d.device_id, user_id: d.user_id as Id<"users"> });

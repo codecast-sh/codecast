@@ -244,6 +244,8 @@ never = ["data/local.db", "*.sqlite"]                  # stay on their own machi
 
 A pattern with no `/` matches a name at any depth; `**` crosses folders. A person's own patterns go in `cast config sync_always` and `cast config sync_never` (comma-separated) and add to the repo's. Anything that stayed behind can still be fetched on request: `cast sync pull <path>`.
 
+Moving a session to another machine (`cast migrate`, `cast remote push`) copies the `[setup] copy` files with the checkout, except a short built-in list of credential files such as `packages/convex/.env.local`, which stay on this machine. `cast config move_leave_behind "path/one,path/two"` names more files or folders by exact path, relative to the repository. The move prints what it left. It refuses before copying anything when it cannot keep one here: git tracks or does not ignore the file, an unpushed commit holds it, it is reached through a symlink, or the config cannot be read.
+
 ## `backend`
 
 Which substrate the workspace runs on: `local` (a git worktree here), `e2b` or

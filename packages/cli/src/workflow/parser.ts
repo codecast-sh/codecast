@@ -165,9 +165,13 @@ export function parseWorkflowBase(src: string, dir?: string, file?: string, opts
   return parseWorkflowSource(found.src, found.dir, { ...opts, read }, found.file);
 }
 
+export function removedSteps(child: RawGraph): Set<string> {
+  return new Set([...child.nodes].filter(([, a]) => a.removed === true || a.removed === "true").map(([id]) => id));
+}
+
 /** `child` written on top of `base` (parseWorkflowSource names the rules). */
 function inherit(base: RawGraph, child: RawGraph, baseFile: string, here: string): RawGraph {
-  const removed = new Set([...child.nodes].filter(([, a]) => a.removed === true || a.removed === "true").map(([id]) => id));
+  const removed = removedSteps(child);
   for (const id of removed) if (!base.nodes.has(id)) throw new Error(`${here}: removes ${id}, which ${path.basename(baseFile)} does not have`);
   for (const id of child.fills?.keys() ?? []) {
     const b = base.nodes.get(id);

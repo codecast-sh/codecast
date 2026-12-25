@@ -46,6 +46,10 @@ export async function schedulePushTask(ctx: any, task: any, updates: Record<stri
  * push, so a write that changes nothing the provider shows costs no call.
  */
 export async function patchTask(ctx: any, task: any, updates: Record<string, any>): Promise<void> {
+  // An approve that waits for its change to land (lib/taskLanded) is spent once the task leaves review: the next round needs its own.
+  if (updates.status && updates.status !== "in_review" && task.review_verdict?.waits && !updates.review_verdict) {
+    updates = { ...updates, review_verdict: { ...task.review_verdict, waits: undefined } };
+  }
   await ctx.db.patch(task._id, updates);
   await schedulePushTask(ctx, task, updates);
   // A write that moves the task's critical path settles the priorities linking it (lib/priorityLinks).

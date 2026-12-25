@@ -1,5 +1,8 @@
 /* A flow read top to bottom (FlowOutline.tsx): a numbered rail of stages, then the ways back, the stops and the rules. */
 .fo-reader { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.flv-desc { margin: -4px 0 0; font-size: var(--lw-fs-base); color: var(--lw-ink-2); }
+/* On a flow's card, inside its frame. */
+.lw-flow > .flv-desc { margin: 0; padding: 8px 12px; }
 .fo-mode { display: inline-flex; align-self: flex-start; padding: 2px; gap: 2px; border-radius: 8px; border: 1px solid var(--lw-rule); background: var(--lw-card-2); }
 .fo-mode button { font-size: var(--lw-fs-xs); font-weight: 600; padding: 3px 12px; border-radius: 6px; border: 0; background: none; color: var(--lw-ink-3); cursor: pointer; }
 .fo-mode button[aria-selected="true"] { background: var(--lw-card); color: var(--lw-ink); box-shadow: 0 0 0 1px var(--lw-rule); }

@@ -88,6 +88,8 @@ export type PoolPlan = {
   stop: string[];
   /** The candidates that are on-demand (the fallback), when there are any. */
   onDemand?: string[];
+  /** Hosts wanted when none may start: every one is up, stopping, or on-demand past the month's hours. */
+  none?: number;
 };
 
 const awake = (h: PoolHost) => h.state === "pending" || h.state === "running";
@@ -117,7 +119,7 @@ export function planCiPool(hosts: PoolHost[], demand: PoolDemand, now: number, s
     .sort((a, b) => rank(a) - rank(b) || speed(a) - speed(b) || a.name.localeCompare(b.name))
     .map((h) => h.id);
   const onDemand = candidates.filter((id) => hosts.find((h) => h.id === id)?.market === "on-demand");
-  return { candidates, want: Math.min(want, candidates.length), stop, ...(onDemand.length ? { onDemand } : {}) };
+  return { candidates, want: Math.min(want, candidates.length), stop, ...(onDemand.length ? { onDemand } : {}), ...(want && !candidates.length ? { none: want } : {}) };
 }
 
 /** The pool's hosts out of DescribeInstances XML: one chunk per <instanceId>, read for its own fields. */
@@ -196,6 +198,22 @@ export const recordOnDemand = internalMutation({
   },
 });
 
+/** Keeps what a pass saw and did while work waited, or how it failed, for the alert on a landing no host picks up (ciUnclaimed.ts). */
+export const recordPass = internalMutation({
+  args: { saw: v.string() },
+  handler: async (ctx, { saw }) => {
+    const pools = await ctx.db.query("ci_pools").withIndex("by_repository", (q) => q.eq("repository", CI_POOL_REPOSITORY)).take(10);
+    for (const p of pools) await ctx.db.patch(p._id, { last_pass: { saw: saw.slice(0, 1000), at: Date.now() } });
+  },
+});
+
+/** A pass in words: what it did, then each host as the pass found it, by name. Pure, for tests. */
+export function passText(lines: string[], hosts: PoolHost[], busy: string[]): string {
+  const did = hosts.reduce((s, h) => s.replaceAll(h.id, h.name), lines.join("; "));
+  const found = hosts.map((h) => `${h.name} (${h.market}) ${h.state}${awake(h) ? (busy.includes(h.name) ? ", on a run" : ", on no run") : ""}`).join("; ");
+  return [did || "started nothing", `hosts it found: ${found || "none"}`].join(". ");
+}
+
 /** One pool lane's queue, as ciLeases.demand returns it. */
 export type LeaseDemand = { repository: string; lane: string; waiting: number; running: number; busy_hosts: string[] };
 
@@ -260,12 +278,17 @@ export const tick = internalAction({
   args: {},
   handler: async (ctx): Promise<TickResult> => {
     if (!process.env.CI_POOL_ENABLED) return { skipped: "CI_POOL_ENABLED is not set" };
+    // An AWS error ends the pass; what it had done and the error are kept before it goes on up.
+    const failed = (saw: (error: string) => string) => async (e: unknown): Promise<never> => {
+      await ctx.runMutation(internal.ciPool.recordPass, { saw: saw(`the pass failed: ${e instanceof Ec2Error ? e.code : String(e)}`) });
+      throw e;
+    };
     const xml = await ec2({
       Action: "DescribeInstances",
       "Filter.1.Name": `tag:${CI_POOL_TAG.Key}`, "Filter.1.Value.1": CI_POOL_TAG.Value,
       "Filter.2.Name": "instance-state-name", "Filter.2.Value.1": "pending", "Filter.2.Value.2": "running",
       "Filter.2.Value.3": "stopping", "Filter.2.Value.4": "stopped",
-    });
+    }).catch(failed((error) => `it could not list its hosts, ${error}`));
     const hosts = parsePoolHosts(xml);
     // Webhooks queue only for a registered pool, and a host's own tick registers it only while awake: so the pool
     // registers itself, once an hour, even when it has slept since it was built.
@@ -293,11 +316,18 @@ export const tick = internalAction({
     const settings = poolSettings(process.env, used);
     const plan = planCiPool(hosts, want, Date.now(), settings);
     const on_demand_hours = Math.round(used / 36) / 100;
-    if (!plan.stop.length && !plan.want) return { hosts: hosts.length, queued: want.queued, busy: want.busy, on_demand_hours };
     const lines: string[] = [];
-    const out = await applyPlan(plan, (p) => ec2(p), (m) => lines.push(m));
+    // Every pass with work waiting is kept, one that wanted no host too: a host up and claiming nothing shows only here.
+    const keep = async () => { if (want.queued) await ctx.runMutation(internal.ciPool.recordPass, { saw: passText(lines, hosts, want.busy) }); };
+    if (!plan.stop.length && !plan.want && !plan.none) {
+      await keep();
+      return { hosts: hosts.length, queued: want.queued, busy: want.busy, on_demand_hours };
+    }
+    const out = await applyPlan(plan, (p) => ec2(p), (m) => lines.push(m)).catch(failed((error) => passText([...lines, error], hosts, want.busy)));
+    if (plan.none) lines.push(`wanted ${plan.none} more host(s): none is stopped and allowed to start`);
     if (!settings.onDemand) lines.push(`on-demand off for ${month}: ${on_demand_hours}h of ${settings.onDemandHours}h used`);
     console.log(`ci pool: queued ${want.queued}, busy [${want.busy.join(", ")}]; ${lines.join("; ")}`);
+    await keep();
     return { hosts: hosts.length, queued: want.queued, busy: want.busy, ...out, on_demand_hours };
   },
 });

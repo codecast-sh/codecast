@@ -14,6 +14,10 @@ export const MAX_USER_FILE_SIZE = 25_000_000;
 /** The largest image the conversation accepts; anything bigger is dropped on its way to the thread. */
 export const MAX_IMAGE_SIZE = 5_000_000;
 
+/** The most image URLs one `getImageUrls` answer carries. Convex refuses to return an object of more than 1,024 fields,
+ *  and a long session holds more images than that. */
+export const IMAGE_URLS_PER_QUERY = 500;
+
 // Raster formats only. SVG is deliberately excluded: served from our storage
 // origin it would execute script on direct navigation, and the inline-image
 // pipeline has no reason to carry documents.

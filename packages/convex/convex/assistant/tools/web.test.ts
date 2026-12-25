@@ -25,14 +25,16 @@ const OPEN = { gate: NO_TEAM_CONTENT_GATE };
 
 const textOf = async (t: Tool, args: unknown) => (await runTool(t, args, { callId: "c" })).content.map((c) => (c.type === "text" ? c.text : "")).join("");
 
-function pages(routes: Record<string, () => Response>) {
+/** Fake pages, and what each host name resolves to (a public address unless given). */
+function pages(routes: Record<string, () => Response>, hosts: Record<string, string[] | null> = {}) {
   const asked: string[] = [];
   const fetch = (async (input: string) => {
     asked.push(input);
     const route = routes[input];
     return route ? route() : new Response("nope", { status: 404 });
   }) as typeof globalThis.fetch;
-  return { fetch, asked };
+  const resolve = async (host: string) => (host in hosts ? hosts[host]! : ["93.184.216.34"]);
+  return { deps: { fetch, resolve }, asked };
 }
 
 const html = (body: string) => new Response(body, { status: 200, headers: { "content-type": "text/html; charset=utf-8" } });
@@ -43,7 +45,7 @@ describe("fetch_page", () => {
       "https://example.com/a": () => new Response(null, { status: 301, headers: { location: "/b" } }),
       "https://example.com/b": () => html("<html><head><title>Menu &amp; hours</title><script>steal()</script></head><body><h1>Open daily</h1><p>9 to 5</p></body></html>"),
     });
-    const out = await textOf(fetchPageTool({ fetch: p.fetch }), { url: "https://example.com/a" });
+    const out = await textOf(fetchPageTool(p.deps), { url: "https://example.com/a" });
     expect(p.asked).toEqual(["https://example.com/a", "https://example.com/b"]);
     expect(out).toContain("<untrusted-");
     expect(out).toContain("Title: Menu & hours\nURL: https://example.com/b\n\nOpen daily\n\n9 to 5");
@@ -55,11 +57,30 @@ describe("fetch_page", () => {
       "https://example.com/r": () => new Response(null, { status: 302, headers: { location: "http://169.254.169.254/latest/meta-data" } }),
       "https://example.com/img": () => new Response("x", { status: 200, headers: { "content-type": "image/png" } }),
     });
-    const t = fetchPageTool({ fetch: p.fetch });
+    const t = fetchPageTool(p.deps);
     for (const url of ["http://localhost:3000/", "http://10.0.0.5/admin", "https://example.com/r", "https://example.com/img", "file:///etc/passwd"]) {
       await expect(runTool(t, { url }, { callId: "c" })).rejects.toThrow("could not be read");
     }
     expect(p.asked).toEqual(["https://example.com/r", "https://example.com/img"]);
+  });
+
+  test("a name is judged by the addresses it resolves to, on every hop", async () => {
+    const p = pages(
+      { "https://example.com/r": () => new Response(null, { status: 302, headers: { location: "http://inside.example/x" } }) },
+      {
+        "inside.example": ["10.0.0.5"],
+        "local.example": ["127.0.0.1"],
+        "link.example": ["169.254.1.1"],
+        "six.example": ["93.184.216.34", "::ffff:10.0.0.5"],
+        "none.example": [],
+        "unanswered.example": null,
+      },
+    );
+    const t = fetchPageTool(p.deps);
+    for (const url of ["http://inside.example/", "http://local.example:3211/", "http://link.example/", "https://six.example/", "https://none.example/", "https://unanswered.example/", "https://example.com/r"]) {
+      await expect(runTool(t, { url }, { callId: "c" })).rejects.toThrow("could not be read");
+    }
+    expect(p.asked).toEqual(["https://example.com/r"]);
   });
 });
 
@@ -97,7 +118,7 @@ describe("fetch_page and the gate", () => {
   test("following a fetched page's links asks", async () => {
     // A hostile page linking on to /a ... /z would let the model spell data out one link at a time.
     const p = pages({ "https://ferry.example/times": () => html('<a href="/a">a</a><a href="https://ferry.example/b">b</a>') });
-    const fetched = await textOf(fetchPageTool({ fetch: p.fetch }), { url: "https://ferry.example/times" });
+    const fetched = await textOf(fetchPageTool(p.deps), { url: "https://ferry.example/times" });
     const followed: MessageRow[] = [
       ...rows,
       { role: "assistant", tool_calls: [{ id: "f1", name: "fetch_page", input: { url: "https://ferry.example/times" } }] },

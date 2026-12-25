@@ -112,8 +112,10 @@ describe("the line per machine", () => {
     for (let seed = 1; seed <= 200; seed++) {
       const rows = genProjectableRows(seed, 80, EPOCH).map((r) => on("mac", r));
       // A person's waiting message switches the rule off, so this is the placement without it.
-      const without = (r: any) => placeProjectableRow({ ...r, person_waiting_since: 1 }, false, EPOCH).bucket;
-      const heldOut = rows.filter((r: any) => without(r) === "needs_input" && placeProjectableRow(r, false, EPOCH).bucket !== "needs_input");
+      // It also takes a standing session out of hidden, so both sides are placed as ordinary rows.
+      const bucketOf = (r: any) => placeProjectableRow({ ...r, anchor_id: undefined }, false, EPOCH).bucket;
+      const without = (r: any) => bucketOf({ ...r, person_waiting_since: 1 });
+      const heldOut = rows.filter((r: any) => without(r) === "needs_input" && bucketOf(r) !== "needs_input");
       for (const r of heldOut as any[]) expect(machineWaitSince(r), `s${seed} ${r._id}`).not.toBeNull();
       const [line] = machineWaits(rows as any[], (r) => machineWaitSince(r), EPOCH);
       if (!line) continue;

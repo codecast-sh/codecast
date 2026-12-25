@@ -32,7 +32,10 @@ import * as path from "node:path";
 import type { PageSession } from "./instance.js";
 import { readRecording, type Recording } from "./observe.js";
 import { screenshot } from "./actions.js";
-import { runEngine, runEngineJson, type EngineOptions } from "./engine.js";
+import { readFieldValues, sessionFieldValues, UNMASKABLE, withFieldsMasked, withSessionFieldsMasked } from "./fieldValues.js";
+import { hideUrlFields, sweepFieldValues, type FieldValues } from "./redaction.js";
+import type { PageCtx } from "./pageEval.js";
+import { runEngine, runEngineJson } from "./engine.js";
 import { downscaleWithSips } from "../imageDownscale.js";
 import { inlineImageMarker } from "../inlineImage.js";
 import { MAX_IMAGE_SIZE } from "../imageDownscale.js";
@@ -188,14 +191,21 @@ export interface CaptureOptions {
  */
 export interface FailureSource {
   recording(): Promise<Recording>;
+  /** The page as it looks, with payment and password fields drawn as dots; throws when they cannot be. */
   screenshot(): Promise<Buffer>;
+  /** What the page's fields hold, kept out of the console and request lines. */
+  fields?(): Promise<FieldValues>;
 }
 
 /** The built-in driver: an attached tab, read over CDP. */
 export function pageSource(page: PageSession): FailureSource {
   return {
     recording: () => readRecording(page),
-    screenshot: () => screenshot(page),
+    screenshot: () => withFieldsMasked(page, (masked) => {
+      if (!masked) throw new Error(UNMASKABLE);
+      return screenshot(page);
+    }),
+    fields: () => readFieldValues(page),
   };
 }
 
@@ -206,7 +216,7 @@ export function pageSource(page: PageSession): FailureSource {
  * increasing pseudo-time that preserves their order; only the relative order
  * (newest first) matters to the block.
  */
-export function engineSource(opts: EngineOptions = {}): FailureSource {
+export function engineSource(opts: PageCtx): FailureSource {
   // The engine runs synchronously, so the deadline around these calls cannot
   // cut one short: each is given the ceiling as its own timeout instead.
   const quiet = { ...opts, inherit: false, timeoutMs: CAPTURE_DEADLINE_MS };
@@ -252,14 +262,16 @@ export function engineSource(opts: EngineOptions = {}): FailureSource {
         })),
       };
     },
-    screenshot: async () => {
+    fields: () => sessionFieldValues(opts),
+    screenshot: () => withSessionFieldsMasked(opts, async (masked) => {
+      if (!masked) throw new Error(UNMASKABLE);
       const out = agentTempPath(SHOT_TEMP_KIND, `cast-fail-engine-${Date.now()}.png`);
       const res = runEngine(["screenshot", out], quiet);
       if (res.status !== 0 || !fs.existsSync(out)) throw new Error("engine screenshot failed");
       const buf = fs.readFileSync(out);
       fs.unlinkSync(out);
       return buf;
-    },
+    }),
   };
 }
 
@@ -293,7 +305,11 @@ export async function emitFailureBlock(
       console.log(fmt.muted("console/network unavailable (the tab is not answering)"));
     } else {
       const rec = await withDeadline(source.recording(), CAPTURE_DEADLINE_MS);
-      for (const line of formatFailureContext(rec).lines) console.log(line);
+      const { lines, hasSignal } = formatFailureContext(rec);
+      const text = lines.join("\n");
+      // A page can log what was typed into it.
+      const fields = hasSignal && source.fields ? await withDeadline(source.fields(), CAPTURE_DEADLINE_MS) : null;
+      console.log(hideUrlFields(fields ? sweepFieldValues(text, fields) : text));
     }
 
     await emitScreenshot(source);
@@ -323,7 +339,7 @@ async function emitScreenshot(source: FailureSource): Promise<void> {
     fs.writeFileSync(out, bytes, { mode: TEMP_FILE_MODE });
     console.log(fmt.muted(`screenshot: ${out}`));
     if (bytes.length <= MAX_IMAGE_SIZE) console.log(inlineImageMarker(out));
-  } catch {
-    console.log(fmt.muted("  (screenshot could not be taken)"));
+  } catch (err) {
+    console.log(fmt.muted(`  (screenshot ${(err as Error).message === UNMASKABLE ? `skipped: ${UNMASKABLE}` : "could not be taken"})`));
   }
 }

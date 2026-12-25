@@ -1,4 +1,5 @@
 import { useInboxStore } from '@codecast/web/store/inboxStore';
+import { useSessionRecapEnabled } from '@codecast/web/hooks/useRecapSettings';
 import { recapPrefsOf, sessionChoicePatch } from '@codecast/web/lib/recapSetting';
 import type { SessionRow } from '@/components/session/SessionActionsSheet';
 import { showActionSheet } from '@/lib/popups';
@@ -10,10 +11,11 @@ import { RECAP_SESSION_CHOICES, recapSessionValue } from '@/lib/recapTile';
  *  does, through the store's updateClientUI, so both apps agree. Narrow selectors:
  *  the screen re-renders when this setting changes and for nothing else. */
 export function useRecapSessionRow(conversationId: string | undefined): SessionRow | null {
+  const enabled = useSessionRecapEnabled(conversationId);
   const mode = useInboxStore((s) => s.clientState.ui?.recap_mode);
   const min = useInboxStore((s) => s.clientState.ui?.recap_min);
   const choice = useInboxStore((s) => (conversationId ? s.clientState.ui?.recap_sessions?.[conversationId] : undefined));
-  if (!conversationId) return null;
+  if (!enabled || !conversationId) return null;
   const prefs = recapPrefsOf({ recap_mode: mode, recap_min: min, recap_sessions: choice ? { [conversationId]: choice } : undefined }, conversationId);
   return {
     key: 'recap',

@@ -328,6 +328,25 @@ describe("recordings", () => {
     const over = await fetchRecordingEvents(conn, "rec-1", blobServer([blob(0, 1), blob(1, SNAPSHOT_PART_BYTES / 1024 + 1)], []), 1);
     expect(!over.ok && over.error).toMatch(/over 8 MB, too large to read/);
   });
+
+  test("a part is bounded by what it inflates to: a dense range is halved, the next part goes on, and one dense blob is still read", async () => {
+    const urls: string[] = [];
+    // Small as received, `kb` KB once posthog-js's own gzip is undone; a part may inflate to 100 KB here.
+    const read = (blobs: string[][], from = 0, seen: string[] = []) => fetchRecordingEvents(conn, "rec-1", blobServer(blobs, seen), from, undefined, 100 * 1024);
+    const dense = (i: number, kb: number) => [JSON.stringify(["w", { ...FULL, timestamp: FULL.timestamp + i, cv: "2024-10", data: packed({ pad: "x".repeat(kb * 1024) }) }])];
+    const blobs = [0, 1, 2, 3].map((i) => dense(i, 40));
+    const first = await read(blobs, 0, urls);
+    expect(first.ok && [first.events.length, first.truncated, first.next_blob, first.blobs]).toEqual([2, true, 2, 4]);
+    expect(urls.slice(1)).toEqual([path("start_blob_key=0&end_blob_key=3"), path("start_blob_key=0&end_blob_key=1"), path("start_blob_key=2&end_blob_key=3")]);
+    const second = await read(blobs, 2);
+    expect(second.ok && [second.events.map((e) => e.timestamp - FULL.timestamp), second.truncated, second.next_blob]).toEqual([[2, 3], false, 4]);
+    // A recording past the blob cap too: its dense first range is still halved, not given up with nothing read.
+    const long = await read([...blobs, ...Array.from({ length: 60 }, (_, i) => [JSON.stringify(["w", { ...CLICK, timestamp: CLICK.timestamp + i }])])]);
+    expect(long.ok && [long.events.length, long.truncated, long.next_blob]).toEqual([2, true, 2]);
+    // One blob past the bound cannot be split: it is a part of its own, never a recording that cannot go on.
+    const alone = await read([[...dense(0, 70), ...dense(1, 70)], dense(2, 1)]);
+    expect(alone.ok && [alone.events.length, alone.truncated, alone.next_blob]).toEqual([2, true, 1]);
+  });
 });
 
 // ── The public actions, over the fake db ──

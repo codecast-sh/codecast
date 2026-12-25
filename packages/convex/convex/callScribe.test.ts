@@ -75,4 +75,86 @@ describe("server transcription", () => {
     await t.mutation(internal.callScribe.sync, { ...poll, failed: [next.job] });
     expect(await as(String(ben)).mutation(api.transcripts.start, { room_key: room, auto: true })).toMatchObject({ transcript_id, role: "scribe" });
   });
+
+  // A call the worker claimed, with both people seated.
+  async function claimed() {
+    const w = await seed();
+    world().setParticipants([{ identity: String(w.ana), name: "Ana", tracks: [] }]);
+    process.env.CALL_SCRIBE_SECRET = "test";
+    process.env.OPENAI_API_KEY = "test";
+    const { t } = w;
+    const ana = w.as(String(w.ana)), ben = w.as(String(w.ben));
+    const { transcript_id } = await ana.mutation(api.callRecordings.startRecording, { room_key: w.room });
+    const poll = { worker: "worker", connected: [] as string[], failed: [] as string[] };
+    const [{ job }] = await t.mutation(internal.callScribe.sync, poll);
+    const save = (speaker: string, seq: number, text: string, start = 0) => t.mutation(internal.callScribe.save,
+      { worker: "worker", job, speaker, seq, start, lines: [{ t0: 0, t1: 5, text }] });
+    const said = async () => (await t.run(ctx => ctx.db.query("transcript_segments").collect())).map((l: any) => l.text);
+    const take = () => ben.mutation(api.transcripts.start, { room_key: w.room, auto: true });
+    const expireNow = async () => {
+      await t.run(ctx => ctx.db.patch(job, { expires: Date.now() - 1 }));
+      await t.mutation(internal.callScribe.expire, { job });
+    };
+    return { ...w, ana: String(w.ana), ben: String(w.ben), asAna: ana, asBen: ben, transcript_id, poll, job, save, said, take, expireNow };
+  }
+
+  test("every poll renews the lease, so slow polls that all succeed never end a call", async () => {
+    const { t, poll, job } = await claimed();
+    // cl-296: 7 s left when a poll arrived, and the next answer took 5.
+    await t.run(ctx => ctx.db.patch(job, { expires: Date.now() + 7000 }));
+    const [renewed] = await t.mutation(internal.callScribe.sync, { ...poll, connected: [job] });
+    expect(renewed.remaining).toBe(12_000);
+  });
+
+  test("speakers' turns save in any order, each speaker's once", async () => {
+    const { ana, ben, save, said } = await claimed();
+    expect(await save(ben, 2, "ben first")).toBe(true);
+    expect(await save(ana, 1, "ana slower")).toBe(true);
+    expect(await save(ben, 2, "ben first")).toBe(false);
+    expect(await save(ana, 1, "ana slower")).toBe(false);
+    expect(await save(ana, 3, "ana next")).toBe(true);
+    expect(await said()).toEqual(["ben first", "ana slower", "ana next"]);
+  });
+
+  test.each(["failed", "expired"])("a job that %s hands over at once and still takes the words captured before, once", async (how) => {
+    const { t, ana, ben, asBen, poll, job, transcript_id, save, said, take, expireNow } = await claimed();
+    await save(ana, 1, "before");
+    if (how === "failed") expect(await t.mutation(internal.callScribe.sync, { ...poll, failed: [job] })).toEqual([]);
+    else await expireNow();
+    expect(await take()).toMatchObject({ transcript_id, role: "scribe" });
+    expect(await save(ana, 1, "before")).toBe(false);
+    expect(await save(ana, 2, "waiting")).toBe(true);
+    expect(await save(ben, 3, "mid sentence")).toBe(true);
+    // Words from after the release belong to the window that took over.
+    await save(ben, 4, "overlap", 60_000);
+    await asBen.mutation(api.transcripts.appendSegments, { transcript_id,
+      segments: [{ speaker_id: ben, speaker_name: "Ben", text: "window", t0: 60_000, t1: 60_100 }] });
+    expect(await said()).toEqual(["before", "waiting", "mid sentence", "window"]);
+    expect(await t.mutation(internal.callScribe.sync, { ...poll, connected: [job] })).toEqual([]);
+    await expireNow();
+    expect(await t.run(ctx => ctx.db.get(job))).toBeNull();
+    expect(await save(ana, 5, "too late")).toBe(false);
+    expect((await t.run(ctx => ctx.db.get(transcript_id)) as any).scribe_open).toBeUndefined();
+  });
+
+  test("switching transcription off refuses a released job's captured words, even once it is back on", async () => {
+    const { t, ana, asAna, room, poll, job, save, said } = await claimed();
+    await t.mutation(internal.callScribe.sync, { ...poll, failed: [job] });
+    await asAna.mutation(api.calls.setRoomTranscribeOff, { room_key: room, off: true });
+    expect(await save(ana, 1, "private")).toBe(false);
+    await asAna.mutation(api.calls.setRoomTranscribeOff, { room_key: room, off: false });
+    expect(await save(ana, 1, "private")).toBe(false);
+    expect(await said()).toEqual([]);
+  });
+
+  test("a released job does not stop the server from taking the call again", async () => {
+    const { t, room, ana, asBen, poll, job, save, take } = await claimed();
+    await t.mutation(internal.callScribe.sync, { ...poll, failed: [job] });
+    await asBen.mutation(api.calls.joinRoom, { room_key: room, deliberate: true });
+    const jobs = await t.mutation(internal.callScribe.sync, poll);
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0].job).not.toBe(job);
+    expect(await take()).toMatchObject({ role: "observer" });
+    expect(await save(ana, 1, "from the first job")).toBe(true);
+  });
 });

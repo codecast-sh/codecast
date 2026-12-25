@@ -1,5 +1,5 @@
 import { cleanupImages, pageUuids, requestedUuids, type CleanupCounts } from "./lib/legacyImages";
-import { MAX_IMAGE_SIZE, UPLOADABLE_IMAGE_TYPES } from "@codecast/shared/files";
+import { IMAGE_URLS_PER_QUERY, MAX_IMAGE_SIZE, UPLOADABLE_IMAGE_TYPES } from "@codecast/shared/files";
 import { internal } from "./_generated/api";
 import { httpAction, internalAction, internalQuery, type QueryCtx } from "./_generated/server";
 import { internalMutation, mutation, query } from "./functions";
@@ -77,9 +77,12 @@ export const getImageUrls = query({
   },
   handler: async (ctx, args) => {
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
+    // A longer request is answered in part. A client reads an absent id as "ask
+    // again", so an app that sends every id at once gets the rest on its retries.
+    const storageIds = [...new Set(args.storageIds)].slice(0, IMAGE_URLS_PER_QUERY);
     if (userId) {
       const urls: Record<string, string | null> = {};
-      for (const id of args.storageIds) {
+      for (const id of storageIds) {
         urls[id] = await ctx.storage.getUrl(id);
       }
       return urls;
@@ -97,7 +100,7 @@ export const getImageUrls = query({
     // attachments: inline images, and the files an agent sent the reader.
     // Early exit once every requested id is found; typical transcripts have
     // few attachment rows.
-    const wanted = new Set<string>(args.storageIds.map((id) => id.toString()));
+    const wanted = new Set<string>(storageIds.map((id) => id.toString()));
     const verified = new Set<string>();
     let scanned = 0;
     for await (const msg of ctx.db
@@ -116,7 +119,7 @@ export const getImageUrls = query({
     // Unverified ids resolve to null — a definitive "not part of this share"
     // verdict (cached in memory, never persisted), not a transient miss.
     const urls: Record<string, string | null> = {};
-    for (const id of args.storageIds) {
+    for (const id of storageIds) {
       urls[id] = verified.has(id.toString()) ? await ctx.storage.getUrl(id) : null;
     }
     return urls;

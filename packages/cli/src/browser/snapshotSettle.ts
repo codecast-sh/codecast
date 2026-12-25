@@ -23,21 +23,12 @@
  * costs at most the 550 ms cap and one extra capture, never a loop.
  *
  * The probe also returns the page URL, which the ref table records so a stale
- * ref is never recovered onto a different page (refMemory.ts), and the values
- * of password, one-time-code and card fields, which the snapshot text then
- * omits (redaction.ts redactSnapshotValues).
+ * ref is never recovered onto a different page (refMemory.ts).
  *
  * The probe runs through the engine's own `eval`, which does not await
  * promises, so the quiet wait is a short poll from here rather than a promise
  * in the page.
  */
-
-import { HIDDEN_VALUE_MAX } from "./redaction.js";
-
-/** How many secret fields one probe reports, how many documents and shadow
- *  roots it walks for them, and how much of one value it sends. */
-const HIDDEN_FIELDS_MAX = 500;
-const HIDDEN_ROOTS_MAX = 200;
 
 /** Installs the mutation clock once per document. Runs as part of the init
  *  script at document start, and again from the probe for a page that loaded
@@ -76,58 +67,9 @@ export const MUTATION_CLOCK_SOURCE = `(() => {
   } catch {}
 })()`;
 
-/**
- * Values a snapshot must not show. Password fields always, and fields that
- * hold one-time codes, PINs or card numbers by their type, name, id or
- * autocomplete; every text field's value when the agent asks for
- * `--redact-values`. Read in the page because the accessibility tree does not
- * say which textbox is a password field.
- *
- * The accessibility tree the snapshot prints includes same-origin frames and
- * open shadow roots, so the walk does too: a login form in an iframe or a web
- * component is still a login form. A cross-origin frame's document cannot be
- * read from here; its password fields still print as Chrome's bullet mask,
- * which redactSnapshotValues hides by shape. A value longer than
- * HIDDEN_VALUE_MAX is sent cut to that length and matched as a prefix.
- */
-const HIDDEN_VALUES_SOURCE = (all: boolean) => `(() => {
-  const all = ${all ? "true" : "false"};
-  // By what the field is, never by a substring of its name: "pass" is also
-  // passenger, passport and compass. A password input; an autocomplete token
-  // for a password, one-time code or card secret; or a name or id whose whole
-  // words include otp, pin, cvc, cvv, csc or ssn.
-  const secretAuto = /^(current-password|new-password|one-time-code|cc-number|cc-csc|cc-exp(-month|-year)?)$/;
-  const secretWord = /^(otp|totp|pin|cvc|cvv|csc|ssn)$/;
-  const words = (s) => String(s || "").replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
-  const skip = ["checkbox", "radio", "submit", "button", "hidden", "file", "image", "reset", "range", "color"];
-  const out = [];
-  const roots = [document];
-  for (let i = 0; i < roots.length && i < ${HIDDEN_ROOTS_MAX}; i++) {
-    const root = roots[i];
-    for (const el of root.querySelectorAll("input, textarea")) {
-      const v = el.value;
-      if (!v || out.length >= ${HIDDEN_FIELDS_MAX}) continue;
-      const t = (el.type || "").toLowerCase();
-      if (skip.includes(t)) continue;
-      const auto = String(el.autocomplete || "").toLowerCase().split(/\\s+/);
-      const named = [...words(el.name), ...words(el.id)].some((w) => secretWord.test(w));
-      if (all || t === "password" || auto.some((a) => secretAuto.test(a)) || named) out.push(String(v).slice(0, ${HIDDEN_VALUE_MAX}));
-    }
-    try {
-      for (const f of root.querySelectorAll("iframe, frame")) {
-        let d = null;
-        try { d = f.contentDocument; } catch {}
-        if (d && !roots.includes(d)) roots.push(d);
-      }
-      for (const el of root.querySelectorAll("*")) if (el.shadowRoot && !roots.includes(el.shadowRoot)) roots.push(el.shadowRoot);
-    } catch {}
-  }
-  return out;
-})()`;
-
 /** One synchronous expression for the engine's `eval`: installs the clock if
- *  the page has none, reads it, and lists the values to hide. */
-export function settleProbeSource(redactAllValues = false, refName?: string): string {
+ *  the page has none, and reads it. */
+export function settleProbeSource(refName?: string): string {
   return `(() => {
   const fresh = !(window.__castSettle && window.__castSettle.gone);
   ${MUTATION_CLOCK_SOURCE};
@@ -135,15 +77,12 @@ export function settleProbeSource(redactAllValues = false, refName?: string): st
   const last = window.__castSettle ? window.__castSettle.last : -1;
   const asked = ${refName === undefined ? "undefined" : JSON.stringify(refName.replace(/\s+/g, " ").trim().slice(0, 200))};
   const goneAt = asked === undefined || fresh || !window.__castSettle ? null : window.__castSettle.gone.has(asked) ? window.__castSettle.gone.get(asked) : -1;
-  let hidden = [];
-  try { hidden = ${HIDDEN_VALUES_SOURCE(redactAllValues)}; } catch {}
   return JSON.stringify({
     url: location.href,
     sinceLoad: now,
     sinceMutation: fresh ? null : last < 0 ? now : now - last,
     doc: window.__castDoc || null,
     goneAt,
-    hidden,
   });
 })()`;
 }
@@ -161,8 +100,6 @@ export interface SettleProbe {
    *  interactive element of that name last left the page; -1 never, null
    *  when not asked or the clock was only just installed and cannot know. */
   goneAt: number | null;
-  /** Field values the snapshot text must not show. */
-  hidden: string[];
 }
 
 /** The page a snapshot described: what the ref table records with its refs
@@ -200,7 +137,6 @@ export function parseSettleProbe(stdout: string): SettleProbe | null {
       sinceMutation: typeof p.sinceMutation === "number" ? p.sinceMutation : null,
       doc: typeof p.doc === "string" ? p.doc : null,
       goneAt: typeof p.goneAt === "number" ? p.goneAt : null,
-      hidden: Array.isArray(p.hidden) ? p.hidden.filter((v): v is string => typeof v === "string") : [],
     };
   } catch {
     return null;
@@ -240,8 +176,6 @@ export interface SettledCapture<R extends CaptureRun> {
   /** The page the kept capture describes, or null when the probe could not
    *  read it. */
   page: PageStamp | null;
-  /** Field values to keep out of the kept capture's text. */
-  hidden: string[];
   /** Set when the main frame kept navigating through every attempt. */
   navigating?: boolean;
   /** How many captures it took, for tests and narration. */
@@ -258,10 +192,10 @@ export function captureSettled<R extends CaptureRun>(deps: SettleDeps<R>): Settl
   for (let captures = 1; ; captures++) {
     const began = deps.now();
     const res = deps.capture();
-    if (res.status !== 0) return { res, page: null, hidden: [], captures };
+    if (res.status !== 0) return { res, page: null, captures };
     const probe = deps.probe();
-    if (!probe) return { res, page: null, hidden: [], captures };
-    const kept = { res, page: pageStamp(probe), hidden: probe.hidden, captures };
+    if (!probe) return { res, page: null, captures };
+    const kept = { res, page: pageStamp(probe), captures };
     const verdict = judgeCapture(probe, deps.now() - began);
     if (verdict === "navigated") {
       if (captures >= MAX_CAPTURES) return { ...kept, navigating: true };

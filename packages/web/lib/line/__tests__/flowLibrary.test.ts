@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { appPool } from "../flowPool";
+import { appPool, workspaceRepoFlows } from "../flowPool";
 import { flowBaseOf, flowLibrary, libraryEntry, libraryFlows, variantChange, type LibraryRow } from "../flowLibrary";
 
 const node = (id: string, extra: Record<string, unknown> = {}) => ({ id, label: id[0].toUpperCase() + id.slice(1), type: "agent", ...extra });
@@ -61,6 +61,13 @@ describe("the flow library", () => {
     const draft = { ...flaky, source: 'graph [extends="change", draft="jx7bhm0"]' };
     expect(libraryEntry(flowLibrary(appPool([]), [change, draft], null), "flaky-fix")).toBeNull();
     expect(libraryEntry(flowLibrary(appPool([]), [change, flaky], null), "flaky-fix")?.base).toBe("change");
+  });
+
+  test("a live flow whose row is not held is the library's of that name, not a repository's copy", () => {
+    const own = { slug: "change", name: "change", kind: "line", label: "Drive", takes: ["branch"], nodes: [{ id: "drive", label: "Drive", type: "agent" }], edges: [] };
+    const lib = (repos: string[]) => flowLibrary(appPool([], workspaceRepoFlows(repos.map((repository, i) => ({ repository, flows: i ? [] : [own] })) as any, false), repos), [], { slug: "change" }, [], repos);
+    expect(lib(["acme/app", "acme/site"]).lines.filter((e) => e.spine).map((e) => e.flow.slug)).toEqual(["change@codecast"]);
+    expect(lib(["acme/app"]).lines.filter((e) => e.spine).map((e) => e.flow.slug)).toEqual(["change"]);
   });
 
   test("with no live flow the spine is not drawn, and its variants have nothing to hang from", () => {

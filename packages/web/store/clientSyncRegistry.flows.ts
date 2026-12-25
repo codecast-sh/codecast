@@ -41,7 +41,9 @@ export const FLOW_SYNC_COLLECTIONS = {
     sync: { isDelta: true, deepFields: ["liveFlow", "lanes", "off", "sources", "header"] },
     feeds: ["flowMap.forTeam"],
   },
-  // The viewer's checkouts' own flows (convex repoFlows.forCheckout), one row
+  // Repositories' own flows: a workspace's, as their default branches hold
+  // them (convex repoFlows.forWorkspace, `space` on the row), which its Flows
+  // page and pickers list; and the viewer's checkouts' (forCheckout), one row
   // per checkout as its machine reported it: the Ship picker puts a session's
   // checkout's flows ahead of the shipped ones of the same slug, as `cast flow
   // run` does there.
@@ -51,8 +53,8 @@ export const FLOW_SYNC_COLLECTIONS = {
     indexes: "_id, root, repository",
     // Each picker feeds the one row of its session's checkout, so delta; its
     // feeder prunes that checkout's row, from disk too, when the answer lacks
-    // it (pruneAbsentScope).
+    // it (pruneAbsentScope). A workspace's feeder prunes only its own rows.
     sync: { isDelta: true, deepFields: ["flows"] },
-    feeds: ["repoFlows.forCheckout"],
+    feeds: ["repoFlows.forCheckout", "repoFlows.forWorkspace"],
   },
 } as const satisfies Record<string, ClientSyncRegistryEntry>;

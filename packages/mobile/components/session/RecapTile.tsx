@@ -17,7 +17,7 @@ import { waitingAction, recapChipLabel } from '@/lib/recapTile';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
 import { openQuestionFromMessages } from '@codecast/web/hooks/useDecisionQueue';
 import { useRecap, type RecapBulletView } from '@codecast/web/hooks/useRecap';
-import { useRecapSettings } from '@codecast/web/hooks/useRecapSettings';
+import { useRecapSettings, useSessionRecapEnabled } from '@codecast/web/hooks/useRecapSettings';
 import { useSessionWaiting } from '@codecast/web/hooks/useSessionWaiting';
 import type { QueueItem } from '@codecast/web/lib/decisionQueue';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
@@ -38,8 +38,9 @@ type Props = {
 /** Drawn only when the person's settings say so for this visit, so a session that
  *  does not qualify mounts nothing, asks for nothing and subscribes to nothing else. */
 export function RecapTile(props: Props) {
+  const enabled = useSessionRecapEnabled(props.conversationId);
   const { prefs, open, setOpen } = useRecapSettings(props.conversationId);
-  if (!recapDue(prefs, props.visit)) return null;
+  if (!enabled || !recapDue(prefs, props.visit)) return null;
   return <RecapBody {...props} open={open} setOpen={setOpen} />;
 }
 
