@@ -363,6 +363,7 @@ import { forcedUpdateWaits, selfUpdateOutcome, watchdogUpdateReport } from "./da
 import { restartWaitsForSends } from "./lineDeploySend.js";
 import { compareVersions } from "@platform/cli-kit/update";
 import { isManagedInstall } from "./managedInstall.js";
+import { startLogRotation } from "./logRotation.js";
 import { readInventoryAsync, toInvocableList } from "./capabilities/inventory.js";
 import {
   isTranscriptFileInSyncScope,
@@ -31640,6 +31641,8 @@ async function main(): Promise<void> {
   // depends on later (potentially slow) init steps.
   void sendHeartbeat().catch(() => {});
   setInterval(() => heartbeatTick(), HEARTBEAT_INTERVAL_MS);
+
+  startLogRotation(LOG_FILE);
 
   // Hourly re-assert of the settings-level transcript pin (asserted once at
   // boot already) — converges a settings.json rewritten out from under us.
