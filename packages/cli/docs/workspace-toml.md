@@ -48,9 +48,10 @@ its own. Detection offers `node_modules`, `.venv`, `venv` and `vendor` when they
 qualify and no `install`, `generate` or `migrate` command may fill them.
 
 A setup command that installs into a shared directory writes through the link,
-into the main checkout's packages. So detection withholds `node_modules` beside
-`bun install`, and withholds every directory beside a command it cannot read,
-such as `make setup` or `bun run codegen`. Listing a directory in `share` links
+into the main checkout's packages. So detection offers a directory only beside
+commands known to leave it alone: `true`, `pip install`, `cargo fetch` and
+`go mod download`. Any other command withholds them all, `bun install` and
+`uv sync` included, since those also run the project's own scripts. Listing a directory in `share` links
 it regardless: do that only when setup leaves it alone, or when you want setup
 to write into the main checkout.
 

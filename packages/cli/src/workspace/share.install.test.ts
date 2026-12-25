@@ -47,16 +47,15 @@ function npmPackage(): void {
 describe("which directories setup may fill", () => {
   const free = (command: string) => ["node_modules", ".venv", "venv", "vendor"].filter((rel) => !setupMayFill([command], rel));
 
-  test("a known command fills its own directory, or one it names", () => {
-    expect(free("true")).toEqual(["node_modules", ".venv", "venv", "vendor"]);
-    expect(free("pnpm install --frozen-lockfile")).toEqual([".venv", "venv", "vendor"]);
-    expect(free("uv sync")).toEqual(["node_modules", "venv", "vendor"]);
-    expect(free("pip install -r requirements.txt")).toEqual(["node_modules", ".venv", "venv", "vendor"]);
+  const ALL = ["node_modules", ".venv", "venv", "vendor"];
+
+  test("none, for a command known to spare them all, but one it names", () => {
+    for (const command of ["true", "pip install -r requirements.txt", "go mod download"]) expect(free(command)).toEqual(ALL);
     expect(free("pip install --target=vendor -r requirements.txt")).toEqual(["node_modules", ".venv", "venv"]);
   });
 
-  test("a command it cannot read may fill any of them", () => {
-    for (const command of ["bash setup.sh", "make setup", "npm run codegen", "npx prisma generate", "true && npm ci", "pip install $(cat deps)"]) expect(free(command)).toEqual([]);
+  test("any of them, for a package install or a command it cannot read", () => {
+    for (const command of ["npm ci", "pnpm install --frozen-lockfile", "uv sync", "bundle install", "bash setup.sh", "npx prisma generate", "true && npm ci", "pip install $(cat deps)"]) expect(free(command)).toEqual([]);
   });
 
   test("one such command among known ones is enough", () => {
@@ -70,7 +69,7 @@ describe("the resolved share list follows the setup that will run", () => {
 
   test("a detected install", () => {
     npmPackage();
-    expect(share()).toEqual([".venv"]);
+    expect(share()).toEqual([]);
   });
 
   test("the project's own install, a no-op one, and an explicit share", () => {
@@ -131,10 +130,18 @@ describe("the owning checkout keeps its packages", () => {
     }
   });
 
-  test("and a link the project asks for stays, though its workspace.toml is untracked", async () => {
+  test("when the install runs a project script that writes another shared directory", async () => {
+    npmPackage();
+    write("package.json", JSON.stringify({ name: "app", version: "1.0.0", scripts: { postinstall: "rm -rf .venv/*" } }));
+    commit();
+    await acquireWorkspace(repo, "script", opts);
+    expect(fs.existsSync(path.join(repo, ".venv/kept"))).toBe(true);
+  });
+
+  test.each(["node_modules", "./node_modules"])("and a link the project asks for as %s stays, though its workspace.toml is untracked", async (entry) => {
     npmPackage();
     commit();
-    write(".codecast/workspace.toml", '[setup]\nshare = ["node_modules"]\ninstall = ["test -d node_modules/dep # npm"]\n');
+    write(".codecast/workspace.toml", `[setup]\nshare = ["${entry}"]\ninstall = ["test -d node_modules/dep"]\n`);
     const { workspace } = await acquireWorkspace(repo, "asked", opts);
     expect(isLink(path.join(workspace.path, "node_modules"))).toBe(true);
     expect(dep()).toBe(true);
