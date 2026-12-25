@@ -23,6 +23,7 @@ const PLAIN = [
   "hibernate_session", "retire_on_live", "migrate_sessions", "quiesce_session", "switch_claude_backend", "line_profile_edit", "rewind_files", "line_graph_edit",
   "line_try", "line_trial_reask", "run_reask", "line_deploy", "line_fixloop", "agent_tool_setup", "vault_capture_signin", "vault_check_signin", "team_host_member",
   "cap_publish", "export_folder", "export_session",
+  "peer_browser_link", "peer_browser_exec",
 ];
 
 /** Mia hides her address and shared her login; Max holds a copy of it on `max-box` (and, with `two`, another on `max-box2`). */
