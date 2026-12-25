@@ -46,6 +46,8 @@ function fakeElectron() {
       wc.mainFrame = { url: "about:blank" };
       wc.setWindowOpenHandler = (fn) => (wc.openHandler = fn);
       wc.isLoading = () => false;
+      wc.isDestroyed = () => this.destroyed;
+      wc.loadURL = (url) => this.loadURL(url);
       wc.isDevToolsOpened = () => false;
       this.webContents = wc;
       windows.push(this);
@@ -79,7 +81,7 @@ function fakeElectron() {
           ua: "Mozilla/5.0 Electron/44",
           getUserAgent() { return this.ua; },
           setUserAgent(ua) { this.ua = ua; },
-          webRequest: { onHeadersReceived(fn) { this.listener = fn; } },
+          webRequest: { onHeadersReceived(fn) { this.listener = fn; }, onBeforeSendHeaders(filter, fn) { this.beforeSend = { filter, fn }; } },
           setPermissionRequestHandler(fn) { this.requestHandler = fn; },
           setPermissionCheckHandler(fn) { this.checkHandler = fn; },
           cleared: 0,
@@ -548,4 +550,153 @@ test("a badge is put back on a window the app opens again (Windows)", async () =
   assert.equal(again.calls.find((c) => c[0] === "setOverlayIcon"), undefined, "no taskbar button to badge before the window shows");
   again.emit("show");
   assert.deepEqual(again.calls.find((c) => c[0] === "setOverlayIcon"), ["setOverlayIcon", { badge: true }, "4"]);
+});
+
+// ── apps from a self-hosted server (serverPages.js, appAccess.js) ──
+
+const PAGES = "https://pages.example.com";
+const SERVER_APP = { page: { base: `${PAGES}/cli/a`, server: "https://codecast.example.com", own: false, proxy: true } };
+const SECRET = ["secret", Buffer.from("proxy-token-0123456789").toString("hex")].join("-");
+const PAIRS = [{ name: "X-Proxy-Id", value: "abc.access" }, { name: "X-Proxy-Secret", value: SECRET }];
+const serverRig = ({ access = { state: "ok", pairs: PAIRS }, extra = {}, record = {} } = {}) => {
+  let current = access;
+  const opened = [];
+  const r = rig({
+    record: { ...SERVER_APP, ...record },
+    extra: {
+      pageBaseOf: () => SERVER_APP.page.base,
+      pageAccess: () => current,
+      pageUrl: (slug, surface) => `${SERVER_APP.page.base}/${slug}?host=app&surface=${surface}`,
+      openAccessHeaders: (slug) => opened.push(slug),
+      ...extra,
+    },
+  });
+  return { ...r, opened, setAccess: (a) => (current = a) };
+};
+const sent = (ses, url, details = {}) => new Promise((resolve) => ses.webRequest.beforeSend.fn({ url, resourceType: "xhr", requestHeaders: { Accept: "*/*" }, frame: { url: `${PAGES}/cli/a/${SLUG}?host=app` }, ...details }, (out) => resolve(out.requestHeaders || null)));
+
+test("the lock follows the page address the install kept: its origin, its path before the slug, and https", () => {
+  const bases = [`${PAGES}/cli/a`];
+  assert.ok(pageUrlAllowed(`${PAGES}/cli/a/${SLUG}`, SLUG, bases));
+  assert.ok(pageUrlAllowed(`${PAGES}/cli/a/${SLUG}/x.js?v=1`, SLUG, bases));
+  for (const bad of [`${PAGES}/${SLUG}`, `${PAGES}/cli/a/other123`, `${PAGES}/cli/a/${SLUG}x`, `https://other.example.com/cli/a/${SLUG}`, `${PAGES}:8443/cli/a/${SLUG}`, `http://pages.example.com/cli/a/${SLUG}`, ["https://", "u", ":", "p", "@pages.example.com/cli/a/", SLUG].join("")]) {
+    assert.ok(!pageUrlAllowed(bad, SLUG, bases), bad);
+  }
+});
+
+test("an app from a server opens its own page address, and its window sends the headers to that origin only", async () => {
+  const r = serverRig();
+  await r.host.open(SLUG);
+  assert.equal(r.windows[0].url, `${PAGES}/cli/a/${SLUG}?host=app&surface=window`);
+  const ses = r.sessions.get(`persist:app-${SLUG}`);
+  assert.deepEqual(ses.webRequest.beforeSend.filter.urls.sort(), ["https://pages.example.com/*", "wss://pages.example.com/*"]);
+  // The page's own requests carry them: its document, its files, its fetches.
+  for (const [url, details] of [[`${PAGES}/cli/a/${SLUG}?host=app`, { resourceType: "mainFrame", frame: null }], [`${PAGES}/cli/a/${SLUG}/app.js`, { resourceType: "script" }], [`${PAGES}/cli/a/${SLUG}?icon=512`, { resourceType: "image" }], [`${PAGES}/cli/a/${SLUG}/data`, { resourceType: "xhr" }], [`wss://pages.example.com/socket`, { resourceType: "webSocket" }]]) {
+    const headers = await sent(ses, url, details);
+    assert.equal(headers["X-Proxy-Secret"], SECRET, url);
+    assert.equal(headers["X-Proxy-Id"], "abc.access", url);
+  }
+  // Not to another origin, not to a lookalike, not with another scheme or port.
+  for (const url of ["https://other.example.com/x", "https://pages.example.com.evil.net/x", "http://pages.example.com/x", "https://pages.example.com:8443/x", "https://codecast.example.com/x"]) {
+    assert.equal(await sent(ses, url), null, url);
+  }
+  // Not for a stranger's page in the window, a request no page made, or a service worker.
+  assert.equal(await sent(ses, `${PAGES}/cli/a/${SLUG}/data`, { frame: { url: "https://stranger.example.net/p" } }), null);
+  assert.equal(await sent(ses, `${PAGES}/cli/a/${SLUG}/data`, { frame: null }), null);
+  assert.equal(await sent(ses, `${PAGES}/cli/a/${SLUG}/data`, { frame: null, webContents: null }), null, "a request with no page is no page's");
+  // Never over a header the page itself set.
+  const own = await new Promise((resolve) => ses.webRequest.beforeSend.fn({ url: `${PAGES}/cli/a/${SLUG}/data`, resourceType: "xhr", requestHeaders: { "x-proxy-secret": "page-value" }, frame: { url: `${PAGES}/cli/a/${SLUG}` } }, (out) => resolve(out.requestHeaders)));
+  assert.equal(own["x-proxy-secret"], "page-value");
+  assert.equal(own["X-Proxy-Secret"], undefined);
+});
+
+test("the headers are read on every request: removed ones stop at once, and an app from codecast.sh gets no hook", async () => {
+  const r = serverRig();
+  await r.host.open(SLUG);
+  const ses = r.sessions.get(`persist:app-${SLUG}`);
+  assert.ok(await sent(ses, `${PAGES}/cli/a/${SLUG}/data`));
+  r.setAccess({ state: "headers-gone", pairs: null });
+  assert.equal(await sent(ses, `${PAGES}/cli/a/${SLUG}/data`), null);
+  const plain = rig();
+  await plain.host.open(SLUG);
+  assert.equal(plain.sessions.get(`persist:app-${SLUG}`).webRequest.beforeSend, undefined, "codecast.sh apps are untouched");
+});
+
+test("an app whose headers were removed stops, says so, and its control opens Access Headers", async () => {
+  const r = serverRig({ access: { state: "headers-gone", pairs: null } });
+  await r.host.open(SLUG);
+  const win = r.windows[0];
+  assert.ok(win.url.startsWith("data:text/html"), "the page is never asked for");
+  const cover = decodeURIComponent(win.url.split(",").slice(1).join(","));
+  assert.match(cover, /Access headers removed/);
+  assert.match(cover, /needs the access headers for pages\.example\.com/);
+  assert.doesNotMatch(cover, new RegExp(SECRET));
+  const reply = await r.handlers.get("cast-app:call")({ sender: win.webContents, senderFrame: win.webContents.mainFrame }, { id: 1, module: "app", method: "info", args: [] });
+  assert.equal(reply.ok, false, "the bridge stays shut on the cover");
+  win.webContents.openHandler({ url: "codecast://access-headers/" });
+  await new Promise((done) => setImmediate(done));
+  assert.deepEqual(r.opened, [SLUG]);
+  // The same link on a page that is showing goes nowhere.
+  r.setAccess({ state: "ok", pairs: PAIRS });
+  r.host.reload(SLUG);
+  win.webContents.openHandler({ url: "codecast://access-headers/" });
+  await new Promise((done) => setImmediate(done));
+  assert.deepEqual(r.opened, [SLUG]);
+  assert.deepEqual(r.external, []);
+});
+
+test("headers that arrive for a page on the backend's own origin stop the app with words that say what to set", async () => {
+  const r = serverRig({ access: { state: "own-origin", pairs: null } });
+  await r.host.open(SLUG);
+  const cover = decodeURIComponent(r.windows[0].url.split(",").slice(1).join(","));
+  assert.match(cover, /ARTIFACT_EDGE_URL/);
+  assert.doesNotMatch(cover, /codecast:\/\/access-headers/, "no control that would only add more headers");
+});
+
+test("when the proxy refuses the page (401, 403, or a redirect elsewhere) the window says so and never opens the other address", async () => {
+  for (const code of [401, 403]) {
+    const r = serverRig();
+    await r.host.open(SLUG);
+    const win = r.windows[0];
+    win.webContents.emit("did-navigate", {}, `${PAGES}/cli/a/${SLUG}?host=app`, code);
+    await new Promise((done) => setImmediate(done));
+    assert.match(decodeURIComponent(win.url), /Access refused/, String(code));
+    win.webContents.openHandler({ url: "codecast://access-headers/" });
+    await new Promise((done) => setImmediate(done));
+    assert.deepEqual(r.opened, [SLUG], String(code));
+  }
+  const r = serverRig();
+  await r.host.open(SLUG);
+  const win = r.windows[0];
+  const away = { url: "https://team.proxy.example/login", prevented: false, preventDefault() { this.prevented = true; } };
+  win.webContents.emit("will-redirect", away, away.url, false, true);
+  await new Promise((done) => setImmediate(done));
+  assert.equal(away.prevented, true);
+  assert.deepEqual(r.external, [], "the sign-in host is not handed to the browser");
+  assert.match(decodeURIComponent(win.url), /pages\.example\.com did not let Vitals in/);
+  // A good page is no refusal, and a codecast.sh app keeps its old behavior for a redirect off its page.
+  const ok = serverRig();
+  await ok.host.open(SLUG);
+  ok.windows[0].webContents.emit("did-navigate", {}, `${PAGES}/cli/a/${SLUG}?host=app`, 200);
+  await new Promise((done) => setImmediate(done));
+  assert.ok(ok.windows[0].url.startsWith(PAGES));
+  const prod = rig();
+  await prod.host.open(SLUG);
+  const redirected = navEvent("https://example.com/");
+  prod.windows[0].webContents.emit("will-redirect", redirected, redirected.url, false, true);
+  assert.equal(redirected.prevented, true);
+  assert.deepEqual(prod.external, ["https://example.com/"]);
+});
+
+test("the bridge answers an app from a server only on its own page address", async () => {
+  const r = serverRig();
+  await r.host.open(SLUG);
+  const win = r.windows[0];
+  const ask = () => r.handlers.get("cast-app:call")({ sender: win.webContents, senderFrame: win.webContents.mainFrame }, { id: 1, module: "app", method: "info", args: [] });
+  assert.equal(win.webContents.mainFrame.url, `${PAGES}/cli/a/${SLUG}?host=app&surface=window`);
+  assert.equal((await ask()).ok, true, "its own page");
+  for (const url of [`${ORIGIN}/${SLUG}?host=app`, `${PAGES}/${SLUG}`, `https://stranger.example.net/cli/a/${SLUG}`]) {
+    win.webContents.mainFrame.url = url;
+    assert.equal((await ask()).ok, false, url);
+  }
 });
