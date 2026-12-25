@@ -3,9 +3,9 @@
 // is set once, when the session is created, and never changed (a child starts
 // with its parent's, `noMemoryFor`). This file is the pure half: the words
 // of the refusals and which /cli/ routes read other sessions. The one rule for
-// staying out of memory and the inheritance helper live in searchSelf.ts. The
-// reads that decide (noMemoryDecide.ts) and the router that applies them
-// (noMemoryGate.ts) are beside it.
+// staying out of memory lives in searchSelf.ts, the inheritance helper in
+// sessionStarts.ts. The reads that decide (noMemoryDecide.ts) and the router
+// that applies them (noMemoryGate.ts) are beside it.
 //
 // It is not a sandbox. The agent runs on the person's machine and can open old
 // transcripts as files; this removes the normal ways in, and says so.

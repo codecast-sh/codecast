@@ -6,7 +6,7 @@ import schema from "./schema";
 import { allModules } from "./testModules.testkit";
 import { computeProjectContext } from "./projectContext";
 import { sessionCardFor } from "./lib/sessionCard";
-import { noMemoryFor } from "./lib/searchSelf";
+import { noMemoryFor } from "./lib/sessionStarts";
 
 // THE rule for staying out of memory (lib/searchSelf.ts leavesNoMemory): what an
 // agent's search, feed, similar and blame leave out, what the MCP read tools

@@ -95,3 +95,25 @@ export function makeSessionStartsDb(db: any, rawDb: any): any {
     },
   };
 }
+
+// What a new session takes from the ones it comes from, for sessions started
+// without memory (lib/noMemory.ts). Here because every entry loads this file
+// already, and their closure budgets (entryClosure.test.ts) are nearly full.
+
+/** What a child session starts with: its parent's flag. A child can never turn it off. */
+export function inheritNoMemory(parent: { no_memory?: boolean } | null | undefined): { no_memory?: true } {
+  return parent?.no_memory === true ? { no_memory: true } : {};
+}
+
+type MemoryRef = Id<"conversations"> | Pick<Doc<"conversations">, "no_memory"> | null | undefined;
+
+/** `{ no_memory: true }` when `requested`, or when any session a new one comes from runs without memory (a parent, the session it forks, the one that spawned it, the one it continues); else nothing, so a row without the flag stays without it. A reference is an id (read here) or a row already read. Every place that creates a conversation calls this once, and the flag is written in the insert, never patched after (but for a parent learned later). */
+export async function noMemoryFor(ctx: { db: any }, requested: boolean | undefined, ...from: MemoryRef[]): Promise<{ no_memory?: true }> {
+  if (requested === true) return { no_memory: true };
+  for (const ref of from) {
+    if (!ref) continue;
+    const row = typeof ref === "string" ? await ctx.db.get(ref) : ref;
+    if (inheritNoMemory(row).no_memory) return { no_memory: true };
+  }
+  return {};
+}

@@ -102,7 +102,8 @@ describe("the rule for staying out of memory has a list of users", () => {
     "lib/sessionCard.ts": "the MCP session cards an outside agent reads",
     "lib/noMemoryDecide.ts": "the gate: the target of a read, and the sessions a caller runs under",
     "lib/noMemory.ts": "the table of routes, which names the rule",
-    "lib/searchSelf.ts": "the definition, and the hand-down a new session takes from its parent",
+    "lib/searchSelf.ts": "the definition",
+    "lib/sessionStarts.ts": "the hand-down a new session takes from its parent",
     "lib/agentTaskRows.ts": "a trigger run takes the flag of the session that armed it",
     "composerSuggestions.ts": "the profile of typed lines an agent can read back is mined without them",
     "priorityPassInputs.ts": "the daily priorities pass does not read them, and agents read what it writes",
@@ -139,7 +140,7 @@ describe("every place that makes a conversation says whether it hands the flag d
   test("the inserts and the hand-downs are the ones listed", () => {
     expect(countIn(/insert\("conversations"/g)).toEqual(INSERTS);
     const handDowns = countIn(/\bnoMemoryFor\(/g);
-    delete handDowns["lib/searchSelf.ts"];
+    delete handDowns["lib/sessionStarts.ts"];
     expect(handDowns).toEqual(HAND_DOWNS);
   });
 });
