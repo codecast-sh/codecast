@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
-  CODECAST_TRACKER, compareTrackers, mixesTrackers, parseTrackerFilter, tasksForTracker, trackerCounts, trackerOf, trackerScopeCounts, trackerScopeNoun, trackerScopes, trackerScopesOf, unlistedPlaceLabel, usedTrackers,
+  CODECAST_TRACKER, compareTrackers, keepsTrackerScope, mixesTrackers, parseTrackerFilter, rowTrackerMarks, tasksForTracker, trackerCounts, trackerOf, trackerScopeCounts, trackerScopeNoun, trackerScopes, trackerScopesOf, unlistedPlaceLabel, usedTrackers,
 } from "../taskTracker";
 
 const ORDER = ["github", "linear", "kaneo"];
@@ -141,5 +141,38 @@ describe("the containers one tracker can narrow to", () => {
     expect(unlistedPlaceLabel([], "linear", id)).toBe("Removed project");
     const kaneo = { external: { provider: "kaneo", project_id: "k7f3q" } };
     expect(trackerScopes([kaneo], [], "kaneo")).toEqual([{ key: "k7f3q", label: "Removed project" }]);
+  });
+});
+
+describe("what a change of the tracker pick does to the scope", () => {
+  test("the scope stays only while the same one tracker is the only pick", () => {
+    expect(keepsTrackerScope("github", "github")).toBe(true);
+    expect(keepsTrackerScope("github", "github,linear")).toBe(false);
+    expect(keepsTrackerScope("github", "linear")).toBe(false);
+    expect(keepsTrackerScope("github", "")).toBe(false);
+  });
+
+  test("a scope cannot carry over from a wider pick or from none", () => {
+    expect(keepsTrackerScope("github,linear", "github")).toBe(false);
+    expect(keepsTrackerScope("", "github")).toBe(false);
+  });
+});
+
+describe("whether rows name their tracker", () => {
+  const rows = [own, gh("a/b")];
+
+  test("a list that mixes trackers names every row's", () => {
+    expect(rowTrackerMarks(rows, { grouped: false, picked: 0 })).toBe(true);
+    expect(rowTrackerMarks(rows, { grouped: false, picked: 2 })).toBe(true);
+  });
+
+  test("grouped by tracker, or narrowed to one, no row does", () => {
+    expect(rowTrackerMarks(rows, { grouped: true, picked: 0 })).toBe(false);
+    expect(rowTrackerMarks(rows, { grouped: false, picked: 1 })).toBe(false);
+  });
+
+  test("a list of one tracker leaves its rows as they were", () => {
+    expect(rowTrackerMarks([gh("a/b"), gh("c/d")], { grouped: false, picked: 0 })).toBeUndefined();
+    expect(rowTrackerMarks([], { grouped: false, picked: 0 })).toBeUndefined();
   });
 });
