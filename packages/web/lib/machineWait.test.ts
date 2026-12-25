@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { notTheMachine } from "../../shared/contracts/__fixtures__/notTheMachine";
-import { keepsPinAt, machineNoticeClosed, machineWaitDetail, machineWaitTitle, undeliveredLine, waitingByMachine, waitingFirst } from "./machineWait";
+import { keepsPinAt, machineWaitDetail, machineWaitReason, machineWaitsShouldAutoOpen, machineWaitStatusLabel, machineWaitTitle, undeliveredLine, waitingByMachine, waitingFirst } from "./machineWait";
+import { moveTargetsForWait } from "./machineWaitMove";
 import { sessionCardLine } from "./sessionCardLine";
 import { statusFailure, sessionStatusOf } from "./sessionStatus";
 import { threadStateView } from "./threadState";
@@ -74,18 +75,115 @@ describe("the line for a machine", () => {
     const [wait, ...rest] = waitingByMachine(rows, new Set(["mac"]), NOW);
     expect(rest).toEqual([]);
     expect(wait.rows.map((r) => r.row._id)).toEqual(["a", "b"]);
-    expect(machineWaitTitle("Studio Mac")).toBe("Studio Mac isn't delivering");
-    expect(machineWaitDetail(wait, NOW)).toBe("2 sessions waiting, 5h");
-    expect(machineWaitDetail({ ...wait, rows: wait.rows.slice(0, 1) }, NOW)).toBe("1 session waiting, 5h");
+    expect(machineWaitTitle("Studio Mac")).toBe("Studio Mac isn't responding");
+    expect(machineWaitTitle("Studio Mac", "offline")).toBe("Studio Mac is offline");
+    expect(machineWaitTitle("Studio Mac", "overloaded")).toBe("Studio Mac is overloaded");
+    expect(machineWaitTitle("Studio Mac", "stalled")).toBe("Studio Mac queue stuck");
+    expect(machineWaitStatusLabel("offline")).toBe("Offline");
+    expect(machineWaitStatusLabel("overloaded")).toBe("Overloaded");
+    expect(machineWaitStatusLabel("stalled")).toBe("Queue stuck");
+    expect(machineWaitStatusLabel("unreachable")).toBe("Unreachable");
+    expect(machineWaitReason(null)).toBe("unreachable");
+    expect(machineWaitReason({ online: false })).toBe("offline");
+    expect(machineWaitReason({ online: true, loop_freeze_1h_ms: 150_000 })).toBe("overloaded");
+    expect(machineWaitReason({ online: true, loop_freeze_1h_ms: 5_000 })).toBe("stalled");
+    expect(machineWaitDetail(wait, NOW)).toBe("2 sessions waiting · 5h");
+    expect(machineWaitDetail({ ...wait, rows: wait.rows.slice(0, 1) }, NOW)).toBe("1 session waiting · 5h");
   });
 
-  test("a closed notice comes back after four hours, or once a session that began waiting since is stuck too", () => {
-    const wait = (...ages: number[]) => ({ rows: ages.map((age) => ({ row: {}, since: NOW - age })) });
-    expect(machineNoticeClosed(wait(5 * HOUR), 0, NOW)).toBe(false);
-    expect(machineNoticeClosed(wait(5 * HOUR), NOW - 3 * HOUR, NOW)).toBe(true);
-    expect(machineNoticeClosed(wait(5 * HOUR), NOW - 4 * HOUR, NOW)).toBe(false);
-    expect(machineNoticeClosed(wait(5 * HOUR, 14 * MIN), NOW - HOUR, NOW)).toBe(true);
-    expect(machineNoticeClosed(wait(5 * HOUR, 15 * MIN), NOW - HOUR, NOW)).toBe(false);
+  test("auto-open surfaces fresh waits, respects snooze, and leaves multi-day waits behind the pill", () => {
+    const wait = (...ages: number[]) => [{ rows: ages.map((age) => ({ row: {}, since: NOW - age })) }];
+    expect(machineWaitsShouldAutoOpen([], 0, NOW)).toBe(false);
+    // Fresh wait (< 24h, >= 15m) auto-opens when not snoozed.
+    expect(machineWaitsShouldAutoOpen(wait(2 * HOUR), 0, NOW)).toBe(true);
+    // Multi-day wait stays quietly tucked behind the header pill.
+    expect(machineWaitsShouldAutoOpen(wait(72 * HOUR), 0, NOW)).toBe(false);
+    // Active 24h snooze hides existing waits...
+    expect(machineWaitsShouldAutoOpen(wait(5 * HOUR), NOW - HOUR, NOW)).toBe(false);
+    // ...unless a NEW session started waiting after snooze and stayed stuck >= 15m.
+    expect(machineWaitsShouldAutoOpen(wait(5 * HOUR, 10 * MIN), NOW - HOUR, NOW)).toBe(false);
+    expect(machineWaitsShouldAutoOpen(wait(5 * HOUR, 20 * MIN), NOW - HOUR, NOW)).toBe(true);
+  });
+
+  test("moveTargetsForWait ranks eligible machines, checks checkout overlap, and never defaults to reserved/CI boxes", () => {
+    const dev = (device_id: string, extra: Record<string, any> = {}): any => ({
+      device_id, label: device_id, platform: "darwin", last_seen: NOW, is_remote: false, local_project_roots: [], online: true, ...extra,
+    });
+    const offlineMac = dev("old-mac", { online: false });
+    const localMac = dev("local-mac", { online: true, display_name: "MacBook Pro", local_project_roots: ["/repo"] });
+    const ciBox = dev("ci-box", { online: true, reserved_for: "ci: codecast-sh/codecast pool" });
+    const reservedMac = dev("res-mac", { online: true, reserved_for: "needs-claude-login" });
+    const cloudBox = dev("cloud-1", { platform: "linux", is_remote: true, online: true, display_name: "Worker 1", local_project_roots: ["/home/u/repo"] });
+    const all = [offlineMac, localMac, ciBox, reservedMac, cloudBox];
+    const sessions = [row({ _id: "s1", owner_device_id: "old-mac", project_path: "/repo" })];
+
+    const res = moveTargetsForWait("old-mac", sessions, all, all, "local-mac", NOW);
+    // CI boxes are completely excluded; offline laptop → online local succeeds; offline laptop → cloud is refused.
+    expect(res.options.find((o) => o.device.device_id === "ci-box")).toBeUndefined();
+    expect(res.defaultTarget?.device_id).toBe("local-mac");
+    expect(res.options.find((o) => o.device.device_id === "local-mac")?.movableCount).toBe(1);
+    expect(res.options.find((o) => o.device.device_id === "cloud-1")?.movableCount).toBe(0);
+    expect(res.options.find((o) => o.device.device_id === "cloud-1")?.disabledReason).toBeTruthy();
+
+    // Online laptop moving out prefers named cloud worker holding the repo over an unnamed local box with 0 matching repos.
+    const unnamed = dev("6962-a", { label: "macOS - 6962", online: true, local_project_roots: ["/other"] });
+    const onlineMac = dev("main-mac", { online: true, display_name: "Main Mac" });
+    const onlineSessions = [row({ _id: "s2", owner_device_id: "main-mac", project_path: "/Users/a/repo" })];
+    const resOnline = moveTargetsForWait("main-mac", onlineSessions, [onlineMac, unnamed, reservedMac, cloudBox], [onlineMac, unnamed, reservedMac, cloudBox], "main-mac", NOW);
+    expect(resOnline.defaultTarget?.device_id).toBe("cloud-1");
+
+    // Reserved-only targets never auto-select a defaultTarget.
+    const resReservedOnly = moveTargetsForWait("main-mac", onlineSessions, [onlineMac, reservedMac], [onlineMac, reservedMac], "main-mac", NOW);
+    expect(resReservedOnly.defaultTarget).toBeNull();
+    expect(resReservedOnly.options).toHaveLength(1);
+    expect(resReservedOnly.options[0].reserved).toBe(true);
+
+    // Stuck or overloaded targets sink below healthy targets and are never auto-selected as defaultTarget.
+    const stuckWorker = dev("stuck-worker", { platform: "linux", is_remote: true, online: true, display_name: "Worker A", local_project_roots: ["/home/u/repo"] });
+    const overloadedWorker = dev("over-worker", { platform: "linux", is_remote: true, online: true, display_name: "Worker B", loop_freeze_1h_ms: 180_000, local_project_roots: ["/home/u/repo"] });
+    const healthyWorker = dev("healthy-worker", { platform: "linux", is_remote: true, online: true, display_name: "Worker C", local_project_roots: ["/home/u/repo"] });
+    const stuckReasons = new Map<string, "stalled">([["stuck-worker", "stalled"]]);
+    const resAvoidStuck = moveTargetsForWait(
+      "main-mac",
+      onlineSessions,
+      [onlineMac, stuckWorker, overloadedWorker, healthyWorker],
+      [onlineMac, stuckWorker, overloadedWorker, healthyWorker],
+      "main-mac",
+      NOW,
+      stuckReasons,
+    );
+    expect(resAvoidStuck.defaultTarget?.device_id).toBe("healthy-worker");
+    expect(resAvoidStuck.options.find((o) => o.device.device_id === "stuck-worker")?.stuckReason).toBe("stalled");
+    expect(resAvoidStuck.options.find((o) => o.device.device_id === "over-worker")?.stuckReason).toBe("overloaded");
+
+    // When only stuck machines are movable, defaultTarget is null (hand-pick only).
+    const resOnlyStuck = moveTargetsForWait("main-mac", onlineSessions, [onlineMac, stuckWorker], [onlineMac, stuckWorker], "main-mac", NOW, stuckReasons);
+    expect(resOnlyStuck.defaultTarget).toBeNull();
+
+    // Concise disabledReason tags + full disabledDetail tooltip for offline source → cloud and cloud → cloud.
+    const cloudOption = res.options.find((o) => o.device.device_id === "cloud-1");
+    expect(cloudOption?.disabledReason).toBe("source offline");
+    expect(cloudOption?.disabledDetail).toContain("offline");
+    const cloudSessions = [row({ _id: "c1", owner_device_id: "cloud-1", project_path: "/home/u/repo" })];
+    const cloudToCloud = moveTargetsForWait("cloud-1", cloudSessions, [cloudBox, healthyWorker], [cloudBox, healthyWorker], null, NOW);
+    expect(cloudToCloud.options[0].disabledReason).toBe("cloud→cloud");
+
+    // Team / teammate machines are NEVER auto-selected as defaultTarget, even when
+    // they are online with matching checkouts and own machines lack the checkout.
+    const teammateMac = dev("teammate-mac", { online: true, display_name: "Jason Mac", local_project_roots: ["/Users/j/repo"] });
+    const ownWithoutCheckout = dev("own-mac", { online: true, display_name: "Own Laptop", local_project_roots: ["/other"] });
+    const teamIds = new Set(["teammate-mac"]);
+    const resPreferOwn = moveTargetsForWait("main-mac", onlineSessions, [onlineMac, teammateMac, ownWithoutCheckout], [onlineMac, teammateMac, ownWithoutCheckout], null, NOW, undefined, teamIds);
+    expect(resPreferOwn.defaultTarget?.device_id).toBe("own-mac");
+    expect(resPreferOwn.options.find((o) => o.device.device_id === "teammate-mac")?.isTeam).toBe(true);
+
+    const resPreferOwnCloud = moveTargetsForWait("main-mac", onlineSessions, [onlineMac, teammateMac, healthyWorker], [onlineMac, teammateMac, healthyWorker], null, NOW, undefined, teamIds);
+    expect(resPreferOwnCloud.defaultTarget?.device_id).toBe("healthy-worker");
+
+    const resTeamOnly = moveTargetsForWait("main-mac", onlineSessions, [onlineMac, teammateMac], [onlineMac, teammateMac], null, NOW, undefined, teamIds);
+    expect(resTeamOnly.defaultTarget).toBeNull();
+    expect(resTeamOnly.options[0].movableCount).toBe(1);
+    expect(resTeamOnly.options[0].isTeam).toBe(true);
   });
 
   test("the machines sessions wait on lead the list, longest wait first, and the rest keep their order", () => {

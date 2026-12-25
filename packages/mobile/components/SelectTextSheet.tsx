@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Modal, Platform, Pressable, StyleSheet, View as RNView } from 'react-native';
+import { Platform, Pressable, StyleSheet, View as RNView } from 'react-native';
+import { CoverModal } from '@/components/CoverModal';
 import * as Haptics from 'expo-haptics';
 import Feather from '@expo/vector-icons/Feather';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
@@ -62,7 +63,7 @@ export function SelectTextSheet({ text, anchor, onClose, textStyle }: {
     openCommentEditor({ conversationId: anchor.conversationId, id, isNew: true }, 450);
   };
   return (
-    <Modal visible={text !== null} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
+    <CoverModal visible={text !== null} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
       <RNView style={styles.sheet}>
         <RNView style={styles.header}>
           <Pressable onPress={onClose} hitSlop={10} accessibilityRole="button">
@@ -99,7 +100,7 @@ export function SelectTextSheet({ text, anchor, onClose, textStyle }: {
           </RNView>
         ) : null}
       </RNView>
-    </Modal>
+    </CoverModal>
   );
 }
 

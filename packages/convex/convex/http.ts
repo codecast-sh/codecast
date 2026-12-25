@@ -943,7 +943,7 @@ http.route({
 
     try {
       const body = await request.json();
-      const { api_token, session_id, message_index, name, note } = body;
+      const { api_token, session_id, message_index, name, note, share } = body;
 
       if (!api_token || !session_id || message_index === undefined) {
         return new Response(JSON.stringify({ error: "Missing api_token, session_id, or message_index" }), {
@@ -958,6 +958,7 @@ http.route({
         message_index,
         name,
         note,
+        share: share === true,
       });
 
       if (result.error) {
@@ -2366,7 +2367,7 @@ http.route({
 
     try {
       const body = await request.json();
-      const { api_token, version, platform, pid, autostart_enabled, has_tmux, boot_id, local_project_roots, git_plane, line_slots, git_pubkey, pending_sync_count, oldest_pending_ms, pending_sync_messages, pending_sync_conversations, sync_no_progress_ms, daemon_started_at, loop_freeze_ms, loop_freeze_1h_ms, loop_freeze_max_ms, loop_freeze_top, device_id, device_label, device_hostname, wsl_distro, is_remote_device, input_idle_ms, cc_accounts, codex_usage, codex_accounts, provider_key_pubkey, managed_provider_ids, cloud_agent_blocks, settings, model_inventory, update_available, update_checked_for, can_self_update, distribution, update_status, team_host, tailnet } = body;
+      const { api_token, version, platform, pid, autostart_enabled, has_tmux, boot_id, local_project_roots, git_plane, line_slots, git_pubkey, pending_sync_count, oldest_pending_ms, pending_sync_messages, pending_sync_conversations, sync_no_progress_ms, daemon_started_at, loop_freeze_ms, loop_freeze_1h_ms, loop_freeze_max_ms, loop_freeze_top, device_id, device_label, device_hostname, wsl_distro, is_remote_device, input_idle_ms, cc_accounts, codex_usage, codex_accounts, provider_key_pubkey, managed_provider_ids, cloud_agent_blocks, settings, model_inventory, update_available, update_checked_for, can_self_update, distribution, update_status, team_host, tailnet, browser_bridge_ready, peer_browser_off, peer_browser_allowed_devices } = body;
 
       if (!api_token || !version || !platform) {
         return new Response(JSON.stringify({ error: "Missing required fields" }), {
@@ -2426,6 +2427,11 @@ http.route({
           ? { key: team_host.key, linux_user: team_host.linux_user }
           : undefined,
         tailnet: heartbeatTailnetArg(tailnet),
+        browser_bridge_ready: typeof browser_bridge_ready === "boolean" ? browser_bridge_ready : undefined,
+        peer_browser_off: typeof peer_browser_off === "boolean" ? peer_browser_off : undefined,
+        peer_browser_allowed_devices: Array.isArray(peer_browser_allowed_devices)
+          ? peer_browser_allowed_devices.filter((x: unknown): x is string => typeof x === "string" && x.length > 0).slice(0, 64)
+          : undefined,
       });
 
       if (result.error) {

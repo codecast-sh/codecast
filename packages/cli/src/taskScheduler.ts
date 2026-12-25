@@ -500,8 +500,9 @@ export class TaskScheduler {
         agentType: agentType === "codex" ? "codex" : "claude",
         command: `bash ${scriptFile}`,
         // Fences this pane's hook posts to this run: a previous run's agent left
-        // alive in the same pane name reports for nothing (ct-49532).
-        launchToken: launchTokenLedger().issue(tmuxSession),
+        // alive in the same pane name reports for nothing (ct-49532). A parked run
+        // resumes a session another pane last ran: unnamed, its posts lose to that launch.
+        launchToken: launchTokenLedger().issue(tmuxSession, runSessionUuid),
       },
       { config: this.config, log: this.log, memoryError: (message, agentAlive) => {
         this.log(message, "warn");

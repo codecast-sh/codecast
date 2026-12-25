@@ -40,8 +40,8 @@ describe("dormantWakeOf: a message its machine has not taken", () => {
     expect(dormantWakeOf(held, [], [], NOW)).toEqual({ kind: "undelivered", machine: null, since: held.pending_since });
     const a = sessionActivity({ row: held, triggers: [], machineName: "Studio Mac", now: NOW });
     expect(a).toMatchObject({ state: "sleeping", flavor: "waiting", wake: { kind: "undelivered", machine: "Studio Mac" } });
-    expect(sessionActivityWords(a, NOW)).toBe("Studio Mac isn't delivering · 5h");
-    expect(sessionActivityWords(sessionActivity({ row: { ...held, pending_since: null }, triggers: [], now: NOW }), NOW)).toBe("its machine isn't delivering");
+    expect(sessionActivityWords(a, NOW)).toBe("Studio Mac isn't responding · 5h");
+    expect(sessionActivityWords(sessionActivity({ row: { ...held, pending_since: null }, triggers: [], now: NOW }), NOW)).toBe("its machine isn't responding");
     expect(dormantWakeOf({ ...held, has_pending: false }, [], [], NOW).kind).toBe("claim");
   });
 

@@ -18,6 +18,7 @@ import { sdkHostDir, writeFileAtomic } from "./paths.js";
 import { askAnswerFromPoll, AUTO_ALLOW_TOOLS, planAnswerFromPoll, QUESTION_TOOLS } from "./pollAnswer.js";
 import type { SdkActivity, SdkImage, SdkPermissionAnswer, SdkPermissionRequest, SdkTurnError } from "./protocol.js";
 import { parsePollMessage } from "../pollMessage.js";
+import { answerSentAt } from "../pendingPromptHold.js";
 import { descendantRows, snapshotProcessTableAsync } from "../processTable.js";
 import type { LivenessVerdict } from "@codecast/shared/contracts";
 import { SDK_QUESTION_HOLD_REASON } from "@codecast/shared/contracts/deliveryHold";
@@ -198,7 +199,10 @@ export class ClaudeSdkBackend {
     this.registry = path.join(dir, "conversations.json");
     try {
       const saved = JSON.parse(fs.readFileSync(this.registry, "utf-8")) as Record<string, Binding>;
-      for (const [conv, b] of Object.entries(saved)) if (b?.sessionId && b.spec) this.bindings.set(conv, { ...b, hostId: b.hostId ?? b.sessionId });
+      for (const [conv, b] of Object.entries(saved)) if (b?.sessionId && b.spec) {
+        const { spawnPrefix: _legacy, ...spec } = b.spec;
+        this.bindings.set(conv, { ...b, spec, hostId: b.hostId ?? b.sessionId });
+      }
     } catch {}
   }
 
@@ -286,7 +290,8 @@ export class ClaudeSdkBackend {
       await this.stopHost(conversationId);
       // A start that continues a session Claude already wrote (a switch from tmux, a start naming an
       // old session) keeps the model and effort the session last ran, as every resume does.
-      const spec = launch.resume ? this.withResumeModelEffort(launch) : launch;
+      const { spawnPrefix: _legacy, ...current } = launch;
+      const spec = current.resume ? this.withResumeModelEffort(current) : current;
       this.bindings.set(conversationId, { sessionId: spec.sessionId, hostId: spec.sessionId, spec, account, ...(accountPinBy ? { accountPinBy } : {}), sentAt: {} });
       this.save();
       try {
@@ -315,8 +320,9 @@ export class ClaudeSdkBackend {
     // delivery waiting on it forever.
     const ready = await initialized(client, this.launchOpts.initTimeoutMs ?? 180_000);
     if (!ready) {
+      const reason = client.goneReason;
       await this.stopHost(conversationId);
-      throw new Error(`${spec.agent === "grok" ? "Grok" : "Claude Code"} did not finish starting in its host`);
+      throw new Error(`${spec.agent === "grok" ? "Grok" : "Claude Code"} did not finish starting in its host${reason ? `: ${reason}` : ""}`);
     }
     // The start's own boundary can be reported before this client connected; the snapshot holds it.
     const live = this.live.get(conversationId);
@@ -445,14 +451,21 @@ export class ClaudeSdkBackend {
    * while a turn runs). Throws when the host cannot take it, so the daemon retries.
    * While a question is open, a message a machine sent (`machine`) is neither: it throws
    * SdkQuestionOpenError and the daemon holds it, unless `forced` (the person chose to send it anyway).
+   * So is a "Send again" of a refused answer (`lateResend`): its words are no answer to whatever is open now,
+   * and answering with them would deny a question the person never saw.
    */
   /** `uuid` is the id Claude records the user line under (deliveryEchoLedger): the echo settles the send by it. */
-  async deliver(conversationId: string, messageId: string, text: string, uuid?: string, from: { machine?: boolean; forced?: boolean } = {}): Promise<"sent" | "answered" | "dropped"> {
+  async deliver(conversationId: string, messageId: string, text: string, uuid?: string, from: { machine?: boolean; lateResend?: boolean; forced?: boolean } = {}): Promise<"sent" | "answered" | "dropped"> {
     const client = await this.ensure(conversationId);
     if (!client) throw new Error(`no Claude SDK session for ${conversationId}`);
-    const question = client.state?.pending.find((p) => QUESTION_TOOLS.has(p.toolName));
     const poll = parsePollMessage(text);
-    if (question && !poll && from.machine && !from.forced) throw new SdkQuestionOpenError();
+    const questions = (client.state?.pending ?? []).filter((p) => QUESTION_TOOLS.has(p.toolName));
+    // Two can be open at once: the one the answer names, else the first.
+    const question = questions.find((p) => p.toolUseId === poll?.tool_use_id) ?? questions[0];
+    // An answer presses nothing unless the call it answers is the one waiting (lateAnswer.ts).
+    const late = poll && (await import("../lateAnswer.js")).lateSdkAnswer(poll, client.state?.pending ?? [], question, answerSentAt(messageId), this.bindings.get(conversationId)?.spec.agent);
+    if (late) throw late;
+    if (question && !poll && (from.machine || from.lateResend) && !from.forced) throw new SdkQuestionOpenError();
     if (question) {
       // Prose instead of an answer closes the question, as typing at the terminal does, and then goes
       // in as the person's own message, so the transcript holds it and the pending row is acknowledged.
