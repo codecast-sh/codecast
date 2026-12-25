@@ -23,7 +23,7 @@
 // Never stored: ?meta=1 (the version JSON exists to detect staleness),
 // <slug>/_data (live query results), ?edit=1 (always the current source),
 // ?download= (a signed link that expires), and any request carrying a gate
-// token, whose body only that token opens.
+// token, in its query or its path (_k/), whose body only that token opens.
 //
 // Origin redirects (e.g. bundle trailing-slash normalization) point at the
 // origin's path — rewrite Location back onto this host's.
@@ -38,6 +38,9 @@
 
 const ORIGIN = "https://convex.codecast.sh";
 const SLUG_RE = /^[A-Za-z0-9]{6,32}$/;
+// A locked folder page's own files carry the reader's keys in their path
+// (readKeyedPath in packages/convex/convex/lib/pageKeyPath.ts).
+const KEYED_RE = /^_k\/[^/]*(?:\/|$)/;
 const RUNTIME_RE = /^\/cli\/(player|data|motion)\.js$/;
 const FRESH = 60;
 const STALE = 300;
@@ -131,9 +134,10 @@ export default {
       const ua = request.headers.get("User-Agent") ?? "";
       if (HOST_UA_RE.exec(ua)?.[2] === slug) hostUa = ua;
       const has = (p) => reqUrl.searchParams.has(p);
-      gated = GATE_PARAMS.some(has);
+      const asked = tail.replace(KEYED_RE, "");
+      gated = GATE_PARAMS.some(has) || asked !== tail;
       pinned = /^v\d+$/.test(reqUrl.searchParams.get("r") ?? "");
-      live = reqUrl.searchParams.get("meta") === "1" || tail === "_data" || tail.startsWith("_data/") || LIVE_PARAMS.some(has);
+      live = reqUrl.searchParams.get("meta") === "1" || asked === "_data" || asked.startsWith("_data/") || LIVE_PARAMS.some(has);
       // Preserve the exact path shape: bare slug, trailing slash (bundle docs),
       // or a nested asset path.
       const tailPath = tail ? `/${tail}` : rest.endsWith("/") ? "/" : "";

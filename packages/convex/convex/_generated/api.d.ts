@@ -558,6 +558,7 @@ import type * as lib_ownersAudit from "../lib/ownersAudit.js";
 import type * as lib_ownersChange from "../lib/ownersChange.js";
 import type * as lib_ownersOrigin from "../lib/ownersOrigin.js";
 import type * as lib_pageAppValidator from "../lib/pageAppValidator.js";
+import type * as lib_pageKeyPath from "../lib/pageKeyPath.js";
 import type * as lib_pageReaders from "../lib/pageReaders.js";
 import type * as lib_pageReading from "../lib/pageReading.js";
 import type * as lib_pageViews from "../lib/pageViews.js";
@@ -1781,6 +1782,7 @@ declare const fullApi: ApiFromModules<{
   "lib/ownersChange": typeof lib_ownersChange;
   "lib/ownersOrigin": typeof lib_ownersOrigin;
   "lib/pageAppValidator": typeof lib_pageAppValidator;
+  "lib/pageKeyPath": typeof lib_pageKeyPath;
   "lib/pageReaders": typeof lib_pageReaders;
   "lib/pageReading": typeof lib_pageReading;
   "lib/pageViews": typeof lib_pageViews;
