@@ -32,6 +32,8 @@ export interface PlanReviewActions {
   hydratePlanNotes: (key: string, notes: PlanNoteRow[], me: string) => void;
   answerPlanReview: (decisionId: string, verdict: "approve" | "changes", hash: string, notes: PlanNoteWire[]) => Promise<unknown>;
   unpaintPlanAnswer: (decisionId: string) => void;
+  /** Re-file the comments of one message key under another, in one write: each keeps its id, so an editor open on one carries on. */
+  moveReviewComments: (conversationId: string, from: string, to: string) => void;
 }
 
 type PlanState = {
@@ -168,9 +170,11 @@ export const isOverviewNote = (c: { blockIndex: number }): boolean => c.blockInd
 /** The overview comment as a batch item: no quote, and the id every device derives the same way. */
 export const overviewItem = (planId: string, round: number, key: string, body: string, at: number): PendingComment => ({ id: overviewNoteId(planId, round), messageId: key, blockIndex: PLAN_OVERVIEW_BLOCK, quote: "", body, createdAt: at, updatedAt: at, round, dirty: true });
 
-/** A new text of a note, written here: stamped with this window's time and marked as on its way to the server. */
-export function stampEdit(c: PendingComment, body: string): void {
+/** A new text of a comment, written here. On a document it is stamped with this window's time and marked as on its way to
+ *  the server, where a plan's notes are; a quote for a message has no such twin and stays as it was. */
+export function writeBody(key: string, c: PendingComment, body: string): void {
   c.body = body;
+  if (!key.startsWith("doc:")) return;
   c.updatedAt = Date.now();
   c.dirty = true;
 }

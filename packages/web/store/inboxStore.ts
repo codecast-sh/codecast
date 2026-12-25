@@ -380,8 +380,8 @@ import { DEFAULT_SETTINGS_SECTION, type SettingsSectionId } from "../lib/setting
 import { activeWorkspaceKey } from "../lib/workspaceScope";
 import type { AgentChainSpec, AgentDefinitionSpec } from "@codecast/shared/contracts";
 import type { PendingComment } from "../lib/quoteFormat";
-import { isMirroredQuote, isRecordedQuote, mirrorQuoteBatch, refileComments, type QuoteDraftWire } from "../lib/quoteDraftWire";
-import { hydratePlanBatch, paintPlanAnswer, stampEdit, withPlanRound, type PlanNoteRow, type PlanNoteWire, type PlanReviewActions, type PlanReviewMark } from "../lib/planReviewNotes";
+import { isMirroredQuote, isRecordedQuote, mirrorQuoteBatch, type QuoteDraftWire } from "../lib/quoteDraftWire";
+import { withPlanRound, writeBody, type PlanReviewActions, type PlanReviewMark } from "../lib/planReviewNotes";
 import type { Comment as CommentRow } from "../lib/commentThread";
 import { pushInboxViewHistory, sameInboxView, type InboxViewSnapshot } from "../lib/inboxViewHistory";
 import { recordVisitInDraft, type RecentVisit } from "./recentVisitsList";
@@ -415,6 +415,7 @@ import { createLiveArtifactsSlice, type LiveArtifactsSliceActions } from "./live
 import { createMeetingBotsSlice, type MeetingBotsSliceActions } from "./meetingBotsSlice";
 import { createHuddleSlice, type HuddleClientUI, type HuddleSliceActions } from "./huddleSlice";
 import { createSessionOwnersSlice, type SessionOwnersSliceActions } from "./sessionOwnersSlice";
+import { createPlanReviewSlice } from "./planReviewSlice";
 import { createDecisionReexplainSlice, type DecisionReexplainSliceActions, type ReexplainRowFields } from "./decisionReexplainSlice";
 import { createSessionTagSlice, type SessionTagSliceActions } from "./sessionTagSlice";
 import { adoptDecisionDraft } from "./decisionAnswering";
@@ -6819,8 +6820,6 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, PlanReviewActio
   commitReviewComment: (conversationId: string, id: string, body: string) => void;
   /** `sent`: the item rides a message that stamps its record, so the record stays. */
   removeReviewComment: (conversationId: string, id: string, sent?: boolean) => void;
-  /** Re-file the comments of one message key under another, in one write: each keeps its id, so an editor open on one carries on. */
-  moveReviewComments: (conversationId: string, from: string, to: string) => void;
   applyReviewVerdict: (conversationId: string, item: PendingComment) => void;
   clearReviewVerdict: (conversationId: string, id: string) => void;
   /** `sent`: ids riding a message that stamps their records, which stay. */
@@ -10797,7 +10796,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   commitReviewComment: sync(function (this: Draft, conversationId: string, id: string, body: string) {
     const c = this.reviewComments[conversationId]?.find((c) => c.id === id);
     if (!c || c.body === body) return;
-    stampEdit(c, body);
+    writeBody(conversationId, c, body);
     afterCommit(() => mirrorQuoteBatch(get(), conversationId, [id]));
   }),
   // A typed verdict on a block: lands on the block's existing quote when it
@@ -10838,10 +10837,6 @@ const inboxStoreConfig = (set: any, get: any) => ({
       this.reviewEditingId = null;
     }
   }),
-  moveReviewComments: sync(function (this: Draft, conversationId: string, from: string, to: string) {
-    const ids = refileComments(this.reviewComments[conversationId], from, to);
-    if (ids.length) afterCommit(() => mirrorQuoteBatch(get(), conversationId, ids));
-  }),
   clearReviewComments: sync(function (this: Draft, conversationId: string, sent?: string[]) {
     const list = this.reviewComments[conversationId];
     if (!list) return;
@@ -10857,11 +10852,6 @@ const inboxStoreConfig = (set: any, get: any) => ({
   // quietly (lib/dispatchBinding): the batch works the same without them.
   saveQuoteDrafts: action(function (this: Draft, _conversationId: string, _drafts: QuoteDraftWire[]) {}),
   removeQuoteDrafts: action(function (this: Draft, _clientIds: string[]) {}),
-  savePlanNotes: action(function (this: Draft, _planId: string, _drafts: PlanNoteWire[]) {}),
-  removePlanNotes: action(function (this: Draft, _clientIds: string[]) {}),
-  hydratePlanNotes: sync(function (this: Draft, key: string, notes: PlanNoteRow[], me: string) { hydratePlanBatch(this, key, notes, me, this.reviewEditingId); }),
-  answerPlanReview: asyncAction(function (this: Draft, decisionId: string, verdict: "approve" | "changes", _hash: string, _notes: PlanNoteWire[]) { paintPlanAnswer(this, decisionId, verdict); }),
-  unpaintPlanAnswer: sync(function (this: Draft, decisionId: string) { paintPlanAnswer(this, decisionId, null); }),
   getReviewComments: (conversationId: string) => get().reviewComments[conversationId] ?? [],
 
   pendingSessionCreates: {},
@@ -16917,6 +16907,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   // Session owners under the session_owners model (store/sessionOwnersSlice.ts).
   ...createSessionOwnersSlice(),
   ...createDecisionReexplainSlice(),
+  ...createPlanReviewSlice(get),
   ...createSessionTagSlice(),
   ...createClaudeProfileSlice(),
   ...createAgentProfileSlice(),
