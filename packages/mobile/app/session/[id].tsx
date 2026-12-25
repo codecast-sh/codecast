@@ -115,6 +115,7 @@ import { ComposeButton } from '@/components/session/ComposeButton';
 import { ScreenRecordingCard } from '@/components/ScreenRecordingCard';
 import { ComposerOwnerStrip } from '@/components/session/OwnerComposerLines';
 import { useSyncSessionOwners } from '@codecast/web/hooks/useSyncSessionOwners';
+import { useSyncOpenSessionLiveness } from '@codecast/web/hooks/useSyncOpenSessionLiveness';
 import { MessageComposer, dispatchComposerSend, useComposerImages, IMAGE_ONLY_CONTENT, type ComposerStatus } from '@/components/session/MessageComposer';
 import { sessionLanded } from '@/lib/compose';
 import { mobileEntityRoute } from '@/lib/linkRoutes';
@@ -2787,6 +2788,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   useReportSessionView(typeof id === "string" ? id : null);
   // The owners read under the owners model (session_owners).
   useSyncSessionOwners(typeof id === "string" && isConvexId(id) ? id : "");
+  useSyncOpenSessionLiveness(typeof id === "string" ? id : null);
 
   const flatListRef = useRef<FlatList>(null);
   const pendingStartScrollRef = useRef(false);

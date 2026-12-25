@@ -11268,6 +11268,51 @@ export const sessionsLiveness = query({
   },
 });
 
+// The liveness facts of ONE session, for the surface that has it open. The
+// overlays above cover the scan's window, so on a busy account an open worker
+// or an old session is in neither, and its row says nothing about whether it
+// runs, waits or where: a plan waiting for approval read as asleep. The same
+// derivation and the same admission as the row itself (getInboxSessionsByIds).
+// Every open tab may hold one, so it reads this session alone, by index, and
+// never its children: a lead's page would re-run on every child's beat. What
+// the children decide (producing_until, the child_ rollup, placement) stays
+// with the overlays, so producing_until is left out rather than sent as null.
+export const sessionLiveness = query({
+  args: { conversation_id: v.string() },
+  handler: async (ctx, args): Promise<{ liveness: Record<string, OpenSessionLiveness> }> => {
+    const userId = await getAuthUserId(ctx);
+    return { liveness: userId ? await collectSessionLiveness(ctx, userId, args.conversation_id) : {} };
+  },
+});
+
+type OpenSessionLiveness = Omit<LivenessFields, "producing_until">;
+// A conversation has one managed row, a few after restarts.
+const OPEN_SESSION_MANAGED_CAP = 5;
+
+// Auth-free body of sessionLiveness, exported for tests.
+export async function collectSessionLiveness(ctx: any, userId: Id<"users">, ref: string): Promise<Record<string, OpenSessionLiveness>> {
+  const id = ctx.db.normalizeId("conversations", ref);
+  const conv = id ? await ctx.db.get(id) : null;
+  if (!conv) return {};
+  const mine = conv.user_id.toString() === userId.toString();
+  if (!mine && !(await sessionOwnerRow(ctx, conv._id, userId)) && !(await escalatedToCaller(ctx, conv, userId))) return {};
+  const now = inboxEpoch(Date.now());
+  const [runner, newest] = await Promise.all([
+    ctx.db.get(conv.user_id),
+    ctx.db
+      .query("managed_sessions")
+      .withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conv._id))
+      .order("desc")
+      .take(OPEN_SESSION_MANAGED_CAP),
+  ]);
+  // Oldest first, as the maps are built: the newest row's facts win.
+  const own = newest.reverse().filter((m: any) => m.user_id?.toString() === conv.user_id.toString());
+  const maps = sessionMapsFromManagedRows(own, now, runner?.daemon_last_seen);
+  const reads = await readLivenessRowInputs(ctx, conv, maps, now);
+  const { producing_until: _children, ...facts } = deriveLivenessAt(conv, maps, reads, null, now);
+  return { [conv._id.toString()]: facts };
+}
+
 // Team-mode twin of sessionsLiveness: the same tiny heartbeat overlay, but over
 // the team-scoped candidate set (so teammate rows on the board refresh their
 // live status without the full team list re-pushing every heartbeat). Membership
