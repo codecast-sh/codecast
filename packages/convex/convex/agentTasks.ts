@@ -2927,11 +2927,14 @@ export const backfillHostedRoutineSummaries = internalMutation({
 // resume, run now, cancel) both write it, so a trigger never changes state
 // without the history saying who did it.
 async function appendRevision(ctx: TaskCtx, task: Doc<"agent_tasks">, actor: { userId: Id<"users">; source: "cli" | "web" }, changed: string[]) {
-  const prior = await ctx.db
+  // Only the newest row: each one holds a whole prompt, and reading a history
+  // of 500 edits took 40 MB, past which the trigger could not be edited at all.
+  const newest = await ctx.db
     .query("agent_task_revisions")
     .withIndex("by_task", (q: any) => q.eq("task_id", task._id))
-    .collect();
-  const revision = prior.reduce((max: number, r: any) => Math.max(max, r.revision), 0) + 1;
+    .order("desc")
+    .first();
+  const revision = (newest?.revision ?? 0) + 1;
   await ctx.db.insert("agent_task_revisions", {
     task_id: task._id,
     revision,
