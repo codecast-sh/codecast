@@ -3,6 +3,7 @@
 // opens its pull request, or finds the one already open, which the push has
 // just updated. It leaves `$run_dir/pr.json` and prints the same JSON, so every
 // later station reads `$pr.json.<field>`.
+import { GIT_PUSH } from "../gitPush.js";
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -151,7 +152,7 @@ export function prStation(args: { cwd: string; dir: string; branch: string; base
     // first push takes what it finds, or nothing once the branch is gone), and a session's fix to someone's branch may
     // have rebased it. A head anyone else pushed is never overwritten.
     const known = last && remote ? (owned || remote === last.head_sha ? last.head_sha : null) : owned ? remote : null;
-    const push = exec("git", ["push", ...(known !== null ? [`--force-with-lease=refs/heads/${branch}:${known}`] : []), "origin", `${head}:refs/heads/${branch}`], cwd);
+    const push = exec("git", [...GIT_PUSH, ...(known !== null ? [`--force-with-lease=refs/heads/${branch}:${known}`] : []), "origin", `${head}:refs/heads/${branch}`], cwd);
     if (push.status !== 0) return { ok: false, reason: `Could not push ${branch}: ${lastLines(push)}` };
   }
 
@@ -211,7 +212,7 @@ export async function rebasePr(args: { cwd: string; dir: string; base: string; r
   const put = fork === onto ? { sha: remote } : replay(exec, cwd, onto, fork, remote);
   if ("reason" in put) return { ok: false, reason: `${branch} does not go onto ${base} at ${onto.slice(0, 10)}: ${put.reason}` };
   if (put.sha === remote) return rebased(dir, last, remote, remote);
-  const push = exec("git", ["push", `--force-with-lease=refs/heads/${branch}:${remote}`, "origin", `${put.sha}:refs/heads/${branch}`], cwd);
+  const push = exec("git", [...GIT_PUSH, `--force-with-lease=refs/heads/${branch}:${remote}`, "origin", `${put.sha}:refs/heads/${branch}`], cwd);
   if (push.status !== 0) return { ok: false, reason: `Could not push ${branch} rebased onto ${base}: ${lastLines(push)}` };
   // Unrecorded, the rebased head is one nobody reviewed: Merge refuses it and the round asks for a review again.
   try { await recordRebase({ post: args.post, runId: args.runId, runDir: dir, from: remote, to: put.sha }); }

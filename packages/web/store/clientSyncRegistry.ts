@@ -8,7 +8,7 @@ import { REPO_ICON_REPLICATION, REPO_ICON_SYNC_COLLECTIONS } from "./clientSyncR
 import { ORG_SYNC_COLLECTIONS } from "./clientSyncRegistry.org";
 import { POOL_SYNC_COLLECTIONS } from "./clientSyncRegistry.pool";
 import { RECAP_SYNC_COLLECTIONS } from "./clientSyncRegistry.recap";
-import { TEMPORARY_SYNC_COLLECTIONS } from "./clientSyncRegistry.temporary";
+import { TEMPORARY_REPLICATION, TEMPORARY_SYNC_COLLECTIONS } from "./clientSyncRegistry.temporary";
 import { SETTINGS_SYNC_SINGLETONS } from "./clientSyncRegistry.settings";
 import { DATA_SCOPE } from "./clientSyncRegistry.scope";
 import { thinPullRequestRow, thinTaskRow } from "../lib/detailRows";
@@ -558,6 +558,9 @@ export const CLIENT_SYNC_REGISTRY = {
     indexes: "_id, conversation_id",
     feeds: ["sideAnswers.listForConversation"],
   },
+  // Links to single messages of the viewer's sessions, never their codes. Delta: a session's answer must not evict another's.
+  // localFirst: turning one off removes the row, and the exclude it plants keeps an answer computed before that from bringing it back.
+  messageLinks: { persistence: { kind: "collection", key: "messageLinks" }, hydration: { phase: "deferred" }, localFirst: true, sync: { isDelta: true }, indexes: "_id, conversation_id", feeds: ["messageLinks.forConversation"] },
   // Task evidence (the-line.md L6): the one object taskEvidence.get computes
   // for a task (pages by station, docs, images, files, PR, verdict), one row
   // per task viewed, keyed by the task's Convex id. Delta: each task page
@@ -824,19 +827,6 @@ export const CLIENT_SYNC_REGISTRY = {
     localFirst: true,
   },
   ...CHAT_SYNC_COLLECTIONS,
-  // Per-session read marks (sessionReads.listMine): where the viewer's
-  // attention stopped in each conversation. Unread is DERIVED from the mark
-  // against the session's own updated_at (shared isSessionUnread), never
-  // stored, so an ack and a new turn cannot disagree. A delta overlay because
-  // the query carries a bounded window of the newest marks; altKey lets the
-  // server row supersede the `sessionread-<id>` stub the optimistic ack wrote.
-  sessionReads: {
-    persistence: { kind: "collection", key: "sessionReads" },
-    localFirst: true,
-    sync: { isDelta: true, altKey: "conversation_id" },
-    indexes: "_id, conversation_id",
-    feeds: ["sessionReads.listMine"],
-  },
   // How loudly the viewer hears each session they set one for
   // (sessionWatch.listMine): every message, needs input, or muted. Keyed
   // `sn:<conversation id>` on the server row and the optimistic one alike, so
@@ -2530,6 +2520,7 @@ export const REPLICATION_CLASSIFICATION: Record<ClientSyncStoreKey, "shared" | "
   orgWaiting: "shared",
   decisionThreads: "shared",
   sideAnswers: "shared",
+  messageLinks: "shared",
   sessionRecaps: "shared",
   taskEvidence: "shared",
   prGuides: "shared",
@@ -2640,8 +2631,7 @@ export const REPLICATION_CLASSIFICATION: Record<ClientSyncStoreKey, "shared" | "
   wallet: "shared",
   myVoiceprint: "shared",
   myPhone: "shared",
-  temporarySettings: "shared",
-  temporarySessions: "shared",
+  ...TEMPORARY_REPLICATION,
   orgTree: "shared",
   viewerRoles: "shared",
   orgHealth: "shared",

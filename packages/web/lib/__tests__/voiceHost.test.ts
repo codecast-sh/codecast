@@ -1,29 +1,13 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import {
-  getDesktopWindowRole,
-  hasVoiceHost,
-  installWindowRoleTracker,
-  isRoomAnnouncer,
-  isVoiceHost,
-  sendVoiceCommand,
-  voiceHostElsewhere,
-} from "../desktop";
-import {
-  applyVoiceMirror,
-  getWalkieStatus,
-  observeWalkie,
-  onHostExpand,
-  refreshWalkie,
-  runVoiceCommand,
-  startBurst,
-  walkieCallState,
-} from "../calls/walkie";
+import { afterEach, describe, expect, it } from "bun:test";
+import { getDesktopWindowRole, hasVoiceHost, isRoomAnnouncer, isVoiceHost, sendVoiceCommand, voiceHostElsewhere } from "../desktop";
+import { applyVoiceMirror, getWalkieStatus, observeWalkie, onHostExpand, refreshWalkie, runVoiceCommand, startBurst, walkieCallState } from "../calls/walkie";
 import { runCallCommand } from "../calls/callManager";
 import { bindPrewarmConvex, prewarmBelongsHere, prewarmRoom, prewarmedRoomKey, releasePrewarm } from "../calls/roomPrewarm";
 import { expandCall, focusExistingHuddle } from "../calls/huddleWindow";
 import { deriveFaceRow, faceRowInputFrom, faceRowInputSig } from "../faces/faceRow";
 import { walkieDoorOpen } from "../calls/walkieDoor";
 import { useInboxStore } from "../../store/inboxStore";
+import { ROLE, cleanShellPerTest, shell } from "../../test-helpers/voiceHostShell";
 
 // ONE MICROPHONE, MANY WINDOWS.
 //
@@ -36,65 +20,7 @@ import { useInboxStore } from "../../store/inboxStore";
 // layer sees them: the bridge, the door, the engine as a remote, and the host
 // carrying a command out.
 
-const original = (globalThis as any).window;
-
-type Shell = {
-  /** Push a window role, the way the shell does. */
-  role: (r: any) => void;
-  commands: Array<[string, unknown[]]>;
-  shown: number;
-  bridge: Record<string, unknown>;
-};
-
-// The role tracker installs once per module and keeps the first bridge's
-// callback, exactly as it does in the app; every shell below pushes through
-// that one callback, while the verbs are read off whichever bridge is current.
-let roleCb: ((r: any) => void) | null = null;
-
-/** A shell that has a voice host, as the renderer sees it through the bridge. */
-function shell(over: { host?: boolean; takes?: boolean } = {}): Shell {
-  const s: Shell = { role: (r) => roleCb?.(r), commands: [], shown: 0, bridge: {} };
-  s.bridge = {
-    isCallPanelWindow: !!over.host,
-    voiceHostReady: () => {},
-    onWindowRole: (cb: any) => {
-      roleCb = cb;
-    },
-    voiceCommand: async (cmd: string, args: unknown[]) => {
-      s.commands.push([cmd, args]);
-      return over.takes !== false;
-    },
-    showCallPanel: async () => {
-      s.shown += 1;
-      return true;
-    },
-    reportWindowState: () => {},
-  };
-  (globalThis as any).window = { __CODECAST_ELECTRON__: s.bridge, addEventListener: () => {}, removeEventListener: () => {} };
-  installWindowRoleTracker();
-  return s;
-}
-
-const ROLE = { leader: true, appFocused: true, anyInCall: false, peopleWindow: false, callPanel: false, facesOverlay: false };
-
-beforeEach(() => {
-  useInboxStore.getState().setCallState({ roomKey: null, phase: "idle", muted: true });
-});
-
-afterEach(() => {
-  // Module state outlives this file under `bun test`: the role, the mirror,
-  // the store's call slice and the engine's status are all shared with
-  // whatever runs next, so each test hands back an app with no shell, no
-  // host, no call and a blank walkie.
-  useInboxStore.getState().setCallState({ roomKey: null, phase: "idle", muted: true });
-  roleCb?.({ ...ROLE });
-  (globalThis as any).window = {};
-  applyVoiceMirror({
-    walkie: { sending: null, incoming: null, liveRoom: null, unavailable: "not-ready", canReply: false, asr: "live", error: null },
-    call: { roomKey: null, phase: "idle", muted: true, micDenied: false, camera: false },
-  });
-  (globalThis as any).window = original;
-});
+cleanShellPerTest();
 
 describe("the bridge: who is the host, and whether one exists", () => {
   it("a browser has no host and is nobody's remote", () => {

@@ -42,18 +42,11 @@ export const RESTART_BEAT_GRACE_MS = 35 * 1000;
 // restarting anyway; this only bounds the gap before they take over.
 export const RESTART_CEILING_MS = 2 * ONE_MIN_MS;
 
-// The daemon reports how many ms its event loop was blocked in the trailing
-// minute (freezes of 5s or more). A busy machine (a build, a big transcript
-// sweep) freezes it for a few seconds routinely; only once half the minute was
-// spent frozen are deliveries and transcript sync visibly delayed — call that
-// "under load".
-export const OVERLOADED_FREEZE_MS = 30 * 1000;
-
-// The same idea over an hour, and the SLO the server alerts on: a machine that
-// spent more than two minutes of the last hour frozen is under load even when
-// the current minute happens to be quiet. Mirrors LOOP_FREEZE_ALERT_MS in
-// convex/daemonLogs.ts.
-export const OVERLOADED_HOUR_MS = 120 * 1000;
+// Event-loop freeze thresholds live in a pure module so hook-free / mobile
+// helpers (lib/machineWait.ts) share the exact same numbers without pulling in
+// React or Convex hooks.
+import { OVERLOADED_FREEZE_MS, OVERLOADED_HOUR_MS } from "../lib/daemonHealthThresholds";
+export { OVERLOADED_FREEZE_MS, OVERLOADED_HOUR_MS };
 
 // The retry backlog must persist past this before we call it a stall. A few
 // failed ops that clear within a couple of minutes are normal transient

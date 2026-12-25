@@ -17,3 +17,6 @@ export const TEMPORARY_SYNC_COLLECTIONS = {
     feeds: ["sessionDelete.listTemporary"],
   },
 } as const satisfies Record<string, ClientSyncRegistryEntry>;
+
+/** Every window shows the same sessions and the same setting. */
+export const TEMPORARY_REPLICATION = { temporarySettings: "shared", temporarySessions: "shared" } as const;

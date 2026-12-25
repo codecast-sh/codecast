@@ -56,6 +56,7 @@ export const DATA_SCOPE = {
   planDetails: "entity",
   decisionThreads: "entity",
   sideAnswers: "entity",
+  messageLinks: "entity",
   sessionRecaps: "entity",
   shipTargets: "entity",
   taskEvidence: "entity",

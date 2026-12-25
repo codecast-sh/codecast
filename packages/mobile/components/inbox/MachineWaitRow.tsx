@@ -2,14 +2,14 @@ import { StyleSheet, TouchableOpacity, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { useMachineWaits } from '@codecast/web/hooks/useMachineWaits';
-import { machineWaitDetail, machineWaitTitle } from '@codecast/web/lib/machineWait';
+import { machineWaitDetail, machineWaitReason, machineWaitTitle } from '@codecast/web/lib/machineWait';
 import { Text as RNText } from '@/components/Themed';
 import { deviceDisplayName, useDevices } from '@/components/DevicesSection';
 import { Spacing, themedStyles, useTheme } from '@/constants/Theme';
 
 /** One row per machine of the viewer's that sessions are waiting on, above the
- *  inbox list (web's MachineWaitNotices). It opens the machines screen, which
- *  lists those sessions under their machine. */
+ *  inbox list. It opens the machines screen, which lists those sessions under
+ *  their machine. */
 export function MachineWaitRow() {
   const Theme = useTheme();
   const router = useRouter();
@@ -23,7 +23,7 @@ export function MachineWaitRow() {
           <TouchableOpacity key={w.deviceId} testID="machine-wait" accessibilityRole="button" style={styles.row} activeOpacity={0.7} onPress={() => router.push('/settings/devices')}>
             <FontAwesome name="exclamation-triangle" size={13} color={Theme.orange} />
             <View style={styles.words}>
-              <RNText style={styles.title} numberOfLines={1}>{machineWaitTitle(device ? deviceDisplayName(device) : '')}</RNText>
+              <RNText style={styles.title} numberOfLines={1}>{machineWaitTitle(device ? deviceDisplayName(device) : 'Machine', machineWaitReason(device))}</RNText>
               <RNText style={styles.detail} numberOfLines={1}>{machineWaitDetail(w, now)}</RNText>
             </View>
             <FontAwesome name="chevron-right" size={11} color={Theme.textMuted0} />
