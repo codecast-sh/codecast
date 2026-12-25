@@ -25,6 +25,15 @@ test("no guess when the name fits two projects, none, or two homes", () => {
   expect(folderOnDevice("/Users/x/src/app", ["/Users/a/src/app", "/Users/b/src/app"])).toBeNull();
 });
 
+test("a home among the machine's projects is no project, and holds none", () => {
+  const host = ["/Users", "/Users/dev", "/Users/dev/src/acme-app", "/home/ubuntu/src/codecast"];
+  expect(folderOnDevice("/Users/dev/src/codecast", host)).toBe("/home/ubuntu/src/codecast");
+  expect(folderOnDevice("/Users/dev/src/nowhere", host)).toBeNull();
+  const mini = ["/Users/dev", "/Users/mini/src/codecast"];
+  expect(folderOnDevice("/home/ubuntu/src/codecast", mini)).toBe("/Users/mini/src/codecast");
+  expect(folderOnDevice("/home/ubuntu/src/nowhere", mini)).toBeNull();
+});
+
 test("a folder the machine already has is kept", () => {
   expect(folderOnDevice("/home/ubuntu/src/codecast/docs", HOST)).toBe("/home/ubuntu/src/codecast/docs");
 });
