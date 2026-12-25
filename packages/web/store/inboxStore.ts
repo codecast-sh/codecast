@@ -406,6 +406,7 @@ import { createProjectUpdatesSlice, type ProjectUpdatesSliceActions } from "./pr
 import { createRepoIconsSlice, type RepoIconsSliceActions } from "./repoIconsSlice";
 import { createProjectRepoLinksSlice, type ProjectRepoLinksSliceActions } from "./projectRepoLinksSlice";
 import { createVoiceSettingsSlice, type VoiceSettingsSliceActions, type VoiceSettingsSliceState } from "./voiceSettingsSlice";
+import { createModelSettingsSlice, type ModelSettingsSliceActions } from "./modelSettingsSlice";
 import { createPhoneSettingsSlice, type PhoneSettingsSliceActions, type PhoneSettingsSliceState } from "./phoneSettingsSlice";
 import { createLineWorkflowSlice, type LineWorkflowSliceActions } from "./lineWorkflowSlice";
 import { createLineSlice, type LineSliceActions } from "./lineSlice";
@@ -6614,7 +6615,7 @@ function dropGuestKnock(draft: any, guestId: string): void {
 // RegisteredCollectionSlots: every collection in CLIENT_SYNC_REGISTRY gets a
 // typed `Record<string, any>` slot here by registration alone; the explicit
 // fields below narrow the ones with a real row type.
-interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSliceActions, ProjectUpdatesSliceActions, RepoIconsSliceActions, ProjectRepoLinksSliceActions, VoiceSettingsSliceActions, VoiceSettingsSliceState, PhoneSettingsSliceActions, PhoneSettingsSliceState, LineWorkflowSliceActions, LineSliceActions, PrioritiesSliceActions, TrialSliceActions, ExpectationsSliceActions, OpsSliceActions, McpSliceActions, LiveArtifactsSliceActions, MeetingBotsSliceActions, HuddleSliceActions, AgentConnectionsSliceActions, SessionOwnersSliceActions, DecisionReexplainSliceActions, SessionTagSliceActions, ClaudeProfileSliceActions, AgentProfileSliceActions, ShareLinkSliceActions, TaskShepherdSliceActions, ComposeSliceState, Omit<RegisteredCollectionSlots, keyof ChatSliceState | keyof OrgSliceState> {
+interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSliceActions, ProjectUpdatesSliceActions, RepoIconsSliceActions, ProjectRepoLinksSliceActions, VoiceSettingsSliceActions, VoiceSettingsSliceState, PhoneSettingsSliceActions, PhoneSettingsSliceState, LineWorkflowSliceActions, LineSliceActions, PrioritiesSliceActions, TrialSliceActions, ExpectationsSliceActions, OpsSliceActions, McpSliceActions, LiveArtifactsSliceActions, MeetingBotsSliceActions, HuddleSliceActions, AgentConnectionsSliceActions, SessionOwnersSliceActions, DecisionReexplainSliceActions, SessionTagSliceActions, ClaudeProfileSliceActions, AgentProfileSliceActions, ShareLinkSliceActions, TaskShepherdSliceActions, ComposeSliceState, Omit<RegisteredCollectionSlots, keyof ChatSliceState | keyof OrgSliceState>, ModelSettingsSliceActions {
   sessions: Record<string, InboxSession>;
   pending: Record<string, PendingEntry>;
   currentSessionId: string | null;
@@ -7997,7 +7998,6 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   revokeTeamReadKey: (teamId: string, keyId: string) => void;
   revokeDeviceEnrollment: (teamId: string, enrollmentId: string) => void;
   restoreDeviceEnrollment: (teamId: string, enrollmentId: string) => void;
-  setDefaultModel: (agentClient: string, model: string | null) => void;
   updateNotificationSettings: (patch: { notifications_enabled?: boolean; notification_preferences?: Record<string, any>; muted_members?: string[]; muted_projects?: string[]; muted_folders?: string[]; machine_wide_presence?: boolean; sessions_read_dms?: boolean }) => void;
   /** "Only my top priorities" (convex priorityFocus.set): one workspace's line, a top N or null for All. */
   setPriorityFocus: (workspace: string, top: number | null) => void;
@@ -16623,18 +16623,6 @@ const inboxStoreConfig = (set: any, get: any) => ({
     if (row?.value) row.value = { ...row.value, cap_usd: Math.round(capUsd * 100) / 100 };
   }),
 
-  // The viewer's codecast-wide default model for one agent client
-  // (users.default_models, applied server-side at launch). currentUser is a
-  // localFirst singleton, so the pin holds until the echo and rolls back if
-  // the server refuses.
-  setDefaultModel: action(function (this: Draft, agentClient: string, model: string | null) {
-    if (!this.currentUser) return;
-    const next: Record<string, string> = { ...((this.currentUser as any).default_models ?? {}) };
-    if (model === null) delete next[agentClient];
-    else next[agentClient] = model;
-    (this.currentUser as any).default_models = next;
-  }),
-
   // The viewer's settings on the users row. currentUser is a localFirst
   // singleton: each switch holds until the echo and rolls back (with the
   // standard dispatch toast) if the server refuses, and two quick toggles
@@ -16865,9 +16853,10 @@ const inboxStoreConfig = (set: any, get: any) => ({
     }
     return { transcriptId, seq, key };
   }),
-  // Settings › Voice and Settings › Phone (voiceSettingsSlice, phoneSettingsSlice).
+  // Settings › Voice and Settings › Phone (voiceSettingsSlice, phoneSettingsSlice), and the models a person picks from (modelSettingsSlice).
   ...createVoiceSettingsSlice(),
   ...createPhoneSettingsSlice(),
+  ...createModelSettingsSlice(),
 
   // =====================
   // SELECTORS

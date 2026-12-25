@@ -9,7 +9,7 @@ Codecast treats a limit as a pause with a known end. The session is parked, and 
 1. Open **Settings** and choose **Agent Features** under *Machines*, then pick the computer.
 2. Find **Usage limits** under *Hands on the machine*, switch it on, and confirm with **Turn on Usage limits**.
 
-It turns itself on when a computer has more than one saved Claude account, because a limit is then only a short pause. The card's **How it works** shows what it changes.
+It is never turned on for you. Saving an account, a usage key or a usage source prints a one-line tip to turn it on, until you have turned it on or off. The card's **How it works** shows what it changes.
 
 ![The Usage limits detail in Agent features](/documentation/usage-limits/limits-feature.webp "The Usage limits detail in Agent features.")
 

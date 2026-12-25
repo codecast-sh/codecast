@@ -53,7 +53,7 @@ const CHECKBOX_PREFIX = /^\s*(?:\[[ xX*✓✔·]?\]|[□☐☑☒▢▣◻◼◽
 // a free-text "Type something" row and a "Chat about this" escape hatch. They carry
 // no real description — and the free-text row renders a "Submit" button beneath it
 // that must not be scraped as its description.
-const SYNTHETIC_OPTION = /^(?:type something\.?|chat about this)$/i;
+const SYNTHETIC_OPTION = /^(?:type something(?: else)?\.?|chat about this)$/i;
 
 // The agent's own question (AskUserQuestion), told from the terminal's dialogs
 // (a permission confirmation, the safeguards interstitial, a select list) by

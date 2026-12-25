@@ -5,7 +5,7 @@ import type { Doc, Id } from "../_generated/dataModel";
 import { HOUR_MS, pruneBuckets, utcDay } from "./ingestGroups";
 
 /** The fields that move on every batch and poll, kept off the source row. */
-const STAT_KEYS = ["counters_day", "events_today", "dropped_today", "event_names", "groups_open", "last_event_at", "last_poll_at", "days", "hours", "group_counts", "groups_counted_at", "ci_runs", "old_key_last_at", "old_key_events"] as const;
+const STAT_KEYS = ["counters_day", "events_today", "dropped_today", "event_names", "groups_open", "last_event_at", "last_poll_at", "days", "hours", "group_counts", "groups_counted_at", "ci_runs", "old_key_last_at", "old_key_events", "replay_sweep"] as const;
 export type SourceStats = Partial<Pick<Doc<"event_source_stats">, (typeof STAT_KEYS)[number]>>;
 
 function pickStats(row: Partial<Record<(typeof STAT_KEYS)[number], unknown>>): SourceStats {

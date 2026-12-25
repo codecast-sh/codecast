@@ -200,7 +200,7 @@ cast ask "how does X work"        # query across sessions
 # Handoff & tracking
 cast handoff                      # context transfer doc
 cast handoff --to codex           # continue in a new session on another agent (or --model opus); links both, pins this one done
-cast bookmark <id> <msg> --name x # shareable link
+cast bookmark <id> <msg> --name x # save a message to come back to
 cast decisions [--search q] | --touching [range] | add "title" --reason "why" --files a.ts,dir/ [--supersedes <id>]
 \`\`\`
 
@@ -429,7 +429,7 @@ export const FORKS_SNIPPET_END = "<!-- /codecast-forks -->";
 export const FORKS_SNIPPET = `
 ## Forks & Sessions
 
-Choose by who owns the result. **Work you delegate and report back on goes to \`cast spawn --subagent\`**: implementers, reviewers, parallel audits, workers under a plan you drive. They nest under this session, run on any agent backend, and you deliver the combined result. Use them instead of your harness's built-in subagent tool for delegated work; that tool stays fine for a quick read-only search inside one turn.
+Choose by who owns the result. **Work you delegate and report back on goes to \`cast spawn --subagent\`**: implementers, reviewers, parallel audits, workers under a plan you drive. They nest under this session and you deliver the combined result. Use them instead of your harness's built-in subagent tool for delegated work; that tool stays fine for a quick read-only search inside one turn.
 
 Plain \`cast spawn\` and \`cast fork\` create independent threads in the human's inbox for them to steer separately. Use them only when the human asks; if the handoff is your idea, propose it first. Parallelism, a fresh context, another agent, a label or a worktree do not decide ownership. A brief that says "report back to me" describes a worker.
 
@@ -446,9 +446,9 @@ cast exec "<prompt>"                             # run now, print the result, ex
 cast switch --agent codex                        # continue THIS session on another agent (or --model)
 \`\`\`
 
-Multi-line prompts go through \`-\` and a heredoc, never \`"$(cat file)"\`, which mangles formatting. Every launch starts at once and knows only what you give it, so seed each with a sharp, self-contained brief, and tell the human in one line what runs where.
+Before several workers, run \`cast usage --all --json\`: put each where there is room. Multi-line prompts go through \`-\` and a heredoc, never \`"$(cat file)"\`. Every launch starts at once and knows only what you give it, so seed each with a self-contained brief, and tell the human in one line what runs where.
 
-**Workers** are full sessions: \`cast send <id>\` for follow-ups, \`cast read <id>\` for results. A worker that settles wakes you with a message naming it, so after delegating you can end your turn; to wait here, \`cast sessions <id>… --until\` returns once each has settled. Report the combined result yourself.
+**Workers** are full sessions: \`cast send <id>\` for follow-ups, \`cast read <id>\` for results. A worker that settles wakes you with a message naming it, so after delegating you can end your turn; to wait here, \`cast sessions <id>… --until\` returns once each has settled.
 
 **Forks** branch this conversation just before the latest user message. With several directions you take the first in place and each other becomes a branch, so issue one \`cast fork\` with all of them and carry on with the first. When forking is your own idea, pass \`--tip\`. A branch receives its direction as its human's next message and reports to nobody: never message, monitor or coordinate branches.
 
@@ -1457,8 +1457,8 @@ export const SNIPPET_CATALOG: SnippetDescriptor[] = [
       "continues limit-parked sessions itself, either when the window resets or, with auto-switch, " +
       "on the saved account with the most headroom. So an agent finishes its step and keeps " +
       "working rather than winding down when Claude Code warns that a limit is near. Adds " +
-      "`cast usage` for the account's windows and reset times. Turned on automatically once " +
-      "a machine has more than one saved Claude account.",
+      "`cast usage` for the account's windows and reset times. Never turned on for you: saving a Claude account, " +
+      "a usage key or a usage source prints a one-line tip to turn it on, until you have turned the section on or off.",
     writesTo: "CLAUDE.md — a ## Usage limits section",
     shipped: "2026-08-17",
     enabledKey: "limits_enabled",

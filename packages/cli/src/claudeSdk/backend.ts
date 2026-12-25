@@ -18,6 +18,7 @@ import { sdkHostDir, writeFileAtomic } from "./paths.js";
 import { askAnswerFromPoll, AUTO_ALLOW_TOOLS, planAnswerFromPoll, QUESTION_TOOLS } from "./pollAnswer.js";
 import type { SdkActivity, SdkImage, SdkPermissionAnswer, SdkPermissionRequest, SdkTurnError } from "./protocol.js";
 import { parsePollMessage } from "../pollMessage.js";
+import { answerSentAt } from "../pendingPromptHold.js";
 import { descendantRows, snapshotProcessTableAsync } from "../processTable.js";
 import type { LivenessVerdict } from "@codecast/shared/contracts";
 import { SDK_QUESTION_HOLD_REASON } from "@codecast/shared/contracts/deliveryHold";
@@ -442,14 +443,21 @@ export class ClaudeSdkBackend {
    * while a turn runs). Throws when the host cannot take it, so the daemon retries.
    * While a question is open, a message a machine sent (`machine`) is neither: it throws
    * SdkQuestionOpenError and the daemon holds it, unless `forced` (the person chose to send it anyway).
+   * So is a "Send again" of a refused answer (`lateResend`): its words are no answer to whatever is open now,
+   * and answering with them would deny a question the person never saw.
    */
   /** `uuid` is the id Claude records the user line under (deliveryEchoLedger): the echo settles the send by it. */
-  async deliver(conversationId: string, messageId: string, text: string, uuid?: string, from: { machine?: boolean; forced?: boolean } = {}): Promise<"sent" | "answered" | "dropped"> {
+  async deliver(conversationId: string, messageId: string, text: string, uuid?: string, from: { machine?: boolean; lateResend?: boolean; forced?: boolean } = {}): Promise<"sent" | "answered" | "dropped"> {
     const client = await this.ensure(conversationId);
     if (!client) throw new Error(`no Claude SDK session for ${conversationId}`);
-    const question = client.state?.pending.find((p) => QUESTION_TOOLS.has(p.toolName));
     const poll = parsePollMessage(text);
-    if (question && !poll && from.machine && !from.forced) throw new SdkQuestionOpenError();
+    const questions = (client.state?.pending ?? []).filter((p) => QUESTION_TOOLS.has(p.toolName));
+    // Two can be open at once: the one the answer names, else the first.
+    const question = questions.find((p) => p.toolUseId === poll?.tool_use_id) ?? questions[0];
+    // An answer presses nothing unless the call it answers is the one waiting (lateAnswer.ts).
+    const late = poll && (await import("../lateAnswer.js")).lateSdkAnswer(poll, client.state?.pending ?? [], question, answerSentAt(messageId), this.bindings.get(conversationId)?.spec.agent);
+    if (late) throw late;
+    if (question && !poll && (from.machine || from.lateResend) && !from.forced) throw new SdkQuestionOpenError();
     if (question) {
       // Prose instead of an answer closes the question, as typing at the terminal does, and then goes
       // in as the person's own message, so the transcript holds it and the pending row is acknowledged.
