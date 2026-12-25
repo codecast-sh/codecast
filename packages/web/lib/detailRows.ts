@@ -57,19 +57,21 @@ type Row = Record<string, any>;
 // `commitCi` holds one commit's CI (our runner's verdicts with their jobs and
 // failing tests, and GitHub's runs beside them) for each CI mark or page a
 // window showed, pinned by its reader (hooks/useCommitCi).
+// `planRounds` holds the text of an earlier round of a plan under review (up to 200 KB), one row for a round a plan's
+// Changes view compared against, pinned while it is on screen (hooks/usePlanRoundText).
 // `priorityDetails` holds what only priorities.show returns for a priority a
 // page or a reference opened (lib/priorityDetail), pinned by its reader
 // (hooks/usePriorityDetail). `priorityShips` holds an opened priority page's
 // pushes and their deploys (up to 200 lines), pinned by the page
 // (hooks/usePriorityShips).
-export const DETAIL_ROW_CAPS = { taskComments: 1500, pullRequestDetails: 40, deployReach: 300, runGraphs: 40, deployDetails: 50, deployLines: 100, priorityDetails: 50, priorityShips: 20, commitCi: 200 } as const;
+export const DETAIL_ROW_CAPS = { taskComments: 1500, pullRequestDetails: 40, deployReach: 300, runGraphs: 40, deployDetails: 50, deployLines: 100, priorityDetails: 50, priorityShips: 20, commitCi: 200, planRounds: 24 } as const;
 export type DetailKey = keyof typeof DETAIL_ROW_CAPS;
 export const isDetailKey = (key: string): key is DetailKey => Object.prototype.hasOwnProperty.call(DETAIL_ROW_CAPS, key);
 
 // What is on screen in this window: each mounted reader of a detail row pins
 // it (useTaskComments, usePullRequestDetail, useSyncTaskThreads), and a
 // pinned row is never evicted, whatever the cap and whichever window asked.
-const pins: Record<DetailKey, Map<string, number>> = { taskComments: new Map(), pullRequestDetails: new Map(), deployReach: new Map(), runGraphs: new Map(), deployDetails: new Map(), deployLines: new Map(), priorityDetails: new Map(), priorityShips: new Map(), commitCi: new Map() };
+const pins: Record<DetailKey, Map<string, number>> = { taskComments: new Map(), pullRequestDetails: new Map(), deployReach: new Map(), runGraphs: new Map(), deployDetails: new Map(), deployLines: new Map(), priorityDetails: new Map(), priorityShips: new Map(), commitCi: new Map(), planRounds: new Map() };
 
 /** Hold these rows while a surface shows them. Returns the release. */
 export function pinDetailRows(key: DetailKey, ids: readonly string[]): () => void {

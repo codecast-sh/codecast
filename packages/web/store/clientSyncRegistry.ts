@@ -8,6 +8,7 @@ import { REPO_ICON_REPLICATION, REPO_ICON_SYNC_COLLECTIONS } from "./clientSyncR
 import { ORG_SYNC_COLLECTIONS } from "./clientSyncRegistry.org";
 import { POOL_SYNC_COLLECTIONS } from "./clientSyncRegistry.pool";
 import { RECAP_SYNC_COLLECTIONS } from "./clientSyncRegistry.recap";
+import { PLAN_REVIEW_REPLICATION, PLAN_REVIEW_SYNC_COLLECTIONS } from "./clientSyncRegistry.planReview";
 import { SETTINGS_SYNC_SINGLETONS } from "./clientSyncRegistry.settings";
 import { DATA_SCOPE } from "./clientSyncRegistry.scope";
 import { thinPullRequestRow, thinTaskRow } from "../lib/detailRows";
@@ -353,6 +354,7 @@ export const CLIENT_SYNC_REGISTRY = {
   ...ORG_SYNC_COLLECTIONS,
   ...POOL_SYNC_COLLECTIONS,
   ...RECAP_SYNC_COLLECTIONS,
+  ...PLAN_REVIEW_SYNC_COLLECTIONS,
   ...SETTINGS_SYNC_SINGLETONS,
   // The decision queue (cast decide). Answering is local-first: the action
   // flips status on the draft and the resolution fields ride the generic
@@ -883,7 +885,6 @@ export const CLIENT_SYNC_REGISTRY = {
   // ── Tier-2 collections: surfaces that used to render from a live query ──
   // Each is ONE entry. The Dexie table, the sync defaults, the {} at boot, the
   // typed store slot and the feed-leakage guard all derive from it.
-
   // Triggers (agent_tasks). A snapshot sync (absence = deleted) by default; the
   // feeders pass isDelta when webList's answer is partial (a recent tail, or a
   // history cut at FINISHED_HISTORY_CAP). localFirst: the pause/resume/run-now/
@@ -2329,7 +2330,6 @@ export const COLLECTION_LIVE_FIELDS: Record<string, ReadonlySet<string>> = Objec
     .map(([key, entry]) => [key, new Set(entry.persistence!.liveFields)])
 );
 
-
 // Boot-hydration apply lists, derived so a persisted key can never silently
 // skip hydration (the bug class of ct-34920 and the buckets label pop-in):
 // every persisted key lands in exactly one of critical / deferred / manual.
@@ -2658,6 +2658,7 @@ export const REPLICATION_CLASSIFICATION: Record<ClientSyncStoreKey, "shared" | "
   quoteDrafts: "shared",
   projectUpdates: "shared",
   ...REPO_ICON_REPLICATION,
+  ...PLAN_REVIEW_REPLICATION,
   externalEvents: "shared",
   changeStories: "shared",
   changeEditions: "shared",

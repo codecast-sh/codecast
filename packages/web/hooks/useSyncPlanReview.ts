@@ -12,17 +12,33 @@ const api = _api as any;
 /**
  * Feeder for a plan's page: its review cards, every round, into the decisions' home (sessionDecisions), and the
  * viewer's own notes into the review rail's batch (lib/planReviewNotes). The query answers null for a person who
- * cannot read the plan's session, and the store then keeps what it held. useQueryNoThrow because the review only
+ * cannot read the plan's session, and the store then drops this plan's cached round texts and sent notes (the
+ * Changes view's collections) and leaves the cards as they were. useQueryNoThrow because the review only
  * enriches the page: a server from before plan rounds leaves the plan page as it was.
  */
 export function useSyncPlanReview(planId: string | undefined, docId: string | undefined): void {
   const { data } = useQueryNoThrow(api.reviewNotes.planReviewState, planId ? { plan_id: planId } : "skip");
   const syncTable = useInboxStore((s) => s.syncTable);
   useConvexSync(data, useCallback((result: { decisions: SessionDecisionItem[]; notes: PlanNoteRow[] } | null) => {
-    if (!result || !planId) return;
+    if (!planId) return;
+    const mine = (r: { plan_id?: unknown }) => String(r.plan_id) === planId;
+    if (!result) {
+      // The server will not show this person the plan's rounds (no access now): what the window cached of them goes too.
+      const held = useInboxStore.getState() as any;
+      for (const key of ["planRounds", "planSentNotes"]) {
+        const gone = Object.values(held[key] ?? {}).filter((r) => mine(r as any)).map((r: any) => String(r._id));
+        if (gone.length) held.dropRows(key, gone);
+      }
+      return;
+    }
     syncTable("sessionDecisions", result.decisions, { isDelta: true, pruneAbsentScope: (r: SessionDecisionItem) => r.in_queue === false && String(r.plan_review?.plan_id) === planId });
     const state = useInboxStore.getState();
     const me = String(state.currentUser?._id ?? "");
+    // The person's own notes already sent: the Changes view shows them beside their blocks, and never in the rail.
+    if (me) {
+      const sent = result.notes.filter((n) => String(n.author_id) === me && n.sent_at !== undefined).map((n) => ({ _id: n.client_id, plan_id: planId, round: n.round, quote: n.quote, body: n.body, block_index: n.block_index, created_at: n.created_at, sent_at: n.sent_at }));
+      syncTable("planSentNotes", sent, { isDelta: true, pruneAbsentScope: mine });
+    }
     if (!docId || !me) return;
     const key = `doc:${docId}`;
     const upload = localOnlyNotes(state.reviewComments[key], result.notes);
