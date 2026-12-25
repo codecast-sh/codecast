@@ -42,7 +42,9 @@ describe("the session link runner", () => {
   test("the first failed batch ends the run, and what was done is kept", async () => {
     const f = fake(Array.from({ length: 60 }, (_, i) => id(i)), 1);
     const kept: unknown[] = [], sent: string[][] = [];
-    await expect(sweepLinks({ ...base, mode: "off", go: true }, f.run, (ids) => sent.push(ids), (r) => kept.push(...r), () => {}, 0)).rejects.toThrow("boom");
+    const said: string[] = [];
+    await expect(sweepLinks({ ...base, mode: "off", go: true }, f.run, (ids) => sent.push(ids), (r) => kept.push(...r), (l) => said.push(l), 0)).rejects.toThrow("boom");
+    expect(said.at(-1)).toBe('up to here: {"sessions":60,"done":25}');
     expect(kept.length).toBe(1 + 25);
     // The failed batch is on record too: its write may have gone through.
     expect(sent.map((b) => b.length)).toEqual([25, 25]);
@@ -97,6 +99,33 @@ describe("the session link runner", () => {
     });
     test("a dry run counts under the ones that would go private, and writes nothing", async () => {
       expect(await go({}, false)).toEqual({ wrote: [], total: { sessions: 4, would: 4 } });
+    });
+  });
+
+  describe("what stays open is told of every session a run looks at", () => {
+    const open = { link_on: true, links_on: 2, others_on: 1, by: ["p"] };
+    const told = { own_link_still_on: 1, message_links_still_on: 2, other_peoples_message_links_still_on: 1 };
+    const go = async (mode: "private" | "under", really: boolean, now: Record<string, object>) => {
+      const kept: { rows: any[]; onlyOpen?: boolean }[] = [], said: string[] = [];
+      const run: Run = (fn, a: any) => fn.endsWith(":under") ? { ids: a.ids.includes(id(1)) ? [id(2)] : [], more: [] }
+        : a.ids.map((i: string) => ({ id: i, result: isLook(fn) ? "would" : "done", ...now[i] }));
+      const total = await sweepLinks({ ...base, mode, go: really, only: [id(1)] }, run, () => {}, (rows, onlyOpen) => kept.push({ rows, onlyOpen }), (l) => said.push(l), 0).catch((e) => e.message as string);
+      return { total, kept, said };
+    };
+
+    test("of the named sessions `under` goes down from, apart from those it is for", async () => {
+      for (const really of [false, true]) {
+        const { total, kept } = await go("under", really, { [id(1)]: { result: "already_private", ...open } });
+        expect(total).toEqual({ sessions: 1, [really ? "done" : "would"]: 1, ...Object.fromEntries(Object.entries(told).map(([k, n]) => [`named_sessions_${k}`, n])) });
+        expect(kept[0]).toMatchObject({ onlyOpen: true, rows: [{ id: id(1) }] });
+        expect(kept.slice(1).flatMap((k) => k.rows.map((r) => r.id))).toEqual([id(2)]);
+      }
+    });
+    test("of a run that refuses to start", async () => {
+      const { total, kept, said } = await go("private", true, { [id(1)]: { result: "would", ...open } });
+      expect(total).toContain("nothing changed, 1 of these sessions");
+      expect(said.at(-1)).toBe(`refused, nothing changed: ${JSON.stringify({ sessions: 1, message_links_still_on: 2, other_peoples_message_links_still_on: 1, own_link_still_on: 1 })}`);
+      expect(kept).toMatchObject([{ onlyOpen: true, rows: [{ id: id(1), link_on: true }] }]);
     });
   });
 
