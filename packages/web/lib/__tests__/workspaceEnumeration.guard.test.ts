@@ -34,6 +34,7 @@ const ALLOWED = new Map<string, string>([
   ["hooks/useWorkspaceCollection.ts", "the sanctioned reader itself"],
   ["lib/workspaceScope.ts", "the predicate itself"],
   ["store/inboxStore.ts", "the store defines the collections"],
+  ["store/planLens.ts", "the inbox's By plan grouping, moved out of inboxStore: the surface that lists resting plans passes the active workspace's own (restingFrom)"],
   ["store/chatSlice.ts", "chat rows, scoped by its own channel rules"],
   ["lib/liveEntities.ts", "merges a server snapshot with live rows, no enumeration by workspace"],
   ["lib/taskActions.ts", "short_id LOOKUP for a write the server re-authorizes"],
