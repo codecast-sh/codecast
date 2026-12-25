@@ -498,21 +498,24 @@ not available on a Mac yet", and nothing is asked or recorded.
   read and not followed. That is the route the web server already answers:
   `ARTIFACT_EDGE_URL` when set (`<edge>/<slug>`), else the backend's own
   `/cli/a/<slug>`. The `Location` must be an https address with no credentials
-  whose path ends in `/<slug>`; what comes before the slug is the page address
+  whose path ends in `/<slug>`, with no query and no fragment. What comes before the slug is the page address
   (`base`, an origin and at most a plain path). No server route was added. An
   older server that cannot say fails in words ("This server does not say where
   its pages open from. Update it, or set ARTIFACT_EDGE_URL on it") and never
   falls back to codecast.sh, and a server that sends its pages to
   `a.codecast.sh` is refused ("Set ARTIFACT_EDGE_URL on it to a host of its
-  own"). A 401, a 403 or a redirect to a host that is no page address (which
-  is how a proxy sends a request to sign in) says the proxy refused and points
-  to Access Headers.
+  own"). A 401, a 403 or any redirect that is no page address (to
+  another host, or to the same host under a sign-in path such as
+  `/oauth2/sign_in`, which is how a proxy sends a request to sign in) says the
+  proxy refused and points to Access Headers. "Does not say" is only for an
+  answer that is no redirect at all.
 - **Kept with the install.** `page.base` and `page.server` are stored in the
   record. A later switch of servers moves nothing: the app keeps opening from
   its own address. Apps installed before this, and every install made with
   codecast.sh chosen, have no `page` and behave as they always did.
 - **One install per page name.** A page of the same slug from another server
-  is not the installed one: the install is refused, not merged.
+  is not the installed one: the install is refused, not merged. This is checked
+  first, so a codecast.sh install of the same name says so on a Mac as well.
 - **HTTPS only, exact origin, nothing after a redirect to another origin.**
   Discovery refuses an address that is not https. Every request main makes for
   an app (its facts, its icon and tray icon) goes to its page origin only, with
@@ -533,9 +536,10 @@ not available on a Mac yet", and nothing is asked or recorded.
   headers), that address's Convex site host (`.convex.cloud` becomes
   `.convex.site`), and any address under the backend's `/cli/` routes, where the
   default of `/a/<slug>` lands on a site host the app cannot otherwise name.
-  The record keeps `own`: if headers are saved later for a server whose app
-  opens from its backend's own origin, the app stops and says what to set, and
-  sends nothing.
+  The record keeps `own`, and it is worked out again from today's
+  addresses on every use, so a Convex address saved after the install counts: if
+  headers are saved later for a server whose app opens from its backend's own
+  origin, the app stops and says what to set, and sends nothing.
 - **The app's own headers.** An installed app uses the headers saved for its
   own server (`page.server`), read again on every request. They are kept, sealed
   with the OS keystore, when another server is chosen: switching parks them in
@@ -547,9 +551,30 @@ not available on a Mac yet", and nothing is asked or recorded.
   that window edits the chosen server's headers. The token stays in the main
   process and the keystore: never in a bundle, a plist, a command line, a log,
   or anything a page or renderer can read.
+- **Stopping at once.** The host has `accessChanged()`. main.js calls it when
+  Access Headers are saved or removed and when a server is removed. It looks at
+  every open surface of an app from a server: one whose state now stops it
+  (headers gone, or own origin) shows its cover, one showing a cover whose
+  state is ok again (or a refusal cover) loads its page, and a surface whose
+  state did not change is not reloaded.
 - **When the proxy refuses** (401, 403, or a redirect off the page host) the
   window shows "Access refused", names the host, and links to Access Headers.
-  It never tries another address and never opens the sign-in host.
+  It never tries another address and never opens the sign-in host. Codecast's
+  own team-gate page is a 403 too: on a 401 or 403 of the main frame, main asks
+  `?app=1` for that page through the page fetch. A 403 whose body is exactly
+  `{"error":"Locked"}` as `application/json` is Codecast's own, comes back as
+  a response (no refusal, no blame on the proxy), and the gate page stays. Any
+  other answer is the proxy's.
+- **Another server's apps.** The shell is signed in to one server, the chosen
+  one. A record belongs to `page.server` (null for codecast.sh). When that is
+  not the chosen server, the shell's answers do not apply: `apps.list` leaves
+  out its `gate` and sets `elsewhere`, the web's facts feed mounts nothing for
+  it, `apps.facts` for it is ignored, and main asks its own page for its facts
+  (on focus and in the 60 s poll, shell alive or not, with that server's headers,
+  or a.codecast.sh for a codecast.sh install). Grants and uninstall stay the
+  person's. `cast.app.openInCodecast`, `cast.app.agent.ask` and the signed-out
+  cover's Open Codecast refuse for an app of another self-hosted server, in words
+  that name its server and say to switch to it. A codecast.sh app acts as before.
 - **The install sheet** shows the host and path the page opens from, with the
   slug, in place of the server's `/a/<slug>` link. Settings > Installed apps
   shows the same for such an app.
@@ -590,7 +615,7 @@ app. `packages/web/lib/desktop.ts` wraps it as `desktopApps()`, which returns
 null elsewhere.
 
 ```ts
-apps.list(): Promise<InstalledApp[]>          // {slug, name, iconUrl, version, grantedVersion, grants, requested, needsReview, platform, gate}
+apps.list(): Promise<InstalledApp[]>          // {slug, name, iconUrl, version, grantedVersion, grants, requested, needsReview, platform, gate | elsewhere}
                                               //   + on macOS {running, notifications, notificationSettingsUrl}
 apps.install(info: AppInfo): Promise<void>    // opens the install sheet for that page; resolves when the sheet closes
 apps.open(slug): Promise<void>

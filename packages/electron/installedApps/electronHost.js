@@ -415,7 +415,14 @@ function createElectronHost(deps) {
       guard(event, url);
     });
     wc.on("did-navigate", (_event, url, code) => {
-      if ((code === 401 || code === 403) && isServerApp(slug) && pageUrlAllowed(url, slug, basesOf(slug))) refuse(wc, slug);
+      if ((code !== 401 && code !== 403) || !isServerApp(slug) || !pageUrlAllowed(url, slug, basesOf(slug))) return;
+      // Codecast's own team-gate page is a 403 too, and stays on screen. Only an
+      // answer that is not Codecast's own locked page is the proxy refusing.
+      Promise.resolve(code === 403 && deps.pageLocked ? deps.pageLocked(slug) : false)
+        .catch(() => false)
+        .then((locked) => {
+          if (!locked) refuse(wc, slug);
+        });
     });
     wc.setWindowOpenHandler(({ url }) => {
       if (!coverAction(wc, slug, url)) openOutside(url);
@@ -643,6 +650,25 @@ function createElectronHost(deps) {
       const s = apps.get(slug);
       if (!s) return;
       for (const [surface, win] of [["window", s.win], ["tray", s.popover]]) if (alive(win)) loadSurface(slug, surface, win);
+    },
+
+    /**
+     * The headers saved for a server, or the servers, changed. Every open surface
+     * of an app from a server is looked at again: one whose state now stops it
+     * shows its cover at once, one showing a cover whose state is ok again loads
+     * its page, and one whose state did not change is left alone.
+     */
+    accessChanged() {
+      for (const [slug, s] of apps) {
+        const state = pageAccess(slug).state;
+        const want = ACCESS_NOTICES.has(state) ? state : null;
+        for (const [surface, win] of [["window", s.win], ["tray", s.popover]]) {
+          if (!alive(win)) continue;
+          const entry = surfaces.get(win.webContents.id);
+          if (!entry || entry.covered || entry.notice === want) continue;
+          loadSurface(slug, surface, win);
+        }
+      }
     },
 
     /** Codecast's sign-in changed: open surfaces swap between the page and the cover. */

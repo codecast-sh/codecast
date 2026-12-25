@@ -30,7 +30,7 @@ const INFO = {
   gate: { k: "key1" },
 };
 
-function rig({ server = SERVER, plan, platformName = "test", records = {}, pageFetch } = {}) {
+function rig({ server = SERVER, plan, platformName = "test", records = {}, pageFetch, shellAlive = false, openRoute, askAgent } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "apps-host-server-"));
   const settings = createSettingsFile(() => path.join(dir, "settings.json"));
   settings.update({ installedApps: records });
@@ -52,7 +52,9 @@ function rig({ server = SERVER, plan, platformName = "test", records = {}, pageF
     fetchFor: (record) => (record && record.page ? async (url, init) => (viaPage.push({ url, init, base: record.page.base }), pageFetch ? pageFetch(url) : { ok: false, status: 404 }) : null),
   };
   let deps = null;
+  const opened = [];
   const openedHeaders = [];
+  const platformCalls = [];
   const host = createAppsHost({
     registry,
     consent,
@@ -64,13 +66,16 @@ function rig({ server = SERVER, plan, platformName = "test", records = {}, pageF
     appsDir: path.join(dir, "apps"),
     imaging: { resize: (png) => png },
     shell: {},
-    shellAlive: () => false,
+    shellAlive: () => shellAlive,
+    ...(openRoute ? { openRoute } : {}),
+    ...(askAgent ? { askAgent } : {}),
+    openInCodecast: () => opened.push("codecast"),
     fetchImpl: async (url) => (plain.push(url), { ok: false, status: 404 }),
     log: () => {},
     settings,
     createPlatform(d) {
       deps = d;
-      const platform = { name: platformName, emit() {}, open: async () => {}, reload() {}, isOpen: () => true, anchor: () => null, install: async () => ({}), uninstall: async () => {}, closeAll() {} };
+      const platform = { name: platformName, emit() {}, accessChanged: () => platformCalls.push("accessChanged"), open: async () => {}, reload() {}, isOpen: () => true, anchor: () => null, install: async () => ({}), uninstall: async () => {}, closeAll() {} };
       for (const key of HOST_METHODS) if (!MAIN_METHODS.has(key)) platform[key] = () => null;
       return platform;
     },
@@ -78,7 +83,7 @@ function rig({ server = SERVER, plan, platformName = "test", records = {}, pageF
   host.installIpc();
   host.start();
   const shell = (channel, ...args) => handlers.get(channel)({ sender: {} }, ...args);
-  return { host, registry, consent, asks, shell, deps: () => deps, plain, viaPage, planned, openedHeaders, done: () => fs.rmSync(dir, { recursive: true, force: true }) };
+  return { host, registry, consent, asks, shell, opened, platformCalls, engine: () => host.engine, deps: () => deps, plain, viaPage, planned, openedHeaders, done: () => fs.rmSync(dir, { recursive: true, force: true }) };
 }
 
 const flush = () => new Promise((r) => setImmediate(r));
@@ -224,5 +229,145 @@ test("Settings lists where an app from a server opens from, and a refusal cover'
   assert.equal((await r.shell("apps:list"))[0].pageAddress, `pages.example.com/cli/a/${SLUG}`);
   r.deps().openAccessHeaders(SLUG);
   assert.deepEqual(r.openedHeaders, [SLUG]);
+  r.done();
+});
+
+// ── apps of another server than the chosen one ──
+const heldOf = (server, extra = {}) => ({ slug: SLUG, name: "Vitals", grants: [], gate: { k: "S(key1)" }, facts: INFO, page: server ? { base: PAGES, server, own: false, proxy: false } : undefined, ...extra });
+const NEWER = { ...INFO, version: 9, app: { ...INFO.app, name: "Vitals 2" } };
+
+test("the shell's facts and gate keys stay with its own server: another server's app is neither listed with keys nor changed by them", async () => {
+  const r = rig({ server: OTHER_SERVER, records: { [SLUG]: heldOf(SERVER) } });
+  const [row] = await r.shell("apps:list");
+  assert.equal(row.elsewhere, true);
+  assert.equal("gate" in row, false, "no key of this app goes to a shell of another server");
+  const before = r.registry.get(SLUG).facts;
+  await r.shell("apps:facts", SLUG, NEWER);
+  assert.deepEqual(r.registry.get(SLUG).facts, before, "the shell's answer for another server's page changes nothing");
+  assert.equal(r.host.takeFacts(SLUG, NEWER), false);
+  // The shell's own server and codecast.sh's records stay fed as they were.
+  const own = rig({ server: SERVER, records: { [SLUG]: heldOf(SERVER) } });
+  const [mine] = await own.shell("apps:list");
+  assert.deepEqual(mine.gate, { k: "key1" });
+  assert.equal("elsewhere" in mine, false);
+  await own.shell("apps:facts", SLUG, NEWER);
+  assert.equal(own.registry.get(SLUG).facts.version, 9);
+  r.done();
+  own.done();
+});
+
+test("a codecast.sh install is another server's app while a self-hosted one is chosen, and the other way round", async () => {
+  const prod = rig({ server: SERVER, records: { [SLUG]: heldOf(null) } });
+  const [row] = await prod.shell("apps:list");
+  assert.equal(row.elsewhere, true);
+  assert.equal("gate" in row, false);
+  await prod.shell("apps:facts", SLUG, NEWER);
+  assert.equal(prod.registry.get(SLUG).facts.version, 7);
+  prod.done();
+  const self = rig({ server: null, records: { [SLUG]: heldOf(SERVER) } });
+  assert.equal((await self.shell("apps:list"))[0].elsewhere, true);
+  self.done();
+  // With codecast.sh chosen and a codecast.sh record nothing changes.
+  const same = rig({ server: null, records: { [SLUG]: heldOf(null) } });
+  const [plainRow] = await same.shell("apps:list");
+  assert.deepEqual(plainRow.gate, { k: "key1" });
+  assert.equal("elsewhere" in plainRow, false);
+  await same.shell("apps:facts", SLUG, NEWER);
+  assert.equal(same.registry.get(SLUG).facts.version, 9);
+  same.done();
+});
+
+test("an app of another server gets its facts by asking its own page, with the shell alive or not", async () => {
+  const answer = { ok: true, json: async () => NEWER };
+  // A self-hosted app under another chosen server: its own page, its own server's fetch.
+  const r = rig({ server: OTHER_SERVER, shellAlive: true, records: { [SLUG]: heldOf(SERVER) }, pageFetch: () => answer });
+  r.deps().onFocus(SLUG);
+  await flush();
+  assert.deepEqual(r.viaPage.map((c) => c.url), [`${PAGES}/${SLUG}?app=1&k=key1`]);
+  assert.equal(r.registry.get(SLUG).facts.version, 9);
+  r.done();
+  // A codecast.sh app under a self-hosted server asks a.codecast.sh itself.
+  const prod = rig({ server: SERVER, shellAlive: true, records: { [SLUG]: heldOf(null) } });
+  prod.deps().onFocus(SLUG);
+  await flush();
+  assert.deepEqual(prod.plain, [`https://a.codecast.sh/${SLUG}?app=1&k=key1`]);
+  prod.done();
+  // An app of the shell's own server is left to the shell while it is alive.
+  const own = rig({ server: SERVER, shellAlive: true, records: { [SLUG]: heldOf(SERVER) }, pageFetch: () => answer });
+  own.deps().onFocus(SLUG);
+  await flush();
+  assert.equal(own.viaPage.length, 0);
+  own.done();
+});
+
+test("the grants and the uninstall of an app of another server stay the person's to change", async () => {
+  const r = rig({ server: OTHER_SERVER, records: { [SLUG]: heldOf(SERVER) } });
+  assert.deepEqual(await r.shell("apps:set-grants", SLUG, ["notifications"]), ["notifications"]);
+  assert.equal(await r.shell("apps:uninstall", SLUG), true);
+  assert.equal(r.registry.get(SLUG), null);
+  r.done();
+});
+
+test("an app of a self-hosted server that is not chosen cannot act on the chosen server, and says which server it belongs to", async () => {
+  const routed = [];
+  const asked = [];
+  const deps = { openRoute: (route) => routed.push(route), askAgent: async (...a) => (asked.push(a), { answer: "x" }) };
+  const frame = { version: 7, surface: "window" };
+  const call = (r, module, method, args) => r.engine().handle(SLUG, frame, { id: 1, module, method, args });
+  const granted = (server) => heldOf(server, { grants: ["agent"], grantedVersion: 7 });
+  const r = rig({ server: OTHER_SERVER, records: { [SLUG]: granted(SERVER) }, ...deps });
+  for (const reply of [await call(r, "app", "openInCodecast", ["/tasks/ct-1"]), await call(r, "agent", "ask", ["hello"])]) {
+    assert.equal(reply.ok, false);
+    assert.match(reply.message, /codecast\.example\.com/, "names the app's server");
+    assert.match(reply.message, /Switch to that server/);
+  }
+  assert.throws(() => r.deps().openInCodecast(SLUG), /Switch to that server/);
+  assert.deepEqual([routed, asked, r.opened], [[], [], []], "nothing reached the chosen server");
+  // The chosen server's own app, and a codecast.sh app, act as they did.
+  const own = rig({ server: SERVER, records: { [SLUG]: granted(SERVER) }, ...deps });
+  assert.equal((await call(own, "app", "openInCodecast", ["/tasks/ct-1"])).ok, true);
+  assert.equal((await call(own, "agent", "ask", ["hi"])).ok, true);
+  own.deps().openInCodecast(SLUG);
+  assert.deepEqual(own.opened, ["codecast"]);
+  const prod = rig({ server: SERVER, records: { [SLUG]: granted(null) }, ...deps });
+  assert.equal((await call(prod, "app", "openInCodecast", ["/tasks/ct-2"])).ok, true);
+  assert.equal((await call(prod, "agent", "ask", ["hi"])).ok, true);
+  prod.deps().openInCodecast(SLUG);
+  assert.deepEqual(prod.opened, ["codecast"]);
+  assert.deepEqual(routed, ["/tasks/ct-1", "/tasks/ct-2"]);
+  assert.equal(asked.length, 2);
+  r.done();
+  own.done();
+  prod.done();
+});
+
+test("a held install is named before a Mac refuses: an installed page of the same name says that", async () => {
+  const r = rig({ platformName: "mac", records: { [SLUG]: heldOf(null) } });
+  assert.deepEqual(await r.shell("apps:install", INFO), { installed: false, refused: SERVER_WORDS["other-server"] });
+  r.done();
+  const fresh = rig({ platformName: "mac" });
+  assert.equal((await fresh.shell("apps:install", INFO)).refused, SERVER_WORDS["mac-server"]);
+  fresh.done();
+});
+
+test("a locked page is told from the proxy by its own {\"error\":\"Locked\"} answer", async () => {
+  const locked = rig({ pageFetch: () => ({ ok: false, status: 403 }) });
+  locked.registry.add({ slug: SLUG, name: "Vitals", gate: {}, facts: INFO, page: { base: PAGES, server: SERVER, own: false, proxy: false } });
+  assert.equal(await locked.deps().pageLocked(SLUG), true);
+  locked.done();
+  const proxy = rig({ pageFetch: () => { throw new PageError("proxy"); } });
+  proxy.registry.add({ slug: SLUG, name: "Vitals", gate: {}, facts: INFO, page: { base: PAGES, server: SERVER, own: false, proxy: false } });
+  assert.equal(await proxy.deps().pageLocked(SLUG), false);
+  proxy.done();
+  const odd = rig({ pageFetch: () => ({ ok: true, status: 200 }) });
+  odd.registry.add({ slug: SLUG, name: "Vitals", gate: {}, facts: INFO, page: { base: PAGES, server: SERVER, own: false, proxy: false } });
+  assert.equal(await odd.deps().pageLocked(SLUG), false, "an answer that is no refusal is no lock");
+  odd.done();
+});
+
+test("a change of the saved headers or servers reaches the open apps", () => {
+  const r = rig();
+  r.host.accessChanged();
+  assert.deepEqual(r.platformCalls, ["accessChanged"]);
   r.done();
 });
