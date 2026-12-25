@@ -93,3 +93,10 @@ export function uploadQuoteBatches(state: MirrorState): number {
   }
   return n;
 }
+
+/** Move the comments of one message key to another, in place. The ids that moved, none when the keys are the same. */
+export function refileComments(list: PendingComment[] | undefined, from: string, to: string): string[] {
+  const moved = from === to ? [] : (list ?? []).filter((c) => c.messageId === from);
+  for (const comment of moved) comment.messageId = to;
+  return moved.map((c) => c.id);
+}
