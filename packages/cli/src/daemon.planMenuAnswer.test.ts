@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { LateAnswerError, lateAnswerNotice } from "./lateAnswer";
 import { cleanupFixtures, fixture } from "./test-helpers/machinePromptFixture";
 import { NOT_PLAN_MENUS, PLAN_MENUS, planPane } from "./test-helpers/planMenuFixtures";
 
@@ -20,14 +21,30 @@ async function answer(screen: string, body: object) {
   return f.events.filter((event: string) => event !== "paste");
 }
 
+/** The answer is refused: nothing is pressed or typed, and the refusal says why. */
+async function refused(screen: string, body: object): Promise<LateAnswerError> {
+  const f = fixture();
+  f.state.menu = screen;
+  const err = await f.deliver(JSON.stringify(body), "answer").then(() => null, (e: unknown) => e);
+  expect(err).toBeInstanceOf(LateAnswerError);
+  expect(f.events).toEqual([]);
+  return err as LateAnswerError;
+}
+
+const NO_LINE = { clear: "no-clear-line", keep: "no-keep-line", changes: "no-changes-line" } as const;
+
 describe("the plan card's answer lands on the line that says it", () => {
   for (const menu of PLAN_MENUS) {
     for (const intent of ["clear", "keep", "changes"] as const) {
       const key = menu[intent];
-      test(`${menu.version} ${menu.name}: ${intent} ${key === null ? "presses nothing" : `presses ${key}`}`, async () => {
+      test(`${menu.version} ${menu.name}: ${intent} ${key === null ? "is refused, nothing pressed" : `presses ${key}`}`, async () => {
+        if (key === null) {
+          expect((await refused(planPane(menu.rows), SENT[intent])).reason).toBe(NO_LINE[intent]);
+          return;
+        }
         const events = await answer(planPane(menu.rows), SENT[intent]);
         // Request changes types its words after the key and submits them.
-        expect(events).toEqual(key === null ? [] : intent === "changes" ? [String(key), "Enter"] : [String(key)]);
+        expect(events).toEqual(intent === "changes" ? [String(key), "Enter"] : [String(key)]);
       }, 30_000); // loads the delivery path: 5 s is not enough on a busy machine
     }
   }
@@ -36,11 +53,38 @@ describe("the plan card's answer lands on the line that says it", () => {
 describe("a plan answer reaches no other dialog", () => {
   for (const { name, screen } of NOT_PLAN_MENUS) {
     for (const intent of ["clear", "keep", "changes"] as const) {
-      test(`${intent} on ${name} presses nothing`, async () => {
-        expect(await answer(screen, SENT[intent])).toEqual([]);
+      test(`${intent} on ${name} is refused, nothing pressed`, async () => {
+        expect((await refused(screen, SENT[intent])).reason).toBe(NO_LINE[intent]);
       }, 30_000);
     }
   }
+});
+
+describe("a plan answer that cannot be told from another line is refused", () => {
+  test("two lines that clear the context: neither is guessed", async () => {
+    const rows = ["Yes, clear context (12% used) and auto-accept edits", "Yes, clear context (12% used) and bypass permissions", "Yes, manually approve edits", "Tell Claude what to change"];
+    expect((await refused(planPane(rows), SENT.clear)).reason).toBe("two-lines");
+  }, 30_000);
+  test("a number alone on a plan menu names no line", async () => {
+    const err = await refused(planPane(PLAN_MENUS[0].rows), { __cc_poll: true, keys: ["2"] });
+    expect(err.reason).toBe("number-alone");
+  }, 30_000);
+});
+
+describe("what the person reads when the answer is refused", () => {
+  test("a change request keeps its words and the call, and says no key was pressed", async () => {
+    const err = await refused(NOT_PLAN_MENUS[0].screen, { ...SENT.changes, tool_use_id: "toolu_plan1" });
+    const notice = lateAnswerNotice(err);
+    expect(notice).toContain('Your answer "Requested changes" was not sent: Claude\'s menu has no line that asks for changes. No key was pressed.');
+    expect(notice).not.toContain("came too late");
+    expect(notice).toContain("tighten the error path");
+    expect(notice).toContain("toolu_plan1");
+  }, 30_000);
+  test("a clear answer says the menu has no line that clears the context, and keeps no words", async () => {
+    const err = await refused(planPane(PLAN_MENUS[5].rows), SENT.clear);
+    expect(lateAnswerNotice(err)).toContain('Your answer "Start (clear context)" was not sent: Claude\'s menu has no line that clears the context. No key was pressed.');
+    expect(lateAnswerNotice(err)).not.toContain("kept so you can send it again");
+  }, 30_000);
 });
 
 test("a question menu's own option still lands by its number", async () => {

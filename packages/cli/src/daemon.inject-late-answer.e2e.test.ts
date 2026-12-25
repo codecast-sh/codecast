@@ -11,6 +11,7 @@ import { setForcedPastDialog } from "./pendingPromptHold.js";
 import { typedMenuReply } from "./typedPollAnswer.js";
 import { parseInteractivePrompt } from "./interactivePrompt.js";
 import { shellQuote, spawnHarness, waitFor } from "./test-helpers/messagingHarness.js";
+import { PLAN_MENUS, planPane } from "./test-helpers/planMenuFixtures.js";
 
 // A plan or a question answered from a card that was open a while ago (a phone back
 // online, a send retried until it landed) pressed its keys into whatever the terminal
@@ -41,7 +42,7 @@ afterEach(() => {
 });
 
 /** A pane showing an open dialog, a session whose transcript is `lines`. */
-function sessionWithDialog(lines: string[], opts: { freeTextRow?: string; stamp?: string; extra?: Record<string, string[]> } = {}) {
+function sessionWithDialog(lines: string[], opts: { freeTextRow?: string; stamp?: string; extra?: Record<string, string[]>; screen?: string } = {}) {
   const project = join(home, ".claude", "projects", "-late-answer");
   mkdirSync(project, { recursive: true });
   writeFileSync(join(project, `${SESSION}.jsonl`), lines.join("\n") + "\n");
@@ -49,7 +50,10 @@ function sessionWithDialog(lines: string[], opts: { freeTextRow?: string; stamp?
   const cwd = mkdtempSync(join(tmpdir(), "codecast-late-answer-"));
   const statePath = join(cwd, "state.json");
   const fixture = fileURLToPath(new URL("./test-helpers/questionMenuTui.ts", import.meta.url));
-  const pane = spawnHarness({ cwd, jsonlPath: statePath, command: `exec bun ${[fixture, statePath, ...(opts.freeTextRow ? [opts.freeTextRow] : [])].map(shellQuote).join(" ")}` });
+  // `screen`: a fixed pane (it takes no key and records none), for a menu the stand-in does not draw.
+  if (opts.screen) writeFileSync(join(cwd, "screen.txt"), opts.screen);
+  const command = opts.screen ? `cat ${shellQuote(join(cwd, "screen.txt"))}; exec sleep 300` : `exec bun ${[fixture, statePath, ...(opts.freeTextRow ? [opts.freeTextRow] : [])].map(shellQuote).join(" ")}`;
+  const pane = spawnHarness({ cwd, jsonlPath: statePath, command });
   spawnSync("tmux", ["set-option", "-t", pane.tmuxSession, "@codecast_session_id", opts.stamp ?? SESSION]);
   const state = (): { menuOpen: boolean; declined: number; picked: string[]; delivered: string[] } => JSON.parse(readFileSync(statePath, "utf8"));
   return { pane, state, target: `${pane.tmuxSession}:0.0`, done: () => { pane.tearDown(); rmSync(cwd, { recursive: true, force: true }); } };
@@ -115,6 +119,21 @@ test.skipIf(!Bun.which("tmux"))("a plan the transcript still shows open is not a
     await waitFor(() => pane.capturePane().includes("Esc to cancel"));
     await expect(injectViaTmux(target, answer({ tool_use_id: "plan" }), "claude")).rejects.toMatchObject({ reason: "another-waits" });
     expect(state()).toEqual(UNTOUCHED);
+  } finally {
+    done();
+  }
+}, 60_000);
+
+// The late check comes first: a plan card answered after its plan went, on a menu that also has no line for it, is told it came too late.
+test.skipIf(!Bun.which("tmux"))("a late plan answer on a menu with no clear line is refused as late, not as lacking the line", async () => {
+  const noClear = PLAN_MENUS.find((m) => m.clear === null)!;
+  const { pane, target, done } = sessionWithDialog(permissionWaits(), { screen: planPane(noClear.rows) });
+  try {
+    await waitFor(() => pane.capturePane().includes("Would you like to proceed?"));
+    const err = await injectViaTmux(target, answer({ tool_use_id: "plan" }), "claude").then(() => null, (e: unknown) => e);
+    expect(err).toBeInstanceOf(LateAnswerError);
+    expect(err).toMatchObject({ reason: "no-longer-waiting" });
+    expect(lateAnswerNotice(err as LateAnswerError)).toContain("came too late");
   } finally {
     done();
   }

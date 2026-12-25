@@ -35,7 +35,6 @@ const KEEP_PLANNING_LINE = /^no,\s+keep planning\b/i;
 const OTHER_START_LINE = /^yes,\s+(?:auto-accept edits|resume auto mode|and (?:use auto mode|bypass permissions))\b/i;
 const ULTRAPLAN_LINE = /^no,\s+refine with ultraplan\b/i;
 
-const LINE_NAME: Record<PlanIntent, string> = { clear: "clear context", keep: "manually approve edits", changes: "change request" };
 
 // What each button of the card says it does, as it sends it today (web
 // interactiveBlocks and the phone's plan card share these words).
@@ -81,34 +80,45 @@ export function planIntent(poll: PollMessage, menu: Pick<InteractivePrompt, "opt
   return looksLikePlanMenu(menu) ? KEY_INTENT[steps[0].key] ?? null : null;
 }
 
+/** Why an answer has no line to press. Told to the person (lateAnswer.ts), who keeps the words they wrote. */
+export type PlanRefusal = "no-clear-line" | "no-keep-line" | "no-changes-line" | "two-lines" | "number-alone";
+const NO_LINE: Record<PlanIntent, PlanRefusal> = { clear: "no-clear-line", keep: "no-keep-line", changes: "no-changes-line" };
+
+type Steps = Array<{ key: string; text?: string }>;
+
 /**
- * The keys to press for this answer on this menu.
- *  - the menu's own line for the intent: its number, and nothing else;
- *  - null: the answer has no line here (no "clear context" line when the
+ * What this answer does on this menu:
+ *  - `steps`: the menu's own line for the intent, its number and nothing else;
+ *  - `refuse`: the answer has no line here (no "clear context" line when the
  *    setting that offers it is off, a permission prompt where a plan menu was,
- *    a wording this reads as nothing). Nothing is pressed and `drop` says why.
- *    The nearest line is never pressed instead: "start, keep context" is not
- *    the answer to "start, clear context", and a start line is never the answer
- *    to a request for changes;
- *  - the poll's own steps, when it is not a plan answer at all.
+ *    a wording this reads as nothing, two lines that say it). The nearest line
+ *    is never pressed instead: "start, keep context" is not the answer to
+ *    "start, clear context", and a start line is never the answer to a request
+ *    for changes;
+ *  - null: not a plan answer at all, so the poll's own steps go on.
  */
-export function planMenuSteps(menu: InteractivePrompt, poll: PollMessage, drop: (why: string) => void): Array<{ key: string; text?: string }> | null {
+export function planLine(menu: InteractivePrompt, poll: PollMessage): { steps: Steps } | { refuse: PlanRefusal } | null {
   // A question's own free-text and checkbox rows, and a menu with no numbers to press, are not this menu.
-  if (isAskUserQuestionMenu(menu) || menu.unnumbered) return pollMenuSteps(poll);
+  if (isAskUserQuestionMenu(menu) || menu.unnumbered) return null;
   const intent = planIntent(poll, menu);
   if (!intent) {
     // A bare number on a plan menu that no plan card sends: "2" is a different line on each menu, so none is guessed.
     const [only] = pollMenuSteps(poll);
-    if (poll.display === undefined && pollMenuSteps(poll).length === 1 && /^\d+$/.test(only.key) && looksLikePlanMenu(menu)) {
-      drop(`Dropped the plan answer "${only.key}" for the "${menu.question}" menu: a number alone names no line of it`);
-      return null;
-    }
-    return pollMenuSteps(poll);
+    return poll.display === undefined && pollMenuSteps(poll).length === 1 && /^\d+$/.test(only.key) && looksLikePlanMenu(menu) ? { refuse: "number-alone" } : null;
   }
   const found = linesFor(intent, menu);
-  if (found.length !== 1) {
-    drop(`Dropped the plan answer "${poll.display ?? pollMenuSteps(poll)[0].key}" for the "${menu.question}" menu: ${found.length ? `${found.length} lines say ${LINE_NAME[intent]}` : `no line says ${LINE_NAME[intent]}`}`);
-    return null;
-  }
-  return [{ key: String(found[0] + 1) }];
+  if (found.length > 1) return { refuse: "two-lines" };
+  return found.length ? { steps: [{ key: String(found[0] + 1) }] } : { refuse: NO_LINE[intent] };
+}
+
+/**
+ * The keys to press for a poll answer on the menu read right before the first key.
+ * Throws the refusal the person reads (LateAnswerError, lateAnswer.ts, loaded here
+ * and not at boot) instead of pressing the wrong line or none in silence.
+ */
+export async function planMenuSteps(menu: InteractivePrompt, poll: PollMessage): Promise<Steps> {
+  const line = planLine(menu, poll);
+  if (!line) return pollMenuSteps(poll);
+  if ("refuse" in line) throw new (await import("./lateAnswer.js")).LateAnswerError(line.refuse, poll);
+  return line.steps;
 }

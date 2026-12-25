@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { injectViaTmux } from "./daemon.js";
+import { LateAnswerError } from "./lateAnswer.js";
 import { tmuxRun } from "./tmux.js";
 import { hasBinary } from "./test-helpers/binaryProbe.js";
 import { NOT_PLAN_MENUS, PLAN_MENUS, planPane } from "./test-helpers/planMenuFixtures.js";
@@ -62,6 +63,7 @@ describe.skipIf(!CAN_RUN)("injectViaTmux: a plan card's start answer on a real p
   const script = path.join(dir, "plan-menu.py");
   fs.writeFileSync(script, STAND_IN);
   let n = 0;
+  let lastRefusal: string | null = null;
 
   /** The line the stand-in reports picked, or null when the menu was still up after the answer. */
   async function answer(screen: string, body: object): Promise<string | null> {
@@ -72,7 +74,14 @@ describe.skipIf(!CAN_RUN)("injectViaTmux: a plan card's start answer on a real p
     tmuxRun(["new-session", "-d", "-s", session, "-x", "120", "-y", "40", `python3 ${script} x ${file}; echo __DONE__; sleep 60`]);
     try {
       expect(await waitFor(() => capture(target).includes("Would you like to proceed?"), 10_000)).toBe(true);
-      await injectViaTmux(target, JSON.stringify(body));
+      const refused = await injectViaTmux(target, JSON.stringify(body)).then(() => null, (e: unknown) => e);
+      if (refused) {
+        // A refusal presses nothing: the menu is still up.
+        expect(refused).toBeInstanceOf(LateAnswerError);
+        expect(capture(target)).not.toContain("PICKED=");
+        lastRefusal = (refused as LateAnswerError).reason;
+        return null;
+      }
       const done = await waitFor(() => capture(target).includes("PICKED="), 3_000);
       return done ? /PICKED=(.*)/.exec(capture(target))![1].trim() : null;
     } finally {
@@ -97,13 +106,15 @@ describe.skipIf(!CAN_RUN)("injectViaTmux: a plan card's start answer on a real p
     expect(await answer(planPane(menu.rows), SENT.clear)).toBe("1 Yes, clear context (12% used) and auto-accept edits");
   }, 60_000);
 
-  test("clear context on a menu without it picks nothing", async () => {
+  test("clear context on a menu without it is refused and picks nothing", async () => {
     const menu = byName("2.1.358", "three lines, no clear context (inferred)");
     expect(await answer(planPane(menu.rows), SENT.clear)).toBeNull();
+    expect(lastRefusal).toBe("no-clear-line");
   }, 60_000);
 
-  test("a plan answer on a permission prompt picks nothing", async () => {
+  test("a plan answer on a permission prompt is refused and picks nothing", async () => {
     const { screen } = NOT_PLAN_MENUS[0];
     expect(await answer(screen.replace(" Do you want to proceed?", " Would you like to proceed?"), SENT.keep)).toBeNull();
+    expect(lastRefusal).toBe("no-keep-line");
   }, 60_000);
 });
