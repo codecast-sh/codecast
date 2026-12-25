@@ -52,7 +52,7 @@ export function useMachineAccountSwitch(opts: { deviceId?: string; provider?: "c
       if (announced.has(`${row._id}:done`)) return;
       announced.add(`${row._id}:done`);
       if (row.confirmed_at) return;
-      const copy = machineSwitchSuccessCopy(label);
+      const copy = machineSwitchSuccessCopy(label, opts.provider);
       toast.success(copy.title, { id: toastId, description: copy.description });
       return;
     }

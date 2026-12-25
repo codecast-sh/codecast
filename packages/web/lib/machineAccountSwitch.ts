@@ -123,6 +123,15 @@ export function machineSwitchPendingCopy(phase: MachineSwitchPhase, account: str
   return `Switching to ${account}…`;
 }
 
-export function machineSwitchSuccessCopy(account: string): { title: string; description: string } {
-  return { title: `Now on ${account}`, description: "New and resumed sessions use it" };
+export function machineSwitchSuccessCopy(account: string, provider: "claude" | "codex" = "claude"): { title: string; description: string } {
+  return { title: `Now on ${account}`, description: provider === "codex" ? runningSessionsNote("codex") : "New and resumed sessions use it" };
+}
+
+/** What a switch does to the sessions already running. A Claude process keeps
+ *  the login it started with. Codex sessions share one server, which the daemon
+ *  restarts on the new login between turns (settleCodexMain). */
+export function runningSessionsNote(provider: "claude" | "codex"): string {
+  return provider === "codex"
+    ? "A Codex turn already running finishes on the old account; the next one uses the new account."
+    : "Running sessions keep the account they started on.";
 }

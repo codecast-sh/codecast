@@ -28,7 +28,7 @@ import { useTrackedStore } from "../store/inboxStore";
 import { exhaustionBannerCopy, isExhaustionCurrent, profileHasSetupToken, worstUsagePercent, type CcUsage } from "@codecast/convex/convex/ccAccountsShared";
 import { describeLastAction, formatAgo, headroomScore, describeDecision, planTypeLabel, profileLabel } from "@codecast/shared/contracts";
 import { planAgentType, resolveAccountChip } from "../lib/accountUsageChip";
-import { machineSwitchBlock, machineSwitchPendingCopy, profileIsCurrentLogin } from "../lib/machineAccountSwitch";
+import { machineSwitchBlock, machineSwitchPendingCopy, profileIsCurrentLogin, runningSessionsNote } from "../lib/machineAccountSwitch";
 import { usageTone } from "../lib/usageTone";
 import { AccountUsageBars, LoginExpiredBadge, ProfileSignInButton, ReservedBadge, UsageRefreshButton } from "./AccountUsageMeter";
 import { MintTokenButton, SetupTokenBadge } from "./MintTokenDialog";
@@ -47,6 +47,7 @@ type ProfileRow = {
 };
 
 function AccountSwitchControl({
+  provider,
   profile,
   email,
   loginExpired,
@@ -56,6 +57,7 @@ function AccountSwitchControl({
   switching,
   onSwitch,
 }: {
+  provider: "claude" | "codex";
   profile: string;
   email?: string;
   loginExpired: boolean;
@@ -93,7 +95,7 @@ function AccountSwitchControl({
       onPointerDown={(ev) => ev.stopPropagation()}
       disabled={switching}
       onClick={() => onSwitch(profile, email)}
-      title={`Switch this machine to "${profile}". Running sessions keep the account they started on.`}
+      title={`Switch this machine to "${profile}". ${runningSessionsNote(provider)}`}
       className="shrink-0 text-meta font-medium text-sol-cyan/70 hover:text-sol-cyan hover:underline disabled:opacity-40 disabled:pointer-events-none"
     >
       switch →
@@ -211,6 +213,7 @@ export function AccountUsageChip() {
   };
   const profiles: ProfileRow[] = device?.profiles ?? [];
   const active = resolved?.active;
+  const codexCanSwitch = !!device?.codex_accounts?.can_switch;
   const codexProfiles: ProfileRow[] = device?.codex_accounts?.profiles ?? [];
   const activeCodex = resolved?.activeCodex;
   if (!resolved || !device) return <AccountChipEmpty onManage={() => router.push("/settings/claude-accounts")} />;
@@ -265,7 +268,8 @@ export function AccountUsageChip() {
       .sort((a, b) => a.score - b.score);
   };
   const activeGroups = buildGroups(allEntries.filter((e) => e.isActive));
-  const otherGroups = buildGroups(allEntries.filter((e) => !e.isActive));
+  const others = allEntries.filter((e) => !e.isActive);
+  const otherGroups = buildGroups(others);
   // The chip's bolt says whether this machine recovers on its own. Ask-first
   // counts: it acts, it just stops for approval first — and a proposal waiting
   // on the human is exactly what the chip should surface.
@@ -336,8 +340,9 @@ export function AccountUsageChip() {
                 >
                   {e.provider === "claude" && device.launch_profile === e.p.name && !device.fleet_store ? "active · token" : "active"}
                 </span>
-              ) : e.provider === "claude" || device.codex_accounts?.can_switch || device.is_remote ? (
+              ) : e.provider === "claude" || codexCanSwitch || device.is_remote ? (
                 <AccountSwitchControl
+                  provider={e.provider}
                   profile={e.p.name}
                   email={e.p.email}
                   loginExpired={!!e.p.login_expired_at}
@@ -479,9 +484,9 @@ export function AccountUsageChip() {
           </div>
         </div>
 
-        {[sw, codexSw].map((sw, i) => (sw.switching || sw.outcome) && (
+        {([["claude", sw], ["codex", codexSw]] as const).map(([provider, sw]) => (sw.switching || sw.outcome) && (
           <div
-            key={i}
+            key={provider}
             className={`shrink-0 border-b px-3 py-2 text-meta leading-snug ${
               sw.outcome?.kind === "error"
                 ? "border-sol-red/30 bg-sol-red/10 text-sol-red"
@@ -501,7 +506,7 @@ export function AccountUsageChip() {
               sw.outcome.message
             ) : (
               <>
-                Now using {sw.outcome?.profile}. Running sessions keep the account they started on.
+                Now using {sw.outcome?.profile}. {runningSessionsNote(provider)}
               </>
             )}
           </div>
@@ -522,9 +527,10 @@ export function AccountUsageChip() {
                 Available
               </div>
               <p className="px-0.5 text-meta leading-snug text-sol-text-dim">
-                Switch changes the default login on this machine. Sessions already running keep the
-                account they started on. An account whose login expired but holds a minted token
-                switches on the token: sessions move, the machine's login stays.
+                Switch changes the default login on this machine.
+                {others.some((e) => e.provider === "claude") &&
+                  ` ${runningSessionsNote("claude")} An account whose login expired but holds a minted token switches on the token: sessions move, the machine's login stays.`}
+                {codexCanSwitch && others.some((e) => e.provider === "codex") && ` ${runningSessionsNote("codex")}`}
               </p>
               {otherGroups.map((g) => renderGroup(g, false))}
             </>

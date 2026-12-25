@@ -165,5 +165,6 @@ describe("token switch", () => {
     expect(resolveMachineSwitch({ pending, activeEmail: "key@x.com", now: 1_000 }).phase).toBe("waiting");
     expect(resolveMachineSwitch({ pending, activeEmail: "key@x.com", launchProfile: "tok", now: 1_000 }).phase).toBe("succeeded");
     expect(machineSwitchSuccessCopy("tok@x.com").title).toBe("Now on tok@x.com");
+    expect(machineSwitchSuccessCopy("tok@x.com", "codex").description).toContain("the next one uses the new account");
   });
 });
