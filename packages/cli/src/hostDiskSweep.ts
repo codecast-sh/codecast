@@ -30,6 +30,10 @@
  * goes once none does, whatever it holds (worktreeGc.ts). Only worktrees are
  * judged: in any other directory there (Union keeps its tree markers in one),
  * git would answer for the main checkout instead.
+ *
+ * What the host's never-touch list covers stays whatever it is (workspace/treePolicy.ts). A worktree nobody uses that
+ * holds work is kept, unless the host turned archiving on: then one unused for days is recorded and removed
+ * (worktreeArchive.ts).
  */
 
 import * as fs from "node:fs";
@@ -37,6 +41,7 @@ import * as path from "node:path";
 import { execFileAsync } from "./proc.js";
 import { LANDED_REF, MOVE_CLONE_RE } from "./remote/session-move.js";
 import { releaseSessionWorktree, type GcVerdict, type RunTreesInUse } from "./worktreeGc.js";
+import { heldReason, readTreePolicy } from "./workspace/treePolicy.js";
 import { removeAtLowPriority, SWEEPING_PREFIX, sweepTrashAtLowPriority, TRASH_GRACE_MS, TRASH_PREFIX, worktreeRoots } from "./workspace/trash.js";
 
 async function git(cwd: string, args: string[]): Promise<string> {
@@ -130,6 +135,11 @@ export async function sweepHostDisk(opts: SweepOpts & { workDir: string; checkou
       continue;
     }
     if (inUse(dir, opts.inUsePaths)) continue;
+    const held = heldReason(dir);
+    if (held) {
+      result.kept.push({ path: dir, reason: held });
+      continue;
+    }
     const reason = await moveCloneKeepReason(dir).catch((err) => `could not inspect it: ${String(err).split("\n")[0]}`)
       ?? await usedNow(dir, dir).catch((err) => `could not tell who uses it now: ${String(err).slice(0, 80)}`);
     if (reason) {
@@ -149,6 +159,11 @@ export async function sweepHostDisk(opts: SweepOpts & { workDir: string; checkou
   }
   for (const root of trashRoots.values()) await sweepTrash(root, trashedBefore, opts, result);
   return result;
+}
+
+/** Why a worktree is in use, a live session sitting in it included, or null. */
+export async function worktreeUse(repo: string, wt: string, opts: SweepOpts, startedAt: number): Promise<string | null> {
+  return inUse(wt, opts.inUsePaths) ? "a live session sits in it" : workspaceUseReason(repo, wt, opts, startedAt);
 }
 
 /** Why a worktree no live session sits in is still in use, or null. */
@@ -181,7 +196,49 @@ async function sweepWorktrees(repo: string, opts: SweepOpts, result: SweepResult
       result.kept.push({ path: wt, reason: using });
       continue;
     }
-    const verdict: GcVerdict = await releaseSessionWorktree(wt, opts.log, undefined, opts.runTreesInUse, () => usedNow(repo, wt)).catch((err) => ({ action: "kept" as const, name, path: wt, reason: String(err).slice(0, 120) }));
+    if (archiving()) await archiveNested(wt, opts, result, startedAt, usedNow);
+    let verdict: GcVerdict = await releaseSessionWorktree(wt, opts.log, undefined, opts.runTreesInUse, () => usedNow(repo, wt)).catch((err) => ({ action: "kept" as const, name, path: wt, reason: String(err).slice(0, 120) }));
+    // What only its leftovers keep is recorded and removed on a host that turned that on (worktreeArchive.ts).
+    const on = verdict.action === "kept" && verdict.holdsWork ? archiving() : null;
+    if (on && verdict.action === "kept") {
+      const { archiveWorktree } = await import("./worktreeArchive.js");
+      verdict = await archiveWorktree({ repoRoot: repo, name, tree: wt, reason: verdict.reason, idleMs: on.idleMs, usedNow: () => usedNow(repo, wt), log: opts.log });
+    }
+    if (verdict.action === "released") result.released.push(wt);
+    else if (verdict.action === "kept") result.kept.push({ path: wt, reason: verdict.reason });
+  }
+}
+
+/** How long a tree must be unused before this host archives it, or null while it archives none. Asked per tree: a switch flipped mid-sweep counts at once. */
+function archiving(): { idleMs: number } | null {
+  const policy = readTreePolicy();
+  return "unreadable" in policy || !policy.archive.on ? null : { idleMs: policy.archive.idleDays * 86_400_000 };
+}
+
+/**
+ * Archive the unused worktrees inside `parent`, itself an unused worktree: a flow run started from a session's tree
+ * makes its own there, and nothing ever released it, or then the tree around it. They are always recorded, never judged
+ * by releaseSessionWorktree, which reads a nested path as the outermost worktree's.
+ */
+async function archiveNested(parent: string, opts: SweepOpts, result: SweepResult, startedAt: number, usedNow: (repo: string, wt: string) => Promise<string | null>): Promise<void> {
+  const root = path.join(parent, ".codecast", "worktrees");
+  let names: string[] = [];
+  try { names = fs.readdirSync(root); } catch { return; }
+  for (const name of names) {
+    const wt = path.join(root, name);
+    if (name.startsWith(TRASH_PREFIX) || !isDir(wt) || !isRepo(wt)) continue;
+    const live = await opts.runTreesInUse?.(parent).catch(() => null);
+    const using = opts.runTreesInUse && !live ? "cannot tell whether a live run works in it"
+      : live?.has(name) ? "a live run works in it"
+      : await worktreeUse(parent, wt, opts, startedAt).catch((err) => `could not tell who uses it: ${String(err).slice(0, 80)}`);
+    const on = archiving();
+    if (using || !on) {
+      result.kept.push({ path: wt, reason: using ?? "archiving was turned off" });
+      continue;
+    }
+    await archiveNested(wt, opts, result, startedAt, usedNow);
+    const { archiveWorktree } = await import("./worktreeArchive.js");
+    const verdict = await archiveWorktree({ repoRoot: parent, name, tree: wt, reason: `a worktree inside ${path.basename(parent)}`, idleMs: on.idleMs, usedNow: () => usedNow(parent, wt), log: opts.log });
     if (verdict.action === "released") result.released.push(wt);
     else if (verdict.action === "kept") result.kept.push({ path: wt, reason: verdict.reason });
   }

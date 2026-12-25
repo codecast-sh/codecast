@@ -34,6 +34,8 @@ export type SheetPreviewTab = {
   lookRows?: Array<Uint16Array | null>;
   /** Cells that link out, only to http(s) and mailto addresses. */
   links?: Array<{ col: number; row: number; href: string }>;
+  /** The day (a serial) of each cell drawn as the reader's own short date, by row and then column, which is what a copy writes. */
+  days?: Map<number, Map<number, number>>;
   /** Formulas the file holds no result for: they draw as blank cells, so the footer counts them. */
   uncalculated?: number;
 };
@@ -100,7 +102,7 @@ function delimitedTab(name: string, bytes: Uint8Array): SheetPreviewTab {
 }
 
 /** Reads a spreadsheet file into preview tabs. Rejects with a SheetFileError for a file it declines. */
-export async function parseSheetPreview(bytes: Uint8Array, name: string): Promise<SheetPreviewData> {
+export async function parseSheetPreview(bytes: Uint8Array, name: string, locale?: string): Promise<SheetPreviewData> {
   if (/\.xls$/i.test(name)) throw new SheetFileError("Old .xls files can't be previewed", "invalid");
   const isZip = bytes[0] === 0x50 && bytes[1] === 0x4b;
   if (isWorkbookName(name) || (isZip && !isDelimitedName(name))) {
@@ -114,7 +116,7 @@ export async function parseSheetPreview(bytes: Uint8Array, name: string): Promis
       slots: SHEET_PREVIEW_MAX_SLOTS,
       links: SHEET_PREVIEW_MAX_LINKS,
       zip: SHEET_PREVIEW_ZIP,
-    });
+    }, locale);
     if (!tables.length) throw new SheetFileError("This workbook has no visible sheets", "invalid");
     return {
       omittedSheets,
@@ -127,6 +129,7 @@ export async function parseSheetPreview(bytes: Uint8Array, name: string): Promis
         ...(t.widths ? { widths: t.widths } : {}),
         ...(t.looks ? { looks: t.looks, lookRows: t.lookRows } : {}),
         ...(t.links ? { links: t.links } : {}),
+        ...(t.days ? { days: t.days } : {}),
         ...(t.uncalculated ? { uncalculated: t.uncalculated } : {}),
       })),
     };

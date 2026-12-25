@@ -6,17 +6,11 @@ import { StyleSheet } from 'react-native';
 import { Text as RNText } from '@/components/Themed';
 import { Spacing, Theme } from '@/constants/Theme';
 import { commentNotSentMark, restrictedLine } from '@/lib/restrictedMarks';
-import { TaskPriorityLine } from '@/components/tasks/TaskPriorityLine';
 
-/** The restricted line, then the priority line, under the title. */
-export function TaskHeadLines({ task }: { task: { external?: { restricted?: boolean } | null; short_id?: string; plan?: { short_id?: string } | null } }) {
-  const line = restrictedLine(task.external);
-  return (
-    <>
-      {line ? <RNText style={styles.line} testID="task-restricted">{line}</RNText> : null}
-      <TaskPriorityLine task={task} />
-    </>
-  );
+/** The restricted line, beside the issue it is about (TaskTitleLines). */
+export function RestrictedLine({ external }: { external?: { restricted?: boolean } | null }) {
+  const line = restrictedLine(external);
+  return line ? <RNText style={styles.line} testID="task-restricted">{line}</RNText> : null;
 }
 
 export function CommentNotSent({ external, style }: { external?: { provider?: string; not_sent?: boolean } | null; style?: object }) {

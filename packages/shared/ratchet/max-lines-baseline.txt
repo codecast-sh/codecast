@@ -98,7 +98,7 @@ packages/convex/convex/docs.ts 2550
 packages/convex/convex/executionBindings.test.ts 1550
 packages/convex/convex/executionBindings.ts 3300
 packages/convex/convex/githubApi.ts 1800
-packages/convex/convex/githubApp.ts 1200
+packages/convex/convex/githubApp.ts 1000
 packages/convex/convex/githubWebhooks.checks.test.ts 850
 packages/convex/convex/githubWebhooks.ts 2350
 packages/convex/convex/googleOAuth.test.ts 1100
@@ -182,7 +182,7 @@ packages/web/app/meet/[token]/page.tsx 900
 packages/web/app/sessions/page.tsx 950
 packages/web/app/settings/sync/page.tsx 1050
 packages/web/app/tasks/[id]/page.tsx 850
-packages/web/app/tasks/page.tsx 1500
+packages/web/app/tasks/page.tsx 1350
 packages/web/app/triggers/page.tsx 1250
 packages/web/components/ActivityFeed.tsx 1000
 packages/web/components/CommandPalette.tsx 3950
@@ -194,7 +194,7 @@ packages/web/components/EntityIdPill.tsx 1550
 packages/web/components/EntityObjectCard.tsx 950
 packages/web/components/FileDiffLayout.tsx 1500
 packages/web/components/GenericListView.tsx 1500
-packages/web/components/GlobalSessionPanel.tsx 3850
+packages/web/components/GlobalSessionPanel.tsx 3150
 packages/web/components/MessageInput.tsx 2950
 packages/web/components/MessageReview.tsx 1050
 packages/web/components/PlanDetailPanel.tsx 1250

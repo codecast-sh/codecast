@@ -7,6 +7,7 @@
 // resumes and, when one of your accounts with room is kept off its machines,
 // offers to open it there through the shared review.
 import type { ReactNode } from "react";
+import { ChevronRight, Server } from "lucide-react";
 import { formatCountdown, worstUsagePercent } from "@codecast/shared/contracts";
 import { WHERE_ACCOUNTS_RUN_ID } from "../lib/accountMachineAnchors";
 import { useT } from "../hooks/useI18n";
@@ -16,6 +17,7 @@ import { openAccountLedger } from "./consequential/ledgers";
 import { useAccountRecoveryToggles } from "../hooks/useAccountRecoveryToggles";
 import { useInboxStore } from "../store/inboxStore";
 import { openedDeviceIds, type BlockedLane, type LaneAccount } from "../lib/blockedLanes";
+import { DeviceIcon, rosterDeviceOf } from "./DeviceBadge";
 
 const short = (email?: string) => email?.split("@")[0] ?? "account";
 
@@ -32,6 +34,8 @@ export function BlockedLaneRow({
   onPick,
   recoveryDevice,
   countLabel,
+  expanded,
+  onToggleExpand,
   children,
 }: {
   lane: BlockedLane;
@@ -44,19 +48,51 @@ export function BlockedLaneRow({
   recoveryDevice?: RecoveryDevice;
   /** What the lane holds, e.g. "3 sessions · 49 workers". */
   countLabel: string;
+  expanded?: boolean;
+  onToggleExpand?: () => void;
   /** The lane's sessions, drawn under it when the banner is expanded. */
   children?: ReactNode;
 }) {
   const t = useT();
   const n = lane.sessionIds.length;
   const isThisMachine = lane.devices.length === 1 && lane.devices[0].device_id === localDeviceId;
+  const singleDeviceId = lane.devices.length === 1 ? lane.devices[0].device_id : null;
+  const rosterDevice = useInboxStore((s) => (singleDeviceId ? rosterDeviceOf(s.machineRoster as any, singleDeviceId) : undefined));
+  const resumesIn = lane.state === "wait" && lane.resumesAt ? formatCountdown(lane.resumesAt - now) : null;
   return (
-    <div className="rounded border border-sol-border/40 bg-sol-bg/40 px-2.5 py-2" data-blocked-lane={lane.state}>
-      <div className="flex items-baseline gap-2 text-meta" title={lane.devices.map((d) => d.label).join(", ")}>
-        <span className="min-w-0 truncate font-medium text-sol-text">{isThisMachine ? "This machine" : lane.label}</span>
-        <span className="ml-auto shrink-0 tabular-nums text-sol-text-dim">{countLabel}</span>
+    <div className="px-2.5 py-2" data-blocked-lane={lane.state}>
+      <div className="flex items-center gap-1.5 text-meta" title={lane.devices.map((d) => d.label).join(", ")}>
+        {rosterDevice ? (
+          <DeviceIcon d={rosterDevice} className="h-3.5 w-3.5 shrink-0 text-sol-text-muted" />
+        ) : (
+          <Server className="h-3.5 w-3.5 shrink-0 text-sol-text-muted" />
+        )}
+        <span className="min-w-0 truncate font-medium text-sol-text">{isThisMachine ? t("This machine") : lane.label}</span>
+        {lane.state === "offline" && (
+          <span className="inline-flex shrink-0 items-center rounded bg-sol-orange/12 px-1.5 py-px text-mark font-medium leading-tight text-sol-orange modern:rounded-[4px]">
+            {t("Offline")}
+          </span>
+        )}
+        {resumesIn && (
+          <span className="inline-flex shrink-0 items-center rounded bg-sol-amber/15 px-1.5 py-px text-mark font-medium leading-tight tabular-nums text-sol-amber modern:rounded-[4px]">
+            {t("Resets {time}", { time: resumesIn })}
+          </span>
+        )}
+        {onToggleExpand ? (
+          <button
+            type="button"
+            onClick={onToggleExpand}
+            aria-expanded={expanded}
+            className="ml-auto inline-flex shrink-0 items-center gap-0.5 rounded px-1 py-0.5 tabular-nums text-sol-text-dim hover:bg-sol-bg-alt hover:text-sol-text transition-colors modern:rounded-control"
+          >
+            <span>{countLabel}</span>
+            <ChevronRight className={`h-3 w-3 transition-transform duration-150 ${expanded ? "rotate-90" : ""}`} />
+          </button>
+        ) : (
+          <span className="ml-auto shrink-0 tabular-nums text-sol-text-dim">{countLabel}</span>
+        )}
       </div>
-      <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1.5">
+      <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1.5">
         {(lane.state === "continue" || lane.state === "switch") && (
           lane.accounts.length === 0 ? (
             <span className="text-meta text-sol-text-muted">{lane.fleetEmails[0] ?? t("Current account")}</span>
@@ -109,7 +145,7 @@ function WaitLane({ lane, now, recoveryDevice }: { lane: BlockedLane; now: numbe
   return (
     <>
       <span
-        className="text-meta text-amber-700 dark:text-amber-500"
+        className="text-meta text-sol-amber"
         title={`${accounts}${resumesIn ? `. ${lane.resumesOn} resets first.` : ""}${lane.arriving.length > 0 ? ` Arriving: ${lane.arriving.join(", ")}.` : ""}`}
       >
         {spent}
@@ -177,7 +213,7 @@ function OpenAccountHere({ lane, now, resumesIn }: { lane: BlockedLane; now: num
           type="button"
           data-open-account={account.email}
           onClick={press}
-          className="rounded border border-amber-500/40 px-2 py-0.5 text-meta font-medium text-amber-700 hover:bg-amber-500/10 dark:text-amber-500"
+          className="rounded border border-sol-amber/40 px-2 py-0.5 text-meta font-medium text-sol-amber hover:bg-sol-amber/10 modern:rounded-control"
           title={`${account.email} has room but is kept off ${lane.label}`}
         >
           Use {short(account.email)} now

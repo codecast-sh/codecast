@@ -9,7 +9,8 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { getFunctionName } from "convex/server";
 import { forgetRevokedGithubToken } from "./githubApi";
 import { getAuthorTokenForPR, processPRSynchronizeEvent, processPROpenedEvent } from "./githubWebhooks";
-import { refreshMergeStates, tokenForPR } from "./prShepherd";
+import { refreshMergeState, refreshMergeStates } from "./prShepherd";
+import { tokenForPR } from "./lib/prAppAccess";
 import { mirrorDeleteToGitHub, mirrorEditToGitHub, mirrorToGitHub } from "./codeComments";
 import { setGithubAppAccess, syncPRFromGitHub } from "./pull_requests";
 import { makeFakeDb } from "./testDb";
@@ -60,16 +61,13 @@ function setup({ installed, mintFails, access, authorToken, sessions }: Opts) {
     "githubWebhooks:applyPRSynchronize": async () => ({ ok: true }),
     "githubWebhooks:getAuthorTokenForPR": (a) => call(getAuthorTokenForPR, { db }, a),
     "prShepherd:getPR": async (a) => db._tables.pull_requests.find((p: any) => p._id === a.pr_id) ?? null,
-    "prShepherd:tokenForPR": (a) => call(tokenForPR, ctx, a),
     "prShepherd:applyMergeState": async () => ({ retry: false }),
     "codeComments:recordMirror": async () => null,
     "codeComments:getComment": async (a) => ({ _id: a.comment_id, content: "note", author_user_id: "viewer", pull_request_id: "pr_1" }),
     "reviews:reviewerFor": async (a) => ({ github_token: db._tables.users.find((u: any) => u._id === a.user_id)?.github_access_token ?? null }),
     "githubApp:getInstallationForRepoInTeam": async (a) => db._tables.github_app_installations.find((i: any) => String(i.team_id) === String(a.team_id)) ?? null,
-    "githubApp:getInstallationToken": async () => {
-      if (mintFails) throw new Error("GitHub returned 401");
-      return { token: APP_TOKEN };
-    },
+    // With nothing cached and no App key set under test, the mint itself fails.
+    "githubApp:getCachedToken": async () => (mintFails ? null : { token: APP_TOKEN, expires_at: Date.now() + 3_600_000 }),
     "githubApi:getPRFiles": async (a) => {
       tokensUsed.push(a.github_access_token);
       return { files: [], additions: 0, deletions: 0, changed_files: 0, commits_count: 0, base_ref: "main" };
@@ -161,37 +159,50 @@ const B_SESSION = { _id: "conv_b", user_id: "mate" };
 const A_SESSION = { _id: "conv_a", user_id: "author" };
 
 describe("the shepherd's token", () => {
+  const realFetch = globalThis.fetch;
+  afterEach(() => { globalThis.fetch = realFetch; });
+  /** The token a merge state refresh reads the pull request with, or null when it reads nothing. */
+  async function refreshToken(f: ReturnType<typeof setup>): Promise<string | null> {
+    const used = new Set<string>();
+    globalThis.fetch = (async (_url: any, init: any) => {
+      used.add(init.headers.Authorization.replace("Bearer ", ""));
+      return Response.json({ mergeable: true });
+    }) as typeof fetch;
+    await call(refreshMergeState, f.ctx, { pr_id: "pr_1" });
+    expect(used.size).toBeLessThanOrEqual(1);
+    return [...used][0] ?? null;
+  }
+
   test("a teammate's team-visible session linked to the pull request never lends their token", async () => {
     const f = setup({ installed: false, sessions: [B_SESSION] });
-    for (const author_fallback of [undefined, true]) {
-      expect(await call(tokenForPR, f.ctx, { pr_id: "pr_1", author_fallback })).toBeNull();
-    }
+    expect(await tokenForPR(f.ctx, "pr_1" as any)).toBeNull();
+    expect(await refreshToken(f)).toBeNull();
     expect(f.row().github_app_access).toBe("none");
   });
 
   test("the author's own token is the fallback when the author owns a linked session", async () => {
     const f = setup({ installed: false, authorToken: true, sessions: [B_SESSION, A_SESSION] });
-    expect(await call(tokenForPR, f.ctx, { pr_id: "pr_1", author_fallback: true })).toBe(AUTHOR_TOKEN);
+    expect(await refreshToken(f)).toBe(AUTHOR_TOKEN);
   });
 
   test("the author's token is not lent to a caller that did not ask for the fallback", async () => {
     const f = setup({ installed: false, authorToken: true, sessions: [A_SESSION] });
-    expect(await call(tokenForPR, f.ctx, { pr_id: "pr_1" })).toBeNull();
+    expect(await tokenForPR(f.ctx, "pr_1" as any)).toBeNull();
   });
 
   test("an author with a token but no session of their own on the pull request gets no fallback", async () => {
     const f = setup({ installed: false, authorToken: true, sessions: [B_SESSION] });
-    expect(await call(tokenForPR, f.ctx, { pr_id: "pr_1", author_fallback: true })).toBeNull();
+    expect(await refreshToken(f)).toBeNull();
   });
 
   test("an author who never connected GitHub has no fallback", async () => {
     const f = setup({ installed: false, sessions: [A_SESSION] });
-    expect(await call(tokenForPR, f.ctx, { pr_id: "pr_1", author_fallback: true })).toBeNull();
+    expect(await refreshToken(f)).toBeNull();
   });
 
   test("the installation comes first and no personal token is read", async () => {
     const f = setup({ installed: true, authorToken: true, sessions: [A_SESSION, B_SESSION] });
-    expect(await call(tokenForPR, f.ctx, { pr_id: "pr_1", author_fallback: true })).toBe(APP_TOKEN);
+    expect(await refreshToken(f)).toBe(APP_TOKEN);
     expect(f.reads).not.toContain("githubWebhooks:getAuthorTokenForPR");
   });
 });

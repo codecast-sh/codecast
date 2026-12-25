@@ -5,7 +5,7 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { anyApi } from "convex/server";
 import { hashToken } from "./apiTokens";
-import { decryptSecret, encryptSecret } from "./secrets";
+import { decryptSecret, encryptSecret } from "./lib/secretCrypto";
 import { SECRET_APPROVAL_TTL_MS, isPresenceRequired } from "@codecast/shared/contracts/secrets";
 import { formatVaultDeclined, parseVaultReady } from "@codecast/shared/contracts";
 import { ANA_TOKEN, BEN_TOKEN, CAT_TOKEN, STRIPE, answer, api, read, seed, tallyUses, touch, useVaultTestEnv } from "./secrets.testkit";

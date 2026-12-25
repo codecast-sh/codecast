@@ -6,7 +6,7 @@ import { isDeletedSession } from "./lib/deletedSessions";
 import { resolveCreationPrivacy } from "./privacy";
 import { patchConversationVisibility } from "./lib/conversationVisibility";
 import { deliveryTargetValidator, sameDeliveryTarget } from "./lib/registerOnly";
-import { deviceTokenCaller } from "./devices";
+import { deviceTokenCaller } from "./apiTokens";
 
 async function endRegisteredRow(ctx: { db: any }, conv: any): Promise<void> {
   await ctx.db.patch(conv._id, { ended_at: Date.now(), status: "completed" });

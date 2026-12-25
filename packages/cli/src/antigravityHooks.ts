@@ -54,17 +54,27 @@ function str(key,    k, i, s, j, c, out) {
   }
   return out
 }
+function bool(key,    k, i, s) {
+  k = "\"" key "\""
+  i = index(buf, k)
+  if (!i) return ""
+  s = substr(buf, i + length(k))
+  sub(/^[[:space:]]*:[[:space:]]*/, "", s)
+  if (substr(s, 1, 4) == "true") return "true"
+  if (substr(s, 1, 5) == "false") return "false"
+  return ""
+}
 { buf = buf $0 }
 END {
   OFS = "\037"
-  print str("conversationId"), str("hookEventName")
+  print str("conversationId"), str("hookEventName"), bool("fullyIdle"), str("terminationReason")
 }
 `.trim();
 
-/** Bash status hook for agy PreInvocation and Stop events. Reads conversationId
- *  and hookEventName from stdin JSON with one awk pass (matching statusHook.ts),
- *  reports working/idle to the daemon via CODECAST_STATUS_EMIT, and prints `{}`
- *  on stdout (strict protojson). */
+/** Bash status hook for agy PreInvocation and Stop events. Reads conversationId,
+ *  hookEventName, fullyIdle, and terminationReason from stdin JSON with one awk
+ *  pass (matching statusHook.ts), reports working/idle to the daemon via
+ *  CODECAST_STATUS_EMIT, and prints `{}` on stdout (strict protojson). */
 export const ANTIGRAVITY_STATUS_HOOK = `#!/bin/bash
 # Reports Antigravity CLI lifecycle events (PreInvocation, Stop) to codecast daemon
 set -uo pipefail
@@ -76,7 +86,7 @@ if [ -z "$INPUT" ]; then
   exit 0
 fi
 
-IFS=$'\\037' read -r SESSION_ID HOOK_EVENT <<EOF
+IFS=$'\\037' read -r SESSION_ID HOOK_EVENT FULLY_IDLE TERM_REASON <<EOF
 $(printf '%s' "$INPUT" | awk '
 ${ANTIGRAVITY_STATUS_AWK}
 ')
@@ -94,6 +104,7 @@ ${CODECAST_STATUS_EMIT}
 
 STATUS=""
 TURN_COMPLETED_AT=""
+MESSAGE=""
 case "$HOOK_EVENT" in
   PreInvocation)
     STATUS="working"
@@ -101,6 +112,11 @@ case "$HOOK_EVENT" in
   Stop)
     STATUS="idle"
     TURN_COMPLETED_AT=$(date +%s)
+    if [ "$TERM_REASON" = "USER_CANCELED" ]; then
+      MESSAGE="antigravity:user_canceled"
+    elif [ "$FULLY_IDLE" = "true" ]; then
+      MESSAGE="antigravity:fully_idle"
+    fi
     ;;
   *)
     printf '{}\\n'

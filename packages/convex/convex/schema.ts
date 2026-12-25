@@ -1015,6 +1015,8 @@ export default defineSchema({
     team_visibility: v.optional(v.union(v.literal("summary"), v.literal("full"), v.literal("private"))),
     status: v.union(v.literal("active"), v.literal("completed")),
     share_token: v.optional(v.string()),
+    // When it last became private: links to its messages made before then are closed (lib/shareToken.ts).
+    message_links_closed_at: v.optional(v.number()),
     // The owner lets anonymous viewers of the share link suggest messages
     // (guestSuggestions.ts). Each one waits for the owner to send it.
     guest_suggestions: v.optional(v.boolean()),
@@ -3295,6 +3297,18 @@ export default defineSchema({
     })),
     // "Accept direct links" off: folderSync never asks this machine for a direct grant.
     direct_links_off: v.optional(v.boolean()),
+    // True while this desktop machine's Chrome bridge host holds a connected real
+    // Chrome extension (not a cloud host's own Chrome). Lets cloud/team boxes
+    // route `cast browser` to an online signed-in Mac without SSH setup.
+    browser_bridge_ready: v.optional(v.boolean()),
+    // Turned off on this machine (`cast browser extension peer off`):
+    // other devices of the same user may not drive this machine's Chrome.
+    peer_browser_off: v.optional(v.boolean()),
+    // Shared team host device ids explicitly opted in on this desktop
+    // (`cast browser extension peer allow <device-id>`). Stored on the
+    // desktop's own disk and reported via heartbeat so a shared box can never
+    // grant itself access.
+    peer_browser_allowed_devices: v.optional(v.array(v.string())),
     // When this machine asked for folders (folderSync rate limit), inside the window only.
     folder_export_at: v.optional(v.array(v.number())),
   })
@@ -6038,8 +6052,15 @@ export default defineSchema({
     // share_token (minted at share time if the sharer owns the conversation).
     include_conversation_link: v.optional(v.boolean()),
     created_at: v.number(),
+    // The session the messages are in. Absent on older links, placed by message_id.
+    conversation_id: v.optional(v.id("conversations")),
+    // Turned off, when and by whom. A closed link never opens again.
+    revoked_at: v.optional(v.number()),
+    revoked_by: v.optional(v.id("users")),
   })
-    .index("by_share_token", ["share_token"]),
+    .index("by_share_token", ["share_token"])
+    .index("by_conversation", ["conversation_id"])
+    .index("by_user_conversation", ["user_id", "conversation_id"]),
 
   system_config: defineTable({
     key: v.string(),
