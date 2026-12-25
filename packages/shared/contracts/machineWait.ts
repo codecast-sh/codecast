@@ -68,7 +68,7 @@ export function rowMachineWaitHeld(row: MachineWaitRow & { thread_state_status?:
 
 // ── The line per machine ────────────────────────────────────────────────────
 
-/** How long a message waits before any line says its machine isn't delivering:
+/** How long a message waits before any line says its machine isn't responding:
  *  the machine's own, and a sleeping session's (queueWait). Of 12,690
  *  deliveries on one host over 60 days (to 2026-12-22), 99% took under a
  *  minute and 34 took more than 15; 33 of those took over an hour. A session
