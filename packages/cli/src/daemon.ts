@@ -67,6 +67,7 @@ import {
 } from "./hibernation.js";
 export { IDLE_PARK_REQUEST_MAX_PASSES, reapSkipBucket, resetHibernationRefusalsForTests, resetIdleParkRequestForTests, summarizeReapSkips } from "./hibernation.js";
 import { SCAN_CHUNK_BYTES, openBackgroundTasks, primeOpenTaskScan, type OpenTaskInfo } from "./backgroundTaskScan.js";
+import { antigravityTranscriptTailCanceled, openAntigravityBackgroundTasks, primeAntigravityOpenTaskScan, verifiedAntigravityOpenTasks } from "./antigravityBackgroundTasks.js";
 import { parseWorkflowJournal, snapshotIsCurrent, workflowHostGone, workflowRunLastActivity } from "./workflowRunLive.js";
 import { HibernationWorkScan } from "./hibernationWork.js";
 import { ParkLedger } from "./parkLedger.js";
@@ -4048,7 +4049,7 @@ export function discardPrimedClaim(commandId: string, siteUrl: string, apiToken:
  */
 // A backend switch waits on a turn's wind-down and an SDK host's start (minutes at worst); a kill
 // queued behind it must still run, and cancels it.
-const DETACHED_COMMANDS: ReadonlySet<string> = new Set(["cloud_agent_action", "switch_claude_backend", "export_folder", "export_session"]);
+const DETACHED_COMMANDS: ReadonlySet<string> = new Set(["cloud_agent_action", "switch_claude_backend", "export_folder", "export_session", "peer_browser_exec"]);
 
 /** Run one delivery batch: drop what this daemon already handled, claim the
  *  whole batch in one round trip, then execute in order. Shared by the three
@@ -5982,6 +5983,15 @@ async function sendHeartbeat(): Promise<void> {
         // an attach command that works from PowerShell (wsl.exe -d <distro>).
         wsl_distro: wslDistroName(),
         is_remote_device: isRemoteDevice(),
+        // Desktop real-Chrome extension readiness for cross-device peer browser routing.
+        ...await (async () => {
+          const { isLocalRealBrowserReady, isPeerBrowserOff, peerBrowserAllowedDevices } = await import("./browser/bridge/host.js");
+          return {
+            browser_bridge_ready: isLocalRealBrowserReady(),
+            peer_browser_off: isPeerBrowserOff(),
+            peer_browser_allowed_devices: peerBrowserAllowedDevices(),
+          };
+        })(),
         // On a team machine: its key and the Linux user this daemon runs as,
         // which is how the server knows whose user this is (hosts/team.ts).
         team_host: teamHostHeartbeat(),
@@ -10070,6 +10080,25 @@ async function executeRemoteCommand(
         // cloud/browserSync.ts. The child's line holds counts, never a cookie.
         const { handleBrowserSyncCommand } = await import("./cloud/browserSync.js");
         const out = await handleBrowserSyncCommand(commandArgs, { isRemoteDevice, runCastCommand, log, childErrorDetail });
+        result = out.result;
+        error = out.error;
+        break;
+      }
+      case "peer_browser_link": {
+        // Another of this user's devices asked for a direct Tailscale proxy to
+        // this machine's Chrome bridge (peer/browserGrant.ts).
+        const { handlePeerBrowserLinkCommand } = await import("./peer/browserGrant.js");
+        const out = await handlePeerBrowserLinkCommand(commandArgs, { log });
+        result = out.result;
+        error = out.error;
+        break;
+      }
+      case "peer_browser_exec": {
+        // Another of this user's devices (e.g. a shared team Linux box with no
+        // SSH or shared Tailscale) asked to run a validated page-driving
+        // `cast browser` verb in this machine's real Chrome (peer/browserExec.ts).
+        const { handlePeerBrowserExecCommand } = await import("./peer/browserExec.js");
+        const out = await handlePeerBrowserExecCommand(commandArgs, { runCastCommand, log });
         result = out.result;
         error = out.error;
         break;
@@ -15062,6 +15091,9 @@ async function processTranscriptDeltaSessionPass(
       // stamps stopReason on the last assistant message, which changes its
       // messageSyncSig and re-opens the delta.
       const turn = ingest.metadata.turn ?? "unknown";
+      if (client === "antigravity" && turn === "idle") {
+        await primeAntigravityOpenTaskScan(filePath, sessionId, { fresh: true }).catch(() => {});
+      }
       sendAgentStatus(syncService, conversationId, sessionId, turn === "idle" ? resolveTurnEndStatus(sessionId, { path: filePath, agentType: client }) : "working");
     }
 
@@ -16246,6 +16278,7 @@ async function checkForInteractivePrompt(
   // on the loop, once per recovered session, inside the boot scan.
   const file = findSessionFile(sessionId, { staleOk: true });
   if (file?.agentType === "claude") await primeOpenTaskScan(file.path, sessionId);
+  else if (file?.agentType === "antigravity") await primeAntigravityOpenTaskScan(file.path, sessionId);
 
   try {
     // -200 (vs the old -50): a long reasoning block above the menu must stay in the
@@ -16780,7 +16813,7 @@ function reconcileStatusFromPane(
   if (!target) return;
   // A pane-confirmed settle goes through the same verdict as a Stop hook, so a
   // turn whose hook was lost still lands on its declared / inferred status.
-  if (target === "idle") target = resolveTurnEndStatus(sessionId);
+  if (target === "idle") target = resolveTurnEndStatus(sessionId, undefined, undefined, paneContent);
   if (target === stored) {
     // Unchanged status: send only to publish a report that moved; otherwise
     // nothing (the heartbeat keeps an unchanged report vouched for).
@@ -16941,8 +16974,8 @@ export function declaredSettleVerdict(
 // The status a finished turn should settle into. In trust order: the agent's
 // declaration ("dormant" / "done", see declaredSettleVerdict); "waiting" when
 // the transcript shows open background work (the harness will re-invoke the
-// agent — Claude transcripts only, other clients don't surface background
-// tasks in a scannable form); plain "idle" otherwise. An interrupted turn
+// agent — Claude and Antigravity transcripts; other clients don't surface
+// background tasks in a scannable form); plain "idle" otherwise. An interrupted turn
 // always settles idle: the user took control (ESC), so the ball is theirs even
 // if an open task (e.g. a dev server) is still running or a stamp was written.
 //
@@ -16974,11 +17007,24 @@ function resettleAfterWideRead(sessionId: string, file: SessionFileInfo | null |
   }, 3_000);
 }
 
-export function resolveTurnEndStatus(sessionId: string, transcript?: SessionFileInfo | null, knownTail?: string | null): SettleVerdict {
+export type AntigravityStopHint = "fully_idle" | "user_canceled";
+
+export function resolveTurnEndStatus(
+  sessionId: string,
+  transcript?: SessionFileInfo | null,
+  knownTail?: string | null,
+  paneContent?: string,
+  antigravityStopHint?: AntigravityStopHint,
+): SettleVerdict {
   const file = transcript === undefined ? findSessionFile(sessionId, { staleOk: true }) : transcript;
   const claude = !!file && file.agentType === "claude";
+  const antigravity = (!!file && file.agentType === "antigravity") || (!file && !!paneContent && detectSessionAgentType(sessionId) === "antigravity");
+  if (antigravityStopHint === "user_canceled") {
+    if (antigravity) pendingOpenTaskReports.set(sessionId, []);
+    return "idle";
+  }
   let tail: string | null = null;
-  if (claude) {
+  if (claude || (antigravity && file?.path && antigravityStopHint !== "fully_idle")) {
     if (knownTail !== undefined) tail = knownTail;
     else try { tail = readFileTailSync(file!.path); } catch {}
   }
@@ -16989,16 +17035,22 @@ export function resolveTurnEndStatus(sessionId: string, transcript?: SessionFile
   const stamp = readThreadStateStamp(sessionId);
   const pinAt = stamp?.status && DECLARED_VERDICT_STATUSES.has(stamp.status) ? stamp.at : null;
   const turnStart = turnStartedAt.get(sessionId)
-    ?? (tail !== null ? transcriptTurnStartTs(file!.path, tail, sessionId, pinAt, readFileTailAsync, () => resettleAfterWideRead(sessionId, file)) ?? undefined : undefined);
+    ?? (claude && tail !== null ? transcriptTurnStartTs(file!.path, tail, sessionId, pinAt, readFileTailAsync, () => resettleAfterWideRead(sessionId, file)) ?? undefined : undefined);
   const declared = declaredSettleVerdict(sessionId, Date.now(), turnStart, stamp) ?? compactionVerdict(sessionId);
-  const openTasks = claude ? verifiedOpenTasks(file!.path, sessionId) : [];
+  const openTasks = claude
+    ? verifiedOpenTasks(file!.path, sessionId)
+    : antigravity
+      ? antigravityStopHint === "fully_idle"
+        ? []
+        : verifiedAntigravityOpenTasks(file?.path, sessionId, paneContent, agentProcessStartedAt(sessionId))
+      : [];
   // Every settle publishes what it checked — an empty list included, so the
   // server's open_tasks never outlives the tasks. Picked up by the very next
   // sendAgentStatus for this session (callers send the verdict inline).
-  if (claude) pendingOpenTaskReports.set(sessionId, toOpenTaskReports(openTasks));
+  if (claude || antigravity) pendingOpenTaskReports.set(sessionId, toOpenTaskReports(openTasks));
   const openWork = openTasks.length > 0;
   if (!declared && !openWork) return "idle";
-  if (tail !== null && transcriptTailEndsInterrupted(tail)) return "idle";
+  if (tail !== null && (claude ? transcriptTailEndsInterrupted(tail) : antigravity && antigravityTranscriptTailCanceled(tail))) return "idle";
   return declared ?? "waiting";
 }
 
@@ -24354,6 +24406,7 @@ export async function reconcileStatusFromTranscript(sessionId: string, syncServi
   // transcript on the loop unless a prime got there first. The scan is
   // caches its offset, so on an unchanged transcript this is one stat.
   if (file.agentType === "claude") await primeOpenTaskScan(file.path, sessionId);
+  else if (file.agentType === "antigravity") await primeAntigravityOpenTaskScan(file.path, sessionId);
   if (paneManaged && usesPaneStatusReconcile(file.agentType)) return;
   if (!(stored === "working" || stored === "thinking" || stored === "idle" || stored === "connected" || stored === "waiting" || stored === "dormant" || stored === "done")) return;
   // The prime yielded. A hook that landed meanwhile already moved the status,
@@ -24374,9 +24427,12 @@ export async function reconcileStatusFromTranscript(sessionId: string, syncServi
   // on it: a correction landing on idle (might really be waiting), or a stored
   // waiting (might have drained back to idle / woken to working). The scan
   // behind it is primed above, so it costs only the delta.
-  const needsTaskScan = file.agentType === "claude" &&
+  const tracksOpenTasks = file.agentType === "claude" || file.agentType === "antigravity";
+  const needsTaskScan = tracksOpenTasks &&
     (stored === "waiting" || stored === "dormant" || reconciledStatus(stored, turn) === "idle");
-  const openTasks = needsTaskScan ? verifiedOpenTasks(file.path, sessionId) : [];
+  const openTasks = needsTaskScan
+    ? (file.agentType === "claude" ? verifiedOpenTasks(file.path, sessionId) : verifiedAntigravityOpenTasks(file.path, sessionId, undefined, agentProcessStartedAt(sessionId)))
+    : [];
   const hasOpenTasks = openTasks.length > 0;
   // The stamp read is a single small file, paid only when a settle correction
   // is on the table (same gate as the task scan).
@@ -30918,7 +30974,11 @@ async function reviveMidWorkSession(
     limitParked: facts.limitParked,
     turnFailed: facts.turnFailed,
     // The process is gone, so every task its transcript still holds open died with it.
-    wakeDiedWithProcess: status === "dormant" && !!facts.transcript && openBackgroundTasks(facts.transcript.path, sessionId).length > 0,
+    wakeDiedWithProcess: status === "dormant" && !!facts.transcript && (
+      facts.transcript.agentType === "antigravity"
+        ? openAntigravityBackgroundTasks(facts.transcript.path, sessionId).length > 0
+        : openBackgroundTasks(facts.transcript.path, sessionId).length > 0
+    ),
     priorRevives: prior,
     now,
   });
@@ -32531,6 +32591,22 @@ async function main(): Promise<void> {
             });
           return true;
         }
+        const agyStopHint: AntigravityStopHint | undefined =
+          data.message === "antigravity:user_canceled" ? "user_canceled"
+          : data.message === "antigravity:fully_idle" ? "fully_idle"
+          : undefined;
+        const agyFile = agyStopHint ? undefined : findSessionFile(sessionId, { staleOk: true });
+        if (agyFile?.agentType === "antigravity") {
+          const settle = data;
+          void primeAntigravityOpenTaskScan(agyFile.path, sessionId, { ...primeOpts, fresh: true })
+            .then(() => readFileTailAsync(agyFile.path))
+            .catch((): string | null => null)
+            .then((tail) => {
+              handleStatusData(sessionId, settle, filePath, { primed: true, tail });
+              if (!filePath) persistHookStatus(sessionId, settle);
+            });
+          return true;
+        }
       }
 
       // In bypassPermissions mode, Claude Code still emits permission_prompt
@@ -32574,7 +32650,13 @@ async function main(): Promise<void> {
         const known = hookTranscriptFor(sessionId, data);
         const transcript: SessionFileInfo | undefined = known ? { path: known, agentType: "claude" } : undefined;
         if (transcript) learnSessionFile(sessionId, transcript);
-        const settled = resolveTurnEndStatus(sessionId, transcript, opts?.tail);
+        const agyStopHint: AntigravityStopHint | undefined =
+          data.message === "antigravity:user_canceled" ? "user_canceled"
+          : data.message === "antigravity:fully_idle" ? "fully_idle"
+          : undefined;
+        const settled = agyStopHint
+          ? resolveTurnEndStatus(sessionId, transcript, opts?.tail, undefined, agyStopHint)
+          : resolveTurnEndStatus(sessionId, transcript, opts?.tail);
         if (settled !== "idle") data = { ...data, status: settled };
       }
 
@@ -32594,6 +32676,10 @@ async function main(): Promise<void> {
       if (statusChanged && data.status !== "idle") {
         const transcript = claudeTranscriptFor(sessionId);
         if (transcript) void primeOpenTaskScan(transcript, sessionId, primeOpts);
+        else {
+          const agyFile = findSessionFile(sessionId, { staleOk: true });
+          if (agyFile?.agentType === "antigravity") void primeAntigravityOpenTaskScan(agyFile.path, sessionId, primeOpts);
+        }
       }
       // Notification events don't carry permission_mode; preserve the last
       // observed mode so subsequent bypass-mode suppression stays correct.
@@ -34859,6 +34945,7 @@ async function main(): Promise<void> {
     void mirrorProcess?.stop().catch((err) => log(`[MIRROR] stop failed: ${err instanceof Error ? err.message : String(err)}`));
     for (const [key] of [...reaches.entries()]) reaches.close(key, "daemon shutting down");
     browserLinks?.closeAll("daemon shutting down");
+    void import("./peer/browserGrant.js").then((m) => m.closeAllPeerBrowserProxies()).catch(() => {});
     appServerShuttingDown = true;
     clearInterval(appServerRecoveryTimer);
     skipRespawn = true;

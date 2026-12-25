@@ -5,18 +5,30 @@
 // press anywhere else closes it. Mounted in jsdom.
 // Run: bun test --timeout 120000 components/calls/__tests__/recordingQuestionBox.mount.test.tsx
 import { beforeAll, beforeEach, expect, test } from "bun:test";
+import { installModernDom } from "../../../test-helpers/modernDom";
+
+installModernDom("https://local.codecast.sh");
 
 let React: typeof import("react");
 let createRoot: typeof import("react-dom/client").createRoot;
 let RecordingQuestionBox: typeof import("../RecordingMark").RecordingQuestionBox;
 
+// The page the panel is placed in, and what the browser would say when a
+// control moves: Popover watches its control with an IntersectionObserver.
+let layoutMoved: Array<() => void> = [];
+
 beforeAll(async () => {
-  const { JSDOM } = await import("jsdom");
-  const dom = new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>", { url: "https://local.codecast.sh" });
-  for (const key of ["window", "document", "navigator", "HTMLElement", "Element", "Node", "Event", "KeyboardEvent"]) {
-    Object.defineProperty(globalThis, key, { value: (dom.window as any)[key], configurable: true, writable: true });
-  }
-  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+  (globalThis as any).IntersectionObserver = class {
+    constructor(cb: (entries: unknown[]) => void) {
+      let first = true;
+      layoutMoved.push(() => cb([{ intersectionRatio: first ? ((first = false), 1) : 0.5 }]));
+    }
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  };
+  Object.defineProperty(document.documentElement, "clientWidth", { value: 1000, configurable: true });
+  Object.defineProperty(document.documentElement, "clientHeight", { value: 800, configurable: true });
   React = await import("react");
   ({ createRoot } = await import("react-dom/client"));
   ({ RecordingQuestionBox } = await import("../RecordingMark"));
@@ -99,12 +111,86 @@ test("Esc closes the box and never reaches the stage behind it", () => {
   done();
 });
 
-test("a press on the control or in the box keeps it open; a press elsewhere closes it", () => {
+test("a press on the control or in the box keeps it open; a press elsewhere closes it", async () => {
   const { done } = mount(false);
+  // Popover starts listening a tick after it opens, past the press that opened it.
+  await React.act(async () => void (await new Promise((r) => setTimeout(r, 5))));
   press("trigger");
   press("answer");
   expect(closes).toBe(0);
-  press("elsewhere");
+  React.act(() => void press("elsewhere"));
   expect(closes).toBe(1);
   done();
+});
+
+test("focus taken by the app behind leaves the question open", async () => {
+  const { box, done } = mount(false);
+  await React.act(async () => void (await new Promise((r) => setTimeout(r, 5))));
+  const composer = document.createElement("input");
+  document.body.append(composer);
+  React.act(() => composer.focus());
+  expect(document.activeElement).toBe(composer);
+  expect(closes).toBe(0);
+  key(box, "Escape");
+  expect(closes).toBe(1);
+  done();
+});
+
+/** The box opened from a control inside `className`, beside a clipped header. */
+async function mountInside(className: string) {
+  document.body.innerHTML = "<div id='root'></div>";
+  const root = createRoot(document.getElementById("root")!);
+  await React.act(async () => root.render(React.createElement("div", { id: "clip", className, style: { overflow: "hidden", fontFamily: "Guest Mono" } }, React.createElement(Host, { withEnter: false }))));
+  return { box: document.querySelector("[role=dialog]") as HTMLElement, done: () => React.act(() => root.unmount()) };
+}
+
+test("the box opens outside a clipped header", async () => {
+  const { box, done } = await mountInside("");
+  expect(document.getElementById("clip")!.contains(box)).toBe(false);
+  done();
+});
+
+test("a dark room inside the page hands the box its palette and type", async () => {
+  const { box, done } = await mountInside("dark");
+  expect(box.classList.contains("dark")).toBe(true);
+  expect(box.style.fontFamily).toContain("Guest Mono");
+  done();
+});
+
+test("dark on <html> adds nothing, so the person's colour theme stands", async () => {
+  document.documentElement.classList.add("dark");
+  try {
+    const { box, done } = await mountInside("");
+    expect(box.classList.contains("dark")).toBe(false);
+    expect(box.style.fontFamily).toBe("");
+    done();
+  } finally {
+    document.documentElement.classList.remove("dark");
+  }
+});
+
+test("the box follows its control when the control moves while it is open", async () => {
+  layoutMoved = [];
+  let left = 142;
+  const real = window.HTMLElement.prototype.getBoundingClientRect;
+  window.HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+    const [x, y, w, h] = this.id === "control" ? [left, 10, 78, 24] : [0, 0, 0, 0];
+    return { x, y, left: x, top: y, right: x + w, bottom: y + h, width: w, height: h, toJSON() {} } as DOMRect;
+  };
+  const at = () => (document.querySelector("[data-radix-popper-content-wrapper]") as HTMLElement).style.transform;
+  try {
+    const { done } = await mountInside("");
+    // Under the control (its bottom at 34, and an 8px gap), right edges level.
+    expect(at()).toBe("translate(220px, 42px)");
+    left = 315;
+    await React.act(async () => {
+      // The observer's first answer is where the control was; the next, that it moved.
+      for (const say of [...layoutMoved, ...layoutMoved]) say();
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(at()).toBe("translate(393px, 42px)");
+    done();
+  } finally {
+    window.HTMLElement.prototype.getBoundingClientRect = real;
+  }
 });

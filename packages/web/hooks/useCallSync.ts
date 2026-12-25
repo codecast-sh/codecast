@@ -17,7 +17,7 @@ import { decideAutoScribe, type AutoScribeInput } from "../lib/calls/autoScribe"
 import { traceScribeDecision } from "../lib/calls/scribeTrace";
 import { useScribeLeaseLapsed } from "../lib/calls/scribeLease";
 import { feedTargetsOf } from "../lib/calls/scribePacing";
-import { channelRoomKey, sessionRoomKey } from "@codecast/shared/contracts";
+import { channelRoomKey, MAX_OCCUPANCY_ROOMS, sessionRoomKey } from "@codecast/shared/contracts";
 import { channelRowRoomKey } from "../lib/chatViews";
 import { soundRoomKnock } from "../lib/sounds";
 import { isNotificationLeader, notifyNative } from "../lib/desktop";
@@ -62,25 +62,28 @@ export function useCallSync(): void {
     (st: any) => st.currentUser?._id,
   ]);
   const roomKeys = useMemo(() => {
+    // In order of need: the server answers for MAX_OCCUPANCY_ROOMS and drops
+    // the rest, and a rail with many DMs is longer than that.
     const keys = new Set<string>();
-    for (const m of teamMembersOf(s)) if (m?.in_room_key) keys.add(m.in_room_key);
+    // The room I'M in, always. The dock's roster and the choice to transcribe
+    // read it, and neither may depend on a teammate's heartbeat or on how many
+    // chats I have.
+    if (s.call.roomKey) keys.add(s.call.roomKey);
     const current = s.currentSessionId && s.getConvexId(s.currentSessionId);
     if (current) keys.add(sessionRoomKey(current));
-    // Chat rooms — the rail is the team's few channels, bounded. A DM or
-    // group thread huddles in the room of its member set, a channel in its
-    // own. channelRowRoomKey derives the roster exactly the way the chips'
-    // view layer does (dm_key first), so the keys fetched here are the keys
-    // the chips subscribe to.
+    for (const m of teamMembersOf(s)) if (m?.in_room_key) keys.add(m.in_room_key);
+    // Chat rooms. A DM or group thread huddles in the room of its member set,
+    // a channel in its own. channelRowRoomKey derives the roster exactly the
+    // way the chips' view layer does (dm_key first), so the keys fetched here
+    // are the keys the chips subscribe to. A room past the cap still shows its
+    // people when a huddle runs there, from the live rooms list (roomRoster).
     const viewer = String(s.currentUser?._id ?? "");
     for (const r of s.chatRail ?? []) {
       const ch = r?.channel_id && s.chatChannels?.[r.channel_id];
       if (!ch) continue;
       keys.add(channelRowRoomKey(ch, r, viewer, teamMembersOf(s)));
     }
-    // The room I'M in, always — the dock's roster must not depend on a
-    // teammate's heartbeat having landed in the strip.
-    if (s.call.roomKey) keys.add(s.call.roomKey);
-    return [...keys].sort();
+    return [...keys].slice(0, MAX_OCCUPANCY_ROOMS).sort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [teamMembersOf(s), s.currentSessionId, s.call.roomKey, s.chatRail, s.chatChannels, s.currentUser?._id]);
 

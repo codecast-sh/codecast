@@ -184,7 +184,7 @@ A device is an id prefix or part of its name. Cloud instances themselves: cast h
 Re-publishing the same path updates the same URL (version history kept).
 
 Subcommands:
-  cast publish ls                          List your published pages
+  cast publish ls [--all]                  List your newest 200 published pages, or every one
   cast publish rm <slug|path>              Unpublish
   cast publish rollback <slug|path> <n>    Restore version n as a new version
   cast publish open <slug|path>            Print + open the share URL

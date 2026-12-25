@@ -4,6 +4,9 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { FakeExtension, testBridgeHost } from "./bridge/host.testutil.js";
 import { BROWSER_EXTENSION_STORE_URL, BROWSER_SNIPPET, agentSetupPageUrl, guideText, renderSectionBody, snippetBySlug } from "@codecast/shared/contracts";
+import { onPersonsMachineEachTest } from "../test-helpers/personsMachine.js";
+
+onPersonsMachineEachTest();
 
 const dirs: string[] = [];
 const test = (name: string, fn: () => void | Promise<unknown>) => bunTest(name, fn, 30_000);

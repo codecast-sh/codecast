@@ -39,6 +39,7 @@ import { readLocalCredential, readLocalCredentialAsync } from "../ccKeychain.js"
 import { remapContextPaths } from "../cloud/mirror/transform.js";
 import { mirrorUntouchedInCheckoutScript } from "../cloud/mirror/apply.js";
 export { cwdFromTranscript, resolveLocalSession, slugToCwd, type LocalSession } from "./localSession.js";
+import { GIT_PUSH } from "../gitPush.js";
 import { SHARED_HOST_PUSH_GUARD, SHARED_HOST_REFUSAL, SHARED_HOST_REFUSED_STATUS } from "./sharedHostGuard.js";
 
 export interface RemoteHost {
@@ -391,7 +392,7 @@ export async function gitPushWorktree(
   if (fs.existsSync(exclude)) rsyncFileInto(host, exclude, `${remotePath}/.git/info`);
   ssh(host, `cd ${shq(remotePath)} && f=$(git rev-parse --git-path info/exclude) && mkdir -p "$(dirname "$f")" && for r in ${HOST_EXCLUDES.map(shq).join(" ")}; do grep -qxF "$r" "$f" 2>/dev/null || echo "$r" >> "$f"; done`);
   const url = gitSshUrl(host, remotePath);
-  const push = (sha: string) => execFileSync("git", ["-C", localRoot, "push", "--force", url, `${sha}:${INCOMING_REF}`], { env: gitEnv(host), stdio: "pipe", encoding: "utf-8" });
+  const push = (sha: string) => execFileSync("git", ["-C", localRoot, ...GIT_PUSH, "--force", url, `${sha}:${INCOMING_REF}`], { env: gitEnv(host), stdio: "pipe", encoding: "utf-8" });
   push(snap.sha);
   // A host session that writes a file the merge also changes, between the
   // host's snapshot and the apply, refuses the apply; the next attempt merges

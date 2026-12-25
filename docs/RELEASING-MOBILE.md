@@ -154,7 +154,7 @@ bun run update:production    # production channel (TestFlight and App Store buil
 
 `scripts/deploy-all.sh` pushes the production OTA as part of a full deploy (`--preview` sends it to preview instead) and skips it when nothing under `packages/mobile` changed.
 
-`runtimeVersion` uses the `appVersion` policy, so an update reaches only binaries with the same `version` as the tree that published it. After a version bump, OTA updates stop reaching the older binaries.
+`runtimeVersion` uses the `appVersion` policy, so an update reaches only binaries with the same `version` as the tree that published it. `packages/mobile/ota-versions.json` lists the app versions still supported, and the automatic update (`packages/mobile/scripts/ota.sh`) publishes main's JavaScript once for each of them, on every channel and platform. Drop a version from the list once nobody runs it. The two commands above publish for `app.json`'s version alone; prefix `OTA_APP_VERSION=1.0.5` to reach another.
 
 An update also runs on binaries built before any native library it uses. A native package outside the frozen baseline in `packages/mobile/lib/nativeDeps.guard.test.ts` must never be imported statically: load it through `optionalNative` (`packages/mobile/lib/optionalNative.ts`) and handle `null`. A new native package needs a new binary build (see the repo-root `CLAUDE.md`).
 
@@ -162,7 +162,7 @@ An update also runs on binaries built before any native library it uses. A nativ
 
 EAS keeps the build number remotely (`appVersionSource: "remote"` in eas.json), and the production profile's `autoIncrement` bumps it on every build. Check it with `npx eas build:version:get`.
 
-The user-facing version is manual. Bump it in `app.json` for each App Store release (this also moves the OTA runtime, see above):
+The user-facing version is manual. Bump it in `app.json` for each App Store release and add it to `ota-versions.json` beside the versions still in use, so phones on the older ones keep getting updates:
 ```json
 {
   "expo": {
