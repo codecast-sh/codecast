@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
-import { ScrollView, StyleSheet, TouchableOpacity, View, useWindowDimensions } from 'react-native';
+import { ScrollView, StyleSheet, TouchableOpacity, View, useWindowDimensions, type LayoutChangeEvent } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { CHROME_FONT_CAP, themedStyles, useTheme } from '@/constants/Theme';
 import { Text } from '@/components/Themed';
@@ -11,7 +11,7 @@ import { modelStepOp } from '@codecast/shared/contracts/modelPreferences';
 import { Theme } from '../constants/Theme';
 import { useDefaultModelPin, useModelPreference } from '@codecast/web/hooks/useModelPreferences';
 import { tActive } from '@codecast/shared/i18n';
-import { LIST_FADE_HEIGHT, MODEL_CONTROL_SIZE, MODEL_FONT_CAP, heldSheetHeight, modelSheetMaxHeight, profilesMaxHeight } from '@/lib/modelSheetLayout';
+import { LIST_FADE_HEIGHT, MODEL_CONTROL_SIZE, MODEL_FONT_CAP, heldSheetHeight, modelSheetMaxHeight, profilesHeight, profilesMaxHeight, type RowBox } from '@/lib/modelSheetLayout';
 import { useSheetScroll } from '@/lib/useSheetScroll';
 import { FadeGradient } from '@/components/CollapsibleBody';
 import { ClaudeProfileModelSheetRows, ClaudeProfileSheetRows, type ClaudeProfileScope } from '@/components/ClaudeProfileSheetRows';
@@ -65,6 +65,12 @@ export function ModelEffortSheet({
   const [held, setHeld] = useState<number | null>(null);
   const list = useSheetScroll();
   const profileList = useSheetScroll();
+  // Where the profile rows lie, by their place in the list: its height is chosen so that its edge cuts one of them.
+  const [profileRows, setProfileRows] = useState<Array<RowBox | undefined>>([]);
+  const onProfileRow = (index: number, e: LayoutChangeEvent) => {
+    const { y, height } = e.nativeEvent.layout;
+    setProfileRows((rows) => rows[index]?.y === y && rows[index]?.height === height ? rows : Object.assign([...rows], { [index]: { y, height } }));
+  };
   const hiddenOpen = showHidden || manage;
   const win = useWindowDimensions();
   const insets = useSafeAreaInsets();
@@ -112,8 +118,8 @@ export function ModelEffortSheet({
         onLayout={(e) => { measured.current = e.nativeEvent.layout.height; }}
       >
       {profileScope && (
-        <ScrollView {...profileList.scrollProps} style={[styles.profiles, { maxHeight: profilesMaxHeight(cap) }]} keyboardShouldPersistTaps="handled">
-          <DragArea onLayout={profileList.onContent}><ClaudeProfileSheetRows scope={profileScope} /></DragArea>
+        <ScrollView {...profileList.scrollProps} style={[styles.profiles, { maxHeight: profilesHeight(profilesMaxHeight(cap), ['default', ...profileScope.profiles].map((_, i) => profileRows[i])) }]} keyboardShouldPersistTaps="handled">
+          <DragArea onLayout={profileList.onContent}><ClaudeProfileSheetRows scope={profileScope} onRow={onProfileRow} /></DragArea>
         </ScrollView>
       )}
       {profileScope && profileList.moreBelow && <FadeGradient colors={[Theme.cardBg + '00', Theme.cardBg]} style={styles.listFade} pointerEvents="none" />}
