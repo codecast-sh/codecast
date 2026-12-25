@@ -43,7 +43,7 @@ import { MERGED_REF_PREFIX } from "./mergeBack.js";
 import { spawn } from "./proc.js";
 import { isCredentialFilePath, liveVendorToken, PRIVATE_KEY_RE } from "./secretPatterns.js";
 import { readState, writeState, type PersistedWorkspaceState } from "./workspace/contract.js";
-import { NESTED_TREE_ROOTS, readTreeProcesses } from "./workspace/destroyGuard.js";
+import { moveDir, NESTED_TREE_ROOTS, readTreeProcesses } from "./workspace/destroyGuard.js";
 import { heldReason } from "./workspace/treePolicy.js";
 import { TRASH_PREFIX, WORKTREES_DIR } from "./workspace/trash.js";
 import { withWorktreeAdd } from "./workspace/worktreeAdd.js";
@@ -64,6 +64,7 @@ const DAY_MS = 86_400_000;
 const REBUILDABLE = new Set(SYNC_REBUILT_DIRS.filter((d) => ![".vercel", ".wrangler", ".terraform"].includes(d)));
 
 class Unrecordable extends Error {}
+class NoRoom extends Unrecordable { constructor(why: string, readonly needs: number) { super(why); } }
 const stay = (why: string): never => { throw new Unrecordable(why); };
 
 type FileState = { mode: "100644" | "100755" | "120000"; oid: string; bytes: number; perm: number };
@@ -177,7 +178,7 @@ const SECRET_NAME_RE = /secret|credential|passw|token|api[-_]?key|private[-_]?ke
 const EXAMPLE_RE = /\.(?:example|sample|template|dist|defaults?)$/i;
 const readsLikeSecret = (text: string) => PRIVATE_KEY_RE.test(text) || /:\/\/[^/\s:@]+:[^/\s@]+@/.test(text) || SECRET_SHAPES.some((s) => text.search(s.re) >= 0);
 
-/** Whether an uncommitted file is kept out of git. Wide on purpose: the store keeps it just as well. */
+/** Whether an uncommitted file is kept out of git, its working copy and its staged one alike. Wide on purpose: the store keeps it just as well. */
 const keptOutOfGit = (rel: string, body: Buffer) => isCredentialFilePath(rel) || SECRET_NAME_RE.test(path.posix.basename(rel)) || readsLikeSecret(body.toString("latin1"));
 
 /** Whether a committed file holds a live credential. Narrow, as `cast ship checkout` judges it: such a tree stays. */
@@ -281,16 +282,19 @@ const ago = (ms: number) => ms < 2 * DAY_MS ? `${Math.floor(ms / 3_600_000)} h` 
  * Everything `tree` holds that git does not have yet, read without writing a byte anywhere; or why the tree must stay.
  * Cheap reasons come first, so a tree in use costs no read of its files. `estimate` takes the tracked files git's stat
  * cache calls unchanged at its word, and leaves out the worktrees inside it, which go first: enough for a dry run, never for a record.
+ * `beforeRead` is called once the cheap reasons are asked, before the first file is read; it may refuse too.
  */
-export async function surveyTree(repoRoot: string, name: string, tree: string, o: { idleMs: number; now?: number; estimate?: boolean }): Promise<Survey | { stays: string }> {
+type SurveyOptions = { idleMs: number; now?: number; estimate?: boolean; beforeRead?: () => Promise<void> };
+export async function surveyTree(repoRoot: string, name: string, tree: string, o: SurveyOptions): Promise<Survey | { stays: string; needs?: number }> {
   try {
     return await survey(repoRoot, name, tree, o);
   } catch (err) {
+    if (err instanceof NoRoom) return { stays: err.message, needs: err.needs };
     return { stays: err instanceof Unrecordable ? err.message : `it could not be read whole: ${(err as Error).message.split("\n")[0].slice(0, 200)}` };
   }
 }
 
-async function survey(repoRoot: string, name: string, tree: string, { idleMs, now = Date.now(), estimate = false }: { idleMs: number; now?: number; estimate?: boolean }): Promise<Survey> {
+async function survey(repoRoot: string, name: string, tree: string, { idleMs, now = Date.now(), estimate = false, beforeRead }: SurveyOptions): Promise<Survey> {
   const held = heldReason(tree);
   if (held) stay(held);
   const landHold = readHold(tree);
@@ -330,6 +334,7 @@ async function survey(repoRoot: string, name: string, tree: string, { idleMs, no
   }
   if ((await names(tree, ["ls-files", "-v", "-z"])).some((l) => /^[a-zS]/.test(l))) stay("git was told to overlook some of its files (skip-worktree or assume-unchanged)");
 
+  await beforeRead?.();
   const ignored = new Set((await names(tree, ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"])).map((p) => p.replace(/\/$/, "")));
   const isIgnored = (rel: string) => { for (let at = rel; at !== "."; at = path.posix.dirname(at)) if (ignored.has(at)) return true; return false; };
   const skipped: string[] = [];
@@ -370,17 +375,17 @@ async function survey(repoRoot: string, name: string, tree: string, { idleMs, no
   const pathsOf = new Map<string, string[]>();
   for (const e of stagedNew) pathsOf.set(e.oid, [...(pathsOf.get(e.oid) ?? []), e.path]);
   await eachBlob(tree, [...pathsOf.keys()], (oid, body) => {
-    for (const rel of pathsOf.get(oid)!) if (isCredentialFilePath(rel) || body.length > MAX_SCAN_BYTES || readsLikeSecret(body.toString("latin1"))) stay(`${rel} is staged and looks like a secret, or is too large to tell`);
+    for (const rel of pathsOf.get(oid)!) if (body.length > MAX_SCAN_BYTES || keptOutOfGit(rel, body)) stay(`${rel} is staged and looks like a secret, or is too large to tell`);
   });
 
   const lost = await reflogOnly(tree, gitDir, head, state?.startPoint);
   await refuseSecretCommits(tree, [head, ...lost]);
 
-  const { bavail, bsize } = await fsp.statfs(codecastDirOnDisk());
-  if (bavail * bsize < bytes + DISK_FLOOR_BYTES) stay("the disk has no room to copy what it holds");
+  if (await freeBytes() < bytes + DISK_FLOOR_BYTES) throw new NoRoom("the disk has no room to copy what it holds", bytes + DISK_FLOOR_BYTES);
   return { head, branch, format, files, headFiles, toGit, toStore, deleted, emptyDirs, skipped, lost, gitState, bytes, lastUsed };
 }
 
+const freeBytes = async () => { const { bavail, bsize } = await fsp.statfs(codecastDirOnDisk()); return bavail * bsize; };
 const codecastDirOnDisk = () => fs.existsSync(codecastPath()) ? codecastPath() : homeDir();
 
 /**
@@ -542,12 +547,39 @@ async function difference(at: string, kept: Kept, recorded: Map<string, { mode: 
 // archive
 // ---------------------------------------------------------------------------
 
-/** A tree that could not go is read whole again only when it changed or a day passed: a short disk is swept every 30 minutes. */
-const refused = new Map<string, { used: number; at: number; reason: string }>();
+/**
+ * A tree refused for what a whole read of it found is read again only when it was used, the days asked for changed, the
+ * room it `needs` is there, or a day passed: a short disk is swept every 30 minutes. Reasons that cost no read are asked anew each time.
+ */
+const refused = new Map<string, { used: number; idleMs: number; at: number; reason: string; needs?: number }>();
+
+/**
+ * How a release that failed is undone. The tree's git directory leaves the repository with it, or `git worktree prune`
+ * would delete it: moved whole, not a byte of it written, so nothing but a rename stands between the tree and git. The
+ * release also drops a seeded tree's snapshot ref, and its branch when nothing was committed there.
+ */
+async function undoable(repoRoot: string, tree: string, gitDir: string, s: Survey, state: PersistedWorkspaceState | null) {
+  const aside = (trash: string) => path.join(trash, `.codecast-git-${path.basename(gitDir)}`);
+  const refs = (await Promise.all([s.branch && `refs/heads/${s.branch}`, state?.startPoint?.startsWith("refs/") && state.startPoint]
+    .map(async (ref) => ref ? [ref, await gitTry(repoRoot, ["rev-parse", "--verify", "--quiet", ref])] as const : null))).filter((r) => !!r?.[1]);
+  return {
+    take: (trash: string) => moveDir(gitDir, aside(trash)),
+    giveBack: (trash: string) => {
+      if (fs.existsSync(gitDir) || !fs.existsSync(aside(trash))) return;
+      fs.mkdirSync(path.dirname(gitDir), { recursive: true }); // git removes it with the last worktree
+      moveDir(aside(trash), gitDir);
+    },
+    /** Put the refs back, then ask git whether the tree is what was surveyed: only then may its record go. */
+    whole: async (): Promise<boolean> => {
+      for (const r of refs) await gitTry(repoRoot, ["update-ref", r![0], r![1]!, ""]); // only where it is gone
+      return treeGitDir(tree) === gitDir && gitStateOf(gitDir) === s.gitState && await gitTry(tree, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]) === s.head;
+    },
+  };
+}
 
 /**
  * Record `tree`, check the record, and remove it. `usedNow` is asked last. The branch stays. On any doubt or failure the
- * tree is as it was and no record of it remains.
+ * tree is as it was and no record of it remains; when git cannot be shown to have the tree back whole, the record stays too.
  */
 export async function archiveWorktree(o: { repoRoot: string; name: string; tree: string; reason: string; idleMs: number; usedNow: () => Promise<string | null>; log: (m: string) => void }): Promise<GcVerdict> {
   const { repoRoot, name, tree, log } = o;
@@ -560,19 +592,26 @@ export async function archiveWorktree(o: { repoRoot: string; name: string; tree:
   if (inner) return keep(`${inner} is a worktree inside it, which has to go first`);
   const state = readState(repoRoot, name);
   const used = lastSignOfUse(tree, state);
-  const before = refused.get(tree);
-  if (before && before.used === used && Date.now() - before.at < DAY_MS) return keep(before.reason);
-  const refuse = (why: string) => { refused.set(tree, { used, at: Date.now(), reason: why }); return keep(why); };
+  const refuse = (reason: string, needs?: number) => { refused.set(tree, { used, idleMs: o.idleMs, at: Date.now(), reason, needs }); return keep(reason); };
 
-  const s = await surveyTree(repoRoot, name, tree, { idleMs: o.idleMs });
-  if ("stays" in s) return refuse(s.stays);
+  let read = false;
+  const s = await surveyTree(repoRoot, name, tree, {
+    idleMs: o.idleMs,
+    beforeRead: async () => {
+      const b = refused.get(tree);
+      if (b && b.used === used && b.idleMs === o.idleMs && Date.now() - b.at < DAY_MS && (b.needs === undefined || await freeBytes() < b.needs)) stay(b.reason);
+      read = true;
+    },
+  });
+  if ("stays" in s) return read ? refuse(s.stays, s.needs) : keep(s.stays);
   let kept: Kept | null = null;
+  const gitDir = treeGitDir(tree)!;
+  const back = await undoable(repoRoot, tree, gitDir, s, state);
   let removed = false;
   const links = sharedLinks(state);
   try {
     kept = await writeRecord(repoRoot, name, tree, s, o.reason, new Date());
     const recorded = await readRecord(repoRoot, kept);
-    const gitDir = treeGitDir(tree)!;
     const off = await difference(tree, kept, recorded.files);
     if (off || gitStateOf(gitDir) !== s.gitState) stay(`it changed while it was recorded (${off ?? "git moved in it"})`);
     // Open files too: a writer that sits elsewhere never shows as a working directory.
@@ -590,8 +629,9 @@ export async function archiveWorktree(o: { repoRoot: string; name: string; tree:
         const late = await difference(trash, ref, recorded.files, true);
         if (late || gitStateOf(gitDir) !== s.gitState) stay(`it changed while it was being removed (${late ?? "git moved in it"})`);
         await working(trash);
+        back.take(trash);
       },
-      undo: () => {},
+      undo: back.giveBack,
     });
     removed = true;
     await gitTry(repoRoot, ["update-ref", "-d", `${MERGED_REF_PREFIX}${name}`]);
@@ -600,11 +640,13 @@ export async function archiveWorktree(o: { repoRoot: string; name: string; tree:
     return { action: "released", name, path: tree };
   } catch (err) {
     const why = (err as Error).message.split("\n")[0].slice(0, 300);
-    // The record goes only while the tree stands. If the tree went or could not be put back, the record is all there is.
-    if (!removed && kept && fs.existsSync(tree)) {
-      for (const l of links) try { if (!fs.existsSync(l.at)) fs.symlinkSync(l.target, l.at); } catch { /* the next acquire links it */ }
-      if (state) writeState(repoRoot, { ...state, updatedAt: new Date().toISOString() });
-      await dropRecordOf(repoRoot, kept.ref, kept.manifest.id);
+    // The record goes only once the tree stands and git has it whole. Until then the record may be all there is.
+    if (!removed && kept) {
+      const stands = fs.existsSync(tree);
+      if (stands) for (const l of links) try { if (!fs.existsSync(l.at)) fs.symlinkSync(l.target, l.at); } catch { /* the next acquire links it */ }
+      try { if (stands && state) writeState(repoRoot, { ...state, updatedAt: new Date().toISOString() }); } catch (e) { log(`[WORKTREE-ARCHIVE] ${name}: its workspace record could not be written back: ${(e as Error).message}`); }
+      if (!await back.whole()) return keep(`${why}; it could not be put back whole, so its record stays: cast ws unarchive ${name} --to <folder> (${kept.ref})`);
+      try { await dropRecordOf(repoRoot, kept.ref, kept.manifest.id); } catch (e) { log(`[WORKTREE-ARCHIVE] ${name}: its unused record could not be removed: ${(e as Error).message}`); }
     }
     return err instanceof Unrecordable ? keep(why) : refuse(why);
   }

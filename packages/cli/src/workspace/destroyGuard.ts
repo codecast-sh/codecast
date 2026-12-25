@@ -451,7 +451,7 @@ export type DestroyMark = {
   asker: { session: string | null; user: string };
 };
 
-function moveDir(from: string, to: string): void {
+export function moveDir(from: string, to: string): void {
   try {
     fs.renameSync(from, to);
   } catch (err) {

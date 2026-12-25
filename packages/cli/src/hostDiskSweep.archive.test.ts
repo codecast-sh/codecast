@@ -1,6 +1,6 @@
 // The host disk sweep on trees that hold leftover work: what it records, what it checks before a tree goes, what always
 // stays, and that the never-touch list wins over every release. Real git and real files throughout.
-import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -372,6 +372,14 @@ describe("a tree stays, whole and with no record left behind", () => {
     age(tree);
     await stays(tree, /commit.*secret/);
   });
+  test("a staged file named like a secret, whatever it reads like", async () => {
+    const { tree } = fullTree();
+    write(tree, "config/secrets.yml", "db_password: hunter2-real\n");
+    git(tree, "add", "config/secrets.yml");
+    age(tree);
+    policy(ON);
+    await stays(tree, /secrets\.yml is staged/);
+  });
   test("locked with no process named", async () => {
     const { tree } = fullTree();
     git(repo, "worktree", "lock", "--reason", "added with --lock", tree);
@@ -384,6 +392,78 @@ describe("a tree stays, whole and with no record left behind", () => {
     git(repo, "config", "remote.origin.mirror", "true");
     policy(ON);
     await stays(tree, /pushes every ref/);
+  });
+  test("a reason that no longer holds is never repeated: fewer days asked for, a lock lifted", async () => {
+    const { tree } = fullTree();
+    age(tree, 2.5);
+    policy(ON);
+    await stays(tree, /used .* ago/);
+    git(repo, "worktree", "lock", "--reason", "mine", tree);
+    policy({ archive: { on: true, idle_days: 1 } });
+    await stays(tree, /locked: mine/);
+    git(repo, "worktree", "unlock", tree);
+    expect((await sweep()).released).toContain(tree);
+  });
+  for (const detached of [false, true]) test(`a release that fails after git forgot the tree puts all of it back${detached ? ", its detached commits too" : ""}`, async () => {
+    if (process.getuid?.() === 0) return;
+    const { tree, lost } = fullTree();
+    if (detached) {
+      git(tree, "checkout", "-q", "--detach");
+      write(tree, "only-here.txt", "on no branch\n");
+      git(tree, "add", "only-here.txt");
+      git(tree, "commit", "-qm", "on no branch");
+    }
+    const seed = git(repo, "rev-parse", "main");
+    git(repo, "update-ref", "refs/codecast/cloud/seeded", seed);
+    const states = path.join(repo, ".codecast", "workspaces");
+    write(repo, ".codecast/workspaces/old/state.json", JSON.stringify({ name: "old", path: tree, branch: "codecast/old", resourceIndex: 1, state: "ready", ports: {}, env: {}, updatedAt: new Date(Date.now() - 10 * DAY).toISOString(), startPoint: "refs/codecast/cloud/seeded", seedBase: git(tree, "rev-parse", "codecast/old"), manifest: { ports: {}, env: {}, setup: { install: [], generate: [], migrate: [], copy: [] }, teardown: { run: [] } } }));
+    const gitDir = git(tree, "rev-parse", "--absolute-git-dir");
+    const said = () => ["HEAD", "index", "logs/HEAD", "gitdir", "commondir"].map((f) => fs.readFileSync(path.join(gitDir, f)).toString("base64"));
+    const status = git(tree, "status", "--porcelain");
+    const head = git(tree, "rev-parse", "HEAD");
+    age(tree);
+    const before = said();
+    policy(ON);
+    // The workspace's record is dropped last, after git's own, the seed ref and the branch still at its seed; here that cannot happen.
+    fs.chmodSync(states, 0o555);
+    try { await stays(tree, /not archived: .*EACCES/); } finally { fs.chmodSync(states, 0o755); }
+    expect(said()).toEqual(before);
+    git(repo, "worktree", "prune");
+    git(repo, "gc", "-q", "--prune=now");
+    expect(git(tree, "status", "--porcelain")).toBe(status);
+    expect(git(tree, "rev-parse", "HEAD")).toBe(head);
+    expect(git(tree, "show", ":both.txt")).toBe("staged version");
+    expect(git(tree, "cat-file", "-t", lost)).toBe("commit");
+    expect(git(repo, "rev-parse", "refs/codecast/cloud/seeded")).toBe(seed);
+    expect(JSON.parse(fs.readFileSync(path.join(states, "old", "state.json"), "utf-8")).state).toBe("ready");
+  });
+  for (const [what, taken] of [["cannot be put back", false], ["comes back without git's side of it", true]] as const) test(`one that ${what} keeps its record, which brings all of it back`, async () => {
+    const { tree, lost } = fullTree();
+    const gitDir = git(tree, "rev-parse", "--absolute-git-dir");
+    const before = contents(tree);
+    write(repo, ".codecast/workspaces/old/state.json", JSON.stringify({ name: "old", path: tree, branch: "codecast/old", resourceIndex: 1, state: "ready", ports: {}, env: {}, updatedAt: new Date(Date.now() - 10 * DAY).toISOString(), manifest: { ports: {}, env: {}, setup: { install: [], generate: [], migrate: [], copy: [] }, teardown: { run: [] } } }));
+    age(tree);
+    policy(ON);
+    const real = fs.renameSync;
+    const rename = spyOn(fs, "renameSync").mockImplementation((from, to) => {
+      if (to === gitDir) throw new Error("no way back");
+      if (String(to).includes("_released-")) {
+        if (taken) fs.mkdirSync(gitDir, { recursive: true });
+        throw new Error("the last step failed");
+      }
+      return real(from, to);
+    });
+    try {
+      expect(reasonOf(await sweep(), tree)).toMatch(/the last step failed.*record stays.*refs\/codecast\/kept\/old\//);
+    } finally { rename.mockRestore(); }
+    expect(fs.existsSync(tree)).toBe(taken);
+    expect(kept()).toHaveLength(1);
+    const { restoreArchived } = await import("./worktreeArchive.js");
+    const again = path.join(home, "again");
+    await restoreArchived(repo, "old", again);
+    expect(contents(again)).toEqual(before);
+    expect(git(again, "show", ":both.txt")).toBe("staged version");
+    expect(git(again, "cat-file", "-t", lost)).toBe("commit");
   });
   test("a file written between the check and the rename goes back with the tree", async () => {
     const { tree } = fullTree();
