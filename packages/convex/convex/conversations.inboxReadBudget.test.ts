@@ -302,11 +302,11 @@ describe("listInboxSessions read budget on a full account", () => {
         team_memberships: [ME, "users_mia"].map((u, i) => ({ _id: `team_memberships_${i}`, user_id: u, team_id: TEAM, role: "member", joined_at: 1, visibility: "full" })),
         account_shares: [["me", ME], ["mia", "users_mia"]].map(([n, user_id]) => ({ _id: `account_shares_${n}`, user_id, team_id: TEAM, provider: "claude", email: `${n}@example.com`, shared_at: 1 })),
         devices: [{ _id: "devices_1", user_id: ME, device_id: "mac", last_seen: Date.now(), cc_accounts: { profiles: [{ name: "pool-teammate", email: "mia@example.com", pool_share_id: "account_shares_mia" }] } }],
-        account_pool_names: [{ _id: "account_pool_names_1", user_id: ME, device_id: "mac", names: [{ name: "pool-me", share_id: "account_shares_me" }, { name: "pool-teammate", share_id: "account_shares_mia" }] }],
+        device_account_names: [{ _id: "device_account_names_1", user_id: ME, device_id: "mac", profiles: [{ name: "pool-me", email: "me@example.com", pool_share_id: "account_shares_me" }, { name: "pool-teammate", email: "mia@example.com", pool_share_id: "account_shares_mia" }] }],
       });
       const { result, queriesOf } = await run(fixture, WEB);
       const pooled = !!cc_account?.startsWith("pool-");
-      expect({ cc_account, devices: queriesOf("devices"), names: queriesOf("account_pool_names") }).toEqual({ cc_account, devices: 0, names: pooled ? 1 : 0 });
+      expect({ cc_account, devices: queriesOf("devices"), names: queriesOf("device_account_names") }).toEqual({ cc_account, devices: 0, names: pooled ? 1 : 0 });
       const shown = new Set(result.sessions.filter((r: any) => r.user_id === ME).map((r: any) => r.cc_account));
       expect(shown.size).toBe(1);
       const [label] = [...shown];

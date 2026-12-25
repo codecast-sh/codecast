@@ -1,11 +1,12 @@
-// The live reads of a session (the inbox list, an open conversation) label a pooled account from account_pool_names, a
+// The live reads of a session (the inbox list, an open conversation) label a pooled account from device_account_names, a
 // row the heartbeat writes only when a machine's copies change, and never from `devices`. The label is the one every
 // other read makes from the machines themselves.
 import { describe, expect, test } from "bun:test";
-import { api } from "./_generated/api";
+import { api, internal } from "./_generated/api";
 import { hideWorld, MIA } from "./hideEmail.testkit";
 import { livePoolMasks, ownerPinOverlay, poolMasks } from "./lib/poolLogins";
-import { recordPoolNames } from "./lib/poolNames";
+import { setDeviceAccountNames } from "./lib/deviceAccountNames";
+import { readRangePage } from "./syncLog";
 import { hashToken } from "./apiTokens";
 
 type P = { name: string; email?: string; pool_share_id?: string };
@@ -19,13 +20,14 @@ async function world() {
     await c.db.insert("team_memberships", { user_id: kai, team_id: w.team, role: "member", joined_at: 1, visibility: "full" });
     return { kai, mias: String(await share(w.mia, MIA)), kais: String(await share(kai, "kai.lund@example.dev")), mine: String(await share(w.max, "max.second@example.dev")) };
   });
-  const publish = (device_id: string, profiles: P[]) => w.t.run(async (c: any) => {
+  // `beats: false` is a machine that reported before the table existed and has been offline since.
+  const publish = (device_id: string, profiles: P[], beats = true) => w.t.run(async (c: any) => {
     const old = await c.db.query("devices").withIndex("by_user_device", (q: any) => q.eq("user_id", w.max).eq("device_id", device_id)).first();
     if (old) await c.db.patch(old._id, { cc_accounts: accounts(profiles) });
     else await c.db.insert("devices", { user_id: w.max, device_id, label: device_id, last_seen: 1, cc_accounts: accounts(profiles) });
-    await recordPoolNames(c, w.max as any, device_id, accounts(profiles), old?.cc_accounts);
+    if (beats) await setDeviceAccountNames(c, w.max as any, device_id, { cc_accounts: accounts(profiles) });
   });
-  const rows = () => w.t.run((c: any) => c.db.query("account_pool_names").collect());
+  const rows = () => w.t.run((c: any) => c.db.query("device_account_names").collect());
   const both = (name: string, device?: string) => w.t.run(async (c: any) => [(await livePoolMasks(c, w.max as any, [name])).account(name, device), (await poolMasks(c, w.max as any)).account(name, device)]);
   return { ...w, ...ids, publish, rows, both };
 }
@@ -68,7 +70,7 @@ describe("the live label", () => {
     });
     const mine = await reads("pool-max.second");
     expect(mine.account).toBe("pool-max.second");
-    expect(mine.seen).toEqual(["account_pool_names", `get:${w.mine}`]);
+    expect(mine.seen).toEqual(["device_account_names", `get:${w.mine}`]);
     const kais = await reads("pool-teammate");
     expect(kais.seen).not.toContain("devices");
     expect(kais.seen).not.toContain(`get:${w.mia}`); // only the person who shared this account
@@ -84,29 +86,83 @@ describe("the row a machine's report writes", () => {
       api_token: token, version: "1.0.0", platform: "darwin", pid: 1, device_id: "mac",
       cc_accounts: { active_email: "max@example.dev", profiles: profiles.map((p) => ({ email: "max@example.dev", ...p, usage: { fetched_at: percent, session: { percent } } })) },
     });
-    await beat([{ name: "own" }], 1);
-    expect(await w.rows()).toEqual([]);
     const copies = [{ name: "own" }, { name: "pool-teammate", email: MIA, pool_share_id: w.mias }];
     await beat(copies, 2);
     const [row] = await w.rows();
-    expect(row).toMatchObject({ user_id: w.max, device_id: "mac", names: [{ name: "pool-teammate", share_id: w.mias }] });
-    expect(JSON.stringify(row)).not.toContain(MIA);
+    expect(row.profiles).toEqual([{ name: "own", email: "max@example.dev" }, { name: "pool-teammate", email: MIA, pool_share_id: w.mias }]);
     await beat([...copies].reverse(), 3);
     expect(await w.rows()).toEqual([row]);
     await beat([{ name: "own" }], 4);
+    expect((await w.rows()).map((r: any) => r.profiles.map((p: any) => p.name))).toEqual([["own"]]);
+    await beat([], 5);
     expect(await w.rows()).toEqual([]);
   });
 
   test("the same report writes nothing", async () => {
     const w = await world();
-    const profiles = accounts([{ name: "pool-teammate", pool_share_id: w.mias }]);
-    await w.t.run((c: any) => recordPoolNames(c, w.max as any, "mac", profiles, null));
-    const writes = await w.t.run(async (c: any) => {
-      let n = 0;
-      const db = new Proxy(c.db, { get: (o: any, k: string) => ["insert", "patch", "delete", "replace"].includes(k) ? (...a: any[]) => { n++; return o[k](...a); } : typeof o[k] === "function" ? o[k].bind(o) : o[k] });
-      await recordPoolNames({ db }, w.max as any, "mac", profiles, profiles);
-      return n;
+    const report = { cc_accounts: accounts([{ name: "pool-teammate", pool_share_id: w.mias }]) };
+    const set = (d: any) => w.t.run((c: any) => setDeviceAccountNames(c, w.max as any, "mac", d));
+    expect([await set(report), await set(report), await set(null), await set(null)]).toEqual(["added", "same", "removed", "same"]);
+  });
+});
+
+describe("a machine that reported before the table and has been offline since", () => {
+  const convOn = (w: any, cc_account: string, owner_device_id: string, extra: any = {}) => w.t.run((c: any) => c.db.insert("conversations", { user_id: w.max, team_id: w.team, session_id: `s-${cc_account}-${owner_device_id}`, started_at: 1, updated_at: Date.now(), message_count: 1, is_private: false, team_visibility: "full", status: "active", agent_type: "claude_code", cc_account, owner_device_id, ...extra }));
+  const open = (w: any, id: any) => w.as(w.max).query((api as any).conversations.getConversationWithMeta, { conversation_id: id });
+
+  test("nobody hides: a session on the person's own pooled account keeps its name, before any backfill", async () => {
+    const w = await world();
+    await w.t.run(async (c: any) => {
+      for (const id of [w.mia, w.kai]) await c.db.patch(id, { hide_email: undefined });
+      await c.db.patch(w.mine as any, { team_id: undefined }); // a personal share, as every setup-token account gets
     });
-    expect(writes).toBe(0);
+    await w.publish("mac", [{ name: "pool-max.second", email: "max.second@example.dev", pool_share_id: w.mine }], false);
+    const id = await convOn(w, "pool-max.second", "mac");
+    expect((await open(w, id)).cc_account).toBe("pool-max.second");
+    const list: any = await w.as(w.max).query((api as any).conversations.listInboxSessions, { include_liveness: false });
+    expect(list.sessions.find((s: any) => s._id === id).cc_account).toBe("pool-max.second");
+    expect((await w.both("pool-max.second-2", "mac"))[0]).toBe("pool-max.second-2");
+  });
+
+  test("the backfill gives it its row, changes nothing in a dry run, and nothing the second time", async () => {
+    const w = await world();
+    await w.publish("mac", [{ name: "pool-teammate", email: "kai.lund@example.dev", pool_share_id: w.kais }], false);
+    const id = await convOn(w, "pool-teammate", "mac");
+    const backfill = (args: any) => w.t.mutation((internal as any).deviceAccountNamesBackfill.run, args);
+    expect(await backfill({})).toMatchObject({ dryRun: true, machines: 1, added: 1 });
+    expect(await w.rows()).toEqual([]);
+    expect(await backfill({ dryRun: false })).toMatchObject({ added: 1, same: 0, done: true });
+    expect(await backfill({ dryRun: false })).toMatchObject({ added: 0, changed: 0, same: 1 });
+    const [live, full] = await w.both("pool-teammate", "mac");
+    expect(live).toBe(full);
+    expect((await open(w, id)).cc_account).toBe(full);
+  });
+
+  test("one copy name on two machines for two people: the list, the conversation, its pin and the sync log agree", async () => {
+    const w = await world();
+    await w.publish("mac", [{ name: "pool-teammate", email: MIA, pool_share_id: w.mias }]);
+    await w.publish("box", [{ name: "pool-teammate", email: "kai.lund@example.dev", pool_share_id: w.kais }]);
+    const owner = `user:${w.max}`;
+    const labels: string[] = [];
+    for (const [i, device] of ["mac", "box"].entries()) {
+      const pin = { family: "fable", profile: "pool-teammate", at: 1, tried: [{ profile: "pool-teammate", at: 1 }] };
+      const id = await convOn(w, "pool-teammate", device, { cc_account_model_pin: pin });
+      await w.t.run((c: any) => c.db.insert("sync_actions", { scope_key: owner, position: i + 1, entity_type: "conversations", entity_id: String(id), op: "upsert", ts: 1, patch: { cc_account: "pool-teammate", cc_account_model_pin: pin }, access_owner: String(w.max), access_key: owner }));
+      const page: any = await w.t.run((c: any) => readRangePage(c.db, owner as any, i, 1, { userId: String(w.max), heldKeys: new Set([owner]) }, { cargo: true }));
+      const conv: any = await open(w, id);
+      const list: any = await w.as(w.max).query((api as any).conversations.listInboxSessions, { include_liveness: false });
+      const patch = page.actions[0].patch;
+      const said = [conv.cc_account, conv.cc_account_model_pin.profile, conv.cc_account_model_pin.tried[0].profile, patch.cc_account, patch.cc_account_model_pin.profile, patch.cc_account_model_pin.tried[0].profile, list.sessions.find((s: any) => s._id === id).cc_account];
+      expect(new Set(said).size).toBe(1);
+      labels.push(said[0]);
+    }
+    expect(labels[0]).not.toBe(labels[1]);
+  });
+
+  test("the person's own account shared by a teammate who hides it, and their own share taken back, read as settings name them", async () => {
+    const w = await world();
+    await w.publish("mac", [{ name: "work", email: "kai.lund@example.dev" }, { name: "pool-kai.lund", email: "kai.lund@example.dev", pool_share_id: w.kais }, { name: "second", email: "max.second@example.dev" }, { name: "pool-max.second", email: "max.second@example.dev", pool_share_id: w.mine }]);
+    await w.t.run((c: any) => c.db.delete(w.mine as any));
+    for (const name of ["pool-kai.lund", "pool-max.second"]) expect(await w.both(name, "mac")).toEqual([name, name]);
   });
 });

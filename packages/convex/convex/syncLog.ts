@@ -751,7 +751,9 @@ export async function readRangePage(
     if (pin && namesPooledCopy(typeof pin.cc_account === "string" ? pin.cc_account : undefined, pin.cc_account_model_pin)) {
       masks ??= await poolMasks({ db }, viewer!.userId as Id<"users">);
       const held = pin.cc_account_model_pin;
-      actions.push({ ...a, patch: { ...pin, ...(typeof pin.cc_account === "string" ? { cc_account: masks.account(pin.cc_account) } : {}), ...(held ? { cc_account_model_pin: masks.pin(held) } : {}) } });
+      // Two machines can give one copy name to two people's accounts, so the session's machine decides, as on its other reads.
+      const device = (typeof pin.owner_device_id === "string" ? pin.owner_device_id : (await db.get(a.entity_id as Id<"conversations">))?.owner_device_id) as string | undefined;
+      actions.push({ ...a, patch: { ...pin, ...(typeof pin.cc_account === "string" ? { cc_account: masks.account(pin.cc_account, device) } : {}), ...(held ? { cc_account_model_pin: masks.pin(held, device) } : {}) } });
       continue;
     }
     actions.push(a);

@@ -207,9 +207,9 @@ export class PoolMasks {
     const login = this.login(p);
     return { ...p, ...(p.email ? { email: login } : {}), ...(p.name ? { name: this.name(p.name, device) } : {}) };
   }
-  /** A model pin as this viewer may read it: the profile it holds and every profile it tried. */
-  pin<N extends { profile?: string; tried?: Array<{ profile: string; at: number }> }>(pin: N): N {
-    return { ...pin, ...(pin.profile ? { profile: this.account(pin.profile) } : {}), ...(pin.tried ? { tried: pin.tried.map((t) => ({ ...t, profile: this.account(t.profile) })) } : {}) };
+  /** A model pin as this viewer may read it, on the machine its session runs on: the profile it holds and every profile it tried. */
+  pin<N extends { profile?: string; tried?: Array<{ profile: string; at: number }> }>(pin: N, device?: string | null): N {
+    return { ...pin, ...(pin.profile ? { profile: this.account(pin.profile, device) } : {}), ...(pin.tried ? { tried: pin.tried.map((t) => ({ ...t, profile: this.account(t.profile, device) })) } : {}) };
   }
   /** A recovery decision as stored, with its logins and profile names as this viewer may read them. */
   decision<D extends { target_email?: string; target_name?: string; from_email?: string } | undefined | null>(d: D, device?: string | null): D {
@@ -226,14 +226,15 @@ export async function poolMasks(ctx: Ctx, viewerId: Id<"users"> | null): Promise
 }
 
 /** The masks a LIVE read of a session uses: enough to label the accounts it names, and nothing a heartbeat rewrites that
- *  it can do without. `devices` rows are rewritten every minute per machine, so this reads account_pool_names instead, and
- *  of the shares only those `names` stand for, with the person who shared each. A name no machine has any more is matched
- *  to a share by the login it was made from, else it reads as removed. The labels are the ones `poolMasks` makes. */
+ *  it can do without. `devices` rows are rewritten about every 45 seconds per machine, so this reads who their accounts are
+ *  from device_account_names, and of the shares only those `names` stand for, with the person who shared each. A name no
+ *  machine has is matched to a share of the reader's own or their teams' by the login it was made from, else it reads as
+ *  removed. The labels are the ones `poolMasks` makes. */
 export async function livePoolMasks(ctx: Ctx, viewerId: Id<"users"> | null, names: Array<string | null | undefined>): Promise<PoolMasks> {
   if (!viewerId) return new PoolMasks();
-  const rows: Doc<"account_pool_names">[] = await ctx.db.query("account_pool_names").withIndex("by_user_device", (q: any) => q.eq("user_id", viewerId)).collect();
+  const rows: Doc<"device_account_names">[] = await ctx.db.query("device_account_names").withIndex("by_user_device", (q: any) => q.eq("user_id", viewerId)).collect();
   const asked = names.flatMap((n) => (n && isPooledName(n) ? [n.toLowerCase()] : []));
-  const machines = rows.map((r) => ({ device_id: r.device_id, cc_accounts: { profiles: r.names.map((n) => ({ name: n.name, pool_share_id: n.share_id })) } }));
+  const machines = rows.map((r) => ({ device_id: r.device_id, cc_accounts: { profiles: r.profiles }, codex_accounts: { profiles: (r.codex_emails ?? []).map((email) => ({ email })) } }));
   return buildMasks(ctx, viewerId, machines, asked);
 }
 
@@ -262,11 +263,13 @@ async function buildMasks(ctx: Ctx, viewerId: Id<"users">, devices: Machine[], a
   }
   const known = new Map<string, any>();
   // A live read keeps to the shares its names stand for: a share's row is quiet, but the row of the person behind it is
-  // not. It looks through the teams' shares only for a name that is on no machine any more.
+  // not. It looks through the reader's and the teams' shares only for a name that is on no machine.
   const wanted = asked && new Set(asked.flatMap((n) => [n, stripCount(n)]));
   const named = new Set(allCopies.filter((c) => wanted?.has(c.name.toLowerCase())).map((c) => c.shareId));
   const copies = wanted ? allCopies.filter((c) => named.has(c.shareId)) : allCopies;
-  const memberships = asked?.every((n) => rawOwners.has(n)) ? [] : await ctx.db.query("team_memberships").withIndex("by_user_id", (q: any) => q.eq("user_id", viewerId)).collect();
+  const placed = !!asked?.every((n) => rawOwners.has(n));
+  if (asked && !placed) for (const sh of await ctx.db.query("account_shares").withIndex("by_user_email", (q: any) => q.eq("user_id", viewerId)).collect()) if (wanted!.has(derivedName(sh.email))) known.set(String(sh._id), sh);
+  const memberships = placed ? [] : await ctx.db.query("team_memberships").withIndex("by_user_id", (q: any) => q.eq("user_id", viewerId)).collect();
   for (const m of memberships) for (const sh of await ctx.db.query("account_shares").withIndex("by_team", (q: any) => q.eq("team_id", m.team_id)).collect()) if (!wanted || wanted.has(derivedName(sh.email))) known.set(String(sh._id), sh);
   for (const c of copies) if (!known.has(c.shareId)) known.set(c.shareId, await ctx.db.get(c.shareId as Id<"account_shares">).catch(() => null));
   // The reader's own row is a heartbeat's too, so a live read of nothing but their own shares leaves it alone.
@@ -404,7 +407,7 @@ export async function ownerPinOverlay(ctx: Ctx, conversation: { user_id: unknown
   const masks = namesPooledCopy(conversation.cc_account, pin) ? await livePoolMasks(ctx, viewerId as Id<"users">, [conversation.cc_account, pin?.profile, ...(pin?.tried ?? []).map((t) => t.profile)]) : null;
   if (masks?.active) {
     if (conversation.cc_account) fields.cc_account = masks.account(conversation.cc_account, conversation.owner_device_id);
-    if (pin) fields.cc_account_model_pin = masks.pin(pin);
+    if (pin) fields.cc_account_model_pin = masks.pin(pin, conversation.owner_device_id);
   } else if (own) return {};
   return fields;
 }

@@ -17,7 +17,7 @@ import { Id, Doc } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { getAuthenticatedUserId, enqueuePendingMessage } from "./pendingMessages";
 import { findSessionCommandByRequest } from "./daemonCommandUtils";
-import { recordPoolNames } from "./lib/poolNames";
+import { setDeviceAccountNames } from "./lib/deviceAccountNames";
 import { classifyApiErrorBanner, CONTINUE_BANNER_KINDS, newestSignificantMessage, isBannerTurn } from "./inboxFilters";
 import {
   actedBlockedConversations,
@@ -1056,7 +1056,7 @@ export const removeAccountProfile = mutation({
         profiles: accounts.profiles.filter((p) => p.name !== name),
       },
     });
-    await recordPoolNames(ctx, userId, target.device_id, { profiles: accounts.profiles.filter((p) => p.name !== name) }, accounts);
+    await setDeviceAccountNames(ctx, userId, target.device_id, { ...target, cc_accounts: { profiles: accounts.profiles.filter((p) => p.name !== name) } });
     return { command_id: commandId, device_id: target.device_id };
   },
 });
@@ -1084,7 +1084,7 @@ export const publishDeviceAccounts = mutation({
     // The command that publishes has no restart queue; only the daemon's heartbeat says what waits.
     const waiting = device.cc_accounts?.waiting_for_restart;
     await ctx.db.patch(device._id, { cc_accounts: { ...normalizeCcAccounts(args.cc_accounts), ...(waiting ? { waiting_for_restart: waiting } : {}) } });
-    await recordPoolNames(ctx, userId, args.device_id, args.cc_accounts, device.cc_accounts);
+    await setDeviceAccountNames(ctx, userId, args.device_id, { ...device, cc_accounts: normalizeCcAccounts(args.cc_accounts) });
     return { published: true };
   },
 });

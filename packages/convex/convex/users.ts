@@ -66,7 +66,7 @@ import { linkTeamHostBeat } from "./lib/teamHostBeat";
 import { dropLateExportAnswer } from "./lib/folderExportLate";
 import { scheduleRecoveryOnNewAccount, scheduleSwitchAhead } from "./lib/hostRecovery";
 import { ensurePersonalShares } from "./lib/personalShares";
-import { recordPoolNames } from "./lib/poolNames";
+import { beatDeviceAccountNames } from "./lib/deviceAccountNames";
 import { releaseDeadParentChildrenLater } from "./lib/deadParentRelease";
 import { provisionalTitle } from "./lib/provisionalTitle";
 import { daemonHeartbeatArgs, deviceBeatChanged } from "./lib/deviceBeat";
@@ -650,7 +650,7 @@ export const daemonHeartbeat = mutation({
       // Only a beat whose meters changed books one, and that beat wrote the row already.
       if (switchAheadAt !== undefined && existingDevice) await ctx.db.patch(existingDevice._id, { switch_ahead_at: switchAheadAt });
       await scheduleRecoveryOnNewAccount(ctx, auth.userId, { ccAccounts: args.cc_accounts, previous: existingDevice?.cc_accounts });
-      if (args.cc_accounts) await recordPoolNames(ctx, auth.userId, args.device_id, args.cc_accounts, existingDevice?.cc_accounts);
+      await beatDeviceAccountNames(ctx, auth.userId, args.device_id, { cc_accounts: args.cc_accounts ?? existingDevice?.cc_accounts, codex_accounts: args.codex_accounts ?? existingDevice?.codex_accounts }, existingDevice, now);
       await ensurePersonalShares(ctx, auth.userId, args.device_id, args.cc_accounts ?? existingDevice?.cc_accounts, existingDevice?.cc_accounts, existingDevice?.last_seen, now);
       if (cameOnline && localDevice) {
         await ctx.scheduler.runAfter(0, internal.users.catchUpCameOnline, { user_id: auth.userId, device_id: args.device_id });
