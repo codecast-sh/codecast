@@ -1,7 +1,7 @@
 "use client";
 // The session map's controls: the view row on top (how the map is grouped,
 // sorted, ordered and filtered) and the selection bar that rises at the foot
-// when cards are selected (pile, stack, move, assign, pin, stash, open).
+// when cards are selected (pile, stack, move, assign, pin, hide, open).
 import type { ReactNode } from "react";
 import { ArrowUpRight, Check, ChevronDown, Archive, Focus, Layers, Pin, SquareStack, UserRound, X } from "lucide-react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuCheckboxItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "../ui/dropdown-menu";
@@ -122,7 +122,7 @@ export function SelectionBar({ count, allPinned, piles, roles, act }: { count: n
         </DropdownMenu>
       )}
       <button type="button" className={btn} onClick={act.pin} aria-pressed={allPinned} data-map-act="pin">{allPinned ? <Check className="h-3.5 w-3.5" /> : <Pin className="h-3.5 w-3.5" />}{allPinned ? "Pinned" : "Pin"}</button>
-      <button type="button" className={btn} onClick={act.stash} data-map-act="stash"><Archive className="h-3.5 w-3.5" />Stash</button>
+      <button type="button" className={btn} onClick={act.stash} data-map-act="stash"><Archive className="h-3.5 w-3.5" />Hide</button>
       {count === 1 && <button type="button" className={btn} onClick={act.open} data-map-act="open"><ArrowUpRight className="h-3.5 w-3.5" />Open</button>}
       <button type="button" className={btn} onClick={act.fit} data-map-act="fit"><Focus className="h-3.5 w-3.5" />Zoom to <KeyCap>F</KeyCap></button>
       <span className="mx-0.5 h-5 w-px" style={{ background: HAIRLINE }} />

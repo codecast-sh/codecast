@@ -143,8 +143,8 @@ export const TEAM_FEATURES: TeamFeatureDescriptor[] = [
   {
     key: "close_advice",
     name: "Close advice",
-    desc: "After a Close or Kill, the undo bar says when a session you had not seen under Needs You asked you something; also cast advise-close. In development.",
-    short: "Whether closing a session loses anything",
+    desc: "After Done, the undo bar says when a session you had not seen under Needs You asked you something; also cast advise-close. In development.",
+    short: "Whether finishing a session loses anything",
     inDevelopment: true,
     personal: true,
     snippets: [],

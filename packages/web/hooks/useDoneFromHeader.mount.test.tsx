@@ -1,5 +1,4 @@
-// Force stop in a conversation's header, Session menu and palette is the
-// inbox's Kill: the same retire question for a role's own session, the same
+// Done in a conversation's header and Session menu is the inbox's own: the same retire question for a role's own session, the same
 // review (killReviewOf), and the kill with its close advice and undo.
 import { afterAll, describe, expect, test } from "bun:test";
 import { JSDOM } from "jsdom";
@@ -19,19 +18,19 @@ const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { useInboxStore } = await import("../store/inboxStore");
 const { seatKillAsk, closeSeatKillAsk } = await import("../lib/seatKill");
-const { useForceStop } = await import("./useForceStop");
+const { useDoneFromHeader } = await import("./useDoneFromHeader");
 
 const NOW = Date.now();
 const working = { _id: "c-working", title: "Fix the sync", message_count: 12, agent_status: "working", updated_at: NOW - 1000, is_idle: false };
 const quiet = { _id: "c-quiet", title: "Done one", message_count: 12, agent_status: "idle", updated_at: NOW - 3_600_000, is_idle: true };
 const seat = { ...working, _id: "c-seat", standing_role_id: "role-1" };
 
-async function press(id: string, title: string, working = false) {
+async function press(id: string, working = false) {
   let request = () => {};
   function Header() {
-    const f = useForceStop(id, title, working);
-    request = f.requestForceStop;
-    return <>{f.forceStopDialog}</>;
+    const f = useDoneFromHeader(id, working);
+    request = f.requestDone;
+    return <>{f.doneDialog}</>;
   }
   const host = document.createElement("div");
   document.body.appendChild(host);
@@ -49,36 +48,35 @@ async function press(id: string, title: string, working = false) {
   return { confirmButton, text, done };
 }
 
-describe("Force stop from inside a conversation", () => {
+describe("Done from inside a conversation", () => {
   test("goes through every Kill surface's rule", async () => {
     const before = useInboxStore.getState();
     const killed: string[] = [];
     useInboxStore.setState({ sessions: { ...before.sessions, [working._id]: working, [quiet._id]: quiet, [seat._id]: seat }, killSession: (id: string) => { killed.push(id); } } as any);
     try {
       // Mid-turn: the shared review names what is cut off, and nothing ends until confirmed.
-      const busy = await press(working._id, "Fix the sync");
+      const busy = await press(working._id);
       expect(busy.text).toContain("Unfinished turns");
       expect(killed).toEqual([]);
       await busy.done(true);
       expect(killed).toEqual([working._id]);
 
-      // Nothing in flight: still a dialog (the item says "…"), as a plain one-session Kill.
-      const idle = await press(quiet._id, "Done one");
-      expect(idle.text).toContain("Finish session?");
-      expect(idle.text).not.toContain("Triggers");
-      await idle.done(true);
+      // Nothing in flight: it ends at once, as Done does everywhere.
+      const idle = await press(quiet._id);
+      expect(idle.confirmButton).toBeNull();
+      await idle.done(false);
       expect(killed).toEqual([working._id, quiet._id]);
 
       // A row whose liveness lags (is_idle unset) still names the cut-off
       // turn when the header sees one running.
       const lagging = { ...quiet, _id: "c-lagging", is_idle: undefined, agent_status: undefined };
       useInboxStore.setState({ sessions: { ...useInboxStore.getState().sessions, [lagging._id]: lagging } } as any);
-      const header = await press(lagging._id, "Lagging", true);
+      const header = await press(lagging._id, true);
       expect(header.text).toContain("Unfinished turns");
       await header.done(false);
 
       // A role's own session asks to retire instead, and is not killed.
-      const role = await press(seat._id, "Seat");
+      const role = await press(seat._id);
       expect(role.confirmButton).toBeNull();
       expect(seatKillAsk.get()).toBe("role-1");
       await role.done(false);

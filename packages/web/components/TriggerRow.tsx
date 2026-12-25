@@ -573,7 +573,7 @@ export function TriggerHomeHeader({ group, home, now, isActive, showProject, onO
     ? sessionCardTitle(home)
     : group.rows[0].task.originating_conversation_title || "Session";
   const stateLine = home ? threadStateView(home, home.message_count, now)?.cardLine : undefined;
-  const stateWord = home ? `${meta.label}${hidden ? " · stashed" : ""}` : "not loaded";
+  const stateWord = home ? `${meta.label}${hidden ? " · hidden" : ""}` : "not loaded";
   return (
     <ShortcutTooltip label={stateLine ?? title} hint={stateLine ? `${meta.label} · open session` : "open session"} side="top">
       <button onClick={onOpen} className={shell} data-trigger-home={group.homeId}>

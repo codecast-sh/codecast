@@ -1,22 +1,22 @@
 import { describe, expect, test } from "bun:test";
 import { IN_FLIGHT_FACT_KEYS } from "@codecast/shared/contracts";
-import { closeKindOf, closeSetsAside, closeTooltip, type CloseFacts } from "@codecast/shared/contracts/closeKind";
+import { closeKindOf, closeSetsAside, closeEffect, type CloseFacts } from "@codecast/shared/contracts/closeKind";
 import { closeFactsOf, closeTakesDownOf, inFlightFactsOfRow, nestedInFlightOf } from "../sessionClose";
-import { closeFactsInStore } from "../closeFactsInStore";
+import { isArmedInjectTrigger } from "@codecast/shared/contracts/armedTrigger";
 
 const NOW = 1_800_000_000_000;
 // A role never comes back on done (closeReturnsOnDone), so the facts follow unless a test says otherwise.
 const facts = (f: Partial<CloseFacts> = {}): CloseFacts => ({ inFlight: null, role: false, returnsOnDone: !f.role, triggers: 0, parkedWake: null, waitingOnRun: false, takesDown: 0, ...f });
 
-// One row per line of the brief's table: what Close does, and the words its tooltip says.
+// One row per line of the brief's table: what Close does, and the words close advice says.
 describe("what Close does to a session", () => {
   test("a session in flight is set aside and keeps running", () => {
     for (const inFlight of ["live", "queued", "workflow", "nested"] as const) {
       const f = facts({ inFlight, role: true, triggers: 2, waitingOnRun: true });
       expect(closeKindOf(f)).toBe("aside");
       expect(closeSetsAside(f)).toBe(true);
-      expect(closeTooltip(f)).toBe("Close: hides it, back when it needs you");
-      expect(closeTooltip(facts({ inFlight }))).toBe("Close: hides it, back when it's done or needs you");
+      expect(closeEffect(f)).toBe("hides it, back when it needs you");
+      expect(closeEffect(facts({ inFlight }))).toBe("hides it, back when it's done or needs you");
     }
   });
 
@@ -24,29 +24,29 @@ describe("what Close does to a session", () => {
     const f = facts({ inFlight: "awaiting", triggers: 2 });
     expect(closeKindOf(f)).toBe("awaiting");
     expect(closeSetsAside(f)).toBe(true);
-    expect(closeTooltip(f)).toBe("Close: stays while it waits on you, then hides it, back when it's done or needs you");
+    expect(closeEffect(f)).toBe("stays while it waits on you, then hides it, back when it's done or needs you");
     const prompted = { message_count: 12, agent_status: "working", updated_at: NOW - 1000, last_heartbeat: NOW - 500, awaiting_input: true };
-    expect(closeTooltip(closeFactsOf(prompted as any, 0, NOW))).toBe("Close: stays while it waits on you, then hides it, back when it's done or needs you");
+    expect(closeEffect(closeFactsOf(prompted as any, 0, NOW))).toBe("stays while it waits on you, then hides it, back when it's done or needs you");
   });
 
   test("a fresh /loop and a usage-limit park are set aside with their own words", () => {
     expect(closeSetsAside(facts({ inFlight: "loop" }))).toBe(true);
-    expect(closeTooltip(facts({ inFlight: "loop" }))).toBe("Close: hides it, keeps its loop, back when it's done or needs you");
+    expect(closeEffect(facts({ inFlight: "loop" }))).toBe("hides it, keeps its loop, back when it's done or needs you");
     expect(closeSetsAside(facts({ inFlight: "limit" }))).toBe(true);
-    expect(closeTooltip(facts({ inFlight: "limit" }))).toBe("Close: hides it, still parked on its limit");
-    expect(closeTooltip(facts({ inFlight: "background" }))).toBe("Close: hides it, keeps its background work, back when it's done or needs you");
+    expect(closeEffect(facts({ inFlight: "limit" }))).toBe("hides it, still parked on its limit");
+    expect(closeEffect(facts({ inFlight: "background" }))).toBe("hides it, keeps its background work, back when it's done or needs you");
   });
 
   test("a role's own session or one with armed triggers stops and keeps them", () => {
-    expect(closeTooltip(facts({ triggers: 3 }))).toBe("Close: stops it, runs its 3 triggers out of sight, back when it's done or needs you");
-    expect(closeTooltip(facts({ triggers: 1 }))).toBe("Close: stops it, runs its trigger out of sight, back when it's done or needs you");
-    expect(closeTooltip(facts({ role: true }))).toBe("Close: stops it, back when it needs you");
+    expect(closeEffect(facts({ triggers: 3 }))).toBe("stops it, runs its 3 triggers out of sight, back when it's done or needs you");
+    expect(closeEffect(facts({ triggers: 1 }))).toBe("stops it, runs its trigger out of sight, back when it's done or needs you");
+    expect(closeEffect(facts({ role: true }))).toBe("stops it, back when it needs you");
     expect(closeSetsAside(facts({ role: true, triggers: 2 }))).toBe(false);
   });
 
   test("a role, or a session a standing trigger wakes, comes back only when it asks", () => {
-    expect(closeTooltip(facts({ role: true, triggers: 4 }))).toBe("Close: stops it, runs its 4 triggers out of sight, back when it needs you");
-    expect(closeTooltip(facts({ returnsOnDone: false, triggers: 1 }))).toBe("Close: stops it, runs its trigger out of sight, back when it needs you");
+    expect(closeEffect(facts({ role: true, triggers: 4 }))).toBe("stops it, runs its 4 triggers out of sight, back when it needs you");
+    expect(closeEffect(facts({ returnsOnDone: false, triggers: 1 }))).toBe("stops it, runs its trigger out of sight, back when it needs you");
     const settled = { message_count: 12, agent_status: "idle", updated_at: NOW - 60 * 60_000, last_heartbeat: NOW - 1000 };
     expect(closeFactsOf({ ...settled, armed_trigger_kind: "standing" } as any, 1, NOW).returnsOnDone).toBe(false);
     expect(closeFactsOf({ ...settled, standing_role_id: "r1" } as any, 0, NOW).returnsOnDone).toBe(false);
@@ -54,37 +54,37 @@ describe("what Close does to a session", () => {
     // A one-off trigger is an ordinary session's: it comes back when a run finishes.
     const once = closeFactsOf({ ...settled, armed_trigger_kind: "once" } as any, 1, NOW);
     expect(once.returnsOnDone).toBe(true);
-    expect(closeTooltip(once)).toBe("Close: stops it, runs its trigger out of sight, back when it's done or needs you");
+    expect(closeEffect(once)).toBe("stops it, runs its trigger out of sight, back when it's done or needs you");
   });
 
   test("a session waiting on a codecast flow run stops and comes back when the run finishes", () => {
-    expect(closeTooltip(facts({ waitingOnRun: true }))).toBe("Close: stops it, its run goes on, back when it's done or needs you");
+    expect(closeEffect(facts({ waitingOnRun: true }))).toBe("stops it, its run goes on, back when it's done or needs you");
   });
 
   test("a parked session stops; its park wakes it out of sight", () => {
-    expect(closeTooltip(facts({ parkedWake: "blocker" }))).toBe("Close: stops it, wakes when its blocker clears, back when it's done or needs you");
-    expect(closeTooltip(facts({ parkedWake: "wait", role: true }))).toBe("Close: stops it, wakes when its wait ends, back when it needs you");
-    expect(closeTooltip(facts({ parkedWake: "run", triggers: 1 }))).toBe("Close: stops it, runs its trigger out of sight, back when it's done or needs you");
+    expect(closeEffect(facts({ parkedWake: "blocker" }))).toBe("stops it, wakes when its blocker clears, back when it's done or needs you");
+    expect(closeEffect(facts({ parkedWake: "wait", role: true }))).toBe("stops it, wakes when its wait ends, back when it needs you");
+    expect(closeEffect(facts({ parkedWake: "run", triggers: 1 }))).toBe("stops it, runs its trigger out of sight, back when it's done or needs you");
   });
 
   test("an ordinary finished session stops and leaves the list", () => {
     expect(closeKindOf(facts())).toBe("clears");
-    expect(closeTooltip(facts())).toBe("Close: stops it, clears it from the list");
+    expect(closeEffect(facts())).toBe("stops it, clears it from the list");
   });
 
   test("a stop that takes the agents under it down names them, with the count", () => {
-    expect(closeTooltip(facts({ takesDown: 4 }))).toBe("Close: stops it and the 4 agents under it, clears them from the list");
-    expect(closeTooltip(facts({ takesDown: 1 }))).toBe("Close: stops it and the agent under it, clears them from the list");
-    expect(closeTooltip(facts({ takesDown: 2, triggers: 3 }))).toBe("Close: stops it and the 2 agents under it, runs its 3 triggers out of sight, back when it's done or needs you");
-    expect(closeTooltip(facts({ takesDown: 2, role: true }))).toBe("Close: stops it and the 2 agents under it, back when it needs you");
-    expect(closeTooltip(facts({ takesDown: 2, waitingOnRun: true }))).toBe("Close: stops it and the 2 agents under it, its run goes on, back when it's done or needs you");
+    expect(closeEffect(facts({ takesDown: 4 }))).toBe("stops it and the 4 agents under it, clears them from the list");
+    expect(closeEffect(facts({ takesDown: 1 }))).toBe("stops it and the agent under it, clears them from the list");
+    expect(closeEffect(facts({ takesDown: 2, triggers: 3 }))).toBe("stops it and the 2 agents under it, runs its 3 triggers out of sight, back when it's done or needs you");
+    expect(closeEffect(facts({ takesDown: 2, role: true }))).toBe("stops it and the 2 agents under it, back when it needs you");
+    expect(closeEffect(facts({ takesDown: 2, waitingOnRun: true }))).toBe("stops it and the 2 agents under it, its run goes on, back when it's done or needs you");
     // A close set aside stops nothing, so it names nothing.
-    expect(closeTooltip(facts({ takesDown: 2, inFlight: "live" }))).toBe("Close: hides it, back when it's done or needs you");
+    expect(closeEffect(facts({ takesDown: 2, inFlight: "live" }))).toBe("hides it, back when it's done or needs you");
   });
 
-  test("no tooltip names the old gestures", () => {
+  test("the words never name a gesture", () => {
     for (const f of [facts({ inFlight: "live" }), facts({ inFlight: "awaiting" }), facts({ inFlight: "loop" }), facts({ inFlight: "limit" }), facts({ role: true }), facts({ triggers: 2 }), facts({ waitingOnRun: true }), facts()]) {
-      expect(closeTooltip(f)).not.toMatch(/kill|hibernat|stash/i);
+      expect(closeEffect(f)).not.toMatch(/kill|hibernat|stash/i);
     }
   });
 });
@@ -133,7 +133,7 @@ describe("the facts of a row", () => {
     for (const lead of ["idle", "spawner", "worker"]) expect([lead, nestedInFlightOf(rows as any, lead, NOW)]).toEqual([lead, null]);
     const f = closeFactsOf(settled, 0, NOW, false, "nested");
     expect(f.inFlight).toBe("nested");
-    expect(closeTooltip(f)).toBe("Close: hides it, back when it's done or needs you");
+    expect(closeEffect(f)).toBe("hides it, back when it's done or needs you");
   });
 
   test("a member waiting on the person, anywhere in the group, is the person's: the tooltip says so, the Close still sets it aside", () => {
@@ -145,17 +145,17 @@ describe("the facts of a row", () => {
       const f = closeFactsOf(lead, 0, NOW, false, nestedInFlightOf([busy, teammate] as any, "lead", NOW));
       expect(f.inFlight).toBe("nested_awaiting");
       expect(closeKindOf(f)).toBe("awaiting");
-      expect(closeTooltip(f)).toBe("Close: hides it; one of its agents still waits on you");
+      expect(closeEffect(f)).toBe("hides it; one of its agents still waits on you");
       expect(closeSetsAside(f)).toBe(true);
     }
     // Its own question still reads as its own.
-    expect(closeTooltip(closeFactsOf({ ...settled, awaiting_input: true }, 0, NOW, false, "nested_awaiting"))).toBe("Close: stays while it waits on you, then hides it, back when it's done or needs you");
+    expect(closeEffect(closeFactsOf({ ...settled, awaiting_input: true }, 0, NOW, false, "nested_awaiting"))).toBe("stays while it waits on you, then hides it, back when it's done or needs you");
   });
 
   test("a trigger counts only when it will fire, by the server's own predicate", () => {
     const task = (status: string, extra: Record<string, unknown> = {}) => ({ _id: `t-${status}-${Object.keys(extra).join()}`, status, originating_conversation_id: "c1", ...extra });
     const triggers = (...tasks: Array<Record<string, unknown>>) =>
-      closeFactsInStore({ agentTasks: Object.fromEntries(tasks.map((t) => [t._id, t])) }, { ...settled, _id: "c1" } as any, NOW).triggers;
+      tasks.filter((t) => t.originating_conversation_id === "c1" && isArmedInjectTrigger(t as any)).length;
     expect(triggers(task("scheduled"), task("running"))).toBe(2);
     // Paused fires only once a person resumes it; a failed or flagged last run asks for a look.
     expect(triggers(task("paused"), task("scheduled", { last_run_failed: true }), task("scheduled", { last_run_needs_attention: true }))).toBe(0);
@@ -197,7 +197,7 @@ describe("the facts of a row", () => {
     const bg = { ...settled, agent_status: "waiting", open_tasks: [{ id: "b1", kind: "background", command: "bun run build" }], open_tasks_at: NOW - 30_000 };
     const f = closeFactsOf(bg, 0, NOW);
     expect(f.inFlight).toBe("background");
-    expect(closeTooltip(f)).toBe("Close: hides it, keeps its background work, back when it's done or needs you");
+    expect(closeEffect(f)).toBe("hides it, keeps its background work, back when it's done or needs you");
     // A report its daemon no longer heartbeats for vouches for nothing.
     expect(closeFactsOf({ ...bg, last_heartbeat: NOW - 3_600_000 }, 0, NOW).inFlight).toBeNull();
     expect(nestedInFlightOf([{ ...bg, session_id: "agent-a0a0a06267", parent_conversation_id: "lead" }] as any, "lead", NOW)).toBe("nested");
@@ -214,6 +214,6 @@ describe("the facts of a row", () => {
     ];
     expect(closeTakesDownOf(rows as any, "lead").map((r: any) => r.session_id)).toEqual(["agent-a0a0a031", "agent-a0a0a032", "agent-a0a0a033", "uuid-mate"]);
     const f = closeFactsOf(settled, 0, NOW, false, nestedInFlightOf(rows as any, "lead", NOW), closeTakesDownOf(rows as any, "lead").length);
-    expect(closeTooltip(f)).toBe("Close: stops it and the 4 agents under it, clears them from the list");
+    expect(closeEffect(f)).toBe("stops it and the 4 agents under it, clears them from the list");
   });
 });

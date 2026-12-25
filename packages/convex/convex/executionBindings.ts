@@ -18,7 +18,7 @@ import {
 import { hideViewerClosesOnWake } from "./lib/viewerTriage";
 import type { Id } from "./_generated/dataModel";
 import { verifyApiToken } from "./apiTokens";
-import { isFinishedSession, insertRiskResendPendingMessage, reviveConversationOnDelivery } from "./pendingMessageWrites";
+import { endedByDone, insertRiskResendPendingMessage, reviveConversationOnDelivery } from "./pendingMessageWrites";
 import { isConversationSafetyBlocked } from "./conversationSafety";
 
 export const EXECUTION_PROTOCOL_VERSION = 1 as const;
@@ -2036,7 +2036,7 @@ export async function abandonAmbiguousAndResendInDb(
     fail("RISK_RESEND_REQUIRES_NEW_ID", "risk-bearing resend must use a new logical delivery id");
   }
   const conversation = await requireOwnedConversation(ctx, fence.conversationId, userId);
-  if (isFinishedSession(conversation)) throw new Error("Reopen this session before resending.");
+  if (endedByDone(conversation)) throw new Error("Reopen this session before resending.");
   const existingRows = await ctx.db
     .query("pending_messages")
     .withIndex("by_conversation_client_id", (q: any) =>

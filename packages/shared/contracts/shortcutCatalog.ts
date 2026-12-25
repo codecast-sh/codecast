@@ -232,10 +232,10 @@ export const SHORTCUTS: ShortcutDef[] = [
   // Destructive backspace chords use 'whenEmpty', never true: ctrl+backspace is
   // the OS "delete previous word" key, so an unconditional bypass fired these
   // mid-compose — preventDefault swallowed the keystroke (no visible change)
-  // while the selected session got stashed/dismissed/deferred. With 'whenEmpty'
+  // while the selected session got hidden, finished or deferred. With 'whenEmpty'
   // they fire from an empty composer (the keyboard triage flow) but defer to
-  // the editor whenever there is text to delete. Stash sets the session aside
-  // with the agent still running; dismiss retires it AND kills the agent.
+  // the editor whenever there is text to delete. Hide keeps the agent
+  // working out of the inbox; Done stops it and archives the transcript.
   { key: 'ctrl+backspace', action: 'session.stash', skipInputCheck: 'whenEmpty', description: 'Hide session and keep working' },
   // Dim: the lighter set-aside. The row stays where it is, quieted until its
   // next turn or pin. One modifier up from stash, same as dormant sits above defer.
@@ -465,7 +465,7 @@ export const SHORTCUTS: ShortcutDef[] = [
   // handler (they run from the focused editor; shortcuts/sendChords).
   { key: 'ctrl+enter', action: 'msg.queue', when: 'conversation', skipInputCheck: true, fixed: true, description: 'Queue message' },
   { key: 'alt+enter', action: 'msg.sendAdvance', when: 'conversation', skipInputCheck: true, fixed: true, description: 'Send and advance' },
-  { key: 'alt+shift+enter', action: 'msg.sendDismiss', when: 'conversation', skipInputCheck: true, fixed: true, description: 'Send and stash' },
+  { key: 'alt+shift+enter', action: 'msg.sendDismiss', when: 'conversation', skipInputCheck: true, fixed: true, description: 'Send and hide' },
   { key: 'ctrl+shift+enter', mac: 'meta+shift+enter', action: 'msg.forkSend', when: 'conversation', skipInputCheck: true, fixed: true, description: 'Fork and send' },
   { key: 'shift+escape', action: 'msg.stopSend', when: 'conversation', skipInputCheck: true, fixed: true, description: 'Stop and send' },
   { key: 'alt+shift+h', action: 'msg.handoff', when: 'conversation', skipInputCheck: true, fixed: true, description: 'Hand off to a teammate' },

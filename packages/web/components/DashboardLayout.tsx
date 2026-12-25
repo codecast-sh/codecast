@@ -403,8 +403,8 @@ export function DashboardLayout(props: DashboardLayoutProps) {
   return (
     <DashboardNestCtx.Provider value={true}>
       <DashboardLayoutInner {...props} />
-      <SessionDoneHost />
       <UndoTimelineHost />
+      <SessionDoneHost />
     </DashboardNestCtx.Provider>
   );
 }

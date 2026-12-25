@@ -45,7 +45,7 @@ export type CardLineInput = {
   /** The kept compose draft's text. */
   draft?: string | null;
   hosted?: boolean;
-  /** The hidden stash is a Close a machine woke (isClosedHidden): what brings it back. */
+  /** A hidden row an older client closed (isClosedHidden): what brings it back. */
   closedBack?: string;
   /** Its place in the work queue (1 = next) while it waits for a machine with room (workQueuePlaces). */
   queuedPlace?: number | null;
@@ -135,7 +135,7 @@ function reasonOf(input: CardLineInput): Reason {
       if (row.user_rest === "done") return { reason: "Filed by you", reasonTitle: "Filed as done until the next wake" };
       return { reason: null };
     case "stashed":
-      if (input.closedBack) return { reason: "Closed", reasonTitle: `Closed: ${input.closedBack}` };
+      if (input.closedBack) return { reason: input.closedBack[0]!.toUpperCase() + input.closedBack.slice(1) };
       return ranSinceStash(row, now);
     case "killed":
       return { reason: null };
@@ -145,7 +145,7 @@ function reasonOf(input: CardLineInput): Reason {
 /** A stashed session a wake ran since the stash says when (ranSinceStashWords). */
 function ranSinceStash(row: StatusRow, now: number): { reason: string | null; reasonTitle?: string } {
   const ran = ranSinceStashWords(row, now);
-  return ran ? { reason: ran, reasonTitle: "Woke and ran out of sight since you stashed it. Restore it to bring it back." } : { reason: null };
+  return ran ? { reason: ran, reasonTitle: "Woke and ran out of sight since you hid it. Restore it to bring it back." } : { reason: null };
 }
 
 /** The card's second line. */

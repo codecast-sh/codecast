@@ -32,7 +32,7 @@ const machine = (label: string, account: string, deviceId = label) => {
   };
 };
 
-test("stuck machine lanes appear inside the inbox banner with Move and reviewed Kill actions, and never double-count", async () => {
+test("stuck machine lanes appear inside the inbox banner with Move and reviewed Finish actions, and never double-count", async () => {
   const now = Date.now();
   const HOUR = 3_600_000;
   const before = useInboxStore.getState();
@@ -87,7 +87,7 @@ test("stuck machine lanes appear inside the inbox banner with Move and reviewed 
     await act(async () => moveBtn.click());
     expect(moved).toEqual([{ convId: s1._id, toDeviceId: "new-mac" }]);
 
-    const killBtn = [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Kill 1")!;
+    const killBtn = [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Finish 1")!;
     await act(async () => killBtn.click());
     expect(killed).toEqual([]);
     const dialog = document.querySelector("[role=alertdialog], [role=dialog]");
@@ -152,7 +152,7 @@ test("multi-day machine waits stay tucked behind the header pill until clicked",
   }
 }, 60_000);
 
-test("single local machine avoids duplicate Kill buttons, never shows Move 0, and keeps new arrivals selected", async () => {
+test("single local machine avoids duplicate Finish buttons, never shows Move 0, and keeps new arrivals selected", async () => {
   const now = Date.now();
   const HOUR = 3_600_000;
   const before = useInboxStore.getState();
@@ -186,7 +186,7 @@ test("single local machine avoids duplicate Kill buttons, never shows Move 0, an
     ));
     const showBtn = [...host.querySelectorAll("button")].find((b) => b.textContent?.includes("Show list"))!;
     await act(async () => showBtn.click());
-    const killBtns = [...host.querySelectorAll("button")].filter((b) => b.textContent?.trim() === "Kill 2");
+    const killBtns = [...host.querySelectorAll("button")].filter((b) => b.textContent?.trim() === "Finish 2");
     expect(killBtns).toHaveLength(1);
     const selectAll = host.querySelector<HTMLInputElement>("[data-stuck-machine-lane] input[type=checkbox]")!;
     await act(async () => selectAll.click());

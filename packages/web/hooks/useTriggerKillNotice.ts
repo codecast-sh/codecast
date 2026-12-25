@@ -32,8 +32,7 @@ export function useTriggerKillNotice({ feed = true }: { feed?: boolean } = {}) {
   // a fetch and a store write apiece.
   useSyncTriggers(feed);
 
-  // Toast the cancellation with a "Keep trigger" escape hatch (re-arm WITHOUT
-  // restoring the session). The undo of the kill itself needs no client hook:
+  // Say which triggers the kill canceled. The undo of the kill itself needs no client hook:
   // the undo patch clears inbox_dismissed_at, and the server's un-hide
   // transition re-arms the stamped triggers authoritatively.
   const noticeCanceled = useCallback((armed: TaskRow[], advice: PendingCloseAdvice | null) => {

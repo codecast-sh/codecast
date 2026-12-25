@@ -3,19 +3,9 @@ import { useMountEffect } from "../../hooks/useMountEffect";
 import { useKillWithReview } from "../../hooks/useKillWithReview";
 import { useTriggerKillNotice } from "../../hooks/useTriggerKillNotice";
 import { selectionIdsFor } from "../../lib/inboxSelection";
+import { subscribeDone } from "../../lib/requestDone";
 import { animatedHideSessions } from "../../store/undoActions";
 import { ShortcutTooltip } from "../KeyboardShortcutsHelp";
-
-const doneListeners = new Set<(ids: string[]) => void>();
-
-export function subscribeDone(listener: (ids: string[]) => void) {
-  doneListeners.add(listener);
-  return () => { doneListeners.delete(listener); };
-}
-
-export function requestDone(ids: string[]) {
-  if (ids.length) for (const listener of doneListeners) listener(ids);
-}
 
 // Keep the confirmation mounted even when the hover toolbar or menu disappears.
 export function SessionDoneHost() {

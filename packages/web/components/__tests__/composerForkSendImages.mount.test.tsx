@@ -149,7 +149,7 @@ test("sending with a message selected carries the composer's images into the for
   await forkSendWithImage("selection");
 }, 30_000);
 
-test("Send and stash waits for the image before stashing the session", async () => {
+test("Send and hide waits for the image before stashing the session", async () => {
   let finish!: () => void;
   const { client, restore } = fakeConvex(new Promise<void>(resolve => { finish = resolve; }));
   const events: string[] = [];
@@ -167,7 +167,7 @@ test("Send and stash waits for the image before stashing the session", async () 
       </ConvexProvider>,
     ));
     await act(() => { drop.current!([new File([new Uint8Array(64)], "shot.png", { type: "image/png" })]); });
-    await act(() => { container.querySelector<HTMLButtonElement>('button[aria-label="Send and stash"]')!.click(); });
+    await act(() => { container.querySelector<HTMLButtonElement>('button[aria-label="Send and hide"]')!.click(); });
     await flush();
     expect(events).toEqual([]);
     finish();

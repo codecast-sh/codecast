@@ -71,7 +71,7 @@ import { isUnderRole } from "@codecast/shared/contracts";
 import { AuthErrorBadge } from "./AuthErrorBadge";
 import { toast } from "sonner";
 import { toastWriteError } from "../lib/dispatchBinding";
-import { requestDone } from "./inbox/SessionActions";
+import { requestDone } from "../lib/requestDone";
 import { animatedHideSessions, fileSessionsAsRest } from "../store/undoActions";
 
 import { soundKill } from "../lib/sounds";
@@ -1007,7 +1007,7 @@ function SessionListPanelImpl({
       store.convCommand(id, "killSession", { mark_completed: true, session_id: sessionId })
         .catch((err: unknown) => {
           if (isParkedDispatchError(err)) return;
-          toastWriteError(err, "Kill failed");
+          toastWriteError(err, "Could not finish the session");
         });
     }
     // Route the local removal through markKilling (an action that deletes the row
@@ -1949,12 +1949,12 @@ function SessionListPanelImpl({
   }));
 
   // -- Hide & enter animations --
-  // Stash: set aside, agent keeps running (Stashed group). The secondary remove.
-  // Deliberately no schedule CHANGE: stash keeps schedules armed (a
-  // scheduler-origin injection preserves the stash), so nothing is canceled —
-  // but SAY so when one is armed, since that asymmetry (stash keeps the loop,
-  // dismiss/kill cancels it) is invisible unless the product states it.
-  // A selection stashes as one gesture: one undo, one notice.
+  // Hide: out of the inbox, agent keeps working (the Hidden group).
+  // Deliberately no schedule CHANGE: Hide keeps schedules armed (a
+  // scheduler-origin injection preserves it), so nothing is canceled, but
+  // SAY so when one is armed, since that asymmetry (Hide keeps the loop,
+  // Done cancels it) is invisible unless the product states it.
+  // A selection hides as one gesture: one undo, one notice.
   const handleAnimatedStashMany = useCallback((ids: string[]) => {
     void animatedHideSessions(ids, "stash");
     const armed = ids.flatMap((id) => schedulePartitionRef.current.armedInjectByConv.get(id) ?? []);
@@ -1993,10 +1993,9 @@ function SessionListPanelImpl({
   // The review lives above the cards so a card moving cannot dismiss it.
   const handleAnimatedClose = useCallback((id: string) => { requestDone([id]); }, []);
   const handleAnimatedCloseMany = useCallback((ids: string[]) => { requestDone(ids); }, []);
-  // On a stashed card the destructive slot is a Kill (server tears
-  // the agent down on the transition; the row moves down into Closed). It is
-  // the same reviewed Kill as everywhere: a session Close set aside mid-turn
-  // sits here, so a bare press would cut that turn off and cancel triggers.
+  // On a hidden card the destructive slot is Done (the server tears the
+  // agent down on the transition; the row moves down into Archive), reviewed
+  // as everywhere: a hidden session is usually still working.
   const handleKillStashed = useCallback((id: string) => closedKillOf([id]), [closedKillOf]);
   // Right-click menu: ONE cursor-anchored instance serves every card in the
   // panel; cards only report the click. Verbs reuse the exact handlers the
@@ -2994,8 +2993,7 @@ function SessionListPanelImpl({
           killLive: true,
         })}
         {renderHiddenBucket({
-          // "Closed" names the card's own gesture, Close, which files the
-          // rows here; a Kill (the menu, `cast kill`) lands here too. The
+          // Archive holds what Done finished, and `cast kill` lands here too. The
           // bucket is keyed on inbox_dismissed_at, which both write: the web
           // optimistically (hideSessionInDraft mode "kill"), and `cast kill`
           // durably (cliSetSessionVisibility, which patches inbox_dismissed_at
@@ -3017,7 +3015,7 @@ function SessionListPanelImpl({
           // plus what the shelf already paged in; older or never-cached kills
           // are one click away. Chip filters apply to shelf rows like any other.
           // For an account no machine has connected to yet, the list waits for
-          // something to hold: an empty "Closed" under a newcomer's first
+          // something to hold: an empty "Archive" under a newcomer's first
           // screen offers nothing, and neither does an empty one under a chip
           // (a project's page): older kills page in for the whole inbox.
           footer: (noMachineYet && filteredDismissed.length === 0 && s.killedShelf.ids.length === 0) || (chipMatchesId && filteredDismissed.length === 0) ? undefined : s.killedShelf.complete ? (

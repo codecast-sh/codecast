@@ -9,7 +9,7 @@ import {
   animatedHideSession,
   animatedSetSessionRest,
 } from "../../store/undoActions";
-import { requestDone } from "../inbox/SessionActions";
+import { requestDone } from "../../lib/requestDone";
 import { checkMilestone } from "../../tips/useTips";
 import { noteTriageKeyUse } from "./graduation";
 

@@ -1,5 +1,5 @@
 import { publicPersonName } from "./lib/personNaming";
-import { isFinishedSession } from "./pendingMessageWrites";
+import { endedByDone } from "./pendingMessageWrites";
 import { isClosedSession } from "@codecast/shared/contracts";
 import { recordOutsideInput } from "./lib/outsideInput";
 import { UNCONFIRMED_DELIVERY_REASON, isReservedDevice } from "@codecast/shared/contracts";
@@ -82,6 +82,15 @@ export async function canSendProductMessage(
   if (access === "owner" || access === "team") return true;
   return access === "shared"
     && await hasGrantedSendAccess(ctx, conversation._id, userId);
+}
+
+export const DONE_SEND_REFUSAL = "This session is done. Its owner can reopen it from the archive.";
+
+/** Done stands until one of the session's owners writes to it: whoever the
+ *  send rule above calls an owner (its runner, its owner set, a member of the
+ *  team that owns it). Anyone else it would let send is refused. */
+export async function refusedAsDone(ctx: { db: any }, userId: Id<"users">, conversation: any): Promise<boolean> {
+  return endedByDone(conversation) && (await checkConversationAccess(ctx, userId, conversation)) !== "owner";
 }
 
 function sameOptionalIds(left: unknown[] | undefined, right: unknown[] | undefined): boolean {
@@ -452,11 +461,15 @@ export async function enqueuePendingMessage(
     if (existing) return existing._id;
   }
 
-  // Delayed reports, account recovery and triggers can arrive after Done.
-  // Record them as undelivered without scheduling a turn or clearing the hide.
-  const finished = isFinishedSession(conversation);
-  const reopen = fields.human === true && fromUserId === conversation.user_id && !isMachineWake(fields) && !fields.from_conversation_id;
-  if (conversation.ended_at || (finished && !reopen)) {
+  // After Done, an owner's own words reopen the session. Another person's are
+  // refused out loud, so they are never lost (a note that waits for the next
+  // turn and the Vault's fixed line are not their words). A delayed report, an
+  // account recovery or a trigger is recorded as undelivered: it schedules no
+  // turn and leaves the session where Done put it.
+  const personal = fields.human === true && !isMachineWake(fields) && !fields.from_conversation_id;
+  const staysDone = endedByDone(conversation) && (!personal || await refusedAsDone(ctx, fromUserId, conversation));
+  if (staysDone && personal && !conversation.ended_at && !fields.server_notice && !fields.defer && !fields.hold) throw new Error(DONE_SEND_REFUSAL);
+  if (conversation.ended_at || staysDone) {
     const messageId = await insertEnqueuedPendingMessage(ctx, {
       conversationId: conversation._id,
       fromUserId,
@@ -1117,8 +1130,10 @@ export async function performSessionSend(
     }
   }
 
-  if (isFinishedSession(target) && (authUserId !== target.user_id || fromRef || args.automated || args.raw)) {
-    throw new Error("The session is done. Its owner can reopen it from the archive.");
+  // Only an owner's own words reopen a session that is done: not another
+  // session's, a slash command, or a program's (an API token and no session).
+  if (endedByDone(target) && (fromRef || args.automated || args.raw || args.token_id || await refusedAsDone(ctx, authUserId, target))) {
+    throw new Error(DONE_SEND_REFUSAL);
   }
 
   // A killed session is not restarted by another session's send unless the
