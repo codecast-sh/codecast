@@ -7,6 +7,7 @@
 import { tActive } from "@codecast/shared/i18n";
 import { DEAD_AGENT_STATUSES, DELIVERY_GRACE_MS, deriveLiveAt, keepsPinUnserved, MACHINE_WAIT_SHOWN_MS, machineWaits, machineWaitSince, rowMachineWaitHeld, type MachineWait } from "@codecast/shared/contracts";
 import { rowPinStale } from "@codecast/shared/contracts/inboxPlacement";
+import { OVERLOADED_HOUR_MS } from "./daemonHealthThresholds";
 import { liveFactsOf } from "./liveness";
 import { compactAge } from "./threadState";
 
@@ -95,10 +96,40 @@ export function waitingByMachine<Row extends WaitRow & { owner_device_id?: strin
   }, now);
 }
 
-/** What a machine's notice says: "Studio Mac isn't delivering" over "26 sessions waiting, 5h". */
-export const machineWaitTitle = (name: string): string => tActive("{machine} isn't delivering", { machine: name });
+/** Plain-English reason a machine has sessions waiting on it. */
+export type MachineWaitReason = "offline" | "overloaded" | "stalled" | "unreachable";
+
+export function machineWaitReason(
+  device?: { online?: boolean; loop_freeze_1h_ms?: number | null } | null,
+): MachineWaitReason {
+  if (!device) return "unreachable";
+  if (device.online === false) return "offline";
+  if ((device.loop_freeze_1h_ms ?? 0) >= OVERLOADED_HOUR_MS) return "overloaded";
+  return "stalled";
+}
+
+/** Short status tag for a stuck machine: "Offline", "Overloaded", "Queue stuck", or "Unreachable". */
+export function machineWaitStatusLabel(reason: MachineWaitReason): string {
+  switch (reason) {
+    case "offline": return tActive("Offline");
+    case "overloaded": return tActive("Overloaded");
+    case "stalled": return tActive("Queue stuck");
+    case "unreachable": return tActive("Unreachable");
+  }
+}
+
+/** What a machine's headline says in plain English. Defaults to "isn't responding" when only a name is known (e.g. dormant card under-line). */
+export function machineWaitTitle(name: string, reason: MachineWaitReason = "unreachable"): string {
+  switch (reason) {
+    case "offline": return tActive("{machine} is offline", { machine: name });
+    case "overloaded": return tActive("{machine} is overloaded", { machine: name });
+    case "stalled": return tActive("{machine} queue stuck", { machine: name });
+    case "unreachable": return tActive("{machine} isn't responding", { machine: name });
+  }
+}
+
 export const machineWaitDetail = (wait: Pick<MachineWait<unknown>, "rows" | "since">, now: number): string =>
-  tActive("{count, plural, one {# session} other {# sessions}} waiting, {age}", { count: wait.rows.length, age: compactAge(now - wait.since) });
+  tActive("{count, plural, one {# session} other {# sessions}} waiting · {age}", { count: wait.rows.length, age: compactAge(now - wait.since) });
 
 /** A machine list with the ones sessions wait on first, longest wait first, so
  *  the notice opens onto the machine it names. */
@@ -107,12 +138,27 @@ export function waitingFirst<D extends { device_id: string }>(devices: D[], wait
   return waiting.length ? [...waiting, ...devices.filter((d) => !waiting.includes(d))] : devices;
 }
 
-const NOTICE_CLOSED_MS = 4 * 60 * 60 * 1000;
+const AUTO_OPEN_WINDOW_MS = 24 * 60 * 60 * 1000;
 
-/** Whether closing a machine's notice still hides it: for four hours, or until
- *  a session that began waiting after the close is itself stuck
- *  (MACHINE_WAIT_SHOWN_MS), so ordinary deliveries never bring it back. */
-export function machineNoticeClosed(wait: Pick<MachineWait<unknown>, "rows">, closedAt: number, now: number): boolean {
-  if (now - closedAt >= NOTICE_CLOSED_MS) return false;
-  return !wait.rows.some(({ since }) => since > closedAt && now - since >= MACHINE_WAIT_SHOWN_MS);
+/** Whether stuck-machine waits should auto-open the inbox banner now:
+ *  - While snoozed (within 24h of dismissing): only if a NEW session started
+ *    waiting after the snooze and has stayed stuck >= 15m.
+ *  - Outside snooze: only for fresh waits (< 24h old and newer than the last
+ *    snooze). Ancient multi-day waits stay calmly tucked behind the inbox
+ *    header pill so they never hijack the rail on every load. */
+export function machineWaitsShouldAutoOpen(
+  waits: ReadonlyArray<Pick<MachineWait<unknown>, "rows">>,
+  snoozedTs: number,
+  now: number,
+): boolean {
+  if (waits.length === 0) return false;
+  const snoozed = snoozedTs > 0 && now - snoozedTs < AUTO_OPEN_WINDOW_MS;
+  if (snoozed) {
+    return waits.some((w) =>
+      w.rows.some(({ since }) => since > snoozedTs && now - since >= MACHINE_WAIT_SHOWN_MS),
+    );
+  }
+  return waits.some((w) =>
+    w.rows.some(({ since }) => since > snoozedTs && now - since < AUTO_OPEN_WINDOW_MS && now - since >= MACHINE_WAIT_SHOWN_MS),
+  );
 }

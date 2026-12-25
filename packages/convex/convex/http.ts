@@ -39,6 +39,7 @@ import { publishedKeys } from "./lib/codecastSigning";
 import { CODECAST_KEYS_PATH } from "@codecast/shared/contracts/codecastSignature";
 import { ENROLL_PATH, enrollHttp } from "./lib/enrollHttp";
 import { TEAM_SESSIONS_PATH, teamSessionsHttp } from "./lib/teamReadKeyHttp";
+import { isStoredAppEvent } from "./lib/githubAppEvents";
 import { verifyGithubSignature } from "./lib/hmac";
 import { slackWebhook } from "./lib/slackHttp";
 import { realtimeWebhook as recallRealtimeWebhook, statusWebhook as recallStatusWebhook } from "./meetingBotsHttp";
@@ -302,22 +303,7 @@ http.route({
       });
     }
 
-    // Every kind a processor in githubWebhooks.ts consumes. The check events
-    // need the App's "checks" permission; until it is granted GitHub simply
-    // never sends them, and nothing here changes.
-    if ([
-      "pull_request",
-      "push",
-      "issues",
-      "issue_comment",
-      "pull_request_review",
-      "pull_request_review_comment",
-      "pull_request_review_thread",
-      "check_run",
-      "check_suite",
-      "status",
-      "workflow_run",
-    ].includes(eventType)) {
+    if (isStoredAppEvent(eventType)) {
       const action = payload.action;
       const result = await ctx.runMutation(internal.githubWebhooks.storeWebhookEvent, {
         delivery_id: deliveryId,
@@ -2390,7 +2376,7 @@ http.route({
 
     try {
       const body = await request.json();
-      const { api_token, version, platform, pid, autostart_enabled, has_tmux, boot_id, local_project_roots, git_plane, line_slots, git_pubkey, pending_sync_count, oldest_pending_ms, pending_sync_messages, pending_sync_conversations, sync_no_progress_ms, daemon_started_at, loop_freeze_ms, loop_freeze_1h_ms, loop_freeze_max_ms, loop_freeze_top, device_id, device_label, device_hostname, wsl_distro, is_remote_device, input_idle_ms, cc_accounts, codex_usage, codex_accounts, provider_key_pubkey, managed_provider_ids, settings, model_inventory, update_available, update_checked_for, can_self_update, distribution, update_status, team_host, tailnet } = body;
+      const { api_token, version, platform, pid, autostart_enabled, has_tmux, boot_id, local_project_roots, git_plane, line_slots, git_pubkey, pending_sync_count, oldest_pending_ms, pending_sync_messages, pending_sync_conversations, sync_no_progress_ms, daemon_started_at, loop_freeze_ms, loop_freeze_1h_ms, loop_freeze_max_ms, loop_freeze_top, device_id, device_label, device_hostname, wsl_distro, is_remote_device, input_idle_ms, cc_accounts, codex_usage, codex_accounts, provider_key_pubkey, managed_provider_ids, settings, model_inventory, update_available, update_checked_for, can_self_update, distribution, update_status, team_host, tailnet, browser_bridge_ready, peer_browser_off, peer_browser_allowed_devices } = body;
 
       if (!api_token || !version || !platform) {
         return new Response(JSON.stringify({ error: "Missing required fields" }), {
@@ -2450,6 +2436,11 @@ http.route({
           ? { key: team_host.key, linux_user: team_host.linux_user }
           : undefined,
         tailnet: heartbeatTailnetArg(tailnet),
+        browser_bridge_ready: typeof browser_bridge_ready === "boolean" ? browser_bridge_ready : undefined,
+        peer_browser_off: typeof peer_browser_off === "boolean" ? peer_browser_off : undefined,
+        peer_browser_allowed_devices: Array.isArray(peer_browser_allowed_devices)
+          ? peer_browser_allowed_devices.filter((x: unknown): x is string => typeof x === "string" && x.length > 0).slice(0, 64)
+          : undefined,
       });
 
       if (result.error) {

@@ -1180,4 +1180,5 @@ jobs:
           done
           failed=0
           for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
+          echo "Legacy alias copies finished with status $failed"
           exit "$failed"

@@ -33,6 +33,7 @@ import { buildCommits, freezeWorktree, frozenChanges, type Frozen } from "./comm
 import { levelCheckout, treeDiff, type LevelResult } from "./level.js";
 import { isAncestor, linearCommits, replayOnto } from "./replay.js";
 import { readBlobs, type RosterRow } from "./scan.js";
+import { GIT_PUSH } from "../gitPush.js";
 import { findStaleCopies, type StaleFile } from "./staleCopy.js";
 
 export const PLAN_VERSION = 1;
@@ -726,7 +727,7 @@ export async function runPlan(plan: ShipPlan, opts: RunOptions = {}): Promise<Sh
 async function gitPush(root: string, remote: string, refspec: string): Promise<{ ok: true } | { ok: false; error: string }> {
   try {
     // CODECAST_SHIP_PUSH tells the repository's pre-push hook this is the ship's own push, not a hand push.
-    await execFileAsync("git", ["-C", root, "push", "--quiet", remote, refspec], { encoding: "utf-8", env: { ...process.env, CODECAST_SHIP_PUSH: "1" } });
+    await execFileAsync("git", ["-C", root, ...GIT_PUSH, "--quiet", remote, refspec], { encoding: "utf-8", env: { ...process.env, CODECAST_SHIP_PUSH: "1" } });
     return { ok: true };
   } catch (err) {
     const text = String((err as { stderr?: string })?.stderr || (err as Error)?.message || err).trim();

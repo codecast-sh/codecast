@@ -2,7 +2,7 @@
 // the task's landed commit (lib/taskLanded), which the line reads as the fix's
 // merge (ct-57458 reached Union's main as a commit, no pull request). A push
 // to any other branch stamps nothing, and an older commit never replaces a newer one.
-import { describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, describe, expect, setDefaultTimeout, setSystemTime, test } from "bun:test";
 import { convexTest } from "convex-test";
 import schema from "./schema";
 import { internal } from "./_generated/api";
@@ -48,7 +48,7 @@ async function setup() {
     } as any));
     await t.mutation(internal.githubWebhooks.processPushEvent, { event_id });
   };
-  const mergePr = async (base: string, sha: string, pr: { head_ref?: string; title?: string; body?: string; task_ids?: [] } = {}, merged = true) => {
+  const mergePr = async (base: string, sha: string, pr: { head_ref?: string; title?: string; body?: string; task_ids?: []; github_pr_id?: number; number?: number } = {}, merged = true, at = NOW) => {
     const event_id = await t.run(async (ctx) => {
       await ctx.db.insert("pull_requests", {
         team_id: ids.team, github_pr_id: 9, repository: REPO, number: 4, title: "Intro email", body: "", state: "open", author_github_username: "ana",
@@ -56,7 +56,7 @@ async function setup() {
       } as any);
       return ctx.db.insert("github_webhook_events", {
         delivery_id: `d-${n++}`, event_type: "pull_request", processed: false, created_at: NOW,
-        payload: JSON.stringify({ action: "closed", repository: { full_name: REPO, default_branch: "main" }, pull_request: { id: 9, merged, merge_commit_sha: sha, merged_at: merged ? new Date(NOW).toISOString() : null, closed_at: new Date(NOW).toISOString() } }),
+        payload: JSON.stringify({ action: "closed", repository: { full_name: REPO, default_branch: "main" }, pull_request: { id: pr.github_pr_id ?? 9, merged, merge_commit_sha: sha, merged_at: merged ? new Date(at).toISOString() : null, closed_at: new Date(at).toISOString() } }),
       } as any);
     });
     await t.mutation(internal.githubWebhooks.processPRClosedEvent, { event_id });
@@ -202,7 +202,8 @@ describe("a task's landed commit", () => {
     }
   });
 
-  // Pull requests as GitHub tells them, one delivery at a time, over an approved task that waits for its change.
+  // Pull requests as GitHub tells them, one delivery at a time and each heard as it happens, over an approved task that waits for its change.
+  afterEach(() => void setSystemTime());
   const prs = async () => {
     const s = await setup();
     await s.t.run(async (ctx) => {
@@ -215,6 +216,7 @@ describe("a task's landed commit", () => {
     } as any));
     return {
       open: async (id: number, title: string, body = "", base_ref = "main", head_ref = `feat/${id}`) => {
+        setSystemTime(NOW + id * 1000);
         await s.t.mutation(internal.githubWebhooks.matchPRToConversation, {
           event_id: await deliver("opened", {}), repository: REPO, pr_number: id, head_ref, base_ref, github_pr_id: id, title, body, author_username: "ana", head_sha: `h${id}`, created_at: NOW + id * 1000, updated_at: NOW,
         });
@@ -224,6 +226,7 @@ describe("a task's landed commit", () => {
       },
       close: async (id: number, merged: boolean) => {
         const at = new Date(NOW + 60_000 + n * 1000).toISOString();
+        setSystemTime(new Date(at));
         await s.t.mutation(internal.githubWebhooks.processPRClosedEvent, { event_id: await deliver("closed", { id, merged, merge_commit_sha: `m${id}`, merged_at: merged ? at : null, closed_at: at }) });
       },
       status: () => s.t.run(async (ctx) => (await ctx.db.get(s.ids.task))?.status),
@@ -276,6 +279,48 @@ describe("a task's landed commit", () => {
     expect(await added.status()).toBe("in_review");
     await added.close(1, true);
     expect(await added.status()).toBe("done");
+  });
+
+  // The delivery failed and was sent again days later (githubMissedDeliveries).
+  test("a merge heard late does not land what was pushed since, nor replace a newer landing, and the timeline still tells it", async () => {
+    const DAY = 86_400_000;
+    const approve = (s: Awaited<ReturnType<typeof setup>>) => s.t.run(async (ctx) => { await ctx.db.patch(s.ids.task, { review_verdict: { verdict: "approve", at: NOW + DAY, waits: true } } as any); });
+    const task = (s: Awaited<ReturnType<typeof setup>>) => s.t.run(async (ctx) => (await ctx.db.get(s.ids.task))!);
+    const second = await setup();
+    await second.push("codecast/second-ct-57458", "l1", NOW + DAY);
+    await approve(second);
+    await second.mergePr("main", "l0", { head_ref: "codecast/first-ct-57458" });
+    expect(await task(second)).toMatchObject({ status: "in_review", landed: { sha: "l0", own_at: NOW + 60_000 } });
+    // `cast timeline` reads landings on from the newest it has seen, by when we heard.
+    expect((await second.landed())!.at).toBeGreaterThan(NOW + DAY);
+
+    const relanded = await setup();
+    await relanded.push("main", "l2", NOW + DAY, "Say it again\n\nTask: ct-57458");
+    await relanded.mergePr("main", "l0", { head_ref: "codecast/first-ct-57458" });
+    expect(await relanded.landed()).toMatchObject({ sha: "l2", at: NOW + DAY, own_at: NOW + DAY });
+
+    // Its own last push was heard later still: the merge carries it.
+    const only = await setup();
+    await only.push("codecast/first-ct-57458", "h1", NOW + DAY);
+    await approve(only);
+    await only.mergePr("main", "l0", { head_ref: "codecast/first-ct-57458" });
+    expect((await task(only)).status).toBe("done");
+  });
+
+  test("two merges of one task heard late leave the newer one on it, whichever is heard first", async () => {
+    const DAY = 86_400_000;
+    for (const order of [[0, 1], [1, 0]]) {
+      const s = await setup();
+      for (const [i, day] of order.entries()) {
+        setSystemTime(NOW + 3 * DAY + i * 60_000);
+        await s.mergePr("main", `m${day}`, { head_ref: `codecast/part-${day}-ct-57458`, github_pr_id: 20 + day, number: 20 + day }, true, NOW + day * DAY);
+      }
+      const merged = NOW + DAY + 60_000;
+      expect(await s.landed()).toMatchObject({ sha: "m1", url: `https://github.com/${REPO}/commit/m1`, at: NOW + 3 * DAY + order.indexOf(1) * 60_000, own_at: merged, landed_at: NOW + DAY });
+      // A landing heard as it happens replaces it, and has one time.
+      await s.push("main", "m2", NOW + 4 * DAY, "Say it again\n\nTask: ct-57458");
+      expect(await s.landed()).toEqual({ sha: "m2", at: NOW + 4 * DAY, url: `https://github.com/${REPO}/commit/m2`, repository: REPO, branch: "main", own_at: NOW + 4 * DAY });
+    }
   });
 
   test("an older landing never replaces a newer one", async () => {

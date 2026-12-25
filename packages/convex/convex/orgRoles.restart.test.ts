@@ -389,6 +389,8 @@ describe("cast role restart --fresh", () => {
     const anchorId = tables.org_roles[0].anchor_id;
     const out = await performRestartRole(ctx, ME as any, { role_id: String(role._id) });
     expect(String(out.conversation_id)).toBe("mine");
+    const resume = tables.daemon_commands.find(c => c.command === "resume_session");
+    expect(JSON.parse(resume.args).force_reconstitute).toBe(true);
     expect(tables.org_roles[0].anchor_id).toBe(anchorId);
     expect(tables.anchors.find((a) => a._id === anchorId)!.status).not.toBe("decommissioned");
     expect(tables.org_roles[0].previous_standing_conversation_id).toBeUndefined();

@@ -80,6 +80,7 @@ const {
   normalizeCallWindowSize,
   callWindowTitle,
 } = require("./callWindowPolicy");
+const { createVoiceHostWatch } = require("./voiceHostWatch");
 const {
   mergeMeetingDetect,
   meetingAppList,
@@ -1419,6 +1420,51 @@ let callWindowSize = "idle";
 // The last state the host mirrored to the other windows, replayed to a window
 // that opens later so it does not start from a blank.
 let lastVoiceMirror = null;
+// Whether the page in the window still answers (voiceHostWatch.js). A page
+// that stopped is no host: presses in the other windows are answered there
+// until it is back.
+const voiceHostWatch = createVoiceHostWatch({
+  onLost: (reason, first) => {
+    dropVoiceHost();
+    if (first) reportProcessGone({ type: "voice-host", reason }, "call-panel", !!callWindow && !callWindow.isDestroyed() && callWindow.isVisible());
+  },
+  reload: () => {
+    if (appIsQuitting || !callWindow || callWindow.isDestroyed()) return;
+    callWindow.loadURL(callPanelUrl(null, {}));
+  },
+});
+
+// Nothing is listening in the voice window any more: no window may go on
+// sending presses there, or showing the call it held.
+function dropVoiceHost() {
+  callWindowHost = false;
+  callWindowState = null;
+  lastVoiceMirror = null;
+  if (callWindow && !callWindow.isDestroyed()) {
+    windowStates.delete(callWindow.webContents.id);
+    callWindowSize = "idle";
+    applyCallWindowSize(callWindow, "idle");
+  }
+  broadcastWindowRole();
+}
+
+function watchVoiceHost(win) {
+  const wc = win.webContents;
+  wc.on("did-start-navigation", (details) => {
+    if (!details?.isMainFrame || details.isSameDocument) return;
+    voiceHostWatch.loading();
+  });
+  // -3 is a load another one replaced.
+  wc.on("did-fail-load", (_e, code, _desc, _url, isMainFrame) => {
+    if (isMainFrame && code !== -3) voiceHostWatch.lost(`load${code}`);
+  });
+  wc.on("did-navigate", (_e, _url, status) => {
+    if (status >= 400) voiceHostWatch.lost(`http-${status}`);
+  });
+  wc.on("render-process-gone", (_e, details) => {
+    if (details?.reason !== "clean-exit") voiceHostWatch.lost("crashed");
+  });
+}
 // The app is going away. Every window gets `close` during a quit, including
 // this one, and hiding it then would keep the process alive.
 let appIsQuitting = false;
@@ -1755,6 +1801,7 @@ function ensureCallWindow(roomKey, opts) {
 
   applyCallWindowSize(win, callWindowSize, { reveal: false });
   pinWindowTitle(win, callWindowTitle(callWindowSize));
+  watchVoiceHost(win);
   win.loadURL(callPanelUrl(roomKey, opts));
   win.once("ready-to-show", () => {
     if (win.isDestroyed() || callWindowSize === "idle") return;
@@ -1808,6 +1855,7 @@ function ensureCallWindow(roomKey, opts) {
   });
   win.on("closed", () => {
     if (callWindow === win) {
+      voiceHostWatch.stop();
       callWindow = null;
       callWindowState = null;
       callWindowEnded = false;
@@ -2067,6 +2115,9 @@ function raiseCallWindow() {
 shellIpc.on("report-call-panel-state", (e, state) => {
   if (!senderIsCallWindow(e)) return;
   if (!state || typeof state !== "object") return;
+  // A page that never declares itself (an older web build) is alive all the
+  // same, and reloading it would hang up on its call.
+  voiceHostWatch.ready();
   const before = callWindowHostsRoom();
   callWindowState = {
     room: typeof state.room === "string" ? state.room : null,
@@ -2085,6 +2136,7 @@ shellIpc.on("report-call-panel-state", (e, state) => {
 // that a host exists, and starts sending its gestures here.
 shellIpc.on("voice-host-ready", (e) => {
   if (!senderIsCallWindow(e)) return;
+  voiceHostWatch.ready();
   if (callWindowHost) return;
   callWindowHost = true;
   broadcastWindowRole();
@@ -2118,6 +2170,14 @@ shellIpc.handle("voice-command", (_e, cmd, args) => {
   if (typeof cmd !== "string" || !cmd) return false;
   callWindow.webContents.send("voice-command", { cmd, args: Array.isArray(args) ? args : [] });
   return true;
+});
+
+// Another window sent the host a command and heard nothing back: the page is up
+// as far as the shell can tell, and dead. One holding a call is left alone,
+// since a reload would hang up on it.
+shellIpc.handle("voice-host-silent", () => {
+  if (!callWindow || callWindow.isDestroyed() || callWindowHostsRoom()) return false;
+  return voiceHostWatch.silent();
 });
 
 // The host mirrors its walkie and call facts to every other window, so a talk
@@ -3389,13 +3449,8 @@ function toggleEnvironment(path) {
   // Same rule for the voice window. A reload drops the host declaration: the
   // page coming up on the other origin declares itself again.
   if (callWindow && !callWindow.isDestroyed()) {
-    callWindowHost = false;
-    callWindowState = null;
-    lastVoiceMirror = null;
-    callWindowSize = "idle";
-    applyCallWindowSize(callWindow, "idle");
+    dropVoiceHost();
     callWindow.loadURL(callPanelUrl(null, {}));
-    broadcastWindowRole();
   }
 }
 
