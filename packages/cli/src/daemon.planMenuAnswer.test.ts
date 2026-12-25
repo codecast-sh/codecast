@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { LateAnswerError, lateAnswerNotice } from "./lateAnswer";
 import { cleanupFixtures, fixture } from "./test-helpers/machinePromptFixture";
-import { NOT_PLAN_MENUS, PLAN_MENUS, planPane } from "./test-helpers/planMenuFixtures";
+import { NOT_PLAN_MENUS, numberedPlan, PLAN_MENUS, planPane } from "./test-helpers/planMenuFixtures";
 
 afterEach(cleanupFixtures);
 
@@ -36,12 +36,9 @@ const NO_LINE = { clear: "no-clear-line", keep: "no-keep-line", changes: "no-cha
 describe("the plan card's answer lands on the line that says it", () => {
   for (const menu of PLAN_MENUS) {
     for (const intent of ["clear", "keep", "changes"] as const) {
-      const key = menu[intent];
-      test(`${menu.version} ${menu.name}: ${intent} ${key === null ? "is refused, nothing pressed" : `presses ${key}`}`, async () => {
-        if (key === null) {
-          expect((await refused(planPane(menu.rows), SENT[intent])).reason).toBe(NO_LINE[intent]);
-          return;
-        }
+      // Clearing the context also loosens permissions on every build, so that button starts with manual approval too.
+      const key = intent === "changes" ? menu.changes : menu.keep;
+      test(`${menu.version} ${menu.name}: ${intent} presses ${key}`, async () => {
         const events = await answer(planPane(menu.rows), SENT[intent]);
         // Request changes types its words after the key and submits them.
         expect(events).toEqual(intent === "changes" ? [String(key), "Enter"] : [String(key)]);
@@ -61,9 +58,15 @@ describe("a plan answer reaches no other dialog", () => {
 });
 
 describe("a plan answer that cannot be told from another line is refused", () => {
-  test("two lines that clear the context: neither is guessed", async () => {
-    const rows = ["Yes, clear context (12% used) and auto-accept edits", "Yes, clear context (12% used) and bypass permissions", "Yes, manually approve edits", "Tell Claude what to change"];
-    expect((await refused(planPane(rows), SENT.clear)).reason).toBe("two-lines");
+  test("two lines that approve by hand: neither is guessed", async () => {
+    const rows = ["Yes, manually approve edits", "Yes, manually approve edits", "Tell Claude what to change"];
+    expect((await refused(planPane(rows), SENT.keep)).reason).toBe("two-lines");
+    expect((await refused(planPane(rows), SENT.clear)).reason).toBe("no-clear-line");
+  }, 30_000);
+  test("a menu whose first lines have scrolled away", async () => {
+    const lines = planPane(["Yes, and bypass permissions", "Yes, manually approve edits", "Tell Claude what to change"], 1).split("\n");
+    const cut = lines.slice(lines.findIndex((l) => l.includes("2. Yes, manually"))).join("\n");
+    for (const body of Object.values(SENT)) expect((await refused(cut, body)).reason).toBe("menu-unread");
   }, 30_000);
   test("a number alone on a plan menu names no line", async () => {
     const err = await refused(planPane(PLAN_MENUS[0].rows), { __cc_poll: true, keys: ["2"] });
@@ -81,7 +84,7 @@ describe("what the person reads when the answer is refused", () => {
     expect(notice).toContain("toolu_plan1");
   }, 30_000);
   test("a clear answer says the menu has no line that clears the context, and keeps no words", async () => {
-    const err = await refused(planPane(PLAN_MENUS[5].rows), SENT.clear);
+    const err = await refused(NOT_PLAN_MENUS[0].screen, SENT.clear);
     expect(lateAnswerNotice(err)).toContain('Your answer "Start (clear context)" was not sent: Claude\'s menu has no line that clears the context. No key was pressed.');
     expect(lateAnswerNotice(err)).not.toContain("kept so you can send it again");
   }, 30_000);
@@ -90,4 +93,17 @@ describe("what the person reads when the answer is refused", () => {
 test("a question menu's own option still lands by its number", async () => {
   const screen = "Which one?\n❯ 1. Alpha\n  2. Bravo\n  3. Type something.\n  4. Chat about this\nEnter to select · ↑/↓ to navigate · Esc to cancel";
   expect(await answer(screen, { __cc_poll: true, keys: ["2"], display: "Bravo" })).toEqual(["2"]);
+}, 30_000);
+
+test("the person hears that the context was kept, after the key and only for the button that asked to clear it", async () => {
+  const f = fixture();
+  f.state.menu = planPane(["Yes, clear context (12% used) and bypass permissions", "Yes, and bypass permissions", "Yes, manually approve edits", "Tell Claude what to change"], 0, numberedPlan(9));
+  await expect(f.deliver(JSON.stringify(SENT.clear), "answer")).resolves.toBe(true);
+  expect(f.contextKept).toEqual([{ conversationId: "conv", kept: "loosens-permissions", pressed: ["3"] }]);
+  for (const body of [SENT.keep, SENT.changes]) {
+    const other = fixture();
+    other.state.menu = planPane(PLAN_MENUS[0].rows);
+    await other.deliver(JSON.stringify(body), "answer");
+    expect(other.contextKept).toEqual([]);
+  }
 }, 30_000);

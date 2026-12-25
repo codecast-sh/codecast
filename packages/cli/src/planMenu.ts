@@ -24,6 +24,9 @@ export type PlanIntent = "clear" | "keep" | "changes";
 // itself from 2.1.346 on, with the hint "shift+tab to approve with this feedback"
 // below it).
 const CLEAR_LINE = /^yes,\s+clear context\b/i;
+// The clear line that does only that. Every build so far joins it to a permission mode ("... and bypass
+// permissions"), and the button that asks for it says nothing of one, so those are never pressed for it.
+const CLEAR_ONLY_LINE = /^yes,\s+clear context(?:\s+\(\d+% used\))?(?:\s+and manually approve edits)?$/i;
 const KEEP_LINE = /^yes,\s+manually approve edits\b/i;
 const CHANGES_LINE = /^tell claude what to change\b/i;
 // The older label of that line. The dialog that confirms stopping an ultraplan
@@ -32,7 +35,7 @@ const CHANGES_LINE = /^tell claude what to change\b/i;
 const KEEP_PLANNING_LINE = /^no,\s+keep planning\b/i;
 // Start lines that mean neither of the above. Never pressed, but they show a
 // menu is the plan menu when a client sent only keys.
-const OTHER_START_LINE = /^yes,\s+(?:auto-accept edits|resume auto mode|and (?:use auto mode|bypass permissions))\b/i;
+const OTHER_START_LINE = /^yes,\s+(?:auto-accept edits|resume auto mode|and (?:use auto mode|(?:switch to )?bypass permissions))\b/i;
 const ULTRAPLAN_LINE = /^no,\s+refine with ultraplan\b/i;
 
 // What each button of the card says it does, as it sends it today (web
@@ -46,19 +49,23 @@ const DISPLAY_INTENT: Record<string, PlanIntent> = {
 const KEY_INTENT: Record<string, PlanIntent> = { "1": "clear", "3": "keep", "4": "changes" };
 
 const words = (label: string) => label.trim().replace(/\s+/g, " ");
+// A line's whole text: in a narrow window it wraps, and the parser reads the rest as its description.
+const lineOf = (o: InteractivePrompt["options"][number]) => words(o.description ? `${o.label} ${o.description}` : o.label);
 
 const isStart = (label: string) => CLEAR_LINE.test(label) || KEEP_LINE.test(label) || OTHER_START_LINE.test(label);
 
+const isPlanLine = (label: string) => isStart(label) || CHANGES_LINE.test(label) || KEEP_PLANNING_LINE.test(label) || ULTRAPLAN_LINE.test(label);
+
 export function looksLikePlanMenu(menu: Pick<InteractivePrompt, "options">): boolean {
-  const labels = menu.options.map((o) => words(o.label));
+  const labels = menu.options.map(lineOf);
   return labels.some((label) => isStart(label) || CHANGES_LINE.test(label) || ULTRAPLAN_LINE.test(label));
 }
 
 // The lines of this menu that say the intent.
 function linesFor(intent: PlanIntent, menu: Pick<InteractivePrompt, "options">): number[] {
-  const labels = menu.options.map((o) => words(o.label));
+  const labels = menu.options.map(lineOf);
   const planned = labels.some((label) => isStart(label) || ULTRAPLAN_LINE.test(label));
-  const says = (label: string) => intent === "clear" ? CLEAR_LINE.test(label) : intent === "keep" ? KEEP_LINE.test(label) : CHANGES_LINE.test(label) || (planned && KEEP_PLANNING_LINE.test(label));
+  const says = (label: string) => intent === "clear" ? CLEAR_ONLY_LINE.test(label) : intent === "keep" ? KEEP_LINE.test(label) : CHANGES_LINE.test(label) || (planned && KEEP_PLANNING_LINE.test(label));
   return labels.flatMap((label, i) => (says(label) ? [i] : []));
 }
 
@@ -80,7 +87,9 @@ export function planIntent(poll: PollMessage, menu: Pick<InteractivePrompt, "opt
 }
 
 /** Why an answer has no line to press. Told to the person (lateAnswer.ts), who keeps the words they wrote. */
-export type PlanRefusal = "no-clear-line" | "no-keep-line" | "no-changes-line" | "two-lines" | "number-alone";
+export type PlanRefusal = "menu-unread" | "no-clear-line" | "no-keep-line" | "no-changes-line" | "two-lines" | "number-alone";
+/** Why "Start (clear context)" started the plan with the context kept. */
+export type ContextKept = "no-line" | "loosens-permissions";
 const NO_LINE: Record<PlanIntent, PlanRefusal> = { clear: "no-clear-line", keep: "no-keep-line", changes: "no-changes-line" };
 
 type Steps = Array<{ key: string; text?: string }>;
@@ -88,15 +97,16 @@ type Steps = Array<{ key: string; text?: string }>;
 /**
  * What this answer does on this menu:
  *  - `steps`: the menu's own line for the intent, its number and nothing else;
- *  - `refuse`: the answer has no line here (no "clear context" line when the
- *    setting that offers it is off, a permission prompt where a plan menu was,
- *    a wording this reads as nothing, two lines that say it). The nearest line
- *    is never pressed instead: "start, keep context" is not the answer to
- *    "start, clear context", and a start line is never the answer to a request
- *    for changes;
+ *  - `steps` with `kept`: a start that asked to clear the context, on a menu whose
+ *    lines are all known and none of which only clears it. The plan starts with
+ *    "Yes, manually approve edits", the one start that loosens no permission,
+ *    and the person is told the context was kept (tellContextKept);
+ *  - `refuse`: the answer has no line here (a menu that was not read whole, a
+ *    permission prompt where a plan menu was, a wording this reads as nothing, two
+ *    lines that say it). A start line is never the answer to a request for changes;
  *  - null: not a plan answer at all, so the poll's own steps go on.
  */
-export function planLine(menu: InteractivePrompt, poll: PollMessage): { steps: Steps } | { refuse: PlanRefusal } | null {
+export function planLine(menu: InteractivePrompt, poll: PollMessage): { steps: Steps; kept?: ContextKept } | { refuse: PlanRefusal } | null {
   // A question's own free-text and checkbox rows, and a menu with no numbers to press, are not this menu.
   if (isAskUserQuestionMenu(menu) || menu.unnumbered) return null;
   const intent = planIntent(poll, menu);
@@ -105,9 +115,16 @@ export function planLine(menu: InteractivePrompt, poll: PollMessage): { steps: S
     const [only] = pollMenuSteps(poll);
     return poll.display === undefined && pollMenuSteps(poll).length === 1 && /^\d+$/.test(only.key) && looksLikePlanMenu(menu) ? { refuse: "number-alone" } : null;
   }
+  // A line's place is its number only on a menu read from its line 1, and a two digit number would press its first digit.
+  if (menu.misnumbered || menu.options.length > 9) return { refuse: "menu-unread" };
+  const press = ([line]: number[]) => ({ steps: [{ key: String(line + 1) }] });
   const found = linesFor(intent, menu);
   if (found.length > 1) return { refuse: "two-lines" };
-  return found.length ? { steps: [{ key: String(found[0] + 1) }] } : { refuse: NO_LINE[intent] };
+  if (found.length) return press(found);
+  const lines = menu.options.map(lineOf);
+  const manual = linesFor("keep", menu);
+  if (intent !== "clear" || manual.length !== 1 || !lines.every(isPlanLine)) return { refuse: NO_LINE[intent] };
+  return { ...press(manual), kept: lines.some((line) => CLEAR_LINE.test(line)) ? "loosens-permissions" : "no-line" };
 }
 
 /**
@@ -115,9 +132,31 @@ export function planLine(menu: InteractivePrompt, poll: PollMessage): { steps: S
  * Throws the refusal the person reads (LateAnswerError, lateAnswer.ts, loaded here
  * and not at boot) instead of pressing the wrong line or none in silence.
  */
-export async function planMenuSteps(menu: InteractivePrompt, poll: PollMessage): Promise<Steps> {
+export async function planMenuSteps(menu: InteractivePrompt, poll: PollMessage): Promise<{ steps: Steps; kept?: ContextKept }> {
   const line = planLine(menu, poll);
-  if (!line) return pollMenuSteps(poll);
+  if (!line) return { steps: pollMenuSteps(poll) };
   if ("refuse" in line) throw new (await import("./lateAnswer.js")).LateAnswerError(line.refuse, poll);
-  return line.steps;
+  return line;
+}
+
+const KEPT_BECAUSE: Record<ContextKept, string> = {
+  "no-line": "Claude's menu has no line that clears it",
+  "loosens-permissions": "on Claude's menu, clearing it also lets Claude work without asking you",
+};
+
+/**
+ * The plan started, but not the way its button says: a row in the session tells the person. Written after
+ * the key press, and a row that cannot be saved is only logged: an error here would send the answer again.
+ */
+export async function tellContextKept(
+  sync: { addMessage(m: { conversationId: string; role: "system"; subtype: string; timestamp: number; content: string }): Promise<unknown> } | null | undefined,
+  conversationId: string | undefined,
+  kept: ContextKept,
+  log: (line: string) => void,
+): Promise<void> {
+  const content = `The plan started, but the context was kept: ${KEPT_BECAUSE[kept]}. Claude asks before each edit.`;
+  log(`[plan-menu] ${content}`);
+  if (!sync || !conversationId) return;
+  await sync.addMessage({ conversationId, role: "system", subtype: "plan_context_kept", timestamp: Date.now(), content })
+    .catch((err: unknown) => log(`[plan-menu] could not save that row: ${String(err)}`));
 }

@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { isAskUserQuestionMenu, parseInteractivePrompt, type InteractivePrompt } from "./interactivePrompt.js";
 import { parsePollMessage, pollMenuSteps } from "./pollMessage.js";
-import { looksLikePlanMenu, planIntent, planLine, type PlanIntent } from "./planMenu.js";
-import { NOT_PLAN_MENUS, PLAN_MENUS, planPane } from "./test-helpers/planMenuFixtures.js";
+import { looksLikePlanMenu, planIntent, planLine, tellContextKept, type PlanIntent } from "./planMenu.js";
+import { NOT_PLAN_MENUS, numberedPlan, PLAN_MENUS, planPane } from "./test-helpers/planMenuFixtures.js";
 
 // What the plan card sends. The web's two cards and the phone's card send these
 // words and numbers, and older apps and daemons keep sending them, so the daemon
@@ -32,18 +32,17 @@ describe("every plan menu, every intent", () => {
         expect(isAskUserQuestionMenu(menu)).toBe(false);
       });
       for (const intent of ["clear", "keep", "changes"] as const) {
-        const expected = fixture[intent];
-        test(`${intent}: ${expected === null ? "presses nothing" : `presses ${expected}`}`, () => {
-          const { steps, dropped } = press(menu, SENT[intent]);
-          if (expected === null) {
-            expect(steps).toBeNull();
-            expect(dropped).toEqual([{ clear: "no-clear-line", keep: "no-keep-line", changes: "no-changes-line" }[intent]]);
-          } else {
-            expect(steps).toEqual([{ key: String(expected) }]);
-            expect(dropped).toEqual([]);
-          }
+        // Clearing the context also loosens permissions on every build, so that button starts with manual approval too.
+        const expected = intent === "changes" ? fixture.changes : fixture.keep;
+        test(`${intent}: presses ${expected}`, () => {
+          expect(press(menu, SENT[intent])).toEqual({ steps: [{ key: String(expected) }], dropped: [] });
         });
       }
+      test("only the clear button reports the context kept, and why", () => {
+        expect(planLine(menu, poll(SENT.clear))).toMatchObject({ kept: fixture.clear === null ? "no-line" : "loosens-permissions" });
+        expect(planLine(menu, poll(SENT.keep))).not.toHaveProperty("kept");
+        expect(planLine(menu, poll(SENT.changes))).not.toHaveProperty("kept");
+      });
     });
   }
 
@@ -77,10 +76,10 @@ describe("the payloads as clients send them", () => {
 
   test("an older client with only numbers means the numbers it always sent, on a plan menu", () => {
     const four = screen(planPane(PLAN_MENUS[0].rows));
-    expect(press(four, { __cc_poll: true, keys: ["1"] }).steps).toEqual([{ key: "1" }]);
+    expect(press(four, { __cc_poll: true, keys: ["1"] }).steps).toEqual([{ key: "3" }]); // clear: started with manual approval
     expect(press(menu, { __cc_poll: true, keys: ["3"] }).steps).toEqual([{ key: "2" }]);
     expect(press(menu, { __cc_poll: true, keys: ["4"], text: "x" }).steps).toEqual([{ key: "3" }]);
-    expect(press(menu, { __cc_poll: true, keys: ["1"] }).dropped).toHaveLength(1); // clear: this menu has no such line
+    expect(press(menu, { __cc_poll: true, keys: ["1"] }).steps).toEqual([{ key: "2" }]);
   });
 
   test("a number no plan card ever sent presses nothing on a plan menu", () => {
@@ -164,5 +163,93 @@ describe("a wording this does not know", () => {
   test("the older change-request wording needs a plan line beside it", () => {
     const alone = screen(planPane(["Discard the session", "No, keep planning"]));
     expect(press(alone, SENT.changes).steps).toBeNull();
+  });
+});
+
+// A plan that fills the window scrolls, and its numbered steps end up right above the menu. They were read as more
+// options, and "Start (keep context)" pressed "11" or "12": the terminal took the "1", which turned bypass permissions on.
+describe("a plan in numbered steps never shifts the key", () => {
+  const BYPASS = "Yes, and bypass permissions";
+  const menus = [
+    { name: "three lines, bypass offered", rows: [BYPASS, "Yes, manually approve edits", "Tell Claude what to change"], keep: "2", changes: "3" },
+    { name: "three lines, auto mode", rows: ["Yes, and use auto mode", "Yes, manually approve edits", "Tell Claude what to change"], keep: "2", changes: "3" },
+    { name: "four lines, bypass offered", rows: ["Yes, clear context (12% used) and bypass permissions", BYPASS, "Yes, manually approve edits", "Tell Claude what to change"], keep: "3", changes: "4" },
+  ];
+  // What tmux shows of a plan that Claude scrolls: the steps, a rule or nothing, the question or nothing, the menu.
+  const layouts = [
+    { name: "whole", cut: (pane: string) => pane },
+    { name: "no rule or question between", cut: (pane: string) => pane.split("\n").filter((l) => !/^╌|Would you like/.test(l)).join("\n") },
+    { name: "nothing between", cut: (pane: string) => pane.split("\n").filter((l) => l.trim() && !/^╌|Would you like/.test(l)).join("\n") },
+  ];
+  for (const { name, rows, keep, changes } of menus) {
+    for (const steps of [1, 2, 3, 9, 12, 45]) {
+      for (const layout of layouts) {
+        test(`${name}, ${steps} steps, ${layout.name}: the right line at every window height, or none`, () => {
+          for (let cursor = 0; cursor < rows.length; cursor++) {
+            const lines = layout.cut(planPane(rows, cursor, numberedPlan(steps))).split("\n");
+            for (let height = 1; height <= lines.length; height++) {
+              const menu = parseInteractivePrompt(lines.slice(-height).join("\n"), true);
+              if (!menu) continue;
+              const whole = lines.slice(-height).some((l) => l.includes(`1. ${rows[0]}`));
+              for (const [body, key] of [[SENT.keep, keep], [SENT.clear, keep], [SENT.changes, changes]] as const) {
+                const got = press(menu, body);
+                expect({ cursor, height, got }).toEqual({ cursor, height, got: whole ? { steps: [{ key }], dropped: [] } : { steps: null, dropped: ["menu-unread"] } });
+              }
+            }
+          }
+        });
+      }
+    }
+  }
+
+  test("the card shows the menu's own lines, not the plan's steps", () => {
+    const pane = layouts[2].cut(planPane(menus[2].rows, 0, numberedPlan(9)));
+    expect(screen(pane).options.map((o) => o.label)).toEqual(menus[2].rows);
+    expect(screen(pane)).not.toHaveProperty("misnumbered");
+  });
+
+  test("rows whose cursor is not in view are not taken for a whole menu", () => {
+    const pane = [...numberedPlan(4), ...menus[0].rows.map((row, i) => `   ${i + 1}. ${row}`), "Enter to select · Esc to cancel"].join("\n");
+    expect(press(screen(pane), SENT.keep)).toEqual({ steps: null, dropped: ["menu-unread"] });
+  });
+});
+
+describe("a line that wraps in a narrow window", () => {
+  test("is read to its end", () => {
+    const pane = ["Would you like to proceed?", " ❯ 1. Yes, clear context", "      and bypass", "      permissions", "   2. Yes, manually", "      approve edits", "   3. Tell Claude what to change"].join("\n");
+    expect(planLine(screen(pane), poll(SENT.clear))).toEqual({ steps: [{ key: "2" }], kept: "loosens-permissions" });
+    expect(press(screen(pane), SENT.keep).steps).toEqual([{ key: "2" }]);
+  });
+  test("and a wrapped last line, whose end is not read, leaves the clear button unpressed", () => {
+    const pane = ["Would you like to proceed?", " ❯ 1. Yes, and bypass permissions", "   2. Yes, manually approve edits", "   3. Tell Claude what to", "      change"].join("\n");
+    expect(press(screen(pane), SENT.clear)).toEqual({ steps: null, dropped: ["no-clear-line"] });
+    expect(press(screen(pane), SENT.changes)).toEqual({ steps: null, dropped: ["no-changes-line"] });
+  });
+  test("and one cut off before it names its permissions is not pressed as a plain clear", () => {
+    for (const cut of ["Yes, clear context (12% used) and…", "Yes, clear context (12% used) and", "Yes, clear context…", "Yes, clear context (and bypass permissions)"]) {
+      expect(planLine(screen(planPane([cut, "Yes, manually approve edits", "Tell Claude what to change"])), poll(SENT.clear))).toEqual({ steps: [{ key: "2" }], kept: "loosens-permissions" });
+    }
+  });
+});
+
+describe("start, clear context", () => {
+  test("presses a line that only clears the context", () => {
+    for (const line of ["Yes, clear context", "Yes, clear context (12% used)", "Yes, clear context (12% used) and manually approve edits"]) {
+      const menu = screen(planPane(["Yes, auto-accept edits", line, "Yes, manually approve edits", "Tell Claude what to change"]));
+      expect(planLine(menu, poll(SENT.clear))).toEqual({ steps: [{ key: "2" }] });
+    }
+  });
+  test("starts with manual approval only where every line is one we know", () => {
+    const menu = screen(planPane(["Yes, wipe the session and continue", "Yes, manually approve edits", "Tell Claude what to change"]));
+    expect(press(menu, SENT.clear)).toEqual({ steps: null, dropped: ["no-clear-line"] });
+    expect(press(menu, SENT.keep).steps).toEqual([{ key: "2" }]);
+  });
+  test("tells the person the context was kept, and a row that fails to save does not send the answer again", async () => {
+    const rows: Array<Record<string, unknown>> = [];
+    const logs: string[] = [];
+    await tellContextKept({ addMessage: async (m) => { rows.push(m); } }, "conv", "loosens-permissions", (l) => { logs.push(l); });
+    expect(rows).toMatchObject([{ conversationId: "conv", role: "system", subtype: "plan_context_kept", content: "The plan started, but the context was kept: on Claude's menu, clearing it also lets Claude work without asking you. Claude asks before each edit." }]);
+    await tellContextKept({ addMessage: async () => { throw new Error("offline"); } }, "conv", "no-line", (l) => { logs.push(l); });
+    expect(logs.at(-1)).toContain("could not save that row: Error: offline");
   });
 });

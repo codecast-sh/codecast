@@ -16,8 +16,9 @@ export type PlanMenuFixture = {
   name: string;
   version: string;
   rows: string[];
-  /** The number each intent must press on this menu, or null when it has no line. */
+  /** The number of the clear context line, null when there is none. It is never pressed: on every build it also loosens permissions. */
   clear: number | null;
+  /** The number each intent must press on this menu, or null when it has no line. */
   keep: number | null;
   changes: number | null;
 };
@@ -41,15 +42,18 @@ export const PLAN_MENUS: PlanMenuFixture[] = [
   menu("three lines, keep context first (inferred)", "2.1.358", ["Yes, manually approve edits", "Yes, clear context (12% used) and auto-accept edits", CHANGES], 2, 1, 3),
 ];
 
+/** A plan in numbered steps, the shape most plans have. */
+export const numberedPlan = (steps: number) => Array.from({ length: steps }, (_, i) => ` ${i + 1}. Step ${i + 1} of the plan`);
+
 /** The pane as Claude Code paints it: the plan, the question, the numbered lines under it. */
-export function planPane(rows: string[], cursor = 0): string {
+export function planPane(rows: string[], cursor = 0, plan = [" Fix the thing"]): string {
   return [
     "",
     " Ready to code?",
     "",
     " Here is Claude's plan:",
     "╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌",
-    " Fix the thing",
+    ...plan,
     "╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌",
     "",
     " Would you like to proceed?",

@@ -69,6 +69,7 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
   const state = { menu: menu as string | null, composer: "", history: "", busy: false, topRule: undefined as string | undefined, captureFailure: false, captures: 0, ghosttyScriptable: true };
   const events: string[] = [];
   const bodies: string[] = [];
+  const contextKept: Array<{ conversationId: string; kept: string; pressed: string[] }> = [];
   const commands: string[] = [];
   const captureSizes: number[] = [];
   const reaped: number[] = [];
@@ -191,7 +192,7 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
     fs, os, path, randomUUID, CONFIG_DIR: directory, EXEC_TIMEOUT_MS: 1000,
     isMachineDeliveredMessage, AGENT_CLIENTS, localAgentClient, authorizesTeardown, PendingDeliveryHeldError, createDeliveryAdmission, deadStartedPaneShell,
     LaunchPromptCarriedError, transcriptHasUserPrompt, launchPromptCarries,
-    holdConversationForPrompt, promptHoldRemainingMs, releasePromptHold, noteResumeFailure, resumeParkRemainingMs, clearResumeFailures, explainParkedRow, typedPollAnswer, typedMenuReply, planMenuSteps, isForcedPastDialog, isLateResend, setForcedPastDialog,
+    holdConversationForPrompt, promptHoldRemainingMs, releasePromptHold, noteResumeFailure, resumeParkRemainingMs, clearResumeFailures, explainParkedRow, typedPollAnswer, typedMenuReply, planMenuSteps, tellContextKept: async (_sync: unknown, conversationId: string, kept: string) => { contextKept.push({ conversationId, kept, pressed: [...events] }); }, isForcedPastDialog, isLateResend, setForcedPastDialog,
     closeOwnCommandPanel, mayOpenPanel, paneDialogQuestion, rememberCommandPanel, settleCopyDialog: async (target: string, skip: boolean) => hooks.settled(target, skip),
     clientAcceptsBracketedPaste, deliverTextIntoPane, deliveryTimeoutMsFor, pasteAndSubmitText, prepareInjectedContent, stripComposerChrome, typedNewlineKey, PASTE_START, PASTE_END,
     tmuxExec, execAsync, redactSecrets, stepTimer,
@@ -386,7 +387,7 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
   }
   const api = fixtureFactory(...Object.values(deps));
   return {
-    ...api, claims, reaped, killed, state, events, bodies, holds, commands, captureSizes, hooks, timers, clock, prompt, launchPromptCarries, directory, pendingInteractivePrompts, lastEmittedSyntheticPrompt, closed, statuses, deps,
+    ...api, claims, reaped, killed, state, events, bodies, contextKept, holds, commands, captureSizes, hooks, timers, clock, prompt, launchPromptCarries, directory, pendingInteractivePrompts, lastEmittedSyntheticPrompt, closed, statuses, deps,
     deliver: (body: string, id = "update") => api.deliverMessage("conv", body, deps.conversationCache, syncService, id, {}),
     scan: async (rows: Array<{ _id: string; content: string; delivery_force?: boolean; delivery_disposition_reason?: string; human?: boolean }>) => {
       for (const row of rows) messages.set(row._id, { ...row, conversation_id: "conv" });

@@ -6,7 +6,7 @@ import { injectViaTmux } from "./daemon.js";
 import { LateAnswerError } from "./lateAnswer.js";
 import { tmuxRun } from "./tmux.js";
 import { hasBinary } from "./test-helpers/binaryProbe.js";
-import { NOT_PLAN_MENUS, PLAN_MENUS, planPane } from "./test-helpers/planMenuFixtures.js";
+import { NOT_PLAN_MENUS, numberedPlan, PLAN_MENUS, planPane } from "./test-helpers/planMenuFixtures.js";
 
 // The plan card's answer against a real tmux pane. A stand-in program (never
 // the claude binary) paints a plan menu from a fixture and, like Claude Code's
@@ -101,16 +101,21 @@ describe.skipIf(!CAN_RUN)("injectViaTmux: a plan card's start answer on a real p
     expect(await answer(planPane(menu.rows), SENT.keep)).toBe("2 Yes, manually approve edits");
   }, 60_000);
 
-  test("clear context on a menu that offers it picks that line", async () => {
-    const menu = byName("2.1.358", "three lines, clear context first (inferred)");
-    expect(await answer(planPane(menu.rows), SENT.clear)).toBe("1 Yes, clear context (12% used) and auto-accept edits");
+  test("clear context never picks a line that loosens permissions, on a menu that offers it and on one that does not", async () => {
+    expect(await answer(planPane(byName("2.1.327", "clear context offered, bypass permissions").rows), SENT.clear)).toBe("3 Yes, manually approve edits");
+    expect(await answer(planPane(byName("2.1.358", "three lines, no clear context (inferred)").rows), SENT.clear)).toBe("2 Yes, manually approve edits");
   }, 60_000);
 
-  test("clear context on a menu without it is refused and picks nothing", async () => {
-    const menu = byName("2.1.358", "three lines, no clear context (inferred)");
-    expect(await answer(planPane(menu.rows), SENT.clear)).toBeNull();
-    expect(lastRefusal).toBe("no-clear-line");
-  }, 60_000);
+  // The pane is 40 rows high: of 45 steps the last ones sit right above the menu, as Claude scrolls a long plan.
+  for (const rows of [
+    ["Yes, and bypass permissions", "Yes, manually approve edits", "Tell Claude what to change"],
+    ["Yes, clear context (12% used) and bypass permissions", "Yes, and bypass permissions", "Yes, manually approve edits", "Tell Claude what to change"],
+  ]) {
+    test(`a plan in numbered steps above ${rows.length} lines with bypass offered: every start picks manually approve edits`, async () => {
+      const pane = planPane(rows, 0, numberedPlan(45)).split("\n").filter((l) => !l.startsWith("╌")).slice(-38).join("\n");
+      for (const body of [SENT.keep, SENT.clear]) expect(await answer(pane, body)).toBe(`${rows.length - 1} Yes, manually approve edits`);
+    }, 60_000);
+  }
 
   test("a plan answer on a permission prompt is refused and picks nothing", async () => {
     const { screen } = NOT_PLAN_MENUS[0];

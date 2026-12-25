@@ -56,6 +56,7 @@ const SENTENCE: Record<RefusedReason, string> = {
   "another-waits": "the agent is waiting on a different request now",
   "not-in-transcript": "the session's transcript does not show that request",
   "sent-before-open": "it was sent before the request the agent is waiting on now opened",
+  "menu-unread": "Claude's menu could not be read whole in this window",
   "no-clear-line": "Claude's menu has no line that clears the context",
   "no-keep-line": "Claude's menu has no line that starts with the context kept",
   "no-changes-line": "Claude's menu has no line that asks for changes",

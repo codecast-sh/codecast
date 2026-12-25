@@ -7,8 +7,10 @@ import { isUsageLimitDialog } from "@codecast/shared/contracts";
 
 // `unnumbered`: the menu's rows carry no digits, so an answer must move the
 // highlight (selectHighlightedOption) rather than press a digit. `detail`: the
-// dialog's own explanatory text between its title and its options.
-export type InteractivePrompt = { question: string; options: Array<{ label: string; description?: string }>; isConfirmation?: boolean; header?: string; firstOptionIdx?: number; multiSelect?: boolean; unnumbered?: boolean; detail?: string; askUserQuestion?: boolean };
+// dialog's own explanatory text between its title and its options. `misnumbered`:
+// the rows read do not count 1, 2, 3 …, so the menu was not read whole and a row's
+// place in the list is not its number on screen.
+export type InteractivePrompt = { question: string; options: Array<{ label: string; description?: string }>; isConfirmation?: boolean; header?: string; firstOptionIdx?: number; multiSelect?: boolean; unnumbered?: boolean; detail?: string; askUserQuestion?: boolean; misnumbered?: boolean };
 
 // Unicode "Box Drawing" block (┌┐└┘─│ …). An AskUserQuestion option's `preview`
 // renders as a box to the RIGHT of the options; tmux capture-pane flattens those
@@ -233,10 +235,16 @@ export function parseInteractivePrompt(text: string, structural = false): Intera
   // continuation lines BELOW the numbered label. We scan bottom-up, so those
   // lines arrive before their option; buffer them and attach on the next match.
   let pendingDesc: string[] = [];
+  // The numbers the option rows carry on screen, in step with `options`.
+  const numbers: number[] = [];
+  const countsFromOne = () => numbers.every((n, at) => n === at + 1);
 
   for (let i = lines.length - 1; i >= 0; i--) {
     const m = lines[i].match(optionPattern);
     if (m) {
+      // The menu ends at its own line 1. Numbered text can sit right above it: the steps of a plan that fills
+      // the window were read as more options, and the answer's key was then the wrong line's (#699).
+      if (hasCursorIndicator && numbers.length >= 2 && countsFromOne()) break;
       if (lastOptionIdx < 0) lastOptionIdx = i;
       firstOptionIdx = i;
       if (/^\s*[❯›>]\s*\d/.test(lines[i])) hasCursorIndicator = true;
@@ -259,7 +267,7 @@ export function parseInteractivePrompt(text: string, structural = false): Intera
       const description = SYNTHETIC_OPTION.test(label)
         ? undefined
         : descParts.length ? descParts.join(" ") : undefined;
-      if (label) options.unshift({ label, description });
+      if (label) { options.unshift({ label, description }); numbers.unshift(Number(m[1])); }
       pendingDesc = [];
       gapCount = 0;
     } else if (options.length > 0) {
@@ -294,7 +302,7 @@ export function parseInteractivePrompt(text: string, structural = false): Intera
     if (hasCursorIndicator || hasFooter) {
       const { header, question } = extractPromptHeading(lines, firstOptionIdx);
       const auq = askUserQuestionFooter(lines, lastOptionIdx);
-      return { question, options, firstOptionIdx, ...(header ? { header } : {}), ...(hasCheckbox ? { multiSelect: true } : {}), ...(auq ? { askUserQuestion: true } : {}) };
+      return { question, options, firstOptionIdx, ...(header ? { header } : {}), ...(hasCheckbox ? { multiSelect: true } : {}), ...(auq ? { askUserQuestion: true } : {}), ...(countsFromOne() ? {} : { misnumbered: true }) };
     }
   }
 

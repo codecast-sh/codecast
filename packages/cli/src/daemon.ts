@@ -25,7 +25,7 @@ import { downloadAttachedFile } from "./attachedFileDownload.js";
 import { mapLimit } from "@codecast/shared/async";
 import { holdConversationForPrompt, isForcedPastDialog, isMachineSent, promptHoldRemainingMs, releasePromptHold, setForcedPastDialog, setMachineSent, setPendingRedrive, noteResumeFailure, resumeParkRemainingMs, clearResumeFailures, explainParkedRow, isLateResend } from "./pendingPromptHold.js";
 import { newlyAsked, typedMenuReply, typedPollAnswer } from "./typedPollAnswer.js";
-import { planMenuSteps } from "./planMenu.js";
+import { planMenuSteps, tellContextKept } from "./planMenu.js";
 import { closeOwnCommandPanel, confirmModelSwitch, mayOpenPanel, paneDialogQuestion, rememberCommandPanel } from "./commandPanel.js";
 import { codexTurnErrorMessage } from "./codexTurnError.js";
 import { INGEST_CLIENTS, INGEST_WINDOW_ROWS, type IngestJob } from "./workers/ingestTypes.js";
@@ -18834,7 +18834,7 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
     }
 
     // A plan card's answer presses the menu's own line for it, by its words, or says there is none (planMenu.ts).
-    const menuSteps = await planMenuSteps(liveMenu, poll);
+    const { steps: menuSteps, kept } = await planMenuSteps(liveMenu, poll);
     for (const step of menuSteps) {
       // Enter takes whatever row is highlighted, and this answer names none.
       if (liveMenu.unnumbered && step.key === "Enter") {
@@ -18887,6 +18887,7 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
         await new Promise(resolve => setTimeout(resolve, 500));
       }
     }
+    if (kept) await tellContextKept(syncServiceRef, opts?.delivery?.conversationId, kept, log);
     log(`Injected poll response via tmux to ${target}`);
     return;
   }
