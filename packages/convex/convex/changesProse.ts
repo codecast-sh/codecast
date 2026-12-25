@@ -173,7 +173,7 @@ export type GatedSession = {
   headline?: string;
   summary: string;
   turns?: Array<{ ask: string; did: string[] }>;
-  /** Only for a session the team sees in full (changesAccess.teamVisibleMedia). */
+  /** Only for a session the team sees in full (changesMedia.teamVisibleMedia). */
   media?: ChangesMedia;
   /** Outline of the change guide on a team task the session worked (sessionGuide). */
   guide?: string;
