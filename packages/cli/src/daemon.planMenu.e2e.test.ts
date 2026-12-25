@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { injectViaTmux } from "./daemon.js";
 import { LateAnswerError } from "./lateAnswer.js";
 import { tmuxRun } from "./tmux.js";
+import { pollUntil } from "./test-helpers/pollUntil.js";
 import { hasBinary } from "./test-helpers/binaryProbe.js";
 import { NOT_PLAN_MENUS, numberedPlan, PLAN_MENUS, planPane } from "./test-helpers/planMenuFixtures.js";
 
@@ -43,16 +44,6 @@ finally:
 `;
 
 const capture = (target: string) => tmuxRun(["capture-pane", "-p", "-J", "-t", target, "-S", "-80"]).stdout;
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-async function waitFor(fn: () => boolean, timeoutMs: number): Promise<boolean> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (fn()) return true;
-    await sleep(150);
-  }
-  return fn();
-}
-
 const SENT = {
   clear: { __cc_poll: true, keys: ["1"], display: "Start (clear context)" },
   keep: { __cc_poll: true, keys: ["3"], display: "Start (keep context)" },
@@ -73,7 +64,7 @@ describe.skipIf(!CAN_RUN)("injectViaTmux: a plan card's start answer on a real p
     fs.writeFileSync(file, screen);
     tmuxRun(["new-session", "-d", "-s", session, "-x", "120", "-y", "40", `python3 ${script} x ${file}; echo __DONE__; sleep 60`]);
     try {
-      expect(await waitFor(() => capture(target).includes("Would you like to proceed?"), 10_000)).toBe(true);
+      await pollUntil(() => capture(target).includes("Would you like to proceed?"), "the plan menu", { ms: 10_000, every: 100 });
       const refused = await injectViaTmux(target, JSON.stringify(body)).then(() => null, (e: unknown) => e);
       if (refused) {
         // A refusal presses nothing: the menu is still up.
@@ -82,8 +73,8 @@ describe.skipIf(!CAN_RUN)("injectViaTmux: a plan card's start answer on a real p
         lastRefusal = (refused as LateAnswerError).reason;
         return null;
       }
-      const done = await waitFor(() => capture(target).includes("PICKED="), 3_000);
-      return done ? /PICKED=(.*)/.exec(capture(target))![1].trim() : null;
+      await pollUntil(() => capture(target).includes("PICKED="), "the picked line", { every: 100 });
+      return /PICKED=(.*)/.exec(capture(target))![1].trim();
     } finally {
       tmuxRun(["kill-session", "-t", session]);
     }

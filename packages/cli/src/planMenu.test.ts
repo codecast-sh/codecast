@@ -253,3 +253,12 @@ describe("start, clear context", () => {
     expect(logs.at(-1)).toContain("could not save that row: Error: offline");
   });
 });
+
+test("a menu of more than nine lines gets no plan key: a two digit number would press its first digit", () => {
+  const rows = ["Yes, and bypass permissions", ...Array.from({ length: 9 }, (_, i) => `Extra line ${i + 1}`), "Yes, manually approve edits", "Tell Claude what to change"];
+  const menu = screen(planPane(rows));
+  expect(menu.options).toHaveLength(12);
+  for (const body of Object.values(SENT)) expect(press(menu, body)).toEqual({ steps: null, dropped: ["menu-unread"] });
+  expect(press(menu, { __cc_poll: true, keys: ["11"], display: "Yes, manually approve edits" })).toEqual({ steps: null, dropped: ["menu-unread"] });
+  expect(press(menu, { __cc_poll: true, keys: ["11"] }).steps).toBeNull();
+});

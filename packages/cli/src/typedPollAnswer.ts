@@ -23,7 +23,7 @@ import { isUsageLimitDialog } from "@codecast/shared/contracts";
 import { isAskUserQuestionMenu } from "./interactivePrompt.js";
 
 // `toolUseId`: the agent's call the menu belongs to, when the transcript named it (a scraped dialog has none).
-type TypedPrompt = { options: Array<{ label: string }>; isConfirmation?: boolean; toolUseId?: string };
+type TypedPrompt = { options: Array<{ label: string }>; isConfirmation?: boolean; toolUseId?: string; misnumbered?: number[] };
 
 type SyncedCalls = { toolCalls?: Array<{ id: string; name: string; input: Record<string, unknown> }>; toolResults?: Array<{ toolUseId: string }> };
 
@@ -62,16 +62,17 @@ export function typedPollAnswer(prompt: TypedPrompt, content: string): string | 
   }
 
   const labels = prompt.options.map(o => norm(o.label));
+  // The number each row shows: its place, unless the menu was not read from its first line.
+  const numbers = prompt.misnumbered ?? labels.map((_, i) => i + 1);
   let idx = -1;
   if (/^\d+$/.test(text)) {
-    const n = Number(text);
-    if (n >= 1 && n <= labels.length) idx = n - 1;
+    idx = numbers.indexOf(Number(text));
   } else {
     idx = labels.indexOf(text);
     if (idx < 0) idx = labels.findIndex(l => text.includes(l) || (l.startsWith(text) && /\W/.test(l.charAt(text.length))));
   }
   if (idx < 0) return null;
-  return JSON.stringify({ __cc_poll: true, keys: [String(idx + 1)], display: prompt.options[idx].label, ...typedOf(content), ...callOf(prompt) });
+  return JSON.stringify({ __cc_poll: true, keys: [String(numbers[idx])], display: prompt.options[idx].label, ...typedOf(content), ...callOf(prompt) });
 }
 
 // A person's message while the agent's question menu is open answers it.

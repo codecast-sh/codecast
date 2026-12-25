@@ -11,7 +11,7 @@
 // in use. This reads the intent out of the payload, finds the line of the menu
 // on the screen that says it, and presses that line's own number.
 import { isAskUserQuestionMenu, type InteractivePrompt } from "./interactivePrompt.js";
-import { pollMenuSteps, type PollMessage } from "./pollMessage.js";
+import { pollMenuSteps, selectDialogOption, type PollMessage } from "./pollMessage.js";
 
 export type PlanIntent = "clear" | "keep" | "changes";
 
@@ -105,15 +105,27 @@ type Steps = Array<{ key: string; text?: string }>;
  *    permission prompt where a plan menu was, a wording this reads as nothing, two
  *    lines that say it). A start line is never the answer to a request for changes;
  *  - null: not a plan answer at all, so the poll's own steps go on.
+ * An answer that names a line in the menu's own words (a card read off the screen, a
+ * typed reply) was numbered by the line's place in a list, which is another line's number
+ * once the menu was not read whole. A plan menu then gets no key at all, and any other
+ * numbered menu gets the number the line shows on screen.
  */
 export function planLine(menu: InteractivePrompt, poll: PollMessage): { steps: Steps; kept?: ContextKept } | { refuse: PlanRefusal } | null {
-  // A question's own free-text and checkbox rows, and a menu with no numbers to press, are not this menu.
-  if (isAskUserQuestionMenu(menu) || menu.unnumbered) return null;
+  if (menu.unnumbered) return null;
+  // A question's card knows the question's own options, so its numbers are right whatever was read here. A typed reply was read off this screen.
+  if (isAskUserQuestionMenu(menu) && !(menu.misnumbered && poll.typed)) return null;
   const intent = planIntent(poll, menu);
+  const steps = pollMenuSteps(poll);
+  if (!intent && steps.some((step) => /^\d+$/.test(step.key))) {
+    if (menu.misnumbered && looksLikePlanMenu(menu)) return { refuse: "menu-unread" };
+    const row = steps.length === 1 && poll.display !== undefined ? selectDialogOption(menu.options, steps[0].key, poll.display) : undefined;
+    const number = row && (menu.misnumbered ?? menu.options.map((_, i) => i + 1))[menu.options.indexOf(row)];
+    if (number && number <= 9) return { steps: [{ key: String(number) }] };
+    if (number || menu.misnumbered) return { refuse: "menu-unread" };
+  }
   if (!intent) {
     // A bare number on a plan menu that no plan card sends: "2" is a different line on each menu, so none is guessed.
-    const [only] = pollMenuSteps(poll);
-    return poll.display === undefined && pollMenuSteps(poll).length === 1 && /^\d+$/.test(only.key) && looksLikePlanMenu(menu) ? { refuse: "number-alone" } : null;
+    return poll.display === undefined && steps.length === 1 && /^\d+$/.test(steps[0].key) && looksLikePlanMenu(menu) ? { refuse: "number-alone" } : null;
   }
   // A line's place is its number only on a menu read from its line 1, and a two digit number would press its first digit.
   if (menu.misnumbered || menu.options.length > 9) return { refuse: "menu-unread" };

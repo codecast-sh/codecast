@@ -8,9 +8,9 @@ import { isUsageLimitDialog } from "@codecast/shared/contracts";
 // `unnumbered`: the menu's rows carry no digits, so an answer must move the
 // highlight (selectHighlightedOption) rather than press a digit. `detail`: the
 // dialog's own explanatory text between its title and its options. `misnumbered`:
-// the rows read do not count 1, 2, 3 …, so the menu was not read whole and a row's
-// place in the list is not its number on screen.
-export type InteractivePrompt = { question: string; options: Array<{ label: string; description?: string }>; isConfirmation?: boolean; header?: string; firstOptionIdx?: number; multiSelect?: boolean; unnumbered?: boolean; detail?: string; askUserQuestion?: boolean; misnumbered?: boolean };
+// the rows' own numbers, only when they do not count 1, 2, 3 …: the menu was not read
+// whole, and a row's place in the list is not the key that picks it.
+export type InteractivePrompt = { question: string; options: Array<{ label: string; description?: string }>; isConfirmation?: boolean; header?: string; firstOptionIdx?: number; multiSelect?: boolean; unnumbered?: boolean; detail?: string; askUserQuestion?: boolean; misnumbered?: number[] };
 
 // Unicode "Box Drawing" block (┌┐└┘─│ …). An AskUserQuestion option's `preview`
 // renders as a box to the RIGHT of the options; tmux capture-pane flattens those
@@ -302,7 +302,7 @@ export function parseInteractivePrompt(text: string, structural = false): Intera
     if (hasCursorIndicator || hasFooter) {
       const { header, question } = extractPromptHeading(lines, firstOptionIdx);
       const auq = askUserQuestionFooter(lines, lastOptionIdx);
-      return { question, options, firstOptionIdx, ...(header ? { header } : {}), ...(hasCheckbox ? { multiSelect: true } : {}), ...(auq ? { askUserQuestion: true } : {}), ...(countsFromOne() ? {} : { misnumbered: true }) };
+      return { question, options, firstOptionIdx, ...(header ? { header } : {}), ...(hasCheckbox ? { multiSelect: true } : {}), ...(auq ? { askUserQuestion: true } : {}), ...(countsFromOne() ? {} : { misnumbered: numbers }) };
     }
   }
 

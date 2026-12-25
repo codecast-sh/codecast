@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { LateAnswerError, lateAnswerNotice } from "./lateAnswer";
 import { cleanupFixtures, fixture } from "./test-helpers/machinePromptFixture";
+import { parseInteractivePrompt } from "./interactivePrompt";
+import { typedPollAnswer } from "./typedPollAnswer";
 import { NOT_PLAN_MENUS, numberedPlan, PLAN_MENUS, planPane } from "./test-helpers/planMenuFixtures";
 
 afterEach(cleanupFixtures);
@@ -68,6 +70,22 @@ describe("a plan answer that cannot be told from another line is refused", () =>
     const cut = lines.slice(lines.findIndex((l) => l.includes("2. Yes, manually"))).join("\n");
     for (const body of Object.values(SENT)) expect((await refused(cut, body)).reason).toBe("menu-unread");
   }, 30_000);
+  // The same menu answered in its own words: a card the daemon read off the screen sends a line's label with its place in
+  // the list, and so does a typed reply. "Yes, manually approve edits" pressed "1" here, which is the bypass line.
+  test("a menu whose first line has scrolled away, answered by a line's own words", async () => {
+    const rows = ["Yes, and switch to BYPASS PERMISSIONS (no further prompts) for this session", "Yes, manually approve edits", "Tell Claude what to change"];
+    for (const cursor of [1, 2]) {
+      const lines = planPane(rows, cursor).split("\n");
+      const cut = lines.slice(lines.findIndex((l) => l.includes("2. Yes, manually"))).join("\n");
+      const menu = parseInteractivePrompt(cut, true)!;
+      expect(menu.options.map((o) => o.label)).toEqual(rows.slice(1));
+      const bodies = [
+        ...menu.options.map((o, i) => ({ __cc_poll: true, keys: [String(i + 1)], display: o.label })),
+        ...["Yes, manually approve edits", "Tell Claude what to change", "2", "3"].map((typed) => JSON.parse(typedPollAnswer(menu, typed)!)),
+      ];
+      for (const body of bodies) expect((await refused(cut, body)).reason).toBe("menu-unread");
+    }
+  }, 30_000);
   test("a number alone on a plan menu names no line", async () => {
     const err = await refused(planPane(PLAN_MENUS[0].rows), { __cc_poll: true, keys: ["2"] });
     expect(err.reason).toBe("number-alone");
@@ -107,3 +125,28 @@ test("the person hears that the context was kept, after the key and only for the
     expect(other.contextKept).toEqual([]);
   }
 }, 30_000);
+
+describe("an answer in the menu's own words", () => {
+  const own = (menu: string, label: string, key: string) => answer(menu, { __cc_poll: true, keys: [key], display: label });
+  test("presses the line it names, though the card that sent it had counted the plan's steps too", async () => {
+    const pane = planPane(["Yes, and bypass permissions", "Yes, manually approve edits", "Tell Claude what to change"], 0, numberedPlan(9));
+    expect(await own(pane, "Yes, manually approve edits", "11")).toEqual(["2"]);
+    expect(await own(pane, "Yes, manually approve edits", "2")).toEqual(["2"]);
+  }, 30_000);
+  test("typed at a question whose first options are cut off, it picks the option it names", async () => {
+    const cut = "  2. Blue\n❯ 3. Green\n  4. Type something.\n  5. Chat about this\nEnter to select · ↑/↓ to navigate · Esc to cancel";
+    const typed = JSON.parse(typedPollAnswer(parseInteractivePrompt(cut, true)!, "green")!);
+    expect(await answer(cut, typed)).toEqual(["3"]);
+    // One converted before the numbers were known carries the option's place, which is another option's number.
+    expect(await answer(cut, { ...typed, keys: ["2"] })).toEqual(["3"]);
+    // The question's card knows the question itself, so its number stands.
+    expect(await answer(cut, { __cc_poll: true, keys: ["3"], display: "Green" })).toEqual(["3"]);
+  }, 30_000);
+  test("on a permission prompt that is cut off, No is not the line that stops asking", async () => {
+    const cut = "   2. Yes, and don't ask again for: rm -rf build\n ❯ 3. No, and tell Claude what to do differently (esc)";
+    const no = "No, and tell Claude what to do differently (esc)";
+    expect(await own(cut, no, "2")).toEqual(["3"]);
+    expect(await answer(cut, JSON.parse(typedPollAnswer(parseInteractivePrompt(cut, true)!, "3")!))).toEqual(["3"]);
+    expect((await refused(cut, { __cc_poll: true, keys: ["1"] })).reason).toBe("menu-unread");
+  }, 30_000);
+});
