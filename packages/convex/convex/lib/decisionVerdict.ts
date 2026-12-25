@@ -2,7 +2,9 @@
 // reading it off a resolved row, the one-line label the asking agent acts on,
 // and validating a raw answer against the row's kind. Split out of
 // sessionDecisions.ts so the queue's mutations and the run gates share them.
-import { decisionAnswerLabel } from "@codecast/shared/contracts";
+// With them, a form's answer as an app sends it (below).
+import { decisionAnswerLabel, parseDecisionAnswer } from "@codecast/shared/contracts";
+import { fieldLabels, maybeUntouched, unansweredFields, unconfirmedNote } from "@codecast/shared/contracts/decisionForm";
 import type { Doc } from "../_generated/dataModel";
 
 type DecisionKind = "single" | "multi" | "rank" | "form";
@@ -51,8 +53,9 @@ export function normalizeVerdict(row: DecisionRow, raw: Verdict): Verdict | { er
   const values = raw.answer_json;
   if (!values || typeof values !== "object" || Array.isArray(values)) return { error: "form answer needs key=value pairs" };
   const fields = row.form?.fields ?? [];
+  const left = fields.filter((f) => values[f.key] === undefined || values[f.key] === null);
+  if (left.length) return { error: `form field${left.length === 1 ? "" : "s"} missing: ${left.map((f) => f.key).join(", ")}` };
   for (const f of fields) {
-    if (!(f.key in values)) return { error: `form field missing: ${f.key}` };
     const val = values[f.key];
     // Each value must match the field's declared type: the CLI coerces by
     // that type, and the web sends typed inputs; anything else is refused.
@@ -64,4 +67,45 @@ export function normalizeVerdict(row: DecisionRow, raw: Verdict): Verdict | { er
     }
   }
   return { status: "answered", answer_json: values, answer_text: raw.answer_text };
+}
+
+// A form's answer as an app sends it (the dispatch rail, sessionDecisions.resolve): every field must be answered, and
+// one from an app that does not say each was chosen is marked with the fields it may have filled in by itself
+// (shared/contracts/decisionForm). The asking session reads the mark with the answer.
+type Patch = { status?: string; answer_index?: number; answer_text?: string; answer_json?: any };
+
+/**
+ * The mark an app's answer leaves on a form: the keys to confirm, or none. `error` refuses it, in words for the person:
+ * a field left out, a value its field cannot hold, or possibly untouched fields on a run's card, which the run acts on
+ * with no session reading the mark. Typed words answer a form whole, as they do any card.
+ */
+export function appFormAnswer(row: Pick<DecisionRow, "kind" | "form" | "options" | "workflow_run_id">, patch: Patch, chosen: boolean): { error: string } | { answer_unconfirmed?: string[] } {
+  if (row.kind !== "form" || patch.status !== "answered") return {};
+  if (patch.answer_json === undefined && patch.answer_index === undefined && patch.answer_text?.trim()) return { answer_unconfirmed: undefined };
+  const fields = row.form?.fields;
+  const left = unansweredFields(fields, patch.answer_json).filter((f) => patch.answer_json?.[f.key] === undefined || patch.answer_json[f.key] === null || patch.answer_json[f.key] === "");
+  if (left.length) return { error: `Not answered: ${left.map((f) => f.label).join(", ")}` };
+  const verdict = normalizeVerdict(row as DecisionRow, { status: "answered", answer_json: patch.answer_json, answer_text: patch.answer_text });
+  if ("error" in verdict) return verdict;
+  const keys = chosen ? [] : maybeUntouched(fields, patch.answer_json);
+  if (keys.length && row.workflow_run_id) {
+    return { error: `This version of the app can't tell whether you chose ${fieldLabels(fields, keys).join(", ")}. Update the app, or answer on the web.` };
+  }
+  return { answer_unconfirmed: keys.length ? keys : undefined };
+}
+
+/** The mark (unconfirmedNote) on the note of a task waiting on the decision, whose worker may be another session. `named`: its readers may
+ *  read the decision. */
+export const waitNoteOf = (row: Pick<DecisionRow, "form" | "answer_unconfirmed">, named = true): string =>
+  row.answer_unconfirmed?.length ? (named ? `not confirmed by the person: ${fieldLabels(row.form?.fields, row.answer_unconfirmed).join(", ")}` : "part of it is not confirmed by the person") : "";
+
+/** The note as a message of its own, when the app's answer reached the session before the row it marks: the content to
+ *  send, or null when the answer has not been sent yet (sendAttribution.withUnconfirmedNote adds it then). */
+export async function lateUnconfirmedNote(ctx: { db: any }, row: DecisionRow): Promise<string | null> {
+  const note = unconfirmedNote(row);
+  if (!note) return null;
+  const label = decisionAnswerLabel(row, row)?.trim();
+  const recent = await ctx.db.query("pending_messages").withIndex("by_conversation_created", (q: any) => q.eq("conversation_id", row.conversation_id)).order("desc").take(20);
+  const sent = recent.some((m: Doc<"pending_messages">) => { const said = parseDecisionAnswer(m.content); return said?.id === String(row._id) && said.answer === label; });
+  return sent ? `About the answer to ${row.short_id ?? "your question"}. ${note}` : null;
 }

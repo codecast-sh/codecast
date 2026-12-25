@@ -11,6 +11,11 @@
 // mid-prompt still sees the prompt and can answer it.
 
 import * as fs from "node:fs";
+import { StringDecoder } from "node:string_decoder";
+import { resolveCastInvocation } from "../castInvocation.js";
+import { buildDisclaimShellPrefix } from "../disclaim.js";
+import { buildMatcher, collectFromEnv, redactWithMatcher } from "../knownValueRedaction.js";
+import { redactSecrets } from "../secretRedaction.js";
 import * as net from "node:net";
 import { spawn } from "../proc.js";
 import type { Options, SpawnOptions, SpawnedProcess } from "@anthropic-ai/claude-agent-sdk";
@@ -22,6 +27,8 @@ import { encodeFrame, frameReader, type ClientFrame, type HostFrame, type SdkHos
 
 export interface RunHostOptions {
   spec: SdkLaunchSpec;
+  platform?: NodeJS.Platform;
+  castArgv?: () => string[];
   paths?: SdkHostPaths;
   env?: Record<string, string | undefined>;
   /** The SDK's query(); tests pass the real one too, with a fake claude executable. */
@@ -32,7 +39,7 @@ export interface RunHostOptions {
 }
 
 /** A spawn that runs claude behind an argv prefix (the TCC disclaim wrapper). */
-function prefixedSpawn(prefix: string[]): (options: SpawnOptions) => SpawnedProcess {
+function prefixedSpawn(prefix: string[], stderr: (data: string) => void): (options: SpawnOptions) => SpawnedProcess {
   return (options) => {
     const child = spawn(prefix[0], [...prefix.slice(1), options.command, ...options.args], {
       cwd: options.cwd,
@@ -40,6 +47,9 @@ function prefixedSpawn(prefix: string[]): (options: SpawnOptions) => SpawnedProc
       stdio: ["pipe", "pipe", "pipe"],
       signal: options.signal,
     });
+    const decoder = new StringDecoder("utf8");
+    child.stderr?.on("data", (chunk: Buffer) => stderr(decoder.write(chunk)));
+    child.stderr?.on("end", () => { const rest = decoder.end(); if (rest) stderr(rest); });
     return child as unknown as SpawnedProcess;
   };
 }
@@ -62,7 +72,12 @@ function socketAnswers(socket: string): Promise<boolean> {
 export type HostSession = ClaudeSdkSession | GrokAcpSession;
 
 export async function runClaudeSdkHost(opts: RunHostOptions): Promise<{ stop: () => Promise<void>; session: HostSession }> {
-  const { spec } = opts;
+  // Old registries can name a deleted checkout. The host resolves its own wrapper each time.
+  const { spawnPrefix: _legacy, ...saved } = opts.spec;
+  const invocation = () => { const { cmd, prefixArgs } = resolveCastInvocation(); return [cmd, ...prefixArgs]; };
+  const prefix = buildDisclaimShellPrefix("cast", { platform: opts.platform, env: opts.env })
+    ? [...(opts.castArgv ?? invocation)(), "_disclaimed", "--"] : [];
+  const spec = { ...saved, spawnPrefix: prefix };
   const paths = opts.paths ?? sdkHostPaths(spec.sessionId);
   const log = opts.log ?? ((line: string) => console.log(`${new Date().toISOString()} ${line}`));
   const exit = opts.onExit ?? ((code: number) => process.exit(code));
@@ -72,21 +87,47 @@ export async function runClaudeSdkHost(opts: RunHostOptions): Promise<{ stop: ()
     fs.rmSync(paths.socket, { force: true });
   }
 
+  const secretMatcher = buildMatcher(collectFromEnv({ ...(opts.env ?? process.env), ...spec.env }));
+  const redact = (text: string) => redactWithMatcher(redactSecrets(text), secretMatcher);
+  let stderrPending = "";
+  const stderrLines: string[] = [];
+  let oversizedLine = false;
+  const stderr = (data: string) => {
+    stderrPending += data;
+    const lines = stderrPending.split(/\r?\n/);
+    stderrPending = lines.pop() ?? "";
+    // Omit oversized lines whole so a credential cannot straddle a truncation boundary.
+    if (oversizedLine && lines.length) { lines[0] = "[stderr line omitted: too long]"; oversizedLine = false; }
+    if (stderrPending.length > 8192) { stderrPending = ""; oversizedLine = true; }
+    for (const line of lines) {
+      const safe = redact(line).slice(-2048);
+      log(`[${spec.agent ?? "claude"}] ${safe}`);
+      stderrLines.push(safe);
+      if (stderrLines.length > 10) stderrLines.shift();
+    }
+  };
+  const failureReason = (reason: string) => {
+    if (stderrPending || oversizedLine) stderr("\n");
+    const safe = redact(reason);
+    return !session.init && stderrLines.length ? `${safe}\n${stderrLines.join("\n")}` : safe;
+  };
   const session: HostSession = spec.agent === "grok"
-    ? new GrokAcpSession(spec, opts.env ?? process.env, { log })
+    ? new GrokAcpSession(spec, opts.env ?? process.env, { log, stderr })
     : await (async () => {
       const queryFn = opts.query ?? (await import("@anthropic-ai/claude-agent-sdk")).query;
       const options = sdkQueryOptions(spec, opts.env ?? process.env);
-      if (spec.spawnPrefix?.length) options.spawnClaudeCodeProcess = prefixedSpawn(spec.spawnPrefix);
-      options.stderr = (data) => log(`[claude] ${data.trimEnd()}`);
+      if (spec.spawnPrefix?.length) options.spawnClaudeCodeProcess = prefixedSpawn(spec.spawnPrefix, stderr);
+      options.stderr = stderr;
       return new ClaudeSdkSession(options, queryFn);
     })();
   const startedAt = Date.now();
   const clients = new Set<net.Socket>();
   const handledSends = new Map<string, Promise<string>>();
   let tooOld = false;
+  let exitReason: string | undefined;
 
   const state = (): SdkHostState => ({
+    ...(exitReason ? { exitReason } : {}),
     sessionId: spec.sessionId,
     claudeSessionId: session.claudeSessionId,
     conversationId: spec.conversationId,
@@ -117,7 +158,7 @@ export async function runClaudeSdkHost(opts: RunHostOptions): Promise<{ stop: ()
 
   session.on("status", (s) => {
     log(`status ${s}`);
-    changed();
+    if (s !== "stopped") changed();
   });
   session.on("activity", (activity) => {
     broadcast({ type: "activity", activity });
@@ -230,8 +271,10 @@ export async function runClaudeSdkHost(opts: RunHostOptions): Promise<{ stop: ()
   session.on("exit", (reason) => {
     if (exited) return;
     exited = true;
+    reason = failureReason(reason);
+    exitReason = tooOld ? "too_old" : reason;
     log(`claude exited: ${reason}`);
-    persist();
+    changed();
     broadcast({ type: "exit", reason: tooOld ? "too_old" : reason });
     // Let the exit frame reach every client before the sockets close.
     setTimeout(() => {
@@ -245,7 +288,7 @@ export async function runClaudeSdkHost(opts: RunHostOptions): Promise<{ stop: ()
       exit(0);
     }, 200);
   });
-  session.ready.catch((err) => log(`${spec.agent ?? "claude"} did not start: ${(err as Error).message}`));
+  session.ready.catch((err) => log(`${spec.agent ?? "claude"} did not start: ${redact((err as Error).message)}`));
 
   return { stop, session };
 }

@@ -108,9 +108,9 @@ describe("the words a typed answer was read from", () => {
   const menu = { options: ["Red", "Blue", "Type something else", "Chat about this"].map(label => ({ label })) };
 
   test("words that name an option keep their own text beside the option, whole", () => {
-    const words = "Make the blue header taller and add a footer";
-    expect(answer(menu, `  ${words}\n`)).toMatchObject({ keys: ["2"], display: "Blue", typed: words });
-    expect(answer({ options: [{ label: "Continue" }, { label: "Cancel" }], isConfirmation: true }, "continue, but wait for the build")).toMatchObject({ keys: ["Enter"], typed: "continue, but wait for the build" });
+    expect(answer(menu, "  BLUE\n")).toMatchObject({ keys: ["2"], display: "Blue", typed: "BLUE" });
+    expect(answer({ options: [{ label: "Continue" }, { label: "Cancel" }], isConfirmation: true }, "continue, but wait for the build")).toBeNull();
+    expect(answer(menu, "Make the blue header taller and add a footer")).toBeNull();
   });
 
   test("words that name nothing carry no field of the kind, they are the text itself", () => {

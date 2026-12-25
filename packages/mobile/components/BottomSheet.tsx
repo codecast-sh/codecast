@@ -1,6 +1,7 @@
 import { useContext, useEffect, useRef, type ReactNode } from 'react';
 import { NavigationContext } from '@react-navigation/native';
-import { KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, View } from 'react-native';
+import { KeyboardAvoidingView, Platform, Pressable, StyleSheet, View } from 'react-native';
+import { CoverModal } from '@/components/CoverModal';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { themedStyles } from '@/constants/Theme';
 
@@ -31,7 +32,7 @@ export function BottomSheet({
   close.current = onClose;
   useEffect(() => (nav && visible ? nav.addListener('blur', () => close.current()) : undefined), [nav, visible]);
   return (
-    <Modal
+    <CoverModal
       visible={visible}
       transparent
       animationType="slide"
@@ -49,7 +50,7 @@ export function BottomSheet({
           </Pressable>
         </Pressable>
       </KeyboardAvoidingView>
-    </Modal>
+    </CoverModal>
   );
 }
 

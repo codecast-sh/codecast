@@ -5,7 +5,8 @@ import { getAuthenticatedUserId } from "./pendingMessages";
 import { workspaceGrantsAccess } from "./lib/access";
 import { roleByHandleForRead, rolesInBoundary, userCanAdminRole } from "./lib/orgAccess";
 import { checkConversationAccess } from "./privacy";
-import { personName, performReparentSession } from "./sessionOwnership";
+import { performReparentSession } from "./sessionOwnership";
+import { namerFor } from "./lib/personNaming";
 import { performReparentRole, performSetCaps, performSetTrust, performUpdateRole } from "./orgRoles";
 import { ownerSetOf, removeSessionOwnerRow, setSessionOwnerRows, syncPrimaryOwnerCache } from "./sessionOwners";
 import { patchTask } from "./lib/agentTaskRows";
@@ -67,11 +68,11 @@ async function entryOf(ctx: Ctx, userId: Id<"users">, batch: any): Promise<OrgLo
   return {
     _id: String(batch._id), batch: String(batch._id), workspace: batch.workspace, ...(batch.team_id ? { team_id: String(batch.team_id) } : {}),
     seq: batch.seq, at: batch.created_at, door: batch.door, gesture: batch.gesture,
-    actor: { user_id: String(batch.user_id), name: personName(actor ?? {}), ...(batch.proposal ? { proposal: batch.proposal } : {}), ...(batch.ask ? { ask: batch.ask } : {}) },
+    actor: { user_id: String(batch.user_id), name: await namerFor(ctx, userId).name(actor), ...(batch.proposal ? { proposal: batch.proposal } : {}), ...(batch.ask ? { ask: batch.ask } : {}) },
     row_count: batch.row_count, kinds: batch.kinds, lead: lead ? publicRow(lead) : null, role_ids: batch.role_ids,
     ...(batch.undoes ? { undoes: String(batch.undoes) } : {}),
     ...(batch.gesture === "undo" ? { undoes_lead: targetLead?.workspace === batch.workspace ? publicRow(targetLead) : null } : {}),
-    ...(undone ? { undone_by: { ...undone, name: personName((await ctx.db.get(undone.user_id)) ?? {}) } } : {}),
+    ...(undone ? { undone_by: { ...undone, name: await namerFor(ctx, userId).name(await ctx.db.get(undone.user_id)) } } : {}),
     may_undo: !!lead && await mayChangeRow(ctx, userId, lead),
   };
 }

@@ -6,7 +6,7 @@ import { useCallback, useMemo, useState } from "react";
 import { ShortId } from "../ShortId";
 import Link from "next/link";
 import { toast } from "sonner";
-import { decisionAnswerLabel } from "@codecast/shared/contracts";
+import { answerWords } from "@codecast/shared/contracts/decisionForm";
 import { ChevronDown, ChevronRight, Layers, ShieldCheck, SlidersHorizontal, Undo2, Terminal } from "lucide-react";
 import { useInboxStore, useTrackedStore, getProjectName, type SessionDecisionItem, type HandledDecisionItem } from "../../store/inboxStore";
 import { useCollectionRows } from "../../hooks/useCollectionRows";
@@ -313,7 +313,7 @@ function HandledSection({ rows }: { rows: HandledDecisionItem[] }) {
       {open && (
         <ul className="space-y-1.5">
           {rows.map((d) => {
-            const answer = decisionAnswerLabel(d, d);
+            const answer = answerWords(d);
             return (
               <li key={d._id} className="rounded-lg border border-sol-border/60 bg-sol-card/30 px-4 py-2.5">
                 <div className="flex items-center gap-2 flex-wrap text-meta text-sol-text-dim">

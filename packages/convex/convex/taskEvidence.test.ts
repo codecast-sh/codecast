@@ -168,6 +168,19 @@ describe("L6 cast task handoff --page (artifacts.attachFromCLI)", () => {
 });
 
 describe("L6 tasks.evidence (taskEvidence.get)", () => {
+  test("a locked page is listed without its picture, an image page included", async () => {
+    const page = { user_id: OWNER, size: 1, version: 1, task_id: T1, station: "open", created_at: 1, updated_at: NOW };
+    const { ctx } = await fixtures({
+      artifacts: [
+        { ...page, _id: "art_l1", slug: "locked1", title: "Locked", storage_id: "st_l1", thumb_storage_id: "thumb_l1", password_hash: "h" },
+        { ...page, _id: "art_l2", slug: "locked2", title: "Locked picture", kind: "image", storage_id: "st_l2", email_gate: true, owner_key: "k" },
+        { ...page, _id: "art_o1", slug: "openpic", title: "Open picture", kind: "image", storage_id: "st_o1" },
+      ],
+    });
+    const ev = (await (get as any)._handler(ctx, { api_token: TOKEN_OWNER, task_id: "ct-1" }))!;
+    expect(Object.fromEntries(ev.pages.map((p: any) => [p.slug, p.thumbnail_url]))).toEqual({ locked1: null, locked2: null, openpic: "https://storage/st_o1" });
+  });
+
   test("pages grouped by station with thumbnails, docs naming the task, session images, handoff fields, PR and verdict", async () => {
     const { ctx } = await fixtures();
     const ev = (await (get as any)._handler(ctx, { api_token: TOKEN_OWNER, task_id: "ct-1" }))!;

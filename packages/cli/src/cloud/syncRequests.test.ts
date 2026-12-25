@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { LEFT_BEHIND_BY_DEFAULT } from "../remote/leaveBehind";
 import { handleSyncRequest, mapPath, packCommand } from "./syncRequests";
 import { requestPath } from "./syncCli";
 
@@ -91,6 +93,9 @@ describe("what stayed behind, in a few lines", () => {
       "  a.mp4 (5 MB): audio or video, fetched when needed",
       "  cast sync pull <path> brings any of these here",
     ]);
+    const key = { path: LEFT_BEHIND_BY_DEFAULT[0]!, reason: "credential" as const };
+    expect(skippedLines("the laptop", [key], true).join()).not.toContain("cast sync pull");
+    expect(skippedLines("the laptop", [key, { path: "a.mp4", reason: "media" }], true).at(-1)).toBe("  cast sync pull <path> brings any of these here, except the credential files");
   });
 });
 
@@ -143,5 +148,89 @@ describe("only this laptop's own checkouts are served", () => {
   test("a local_root the laptop never reported is refused before anything is read", async () => {
     const deps = { jobs: {} as any, hostFor: () => ({ user: "u", address: "h" }) as any, scopeFor: () => undefined, isProjectRoot: async (r: string) => r === "/Users/me/src/app" };
     await expect(handleSyncRequest({ op: "diff", conversation_id: "c", host_device_id: "d", remote_cwd: "/w", local_root: "/Users/me", paths: [".ssh/id_rsa"] }, deps)).rejects.toThrow("not a project checkout on this laptop");
+  });
+});
+
+describe("credential files that stay on the laptop", () => {
+  test("a pull that names one, a folder holding one, a link to one, or a commit with one is refused", async () => {
+    const [NAMED] = LEFT_BEHIND_BY_DEFAULT as [string];
+    const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "sync-held-")));
+    try {
+      const root = path.join(home, "src/app");
+      const git = (...args: string[]) => execFileSync("git", ["-C", root, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { encoding: "utf-8" });
+      fs.mkdirSync(path.dirname(path.join(root, NAMED)), { recursive: true });
+      fs.writeFileSync(path.join(root, NAMED), "ADMINKEY\n");
+      fs.symlinkSync(path.join(root, NAMED), path.join(root, "notes.txt"));
+      const deps = { jobs: {} as any, hostFor: () => ({ user: "u", address: "host.invalid", homeDir: "/home/u" }) as any, scopeFor: () => undefined, isProjectRoot: async () => true, home };
+      const pull = (extra: object) => handleSyncRequest({ op: "pull", conversation_id: "c", host_device_id: "d", remote_cwd: "/w", local_root: root, ...extra }, deps);
+      await expect(pull({ paths: [NAMED] })).rejects.toThrow(`${NAMED} stays on the laptop`);
+      await expect(pull({ paths: ["notes.txt"] })).rejects.toThrow("stays on the laptop");
+      await expect(pull({ paths: [NAMED.split("/")[0]] })).rejects.toThrow("so name the parts of");
+      git("init", "-q");
+      git("add", "-A");
+      git("commit", "-qm", "oops");
+      await expect(pull({ ref: "HEAD" })).rejects.toThrow("holds a file that must stay on this machine");
+    } finally { fs.rmSync(home, { recursive: true, force: true }); }
+  });
+
+  // A folder that is sent whole, a folder a move would skip, a linked parent, a nested repository, and a named folder.
+  test("no pull or diff reaches one another way, and what holds none still goes", async () => {
+    const [NAMED] = LEFT_BEHIND_BY_DEFAULT as [string];
+    const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "sync-ways-")));
+    try {
+      const root = path.join(home, "src/app");
+      const put = (rel: string, text = "ADMINKEY\n") => { fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true }); fs.writeFileSync(path.join(root, rel), text); };
+      const asks: string[] = [];
+      // The host's address is asked for only once nothing refused, so a request that would send says so here.
+      const deps = { jobs: { describe: () => undefined } as any, hostFor: () => ({ user: "u", homeDir: "/home/u", get address() { asks.push("sent"); throw new Error("reached the host"); } }) as any, scopeFor: () => undefined, isProjectRoot: async () => true, home };
+      const ask = (op: "pull" | "diff", p: string) => handleSyncRequest({ op, conversation_id: "c", host_device_id: "d", remote_cwd: "/w", local_root: root, paths: [p] }, deps);
+      const held = async (p: string) => {
+        for (const op of ["pull", "diff"] as const) await expect(ask(op, p), `${op} ${p}`).rejects.toThrow(/stays on the laptop|must stay on this machine|is reached through the link/);
+      };
+      put(NAMED);
+      await held(NAMED);
+      put(`out/dist/${NAMED}`);
+      await held("out");
+      put(`deps/node_modules/x/${NAMED}`);
+      await held("deps");
+
+      put("copy/real/.env.local");
+      fs.mkdirSync(path.join(root, "copy", path.dirname(path.dirname(NAMED))), { recursive: true });
+      fs.symlinkSync(path.join(root, "copy/real"), path.join(root, "copy", path.dirname(NAMED)));
+      await held("copy/real/.env.local");
+      await held("copy/real");
+
+      const git = (...args: string[]) => execFileSync("git", ["-C", path.join(root, "nested/repo"), "-c", "user.name=t", "-c", "user.email=t@t", ...args], { encoding: "utf-8" });
+      put(`nested/repo/${NAMED}`);
+      git("init", "-q");
+      git("add", "-A");
+      await held("nested");
+      git("commit", "-qm", "oops");
+      git("rm", "-qr", NAMED.split("/")[0]!);
+      git("commit", "-qm", "gone");
+      for (const p of [".git", ".git/objects", ".git/HEAD"]) await held(`nested/repo/${p}`);
+      // Bare, and with the commit reachable from nothing: only an object still holds the file.
+      execFileSync("git", ["clone", "-q", "--bare", path.join(root, "nested/repo"), path.join(root, "bare/app.git")]);
+      for (const p of ["bare", "bare/app.git", "bare/app.git/objects"]) await held(p);
+      expect(asks).toEqual([]);
+
+      put("plain/dist/a.js", "1\n");
+      execFileSync("git", ["init", "-q", path.join(root, "plain/repo")]);
+      await expect(ask("pull", "plain")).rejects.toThrow("reached the host");
+      // A worktree inside the bare repository it belongs to is a checkout, not part of the store.
+      execFileSync("git", ["-C", path.join(root, "bare/app.git"), "worktree", "add", "-q", "--detach", "main"]);
+      put("bare/app.git/main/a.txt", "1\n");
+      for (const p of ["bare/app.git/main/a.txt", "bare/app.git/main"]) await expect(ask("pull", p)).rejects.toThrow("reached the host");
+      await expect(ask("diff", "bare/app.git/main/a.txt")).rejects.toThrow("reached the host");
+      expect(asks.splice(1)).toHaveLength(3);
+      await held("bare/app.git/worktrees/main");
+
+      // The repository's files go and its store does not.
+      await expect(ask("pull", "nested")).rejects.toThrow("reached the host");
+      expect(asks).toEqual(["sent", "sent"]);
+      const sent = execFileSync("bash", ["-c", `${packCommand(root, ["nested", "plain"], false)} | tar -tf -`], { encoding: "utf-8", env: { ...process.env, COPYFILE_DISABLE: "1" } });
+      expect(sent).toContain("plain/dist/a.js");
+      expect(sent).not.toContain(".git");
+    } finally { fs.rmSync(home, { recursive: true, force: true }); }
   });
 });

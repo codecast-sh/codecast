@@ -18,6 +18,9 @@ concurrency:
   group: ci-${{ github.event.pull_request.number || (github.run_attempt == 1 && 'main') || format('main-{0}-{1}', github.sha, github.run_attempt) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# The gated jobs stand with the long ones first: codecast's pool starts them in
+# this order, sixteen runners at once, and a long job that waits for a runner
+# sets the run's time (ct-118651).
 jobs:
   # Why a job and not `on.pull_request.paths`: path filters drop the checks
   # from the run entirely, so a branch protection rule waiting on `verify`
@@ -42,10 +45,10 @@ jobs:
       docs: ${{ steps.scope.outputs.docs }}
       run_build: ${{ steps.scope.outputs.run_build }}
       run_typecheck: ${{ steps.scope.outputs.run_typecheck }}
-      run_lint: ${{ steps.scope.outputs.run_lint }}
-      run_test_convex: ${{ steps.scope.outputs.run_test_convex }}
       run_test_web: ${{ steps.scope.outputs.run_test_web }}
       run_test_cli: ${{ steps.scope.outputs.run_test_cli }}
+      run_lint: ${{ steps.scope.outputs.run_lint }}
+      run_test_convex: ${{ steps.scope.outputs.run_test_convex }}
       run_test_computer: ${{ steps.computer_scope.outputs.run_test_computer }}
       run_test_platform: ${{ steps.scope.outputs.run_test_platform }}
       run_test_shared: ${{ steps.scope.outputs.run_test_shared }}
@@ -198,17 +201,16 @@ jobs:
     if: needs.code_paths.outputs.run_typecheck == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    # The programs in .codecast/check.toml, in three jobs of about equal cold
-    # time (web alone, ~230s), on a push as on a pull request. Build info keeps
-    # a push that touches no Convex module near a minute, but a change to any
-    # Convex function changes the generated `api` type every other program
-    # imports, so web, cli, evals and sim are all checked again from scratch:
-    # in one job that was 575-782s, the longest job of 4 in 6 main runs on
-    # 2026-12-08. The other job matrices below narrow on a push to main (the
-    # free plan runs 20 jobs at once for the whole repository) and widen where
-    # the repository variable CI_WIDE is true (codecast's own pool, in
-    # .codecast/ci.toml [vars]). mobile is left out: `cast check mobile` is its
-    # only check (see the contract test).
+    # The programs in .codecast/check.toml, in three jobs, on a push as on a pull
+    # request. `bun check` (TypeScript's native compiler) checks each one whole
+    # in under a minute on one thread, so no build info is kept. More threads are
+    # no faster: each works out the generated `api` type again, and sim took 123s
+    # on four against 53s on one. tsc took 300s for web after any change to a
+    # Convex function, which changes that type (ct-118651). The other job
+    # matrices narrow on a push to main (the free plan runs 20 jobs at once for
+    # the whole repository) and widen where the repository variable CI_WIDE is
+    # true (codecast's own pool, in .codecast/ci.toml [vars]). mobile is left
+    # out: `cast check mobile` is its only check (see the contract test).
     strategy:
       fail-fast: false
       matrix:
@@ -220,123 +222,23 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
+      # 1.5 is the first bun whose checker agrees with tsc here: 1.4.4 reports
+      # errors tsc does not, and takes 22 GB for web where 1.5 takes 1.3.
       - uses: ./.github/actions/setup-bun
-
-      # tsc --incremental keeps what it learned about every file in a build
-      # info file, and checks only what a change can reach when it finds one.
-      # main saves its build info after every push; any run starts from the
-      # newest one. A stale or missing one costs time, never correctness: tsc
-      # re-reads every file and re-checks those whose content changed.
-      - name: Restore build info
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
-          path: ${{ runner.temp }}/tsbuildinfo
-          key: tsbuildinfo-${{ matrix.key }}-${{ github.sha }}
-          # The group's newest build info from main; until main has saved one,
-          # the whole set it saved under "all" when it ran a single job.
-          restore-keys: |
-            tsbuildinfo-${{ matrix.key }}-
-            tsbuildinfo-all-
+          bun-version: "1.5.0"
 
       - name: Typecheck
-        # web's program outgrew V8's default ~4 GB heap: on 2026-11-08 its tsc
-        # died in GC at 4029 MB (exit 134). A 64 MB young generation (V8's
-        # default is 16) scavenges less: web's cold check 176s -> 164s on a
-        # pool runner's four cores.
-        env:
-          NODE_OPTIONS: --max-old-space-size=6144 --max-semi-space-size=64
         # Each program's tsconfig is the one .codecast/check.toml names for it.
         run: |
           status=0
           for program in ${{ matrix.programs }}; do
             tsconfig="$(bun -e "console.log(Bun.TOML.parse(await Bun.file('.codecast/check.toml').text()).projects['$program'])")"
             echo "::group::$program ($tsconfig)"
-            node_modules/.bin/tsc --noEmit --incremental --tsBuildInfoFile "$RUNNER_TEMP/tsbuildinfo/$program.tsbuildinfo" -p "$tsconfig" || status=1
+            bun check -p "$tsconfig" --no-pretty --all --no-script --threads 1 || status=1
             echo "::endgroup::"
           done
           exit $status
-
-      # Also from a landing run on codecast's pool (vars.CI_LANDING_SAVES_CACHE,
-      # .codecast/ci.toml): main takes a passed landing run's verdict and runs
-      # no push CI of its own on that commit, so landing runs keep it fresh.
-      - name: Save build info
-        if: (github.event_name == 'push' || vars.CI_LANDING_SAVES_CACHE == 'true') && success()
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ${{ runner.temp }}/tsbuildinfo
-          key: tsbuildinfo-${{ matrix.key }}-${{ github.sha }}
-
-  lint:
-    needs: [code_paths]
-    if: needs.code_paths.outputs.run_lint == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - uses: ./.github/actions/setup-bun
-
-      # The same arrangement as the typecheck's build info: eslint keeps each
-      # file's result keyed by its content and the config, main saves the
-      # cache after every push, and a run lints only the files that differ.
-      - name: Restore lint cache
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ${{ runner.temp }}/eslintcache
-          key: eslintcache-${{ github.sha }}
-          restore-keys: eslintcache-
-
-      # packages/web is the only package with a lint script.
-      - name: Lint (eslint flat config)
-        working-directory: packages/web
-        run: node_modules/.bin/eslint . --cache --cache-strategy content --cache-location "$RUNNER_TEMP/eslintcache/web"
-
-      - name: Save lint cache
-        if: (github.event_name == 'push' || vars.CI_LANDING_SAVES_CACHE == 'true') && success()
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ${{ runner.temp }}/eslintcache
-          key: eslintcache-${{ github.sha }}
-
-  test-convex:
-    needs: [code_paths]
-    if: needs.code_paths.outputs.run_test_convex == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    # One process for the whole suite on GitHub; a runner with no job cap
-    # (CI_WIDE, see typecheck) splits it by recorded time.
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: ${{ fromJSON(vars.CI_WIDE == 'true' && '["1/3","2/3","3/3"]' || '["1/1"]') }}
-    name: test-convex (${{ matrix.shard }})
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - uses: ./.github/actions/setup-bun
-
-      - name: Unit tests (convex package)
-        working-directory: packages/convex
-        # Each shard is one serial process, as the whole suite was: under
-        # --parallel a test that depended on its neighbours' order failed.
-        # Split (CI_WIDE), a shard gives each file a fresh global (--isolate):
-        # a timer one file left behind otherwise fires inside a later file and
-        # calls its stubbed fetch, which only the split's file order exposed
-        # (ct-112575). The single GitHub process keeps one global: isolating
-        # every file there holds each one's global to the end.
-        run: |
-          files="$(bun ../../scripts/ci/test-shards.ts packages/convex ${{ matrix.shard }})"
-          # shellcheck disable=SC2086 # one argument per file
-          bun test ${{ vars.CI_WIDE == 'true' && '--isolate' || '' }} --reporter=junit --reporter-outfile=${{ runner.temp }}/junit.xml $files
-
-      - name: Upload test timings
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: junit-convex-${{ strategy.job-index }}
-          path: ${{ runner.temp }}/junit.xml
-          if-no-files-found: ignore
-          retention-days: 7
 
   test-web:
     needs: [code_paths]
@@ -370,9 +272,9 @@ jobs:
         env:
           SIM_OUT: ${{ runner.temp }}/sim
         run: |
-          files="$(bun ../../scripts/ci/test-shards.ts packages/web ${{ matrix.shard }})"
+          files="$(bun ../../scripts/ci/test-shards.ts packages/web ${{ matrix.shard }} "$RUNNER_TEMP/timings.json")"
           # shellcheck disable=SC2086 # one argument per file
-          bun test --parallel --reporter=junit --reporter-outfile=${{ runner.temp }}/junit.xml $files
+          bun test --parallel --timings="$RUNNER_TEMP/timings.json" --reporter=junit --reporter-outfile=${{ runner.temp }}/junit.xml $files
 
       # The exact counts behind the perf benches (packages/web/perf/README.md).
       # Plain bun, not bun test: the test preload stands in for the diff viewer.
@@ -410,9 +312,9 @@ jobs:
       fail-fast: false
       matrix:
         # Three unit shards on a push and a pull request alike: with two, the
-        # longest shard set main's verify time. Four on a runner with no job
-        # cap (CI_WIDE).
-        part: ${{ fromJSON(vars.CI_WIDE == 'true' && '["1/4","2/4","3/4","4/4","e2e"]' || '["1/3","2/3","3/3","e2e"]') }}
+        # longest shard set main's verify time. Five on a runner with no job
+        # cap (CI_WIDE): four took about 250s each on a pool host.
+        part: ${{ fromJSON(vars.CI_WIDE == 'true' && '["1/5","2/5","3/5","4/5","5/5","e2e"]' || '["1/3","2/3","3/3","e2e"]') }}
     name: test-cli (${{ matrix.part }})
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -438,9 +340,9 @@ jobs:
         # watchdog prints what each process is doing and stops it, rather than
         # the job spending the rest of its timeout with nothing said.
         run: |
-          files="$(bun ../../scripts/ci/test-shards.ts packages/cli ${{ matrix.part }})"
+          files="$(bun ../../scripts/ci/test-shards.ts packages/cli ${{ matrix.part }} "$RUNNER_TEMP/timings.json")"
           # shellcheck disable=SC2086 # one argument per file
-          bash ../../scripts/ci/quiet-watchdog.sh 240 -- bun test --parallel --bail=5 --reporter=junit --reporter-outfile=${{ runner.temp }}/junit.xml $files
+          bash ../../scripts/ci/quiet-watchdog.sh 240 -- bun test --parallel --bail=5 --timings="$RUNNER_TEMP/timings.json" --reporter=junit --reporter-outfile=${{ runner.temp }}/junit.xml $files
 
       # The eval home (packages/evals). Its tests make no network or model
       # calls; real replays run only from ./evals on a laptop.
@@ -532,6 +434,81 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: junit-cli-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/junit.xml
+          if-no-files-found: ignore
+          retention-days: 7
+
+  lint:
+    needs: [code_paths]
+    if: needs.code_paths.outputs.run_lint == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: ./.github/actions/setup-bun
+
+      # eslint keeps each file's result keyed by its content and the config,
+      # main saves the cache after every push, and a run lints only the files
+      # that differ.
+      - name: Restore lint cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/eslintcache
+          key: eslintcache-${{ github.sha }}
+          restore-keys: eslintcache-
+
+      # packages/web is the only package with a lint script.
+      - name: Lint (eslint flat config)
+        working-directory: packages/web
+        run: node_modules/.bin/eslint . --cache --cache-strategy content --cache-location "$RUNNER_TEMP/eslintcache/web"
+
+      # Also from a landing run on codecast's pool (vars.CI_LANDING_SAVES_CACHE,
+      # .codecast/ci.toml): main takes a passed landing run's verdict and runs
+      # no push CI of its own on that commit, so landing runs keep it fresh.
+      - name: Save lint cache
+        if: (github.event_name == 'push' || vars.CI_LANDING_SAVES_CACHE == 'true') && success()
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/eslintcache
+          key: eslintcache-${{ github.sha }}
+
+  test-convex:
+    needs: [code_paths]
+    if: needs.code_paths.outputs.run_test_convex == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # One process for the whole suite on GitHub; a runner with no job cap
+    # (CI_WIDE, see typecheck) splits it by recorded time.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(vars.CI_WIDE == 'true' && '["1/3","2/3","3/3"]' || '["1/1"]') }}
+    name: test-convex (${{ matrix.shard }})
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: ./.github/actions/setup-bun
+
+      - name: Unit tests (convex package)
+        working-directory: packages/convex
+        # Split (CI_WIDE), a shard spreads its files over one worker per CPU,
+        # each file in a fresh global (--parallel implies --isolate): a timer
+        # one file left behind otherwise fires inside a later file and calls
+        # its stubbed fetch, which only the split's file order exposed
+        # (ct-112575). A serial shard used one CPU of its runner's four. The
+        # single GitHub process keeps one global: isolating every file there
+        # holds each one's global to the end.
+        run: |
+          files="$(bun ../../scripts/ci/test-shards.ts packages/convex ${{ matrix.shard }} "$RUNNER_TEMP/timings.json")"
+          # shellcheck disable=SC2086 # one argument per file
+          bun test ${{ vars.CI_WIDE == 'true' && '--parallel' || '' }} --timings="$RUNNER_TEMP/timings.json" --reporter=junit --reporter-outfile=${{ runner.temp }}/junit.xml $files
+
+      - name: Upload test timings
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: junit-convex-${{ strategy.job-index }}
           path: ${{ runner.temp }}/junit.xml
           if-no-files-found: ignore
           retention-days: 7
@@ -781,10 +758,10 @@ jobs:
       - test-always
       - build
       - typecheck
-      - lint
-      - test-convex
       - test-web
       - test-cli
+      - lint
+      - test-convex
       - test-platform
       - test-shared
       - test-mobile

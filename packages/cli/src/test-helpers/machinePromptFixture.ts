@@ -12,6 +12,7 @@ import { deadStartedPaneShell } from "../paneLaunch";
 import { LaunchPromptCarriedError, transcriptHasUserPrompt } from "../launchPrompt";
 import { clearPromptHolds, clearResumeFailures, explainParkedRow, holdConversationForPrompt, isForcedPastDialog, isLateResend, isMachineSent, noteResumeFailure, promptHoldRemainingMs, releasePromptHold, resumeParkRemainingMs, setForcedPastDialog, setMachineSent, setPendingRedrive } from "../pendingPromptHold";
 import { SdkQuestionOpenError } from "../claudeSdk/backend";
+import { SdkStartError } from "../claudeSdk/startFailure";
 import { deliveryRecordUuid } from "../deliveryEchoLedger";
 import { clientAcceptsBracketedPaste, deliverTextIntoPane, deliveryTimeoutMsFor, pasteAndSubmitText, prepareInjectedContent, stripComposerChrome, typedNewlineKey, PASTE_START, PASTE_END } from "../tmuxPaste";
 import { blockAt, functionBlock } from "./sourceRegion";
@@ -21,13 +22,14 @@ import { canonicalSlashCommand, stampDeliveryId, stampedFrameOpening, withoutDel
 import { parseTranscriptFor } from "../parser";
 import { DELIVERY_FAILED_SUBTYPE, formatDeliveryFailedNotice, parseDeliveryFailedNotice } from "@codecast/shared/contracts/deliveryFailed";
 import { typedMenuReply, typedPollAnswer } from "../typedPollAnswer";
+import { planMenuSteps } from "../planMenu";
 import { closeOwnCommandPanel, mayOpenPanel, paneDialogQuestion, rememberCommandPanel } from "../commandPanel";
 import { redactSecrets } from "../redact";
 import { stepTimer } from "../stepTimer";
 import { setKnownValuesForTest } from "../knownValueRedaction";
 import { CloudAgentHoldError, CloudAgentUnsentError } from "../cloudAgents/types";
 import { SwapHeldError } from "../herdTake";
-import { BlankStartHoldError, PromotionHoldError, RunLimitHoldError, TerminalHoldError } from "../terminalHold";
+import { BlankStartHoldError, PromotionHoldError, RunLimitHoldError, TerminalHoldError, UndeliverableMessageError } from "../terminalHold";
 import { ForeignWriterHoldError } from "../foreignSessionWriter";
 import { BackendSwitchHoldError } from "../claudeSdk/switchBackend";
 import { ghosttyPane } from "../ghostty";
@@ -68,6 +70,7 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
   const state = { menu: menu as string | null, composer: "", history: "", busy: false, topRule: undefined as string | undefined, captureFailure: false, captures: 0, ghosttyScriptable: true };
   const events: string[] = [];
   const bodies: string[] = [];
+  const contextKept: Array<{ conversationId: string; kept: string; pressed: string[] }> = [];
   const commands: string[] = [];
   const captureSizes: number[] = [];
   const reaped: number[] = [];
@@ -190,13 +193,13 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
     fs, os, path, randomUUID, CONFIG_DIR: directory, EXEC_TIMEOUT_MS: 1000,
     isMachineDeliveredMessage, AGENT_CLIENTS, localAgentClient, authorizesTeardown, PendingDeliveryHeldError, createDeliveryAdmission, deadStartedPaneShell,
     LaunchPromptCarriedError, transcriptHasUserPrompt, launchPromptCarries,
-    holdConversationForPrompt, promptHoldRemainingMs, releasePromptHold, noteResumeFailure, resumeParkRemainingMs, clearResumeFailures, explainParkedRow, typedPollAnswer, typedMenuReply, isForcedPastDialog, isLateResend, setForcedPastDialog,
+    holdConversationForPrompt, promptHoldRemainingMs, releasePromptHold, noteResumeFailure, resumeParkRemainingMs, clearResumeFailures, explainParkedRow, typedPollAnswer, typedMenuReply, planMenuSteps, tellContextKept: async (_sync: unknown, conversationId: string, kept: string) => { contextKept.push({ conversationId, kept, pressed: [...events] }); }, isForcedPastDialog, isLateResend, setForcedPastDialog,
     closeOwnCommandPanel, mayOpenPanel, paneDialogQuestion, rememberCommandPanel, settleCopyDialog: async (target: string, skip: boolean) => hooks.settled(target, skip),
     clientAcceptsBracketedPaste, deliverTextIntoPane, deliveryTimeoutMsFor, pasteAndSubmitText, prepareInjectedContent, stripComposerChrome, typedNewlineKey, PASTE_START, PASTE_END,
     tmuxExec, execAsync, redactSecrets, stepTimer,
     // The delivery catch also holds a cloud agent's message; a hold re-drives the scan.
     // No cloud agent owns this fixture's conversation, so every one goes to the pane.
-    CloudAgentHoldError, CloudAgentUnsentError, SwapHeldError, TerminalHoldError, RunLimitHoldError, ForeignWriterHoldError, BackendSwitchHoldError, BlankStartHoldError, PromotionHoldError, backendSwitchHeld: () => false, pollPendingNow: () => {},
+    CloudAgentHoldError, CloudAgentUnsentError, SwapHeldError, TerminalHoldError, RunLimitHoldError, ForeignWriterHoldError, BackendSwitchHoldError, BlankStartHoldError, PromotionHoldError, UndeliverableMessageError, backendSwitchHeld: () => false, pollPendingNow: () => {},
     cloudAgents: { deliver: async () => null, forConversation: () => undefined, interrupt: async () => null },
     // A recovery continue restarts a pane that holds its own credential first;
     // this fixture's machine has no fleet store, so no pane is restarted.
@@ -319,7 +322,7 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
     messageRetryTimers: new Map(), injectedMarkWrites, syncService, conversationCache: cached ? { sid: "conv" } : {}, titleCache: {},
     sendAgentStatus: () => {}, awaitDeliveryEcho: () => {}, recentSessionInjections: new Map(), resetReconnectDelay: () => {},
     checkForInteractivePrompt: async () => {},
-    claudeSdkBackend: sdk, SdkQuestionOpenError, isMachineSent, setMachineSent, deliveryRecordUuid, ensureManagedSessionHeartbeat: () => {}, isAccountCopyDialog,
+    claudeSdkBackend: sdk, SdkQuestionOpenError, SdkStartError, isMachineSent, setMachineSent, deliveryRecordUuid, ensureManagedSessionHeartbeat: () => {}, isAccountCopyDialog,
     CLAUDE_ONBOARDING_HOLD_REASON, isClaudeOnboardingScreen, noteOnboardingRelaunch, ONBOARDING_PANE_ERROR, markClaudeOnboarded: async () => [],
   };
   if (!fixtureFactory) {
@@ -369,7 +372,6 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
       blockAt(source, source.indexOf("class InputBlockedError")).text,
       blockAt(source, source.indexOf("class UnreadableScreenError")).text,
       blockAt(source, source.indexOf("const WEZTERM_KEY_SEQUENCES:")).text.replace(/},?$/, "};"),
-      "class UndeliverableMessageError extends Error {}",
       source.slice(fatalStart, source.indexOf("];", fatalStart) + 2),
       arrayConst("CODEX_PERMISSION_PATTERNS"),
       ...constants,
@@ -386,7 +388,7 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
   }
   const api = fixtureFactory(...Object.values(deps));
   return {
-    ...api, claims, reaped, killed, state, events, bodies, holds, commands, captureSizes, hooks, timers, clock, prompt, launchPromptCarries, directory, pendingInteractivePrompts, lastEmittedSyntheticPrompt, closed, statuses, deps,
+    ...api, claims, reaped, killed, state, events, bodies, contextKept, holds, commands, captureSizes, hooks, timers, clock, prompt, launchPromptCarries, directory, pendingInteractivePrompts, lastEmittedSyntheticPrompt, closed, statuses, deps,
     deliver: (body: string, id = "update") => api.deliverMessage("conv", body, deps.conversationCache, syncService, id, {}),
     scan: async (rows: Array<{ _id: string; content: string; delivery_force?: boolean; delivery_disposition_reason?: string; human?: boolean }>) => {
       for (const row of rows) messages.set(row._id, { ...row, conversation_id: "conv" });

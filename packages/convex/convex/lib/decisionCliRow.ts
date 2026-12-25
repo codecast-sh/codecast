@@ -37,6 +37,7 @@ export function cliRowShape(r: DecisionRow, conversation?: any) {
     hops: r.hops,
     answered_by: r.answered_by,
     answer_json: r.answer_json,
+    answer_unconfirmed: r.answer_unconfirmed,
     created_at: r.created_at,
     updated_at: r.updated_at,
     resolved_at: r.resolved_at,

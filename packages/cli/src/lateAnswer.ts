@@ -17,6 +17,7 @@ import * as path from "path";
 import { ANSWER_TOO_LATE_SUBTYPE, formatLateAnswerNotice } from "@codecast/shared/contracts/lateAnswer";
 import { defaultConfigDir } from "./config/configDir.js";
 import { isAskUserQuestionMenu, type InteractivePrompt } from "./interactivePrompt.js";
+import type { PlanRefusal } from "./planMenu.js";
 import type { PollMessage } from "./pollMessage.js";
 import { answerSentAt } from "./pendingPromptHold.js";
 import { isSafeStatusSessionId } from "./statusSpool.js";
@@ -40,23 +41,38 @@ const TRANSCRIPT_RETRY_MS = 200;
 /** Read from the end: a call that waits for the person is the newest thing in the file. */
 const TRANSCRIPT_TAIL_BYTES = 2 * 1024 * 1024;
 
+/** The answer was for something that has gone. */
 export type LateReason =
   | "no-longer-waiting"
   | "another-waits"
   | "not-in-transcript"
   | "sent-before-open";
 
-const SENTENCE: Record<LateReason, string> = {
+/** The menu on screen has no line that says what the answer means (planMenu.ts). */
+export type RefusedReason = LateReason | PlanRefusal;
+
+const SENTENCE: Record<RefusedReason, string> = {
   "no-longer-waiting": "the agent is not waiting on that request any more",
   "another-waits": "the agent is waiting on a different request now",
   "not-in-transcript": "the session's transcript does not show that request",
   "sent-before-open": "it was sent before the request the agent is waiting on now opened",
+  "menu-unread": "Claude's menu could not be read whole in this window",
+  "no-clear-line": "Claude's menu has no line that clears the context",
+  "no-keep-line": "Claude's menu has no line that starts with the context kept",
+  "no-changes-line": "Claude's menu has no line that asks for changes",
+  "no-such-line": "the menu on screen has no line that says that",
+  "not-a-line": "a typed answer has to be one whole line of the menu on screen, or that line's number",
+  "two-lines": "more than one line of the menu on screen says that, and none was guessed",
+  "number-alone": "a number alone names no line of Claude's plan menu",
 };
 
-/** Thrown instead of pressing a key. Terminal (never retried): a retry only gets later. */
+const isPlanRefusal = (reason: RefusedReason): reason is PlanRefusal => !(reason in LATE_REASONS);
+const LATE_REASONS: Record<LateReason, true> = { "no-longer-waiting": true, "another-waits": true, "not-in-transcript": true, "sent-before-open": true };
+
+/** Thrown instead of pressing a key. Terminal (never retried): a retry only gets later, and the menu does not change. */
 export class LateAnswerError extends UndeliverableMessageError {
-  constructor(readonly reason: LateReason, readonly poll: PollMessage) {
-    super(`late answer: ${SENTENCE[reason]}`);
+  constructor(readonly reason: RefusedReason, readonly poll: PollMessage) {
+    super(`${isPlanRefusal(reason) ? "answer not sent" : "late answer"}: ${SENTENCE[reason]}`);
   }
 }
 
@@ -65,7 +81,9 @@ export function lateAnswerNotice(err: LateAnswerError): string {
   const { poll } = err;
   // Words the person typed that the daemon read as an option (typedPollAnswer) keep their own text: the option's label is not what they wrote.
   const what = poll.typed ? "Your message" : poll.display ? `Your answer "${poll.display}"` : "Your answer";
-  return formatLateAnswerNotice({ said: `${what} came too late and was not sent: ${SENTENCE[err.reason]}. No key was pressed.`, notes: (poll.typed ?? poll.text ?? "").trim(), call: poll.tool_use_id });
+  // Not known to be late: a menu with no line for it says so in its own words.
+  const said = isPlanRefusal(err.reason) ? `${what} was not sent: ${SENTENCE[err.reason]}. No key was pressed.` : `${what} came too late and was not sent: ${SENTENCE[err.reason]}. No key was pressed.`;
+  return formatLateAnswerNotice({ said, notes: (poll.typed ?? poll.text ?? "").trim(), call: poll.tool_use_id });
 }
 
 /** The delivery loop settled this message as undeliverable: say so in the session when it was a late answer. */
@@ -235,6 +253,8 @@ export type TmuxAnswerDeps<P extends Screen = Screen> = {
   readScreen?: () => Promise<P>;
   findSessionFile: (sessionId: string) => Promise<{ path: string } | null>;
   log: (line: string) => void;
+  /** The answer names its call, and that call is the one still waiting. */
+  onConfirmed?: () => void;
   sleep?: (ms: number) => Promise<void>;
 };
 
@@ -282,5 +302,6 @@ export async function refuseLateTmuxAnswer<P extends Screen>(target: string, pol
     deps.log(`[late-answer] refused a poll answer for ${target}: ${SENTENCE[late.reason]}`);
     throw late;
   }
+  if (poll.tool_use_id) deps.onConfirmed?.();
   return now;
 }

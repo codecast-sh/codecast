@@ -11,7 +11,7 @@
 // the board as the room's shared picture of the talk.
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
-import { internalMutation, mutation, query, type MutationCtx } from "./functions";
+import { internalMutation, mutation, query, type MutationCtx, type QueryCtx } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
 import { parseStagePinRef, stagePinRowId, STAGE_PIN_LIMIT, type StagePinTarget } from "@codecast/shared/contracts/stagePins";
 import { liveMembers, liveSeat, readRoomState } from "./callRooms";
@@ -22,6 +22,8 @@ import { canAccessDoc } from "./lib/access";
 import { verifyApiToken } from "./apiTokens";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { createDocAs } from "./docs";
+import { viewerSeesPage } from "./artifacts";
+import { isGated } from "./lib/artifactGates";
 import { characterOf } from "@codecast/shared/contracts/sessionCharacter";
 
 type PinRow = Doc<"call_stage_pins">;
@@ -32,6 +34,11 @@ async function roomPins(ctx: { db: any }, roomKey: string): Promise<PinRow[]> {
     .withIndex("by_room", (q: any) => q.eq("room_key", roomKey))
     .collect();
   return rows.sort((a, b) => a.at - b.at);
+}
+
+/** The title a pinned page shows this person: a locked page names itself only to those who see it in their pages. */
+async function pageTitleFor(ctx: { db: MutationCtx["db"] | QueryCtx["db"] }, userId: Id<"users">, page: Doc<"artifacts">): Promise<string | undefined> {
+  return !isGated(page) || (await viewerSeesPage(ctx as any, userId, page)) ? page.title : undefined;
 }
 
 /** What a typed ref pins, checked against what `userId` may read. A bare id
@@ -58,7 +65,7 @@ async function resolveTarget(
   if (target.kind === "page") {
     const page = await ctx.db.query("artifacts").withIndex("by_slug", (q: any) => q.eq("slug", target.slug)).first();
     if (!page) throw new Error(`No published page a/${target.slug}`);
-    return { target, title: page.title };
+    return { target, title: await pageTitleFor(ctx, userId, page) };
   }
   return { target };
 }
@@ -257,7 +264,7 @@ export const listPins = query({
         docType = doc?.doc_type ?? null;
       } else if (p.kind === "page" && p.slug) {
         const page = await ctx.db.query("artifacts").withIndex("by_slug", (q: any) => q.eq("slug", p.slug)).first();
-        title = page?.title ?? null;
+        title = (page && (await pageTitleFor(ctx, userId, page))) ?? null;
         readable = !!page;
       }
       const session = p.pinned_by_session ? await ctx.db.get(p.pinned_by_session) : null;
