@@ -36,6 +36,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { execFileAsync } from "../proc.js";
 import { git, gitTry } from "../wipSnapshot.js";
+import { requireOwnCheckout } from "../worktreeLegacy.js";
 import { BRIEF_TREE, branchChangePaths, claimedByOtherRuns, leftOutWhy, NO_BRANCH, restoreHeld, sessionMatches, setHeldAside, UNPROVEN, type FrozenChange } from "./flowChangeFile.js";
 import { frozenUnder, readRebaseChain } from "./rebaseRecord.js";
 import { originHeld, originSupersedes, originTip, rewoundFrom } from "./originBranch.js";
@@ -329,6 +330,7 @@ export class WorktreeMovedError extends Error {
  * at work in the earlier tree refuses (clearTree), saying what to do, before anything of it moves.
  */
 export async function putChangeInWorktree(repo: string, slug: string, earlier: string | null, change: Pick<FrozenChange, "branch" | "tip">, task: string, acquire: () => Promise<void>, hands?: RunHands): Promise<void> {
+  if (earlier) requireOwnCheckout(earlier, slug);
   const on = earlier ? await gitTry(earlier, ["symbolic-ref", "--quiet", "--short", "HEAD"]) : null;
   if (earlier && on !== change.branch) {
     if (!on) {
@@ -716,6 +718,7 @@ export async function refreezeSessionChange(root: string, runDir: string, worktr
   const { readFrozenChange, writeFrozenChange } = await import("./flowChangeFile.js");
   const before = readFrozenChange(runDir);
   if (!before || (rebuiltFrom(before) && !before.session && before.source !== "checkout")) throw new Error("The run's change did not come from a session, so there is no session's change to freeze again");
+  if (worktreePath) requireOwnCheckout(worktreePath);
   const rebuilt = rebuiltFrom(before);
   // A named branch is the change: a session that moved the worktree off it (to fix the change from elsewhere) pushed the fix there.
   const on = !rebuilt && worktreePath ? await gitTry(worktreePath, ["symbolic-ref", "--quiet", "--short", "HEAD"]) : before.branch;
