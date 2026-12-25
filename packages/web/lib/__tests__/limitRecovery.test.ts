@@ -30,6 +30,17 @@ describe("limitRecoveryAction", () => {
     })).toEqual({ kind: "switch", target: "laurence", by: "you", at });
   });
 
+  test("a Codex switch is the recovery of a Codex park alone, and names the account", () => {
+    const at = PARK + 30_000;
+    const moved = { parkedAt: PARK, lastAction: "codex_switch:next", lastActionAt: at };
+    const decision = { kind: "switch" as const, at, target_email: "next@x.com" };
+    expect(limitRecoveryAction({ ...moved, codex: true, decision })).toEqual({ kind: "switch", target: "next@x.com", by: "auto", at });
+    expect(limitRecoveryAction({ ...moved, codex: true })).toEqual({ kind: "switch", target: "next", by: "auto", at });
+    expect(limitRecoveryAction(moved)).toBeNull();
+    expect(limitRecoveryAction({ parkedAt: PARK, lastAction: "switch:laurence", lastActionAt: at, codex: true })).toBeNull();
+    expect(limitRecoveryAction({ parkedAt: PARK, lastAction: "manual", lastActionAt: at, codex: true })).toMatchObject({ by: "you" });
+  });
+
   test("an action from before this park is not its recovery", () => {
     expect(limitRecoveryAction({ parkedAt: PARK, lastAction: "continue", lastActionAt: PARK - 60_000 })).toBeNull();
   });

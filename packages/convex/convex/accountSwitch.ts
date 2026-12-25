@@ -617,6 +617,9 @@ async function requestCodexSwitch(
     }),
     ...(args.request_id !== undefined ? { request_id: args.request_id } : {}),
   });
+  // The loop's own last move no longer says where this login is.
+  const state = device.cc_auto_switch_state;
+  if (state?.codex_decision) await ctx.db.patch(device._id, { cc_auto_switch_state: { ...state, codex_decision: undefined } });
   return { devices: 1, conversations: 0, unreachable: 0, command_ids: [commandId] };
 }
 
@@ -1873,13 +1876,14 @@ export const autoSwitchCheck = internalMutation({
     // move — the reason every switch/proposal is recorded with, so the park
     // card can explain the account change instead of it happening silently.
     const buildDecision = (kind: RecoveryDecisionKind, target?: DecisionTarget) =>
-      recoveryDecision(primary, kind, claudeLimit.length + authSwitch.length, now, target);
+      recoveryDecision(primary.cc_accounts, kind, claudeLimit.length + authSwitch.length, now, target);
 
     const recordAction = async (
       action: string,
       profileKeys: string[],
       nextCheckAt?: number,
       decisionRecord?: ReturnType<typeof buildDecision>,
+      codexDecisionRecord?: ReturnType<typeof buildDecision>,
     ) => {
       await ctx.db.patch(primary._id, {
         cc_auto_switch_state: {
@@ -1887,6 +1891,7 @@ export const autoSwitchCheck = internalMutation({
           last_action_at: now,
           last_action: action,
           last_decision: decisionRecord ?? state.last_decision,
+          codex_decision: codexDecisionRecord ?? state.codex_decision,
           attempts: appendAttempts(attempts, profileKeys, now),
           exhausted_at: undefined,
           next_check_at: nextCheckAt,
@@ -1955,7 +1960,8 @@ export const autoSwitchCheck = internalMutation({
         });
         const retryAt = now + AUTO_SWITCH_COOLDOWN_MS + 5_000;
         const outgoing = profiles.filter(p => p.email === from).map(p => p.name);
-        await recordAction("codex_switch:" + target.name, [codexDecision.profile, ...outgoing], retryAt);
+        await recordAction("codex_switch:" + target.name, [codexDecision.profile, ...outgoing], retryAt, undefined,
+          recoveryDecision(accounts, "switch", followers.length, now, target));
         await ctx.scheduler.runAt(retryAt, internal.accountSwitch.autoSwitchCheck, again);
         return { acted: "codex_switch", profile: target.name, conversations: followers.length, commandId };
       }
@@ -2650,6 +2656,7 @@ export const listAccountProfiles = query({
                 // the settings page read this instead of guessing from the
                 // action string.
                 last_decision: masks.decision(d.cc_auto_switch_state.last_decision, d.device_id),
+                codex_decision: masks.decision(d.cc_auto_switch_state.codex_decision, d.device_id),
               }
             : undefined,
         })),

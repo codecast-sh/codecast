@@ -101,6 +101,20 @@ test("the Codex login switches by itself, on its own row", async () => {
   expect(button("switch →")).toBeUndefined();
 });
 
+test("an automatic Codex switch says why, beside an older Claude decision", async () => {
+  const at = Date.now() - 60_000;
+  const state = (patch: object) => [otherDevice, { ...localDevice, auto_switch_state: { last_action: "codex_switch:next", last_action_at: at, ...patch } }] as any;
+  const codex_decision = { kind: "switch", at, from_email: "one@example.com", target_email: "next@example.com", target_percent: 5, parked_count: 2, pegged_window: "Session (5h)" };
+  const sentence = "Session (5h) hit its limit on one@example.com, parking 2 sessions. Switched Codex to next@example.com (5% used), where they continue.";
+  cache(); await mount(); await settle(); await hover();
+  await act(() => seedAccounts(state({ codex_decision, last_decision: { kind: "switch", at: at - 86_400_000, target_email: "backup@example.com" } })));
+  expect(host.textContent).toContain(sentence);
+  expect(host.textContent).toContain("switched to backup@example.com");
+  await act(() => seedAccounts(state({ codex_decision })));
+  expect(host.textContent).toContain(sentence);
+  expect(host.textContent).not.toContain("codex_switch");
+});
+
 test("offline local inventory stays visible without sign-in, mint or switch controls; reconnect never selects the other Mac", async () => {
   cache(); await mount(); await settle(); await hover();
   await act(() => { account.connect(false); seedAccounts([otherDevice, { ...localDevice, online: false }]); });

@@ -97,14 +97,16 @@ export function RecoveryModePicker({ control }: { control: RecoveryModeControl }
  * decision has been recorded. A pending proposal reads as the ask it is. */
 export function RecoveryDecisionNote({
   decision,
+  provider,
   now,
   className,
 }: {
   decision?: RecoveryDecision | null;
+  provider?: "claude" | "codex";
   now: number;
   className?: string;
 }) {
-  const text = describeDecision(decision);
+  const text = describeDecision(decision, { provider });
   if (!text || !decision) return null;
   const proposing = decision.kind === "propose";
   return (

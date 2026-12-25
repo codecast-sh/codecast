@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { autoSwitchCheck, reclassifyParkedApiErrorFlags, requestAccountSwitch, reviveAuthBlockedOnRemotes, throttleContinueCheck } from "./accountSwitch";
 import { onFreshApiErrorPark } from "./lib/apiErrorPark";
 import { AUTO_SWITCH_CODEX_CONTINUE_KEY, AUTO_SWITCH_CONTINUE_KEY, authRestartAttemptKey, resetCreditAttemptKey } from "./ccAccountsShared";
-import { blockedKindsForAgent } from "@codecast/shared/contracts";
+import { blockedKindsForAgent, describeDecision } from "@codecast/shared/contracts";
 import { classifyApiErrorBanner } from "./inboxFilters";
 import { fixture } from "./accountSwitch.recovery.testkit";
 import { makeFakeDb } from "./testDb";
@@ -183,7 +183,15 @@ describe("Codex limit parks through the backend handler", () => {
     }
     f.tables.conversations.push(f.park(), { ...f.park("pinned"), codex_profile: "busy" },
       { ...f.park("remote"), owner_device_id: "remote" });
+    // An older Claude decision neither hides the Codex switch nor is lost to it.
+    const claudeDecision = { kind: "switch", at: f.now - 86_400_000, target_email: "claude@example.com" };
+    f.device.cc_auto_switch_state = { last_action: "switch:claude", last_action_at: f.now - 86_400_000, last_decision: claudeDecision };
     expect(await f.run()).toMatchObject({ acted: "codex_switch", profile: "next" });
+    const switched = f.device.cc_auto_switch_state;
+    expect(switched.last_decision).toEqual(claudeDecision);
+    expect(describeDecision(switched.codex_decision, { provider: "codex" })).toBe(
+      "Session (5h) hit its limit on codex@example.com, parking 2 sessions. Switched Codex to next@example.com (5% used), where they continue.",
+    );
     expect(commandArgs(f)).toEqual([expect.objectContaining({
       codex_switch: { profile: "next", from: "codex@example.com", to: "next@example.com" },
       continue_blocked: false,
@@ -196,6 +204,8 @@ describe("Codex limit parks through the backend handler", () => {
     accounts.active_since = f.now - 5_000;
     // A host still reporting the old grant must not get a continue.
     expect(await f.run()).toMatchObject({ acted: "codex_continue", conversations: 1 });
+    // The continue that follows the switch keeps the reason the login moved.
+    expect(f.device.cc_auto_switch_state.codex_decision).toEqual(switched.codex_decision);
     expect(f.tables.pending_messages[0].conversation_id).toBe("conversations_codex");
     expect(f.tables.pending_messages).toHaveLength(1);
     expect(f.tables.pending_messages[0].conversation_id).not.toBe("pinned");
@@ -503,7 +513,11 @@ describe("a person's Codex switch", () => {
 
   test("sends that machine one command naming both logins, once per request", async () => {
     const { f, request } = setup();
+    const last_decision = { kind: "switch", at: f.now, target_email: "claude@example.com" };
+    f.device.cc_auto_switch_state = { last_decision, codex_decision: { kind: "switch", at: f.now, target_email: "one@example.com" } };
     const first = await request();
+    // The loop's last Codex move stops explaining a login the person has moved on from.
+    expect(f.device.cc_auto_switch_state).toEqual({ last_decision, codex_decision: undefined });
     expect(first.command_ids).toHaveLength(1);
     expect(await request()).toMatchObject({ replayed: true });
     expect(f.tables.daemon_commands).toHaveLength(1);

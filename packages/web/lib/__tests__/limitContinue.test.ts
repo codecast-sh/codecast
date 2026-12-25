@@ -39,5 +39,6 @@ describe("recovery copy never shows a pool- id", () => {
   });
   test("a last action resolves its profile id", () => {
     expect(describeLastAction("switch:pool-mike-2", profiles)).toBe("switched to mike@apetrosian.com");
+    expect(describeLastAction("codex_switch:pool-next", profiles)).toBe("switched Codex to next");
   });
 });

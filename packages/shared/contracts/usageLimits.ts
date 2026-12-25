@@ -327,6 +327,7 @@ export function profileLabel(name: string): string {
 
 /** The machine's `last_action` ("switch:<profile>", "manual", ...) as a phrase. */
 export function describeLastAction(lastAction: string, profiles: ReadonlyArray<{ name: string; email?: string | null }>): string {
+  if (lastAction.startsWith("codex_switch:")) return `switched Codex to ${profileLabel(lastAction.slice("codex_switch:".length))}`;
   return lastAction.startsWith("switch:")
     ? `switched to ${accountDisplayName(profiles, lastAction.slice("switch:".length))}`
     : lastAction;
@@ -352,8 +353,11 @@ export type RecoveryDecision = {
  * account change is never explained two different ways. Written in past tense
  * for what was done and future for what is proposed. The accounts are named
  * by their login address, so a text for anyone but the machine's owner passes
- * `{ owner: false }`: it names no account and says the owner decides. */
-export function describeDecision(d: RecoveryDecision | undefined | null, opts: { owner?: boolean } = {}): string | null {
+ * `{ owner: false }`: it names no account and says the owner decides.
+ * `provider` says whose login moved. A Codex switch moves the login first and
+ * its sessions continue at a later check, so its sentence does not claim they
+ * already did. */
+export function describeDecision(d: RecoveryDecision | undefined | null, opts: { owner?: boolean; provider?: "claude" | "codex" } = {}): string | null {
   if (!d) return null;
   const owner = opts.owner !== false;
   const active = owner ? d.from_email ?? "the active account" : "the active account";
@@ -370,6 +374,7 @@ export function describeDecision(d: RecoveryDecision | undefined | null, opts: {
   const standing = d.target_percent != null ? ` (${Math.round(d.target_percent)}% used)` : "";
   switch (d.kind) {
     case "switch":
+      if (opts.provider === "codex") return `${cause}, parking ${sessions}. Switched Codex to ${target ?? "another account"}${standing}, where they continue.`;
       return `${cause}, parking ${sessions} — switched to ${target ?? "another account"}${standing} and continued them.`;
     case "propose":
       return `${cause}, parking ${sessions}. Recommended: ${target ?? "another account"}${standing} — waiting for ${owner ? "you" : "the machine's owner"} to approve the switch.`;

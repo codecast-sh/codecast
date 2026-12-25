@@ -34,17 +34,22 @@ export function limitRecoveryAction(input: {
   lastAction?: string;
   lastActionAt?: number;
   decision?: RecoveryDecision | null;
+  // The parked session runs on the machine's Codex login, not its Claude one.
+  codex?: boolean;
   // A revive this browser asked for, before the server's record of it arrives.
   localRequestAt?: number;
   localTarget?: string;
 }): LimitRecoveryAction | null {
   const { parkedAt, lastAction, lastActionAt, decision } = input;
   if (parkedAt == null) return null;
-  if (lastActionAt != null && lastAction && lastActionAt >= parkedAt - SKEW_MS) {
+  // One record per machine, two logins: what the loop did for one provider is
+  // not the other's recovery. A person's own ("manual") can be either.
+  const ours = lastAction === "manual" || /^(codex_|redeem_reset_credit)/.test(lastAction ?? "") === !!input.codex;
+  if (lastActionAt != null && lastAction && ours && lastActionAt >= parkedAt - SKEW_MS) {
     const recorded = decision && decision.at === lastActionAt && (decision.kind === "switch" || decision.kind === "continue")
       ? decision
       : null;
-    const switchedTo = lastAction.startsWith("switch:") ? lastAction.slice("switch:".length) : undefined;
+    const switchedTo = /^(?:codex_)?switch:(.*)/.exec(lastAction)?.[1];
     return {
       kind: recorded ? (recorded.kind as "switch" | "continue") : switchedTo ? "switch" : "continue",
       target: recorded?.target_email ?? recorded?.target_name ?? switchedTo,

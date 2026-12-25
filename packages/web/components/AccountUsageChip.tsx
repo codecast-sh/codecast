@@ -572,7 +572,8 @@ export function AccountUsageChip() {
           {!exhausted && state?.last_decision && (
             <RecoveryDecisionNote decision={state.last_decision} now={now} className="mt-1.5 px-2" />
           )}
-          {!exhausted && !state?.last_decision && state?.last_action && state.last_action_at && (
+          <RecoveryDecisionNote decision={state?.codex_decision} provider="codex" now={now} className="mt-1.5 px-2" />
+          {!exhausted && !state?.last_decision && !state?.codex_decision && state?.last_action && state.last_action_at && (
             <div className="mt-1.5 px-2 text-meta text-sol-text-dim">
               Last action: {describeLastAction(state.last_action, profiles)}{" "}
               {formatAgo(now - state.last_action_at)}

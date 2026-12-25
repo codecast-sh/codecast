@@ -20,6 +20,7 @@ export function useLimitRecovery(
 ) {
   const now = useCoarseNow(30_000);
   const ownerDeviceId = useInboxStore((s) => (conversationId ? s.sessions[conversationId]?.owner_device_id : undefined));
+  const codex = useInboxStore((s) => !!conversationId && s.sessions[conversationId]?.agent_type === "codex");
   const reviveRequestedAt = useInboxStore((s) => (conversationId ? s.blockedReviveRequestedAt[conversationId] : undefined));
   // The newest queued-or-settled message on the conversation (fed while the
   // thread is open): a "continue" that landed after the recovery acted means
@@ -38,7 +39,8 @@ export function useLimitRecovery(
     parkedAt,
     lastAction: state?.last_action,
     lastActionAt: state?.last_action_at,
-    decision: state?.last_decision,
+    decision: codex ? state?.codex_decision : state?.last_decision,
+    codex,
     localRequestAt: reviveRequestedAt,
     localTarget,
   });
