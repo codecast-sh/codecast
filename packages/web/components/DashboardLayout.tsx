@@ -562,6 +562,8 @@ export function DashboardSyncEffects({ windowEffects = !PANE_EMBED }: { windowEf
         A component boundary rather than a conditional hook: PANE_EMBED cannot
         change while the document lives, but the rule stays visible. */}
     {windowEffects ? <WindowOnlyEffects /> : null}
+    {/* Per document, framed ones too: a pane's page draws the speaker button, and its voice plays in there. */}
+    <ReadAloudRuntime />
     <SessionCommandResultsFeeder />
     <LandedReachFeeder />
     <VisibleOwnersFeeder />
@@ -612,7 +614,7 @@ function InboxWarmLoop() {
  *  badge, the call surfaces. */
 function WindowOnlyEffects() {
   useChatToasts();
-  return <><Suspense fallback={null}><CallSyncEffects /></Suspense><SeatKillDialog /><HuddleStartHost /><ProfileSignInDialogHost /><ModRuntimes /><ReadAloudRuntime /><ConnectToast /></>;
+  return <><Suspense fallback={null}><CallSyncEffects /></Suspense><SeatKillDialog /><HuddleStartHost /><ProfileSignInDialogHost /><ModRuntimes /><ConnectToast /></>;
 }
 
 function DashboardLayoutInner({ children, hideSidebar }: DashboardLayoutProps) {

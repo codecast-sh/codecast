@@ -6,7 +6,6 @@ import {
   FlatList,
   KeyboardAvoidingView,
   LayoutAnimation,
-
   Platform,
   Pressable,
   StyleSheet,

@@ -7,7 +7,6 @@ import {
   TouchableOpacity,
   View as RNView,
   Image as RNImage,
-
   useWindowDimensions,
 } from 'react-native';
 import { CoverModal } from '@/components/CoverModal';

@@ -1,5 +1,6 @@
 // Read aloud's window-level half: the Stop control while anything plays, and
-// what silences the voice: the switch going off, a huddle, and leaving the
+// what silences the voice: the switch going off, a huddle, leaving the
+// dashboard (this unmounts, and its Stop control with it), and leaving the
 // place it was asked in: the conversations on screen (every pane a split tab
 // draws), or, for a press in another surface (a task page's thread, a peek, a
 // map card), that surface while it is attached and shown. Background tabs stay
@@ -12,6 +13,7 @@ import { READ_ALOUD_IDLE } from "@codecast/shared/contracts/readAloudPlayer";
 import { tActive } from "@codecast/shared/i18n";
 import { useInboxStore } from "../../store/inboxStore";
 import { subscribeWalkie } from "../../lib/calls/walkie";
+import { useMountEffect } from "../../hooks/useMountEffect";
 import { useNarrowStage } from "../../hooks/useNarrowStage";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { bindReadAloudConvex, readAloudBusy, readAloudState, stopReadAloud, stopReadAloudUnlessFor, subscribeReadAloud } from "../../lib/readAloud/player";
@@ -42,6 +44,9 @@ export function ReadAloudRuntime() {
     bindReadAloudConvex(convex);
     return () => bindReadAloudConvex(null);
   }, [convex]);
+
+  // Nothing left on the page could stop it.
+  useMountEffect(() => stopReadAloud);
 
   useWatchEffect(() => {
     if (!on || busy) stopReadAloud();

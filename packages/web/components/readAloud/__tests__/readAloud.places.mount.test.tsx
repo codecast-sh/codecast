@@ -9,6 +9,7 @@ mock.module("sonner", () => {
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { ConvexProvider } from "convex/react";
+import { MemoryRouter } from "react-router";
 import { useInboxStore } from "../../../store/inboxStore";
 import { closeDomWindow } from "../../../test-helpers/domGlobals";
 import { offlineConvexClient } from "../../../test-helpers/offlineConvex";
@@ -20,6 +21,7 @@ import { installWindowRoleTracker } from "../../../lib/desktop";
 import { leavesOf } from "../../../store/stageSplit";
 import { ReadAloudButton } from "../ReadAloudButton";
 import { ReadAloudRuntime } from "../ReadAloudRuntime";
+import { DashboardSyncEffects } from "../../DashboardLayout";
 
 // Read aloud on the web, where a read belongs and what silences it: every pane
 // of a split tab, a press in a surface outside the open conversations, the
@@ -501,3 +503,30 @@ describe("what another window is told about an open microphone", () => {
     await runtime.unmount();
   });
 });
+
+const CLIP = { ok: true, audio: new ArrayBuffer(8), mime: "audio/mpeg", chunks: 1 };
+
+test("leaving the dashboard stops a clip, though the store still names the conversation", async () => {
+  const m = reply(1, LONG);
+  seed("on", [m]);
+  const page = await mount(<><ReadAloudRuntime /><Block conversationId={CONV} message={m} /></>, fakeConvex(CLIP));
+  await pressed(page);
+  await until(() => readAloudState().phase === "playing" && clips.length > 0, "the clip plays");
+  await page.unmount();
+  await until(() => readAloudState().phase === "idle", "the voice leaves with the dashboard", 1000);
+  expect(clips[0]!.paused).toBe(true);
+}, 30_000);
+
+test("a page framed in a browser pane has the runtime too: the server's voice reads, and the switch stops it", async () => {
+  const m = reply(1, LONG);
+  seed("on", [m]);
+  // What a framed page mounts (PANE_EMBED turns the window-only effects off).
+  const frame = await mount(<MemoryRouter><DashboardSyncEffects windowEffects={false} /><Block conversationId={CONV} message={m} /></MemoryRouter>, fakeConvex(CLIP));
+  await pressed(frame);
+  await until(() => clips.length > 0, "the server's clip plays");
+  expect(vendorCalls.some((call) => call.message_id === m._id)).toBe(true);
+  expect(spoken).toEqual([]);
+  await act(async () => useInboxStore.setState({ currentUser: { _id: "u1", name: "Tester" } } as any));
+  await until(() => readAloudState().phase === "idle", "the switch stops it");
+  await frame.unmount();
+}, 30_000);
