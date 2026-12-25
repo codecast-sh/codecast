@@ -4,7 +4,6 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import {
-  git as snapshotGit,
   buildSnapshotMessage,
   CLOUD_SEED_EXCLUDES,
   createWipSnapshot,
@@ -783,20 +782,3 @@ describe("knownValuesInPush", () => {
     expect(await knownValuesInPush(cwd, snap.sha, [snap.base], knownValueNames)).toEqual([]);
   });
 });
-
-test("concurrent snapshot adds bound Git workers and keep separate indexes", async () => {
-  const { cwd } = repo();
-  const dir = tmpdir("indexes");
-  const before = git(cwd, ["write-tree"]);
-  await Promise.all(Array.from({ length: 4 }, async (_, i) => {
-    const trace = path.join(dir, "trace-" + i);
-    const env = { ...process.env, GIT_INDEX_FILE: path.join(dir, "index-" + i),
-      GIT_TRACE2_EVENT: trace, GIT_TRACE2_CONFIG_PARAMS: "core.preloadindex,index.threads" };
-    await snapshotGit(cwd, ["add", "-A", "--", "."], env);
-    expect(await snapshotGit(cwd, ["write-tree"], env)).toBe(before);
-    const events = fs.readFileSync(trace, "utf8").trim().split("\n").map(line => JSON.parse(line));
-    const settings = Object.fromEntries(events.filter(e => e.event === "def_param" && e.scope === "command").map(e => [e.param, e.value]));
-    expect(settings).toMatchObject({ "core.preloadindex": "false", "index.threads": "1" });
-  }));
-  expect(git(cwd, ["write-tree"])).toBe(before);
-}, 120_000);

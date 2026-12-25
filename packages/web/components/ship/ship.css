@@ -325,8 +325,6 @@ button.shp-link { background: none; border: 0; padding: 0; cursor: pointer; font
 .ssc[data-tone="you"], .ssc[data-tone="wait"] { --ssc: var(--sol-yellow); }
 .ssc[data-tone="ok"] { --ssc: var(--sol-green); }
 .ssc[data-tone="bad"] { --ssc: var(--sol-red); }
-.ssc[data-deploying="true"] i { animation: sj-pulse 1.6s ease-in-out infinite; }
-@media (prefers-reduced-motion: reduce) { .ssc[data-deploying="true"] i { animation: none; } }
 a.ssc:hover { text-decoration: underline; }
 
 /* A change run's page head: where the change stands, large, its tone a dot; what it waits on under it. */

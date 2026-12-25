@@ -338,7 +338,7 @@ async function headFor(db: any, scopeKey: SyncScopeKey): Promise<any | null> {
     .unique();
 }
 
-// Reserve consecutive positions and return the last one. The
+// Allocate the next position for a scope (bumping or creating the head row). The
 // collector's head cache saves the INDEX LOOKUP on repeat allocations, but the
 // cached position is never trusted: a ctx.runMutation sub-mutation runs in the
 // same transaction with its OWN collector, so the head row can be ahead of any
@@ -346,18 +346,17 @@ async function headFor(db: any, scopeKey: SyncScopeKey): Promise<any | null> {
 // all in-transaction writes, including sub-mutation bumps) makes duplicate
 // positions impossible by construction — strictly-increasing positions are the
 // whole ordering proof, so correctness must not depend on handler write order.
-async function reservePositions(
+async function allocatePosition(
   db: any,
   collector: SyncAckCollector | null,
   scopeKey: SyncScopeKey,
   ts: number,
-  count: number,
 ): Promise<number> {
   const cached = collector?.heads.get(scopeKey);
   if (cached) {
     const row = await db.get(cached.id);
     if (row) {
-      const position = row.position + count;
+      const position = row.position + 1;
       cached.position = position;
       await db.patch(cached.id, { position, updated_at: ts });
       return position;
@@ -365,7 +364,7 @@ async function reservePositions(
     collector?.heads.delete(scopeKey);
   }
   const head = await headFor(db, scopeKey);
-  const position = (head?.position ?? 0) + count;
+  const position = (head?.position ?? 0) + 1;
   let headId = head?._id;
   if (head) {
     await db.patch(head._id, { position, updated_at: ts });
@@ -409,37 +408,7 @@ export async function appendSyncAction(
   const dedupeHit = !!collector && collector.seen.has(dedupeKey);
   collector?.seen.add(dedupeKey);
   const ts = Date.now();
-  const position = dedupeHit ? null : await reservePositions(db, collector, scopeKey, ts, 1);
-  await writeSyncAction(db, scopeKey, entityType, entityId, op, extra, ts, position);
-  if (position !== null) collector?.positions.push({ scope_key: scopeKey, position });
-}
-
-// The outbox has one slot per (scope, entity). Reserve its batch in the same
-// transaction as delivery so a failed write rolls the entire range back.
-// Assign positions before parallel writes. Only lifecycle slots have multiple
-// operations, and their events must keep their original order.
-export async function appendOutboxBatch(db: any, scopeKey: SyncScopeKey, slots: Array<{
-  entityType: ChangeEntity | LifecycleEntity;
-  entityId: string;
-  ops: SyncOp[];
-  extra: ActionExtra;
-}>): Promise<number[]> {
-  const count = slots.reduce((n, slot) => n + slot.ops.length, 0);
-  if (!count) return [];
-  const ts = Date.now();
-  let position = await reservePositions(db, null, scopeKey, ts, count) - count;
-  const ends = slots.map(slot => position += slot.ops.length);
-  return Promise.all(slots.map(async ({ entityType, entityId, ops, extra }, i) => {
-    let at = ends[i]! - ops.length;
-    for (const op of ops) await writeSyncAction(db, scopeKey, entityType, entityId, op, extra, ts, ++at);
-    return ends[i]!;
-  }));
-}
-
-async function writeSyncAction(
-  db: any, scopeKey: SyncScopeKey, entityType: ChangeEntity | LifecycleEntity,
-  entityId: string, op: SyncOp, extra: ActionExtra, ts: number, position: number | null,
-): Promise<void> {
+  const position = dedupeHit ? null : await allocatePosition(db, collector, scopeKey, ts);
   if (!isLifecycleEntity(entityType)) {
     const existing = await db
       .query("sync_actions")
@@ -482,6 +451,7 @@ async function writeSyncAction(
         ...(position === null ? {} : { position }),
         op, ts, entity_type: entityType, ...cargoFields, ...accessFields,
       });
+      if (position !== null) collector?.positions.push({ scope_key: scopeKey, position });
       return;
     }
     if (position === null) return; // deduped but no row — nothing to merge onto
@@ -495,6 +465,7 @@ async function writeSyncAction(
       ...stripUndefined(cargoFields),
       ...stripUndefined(accessFields),
     });
+    collector?.positions.push({ scope_key: scopeKey, position });
     return;
   }
   if (position === null) return;
@@ -506,6 +477,7 @@ async function writeSyncAction(
     op,
     ts,
   });
+  collector?.positions.push({ scope_key: scopeKey, position });
 }
 
 function cargoRowFields(c: Cargo): Record<string, any> {
