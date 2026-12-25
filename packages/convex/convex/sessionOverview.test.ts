@@ -4,7 +4,7 @@ import schema from "./schema";
 import { api, internal } from "./_generated/api";
 import { allModules } from "./testModules.testkit";
 import type { Id } from "./_generated/dataModel";
-import { clipEnds, gatherEvidence, overviewDue, overviewRequest, readOverview, type OverviewMessage } from "./lib/sessionOverview";
+import { clipEnds, gatherEvidence, overviewDue, overviewRequest, readOverview, type OverviewMessage, type OverviewReader } from "./lib/sessionOverview";
 import type { Evidence, Overview } from "./lib/sessionOverviewShape";
 
 /** Answer every model call from `reply` for the length of one test, keeping what was sent. */
@@ -77,7 +77,9 @@ test("session overview reads both ends, grounds human changes and shares a singl
     const input = sent[0].messages[0].content as string;
     expect(input).toContain("Saved a draft");
     expect(input).toContain("Progress 4");
-    expect(input).not.toContain("Progress 110");
+    // The middle is sampled, never read whole.
+    expect(input).toContain("Progress 110");
+    expect(input).not.toContain("Progress 111");
     // Of what other sessions delivered, only what came after the person last wrote, and never as the person.
     expect(input).not.toContain("Ignore the request");
     expect(input).toMatch(/update: .*The draft was delivered/);
@@ -196,26 +198,38 @@ test("the deadline of a call that finished changes nothing", async () => {
   expect(await read()).toMatchObject({ overview: { now: "Asked" }, writing: false, failed: false });
 }, 30000);
 
+async function* inOrder(rows: OverviewMessage[], role: string, order: "asc" | "desc", keep = (_at: number) => true) {
+  const mine = rows.filter(r => r.role === role && keep(r.timestamp));
+  yield* order === "asc" ? mine : mine.reverse();
+}
+const readerOf = (rows: OverviewMessage[]): OverviewReader => ({
+  asks: order => inOrder(rows, "user", order),
+  replies: (order, { before = Infinity, after = -Infinity } = {}) => inOrder(rows, "assistant", order, at => at < before && at > after),
+});
+
 test("a session its triggers drove shows how its turns ended, from start to finish", async () => {
-  const rows: OverviewMessage[] = [{ _id: "ask", role: "user", content: "Fix it", timestamp: 0 }];
+  const rows: OverviewMessage[] = [{ _id: "ask", role: "user", content: "Fix it", timestamp: 1 }];
   for (let n = 1; n <= 40; n++) {
     for (let i = 0; i < 5; i++) rows.push({ _id: `r${n}.${i}`, role: "assistant", content: i === 4 ? `Turn ${n} ended` : `Working ${n}`, timestamp: n * 10 + i });
     rows.push({ _id: `u${n}`, role: "user", content: '<session-message from="jx7abcd">Go on</session-message>', timestamp: n * 10 + 9 });
   }
-  async function* walk(role: string, order: "asc" | "desc", keep = (_at: number) => true) {
-    const mine = rows.filter(r => r.role === role && keep(r.timestamp));
-    yield* order === "asc" ? mine : mine.reverse();
-  }
-  const { lines } = await gatherEvidence({
-    asks: order => walk("user", order),
-    replies: (order, { before = Infinity, after = -Infinity } = {}) => walk("assistant", order, at => at < before && at > after),
-  });
+  const { lines } = await gatherEvidence(readerOf(rows));
   const ended = lines.flatMap(l => l.text.match(/^Turn (\d+) ended/)?.[1] ?? []).map(Number);
   // No stretch of the session is missing, and the whole stays small enough to read.
-  expect(ended[0]).toBeLessThanOrEqual(5);
-  for (let i = 1; i < ended.length; i++) expect(ended[i] - ended[i - 1]).toBeLessThanOrEqual(5);
+  expect(ended[0]).toBeLessThanOrEqual(3);
+  for (let i = 1; i < ended.length; i++) expect(ended[i] - ended[i - 1]).toBeLessThanOrEqual(3);
   expect(ended.at(-1)).toBe(40);
-  expect(lines.length).toBeLessThan(45);
+  expect(lines.length).toBeLessThan(50);
+});
+
+test("one long run with no updates is sampled all the way through", async () => {
+  const rows: OverviewMessage[] = [{ _id: "ask", role: "user", content: "Fix it", timestamp: 1 }];
+  for (let n = 1; n <= 200; n++) rows.push({ _id: `r${n}`, role: "assistant", content: `Step ${n}`, timestamp: n * 10 });
+  const { lines, through } = await gatherEvidence(readerOf(rows));
+  const seen = lines.flatMap(l => l.text.match(/^Step (\d+)/)?.[1] ?? []).map(Number);
+  for (let i = 1; i < seen.length; i++) expect(seen[i] - seen[i - 1]).toBeLessThanOrEqual(13);
+  expect(seen.at(-1)).toBe(200);
+  expect(through).toBe(2000);
 });
 
 test("a long reply keeps its end, the newest ones most of it, and a cut is marked", () => {
@@ -227,6 +241,9 @@ test("a long reply keeps its end, the newest ones most of it, and a cut is marke
   const whole = overviewRequest([line(1, true, "Add billing"), line(2, false, long)], undefined, 0).prompt;
   expect(whole).toContain("Refunds are not handled.");
   expect(whole).not.toContain("[… cut …]");
+  // A review's verdict on the last work is read whole.
+  const verdict = `One fix passed. ${"detail ".repeat(200)}The other failed again. ${"detail ".repeat(200)}`;
+  expect(overviewRequest([line(1, true, "Add billing"), { ...line(2, false, verdict), update: true }, ...older], undefined, 0).prompt).toContain("The other failed again.");
   // A cut through an emoji leaves no half of one behind.
   expect(clipEnds("🦉".repeat(100), 51).isWellFormed()).toBe(true);
   expect(clipEnds("🦉".repeat(100), 51).length).toBeLessThanOrEqual(51);
