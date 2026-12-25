@@ -147,9 +147,40 @@ the session's own checkout (its `git_root`), else its repository's newest, and
 builds the pool in the CLI's order: those flows, then each shipped flow they do
 not name, then the published ones, so it draws the flow a press runs. A
 checkout with no origin reports nothing, and a teammate's picker on someone
-else's session lacks the repo's flows until their own checkout of it has
-reported. A team
+else's session reads the repository's default branch until their own checkout of
+it has reported. A team
 flow never overrides a shipped one of the same slug.
+
+A workspace has no checkout, so its Flows page, and any flow named outside a
+session, reads what each of its repositories' default branches holds
+(`repository_flows`, one row per workspace and repository). The same
+session-start refresh reads the flows at the remote default branch's commit
+through git, never the files on disk, dated by the commit that last touched a file
+they are made of. The server keeps the newest, so a checkout left behind main
+never puts an old flow back, a reverted one included. The
+row is the team's when the reporter's folder rule shares the repository with it,
+else the reporter's alone. Those flows take the place of the shipped ones of the
+same slug, marked with their repository (`useWorkspaceFlowPool`). When two
+repositories have a flow of one name, the first by name keeps the slug and the
+other is `<slug>@<owner/name>`, each with the runs of its own repository
+(`workflow_runs.repository`, stamped at create from the run's folder). While
+another of the workspace's repositories still runs the shipped flow of that name,
+it stays beside them as `<slug>@codecast`, with those repositories' runs. A flow or
+segment the team published stays as `<slug>@published` while another repository
+runs it or any listed flow of its name is another graph (a report whose repository
+decides the start holds that one path, with the `facts` that sent it there, and is
+compared along it), since a role's line, a
+daemon's library run and Make live run the published graph whatever a repository
+keeps. Runs that name its row and record library versions, or belong to a role, are
+filed on it. A person's own row that running a file left, never saved to the
+library, is listed so only for a repository that runs it. A published flow under a shipped name is listed so only while live. A row
+nobody has reported for twelve days yields to an older report, and leaves the page
+at fourteen; a shallow clone cut at the commit it reads reports nothing.
+Every word in it comes from that commit: a path leading out of the repository is a
+file that is not there, and a flow made of one the team published is
+reported by name with no steps, so the page never says its repository runs the
+shipped flow of that name. Ship through one says its approval is not known and
+confirms first.
 
 The graph says what kind of flow it is and what it is for, so the pool needs no
 second record of it:
@@ -255,6 +286,10 @@ upstream, or with none, keeps the commit on HEAD. A change whose every file
 upstream already holds at its frozen content is `landed`: `cast flow run`
 says so and starts nothing (under `--json`, `{landed, upstream}`), and a
 refreeze records it and the run ends done there.
+A named branch or pull request with no commits the default branch lacks does not
+start a flow that lands it (`nothingBeyondMain`, `workflow/originBranch.ts`),
+here or on the machine the run is placed on; a deploy, check or review of a
+landed branch still runs, and so does a run resumed after its change landed.
 Attribution is per file, so a file another session also wrote holds both
 sessions' lines. The freeze takes only this session's lines from it
 (`workflow/ownLines.ts`): each writer's Edit and MultiEdit calls replay onto
@@ -494,7 +529,32 @@ a gate's answer. A server older than `quiet` refuses the send, and the runner
 sends it again plain under the same `client_id`, so a first send that did land
 is kept once.
 
-A run that completes retires its subject once the change is live. The change
+A run can wait longer than its flow lasts. When the repo's flow, as `cast flow
+run` would start it now, no longer has the station a waiting run stands at, the
+run is never taken up on the older graph it holds
+(`packages/cli/src/workflow/goneStation.ts`). Its own machine waits for the
+answer if its card is still open, then ends the run and does what was answered.
+A Ship, or no gate at all, starts one fresh run of today's flow on the same task
+and branch, and the task gets one comment naming the card; the approval stays on
+the card, and the fresh run's landing decides whether it covers the change. Any
+other answer starts nothing and goes to the session the change came from. A run
+with no task or branch fails, and that session and the flow's `machine_owner`
+are told.
+
+A run that completes at an exit marked `keep_subject=true` (including `Live` on
+both `change` and `personal`, plus `Deployed, unverified`, `Landed`, `Left for
+you`, and `Handed to its role`) keeps the owning session alive and wakes it via
+`tellSubject` instead of retiring it. For `Live`, the end message tells the
+session its change is live and instructs it to monitor and validate the change
+in production (checking the live surface, logs, events, or arming a soak
+trigger) before pinning `done`. Because `keep_subject=true` skips runner-side
+`retireSubject` and server-side `retireOnLive` is only scheduled when a deploy
+goes live (at which point the session has not yet validated and pinned `done`,
+and only when the team's `retire_on_live` flag is on), a session that finishes
+validation and pins `done` stays until a person closes it or another pass
+retires it. A completed run whose exit
+(and passed stations) does not set `keep_subject` still retires its subject
+once the change is live. The change
 is on the default branch (`landedCommit`, fetched and decided with git), and
 every deploy target its files touch runs a deploy that holds it, read once
 from `/cli/deploys/targets` the way `cast flow await-deploy --once` reads it
@@ -511,8 +571,13 @@ attribution that fails keeps it). Then the runner asks the server to retire it
 cancels the session's triggers, drops its queued messages and tears down its
 nested sessions. It refuses when the transcript moved since the read, a
 message is queued, a trigger is armed on it, it is working or waiting on
-background work, or a nested session of its own is live or has a message
-queued or a trigger armed (the kill takes those down too). A retired subject is
+background work, a nested session of its own is live or has a message
+queued or a trigger armed (the kill takes those down too), or another run
+still uses it. That is a run waiting, running or at a gate that the session
+started or whose change it made (`subject_conversation_id`, which the runner
+reports when it takes the run): its findings go to the session. The run that
+asks is running too, so it names itself; the last run to end retires the
+session. A retired subject is
 not told the run is over, which would only resume it to read "done"; the exit
 station's `result_preview` says it ("Retired jx7...: its change is live from
 main at ..."). A subject already killed when a run completes (someone retired
@@ -832,12 +897,20 @@ remembered), and with no AWS access there the stop says so. Where cloud hosts
 are turned off, nothing is added or sent, and the stop gives that as the reason. Hosts share one 20-minute budget per ask. With no verdict anywhere,
 flow-check waits a minute and asks again, so a full machine waits for room, and
 a slow pass (exit 75 with `--elsewhere`, 124 without) gets longer to finish,
-rather than ending the run (a watcher that died or a missing tool gets one more
+rather than ending the run. A `cast check` something killed is asked again the same
+way (a watcher that died, a missing tool or an exit it does not know gets one more
 ask only). In codecast's own change flow it waits up to 3 hours
 (`direct_typecheck`), and says so on its station while it does (`cast flow
 waiting`): the run's page shows the wait and the asks so far, and the step's
 output ends with how long it waited. The line names what the program needs beside what each
-machine has free. Only when no machine could hold it even when empty does it stop at once, with those numbers; a
+machine has free. When the review of the same round asks for changes while the typecheck is only queued, the wait ends there: the run goes
+to Fix findings whatever the typecheck would say, so the check is stopped, its place in the machine's queue is free, and
+the brief says the typecheck did not run (`workflow/queuedStop.ts`). Queued means no part of it works: it is between asks,
+or in this machine's queue with nothing sent to a host, and no pass that outlived its ask is still compiling here or on
+a host. A host's pass counts until its project passes, since no later ask reads it again. After an ask that was killed nothing counts as queued until the next one has looked. The brief names the projects that had passed. While that holds a file is there (`CAST_STATION_QUEUED`, passed on as
+`FLOW_CHECK_QUEUED`), which the check takes away before it starts and the runner takes to stop it, so only one of
+them can: a typecheck that has started, or that a host has, finishes. An approval, a rejection or no verdict stops nothing, and the
+next round typechecks as usual, with the place in the queue its first ask had. Only when no machine could hold it even when empty does it stop at once, with those numbers; a
 machine it could not look at (a failed lookup, one that is stopped or silent) is waited for. Type errors found on any
 machine fail the change, whatever the hosts say of the rest: found here, they also cancel the run on a host and add none. When a queue stayed full, the line before
 the stop's says how many live watchers held it, how many were mid-pass, and how
@@ -1076,7 +1149,9 @@ record that fails is logged and Land goes on. With none, Land fails at Not merge
 committed can never send a run on to Deploy. Without a ship command, Land's
 `cast ship run` only starts Ship's session, which merges the pull request
 later: Land waits up to an hour for that merge, naming the pull request on the
-card, and a pull request still open then ends Land at Not merged with a
+card, and a pull request still open then ends Land at Not merged (the ship
+script's exit 5, which `line` and `prototype` take to a plain end instead, since
+the pull request's own session goes on landing it) with a
 progress note naming it and saying this run will not deploy the change, not a
 blocker. A known cost: Land does not park, so that wait
 holds a machine slot for up to the hour. Rebase's already-landed exit writes the file too,
@@ -1264,7 +1339,14 @@ runs the station as before. A station that is a branch of a fan-out needs no
 edges decide whether the round goes on without it. Codecast's `change` runs
 Local CI that way, beside its check and the review (`direct_checks`): a round
 whose Local CI never got a place lands once the check passes and the review
-approves, and CI on main judges the change.
+approves, and CI on main judges the change. A Local CI its timeout killed is
+no finding either. One that ends red first runs each failing test file again
+alone, on the change and at once on main (`scripts/ci/local-main-check.ts
+--tree`), and the session is sent only what fails on the change and not on
+main, or what no test run could judge. The station's output names and counts
+the rest: flaky under load, failing on main too, or not judged, when main
+could not finish the file, in a second, longer run too when there is time
+for one.
 The place is released when the station ends or the runner exits; the runner
 takes it without the lock's own signal handlers, so a Ctrl-C still records
 the run stopped before the runner exits.

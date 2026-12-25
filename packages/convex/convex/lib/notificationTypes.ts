@@ -95,6 +95,8 @@ export const NOTIFICATION_TYPE = v.union(
   v.literal("deploy_dropped_work"),
   // A deploy that went out by itself (policy auto) failed: its commit is held until someone deploys again.
   v.literal("auto_deploy_failed"),
+  // A deploy target stays behind main past its deadline, addressed to the person who publishes it.
+  v.literal("deploy_behind"),
   // Production is still paused and the recipient lifts it.
   v.literal("production_paused"),
   // A task assigned to the recipient is unblocked and no session owns it.

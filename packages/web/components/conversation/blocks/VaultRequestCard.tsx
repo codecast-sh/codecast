@@ -9,6 +9,7 @@
 // here: the server files an access ask instead, and the card rests as one line
 // naming who can use it, linked to its Vault detail (Ask for access).
 
+import { useFillingRequest } from "../../../hooks/useFillingRequest";
 import { useState } from "react";
 import Link from "next/link";
 import { Check, Lock, X } from "lucide-react";
@@ -41,11 +42,12 @@ export function VaultRequestCard({ name, kind, why, output, isError }: { name: s
     : scoped.find((r) => r.name === name && r.status === "requested") ?? scoped.find((r) => r.name === name);
   const href = entityRoute("secret", row?.short_id || shortId || name) ?? "/vault";
   const [declined, setDeclined] = useState(false);
+  const { filling, onFilling } = useFillingRequest(row);
   const modern = useIsModernStyle();
 
   if (declined) return <GoneLine name={row?.name ?? name} state="Declined" />;
   if (shortId && !row && loaded) return <GoneLine name={name} state="Gone from Vault" />;
-  if (row?.status === "ready" && !row.renewal) return <ReadyLine row={row} href={href} />;
+  if (row?.status === "ready" && !row.renewal && !filling) return <ReadyLine row={row} href={href} />;
   if (row?.status === "locked") return <LockedLine row={row} href={href} asked={!isError} />;
 
   const k = row?.kind ?? asKind(kind);
@@ -67,8 +69,8 @@ export function VaultRequestCard({ name, kind, why, output, isError }: { name: s
         <Button asChild size="md" variant="outline"><Link href={href}><Lock aria-hidden />Open in Vault</Link></Button>
       ) : (
         <div className="flex min-w-0 items-start gap-2">
-          <div className="min-w-0 flex-1"><ValueEditor row={row} mode="fulfill" /></div>
-          <DeclineRequest row={row} onDeclined={() => setDeclined(true)} className={buttonVariants({ variant: "outline", size: "md", className: "shrink-0" })} />
+          <div className="min-w-0 flex-1"><ValueEditor key={row._id} row={row} mode="fulfill" onFilling={onFilling} /></div>
+          {!filling && <DeclineRequest row={row} onDeclined={() => setDeclined(true)} className={buttonVariants({ variant: "outline", size: "md", className: "shrink-0" })} />}
         </div>
       )}
     </ModernAskCard>
@@ -98,9 +100,9 @@ export function VaultRequestCard({ name, kind, why, output, isError }: { name: s
           // A sign-in request offers its two ways to save one (SaveSignin.tsx) through the same editor; Decline is the Vault card's.
           <div className="flex min-w-0 items-start gap-2">
             <div className="min-w-0 flex-1">
-              <ValueEditor row={row} mode="fulfill" />
+              <ValueEditor key={row._id} row={row} mode="fulfill" onFilling={onFilling} />
             </div>
-            <DeclineRequest row={row} onDeclined={() => setDeclined(true)} className="h-[30px] shrink-0 rounded-md px-2 text-[12px] text-sol-text-dim hover:bg-sol-red/10 hover:text-sol-red" />
+            {!filling && <DeclineRequest row={row} onDeclined={() => setDeclined(true)} className="h-[30px] shrink-0 rounded-md px-2 text-[12px] text-sol-text-dim hover:bg-sol-red/10 hover:text-sol-red" />}
           </div>
         )}
       </div>

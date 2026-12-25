@@ -104,7 +104,7 @@ launch() {
   ec2 run-instances --launch-template "LaunchTemplateName=$TEMPLATE,Version=\$Default" $spot_flag ${spot_value:+"$spot_value"} ${type:+--instance-type "$type"} \
     --iam-instance-profile Name=codecast-ci-pool-host \
     --network-interfaces "DeviceIndex=0,SubnetId=$subnet,Groups=$SG,AssociatePublicIpAddress=true,DeleteOnTermination=true" \
-    --tag-specifications "ResourceType=instance,Tags=[{Key=Name,Value=$name},{Key=codecast-role,Value=ci-pool},{Key=codecast-ci-repo,Value=$REPO},{Key=codecast-ci-market,Value=$market},{Key=managed-by,Value=codecast}]" \
+    --tag-specifications "ResourceType=instance,Tags=[{Key=Name,Value=$name},{Key=codecast-role,Value=$ROLE},{Key=codecast-ci-repo,Value=$REPO},{Key=codecast-ci-market,Value=$market},{Key=managed-by,Value=codecast}]" \
     --client-token "$name-$(date +%s)" | jq -r '.Instances[0] | "\(.InstanceId) \(.InstanceLifecycle // "on-demand") \(.Placement.AvailabilityZone)"'
 }
 

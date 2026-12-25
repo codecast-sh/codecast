@@ -4,5 +4,5 @@ import { expectChildTestsPassed } from "../../test-helpers/childTests";
 
 test("transcript resizing preserves geometry and progress without redundant renders", async () => {
   const child = await runHibernationChild(["test", "--timeout=60000", `${import.meta.dir}/fixtures/conversationVirtualizer.tsx`], 240_000);
-  expectChildTestsPassed(child, 6);
+  expectChildTestsPassed(child, 8);
 }, 250_000);

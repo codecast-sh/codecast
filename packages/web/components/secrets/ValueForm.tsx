@@ -135,6 +135,7 @@ type ValueEditorProps = {
   review?: SwitchLedger;
   /** A fill was pressed; the row already reads ready. */
   onStart?: () => void;
+  onFilling?: (saving: boolean) => void;
   /** The server took it; `delivered` when the session that asked was told. */
   onDone?: (res: { delivered?: boolean }) => void;
   onCancel?: () => void;
@@ -164,7 +165,7 @@ export function ValueEditor(props: ValueEditorProps) {
   );
 }
 
-function TypedValueEditor({ row, mode, review, onStart, onDone, onCancel, autoFocus }: ValueEditorProps) {
+function TypedValueEditor({ row, mode, review, onStart, onFilling, onDone, onCancel, autoFocus }: ValueEditorProps) {
   const t = useT();
   const swapValue = useSwapValue();
   const fill = useFillRequest();
@@ -212,9 +213,11 @@ function TypedValueEditor({ row, mode, review, onStart, onDone, onCancel, autoFo
     }
     setBusy(true);
     setError(null);
+    onFilling?.(true);
     const answer = fill(row, checked.payload, access);
     onStart?.();
     const res = await answer;
+    onFilling?.(false);
     setBusy(false);
     if ("error" in res) return setError(res.error);
     setDraft(EMPTY_DRAFT);

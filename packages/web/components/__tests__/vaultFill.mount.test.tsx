@@ -11,10 +11,11 @@ import { syncMetaKey } from "../../hooks/syncMetaKeys";
 import { closeDomWindow } from "../../test-helpers/domGlobals";
 import { offlineConvexClient } from "../../test-helpers/offlineConvex";
 import { VaultRequestCard } from "../conversation/blocks/VaultRequestCard";
+import VaultFence from "../secrets/VaultFence";
 import { SigninRequestFill } from "../secrets/SaveSignin";
 
-// Filling a Vault request from the conversation: the request card turns ready
-// the moment Save is pressed and goes back to its field, with the reason, on
+// Filling a Vault request from the conversation: the store turns ready
+// on Save while the editor keeps the draft and shows the reason on
 // a refusal; Decline wakes the asking session only through the confirm; a sign-in request checks the laptop's Chrome first, shows the
 // share review only for a found sign-in, and says why when it cannot save.
 // Run: cd packages/web && bun test components/__tests__/vaultFill.mount.test.tsx
@@ -120,29 +121,34 @@ async function typeInto(el: HTMLInputElement, value: string) {
   });
 }
 
+async function submitValue(t: Awaited<ReturnType<typeof mount>>) {
+  await act(async () => { t.q("[data-vault-value-editor]")!.dispatchEvent(new w.Event("submit", { bubbles: true, cancelable: true })); });
+}
+
 async function fillAndSave(t: Awaited<ReturnType<typeof mount>>) {
   await typeInto(t.q("input[name=vault-value]") as HTMLInputElement, "zz-fixture-value-1234567890");
-  await act(async () => { t.q("[data-vault-value-editor]")!.dispatchEvent(new w.Event("submit", { bubbles: true, cancelable: true })); });
+  await submitValue(t);
 }
 
 const stored = () => (useInboxStore.getState() as any).secrets.secret_fill_1 as SecretMeta;
 
-test("the request card reads Ready the moment Save is pressed", async () => {
+test("Save stages Ready immediately and the card confirms it after acceptance", async () => {
   useInboxStore.getState().stageSecret(row({}));
   const fake = fakeConvex();
   const t = await mount(<VaultRequestCard name="zz-stripe-test" kind="key" output="" isError={false} />, fake.client);
   expect(t.q('[data-vault-request-state="open"]')).not.toBeNull();
 
   await fillAndSave(t);
-  // The action has not answered: the row and the card already say ready.
+  // The action has not answered: the row is ready but the editor is still saving.
   expect(fake.calls).toHaveLength(1);
   expect(fake.calls[0]!.args.ref).toBe("secret_fill_1");
   expect(stored().status).toBe("ready");
-  expect(t.text()).toContain("Ready");
-  expect(t.q("input[name=vault-value]")).toBeNull();
+  expect(t.text()).toContain("Saving");
 
   await act(async () => fake.calls[0]!.answer({ delivered: true }));
   await settle();
+  expect(t.text()).toContain("Ready");
+  expect(t.q("input[name=vault-value]")).toBeNull();
   expect(stored().status).toBe("ready");
   await t.unmount();
 });
@@ -158,8 +164,34 @@ test("a refused fill puts the request back, with the reason", async () => {
   await settle();
   expect(stored().status).toBe("requested");
   expect(t.q('[data-vault-request-state="open"]')).not.toBeNull();
-  expect(t.q("input[name=vault-value]")).not.toBeNull();
+  expect(t.text()).toContain("Only the team's members can fill it");
+  expect((t.q("input[name=vault-value]") as HTMLInputElement).value).toBe("zz-fixture-value-1234567890");
   await t.unmount();
+});
+
+test("an inline card keeps the draft through a refusal and reveals only after a successful retry", async () => {
+  useInboxStore.getState().stageSecret(row({}));
+  const fake = fakeConvex();
+  const t = await mount(<VaultFence code="sec-901" />, fake.client);
+  try {
+    const input = t.q("input[name=vault-value]") as HTMLInputElement;
+    await fillAndSave(t);
+    expect(stored().status).toBe("ready");
+    expect(!!t.q("[data-vault-reveal]")).toBe(false);
+    expect(t.text()).toContain("Saving");
+    await act(async () => fake.calls[0]!.answer({ error: "This request was withdrawn" }));
+    await settle();
+    expect(t.text()).toContain("This request was withdrawn");
+    expect(t.q("input[name=vault-value]")).toBe(input);
+    expect(input.value).toBe("zz-fixture-value-1234567890");
+    await submitValue(t);
+    await act(async () => fake.calls[1]!.answer({ delivered: true }));
+    await settle();
+    expect(t.q("input[name=vault-value]")).toBeNull();
+    expect(t.q("[data-vault-reveal]")).not.toBeNull();
+  } finally {
+    await t.unmount();
+  }
 });
 
 test("Decline on the card: a session that asked is woken only through the confirm, then the card rests declined", async () => {

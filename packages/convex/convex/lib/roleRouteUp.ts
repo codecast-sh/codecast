@@ -11,7 +11,7 @@ import { roleServedInitiatives, servedMetricLines } from "./roleInitiatives";
 import { roleReportsOf } from "../orgPeople";
 import { reportWaitsWords } from "@codecast/shared/contracts/personProfile";
 import type { AreaChange } from "@codecast/shared/contracts/orgAreas";
-import { type RoleEventSpec, ROLE_NEEDS_INPUT_SPEC, roleMachineAway } from "./orgRoutine";
+import { type RoleEventSpec, ROLE_NEEDS_INPUT_SPEC, findRoleEventTrigger, roleMachineAway } from "./orgRoutine";
 import { reachableRole, enqueuePendingMessage } from "../pendingMessages";
 import { runnerDeviceOf } from "./runnerDevice";
 import { isSpawnedWorker } from "./workerSettleTrigger";
@@ -116,6 +116,21 @@ export async function routeUpHears(ctx: TaskCtx, conv: Doc<"conversations">): Pr
   return "unreachable";
 }
 
+/** The standing session that would hear a wait for the role (roleHearing's rule), writing nothing: a trigger not armed yet would be. */
+async function roleListener(ctx: TaskCtx, roleId: Id<"org_roles">): Promise<Id<"conversations"> | null> {
+  const reached = await reachableRole(ctx, roleId);
+  if (!reached || roleMachineAway(await runnerDeviceOf(ctx, reached.standing), Date.now())) return null;
+  const task = await findRoleEventTrigger(ctx, reached.standing, ROLE_NEEDS_INPUT_SPEC.event, reached.role);
+  return !task || task.status === "scheduled" ? reached.standing._id : null;
+}
+
+/** A wait to route. With `reach` nothing is written or sent: the sessions that would hear it are put there instead, each with how it answers for the wait. */
+export type RoutedWait = { why: string; since: number; stuck?: boolean; reach?: Map<Id<"conversations">, "role" | "owner"> };
+
+const pinnedLine = (conv: Doc<"conversations">) => String(conv.thread_state ?? "").split("\n")[0].slice(0, 200);
+/** The ask a session's listener was told about, as hand_wake_notified_key holds it. */
+export const waitEpisode = (conv: Doc<"conversations">) => `${conv.message_count ?? 0}:${pinnedLine(conv)}`;
+
 export async function fireRoleNeedsInput(
   ctx: TaskCtx,
   roleId: Id<"org_roles">,
@@ -177,11 +192,11 @@ export async function deliverTriggerRun(
 export async function routeUpWaitingSession(
   ctx: TaskCtx,
   conv: Doc<"conversations">,
-  wait: { why: string; since: number; stuck?: boolean },
+  wait: RoutedWait,
 ): Promise<"told" | "already" | "nobody" | "unreachable"> {
   // A killed or closed session's settle is its teardown, not a wait to raise.
   if (conv.inbox_killed_at || isClosedSession(conv)) return "nobody";
-  const state = String(conv.thread_state ?? "").split("\n")[0].slice(0, 200);
+  const state = pinnedLine(conv);
   const count = conv.message_count ?? 0;
   const [toldAt, ...toldState] = String(conv.hand_wake_notified_key ?? "").split(":");
   const sameLine = !wait.stuck && conv.thread_state_status === "blocked" && !!state && toldState.join(":") === state;
@@ -201,9 +216,15 @@ export async function routeUpWaitingSession(
   }
   const { targets, standingRole } = await routeUpTargets(ctx, conv);
   if (!targets.length) return "nobody";
-  const episode = `${count}:${state}`;
+  const episode = waitEpisode(conv);
   let told = false;
   for (const target of targets) {
+    if (wait.reach) {
+      const listener = await roleListener(ctx, target);
+      if (listener) wait.reach.set(listener, "role");
+      told = told || !!listener;
+      continue;
+    }
     const id = await fireRoleNeedsInput(ctx, target, {
       short_id: conv.short_id ?? String(conv._id).slice(0, 7),
       title: (conv.title ?? "").slice(0, 80),
@@ -215,7 +236,7 @@ export async function routeUpWaitingSession(
     told = told || !!id;
   }
   if (!told) return "unreachable";
-  await ctx.db.patch(conv._id, { hand_wake_notified_key: episode });
+  if (!wait.reach) await ctx.db.patch(conv._id, { hand_wake_notified_key: episode });
   return "told";
 }
 

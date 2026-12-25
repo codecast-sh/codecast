@@ -58,6 +58,7 @@ fi`;
  * `skipDangerousModePermissionPrompt` in settings.json: on 2.1.301 the
  * ~/.claude.json `bypassPermissionsModeAccepted` flag alone still shows the
  * dialog, the settings key alone does not, and neither needs a login yet.
+ * `hasSeenAutoDefaultNudge` declines the auto mode offer (claudeOnboarding.ts).
  * Merges, so a re-run keeps everything else the user has set.
  */
 export function claudeFirstRunScript(): string {
@@ -79,6 +80,7 @@ def state(d):
     d["hasCompletedOnboarding"] = True
     d.setdefault("theme", "dark")
     d["bypassPermissionsModeAccepted"] = True
+    d["hasSeenAutoDefaultNudge"] = True
     d.setdefault("projects", {}).setdefault(home, {}).update({"hasTrustDialogAccepted": True, "hasCompletedProjectOnboarding": True})
 def settings(d):
     d["skipDangerousModePermissionPrompt"] = True

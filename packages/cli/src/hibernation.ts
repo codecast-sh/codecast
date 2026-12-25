@@ -238,6 +238,9 @@ export function requestedParkIdleMs(knobs: HibernationKnobs | null | undefined):
   return knobs?.hibernate_strain_idle_ms || STRAIN_HIBERNATE_IDLE_MS;
 }
 
+/** The statuses a session may be parked in: its turn is over, declared or not, and nothing runs behind it. */
+export const PARKABLE_AGENT_STATUSES: ReadonlySet<string> = new Set(["idle", "dormant", "done"]);
+
 /**
  * Why this session must stay live, or null when it may be parked. One stable
  * string per rule, in the reaper's vocabulary, so summarizeReapSkips can bucket
@@ -259,7 +262,7 @@ export function hibernationBlockReason(c: HibernationCandidate): string | null {
   // waiting on, and no completion, notification or wake ever arrives.
   if (c.status === "waiting") return "open-background-work";
   // A human has the pane open in a terminal.
-  if (!["idle", "dormant", "done"].includes(c.status ?? "")) return "status-unknown";
+  if (!PARKABLE_AGENT_STATUSES.has(c.status ?? "")) return "status-unknown";
   if (!Number.isInteger(c.attachedClients) || c.attachedClients < 0) return "attachment-unknown";
   if (c.attachedClients > 0) return "attached";
   // The pane belongs to another session too (a parent running its subagent

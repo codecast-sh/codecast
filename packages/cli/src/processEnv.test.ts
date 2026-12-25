@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { envSessionLookup, followsCredentialStore, parseProcArgs2, tmuxEnvNamesSession, tmuxSessionEnvUpdates } from "./processEnv";
+import { envSessionLookup, followsCredentialStore, pickEnv, tmuxEnvNamesSession, tmuxSessionEnvUpdates } from "./processEnv";
+import { parseExecStrings } from "./darwinProcess";
 import { attributeProcesses, listedProcesses, processesStartedOutside, summarizeProcesses } from "./systemResources";
 import type { ResourceProcess } from "@codecast/shared/contracts";
 
@@ -9,9 +10,11 @@ const procargs = (args: string[], env: string[]) => {
   return new Uint8Array(Buffer.concat([argc, body]));
 };
 
+const envOf = (buf: Uint8Array) => pickEnv(parseExecStrings(buf).env);
+
 describe("session from inherited environment", () => {
   test("parses KERN_PROCARGS2 past argv, keeping only the keys it needs", () => {
-    expect(parseProcArgs2(procargs(["bash", "-c", "A=1 ffmpeg"], ["HOME=/x", "CLAUDE_CODE_SESSION_ID=s1", "TMUX=/tmp/t,900,0"])))
+    expect(envOf(procargs(["bash", "-c", "A=1 ffmpeg"], ["HOME=/x", "CLAUDE_CODE_SESSION_ID=s1", "TMUX=/tmp/t,900,0"])))
       .toEqual({ CLAUDE_CODE_SESSION_ID: "s1", TMUX: "/tmp/t,900,0" });
   });
 
@@ -88,8 +91,8 @@ describe("tmux", () => {
     expect(envSessionLookup(snapshot, new Map([["s1", 10]]), () => ({ CLAUDE_CODE_SESSION_ID: "s1" }), 0)(snapshot.get(900)!)).toBeUndefined();
   });
   test("the server learns to copy each session id variable once", () => {
-    expect(tmuxSessionEnvUpdates("DISPLAY\nSSH_AUTH_SOCK\nCLAUDE_CODE_SESSION_ID\n").map((a) => a[3])).toEqual(["CODEX_THREAD_ID", "CODEX_SESSION_ID", "CODECAST_SESSION_ID", "CODECAST_MANAGED_SESSION"]);
-    expect(tmuxSessionEnvUpdates("CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID CODEX_SESSION_ID CODECAST_SESSION_ID CODECAST_MANAGED_SESSION")).toEqual([]);
+    expect(tmuxSessionEnvUpdates("DISPLAY\nSSH_AUTH_SOCK\nCLAUDE_CODE_SESSION_ID\n").map((a) => a[3])).toEqual(["CODEX_THREAD_ID", "CODEX_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID", "CODECAST_SESSION_ID", "CODECAST_MANAGED_SESSION"]);
+    expect(tmuxSessionEnvUpdates("CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID CODEX_SESSION_ID ANTIGRAVITY_CONVERSATION_ID CODECAST_SESSION_ID CODECAST_MANAGED_SESSION")).toEqual([]);
   });
   test("a tmux session whose environment carries the id was created by that agent", () => {
     expect(tmuxEnvNamesSession("-DISPLAY\nCLAUDE_CODE_SESSION_ID=s1\n-SSH_AUTH_SOCK", "s1")).toBe(true);
@@ -126,19 +129,19 @@ describe("listed processes", () => {
 describe("followsCredentialStore", () => {
   const fleet = "/Users/x/.codecast/cc-fleet";
   test("a launched session on the store follows it", () => {
-    expect(followsCredentialStore(1, fleet, () => parseProcArgs2(procargs(["claude"], [`CLAUDE_SECURESTORAGE_CONFIG_DIR=${fleet}`])))).toBe(true);
+    expect(followsCredentialStore(1, fleet, () => envOf(procargs(["claude"], [`CLAUDE_SECURESTORAGE_CONFIG_DIR=${fleet}`])))).toBe(true);
   });
   test("a claude started by hand reads the keychain and does not follow", () => {
-    expect(followsCredentialStore(1, fleet, () => parseProcArgs2(procargs(["claude", "--resume", "s1"], ["HOME=/Users/x", "TERM_PROGRAM=iTerm.app"])))).toBe(false);
+    expect(followsCredentialStore(1, fleet, () => envOf(procargs(["claude", "--resume", "s1"], ["HOME=/Users/x", "TERM_PROGRAM=iTerm.app"])))).toBe(false);
   });
   test("a session pinned to another profile's store does not follow", () => {
     expect(followsCredentialStore(1, fleet, () => ({ CLAUDE_SECURESTORAGE_CONFIG_DIR: "/Users/x/.codecast/cc-store/p1" }))).toBe(false);
   });
   test("a session carrying an OAuth token runs on it, not on the store", () => {
-    expect(followsCredentialStore(1, fleet, () => parseProcArgs2(procargs(["claude"], [`CLAUDE_SECURESTORAGE_CONFIG_DIR=${fleet}`, "CLAUDE_CODE_OAUTH_TOKEN=t"])))).toBe(false);
+    expect(followsCredentialStore(1, fleet, () => envOf(procargs(["claude"], [`CLAUDE_SECURESTORAGE_CONFIG_DIR=${fleet}`, "CLAUDE_CODE_OAUTH_TOKEN=t"])))).toBe(false);
   });
   test("a session carrying a shell API key bills it, not the store", () => {
-    expect(followsCredentialStore(1, fleet, () => parseProcArgs2(procargs(["claude"], [`CLAUDE_SECURESTORAGE_CONFIG_DIR=${fleet}`, "ANTHROPIC_API_KEY=sk-ant-api03-x"])))).toBe(false);
+    expect(followsCredentialStore(1, fleet, () => envOf(procargs(["claude"], [`CLAUDE_SECURESTORAGE_CONFIG_DIR=${fleet}`, "ANTHROPIC_API_KEY=sk-ant-api03-x"])))).toBe(false);
   });
   test("an unreadable environment is unknown", () => {
     expect(followsCredentialStore(1, fleet, () => null)).toBeUndefined();

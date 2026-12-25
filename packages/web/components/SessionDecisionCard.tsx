@@ -14,8 +14,9 @@ import { queueTier, messagesSinceAsk, optionPageSlugs, findDecisionAnchorMessage
 import { isOnThreadRoute } from "../lib/openSessionAtMessage";
 import { decisionHref, ladderRecommendation, ladderRecommenders } from "../lib/decisionLinks";
 import { DecisionAnswerControls } from "./decisions/DecisionAnswerControls";
-import { heldForWords, reviseAnswer, takesReviseNote } from "../lib/decisionAnswer";
+import { heldForWords, isOwnWordsTalk, reviseAnswer, takesReviseNote } from "../lib/decisionAnswer";
 import { RunFallbackLine } from "./decisions/RunFallbackLine";
+import { DecisionSourceLines } from "./decisions/DecisionSource";
 import { DecisionPlace } from "./decisions/DecisionPlace";
 import { DecisionOptionList, RecommendedMark } from "./decisions/DecisionOptionList";
 import { OptionPages } from "./decisions/OptionPages";
@@ -29,6 +30,7 @@ import { GateRunChip } from "./decisions/DecisionCompactCard";
 import { useSyncDecisionDetail, useDecisionDetail } from "../hooks/useSyncDecisionDetail";
 import { useJumpToDecisionAsk } from "../hooks/useJumpToDecisionAsk";
 import { useOpenSession } from "../hooks/useOpenSession";
+import { putSessionInInbox } from "../lib/putSessionInInbox";
 import { formatTimeAgo } from "../lib/messageNavigator";
 import { useCoarseNow } from "../hooks/useCoarseNow";
 import { MarkdownRenderer } from "./tools/MarkdownRenderer";
@@ -284,8 +286,12 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
     const trimmed = text.trim();
     if (!trimmed || !answerItemFreeText(trimmed)) return;
     toast.success("Answer sent", { description: trimmed.length > 140 ? `${trimmed.slice(0, 140)}…` : trimmed });
+    // Talking to the session puts it in the inbox, unless the words never reach
+    // it (a silent decide row, a priority card). This card is drawn in the
+    // session's own pane, so nothing opens and it moves on like a pick.
+    if (item.source !== "decide" || isOwnWordsTalk(decisionRow, { text: trimmed })) putSessionInInbox(item.conversationId);
     onDone();
-  }, [answerItemFreeText, onDone]);
+  }, [answerItemFreeText, onDone, decisionRow, item.source, item.conversationId]);
   const dismiss = useCallback(() => { dismissItem(); onDone(); }, [dismissItem, onDone]);
   // A `cast decide` row can be handed on; a terminal prompt and a hosted
   // assistant's ask (only its owner answers) cannot. A trial's stays put, and so does a priority card (THE RULE on isPriorityCard).
@@ -381,8 +387,9 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
   const answerRich = useCallback((input: Parameters<typeof answerDecision>[1]) => {
     if (!item.decisionId) return;
     answerDecision(item.decisionId, input);
+    if (isOwnWordsTalk(decisionRow, input)) putSessionInInbox(item.conversationId);
     onDone();
-  }, [item.decisionId, answerDecision, onDone]);
+  }, [item.decisionId, item.conversationId, decisionRow, answerDecision, onDone]);
   const sendNote = useCallback((text: string) => { const input = reviseAnswer(noteRevise, text); if (input) answerRich(input); }, [noteRevise, answerRich]);
 
   // Where this ask sits among its own session's open asks, when there are
@@ -722,6 +729,8 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
               ? <ChangeCardHeadline card={card} question={question} className="mb-2" />
               : question && <h1 className={`decision-question text-sol-text ${facts ? "" : "mb-5"}`}>{question}</h1>}
             {!card && facts}
+            {/* Where it came from and which step of its flow it is (DecisionSource). */}
+            {(decisionRow ?? detailDecision) && !(decisionRow ?? detailDecision)!.priority_card && <DecisionSourceLines decision={(decisionRow ?? detailDecision)!} className="mb-4" />}
             {cardBar ? (
               <>
                 <ChangeCardVerdictBar card={card!}>{answerBlock}</ChangeCardVerdictBar>
@@ -752,7 +761,7 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
   const excerptSource = item.contextMd || poll?.question.detail;
   if (modern) return (
     <div ref={rootRef} tabIndex={-1} data-session-decision={item.conversationId} className="decision-card decision-fold relative z-20 shrink-0 conv-col mx-auto w-full px-2 sm:px-3 md:px-4 outline-none" onWheel={(e) => { if (e.deltaY > 0 && stepper) grow(); }}>
-      <ModernDecisionDock question={question} excerpt={excerptSource ? plainParagraphs(excerptSource) : undefined} kicker={askingRole ? `@${askingRole.handle} asks` : stepper ? (session?.title || "Session") : undefined} aside={place ? `${place.position} of ${place.total}` : undefined} options={hosted || decisionRow?.run ? approvalOptionsAsShown(options) : options} recommended={item.defaultOption ?? (hosted ? undefined : options[0]?.index)} proceedingWith={item.defaultOption} proceedingLabel={defaultLabel} text={noteRevise >= 0 ? noteText : otherText} onText={noteRevise >= 0 ? setNoteText : setOtherText} wordsPlaceholder={noteRevise >= 0 ? t("What should change? This goes back as Revise.") : undefined} othersOpen={allRows} onOthersOpen={onAllRows} others={stepper || !threadAsks ? undefined : threadAsks.flatMap((a, i) => (a.key === item.key ? [] : [{ key: a.key, position: i + 1, question: a.question }]))} onPick={onPick ? (key) => onPick(key, "line") : undefined} held={holdOf} onAnswer={answer} onAnswerText={dockWords ? answerFreeText : noteRevise >= 0 ? sendNote : undefined} onOpen={grow} answerable={!isPermissionCard && !isInfraDialog && !richControls} collapsed={dockCollapsed} onCollapsed={(v) => useInboxStore.getState().updateClientUI({ decision_dock_folded: v ? item.key : null })} />
+      <ModernDecisionDock question={question} excerpt={excerptSource ? plainParagraphs(excerptSource) : undefined} source={decisionRow && !decisionRow.priority_card ? <DecisionSourceLines decision={decisionRow} /> : undefined} kicker={askingRole ? `@${askingRole.handle} asks` : stepper ? (session?.title || "Session") : undefined} aside={place ? `${place.position} of ${place.total}` : undefined} options={hosted || decisionRow?.run ? approvalOptionsAsShown(options) : options} recommended={item.defaultOption ?? (hosted ? undefined : options[0]?.index)} proceedingWith={item.defaultOption} proceedingLabel={defaultLabel} text={noteRevise >= 0 ? noteText : otherText} onText={noteRevise >= 0 ? setNoteText : setOtherText} wordsPlaceholder={noteRevise >= 0 ? t("What should change? This goes back as Revise.") : undefined} othersOpen={allRows} onOthersOpen={onAllRows} others={stepper || !threadAsks ? undefined : threadAsks.flatMap((a, i) => (a.key === item.key ? [] : [{ key: a.key, position: i + 1, question: a.question }]))} onPick={onPick ? (key) => onPick(key, "line") : undefined} held={holdOf} onAnswer={answer} onAnswerText={dockWords ? answerFreeText : noteRevise >= 0 ? sendNote : undefined} onOpen={grow} answerable={!isPermissionCard && !isInfraDialog && !richControls} collapsed={dockCollapsed} onCollapsed={(v) => useInboxStore.getState().updateClientUI({ decision_dock_folded: v ? item.key : null })} />
     </div>
   );
   return (

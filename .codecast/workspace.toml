@@ -60,8 +60,9 @@ memory_gb = 12
 # machine has no room for is checked on a host that has (`cast check
 # --elsewhere`, `cast run hosts`), and that host's verdict counts. No room
 # anywhere is not a verdict: on an exit that says so (75, 124, or a 2 naming
-# every machine tried) the script waits a minute and asks again, and a 70 (a
-# watcher died, a tool missing) gets one more ask, with the raised heap cap
+# every machine tried), or when something killed cast check, the script waits a
+# minute and asks again, and a 70 (a
+# watcher died, a tool missing) or an exit it does not know gets one more ask, with the raised heap cap
 # and --fresh cast check's hint names when the watcher ran out of heap. At its own deadline (an hour, or the
 # 3 hours codecast's change flow gives it) it stops any ask still running and exits 2, which Check stops
 # as "Not checked here" (line-profile.md LP4), naming every machine tried. So

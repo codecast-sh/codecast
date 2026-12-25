@@ -342,6 +342,11 @@ const createDeliverCtx = (rows: Array<Record<string, any>>, convs: Record<string
             builder(q);
             const matching = () => rows.filter((r) => Object.entries(eqs).every(([f, v]) => r[f] === v) && bounds.every((b) => b(r)));
             return {
+              order(direction: "asc" | "desc") {
+                const found = matching();
+                if (direction === "desc") found.reverse();
+                return { take: async (n: number) => found.slice(0, n) };
+              },
               async first() {
                 return matching().sort((a, b) => (a.conversation_id < b.conversation_id ? -1 : 1))[0] ?? null;
               },

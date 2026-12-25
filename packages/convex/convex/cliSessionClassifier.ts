@@ -146,7 +146,7 @@ export function cliSessionClassifier(ctx: any, now: number) {
     const withOwner = await withOwnerOf(conv, work_state);
     return {
       ...(isLiveManaged(managed) ? { is_live: true as const, agent_status: agent_status || undefined } : {}),
-      // An Agent SDK session has no pane, so nothing parks it: a run's subject parker reads this to stop asking.
+      // An Agent SDK session has no pane to attach.
       ...(managed?.backend === "sdk" ? { backend: "sdk" as const } : {}),
       work_state,
       ...(withOwner ? { with_owner: withOwner } : {}),

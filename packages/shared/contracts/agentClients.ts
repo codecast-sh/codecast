@@ -306,7 +306,7 @@ export interface AgentClientCapabilities {
  *  whose shape nobody has confirmed — it names the file without granting
  *  support, so `capabilitySupport` answers "unsupported" for it rather than
  *  letting a driver guess at bytes. */
-export type AgentHooksShape = "claude_settings" | "json_hooks" | "unverified";
+export type AgentHooksShape = "claude_settings" | "json_hooks" | "antigravity_hooks" | "unverified";
 
 export interface AgentInstructionFileTarget {
   /** Home-relative path of the always-loaded user instruction file
@@ -1453,12 +1453,12 @@ export function modelOptionKey(model: string | undefined | null, agentType: stri
   // and the row's model stamp — it IS the option key.
   if (cfg.dynamic && isDynamicKeyFor(agentType, model) && !cfg.models.some((m) => m.key !== "default" && model.startsWith(`${m.key}-`))) return model;
   const bare = model.startsWith("claude-") ? model.slice("claude-".length) : model;
-  // Exact match wins over a versioned-prefix match so a longer key ("gpt-5.4-mini")
-  // isn't swallowed by a shorter one that prefixes it ("gpt-5.4"); the prefix pass
-  // then resolves "opus-4-8" → "opus".
+  // Exact match wins over prefix match ("gpt-5.4-mini" over "gpt-5.4",
+  // "gemini-pro-orchestrator-neon" over "gemini-pro-orchestrator"); checking
+  // raw `model` beside `bare` keeps `claude-*` keys on Antigravity intact.
   const hit =
-    cfg.models.find((m) => m.key !== "default" && bare === m.key) ??
-    cfg.models.find((m) => m.key !== "default" && bare.startsWith(`${m.key}-`));
+    cfg.models.find((m) => m.key !== "default" && (model === m.key || bare === m.key)) ??
+    cfg.models.find((m) => m.key !== "default" && (model.startsWith(`${m.key}-`) || bare.startsWith(`${m.key}-`)));
   return hit?.key ?? "default";
 }
 

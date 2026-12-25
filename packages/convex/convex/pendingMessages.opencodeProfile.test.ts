@@ -18,10 +18,11 @@ const deliverCtx = (rows: Array<Record<string, any>>, convs: Record<string, any>
           const q = {
             eq(field: string, value: any) { eqs[field] = value; return q; },
             lt(field: string, value: any) { bounds.push((r) => r[field] !== undefined && r[field] < value); return q; },
+            gt(field: string, value: any) { bounds.push((r) => r[field] !== undefined && (value === undefined || r[field] > value)); return q; },
           };
           builder(q);
           const matching = () => rows.filter((r) => Object.entries(eqs).every(([f, v]) => r[f] === v) && bounds.every((b) => b(r)));
-          return { async take(n: number) { return matching().slice(0, n); } };
+          return { async take(n: number) { return matching().slice(0, n); }, async first() { return matching()[0] ?? null; } };
         },
       };
     },
@@ -99,8 +100,8 @@ describe("collectDeliverableForOwner stamps the conversation's OpenCode profile"
   test("an older row of the same conversation carries the same stamp", async () => {
     const rows = [
       // Queued by a teammate before the owner was stamped on rows: no index the poll scans reaches it, only the older-row read does.
-      { _id: "old", _creationTime: 1, conversation_id: "cGo", from_user_id: "u2", status: "pending" },
-      { _id: "new", _creationTime: 2, conversation_id: "cGo", from_user_id: "u1", owner_user_id: "u1", status: "pending", target_device_id: "dev1" },
+      { _id: "old", _creationTime: 1, created_at: 1, conversation_id: "cGo", from_user_id: "u2", status: "pending" },
+      { _id: "new", _creationTime: 2, created_at: 2, conversation_id: "cGo", from_user_id: "u1", owner_user_id: "u1", status: "pending", target_device_id: "dev1" },
     ];
     const convs = { cGo: { _id: "cGo", user_id: "u1", agent_type: "opencode", opencode_profile: "go" } };
     const out = await collectDeliverableForOwner(deliverCtx(rows, convs) as any, "u1" as any, "dev1");
@@ -111,7 +112,7 @@ describe("collectDeliverableForOwner stamps the conversation's OpenCode profile"
   test("a row with a stale owner reaches the previous runner's daemon without the new runner's profile", async () => {
     const rows = [
       // Queued while u1 ran the conversation: owner_user_id still says u1 after the conversation moved to u2.
-      { _id: "m1", _creationTime: 1, conversation_id: "cMoved", from_user_id: "u1", owner_user_id: "u1", status: "pending" },
+      { _id: "m1", _creationTime: 1, created_at: 1, conversation_id: "cMoved", from_user_id: "u1", owner_user_id: "u1", status: "pending" },
     ];
     const convs = { cMoved: { _id: "cMoved", user_id: "u2", agent_type: "opencode", opencode_profile: "u2-go", opencode_profile_model: "opencode-go/kimi-k2.6" } };
     const stale = await collectDeliverableForOwner(deliverCtx(rows, convs) as any, "u1" as any, "dev1");

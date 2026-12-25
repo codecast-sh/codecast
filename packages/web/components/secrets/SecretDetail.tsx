@@ -389,9 +389,9 @@ export function TouchId({ row, team }: { row: SecretMeta; team: LedgerTeam }) {
 }
 
 /** The value fields for a ready secret, per kind; `replace` goes on the field that holds the value. */
-function Fields({ row, replace }: { row: SecretMeta; replace?: Replace }) {
+export function VaultFields({ row, replace, inline }: { row: SecretMeta; replace?: Replace; inline?: boolean }) {
   const gated = !!row.touch_id;
-  const { payload, seed, load, error, loading } = useReveal(row._id, row.value_updated_at, gated);
+  const { payload, seed, load, error, loading } = useReveal(row._id, row.value_updated_at, gated, inline);
   // An agent's tab never fetches a guarded value: a person reveals and copies it.
   const agentTab = useAgentDrivenTab();
   const held = (gated || row.ask_first) && agentTab ? PERSON_ONLY.reveal : undefined;
@@ -408,10 +408,10 @@ function Fields({ row, replace }: { row: SecretMeta; replace?: Replace }) {
     // A replace edits the login's lines together, so its editor takes all their rows.
     body = replace?.editor ?? (
       <>
-        <MaskedField label="Username" value={login ? login.username ?? "" : undefined} load={field<LoginPayload>((x) => x.username)} plain held={held} gated={gated} />
+        <MaskedField label="Username" value={login ? login.username ?? "" : undefined} load={field<LoginPayload>((x) => x.username)} plain={!inline} held={held} gated={gated} />
         <MaskedField label="Password" value={login?.password} load={field<LoginPayload>((x) => x.password)} replace={replace} held={held} gated={gated} />
         {/* has_otp is stored with the value; a login saved before it existed says nothing, so it keeps the row until a fetch tells. */}
-        {row.has_otp !== false && seed !== null && <TotpCode seed={seed} fetchSeed={field<LoginPayload>((x) => x.totp_seed)} fetching={loading} held={held} gated={gated} />}
+        {row.has_otp !== false && seed !== null && <TotpCode manual={inline} seed={seed} fetchSeed={field<LoginPayload>((x) => x.totp_seed)} fetching={loading} held={held} gated={gated} />}
       </>
     );
   } else if (row.kind === "file") {
@@ -591,7 +591,7 @@ function OpenDetail({ row, rows, team, over, onClose }: { row: SecretMeta; rows:
             <div className="py-1.5 text-[12px] text-sol-text-dim">Saving…</div>
           ) : (
             <>
-              <Fields
+              <VaultFields
                 row={row}
                 replace={
                   row.status === "ready" && manages

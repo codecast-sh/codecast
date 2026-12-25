@@ -24,8 +24,8 @@ export type FlowStart = {
   carryUnpushed?: boolean;
   /** The checkout's own pass: its git directory. */
   checkoutGitDir?: string;
-  /** The run goes to another machine, by this name. */
-  placedOn?: string;
+  /** The run goes to this other machine. */
+  placedOn?: { device_id: string; name: string } | null;
 };
 
 /** What a start that is not refused does to others' trees, and what only starting can find out. */
@@ -66,9 +66,11 @@ export async function checkFlowStart(s: FlowStart, deps: Pick<FlowDeps, "cliPost
   }
   // What `cast workflow run` refuses before it registers the run.
   const { StartFactsError, factsFor, reviewNodeOf, roleStartRefusal, runGraph } = await import("./workflow/startFacts.js");
+  let starts: WorkflowGraph;
   let reviewId: string | undefined;
   try {
-    reviewId = reviewNodeOf(runGraph(s.graph, factsFor(s.graph, s.top)));
+    starts = runGraph(s.graph, factsFor(s.graph, s.top));
+    reviewId = reviewNodeOf(starts);
   } catch (err) {
     throw err instanceof StartFactsError ? new Error(`✗ ${err.message}`) : err;
   }
@@ -76,6 +78,22 @@ export async function checkFlowStart(s: FlowStart, deps: Pick<FlowDeps, "cliPost
   const refusedRole = roleStartRefusal(role, reviewId);
   if (refusedRole) throw new Error(refusedRole);
   if (s.task && s.taskNamed && !(await deps.cliPost("/cli/work/get", { short_id: s.task }))) throw new Error(`Task not found: ${s.task}`);
+
+  if (s.placedOn) {
+    // The server's own answer, by the rule it places the run with (convex runPlacement.ts).
+    const { graphToPushPayload } = await import("./workflow/runner.js");
+    const { originOf } = await import("./workflow/placedChange.js");
+    const { nodes, serves } = graphToPushPayload(starts);
+    const place = await deps.cliPost("/cli/workflow-runs/placement", {
+      place_device: s.placedOn.device_id,
+      place_origin: originOf(s.top) ?? undefined,
+      workflow_name: starts.name,
+      // A role's own review backend takes its review station, as `cast workflow run` gives it.
+      nodes: nodes.map((n) => ({ type: n.type, agent: n.id === reviewId && role?.review_backend ? String(role.review_backend).toLowerCase() : n.agent })),
+      ...(serves ? { serves: true } : {}),
+    });
+    if (place?.refusal) throw new Error(`✗ The run cannot start on ${s.placedOn.name}: ${place.refusal}`);
+  }
 
   if (s.checkoutGitDir) {
     const { checkoutRunRefusal } = await import("./workflow/checkoutRunHold.js");
@@ -114,9 +132,18 @@ export async function checkFlowStart(s: FlowStart, deps: Pick<FlowDeps, "cliPost
   let tip: string | null = null;
   if (s.branch) {
     const { gitTry } = await import("./wipSnapshot.js");
-    const { originHas } = await import("./workflow/originBranch.js");
+    const { landsBranch, nothingBeyondMain, originCommit, originHas, startsFromOrigin } = await import("./workflow/originBranch.js");
     tip = await gitTry(s.top, ["rev-parse", "--verify", "--quiet", `refs/heads/${s.branch}`]);
     if (!tip && !(await originHas(s.top, s.branch))) throw new Error(`No branch ${s.branch} here or on origin`);
+    if (landsBranch(s.graph)) {
+      // The commit the run starts from: origin's when this checkout has none or a superseded one (branchHead), and
+      // always for a pull request placed on another machine, which fetches it from origin.
+      const remote = await originCommit(s.top, s.branch);
+      const fromOrigin = remote && (!tip || (s.pr && s.placedOn) || (await startsFromOrigin(s.top, s.branch, tip, remote, holder?.tree ?? earlier)));
+      const from = fromOrigin ? remote : tip;
+      const nothing = from ? await nothingBeyondMain(s.top, s.branch, from) : null;
+      if (nothing) throw new Error(nothing);
+    }
   }
   if (s.placedOn) {
     if (s.branch && !s.pr) {
@@ -125,7 +152,7 @@ export async function checkFlowStart(s: FlowStart, deps: Pick<FlowDeps, "cliPost
       if (refusal) throw new Error(refusal);
     }
     if (hasChange && !s.pr) unchecked.push("whether origin takes the push of the change's branch");
-    unchecked.push(`${s.placedOn}'s own checkout: whether a worktree there holds the branch`);
+    unchecked.push(`${s.placedOn.name}'s own checkout: whether a worktree there holds the branch`);
   } else if (earlier && worktree && hasChange) {
     const { runHandsVia } = await import("./lineTrialBranch.js");
     const aside = await checkEarlierTree(worktree, earlier, onto!, tip ? [tip] : [], runHandsVia((route, body) => deps.cliPost(route, body)));

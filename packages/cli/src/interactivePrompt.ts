@@ -116,17 +116,30 @@ export function isComposerRow(lines: string[], idx: number): boolean {
   return idx > 0 && /^\s?[❯›]/.test(lines[idx] ?? "") && isSeparatorLine(lines[idx - 1].trim());
 }
 
+// A draft taller than Claude Code's composer scrolls inside the box, and the
+// box's rules then count the hidden lines: "─── ↑ 74 more ───…" on top, where
+// the ❯ row has scrolled out of view, and "─── ↓ 3 more ───…" at the bottom.
+// With no ❯ in view the pane read "unknown", and a typed scheduled task that
+// had not been submitted held every message to its session for hours
+// (2026-11-17: six messages to two sessions, 2h+ each). One line each.
+// The top rule also carries a named session's title: "─── ↑ 46 more ───… name ─".
+export const CLAUDE_COMPOSER_SCROLLED_ABOVE = /^\s*[─━]{2,}\s+↑\s*\d+\s+more\s+[─━]{2,}(?:\s+[^─━\s](?:[^─━\n]*[^─━\s])?\s+[─━]+)?\s*$/;
+export const CLAUDE_COMPOSER_SCROLLED_BELOW = /^\s*[─━]{2,}\s+↓\s*\d+\s+more\s+[─━]{2,}\s*$/;
+
 function structuralComposerBelow(lines: string[], fromIdx: number): boolean {
   const caret = /^\s?[❯›](?!\s*\d+[.)]\s)(?!\s*(?:Chat about this|Type something))/;
   const footerAfter = (idx: number) => lines.slice(idx + 1).some(line =>
     isMenuFooterRow(line) || /(?:press\s+)?enter\s+to\s+(continue|confirm|proceed|accept)/i.test(line));
   for (let top = 0; top < lines.length; top++) {
-    if (!isSeparatorLine(lines[top].trim())) continue;
+    // A long message quoting a dialog scrolls the box, and only this rule still
+    // says the quote is a draft (jx75sz9, an hour of held messages, 2026-12-23).
+    const scrolled = CLAUDE_COMPOSER_SCROLLED_ABOVE.test(lines[top]);
+    if (!scrolled && !isSeparatorLine(lines[top].trim())) continue;
     let prompt = top + 1;
     while (prompt < lines.length && !lines[prompt].trim()) prompt++;
-    if (!caret.test(lines[prompt] ?? "") && !isComposerRow(lines, prompt)) continue;
+    if (!scrolled && !caret.test(lines[prompt] ?? "") && !isComposerRow(lines, prompt)) continue;
     for (let bottom = lines.length - 1; bottom > Math.max(prompt, fromIdx); bottom--) {
-      if (isSeparatorLine(lines[bottom].trim()) && !footerAfter(bottom)) return true;
+      if ((isSeparatorLine(lines[bottom].trim()) || CLAUDE_COMPOSER_SCROLLED_BELOW.test(lines[bottom])) && !footerAfter(bottom)) return true;
     }
   }
   return lines.slice(fromIdx + 1).some((line, offset) =>
@@ -298,7 +311,7 @@ export function parseInteractivePrompt(text: string, structural = false): Intera
   const joined = tailLines.join("\n");
   const enterMatch = joined.match(ENTER_HINT);
   const escMatch = joined.match(/esc(?:ape)?\s+to\s+(cancel|exit|quit|go back)[\s.…]*/i);
-  if (enterMatch && !(structural ? structuralComposerBelow(lines, -1) : tailLines.some(l => COMPOSER_BAR.test(l) || SPINNER_ROW.test(l) || COMPOSER_CARET_ROW.test(l)))) {
+  if (enterMatch && !structuralComposerBelow(lines, -1) && (structural || !tailLines.some(l => COMPOSER_BAR.test(l) || SPINNER_ROW.test(l) || COMPOSER_CARET_ROW.test(l)))) {
     // Question extraction: real interstitials (the usage-limit dialog, trust
     // prompts) draw a rule as their top edge with the question right below it.
     // Search only BELOW the last rule in the tail — the old "topmost non-hint

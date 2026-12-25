@@ -4,7 +4,7 @@
  */
 
 import { describe, expect, test } from "bun:test";
-import { carryLogins, castVoice, isUnattachableTab, lastMutatingIndex, normalizeTabArgs, parseShotArgs, parseViewportSize, translate, readEvalScript, loginRaisePlan, LOGIN_RAISE_COOLDOWN_MS } from "./cliEngine.js";
+import { carryLogins, castVoice, isUnattachableTab, lastMutatingIndex, mayLoadAPage, normalizeTabArgs, parseShotArgs, parseViewportSize, translate, readEvalScript, loginRaisePlan, LOGIN_RAISE_COOLDOWN_MS } from "./cliEngine.js";
 import { parseEngineRefs, rankByVisibility, withOrdinals } from "./engineRefs.js";
 
 describe("carryLogins on the cloud host", () => {
@@ -328,5 +328,15 @@ describe("parseViewportSize", () => {
   test("anything else is not a size", () => {
     expect(parseViewportSize("big")).toBeNull();
     expect(parseViewportSize("1440x")).toBeNull();
+  });
+});
+
+describe("mayLoadAPage", () => {
+  test("a click, a submit and history moves count, not only open", () => {
+    for (const verb of ["open", "goto", "reload", "back", "forward"]) expect(mayLoadAPage(verb, false)).toBe(true);
+    for (const verb of ["click", "type", "fill", "press", "select"]) expect(mayLoadAPage(verb, true)).toBe(true);
+  });
+  test("a verb that reads, or typing that did not submit, does not", () => {
+    for (const verb of ["snapshot", "get", "type"]) expect(mayLoadAPage(verb, false)).toBe(false);
   });
 });

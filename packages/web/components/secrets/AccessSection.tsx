@@ -573,11 +573,6 @@ function CanUseFilter({ teamId, value, onChange }: { teamId: string; value: CanU
 /** A secret the viewer cannot use: what it is, who has it, and a way to ask. */
 export function LockedDetail({ row, over, onClose, children }: { row: SecretMeta; over?: boolean; onClose: () => void; children?: ReactNode }) {
   const t = useT();
-  const askSecretAccess = useInboxStore((s) => s.askSecretAccess);
-  const mine = row.access_asks?.find((a) => a.mine);
-  const [why, setWhy] = useState("");
-  const [asking, setAsking] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const access = row.access ?? OPEN;
   return (
     <aside className="flex h-full min-h-0 flex-col border-l border-sol-border/50 bg-sol-bg" data-vault-detail={row.short_id} data-vault-locked>
@@ -623,40 +618,52 @@ export function LockedDetail({ row, over, onClose, children }: { row: SecretMeta
             ))}
           </ul>
         </Row>
-        <Row label={t("Ask")} align="input">
-          {mine ? (
-            <span className="text-[12.5px] text-sol-text-muted" data-vault-asked>{t("Asked {when} · waiting on its managers", { when: formatRelativeTime(mine.at) })}</span>
-          ) : asking ? (
-            <form
-              className="flex flex-col gap-1.5"
-              onSubmit={async (e) => {
-                e.preventDefault();
-                if (!why.trim()) return;
-                setError(null);
-                try {
-                  const res: any = await askSecretAccess(row._id, why.trim());
-                  if (res?.error) setError(String(res.error));
-                } catch (err: any) {
-                  setError(String(err?.message ?? err).replace(/^.*Uncaught (Convex)?Error: /, ""));
-                }
-              }}
-            >
-              <input autoFocus value={why} onChange={(e) => setWhy(e.target.value)} placeholder={t("What it is for")} className="h-7 rounded-md border border-sol-border/70 bg-transparent px-2 text-[12.5px] text-sol-text outline-none focus:border-sol-blue/60" data-vault-ask-why />
-              <span className="flex gap-1.5">
-                <button type="submit" disabled={!why.trim()} className="h-7 rounded-md bg-sol-blue/15 px-2.5 text-[12px] text-sol-blue hover:bg-sol-blue/25 disabled:opacity-40" data-vault-ask-send>{t("Ask its managers")}</button>
-                <button type="button" onClick={() => setAsking(false)} className="h-7 rounded-md px-2 text-[12px] text-sol-text-dim hover:text-sol-text">{t("Cancel")}</button>
-              </span>
-              {error && <span className="text-[12px] text-sol-red">{error}</span>}
-            </form>
-          ) : (
-            <button type="button" onClick={() => setAsking(true)} className="h-7 rounded-md border border-sol-border/70 px-2.5 text-[12px] text-sol-text hover:bg-sol-bg-alt" data-vault-ask-access>
-              {t("Ask for access")}
-            </button>
-          )}
-        </Row>
+        <AskAccess row={row} />
       </section>
       )}
     </aside>
   );
 }
 
+
+export function AskAccess({ row }: { row: SecretMeta }) {
+  const t = useT();
+  const askSecretAccess = useInboxStore((s) => s.askSecretAccess);
+  const mine = row.access_asks?.find((a) => a.mine);
+  const [why, setWhy] = useState("");
+  const [asking, setAsking] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <Row label={t("Ask")} align="input">
+      {mine ? (
+        <span className="text-[12.5px] text-sol-text-muted" data-vault-asked>{t("Asked {when} · waiting on its managers", { when: formatRelativeTime(mine.at) })}</span>
+      ) : asking ? (
+        <form
+          className="flex flex-col gap-1.5"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!why.trim()) return;
+            setError(null);
+            try {
+              const res: any = await askSecretAccess(row._id, why.trim());
+              if (res?.error) setError(String(res.error));
+            } catch (err: any) {
+              setError(String(err?.message ?? err).replace(/^.*Uncaught (Convex)?Error: /, ""));
+            }
+          }}
+        >
+          <input autoFocus value={why} onChange={(e) => setWhy(e.target.value)} placeholder={t("What it is for")} className="h-7 rounded-md border border-sol-border/70 bg-transparent px-2 text-[12.5px] text-sol-text outline-none focus:border-sol-blue/60" data-vault-ask-why />
+          <span className="flex gap-1.5">
+            <button type="submit" disabled={!why.trim()} className="h-7 rounded-md bg-sol-blue/15 px-2.5 text-[12px] text-sol-blue hover:bg-sol-blue/25 disabled:opacity-40" data-vault-ask-send>{t("Ask its managers")}</button>
+            <button type="button" onClick={() => setAsking(false)} className="h-7 rounded-md px-2 text-[12px] text-sol-text-dim hover:text-sol-text">{t("Cancel")}</button>
+          </span>
+          {error && <span className="text-[12px] text-sol-red">{error}</span>}
+        </form>
+      ) : (
+        <button type="button" onClick={() => setAsking(true)} className="h-7 rounded-md border border-sol-border/70 px-2.5 text-[12px] text-sol-text hover:bg-sol-bg-alt" data-vault-ask-access>
+          {t("Ask for access")}
+        </button>
+      )}
+    </Row>
+  );
+}

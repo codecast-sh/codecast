@@ -19,14 +19,18 @@ latest complete cargo snapshot, preserving unsets and omitted-field signals. A
 scope departure queues a tombstone. Membership lifecycle events remain ordered
 events within their slot, including repeated remove/add/remove sequences.
 
-A scheduled worker drains at most 32 slots in one scope, with at most 32 events
-per lifecycle slot. It allocates the existing log positions, updates the log,
-and marks the slot's delivered revision and position in one transaction. Its
-transaction serializes against changes to that entity's slot. A concurrent save
-is either included in the delivery or remains pending afterward; an old scheduled
-invocation never carries old cargo to replay. Repeated invocations after delivery
-are no-ops. Timestamps determine work fairness only, never correctness or a
-consumer cursor.
+A scheduled worker drains at most `DRAIN_SLOTS` (32) slots in one scope, with at
+most 32 events per lifecycle slot, and reads only slots last saved before the
+pass began. A save to anything a pass read makes it run again, so in a busy
+scope a pass that read to the end of the range rarely committed. A slot saved
+later has a drain coming: its own, or that of the first slot its transaction
+saved in the scope. A pass allocates the existing log positions, updates the
+log, and marks the slot's delivered revision and position in one transaction.
+Its transaction serializes against changes to that entity's slot. A concurrent
+save is either included in the delivery or remains pending afterward; an old
+scheduled invocation never carries old cargo to replay. Repeated invocations
+after delivery are no-ops. Timestamps determine work fairness only, never
+correctness or a consumer cursor.
 
 Positions order **delivery commits**, not all domain commits. For each entity,
 serializable slot updates preserve the order of its state changes. Different

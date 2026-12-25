@@ -1,21 +1,18 @@
 "use client";
 
-import { useMemo } from "react";
-import { useRouter } from "next/navigation";
+import { useContext, useMemo, useState } from "react";
+import { useT } from "../../hooks/useI18n";
 import { Layers } from "lucide-react";
 import { useInboxStore, type DecisionDetailItem, type SessionDecisionItem } from "../../store/inboxStore";
-import { heldByViewer } from "../../lib/decisionQueue";
+import { askedOfOthers, heldByViewer } from "../../lib/decisionQueue";
 import { latestDecisionNamers, messageDecisionRefs } from "../../lib/messageDecisionRefs";
-import { decisionSetHref } from "../../lib/decisions/decisionSet";
-import { useSyncDecisionDetail } from "../../hooks/useSyncDecisionDetail";
+import { DecisionReviewsContext } from "../../lib/conversationBlockContexts";
+import { DecisionCompactCard } from "./DecisionCompactCard";
+import { useDecisionDetail, useSyncDecisionDetail } from "../../hooks/useSyncDecisionDetail";
 import { Button } from "../ui/button";
 
-// A message that names several decisions gets one bar under it: how many are
-// open and how many of those wait on the viewer, and a button that opens them
-// as full decision pages, flipped with the arrow keys in the order the message
-// names them, starting at the first one asked of the viewer. Every named
-// decision counts, whoever it is asked of. A decision the conversation names
-// again later belongs to that later message.
+// Review the open decisions named here in message order. A repeated
+// reference belongs to the last message that names it.
 const REVIEW_MIN = 2;
 
 // Both homes a decision row lives in are keyed by Convex id; a message names short ids.
@@ -44,16 +41,27 @@ export function MessageDecisionReview({ content, conversationId, messageId }: { 
   return <OwnedRefs named={named} conversationId={conversationId} messageId={messageId} />;
 }
 
+// The decisions this message's review was opened on, or null while it is
+// closed. The conversation view keeps it; without one, the component does.
+function useOpenReview(messageId: string): [readonly string[] | null, (refs: readonly string[]) => void] {
+  const shared = useContext(DecisionReviewsContext);
+  const [local, setLocal] = useState<readonly string[] | null>(null);
+  if (shared) return [shared.open.get(messageId) ?? null, (refs) => shared.toggle(messageId, refs)];
+  return [local, (refs) => setLocal((was) => (was ? null : refs))];
+}
+
 function OwnedRefs({ named, conversationId, messageId }: { named: string[]; conversationId?: string; messageId: string }) {
+  const [opened, toggle] = useOpenReview(messageId);
   const owned = useInboxStore((s) => {
     const messages = conversationId ? s.messages[conversationId] : undefined;
     if (!messages) return named.join(",");
     const latest = latestDecisionNamers(messages);
-    return named.filter((r) => (latest.get(r) ?? messageId) === messageId).join(",");
+    // An open review keeps its questions when the agent's next message names them again.
+    return named.filter((r) => opened?.includes(r) || (latest.get(r) ?? messageId) === messageId).join(",");
   });
   const refs = useMemo(() => (owned ? owned.split(",") : []), [owned]);
   if (refs.length < REVIEW_MIN) return null;
-  return <Review refs={refs} />;
+  return <Review refs={refs} opened={opened} toggle={toggle} />;
 }
 
 function DetailFeed({ id }: { id: string }) {
@@ -61,9 +69,16 @@ function DetailFeed({ id }: { id: string }) {
   return null;
 }
 
-function Review({ refs }: { refs: string[] }) {
+function InlineDecision({ id }: { id: string }) {
+  const decision = useInboxStore((s) => rowOf(s, id));
   const meId = useInboxStore((s) => s.currentUser?._id as string | undefined);
-  const router = useRouter();
+  const detail = useDecisionDetail(decision?._id);
+  return decision ? <DecisionCompactCard decision={decision} askedOf={askedOfOthers(decision, detail, meId)} /> : null;
+}
+
+function Review({ refs, opened, toggle }: { refs: string[]; opened: readonly string[] | null; toggle: (refs: readonly string[]) => void }) {
+  const meId = useInboxStore((s) => s.currentUser?._id as string | undefined);
+  const t = useT();
   // Re-render on the named rows' presence, status and who they wait on only.
   const sig = useInboxStore((s) =>
     refs.map((r) => {
@@ -72,27 +87,35 @@ function Review({ refs }: { refs: string[] }) {
     }).join("|"),
   );
   const parts = sig.split("|");
-  // A decision outside the viewer's queue (asked of a teammate, or answered) loads its page row.
-  const feeds = refs.filter((_, i) => !parts[i].startsWith("q:"));
+  // A decision that is not a row of the viewer's own (asked of a teammate, or answered long ago) loads its page row, which names its people.
+  const feeds = refs.filter((_, i) => !(parts[i].startsWith("q:") && parts[i].endsWith(":1")));
   const known = refs.filter((_, i) => parts[i] !== "-");
-  const open = known.filter((r) => parts[refs.indexOf(r)].includes(":pending:"));
-  const mine = open.filter((r) => parts[refs.indexOf(r)].endsWith(":1"));
+  const open = refs.filter((_, i) => parts[i].includes(":pending:"));
+  const mine = parts.filter((part) => part.endsWith(":pending:1"));
 
   const feeders = feeds.map((r) => <DetailFeed key={r} id={r} />);
-  if (known.length < REVIEW_MIN || open.length === 0) return <>{feeders}</>;
+  if (!opened && (known.length < REVIEW_MIN || open.length === 0)) return <>{feeders}</>;
   const answered = known.length - open.length;
+  // A question settled while the review is open keeps its card, which shows the answer.
+  const shown = opened ? refs.filter((r) => opened.includes(r) || open.includes(r)) : [];
+  const unsettled = refs.filter((_, i) => parts[i] === "-" || parts[i].includes(":pending:"));
   return (
     <>
       {feeders}
-      <div data-message-decision-review={open.length} className="not-prose mt-3 flex items-center gap-3 rounded-lg border border-dashed border-sol-yellow/60 bg-sol-yellow/[0.07] px-3 py-2 text-[13px]">
+      <div data-message-decision-review={open.length} data-open={opened ? "" : undefined} className="not-prose mt-3 flex flex-wrap items-center gap-3 rounded-lg border border-dashed border-sol-yellow/60 bg-sol-yellow/[0.07] px-3 py-2 text-[13px]">
         <Layers className="w-4 h-4 text-sol-yellow shrink-0" />
-        <span className="font-semibold text-sol-yellow">{open.length} open decision{open.length === 1 ? "" : "s"}</span>
-        {mine.length < open.length && <span className="text-sol-text-dim">{mine.length} asked of you</span>}
-        {answered > 0 && <span className="text-sol-text-dim">{answered} answered</span>}
-        <Button variant="yellow" size="xs" onClick={() => router.push(decisionSetHref(mine[0] ?? open[0], known))} className="ml-auto">
-          Go through them
+        <span className="font-semibold text-sol-yellow">{t("{count, plural, =0 {No open decisions} one {# open decision} other {# open decisions}}", { count: open.length })}</span>
+        {mine.length < open.length && <span className="text-sol-text-dim">{t("{count} asked of you", { count: mine.length })}</span>}
+        {answered > 0 && <span className="text-sol-text-dim">{t("{count} answered", { count: answered })}</span>}
+        <Button variant="yellow" size="xs" aria-expanded={!!opened} onClick={() => toggle(unsettled)} className="ml-auto">
+          {opened ? t("Collapse") : t("Go through them")}
         </Button>
       </div>
+      {opened && (
+        <div className="not-prose mt-2 grid min-w-0 gap-2">
+          {shown.map((id) => <InlineDecision key={id} id={id} />)}
+        </div>
+      )}
     </>
   );
 }

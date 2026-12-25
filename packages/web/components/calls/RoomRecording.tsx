@@ -39,12 +39,12 @@ import { soundRecordingOff, soundRecordingOn } from "../../lib/sounds";
 import { persistentToast } from "../../lib/persistentToast";
 import { KeyCap } from "../KeyboardShortcutsHelp";
 import {
-  PLACE,
   QUESTION_BODY,
   QUESTION_TITLE,
   RecordingMark,
   RecordingQuestionBox,
   RecordingStopControl,
+  type QuestionPlace,
   SAVING_DOT_COLOR,
   STOP_RECORDING_ASK,
   StopRecordingQuestion,
@@ -367,10 +367,10 @@ function RecordConfirm({
   onRecord,
 }: {
   roomKey: string;
-  /** The button and the question together: a press anywhere in it is not "outside". */
+  /** The control the question opens from. */
   insideRef: React.RefObject<HTMLElement | null>;
   /** Over a control bar at the bottom, or under a control at the top. */
-  place?: keyof typeof PLACE;
+  place?: QuestionPlace;
   onCancel: () => void;
   onRecord: () => void;
 }) {

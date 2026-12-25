@@ -15,7 +15,7 @@ import type { DeviceOpencodeProfileInventory } from '@codecast/shared/contracts/
 import { AgentProfileLookRows, ClaudeProfileLookRows } from '@/components/ClaudeProfileLookRows';
 import { MachineWaitingSessions } from '@/components/MachineWaitingSessions';
 import { useMachineWaits } from '@codecast/web/hooks/useMachineWaits';
-import { waitingFirst } from '@codecast/web/lib/machineWait';
+import { machineWaitReason, waitingFirst } from '@codecast/web/lib/machineWait';
 import { describeDeviceFreeze } from '@codecast/web/lib/daemonHealthCopy';
 
 /**
@@ -138,7 +138,7 @@ export function DevicesSection({ showTitle = true }: { showTitle?: boolean } = {
                   </RNView>
                   <RNView style={[styles.dot, { backgroundColor: d.online ? Theme.green : Theme.textMuted0 }]} />
                 </RNView>
-                {wait && <MachineWaitingSessions wait={wait} now={now} />}
+                {wait && <MachineWaitingSessions wait={wait} now={now} reason={machineWaitReason(d)} />}
                 <ClaudeProfileLookRows d={d} />
                 <AgentProfileLookRows d={d} agent="codex" />
               </RNView>

@@ -11,6 +11,12 @@ import { runBatch, tokenize, type BatchContext } from "./batch.js";
 import type { PageSession } from "./instance.js";
 
 describe("tokenize", () => {
+  test("a quoted value in a CSS attribute test keeps its quotes and its spaces", () => {
+    expect(tokenize("click button[aria-label*='Switch workspace'] --new-tab")).toEqual(["click", "button[aria-label*='Switch workspace']", "--new-tab"]);
+    expect(tokenize('click [title="a b" i]')).toEqual(["click", '[title="a b" i]']);
+    expect(tokenize("type #e5 [draft] 'a b'")).toEqual(["type", "#e5", "[draft]", "a b"]);
+  });
+
   test("splits on whitespace", () => {
     expect(tokenize("click #e42")).toEqual(["click", "#e42"]);
   });

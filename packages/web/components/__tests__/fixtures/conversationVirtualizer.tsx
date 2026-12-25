@@ -266,3 +266,100 @@ test("a view without its header still has the past-messages navigator", async ()
     expect(nav!.closest("[data-sv-convhead]")).toBeNull();
   } finally { await act(() => root.unmount()); host.remove(); }
 }, 30_000);
+
+test("a decision review opens without moving the reader, and is still open after its row unmounts", async () => {
+  const host = document.createElement("div"); document.body.append(host);
+  const root = createRoot(host);
+  const { currentUser, sessionDecisions } = useInboxStore.getState();
+  const dec = (n: number) => ({ _id: `d${n}`, short_id: `sd-${n}`, conversation_id: "review-fixture", session_id: "s1", question: `Question ${n}?`, options: [{ label: "Yes" }, { label: "No" }], blocking: true, status: "pending", created_at: 1 });
+  useInboxStore.setState({ currentUser: { _id: "u1" }, sessionDecisions: { d1: dec(1), d2: dec(2) } } as any);
+  const messages = conversation.messages.map((m, i) => i === 60 ? { ...m, content: "Waiting on sd-1 and sd-2." } : m);
+  try {
+    await act(async () => { root.render(<ConvexProviderWithAuth client={client} useAuth={useAuth}><MemoryRouter><ConversationView conversation={{ ...conversation, _id: "review-fixture" as any, messages }} commits={empty} pullRequests={empty} backHref="/" hideHeader showMessageInput={false} isOwner={false} /></MemoryRouter></ConvexProviderWithAuth>); });
+    await opened();
+    const feed = host.querySelector<HTMLElement>("[data-sv-feed]")!;
+    const scrollTo = async (top: number) => {
+      await act(async () => {
+        feed.dispatchEvent(new dom.window.WheelEvent("wheel", { deltaY: top - feed.scrollTop, bubbles: true }));
+        feed.scrollTop = top;
+      });
+      await settle();
+    };
+    const bar = () => host.querySelector<HTMLElement>("[data-message-decision-review]");
+    const row = () => bar()!.closest<HTMLElement>("[data-vkey]")!;
+    const press = () => act(async () => { bar()!.querySelector("button")!.click(); });
+    for (let top = feed.scrollTop; !bar() && top > 0; top -= 200) await scrollTo(top);
+    // The row starts above the top edge, as a long message half scrolled past does.
+    const start = () => Number.parseFloat(row().style.top || /translateY\(([\d.]+)px/.exec(row().style.transform)?.[1] || "NaN");
+    await scrollTo(start() + 20);
+    const grow = (px: number) => act(async () => { keyedSizes.set(row().dataset.vkey!, px); reportAllBoxes(); });
+    const at = feed.scrollTop;
+    expect(at).toBeGreaterThan(start());
+    await press();
+    await grow(700);
+    expect(host.querySelectorAll("[data-decision-card]").length).toBe(2);
+    expect(feed.scrollTop).toBe(at);
+    // A report that loads long after the press grows the row the same way.
+    await wait(900); // Past the 800 ms hold on the clicked row.
+    await settle();
+    await grow(1100);
+    expect(feed.scrollTop).toBe(at);
+    await scrollTo(0);
+    expect(bar()).toBeNull();
+    await scrollTo(at);
+    expect(host.querySelectorAll("[data-decision-card]").length).toBe(2);
+    // Once the reader is past the bar, growth above them still keeps their place.
+    const box = dom.window.HTMLElement.prototype.getBoundingClientRect;
+    bar()!.getBoundingClientRect = function () { return { ...box.call(this), top: -80, bottom: -40 } as DOMRect; };
+    const reading = feed.scrollTop;
+    await grow(1200);
+    expect(feed.scrollTop).toBe(reading + 100);
+  } finally { useInboxStore.setState({ currentUser, sessionDecisions } as any); keyedSizes.clear(); await act(() => root.unmount()); host.remove(); }
+}, 30_000);
+
+test("outgoing handoff notice sits inside a positioned tail wrapper above the virtualizer and navigates on click", async () => {
+  const host = document.createElement("div"); document.body.append(host);
+  const root = createRoot(host);
+  const targetId = "handoff-target-conv";
+  const prevNav = useInboxStore.getState().pendingNavigateId;
+  try {
+    await act(async () => {
+      root.render(
+        <ConvexProviderWithAuth client={client} useAuth={useAuth}>
+          <MemoryRouter>
+            <ConversationView
+              conversation={{
+                ...conversation,
+                _id: "handoff-tail-fixture" as any,
+                handed_off_to_details: { conversation_id: targetId, short_id: "jx7mq99", title: "Merge queue" },
+              }}
+              commits={empty}
+              pullRequests={empty}
+              backHref="/"
+              hideHeader
+              showMessageInput={false}
+              isOwner={false}
+            />
+          </MemoryRouter>
+        </ConvexProviderWithAuth>,
+      );
+    });
+    const notice = host.querySelector<HTMLElement>('[data-session-handoff="outgoing"]');
+    expect(notice).not.toBeNull();
+    // Negative marginTop pulls tail items into the virtualizer's trailing
+    // paddingEnd; the wrapper must stay positioned (`relative`) so the
+    // positioned virtualizer box does not intercept clicks on the link.
+    const tail = notice!.closest<HTMLElement>("[data-conversation-tail]");
+    expect(tail).not.toBeNull();
+    expect(tail!.classList.contains("relative")).toBe(true);
+    expect(Number.parseFloat(tail!.style.marginTop)).toBeLessThan(0);
+    const link = notice!.querySelector<HTMLAnchorElement>("a")!;
+    expect(link.textContent).toContain("Merge queue");
+    await act(async () => { link.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true, cancelable: true, button: 0 })); });
+    expect(useInboxStore.getState().pendingNavigateId).toBe(targetId);
+  } finally {
+    useInboxStore.setState({ pendingNavigateId: prevNav } as any);
+    await act(() => root.unmount());
+    host.remove();
+  }
+}, 30_000);

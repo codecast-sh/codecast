@@ -9,20 +9,20 @@ import { sustainedResourcePressure } from "@codecast/shared/contracts";
 import { cn } from "../../lib/utils";
 import { isRowTerminal } from "../../lib/migrationPlan";
 import { HealthStrip, MiniTrace } from "./HealthStrip";
-import { OffloadProgress, OffloadReview, OffloadRuns } from "./OffloadReview";
+import { movableLoad, startingPercent } from "./offloadReviewState";
+import { LoadDial, OffloadProgress, OffloadReview, OffloadRuns } from "./OffloadReview";
 import { ResourceTable } from "./ResourceTable";
 import {
   KINDS, KIND_LABEL, buildRows, processesUnavailable, fmtAgo, fmtBytes, freshness, machineTotals, memoryUsed, memoryUsedPct, sortRows, DEFAULT_SORT_DIR,
   type Freshness, type GroupBy, type Sort, type SortBy, type TableRow, type Usage,
 } from "./resourceModel";
-import type { ResourceMachine, ResourceMonitorProps, ResourceSessionState } from "./types";
+import type { OffloadPlan, ResourceMachine, ResourceMonitorProps, ResourceSessionState } from "./types";
 import { PageHeader } from "../ui/page-header";
 import { useIsModernStyle } from "../../hooks/useVisualStyle";
 import { Button } from "../ui/button";
 import "./resources.css";
 import { MachineRoom, WorkQueueSection } from "./WorkQueue";
 import type { QueueMachine } from "@codecast/convex/convex/workQueue";
-import { modernButton } from "../ui/modernLook";
 
 const FRESH_DOT: Record<Freshness, string> = {
   live: "bg-sol-green",
@@ -138,7 +138,7 @@ function MachineList({ machines, now, onPick, rooms }: { machines: ResourceMachi
   );
 }
 
-export function ResourceMonitor({ machines, sessions, ready, now, plans = [], runs = [], actions, actionsDisabledReason, sampleNotice, openOffload, queue, openQueue }: ResourceMonitorProps) {
+export function ResourceMonitor({ machines, sessions, ready, now, plans = [], plansPending = false, runs = [], actions, actionsDisabledReason, sampleNotice, openOffload, renderMigration, loadByConversation, queue, openQueue }: ResourceMonitorProps) {
   const reporting = machines.filter((m) => m.snapshot || m.online);
   const defaultMachine = (openQueue ? "all" : undefined)
     ?? (openOffload && machines.some((m) => m.deviceId === openOffload) ? openOffload : undefined)
@@ -156,14 +156,28 @@ export function ResourceMonitor({ machines, sessions, ready, now, plans = [], ru
   const [query, setQuery] = React.useState("");
   const [selected, setSelected] = React.useState<Set<string>>(new Set());
   // `launched` is the Move press the panel follows once the review is done.
-  const [reviewing, setReviewing] = React.useState<{ deviceId: string; preselect?: string[]; launched?: string } | null>(null);
-  // A notification's link opens the review once its machine's plan exists; plans arrive with the first sample.
+  const [reviewing, setReviewing] = React.useState<{ deviceId: string; preselect?: string[]; manual?: boolean; initialPlan?: OffloadPlan; percent?: number; launched?: string } | null>(null);
+  // A session transfer can still run when the process sampler stalls.
+  const reviewFor = (id: string) => {
+    const source = machines.find((m) => m.deviceId === id);
+    if (!source || source.role !== "local") return null;
+    const measured = plans.find((p) => p.deviceId === id);
+    if (!measured && plansPending && freshness(source, now) === "live" && source.snapshot?.processes.length) return null;
+    // An explicit exclusion belongs in review, even if every session stays.
+    if (renderMigration && (!measured || (!measured.candidates.length && !measured.notOffered.length))) {
+      return { deviceId: id, manual: true };
+    }
+    return measured ? { deviceId: id, initialPlan: measured } : null;
+  };
   const opened = React.useRef<string | undefined>(undefined);
   React.useEffect(() => {
-    if (!openOffload || opened.current === openOffload || !plans.some((p) => p.deviceId === openOffload)) return;
+    if (!openOffload || plansPending || opened.current === openOffload) return;
+    const next = reviewFor(openOffload);
+    if (!next) return;
     opened.current = openOffload;
-    setReviewing({ deviceId: openOffload });
-  }, [openOffload, plans]);
+    setMachineId(openOffload);
+    setReviewing(next);
+  }, [openOffload, plans, plansPending, machines, renderMigration, now]);
 
   const scope = machineId === "all" ? machines : machines.filter((m) => m.deviceId === machineId);
   const machine = machineId === "all" ? undefined : scope[0];
@@ -185,7 +199,8 @@ export function ResourceMonitor({ machines, sessions, ready, now, plans = [], ru
     return { cpu: a.cpu + t.cpu, rss: a.rss + t.rss, count: a.count + t.count };
   }, { cpu: 0, rss: 0, count: 0 });
 
-  const plan = plans.find((p) => p.deviceId === (reviewing?.deviceId ?? machine?.deviceId)) ?? (machineId === "all" ? plans.find((p) => p.incident) : undefined);
+  const plan = plans.find((p) => p.deviceId === (reviewing?.deviceId ?? machine?.deviceId)) ?? (!reviewing && machineId === "all" ? plans.find((p) => p.incident) : undefined);
+  const reviewPlan = plan ?? reviewing?.initialPlan;
   const incident = plan ? plan.incident : (machine && fr === "live" ? sustainedResourcePressure(machine.history, now) : null);
   const destinations = new Map(machines.map((m) => [m.deviceId, m.name]));
   for (const p of plans) for (const d of p.destinations) destinations.set(d.deviceId, d.name);
@@ -201,10 +216,44 @@ export function ResourceMonitor({ machines, sessions, ready, now, plans = [], ru
   const parkable = selectedSessions.filter((s) => s.state === "idle" || s.state === "needs_input");
   const resumable = selectedSessions.filter((s) => s.state === "hibernated");
 
+  const locals = machines.filter(m => m.role === "local");
+  const [pickedSource, setPickedSource] = React.useState<string>();
+  const source = machine?.role === "local" ? machine
+    : locals.find(m => m.deviceId === pickedSource) ?? locals.find(m => m.deviceId === plan?.deviceId)
+      ?? locals.find(m => m.online) ?? locals[0];
+  const sourcePlan = plans.find(p => p.deviceId === source?.deviceId);
+  const [percent, setPercent] = React.useState<number>();
+  const amount = percent ?? (sourcePlan ? startingPercent(sourcePlan) : 50);
+  const nextReview = source && reviewFor(source.deviceId);
+  const byCount = nextReview?.initialPlan ? !movableLoad(nextReview.initialPlan)
+    : !source || !loadByConversation?.(source.deviceId).size;
+  const offloadBar = (
+    <div className="flex shrink-0 flex-wrap items-center gap-3 border-b border-sol-border/30 bg-sol-bg-alt px-4 py-2" data-offload-bar>
+      {machine?.role !== "local" && (locals.length ? (
+        <select aria-label="Offload from" className="max-w-full rounded-md border border-sol-border/40 bg-sol-bg px-2 py-2 text-sm"
+          value={source?.deviceId} onChange={e => setPickedSource(e.target.value)}>
+          {locals.map(m => <option key={m.deviceId} value={m.deviceId}>{m.name}</option>)}
+        </select>
+      ) : <span className="text-meta text-sol-text-muted">{ready ? "No local machine" : "Loading machines…"}</span>)}
+      <div className="res-offload-dial">
+        <LoadDial value={amount} onChange={setPercent} byCount={byCount} />
+      </div>
+      <Button type="button" variant="cyan" size="lg" className="res-offload-button gap-2 text-base font-semibold"
+        disabled={!nextReview} onClick={() => {
+          if (!nextReview) return;
+          setMachineId(nextReview.deviceId);
+          setReviewing({ ...nextReview, percent: amount });
+        }}>
+        <CloudUpload className="h-5 w-5" />Offload to cloud
+      </Button>
+    </div>
+  );
+
   if (!ready && machines.length === 0) {
     return (
       <div className="res-root flex h-full flex-col bg-sol-bg" aria-busy="true">
         <PageHeader legacy={<div className="h-11 border-b border-sol-border/30" />} title="Resources" />
+        {offloadBar}
         <div className="res-health gap-px border-b border-sol-border/30">
           {Array.from({ length: 6 }, (_, i) => <div key={i} className="h-[88px] animate-pulse bg-sol-bg-highlight/30" />)}
         </div>
@@ -241,7 +290,6 @@ export function ResourceMonitor({ machines, sessions, ready, now, plans = [], ru
               })}
             </nav>
   );
-  const review = () => plan && setReviewing({ deviceId: plan.deviceId });
   const notice = sampleNotice && (
           <div className="border-b border-sol-yellow/30 bg-sol-yellow/10 px-4 py-1 text-meta text-sol-yellow" role="note">{sampleNotice}</div>
   );
@@ -256,22 +304,13 @@ export function ResourceMonitor({ machines, sessions, ready, now, plans = [], ru
             <header className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-sol-border/30 px-4 py-2">
               <h1 className="text-[13px] font-semibold">Resources</h1>
               {machines.length > 0 && machinesNav("-mb-px ")}
-              {plan && !incident && !reviewing && (
-                <button type="button" onClick={review} className={`inline-flex shrink-0 items-center gap-1.5 rounded border border-sol-border/50 px-2 py-1 text-meta text-sol-text hover:bg-sol-bg-highlight ${modernButton({ variant: "outline", size: "sm" })}`}>
-                  <CloudUpload className="h-3.5 w-3.5 text-sol-cyan" />Move load to cloud
-                </button>
-              )}
             </header>
           }
           title="Resources"
           tabs={machines.length > 0 ? machinesNav("") : null}
-          actions={plan && !incident && !reviewing ? (
-            <Button variant="outline" size="sm" onClick={review}>
-              <CloudUpload className="text-sol-cyan" />Move load to cloud
-            </Button>
-          ) : null}
         />
         {modern && notice}
+        {!reviewing && offloadBar}
 
         <div className="min-h-0 flex-1 overflow-y-auto">
           {machines.length === 0 ? (
@@ -294,11 +333,6 @@ export function ResourceMonitor({ machines, sessions, ready, now, plans = [], ru
                       return <span className="text-sol-text-muted"> {movable} of {plan.candidates.length} reviewed session{plan.candidates.length === 1 ? "" : "s"} could move.</span>;
                     })()}
                   </span>
-                  {plan && (
-                    <button type="button" onClick={() => setReviewing({ deviceId: plan.deviceId })} className="rounded bg-sol-text px-2 py-0.5 text-meta font-semibold text-sol-bg hover:opacity-90">
-                      Move load to cloud
-                    </button>
-                  )}
                 </div>
               )}
               <OffloadRuns runs={runs.filter((r) => !launchedRuns.includes(r))} sessions={sessions} destinations={destinations} now={now} actions={actions} actionsDisabledReason={actionsDisabledReason} />
@@ -329,7 +363,7 @@ export function ResourceMonitor({ machines, sessions, ready, now, plans = [], ru
                       type="button"
                       disabled={!plan}
                       title={!plan ? "Pick a laptop that is reporting live" : undefined}
-                      onClick={() => plan && setReviewing({ deviceId: plan.deviceId, preselect: selectedIds })}
+                      onClick={() => plan && setReviewing({ deviceId: plan.deviceId, initialPlan: plan, preselect: selectedIds })}
                       className="rounded px-1.5 py-0.5 text-sol-cyan hover:bg-sol-bg-highlight disabled:cursor-not-allowed disabled:opacity-40"
                     >
                       Review move…
@@ -349,7 +383,7 @@ export function ResourceMonitor({ machines, sessions, ready, now, plans = [], ru
                   {machine ? `${machine.name} has not sent a process sample yet, so nothing can be attributed.` : "No machine has sent a process sample yet."}
                 </div>
               ) : rows.length === 0 ? (
-                <div className="px-4 py-8 text-center text-meta text-sol-text-muted">Nothing matches this filter.</div>
+                <div className="px-4 py-8 text-center text-meta text-sol-text-muted">{!q && stateFilter === "all" && machine && !machine.snapshot?.processes.length ? "No process details available" : "Nothing matches this filter."}</div>
               ) : (
                 <ResourceTable
                   rows={rows}
@@ -376,7 +410,7 @@ export function ResourceMonitor({ machines, sessions, ready, now, plans = [], ru
           )}
         </div>
       </div>
-      {reviewing && (reviewing.launched || plan) && (
+      {reviewing && (
         <aside className="res-review">
           {reviewing.launched ? (
             <OffloadProgress
@@ -388,16 +422,25 @@ export function ResourceMonitor({ machines, sessions, ready, now, plans = [], ru
               actionsDisabledReason={actionsDisabledReason}
               onClose={() => setReviewing(null)}
             />
-          ) : plan && (
+          ) : reviewing.manual || !reviewPlan ? (
+            <>
+              <header className="flex items-center justify-between gap-2 px-4 py-3">
+                <h2 className="truncate text-sm font-semibold">Offload from {destinations.get(reviewing.deviceId)}</h2>
+                <Button size="sm" variant="outline" onClick={() => setReviewing(null)}>Close</Button>
+              </header>
+              <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">{renderMigration?.(reviewing.deviceId, reviewing.percent ?? amount)}</div>
+            </>
+          ) : (
           <OffloadReview
-            key={`${plan.deviceId}:${reviewing.preselect?.join(",") ?? ""}`}
-            plan={plan}
+            key={`${reviewPlan.deviceId}:${reviewing.preselect?.join(",") ?? ""}`}
+            plan={reviewPlan}
             sessions={sessions}
-            sourceName={destinations.get(plan.deviceId) ?? "this machine"}
+            sourceName={destinations.get(reviewPlan.deviceId) ?? "this machine"}
             now={now}
             initialSelected={reviewing.preselect}
+            initialPercent={reviewing.percent}
             actions={actions}
-            actionsDisabledReason={actionsDisabledReason}
+            actionsDisabledReason={plan ? actionsDisabledReason : "Waiting for a fresh machine sample"}
             onClose={() => setReviewing(null)}
             onStarted={(launched) => { setReviewing((r) => r && { ...r, launched }); setSelected(new Set()); }}
           />

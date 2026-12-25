@@ -30,7 +30,8 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { COMPUTER_HELPER_BUNDLE_ID, COMPUTER_HELPER_BUNDLE_NAME, buildComputerHelper } from "./build-with-native.js";
-import { machineCacheDir } from "./machine-build-cache.js";
+import { helperCacheDir } from "./compile-computer-helper.js";
+export { helperCacheDir };
 import { gradeAssessment } from "../src/computer/helperApp.js";
 
 /**
@@ -60,11 +61,6 @@ function run(command: string, argv: string[]): string {
   const output = `${result.stdout ?? ""}${result.stderr ?? ""}`;
   if (result.status !== 0) throw new Error(`${command} ${argv.join(" ")} failed (${result.status ?? result.signal})\n${output}`);
   return output;
-}
-
-/** Where a Mac keeps the helper binaries it compiled (helperBuildKey, machine-build-cache.ts): CODECAST_HELPER_CACHE, else its own cache directory. */
-export function helperCacheDir(env: NodeJS.ProcessEnv): string | null {
-  return machineCacheDir("codecast-computer-helper", env.CODECAST_HELPER_CACHE);
 }
 
 /** Compile and sign the bundle once, into `output`. Returns its sha256. */

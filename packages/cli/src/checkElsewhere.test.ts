@@ -12,7 +12,7 @@ import { checkProject, eventsPath, readWatchState, watchDir, watcherIdentity, wr
 import { QUEUE_PLACE_MS } from "./checkCapacity.js";
 import { CheckFailure, summarize, type GivenUp, type ProjectOutcome } from "./checkOutcome.js";
 import { isolateCodecastDir, type IsolatedCodecastDir } from "./test-helpers/codecastDir.js";
-import { checkElsewhere, checkRefusedElsewhere, ELSEWHERE_BUDGET_S, failureSaid, HERE_BUDGET_MS, JOB_NEED_GB, noRoomWhy, realDeps, remoteCheckArgv, sendUnfit, stopGivenUp, waitHere, type ElsewhereDeps } from "./checkElsewhere.js";
+import { checkElsewhere, checkRefusedElsewhere, ELSEWHERE_BUDGET_S, failureSaid, hostWords, HERE_BUDGET_MS, JOB_NEED_GB, noRoomWhy, realDeps, remoteCheckArgv, sendUnfit, stopGivenUp, waitHere, type ElsewhereDeps } from "./checkElsewhere.js";
 import { parseRunArgs } from "./run/cli.js";
 import { BUILTIN_JOBS } from "./run/client.js";
 import type { HostRoom } from "./run/cli.js";
@@ -395,7 +395,7 @@ describe("a program this machine could not hold with every watcher stopped goes 
     expect(await sent.orEnd(async () => "sim's answer")).toBe("sim's answer");
     expect(await sent.done).toBeNull();
     expect(runs).toEqual([{ host: "i-roomy", projects: ["cli"] }]);
-    expect(outcomes).toEqual([{ project: "cli", errors: 0 }]);
+    expect(outcomes).toEqual([{ project: "cli", errors: 0, machine: "i-roomy" }]);
     expect(await sent.orEnd(async () => "evals")).toBe("evals");
   });
 
@@ -494,4 +494,13 @@ describe("the run sent to a host", () => {
     expect(flags.maxWaitS).toBe(900);
     expect(rest).toEqual(["cast", "check", "cli", "convex"]);
   });
+});
+
+test("a host's still running line goes on as a host's, however it is cut up, and never as why the host failed", () => {
+  let out = "";
+  const heard = hostWords((text) => { out += text; });
+  for (const part of ["running on h in slot 1\ncast: still ru", "nning: cli web\ncast: unjudged: cli web\n", "last"]) heard.hear(part);
+  expect(heard.end().left).toEqual(["cli", "web"]);
+  expect(out).toBe("running on h in slot 1\ncast: still running on a host: cli web\ncast: unjudged: cli web\nlast");
+  expect(failureSaid("cast: could not start\ncast: still running: cli\n")).toBe("could not start");
 });

@@ -20,7 +20,7 @@ import type { ConvexReactClient } from "convex/react";
 import { toast } from "sonner";
 import { startAuthentication, startRegistration } from "@simplewebauthn/browser";
 import { api } from "@codecast/convex/convex/_generated/api";
-import { NOT_CONFIRMED, isPresenceRequired, type PresenceAction, type PresenceGrant } from "@codecast/shared/contracts/secrets";
+import { NOT_CONFIRMED, withPresence, type PresenceAction, type PresenceGrant } from "@codecast/shared/contracts/secrets";
 import { isAgentDrivenTab } from "./desktopHandoff";
 import { isDesktopShell, openExternalUrl } from "./desktop";
 import { PERSON_ONLY } from "./agentTabGuard";
@@ -201,27 +201,7 @@ export function confirmPresence(client: Client, action: PresenceAction, target: 
   return run;
 }
 
-/**
- * Run a gated call: confirm first when the press is known to need it
- * (`upfront`) and call with the grant string, and if the server still
- * refuses with the presence code, answered or thrown (a grant that expired on
- * its way, an Ask first switched on meanwhile), confirm once more and call
- * again.
- */
-export async function withPresence<T>(confirm: () => Promise<PresenceGrant | null>, call: (grant?: PresenceGrant) => T | Promise<T>, upfront: boolean): Promise<T | typeof NOT_CONFIRMED> {
-  const confirmed = async () => {
-    const grant = await confirm();
-    return grant ? await call(grant) : NOT_CONFIRMED;
-  };
-  let first: T | typeof NOT_CONFIRMED;
-  try {
-    first = upfront ? await confirmed() : await call();
-  } catch (e) {
-    if (isPresenceRequired(e)) return await confirmed();
-    throw e;
-  }
-  return first !== NOT_CONFIRMED && isPresenceRequired(first) ? await confirmed() : first;
-}
+export { withPresence };
 
 /** confirmPresence bound to this tree's Convex client. */
 export function usePresence(): (action: PresenceAction, target: string) => Promise<PresenceGrant | null> {

@@ -37,11 +37,8 @@ import { INBOX_CLOCK_MS, useCoarseNow } from "../hooks/useCoarseNow";
 import { LivePulseDot } from "./SessionActivityLine";
 import { useTriggerKillNotice } from "../hooks/useTriggerKillNotice";
 import { useKillWithReview } from "../hooks/useKillWithReview";
-import { actedBlockedConversations, skippedBlockedWorkers, blockedHeadlineCause, LOGIN_FLOW_STALE_MS, runsOwnFleet, type CcUsage } from "@codecast/convex/convex/ccAccountsShared";
 import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
-import { contextShareOf, formatShare, formatTokens, restartPlan, restartReloadsContext } from "@codecast/convex/convex/wakeCost";
 import { groupSharedBlockers, isClosedSession } from "@codecast/shared/contracts";
-import { contextWindowTokens, restartShareOfRemaining, formatCountdown } from "@codecast/shared/contracts";
 import { USER_RESTS, describeDecision, pendingProposal, type UserRest } from "@codecast/shared/contracts";
 import { sessionLiveAt } from "../lib/liveness";
 import { TooltipProvider } from "./ui/tooltip";
@@ -77,17 +74,20 @@ import { toastWriteError } from "../lib/dispatchBinding";
 import { animatedCloseSessions, animatedHideSessions, fileSessionsAsRest } from "../store/undoActions";
 
 import { soundKill } from "../lib/sounds";
-import { leftPinnedLine, switchedLine } from "../lib/limitContinue";
-import { latestSessionCommand, requestAccountSwitchCommand, switchPending } from "../lib/sessionCommands";
 import { ShortcutTooltip } from "./KeyboardShortcutsHelp";
 import { X, ChevronsRight, ChevronRight, ChevronDown, Star, Workflow, Play, Pause, Settings2, ArrowUpRight, Zap, Copy, ArrowUp, ArrowDown, Globe } from "lucide-react";
 import { InboxGroupMenu, InboxSortMenu } from "./InboxArrangeMenus";
-import { BlockedLaneRow } from "./BlockedLaneRow";
+import { BlockedSessionsBanner } from "./BlockedSessionsBanner";
 import { SharedBlockerCard } from "./inbox/SharedBlockerCard";
-import { nothingToContinue } from "../lib/limitContinue";
-import { blockedLanes, restartBatches, type BlockedLane, type LaneAccount } from "../lib/blockedLanes";
-import { useAccountPool, useSyncAccountPool } from "../hooks/useSyncAccountPool";
-import { localDeviceIdOf } from "../hooks/useLocalDeviceId";
+import { useMachineWaits } from "../hooks/useMachineWaits";
+import { useAppOffline } from "../hooks/useAppOffline";
+import { machineWaitReason, machineWaitStatusLabel } from "../lib/machineWait";
+import type { Device } from "../lib/deviceRow";
+import { rosterDeviceOf } from "./DeviceBadge";
+export { BlockedSessionsBanner } from "./BlockedSessionsBanner";
+export { SignInCta } from "./SignInCta";
+import { blockedLanes } from "../lib/blockedLanes";
+import { useSyncAccountPool } from "../hooks/useSyncAccountPool";
 import { InboxViewOptions, type CardBarsMode } from "./InboxViewOptions";
 import { CardWorkersLine } from "./inbox/SessionCardParts";
 import { railRowSelector } from "../lib/subagentRows";
@@ -129,800 +129,17 @@ import { useSyncPlansWithArgs } from "../hooks/useSyncPlans";
 import { useWorkspaceArgs } from "../hooks/useWorkspaceArgs";
 import { useWorkspaceCollection } from "../hooks/useWorkspaceCollection";
 
-// The login flow's device-row state, as listAccountProfiles reports it.
-type LoginFlowState = {
-  status: "pending" | "confirmed" | "rejected";
-  email?: string;
-  reason?: string;
-  url?: string;
-  started_at: number;
-  finished_at?: number;
-  revived?: number;
-};
-
-// The big sign-in call to action for auth-blocked sessions. Clicking asks the
-// primary daemon to run `claude auth login` (requestLoginFlow), which pops the
-// OAuth page in the machine's browser pre-filled with the expired account's
-// email. The device row's cc_login_flow field is the whole state channel:
-// pending renders the waiting spinner, confirmed announces the revive the
-// server already kicked off, rejected says why and brings the button back.
 // The plan fields the "By plan" lens reads: its state, title and progress, and
 // the hour it was last touched (the resting cutoff).
 const planLensSig = (p: PlanItem) =>
   `${p.status}|${p.title}|${p.progress?.done ?? ""}/${p.progress?.total ?? ""}|${Math.floor((p.updated_at ?? 0) / 3600_000)}`;
 const allPlansSig = makeCollectionSig(planLensSig);
 
-export function SignInCta({
-  device,
-  authSessionIds,
-  disabled,
-}: {
-  device: { device_id: string; label?: string; active_email?: string; login_flow?: LoginFlowState };
-  authSessionIds: string[];
-  disabled: boolean;
-}) {
-  const requestLogin = useMutation(api.accountSwitch.requestLoginFlow);
-  const [launching, setLaunching] = useState(false);
-  const now = useCoarseNow(5_000);
-  const flow = device.login_flow;
-
-  // The moment the daemon confirms, mirror the server's revive locally: stamp
-  // the auth-blocked sessions as revive-in-flight so the counts drop on the
-  // spot instead of on the kill/continue round trip.
-  const handledConfirmRef = useRef(0);
-  useWatchEffect(() => {
-    if (flow?.status !== "confirmed" || !flow.finished_at) return;
-    if (handledConfirmRef.current === flow.finished_at) return;
-    handledConfirmRef.current = flow.finished_at;
-    // Only a confirm from THIS incident revives — an old row from last week's
-    // flow must not clear a fresh outage's counts.
-    if (now - flow.finished_at < 3 * 60 * 1000) {
-      useInboxStore.getState().markBlockedReviveRequested(authSessionIds);
-    }
-  }, [flow?.status, flow?.finished_at, now, authSessionIds]);
-
-  const pending =
-    (flow?.status === "pending" && now - flow.started_at < LOGIN_FLOW_STALE_MS) || launching;
-  const confirmedRecent =
-    flow?.status === "confirmed" && !!flow.finished_at && now - flow.finished_at < 3 * 60 * 1000;
-  const rejectedRecent =
-    flow?.status === "rejected" && !!flow.finished_at && now - flow.finished_at < 10 * 60 * 1000;
-
-  // The button always launches a sign-in for the machine's CURRENT login
-  // (requestLoginFlow stamps active_email at click time), so it is labeled
-  // with the live active_email — an account switch under the banner, or a
-  // cc_login_flow row left over from an earlier incident, must not pin the
-  // old address. flow.email only labels the flow it belongs to: the pending
-  // spinner and the confirmed panel.
-  const email = device.active_email ?? flow?.email;
-  const who = email ?? "your Claude account";
-  const flowWho = flow?.email ?? who;
-
-  const handleClick = async (force = false) => {
-    setLaunching(true);
-    try {
-      await requestLogin({ device_id: device.device_id, ...(force ? { force: true } : {}) });
-      // The device row's pending stamp echoes back through listAccountProfiles;
-      // keep the local flag briefly so the button can't double-fire meanwhile.
-      setTimeout(() => setLaunching(false), 5_000);
-    } catch (err) {
-      setLaunching(false);
-      toast.error(err instanceof Error ? err.message : "Couldn't start the sign-in");
-    }
-  };
-
-  if (pending) {
-    return (
-      <div className="mt-2 flex items-center gap-2.5 rounded-md border border-amber-500/25 bg-amber-500/[0.08] px-3 py-2.5">
-        <span className="h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-2 border-amber-500/30 border-t-amber-500" aria-hidden />
-        <div className="min-w-0 text-meta leading-snug">
-          <div className="font-semibold text-sol-text">Finish signing in as {flowWho} in your browser</div>
-          <div className="text-sol-text-dim">
-            The sign-in page opened on {device.label || "your machine"} — the blocked sessions restart on their own once it completes.
-          </div>
-          <button
-            onClick={() => handleClick(true)}
-            disabled={disabled}
-            title={`Kill the running sign-in on ${device.label || "your machine"} and open a fresh browser page`}
-            className="mt-1 font-medium text-amber-500 underline underline-offset-2 transition-colors hover:text-amber-400 disabled:opacity-60"
-          >
-            Page didn&apos;t open? Relaunch the sign-in
-          </button>
-          {flow?.status === "pending" && <LoginCodePaste deviceId={device.device_id} flow={flow} />}
-        </div>
-      </div>
-    );
-  }
-
-  if (confirmedRecent) {
-    const revived = flow?.revived ?? authSessionIds.length;
-    return (
-      <div className="mt-2 flex items-center gap-2.5 rounded-md border border-sol-green/30 bg-sol-green/[0.08] px-3 py-2.5">
-        <svg className="h-3.5 w-3.5 shrink-0 text-sol-green" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5} aria-hidden>
-          <path d="M5 13l4 4L19 7" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-        <div className="min-w-0 text-meta leading-snug">
-          <div className="font-semibold text-sol-text">Signed in{flow?.email ? ` as ${flow.email}` : ""}</div>
-          <div className="text-sol-text-dim">
-            {revived > 0
-              ? `Restarting ${revived} blocked session${revived === 1 ? "" : "s"} on the fresh login.`
-              : "The blocked sessions restart on their own."}
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  return (
-    <div className="mt-2 rounded-md border border-amber-500/25 bg-amber-500/[0.08] px-3 py-2.5">
-      {rejectedRecent && (
-        <div className="mb-1.5 flex items-center gap-1.5 text-meta font-medium text-sol-red">
-          <X className="h-3 w-3 shrink-0" />
-          <span className="min-w-0 truncate">
-            Sign-in didn&apos;t complete{flow?.reason ? ` — ${flow.reason}` : ""}
-          </span>
-        </div>
-      )}
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-        <Button
-          variant="amber"
-          size="sm"
-          onClick={() => handleClick()}
-          disabled={disabled}
-          title={`Run /login on ${device.label || "your machine"} — opens the browser sign-in${email ? ` for ${email}` : ""}`}
-        >
-          <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5} aria-hidden>
-            <circle cx="7.5" cy="15.5" r="3.5" />
-            <path d="M10 13L20 3M17 6l2 2M14 9l2 2" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-          {rejectedRecent ? `Try signing in as ${who} again` : `Sign in as ${who}`}
-        </Button>
-        <span className="text-meta leading-snug text-sol-text-dim">
-          Opens your browser to re-authenticate, then restarts the signed-out session{authSessionIds.length === 1 ? "" : "s"} automatically.
-        </span>
-      </div>
-    </div>
-  );
-}
-
-// When several sessions are parked on an API-error banner at once (the classic
-// "the whole fleet hit the Max usage limit together"), surface ONE fleet-level
-// action instead of N per-card errors: send "continue" to them all, on a
-// choice of account. One mutation (requestAccountSwitch; see
-// convex/accountSwitch.ts) decides per session whether a message reaches it
-// or it must be killed and resumed first (signed out, or pinned to another
-// account's setup-token). Account switching itself lives in
-// settings/auto-switch, not in this banner. Own component so its account
-// query stays out of the hot panel render.
-/** Feeds the account pool while a blocked lane waits: only then does the banner read it. */
-function AccountPoolFeeder() {
-  useSyncAccountPool();
-  return null;
-}
-
-type AccountProfiles = FunctionReturnType<typeof api.accountSwitch.listAccountProfiles>;
-/** The account rows every window already holds (useSyncSettings feeds them). */
-const accountProfilesOf = (st: ReturnType<typeof useInboxStore.getState>) =>
-  st.settingsData[settingsDataKey("accountProfiles", st.currentUser?._id) ?? ""]?.value as AccountProfiles | undefined;
-
-export function BlockedSessionsBanner({
-  blocked,
-  onOpen,
-  forced,
-  onClearForced,
-  fresh,
-}: {
-  blocked: InboxSession[];
-  onOpen?: (session: InboxSession) => void;
-  // The header's blocked-pill is the PERMANENT trigger for this banner: it
-  // force-shows it past the snooze and the 2-session floor, so the actions are
-  // always reachable while any session is blocked (the banner alone is
-  // transient and can be snoozed with X).
-  forced?: boolean;
-  onClearForced?: () => void;
-  // A live 0→N transition of the blocked set (not a page-load hydration):
-  // replay the entrance with the attention glow so the incident lands.
-  fresh?: boolean;
-}) {
-  const t = useT();
-  // Opens expanded when workers are all that is blocked: they start unticked,
-  // so the rows are the only place anything can be continued.
-  const [expanded, setExpanded] = useState(() => actedBlockedConversations(blocked, false).length === 0 && skippedBlockedWorkers(blocked, false).length > 0);
-  // Which account the continue runs on: "" = the account the machine is signed
-  // into now, null = not chosen yet — the default, which is the account the
-  // machine PROPOSED when it is asking, else the current one.
-  const [onAccount, setOnAccount] = useState<Record<string, string>>({});
-  // The newest account switch in flight from any surface: a fleet revive and
-  // a machine switch would fight over the same credential, so it holds both.
-  const switchRow = useInboxStore((st) => latestSessionCommand(st.sessionCommands, (r) => r.kind === "switch"));
-  // Which sessions the continue restarts. null = all of them; the first tick or
-  // untick makes it an explicit set.
-  const [picked, setPicked] = useState<Set<string> | null>(null);
-  // Usage readings move these rows, so a banner with nothing to show leaves them alone.
-  const accountData = useInboxStore((st) => (blocked.length > 0 ? accountProfilesOf(st) : undefined));
-  const acknowledgeMutation = useMutation(api.accountSwitch.acknowledgeBlocked);
-  // The X is a durable, cross-device snooze (24h) — a banner that resurrects
-  // on every reload isn't dismissible. Permanent removal is per-session:
-  // acknowledge clears the flag itself.
-  const clientStateInitialized = useInboxStore((st) => st.clientStateInitialized);
-  const snoozedTs = useInboxStore((st) => st.clientState.dismissed?.blocked_sessions_banner ?? 0);
-  const updateDismissed = useInboxStore((st) => st.updateClientDismissed);
-  // Which of your accounts are narrowed off which machines: a lane that waits
-  // names the one that would end the wait (AccountPoolFeeder feeds it).
-  const accountPool = useAccountPool();
-  // The window probes once (LocalDeviceProbe); the banner reads that answer.
-  const localDeviceId = useInboxStore(localDeviceIdOf);
-  // How many tokens one percent of a usage window is worth, fitted across the
-  // fleet (convex/usageCalibration.ts). Enrichment, so it goes through
-  // useQueryNoThrow: without it the banner still names the tokens, it just
-  // cannot say what share of the account's remaining window they are.
-  const calibration = useQueryNoThrow(api.usageCalibration.get, {}).data ?? null;
-  // Ticking clock for the "Xm ago" times — a static Date.now() would freeze
-  // them at whatever the last unrelated re-render happened to read.
-  const now = useCoarseNow(30_000);
-  const busy = switchPending(switchRow, now);
-
-  const snoozed = snoozedTs > 0 && Date.now() - snoozedTs < 24 * 60 * 60 * 1000;
-  // A switch the machine recommended and is waiting on. Asking is the whole
-  // point of that mode, so the ask shows the banner even for one parked
-  // session, and a proposal raised after the last snooze breaks through it.
-  // Live ranking, not the stored sentence: a proposal freezes the percent it
-  // saw, and that line was still naming a spent account after the meters moved.
-  const proposal = pendingProposal(accountData?.devices, now);
-  const askPending = !!proposal && proposal.at > snoozedTs;
-  if (!clientStateInitialized || blocked.length === 0) return null;
-  if (!forced && !askPending && (blocked.length < 2 || snoozed)) return null;
-
-  // Subagent workers default OUT of the acted set: their parent has usually
-  // moved on, so reviving them spends the fresh account on work nobody is
-  // waiting for. Same predicate the server selection uses, so the counts on
-  // the buttons are exactly what the mutations will touch. Leaving them out is
-  // a decision, not a deferral: the revive DISMISSES the skipped workers in
-  // the same gesture (server: dismissSkippedWorkers), so the button names both
-  // halves — "Continue 1 · dismiss 37 workers" — and the incident shrinks to
-  // what was acted on instead of carrying rows nobody will ever revive.
-  const subagents = skippedBlockedWorkers(blocked, false);
-  const subagentIds = new Set(subagents.map((sess) => sess._id));
-  const safetyBlocked = blocked.filter((sess) => sess.pending_api_error_kind === "safety");
-  const safetyCount = safetyBlocked.length;
-  // Full context windows: a "continue" cannot reach them, only /compact or
-  // /clear can. They are still ticked and restarted by the same button as the
-  // rest; for these rows the restart is a /compact (the same send the card's
-  // own button makes), so the banner never asks for a second decision.
-  const isContextFull = (sess: InboxSession) => sess.pending_api_error_kind === "context";
-  const contextBlocked = blocked.filter((sess) => isContextFull(sess) && !runsInParentProcess(sess));
-  // Workers are drawn in their machine rows but start unticked, and join the
-  // acted set only when a person ticks one — never because they are all that
-  // is blocked. Continuing an in-process worker cannot reach it; it resumes a
-  // standalone copy that reruns its brief for nobody (the 2026-08-20 fleet: 53
-  // copies running stale briefs in the shared checkout).
-  const revivable = actedBlockedConversations(blocked, true);
-  const defaultPick = new Set(revivable.filter((sess) => !subagentIds.has(sess._id)).map((sess) => sess._id));
-  const includeSubs = [...(picked ?? defaultPick)].some((id) => subagentIds.has(id));
-  // The server's own rule (skippedBlockedWorkers): even with workers ticked,
-  // an in-process worker whose parent this revive continues is dismissed.
-  const skippedWorkers = skippedBlockedWorkers(blocked, includeSubs);
-  const acted = actedBlockedConversations(blocked, includeSubs);
-  const authCount = acted.filter((sess) => sess.pending_api_error_kind === "auth").length;
-  const connCount = acted.filter((sess) => sess.pending_api_error_kind === "connection").length;
-  const fatalCount = acted.filter((sess) => sess.pending_api_error_kind === "fatal").length;
-  const throttleCount = acted.filter((sess) => sess.pending_api_error_kind === "throttle").length;
-  const limitCount = acted.length - authCount - connCount - fatalCount - throttleCount;
-  // Named over the WHOLE blocked set (what the headline counts), never the
-  // acted set — same definition the blocked notification's title uses.
-  const headlineOn = blockedHeadlineCause(blocked);
-  // When a session's block landed: the banner message's own timestamp, with
-  // updated_at standing in for rows flagged before the field existed. The
-  // headline shows the newest one — the moment the incident (last) grew.
-  const blockAt = (sess: InboxSession) => sess.pending_api_error_at ?? sess.updated_at ?? 0;
-  const latestBlockAt = blocked.reduce((max, sess) => Math.max(max, blockAt(sess)), 0);
-
-  // Newest-flagged first — the same order the revive acts on (and the order
-  // that answers "which sessions?" most usefully: fresh casualties on top).
-  const blockedSorted = [...blocked].sort((a, b) => blockAt(b) - blockAt(a));
-
-  // A worker row is ticked like any other. The first ticked worker brings the
-  // workers into the acted set, and unticking the last one leaves them out
-  // again, where a whole-incident continue dismisses them.
-  const togglePick = (id: string) => {
-    const next = new Set(chosenIds);
-    if (next.has(id)) next.delete(id);
-    else next.add(id);
-    setPicked(next);
-  };
-  // Tick or untick every pickable row in a group at once.
-  const togglePickAll = (ids: string[]) => {
-    const next = new Set(chosenIds);
-    const all = ids.every((id) => next.has(id));
-    for (const id of ids) {
-      if (all) next.delete(id);
-      else next.add(id);
-    }
-    setPicked(next);
-  };
-  const pickAllRow = (rows: InboxSession[]) => {
-    const ids = rows.filter((sess) => pickableIds.has(sess._id)).map((sess) => sess._id);
-    if (ids.length < 2) return null;
-    const ticked = ids.filter((id) => chosenIds.has(id)).length;
-    return (
-      <label className="flex w-full cursor-pointer items-center gap-2 py-1 text-meta text-sol-text-dim hover:text-sol-text">
-        <input
-          type="checkbox"
-          checked={ticked === ids.length}
-          ref={(el) => {
-            if (el) el.indeterminate = ticked > 0 && ticked < ids.length;
-          }}
-          disabled={busy}
-          onChange={() => togglePickAll(ids)}
-          className="h-3 w-3 shrink-0 accent-amber-500"
-          aria-label="Include every session in the restart"
-        />
-        <span className="tabular-nums">{ticked} of {ids.length}</span>
-      </label>
-    );
-  };
-  // Rows show their cause only when the causes differ; otherwise the headline says it.
-  const mixedCauses = new Set(blocked.map((sess) => sess.pending_api_error_kind)).size > 1;
-
-  // The sign-in CTA's executor: the online primary (non-remote) machine — the
-  // one whose keychain holds the login and whose browser the OAuth flow opens
-  // in. Remotes run a pushed credential copy and can never sign in themselves.
-  const loginDevice = (accountData?.devices ?? []).find((d) => d.online && !d.is_remote);
-  const actedAuthIds = acted
-    .filter((sess) => sess.pending_api_error_kind === "auth")
-    .map((sess) => sess._id);
-
-  const devices = accountData?.devices ?? [];
-  const deviceById = new Map(devices.map((d) => [d.device_id, d]));
-  // A remote on a pushed copy of the primary's login is revived through the
-  // primary; a cloud host on its own fleet store (the line pool) runs and is
-  // judged on its own accounts, the routing insertSwitchCommands applies.
-  const executorFor = (sess: { owner_device_id?: string | null }) => {
-    const owner = sess.owner_device_id ? deviceById.get(sess.owner_device_id) : undefined;
-    return owner && owner.online && (!owner.is_remote || runsOwnFleet({ is_remote: true, cc_accounts: owner })) ? owner : loginDevice;
-  };
-  // Accounts belong to machines, so the banner answers per group of machines
-  // that hold the same ones (lib/blockedLanes): a laptop can switch while the
-  // line hosts wait for their own pool to reset.
-  const lanes = blockedLanes({ sessions: revivable, executorFor: (sess) => executorFor(sess as InboxSession), pool: accountPool, now });
-  const laneOf = new Map(lanes.flatMap((lane) => lane.sessionIds.map((id) => [id, lane] as const)));
-  // The person's machine: every lane recovers under its mode (hostRecovery.recoveryFleet).
-  const recoveryDevice = devices.find((d) => !d.is_remote);
-  // The proposal belongs to the lane whose machines hold the account it names.
-  const proposalKey = proposal?.target_email ? `email:${proposal.target_email}` : null;
-  const proposedLane = proposalKey ? lanes.find((lane) => lane.accounts.some((a) => a.key === proposalKey)) : undefined;
-  // Which account a lane continues on: "" = what its machines run now. Unset,
-  // it is the proposal in its lane, else the account with the most room every
-  // machine of the lane has when the current one is spent or they disagree.
-  const laneTarget = (lane: BlockedLane): LaneAccount | undefined => {
-    const fallback = lane.state === "switch" || lane.fleetEmails.length > 1 ? (lane.accounts.find((a) => a.missingOn.length === 0) ?? lane.accounts[0])?.key ?? "" : "";
-    const key = onAccount[lane.key] ?? (lane === proposedLane ? proposalKey! : fallback);
-    return lane.accounts.find((a) => a.key === key);
-  };
-  const setLaneAccount = (lane: BlockedLane, key: string) => setOnAccount((m) => ({ ...m, [lane.key]: key }));
-  // Only a lane that can continue has anything to restart; a waiting lane's
-  // sessions are not offered as ticks that could never act.
-  const actionLanes = lanes.filter((lane) => lane.state === "continue" || lane.state === "switch");
-  const actionIds = new Set(actionLanes.flatMap((lane) => lane.sessionIds));
-  // The lane the cost line prices: the biggest one a continue reaches.
-  const leadLane = [...actionLanes].sort((a, b) => b.sessionIds.length - a.sessionIds.length)[0];
-  const leadTarget = leadLane ? laneTarget(leadLane) : undefined;
-  // The meters that matter are the ones the continue will run against: the
-  // picked account when the picker moved, else the account the machines are on.
-  const targetUsage = leadTarget?.usage ?? leadLane?.fleetUsage;
-  // "What is left" is only meaningful with its horizon: the room refills at the
-  // reset, so a share of a window that rolls in eight minutes reads differently
-  // from the same share with four hours to go.
-  const resetsAt = targetUsage?.session?.resets_at;
-  const resetsNote = resetsAt && resetsAt > now ? `, which resets in ${formatCountdown(resetsAt - now)}` : "";
-  const switchesAccount = (sess: InboxSession) => {
-    const lane = laneOf.get(sess._id);
-    return !!lane && !!laneTarget(lane);
-  };
-  // What the restart costs before any new work: each session that comes back
-  // on another account or a cold cache reads its whole context again, at
-  // twice the input price. A partial pick is a scoped revive: the server acts
-  // on exactly these and dismisses nothing, so the unticked rows stay blocked.
-  const reloads = (sess: InboxSession) =>
-    restartReloadsContext(sess, now, { switchingAccount: switchesAccount(sess), activeSince: executorFor(sess)?.active_since });
-  // What the session's model can hold. Null for a model whose window the
-  // catalog does not claim to know, and the row then shows tokens alone.
-  const contextWindowOf = (sess: InboxSession) => contextWindowTokens(sess.model, sess.agent_type);
-  // The share of the target account's REMAINING 5h window a reload would spend —
-  // the number the restart decision actually turns on, since these sessions are
-  // parked on that window in the first place. Measured against the account the
-  // continue will run on, which the picker may have changed.
-  const shareOfRemaining = (contextTokens: number) =>
-    restartShareOfRemaining(contextTokens, targetUsage, calibration, now);
-  // Everything a button can restart: the continue set where a lane can act,
-  // plus the full context windows it compacts.
-  const pickable = [...revivable.filter((sess) => actionIds.has(sess._id)), ...contextBlocked];
-  const pickableIds = new Set(pickable.map((sess) => sess._id));
-  const { chosenIds, chosen, reloadTokens } = restartPlan(pickable, {
-    now,
-    picked: picked ?? defaultPick,
-    switchingAccount: !!leadTarget,
-    rowFor: (sess) => sess,
-    activeSinceFor: (sess) => executorFor(sess)?.active_since,
-  });
-  const chosenCompact = chosen.filter(isContextFull);
-  const chosenContinue = chosen.filter((sess) => !isContextFull(sess));
-  // One lane holding every acted session, all ticked, is the whole incident:
-  // its continue may dismiss the skipped workers. Anything less is a scoped
-  // revive that acts on exactly its ids and dismisses nothing.
-  // The workers it would dismiss must sit in that same lane.
-  const actedLanes = new Set([...acted, ...skippedWorkers].map((sess) => laneOf.get(sess._id)));
-  const wholeIncident = actedLanes.size === 1 && chosenContinue.length === acted.length;
-  const batches = restartBatches(chosenContinue, laneOf, laneTarget);
-  // The headline figure and the words after it. One place, because the fallback
-  // has to change both: "18% of what is left in the 5h window" when the rate is
-  // fitted, "2.1M tokens of context" when it is not.
-  const remainingShare = shareOfRemaining(reloadTokens);
-  const restartTotal =
-    remainingShare !== null
-      ? remainingShare === Infinity
-        ? "more than the window has left"
-        : formatShare(remainingShare)
-      : formatTokens(reloadTokens);
-  const restartTotalSuffix =
-    remainingShare !== null
-      ? remainingShare === Infinity
-        ? ""
-        : " of the 5h window left"
-      : " tokens";
-
-  // The tooltip has to say where the percentage came from, because nobody
-  // publishes it: Anthropic reports a window as a percent and never as a size,
-  // so the rate behind it is fitted from our own traffic and is an estimate.
-  const restartCostTip =
-    `A session that comes back on another account, or after its prompt cache expired (one hour), reads its whole context again before it does new work${resetsNote ? ` (the window${resetsNote.replace(", which", "")})` : ""}. Untick the ones nobody is waiting for.` +
-    (remainingShare !== null
-      ? ` The share is an estimate: Anthropic reports a window as a percentage and never as a size, so codecast measures its own traffic against the meters (${calibration?.samples ?? 0} recent readings) to price a reload against what is left.`
-      : "");
-
-  const switchTarget = (opt: LaneAccount) => (opt.email ? { email: opt.email } : { profile: opt.name });
-
-
-  // Explicit dismissal snoozes for 24h and drops the
-  // forced-open flag, so the header pill (which never hides while sessions
-  // are blocked) is the one durable way back in.
-  const closeBanner = () => {
-    updateDismissed("blocked_sessions_banner", Date.now());
-    onClearForced?.();
-  };
-
-  // Revive on the account the machine is signed into NOW: no swap. The
-  // server sends each session the delivery it needs — a plain "continue"
-  // where a message reaches it, a kill + resume first where it cannot: a
-  // signed-out process holds the dead token in memory, and a process pinned
-  // to another account's setup-token would only re-fail on that account
-  // (its pin is corrected before the restart, so the resume lands on this
-  // account). The client cannot see pins, so it never picks the delivery.
-  // The daemon work (keychain swap, kill, restart, re-queue) is inherently
-  // remote, but the user's gesture renders instantly, in every acted session at
-  // once: the "continue" each one is about to receive is painted into its local
-  // message cache NOW, and the sessions are stamped as revive-in-flight
-  // (classification moves them to WORKING, the pill count and the blocked chips
-  // drop). Both land before anything is awaited; the await only powers the
-  // outcome toast.
-  //
-  // The daemon still OWNS delivery here — it has to kill the process holding
-  // the dead token before the continue lands, an ordering the web can't
-  // reproduce from a plain send. So we hand it the client ids we painted with
-  // (continue_client_ids -> the command's client_ids), and its enqueue carries
-  // them: the server echo replaces each painted bubble instead of doubling it.
-  // The nonce makes the ids unique to THIS gesture, so a revive seconds after a
-  // continue-all can't dedupe itself away against that earlier send's row.
-  //
-  // A refusal rolls back that batch. When a stamp expires, a machine still
-  // waiting for room reports the session in its queue.
-  const runRevive = async (
-    target: { email?: string; profile?: string } | undefined,
-    sessions: InboxSession[],
-    dismissWorkers: boolean,
-  ) => {
-    const ids = sessions.map((sess) => sess._id);
-    const store = useInboxStore.getState();
-    const nonce = Math.random().toString(36).slice(2, 10);
-    const clientIds: Record<string, string> = {};
-    for (const id of ids) {
-      clientIds[id] = `acct-revive-${nonce}-${id}`;
-      store.addOptimisticMessage(id, "continue", undefined, clientIds[id]);
-    }
-    store.markBlockedReviveRequested(ids);
-    // The skipped workers leave the blocked set NOW, the same instant the
-    // acted sessions turn WORKING; the mutation persists the same clear. If it
-    // fails, the next server sync re-flags whatever didn't persist (the same
-    // reconciliation the dismiss button relies on).
-    const skippedIds = dismissWorkers ? skippedWorkers.map((sess) => sess._id) : [];
-    if (skippedIds.length > 0) store.markBlockedAcknowledged(skippedIds);
-    const targetLabel = target?.email ?? target?.profile;
-    try {
-      const res = await requestAccountSwitchCommand({
-        ...target,
-        include_subagents: includeSubs,
-        continue_client_ids: clientIds,
-        ...(!dismissWorkers ? { conversation_ids: ids } : {}),
-        // Every row is still ticked, so nobody named a trigger's pinned run: it stays on its account. A lone row is named by the press.
-        ...(pickable.length > 1 && chosen.length === pickable.length ? { leave_pinned: true } : {}),
-      });
-      const left = (res as { left_pinned_ids?: string[] }).left_pinned_ids ?? [];
-      for (const id of left) store.removeOptimisticMessage(id, clientIds[id]);
-      if (left.length > 0) { store.clearBlockedReviveRequested(left); toast.info(leftPinnedLine(left.length)); }
-      if (nothingToContinue(res)) {
-        for (const id of ids) store.removeOptimisticMessage(id, clientIds[id]);
-        store.clearBlockedReviveRequested(ids);
-        return;
-      }
-      // Sessions on a machine that lacks the account got no command: their
-      // painted "continue" and revive stamp must not stand.
-      const unswitchable = (res as { unswitchable?: number; unswitchable_devices?: string[] }).unswitchable ?? 0;
-      const unswitchableDevices = (res as { unswitchable_devices?: string[] }).unswitchable_devices ?? [];
-      if (unswitchable > 0) {
-        const stranded = sessions
-          .filter((sess) => unswitchableDevices.includes(executorFor(sess)?.label ?? ""))
-          .map((sess) => sess._id);
-        for (const id of stranded) store.removeOptimisticMessage(id, clientIds[id]);
-        store.clearBlockedReviveRequested(stranded);
-      }
-      const restarted = (res as { restarted?: number }).restarted ?? 0;
-      const dismissed = (res as { dismissed_subagents?: number }).dismissed_subagents ?? 0;
-      toast.success(
-        (targetLabel
-          ? switchedLine(targetLabel, res)
-          : `Queued "continue" to ${res.conversations} blocked session${res.conversations === 1 ? "" : "s"} on the current account` +
-            (restarted > 0 ? ` (${restarted} restarted first)` : "")) +
-          (res.unreachable > 0 ? ` (${res.unreachable} unreachable: daemon offline)` : "") +
-          (dismissed > 0 ? ` · ${dismissed} skipped worker${dismissed === 1 ? "" : "s"} dismissed` : "") +
-          (unswitchable > 0
-            ? ` (${unswitchable} skipped: ${unswitchableDevices.join(", ")} ${unswitchableDevices.length === 1 ? "does" : "do"} not have that account saved)`
-            : ""),
-      );
-    } catch (err) {
-      // Parked: the outbox still delivers it, so the paint stands. Refused:
-      // the dispatch-failure toast says why; take the gesture back.
-      if (isParkedDispatchError(err)) return;
-      for (const id of ids) store.removeOptimisticMessage(id, clientIds[id]);
-      store.clearBlockedReviveRequested(ids);
-    }
-  };
-
-  const handleContinue = () => {
-    const store = useInboxStore.getState();
-    if (chosenCompact.length) {
-      for (const sess of chosenCompact) store.sendMessage(sess._id, "/compact");
-      store.markBlockedReviveRequested(chosenCompact.map((sess) => sess._id));
-    }
-    for (const { target, sessions } of batches) {
-      void runRevive(target ? switchTarget(target) : undefined, sessions, dismissing);
-    }
-    if (chosen.length === pickable.length && actionLanes.length === lanes.length) onClearForced?.();
-  };
-  const dismissing = skippedWorkers.length > 0 && chosenContinue.length > 0 && wholeIncident;
-  const dismissLabel = dismissing ? ` · dismiss ${skippedWorkers.length} worker${skippedWorkers.length === 1 ? "" : "s"}` : "";
-  const dismissTitle = dismissing
-    ? `; the ${skippedWorkers.length} skipped worker${skippedWorkers.length === 1 ? " is" : "s are"} dismissed from the blocked set, not continued (tick their rows to continue them instead)`
-    : "";
-  const compactTitle = chosenCompact.length > 0
-    ? `${chosenCompact.length === 1 ? "The full session gets" : `The ${chosenCompact.length} full sessions get`} /compact instead (it keeps a summary and continues). `
-    : "";
-  const continueTitle = compactTitle + batches.map(({ target, sessions }) =>
-    t("{count} on {account}", { count: sessions.length, account: target?.email ?? target?.name ?? t("current accounts") })
-  ).join(", ") + dismissTitle;
-
-  // The permanent decision: clear the banner flag on these sessions so they
-  // leave the blocked set for good (only a NEW banner re-flags them). Local
-  // store first — the count drops instantly — then one persisting mutation.
-  const handleAcknowledge = async (ids: string[]) => {
-    useInboxStore.getState().markBlockedAcknowledged(ids);
-    try {
-      await acknowledgeMutation({ conversation_ids: ids as any });
-    } catch {
-      // The optimistic clear stands; the next server sync re-flags anything
-      // that genuinely didn't persist.
-    }
-  };
-
-  // "3 sessions and 19 workers": the headline and each machine count the same way.
-  const countLabelOf = (rows: InboxSession[], join = " and ") => {
-    const workers = rows.filter(runsInParentProcess).length;
-    const plural = (k: number, w: string) => `${k} ${w}${k === 1 ? "" : "s"}`;
-    return [rows.length - workers > 0 || workers === 0 ? plural(rows.length - workers, "session") : null, workers > 0 ? plural(workers, "worker") : null].filter(Boolean).join(join);
-  };
-  // Sessions are listed under the machine they run on; one that no machine
-  // row holds (a safety stop) is listed on its own below the rows.
-  const unlaned = blockedSorted.filter((sess) => !laneOf.has(sess._id));
-  // markWorkers: tag worker rows, needed only where workers and sessions mix.
-  const sessionRow = (sess: InboxSession, canPick: boolean, markWorkers: boolean) => (
-    <div key={sess._id} className="group flex w-full items-center gap-2 py-1 hover:bg-amber-500/10 transition-colors">
-      {canPick && (
-        <input
-          type="checkbox"
-          checked={chosenIds.has(sess._id)}
-          disabled={busy}
-          onChange={() => togglePick(sess._id)}
-          className="h-3 w-3 shrink-0 accent-amber-500"
-          title={subagentIds.has(sess._id) && !chosenIds.has(sess._id) ? "Subagent worker, left out by default: its parent has usually moved on" : isContextFull(sess) ? "Compacted by the continue (its context is full)" : "Restarted by the continue"}
-          aria-label="Include this session in the restart"
-        />
-      )}
-      <button onClick={() => onOpen?.(sess)} className="flex min-w-0 flex-1 items-center gap-2 text-left" title="Open this session">
-        {mixedCauses && <AuthErrorBadge kind={sess.pending_api_error_kind} agentType={sess.agent_type} />}
-        <span className={`min-w-0 flex-1 truncate text-meta ${runsInParentProcess(sess) && !chosenIds.has(sess._id) ? "text-sol-text-dim" : "text-sol-text"}`}>
-          {cleanTitle(sess.title || "") || "Untitled session"}
-        </span>
-        {markWorkers && runsInParentProcess(sess) && <span className="shrink-0 text-meta text-sol-text-dim">worker</span>}
-        <span className="shrink-0 text-meta text-sol-text-dim">{getProjectName(sess.git_root, sess.project_path)}</span>
-        {canPick && sess.context_tokens && reloads(sess) && formatShare(shareOfRemaining(sess.context_tokens)) ? (
-          <span
-            className="shrink-0 text-meta tabular-nums text-amber-600 dark:text-amber-500"
-            title={`${formatTokens(sess.context_tokens)} tokens${contextWindowOf(sess) ? ` of the ${formatTokens(contextWindowOf(sess)!)} its model holds` : ""}${formatShare(contextShareOf(sess)) ? ` (${formatShare(contextShareOf(sess))} full)` : ""}, reloaded in full on restart`}
-          >
-            {formatShare(shareOfRemaining(sess.context_tokens))}
-          </span>
-        ) : null}
-        <span className="shrink-0 text-meta tabular-nums text-sol-text-dim" title={`Stopped ${new Date(blockAt(sess)).toLocaleString()}`}>
-          {fmtDuration(Math.max(0, now - blockAt(sess)))}
-        </span>
-      </button>
-      <button
-        onClick={() => handleAcknowledge([sess._id])}
-        className="shrink-0 rounded p-0.5 text-sol-text-dim opacity-0 group-hover:opacity-100 hover:bg-sol-bg-alt hover:text-sol-text transition-opacity"
-        title="Never restart this session: remove it from this list (a line step's session is stopped, so its run moves on)"
-        aria-label="Dismiss this session"
-      >
-        <X className="h-3 w-3" />
-      </button>
-    </div>
-  );
-
-  return (
-    <div className={`m-2 rounded-md border border-amber-500/30 bg-amber-500/[0.06] px-3 py-2.5 cc-blocked-banner-in ${fresh ? "cc-blocked-banner-glow" : ""}`}>
-      {lanes.some((lane) => lane.state === "wait") && <AccountPoolFeeder />}
-      <div className="flex items-start gap-2">
-        <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2">
-          <span className="text-xs font-semibold text-sol-text">
-            {/* Headline names the LARGEST slice — a fleet that is mostly
-                signed out shouldn't read "blocked on usage limits" because a
-                couple of stragglers also hit a limit. */}
-            {countLabelOf(blocked)} blocked on {headlineOn}
-          </span>
-          {latestBlockAt > 0 && (
-            <span
-              className="ml-auto text-meta tabular-nums text-sol-text-dim whitespace-nowrap"
-              title={`${blocked.length > 1 ? "Most recent block: " : "Blocked "}${new Date(latestBlockAt).toLocaleString()}`}
-            >
-              {fmtDuration(Math.max(0, now - latestBlockAt))} ago
-            </span>
-          )}
-        </div>
-        <button
-          onClick={closeBanner}
-          className="shrink-0 rounded p-0.5 text-sol-text-dim hover:bg-sol-bg-alt hover:text-sol-text"
-          title="Hide for 24h — the amber pill in the header brings it back anytime"
-          aria-label="Snooze this banner"
-        >
-          <X className="h-3.5 w-3.5" />
-        </button>
-      </div>
-      {/* The big sign-in CTA belongs only to a LOGIN incident — the same
-          condition that makes the headline read "blocked on login". In a
-          mixed fleet (limits + a few signed out) the remedy the banner leads
-          with is continue/switch; a loud sign-in button under a "usage
-          limits" headline reads as the wrong fix. */}
-      {/* The ask renders whenever one is open, even when the recommended
-          account is not saved on the machine that would run the switch: the
-          question is still the reason these sessions are parked, and silence
-          there is how an ask goes unanswered. */}
-      {proposal && (
-        <div className="mt-2 flex items-start gap-2 rounded border border-sol-yellow/40 bg-sol-yellow/10 px-2.5 py-2 text-[12px] leading-snug text-sol-text">
-          <Zap className="mt-0.5 h-3.5 w-3.5 shrink-0 text-sol-yellow" />
-          <div className="min-w-0">
-            <span className="font-semibold">Switch accounts?</span> {describeDecision(proposal)}
-            {!proposedLane ? (
-              <span className="ml-1.5 text-meta text-sol-text-dim">
-                {proposal.target_email ?? proposal.target_name} is not saved on the machines running these sessions — pick
-                another account below, or save it there once.
-              </span>
-            ) : laneTarget(proposedLane)?.key === proposalKey ? (
-              <button
-                onClick={() => setLaneAccount(proposedLane, "")}
-                disabled={busy}
-                className="ml-1.5 text-meta text-sol-text-dim underline decoration-dotted hover:text-sol-text disabled:opacity-60"
-                title="Continue the sessions on the account their machines run now, without switching"
-              >
-                stay on {proposedLane.fleetEmails.length === 1 ? proposedLane.fleetEmails[0] : "the current accounts"}
-              </button>
-            ) : (
-              <button
-                onClick={() => setLaneAccount(proposedLane, proposalKey!)}
-                disabled={busy}
-                className="ml-1.5 text-meta text-sol-text-dim underline decoration-dotted hover:text-sol-text disabled:opacity-60"
-              >
-                use {proposal.target_email ?? proposal.target_name}
-              </button>
-            )}
-          </div>
-        </div>
-      )}
-      {authCount > 0 && limitCount === 0 && connCount === 0 && fatalCount === 0 && safetyCount === 0 && loginDevice && (
-        <SignInCta device={loginDevice} authSessionIds={actedAuthIds} disabled={busy} />
-      )}
-      {lanes.length > 0 && (
-        <div className="mt-2 flex flex-col gap-1.5">
-          {lanes.map((lane) => {
-            const rows = blockedSorted.filter((sess) => laneOf.get(sess._id) === lane);
-            const canAct = lane.state === "continue" || lane.state === "switch";
-            const workers = rows.filter(runsInParentProcess).length;
-            const plain = rows.length - workers;
-            const countLabel = countLabelOf(rows, " · ");
-            return (
-              <BlockedLaneRow
-                key={lane.key}
-                lane={lane}
-                now={now}
-                target={laneTarget(lane)}
-                recommendedKey={lane === proposedLane ? proposalKey ?? undefined : undefined}
-                localDeviceId={localDeviceId}
-                busy={busy}
-                onPick={(key) => setLaneAccount(lane, key)}
-                recoveryDevice={recoveryDevice}
-                countLabel={countLabel}
-              >
-                {expanded && (
-                  <>
-                    {lane === leadLane && chosen.length > 0 && reloadTokens > 0 && (
-                      <div className="mt-1 text-meta leading-snug text-sol-text-muted" title={restartCostTip}>
-                        {"Restart rereads "}
-                        <span className="font-medium text-amber-700 dark:text-amber-400">{restartTotal}</span>
-                        {restartTotalSuffix}
-                      </div>
-                    )}
-                    <div className="mt-1 max-h-48 overflow-y-auto scrollbar-auto divide-y divide-sol-border/30">
-                      {canAct && pickAllRow(rows)}
-                      {rows.map((sess) => sessionRow(sess, canAct, workers > 0 && plain > 0))}
-                    </div>
-                  </>
-                )}
-              </BlockedLaneRow>
-            );
-          })}
-        </div>
-      )}
-      {expanded && unlaned.length > 0 && (
-        <div className="mt-1.5 divide-y divide-sol-border/30">{pickAllRow(unlaned)}{unlaned.map((sess) => sessionRow(sess, pickableIds.has(sess._id), true))}</div>
-      )}
-      <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1.5">
-        {(actionLanes.length > 0 || chosenCompact.length > 0) && (
-          <Button variant="amber" size="xs" onClick={handleContinue} disabled={busy || !chosen.length} title={continueTitle}>
-            {busy ? (switchRow?.profile || switchRow?.email ? t("Account change pending…") : t("Continuing…")) : chosenCompact.length > 0 && !chosenContinue.length
-              ? t("Compact {count}", { count: chosenCompact.length })
-              : chosen.length ? t("Continue {count}", { count: chosen.length }) + dismissLabel : t("Continue")}
-          </Button>
-        )}
-        <button
-          onClick={() => setExpanded((v) => !v)}
-          className="text-meta text-sol-text-dim hover:text-sol-text"
-        >
-          {expanded ? "Hide list" : "Show list"}
-        </button>
-        {safetyCount > 0 && (
-          <button onClick={() => safetyCount === 1 ? onOpen?.(safetyBlocked[0]) : setExpanded(true)} className="rounded border border-amber-500/40 px-3 py-1 text-meta font-semibold text-amber-700 dark:text-amber-500 hover:bg-amber-500/10 modern:h-6 modern:rounded-control modern:border-sol-amber/40 modern:py-0 modern:font-medium modern:text-sol-amber modern:hover:bg-sol-amber/10">
-            Review {safetyCount === 1 ? "safety stop" : `${safetyCount} safety stops`}
-          </button>
-        )}
-
-        <button
-          onClick={() => handleAcknowledge(blocked.map((sess) => sess._id))}
-          title="Never restart these: clear all of them from the blocked set permanently (line steps' sessions are stopped, so their runs move on)"
-          className="ml-auto rounded px-2 py-1 text-meta text-sol-text-dim hover:text-sol-text transition-colors disabled:opacity-60"
-        >
-          {blocked.length === 1 ? "Dismiss" : "Dismiss all"}
-        </button>
-      </div>
-    </div>
-  );
-}
+// Signature of the machine fields blockedPillSummary displays (id, name,
+// online, overload reason), so the panel wakes when a machine's display state
+// changes without waking on every heartbeat last_seen bump.
+const machineRosterWaitSig = (roster: readonly Device[]) =>
+  roster.map((d) => `${d.device_id}:${deviceDisplayName(d)}:${d.online ? 1 : 0}:${machineWaitReason(d)}`).join("|");
 
 // The folded form of the bars under a card (card_bars "strip"; the default is
 // "hidden", resolveCardBars). ONE line for every bar family the card carries:
@@ -1772,6 +989,8 @@ function SessionListPanelImpl({
     s => { const a = resolveInboxArrange(s); return `${a.group}|${a.sort}|${a.oldestFirst}|${resolveNoProjectGrouping(s.clientState.ui)}`; },
     // Open browser tabs per session (the Browser view): changes only when a daemon reports.
     s => s.browserTabs,
+    // Machine display facts the header pill tooltip reads (id, name, online, overload).
+    s => machineRosterWaitSig(s.machineRoster as Device[]),
   ]);
   // Which sections are folded: the person's, shared with their phone.
   const folds = inboxFoldsOf(s);
@@ -2313,37 +1532,99 @@ function SessionListPanelImpl({
     const blockedSessions = unstamped.filter((sess) => !inFlight.has(sess._id));
     return { blockedSessions, queuedCount: unstamped.length - blockedSessions.length };
   }, [s.sessions, s.blockedReviveRequestedAt, reviveStamps, coarseNow, meId]);
+  // Sessions waiting on an offline, overloaded, or unresponsive machine
+  // (contracts/machineWait.ts): unified into the same inbox pill + banner as
+  // account-blocked sessions, deduplicated so no session is ever double-counted.
+  const { waits: rawMachineWaits } = useMachineWaits();
+  const { offline: appOffline } = useAppOffline();
+  const machineWaits = useMemo(() => {
+    if (appOffline || rawMachineWaits.length === 0) return [];
+    const blockedIds = new Set(blockedSessions.map((sess) => sess._id));
+    return rawMachineWaits
+      .map((w) => ({ ...w, rows: w.rows.filter((r) => !blockedIds.has(r.row._id)) }))
+      .filter((w) => w.rows.length > 0);
+  }, [appOffline, rawMachineWaits, blockedSessions]);
+  const stuckMachineCount = useMemo(
+    () => machineWaits.reduce((sum, w) => sum + w.rows.length, 0),
+    [machineWaits],
+  );
+  const totalBlockedCount = blockedSessions.length + stuckMachineCount;
+
   // A fleet of nothing but blocked subagent workers doesn't earn the amber
   // pill: their parents have moved on, so there's no one waiting on a revive.
   // It gets the quiet pill instead, the way back to the banner after its X.
   const blockedHasNonSub = useMemo(
-    () => blockedSessions.some((sess) => !runsInParentProcess(sess)),
-    [blockedSessions],
+    () => stuckMachineCount > 0 || blockedSessions.some((sess) => !runsInParentProcess(sess)),
+    [blockedSessions, stuckMachineCount],
   );
-  // A LIVE 0→N transition of the blocked set is a fresh incident: replay the
-  // banner entrance with the attention glow and pulse the header pill so the
-  // moment registers. Hydration also walks 0→N right after mount, so the
-  // first seconds don't count — a reload with existing casualties gets the
-  // plain entrance only.
+  // A LIVE incident transition of either account blocks (0→N, or crossing the
+  // 2-session fleet threshold past a lone safety stop) or stuck-machine waits
+  // (0→N) pulses the pill and replays the banner glow without remounting the
+  // banner (remounting would wipe unticked rows, chosen accounts, or open
+  // review dialogs). Hydration also walks 0→N right after mount, so the first
+  // 5 seconds don't count.
   const blockedMountedAtRef = useRef(Date.now());
-  const prevBlockedCountRef = useRef(0);
+  const prevAccountBlockedRef = useRef(0);
+  const prevWaitingCountRef = useRef(0);
   const [blockedIncidentTs, setBlockedIncidentTs] = useState(0);
+  // The banner is transient (snoozes on Snooze and after acting); the header
+  // pill is the permanent trigger. Clicking it toggles closed if it was
+  // force-opened at the top of the rail, or force-opens it and scrolls it into
+  // view otherwise.
+  const [blockedBannerForced, setBlockedBannerForced] = useState(false);
   useWatchEffect(() => {
-    const prev = prevBlockedCountRef.current;
-    prevBlockedCountRef.current = blockedSessions.length;
-    if (prev === 0 && blockedSessions.length > 0 && Date.now() - blockedMountedAtRef.current > 5000) {
+    const prevBlocked = prevAccountBlockedRef.current;
+    const prevWaiting = prevWaitingCountRef.current;
+    prevAccountBlockedRef.current = blockedSessions.length;
+    prevWaitingCountRef.current = stuckMachineCount;
+    const freshAccountIncident =
+      (prevBlocked === 0 && blockedSessions.length > 0) ||
+      (prevBlocked < 2 && blockedSessions.length >= 2);
+    const freshWaitIncident = prevWaiting === 0 && stuckMachineCount > 0;
+    if (totalBlockedCount === 0) setBlockedBannerForced(false);
+    else if ((freshAccountIncident || freshWaitIncident) && Date.now() - blockedMountedAtRef.current > 5000) {
       setBlockedIncidentTs(Date.now());
     }
-  }, [blockedSessions.length]);
-  // The banner is transient (snoozes on X and after acting); the header pill is
-  // the permanent trigger. Clicking it force-opens the banner — past the snooze
-  // and even for a single blocked session — and scrolls it into view.
-  const [blockedBannerForced, setBlockedBannerForced] = useState(false);
+  }, [blockedSessions.length, stuckMachineCount, totalBlockedCount]);
+  useWatchEffect(() => {
+    if (!blockedIncidentTs) return;
+    const el = scrollContainerRef.current?.querySelector<HTMLElement>("[data-blocked-banner]");
+    if (!el) return;
+    el.classList.remove("cc-blocked-banner-glow");
+    void el.offsetWidth;
+    el.classList.add("cc-blocked-banner-glow");
+  }, [blockedIncidentTs]);
   const openBlockedBanner = useCallback(() => {
+    const container = scrollContainerRef.current;
+    const atTop = (container?.scrollTop ?? 0) <= 24;
+    if (!favoritesView && blockedBannerForced && atTop && container?.querySelector("[data-blocked-banner]")) {
+      setBlockedBannerForced(false);
+      return;
+    }
     setBlockedBannerForced(true);
     useInboxStore.getState().setShowFavorites(false);
-    scrollContainerRef.current?.scrollTo({ top: 0, behavior: "smooth" });
-  }, []);
+    container?.scrollTo({ top: 0, behavior: "smooth" });
+  }, [favoritesView, blockedBannerForced]);
+  const blockedPillSummary = useMemo(() => {
+    const parts: string[] = [];
+    if (blockedSessions.length > 0) {
+      parts.push(
+        blockedSessions.some((sess) => !runsInParentProcess(sess))
+          ? t("{count} blocked", { count: blockedSessions.length })
+          : t("{count, plural, one {# worker blocked} other {# workers blocked}}", { count: blockedSessions.length }),
+      );
+    }
+    if (machineWaits.length === 1) {
+      const w = machineWaits[0];
+      const dev = rosterDeviceOf(s.machineRoster as Device[], w.deviceId);
+      const devName = dev ? deviceDisplayName(dev) : t("machine");
+      const why = machineWaitStatusLabel(machineWaitReason(dev)).toLowerCase();
+      parts.push(t("{count} waiting on {machine} ({why})", { count: w.rows.length, machine: devName, why }));
+    } else if (machineWaits.length > 1) {
+      parts.push(t("{count} waiting on {machines} machines", { count: stuckMachineCount, machines: machineWaits.length }));
+    }
+    return parts.join(" · ");
+  }, [blockedSessions, machineWaits, stuckMachineCount, s.machineRoster, t]);
 
   const handleDismissStale = useCallback(async () => {
     const ids = staleSessions.map((sess) => sess._id);
@@ -3304,34 +2585,30 @@ function SessionListPanelImpl({
             subagents, old sessions, the bars under cards, favorites). The
             menu's dot says something is set away from its default. */}
         <div data-sv-head-tools className="flex items-center flex-shrink-0 ml-auto gap-1.5">
-          {/* Permanent trigger for the blocked-fleet actions: visible whenever
-              ANY session is parked on a limit/login banner, no matter how the
-              banner itself was snoozed. Panel chrome, so it never scrolls away.
-              Workers alone wait on nobody, so they get the quiet form: still the
-              way back to the banner, never the alarm. */}
-          {blockedSessions.length > 0 && (
+          {/* Permanent trigger for the blocked & stuck-machine banner: visible
+              whenever any session is blocked on an account/error or waiting on
+              an offline/unresponsive machine, even when snoozed. */}
+          {totalBlockedCount > 0 && (
             <button
               key={blockedIncidentTs}
+              type="button"
               data-cc-keep
               data-blocked-pill={blockedHasNonSub ? "alert" : "workers"}
               onClick={openBlockedBanner}
-              aria-label={
-                blockedHasNonSub
-                  ? `${blockedSessions.length} session${blockedSessions.length === 1 ? "" : "s"} blocked on usage, login, connection, API errors, a full context window, or safety review — view blockers`
-                  : `${blockedSessions.length} subagent worker${blockedSessions.length === 1 ? "" : "s"} blocked — view them`
-              }
+              title={blockedPillSummary}
+              aria-label={t("{summary} — view", { summary: blockedPillSummary })}
               className={
                 blockedHasNonSub
-                  ? `flex items-center gap-1 px-1.5 py-[3px] rounded-[5px] text-meta font-semibold bg-amber-500/10 text-amber-500 border border-amber-500/30 hover:bg-amber-500/20 transition-colors ${blockedIncidentTs > 0 ? "cc-blocked-pill-pulse" : ""} modern:h-6 modern:rounded-control modern:border-transparent modern:bg-sol-amber/10 modern:px-2 modern:py-0 modern:font-medium modern:text-sol-amber modern:hover:bg-sol-amber/15`
-                  : "flex items-center gap-1 px-1.5 py-[3px] rounded-[5px] text-meta text-sol-text-dim border border-sol-border/60 hover:text-sol-text hover:border-sol-border transition-colors modern:h-6 modern:rounded-control modern:px-2 modern:py-0"
+                  ? `inline-flex items-center gap-1 px-1.5 py-[3px] rounded-[5px] text-meta font-semibold tabular-nums bg-sol-amber/12 text-sol-amber border border-sol-amber/30 hover:bg-sol-amber/20 transition-colors ${blockedIncidentTs > 0 ? "cc-blocked-pill-pulse" : ""} modern:h-6 modern:rounded-control modern:border-sol-amber/25 modern:bg-sol-amber/10 modern:px-2 modern:py-0 modern:font-medium modern:text-sol-amber modern:hover:bg-sol-amber/15 modern:duration-press modern:ease-ui`
+                  : "inline-flex items-center gap-1 px-1.5 py-[3px] rounded-[5px] text-meta tabular-nums text-sol-text-dim border border-sol-border/60 hover:text-sol-text hover:border-sol-border transition-colors modern:h-6 modern:rounded-control modern:border-sol-border/70 modern:bg-sol-card modern:px-2 modern:py-0 modern:duration-press modern:ease-ui"
               }
             >
               <Mark id={blockedHasNonSub ? "inbox.blocked" : "inbox.blocked_workers"}>
-                <svg className="w-2.5 h-2.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
+                <svg className="w-2.5 h-2.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
                   <path d="M6 3h12M6 21h12M8 3v3.5c0 2 4 4 4 5.5s-4 3.5-4 5.5V21M16 3v3.5c0 2-4 4-4 5.5s4 3.5 4 5.5V21" strokeLinecap="round" strokeLinejoin="round" />
                 </svg>
               </Mark>
-              {blockedSessions.length}
+              {totalBlockedCount}
             </button>
           )}
           <InboxViewOptions
@@ -3394,8 +2671,8 @@ function SessionListPanelImpl({
           </div>
         )}
         <BlockedSessionsBanner
-          key={blockedIncidentTs}
           blocked={blockedSessions}
+          waits={machineWaits}
           onOpen={handleSelect}
           forced={blockedBannerForced}
           onClearForced={() => setBlockedBannerForced(false)}

@@ -10,6 +10,8 @@ import type { AppFlow } from "../../../lib/line/flowPool";
 import { useFlowStations } from "../../../lib/line/flowStations";
 import { stationView, type StationView } from "../../../lib/line/stationView";
 import { flowRefOf } from "../../../lib/entityLinks";
+import { flowBySlug, flowPagesIn } from "../../../lib/line/flowPool";
+import { useListedFlows } from "../../../hooks/useFlowLibrary";
 import { MarkdownBlocks } from "../../tools/MarkdownRenderer";
 import { CodeBlock } from "../../CodeBlock";
 import { EntityIdPill } from "../../EntityIdPill";
@@ -22,12 +24,12 @@ import Link from "next/link";
 type RunLike = { node_statuses?: ReadonlyArray<{ node_id: string; status: string; outcome?: string; session_id?: string; result_preview?: string | null }> | null } & Record<string, any>;
 
 /** The drawing, with any step open on a press. Pressing the open step again closes it. */
-export const FlowExplorer = memo(function FlowExplorer({ flow, run = null, compact = false }: { flow: AppFlow; run?: RunLike | null; compact?: boolean }) {
+export const FlowExplorer = memo(function FlowExplorer({ flow, pool, run = null, compact = false }: { flow: AppFlow; pool?: ReadonlyArray<AppFlow>; run?: RunLike | null; compact?: boolean }) {
   const [picked, setPicked] = useState<StepPick | null>(null);
   return (
     <>
       <FlowDiagram flow={flow} run={run as any} compact={compact} foldWays picked={picked?.id ?? null} onPick={(p) => setPicked((cur) => (cur?.id === p.id ? null : p))} />
-      {picked ? <FlowStationPanel flow={flow} pick={picked} run={run} onClose={() => setPicked(null)} /> : null}
+      {picked ? <FlowStationPanel flow={flow} pool={pool} pick={picked} run={run} onClose={() => setPicked(null)} /> : null}
     </>
   );
 });
@@ -36,11 +38,21 @@ const TEXT_WORD: Record<StationView["texts"][number]["kind"], string> = { prompt
 const STATUS_WORD: Record<string, string> = { completed: "Done", running: "Running", failed: "Failed", pending: "Waiting", back: "Sent back", stopped: "Stopped", unknown: "Unknown" };
 
 
+/** The flow a segment runs, by its page's address. `pool`: the one the drawn flow was read from; without it the
+ *  workspace's. A checkout names its own `check` as the workspace may name another repository's. */
+function RunsFlow({ slug, pool }: { slug: string; pool?: ReadonlyArray<AppFlow> }) {
+  const { flows } = useListedFlows();
+  const from = pool ?? flows;
+  const flow = flowBySlug(from, slug);
+  const page = flow ? flowPagesIn(flows, flow, from).page : null;
+  return page ? <EntityIdPill shortId={flowRefOf(page)} type="flow" /> : <>{flow?.label ?? slug.split("@")[0]}</>;
+}
+
 /** One station open under its drawing. `children`: what a host adds about it (a pipeline's when, who and recent runs), under its header.
  *  `inherited`: the prompt is the backbone's, so its tab says so beside the project's guidance. */
 /** `title`: the station's name as the host draws it, when a step inside a frame would otherwise be named by its own node. */
 /** `after`: what the host adds below what the station runs (its changes, its whole script). */
-export function FlowStationPanel({ flow, pick, run, onClose, children, after, inherited = false, title }: { flow: AppFlow; pick: StepPick; run: RunLike | null; onClose: () => void; children?: ReactNode; after?: ReactNode; inherited?: boolean; title?: string }) {
+export function FlowStationPanel({ flow, pool, pick, run, onClose, children, after, inherited = false, title }: { flow: AppFlow; pool?: ReadonlyArray<AppFlow>; pick: StepPick; run: RunLike | null; onClose: () => void; children?: ReactNode; after?: ReactNode; inherited?: boolean; title?: string }) {
   // A host that says who does the step itself (children) needs no fallback word for it in the header.
   const stations = useFlowStations(flow);
   const view = useMemo(() => stationView(flow, pick.id, pick.kind, stations), [flow, pick, stations]);
@@ -77,7 +89,7 @@ export function FlowStationPanel({ flow, pick, run, onClose, children, after, in
         ? <Link className="fsp-run-left" href={`/tasks/${run.task_short_id}`}>{leftWords(line.left)}</Link>
         : <div className="fsp-run-left">{leftWords(line.left)}</div>) : null}
       {view.runsFlow ? (
-        <div className="fsp-runs-flow">Runs <EntityIdPill shortId={flowRefOf(view.runsFlow)} type="flow" /></div>
+        <div className="fsp-runs-flow">Runs <RunsFlow slug={view.runsFlow} pool={pool} /></div>
       ) : null}
       {stations === undefined && !view.runsFlow ? <div className="fsp-text fsp-cold" aria-busy /> : text ? (
         <>

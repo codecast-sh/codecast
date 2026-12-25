@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import * as fs from "fs";
+import * as os from "os";
 import * as path from "path";
 import { AGENT_CLIENTS } from "@codecast/shared/contracts";
-import { buildLaunchArgs, buildPrintArgs, getPermissionFlags, permissionFlagsForMode } from "./launchCommand.js";
+import { buildLaunchArgs, buildPrintArgs, getDefaultParamFlags, getPermissionFlags, permissionFlagsForMode } from "./launchCommand.js";
 import { buildNonClaudeResumeCommand, isValidResumeSessionId, resolveResumeAgentType } from "./resumeCommand.js";
 import { argvSessionId, isResumeInvocation } from "./sessionProcessMatcher.js";
 import { classifyGlyphlessClientPaneState, classifyLivePaneFor, isAntigravityTrustDialog, paneReconcileObservation, usesPaneStatusReconcile } from "./tmuxPaneState.js";
@@ -64,6 +65,77 @@ describe("launch", () => {
     });
     expect(binaryArgs).toEqual(["--conversation", id, "--dangerously-skip-permissions", "--output-format", "stream-json", "-p", "say hi"]);
     expect(ignored).toEqual(["--worktree"]);
+  });
+
+  test("default params allow valueless switch flags like --sandbox alongside value flags", () => {
+    const flags = getDefaultParamFlags("antigravity", {
+      agent_default_params: { antigravity: { sandbox: "", "add-dir": "/extra" } },
+    } as Config);
+    expect(flags).toBe("--sandbox --add-dir /extra");
+  });
+
+  test("exec and resume resolve saved settings.json model when no --model is passed", () => {
+    const prevHome = process.env.HOME;
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "agy-launch-settings-"));
+    const settingsFile = path.join(tmpHome, ".gemini", "antigravity-cli", "settings.json");
+    fs.mkdirSync(path.dirname(settingsFile), { recursive: true });
+    process.env.HOME = tmpHome;
+    try {
+      fs.writeFileSync(settingsFile, JSON.stringify({ model: "Orchestrator (Neon)" }));
+      expect(buildPrintArgs({ agentType: "antigravity", prompt: "hi", configuredArgs: "", permFlags: null, defaultFlags: null, requestedEffort: "high" }).binaryArgs)
+        .toEqual(["-p", "hi"]);
+      expect(buildNonClaudeResumeCommand("antigravity", id, { effort: "high" })).toBe(`agy --conversation ${id}`);
+
+      fs.writeFileSync(settingsFile, JSON.stringify({ model: "Gemini Neon (High)" }));
+      expect(buildPrintArgs({ agentType: "antigravity", prompt: "hi", configuredArgs: "", permFlags: null, defaultFlags: null, requestedEffort: "xhigh" }).binaryArgs)
+        .toEqual(["--effort", "xhigh", "-p", "hi"]);
+      expect(buildNonClaudeResumeCommand("antigravity", id, { effort: "xhigh" })).toContain("--effort xhigh");
+
+      fs.writeFileSync(settingsFile, JSON.stringify({ model: "Gemini Carbon (Medium)" }));
+      expect(buildPrintArgs({ agentType: "antigravity", prompt: "hi", configuredArgs: "", permFlags: null, defaultFlags: null, requestedEffort: "xhigh" }).binaryArgs)
+        .toEqual(["--effort", "high", "-p", "hi"]);
+      expect(buildNonClaudeResumeCommand("antigravity", id, { effort: "xhigh" })).toContain("--effort high");
+
+      // A --model pinned in configuredArgs or defaultFlags wins over settings.json (--model x and --model=x).
+      for (const orchFlag of ["--model gemini-pro-orchestrator", "--model=gemini-pro-orchestrator"]) {
+        expect(buildLaunchArgs({ agentType: "antigravity", configuredArgs: "", permFlags: null, defaultFlags: orchFlag, requestedEffort: "high" }).binaryArgs)
+          .toEqual(orchFlag.split(" "));
+        expect(buildPrintArgs({ agentType: "antigravity", prompt: "hi", configuredArgs: orchFlag, permFlags: null, defaultFlags: null, requestedEffort: "high" }).binaryArgs)
+          .toEqual([...orchFlag.split(" "), "-p", "hi"]);
+        expect(buildNonClaudeResumeCommand("antigravity", id, { args: orchFlag, effort: "high" }))
+          .toBe(`agy --conversation ${id} ${orchFlag}`);
+      }
+      // Last --model wins: defaultFlags overriding configuredArgs, and Neon pinned with Carbon saved keeps xhigh.
+      expect(buildLaunchArgs({ agentType: "antigravity", configuredArgs: "--model gemini-4-neon", permFlags: null, defaultFlags: "--model gemini-pro-orchestrator", requestedEffort: "high" }).binaryArgs)
+        .toEqual(["--model", "gemini-4-neon", "--model", "gemini-pro-orchestrator"]);
+      for (const neonFlag of ["--model gemini-4-neon", "--model=gemini-4-neon"]) {
+        expect(buildLaunchArgs({ agentType: "antigravity", configuredArgs: neonFlag, permFlags: null, defaultFlags: null, requestedEffort: "xhigh" }).binaryArgs)
+          .toEqual([...neonFlag.split(" "), "--effort", "xhigh"]);
+        expect(buildPrintArgs({ agentType: "antigravity", prompt: "hi", configuredArgs: neonFlag, permFlags: null, defaultFlags: null, requestedEffort: "xhigh" }).binaryArgs)
+          .toEqual([...neonFlag.split(" "), "--effort", "xhigh", "-p", "hi"]);
+        expect(buildNonClaudeResumeCommand("antigravity", id, { args: neonFlag, effort: "xhigh" }))
+          .toBe(`agy --conversation ${id} ${neonFlag} --effort xhigh`);
+      }
+      // Joined model ids (copied from `agy models`, e.g. gemini-4-neon-high) split to base + effort
+      // so agy never errors with "--model gemini-4-neon-high conflicts with --effort=...".
+      expect(buildPrintArgs({ agentType: "antigravity", prompt: "hi", configuredArgs: "", permFlags: null, defaultFlags: null, modelAlias: "gemini-4-neon-high", requestedEffort: "medium" }).binaryArgs)
+        .toEqual(["--model", "gemini-4-neon", "--effort", "medium", "-p", "hi"]);
+      expect(buildPrintArgs({ agentType: "antigravity", prompt: "hi", configuredArgs: "", permFlags: null, defaultFlags: null, modelAlias: "gemini-4-neon-high", requestedEffort: "xhigh" }).binaryArgs)
+        .toEqual(["--model", "gemini-4-neon", "--effort", "xhigh", "-p", "hi"]);
+      for (const joinedFlag of ["--model gemini-4-neon-high", "--model=gemini-4-neon-high"]) {
+        expect(buildLaunchArgs({ agentType: "antigravity", configuredArgs: "", permFlags: null, defaultFlags: joinedFlag, requestedEffort: "medium" }).binaryArgs)
+          .toEqual([...joinedFlag.split(" "), "--model", "gemini-4-neon", "--effort", "medium"]);
+        expect(buildLaunchArgs({ agentType: "antigravity", configuredArgs: joinedFlag, permFlags: null, defaultFlags: null, requestedEffort: "xhigh" }).binaryArgs)
+          .toEqual([...joinedFlag.split(" "), "--model", "gemini-4-neon", "--effort", "xhigh"]);
+        expect(buildPrintArgs({ agentType: "antigravity", prompt: "hi", configuredArgs: joinedFlag, permFlags: null, defaultFlags: null, requestedEffort: "medium" }).binaryArgs)
+          .toEqual([...joinedFlag.split(" "), "--model", "gemini-4-neon", "--effort", "medium", "-p", "hi"]);
+        expect(buildNonClaudeResumeCommand("antigravity", id, { args: joinedFlag, effort: "medium" }))
+          .toBe(`agy --conversation ${id} ${joinedFlag} --model gemini-4-neon --effort medium`);
+      }
+    } finally {
+      process.env.HOME = prevHome;
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
   });
 });
 

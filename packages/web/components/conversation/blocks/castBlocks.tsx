@@ -25,6 +25,7 @@ import { api } from "@codecast/convex/convex/_generated/api";
 import { DocDates } from "../../DocDates";
 import { DecisionCompactCard } from "../../decisions/DecisionCompactCard";
 import { useDecisionDetail, useSyncDecisionDetail } from "../../../hooks/useSyncDecisionDetail";
+import { askedOfOthers } from "../../../lib/decisionQueue";
 import { FileText, CornerUpRight, Check, Split, Pin, Lock } from "lucide-react";
 import { ImageBlock } from "./interactiveBlocks";
 import { pageOpenUrl } from "../../../lib/publishedPageUrls";
@@ -393,7 +394,7 @@ function CastDecideBlock({ decide, rawCmd, output, isError, conversationId }: { 
   const detail = useDecisionDetail(targetRef ?? undefined);
   const row = queued ?? detail?.decision ?? null;
   const meId = String(s.currentUser?._id ?? "");
-  const askedOf = detail && !detail.asked_users.some((u) => u._id === meId) ? detail.asked_users.map((u) => u.name).join(", ") : "";
+  const askedOf = row ? askedOfOthers(row, detail, meId) : "";
 
   // An edit row is a diff, not a second copy of the card: it shows the fields
   // the command changed (from the recorded argv; the live row fills in a field

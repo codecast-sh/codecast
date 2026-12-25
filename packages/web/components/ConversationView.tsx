@@ -21,6 +21,7 @@ import Link from "next/link";
 import { dragCarriesPane } from "../lib/stage";
 import { useRouter } from "next/navigation";
 import { useLayoutEffect, useRef, useState, useMemo, useReducer, useImperativeHandle, forwardRef, useCallback, memo, useContext, Fragment, Suspense, type ForwardedRef } from "react";
+import { useTranscriptRowHolds } from "../hooks/useTranscriptRowHolds";
 import { useMountEffect } from "../hooks/useMountEffect";
 import { useEventListener } from "../hooks/useEventListener";
 import { useWatchEffect } from "../hooks/useWatchEffect";
@@ -36,6 +37,7 @@ import { extractSessionImages, mergeSessionImages, type SessionImageEntry } from
 import { isRemoteImageSrc } from "../lib/trustedImageOrigins";
 import { getShareTokenScope, shareTokenArg } from "../lib/shareTokenScope";
 import { ReferenceScopeContext } from "../lib/entityDisplay";
+import { DecisionHomeSessionContext } from "../lib/decisionHomeSession";
 import { useRecordConversationOpen } from "../lib/accessLogOpen";
 import { BrowserPaneOfferChip } from "./browser/BrowserPaneOfferChip";
 import { SessionCanvasToggle } from "./conversation/SessionCanvasToggle";
@@ -56,7 +58,7 @@ import { UsageDisplay } from "./UsageDisplay";
 import { StableContextCards } from "./StableContextCards";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { cssZoomOf } from "../lib/cssZoom";
-import { RevealAncestryCtx, RevealInBandCtx, useHostsReveal, useOpenReveal, useRevealAncestryWith } from "../lib/revealHost";
+import { RevealAncestryCtx, RevealInBandCtx, useHostsReveal, useRevealAncestryWith } from "../lib/revealHost";
 import { MenuKeyCaps, ShortcutTooltip } from "./KeyboardShortcutsHelp";
 import { stashAfterSend, toggleSessionsLikeFirst } from "../store/undoActions";
 import { MenuTarget, noteRowVerbActed, rowVerbIds } from "../lib/hoverTarget";
@@ -192,7 +194,8 @@ import { useSessionRestart, ghostRestartContextFor } from "../hooks/useSessionRe
 import { devRenderCount, devCountElements } from "../lib/devRenderCount";
 import { MessageInput } from "./MessageInput";
 import { PlanBlock } from "./conversation/blocks/planBlock";
-import { CastBrowserRowContext, ChatWakeContext, HostedAskingContext, HostedCardShownContext } from "../lib/conversationBlockContexts";
+import { JumpEdgeButton } from "./conversation/JumpEdgeButton";
+import { CastBrowserRowContext, ChatWakeContext, DecisionReviewsContext, HostedAskingContext, HostedCardShownContext, LiveTailContext } from "../lib/conversationBlockContexts";
 import { UserIcon } from "./conversation/blocks/shared";
 import { agentColorMap } from "../lib/conversationBlockStyles";
 import { VaultReadyLine } from "./conversation/blocks/VaultRequestCard";
@@ -379,6 +382,7 @@ const ConversationViewInner = (
       return next;
     });
   }, []);
+  const [openReviews, setOpenReviews] = useState<ReadonlyMap<string, readonly string[]>>(() => new Map());
   const prevFeedDensityRef = useRef(feedDensity);
   if (prevFeedDensityRef.current !== feedDensity) {
     prevFeedDensityRef.current = feedDensity;
@@ -483,6 +487,11 @@ const ConversationViewInner = (
   const jumpPendingRef = useRef<'start' | 'end' | null>(null);
   const setJumpPending = useCallback((v: 'start' | 'end' | null) => { jumpPendingRef.current = v; _setJumpPending(v); }, []);
   const jumpDirectionRef = useRef<'start' | 'end' | null>(null);
+  // The conversation's live end is not on screen: there is more below, or the
+  // rows are a window around a jump target, where nothing new arrives and a
+  // waiting plan takes no answer. The bottom button is the way back to it, so it
+  // stays even when that window reaches the last message.
+  const endIsElsewhere = !!hasMoreBelow || (!liveTail && !!onJumpToEnd);
   const isPaginatingRef = useRef(false);
   // Armed by a genuine user scroll-up (wheel/touch) and CONSUMED on each
   // older-page load. This is what keeps "scroll to the top → load older" from
@@ -588,6 +597,7 @@ const ConversationViewInner = (
     setIsNearBottom(true);
     setDensityState((conversation?._id && DENSITY_BY_CONVERSATION.get(conversation._id)) || resolveDefaultDensity());
     setExpandedGroups(new Set());
+    setOpenReviews(new Map());
     setDiffExpanded(false);
     setShowThinking(false);
     setHighlightedMessageId(null);
@@ -2040,32 +2050,22 @@ const ConversationViewInner = (
   // resize leaves scrollTop alone. Every other row follows the rule in
   // shouldAdjustScrollForResize (the library rule minus its scroll-direction
   // clause — see there for why).
-  const scrollHoldRef = useRef<{ key: string | number; until: number } | null>(null);
-  // An inline reveal band is the same case: it opens under the reference the
-  // reader just clicked, so its row's growth (and its fold on close) is below
-  // the visible point and must never move the conversation. The row holding
-  // the open band is held while it is open, and for a moment after it closes
-  // while the row settles back.
-  const openReveal = useOpenReveal();
-  const revealRowRef = useRef<{ key: string; until: number } | null>(null);
-  // Like a receipt toggle, opening one latches userScrolled too, so a band
-  // opened near the tail is never re-pinned to the bottom.
-  useLayoutEffect(() => {
-    const anchor = openReveal?.anchor;
-    const key = anchor && containerRef.current?.contains(anchor) ? anchor.closest<HTMLElement>("[data-vkey]")?.dataset.vkey : undefined;
-    if (key) {
-      revealRowRef.current = { key, until: Infinity };
-      setUserScrolled(true);
-    } else if (revealRowRef.current) {
-      revealRowRef.current = { ...revealRowRef.current, until: Date.now() + 800 };
-    }
-  }, [openReveal, setUserScrolled]);
+  const { scrollHoldRef, revealRowRef } = useTranscriptRowHolds(containerRef, setUserScrolled);
   // A reply being written grows at its bottom, below anything a reader inside
   // it is looking at, so its row is held for as long as it is drawn: scrolled
   // up, nothing on screen moves; at the bottom, anchorTo:'end' keeps the view
   // pinned as it grows.
   const replyStreamKeyRef = useRef<string | null>(null);
   replyStreamKeyRef.current = replyStream?.key ?? null;
+  // An open decision review grows under its bar for as long as its reports
+  // load. While the bar is on screen that growth is below it, so the row is
+  // held; once the reader is past the bar the usual rule keeps their place.
+  const reviewBarOnScreen = (key: string | number | bigint) => {
+    const sc = containerRef.current;
+    if (!sc || openReviews.size === 0) return false;
+    const bar = virtualizer.elementsCache.get(key)?.querySelector("[data-message-decision-review][data-open]");
+    return !!bar && bar.getBoundingClientRect().bottom > sc.getBoundingClientRect().top;
+  };
   adjustScrollForResizeRule(virtualizer, (key) => {
     const hold = scrollHoldRef.current;
     const revealRow = revealRowRef.current;
@@ -2073,41 +2073,30 @@ const ConversationViewInner = (
     return (!!hold && key === hold.key && Date.now() < hold.until)
       || (!!revealRow && String(key) === revealRow.key && Date.now() < revealRow.until)
       || (replyStreamKeyRef.current !== null && String(key) === replyStreamKeyRef.current)
-      || (!!taken && String(key) === taken.key && Date.now() < taken.until);
+      || (!!taken && String(key) === taken.key && Date.now() < taken.until)
+      || reviewBarOnScreen(key);
   });
   const rowLookupRef = useRef({ timeline, getItemKey });
   rowLookupRef.current = { timeline, getItemKey };
-  const toggleReceipt = useCallback((ownerId: string) => {
+  const holdMessageRow = useCallback((ownerId: string) => {
     const { timeline: tl, getItemKey: keyOf } = rowLookupRef.current;
     const index = tl.findIndex((it) => it.type === "message" && (it.data as Message)._id === ownerId);
     if (index >= 0) scrollHoldRef.current = { key: keyOf(index), until: Date.now() + 800 };
     setUserScrolled(true);
+  }, [setUserScrolled]);
+  const toggleReceipt = useCallback((ownerId: string) => {
+    holdMessageRow(ownerId);
     toggleGroup(ownerId);
-  }, [toggleGroup, setUserScrolled]);
-  // A resize grip (HeightGrip) drags the bottom edge of a frame in a row: the
-  // row is held while it is dragged, so its growth never shifts the rows on
-  // screen, and the tail unpins, so the bottom follows the pointer instead of
-  // the frame climbing away from it.
-  useMountEffect(() => {
-    const sc = containerRef.current;
-    if (!sc) return;
-    const onDown = (e: PointerEvent) => {
-      const grip = (e.target as Element | null)?.closest?.(".height-grip");
-      const key = grip?.closest<HTMLElement>("[data-vkey]")?.dataset.vkey;
-      if (!key) return;
-      scrollHoldRef.current = { key, until: Infinity };
-      setUserScrolled(true);
-      const release = () => {
-        window.removeEventListener("pointerup", release, true);
-        window.removeEventListener("pointercancel", release, true);
-        if (scrollHoldRef.current?.key === key) scrollHoldRef.current = { key, until: Date.now() + 800 };
-      };
-      window.addEventListener("pointerup", release, true);
-      window.addEventListener("pointercancel", release, true);
-    };
-    sc.addEventListener("pointerdown", onDown, true);
-    return () => sc.removeEventListener("pointerdown", onDown, true);
-  });
+  }, [toggleGroup, holdMessageRow]);
+  const toggleReview = useCallback((messageId: string, refs: readonly string[]) => {
+    holdMessageRow(messageId);
+    setOpenReviews((prev) => {
+      const next = new Map(prev);
+      if (!next.delete(messageId)) next.set(messageId, refs);
+      return next;
+    });
+  }, [holdMessageRow]);
+  const decisionReviews = useMemo(() => ({ open: openReviews, toggle: toggleReview }), [openReviews, toggleReview]);
 
   // Size-drift self-heal. If a measurement ever landed under the wrong key
   // (see the attribution guard in measureElement) — or a row changed height
@@ -4531,8 +4520,11 @@ const ConversationViewInner = (
     <BrowserSessionContext.Provider value={browserSession}>
     <RevealAncestryCtx.Provider value={revealAncestry}>
     <ChatWakeContext.Provider value={chatWakeMap}>
+    <DecisionReviewsContext.Provider value={decisionReviews}>
+    <DecisionHomeSessionContext.Provider value={conversation?._id ?? null}>
     <HostedAskingContext.Provider value={hostedAsking === true}>
     <HostedCardShownContext.Provider value={hostedOwnCard}>
+    <LiveTailContext.Provider value={liveTail}>
     <ImageGalleryProvider conversationId={conversation?._id} onJumpToMessage={scrollToMessageById} quotable={showMessageInput && effectiveIsOwner}>
     <ReviewComposerContext.Provider value={reviewComposer}>
     <TeamProposalContext.Provider value={teamProposals}>
@@ -5531,50 +5523,61 @@ const ConversationViewInner = (
           </div>
           )}
           {replyStreamDrawable && <ReplyStreamFeeder conversationId={convexConvId!} teamId={(conversation as any)?.team_id ?? null} />}
-          {/* Other people's drafts, live, where they will land. */}
-          {!hasMoreBelow && conversation && composerPresenceEnabled(conversation) && (
-            <div style={{ marginTop: -(VIRTUAL_PADDING_END - 16) }}><GhostDrafts conversationId={conversation._id.toString()} populate={effectiveIsOwner ? (t, o) => populateInputRef.current?.(t, o) : undefined} /></div>
-          )}
-          {/* Later pages exist only in target mode (a deep-linked window); in
-              normal mode hasMoreBelow is always false, so the first-page load
-              that lights isLoadingNewer never shows this. It also shows under
-              a message painted from the session row while the rest loads. */}
-          {(hasMoreBelow || provisionalLoading) && (
-            <div className="conv-col w-full mx-auto px-4 sm:px-5 md:px-6">
-              <ThreadTailLoader loading={!!isLoadingNewer || provisionalLoading} />
-            </div>
-          )}
-          {handedOffTo && !hasMoreBelow && (
-            <div className="conv-col mx-auto px-4 sm:px-5 md:px-6">
-              <SessionHandoffNotice details={handedOffTo} convLink={convLink} navigateToSession={navigateToSession} />
-            </div>
-          )}
-          {continuationChildren.length > 0 && !hasMoreBelow && (() => {
-            return (
-              <div className="conv-col mx-auto px-2 sm:px-3 md:px-4 pt-3 pb-8">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-mark text-sol-text-secondary uppercase tracking-wider font-medium">Continued in</span>
-                  {continuationChildren.map((child) => (
-                    <Link
-                      key={child._id}
-                      href={convLink(child._id)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs bg-sol-cyan/15 text-sol-text-secondary border border-sol-cyan/30 hover:bg-sol-cyan/25 hover:text-sol-text transition-colors max-w-[400px]"
-                    >
-                      <svg className="w-2.5 h-2.5 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 7l5 5m0 0l-5 5m5-5H6" />
-                      </svg>
-                      <span className="truncate min-w-0">{child.title}</span>
-                    </Link>
-                  ))}
-                </div>
+          {/* Tail items sit 16px below the last virtual row (inside the
+              virtualizer's trailing paddingEnd breathing room) rather than
+              100px below it. `relative` places this wrapper above the
+              positioned virtualizer box in CSS hit-testing so links and
+              buttons pulled into paddingEnd stay clickable. */}
+          <div
+            data-conversation-tail
+            className="relative"
+            style={listDrawn && !hasMoreBelow ? { marginTop: -(VIRTUAL_PADDING_END - 16) } : undefined}
+          >
+            {/* Other people's drafts, live, where they will land. */}
+            {!hasMoreBelow && conversation && composerPresenceEnabled(conversation) && (
+              <GhostDrafts conversationId={conversation._id.toString()} populate={effectiveIsOwner ? (t, o) => populateInputRef.current?.(t, o) : undefined} />
+            )}
+            {/* Later pages exist only in target mode (a deep-linked window); in
+                normal mode hasMoreBelow is always false, so the first-page load
+                that lights isLoadingNewer never shows this. It also shows under
+                a message painted from the session row while the rest loads. */}
+            {(hasMoreBelow || provisionalLoading) && (
+              <div className="conv-col w-full mx-auto px-4 sm:px-5 md:px-6">
+                <ThreadTailLoader loading={!!isLoadingNewer || provisionalLoading} />
               </div>
-            );
-          })()}
-          {conversation && isOwner && strandedNeedsFolder && (
-            <div className="conv-col mx-auto px-2 sm:px-3 md:px-4 pt-3 pb-8">
-              <ProjectSwitcher conversation={conversation} headline />
-            </div>
-          )}
+            )}
+            {handedOffTo && !hasMoreBelow && (
+              <div className="conv-col mx-auto px-4 sm:px-5 md:px-6">
+                <SessionHandoffNotice details={handedOffTo} convLink={convLink} navigateToSession={navigateToSession} />
+              </div>
+            )}
+            {continuationChildren.length > 0 && !hasMoreBelow && (() => {
+              return (
+                <div className="conv-col mx-auto px-2 sm:px-3 md:px-4 pt-3 pb-8">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-mark text-sol-text-secondary uppercase tracking-wider font-medium">Continued in</span>
+                    {continuationChildren.map((child) => (
+                      <Link
+                        key={child._id}
+                        href={convLink(child._id)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs bg-sol-cyan/15 text-sol-text-secondary border border-sol-cyan/30 hover:bg-sol-cyan/25 hover:text-sol-text transition-colors max-w-[400px]"
+                      >
+                        <svg className="w-2.5 h-2.5 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 7l5 5m0 0l-5 5m5-5H6" />
+                        </svg>
+                        <span className="truncate min-w-0">{child.title}</span>
+                      </Link>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
+            {conversation && isOwner && strandedNeedsFolder && (
+              <div className="conv-col mx-auto px-2 sm:px-3 md:px-4 pt-3 pb-8">
+                <ProjectSwitcher conversation={conversation} headline />
+              </div>
+            )}
+          </div>
           </>
         )}
 
@@ -5723,90 +5726,49 @@ const ConversationViewInner = (
       {timeline.length > 0 && (
         <div data-cc-scroll-tools className="absolute right-3 sm:right-8 z-30 flex items-stretch gap-2.5" style={{ bottom: Math.max(messageInputHeight + 16, 115), transform: commentRailW ? `translateX(-${commentRailW}px)` : undefined, transition: "transform 160ms ease" }}>
           <div className="flex flex-col gap-2">
-              <button
-                onClick={() => {
-                  if (jumpPending === 'start') {
-                    handleCancelJump();
-                  } else if (hasMoreAbove && onJumpToStart) {
-                    jumpDirectionRef.current = 'start';
-                    setJumpPending('start');
-                    onJumpToStart();
-                  } else {
-                    setUserScrolled(true);
-                    paginationCooldownRef.current = Date.now() + 1000;
-                    scrollToEdgeRef.current('top');
-                  }
-                }}
-                className={`group p-1.5 sm:p-2 rounded-full bg-sol-bg-alt border border-sol-border shadow-lg hover:bg-sol-cyan hover:text-white transition-all ${((!isNearTop && isScrollable) || hasMoreAbove || jumpPending === 'start') ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
-                tabIndex={((!isNearTop && isScrollable) || hasMoreAbove || jumpPending === 'start') ? undefined : -1}
-                aria-hidden={((!isNearTop && isScrollable) || hasMoreAbove || jumpPending === 'start') ? undefined : true}
-                aria-label={jumpPending === 'start' ? "Cancel jump to top" : "Scroll to top"}
-                title={jumpPending === 'start' ? "Cancel" : undefined}
-              >
-                {(isLoadingOlder || jumpPending === 'start') ? (
-                  <>
-                    {/* Spinner by default; reveal a cancel (×) on hover so the
-                        in-flight jump can be aborted by clicking it. */}
-                    <svg className="w-4 h-4 sm:w-5 sm:h-5 animate-spin group-hover:hidden" viewBox="0 0 24 24" fill="none">
-                      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
-                    </svg>
-                    <svg className="w-4 h-4 sm:w-5 sm:h-5 hidden group-hover:block" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                    </svg>
-                  </>
-                ) : (
-                  <svg className="w-4 h-4 sm:w-5 sm:h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 10l7-7m0 0l7 7m-7-7v18" />
-                  </svg>
-                )}
-              </button>
-              <button
-                onClick={() => {
-                  if (jumpPending === 'end') {
-                    handleCancelJump();
-                  } else if (hasMoreBelow && onJumpToEnd) {
-                    jumpDirectionRef.current = 'end';
-                    setJumpPending('end');
-                    setGuestStayAtTop(false);
-                    onJumpToEnd();
-                  } else {
-                    setGuestStayAtTop(false);
-                    setUserScrolled(false);
-                    paginationCooldownRef.current = Date.now() + 1000;
-                    scrollToEdgeRef.current('bottom');
-                  }
-                }}
-                className={`group p-1.5 sm:p-2 rounded-full bg-sol-bg-alt border border-sol-border shadow-lg transition-all hover:bg-sol-cyan hover:text-white ${(((userScrolled || guestStayAtTop) && !isNearBottom && isScrollable) || hasMoreBelow || jumpPending === 'end') ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
-                tabIndex={(((userScrolled || guestStayAtTop) && !isNearBottom && isScrollable) || hasMoreBelow || jumpPending === 'end') ? undefined : -1}
-                aria-hidden={(((userScrolled || guestStayAtTop) && !isNearBottom && isScrollable) || hasMoreBelow || jumpPending === 'end') ? undefined : true}
-                aria-label={jumpPending === 'end' ? "Cancel jump to bottom" : "Scroll to bottom"}
-                title={jumpPending === 'end' ? "Cancel" : undefined}
-              >
-                {((isLoadingNewer && hasMoreBelow) || jumpPending === 'end') ? (
-                  <>
-                    {/* Spinner ONLY for a genuine in-flight load of more content
-                        below (target mode: isLoadingNewer && hasMoreBelow) or an
-                        explicit jump-to-end. In normal mode hasMoreBelow is always
-                        false, so the initial-page LoadingFirstPage (which drives
-                        isLoadingNewer) can no longer surface a spurious spinner on
-                        a fresh open — the button shows the static down-chevron.
-                        Reveal a cancel (×) on hover so an in-flight jump can be
-                        aborted by clicking it. */}
-                    <svg className="w-4 h-4 sm:w-5 sm:h-5 animate-spin group-hover:hidden" viewBox="0 0 24 24" fill="none">
-                      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
-                    </svg>
-                    <svg className="w-4 h-4 sm:w-5 sm:h-5 hidden group-hover:block" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                    </svg>
-                  </>
-                ) : (
-                  <svg className="w-4 h-4 sm:w-5 sm:h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 14l-7 7m0 0l-7-7m7 7V3" />
-                  </svg>
-                )}
-              </button>
+            <JumpEdgeButton
+              edge="top"
+              shown={(!isNearTop && isScrollable) || !!hasMoreAbove}
+              jumping={jumpPending === 'start'}
+              loading={!!isLoadingOlder}
+              onPress={() => {
+                if (jumpPending === 'start') {
+                  handleCancelJump();
+                } else if (hasMoreAbove && onJumpToStart) {
+                  jumpDirectionRef.current = 'start';
+                  setJumpPending('start');
+                  onJumpToStart();
+                } else {
+                  setUserScrolled(true);
+                  paginationCooldownRef.current = Date.now() + 1000;
+                  scrollToEdgeRef.current('top');
+                }
+              }}
+            />
+            {/* Loading only for more content below: in normal mode hasMoreBelow is
+                always false, so a fresh open's first page (isLoadingNewer) shows no spinner. */}
+            <JumpEdgeButton
+              edge="bottom"
+              shown={((userScrolled || guestStayAtTop) && !isNearBottom && isScrollable) || endIsElsewhere}
+              jumping={jumpPending === 'end'}
+              loading={!!isLoadingNewer && !!hasMoreBelow}
+              onPress={() => {
+                if (jumpPending === 'end') {
+                  handleCancelJump();
+                  return;
+                }
+                setGuestStayAtTop(false);
+                if (endIsElsewhere && onJumpToEnd) {
+                  jumpDirectionRef.current = 'end';
+                  setJumpPending('end');
+                  onJumpToEnd();
+                } else {
+                  setUserScrolled(false);
+                  paginationCooldownRef.current = Date.now() + 1000;
+                  scrollToEdgeRef.current('bottom');
+                }
+              }}
+            />
           </div>
           {(isScrollable || hasMoreAbove || hasMoreBelow) && (
             <div className="hidden sm:block w-2 self-stretch bg-sol-bg-highlight rounded-full overflow-hidden">
@@ -5928,8 +5890,11 @@ const ConversationViewInner = (
     </TeamProposalContext.Provider>
     </ReviewComposerContext.Provider>
     </ImageGalleryProvider>
+    </LiveTailContext.Provider>
     </HostedCardShownContext.Provider>
     </HostedAskingContext.Provider>
+    </DecisionHomeSessionContext.Provider>
+    </DecisionReviewsContext.Provider>
     </ChatWakeContext.Provider>
     </RevealAncestryCtx.Provider>
     </BrowserSessionContext.Provider>

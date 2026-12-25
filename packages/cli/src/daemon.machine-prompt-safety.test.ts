@@ -44,7 +44,7 @@ describe("a machine's message and an open question on the SDK backend", () => {
     const redrive = { n: 0 };
     setPendingRedrive(() => { redrive.n++; });
     expect([releasePromptHold("conv"), redrive.n]).toEqual([true, 1]);
-  });
+  }, 30_000); // loads the delivery path: 5 s is not enough on a busy machine
 
   test("a poll answer and a forced message go through the hold", async () => {
     const sdk = sdkSession(true);
@@ -65,9 +65,13 @@ describe("a machine's message and an open question on the SDK backend", () => {
 });
 
 describe("machine prompt delivery safety", () => {
-  test("skips the optional Codex update before delivering the original message", async () => {
+  test.each([
+    "Update available! 0.154.0 -> 0.155.1\n› 1. Update now (runs `bun install -g @openai/codex`)\n  2. Skip\n  3. Skip until next version\nPress enter to continue",
+    // codex 0.169 (ct-117244)
+    "  Update available · 0.169.0 → 0.180.0\n› 1. Update now (runs `bun install -g @openai/codex`)\n  2. Skip\n  3. Skip until next version\n\n  enter continue · esc skip",
+  ])("skips the optional Codex update before delivering the original message (%#)", async (menu) => {
     const f = fixture();
-    f.state.menu = "Update available! 0.154.0 -> 0.155.1\n› 1. Update now (runs `bun install -g @openai/codex`)\n  2. Skip\n  3. Skip until next version\nPress enter to continue";
+    f.state.menu = menu;
     f.hooks.input = (event: string) => {
       if (f.state.menu) {
         expect(event).toBe("Escape");

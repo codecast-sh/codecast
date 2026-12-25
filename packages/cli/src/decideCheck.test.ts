@@ -5,7 +5,8 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { execFileSync } from "child_process";
-import { READER_ANGLES, readerBrief, readersFromRoster, readersSpawnInput, repoAddendum, withAddendum, type CardToRead } from "./decideCheck";
+import { readersFromRoster, readersSpawnInput, repoAddendum } from "./decideCheck";
+import { READER_ANGLES, readerBrief, withAddendum, type CardToRead } from "@codecast/shared/contracts/cardReaderBrief";
 import { describeRead, formatDecisionList, pickDecisionTarget, type DecisionRow } from "./decideCommand";
 
 const card: CardToRead = { handle: "sd-42", version: 2, question: "Should a declined card get one retry?", report_url: "https://codecast.sh/a/abc123", task: "ct-9", asked_in: "jx7abcd" };
@@ -36,6 +37,17 @@ describe("each reader's brief", () => {
     expect(record).toContain("does a person need to be asked");
     expect(record).toContain("wording a named person owns");
     expect(record).toContain("stand_down");
+  });
+
+  test("words a rule requires are noted by the cold reader and their rule is tested by the record reader", () => {
+    const addendum = "The publishing step needs the second answer to be called Keep.";
+    const cold = readerBrief("cold", card, addendum);
+    expect(cold).toContain("## Words a rule requires");
+    expect(cold).toContain("Words noted as required count against none of these.");
+    expect(cold).toContain(addendum);
+    const record = readerBrief("record", card, addendum);
+    expect(record).toContain("words the card says a rule requires are required");
+    expect(record).not.toContain("## Words a rule requires");
   });
 
   test("a second round hands each reader its own angle's findings and the writer's answer", () => {
@@ -80,6 +92,22 @@ describe("the repository addendum", () => {
     expect(repoAddendum(path.join(dir, "sub"))).toBe("Policy wording goes to Samvit.");
     expect(withAddendum("# Base", repoAddendum(dir))).toBe("# Base\n\n# This team's addendum (.codecast/presenter.md)\n\nPolicy wording goes to Samvit.");
     expect(withAddendum("# Base\n", null)).toBe("# Base");
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("is main's copy when the checkout is older than main", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "addendum-"));
+    const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd, stdio: "ignore" });
+    const [main, old] = [path.join(dir, "main"), path.join(dir, "old")];
+    const write = (text: string) => { fs.writeFileSync(path.join(main, ".codecast", "presenter.md"), text); git(main, "add", "."); git(main, "commit", "-qm", text); };
+    fs.mkdirSync(path.join(main, ".codecast"), { recursive: true });
+    git(main, "init", "-qb", "main");
+    write("Old rule.");
+    git(dir, "clone", "-q", main, old);
+    write("New rule.");
+    git(old, "fetch", "-q");
+    expect(fs.readFileSync(path.join(old, ".codecast", "presenter.md"), "utf-8")).toBe("Old rule.");
+    expect(repoAddendum(old)).toBe("New rule.");
     fs.rmSync(dir, { recursive: true, force: true });
   });
 });

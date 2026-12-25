@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { shipLedgerFor } from "../shipLedger";
 import { SHIPPED_FLOWS } from "../../../lib/line/shippedFlows.generated";
 import { appPool, pushedFlow } from "../../../lib/line/flowPool";
-import { approvalOf, approvalWords } from "../../../lib/ship/approval";
+import { approvalOf, approvalWords, shipConfirms } from "../../../lib/ship/approval";
 
 const pool = appPool();
 const asked = (flow: (typeof pool)[number]) => {
@@ -62,5 +62,14 @@ describe("the confirm agrees with the chip", () => {
     });
     expect(approvalWords(approvalOf(hotfix))).toBe("No approval");
     expect(asked(hotfix)).toMatchObject({ name: "Ship through Hotfix", questions: "0", you: [] });
+  });
+
+  test("a flow whose steps are not held here: neither place says it asks nobody, and Ship confirms", () => {
+    const flow = appPool([], [{ slug: "change", name: "change", kind: "line", label: "Ours", description: null, takes: ["branch"], nodes: [], edges: [], repository: "acme/app" }]).find((f) => f.slug === "change")!;
+    expect(approvalWords(approvalOf(flow))).toBe("Approval not known");
+    expect(shipConfirms(approvalOf(flow))).toBe(true);
+    expect(asked(flow)).toMatchObject({ name: "Ship through Ours", questions: "?", you: ["May be asked"] });
+    expect(asked(flow).ledger.figures.map((f) => f.value)).toEqual(["?", "?", "?"]);
+    expect(shipLedgerFor(flow, "x", 2, { drawn: true }).figures.map((f) => f.value)).toEqual(["2", "?", "?", "?"]);
   });
 });

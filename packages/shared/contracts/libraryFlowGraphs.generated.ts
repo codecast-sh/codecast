@@ -4,7 +4,7 @@
 // Each shipped flow's own graph attributes, by slug (flowPool.ts flowRunAttr).
 
 export const LIBRARY_FLOW_GRAPHS: Record<string, Record<string, string>> = {
-  "line": {"goal":"$task_title","on_failure":"stop","rankdir":"LR"},
+  "line": {"goal":"$task_title","on_failure":"stop","machine_owner":"@release","rankdir":"LR"},
   "prototype": {"kind":"line","label":"Prototype","description":"New work someone asked for: shape the choices, build it (or a clickable mock), bring it up at a live preview link, review, and ask one person to ship, revise or drop","takes":"task","goal":"$task_title","on_failure":"stop"},
   "judge-review": {"goal":"A wrong finding","rankdir":"LR"},
   "line-deploy": {"goal":"A deploy","on_failure":"stop","rankdir":"LR"},

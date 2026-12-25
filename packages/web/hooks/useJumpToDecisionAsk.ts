@@ -1,9 +1,10 @@
 import { useCallback } from "react";
 import { useConvex, type ConvexReactClient } from "convex/react";
 import { api } from "@codecast/convex/convex/_generated/api";
-import { useInboxStore, isConvexId, isSessionHidden } from "../store/inboxStore";
+import { useInboxStore, isConvexId } from "../store/inboxStore";
 import { findDecisionAnchorMessage } from "../lib/decisionQueue";
 import { useOpenSession } from "./useOpenSession";
+import { putSessionInInbox, restoreToInbox } from "../lib/putSessionInInbox";
 import { requestThreadView } from "../lib/decisionOpenRegistry";
 
 /** Where a decision was asked: the `cast decide` call's message, found in the
@@ -38,10 +39,15 @@ export async function locateDecisionAsk(
 // by the decision id (findAskMessage) and the thread scrolls once it answers,
 // provided the viewer is still on that session. The org screen scrolls its
 // embedded thread to the same message (locateDecisionAsk).
+//
+// `talk` is for a control that says "Talk to the session": it also puts the
+// session in the viewer's own inbox (putSessionInInbox). A link that only opens
+// the ask leaves it off.
 export function useJumpToDecisionAsk(
   conversationId: string | undefined,
   decisionId: string | undefined,
   question: string,
+  talk = false,
 ): () => Promise<boolean> {
   const convex = useConvex();
   const openSession = useOpenSession();
@@ -52,11 +58,9 @@ export function useJumpToDecisionAsk(
     // shown as a peek that is gone once the viewer moves on. A flow station
     // finishes killed, and a killed row is off the list even while open.
     // A nested asker (a flow station) is adopted: it stands alone in the inbox
-    // from now on instead of riding a run log nobody lists.
-    const store = useInboxStore.getState();
-    const row = store.sessions[conversationId];
-    if (row && (isSessionHidden(row) || row.inbox_killed_at)) store.restoreSession(conversationId);
-    if (row) store.adoptSession(conversationId);
+    // from now on instead of riding a run log nobody lists. Reading the
+    // ask leaves the session's owners alone; only `talk` adds the viewer.
+    (talk ? putSessionInInbox : restoreToInbox)(conversationId);
     // The person asked for the conversation: its decision card folds so the thread shows.
     requestThreadView(conversationId);
     openSession(conversationId);
@@ -70,5 +74,5 @@ export function useJumpToDecisionAsk(
     };
     scrollTo(await locateDecisionAsk(convex, conversationId, decisionId, question));
     return true;
-  }, [conversationId, decisionId, question, convex, openSession]);
+  }, [conversationId, decisionId, question, talk, convex, openSession]);
 }

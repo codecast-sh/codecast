@@ -1,5 +1,6 @@
 // The rows `cast sessions` lists (inboxForCLI): the pure tally over enriched
 // inbox rows, and the rail split each dormant row's under-line reads.
+import type { stopView } from "./seatKill";
 import type { Doc } from "../_generated/dataModel";
 import { classifyRetirement, type WorkState } from "../inboxFilters";
 import { agentOwnerOfRow, deviceDisplayName, isSessionActivityFresh, personWorkState, queuedWords, trustedStatusAt, underOwnersModel, type InboxBucket, type SessionActivity } from "@codecast/shared/contracts";
@@ -148,6 +149,7 @@ export function tallyInboxRows(
     last_person_turn_at?: number | null;
     // A resume its machine has not run yet (a move in flight), on rows named by id only (inboxForCLI).
     resume_queued?: { machine: string; queued_at: string; picked_up: boolean };
+    stopped?: Awaited<ReturnType<typeof stopView>>;
     work_state: WorkState;
     // The projection placement (shared placeInboxRow) and the fold flag, next
     // to the verdict the CLI has always tallied.
@@ -161,8 +163,7 @@ export function tallyInboxRows(
     is_pinned: boolean;
     is_live: boolean;
     is_unresponsive: boolean;
-    // "sdk" while the session runs in an Agent SDK host, which has no tmux pane: a Ship run's parker reads it so it
-    // never asks to park one (cli workflow/subjectPark.ts parkable).
+    // "sdk" while the session runs in an Agent SDK host, which has no tmux pane to attach.
     claude_backend: "sdk" | null;
     awaiting_input: boolean;
     // Waiting in the work queue (start_queue_key): it reads dormant, but `--until` keeps waiting until it starts.

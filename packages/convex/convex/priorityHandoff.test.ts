@@ -2,11 +2,12 @@
 // sessions and the open tasks its owner held on it become the teammate's;
 // what others hold on it stays theirs. The world is prioritiesWorld.testkit.ts.
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
-import { NOW, pri, world } from "./prioritiesWorld.testkit";
+import { NOW, holdClock, pri, world } from "./prioritiesWorld.testkit";
 import { listSessionOwnerIds } from "./sessionOwners";
 import type { Id } from "./_generated/dataModel";
 
 setDefaultTimeout(60_000);
+holdClock();
 
 async function passed() {
   const w = await world();

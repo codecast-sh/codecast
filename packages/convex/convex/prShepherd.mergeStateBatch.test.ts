@@ -3,13 +3,15 @@
 // retry each), which held the scheduler's slots for minutes after every merge
 // to main and delayed every other scheduled write in prod. The fan-out now
 // goes out as batches, and a batch re-asks only the PRs GitHub had no answer for.
-import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { generateKeyPairSync } from "node:crypto";
 import { getPullRequest } from "./lib/prParts";
 import { convexTest } from "convex-test";
 import schema from "./schema";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { BASE_SWEEP_WINDOW_MS, baseSweepAt } from "./lib/baseSweep";
+import { refreshMergeState, refreshMergeStates } from "./prShepherd";
 
 setDefaultTimeout(60_000);
 
@@ -226,5 +228,148 @@ describe("merge state refresh after a push to a base branch", () => {
     expect(retries).toHaveLength(1);
     expect((retries[0].args[0] as any).attempt).toBe(1);
     expect(new Set((retries[0].args[0] as any).pr_ids)).toEqual(new Set(rows.filter((p) => p!.number % 2 === 1).map((p) => p!._id)));
+  });
+});
+
+// On 2026-12-24 GitHub refused the App's key. Every pull request in every batch asked for a token twice, each ask
+// three actions deep, and the batches filled the backend's 160 action slots: sign-in refreshes got 429 (ct-118182).
+describe("App token requests of a merge state batch", () => {
+  const env = { GITHUB_APP_ID: process.env.GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY: process.env.GITHUB_APP_PRIVATE_KEY };
+  beforeAll(() => {
+    process.env.GITHUB_APP_ID = "1";
+    process.env.GITHUB_APP_PRIVATE_KEY = btoa(generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" }) as string);
+  });
+  afterAll(() => {
+    for (const [name, value] of Object.entries(env)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+
+  /** GitHub refuses a token (401) to every installation not in `served`, and answers every pull request read. */
+  function stubApp(served: number[]) {
+    const mints: number[] = [];
+    const reads = new Map<string, string>();
+    globalThis.fetch = (async (input: any, init: any) => {
+      const url = String(input);
+      const mint = url.match(/\/app\/installations\/(\d+)\/access_tokens$/);
+      if (mint) {
+        const id = Number(mint[1]);
+        mints.push(id);
+        return served.includes(id)
+          ? new Response(JSON.stringify({ token: `install-${id}`, expires_at: new Date(Date.now() + 3_600_000).toISOString() }), { status: 201 })
+          : new Response(JSON.stringify({ message: "A JSON web token could not be decoded" }), { status: 401 });
+      }
+      const pull = url.match(/\/repos\/(.+)\/pulls\/(\d+)$/);
+      if (pull) {
+        reads.set(`${pull[1]}#${pull[2]}`, init?.headers?.Authorization);
+        return new Response(JSON.stringify({
+          mergeable: true, mergeable_state: "clean", base: { ref: "main", sha: "b" }, head: { ref: `ana/pr-${pull[2]}`, sha: "h" }, draft: false, requested_reviewers: [],
+        }));
+      }
+      if (url.includes("/compare/")) return new Response(JSON.stringify({ behind_by: 2 }));
+      return new Response("{}", { status: 404 });
+    }) as typeof fetch;
+    return { mints, reads };
+  }
+  const rowsOf = (t: ReturnType<typeof convexTest>, ids: Id<"pull_requests">[]) =>
+    t.run(async (ctx) => Promise.all(ids.map(async (id) => (await getPullRequest(ctx, id))!)));
+  /** An action's context in which starting another action is an error: a nested one holds a second slot. */
+  const withoutNestedActions = (t: ReturnType<typeof convexTest>) => ({
+    runQuery: (ref: any, args: any) => t.query(ref, args),
+    runMutation: (ref: any, args: any) => t.mutation(ref, args),
+    runAction: async () => { throw new Error("started a nested action"); },
+    scheduler: { runAfter: async () => {} },
+  });
+
+  test("a refused key costs one token request for the whole batch, and each author's own token still reads their pull requests", async () => {
+    const { t, ids } = await setup(25);
+    // Ben wrote the first five; Cy, who has no GitHub token, the next five; Ana the rest.
+    await t.run(async (ctx) => {
+      for (const [login, token, from] of [["ben", "tok-ben", 0], ["cy", undefined, 5]] as const) {
+        const user = await ctx.db.insert("users", { name: login, team_id: ids.team, github_username: login, github_access_token: token } as any);
+        await ctx.db.insert("team_memberships", { user_id: user, team_id: ids.team, role: "member", joined_at: 0 } as any);
+        const session = await ctx.db.insert("conversations", {
+          user_id: user, team_id: ids.team, agent_type: "claude_code", session_id: login, started_at: 0, updated_at: 0, message_count: 0, status: "active",
+        } as any);
+        for (const id of ids.onMain.slice(from, from + 5)) await ctx.db.patch(id, { author_github_username: login, linked_session_ids: [session] });
+      }
+    });
+    const { mints, reads } = stubApp([]);
+    await t.action(internal.prShepherd.refreshMergeStates, { pr_ids: ids.onMain, attempt: 0 });
+
+    const rows = await rowsOf(t, ids.onMain);
+    expect(rows.map((pr) => pr.github_app_access)).toEqual(rows.map(() => "failing" as const));
+    expect(rows.map((pr) => reads.get(`${REPO}#${pr.number}`))).toEqual([
+      ...Array(5).fill("Bearer tok-ben"), ...Array(5).fill(undefined), ...Array(15).fill("Bearer tok"),
+    ]);
+    expect(rows.map((pr) => pr.behind_by)).toEqual([...Array(5).fill(2), ...Array(5).fill(undefined), ...Array(15).fill(2)]);
+    expect(mints).toHaveLength(1);
+  });
+
+  test("a batch over two repositories asks once for each and reads neither with the other's token", async () => {
+    const { t, ids } = await setup(10);
+    const other = "globex/web";
+    await t.run(async (ctx) => {
+      await ctx.db.insert("github_app_installations", {
+        team_id: ids.team, installation_id: 8, account_login: "globex", account_type: "Organization", account_id: 2, repository_selection: "all",
+      } as any);
+      for (const id of ids.onMain.slice(5)) await ctx.db.patch(id, { repository: other });
+    });
+    const { mints, reads } = stubApp([8]);
+    await t.action(internal.prShepherd.refreshMergeStates, { pr_ids: ids.onMain, attempt: 0 });
+
+    const rows = await rowsOf(t, ids.onMain);
+    expect(rows.map((pr) => reads.get(`${pr.repository}#${pr.number}`))).toEqual([...Array(5).fill("Bearer tok"), ...Array(5).fill("Bearer install-8")]);
+    expect(rows.map((pr) => pr.github_app_access)).toEqual([...Array(5).fill("failing"), ...Array(5).fill(undefined)]);
+    expect(mints.sort()).toEqual([7, 8]);
+  });
+
+  // A base sweep lists a repository's pull requests whichever team owns each row, so one batch can hold two teams.
+  test("a batch over two teams on one repository asks once for each and reads neither team's pull requests with the other's token", async () => {
+    const { t, ids } = await setup(10);
+    await t.run(async (ctx) => {
+      const other = await ctx.db.insert("teams", { name: "Globex", created_at: 0, invite_code: "globex" } as any);
+      await ctx.db.insert("github_app_installations", {
+        team_id: other, installation_id: 8, account_login: "acme", account_type: "Organization", account_id: 1, repository_selection: "all",
+      } as any);
+      for (const id of ids.onMain.slice(5)) await ctx.db.patch(id, { team_id: other });
+    });
+    const { mints, reads } = stubApp([8]);
+    await t.action(internal.prShepherd.refreshMergeStates, { pr_ids: ids.onMain, attempt: 0 });
+
+    const rows = await rowsOf(t, ids.onMain);
+    expect(rows.map((pr) => reads.get(`${REPO}#${pr.number}`))).toEqual([...Array(5).fill("Bearer tok"), ...Array(5).fill("Bearer install-8")]);
+    expect(rows.map((pr) => pr.github_app_access)).toEqual([...Array(5).fill("failing"), ...Array(5).fill(undefined)]);
+    expect(mints.sort()).toEqual([7, 8]);
+  });
+
+  test("a batch mints its token without starting another action", async () => {
+    const { t, ids } = await setup(5);
+    const { mints, reads } = stubApp([7]);
+    await (refreshMergeStates as any)._handler(withoutNestedActions(t), { pr_ids: ids.onMain, attempt: 0 });
+    expect([...reads.values()]).toEqual(Array(5).fill("Bearer install-7"));
+    expect(mints).toEqual([7]);
+  });
+
+  test("a single refresh mints its token without starting another action", async () => {
+    const { t, ids } = await setup(1);
+    const { mints, reads } = stubApp([7]);
+    await (refreshMergeState as any)._handler(withoutNestedActions(t), { pr_id: ids.onMain[0] });
+    expect([...reads.values()]).toEqual(["Bearer install-7"]);
+    expect(mints).toEqual([7]);
+  });
+
+  test("the first batch after the key works again uses it at once and clears the notice from every pull request", async () => {
+    const { t, ids } = await setup(25);
+    stubApp([]);
+    await t.action(internal.prShepherd.refreshMergeStates, { pr_ids: ids.onMain, attempt: 0 });
+    expect((await rowsOf(t, ids.onMain)).map((pr) => pr.github_app_access)).toEqual(Array(25).fill("failing"));
+
+    const { mints, reads } = stubApp([7]);
+    await t.action(internal.prShepherd.refreshMergeStates, { pr_ids: ids.onMain, attempt: 0 });
+    expect(mints).toEqual([7]);
+    expect([...reads.values()]).toEqual(Array(25).fill("Bearer install-7"));
+    expect((await rowsOf(t, ids.onMain)).map((pr) => pr.github_app_access)).toEqual(Array(25).fill(undefined));
   });
 });

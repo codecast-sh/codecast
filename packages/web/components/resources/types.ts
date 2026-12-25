@@ -26,6 +26,8 @@ export type ResourceMachine = {
   /** When the server last received a snapshot; undefined = never reported. */
   receivedAt?: number;
   snapshot?: MachineResourceSnapshot;
+  /** Display only. A sampled process may outlive its managed session. */
+  sessionTitles?: ReadonlyMap<string, string>;
   history: ResourcePoint[];
   /** Sessions a person put at background priority here (the daemon lowers their processes). */
   backgroundSessions?: string[];
@@ -208,6 +210,7 @@ export type ResourceMonitorProps = {
   ready: boolean;
   now: number;
   plans?: OffloadPlan[];
+  plansPending?: boolean;
   runs?: OffloadRun[];
   actions?: ResourceActions;
   /** Says why actions are off, e.g. "Preview data: nothing here acts on a machine". */
@@ -216,6 +219,8 @@ export type ResourceMonitorProps = {
   sampleNotice?: string;
   /** A machine whose offload review opens on arrival (a notification's link). */
   openOffload?: string;
+  loadByConversation?: (sourceId: string) => ReadonlyMap<string, number>;
+  renderMigration?: (sourceId: string, initialPercent: number) => import("react").ReactNode;
   /** The work queue, while the work_queue feature is on (components/resources/WorkQueue). */
   queue?: WorkQueueView;
   /** Open on all machines, at the queue (a card's "Queued · Nth" links to /resources#queue). */

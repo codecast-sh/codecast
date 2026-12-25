@@ -1,0 +1,26 @@
+{
+  "name": "guidance vault-agent",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:vault-agent"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:vault-agent",
+    "title": "guidance vault-agent"
+  },
+  "asOf": "2026-12-22T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/vault-agent.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "69473345-6b7b-46c5-9716-e5c47e68558c",
+  "createdAt": "2026-12-23T01:00:49.319Z"
+}

@@ -13,6 +13,7 @@ import { extractJsonOutput, lookupContextVar } from "./condition";
 import { keepEnds } from "./keepEnds";
 import { outputSummary } from "./runFailure";
 import { STATION_KILL_GRACE_MS, endGroupLeftovers, endStation, endStationsOnExit, readStationProcs, reapDeadRunnerStations, recordStations, type StationProc } from "./stationProcs";
+import { STATION_QUEUED_ENV, stopWhileQueued } from "./queuedStop";
 import type { NodeOutcome, WorkflowNode } from "./types";
 
 // One $name as both expanders read it. `$human_message` is the gate note,
@@ -182,9 +183,10 @@ function stationEnded(group: number): void {
  * its processes get between TERM and KILL when it is cut off (tests shorten it).
  * `silent` hears a station that printed nothing past its `silent=` bound,
  * while it still runs, so the runner can tell a person. `branch` names a station that runs beside others (a fanout's
- * branch), so the stderr lines it prints as they come say whose they are.
+ * branch), so the stderr lines it prints as they come say whose they are. `unwanted` settles once the run goes on the
+ * same way whatever the station says: one that is only queued then is stopped (queuedStop.ts).
  */
-export type StationWatch = { ended?: () => Promise<boolean>; everyMs?: number; graceMs?: number; silent?: (note: string) => void; branch?: string };
+export type StationWatch = { ended?: () => Promise<boolean>; everyMs?: number; graceMs?: number; silent?: (note: string) => void; branch?: string; unwanted?: Promise<void> };
 
 /** Seconds a station may print nothing before it is flagged (node `silent=`, 0 never). */
 const SILENT_DEFAULT_S = 1800;
@@ -265,6 +267,9 @@ export async function executeCommand(
   void reapDeadRunnerStations(undefined, graceMs).catch(() => {});
   // Where the script may declare an outcome its exit code cannot say (`carried`, contracts/stationOutcome.ts).
   const outcomeFile = path.join(tmpdir(), `cast-station-outcome-${randomUUID()}`);
+  // Where the script says that it only waits in a queue.
+  const queuedFile = path.join(tmpdir(), `cast-station-queued-${randomUUID()}`);
+  let unqueued: string | null = null;
   delete context[`${node.id}.carried`];
 
   try {
@@ -280,7 +285,7 @@ export async function executeCommand(
         cwd,
         // A project's line command (line-profile.md LP2) names run values
         // ($run_dir, $task_id, ...) that its own shell expands.
-        env: { ...process.env, ...lineCommandEnv(context), ...env, [STATION_OUTCOME_ENV]: outcomeFile },
+        env: { ...process.env, ...lineCommandEnv(context), ...env, [STATION_OUTCOME_ENV]: outcomeFile, [STATION_QUEUED_ENV]: queuedFile },
         stdio: ["ignore", "pipe", "pipe"] as ["ignore", "pipe", "pipe"],
         // Its own process group, so ending the station takes the script's
         // children with it. spawnSync's timeout sent one SIGTERM to bash
@@ -301,6 +306,7 @@ export async function executeCommand(
       };
       if (child.pid) endWithRunner(child.pid, graceMs);
       const timer = setTimeout(() => { timedOut = true; end(); }, timeoutMs);
+      const unwatch = stopWhileQueued(queuedFile, watch.unwanted, (words) => { if (!ending && !done) { unqueued = words; end(); } });
       const tick = setInterval(() => {
         if (group) rereadStation(group);
         // A station that prints nothing for long is flagged, never cut off: its timeout is the bound.
@@ -324,7 +330,7 @@ export async function executeCommand(
       child.stderr!.on("data", (d: string) => { stderr += d; live.push(d); heard(); });
       let onClose: (() => void) | null = null;
       child.on("close", () => { closed = true; onClose?.(); });
-      const settle = () => { clearTimeout(timer); clearInterval(tick); if (child.pid) stationEnded(child.pid); };
+      const settle = () => { clearTimeout(timer); clearInterval(tick); unwatch(); if (child.pid) stationEnded(child.pid); };
       child.on("error", (err) => { done = true; settle(); reject(err); });
       child.on("exit", (status, signal) => {
         clearTimeout(timer);
@@ -345,6 +351,10 @@ export async function executeCommand(
     });
 
     live.end();
+    if (unqueued) {
+      fs.rmSync(outcomeFile, { force: true });
+      return stationNotRun(node, context, unqueued);
+    }
     const tail = result.notes.map((n) => `\n${n}`).join("")
       + (result.timedOut ? `\ntimed out after ${timeoutMs / 1000}s` : "")
       + (result.stopped ? "\nstopped: the run ended" : "");

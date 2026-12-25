@@ -1,5 +1,5 @@
 import rehypeHighlight from "rehype-highlight";
-import { entityRemarkPlugins } from "./remarkEntityIds";
+import { entityRemarkPlugins, plainRemarkPlugins } from "./remarkEntityIds";
 import { ALONE_CARD_TYPES, remarkEntityCards, type EntityCardsOptions } from "./remarkEntityCards";
 import { remarkDrafting } from "./remarkDrafting";
 
@@ -68,6 +68,10 @@ export const MD_REHYPE_PLUGINS = [rehypeHighlight];
 // remarkDrafting turns a doc's drafting spans (alternatives, ghosts, Lab
 // flags) into what a reader sees instead of literal tags.
 export const MD_REMARK_PLUGINS = [remarkDrafting, ...entityRemarkPlugins, remarkSanitizeInvisibleUnicode];
+
+/** Somebody's words quoted as a source: laid out, with every id left as they wrote it. A short id can name another
+ *  session by the time it is read, and a pill would put that session's title in the author's mouth. */
+export const QUOTED_MD_REMARK_PLUGINS = [...plainRemarkPlugins, remarkSanitizeInvisibleUnicode];
 
 /** A doc's reading view (and its public share page): the same, plus a
  *  reference alone on its line drawn as its live card, as an agent's message

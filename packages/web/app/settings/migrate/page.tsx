@@ -10,7 +10,9 @@
  * executor daemon, which runs `cast migrate run` and reports back.
  */
 
-import { useCallback, useMemo, useState } from "react";
+import { LoadDial } from "../../../components/resources/OffloadReview";
+import { sliceWeighted } from "../../../lib/resourceOffload";
+import { useMemo, useState } from "react";
 import Link from "next/link";
 import { ShortId } from "../../../components/ShortId";
 import { useMutation } from "convex/react";
@@ -331,13 +333,25 @@ function BatchCard({ b, devices, now, expandedDefault }: { b: Batch; devices: Ma
 
 // ── The panel ────────────────────────────────────────────────────────────────
 
-export default function MigratePanel() {
+export default function MigratePanel({ sourceId, sampledCandidates, excluded, initialPercent, loads }: {
+  sourceId?: string;
+  excluded?: ReadonlySet<string>;
+  sampledCandidates?: (source: string) => MigrationCandidate[];
+  initialPercent?: number;
+  loads?: ReadonlyMap<string, number>;
+} = {}) {
   const { devices, byId, locals, remotes, loaded } = useDevices();
-  const { candidates: candidatesRaw, error: candidatesError, retry: retryCandidates } = useMigrationCandidates();
+  const { candidates: roster, error: candidatesError, retry: retryCandidates } = useMigrationCandidates();
+  const sampled = useMemo(() => candidatesError && sourceId && !roster?.length
+    ? sampledCandidates?.(sourceId) : undefined, [candidatesError, sourceId, sampledCandidates, roster]);
+  const candidatesRaw = sampled?.length ? sampled : roster;
   const { batches: batchesRaw } = useMigrationBatches();
   const createBatch = useMutation(api.sessionMigrations.createBatch);
 
-  const candidates = useMemo(() => candidatesRaw ?? [], [candidatesRaw]);
+  const candidates = useMemo(() => {
+    const all = candidatesRaw ?? [];
+    return sourceId ? all.filter((c) => c.owner_device_id === sourceId && !excluded?.has(c._id)) : all;
+  }, [candidatesRaw, sourceId, excluded]);
   const batches = useMemo(() => batchesRaw ?? [], [batchesRaw]);
   const anyRunning = batches.some((b) => b.state === "running");
   const now = useTicker(anyRunning);
@@ -356,6 +370,7 @@ export default function MigratePanel() {
   );
 
   const [pickedTargetId, setTargetId] = useState<string | null>(null);
+  const [dial, setDial] = useState(initialPercent);
   const [picked, setSelected] = useState<Set<string>>(() => new Set());
   const [query, setQuery] = useState("");
   const [fromFilter, setFromFilter] = useState<string>("all");
@@ -367,11 +382,14 @@ export default function MigratePanel() {
 
   // Default destination: the cloud host when there is exactly one, else nothing —
   // derived, so the roster arriving late picks it without a render round-trip.
+  const usableRemotes = useMemo(() => remotes.filter((d) => d.online || deviceWakesOnUse(d)), [remotes]);
   const targetId = useMemo(() => {
-    if (pickedTargetId && byId.has(pickedTargetId)) return pickedTargetId;
-    const usableRemotes = remotes.filter((d) => d.online || deviceWakesOnUse(d));
+    if (pickedTargetId) {
+      if (sourceId) return usableRemotes.some((d) => d.device_id === pickedTargetId) ? pickedTargetId : null;
+      if (byId.has(pickedTargetId)) return pickedTargetId;
+    }
     return usableRemotes.length === 1 ? usableRemotes[0].device_id : null;
-  }, [pickedTargetId, byId, remotes]);
+  }, [pickedTargetId, byId, usableRemotes, sourceId]);
 
   const target = targetId ? byId.get(targetId) : undefined;
   const planDevices = useMemo(() => devices.map((d) => ({ device_id: d.device_id, is_remote: d.is_remote, online: d.online, label: deviceDisplayName(d) })), [devices]);
@@ -382,9 +400,9 @@ export default function MigratePanel() {
 
   const countsByDevice = useMemo(() => {
     const m = new Map<string, number>();
-    for (const c of candidates) if (c.owner_device_id) m.set(c.owner_device_id, (m.get(c.owner_device_id) ?? 0) + 1);
+    for (const c of candidatesRaw ?? []) if (c.owner_device_id) m.set(c.owner_device_id, (m.get(c.owner_device_id) ?? 0) + 1);
     return m;
-  }, [candidates]);
+  }, [candidatesRaw]);
 
   const rows = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -405,20 +423,32 @@ export default function MigratePanel() {
   // CURRENT destination count — derived, so nothing is pruned behind the
   // user's back and switching back restores the same selection.
   const eligibleIds = useMemo(() => new Set(candidates.filter((c) => eligibilityFor(c, planTarget, planDevices).ok).map((c) => c._id)), [candidates, planTarget, planDevices]);
-  const selected = useMemo(() => new Set([...picked].filter((id) => eligibleIds.has(id))), [picked, eligibleIds]);
-
-  const toggle = useCallback((id: string) => {
-    setSelected((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id); else next.add(id);
-      return next;
-    });
-  }, []);
+  const weights = [...eligibleIds].map(sessionId => ({
+    c: { sessionId, disruption: MID_TURN_STATUSES.has(liveStatus[sessionId] ?? "") ? "mid_turn" as const : "idle" as const },
+    share: loads?.get(sessionId) ?? 0,
+  }));
+  const byCount = weights.length ? weights.every(w => !w.share) : !loads?.size;
+  if (byCount) for (const w of weights) w.share = 1;
+  const pool = weights.reduce((n, w) => n + w.share, 0);
+  // Freeze the proposed set across telemetry refreshes while the person reviews it.
+  const eligibleKey = [...eligibleIds].sort().join(",");
+  const proposed = useMemo(() => dial === undefined ? null : new Set(
+    dial === 100 ? eligibleIds : sliceWeighted(weights, dial).ids
+  ), [dial, eligibleKey, targetId, byCount]);
+  const selected = proposed ?? new Set([...picked].filter(id => eligibleIds.has(id)));
+  const selectedShare = weights.reduce((n, w) => n + (selected.has(w.c.sessionId) ? w.share : 0), 0);
+  const toggle = (id: string) => {
+    setDial(undefined);
+    const next = new Set(proposed ?? picked);
+    if (next.has(id)) next.delete(id); else next.add(id);
+    setSelected(next);
+  };
   const visibleEligible = rows.filter((r) => r.eligible).map((r) => r.c._id);
   const allVisibleSelected = visibleEligible.length > 0 && visibleEligible.every((id) => selected.has(id));
   const toggleAll = () => {
+    setDial(undefined);
     setSelected((prev) => {
-      const next = new Set(prev);
+      const next = new Set(proposed ?? prev);
       if (allVisibleSelected) visibleEligible.forEach((id) => next.delete(id));
       else visibleEligible.forEach((id) => next.add(id));
       return next;
@@ -439,6 +469,7 @@ export default function MigratePanel() {
         conversation_ids: [...selected],
         to_device_id: target.device_id,
         wait_for_idle_ms: waitMs,
+        ...(sourceId ? { interrupt_on_timeout: false } : {}),
         concurrency,
       });
       if (res.skipped.length) {
@@ -448,6 +479,7 @@ export default function MigratePanel() {
       }
       if (res.batch_id) {
         toast.success(`Moving ${res.rows.length} session${res.rows.length === 1 ? "" : "s"} to ${targetName}`);
+        setDial(undefined);
         setSelected(new Set());
       } else {
         toast.error("Nothing could be moved");
@@ -465,19 +497,34 @@ export default function MigratePanel() {
     return devices.filter((d) => ids.has(d.device_id));
   }, [candidates, devices]);
 
+  if (sourceId && loaded && !usableRemotes.length) {
+    return <SettingsPanel><SettingsCallout>
+      No cloud host available. <Link href="/settings/devices" className="text-sol-cyan hover:underline">Manage devices</Link>
+    </SettingsCallout></SettingsPanel>;
+  }
+
   return (
     <SettingsPanel>
-      <p className="px-1 pb-2 text-meta text-sol-text-muted">
+      {sourceId && <LoadDial value={dial ?? (pool ? Math.round(20 * selectedShare / pool) * 5 : 0)}
+        count={target ? selected.size : undefined} byCount={byCount} onChange={setDial} />}
+      {!sourceId && <p className="px-1 pb-2 text-meta text-sol-text-muted">
         To see which sessions are using a laptop's CPU and memory, and get suggestions when it is under load, open <Link href="/resources" className="text-sol-cyan hover:underline">Resources</Link>.
-      </p>
+      </p>}
       <SettingsSection
-        title="Destination"
+        title={sourceId ? "Cloud host" : "Destination"}
         icon={ArrowRightLeft}
-        description="Where the selected sessions should run. Moving to a cloud host pushes each worktree and transcript there; moving to a laptop pulls them back with any uncommitted work intact."
+        description={sourceId ? undefined : "Where the selected sessions should run. Moving to a cloud host pushes each worktree and transcript there; moving to a laptop pulls them back with any uncommitted work intact."}
         padded
       >
         {!loaded ? (
           <div className="text-xs text-sol-text-muted">Loading your machines…</div>
+        ) : sourceId ? (
+          <SelectBox aria-label="Cloud host" value={targetId ?? ""} onChange={e => setTargetId(e.target.value)}>
+            <option value="" disabled>Choose a cloud host</option>
+            {usableRemotes.map(d => <option key={d.device_id} value={d.device_id}>
+              {deviceDisplayName(d)} · {d.online ? "online" : "wakes on move"}
+            </option>)}
+          </SelectBox>
         ) : devices.length === 0 ? (
           <SettingsCallout>No machines yet. Install the CLI and run <code className="font-mono">cast start</code> on a laptop first.</SettingsCallout>
         ) : (
@@ -487,7 +534,7 @@ export default function MigratePanel() {
             ))}
           </div>
         )}
-        {loaded && remotes.length === 0 && (
+        {!sourceId && loaded && remotes.length === 0 && (
           <SettingsCallout className="mt-3">
             No cloud host is registered. Provision one with <code className="font-mono">cast hosts add &lt;instance-id&gt; --key &lt;pem&gt;</code> and <code className="font-mono">cast hosts provision</code>; sessions on it can then be brought back here.
           </SettingsCallout>
@@ -509,18 +556,24 @@ export default function MigratePanel() {
             <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-sol-text-dim" />
             <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Filter by title, id, project, worktree" className="h-8 pl-7 text-xs" />
           </div>
-          <SelectBox value={fromFilter} onChange={(e) => setFromFilter(e.target.value)} aria-label="Sessions on">
+          {!sourceId && <SelectBox value={fromFilter} onChange={(e) => setFromFilter(e.target.value)} aria-label="Sessions on">
             <option value="all">All machines</option>
             {fromOptions.map((d) => (
               <option key={d.device_id} value={d.device_id}>On {deviceDisplayName(d)}</option>
             ))}
             {candidates.some((c) => !c.owner_device_id) && <option value="none">Unplaced</option>}
-          </SelectBox>
+          </SelectBox>}
           <label className="flex items-center gap-1.5 text-xs text-sol-text-muted cursor-pointer select-none">
             <input type="checkbox" checked={eligibleOnly} onChange={(e) => setEligibleOnly(e.target.checked)} className="accent-sol-cyan" />
             movable only
           </label>
         </div>
+        {candidatesError && candidatesRaw !== undefined && (
+          <div className="px-4 py-2 text-xs text-sol-yellow">
+            {sampled?.length ? "Showing independent sessions from the last machine sample." : "Session list out of date."}{" "}
+            <button type="button" onClick={retryCandidates} className="text-sol-cyan hover:underline">Try again</button>
+          </div>
+        )}
         {candidatesRaw === undefined && candidatesError ? (
           <div className="px-4 py-6 text-center text-xs text-sol-text-muted sm:px-5">
             Your sessions could not be loaded.{" "}
@@ -530,10 +583,10 @@ export default function MigratePanel() {
           <div className="px-4 py-6 text-center text-xs text-sol-text-muted sm:px-5">Loading sessions…</div>
         ) : rows.length === 0 ? (
           <div className="px-4 py-6 text-center text-xs text-sol-text-muted sm:px-5">
-            {candidates.length === 0 ? "No live sessions to move." : eligibleOnly ? "No session here can move to this destination. Untick “movable only” to see why." : "Nothing matches."}
+            {!target ? "Choose a destination to see eligible sessions." : candidates.length === 0 ? "No live sessions to move." : eligibleOnly ? "No session here can move to this destination. Untick “movable only” to see why." : "Nothing matches."}
           </div>
         ) : (
-          <div className="max-h-[420px] overflow-y-auto divide-y divide-sol-border/30">
+          <div className={`divide-y divide-sol-border/30 ${sourceId ? "" : "max-h-[420px] overflow-y-auto"}`}>
             {rows.map(({ c, eligible, reason }) => (
               <CandidateRow
                 key={c._id}
@@ -550,7 +603,7 @@ export default function MigratePanel() {
         )}
       </SettingsSection>
 
-      <SettingsSection title="How to handle running turns" icon={History}>
+      {!sourceId && <SettingsSection title="How to handle running turns" icon={History}>
         <SettingsRow
           label="Sessions mid-turn"
           description="A session that is producing finishes its turn first. Messages you send meanwhile wait and arrive after the move, so nothing is lost either way."
@@ -569,7 +622,7 @@ export default function MigratePanel() {
             ))}
           </SelectBox>
         </SettingsRow>
-      </SettingsSection>
+      </SettingsSection>}
 
       <div className="sticky bottom-0 -mx-1 flex items-center justify-between gap-4 rounded-xl border border-sol-border/80 bg-sol-bg/95 px-4 py-3 backdrop-blur sm:px-5">
         <div className="min-w-0 text-xs text-sol-text-muted">
@@ -582,7 +635,14 @@ export default function MigratePanel() {
             </span>
           )}
         </div>
-        <Button size="sm" disabled={!target || selected.size === 0 || submitting} onClick={() => setConfirming(true)}>
+        <Button size={sourceId ? "lg" : "sm"} disabled={!target || selected.size === 0 || submitting} onClick={() => {
+          // Never add sessions to a pending confirmation as the machine updates.
+          if (proposed) {
+            setSelected(new Set(selected));
+            setDial(undefined);
+          }
+          setConfirming(true);
+        }}>
           <ArrowRightLeft className="h-3.5 w-3.5" />
           Move {selected.size || ""} to {targetName}
         </Button>
@@ -614,7 +674,7 @@ export default function MigratePanel() {
                       : "Each session's worktree and transcript are pushed to the cloud host by the laptop that runs it now, then the session resumes there."}
                 </p>
                 <p>
-                  {midTurn > 0
+                  {sourceId ? "Running sessions have 10 minutes to finish their turn. Sessions still busy then stay here." : midTurn > 0
                     ? `${midTurn} of them ${midTurn === 1 ? "is" : "are"} mid-turn: ${waitMs === 0 ? "their turn is interrupted and they move at once" : `each finishes its turn first (${waitLabel.toLowerCase()}, then it is interrupted)`}.`
                     : "None of them is mid-turn right now."}{" "}
                   Messages sent while a session moves wait and arrive on the destination, and each agent gets a note saying which machine it is on now.
@@ -624,7 +684,7 @@ export default function MigratePanel() {
           </DialogHeader>
           <DialogFooter>
             <Button variant="ghost" size="sm" disabled={submitting} onClick={() => setConfirming(false)}>Cancel</Button>
-            <Button size="sm" disabled={submitting} onClick={submit}>
+            <Button size="sm" disabled={submitting || !target || selected.size === 0} onClick={submit}>
               {submitting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ArrowRightLeft className="h-3.5 w-3.5" />}
               Move {selected.size}
             </Button>

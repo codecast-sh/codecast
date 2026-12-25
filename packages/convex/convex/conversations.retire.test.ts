@@ -24,12 +24,13 @@ async function setup(subject: Record<string, unknown> = {}) {
     } as any);
     return { user, conv };
   });
-  const retire = (expected = 12) => t.mutation(api.conversations.cliRetireSession, { session: "jx7subj", expected_message_count: expected, api_token: TOKEN });
+  const retire = (expected = 12, run_id?: any) => t.mutation(api.conversations.cliRetireSession, { session: "jx7subj", expected_message_count: expected, api_token: TOKEN, ...(run_id ? { run_id } : {}) });
+  const run = (fields: Record<string, unknown>) => t.run((ctx) => ctx.db.insert("workflow_runs", { user_id: ids.user, status: "running", node_statuses: [], created_at: Date.now(), updated_at: Date.now(), ...fields } as any));
   const row = () => t.run(async (ctx) => (await ctx.db.get(ids.conv)) as any);
   const live = (conversation: any, agent_status: string) => t.run(async (ctx) => {
     await ctx.db.insert("managed_sessions", { session_id: `s-${String(conversation).slice(-4)}`, conversation_id: conversation, user_id: ids.user, pid: 1, started_at: Date.now() - 60_000, last_heartbeat: Date.now(), agent_status, agent_status_updated_at: Date.now() } as any);
   });
-  return { t, ids, retire, row, live };
+  return { t, ids, retire, row, live, run };
 }
 
 describe("the run reads its subject even when it is killed", () => {
@@ -92,6 +93,40 @@ describe("cliRetireSession", () => {
       await ctx.db.insert("agent_tasks", { user_id: s.ids.user, title: "check CI", prompt: "check CI", schedule_type: "once", mode: "apply", status: "scheduled", retry_count: 0, run_count: 0, created_at: Date.now(), originating_conversation_id: s.ids.conv } as any);
     });
     await refuses(s, /a trigger is armed/);
+  });
+
+  // Dec 23, 03:08Z: a session shipped two changes, and the first run to go live killed it while the second was
+  // still sending it review findings (ct-117245).
+  test("a session shipping two changes stays when the first run ends, and is retired when the last one does", async () => {
+    const s = await setup();
+    const first = await s.run({ spawner_conversation_id: s.ids.conv });
+    const second = await s.run({ spawner_conversation_id: s.ids.conv });
+    expect(await s.retire(12, first)).toMatchObject({ retired: false, reason: "another run still uses it" });
+    expect((await s.row()).inbox_killed_at).toBeUndefined();
+    await s.t.run((ctx) => ctx.db.patch(first, { status: "completed" }));
+    // The asking run still reads running while it asks, and does not hold the session itself.
+    expect(await s.retire(12, second)).toMatchObject({ retired: true });
+  });
+
+  test("refuses while a run waits to start or stands at a gate, and while one another session started carries its change", async () => {
+    for (const status of ["pending", "paused"]) {
+      const s = await setup();
+      await s.run({ spawner_conversation_id: s.ids.conv, status });
+      await refuses(s, /another run still uses it/);
+    }
+    const s = await setup();
+    const lead = await s.t.run((ctx) => ctx.db.insert("conversations", { user_id: s.ids.user, agent_type: "claude_code", started_at: Date.now(), status: "active", short_id: "jx7lead" } as any));
+    const run = await s.run({ spawner_conversation_id: lead });
+    await s.t.mutation(api.workflow_runs.updateProgress, { api_token: TOKEN, run_id: run, current_node_id: "start", subject_conversation_id: String(s.ids.conv) });
+    await refuses(s, /another run still uses it/);
+  });
+
+  test("a run that has ended, or that is another session's, holds nothing", async () => {
+    const s = await setup();
+    await s.run({ spawner_conversation_id: s.ids.conv, status: "completed" });
+    await s.run({ spawner_conversation_id: s.ids.conv, status: "failed" });
+    await s.run({});
+    expect(await s.retire()).toMatchObject({ retired: true });
   });
 
   test("refuses while it is working or waiting on background work", async () => {

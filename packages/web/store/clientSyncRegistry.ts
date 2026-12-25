@@ -518,7 +518,7 @@ export const CLIENT_SYNC_REGISTRY = {
     persistence: { kind: "collection", key: "decisionDetails" },
     hydration: { phase: "deferred" },
     // `reask_at`, `reexplain_req` and `reexplain_off`: the same window-only marks as on sessionDecisions, for a decision the viewer holds no queue row of.
-    sync: { isDelta: true, deepFields: ["decision", "doc", "task", "stack", "ladder", "asked_users", "holder_role", "grant_offer", "grant", "superseded"], preserveFields: ["reask_at", "reexplain_req", "reexplain_off"] },
+    sync: { isDelta: true, deepFields: ["decision", "doc", "task", "stack", "ladder", "asked_users", "holder_role", "grant_offer", "grant", "superseded", "origin"], preserveFields: ["reask_at", "reexplain_req", "reexplain_off"] },
     // getWithDocMany: the sync host keeps every open decision's context cached (useSyncOpenDecisionDetails).
     feeds: ["sessionDecisions.getWithDoc", "sessionDecisions.getWithDocMany"],
   },
@@ -556,6 +556,9 @@ export const CLIENT_SYNC_REGISTRY = {
     indexes: "_id, conversation_id",
     feeds: ["sideAnswers.listForConversation"],
   },
+  // Links to single messages of the viewer's sessions, never their codes. Delta: a session's answer must not evict another's.
+  // localFirst: turning one off removes the row, and the exclude it plants keeps an answer computed before that from bringing it back.
+  messageLinks: { persistence: { kind: "collection", key: "messageLinks" }, hydration: { phase: "deferred" }, localFirst: true, sync: { isDelta: true }, indexes: "_id, conversation_id", feeds: ["messageLinks.forConversation"] },
   // Task evidence (the-line.md L6): the one object taskEvidence.get computes
   // for a task (pages by station, docs, images, files, PR, verdict), one row
   // per task viewed, keyed by the task's Convex id. Delta: each task page
@@ -2528,6 +2531,7 @@ export const REPLICATION_CLASSIFICATION: Record<ClientSyncStoreKey, "shared" | "
   orgWaiting: "shared",
   decisionThreads: "shared",
   sideAnswers: "shared",
+  messageLinks: "shared",
   sessionRecaps: "shared",
   taskEvidence: "shared",
   prGuides: "shared",

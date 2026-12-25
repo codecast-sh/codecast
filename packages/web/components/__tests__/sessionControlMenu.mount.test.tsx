@@ -262,7 +262,7 @@ test("a live tmux Claude session offers the Agent SDK as a plain switch", async 
     const rows = qa("[data-backend-row]");
     expect(rows.map((r) => r.getAttribute("data-backend-row"))).toEqual(["tmux", "sdk"]);
     expect(q('[data-backend-row="tmux"]')!.getAttribute("data-current")).toBe("true");
-    expect(q('[data-backend-row="sdk"]')!.textContent).toContain("Never parked");
+    expect(q('[data-backend-row="sdk"]')!.textContent).toContain("Parked when idle, resumes on send");
     pressBackend("sdk");
     await flush();
     expect(calls.backendSwitches).toEqual([["conv1", "sdk", false]]);

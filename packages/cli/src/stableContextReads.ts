@@ -57,9 +57,9 @@ export async function flowsLine(cwd?: string, pushed: ReadonlyArray<PushedPoolRo
 /** Report this checkout's own flows (workflow/repoFlowsReport.ts) when they changed since this machine last did. */
 export async function sendRepoFlows(siteUrl: string, apiToken: string, cwd?: string): Promise<null> {
   // The parser loads only here, as for flowsLine.
-  const { reportRepoFlows } = await import("./workflow/repoFlowsReport.js");
-  await reportRepoFlows(cwd ?? process.cwd(), async (report) => {
-    const response = await fetch(`${siteUrl}/cli/repo-flows/report`, {
+  const { reportRepoFlows, reportDefaultBranchFlows } = await import("./workflow/repoFlowsReport.js");
+  const post = (route: string) => async (report: object) => {
+    const response = await fetch(`${siteUrl}/cli/repo-flows/${route}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ api_token: apiToken, ...report }),
@@ -67,7 +67,11 @@ export async function sendRepoFlows(siteUrl: string, apiToken: string, cwd?: str
     });
     const result = (await response.json().catch(() => null)) as { ok?: boolean } | null;
     return response.ok && !!result?.ok;
-  }, path.join(defaultConfigDir(), "repo-flows"));
+  };
+  const marks = path.join(defaultConfigDir(), "repo-flows");
+  await reportRepoFlows(cwd ?? process.cwd(), post("report"), marks);
+  // The default branch's too, which the Flows page shows however far behind this checkout is.
+  await reportDefaultBranchFlows(cwd ?? process.cwd(), post("default-branch"), marks);
   return null;
 }
 

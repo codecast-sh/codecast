@@ -8,7 +8,8 @@ import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
 import { takeOverInProcessChild } from "./lib/inProcessTakeover";
 import { unreachableTerminalOf } from "@codecast/shared/contracts/deliveryHold";
 import { isWorkflowRunLog } from "./lib/runLog";
-import { DEVICE_READ_LIMIT, oldestRowOfOtherSessions } from "./lib/pendingSessionSpread";
+import { canDaemonSeePendingMessage, collectDeliverableForOwner, collectDeliverableForRelay, pendingMessageOwnerId } from "./lib/deliverableRead";
+export { canDaemonSeePendingMessage, canRelaySeePendingMessage, collectDeliverableForOwner, pendingMessageOwnerId } from "./lib/deliverableRead";
 import { clientRunAnswerRefusal } from "./lib/commandRuns";
 import { formatShare, formatTokens, wakeCost, wakeFieldsOf } from "./wakeCost";
 import { noteWriteCause } from "./lifecycleEvents";
@@ -20,7 +21,7 @@ import { verifyApiToken } from "./apiTokens";
 import { Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { HOSTED_IMAGE_REFUSAL, HOSTED_INPUT_MAX_CHARS, type WakeCause } from "@codecast/shared/contracts/assistant";
-import { callerFirst, distinctShortRef, findConversationByAnyRef, findConversationByAnyRefWhere } from "./conversationSessionLookup";
+import { callerFirst, distinctShortRef, findConversationByAnyRef, findConversationByAnyRefWhere, nameTwins, otherShortIdMatches } from "./conversationSessionLookup";
 import { checkConversationAccess, standsWithRunner } from "./privacy";
 import { hasGrantedSendAccess } from "./collab";
 import { ackAssignmentOnEngage, addSessionOwnerRow, conversationHasHumanStarter, listSessionOwnerIds, listSessionPartyIds, syncPrimaryOwnerCache } from "./sessionOwners";
@@ -29,7 +30,7 @@ import { clearViewerTriageOnSend, hideViewerClosesOnWake, isTeamOwnedConversatio
 import { recordTeamAnswer } from "./lib/teamSessionAnswer";
 import { requireUser } from "./lib/auth";
 import { runLocalCommand } from "./localFirstCommands";
-import { composerChannel, insertEnqueuedPendingMessage, wakeHostedConversation, type WakeScheduler, putAheadOfMachineRows, isAlreadyRepended, type PendingRowFields, releaseQueuedRows, reviveConversationOnDelivery, UNOWNED_TARGET_DEVICE } from "./pendingMessageWrites";
+import { composerChannel, insertEnqueuedPendingMessage, wakeHostedConversation, type WakeScheduler, putAheadOfMachineRows, isAlreadyRepended, type PendingRowFields, releaseQueuedRows, reviveConversationOnDelivery } from "./pendingMessageWrites";
 import { answeredThreadStateFields, formatUserMessage, hasThreadState, HEARTBEAT_ALIVE_MS, isHostedAgentType, isReviveClientId, isMachineWake, wakeHideFields, SETTLE_VERDICT_STATUSES, formatSessionMessage, sendArrival, trustedAgentStatus, SESSION_MESSAGE_OPEN_TAG, type SendArrival, type SessionMessageIntent } from "@codecast/shared/contracts";
 import { autoRecoveryEnabled, listOnlineDevices, releaseUnreachableWorkerPark } from "./ccAccountsShared";
 import { resolveOwnerDeviceView } from "./lib/ownerDevice";
@@ -46,7 +47,7 @@ import { requestRemoteWake } from "./cloudWake";
 import { clearPaneRefused } from "./lib/paneRefusal";
 import { bringNestedThreadToInbox } from "./inboxFilters";
 import { hostedInputWaits } from "./assistant/input";
-import { isConversationSafetyBlocked, type ConversationSafetyState } from "./conversationSafety";
+import { isConversationSafetyBlocked } from "./conversationSafety";
 import { workspaceHasFeature } from "./lib/teamFeatureGuard";
 import { countersFor } from "./lib/orgCaps";
 import { liveRolesByHandle } from "./lib/orgAccess";
@@ -56,7 +57,6 @@ export { headOfEachQueue, isControlMessage };
 import { formatJointMessage, jointPartsOf } from "@codecast/shared/contracts/jointMessage";
 import { composerSendContent, jointTurnVouched, pendingAuthors, publicTranscriptOf, SYSTEM_SENDER } from "./sendAttribution";
 import { isBriefOf, withTaskBrief } from "./lib/taskBrief";
-import { profileStamps, sameProfileStamps } from "./lib/pendingProfileStamps";
 import { quotesWaiting, stampQuotesSent } from "./quoteDrafts";
 
 export {
@@ -201,17 +201,6 @@ export async function patchPendingMessageStatus(
   return true;
 }
 
-// The owner of a pending message is whoever owns the target conversation — that's the daemon
-// responsible for delivering it. For a self-send owner == sender; for a team send they differ.
-// owner_user_id is denormalized onto the row (backfilled on legacy rows); fall back to the
-// conversation's user_id so an un-backfilled row still routes correctly.
-export function pendingMessageOwnerId(
-  message: { owner_user_id?: Id<"users"> },
-  conversation: { user_id: Id<"users"> }
-): string {
-  return (message.owner_user_id ?? conversation.user_id).toString();
-}
-
 // When a conversation changes runner (a cross-account move or device claim), every row still
 // waiting to be delivered follows it. The denormalized owner_user_id otherwise keeps pointing at
 // the previous runner, whose daemon no longer serves the conversation, while the new runner's
@@ -234,86 +223,6 @@ export async function rehomeUndeliveredMessages(
     }
   }
   return moved;
-}
-
-type DeliverableMessage = {
-  from_user_id: Id<"users">;
-  owner_user_id?: Id<"users">;
-  status: string;
-  delivery_protocol_version?: number;
-};
-
-type DeliverableConversation = ConversationSafetyState & {
-  user_id: Id<"users">;
-  owner_device_id?: string;
-  execution_protocol_state?: string;
-  register_only?: boolean;
-  ended_at?: number;
-  start_queue_key?: number;
-};
-
-export function canDaemonSeePendingMessage(
-  message: DeliverableMessage,
-  conversation: DeliverableConversation,
-  userId: Id<"users">,
-  deviceId: string,
-): boolean {
-  return !conversation.register_only && canDeliverPendingMessage(message, conversation, userId, deviceId);
-}
-
-export function canRelaySeePendingMessage(
-  message: DeliverableMessage,
-  conversation: DeliverableConversation,
-  userId: Id<"users">,
-  deviceId: string,
-): boolean {
-  return !!conversation.register_only
-    && !conversation.ended_at
-    && conversation.owner_device_id === deviceId
-    && canDeliverPendingMessage(message, conversation, userId, deviceId);
-}
-
-function canDeliverPendingMessage(
-  message: DeliverableMessage,
-  conversation: DeliverableConversation,
-  userId: Id<"users">,
-  deviceId: string,
-): boolean {
-  if (isConversationSafetyBlocked(conversation)) return false;
-  // Absence is the only legacy marker. Quiescing and fenced conversations are
-  // never permissive fallbacks, and a stamped row can never leak back into the
-  // legacy poll even if a conversation projection is stale.
-  if (isFencedPendingMessage(message) || !legacyConversationAcceptsDaemonWork(conversation)) {
-    return false;
-  }
-  // A row the web parked on the cloud host is nobody's to deliver until a local
-  // daemon has prepared the host and placed it (cloud.placeConversation). The
-  // message waits as pending and rides the real start.
-  if ((conversation as any).cloud_placement === "pending") return false;
-  // A bulk migration is moving the row between machines (sessionMigrations):
-  // the source is being quiesced and its transcript transferred, and the
-  // destination does not own it yet. Nobody delivers; the message waits as
-  // pending and rides the resume on the destination once the fence clears.
-  if ((conversation as any).migration) return false;
-  // A session waiting in the work queue (workQueue.ts) has not started, and a
-  // delivery would bring it up past the queue. Its messages wait as pending
-  // and deliver once the drain starts it.
-  if (conversation.start_queue_key !== undefined) return false;
-  // A hosted conversation (agent_type "codecast") is run by this backend's
-  // turn engine, which consumes its pending rows itself (assistant/entry.ts).
-  // No daemon delivers into it, resumes it or launches it.
-  if (isHostedAgentType((conversation as any).agent_type)) return false;
-  // Delivery is the TARGET owner's job, not the sender's — a teammate's message is delivered by
-  // the owner's daemon. (For a self-send these are the same user.)
-  if (pendingMessageOwnerId(message, conversation) !== userId.toString()) return false;
-  if (message.status !== "pending") return false;
-  // DPM-02: the owning device is the ONLY device that delivers, however long it
-  // has been offline. Delivery to another machine happens when a person moves
-  // the conversation (reassignToDevice / moveToRemote restamp owner_device_id,
-  // so the target owns the row before it acts), never by a daemon adopting it:
-  // an adopter without the checkout runs the session in its $HOME. An unowned
-  // conversation is first-claim among the owner user's local daemons.
-  return !conversation.owner_device_id || conversation.owner_device_id === deviceId;
 }
 
 /** A machine reserved for one job never adopts an unowned conversation: work reaches it only by name. */
@@ -974,39 +883,56 @@ async function wroteTo(ctx: { db: any }, writer: any, recipient: any): Promise<b
 const ledBy = (c: any, leadId: string): boolean =>
   [c?.parent_conversation_id, c?.spawned_by_conversation_id].some((id) => id && String(id) === leadId);
 
+const REFUSED_RANK = 10;
+const KILLED_PENALTY = 4;
+const isKilled = (conversation: any): boolean => wakeCost({ ...conversation, ...wakeFieldsOf(conversation) }, Date.now()).killed;
+
 // The session a send (and `cast send --status`) addresses: a role handle's
 // standing session, else the ref, among sessions the caller may message or
 // that wrote to the sender. A short id collides often, so a shared one
 // resolves to the sender's lead, then its worker, then the caller's own
 // sessions, then a teammate's; among either, one that wrote to the sender
-// first, then the newest. Newest alone sent 117 workers' reports to a newer
-// twin of their lead (2026-11-17) and a notice for the caller's own session to
-// a teammate's (jx7fw61, 2026-11-30). A reply needs no rank: a sender whose
+// first. A killed session with no such tie to the sender (not its lead, its
+// worker or one that wrote to it) comes after every live one, unless the send
+// says `wake`: then it may be the one meant. Taking the newest sent 117
+// workers' reports to a newer twin of their lead (2026-11-17) and a notice for
+// the caller's own session to a teammate's (jx7fw61, 2026-11-30). When the
+// first two rank equal nothing says which one the sender means, so `shared`
+// lists them and no target is chosen: the newest took a message for the
+// Release Captain (jx73fq8, 2026-12-24). A reply needs no rank: a sender whose
 // short id is shared signs its header with a longer prefix (distinctShortRef).
-async function resolveSendTarget(ctx: { db: any }, authUserId: Id<"users">, to: string, sender: any | null): Promise<{ target: any | null; role: boolean }> {
+async function resolveSendTarget(ctx: { db: any }, authUserId: Id<"users">, to: string, sender: any | null, wake?: boolean): Promise<{ target: any | null; role: boolean; shared?: string }> {
   const roleTarget = await standingSessionForHandle(ctx, authUserId, to);
   if (roleTarget) return { target: (await canSendProductMessage(ctx, authUserId, roleTarget)) ? roleTarget : null, role: true };
-  const target = await findConversationByAnyRefWhere(
-    ctx,
-    to,
-    async (conversation) =>
-      await canSendProductMessage(ctx, authUserId, conversation)
-        || (!!sender && await wroteTo(ctx, conversation, sender) && await standsWithRunner(ctx, authUserId, conversation.user_id)),
-    async (conversation) => {
-      // A session the send below would refuse (ended, or inside its parent's
-      // process) ranks after every one it would take: when it shares a short
-      // id with a live session, the live one is who the sender means.
-      const refused = !!conversation.ended_at || (!!sender && runsInParentProcess(conversation) && conversation.parent_released_at == null);
-      return (refused ? 10 : 0) + await sendRank(conversation);
-    },
-  );
-  return { target, role: false };
+  const maySend = (conversation: any) => canSendProductMessage(ctx, authUserId, conversation);
+  const accept = async (conversation: any) =>
+    await maySend(conversation)
+      || (!!sender && await wroteTo(ctx, conversation, sender) && await standsWithRunner(ctx, authUserId, conversation.user_id));
+  const target = await findConversationByAnyRefWhere(ctx, to, accept, rank);
+  if (!target) return { target, role: false };
+  const equals: any[] = [];
+  const others = await otherShortIdMatches(ctx, to, target);
+  const best = others.length ? await rank(target) : REFUSED_RANK;
+  // Every match refused: the send says why the first one is.
+  if (best < REFUSED_RANK) for (const other of others) if (await accept(other) && await rank(other) === best) equals.push(other);
+  if (!equals.length) return { target, role: false };
+  const named = await nameTwins(ctx, to, [target, ...equals], async (c) =>
+    [(await maySend(c)) && c.title, isKilled(c) && "killed"].filter(Boolean).join(", "));
+  return { target: null, role: false, shared: `${to.trim()} names ${named.length} sessions you can message: ${named.join(", ")}. Use the longer id of the one you mean.` };
+
+  async function rank(conversation: any): Promise<number> {
+    // A session the send below would refuse (ended, or inside its parent's
+    // process) ranks after every one it would take: when it shares a short
+    // id with a live session, the live one is who the sender means.
+    const refused = !!conversation.ended_at || (!!sender && runsInParentProcess(conversation) && conversation.parent_released_at == null);
+    return (refused ? REFUSED_RANK : 0) + await sendRank(conversation);
+  }
 
   async function sendRank(conversation: any): Promise<number> {
     if (sender && ledBy(sender, String(conversation._id))) return 0;
     if (sender && ledBy(conversation, String(sender._id))) return 1;
     const wrote = !!sender && await wroteTo(ctx, conversation, sender);
-    return 2 + 2 * callerFirst(authUserId)(conversation) + (wrote ? 0 : 1);
+    return 2 + 2 * callerFirst(authUserId)(conversation) + (wrote ? 0 : 1) + (!wake && !wrote && isKilled(conversation) ? KILLED_PENALTY : 0);
   }
 }
 
@@ -1073,12 +999,13 @@ export async function performSessionSend(
   const ownSender = fromRef ? await findConversationByAnyRef(ctx, fromRef, authUserId) : null;
   // A role's standing session (named by handle, or resolved by `cast role wake`)
   // is never held as killed or idle below.
-  const { target, role: roleTarget } = args.target ? { target: args.target, role: true } : await resolveSendTarget(ctx, authUserId, args.to, ownSender);
+  const { target, role: roleTarget, shared } = args.target ? { target: args.target, role: true, shared: undefined } : await resolveSendTarget(ctx, authUserId, args.to, ownSender, args.wake);
+  if (shared) throw new Error(`Not sent. ${shared}`);
   if (!target) {
     throw new Error(`No session found for "${args.to}" (you can only message your own sessions, sessions shared with your team, sessions whose owner granted you send access, or a session that messaged yours)`);
   }
   if (target.ended_at) {
-    throw new Error(`Session ${target.short_id ?? target._id.toString().slice(0, 7)} has ended; the message was not sent`);
+    throw new Error(`Session ${await distinctShortRef(ctx, target)} has ended; the message was not sent`);
   }
   // Only the parent's own tools reach a session inside its process; a line
   // from another session would land in the parent's pane, or start a second
@@ -1087,8 +1014,8 @@ export async function performSessionSend(
   // `cast send` the parent's notice names goes through.
   if (fromRef && !args.direct && runsInParentProcess(target) && target.parent_released_at == null) {
     const parent = target.parent_conversation_id ? await ctx.db.get(target.parent_conversation_id) : null;
-    const parentShort = parent ? (parent.short_id ?? String(parent._id).slice(0, 7)) : "its parent";
-    throw new Error(`${target.short_id ?? target._id.toString().slice(0, 7)} runs inside ${parentShort}'s process; message its parent instead.`);
+    const parentShort = parent ? await distinctShortRef(ctx, parent) : "its parent";
+    throw new Error(`${await distinctShortRef(ctx, target)} runs inside ${parentShort}'s process; message its parent instead.`);
   }
 
   const isCrossUser = target.user_id.toString() !== authUserId.toString();
@@ -1105,7 +1032,7 @@ export async function performSessionSend(
       return {
         message_id: null,
         suggestion_id: suggestionId,
-        to_short_id: target.short_id ?? target._id.toString().slice(0, 7),
+        to_short_id: await distinctShortRef(ctx, target),
         from_short_id: "unknown",
         cross_user: isCrossUser,
         target_live: true,
@@ -1196,7 +1123,7 @@ export async function performSessionSend(
     const ownWorker = [target.spawned_by_conversation_id, target.parent_conversation_id]
       .some((id) => id != null && String(id) === String(senderConversation._id));
     if (cost.killed && !ownWorker) {
-      throw new Error(killedSendMessage(target.short_id ?? String(target._id).slice(0, 7), cost));
+      throw new Error(killedSendMessage(await distinctShortRef(ctx, target), cost));
     }
   }
 
@@ -1243,7 +1170,7 @@ export async function performSessionSend(
 
   return {
     message_id: messageId,
-    to_short_id: target.short_id ?? target._id.toString().slice(0, 7),
+    to_short_id: await distinctShortRef(ctx, target),
     from_short_id: fromShortId,
     cross_user: isCrossUser,
     target_live: targetLive,
@@ -1320,7 +1247,8 @@ export const SEND_STATUS_LIMIT = 10;
 async function sendPair(ctx: { db: any }, authUserId: Id<"users">, args: { to: string; from: string }) {
   const sender = await findConversationByAnyRef(ctx, args.from, authUserId);
   if (!sender) throw new Error(`Sender session "${args.from}" not found; pass --from <your session short id>`);
-  const { target } = await resolveSendTarget(ctx, authUserId, args.to, sender);
+  const { target, shared } = await resolveSendTarget(ctx, authUserId, args.to, sender);
+  if (shared) throw new Error(shared);
   if (!target) throw new Error(`No session found for "${args.to}" that you can message`);
   return { sender, target };
 }
@@ -1332,7 +1260,7 @@ export async function sendStatusFor(
 ): Promise<{ to_short_id: string; sends: SendStatusRow[] }> {
   const { sender, target } = await sendPair(ctx, authUserId, args);
   const rows = (await sendRowsInto(ctx, sender._id, target, SEND_STATUS_LIMIT)).slice(0, SEND_STATUS_LIMIT);
-  return { to_short_id: target.short_id ?? String(target._id).slice(0, 7), sends: rows.map(sendStatusRow) };
+  return { to_short_id: await distinctShortRef(ctx, target), sends: rows.map(sendStatusRow) };
 }
 
 // `cast send <session> --cancel [ref]`, this session's own sends only. One
@@ -1346,7 +1274,7 @@ export async function cancelSendsFor(
   const rows = await sendRowsInto(ctx, sender._id, target, SEND_HISTORY_READ_LIMIT);
   const picked = rows.filter((row) => (args.ref ? sendRef(row) === args.ref : !isTerminalPendingStatus(row.status)));
   if (args.ref && picked.length !== 1) throw new Error(`No send from this session to "${args.to}" has ref ${args.ref}; cast send ${args.to} --status lists them`);
-  return { to_short_id: target.short_id ?? String(target._id).slice(0, 7), sends: await cancelRows(picked, (row) => cancelPendingMessageForUser(ctx, authUserId, row.conversation_id, { messageId: row._id })) };
+  return { to_short_id: await distinctShortRef(ctx, target), sends: await cancelRows(picked, (row) => cancelPendingMessageForUser(ctx, authUserId, row.conversation_id, { messageId: row._id })) };
 }
 
 export const cancelSends = mutation({
@@ -1878,81 +1806,6 @@ export const getPendingMessages = query({
   },
 });
 
-// The set of pending messages THIS daemon should deliver: every still-pending row whose target
-// conversation this user owns and this device may serve.
-//
-// We union two index scans rather than trusting owner_user_id to be set on every row:
-//   - by_owner_status (owner_user_id) — finds teammate sends, where owner != sender.
-//   - by_user_status (from_user_id)   — finds the user's OWN sends even if owner_user_id was never
-//                                        stamped (a self-send's owner is always its sender).
-// An index eq() can't match an unset optional field, so a self-send written by a path that forgot
-// owner_user_id would be invisible to the owner scan alone — silently undeliverable. The legacy
-// from_user_id scan is the safety net that makes delivery independent of that denormalization.
-// canDaemonSeePendingMessage (which falls back owner_user_id ?? conversation.user_id) is the final
-// gate on every candidate, so the union never delivers anything the owner shouldn't see.
-export async function collectDeliverableForOwner(
-  ctx: { db: any },
-  ownerUserId: Id<"users">,
-  deviceId: string,
-  canSee: (message: any, conversation: any, userId: Id<"users">, deviceId: string) => boolean = canDaemonSeePendingMessage,
-  spreadAfter?: Id<"conversations">,
-): Promise<any[]> {
-  // Bounded scans, oldest first. Unbounded collects made this query's cost track
-  // the pending BACKLOG, so the exact moment delivery fell behind (backend
-  // brownout) was the moment the query grew heavy enough to time out — killing
-  // the subscription that would have drained the backlog. Delivering the oldest
-  // slice re-fires the reactive query as rows leave "pending", so a deep backlog
-  // drains in waves instead of wedging.
-  //
-  // This device's and unowned conversations' rows are read first, by the device each was queued for (target_device_id):
-  // read as the account's 500 oldest, one device's stuck backlog hid every other device's messages (Dec 1). Small
-  // account-wide reads still find rows from before the stamp or for a conversation moved since. At most 400 rows.
-  // A full device read adds the oldest row of up to 50 more sessions past spreadAfter (at most 450 rows); each row carries spread_next, where that walk stopped, to pass back as spread_after.
-  const scan = (index: string, field: string, take: number, device?: string) => ctx.db
-    .query("pending_messages")
-    .withIndex(index, (q: any) => {
-      const range = q.eq(field, ownerUserId).eq("status", "pending");
-      return device === undefined ? range : range.eq("target_device_id", device);
-    })
-    .take(take);
-  const reads = await Promise.all([
-    scan("by_owner_status_device", "owner_user_id", DEVICE_READ_LIMIT, deviceId), scan("by_owner_status_device", "owner_user_id", 100, UNOWNED_TARGET_DEVICE),
-    scan("by_owner_status", "owner_user_id", 50), scan("by_user_status", "from_user_id", 50),
-  ]);
-  const spread = reads[0].length === DEVICE_READ_LIMIT ? await oldestRowOfOtherSessions(ctx, ownerUserId, deviceId, reads[0], spreadAfter) : [];
-
-  // DPM-02: this query reads pending rows and their conversations only. Owner
-  // mismatch is decided from the conversation row alone (canDaemonSeePendingMessage),
-  // so the subscription takes no dependency on the devices table and never
-  // refires on fleet heartbeats.
-  const owned = [];
-  const seen = new Set<string>();
-  const conversations = new Map<string, Promise<any>>();
-  for (const message of [...reads.flat(), ...spread]) {
-    const key = message._id.toString();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    const id = String(message.conversation_id);
-    if (!conversations.has(id)) conversations.set(id, ctx.db.get(message.conversation_id));
-    const conversation = await conversations.get(id);
-    if (!conversation) continue;
-    if (canSee(message, conversation, ownerUserId, deviceId)) {
-      // Stamped here (the row is already loaded) so delivery can refuse a leftover Codex thread after an in-place switch, and runs under its Codex or OpenCode profile.
-      owned.push({ ...message, conversation_agent_type: conversation.agent_type ?? null, ...profileStamps(conversation, ownerUserId) });
-    }
-  }
-  // A row queued before the stamp, or for a device the conversation has left, can be older than all of these: each
-  // conversation asks for a pending row older than its oldest, so it still goes in order (finding none reads nothing).
-  const oldest = new Map<string, any>();
-  for (const m of owned) if (!oldest.has(String(m.conversation_id)) || m._creationTime < oldest.get(String(m.conversation_id))._creationTime) oldest.set(String(m.conversation_id), m);
-  for (const [id, head] of oldest) {
-    const [older] = await ctx.db.query("pending_messages").withIndex("by_conversation_status", (q: any) =>
-      q.eq("conversation_id", head.conversation_id).eq("status", "pending").lt("_creationTime", head._creationTime)).take(1);
-    if (older && canSee(older, await conversations.get(id), ownerUserId, deviceId)) owned.push({ ...older, conversation_agent_type: head.conversation_agent_type, ...sameProfileStamps(head) });
-  }
-  return headOfEachQueue(owned).map((row) => spread.length ? { ...row, spread_next: spread.at(-1).conversation_id } : row);
-}
-
 export const pendingForDevice = query({
   args: {
     api_token: v.optional(v.string()),
@@ -1964,11 +1817,7 @@ export const pendingForDevice = query({
     if (!authUserId) {
       throw new Error("Authentication failed: invalid token or session");
     }
-    const rows = await collectDeliverableForOwner(ctx, authUserId, args.device_id, canRelaySeePendingMessage, args.spread_after);
-    return await Promise.all(rows.map(async (row) => {
-      const conversation = await ctx.db.get(row.conversation_id as Id<"conversations">);
-      return { ...row, delivery_target: conversation?.delivery_target, session_id: conversation?.session_id };
-    }));
+    return await collectDeliverableForRelay(ctx, authUserId, args.device_id, args.spread_after);
   },
 });
 
@@ -1983,7 +1832,7 @@ export const getPendingMessagesForDaemon = query({
     if (!authUserId) {
       throw new Error("Authentication failed: invalid token or session");
     }
-    return await collectDeliverableForOwner(ctx, authUserId, args.device_id, undefined, args.spread_after);
+    return await collectDeliverableForOwner(ctx, authUserId, args.device_id, args.spread_after);
   },
 });
 

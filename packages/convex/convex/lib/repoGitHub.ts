@@ -1,13 +1,14 @@
 /** GitHub reads repos.ts makes through the team's App installation. */
 import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
+import { getInstallationToken } from "./githubAppToken";
 
 /**
  * Minted only once the caller has decided it needs GitHub. Every read-through
  * here checks what it already has first, so a cache hit costs no token call.
  */
 export async function installationToken(ctx: any, access: any): Promise<string> {
-  const tokenResult = await ctx.runAction(internal.githubApp.getInstallationToken, {
+  const tokenResult = await getInstallationToken(ctx, {
     installation_id: access.installation_id,
   });
   return tokenResult.token;

@@ -36,6 +36,7 @@ import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { execFileAsync, execFileSync } from "../proc.js";
+import { procReading } from "../processCwds.js";
 import { destroyMarkOf, removeUnderSweepLock, TRASH_PREFIX, WORKTREES_DIR } from "./trash.js";
 
 /** Where each remote's `refs/backup/*` is fetched to: `<BACKUP_REFS><remote>/<rest>`. */
@@ -48,7 +49,8 @@ export type Hold = { kind: HoldKind; line: string; key: string };
 export type TreeSeen = {
   /** HEAD's commit; "" when unborn or not a checkout. */
   head: string;
-  /** Each uncommitted or untracked file, and each named ignored one, with its mtime and size. */
+  /** Each uncommitted or untracked file and each relevant ignored file, with its mtime and size.
+   * Legacy file snapshots omitted ignored files identical to main; filesVersion 2 records them too. */
   files: Record<string, string>;
   nested: string[];
   pids: number[];
@@ -70,6 +72,8 @@ export type JudgeOptions = {
   fetch?: () => Promise<string | null>;
   /** Skip the commits-on-a-remote check (the recheck: a HEAD that has not moved holds no commit it was not judged on). */
   noRemote?: boolean;
+  /** Read a legacy file snapshot using its original ignored-file comparison. */
+  legacyIgnoredFiles?: boolean;
 };
 
 const SHOWN = 3;
@@ -195,14 +199,17 @@ function procProcesses(roots: readonly string[]): TreeProcess[] | null {
   return found;
 }
 
-/** Elsewhere: lsof's process id, short command name and file names (-Fpcn), never the arguments. */
+/**
+ * Elsewhere: lsof's process id, short command name and file names (-Fpcn), never the arguments. -nP: it lists sockets
+ * too, and without it looks up a host name for each connection (5 to 9 s on a Mac where -nP takes 0.1 s).
+ */
 async function lsofProcesses(roots: readonly string[]): Promise<TreeProcess[] | null> {
   let out: string;
   try {
-    out = String((await execFileAsync("lsof", ["-w", "-Fpcn"], { encoding: "utf-8", timeout: 60_000, maxBuffer: 256 * 1024 * 1024 })).stdout);
+    out = String((await execFileAsync("lsof", ["-nP", "-w", "-Fpcn"], { encoding: "utf-8", timeout: 60_000, maxBuffer: 256 * 1024 * 1024 })).stdout);
   } catch (err: any) {
-    // lsof exits 1 when some processes cannot be read, with the rest on stdout.
-    if (err?.killed || err?.code === "ENOENT") return null;
+    // lsof exits 1 when some processes cannot be read, with the rest on stdout. Killed, it printed only a part.
+    if (err?.killed || err?.signal || err?.code === "ENOENT") return null;
     out = String(err?.stdout ?? "");
   }
   if (!out.trim()) return null;
@@ -218,7 +225,7 @@ async function lsofProcesses(roots: readonly string[]): Promise<TreeProcess[] | 
 }
 
 export const readTreeProcesses: ReadProcesses = async (roots) =>
-  process.platform === "linux" && fs.existsSync("/proc/self/fd") ? procProcesses(roots) : lsofProcesses(roots);
+  procReading.available() && fs.existsSync("/proc/self/fd") ? procProcesses(roots) : lsofProcesses(roots);
 
 // ---------------------------------------------------------------------------
 // the judgment
@@ -282,14 +289,17 @@ export async function judgeTree(repoRoot: string, tree: string, opts: JudgeOptio
     try {
       // --directory: a wholly ignored directory is one line, never walked.
       const ignored = (await git(tree, ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"])).split("\0").filter(Boolean);
-      const unexpected = ignored.filter((p) => {
+      const observed = ignored.filter((p) => {
         if (isOurs(p) || p.startsWith(".codecast/") || machine(p)) return false;
         if (p.split("/").some((seg) => rebuilt.has(seg)) || p.endsWith(".tsbuildinfo")) return false;
-        return !(p.endsWith("/") ? false : sameFile(path.join(tree, p), path.join(repoRoot, p)));
+        return true;
       }).sort();
+      // Record the tree independently of main. A copied env can stop matching main without
+      // changing here, and an edit here must stay visible even if main receives the same edit.
+      const unexpected = observed.filter((p) => p.endsWith("/") || !sameFile(path.join(tree, p), path.join(repoRoot, p)));
+      for (const p of opts.legacyIgnoredFiles ? unexpected : observed) seen.files[p] = statKey(path.join(tree, p));
       if (unexpected.length) {
         warnings.push(`${plural(unexpected.length, "ignored file")} outside node_modules and build output, lost with the tree: ${listed(unexpected)}`);
-        for (const p of unexpected) seen.files[p] = statKey(path.join(tree, p));
       }
     } catch (err) {
       warnings.push(`its ignored files could not be listed (${why(err)})`);
@@ -424,6 +434,9 @@ const destroyMarkName = path.basename(destroyMarkOf("/x", false));
 
 export type DestroyMark = {
   v: 1;
+  /** Version of seen.files. Absent on older marks that omitted ignored copies matching main.
+   * Keep the envelope at v1 so older sweep processes still read and check the mark. */
+  filesVersion?: 2;
   repoRoot: string;
   name: string;
   formerPath: string;
@@ -550,7 +563,7 @@ export function destroyTrashHooks(repoRoot: string, name: string, formerPath: st
       const { sessionIdFromEnv } = await import("../sessionIdentity.js");
       const { osUserName } = await import("../agentEnv.js");
       const mark: DestroyMark = {
-        v: 1, repoRoot, name, formerPath, trashedAt: new Date().toISOString(), forced: o.forced, seen: judged.seen,
+        v: 1, filesVersion: 2, repoRoot, name, formerPath, trashedAt: new Date().toISOString(), forced: o.forced, seen: judged.seen,
         ...(branch ? { branch } : {}), ...(o.shared?.length ? { shared: o.shared } : {}),
         asker: { session: sessionIdFromEnv(), user: (() => { try { return osUserName(); } catch { return "unknown"; } })() },
       };
@@ -601,7 +614,7 @@ export async function reapDestroyed(trash: string, deps: { processes?: ReadProce
   if (!mark?.seen) {
     return deleteChecked(trash);
   }
-  const now = await judgeTree(mark.repoRoot, trash, { formerPath: mark.formerPath, shared: mark.shared, processes: deps.processes, noRemote: true });
+  const now = await judgeTree(mark.repoRoot, trash, { formerPath: mark.formerPath, shared: mark.shared, processes: deps.processes, noRemote: true, legacyIgnoredFiles: mark.filesVersion !== 2 });
   const deferred = now.holds.filter((h) => h.kind === "unchecked" && !mark.seen.unchecked.includes(h.key)).map((h) => h.line);
   if (deferred.length) return { deleted: false, deferred };
   const head = await git(trash, ["log", "-1", "--format=%h %s", "HEAD"]).then((s) => s.trim(), () => now.seen.head.slice(0, 10));

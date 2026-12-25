@@ -12,12 +12,16 @@ import { machineCap } from "./machineCaps.js";
 import { thisMachineTooSmall } from "./repoNeed.js";
 import { CheckFailure, type ShortHere } from "./checkOutcome.js";
 import { WAITING_JOBS_LIMIT } from "@codecast/shared/contracts";
+import { queueMark } from "./stationQueue.js";
 import { isPidAlive } from "./workspace/chrome.js";
+import { projectHeapMb } from "./checkConfig.js";
 import { admissionBudget, coldReservationBytes, expectedBytes, floorBytes, learnedSizes, machineFor, roomBytes, wholeBytes, type FloorBasis, machineMemoryProbe, memoryMarginBytes, underPressure, watcherCeilingBytes, budgetBytes, fitsBudget, fmtGb, holdBytes, percentile, procTable, readPeaks, reservationBytes, treeRssBytes, usablePeaks, type MachineMemory, type Peak, type ProcTable } from "./watcherMemory.js";
 import { checkHome, isWanted, launchdHolds, listWatchers, lockFor, logPath, logWatcherEvent, mainCheckoutOf, readWatchState, removeOwnState, sleep, watchDir, watcherDeath, watcherLabel, type CheckProject, type WatcherStarter, type WatchState } from "./check.js";
 
 /** The line an evicted watcher's log ends with, so an asker still on it is told to ask again (75) rather than of a death (70). */
 export const EVICTED_LINE = "stopped to make room for another watcher";
+/** The line a watcher's log ends with when an ask stops it to start another in its place, so other asks still on it follow the new one. */
+export const REPLACED_LINE = "stopped for a new watcher to take its place";
 
 /**
  * What a new watcher must fit within: a count (machineCap("check"), 16 unless
@@ -113,7 +117,7 @@ export function repoOf(root: string): string {
   return repos.get(root)!;
 }
 
-export type MachineCapacity = Capacity & { ceilingBytes: number; coldBytes: number; budgetBytes: number; capBytes: number; pressure: boolean; memory: MachineMemory | null; floor: MemoryFloor | undefined };
+export type MachineCapacity = Capacity & { ceilingBytes: number; /** The ceiling of a watcher with this heap cap. */ ceilingOf: (heapMb?: number) => number; coldBytes: number; budgetBytes: number; capBytes: number; pressure: boolean; memory: MachineMemory | null; floor: MemoryFloor | undefined };
 
 /**
  * The capacity rule, from its inputs: the machine's memory (its size, and
@@ -129,6 +133,8 @@ export function capacityFor(input: {
   totalBytes: number;
   maxWatchers: number;
   env?: NodeJS.ProcessEnv;
+  /** The heap cap the project asking for a watcher is given (projectHeapMb); none is the default cap. */
+  heapMb?: number;
   /** Peaks of the project asking for a watcher. */
   needPeaks: () => Peak[];
   /** Peaks of a live watcher's project. */
@@ -147,14 +153,15 @@ export function capacityFor(input: {
   const budget = budgetBytes(input.totalBytes, env);
   // A need above the whole budget means "alone" either way; capping it there keeps one project that died of memory
   // from holding every ask queued behind it to a reservation the machine can never offer.
-  const ceiling = Math.min(watcherCeilingBytes(env), Math.max(budget, 1));
+  const ceilingOf = (heapMb?: number): number => Math.min(watcherCeilingBytes(env, heapMb), Math.max(budget, 1));
+  const ceiling = ceilingOf(input.heapMb);
   const cold = coldReservationBytes(budget, input.learnedP95s, env);
   const holdOf = (w: WatchState & { dir: string }): number => {
     const known = input.peaksOf(w);
     const measured = input.measure(w);
     // Its size unreadable (ps failed or timed out under load) is unknown, not zero: it holds what its project reaches.
-    if (measured === null) return Math.max(w.peakRssBytes ?? 0, expectedBytes(known, ceiling, cold));
-    return holdBytes(w, measured, known, ceiling, cold);
+    if (measured === null) return Math.max(w.peakRssBytes ?? 0, expectedBytes(known, ceilingOf(w.heapMb), cold));
+    return holdBytes(w, measured, known, ceilingOf(w.heapMb), cold);
   };
   // Lazy, and measured once: sizing the head of the queue needs only its reservation, never the machine.
   let memory: MachineMemory | null = null;
@@ -192,6 +199,7 @@ export function capacityFor(input: {
     get needBytes() { return reservationBytes(input.needPeaks(), ceiling, cold); },
     holdOf,
     ceilingBytes: ceiling,
+    ceilingOf,
     coldBytes: cold,
   };
 }
@@ -207,6 +215,7 @@ export function machineCapacity(root: string, project: string, maxWatchers = mac
   return capacityFor({
     totalBytes: machineMemoryProbe.totalBytes(),
     maxWatchers,
+    heapMb: projectHeapMb(root, project),
     needPeaks: () => peaks(repoOf(root), project),
     peaksOf: (w) => peaks(w.repo ?? repoOf(w.root), w.project),
     learnedP95s: learnedSizes().flatMap((l) => (l.warm && l.p95Bytes ? [l.p95Bytes] : [])),
@@ -509,6 +518,86 @@ export function liveWords(live: Array<Pick<WatchState, "inProgress" | "askedAt" 
   return `${live.length} live watcher${live.length === 1 ? "" : "s"} in ${trees} tree${trees === 1 ? "" : "s"}: ${wanted.length} mid-pass for an ask, ${building.length - wanted.length} mid-pass with nobody waiting, ${idle.length} idle (${old.length} not asked in ${RECENT_ASK_MS / 60_000} min)`;
 }
 
+/** Start the project's watcher and wait until it is up. The caller holds its start.lock and capacity.lock, and `mayStart` is asked last. */
+async function bringUp(
+  target: CheckProject,
+  root: string,
+  opts: { start: WatcherStarter; note: (line: string) => void; isUp?: () => boolean; startNote?: string; bunRun?: boolean },
+  mayStart: () => boolean = () => true,
+): Promise<void> {
+  const project = target.name;
+  const dir = watchDir(root, project);
+  const logFrom = (() => { try { return fs.statSync(logPath(dir)).size; } catch { return 0; } })();
+  // A job still running under this label (a watcher just evicted, still on its way out) would make launchd
+  // leave the start alone, and the ask would wait for a watcher that never comes.
+  const label = watcherLabel(dir);
+  // A bun run unloads its job on the way out with a detached call that can land after the next run's start
+  // under the same label and kill it, so a run also waits for that unload (a job killed outright stays
+  // loaded; the start reloads it after the wait).
+  for (const settle = Date.now() + 5_000; Date.now() < settle && (opts.bunRun ? launchdHolds(label) !== "gone" : launchdHolds(label) === "running"); ) await sleep(250);
+  if (!mayStart()) throw new CheckFailure(`the ${project} typecheck was stopped while it was queued`, "busy");
+  opts.start(root, target);
+  logWatcherEvent("start", { project, root });
+  fs.rmSync(queuedAtPath(dir), { force: true });
+  opts.note(opts.startNote ?? `starting the ${project} typecheck watcher for ${root} (first pass builds the whole program; later asks take seconds)`);
+  const deadline = Date.now() + 30_000;
+  const live = opts.isUp ?? (() => { const s = readWatchState(dir); return !!s && isPidAlive(s.pid); });
+  while (Date.now() < deadline && !live()) await sleep(200);
+  if (!live()) throw withRoomNow(watcherDeath(project, dir, "did not start", logFrom), root, project);
+}
+
+/**
+ * Memory the watchers on their first pass are still going to take: what each is expected to reach less what it holds
+ * now. The machine's free memory still counts it as free, so without this two programs started seconds apart would
+ * each be let into the same room.
+ */
+function unclaimedBytes(live: Array<WatchState & { dir: string }>, holdOf: (w: WatchState & { dir: string }) => number, table: ProcTable): number {
+  return live.filter(isColdBuild).reduce((a, w) => a + Math.max(0, holdOf(w) - (table.size ? treeRssBytes(w.pid, table) ?? 0 : 0)), 0);
+}
+
+/**
+ * Whether one more first pass of `project` fits in what the machine has to spare: nobody waits in the queue, a
+ * cold-build slot is free, and its memory fits beside every live watcher with nothing stopped for it.
+ */
+function spareRoom(root: string, project: string): boolean {
+  if (listQueue().length) return false;
+  const live = listWatchers();
+  if (!coldBuildsFit(runningColdBuilds(live), learnedP95(repoOf(root), project), coldBuildCap())) return false;
+  const table = procTable();
+  const cap = machineCapacity(root, project, undefined, table);
+  const need = cap.needBytes ?? 0;
+  if (cap.memory && need + unclaimedBytes(live, cap.holdOf!, table) > cap.memory.availableBytes - memoryMarginBytes(machineMemoryProbe.totalBytes())) return false;
+  return makeRoom({ maxWatchers: cap.maxWatchers, budgetBytes: cap.budgetBytes, needBytes: need, holdOf: cap.holdOf, strict: true, floor: cap.floor }, () => {}, Date.now(), undefined, false) !== null;
+}
+
+/**
+ * Start the project's watcher beside others this ask already runs (checkSideBySide.ts), when the machine has the room
+ * to spare. It takes no place in the queue, stops nothing, and starts nothing once anybody waits. Returns whether it
+ * started; false leaves the program to its turn.
+ */
+export async function startIfSpare(target: CheckProject, root: string, opts: { start: WatcherStarter; note: (line: string) => void }): Promise<boolean> {
+  if (!spareRoom(root, target.name)) return false;
+  const dir = watchDir(root, target.name);
+  fs.mkdirSync(dir, { recursive: true });
+  const release: Array<() => void> = [];
+  try {
+    release.push(await lockFor(path.join(dir, "start.lock"), { describe: `cast check ${target.name}`, waitMs: 1_000 }));
+    release.push(await lockFor(path.join(checkHome(), "capacity.lock"), { describe: "cast check watcher start", waitMs: 1_000 }));
+    // Again under the lock every start takes: the room, and an asker that joined the queue since.
+    const state = readWatchState(dir);
+    if ((state && isPidAlive(state.pid)) || !spareRoom(root, target.name)) return false;
+    await bringUp(target, root, opts);
+    return true;
+  } catch (err) {
+    // A lock somebody has is a slot to try again. A watcher that did not come up is not: true sends the program to its
+    // own ask, which starts it again and reports how it fails, where false would start it anew at every offer.
+    if (err instanceof CheckFailure) return err.kind !== "locked";
+    throw err;
+  } finally {
+    for (const r of release.reverse()) r();
+  }
+}
+
 /**
  * Start the project's watcher once a slot is free and every earlier ask has
  * had its turn. An ask for a project whose watcher another asker started
@@ -560,6 +649,8 @@ export async function startWhenSlotFrees(
   /** As the first in line: the machine could not hold this project even with every watcher stopped. */
   let short: MemoryFloor | null = null;
   const queuedSince = Date.now();
+  // Whoever asked for this check may stop it while it only waits here, and not once it starts (stationQueue.ts).
+  const leaveQueue = queueMark.wait();
   /** Why this ask's last try could not take a lock other asks were using; null when it took them. */
   let lockedOut: string | null = null;
   // Another ask having a lock is one more thing to wait in line for, up to the queue's deadline. One start after another
@@ -649,22 +740,7 @@ export async function startWhenSlotFrees(
               for (const w of evicted) opts.note(`stopped the ${w.project} watcher for ${w.root} (${w.inProgress ? "a pass nobody waits on" : "idle"}, asked ${Math.round((Date.now() - (w.askedAt ?? w.startedAt)) / 60_000)}m ago) to stay ${limit} on this machine`);
               const small = thisMachineTooSmall(root);
               if (small) opts.note(small);
-              const logFrom = (() => { try { return fs.statSync(logPath(dir)).size; } catch { return 0; } })();
-              // A job still running under this label (a watcher just evicted, still on its way out) would make launchd
-              // leave the start alone, and the ask would wait for a watcher that never comes.
-              const label = watcherLabel(dir);
-              // A bun run unloads its job on the way out with a detached call that can land after the next run's start
-              // under the same label and kill it, so a run also waits for that unload (a job killed outright stays
-              // loaded; the start reloads it after the wait).
-              for (const settle = Date.now() + 5_000; Date.now() < settle && (opts.bunRun ? launchdHolds(label) !== "gone" : launchdHolds(label) === "running"); ) await sleep(250);
-              opts.start(root, target);
-              logWatcherEvent("start", { project, root });
-              fs.rmSync(queuedAtPath(dir), { force: true });
-              opts.note(opts.startNote ?? `starting the ${project} typecheck watcher for ${root} (first pass builds the whole program; later asks take seconds)`);
-              const deadline = Date.now() + 30_000;
-              const live = opts.isUp ?? (() => { const s = readWatchState(dir); return !!s && isPidAlive(s.pid); });
-              while (Date.now() < deadline && !live()) await sleep(200);
-              if (!live()) throw withRoomNow(watcherDeath(project, dir, "did not start", logFrom), root, project);
+              await bringUp(target, root, opts, leaveQueue);
               return true;
             }
           } finally {
@@ -701,6 +777,7 @@ export async function startWhenSlotFrees(
       await sleep(1_000);
     }
   } finally {
+    leaveQueue();
     fs.rmSync(file, { force: true });
   }
 }

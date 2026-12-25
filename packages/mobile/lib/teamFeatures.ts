@@ -11,7 +11,8 @@
 // undefined" rule are the same ones the web and the Convex guard use.
 import { useMemo } from "react";
 import { useInboxStore } from "@codecast/web/store/inboxStore";
-import { TEAM_FEATURES, teamFeatureEnabled, workspaceFeatureEnabled, type TeamFeatureKey } from "@codecast/shared/contracts";
+import { TEAM_FEATURES, workspaceFeatureEnabled, type TeamFeatureKey } from "@codecast/shared/contracts";
+import { anyWorkspaceFeature } from "@codecast/web/lib/teamFeatureRule";
 import { createFeatureHooks, defineFeatures, type FeatureSource } from "@platform/flags";
 
 const TEAM_FEATURE_CATALOG = defineFeatures(TEAM_FEATURES);
@@ -40,12 +41,13 @@ export const useActiveTeamFeature: (key: TeamFeatureKey) => boolean | undefined 
   hooks.useFeatureState;
 
 /** Is `key` on in ANY workspace the viewer holds: for a screen that lists
- *  every workspace at once (Priorities), as web's useAnyWorkspaceFeature.
+ *  every workspace at once (Priorities) or a setting that covers them all, by
+ *  web's own rule (anyWorkspaceFeature).
  *  undefined while unknown. */
 export function useAnyWorkspaceFeatureState(key: TeamFeatureKey): boolean | undefined {
   const src = useTeamSource();
   if (!src) return undefined;
-  return (src.all as any[]).some((t) => teamFeatureEnabled(t, key));
+  return anyWorkspaceFeature(src.all as any[], key);
 }
 
 /** Is `key` on in the active WORKSPACE, personal included (the personal

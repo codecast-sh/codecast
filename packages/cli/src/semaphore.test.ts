@@ -40,3 +40,35 @@ test("a front caller waits ahead of the queue, not behind it", async () => {
   expect(finished[1]).toBe("hook");
   expect(finished.indexOf("hook")).toBeLessThan(finished.indexOf("q4"));
 });
+
+test("a caller in a hurry runs over the limit, queued or not, and the limit holds again after it", async () => {
+  const sem = countingSemaphore(1);
+  const started: string[] = [];
+  const ends = new Map<string, () => void>();
+  const job = (name: string, hurry?: AbortSignal) => sem.run(() => {
+    started.push(name);
+    return new Promise<void>((resolve) => ends.set(name, resolve));
+  }, { hurry });
+  const hurry = new AbortController();
+  const held = job("held");
+  const plain = job("plain");
+  const queued = job("queued", hurry.signal);
+  expect(sem.waiting()).toBe(2);
+  hurry.abort();
+  const late = job("late", hurry.signal);
+  await Promise.resolve();
+  expect(sem.waiting()).toBe(1);
+  expect(started).toEqual(["held", "queued", "late"]);
+  // Two of the three give way before the one slot is free for the plain caller.
+  ends.get("queued")!();
+  ends.get("late")!();
+  await Promise.all([queued, late]);
+  expect(started).not.toContain("plain");
+  ends.get("held")!();
+  await held;
+  await Promise.resolve();
+  expect(started).toContain("plain");
+  ends.get("plain")!();
+  await plain;
+  expect(sem.waiting()).toBe(0);
+});

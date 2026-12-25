@@ -38,6 +38,7 @@ import { targetFlags } from "./bridge/commands.js";
 import type { TargetChoice } from "./cliEngine.js";
 import { ownerKey } from "./owner.js";
 import { formatBytes } from "./profile.js";
+import { hideUrlFields } from "./redaction.js";
 import { openSessionTab, type SessionTab } from "./sessionTab.js";
 
 export const FLIGHT_DEFAULT_SECONDS = 60;
@@ -477,7 +478,7 @@ It records what the tab shows: a field showing a secret in plain text shows in t
       }
       const p = paths();
       const running = await askRecorder(p.sock, { op: "status" }, 5_000).catch(() => null);
-      if (running?.ok) return ok(`already recording ${running.status.url}: ${describe(running.status)}`);
+      if (running?.ok) return ok(`already recording ${hideUrlFields(running.status.url)}: ${describe(running.status)}`);
       let tab: SessionTab;
       try {
         tab = await openSessionTab(o, deps);
@@ -487,7 +488,7 @@ It records what the tab shows: a field showing a secret in plain text shows in t
       tab.conn.close();
       try {
         const status = await launchRecorder({ cdp: tab.browserUrl, targetId: tab.targetId, session: tab.session, url: tab.url, seconds, sock: p.sock, state: p.state }, p.log);
-        ok(`recording ${status.url || "the tab"}, keeping the last ${seconds}s`);
+        ok(`recording ${hideUrlFields(status.url || "the tab")}, keeping the last ${seconds}s`);
       } catch (err) {
         fail((err as Error).message);
       }
@@ -535,7 +536,7 @@ It records what the tab shows: a field showing a secret in plain text shows in t
     .action(async () => {
       const res = await askRecorder(paths().sock, { op: "status" }, 5_000).catch((err) => fail((err as Error).message));
       if (!res?.ok) return console.log("no flight recorder is running for this session");
-      ok(`recording ${res.status.url}: ${describe(res.status)}${res.status.dropped ? `, ${res.status.dropped} frames dropped at the byte cap` : ""}`);
+      ok(`recording ${hideUrlFields(res.status.url)}: ${describe(res.status)}${res.status.dropped ? `, ${res.status.dropped} frames dropped at the byte cap` : ""}`);
     });
 
   flight

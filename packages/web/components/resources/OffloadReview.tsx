@@ -85,16 +85,19 @@ function LoadBar({ label, before, after }: { label: string; before?: number; aft
 const homeShort = (p: string) => p.replace(/^\/(Users|home)\/[^/]+/, "~");
 
 /** The dial: how much of the load the movable sessions carry to move off, and what that frees. */
-function LoadDial({ value, count, freed, onChange }: { value: number; count: number; freed: { cpu?: number; rss: number }; onChange: (n: number) => void }) {
+export function LoadDial({ value, count, freed, onChange, byCount = false }: {
+  value: number; count?: number; freed?: { cpu?: number; rss: number }; onChange: (n: number) => void; byCount?: boolean;
+}) {
+  const unit = byCount ? "eligible sessions" : "session load";
   const fill = { background: `linear-gradient(to right, var(--sol-cyan) ${value}%, color-mix(in srgb, var(--sol-border) 25%, transparent) ${value}%)` };
   return (
-    <div className="space-y-2 rounded-xl bg-sol-bg-alt px-3.5 py-3" data-dial>
+    <div className="min-w-0 space-y-1 rounded-xl bg-sol-bg-alt px-3.5 py-2" data-dial>
       <div className="flex items-baseline gap-2 text-meta">
         <span className="text-sol-text-dim">Move off</span>
         <span className="text-[20px] font-semibold tabular-nums leading-none text-sol-text">{value}%</span>
-        <span className="text-sol-text-dim">of session load</span>
+        <span className="text-sol-text-dim">of {unit}</span>
         <span className="ml-auto tabular-nums text-sol-text-muted">
-          {count === 0 ? "nothing" : [plural(count, "session"), freed.cpu !== undefined ? fmtCpu(freed.cpu) : undefined, fmtBytes(freed.rss)].filter(Boolean).join(" · ")}
+          {count === undefined ? null : !freed || count === 0 ? plural(count, "session") : [plural(count, "session"), freed.cpu !== undefined ? fmtCpu(freed.cpu) : undefined, fmtBytes(freed.rss)].filter(Boolean).join(" · ")}
         </span>
       </div>
       <input
@@ -103,8 +106,8 @@ function LoadDial({ value, count, freed, onChange }: { value: number; count: num
         max={100}
         step={5}
         value={value}
-        aria-label="Share of session load to move off"
-        aria-valuetext={`${value}%, ${plural(count, "session")}`}
+        aria-label={`Share of ${unit} to move off`}
+        aria-valuetext={count === undefined ? `${value}%` : `${value}%, ${plural(count, "session")}`}
         onChange={(e) => onChange(Number(e.target.value))}
         style={fill}
         className="h-1.5 w-full cursor-pointer appearance-none rounded-full [&::-moz-range-thumb]:h-4 [&::-moz-range-thumb]:w-4 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-2 [&::-moz-range-thumb]:border-sol-bg [&::-moz-range-thumb]:bg-sol-cyan [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:border-2 [&::-webkit-slider-thumb]:border-sol-bg [&::-webkit-slider-thumb]:bg-sol-cyan"
@@ -276,6 +279,7 @@ export type OffloadReviewProps = {
   now: number;
   /** Sessions ticked in the table before opening review; without them every movable session starts ticked. */
   initialSelected?: string[];
+  initialPercent?: number;
   actions?: ResourceActions;
   actionsDisabledReason?: string;
   onClose: () => void;
@@ -283,13 +287,13 @@ export type OffloadReviewProps = {
   onStarted: (clientBatchId: string) => void;
 };
 
-export function OffloadReview({ plan: livePlan, sessions, sourceName, now, initialSelected, actions, actionsDisabledReason, onClose, onStarted }: OffloadReviewProps) {
+export function OffloadReview({ plan: livePlan, sessions, sourceName, now, initialSelected, initialPercent, actions, actionsDisabledReason, onClose, onStarted }: OffloadReviewProps) {
   const {
     plan, byId, titleOf, reachable, mode, setMode, canMove, going, destOf, rehearsalOf, bringOf,
     dialValue, setDial, leaving, poolShare, source, receiving, hostsUsed, sumOf, midTurn,
     allChecked, setAll, check, setBring, pinDestination, shownHost, busy, stayGroups, stayCount, stopping, stoppingOutside,
     wait, setWait, moveBlocked, start, setBackground, picked,
-  } = useOffloadReview({ plan: livePlan, sessions, initialSelected, actions, actionsDisabledReason });
+  } = useOffloadReview({ plan: livePlan, countFallback: true, sessions, initialSelected, initialPercent, actions, actionsDisabledReason });
   const off = actionsDisabledReason;
 
   return (
@@ -328,9 +332,7 @@ export function OffloadReview({ plan: livePlan, sessions, sourceName, now, initi
           <LoadBar label="Memory" before={source.before.memory} after={going.length ? source.after.memory : undefined} />
         </div>
 
-        {plan.destinations.length > 0 && poolShare > 0 && (
-          <LoadDial value={dialValue} count={going.length} freed={leaving} onChange={setDial} />
-        )}
+        {canMove.length > 0 && <LoadDial value={dialValue} byCount={!poolShare} count={going.length} freed={leaving} onChange={setDial} />}
 
         {plan.destinations.length === 0 ? (
           <div className="rounded-xl bg-sol-bg-alt px-4 py-3 text-[12px] text-sol-text-secondary">

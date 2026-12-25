@@ -91,6 +91,7 @@ describe("render gallery", () => {
     const src = read("web/lib/fenceRenderers.tsx");
     const body = src.slice(src.indexOf("export function renderFence("), src.indexOf("export function renderPre("));
     const known: Record<string, string> = {
+      '"cast-vault"': "cast-vault",
       '"mermaid"': "mermaid",
       LINE_FENCE_LANG,
       VIEW_FENCE_LANG,
@@ -99,7 +100,7 @@ describe("render gallery", () => {
       tryRenderCanvas: "cast-canvas",
       tryRenderCastDiff: DIFF_FENCE,
     };
-    const branches = [...body.matchAll(/language === ([\w"]+)|(tryRender\w+)\(language/g)].map((m) => m[1] ?? m[2]);
+    const branches = [...body.matchAll(/language === ([\w"-]+)|(tryRender\w+)\(language/g)].map((m) => m[1] ?? m[2]);
     expect(branches.filter((b) => !(b in known)), "a new fence: add it to the gallery and to `known`").toEqual([]);
     const fences = new Set(assistantText.flatMap((c) => [...c.matchAll(/^(?:```|~~~)([\w-]+)/gm)].map((m) => m[1])));
     expect(Object.values(known).filter((lang) => !fences.has(lang))).toEqual([]);

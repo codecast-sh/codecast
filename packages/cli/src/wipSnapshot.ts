@@ -38,6 +38,8 @@
  * needs nothing from the database.
  */
 
+import { GIT_PUSH } from "./gitPush.js";
+import { countingSemaphore } from "./semaphore.js";
 import { execFile } from "./proc.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -50,6 +52,8 @@ const execFileAsync = promisify(execFile);
 /** Hidden ref namespace. Verified against real GitHub: the push is accepted and
  * `ls-remote --heads` does not list it. Not refs/heads/* — see property 4. */
 export const WIP_REF_PREFIX = "refs/codecast/wip";
+
+export const SNAPSHOT_HINT = "Automatic snapshots are off by default. For future turns, turn them on in Settings > Daemon > Rewind on the session's machine.";
 
 export const BRANCH_TRAILER = "codecast-branch";
 
@@ -109,6 +113,15 @@ async function gitOnce(cwd: string, args: string[], env?: NodeJS.ProcessEnv, std
     child.stdin?.on("error", () => {});
     child.stdin?.end(stdin);
   });
+}
+
+// Per-checkout serialization still lets a burst of turn ends scan every
+// worktree at once, so those take one of two slots (createTurnSnapshot's `queue`).
+export const snapshotSlots = countingSemaphore(2);
+
+/** Stage into the snapshot's private index with one stat worker. */
+export async function snapshotAdd(cwd: string, args: string[], env: NodeJS.ProcessEnv): Promise<void> {
+  await git(cwd, ["-c", "core.preloadindex=false", "-c", "index.threads=1", ...args], env);
 }
 
 export async function gitTry(cwd: string, args: string[], env?: NodeJS.ProcessEnv, stdin?: string): Promise<string | null> {
@@ -231,7 +244,7 @@ export async function snapshotTree(cwd: string, exclude: string[] = []): Promise
     const env = { ...process.env, GIT_INDEX_FILE: path.join(indexDir, "index") };
     await git(cwd, ["read-tree", "HEAD"], env);
     const pathspecs = [".", ...exclude.map((p) => `:(exclude)${p}`)];
-    await git(cwd, ["add", "-u", "--", ...pathspecs], env);
+    await snapshotAdd(cwd, ["add", "-u", "--", ...pathspecs], env);
     const { stdout: others } = await execFileAsync("git", ["-C", cwd, "ls-files", "--others", "--exclude-standard", "-z", "--", ...pathspecs], { env, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
     // Without --directory the only entries ending in "/" are directories
     // holding a .git (a worktree or clone nested under an untracked dir).
@@ -241,7 +254,7 @@ export async function snapshotTree(cwd: string, exclude: string[] = []): Promise
     if (paths) {
       const pathspec = path.join(indexDir, "paths");
       fs.writeFileSync(pathspec, paths, { mode: 0o600 });
-      await git(cwd, ["--literal-pathspecs", "add", "-A", `--pathspec-from-file=${pathspec}`, "--pathspec-file-nul"], env);
+      await snapshotAdd(cwd, ["--literal-pathspecs", "add", "-A", `--pathspec-from-file=${pathspec}`, "--pathspec-file-nul"], env);
     }
     return await git(cwd, ["write-tree"], env);
   } finally {
@@ -311,12 +324,8 @@ export async function pushWipSnapshot(
   const { code, stderr, timedOut } = await runWipPush([
     "-C", cwd,
     ...(partial ? ["-c", "push.negotiate=true"] : []),
-    "push",
+    ...GIT_PUSH,
     "--force",
-    // A person's push.followTags makes git look up every ref origin has. In a
-    // partial clone each one it lacks is a fetch of its own: 39,000 of them on
-    // union-mobile, so the push never ended (ct-117143). It would push their tags too.
-    "--no-follow-tags",
     ...(partial ? ["--no-thin"] : []),
     opts.remote,
     ...opts.conversationIds.map((id) => `${opts.sha}:${wipRef(id)}`),

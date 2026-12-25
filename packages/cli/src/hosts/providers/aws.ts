@@ -150,6 +150,10 @@ export const awsProvider: HostProvider = {
   reboot(host) {
     aws(["ec2", "reboot-instances", "--instance-ids", host.id], host.region, host.profile);
   },
+  async sshBlock(host) {
+    const { sshBlock } = await import("./ec2Start.js");
+    return sshBlock(host, awsDescribe(host));
+  },
   grantKey(host, publicKey) {
     aws(["ec2-instance-connect", "send-ssh-public-key", "--instance-id", host.id, "--instance-os-user", host.user, "--ssh-public-key", publicKey], host.region, host.profile);
   },

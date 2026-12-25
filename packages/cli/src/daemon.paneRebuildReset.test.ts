@@ -26,4 +26,4 @@ test("a message resumed into a session whose pane died lets a later streak rebui
   f.hooks.live = undefined;
   for (let n = 17; n <= 21; n++) await attempt(n);
   expect(f.killed).toHaveLength(4);
-});
+}, 30_000); // 21 deliveries: 3 to 7 s alone on a busy machine

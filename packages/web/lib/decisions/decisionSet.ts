@@ -1,8 +1,8 @@
 import { useSyncExternalStore } from "react";
 
 // The decisions a decision page flips through with ‹ › and the arrow keys.
-// A set the address names (`?set=sd-1,sd-2`, written by a message that names
-// several) wins, so a shared link flips through the same ones; otherwise the
+// A set the address names (`?set=sd-1,sd-2`, written by a line's or a flow's
+// count of its decisions) wins, so a shared link flips through the same ones; otherwise the
 // Decisions list beside the page publishes its order here while it is drawn
 // as a list, and takes it back when it goes.
 

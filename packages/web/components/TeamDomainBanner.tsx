@@ -6,6 +6,7 @@ import { Users, X } from "lucide-react";
 import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
 import { humanizeConvexError } from "@codecast/shared/contracts";
 import { useInboxStore } from "../store/inboxStore";
+import { WorkEmailProof } from "./team/WorkEmailProof";
 
 const DISMISS_FOR_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -19,11 +20,7 @@ export function TeamDomainBanner() {
   const found = useQueryNoThrow(api.teamDiscovery.teamsForMyDomain, {}).data;
   const dismissedAt = useInboxStore((s) => s.clientState.dismissed?.team_domain ?? 0);
   const dismiss = useInboxStore((s) => s.updateClientDismissed);
-  const sendCode = useMutation(api.teamDiscovery.sendWorkEmailCode);
-  const confirmCode = useMutation(api.teamDiscovery.confirmWorkEmailCode);
   const requestToJoin = useMutation(api.teamDiscovery.requestToJoin);
-  const [phase, setPhase] = useState<"idle" | "sending" | "code" | "checking">("idle");
-  const [code, setCode] = useState("");
   const [error, setError] = useState("");
   const [asking, setAsking] = useState<string | null>(null);
 
@@ -32,23 +29,6 @@ export function TeamDomainBanner() {
   if (!found.needs_proof && open.length === 0) return null;
 
   const fail = (err: unknown) => setError(humanizeConvexError(err));
-  const startProof = () => {
-    setError("");
-    setPhase("sending");
-    sendCode({}).then(() => setPhase("code")).catch((err) => { fail(err); setPhase("idle"); });
-  };
-  const checkCode = () => {
-    setError("");
-    setPhase("checking");
-    // A wrong code is an answer, not a throw (convex/lib/emailProof): stay on the field and say so.
-    confirmCode({ code })
-      .then((result) => {
-        if (result.proven) return setPhase("idle");
-        setError(result.error);
-        setPhase("code");
-      })
-      .catch((err) => { fail(err); setPhase("code"); });
-  };
   const ask = (teamId: Id<"teams">) => {
     setError("");
     setAsking(teamId);
@@ -57,31 +37,7 @@ export function TeamDomainBanner() {
 
   let body: React.ReactNode;
   if (found.needs_proof) {
-    body = phase === "code" || phase === "checking" ? (
-      <form className="flex items-center gap-2" onSubmit={(e) => { e.preventDefault(); checkCode(); }}>
-        <span className="text-sm text-sol-text">Enter the code we emailed you</span>
-        <input
-          value={code}
-          onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
-          inputMode="numeric"
-          autoFocus
-          className="w-24 rounded border border-sol-border bg-sol-bg px-2 py-0.5 font-mono text-sm text-sol-text"
-          aria-label="Code"
-        />
-        <button type="submit" disabled={code.length !== 6 || phase === "checking"} className="text-sm font-medium text-sol-violet disabled:opacity-50">
-          Confirm
-        </button>
-      </form>
-    ) : (
-      <>
-        <span className="text-sm text-sol-text">
-          Someone at <span className="font-mono">@{found.domain}</span> may already be on codecast. Confirm your email to see their team.
-        </span>
-        <button onClick={startProof} disabled={phase === "sending"} className="shrink-0 text-sm font-medium text-sol-violet disabled:opacity-50">
-          {phase === "sending" ? "Sending…" : "Email me a code"}
-        </button>
-      </>
-    );
+    body = <WorkEmailProof domain={found.domain} />;
   } else {
     body = open.map((t) => (
       <span key={t._id} className="flex items-center gap-3">

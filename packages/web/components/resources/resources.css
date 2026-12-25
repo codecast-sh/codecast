@@ -5,6 +5,12 @@
 .res-root { container: res-root / inline-size; }
 .res-list { container: res-list / inline-size; }
 
+.res-offload-dial { flex: 1 1 19rem; min-width: 0; max-width: 44rem; }
+.res-offload-button { min-height: 3.25rem; min-width: min(100%, 15rem); }
+@container res-list (max-width: 38rem) {
+  .res-offload-dial, .res-offload-button { flex-basis: 100%; }
+}
+
 /* The move review takes the list's place in a narrow page and sits beside it
    in a wide one. */
 .res-list[data-reviewing] { display: none; }

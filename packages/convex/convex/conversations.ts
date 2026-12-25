@@ -1,4 +1,4 @@
-import { refuseSeatKill } from "./lib/seatKill";
+import { DAEMON_COMMAND_TTL_MS } from "@codecast/shared/contracts";
 import { hasDeliverableMessage } from "./lib/closeAside";
 import { rowAsks } from "./lib/rowAsks";
 import { parkedNow } from "./lib/decisionRing";
@@ -128,6 +128,7 @@ import { sharingRulesFor } from "./lib/sharingRules";
 export { attachSenderIdentities, conversationAuthorForAccess };
 import { currentMembershipVisibility, effectiveMembershipVisibility } from "./teamVisibility";
 import { activeTeamMembershipFor, canAccessConversation, isExpiredTemporary, rememberSessionId } from "./lib/access";
+import { LIVE_RUN_STATUSES } from "./lib/parkedWake";
 import { placement as linkPlacement } from "./lib/repoLinkPlacement";
 import { resolveWaitingOn, writeWaitingOn } from "./lib/waitingOn";
 import { dormantRailActivities, tallyInboxRows } from "./lib/sessionsTally";
@@ -188,6 +189,7 @@ import { parseServesHint } from "@codecast/shared/contracts/priorities";
 import { priorityOfNest } from "./lib/prioritySessionRow";
 import { killRetires } from "./lib/prioritySessionRow";
 import { queuedResumeFor } from "./lib/queuedResume";
+import { refuseSeatKill, recordStop, stopView, type StoppedBy } from "./lib/seatKill";
 import { stashedAtWithRide } from "./lib/stashRide";
 import { performSetThreadState } from "./lib/threadStateWrite";
 import { CHILD_AUQ_PROBE_BUDGET, LIVE_POOL_HYDRATE_BUDGET, prioritizeLivePoolIds } from "./lib/livePoolBudget";
@@ -4448,6 +4450,7 @@ export const resolveConversation = query({
   },
 });
 
+// A lookup: it answers with the session's address and changes nothing.
 export const getSessionLinks = mutation({
   args: {
     session_id: v.string(),
@@ -4469,15 +4472,8 @@ export const getSessionLinks = mutation({
       return { error: "Session not found" };
     }
 
-    let shareToken = conversation.share_token;
-    if (!shareToken) {
-      shareToken = generateShareToken();
-      await claimShareToken(ctx, "conversations", conversation, shareToken, authUserId, args.api_token);
-    }
-
     return {
       conversation_id: conversation._id,
-      share_token: shareToken,
       title: conversation.title,
       slug: conversation.slug,
       started_at: conversation.started_at,
@@ -11440,6 +11436,7 @@ export const inboxForCLI = query({
       const conv = await ctx.db.get(r.id as Id<"conversations">);
       r.last_person_turn_at = conv?.last_person_turn_at ?? null;
       if (conv) r.resume_queued = await queuedResumeFor(ctx, conv, now);
+      r.stopped = conv ? await stopView(ctx, conv, now) : null;
     }
     // Rows under the cluster cut: listed (and tallied above) under -a, omitted
     // otherwise — either way the figure is the same fold count.
@@ -12109,6 +12106,8 @@ export const cliSetSessionVisibility = mutation({
     api_token: v.optional(v.string()),
     // The calling session (`cast stash` / `cast kill` from a session): a priority session's stash or kill is guarded.
     from_session: v.optional(v.string()),
+    // A workflow run ending its own station's session: the stop is the run's, not the person's it runs as.
+    run_id: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     noteWriteCause(ctx, `cli:${args.action}`);
@@ -12194,8 +12193,10 @@ export const cliSetSessionVisibility = mutation({
     // `cast kill` is an EXPLICIT kill gesture, so it forces teardown even on an
     // already-dismissed session (whose worker a daemon bug may have revived) —
     // a re-asserted quiet dismiss still doesn't.
+    const caller = args.from_session ? await findConversationByAnyRefWhere(ctx, args.from_session, (c) => c.user_id?.toString() === userId.toString()) : null;
+    const by = args.run_id ? { run_id: args.run_id } : { user_id: userId, ...(caller ? { session: caller.short_id ?? String(caller._id).slice(0, 7) } : {}) };
     const { action: outcome, canceledSchedules, canceledMessages, cascaded, teardownEnqueued } =
-      await applyHideTransition(ctx, conv, patch, { forceKill: args.action === "kill", cause: `cli:${args.action}` });
+      await applyHideTransition(ctx, conv, patch, { forceKill: args.action === "kill", cause: `cli:${args.action}`, by });
     return {
       ok: true as const,
       short_id: shortId,
@@ -12217,8 +12218,9 @@ const RETIRE_BUSY_STATUSES = new Set(["working", "thinking", "compacting", "star
  * Why a session must not be retired now, or null when nothing would be lost. The run read the session settled and
  * found no other work of its own, but that read is old by the time it asks, and it only sees the inbox row. A kill
  * also cancels every trigger bound to the session, drops its queued messages and tears down its nested children.
+ * `askingRun` is the run retiring it at its own end, still running as it asks: any other live run keeps the session.
  */
-export async function retireRefusal(ctx: { db: any }, conv: any, expectedMessageCount: number, now: number): Promise<string | null> {
+export async function retireRefusal(ctx: { db: any }, conv: any, expectedMessageCount: number, now: number, askingRun?: Id<"workflow_runs">): Promise<string | null> {
   if (conv.inbox_killed_at) return "it is already stopped";
   // A pin is a person keeping it in their inbox: theirs to end, not the run's.
   if (conv.inbox_pinned_at) return "a person pinned it";
@@ -12227,6 +12229,7 @@ export async function retireRefusal(ctx: { db: any }, conv: any, expectedMessage
     .filter((m: any) => now - (m.last_heartbeat ?? 0) < HEARTBEAT_ALIVE_MS);
   const held = await queuedOrArmed(ctx, conv._id);
   if (held) return `${held} for it`;
+  if (await usedByAnotherRun(ctx, conv._id, askingRun)) return "another run still uses it";
   if ((await liveAgent(conv._id)).some((m: any) => RETIRE_BUSY_STATUSES.has(m.agent_status ?? ""))) return "it is working";
   // The kill cascades to its nested sessions, live or not, and takes their queued messages and triggers with them.
   const [subs, spawned] = await Promise.all([
@@ -12241,6 +12244,18 @@ export async function retireRefusal(ctx: { db: any }, conv: any, expectedMessage
     if (childHeld) return `${childHeld} for its nested session ${name}`;
   }
   return null;
+}
+
+/** Whether a live run beside `askingRun` was started by this session or carries its change: it sends its findings, gates and end here. */
+async function usedByAnotherRun(ctx: { db: any }, id: Id<"conversations">, askingRun?: Id<"workflow_runs">): Promise<boolean> {
+  for (const [index, field] of [["by_spawner_status", "spawner_conversation_id"], ["by_subject_status", "subject_conversation_id"]]) {
+    for (const status of LIVE_RUN_STATUSES) {
+      // Two at most: one of them may be the run that asks.
+      const runs = await ctx.db.query("workflow_runs").withIndex(index, (q: any) => q.eq(field, id).eq("status", status)).take(2);
+      if (runs.some((r: any) => r._id !== askingRun)) return true;
+    }
+  }
+  return false;
 }
 
 /** What a kill of this conversation would drop: a queued message, or an armed trigger. */
@@ -12261,6 +12276,8 @@ export const cliRetireSession = mutation({
     session: v.string(),
     // The transcript length the run read the session settled at: any later message means it moved since.
     expected_message_count: v.number(),
+    // The run that asks, at its end. A CLI from before this names none, so its own run reads as another and the session stays.
+    run_id: v.optional(v.id("workflow_runs")),
     api_token: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
@@ -12272,11 +12289,11 @@ export const cliRetireSession = mutation({
     );
     if (!conv) throw new Error(`No session found for "${args.session}" (you can only retire sessions you run or own)`);
     const shortId = conv.short_id ?? conv._id.toString().slice(0, 7);
-    const reason = await retireRefusal(ctx, conv, args.expected_message_count, Date.now());
+    const reason = await retireRefusal(ctx, conv, args.expected_message_count, Date.now(), args.run_id);
     if (reason) return { retired: false as const, short_id: shortId, reason };
     const patch = { inbox_dismissed_at: Date.now() };
     await ctx.db.patch(conv._id, patch);
-    await applyHideTransition(ctx, conv, patch, { forceKill: true, cause: "cli:retire" });
+    await applyHideTransition(ctx, conv, patch, { forceKill: true, cause: "cli:retire", by: { user_id: userId } });
     return { retired: true as const, short_id: shortId };
   },
 });
@@ -12424,7 +12441,7 @@ export const cliRestartSession = mutation({
     const conv = await resolveCommandableSession(ctx, userId, args.session, "restart");
     const { wasHidden, rearmed } = await resurfaceHiddenSession(ctx, conv, userId);
     const { deduplicated } = await enqueueKillAndResume(ctx, conv.user_id, conv, {
-      forceReconstitute: !!args.repair,
+      explicitRestart: true, forceReconstitute: !!args.repair,
     });
 
     return {
@@ -14102,20 +14119,21 @@ export async function resolveRestartTarget(
 }
 
 // Enqueue the kill→resume daemon command pair for a conversation, deduped
-// against an already-pending resume. Shared by restartSession (gentle resume
-// ladder on the daemon) and repairSession (force reconstitution from DB).
+// against an already-pending restart. Explicit Codex restarts rebuild history
+// with current settings; automatic recovery omits explicitRestart.
 export async function enqueueKillAndResume(
   ctx: MutationCtx,
   userId: Id<"users">,
-  conv: { _id: Id<"conversations">; session_id?: string; project_path?: string; git_root?: string; agent_type?: string; fork_status?: string; fork_daemon_args?: string; register_only?: boolean; model?: string; model_from_default?: string },
+  conv: { _id: Id<"conversations">; session_id?: string; project_path?: string; git_root?: string; agent_type?: string; owner_device_id?: string; fork_status?: string; fork_daemon_args?: string; register_only?: boolean; model?: string; model_from_default?: string },
   // requestId: the client's id for this restart (store restartSession).
   // It lands on the resume row, the one whose outcome IS the restart's, so the
   // row the click painted settles from it. A replayed request queues nothing.
   // start: fields a row still waiting in the work queue starts with instead of
   // its stored ones (a folder move's new folder). Only for that row: a
   // restart of a running session ignores it.
-  opts: { forceReconstitute?: boolean; switchAgent?: boolean; model?: string; effort?: string; requestId?: string; cause?: string; start?: Record<string, unknown> } = {},
+  opts: { explicitRestart?: boolean; forceReconstitute?: boolean; switchAgent?: boolean; model?: string; effort?: string; requestId?: string; cause?: string; start?: Record<string, unknown> } = {},
 ) {
+  opts = { ...opts, forceReconstitute: opts.forceReconstitute || (opts.explicitRestart && conv.agent_type === "codex") };
   if (conv.register_only) throw new Error("codecast does not resume a registered session");
   if (opts.cause) noteWriteCause(ctx, opts.cause);
   const now = Date.now();
@@ -14156,8 +14174,35 @@ export async function enqueueKillAndResume(
     .collect();
 
   const changesModel = opts.model !== undefined || opts.effort !== undefined;
+  // A plain resume has no stop ahead of it. Replace it before rebuilding so
+  // the new kill runs first and the old thread cannot keep editing unseen.
+  const replaced = new Set<string>();
+  let carriedArgs: Record<string, unknown> = {};
+  let carriedDevice: string | undefined;
+  if (opts.forceReconstitute && !opts.switchAgent) {
+    for (const command of pendingCommands) {
+      if (command.command !== "resume_session" || command.claimed_by ||
+          extractDaemonCommandConversationId(command.args) !== conv._id.toString()) continue;
+      const hasKill = pendingCommands.some(kill => kill.command === "kill_session" &&
+        extractDaemonCommandConversationId(kill.args) === conv._id.toString() &&
+        now - kill._creationTime < DAEMON_COMMAND_TTL_MS &&
+        kill.created_at < command.created_at &&
+        !pendingCommands.some(resume => resume.command === "resume_session" &&
+          extractDaemonCommandConversationId(resume.args) === conv._id.toString() &&
+          resume.created_at > kill.created_at && resume.created_at < command.created_at));
+      if (!hasKill) {
+        if (!conv.owner_device_id || !command.target_device_id || command.target_device_id === conv.owner_device_id) {
+          carriedArgs = { ...carriedArgs, ...JSON.parse(command.args || "{}") };
+          carriedDevice = command.target_device_id ?? carriedDevice;
+        }
+        await ctx.db.patch(command._id, { executed_at: now, error: "Superseded by restart; this resume did not execute", result: JSON.stringify({ superseded_by_restart: true }) });
+        replaced.add(command._id);
+      }
+    }
+  }
   const candidates = pendingCommands.filter(command => {
-    if ((changesModel || opts.switchAgent) && command.claimed_by) return false;
+    if (replaced.has(command._id)) return false;
+    if ((changesModel || opts.switchAgent || opts.forceReconstitute) && command.claimed_by) return false;
     if (!opts.switchAgent) return true;
     if (extractDaemonCommandConversationId(command.args) !== conv._id.toString()) return false;
     const args = JSON.parse(command.args || "{}");
@@ -14168,15 +14213,18 @@ export async function enqueueKillAndResume(
     command: "resume_session",
     now,
   })) {
-    if (changesModel) {
+    if (changesModel || opts.forceReconstitute) {
       const queued = candidates.find(command => hasRecentPendingDaemonCommand([command], {
         conversationId: conv._id.toString(), command: "resume_session", now,
       }));
       if (queued) {
         await ctx.db.patch(queued._id, {
+          ...(conv.owner_device_id ? { target_device_id: conv.owner_device_id } : {}),
           args: JSON.stringify({
+            ...carriedArgs,
             ...JSON.parse(queued.args || "{}"),
             ...modelArgs,
+            ...(opts.forceReconstitute ? { force_reconstitute: true } : {}),
             ...(opts.effort !== undefined ? { effort: opts.effort } : {}),
           }),
         });
@@ -14212,8 +14260,9 @@ export async function enqueueKillAndResume(
   await ctx.db.insert("daemon_commands", {
     user_id: userId,
     command: "resume_session",
+    target_device_id: conv.owner_device_id ?? carriedDevice,
     request_id: opts.requestId,
-    args: JSON.stringify(resumeArgs),
+    args: JSON.stringify({ ...carriedArgs, ...resumeArgs }),
     created_at: now + 1,
   });
 
@@ -14223,7 +14272,7 @@ export async function enqueueKillAndResume(
 
 /** The kill itself, for every caller that has already authenticated: the
  *  daemon teardown, the completed stamp, and the sweeps that keep it dead. */
-export async function killConversation(ctx: any, userId: Id<"users">, args: { conversation_id: Id<"conversations">; mark_completed?: boolean; session_id?: string }, opts?: { retiring?: boolean; cause?: string; keepWorkspace?: boolean }) {
+export async function killConversation(ctx: any, userId: Id<"users">, args: { conversation_id: Id<"conversations">; mark_completed?: boolean; session_id?: string }, opts?: { retiring?: boolean; cause?: string; keepWorkspace?: boolean; by?: StoppedBy; spare?: ReadonlySet<string> }) {
   noteWriteCause(ctx, opts?.cause ?? "killSession");
   const conv = await ctx.db.get(args.conversation_id);
   // The runner, or the session's second-party owner — same rule as
@@ -14256,7 +14305,8 @@ export async function killConversation(ctx: any, userId: Id<"users">, args: { co
     // First-kill time, preserved across re-kills (same rule as
     // applyHideTransition): a repeat kill re-runs teardown, it doesn't
     // rewrite when the session was retired.
-    const patch: Record<string, any> = conv.inbox_killed_at ? {} : { inbox_killed_at: Date.now() };
+    const at = conv.inbox_killed_at ?? Date.now();
+    const patch: Record<string, any> = { ...(conv.inbox_killed_at ? {} : { inbox_killed_at: at }), stop_record: recordStop(conv, { at, cause: opts?.cause ?? "killSession", by: opts?.by, already: !!conv.inbox_killed_at }) };
     // A persistent anchor session never auto-completes — a dismiss/kill gesture
     // on its pinned card puts it to sleep, it isn't retired. Only an explicit
     // decommissionAnchor (which clears `persistent` first) may complete it.
@@ -14295,7 +14345,7 @@ export async function killConversation(ctx: any, userId: Id<"users">, args: { co
     // unconditional enqueue above: this mutation IS an explicit kill gesture,
     // so an already-hidden child whose worker came back gets torn down again
     // rather than skipped — the group comes down as one unit.
-    await cascadeHideToNestedChildren(ctx, conv, { inbox_dismissed_at: Date.now() }, { forceKill: true, cause: opts?.cause ?? "killSession" });
+    await cascadeHideToNestedChildren(ctx, conv, { inbox_dismissed_at: Date.now() }, { forceKill: true, cause: opts?.cause ?? "killSession", by: opts?.by, spare: opts?.spare });
     // A killed session waiting in the work queue never starts.
     await leaveStartQueue(ctx, conv);
     if (!conv.persistent) await subagentEnded(ctx, conv, "killed");
@@ -14313,7 +14363,7 @@ export const killSession = mutation({
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Not authenticated");
 
-    return killConversation(ctx, userId, args);
+    return killConversation(ctx, userId, args, { by: { user_id: userId } });
   },
 });
 
@@ -14324,7 +14374,7 @@ export const killSession = mutation({
 export const killDismissedStation = internalMutation({
   args: { user_id: v.id("users"), conversation_id: v.id("conversations") },
   handler: async (ctx, args) => {
-    await killConversation(ctx, args.user_id, { conversation_id: args.conversation_id, mark_completed: true }, { cause: "station_dismissed", keepWorkspace: true });
+    await killConversation(ctx, args.user_id, { conversation_id: args.conversation_id, mark_completed: true }, { cause: "station_dismissed", keepWorkspace: true, by: { user_id: args.user_id } });
   },
 });
 
@@ -14360,7 +14410,7 @@ export const restartSession = mutation({
     // Daemon commands are polled by the RUNNER's daemon — for a second-party
     // owner restarting a session run by another account, address the commands
     // to the runner, not the caller (same routing as dispatch.resumeSession).
-    await enqueueKillAndResume(ctx, conv.user_id, conv, { requestId: args.request_id, cause: "restart" });
+    await enqueueKillAndResume(ctx, conv.user_id, conv, { requestId: args.request_id, cause: "restart", explicitRestart: true });
     return { conversation_id: conv._id, restored };
   },
 });

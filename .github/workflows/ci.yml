@@ -169,7 +169,7 @@ jobs:
         run: |
           bun test ./scripts/line.test.ts ./scripts/cli-release-ci-watch.test.ts ./infra/artifact-edge/worker.test.js ./infra/replay-player/src/clock.test.ts
           node --test infra/call-face-worker/turns.test.mjs
-          node --experimental-strip-types --test infra/call-scribe/turns.test.mjs
+          node --experimental-strip-types --test infra/call-scribe/turns.test.mjs infra/call-scribe/scribe.test.mjs
 
   build:
     needs: [code_paths]
@@ -657,7 +657,9 @@ jobs:
 
       - name: Unit tests (electron package)
         working-directory: packages/electron
-        run: xvfb-run -a bun run test
+        # Without -noreset, Xvfb resets each time its last client leaves, and an
+        # Electron the next test starts in that moment finds no display.
+        run: xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" bun run test
 
   # `cast computer` needs a Mac, a Swift toolchain and a real signed bundle, so
   # none of it can run on the ubuntu lanes above. ADVISORY on purpose: it is
@@ -756,6 +758,7 @@ jobs:
           src/imsg/service.test.ts
           src/imsg/socket.test.ts
           src/keychainLock.test.ts
+          src/psSnapshot.test.ts
           src/remote/device.async.test.ts
           src/resourceMonitor.parseEtime.test.ts
           src/resourceMonitor.test.ts
