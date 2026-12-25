@@ -1,9 +1,12 @@
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { resolvePageApp, type AppPermission } from "@codecast/shared/contracts/pageApp";
 import {
   consentGrants,
   consentLedger,
   consentToggles,
+  feedableApps,
   flipGrant,
   fullAccessBlock,
   grantRows,
@@ -18,6 +21,7 @@ import {
   shownAddress,
   type AppInfo,
   type ConsentRequest,
+  type InstalledApp,
 } from "../installedApps";
 
 const info = (o: Partial<AppInfo> = {}, permissions: AppPermission[] = ["notifications", "menu-bar", "full-access"]): AppInfo => ({
@@ -197,5 +201,20 @@ describe("the address a sheet or a row shows", () => {
   test("heads the install sheet's review", () => {
     const own = { ...req("install", info(), ["notifications"]), pageAddress: "pages.example.com/k3j2h4" };
     expect(consentLedger(own, new Set<AppPermission>(["notifications"]), shownAddress(own, "https://codecast.example.com/a/k3j2h4"), "win32").subject).toBe("pages.example.com/k3j2h4");
+  });
+});
+
+describe("the facts feed", () => {
+  const row = (slug: string, o: Partial<InstalledApp> = {}): InstalledApp => ({ slug, name: slug, iconUrl: "", version: 1, grantedVersion: 1, grants: [], requested: [], needsReview: false, platform: "win32", ...o });
+  test("asks for the apps of this window's server and leaves the apps of another server to the desktop", () => {
+    const mine = row("mine", { gate: { k: "key1" } });
+    const other = row("other", { elsewhere: true });
+    expect(feedableApps([mine, other]).map((a) => a.slug)).toEqual(["mine"]);
+    expect(feedableApps([other])).toEqual([]);
+  });
+  test("the feed component mounts a subscription only for those apps", () => {
+    const source = readFileSync(join(import.meta.dir, "../../components/installedApps/InstalledAppsFacts.tsx"), "utf8");
+    expect(source).toContain("feedableApps(installed).map(");
+    expect(source).not.toMatch(/\binstalled\.map\(/);
   });
 });
