@@ -2,11 +2,12 @@ import { expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { pollUntil } from "../../test-helpers/pollUntil.js";
 import { freePort } from "../instance.js";
 import { bridgeHostPidsOnPort } from "./host.js";
 
 // The bridge host and the Chrome it drives serve every session on the machine and
-// outlive the one that started them. Left in that session's directory, they kept
+// outlive the one that started them, and so do the ssh processes of a remote browser. Left in that session's directory, they kept
 // `cast ws destroy` from removing the worktree. macOS starts them through launchd
 // and `open`, which do not pass the directory on.
 test.if(process.platform === "linux")("the bridge host does not run in the directory it was started from", async () => {
@@ -47,8 +48,43 @@ test.if(process.platform === "linux")("the person's own Chrome does not run in t
       stderr: "pipe",
     });
     expect({ exit: run.exitCode, err: run.stderr.toString() }).toEqual({ exit: 0, err: "" });
-    for (let i = 0; i < 200 && !fs.existsSync(seen); i++) await Bun.sleep(50);
+    await pollUntil(() => fs.existsSync(seen), "the stand-in Chrome to start", { ms: 10_000, every: 50 });
     expect(fs.readFileSync(seen, "utf-8").trim()).toBe(fs.realpathSync(os.homedir()));
+  } finally {
+    fs.rmSync(tree, { recursive: true, force: true });
+  }
+}, 60_000);
+
+test("no ssh of a remote browser runs in the directory it was started from", async () => {
+  const tree = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "cast-ssh-cwd-")));
+  const seen = path.join(tree, "seen");
+  const bin = path.join(tree, "bin");
+  fs.mkdirSync(seen);
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, "ssh"), `#!/bin/sh
+case "$*" in
+  *" -N "*) kind=tunnel ;;
+  *" -n "*) kind=launch ;;
+  *"uname -s"*) kind=command; echo Linux ;;
+  *) kind=command; echo "Google Chrome 1" ;;
+esac
+pwd -P > "${seen}/$kind.$$.part" && mv "${seen}/$kind.$$.part" "${seen}/$kind.$$"
+`, { mode: 0o755 });
+  const script = `const { startRemoteBrowser } = await import(${JSON.stringify(path.join(import.meta.dir, "../remote.ts"))});
+    const cdp = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => Response.json({ Browser: "Chrome/1", webSocketDebuggerUrl: "ws://127.0.0.1/x" }) });
+    await startRemoteBrowser({ address: "192.0.2.1", user: "u", keyPath: "/k", remoteBaseDir: "/w", homeDir: "/h" }, { localPort: cdp.port });
+    process.exit(0);`;
+  const kinds = () => new Set(fs.readdirSync(seen).filter((f) => !f.endsWith(".part")).map((f) => f.split(".")[0]));
+  try {
+    const run = Bun.spawnSync([process.execPath, "--no-env-file", "-e", script], {
+      cwd: tree,
+      env: { ...process.env, CODECAST_DIR: path.join(tree, "config"), PATH: `${bin}:${process.env.PATH}` },
+      stderr: "pipe",
+    });
+    expect({ exit: run.exitCode, err: run.stderr.toString() }).toEqual({ exit: 0, err: "" });
+    await pollUntil(() => kinds().size === 3, "the command, launch and tunnel ssh to start", { ms: 10_000, every: 50 });
+    const dirs = fs.readdirSync(seen).map((f) => fs.readFileSync(path.join(seen, f), "utf-8").trim());
+    expect([...new Set(dirs)]).toEqual([fs.realpathSync(os.homedir())]);
   } finally {
     fs.rmSync(tree, { recursive: true, force: true });
   }
