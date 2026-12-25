@@ -5,11 +5,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import * as fs from "node:fs";
-import * as net from "node:net";
-import * as os from "node:os";
-import * as path from "node:path";
-import { hasLinuxDesktopDisplay, isCloudBrowserHost, isScreenlessLinux, linuxDisplayPlan, SCREEN_DISPLAY, xSocketPath } from "./hostScreen.js";
+import { isCloudBrowserHost, isScreenlessLinux, linuxDisplayPlan, SCREEN_DISPLAY, xSocketPath } from "./hostScreen.js";
 import { BRIDGE_DEFAULT_PORT } from "./bridge/protocol.js";
 import { ensureBridgeConfig, isLocalRealBrowserReady, readBridgeState, REMOTE_BRIDGE_PORT_BASE, REMOTE_BRIDGE_PORT_SPAN, startBridgeHost, writeBridgeState } from "./bridge/host.js";
 import { FakeExtension, TEST_TOKEN } from "./bridge/host.testutil.js";
@@ -65,65 +61,41 @@ describe("isCloudBrowserHost / shared & screenless Linux hosts (ct-111228, ct-11
     codecastDir.restore();
   });
 
-  test("recognises remote devices, CODECAST_CLOUD=1, shared Linux hosts, and screenless Linux (excluding WSL and live Linux desktops)", () => {
-    expect(isScreenlessLinux({}, "linux", false, false)).toBe(true);
-    expect(isScreenlessLinux({}, "linux", false, true)).toBe(false);
-    expect(isScreenlessLinux({ DISPLAY: ":0" }, "linux", false, false)).toBe(false);
-    expect(isScreenlessLinux({ WSL_DISTRO_NAME: "Ubuntu" }, "linux", undefined, false)).toBe(false);
-    expect(isScreenlessLinux({ WSL_INTEROP: "/run/WSL/1_interop" }, "linux", undefined, false)).toBe(false);
-    expect(isScreenlessLinux({}, "linux", true, false)).toBe(false);
-    expect(isScreenlessLinux({}, "darwin")).toBe(false);
-
-    expect(isCloudBrowserHost({}, { isRemote: true, platform: "darwin", sharedMarker: false })).toBe(true);
-    expect(isCloudBrowserHost({ CODECAST_CLOUD: "1" }, { isRemote: false, platform: "linux", sharedMarker: false, desktopDisplay: true })).toBe(true);
-    expect(isCloudBrowserHost({ DISPLAY: ":0" }, { isRemote: false, platform: "linux", sharedMarker: true })).toBe(true);
-    expect(isCloudBrowserHost({}, { isRemote: false, platform: "linux", sharedMarker: false, desktopDisplay: false })).toBe(true);
-    expect(isCloudBrowserHost({}, { isRemote: false, platform: "linux", sharedMarker: false, desktopDisplay: true })).toBe(false);
-    expect(isCloudBrowserHost({ WSL_DISTRO_NAME: "Ubuntu" }, { isRemote: false, platform: "linux", sharedMarker: false, desktopDisplay: false })).toBe(false);
-    expect(isCloudBrowserHost({ DISPLAY: ":0" }, { isRemote: false, platform: "linux", sharedMarker: false, desktopDisplay: false })).toBe(false);
-    expect(isCloudBrowserHost({}, { isRemote: false, platform: "darwin", sharedMarker: false })).toBe(false);
+  test.each([
+    // Unattended machines require POSITIVE proof: remote device, CODECAST_CLOUD=1, shared-host marker, or Codecast's Xvfb :99.
+    // Every other machine (Linux desktop with or without DISPLAY, WSL, Mac) defaults to asking the person to pair.
+    { name: "cloud host (isRemote)", env: {}, opts: { isRemote: true, platform: "linux" as const, sharedMarker: false, hasXvfb: false }, unattended: true },
+    { name: "cloud host (CODECAST_CLOUD=1)", env: { CODECAST_CLOUD: "1" }, opts: { isRemote: false, platform: "linux" as const, sharedMarker: false, hasXvfb: false }, unattended: true },
+    { name: "shared Linux host (/etc/codecast/shared-host)", env: { DISPLAY: ":0" }, opts: { isRemote: false, platform: "linux" as const, sharedMarker: true, hasXvfb: false }, unattended: true },
+    { name: "Linux host with Codecast Xvfb :99 and no DISPLAY", env: {}, opts: { isRemote: false, platform: "linux" as const, sharedMarker: false, hasXvfb: true }, unattended: true },
+    { name: "Linux desktop with DISPLAY", env: { DISPLAY: ":0" }, opts: { isRemote: false, platform: "linux" as const, sharedMarker: false, hasXvfb: false }, unattended: false },
+    { name: "Linux desktop whose daemon has no DISPLAY", env: {}, opts: { isRemote: false, platform: "linux" as const, sharedMarker: false, hasXvfb: false }, unattended: false },
+    { name: "WSL without DISPLAY", env: { WSL_DISTRO_NAME: "Ubuntu" }, opts: { isRemote: false, platform: "linux" as const, sharedMarker: false, hasXvfb: true }, unattended: false },
+    { name: "Mac without DISPLAY", env: {}, opts: { isRemote: false, platform: "darwin" as const, sharedMarker: false, hasXvfb: false }, unattended: false },
+  ])("machine table — $name (unpaired & paired)", ({ env, opts, unattended }) => {
+    expect(isCloudBrowserHost(env, opts)).toBe(unattended);
+    // Unpaired: only positively-proven unattended hosts treat themselves as having no human Chrome
+    expect(hostHasNoHumanChrome(unattended)).toBe(unattended);
+    expect(isLocalRealBrowserReady()).toBe(false);
+    // Paired human Chrome (no hostChrome flag): EVERY machine keeps the human's Chrome and reports peer-ready
+    writeBridgeState({ port: BRIDGE_DEFAULT_PORT, token: "t".repeat(64), hostPid: process.pid, extensionConnected: true, extensionSeenAt: Date.now() });
+    expect(hostHasNoHumanChrome(unattended)).toBe(false);
+    expect(isLocalRealBrowserReady()).toBe(true);
+    // Paired host-managed Chrome (hostChrome: true): unattended host owns its Chrome and is NOT offered as a peer desktop
+    writeBridgeState({ port: 41234, token: "t".repeat(64), hostPid: process.pid, extensionConnected: true, extensionSeenAt: Date.now(), hostChrome: true });
+    expect(hostHasNoHumanChrome(unattended)).toBe(unattended);
+    expect(isLocalRealBrowserReady()).toBe(false);
   });
 
-  test("unpaired Linux desktop without DISPLAY is detected via live X11/Wayland sockets (ignoring cloud Xvfb :99)", async () => {
-    const empty = () => [] as string[];
-    expect(hasLinuxDesktopDisplay({}, empty, 1000)).toBe(false);
-    // Cloud Xvfb :99 alone is NOT a desktop display
-    expect(hasLinuxDesktopDisplay({}, (d) => (d === "/tmp/.X11-unix" ? ["X99"] : []), 1000)).toBe(false);
-    // Live X11 desktop socket (:0 or :1) IS a desktop display even without DISPLAY in env
-    expect(hasLinuxDesktopDisplay({}, (d) => (d === "/tmp/.X11-unix" ? ["X99", "X0"] : []), 1000)).toBe(true);
-    // Live Wayland socket in XDG_RUNTIME_DIR or /run/user/<uid> IS a desktop display; lock files are ignored
-    expect(hasLinuxDesktopDisplay({}, (d) => (d === "/run/user/1000" ? ["wayland-0.lock", "bus"] : []), 1000)).toBe(false);
-    expect(hasLinuxDesktopDisplay({}, (d) => (d === "/run/user/1000" ? ["wayland-0"] : []), 1000)).toBe(true);
-    expect(hasLinuxDesktopDisplay({ XDG_RUNTIME_DIR: "/run/custom" }, (d) => (d === "/run/custom" ? ["wayland-1"] : []), 1000)).toBe(true);
-
-    // Real unix domain socket check (fs.lstatSync().isSocket()): regular files and Xvfb :99 do not match, live desktop sockets do
-    const tmpRuntime = fs.mkdtempSync(path.join(os.tmpdir(), "cast-wl-"));
-    const x11Dir = path.join(tmpRuntime, "x11");
-    fs.mkdirSync(x11Dir, { recursive: true });
-    const sockPath = path.join(tmpRuntime, "wayland-0");
-    const xvfbSock = path.join(x11Dir, "X99");
-    const desktopX11Sock = path.join(x11Dir, "X0");
-    const listen = (p: string) => new Promise<net.Server>((resolve, reject) => {
-      const s = net.createServer();
-      s.once("error", reject);
-      s.listen(p, () => resolve(s));
-    });
-    const servers: net.Server[] = [];
-    try {
-      fs.writeFileSync(sockPath, "not-a-socket");
-      servers.push(await listen(xvfbSock));
-      expect(hasLinuxDesktopDisplay({ XDG_RUNTIME_DIR: tmpRuntime }, undefined, null, x11Dir)).toBe(false);
-      fs.rmSync(sockPath);
-      servers.push(await listen(sockPath));
-      expect(hasLinuxDesktopDisplay({ XDG_RUNTIME_DIR: tmpRuntime }, undefined, null, x11Dir)).toBe(true);
-      await new Promise<void>((r) => servers.pop()!.close(() => r()));
-      expect(hasLinuxDesktopDisplay({ XDG_RUNTIME_DIR: tmpRuntime }, undefined, null, x11Dir)).toBe(false);
-      servers.push(await listen(desktopX11Sock));
-      expect(hasLinuxDesktopDisplay({ XDG_RUNTIME_DIR: tmpRuntime }, undefined, null, x11Dir)).toBe(true);
-    } finally {
-      for (const s of servers) await new Promise<void>((r) => s.close(() => r()));
-      fs.rmSync(tmpRuntime, { recursive: true, force: true });
-    }
+  test("isScreenlessLinux requires positive Xvfb :99 proof and excludes DISPLAY, WAYLAND_DISPLAY, WSL, and non-Linux", () => {
+    expect(isScreenlessLinux({}, "linux", false, true)).toBe(true);
+    expect(isScreenlessLinux({}, "linux", false, false)).toBe(false);
+    expect(isScreenlessLinux({ DISPLAY: ":0" }, "linux", false, true)).toBe(false);
+    expect(isScreenlessLinux({ WAYLAND_DISPLAY: "wayland-0" }, "linux", false, true)).toBe(false);
+    expect(isScreenlessLinux({ WSL_DISTRO_NAME: "Ubuntu" }, "linux", undefined, true)).toBe(false);
+    expect(isScreenlessLinux({ WSL_INTEROP: "/run/WSL/1_interop" }, "linux", undefined, true)).toBe(false);
+    expect(isScreenlessLinux({}, "linux", true, true)).toBe(false);
+    expect(isScreenlessLinux({}, "darwin", false, true)).toBe(false);
   });
 
   test("pairing a human Chrome profile clears stale hostChrome flag so target and peer readiness recover", async () => {

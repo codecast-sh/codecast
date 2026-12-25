@@ -1,10 +1,10 @@
 /**
  * Make the test process look like a person's machine: one with a display.
  *
- * A Linux box with no display owns its browser (hostScreen.ts
- * isScreenlessLinux), so on a screenless runner the browser suites that model
- * a laptop (the human's Chrome as the default, the setup card when it is not
- * paired) would test the server path instead. Each test gets a DISPLAY, and
+ * A Linux host running Codecast's own Xvfb screen (:99) with no DISPLAY owns
+ * its browser (hostScreen.ts isScreenlessLinux), so on a runner with Xvfb :99
+ * the browser suites that model a laptop (the human's Chrome as the default,
+ * the setup card when it is not paired) would test the server path instead. Each test gets a DISPLAY, and
  * child processes spawned with `...process.env` inherit it; the undo runs after.
  */
 
