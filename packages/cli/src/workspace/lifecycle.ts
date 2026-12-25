@@ -282,7 +282,7 @@ async function acquireWorkspaceUnlocked(repoRoot: string, name: string, opts: Ac
       copyWorkspaceFiles(manifest, repoRoot, made.path, inputRoot, freshWorktree);
 
       // Borrow the shared dependency directories (ct-49541): the ones the
-      // project asks for, and detected ones its install does not fill.
+      // project asks for, and detected ones its setup leaves alone.
       linkSharedDirectories(inputRoot ?? repoRoot, made.path, manifest.setup.share);
 
       // Run setup commands.

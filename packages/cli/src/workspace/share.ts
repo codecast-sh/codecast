@@ -15,8 +15,8 @@
  *     to the PRIMARY checkout's source, so tests silently run against two
  *     trees at once (see the worktree-node-modules-symlink-escapes-tree memory,
  *     ct-49541).
- *   - A directory the workspace's own install fills is shared only when the
- *     project's workspace.toml asks for it: the install would run through the
+ *   - A directory the workspace's own setup may fill is shared only when the
+ *     project's workspace.toml asks for it: the setup would write through the
  *     link, into the owning checkout's packages (ct-118378).
  *
  * The functions are synchronous: detection is a synchronous API, the git probe
@@ -43,31 +43,44 @@ export const SHARE_CANDIDATES: readonly string[] = [
   "vendor",
 ];
 
-/** Commands that install into a directory they do not name. */
-const FILLED_BY: Readonly<Record<string, RegExp>> = {
-  node_modules: /\b(npm|pnpm|yarn|bun)\b/,
-  ".venv": /\b(uv|poetry|pipenv)\b/,
-  vendor: /\b(bundle|composer)\b/,
-};
+/**
+ * The commands known to fill one shareable directory at most, and which. Each matches the whole of a plain command, so
+ * a script, a compound command or a tool missing here is not known.
+ */
+const KNOWN_COMMANDS: ReadonlyArray<{ command: RegExp; fills?: string }> = [
+  { command: /^(true|:)$/ },
+  { command: /^(npm (ci|install)|(pnpm|yarn|bun) install)( [\w@./:=-]+)*$/, fills: "node_modules" },
+  { command: /^(uv sync|poetry install|pipenv (sync|install))( [\w@./:=-]+)*$/, fills: ".venv" },
+  { command: /^bundle install( [\w@./:=-]+)*$/, fills: "vendor" },
+  // pip installs into whichever Python runs it, never the repo's .venv.
+  { command: /^(pip install|cargo fetch|go mod download)( [\w@./:=-]+)*$/ },
+];
 
-/** Whether these install commands write into `rel`: by the tool they run, or by naming it. */
-export function installFills(install: readonly string[], rel: string): boolean {
-  const named = new RegExp(`(?<![\\w.-])${rel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w.-])`);
-  return install.some((command) => FILLED_BY[rel]?.test(command) || named.test(command));
+/**
+ * Whether these setup commands may write into `rel`: true unless every one is known not to. A command nobody can read
+ * here (`make setup`, `npm run codegen`, `npx prisma generate`) counts as writing: withholding a link costs an install,
+ * and a wrong link costs the owning checkout its packages.
+ */
+export function setupMayFill(commands: readonly string[], rel: string): boolean {
+  return commands.some((raw) => {
+    const command = raw.trim();
+    const known = KNOWN_COMMANDS.find((k) => k.command.test(command));
+    return !known || known.fills === rel || command.split(/[\s=/]+/).includes(rel);
+  });
 }
 
 /**
- * Before an install runs in `tree`, take out the links to another checkout's directories that it would write through:
+ * Before setup runs in `tree`, take out the links to another checkout's directories that it may write through:
  * those a tree made before ct-118378 still holds. A link the project's workspace.toml asks for stays, read in the tree
  * and in the checkout that owns the directory, where the file may be untracked. Returns what was unlinked.
  */
-export function dropLinksInstallFills(tree: string, install: readonly string[]): string[] {
+export function dropLinksSetupFills(tree: string, commands: readonly string[]): string[] {
   // Only a linked worktree borrows: a link in a main checkout is its owner's.
   if (!fs.statSync(path.join(tree, ".git"), { throwIfNoEntry: false })?.isFile()) return [];
   const asks = (root: string, rel: string) => !!parseManifest(path.join(root, MANIFEST_REL_PATH))?.setup.share.includes(rel);
   return SHARE_CANDIDATES.filter((rel) => {
     const at = path.join(tree, rel);
-    if (!installFills(install, rel) || !fs.lstatSync(at, { throwIfNoEntry: false })?.isSymbolicLink()) return false;
+    if (!setupMayFill(commands, rel) || !fs.lstatSync(at, { throwIfNoEntry: false })?.isSymbolicLink()) return false;
     const target = fs.readlinkSync(at);
     if (!path.isAbsolute(target) || asks(tree, rel) || asks(path.dirname(target), rel)) return false;
     fs.unlinkSync(at);

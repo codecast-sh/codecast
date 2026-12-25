@@ -1,4 +1,4 @@
-/** A checkout's own install never writes through a link into the checkout that owns the packages (ct-118378). */
+/** A checkout's own setup never writes through a link into the checkout that owns the packages (ct-118378). */
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { execSync } from "node:child_process";
 import * as fs from "node:fs";
@@ -7,7 +7,7 @@ import * as path from "node:path";
 import { acquireWorkspace, healWorkspace } from "./lifecycle.js";
 import { reinstallWorkspace } from "./reinstall.js";
 import { resolveManifest } from "./resolver.js";
-import { installFills } from "./share.js";
+import { setupMayFill } from "./share.js";
 
 setDefaultTimeout(60_000);
 
@@ -44,19 +44,28 @@ function npmPackage(): void {
   write("package-lock.json", JSON.stringify({ ...pkg, lockfileVersion: 3, requires: true, packages: { "": pkg } }));
 }
 
-describe("which directories an install fills", () => {
-  test("by the tool it runs, or by naming the directory", () => {
-    expect(installFills(["pnpm install --frozen-lockfile"], "node_modules")).toBe(true);
-    expect(installFills(["uv sync"], ".venv")).toBe(true);
-    expect(installFills(["python3 -m venv .venv && .venv/bin/pip install -r requirements.txt"], ".venv")).toBe(true);
-    // pip installs into whichever Python runs it, never the repo's .venv.
-    expect(installFills(["pip install -r requirements.txt"], ".venv")).toBe(false);
-    expect(installFills(["uv sync"], "node_modules")).toBe(false);
-    expect(installFills(["true"], "node_modules")).toBe(false);
+describe("which directories setup may fill", () => {
+  const free = (command: string) => ["node_modules", ".venv", "venv", "vendor"].filter((rel) => !setupMayFill([command], rel));
+
+  test("a known command fills its own directory, or one it names", () => {
+    expect(free("true")).toEqual(["node_modules", ".venv", "venv", "vendor"]);
+    expect(free("pnpm install --frozen-lockfile")).toEqual([".venv", "venv", "vendor"]);
+    expect(free("uv sync")).toEqual(["node_modules", "venv", "vendor"]);
+    expect(free("pip install -r requirements.txt")).toEqual(["node_modules", ".venv", "venv", "vendor"]);
+    expect(free("pip install --target=vendor -r requirements.txt")).toEqual(["node_modules", ".venv", "venv"]);
+  });
+
+  test("a command it cannot read may fill any of them", () => {
+    for (const command of ["bash setup.sh", "make setup", "npm run codegen", "npx prisma generate", "true && npm ci", "pip install $(cat deps)"]) expect(free(command)).toEqual([]);
+  });
+
+  test("one such command among known ones is enough", () => {
+    expect(setupMayFill(["true", "npm ci"], "node_modules")).toBe(true);
+    expect(setupMayFill([], "node_modules")).toBe(false);
   });
 });
 
-describe("the resolved share list follows the install that will run", () => {
+describe("the resolved share list follows the setup that will run", () => {
   const share = () => resolveManifest(repo).setup.share;
 
   test("a detected install", () => {
@@ -68,7 +77,7 @@ describe("the resolved share list follows the install that will run", () => {
     write("requirements.txt", "");
     expect(share()).toEqual(["node_modules", ".venv"]);
     write(".codecast/workspace.toml", '[setup]\ninstall = ["uv pip install --python .venv/bin/python -r requirements.txt"]\n');
-    expect(share()).toEqual(["node_modules"]);
+    expect(share()).toEqual([]);
     npmPackage();
     write(".codecast/workspace.toml", '[setup]\ninstall = ["true"]\n');
     expect(share()).toEqual(["node_modules", ".venv"]);
@@ -87,6 +96,25 @@ describe("the owning checkout keeps its packages", () => {
     expect(workspace.manifest.setup.install).toEqual(["npm ci"]);
     expect(dep()).toBe(true);
     expect(isLink(path.join(workspace.path, "node_modules"))).toBe(false);
+  });
+
+  test.each([
+    ["a script", 'install = ["bash setup.sh"]'],
+    ["a later setup step", 'install = ["true"]\ngenerate = ["npm ci"]'],
+  ])("when %s runs the install", async (_, setup) => {
+    npmPackage();
+    write("setup.sh", "npm ci\n");
+    write(".codecast/workspace.toml", `[setup]\n${setup}\n`);
+    commit();
+    const { workspace } = await acquireWorkspace(repo, "hidden", opts);
+    expect(dep()).toBe(true);
+    // The same for a link the tree already holds.
+    const at = path.join(workspace.path, "node_modules");
+    fs.rmSync(at, { recursive: true, force: true });
+    fs.symlinkSync(path.join(repo, "node_modules"), at);
+    await healWorkspace(repo, "hidden");
+    expect(dep()).toBe(true);
+    expect(isLink(at)).toBe(false);
   });
 
   test("when a checkout that still holds an old link installs again or is healed", async () => {
