@@ -9,8 +9,13 @@
 // run gives them a day. A flow that composes it with `send=""` sends nothing
 // and only waits (a team whose deploys a person sends). Every wait names its
 // target, what it waits for, how long it has waited and its deadline; a missed
-// deadline, or the wait's cap (the longest deadline and an hour), posts one
-// blocker on the task and stops at Deploy stuck. A run with no merged commit
+// deadline, or the 25-hour active wait cap (the longest deadline and an hour),
+// posts one blocker on the task and stops at Deploy stuck. While production is
+// paused, both per-target deadlines and the 25-hour active cap stand still and
+// resume with the time they had left once the pause lifts; if a wait reaches
+// 7 days of wall-clock time while production is still paused it ends at Still
+// paused (exit 6, noting the change is on main, never Deploy stuck or Deploy
+// failed). A run with no merged commit
 // stops at once at Not merged. The wait parks: while it stands here the run
 // holds no slot and no session. A flow that composes it may name targets the
 // change does not wait for (`except="agent-worker"`): one held back on
@@ -22,15 +27,17 @@
 digraph deploy {
   graph [kind="segment", label="Deploy", description="Send the merged change's release targets, and wait until it is live on every target it touches", takes="branch", params="except send=release"]
   start [shape=Mdiamond]
-  wait [label="Go live", shape=parallelogram, parks=true, timeout=90900,
+  wait [label="Go live", shape=parallelogram, parks=true, timeout=695700,
     script="cast flow await-deploy --merge \"$run_dir/merge.json\" --base $default_branch --branch \"$branch\" --run $run_id --node $station_id --task \"$task_id\" --files \"$change_files\" --except \"$except\" --send \"$send\""]
   live     [shape=Msquare, label="Live"]
   unmerged [shape=Msquare, label="Not merged", stop="$wait.output"]
   stuck    [shape=Msquare, label="Deploy stuck", shared="deploy_stuck", stop="$wait.output"]
+  paused   [shape=Msquare, label="Still paused", stop="$wait.output"]
   failed   [shape=Msquare, label="Deploy failed", shared="deploy_failed", stop="$wait.output"]
   start -> wait
   wait -> live     [condition="outcome = success"]
   wait -> unmerged [condition="outcome = failure and wait.exit_code = 4"]
   wait -> stuck    [condition="outcome = failure and wait.exit_code = 5"]
-  wait -> failed   [condition="outcome = failure and wait.exit_code != 4 and wait.exit_code != 5"]
+  wait -> paused   [condition="outcome = failure and wait.exit_code = 6"]
+  wait -> failed   [condition="outcome = failure and wait.exit_code != 4 and wait.exit_code != 5 and wait.exit_code != 6"]
 }
