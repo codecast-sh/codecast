@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { readdirSync } from "node:fs";
-import { refreshArmedTriggerKind } from "./agentTasks";
+import { patchTask, refreshArmedTriggerKind } from "./agentTasks";
 import { armedTriggerKindFor, isArmedTriggerHomeOfKind } from "./dormancy";
 import { pinCapExceeded, INBOX_PINNED_CAP } from "./inboxProjection";
 import { makeFakeDb } from "./testDb";
@@ -81,6 +81,65 @@ describe("refreshArmedTriggerKind", () => {
     const db = makeFakeDb({ conversations: [], agent_tasks: [task({})] });
     await refreshArmedTriggerKind({ db }, CONV as any);
     expect(db._patched.length).toBe(0);
+  });
+});
+
+describe("patchTask follows one trigger without reading its home's others", () => {
+  // Counts the reads of agent_tasks through the home's index: the read that
+  // made every claim and skip on a busy session conflict with every other.
+  function seeded(kind: string, ...tasks: Record<string, any>[]) {
+    const db = makeFakeDb({ conversations: [{ _id: CONV, user_id: "users_me", armed_trigger_kind: kind }], agent_tasks: tasks });
+    const scans = { n: 0 };
+    const query = db.query.bind(db);
+    db.query = ((table: string) => { if (table === "agent_tasks") scans.n++; return query(table); }) as typeof db.query;
+    const kindNow = async () => (await db.get(CONV)).armed_trigger_kind;
+    const patch = async (id: string, fields: Record<string, any>) => patchTask({ db }, await db.get(id), fields);
+    return { db, scans, kindNow, patch };
+  }
+
+  test("a claim and the re-arm after a skip read none of them", async () => {
+    const s = seeded("standing", task({ _id: "agent_tasks_a", schedule_type: "recurring" }), task({ _id: "agent_tasks_b" }));
+    await s.patch("agent_tasks_a", { status: "running", lease_holder: "d" });
+    await s.patch("agent_tasks_a", { status: "scheduled", lease_holder: undefined, run_at: 5 });
+    expect(s.scans.n).toBe(0);
+    expect(await s.kindNow()).toBe("standing");
+  });
+
+  test("arming raises the home, and never lowers a stronger one", async () => {
+    const s = seeded("none", task({ _id: "agent_tasks_a", status: "paused" }), task({ _id: "agent_tasks_b", status: "paused", schedule_type: "recurring" }));
+    await s.patch("agent_tasks_a", { status: "scheduled" });
+    expect(await s.kindNow()).toBe("once");
+    await s.patch("agent_tasks_b", { status: "scheduled" });
+    expect(await s.kindNow()).toBe("standing");
+    await s.patch("agent_tasks_a", { status: "paused" });
+    await s.patch("agent_tasks_a", { status: "scheduled" });
+    expect(await s.kindNow()).toBe("standing");
+  });
+
+  test("a trigger that stops, fails or leaves the home gives it the survivors' kind", async () => {
+    for (const fields of [{ status: "completed" }, { last_run_failed: true }, { last_run_needs_attention: true }, { schedule_type: "once", status: "paused" }, { originating_conversation_id: undefined }]) {
+      const s = seeded("standing", task({ _id: "agent_tasks_a", schedule_type: "recurring" }), task({ _id: "agent_tasks_b" }));
+      await s.patch("agent_tasks_a", fields);
+      expect(await s.kindNow()).toBe("once");
+    }
+  });
+
+  test("a trigger moved to another session arms that one", async () => {
+    const s = seeded("standing", task({ _id: "agent_tasks_a", schedule_type: "recurring" }));
+    await s.db.insert("conversations", { user_id: "users_me", title: "elsewhere" });
+    const to = (await s.db.query("conversations").collect()).find((c: any) => c.title === "elsewhere")._id;
+    await s.patch("agent_tasks_a", { originating_conversation_id: to });
+    expect(await s.kindNow()).toBe("none");
+    expect((await s.db.get(to)).armed_trigger_kind).toBe("standing");
+  });
+
+  test("a second write through a caller's stale copy still moves the home", async () => {
+    const s = seeded("once", task({ _id: "agent_tasks_a" }));
+    const copy = { ...(await s.db.get("agent_tasks_a")) };
+    await patchTask({ db: s.db }, copy, { status: "paused" });
+    expect(await s.kindNow()).toBe("none");
+    await patchTask({ db: s.db }, copy, { status: "scheduled" });
+    expect(await s.kindNow()).toBe("once");
   });
 });
 
@@ -201,7 +260,7 @@ describe("every agent_tasks writer restamps the home (exhaustive)", () => {
 
   test("the patchTask chokepoint exists and restamps", () => {
     expect(src).toContain("async function patchTask");
-    expect(src).toMatch(/await ctx\.db\.patch\(task\._id, patch\);\s*\n\s*if \(task\.originating_conversation_id\) await refreshArmedTriggerKind\(ctx, task\.originating_conversation_id\);/);
+    expect(src).toMatch(/await ctx\.db\.patch\(task\._id, patch\);\s*\n\s*if \(String\(home\) === String\(newHome\)\) \{[\s\S]{0,250}if \(home && ends\) await refreshArmedTriggerKind\(ctx, home\);\s*\n\s*else if \(home\) await followArmedTrigger\(ctx, home, before, after\);/);
   });
 
   test("no raw ctx.db.patch outside patchTask writes an armed-relevant field", () => {
@@ -238,7 +297,7 @@ describe("every agent_tasks writer restamps the home (exhaustive)", () => {
   test("insert and delete each pair with a restamp", () => {
     // One insert site (insertTask), restamped right after by its caller path.
     expect(src.match(/\.insert\("agent_tasks"/g)?.length).toBe(1);
-    expect(src).toMatch(/await refreshArmedTriggerKind\(ctx, args\.originating_conversation_id as Id<"conversations">\);/);
+    expect(src).toMatch(/await followArmedTrigger\(ctx, args\.originating_conversation_id as Id<"conversations">, "none", /);
     // One delete site (deleteTaskCascade), restamping the old home.
     const deleteSites = src.match(/ctx\.db\.delete\(task\._id\)/g) ?? [];
     expect(deleteSites.length).toBe(1);
