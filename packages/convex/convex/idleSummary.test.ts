@@ -92,7 +92,7 @@ describe("buildSettlePrompt / parseSettleReply", () => {
     expect(parseSettleReply("ASKED: fix login\nLEFT: nothing\nVERDICT: done\nNEED: none\nSUMMARY: Shipped the fix")).toEqual({ verdict: "done", need: null, summary: "Shipped the fix" });
     expect(parseSettleReply("VERDICT: needs input\nNEED: decision\nSUMMARY: Choose an option")).toEqual({ verdict: "needs_input", need: "decision", summary: "Choose an option" });
     expect(parseSettleReply("VERDICT: machine wait\nSUMMARY: Waiting on CI").verdict).toBe("machine_wait");
-    expect(parseSettleReply("VERDICT: stalled\nNEED: none\nSUMMARY: Tell it to run the native build")).toEqual({ verdict: "needs_input", need: null, summary: "Tell it to run the native build" });
+    expect(parseSettleReply("VERDICT: stalled\nNEED: none\nSUMMARY: Tell it to run the native build")).toEqual({ verdict: "stalled", need: null, summary: "Tell it to run the native build" });
     // A stale "dormant" (older prompt) is not a verdict: the row keeps its needs-input default.
     expect(parseSettleReply("VERDICT: dormant\nSUMMARY: Waiting on CI").verdict).toBeNull();
     expect(parseSettleVerdict("DONE")).toBe("done");
@@ -220,7 +220,7 @@ describe("settle request golden", () => {
 
 describe("a model that does not answer", () => {
   let n = 0;
-  const run = async (model: ReturnType<typeof slowModel>) => {
+  const run = async (model: ReturnType<typeof slowModel>, silent = false) => {
     const t = convexTest(schema, { "./_generated/server.ts": () => import("./_generated/server"),
       "./syncOutbox.ts": () => import("./syncOutbox"), "./idleSummary.ts": () => import("./idleSummary"),
       "./sessionInsights.ts": () => import("./sessionInsights"), "./jobLag.ts": () => import("./jobLag"), "./vendorCoverage.ts": () => import("./vendorCoverage") });
@@ -234,7 +234,7 @@ describe("a model that does not answer", () => {
     model.install();
     try {
       const started = Date.now();
-      await t.action(internal.idleSummary.generateIdleSummary, { conversation_id: id });
+      await t.action(internal.idleSummary.generateIdleSummary, { conversation_id: id, silent });
       return { took: Date.now() - started, conv: (await t.run((ctx) => ctx.db.get(id)))! };
     } finally {
       model.restore();
@@ -250,6 +250,13 @@ describe("a model that does not answer", () => {
     expect(took).toBeLessThan(65_000);
     expect(conv.idle_summary).toBeUndefined();
     expect(conv.settle_verdict).toBeUndefined();
+  });
+
+  test("a silent recovery saves the summary without starting an insight", async () => {
+    const model = slowModel((call) => call === 0 ? () => settled() : null);
+    const { conv } = await run(model, true);
+    expect(conv.idle_summary).toBe("Fixed the login test.");
+    expect(model.calls).toHaveLength(1);
   });
 
   test("the insight inside it gets only what is left of the job's 90 seconds", async () => {
@@ -297,11 +304,12 @@ describe("classifySettle gate", () => {
     return await t.mutation(internal.idleSummary.classifySettle, { conversation_id });
   };
 
-  test("a done claim gets the call; a dormant or waiting one does not", async () => {
+  test("checks done claims and leaves parks alone by default", async () => {
     expect(await run("done")).toEqual({ scheduled: true });
     expect(await run("idle")).toEqual({ scheduled: true });
+    expect(await run("dormant", { updated_at: Date.now() })).toEqual({ scheduled: false, reason: "declared" });
+    expect(await run("waiting", { updated_at: Date.now() })).toEqual({ scheduled: false, reason: "declared" });
     expect(await run("dormant")).toEqual({ scheduled: false, reason: "declared" });
-    expect(await run("waiting")).toEqual({ scheduled: false, reason: "declared" });
     expect(await run("working")).toEqual({ scheduled: false, reason: "status_working" });
   });
 

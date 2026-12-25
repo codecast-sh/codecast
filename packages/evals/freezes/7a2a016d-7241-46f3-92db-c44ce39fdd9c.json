@@ -1,0 +1,26 @@
+{
+  "name": "settle asked-to-stop-mid-work",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:asked-to-stop-mid-work"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "settle:asked-to-stop-mid-work",
+    "title": "settle asked-to-stop-mid-work"
+  },
+  "asOf": "2026-09-01T12:00:00.000Z",
+  "trigger": {
+    "type": "settle"
+  },
+  "meta": {
+    "surface": "settle",
+    "visibility": "public",
+    "snapshot": "fixtures/settle/asked-to-stop-mid-work.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "7a2a016d-7241-46f3-92db-c44ce39fdd9c",
+  "createdAt": "2026-12-25T17:31:01.730Z"
+}

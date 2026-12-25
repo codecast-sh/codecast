@@ -1,0 +1,26 @@
+{
+  "name": "settle ci-running-check-back",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:ci-running-check-back"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "settle:ci-running-check-back",
+    "title": "settle ci-running-check-back"
+  },
+  "asOf": "2026-09-01T12:00:00.000Z",
+  "trigger": {
+    "type": "settle"
+  },
+  "meta": {
+    "surface": "settle",
+    "visibility": "public",
+    "snapshot": "fixtures/settle/ci-running-check-back.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "1a16f25e-b01d-4b0c-96bb-146e8dc3f4c5",
+  "createdAt": "2026-12-25T17:56:29.172Z"
+}

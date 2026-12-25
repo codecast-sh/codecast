@@ -353,6 +353,9 @@ export async function bounceFromEndedSession(ctx: { db: any }, msg: any): Promis
   }
 }
 
+// Stop and recovery use the same queue key for a human turn.
+export const quietTurnClientId = (personTurn: number) => `quiet-turn:${personTurn}`;
+
 // Shared insert path for queueing a message to a conversation's daemon: dedups on
 // client_id, inserts the pending row, and wakes the conversation (un-dismisses,
 // flips completed→active). Both human sends (sendMessageToSession) and session→
@@ -596,6 +599,7 @@ export async function enqueuePendingMessage(
     ...(conversation.status === "completed" ? { status: "active" } : {}),
     ...wakeHideFields(conversation, { machine: hideWake }),
     ...(fields.origin !== "scheduler" && !fields.quiet && conversation.inbox_snoozed_until ? { inbox_snoozed_until: undefined } : {}),
+    ...(fields.human && conversation.quiet_turn_stopped ? { quiet_turn_stopped: undefined } : {}),
     ...(answersThreadState ? answeredThreadStateFields() : {}),
     // New input opens a new turn, which owes its own report (workerSettle.ts).
     ...(conversation.reported_to_parent_at ? { reported_to_parent_at: undefined } : {}),
