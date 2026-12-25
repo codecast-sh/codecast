@@ -295,6 +295,51 @@ await waitAtMost(fetchRemote(${JSON.stringify(r.clone)}, ["origin", "--quiet"], 
     expect(calls()).toBe(2);
   });
 
+  /** A few objects, one of them large, sent by one process at 20 KB each 200 ms, `stopAt` bytes at most. */
+  const trickled = async (r: ReturnType<typeof behind>, stopAt = Infinity) => {
+    r.release();
+    expect((await fetchRemote(r.clone, ["origin", "--quiet"])).ok).toBe(true);
+    fs.writeFileSync(path.join(r.src, "big"), randomBytes(900_000));
+    git(r.src, "add", "-A");
+    git(r.src, "commit", "-q", "-m", "one big file");
+    git(r.src, "push", "-q", r.origin, "main");
+    const relay = path.join(dir, "relay.mjs"), ssh = path.join(dir, "trickle");
+    fs.writeFileSync(relay, `import { spawn } from "node:child_process";
+const up = spawn(${JSON.stringify(REAL_GIT)}, ["upload-pack", ${JSON.stringify(r.origin)}], { stdio: ["inherit", "pipe", "ignore"] });
+let held = Buffer.alloc(0), pack = false, sent = 0;
+up.stdout.on("data", (d) => {
+  pack ||= d.includes("PACK");
+  if (pack) held = Buffer.concat([held, d]); else process.stdout.write(d);
+});
+setInterval(() => {
+  if (!held.length || sent >= ${stopAt === Infinity ? "Infinity" : stopAt}) return;
+  process.stdout.write(held.subarray(0, 20000));
+  sent += 20000;
+  held = held.subarray(20000);
+}, 200);
+up.on("close", () => setInterval(() => held.length || process.exit(0), 50));
+`);
+    fs.writeFileSync(ssh, `#!/bin/sh\nexec "${process.execPath}" "${relay}"\n`, { mode: 0o755 });
+    git(r.clone, "config", "core.sshCommand", ssh);
+  };
+
+  // Elsewhere ps shows hundredths of a second, which a window of 2s can still miss.
+  test.skipIf(process.platform !== "linux")("is told from a small pack that comes slowly, with no file to watch", async () => {
+    const r = behind();
+    await trickled(r);
+    const began = Date.now(), packs = r.packs();
+    expect(await fetchRemote(r.clone, ["origin", "--quiet"], { idleMs: 2_000 })).toMatchObject({ ok: true });
+    expect(Date.now() - began).toBeGreaterThan(7_000);
+    expect(r.upToDate()).toBe(true);
+    expect(r.packs()).toEqual(packs); // unpacked, not kept as a pack
+  });
+
+  test("half way through a small pack is ended too", async () => {
+    const r = behind();
+    await trickled(r, 200_000);
+    expect(await fetchRemote(r.clone, ["origin", "--quiet"], { idleMs: 3_000 })).toMatchObject({ ok: false, timedOut: true, received: true, stderr: expect.stringContaining("stood still") });
+  });
+
   test("is told from one that indexes a pack it has whole, which runs on", async () => {
     const r = behind();
     fs.writeFileSync(path.join(dir, "clone/busy"), "");
