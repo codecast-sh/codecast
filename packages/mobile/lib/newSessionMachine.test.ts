@@ -1,0 +1,41 @@
+import { expect, test } from 'bun:test';
+import { intendedMachineId } from '@codecast/web/lib/machinePicker';
+import { newSessionMachine } from './newSessionMachine';
+
+const base = { online: true, last_seen: Date.now(), platform: 'linux', is_remote: true, local_project_roots: [] as string[] };
+const mac = { ...base, device_id: 'mac', label: 'Studio', platform: 'darwin', is_remote: false };
+const reserved = { ...base, device_id: 'reserved', label: 'Union CI 1', reserved_for: 'Union CI' };
+const line = { ...base, device_id: 'line', label: 'Union Line 4', line_host: true };
+const roster = [reserved, line, mac];
+const open = (machines: typeof roster, ui: { defaultDevice?: string; lastPicked?: string } = {}, picked: string | null = null) =>
+  newSessionMachine(machines, { picked, intended: picked ? null : intendedMachineId(machines, ui), projectPath: '' });
+const ids = (r: ReturnType<typeof open>) => r.devices.map((d) => d.device_id).sort();
+
+test('dedicated workers are not offered', () => {
+  expect(ids(open(roster))).toEqual(['mac']);
+});
+
+test('a worker saved as the default is named and stamped, never shown as Auto', () => {
+  const r = open(roster, { defaultDevice: 'reserved' });
+  expect(r.targetDeviceId).toBe('reserved');
+  expect(r.selectedDevice?.label).toBe('Union CI 1');
+  expect(ids(r)).toEqual(['mac', 'reserved']);
+});
+
+test('a line host picked last is named and stamped', () => {
+  const r = open(roster, { lastPicked: 'line' });
+  expect(r.targetDeviceId).toBe('line');
+  expect(r.selectedDevice?.label).toBe('Union Line 4');
+});
+
+test('a line host that is the only machine still shows its row, left to routing', () => {
+  const r = open([line]);
+  expect(r.selectedDevice?.device_id).toBe('line');
+  expect(r.targetDeviceId).toBeUndefined();
+});
+
+test('a hand pick is stamped, and the default stays listed beside it', () => {
+  const r = newSessionMachine(roster, { picked: 'line', intended: null, projectPath: '' });
+  expect(r.targetDeviceId).toBe('line');
+  expect(ids(r)).toEqual(['line', 'mac']);
+});

@@ -14,11 +14,11 @@ import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { Theme, Spacing, themedStyles, useTheme } from '@/constants/Theme';
 import { useInboxStore, type BucketItem, sortLabels } from '@codecast/web/store/inboxStore';
 import {
-  AGENT_MODEL_CONFIG, AGENT_PICKER_OPTIONS, compareMachineChips, fromConvexAgentType, isHostedAgentType, toConvexAgentType,
+  AGENT_MODEL_CONFIG, AGENT_PICKER_OPTIONS, fromConvexAgentType, isHostedAgentType, toConvexAgentType,
   type AgentClientId, type DeviceClaudeProfileInventory, type DeviceModelInventory,
 } from '@codecast/shared/contracts';
 import { modelInventoryIds, modelRail } from '@codecast/shared/contracts/modelRail';
-import { defaultMachineId, intendedMachineId, listedMachines, projectOfPath, savedDefaultProject } from '@codecast/web/lib/machinePicker';
+import { intendedMachineId, projectOfPath, savedDefaultProject } from '@codecast/web/lib/machinePicker';
 import { firstServableProject, machineLacksProject, projectPathOnPick, routeProjectPick } from '@codecast/web/lib/sessionMachines';
 import { ModelEffortSheet } from '@/components/ModelEffortSheet';
 import { modelKeepKeys, useDefaultModelPin, useModelPreference } from '@codecast/web/hooks/useModelPreferences';
@@ -26,6 +26,7 @@ import { type ClaudeProfileLooks } from '@codecast/shared/contracts/claudeProfil
 import type { AgentProfileLooks } from '@codecast/shared/contracts/agentProfile';
 import type { DeviceCodexProfileInventory } from '@codecast/shared/contracts/codexProfile';
 import type { DeviceOpencodeProfileInventory } from '@codecast/shared/contracts/opencodeProfile';
+import { newSessionMachine } from '@/lib/newSessionMachine';
 import { NO_PROFILE, newSessionProfile, type ProfileChoice } from '@/lib/newSessionProfile';
 import { OptionSheet } from '@/components/OptionSheet';
 import { appAlert, showActionSheet } from '@/lib/popups';
@@ -217,9 +218,6 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
   const [deviceId, setDeviceId] = useState<string | null>(null);
   // Store-fed (StoreSyncBridge mounts useSyncDevices), so the row paints at open.
   const rawDevices = useInboxStore((s) => s.machineRoster) as MachineDevice[];
-  // listDevices is last_seen-sorted; chips hold still instead. Dead machines
-  // stay out of the list (listedMachines) unless one is the explicit pick.
-  const devices = useMemo(() => listedMachines(rawDevices, deviceId).sort(compareMachineChips), [rawDevices, deviceId]);
   // What auto-routing would choose, so the highlighted chip matches where the
   // session actually lands. One ladder with the web picker (machinePicker), fed
   // the folder being typed so a machine holding that checkout wins — the same
@@ -248,11 +246,10 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
   const projectPath = pathPick ?? startPath ?? savedProject ?? fittingProject?.path ?? "";
   const shareSummary = sharesSummary(sharePressedFor, projectPath, deviceId);
   const currentProject = useMemo(() => projectOfPath(projectPath, recentProjects), [projectPath, recentProjects]);
-  const defaultDeviceId = intendedDeviceId ?? defaultMachineId(rawDevices, {
-    ownerDeviceId: null,
-    projectPath: projectPath.trim() || null,
-  });
-  const selectedDeviceId = deviceId ?? defaultDeviceId;
+  const { devices, selectedDevice, selectedDeviceId, targetDeviceId } = useMemo(
+    () => newSessionMachine(rawDevices, { picked: deviceId, intended: intendedDeviceId, projectPath }),
+    [rawDevices, deviceId, intendedDeviceId, projectPath],
+  );
 
   // Deliver every launch choice to the session the sheet creates. They must ride
   // the CREATE itself, never a follow-up reconfigure: the create's server side
@@ -267,9 +264,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
   // setting. Read at submit time because heartbeats can reorder the devices
   // between the pick and the send.
   const launchStampsForCreate = () => ({
-    // A machine the person's default or last pick names is intent, so it is
-    // stamped like a pick; a heuristic default is left to routing.
-    target_device_id: (deviceId && deviceId !== defaultDeviceId ? deviceId : intendedDeviceId) ?? undefined,
+    target_device_id: targetDeviceId,
     model: model !== "default" ? model : undefined,
     effort: effort !== "default" ? effort : undefined,
     stable_mode: stableMode !== "auto" ? stableMode : undefined,
@@ -388,7 +383,6 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
   // The launch model/effort rail for the selected agent — absent for clients
   // with no model UI (cursor, gemini), which hides the chip entirely.
   const modelCfg = hosted ? undefined : AGENT_MODEL_CONFIG[agentId];
-  const selectedDevice = devices.find((d) => d.device_id === selectedDeviceId);
   // The picked machine's own heartbeat-reported inventory is the only list that
   // reflects what will actually launch (a dynamic client's namespace is open).
   const inventoryIds = useMemo(() => modelInventoryIds(selectedDevice ? [selectedDevice] : [], agentId), [selectedDevice, agentId]);

@@ -138,6 +138,15 @@ describe("the line for a machine", () => {
     expect(resReservedOnly.options).toHaveLength(1);
     expect(resReservedOnly.options[0].reserved).toBe(true);
 
+    // Remote reserved, line and team workers stay a hand pick in the reserved group, never the default.
+    const worker = (id: string, extra: Record<string, any>) => dev(id, { platform: "linux", is_remote: true, local_project_roots: ["/home/u/repo"], ...extra });
+    const workers = [worker("res-1", { reserved_for: "Union line" }), worker("line-1", { line_host: true }), worker("team-1", { infrastructure: true })];
+    const resWorkers = moveTargetsForWait("main-mac", onlineSessions, [onlineMac, ...workers], [onlineMac, ...workers], "main-mac", NOW, undefined, new Set(["team-1"]));
+    expect(resWorkers.options.map((o) => o.device.device_id).sort()).toEqual(["line-1", "res-1", "team-1"]);
+    expect(resWorkers.options.every((o) => o.reserved)).toBe(true);
+    expect(resWorkers.options.find((o) => o.device.device_id === "line-1")?.movableCount).toBe(1);
+    expect(resWorkers.defaultTarget).toBeNull();
+
     // Stuck or overloaded targets sink below healthy targets and are never auto-selected as defaultTarget.
     const stuckWorker = dev("stuck-worker", { platform: "linux", is_remote: true, online: true, display_name: "Worker A", local_project_roots: ["/home/u/repo"] });
     const overloadedWorker = dev("over-worker", { platform: "linux", is_remote: true, online: true, display_name: "Worker B", loop_freeze_1h_ms: 180_000, local_project_roots: ["/home/u/repo"] });

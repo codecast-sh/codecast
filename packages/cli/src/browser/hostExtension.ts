@@ -143,12 +143,7 @@ export type HostChromeReady =
   | { ok: true; bridge: ProvenBridge; status: BridgeHostStatus; paired: boolean }
   | { ok: false; reason: string };
 
-/**
- * This host's Chrome up, the extension loaded in it and connected to this
- * host's bridge, pairing it first when it never has been. Every step is the
- * no-op it should be when already done: a connected extension returns at
- * once. `ok: false` says why the host's Chrome is driven without it.
- */
+/** What readyHostChrome drives, so a test can stand in for Chrome and the bridge. */
 export interface HostChromeDeps {
   bridge: ProvenBridge;
   wait: (timeoutMs: number) => Promise<BridgeHostStatus>;
@@ -159,6 +154,12 @@ export interface HostChromeDeps {
   pair: (port: number, bridgePort: number) => Promise<void>;
 }
 
+/**
+ * This host's Chrome up, the extension loaded in it and connected to this
+ * host's bridge, pairing it first when it never has been. Every step is the
+ * no-op it should be when already done: a connected extension returns at
+ * once. `ok: false` says why the host's Chrome is driven without it.
+ */
 export async function readyHostChrome(note: (line: string) => void = () => {}, injected?: HostChromeDeps): Promise<HostChromeReady> {
   if (injected) return readyHostChromeWith(injected, note);
   const { ensureBridgeHost, waitForExtension, readBridgeState, writeBridgeState } = await import("./bridge/host.js");

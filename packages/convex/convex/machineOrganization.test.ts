@@ -4,7 +4,7 @@ import schema from "./schema";
 import { allModules } from "./testModules.testkit";
 import { api } from "./_generated/api";
 import { hashToken } from "./apiTokens";
-import { listedMachines } from "@codecast/shared/contracts";
+import { everydayMachines } from "@codecast/shared/contracts";
 
 // Persisted roster -> authenticated team query -> the same picker contract as web and phone.
 test("shared infrastructure stays administrable without becoming an everyday choice", async () => {
@@ -25,6 +25,6 @@ test("shared infrastructure stays administrable without becoming an everyday cho
   expect(rows).toHaveLength(2);
   expect(rows.find(d => d.device_id === "worker")?.infrastructure).toBe(true);
   expect(rows.find(d => d.device_id === "worker")).not.toHaveProperty("reserved_for");
-  expect(listedMachines(rows).map(d => d.device_id)).toEqual(["shared"]);
-  expect(listedMachines(rows, "worker")).toHaveLength(2);
+  expect(everydayMachines(rows).map(d => d.device_id)).toEqual(["shared"]);
+  expect(everydayMachines(rows, "worker")).toHaveLength(2);
 });

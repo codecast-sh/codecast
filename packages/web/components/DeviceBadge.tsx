@@ -16,7 +16,7 @@ import { deviceDisplayName, deviceKindLabel, distinctDeviceNames } from "@codeca
 import { useInboxStore } from "../store/inboxStore";
 import { Mark } from "./Mark";
 import { localDeviceIdOf } from "../hooks/useLocalDeviceId";
-import { listedMachines, wakesOnUse } from "../lib/machinePicker";
+import { everydayMachines, wakesOnUse } from "../lib/machinePicker";
 import { useSyncDevices } from "../hooks/useSyncDevices";
 import type { RestartPhase, RestartStage } from "../hooks/useSessionRestart";
 import { useConversationCommands } from "../hooks/useSessionCommands";
@@ -343,7 +343,8 @@ export function TeamMachineMoveReview({ conversationId }: { conversationId: stri
 
 /**
  * Dropdown-menu items to move a conversation between devices. Drop inside an open
- * DropdownMenuContent. Shows every device still in service (listedMachines),
+ * DropdownMenuContent. Shows the everyday machines still in service, dedicated
+ * workers left out unless the session is on one or moving to one (everydayMachines),
  * the machine this window runs on first and tagged "this device"; the
  * session's current machine is marked running, every other usable machine
  * offers "Move to". A machine merely offline is shown disabled. Below them,
@@ -368,7 +369,7 @@ export function RunOnDeviceItems({
   // can never run anything; Settings → Devices lists it as inactive.
   const now = useCoarseNow(60_000);
   const { locals, remotes } = useMemo(() => {
-    const listed = listedMachines(devices, [ownerDeviceId, moving?.to_device_id], now);
+    const listed = everydayMachines(devices, [ownerDeviceId, moving?.to_device_id], now);
     return { locals: listed.filter((d) => !d.is_remote), remotes: listed.filter((d) => d.is_remote) };
   }, [devices, ownerDeviceId, moving?.to_device_id, now]);
   const foreignOwner = useForeignOwnerDevice(
@@ -384,7 +385,7 @@ export function RunOnDeviceItems({
   // never comes back as a "team machine".
   // Team machines out of service stay out too, as they do in the composer.
   const teamRoster = useTeamMachines(devices);
-  const team = useMemo(() => listedMachines(teamRoster, [ownerDeviceId, moving?.to_device_id], now), [teamRoster, ownerDeviceId, moving?.to_device_id, now]);
+  const team = useMemo(() => everydayMachines(teamRoster, [ownerDeviceId, moving?.to_device_id], now), [teamRoster, ownerDeviceId, moving?.to_device_id, now]);
   const fromName = ownerDeviceId && byId.get(ownerDeviceId) ? deviceDisplayName(byId.get(ownerDeviceId)!) : null;
   const teamNames = useMemo(() => teamRowNames([...locals, ...remotes], team), [locals, remotes, team]);
 

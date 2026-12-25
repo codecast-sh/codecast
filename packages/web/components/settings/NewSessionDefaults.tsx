@@ -8,7 +8,7 @@ import { AGENT_PICKER_OPTIONS, THIS_DEVICE, deviceDisplayName } from "@codecast/
 import { useInboxStore, type ClientUI } from "../../store/inboxStore";
 import { useOnlyHostedAgent } from "../../hooks/usePinnedAgents";
 import { SelectBox } from "../ui/select-box";
-import { listedMachines } from "../../lib/machinePicker";
+import { everydayMachines } from "../../lib/machinePicker";
 import { machineChipNote, type SessionMachine } from "../../lib/sessionMachines";
 import { SettingsRow, SettingsSection } from "./ui";
 
@@ -53,7 +53,7 @@ export function NewSessionDefaultsSection() {
   const roster = useInboxStore((s) => s.machineRoster) as SessionMachine[];
   const projects = useInboxStore(useShallow((s) => s.recentProjects.map((p) => p.path)));
   const onlyHosted = useOnlyHostedAgent();
-  const named = listedMachines(roster, ui.device).map((d) => {
+  const named = everydayMachines(roster, ui.device).map((d) => {
     const note = machineChipNote(d, roster) ?? (d.online ? null : "offline");
     return { value: d.device_id, label: note ? `${deviceDisplayName(d)} · ${note}` : deviceDisplayName(d) };
   });
