@@ -301,7 +301,7 @@ export class ClaudeSdkBackend {
       this.bindings.set(conversationId, { sessionId: spec.sessionId, hostId: spec.sessionId, spec, account, ...(accountPinBy ? { accountPinBy } : {}), sentAt: {} });
       this.save();
       try {
-        const client = await this.launch(conversationId, spec, account, accountPinBy);
+        const client = await this.launch(conversationId, spec, await this.deps.shellPrefix(account, spec.agent ?? "claude", accountPinBy, spec));
         clearResumeFailures(conversationId, this.deps.log);
         return client;
       } catch (err) {
@@ -320,8 +320,8 @@ export class ClaudeSdkBackend {
     return { ...spec, args: withFlags(withFlags(spec.args, "--model", model), "--effort", effort) };
   }
 
-  private async launch(conversationId: string, spec: SdkLaunchSpec, account?: string, accountPinBy?: AccountPinBy): Promise<SdkHostClient> {
-    const client = await launchSdkHost(spec, { memoryError: (message, agentAlive) => this.deps.memoryError?.(conversationId, message, agentAlive), castArgv: this.deps.castArgv(), shellPrefix: await this.deps.shellPrefix(account, spec.agent ?? "claude", accountPinBy, spec), dir: this.dir, log: this.deps.log, noLaunchd: this.launchOpts.noLaunchd, startTimeoutMs: this.launchOpts.startTimeoutMs });
+  private async launch(conversationId: string, spec: SdkLaunchSpec, shellPrefix: string): Promise<SdkHostClient> {
+    const client = await launchSdkHost(spec, { memoryError: (message, agentAlive) => this.deps.memoryError?.(conversationId, message, agentAlive), castArgv: this.deps.castArgv(), shellPrefix, dir: this.dir, log: this.deps.log, noLaunchd: this.launchOpts.noLaunchd, startTimeoutMs: this.launchOpts.startTimeoutMs });
     this.adopt(conversationId, client);
     // Up means Claude answered initialize. A Claude that never does (a stuck MCP server, a login
     // wait) is a failed start, so the caller falls back to tmux or retries, instead of every
@@ -333,6 +333,7 @@ export class ClaudeSdkBackend {
       this.refuseTooOld(conversationId, client, version, MINIMUM_CLAUDE_VERSION);
       await this.stopHost(conversationId);
       this.forget(conversationId);
+      clearResumeFailures(conversationId, this.deps.log);
       throw new Error(claudeTooOld(version, MINIMUM_CLAUDE_VERSION));
     }
     if (!ready) {
@@ -477,7 +478,9 @@ export class ClaudeSdkBackend {
       const { accountPinBy: _held, ...rest } = binding;
       this.bindings.set(conversationId, { ...rest, hostId: spec.sessionId, spec, account, ...(accountPinBy ? { accountPinBy } : {}) });
       this.save();
-      const client = await this.launch(conversationId, spec, account, accountPinBy).catch((err) => { throw this.startFailed(conversationId, err instanceof Error ? err.message : String(err), { asked: opts.userInitiated }); });
+      // Outside the count: what it refuses (a profile that is not on this machine) is no failed start, and says itself what to do.
+      const shellPrefix = await this.deps.shellPrefix(account, spec.agent ?? "claude", accountPinBy, spec);
+      const client = await this.launch(conversationId, spec, shellPrefix).catch((err) => { throw this.startFailed(conversationId, err instanceof Error ? err.message : String(err), { asked: opts.userInitiated }); });
       clearResumeFailures(conversationId, this.deps.log);
       this.deps.resumed(conversationId, this.bindings.get(conversationId)?.sessionId ?? spec.sessionId);
       return client;

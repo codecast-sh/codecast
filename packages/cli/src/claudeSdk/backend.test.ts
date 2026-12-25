@@ -8,9 +8,11 @@ import { ClaudeSdkBackend, START_PAUSE_MAX_MS, imagesFromTags, SdkQuestionOpenEr
 import { fakeWorld, until, type FakeWorld } from "./testing/harness.js";
 import { sdkHostPaths } from "./paths.js";
 import { LateAnswerError, lateAnswerNotice } from "../lateAnswer.js";
+import { ClaudeProfileLookupError, ClaudeProfileUnavailableError } from "../claudeProfileLaunch.js";
+import { ProfileNotSharedError } from "../profileShared.js";
 import { MINIMUM_CLAUDE_VERSION } from "./session.js";
 import { cannotStart, claudeTooOld, plainStartTrouble } from "./startFailure.js";
-import { clearPromptHolds, endResumeParks, RESUME_PARK_AFTER, resumeParkRemainingMs, setForcedPastDialog } from "../pendingPromptHold.js";
+import { clearPromptHolds, endResumeParks, noteResumeFailure, RESUME_PARK_AFTER, resumeParkRemainingMs, setForcedPastDialog } from "../pendingPromptHold.js";
 import type { SdkActivity, SdkPermissionAnswer, SdkPermissionRequest } from "./protocol.js";
 
 const castArgv = [process.execPath, path.join(import.meta.dir, "..", "main.ts")];
@@ -565,8 +567,7 @@ describe("a session that keeps failing to start", () => {
     fs.writeFileSync(path.join(world.hostDir, "conversations.json"), JSON.stringify({ conv1: { sessionId: spec.sessionId, hostId: spec.sessionId, spec } }));
     const seen = { tries: 0, works: false, shown: [] as string[], resumed: 0 };
     const b = makeBackend(world, undefined, {
-      castArgv: () => { seen.tries++; return castArgv; },
-      shellPrefix: () => { if (!seen.works) throw new Error("spawn failed\n  Not logged in"); return ""; },
+      castArgv: () => { seen.tries++; if (!seen.works) throw new Error("spawn failed\n  Not logged in"); return castArgv; },
       unableToStart: (_c, told) => seen.shown.push(told),
       resumed: () => { seen.resumed++; },
     });
@@ -618,11 +619,22 @@ describe("a session that keeps failing to start", () => {
       resumed: () => said.push("resumed"),
     });
     const told = claudeTooOld("2.1.100", MINIMUM_CLAUDE_VERSION);
+    // Waiting after earlier failures: the pause is this backend's, so it ends as the session leaves.
+    for (let i = 0; i < RESUME_PARK_AFTER; i++) noteResumeFailure("conv1", "an earlier failure", () => {});
     if (by === "a new start") await expect(backend.start("conv1", spec)).rejects.toThrow(told);
     else await expect(by === "Resume" ? backend.ensure("conv1", { userInitiated: true }) : backend.deliver("conv1", "m1", "hi")).rejects.toMatchObject({ told });
     expect(said).toEqual([told]);
     expect(backend.owns("conv1")).toBe(false);
     expect(resumeParkRemainingMs("conv1")).toBe(0);
+  }, T);
+
+  test.each([new ClaudeProfileUnavailableError("glm"), new ProfileNotSharedError("Not launched: not shared"), new ClaudeProfileLookupError()])("a launch codecast itself refuses keeps its own error and is no failed start: %p", async (refusal) => {
+    const { backend, seen } = broken();
+    (backend as unknown as { deps: ClaudeSdkBackendDeps }).deps.shellPrefix = async () => { throw refusal; };
+    for (let i = 0; i <= RESUME_PARK_AFTER; i++) {
+      expect(await (i % 2 ? backend.ensure("conv1", { userInitiated: true }) : backend.deliver("conv1", `m${i}`, "hi")).catch((err) => err)).toBe(refusal);
+    }
+    expect([resumeParkRemainingMs("conv1"), seen.shown.length, seen.tries]).toEqual([0, 0, 0]);
   }, T);
 
   test("a fixed cause ends the wait: a sign-in at once, a folder when it is back, anything else within ten minutes", async () => {
