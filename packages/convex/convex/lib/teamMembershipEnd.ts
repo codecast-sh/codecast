@@ -31,15 +31,21 @@ export async function ownerGrantHolds(ctx: { db: any }, userId: Id<"users">, con
 }
 
 // Whether `teamId` is one a grant on this session could have come through.
-async function grantRunsThrough(ctx: { db: any }, conv: any, teamId: Id<"teams">): Promise<boolean> {
+// `machines` are the ones shared with the team when the membership ended.
+async function grantRunsThrough(ctx: { db: any }, conv: any, teamId: Id<"teams">, machines: Set<string>): Promise<boolean> {
   const runner = await ctx.db.get(conv.user_id);
   if (runner?.is_bot) return String(runner.team_id ?? "") === String(teamId);
   if (String(conv.team_id ?? "") === String(teamId)) return true;
-  if (!conv.owner_device_id) return false;
-  const shares = await ctx.db.query("device_shares")
-    .withIndex("by_user_device", (q: any) => q.eq("user_id", conv.user_id).eq("device_id", conv.owner_device_id))
-    .collect();
-  return shares.some((sh: any) => String(sh.team_id) === String(teamId));
+  return !!conv.owner_device_id && machines.has(machineKey(conv.user_id, conv.owner_device_id));
+}
+
+const machineKey = (userId: Id<"users">, deviceId: string) => `${userId}/${deviceId}`;
+
+// The team's shared machines, read in the leave itself: deleting a regulated
+// team removes its shares, maybe before the release pages run.
+async function teamMachineKeys(ctx: { db: any }, teamId: Id<"teams">): Promise<string[]> {
+  const shares = await ctx.db.query("device_shares").withIndex("by_team", (q: any) => q.eq("team_id", teamId)).collect();
+  return shares.map((sh: any) => machineKey(sh.user_id, sh.device_id));
 }
 
 export async function dropOwnerRow(ctx: { db: any }, row: any): Promise<void> {
@@ -53,13 +59,14 @@ const OWNER_ROWS_PER_RUN = 100;
 
 // When a membership ends, drop the person's owner rows on sessions others run
 // whose grant came through that team and no longer holds. One page per run
-// (teams.releaseStrandedOwners): a person can own thousands of sessions, more
+// (teamOwnerRelease.releaseStrandedOwners): a person can own thousands of sessions, more
 // than the leave itself could read. Membership is read afresh for every row, so
 // someone who rejoins before the last page keeps what is left.
 export async function releaseStrandedOwnersPage(
   ctx: { db: any; scheduler: any },
-  args: { user_id: Id<"users">; team_id: Id<"teams">; cursor: string | null },
+  args: { user_id: Id<"users">; team_id: Id<"teams">; machines: string[]; cursor: string | null },
 ): Promise<void> {
+  const machines = new Set(args.machines);
   const page = await ctx.db
     .query("session_owners")
     .withIndex("by_user", (q: any) => q.eq("user_id", args.user_id))
@@ -67,12 +74,12 @@ export async function releaseStrandedOwnersPage(
   for (const row of page.page) {
     const conv = await ctx.db.get(row.conversation_id);
     if (!conv || String(conv.user_id) === String(args.user_id)) continue;
-    if (!(await grantRunsThrough(ctx, conv, args.team_id))) continue;
+    if (!(await grantRunsThrough(ctx, conv, args.team_id, machines))) continue;
     if (await ownerGrantHolds(ctx, args.user_id, conv)) continue;
     await dropOwnerRow(ctx, row);
   }
   if (!page.isDone) {
-    await ctx.scheduler.runAfter(0, internal.teams.releaseStrandedOwners, { ...args, cursor: page.continueCursor });
+    await ctx.scheduler.runAfter(0, internal.teamOwnerRelease.releaseStrandedOwners, { ...args, cursor: page.continueCursor });
   }
 }
 
@@ -143,7 +150,11 @@ export async function endMembership(
     .collect();
   for (const dm of mappings) await ctx.db.delete(dm._id);
   await withdrawMember(ctx, userId, teamId);
-  await ctx.scheduler.runAfter(0, internal.teams.releaseStrandedOwners, { user_id: userId, team_id: teamId, cursor: null });
+  if (rows.length) {
+    await ctx.scheduler.runAfter(0, internal.teamOwnerRelease.releaseStrandedOwners, {
+      user_id: userId, team_id: teamId, machines: await teamMachineKeys(ctx, teamId), cursor: null,
+    });
+  }
   await handOnEscalatedWaits(ctx, userId, teamId);
 
   const user = await ctx.db.get(userId);

@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { getFunctionName } from "convex/server";
 import { makeFakeDb } from "./testDb";
-import { releaseStrandedOwners, sweepStaleSessionOwners } from "./teams";
+import { releaseStrandedOwners } from "./teamOwnerRelease";
+import { sweepStaleSessionOwners } from "./teams";
 import { endMembership } from "./lib/teamMembershipEnd";
 
 // F26: an owner row on a session another account runs steers that account's
@@ -50,7 +51,7 @@ async function leave(db: any, user: string, team: string, actor: string) {
   const pages: any[] = [];
   const scheduler = {
     async runAfter(_ms: number, fn: any, args: any) {
-      if (getFunctionName(fn) === "teams:releaseStrandedOwners") pages.push(args);
+      if (getFunctionName(fn) === "teamOwnerRelease:releaseStrandedOwners") pages.push(args);
     },
   };
   const ctx = { db, scheduler } as any;

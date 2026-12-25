@@ -35,7 +35,7 @@ const modules = {
   "./githubWebhooks.ts": () => import("./githubWebhooks"),
   "./sessionInsights.ts": () => import("./sessionInsights"),
   "./teamFeatures.ts": () => import("./teamFeatures"),
-  "./teams.ts": () => import("./teams"),
+  "./teamOwnerRelease.ts": () => import("./teamOwnerRelease"),
 };
 
 const REPO = "acme/app";

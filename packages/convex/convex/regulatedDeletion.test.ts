@@ -325,6 +325,23 @@ describe("whole-team destroy", () => {
     expect(await t.run((ctx: any) => ctx.db.get(teamA))).toMatchObject({ name: "Acme Health" });
   });
 
+  // The delete removes the team's machine shares, which are the only record
+  // that Mo's ownership came through the team.
+  test("a member loses sessions owned through the team's shared machine", async () => {
+    const { t, admin, member, teamA, as } = await setup();
+    const conv = await conversation(t, admin, teamA, { team_id: undefined, owner_device_id: "ada-mini", owner_user_id: member });
+    await t.run(async (ctx: any) => {
+      await row(ctx, "devices", { user_id: admin, device_id: "ada-mini" }, new Map());
+      await ctx.db.insert("device_shares", { user_id: admin, device_id: "ada-mini", team_id: teamA, shared_at: 1 });
+      await ctx.db.insert("session_owners", { conversation_id: conv, user_id: member, added_by: admin, added_at: 1 });
+    });
+    await as(admin).mutation(api.regulatedDeletion.destroyTeam, { team_id: teamA, confirm_name: "Acme Health" });
+    await drain(t, deletionOf("team", String(teamA)));
+    await t.finishInProgressScheduledFunctions();
+    expect(await t.run((ctx: any) => ctx.db.query("session_owners").collect())).toEqual([]);
+    expect((await t.run((ctx: any) => ctx.db.get(conv))).owner_user_id).toBeUndefined();
+  });
+
   test("a stalled delete resumes from its recorded roots", async () => {
     const { t, admin, teamA, as } = await setup();
     // More than one pass of work, so the chain is cut mid-way.
