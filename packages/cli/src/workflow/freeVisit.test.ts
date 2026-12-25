@@ -5,11 +5,9 @@ import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
 import * as os from "os";
-import { execFileSync } from "node:child_process";
 import { parseWorkflowSource } from "./parser.js";
-import { runWorkflow, type RunOptions } from "./runner.js";
+import { lineRunDir, runWorkflow, type RunOptions } from "./runner.js";
 import { writeFrozenChange } from "./flowChangeFile.js";
-import { lineRunsRoot } from "./runDirs.js";
 import type { ResumeRow } from "./runResume.js";
 import { deviceId } from "../remote/device.js";
 import { isolateCodecastDirEachTest } from "../test-helpers/codecastDir.js";
@@ -96,11 +94,11 @@ describe("workflow/runner (what a free entry tells the server)", () => {
   let origFetch: typeof fetch;
   let calls: Array<{ route: string; body: any }>;
   let onReport: (body: any) => void;
-  const runId = "run-free-report";
+  const runId = `run-free-report-${Math.random().toString(36).slice(2, 10)}`;
+  // Outside a repository every test file's runs share one root in the temp folder, so only this run's own dir is ours to remove.
+  const runDir = () => lineRunDir(tmpDir, `land-${runId}`);
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cast-wf-free-report-"));
-    // A repository keeps its runs' files in its own git directory. Outside one they share a temp folder with every other test's runs.
-    execFileSync("git", ["init", "-q", tmpDir]);
     origLog = console.log; console.log = () => {};
     origFetch = globalThis.fetch;
     calls = []; onReport = () => {};
@@ -112,7 +110,7 @@ describe("workflow/runner (what a free entry tells the server)", () => {
       return new Response(JSON.stringify(route.endsWith("/poll-gate") ? { status: "running" } : {}), { status: 200 });
     }) as typeof fetch;
   });
-  afterEach(() => { console.log = origLog; globalThis.fetch = origFetch; fs.rmSync(tmpDir, { recursive: true, force: true }); });
+  afterEach(() => { console.log = origLog; globalThis.fetch = origFetch; fs.rmSync(runDir(), { recursive: true, force: true }); fs.rmSync(tmpDir, { recursive: true, force: true }); });
 
   // Merge exits with the next code in `codes` each time it runs: 10 is "still in line" (free), 11 spends a visit.
   const land = (codes: number[]) => {
@@ -143,7 +141,7 @@ describe("workflow/runner (what a free entry tells the server)", () => {
     expect(await runWorkflow(land([0]), options())).toBe("completed");
     expect(named()).toEqual([undefined]);
     calls = [];
-    writeFrozenChange(path.join(lineRunsRoot(tmpDir), `land-${runId}`), { source: "task", base: "", tip: "", branch: "codecast/session-x", worktree: "session-x", paths: [], shared: [], held: [] } as any);
+    writeFrozenChange(runDir(), { source: "task", base: "", tip: "", branch: "codecast/session-x", worktree: "session-x", paths: [], shared: [], held: [] } as any);
     expect(await runWorkflow(land([0]), options())).toBe("completed");
     expect(named()).toEqual(["codecast/session-x"]);
   });
@@ -158,7 +156,7 @@ describe("workflow/runner (what a free entry tells the server)", () => {
     let saved: { file: string; body: string } | null = null;
     onReport = (body) => {
       if (saved || body.node_id !== "merge" || body.node_status !== "running" || !body.free_visit) return;
-      const file = (fs.readdirSync(lineRunsRoot(tmpDir), { recursive: true }) as string[]).map((f) => path.join(lineRunsRoot(tmpDir), f)).find((f) => f.endsWith(path.join("runs", `${runId}.json`)))!;
+      const file = path.join(runDir(), "runs", `${runId}.json`);
       saved = { file, body: fs.readFileSync(file, "utf-8") };
     };
     expect(await runWorkflow(land([10, 0]), options())).toBe("completed");
