@@ -7,8 +7,9 @@ import { useMachineWaits } from "../../hooks/useMachineWaits";
 import { useOpenSession } from "../../hooks/useOpenSession";
 import { useT } from "../../hooks/useI18n";
 import { sessionCardTitle } from "../../lib/sessionCard";
-import { machineWaitDetail } from "../../lib/machineWait";
+import { machineWaitDetail, machineWaitReason, machineWaitStatusLabel } from "../../lib/machineWait";
 import { compactAge } from "../../lib/threadState";
+import { useRosterDevice } from "../DeviceBadge";
 
 const SHOWN = 8;
 
@@ -17,10 +18,12 @@ const SHOWN = 8;
 export function MachineWaitingSessions({ deviceId }: { deviceId: string }) {
   const t = useT();
   const { waits, now } = useMachineWaits();
+  const device = useRosterDevice(deviceId);
   const openSession = useOpenSession();
   const [all, setAll] = useState(false);
   const wait = waits.find((w) => w.deviceId === deviceId);
   if (!wait) return null;
+  const statusLabel = machineWaitStatusLabel(machineWaitReason(device));
   const open = (row: InboxSession) => {
     useInboxStore.getState().closeSettingsModal();
     openSession(row._id);
@@ -28,7 +31,7 @@ export function MachineWaitingSessions({ deviceId }: { deviceId: string }) {
   return (
     <div data-machine-waiting className="mt-2 rounded-md bg-sol-orange/[0.07] py-2">
       <div className="px-3 pb-1">
-        <div className="text-sm font-medium text-sol-orange">{t("Not delivering")}</div>
+        <div className="text-sm font-medium text-sol-orange">{statusLabel}</div>
         <div className="text-meta text-sol-text-muted">{machineWaitDetail(wait, now)}</div>
       </div>
       <ul>

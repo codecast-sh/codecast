@@ -37,7 +37,7 @@ export function sessionActivityWords<T extends DormantTriggerRow>(a: SessionActi
       if (a.wake?.kind === "priority") return "its priority is asleep";
       if (a.wake?.kind === "spawn") return "waiting on a trigger it armed";
       if (a.wake?.kind === "arriving") return "a message is on its way";
-      if (a.wake?.kind === "undelivered") return `${a.wake.machine ?? "its machine"} isn't delivering${a.wake.since != null ? ` · ${shortSpan(now - a.wake.since)}` : ""}`;
+      if (a.wake?.kind === "undelivered") return `${a.wake.machine ?? "its machine"} isn't responding${a.wake.since != null ? ` · ${shortSpan(now - a.wake.since)}` : ""}`;
       return a.wake?.kind === "worker" ? "waiting on a worker it started" : "waiting on a task";
     case "scheduled": {
       const w = a.wake;
