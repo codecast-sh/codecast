@@ -398,6 +398,9 @@ export function envFilesIn(dir: string): string[] {
   }
 }
 
+const sameValues = (a: KnownValue[], b: KnownValue[]) =>
+  a.length === b.length && a.every((x, i) => x.value === b[i]!.value && x.name === b[i]!.name && x.vault === b[i]!.vault);
+
 const dirIsGone = (e: unknown) => ["ENOENT", "ENOTDIR"].includes((e as NodeJS.ErrnoException)?.code ?? "");
 
 // The periodic relist reads one directory at a time. libuv's thread pool has 4
@@ -435,6 +438,8 @@ export class KnownValueStore {
   private relisting: Promise<void> | null = null;
   private relistAgain: Promise<void> | null = null;
   private syncReadsBlockedUntil = 0;
+  // The values `matcher` was built from (rebuild).
+  private built: { values: KnownValue[]; matcher: KnownValueMatcher } | null = null;
 
   constructor(private readonly src: KnownValueSources) {}
 
@@ -541,10 +546,23 @@ export class KnownValueStore {
     return values;
   }
 
+  /**
+   * Collect the values again and install a matcher for them. Building one takes
+   * most of a second for 23,000 Vault values, on the loop, so the installed one
+   * stays while the values are the same: the minute tick usually changes
+   * nothing, and every caller that waited on one Vault poll asks for a rebuild
+   * (20 `cast vault` commands in one second froze a daemon for 14 s).
+   */
   rebuild(): KnownValueMatcher {
     let matcher: KnownValueMatcher;
     try {
-      matcher = buildMatcher(this.collect());
+      const values = this.collect();
+      if (this.built && this.built.matcher === active && sameValues(this.built.values, values)) {
+        this.watchFiles();
+        return this.built.matcher;
+      }
+      matcher = buildMatcher(values);
+      this.built = { values, matcher };
     } catch (e) {
       this.src.log?.(`[KNOWN-VALUES] rebuild failed: ${(e as Error)?.message ?? e}`);
       return active ?? buildMatcher([]);
@@ -594,6 +612,7 @@ export class KnownValueStore {
     this.timer = null;
     for (const file of this.watched) fs.unwatchFile(file);
     this.watched.clear();
+    this.built = null;
     active = null;
   }
 

@@ -327,7 +327,7 @@ import { blankStartRefusal, forgetRemakeFailure, isolatedResumeCwd, isolatedWork
 import { createWorktreeLegacy, type WorktreeResult } from "./worktreeLegacy.js";
 import { BUILD_ID_VALUE_RE, daemonBuildUnchanged } from "./daemonBuildGate.js";
 import { decideEscape, turnLooksActive } from "./escapeInterrupt.js";
-import { markSynced, markExamined, updateSyncRecord, getSyncRecord, findUnsyncedFilesAsync, type SyncRecord } from "./syncLedger.js";
+import { markSynced, markExamined, updateSyncRecord, getSyncRecord, findUnsyncedFilesAsync, endsMidLine, type SyncRecord } from "./syncLedger.js";
 import { ensureGrokFolderTrusted } from "./grokFolderTrust.js";
 import { SyncService, AuthExpiredError, isAuthError, withTimeout, type ConversationLifecycle, type CreateConversationParams } from "./syncService.js";
 import { subagentPromptParent } from "./agentPromptOrigin.js";
@@ -363,6 +363,7 @@ import { forcedUpdateWaits, selfUpdateOutcome, watchdogUpdateReport } from "./da
 import { restartWaitsForSends } from "./lineDeploySend.js";
 import { compareVersions } from "@platform/cli-kit/update";
 import { isManagedInstall } from "./managedInstall.js";
+import { startLogRotation } from "./logRotation.js";
 import { readInventoryAsync, toInvocableList } from "./capabilities/inventory.js";
 import {
   isTranscriptFileInSyncScope,
@@ -29586,7 +29587,7 @@ export async function findStaleSessionFiles(maxAgeMs: number = 7 * 24 * 60 * 60 
       root,
       { policy: { dirs: "claudeWatch", files: "jsonl" }, maxDepth: 6, dirFilter: watchDirFilter, fileFilter: (rel) => rel.endsWith(".jsonl") },
       maxAgeMs,
-      (f) => watchFilter(f.rel) && shouldTreatClaudeFileAsStale(f.stat, getSyncRecord(f.path)),
+      (f) => watchFilter(f.rel) && shouldTreatClaudeFileAsStale(f.stat, getSyncRecord(f.path)) && !endsMidLine(f.path, getSyncRecord(f.path)?.lastSyncedPosition ?? 0, f.stat.size),
     ));
   }
   return perRoot.flat();
@@ -29617,7 +29618,7 @@ export function findStaleCodexSessionFiles(maxAgeMs: number = 7 * 24 * 60 * 60 *
     path.join(process.env.HOME || "", ".codex", "sessions"),
     { policy: { files: "jsonl" }, fileFilter: (rel) => rel.endsWith(".jsonl"), excludeCodexAppServer: true },
     maxAgeMs,
-    (f) => f.stat.size !== getPosition(f.path),
+    (f) => f.stat.size !== getPosition(f.path) && !endsMidLine(f.path, getPosition(f.path), f.stat.size),
   );
 }
 
@@ -31632,6 +31633,8 @@ async function main(): Promise<void> {
   // depends on later (potentially slow) init steps.
   void sendHeartbeat().catch(() => {});
   setInterval(() => heartbeatTick(), HEARTBEAT_INTERVAL_MS);
+
+  startLogRotation(LOG_FILE);
 
   // Hourly re-assert of the settings-level transcript pin (asserted once at
   // boot already) — converges a settings.json rewritten out from under us.
