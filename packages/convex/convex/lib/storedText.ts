@@ -93,6 +93,7 @@ export const mayRead = (table: StoredTable, row: any, userId: string) => {
 /** Tables a session owns (lib/deletionPlans conversationRowPlan) that hold none of its text, and why. */
 export const NO_STORED_TEXT: Record<string, string> = {
   message_search_recent: "the search copy of a message: the same text, found in the message",
+  message_shares: "message ids and a note its sender wrote: it shows the messages themselves",
   message_thinking: "an opaque signature over a hosted turn's thinking, no readable text",
   conversation_images: "pictures: ids, sizes and links",
   conversation_pages: "slugs of the pages a session published",
@@ -141,7 +142,6 @@ export const NOT_THE_SESSIONS: Record<string, string[]> = {
   "written by codecast about many sessions at once, and may repeat a line of one": ["digests", "day_timelines", "change_stories", "team_activity_events", "notifications", "event_groups"],
   "commits and deploys, with the sessions behind them": ["ship_passes", "landed_changes", "deploys"],
   "a person's own screen state, unsent drafts included": ["client_state"],
-  "message ids and a note its sender wrote: it shows the messages themselves": ["message_shares"],
   "the Vault's own records: ids, names and times": ["secrets", "secret_events", "secret_approvals", "secret_access_asks"],
   "a saved approval's pattern": ["permission_rules"],
   "a tool call's name, size and error": ["mcp_calls", "app_calls"],
