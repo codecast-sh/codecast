@@ -1087,6 +1087,8 @@ export const addMessage = mutation({
     // that share it and repeat the same usage block, so usage counts once
     // per id (rollUpUsage).
     api_message_id: v.optional(v.string()),
+    // See messageValidator.
+    covers_until: v.optional(v.number()),
     api_token: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
@@ -1228,6 +1230,7 @@ export const addMessage = mutation({
       usage: args.usage,
       client_id: clientIdToStore,
       timestamp: msgTimestamp,
+      covers_until: args.covers_until,
       ...navPromptField({ role: args.role, content: contentToStore, tool_results: safeToolResults, images, subtype: args.subtype }),
     });
     if (matchingPending) await settleEchoedPending(ctx, matchingPending, messageId);
@@ -1518,6 +1521,8 @@ export const messageValidator = v.object({
     cache_read_input_tokens: v.optional(v.number()),
   })),
   api_message_id: v.optional(v.string()),
+  // On a compaction summary written ahead of its compaction (schema messages.covers_until).
+  covers_until: v.optional(v.number()),
   // The deliveries this user turn echoes: the pending_messages ids the writer
   // handed to the agent and saw come back as this turn (the daemon's
   // deliveryEchoLedger, the hosted turn engine). The first is the one whose
@@ -1953,6 +1958,7 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
       usage: msg.usage,
       client_id: clientIdToStore,
       timestamp: msgTimestamp,
+      covers_until: msg.covers_until,
       ...navPromptField({ role: msg.role, content: contentToStore, tool_results: safeToolResults, images, subtype: msg.subtype }),
     });
     for (const row of echoed) await settleEchoedPending(ctx, row, messageId);

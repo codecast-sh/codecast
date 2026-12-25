@@ -504,10 +504,6 @@ export function classifyUserMessage(
     const echoCmd = commandExpansionName(immediatePrev, msg);
     if (echoCmd !== null) return { kind: 'skill_expansion', cmdName: echoCmd };
   }
-  if (contextPrev?.role === 'system' && contextPrev?.subtype === 'compact_boundary') {
-    if (!tStripped) return { kind: 'noise' };
-    return { kind: 'compaction_summary' };
-  }
   if (t.includes('<teammate-message')) {
     const leftover = t
       .replace(/<teammate-message\s+[^>]*>[\s\S]*?<\/teammate-message>/g, '')
@@ -531,7 +527,8 @@ export function classifyUserMessage(
     if (!immediatePrev && !contextPrev) return { kind: 'normal' };
     return hasUserImages ? { kind: 'normal' } : { kind: 'noise' };
   }
-  // The summary renders as the summary card wherever its boundary row sorts.
+  // The summary is known by its own words, never by following a boundary row:
+  // one stored before its boundary would leave the next prompt drawn as it.
   if (isCompactionSummaryMessage(displayable)) return { kind: 'compaction_summary' };
   if (displayable.startsWith("Please continue the conversation")) return { kind: 'continuation' };
   if (STICKY_NOISE_PREFIXES.some(p => displayable.startsWith(p))) {

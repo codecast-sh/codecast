@@ -5420,6 +5420,7 @@ export const exportConversationMessagesPage = query({
           tool_calls: m.tool_calls,
           tool_results: m.tool_results,
           subtype: m.subtype || undefined,
+          covers_until: m.covers_until ? new Date(m.covers_until).toISOString() : undefined,
         });
       }
       return read >= pageSize;
