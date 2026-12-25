@@ -166,7 +166,11 @@ export function PlanModeBlock({ tool, result, conversationId, messageId, onSendM
   const liveTail = useContext(LiveTailContext);
   const current = useInboxStore((s) => !conversationId || (liveTail && isExit && !result && planPlace(s.messages[conversationId], tool.id) === "current"));
   const isWaitingForApproval = isExit && !result && !!onSendMessage && current;
-  const [sent, setSent] = useState(false);
+  const [sentState, setSentState] = useState(false);
+  // The daemon refused the answer this card sent (the plan menu has no line for it, or it came too late): open again.
+  const refused = useRefusedAfterSend(tool.id);
+  const sent = sentState && !refused;
+  const setSent = (_sent: true) => { noteCallSent(tool.id); setSentState(true); };
   const modern = useIsModernStyle();
 
   // The plan markdown the agent submitted. Rendered as an annotatable document

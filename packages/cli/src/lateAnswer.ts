@@ -17,6 +17,7 @@ import * as path from "path";
 import { ANSWER_TOO_LATE_SUBTYPE, formatLateAnswerNotice } from "@codecast/shared/contracts/lateAnswer";
 import { defaultConfigDir } from "./config/configDir.js";
 import { isAskUserQuestionMenu, type InteractivePrompt } from "./interactivePrompt.js";
+import type { PlanRefusal } from "./planMenu.js";
 import type { PollMessage } from "./pollMessage.js";
 import { answerSentAt } from "./pendingPromptHold.js";
 import { isSafeStatusSessionId } from "./statusSpool.js";
@@ -40,23 +41,35 @@ const TRANSCRIPT_RETRY_MS = 200;
 /** Read from the end: a call that waits for the person is the newest thing in the file. */
 const TRANSCRIPT_TAIL_BYTES = 2 * 1024 * 1024;
 
+/** The answer was for something that has gone. */
 export type LateReason =
   | "no-longer-waiting"
   | "another-waits"
   | "not-in-transcript"
   | "sent-before-open";
 
-const SENTENCE: Record<LateReason, string> = {
+/** The plan menu on screen has no line that says what the answer means (planMenu.ts). The answer was in time. */
+export type RefusedReason = LateReason | PlanRefusal;
+
+const SENTENCE: Record<RefusedReason, string> = {
   "no-longer-waiting": "the agent is not waiting on that request any more",
   "another-waits": "the agent is waiting on a different request now",
   "not-in-transcript": "the session's transcript does not show that request",
   "sent-before-open": "it was sent before the request the agent is waiting on now opened",
+  "no-clear-line": "Claude's menu has no line that clears the context",
+  "no-keep-line": "Claude's menu has no line that starts with the context kept",
+  "no-changes-line": "Claude's menu has no line that asks for changes",
+  "two-lines": "two lines of Claude's menu say that, and neither was guessed",
+  "number-alone": "a number alone names no line of Claude's plan menu",
 };
 
-/** Thrown instead of pressing a key. Terminal (never retried): a retry only gets later. */
+const isPlanRefusal = (reason: RefusedReason): reason is PlanRefusal => !(reason in LATE_REASONS);
+const LATE_REASONS: Record<LateReason, true> = { "no-longer-waiting": true, "another-waits": true, "not-in-transcript": true, "sent-before-open": true };
+
+/** Thrown instead of pressing a key. Terminal (never retried): a retry only gets later, and the menu does not change. */
 export class LateAnswerError extends UndeliverableMessageError {
-  constructor(readonly reason: LateReason, readonly poll: PollMessage) {
-    super(`late answer: ${SENTENCE[reason]}`);
+  constructor(readonly reason: RefusedReason, readonly poll: PollMessage) {
+    super(`${isPlanRefusal(reason) ? "plan answer not sent" : "late answer"}: ${SENTENCE[reason]}`);
   }
 }
 
@@ -65,7 +78,9 @@ export function lateAnswerNotice(err: LateAnswerError): string {
   const { poll } = err;
   // Words the person typed that the daemon read as an option (typedPollAnswer) keep their own text: the option's label is not what they wrote.
   const what = poll.typed ? "Your message" : poll.display ? `Your answer "${poll.display}"` : "Your answer";
-  return formatLateAnswerNotice({ said: `${what} came too late and was not sent: ${SENTENCE[err.reason]}. No key was pressed.`, notes: (poll.typed ?? poll.text ?? "").trim(), call: poll.tool_use_id });
+  // An answer in time is not "too late": a plan menu with no line for it says so in its own words.
+  const said = isPlanRefusal(err.reason) ? `${what} was not sent: ${SENTENCE[err.reason]}. No key was pressed.` : `${what} came too late and was not sent: ${SENTENCE[err.reason]}. No key was pressed.`;
+  return formatLateAnswerNotice({ said, notes: (poll.typed ?? poll.text ?? "").trim(), call: poll.tool_use_id });
 }
 
 /** The delivery loop settled this message as undeliverable: say so in the session when it was a late answer. */

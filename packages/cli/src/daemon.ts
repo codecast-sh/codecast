@@ -18833,9 +18833,8 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
       return;
     }
 
-    // A plan card's answer presses the menu's own line for it, found by its words (planMenu.ts).
-    const menuSteps = planMenuSteps(liveMenu, poll, (why) => log(`${why} in ${target}`));
-    if (!menuSteps) return;
+    // A plan card's answer presses the menu's own line for it, by its words, or says there is none (planMenu.ts).
+    const menuSteps = await planMenuSteps(liveMenu, poll);
     for (const step of menuSteps) {
       // Enter takes whatever row is highlighted, and this answer names none.
       if (liveMenu.unnumbered && step.key === "Enter") {

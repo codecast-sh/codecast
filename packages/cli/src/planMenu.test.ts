@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { isAskUserQuestionMenu, parseInteractivePrompt, type InteractivePrompt } from "./interactivePrompt.js";
-import { parsePollMessage } from "./pollMessage.js";
-import { looksLikePlanMenu, planIntent, planMenuSteps, type PlanIntent } from "./planMenu.js";
+import { parsePollMessage, pollMenuSteps } from "./pollMessage.js";
+import { looksLikePlanMenu, planIntent, planLine, type PlanIntent } from "./planMenu.js";
 import { NOT_PLAN_MENUS, PLAN_MENUS, planPane } from "./test-helpers/planMenuFixtures.js";
 
 // What the plan card sends. The web's two cards and the phone's card send these
@@ -14,10 +14,12 @@ const SENT: Record<PlanIntent, Record<string, unknown>> = {
 };
 const poll = (body: Record<string, unknown>) => parsePollMessage(JSON.stringify(body))!;
 const screen = (text: string): InteractivePrompt => parseInteractivePrompt(text, true)!;
+// `steps`: what is pressed (null when nothing is), `dropped`: why nothing is.
 const press = (menu: InteractivePrompt, body: Record<string, unknown>) => {
-  const dropped: string[] = [];
-  const steps = planMenuSteps(menu, poll(body), (why) => dropped.push(why));
-  return { steps, dropped };
+  const p = poll(body);
+  const line = planLine(menu, p);
+  if (!line) return { steps: pollMenuSteps(p), dropped: [] as string[] };
+  return "refuse" in line ? { steps: null, dropped: [line.refuse] } : { steps: line.steps, dropped: [] as string[] };
 };
 
 describe("every plan menu, every intent", () => {
@@ -35,7 +37,7 @@ describe("every plan menu, every intent", () => {
           const { steps, dropped } = press(menu, SENT[intent]);
           if (expected === null) {
             expect(steps).toBeNull();
-            expect(dropped).toHaveLength(1);
+            expect(dropped).toEqual([{ clear: "no-clear-line", keep: "no-keep-line", changes: "no-changes-line" }[intent]]);
           } else {
             expect(steps).toEqual([{ key: String(expected) }]);
             expect(dropped).toEqual([]);
@@ -82,9 +84,7 @@ describe("the payloads as clients send them", () => {
   });
 
   test("a number no plan card ever sent presses nothing on a plan menu", () => {
-    const { steps, dropped } = press(menu, { __cc_poll: true, keys: ["2"] });
-    expect(steps).toBeNull();
-    expect(dropped).toHaveLength(1);
+    expect(press(menu, { __cc_poll: true, keys: ["2"] })).toEqual({ steps: null, dropped: ["number-alone"] });
   });
 
   test("planIntent is the one place the intent comes from", () => {
@@ -103,7 +103,7 @@ describe("what is not a plan answer goes on as it was", () => {
     const question = screen(["Which one?", "❯ 1. Start (keep context)", "  2. Start (clear context)", "  3. Type something.", "  4. Chat about this", "Enter to select · ↑/↓ to navigate · Esc to cancel"].join("\n"));
     expect(isAskUserQuestionMenu(question)).toBe(true);
     const body = { __cc_poll: true, keys: ["2"], display: "Start (clear context)" };
-    expect(planMenuSteps(question, poll(body), () => { throw new Error("dropped"); })).toEqual([{ key: "2" }]);
+    expect(planLine(question, poll(body))).toBeNull();
   });
 
   test("a plain option of a plain menu keeps its key", () => {
@@ -145,7 +145,7 @@ describe("a wording this does not know", () => {
     for (const intent of ["clear", "keep", "changes"] as const) {
       const { steps, dropped } = press(menu, SENT[intent]);
       expect(steps).toBeNull();
-      expect(dropped[0]).toContain("Would you like to proceed?");
+      expect(dropped[0]).toMatch(/^no-(clear|keep|changes)-line$/);
     }
   });
 
@@ -157,7 +157,7 @@ describe("a wording this does not know", () => {
 
   test("a line named twice is not guessed between", () => {
     const menu = screen(planPane(["Yes, manually approve edits", "Yes, manually approve edits", "Tell Claude what to change"]));
-    expect(press(menu, SENT.keep).steps).toBeNull();
+    expect(press(menu, SENT.keep)).toEqual({ steps: null, dropped: ["two-lines"] });
     expect(press(menu, SENT.changes).steps).toEqual([{ key: "3" }]);
   });
 

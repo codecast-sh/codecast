@@ -28,7 +28,7 @@ import { stepTimer } from "../stepTimer";
 import { setKnownValuesForTest } from "../knownValueRedaction";
 import { CloudAgentHoldError, CloudAgentUnsentError } from "../cloudAgents/types";
 import { SwapHeldError } from "../herdTake";
-import { BlankStartHoldError, PromotionHoldError, RunLimitHoldError, TerminalHoldError } from "../terminalHold";
+import { BlankStartHoldError, PromotionHoldError, RunLimitHoldError, TerminalHoldError, UndeliverableMessageError } from "../terminalHold";
 import { ForeignWriterHoldError } from "../foreignSessionWriter";
 import { BackendSwitchHoldError } from "../claudeSdk/switchBackend";
 import { ghosttyPane } from "../ghostty";
@@ -197,7 +197,7 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
     tmuxExec, execAsync, redactSecrets, stepTimer,
     // The delivery catch also holds a cloud agent's message; a hold re-drives the scan.
     // No cloud agent owns this fixture's conversation, so every one goes to the pane.
-    CloudAgentHoldError, CloudAgentUnsentError, SwapHeldError, TerminalHoldError, RunLimitHoldError, ForeignWriterHoldError, BackendSwitchHoldError, BlankStartHoldError, PromotionHoldError, backendSwitchHeld: () => false, pollPendingNow: () => {},
+    CloudAgentHoldError, CloudAgentUnsentError, SwapHeldError, TerminalHoldError, RunLimitHoldError, ForeignWriterHoldError, BackendSwitchHoldError, BlankStartHoldError, PromotionHoldError, UndeliverableMessageError, backendSwitchHeld: () => false, pollPendingNow: () => {},
     cloudAgents: { deliver: async () => null, forConversation: () => undefined, interrupt: async () => null },
     // A recovery continue restarts a pane that holds its own credential first;
     // this fixture's machine has no fleet store, so no pane is restarted.
@@ -370,7 +370,6 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
       blockAt(source, source.indexOf("class InputBlockedError")).text,
       blockAt(source, source.indexOf("class UnreadableScreenError")).text,
       blockAt(source, source.indexOf("const WEZTERM_KEY_SEQUENCES:")).text.replace(/},?$/, "};"),
-      "class UndeliverableMessageError extends Error {}",
       source.slice(fatalStart, source.indexOf("];", fatalStart) + 2),
       arrayConst("CODEX_PERMISSION_PATTERNS"),
       ...constants,
