@@ -1,11 +1,12 @@
 // The Tasks list's Tracker pick across workspaces: a switch keeps the tracker
 // and drops the place; a remount, a key not known yet and the first key leave
 // the pick as it is. The hook alone, over react-test-renderer.
-import { beforeAll, describe, expect, test } from 'bun:test';
+import { beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import React from 'react';
 
 let TestRenderer: typeof import('react-test-renderer');
 let useTrackerPick: typeof import('./useTrackerPick').useTrackerPick;
+let store: typeof import('@codecast/web/store/inboxStore').useInboxStore;
 
 beforeAll(async () => {
   (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -13,7 +14,11 @@ beforeAll(async () => {
   console.error = (...args: unknown[]) => { if (!String(args[0]).includes('react-test-renderer is deprecated')) error(...args); };
   TestRenderer = await import('react-test-renderer');
   ({ useTrackerPick } = await import('./useTrackerPick'));
+  ({ useInboxStore: store } = await import('@codecast/web/store/inboxStore'));
 });
+
+const loaded = (on: boolean) => TestRenderer.act(() => { store.setState({ clientStateInitialized: on }); });
+beforeEach(() => loaded(true));
 
 type Pick = { filter: string; scope: string };
 function mount(key: string | null) {
@@ -76,6 +81,17 @@ describe('the Tracker pick when the workspace changes', () => {
     s.to(null); // the viewer lost for a moment
     expect(s.out.pick).toEqual(GH);
     s.to('team:a'); // and back to the same workspace
+    expect(s.out.pick).toEqual(GH);
+    s.to('team:b');
+    expect(s.out.pick).toEqual({ filter: 'github', scope: '' });
+  });
+
+  test('personal, read before the client state has loaded, and then the team is no change', () => {
+    loaded(false);
+    const s = mount('user:me');
+    s.pick(GH);
+    s.to('team:a');
+    loaded(true);
     expect(s.out.pick).toEqual(GH);
     s.to('team:b');
     expect(s.out.pick).toEqual({ filter: 'github', scope: '' });
