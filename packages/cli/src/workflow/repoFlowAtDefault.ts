@@ -15,6 +15,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { createHash } from "node:crypto";
 import { spawnSync } from "../proc.js";
+import { fetchRemote, waitAtMost } from "../gitFetch.js";
 import { parseWorkflowSource, type ReadFile } from "./parser.js";
 import { defaultFlowsCache } from "./teamFlowIndex.js";
 import { markFlowCopy } from "./flowCopy.js";
@@ -29,10 +30,10 @@ export type FlowAtDefault =
   /** The default branch's copy does not parse with this cast (a segment or syntax a newer cast ships): nothing runs. */
   | { use: "unparsed"; ref: string; sha: string; error: string; behind: string[] };
 
-type Git = (args: string[], timeout?: number) => { ok: boolean; out: string };
+type Git = (args: string[]) => { ok: boolean; out: string };
 
-const gitIn = (top: string): Git => (args, timeout) => {
-  const r = spawnSync("git", ["-C", top, ...args], { encoding: "utf-8", timeout, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+const gitIn = (top: string): Git => (args) => {
+  const r = spawnSync("git", ["-C", top, ...args], { encoding: "utf-8", env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
   return { ok: r.status === 0, out: String(r.stdout ?? "") };
 };
 
@@ -63,25 +64,26 @@ function readSet(src: string, file: string, top: string, read: ReadFile): Map<st
   return seen;
 }
 
+/** Fetch the default branch of `cwd`'s repo, waiting 20s at most: a failed or slower fetch leaves the local ref to read. */
+export async function fetchDefaultBranch(cwd: string): Promise<void> {
+  const [remote, ...branch] = (defaultRef(gitIn(cwd)) ?? "").split("/");
+  if (branch.length) await waitAtMost(fetchRemote(cwd, ["--quiet", remote, branch.join("/")]), 20_000);
+}
+
 /**
  * Which copy of the repo flow `slug` a run started in `cwd` should execute. `found` is the file name resolution
- * found in the checkout (null when the name resolved to the library or the team's pool). Fetches the default branch
- * first (bounded; a failed fetch reads the local ref). When the default branch's copy does not parse with this cast,
+ * found in the checkout (null when the name resolved to the library or the team's pool). Reads the default branch
+ * as last fetched: a caller about to run the flow awaits `fetchDefaultBranch` first. When the default branch's copy does not parse with this cast,
  * the checkout's older copy is no stand-in for it: the answer is `unparsed`, unless the checkout is the default branch's
  * (its own parse reports the error) or holds edits of its own.
  */
-export function repoFlowAtDefault(slug: string, cwd: string, found: string | null, opts: { fetch?: boolean; cacheRoot?: string } = {}): FlowAtDefault {
+export function repoFlowAtDefault(slug: string, cwd: string, found: string | null, opts: { cacheRoot?: string } = {}): FlowAtDefault {
   const top0 = spawnSync("git", ["-C", cwd, "rev-parse", "--show-toplevel"], { encoding: "utf-8" });
   const top = top0.status === 0 ? fs.realpathSync(String(top0.stdout).trim()) : "";
   if (!top) return { use: "found" };
   const git = gitIn(top);
-  let ref = defaultRef(git);
+  const ref = defaultRef(git);
   if (!ref) return { use: "found" };
-  if (opts.fetch !== false) {
-    const [remote, ...rest] = ref.split("/");
-    git(["fetch", "--quiet", remote, rest.join("/")], 20_000);
-    ref = defaultRef(git) ?? ref;
-  }
   const sha = git(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]).out.trim();
   if (!sha) return { use: "found" };
 

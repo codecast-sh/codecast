@@ -49,6 +49,7 @@ import {
   type GitCapabilityStore,
 } from "./gitCapability.js";
 import { execFileAsync } from "./proc.js";
+import { fetchRemote, waitAtMost } from "./gitFetch.js";
 import { locateWorktree, worktreeOwner } from "./worktreeEnv.js";
 import { deleteInBackground, trashWhile, type TrashHooks } from "./workspace/trash.js";
 import { heldReason, refuseHeld } from "./workspace/treePolicy.js";
@@ -154,7 +155,8 @@ async function fetchPrune(cwd: string, repoKey: string): Promise<void> {
   const run = (async () => {
     try {
       if (!(await git(cwd, ["remote"])).split("\n").includes("origin")) return;
-      await git(cwd, ["fetch", "--prune", "--quiet", "origin"], 10_000);
+      // A slow download goes on without this release, which then judges from the refs on disk.
+      await waitAtMost(fetchRemote(cwd, ["origin", "--quiet", "--prune"]), 10_000);
     } catch {
       /* offline or no remote: decide from the refs we already have */
     }
