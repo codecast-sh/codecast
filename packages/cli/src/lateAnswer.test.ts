@@ -510,7 +510,7 @@ describe("the daemon's wiring (source scans: the delivery loop is too large to d
   test("each scanned row hands its row to the check, and every poll goes through it before a key", () => {
     expect(source).toContain("setForcedPastDialog(msg._id, forced, msg)");
     const poll = source.slice(source.indexOf("async function injectViaTmuxInner"));
-    expect(poll.indexOf("if (!fallbackText) liveMenu = await refuseLateAnswer(target, poll")).toBeGreaterThan(0);
+    expect(poll.indexOf("if (liveMenu || !fallbackText) liveMenu = await refuseLateAnswer(target, poll")).toBeGreaterThan(0);
     expect(poll.indexOf("refuseLateAnswer(target, poll")).toBeLessThan(poll.indexOf('send-keys", "-t", target, "Escape"'));
   });
 });

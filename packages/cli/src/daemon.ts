@@ -18795,8 +18795,9 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
     // (2026-08-21). Menu gone: a free-text answer still delivers as a plain
     // message; a key-only answer is dropped as stale.
     let liveMenu = await paneInteractivePrompt(target);
-    const fallbackText = liveMenu ? "" : (poll.text || pollDeclineText(poll) || "").trim();
-    if (!fallbackText) liveMenu = await refuseLateAnswer(target, poll, agentType, opts?.delivery, liveMenu);
+    // The person's own words. The menu can close while the check waits for the transcript, so they are not tied to the first look.
+    const fallbackText = (poll.typed || poll.text || pollDeclineText(poll) || "").trim();
+    if (liveMenu || !fallbackText) liveMenu = await refuseLateAnswer(target, poll, agentType, opts?.delivery, liveMenu);
     if (!liveMenu) {
       if (!fallbackText) {
         log(`Interactive menu no longer on screen in ${target}; dropped stale poll keys`);

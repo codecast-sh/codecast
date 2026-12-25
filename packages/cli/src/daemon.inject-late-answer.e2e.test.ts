@@ -136,6 +136,33 @@ test.skipIf(!Bun.which("tmux"))("an answer in time still picks its option, with 
   }
 }, 120_000);
 
+// The check can wait two seconds for the transcript to show the call, and the person can answer at the terminal meanwhile.
+// The words then have no menu to go to and go in as a message: they were dropped, with no notice, because the text to fall
+// back on was worked out while the menu was still open.
+test.skipIf(!Bun.which("tmux"))("words whose menu closes during the wait for the transcript go in as a message", async () => {
+  const forms = [
+    { words: "use DuckDB instead", poll: { keys: [], text: "use DuckDB instead", display: undefined } },
+    { words: "Both of them, but the slow tier first", poll: { keys: ["3"], display: "Both: cap 2 + slow tier", typed: "Both of them, but the slow tier first" } },
+  ];
+  for (const { words, poll } of forms) {
+    const { pane, state, target, done } = sessionWithDialog([]);
+    try {
+      await waitFor(() => pane.capturePane().includes("Esc to cancel"));
+      const id = `closes-${words.length}`;
+      setForcedPastDialog(id, false, { created_at: Date.now() - 10 * MIN });
+      const sent = injectViaTmux(target, answer(poll), "claude", { delivery: { messageId: id, conversationId: "conv-late", sessionId: SESSION } });
+      await new Promise((r) => setTimeout(r, 900));
+      expect(state()).toEqual(UNTOUCHED);
+      spawnSync("tmux", ["send-keys", "-t", target, "1"]);
+      await sent;
+      await waitFor(() => state().delivered.length > 0);
+      expect(state()).toMatchObject({ menuOpen: false, declined: 0, picked: ["1"], delivered: [words] });
+    } finally {
+      done();
+    }
+  }
+}, 120_000);
+
 // Claude Code 2.1.357 and 2.1.358 end the question menu with "Type something else". The old check knew only "Type something",
 // read the menu as another dialog, and refused every answer in time, which left the agent blocked.
 test.skipIf(!Bun.which("tmux"))("an answer in time reaches a question menu, whatever its free-text row says", async () => {
