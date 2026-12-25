@@ -251,8 +251,13 @@ describe("pages that already exist", () => {
     const conv = await w.session("team");
     const { slug } = await w.publish(conv, { access: undefined });
     const before = await w.page(slug);
-    await w.ask(conv, { report_slug: slug });
+    const card = await w.ask(conv, { report_slug: slug });
     expect(await w.page(slug)).toEqual(before);
+    // The command is told which of the card's pages are open, asked, asked again or edited; a closed one is not among them.
+    const closed = await w.publish(conv, { source_path: "/tmp/closed.html" });
+    const options = [{ ...OPTIONS[0], page_slug: closed.slug }, OPTIONS[1]];
+    const edited = await w.post("/cli/decide", { action: "edit", decision_id: String(card.id), options });
+    expect([card, await w.ask(conv, { report_slug: slug, options }), edited].map((r: any) => (r.body ?? r).open_pages)).toEqual([[slug], [slug], [slug]]);
     const open = await w.serve(slug);
     expect(open.status).toBe(200);
     expect(open.text).toContain("Two swatches");

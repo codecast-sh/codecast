@@ -51,7 +51,7 @@ on people or data, a send, a spend, a policy) is not a change to ship.
 ## What you make
 
 One decision, posted with `cast decide` as your own: a published page
-(`--report`) and the card above it. Every decision has a page. Build it first
+(`--report`, the file, not a link) and the card above it. Every decision has a page. Build it first
 with the decision kit (`cast decide kit`), and the card last, from it.
 
 **The page** has no word limit: pictures of the problem and the fix, carried by
@@ -101,7 +101,7 @@ it. Four parts, each said once and kept short:
     the downside, called tests.
   - The main downside.
   - Who recommends what: you, and any lead on the ladder who has spoken.
-  Every sentence carries a fact. Anything more goes on the page.
+  Every sentence carries a fact.
 - The answers. For a built change: Ship, No and Revise, each label leading
   with that word and a short clause of what it means here. No leaves things
   as they are; Revise asks what the builder should change. Any other decision
