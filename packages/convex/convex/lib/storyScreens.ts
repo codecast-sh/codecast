@@ -4,7 +4,7 @@
 // in full only). Stored on the row so the feed shows them for every story,
 // written or not; cleared with the prose whenever a story loses a session.
 import { v, type Infer } from "convex/values";
-import type { ChangesMedia } from "./changesAccess";
+import type { ChangesMedia } from "./changesMedia";
 
 export const storyScreenValidator = v.object({
   kind: v.union(v.literal("image"), v.literal("page")),
