@@ -52,7 +52,7 @@ describe("a deploy's Send held on this machine", () => {
       expect(asks).toBeLessThan(body.indexOf(act));
     };
     before(bodyOf("async function checkForForcedUpdate("), "performUpdate(");
-    before(bodyOf("async function checkDiskVersionMismatch("), "restartDaemonProcess(");
+    before(bodyOf("async function checkDiskVersionMismatch("), "plannedRestart(");
     // Before the daemon build and the restart stamp too: a held restart costs a directory read, not a build each tick.
     before(bodyOf("async function checkSourceChanged("), '["build", ');
     before(bodyOf("async function checkSourceChanged("), "SOURCE_RESTART_FILE, JSON.stringify(");
