@@ -64,7 +64,8 @@ final class Stub: URLProtocol {
     }
 }
 
-FileViewerDownload.configure = { $0.protocolClasses = [Stub.self] }
+var sessionConfig: URLSessionConfiguration?
+FileViewerDownload.configure = { $0.protocolClasses = [Stub.self]; sessionConfig = $0 }
 
 func names(_ dir: URL) -> Set<String> { Set((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []) }
 let tmp = URL(fileURLWithPath: NSTemporaryDirectory())
@@ -164,6 +165,9 @@ removeFolder(hop.folder)
 let plain = run("http url", Script(chunks: chunks), url: "http://files.example.test/doc")
 yes("http url: insecure, nothing sent", fails(plain, .insecure))
 removeFolder(plain.folder)
+
+// 3a. The session shares nothing: nothing that presented the identity can be kept or reused for anything else.
+yes("session: no credential storage, cache or cookies", sessionConfig?.urlCredentialStorage == nil && sessionConfig?.urlCache == nil && sessionConfig?.httpCookieStorage == nil, "\(String(describing: sessionConfig))")
 
 // 3b. The client certificate module's answers reach the session through `certificate`, and only for a client
 // certificate request: every other challenge goes to the system, as if the method were not there.
