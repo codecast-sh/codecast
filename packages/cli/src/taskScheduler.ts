@@ -10,6 +10,7 @@ import { SyncService } from "./syncService.js";
 import { hasTmux, isTmuxSessionMissingError, tmuxRunAsync } from "./tmux.js";
 import { deviceId, isRemoteDevice } from "./remote/device.js";
 import { spawnAgentTmux } from "./delivery/spawnAgentTmux.js";
+import { placeTranscriptOrProblem } from "./transcriptCopies.js";
 import { lostRunAgent, markTriggerRun, runAgentMayLive, runPaneFinished } from "./triggerPane.js";
 import { RUN_SESSION_TTL_MS, liveRunTasks, noteRunConversation, triggerPromptKey, type RunReceipt } from "./triggerPane.js";
 export { forgetTriggerRun, triggerRunTaskId } from "./triggerPane.js";
@@ -204,16 +205,12 @@ export function buildRunLaunch(
   return { agentBin, extraAgentArgs, runSessionUuid };
 }
 
-/** The run's launch script. A shell script so the shell inside tmux does all
- *  quoting and expansion, rather than the daemon's exec shell expanding
- *  $(cat ...) after the prompt's quotes and newlines were already read.
- *
- *  A Claude run starts on the account every other codecast launch uses
- *  (`accountPrefix`, from launchAccountPrefix): the fleet store, which the
- *  daemon keeps on a live credential and moves on every account switch. A bare
- *  `claude` reads the machine's keychain login instead, which the daemon leaves
- *  alone and which can sit signed out for hours: every tr-1245 run from
- *  2026-10-03 19:39Z died on its first turn that way (ct-56748). */
+/** The run's launch script. A shell script so the shell inside tmux does all quoting and expansion, rather than the
+ *  daemon's exec shell expanding $(cat ...) after the prompt's quotes and newlines were already read.
+ *  A Claude run starts on the account every other codecast launch uses (`accountPrefix`, from launchAccountPrefix): the
+ *  fleet store, which the daemon keeps on a live credential and moves on every account switch. A bare `claude` reads the
+ *  machine's keychain login instead, which can sit signed out for hours: every tr-1245 run from 2026-10-03 19:39Z died
+ *  on its first turn that way (ct-56748). */
 export function buildRunScript(input: {
   agentType: "claude" | "codex";
   agentBin: string;
@@ -478,6 +475,9 @@ export class TaskScheduler {
     const taskId = task._id.toString();
     const tmuxSession = `ct-${agentType}-${taskId}`;
 
+    const parked = agentType === "codex" ? undefined : task.parked_run_session_uuid;
+    const { problem } = parked ? placeTranscriptOrProblem({ sessionId: parked, cwd, log: (line) => this.log(line) }) : {};
+    if (problem) return this.syncService.failTaskRun(task._id, this.daemonId, problem).then(() => false);
     // Write prompt to temp file to avoid shell quoting issues with newlines
     const promptFile = `/tmp/codecast-task-${taskId}.txt`;
     fs.writeFileSync(promptFile, prompt);

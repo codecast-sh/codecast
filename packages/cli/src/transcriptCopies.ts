@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { claudeProjectsDirs } from "./claudeConfigDirs.js";
 import { claudeProjectDirName } from "./projectPathResolver.js";
 
 // A Claude session that moved folders has a transcript under each, all with its id. The session-file index holds one path
@@ -85,26 +86,38 @@ function keepsNewerCopy(copy: string, source: string): boolean {
   }
 }
 
+export interface PlaceTranscript { sessionId: string; cwd: string; projectsDirs?: string[]; into?: string; known?: string; log?: (line: string) => void }
+
 /**
  * Puts the newest of a session's transcripts where `claude --resume` in `cwd` reads it, and answers with the file Claude
- * will resume. Every resume calls this before it launches, in a pane or in an SDK host: Claude takes the copy in its own
+ * will resume. Every resume on this machine calls this before it launches (a pane, an SDK host, `cast resume`, `cast exec
+ * --resume`, a parked trigger run): Claude takes the copy in its own
  * folder's project dir however old it is, and looks elsewhere only when that dir has none. So a failed copy throws when
  * an older transcript sits there, and otherwise leaves Claude to find the newest itself. `known` is a transcript the
- * search cannot see.
+ * search cannot see, `into` the project dir of a profile the session runs under.
  */
-export function placeNewestTranscript(o: { sessionId: string; cwd: string; projectsDirs: string[]; into: string; known?: string; log: (line: string) => void }): string | null {
-  const source = findClaudeTranscript(o.projectsDirs, o.sessionId) ?? o.known;
+export function placeNewestTranscript(o: PlaceTranscript): string | null {
+  const source = findClaudeTranscript(o.projectsDirs ?? claudeProjectsDirs(), o.sessionId) ?? o.known;
   if (!source) return null;
-  const desired = path.join(o.into, claudeProjectDirName(o.cwd), `${o.sessionId}.jsonl`);
+  const desired = path.join(o.into ?? path.join(process.env.HOME || "", ".claude", "projects"), claudeProjectDirName(o.cwd), `${o.sessionId}.jsonl`);
   if (path.resolve(source) === path.resolve(desired) || keepsNewerCopy(desired, source)) return desired;
   try {
     copyTranscript(source, desired);
-    o.log(`Relocated session ${o.sessionId.slice(0, 8)} JSONL into resume cwd dir (${o.cwd})`);
+    o.log?.(`Relocated session ${o.sessionId.slice(0, 8)} JSONL into resume cwd dir (${o.cwd})`);
     return desired;
   } catch (err) {
-    o.log(`Failed to relocate session JSONL for ${o.sessionId.slice(0, 8)}: ${err instanceof Error ? err.message : String(err)}`);
+    o.log?.(`Failed to relocate session JSONL for ${o.sessionId.slice(0, 8)}: ${err instanceof Error ? err.message : String(err)}`);
     if (fs.existsSync(desired)) throw err;
     return source;
+  }
+}
+
+/** placeNewestTranscript for a caller that reports a refusal rather than throwing it: `problem` says why not to resume. */
+export function placeTranscriptOrProblem(o: PlaceTranscript): { placed: string | null; problem?: string } {
+  try {
+    return { placed: placeNewestTranscript(o) };
+  } catch (err) {
+    return { placed: null, problem: `Not resuming ${o.sessionId.slice(0, 8)}: its newest transcript could not be copied for ${o.cwd} (${err instanceof Error ? err.message : String(err)}), and the one there is older` };
   }
 }
 

@@ -20560,8 +20560,8 @@ export function newestSessionFile(sessionId: string): SessionFileInfo | null {
   return { path: newest, agentType: "claude" };
 }
 /** placeNewestTranscript over this machine's project dirs. `into` is a profile's own, when the session runs under one. */
-export const placeTranscriptForResume = (sessionId: string, cwd: string, into = path.join(process.env.HOME || "", ".claude", "projects")) =>
-  placeNewestTranscript({ sessionId, cwd, into, projectsDirs: claudeProjectsDirs(), known: findSessionFile(sessionId, { staleOk: true })?.path, log });
+export const placeTranscriptForResume = (sessionId: string, cwd: string, into?: string) =>
+  placeNewestTranscript({ sessionId, cwd, into, known: findSessionFile(sessionId, { staleOk: true })?.path, log });
 
 const resumeSessionCache = new Map<string, string>();
 // Sessions this daemon parked to stay under the fleet cap. They keep beating

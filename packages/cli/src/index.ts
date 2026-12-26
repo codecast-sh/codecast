@@ -8599,6 +8599,9 @@ function linkSessionToConversation(sessionId: string, conversationId: string): v
   }
 }
 
+/** The folder a resume starts Claude in: the session's, or the current one when that is not on this machine. */
+const resumeFolder = (projectPath?: string | null) => (projectPath && fs.existsSync(projectPath) ? projectPath : process.cwd());
+
 async function ensureLocalSession(
   sessionId: string,
   projectPath: string | null | undefined,
@@ -8652,7 +8655,12 @@ async function launchSession(sessionId: string, agentType?: string, extraArgs?: 
   }
   if (client === "claude") {
     const profile = await (await import("./claudeProfileCli.js")).foregroundClaudeProfile(readConfig(), sessionId, reconCtx?.conversationId);
-    const resolvedId = await ensureLocalSession(sessionId, projectPath, reconCtx, profile?.projectsDir);
+    const { placed, problem } = (await import("./transcriptCopies.js")).placeTranscriptOrProblem({ sessionId, cwd: resumeFolder(projectPath), into: profile?.projectsDir });
+    if (problem) {
+      console.error(problem);
+      process.exit(1);
+    }
+    const resolvedId = placed ? sessionId : await ensureLocalSession(sessionId, resumeFolder(projectPath), reconCtx, profile?.projectsDir);
     if (reconCtx) await (await import("./resumeOwnership.js")).adoptForForegroundResume(reconCtx.conversationId, projectPath);
     launchClaude(resolvedId, extraArgs, showArgsHint, projectPath, profile);
     return;
@@ -8794,7 +8802,7 @@ function launchClaude(sessionId: string, extraArgs?: string, showArgsHint?: bool
 
   // Override the recorded model with its live short alias so the resume never
   // lands on a retired pinned snapshot (see resumeModelFlagFromFile).
-  const transcript = claudeSessionPath(resumeId, projectPath, profile?.projectsDir);
+  const transcript = claudeSessionPath(resumeId, resumeFolder(projectPath), profile?.projectsDir);
   const modelFlag = profile ? profile.modelFlag(transcript, combined || "") : resumeModelFlagFromFile(transcript, combined || "");
   if (modelFlag) {
     args.push(...modelFlag.trim().split(/\s+/));
