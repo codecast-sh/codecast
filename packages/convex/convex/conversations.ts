@@ -166,7 +166,7 @@ import {
   type ParsedTerms,
 } from "./searchCore";
 import { MIRROR_WINDOW_MS } from "./searchMirror";
-import { READ_PAGE_SIZE, READ_STEP_BYTES, comparePosition, isCompactionRow, messageHasFindTerms, scanCursorValidator, scanResumePosition, type ScanCursor, type ScanPosition } from "./lib/conversationRead";
+import { READ_PAGE_SIZE, READ_STEP_BYTES, comparePosition, isCompactionRow, latestEarlySummary, messageHasFindTerms, scanCursorValidator, scanResumePosition, type ScanCursor, type ScanPosition } from "./lib/conversationRead";
 import { addEvidence, emptyEvidence, parseSearchTerms as parseFindTerms, parseSessionQuery, relevanceTier, snippetAround, stripWrapperTags, type SessionQuery } from "@codecast/shared/search";
 import { narrowByOperators, type OperatorCandidate, type OperatorScope } from "./sessionQuerySearch";
 import { requireUser } from "./lib/auth";
@@ -5398,13 +5398,19 @@ export const exportConversationMessagesPage = query({
     // READ_STEP_BYTES as well as at `limit`, because one page of image rows
     // can otherwise exceed the 64 MB heap.
     let after: ScanCursor | undefined;
-    if (args.cursor) {
+    // Found at the first page and carried by the cursor, so all pages of one export agree.
+    let early: Doc<"messages"> | null = null;
+    if (!args.cursor) early = await latestEarlySummary(ctx, conv._id);
+    else {
       try {
         const parsed = JSON.parse(args.cursor);
         if (typeof parsed?.creation_time !== "number" || typeof parsed?.skip !== "number") throw new Error();
         if (parsed.timestamp !== undefined && typeof parsed.timestamp !== "number") throw new Error();
         // A cursor without a timestamp is from an older release (scanResumePosition).
         after = { ...(parsed.timestamp !== undefined ? { timestamp: parsed.timestamp } : {}), creation_time: parsed.creation_time, skip: parsed.skip };
+        const earlyId = typeof parsed.early === "string" ? ctx.db.normalizeId("messages", parsed.early) : null;
+        const row = earlyId && (await ctx.db.get(earlyId));
+        if (row && row.conversation_id === conv._id) early = row;
       } catch {
         return { error: "Invalid cursor" };
       }
@@ -5412,21 +5418,30 @@ export const exportConversationMessagesPage = query({
     const pageSize = Math.max(1, Math.min(args.limit ?? 500, 1000));
     const messages: any[] = [];
     let read = 0;
-    const next = await streamMessageRows(ctx, conv._id, after, "asc", (m) => {
-      read++;
+    const writtenAt = early?.covers_until ?? Infinity;
+    let placed = (after?.timestamp ?? 0) > writtenAt;
+    const push = (m: Doc<"messages">, timestamp = m.timestamp) => {
       if (isNonEmptyMessage(m)) {
         messages.push({
           role: m.role,
           content: m.content || "",
           thinking: m.thinking || undefined,
-          timestamp: new Date(m.timestamp).toISOString(),
+          timestamp: new Date(timestamp).toISOString(),
           message_uuid: m.message_uuid || undefined,
           tool_calls: m.tool_calls,
           tool_results: m.tool_results,
           subtype: m.subtype || undefined,
-          covers_until: m.covers_until ? new Date(m.covers_until).toISOString() : undefined,
+          covers_until: m.covers_until && m._id !== early?._id ? new Date(m.covers_until).toISOString() : undefined,
         });
       }
+    };
+    const next = await streamMessageRows(ctx, conv._id, after, "asc", (m) => {
+      read++;
+      if (early && !placed && m.timestamp > writtenAt) {
+        placed = true;
+        push(early, writtenAt);
+      }
+      if (m._id !== early?._id) push(m);
       return read >= pageSize;
     });
 
@@ -5446,7 +5461,7 @@ export const exportConversationMessagesPage = query({
         updated_at: new Date(conv.updated_at).toISOString(),
       },
       messages,
-      next_cursor: next ? JSON.stringify(next) : null,
+      next_cursor: next ? JSON.stringify(early ? { ...next, early: early._id } : next) : null,
       done: !next,
     };
   },
