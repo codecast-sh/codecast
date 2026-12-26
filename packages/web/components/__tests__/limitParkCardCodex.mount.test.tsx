@@ -14,7 +14,7 @@ const restore = replaceGlobals({ window: dom.window, document: dom.window.docume
 
 const now = Date.now();
 const HOUR = 3_600_000;
-const device = {
+const device: any = {
   device_id: "mac", label: "Mac", is_remote: false, online: true, auto_switch: true, auto_continue: true, ask_first: false,
   active_email: "one@claude.test",
   profiles: [
@@ -41,8 +41,8 @@ const client = {
 
 afterAll(() => { closeDomWindow(dom); restore(); });
 
-async function card(agent_type: string, message: string) {
-  useInboxStore.setState((s: any) => ({ sessions: { ...s.sessions, [agent_type]: { _id: agent_type, agent_type, owner_device_id: "mac" } } }));
+async function card(agent_type: string, message: string, row: Record<string, unknown> = {}) {
+  useInboxStore.setState((s: any) => ({ sessions: { ...s.sessions, [agent_type]: { _id: agent_type, agent_type, owner_device_id: "mac", ...row } } }));
   const host = document.createElement("div");
   const root = createRoot(host);
   await act(() => root.render(
@@ -62,6 +62,35 @@ test("a Codex park names its own login, window and reset, and no Claude account"
   expect(text).not.toContain("claude.test");
   expect(text).not.toContain("Recovering");
   expect(links).toContain("https://chatgpt.com/settings/usage");
+});
+
+const PRINTED = "Usage limit · You've hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 30th, 2099 2:12 PM.";
+const gpt = device.codex_accounts.profiles[0];
+
+test("a session still on the login the machine left reads that login's meter", async () => {
+  device.codex_accounts.profiles = [gpt, { name: "old", email: "old@chatgpt.test", usage: { fetched_at: now, session: { percent: 100, resets_at: now + 5.5 * HOUR } } }];
+  const { text } = await card("codex", PRINTED, { codex_account: "old" });
+  expect(text).toContain("Session limit on old@chatgpt.test · resets in 5h");
+  // A login this machine no longer lists has no meter: the banner's own time stands.
+  expect((await card("codex", PRINTED, { codex_account: "gone" })).text).not.toContain("Weekly limit");
+  device.codex_accounts.profiles = [gpt];
+});
+
+test("a Codex profile session, which nothing continues, promises nothing and names no machine login", async () => {
+  const { text } = await card("codex", PRINTED, { codex_profile: "work" });
+  expect(text).toContain("Parked until you continue it.");
+  expect(text).not.toContain("Resumes on its own");
+  expect(text).not.toContain("me@chatgpt.test");
+  expect(text).not.toContain("Weekly limit");
+});
+
+test("a metered window that rolled reads as open, never as the printed clock again", async () => {
+  device.codex_accounts.profiles = [{ ...gpt, usage: { fetched_at: now, weekly: { percent: 100, resets_at: now - 30_000 } } }];
+  const { text } = await card("codex", PRINTED);
+  expect(text).toContain("window reset");
+  expect(text).toContain("Continue");
+  expect(text).not.toContain("resets in");
+  device.codex_accounts.profiles = [gpt];
 });
 
 test("a Claude park on the same machine still follows the Claude switch", async () => {
