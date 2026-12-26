@@ -37,7 +37,7 @@ test("a machine with nothing stored is off, and turning it on writes only after 
   expect(button("Off").getAttribute("aria-pressed")).toBe("true");
   await press(button("Its own pages"));
   expect(calls).toEqual([]);
-  expect(review()).not.toBeNull();
+  expect(review()?.textContent).toContain("Signed in as you, real data");
   await press(document.querySelector("[data-switch-cancel]")!);
   expect(review()).toBeNull();
   expect(calls).toEqual([]);
@@ -52,6 +52,9 @@ test("less is one press, and an agent box is written under its owner", async () 
   await press(button("Off"));
   expect(review()).toBeNull();
   expect(calls).toEqual([["box", "own_pages", "bot-1"], ["box", "off", "bot-1"]]);
+  await show(box(), "bot-1");
+  await press(button("Its own pages"));
+  expect(review()?.textContent).toContain("The bot's login, real data");
 });
 
 test("the store paints the machine's own row and an agent box's, and off clears it", () => {
