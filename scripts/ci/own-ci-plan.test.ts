@@ -41,15 +41,15 @@ describe("codecast's ci.yml, planned as GitHub runs it", () => {
       "classify changed paths",
       "ci workflow contract",
       "guard, ratchet and cross-package tests",
+      "test-web (1/2)",
+      "test-web (2/2)",
+      "test-convex (1/1)",
       "build",
       "typecheck (web)",
       "typecheck (cli evals ci-scripts)",
       "typecheck (convex sim playground)",
-      "lint",
-      "test-convex (1/1)",
-      "test-web (1/2)",
-      "test-web (2/2)",
       "test-mobile",
+      "lint",
       "verify",
     ]);
     // A pull request spreads the same work wider: three typecheck jobs and four web shards.
@@ -73,7 +73,7 @@ describe("codecast's ci.yml, planned as GitHub runs it", () => {
     for (const event of ["push", "pull_request"] as const) {
       const { plan, names } = started(event, ["infra/artifact-edge/worker.js"]);
       expect(names).toEqual(["classify changed paths", "ci workflow contract", "guard, ratchet and cross-package tests", "verify"]);
-      expect(plan.jobs.filter((j) => !j.starts).map((j) => j.job)).toEqual(["build", "typecheck", "lint", "test-convex", "test-web", "test-cli", "test-platform", "test-shared", "test-mobile", "test-electron", "computer-macos"]);
+      expect(plan.jobs.filter((j) => !j.starts).map((j) => j.job)).toEqual(["test-web", "test-convex", "build", "typecheck", "test-cli", "test-platform", "test-electron", "test-mobile", "test-shared", "lint", "computer-macos"]);
     }
   });
 

@@ -156,7 +156,7 @@ test("a reader started again for a form is handed its fields", async () => {
   const fresh = await Promise.all((await w.get(w.card)).readers.map((r: any) => w.get(r.conversation_id)));
   const prompts = (await w.all("pending_messages")).map((m) => String(m.content)).concat(fresh.map((r: any) => String(r.subagent_queued_start?.prompt ?? ""))).filter((s) => s.includes("cast decide read sd-1"));
   expect(prompts).toHaveLength(2);
-  for (const p of prompts) expect(p).toContain(`1. "Which orders?": a menu of "All", "Only the first"; required, starts on "All"`);
+  for (const p of prompts) expect(p).toContain(`1. "Which orders?": a menu of "All", "Only the first"; required, starts empty`);
 });
 
 test("a page added through the CLI's route holds the card, and the reply tells the CLI to start its readers", async () => {

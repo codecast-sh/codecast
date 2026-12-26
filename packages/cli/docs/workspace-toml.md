@@ -19,7 +19,7 @@ of them, right after `git worktree add`.
 ```toml
 [setup]
 copy = [".env", ".env.local", "certs"]
-share = ["node_modules", ".venv"]
+share = [".venv"]
 install = ["bun install"]
 generate = ["bun run codegen"]
 migrate = ["bun run db:migrate"]
@@ -45,7 +45,15 @@ platform — falls back to a plain copy, so behaviour is identical either way.
 Each entry is symlinked from the main checkout into the same relative path in
 the worktree, so one install serves every worktree instead of each paying for
 its own. Detection offers `node_modules`, `.venv`, `venv` and `vendor` when they
-qualify.
+qualify and no `install`, `generate` or `migrate` command may fill them.
+
+A setup command that installs into a shared directory writes through the link,
+into the main checkout's packages. So detection offers a directory only beside
+commands known to leave it alone: `true`, `cargo fetch` and `go mod download`.
+Any other command withholds them all, `bun install`, `uv sync` and `pip install`
+included, since an install also runs the project's own scripts. Listing a directory in `share` links
+it regardless: do that only when setup leaves it alone, or when you want setup
+to write into the main checkout.
 
 An entry is only shared when it:
 

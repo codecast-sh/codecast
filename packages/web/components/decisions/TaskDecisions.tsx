@@ -2,12 +2,13 @@
 import { useMemo, useState } from "react";
 import Link from "next/link";
 import { ArrowUpRight, ChevronDown, ChevronRight } from "lucide-react";
-import { decisionAnswerLabel } from "@codecast/shared/contracts";
+import { answerWords } from "@codecast/shared/contracts/decisionForm";
 import { CHECKING_LABEL } from "@codecast/shared/contracts/decisionChecking";
 import { useCollectionRows } from "../../hooks/useCollectionRows";
 import { useTrackedStore, type SessionDecisionItem } from "../../store/inboxStore";
 import { decisionHref } from "../../lib/decisionLinks";
 import { DecisionCompactCard } from "./DecisionCompactCard";
+import { UnconfirmedMark } from "./DecisionFormFields";
 import { sig } from "../../hooks/useTaskDecisions";
 const byUrgency = (a: SessionDecisionItem, b: SessionDecisionItem) => Number(b.blocking) - Number(a.blocking) || a.created_at - b.created_at;
 const newestResolved = (a: SessionDecisionItem, b: SessionDecisionItem) => (b.resolved_at ?? b.created_at) - (a.resolved_at ?? a.created_at);
@@ -15,7 +16,7 @@ const newestResolved = (a: SessionDecisionItem, b: SessionDecisionItem) => (b.re
 const RESOLVED_WORD: Record<string, string> = { answered: "answered", dismissed: "dismissed", withdrawn: "withdrawn", checking: CHECKING_LABEL.toLowerCase() };
 
 function ResolvedRow({ d }: { d: SessionDecisionItem }) {
-  const answer = d.status === "answered" ? decisionAnswerLabel(d, d) : undefined;
+  const answer = d.status === "answered" ? answerWords(d) : undefined;
   return (
     <li className="flex items-baseline gap-2 min-w-0 text-[12px]" data-resolved-decision={d.short_id ?? d._id}>
       <span className={`shrink-0 text-meta px-1.5 py-px rounded border ${d.status === "answered" ? "border-sol-green/30 text-sol-green" : "border-sol-border text-sol-text-dim"}`}>
@@ -25,6 +26,7 @@ function ResolvedRow({ d }: { d: SessionDecisionItem }) {
         {d.question}
       </Link>
       {answer && <span className="shrink-0 max-w-[12rem] truncate text-sol-text" title={answer}>{answer}</span>}
+      {answer && <UnconfirmedMark decision={d} />}
       <Link href={decisionHref(d)} className="ml-auto shrink-0 inline-flex items-center gap-0.5 font-mono text-meta text-sol-text-dim hover:text-sol-text">
         {d.short_id ?? "open"}<ArrowUpRight className="w-3 h-3" />
       </Link>

@@ -33,7 +33,7 @@
 // contract, so it reuses cliFetch auth and the artifact publish payload builder rather than its own plumbing.
 import { RUN_OPTIONS, commandLine, parseRunCommand } from "@codecast/shared/contracts/commandRun";
 import { invalidImpact } from "@codecast/shared/contracts/decisionImpact"; import { cardNeedsReaders, UNPASSED_LABEL, unpassedNote } from "@codecast/shared/contracts/decisionChecking";
-import { invalidCategory } from "@codecast/shared/contracts/decisionCategory";
+import { invalidCategory } from "@codecast/shared/contracts/decisionCategory"; import { decisionAnswerLabel } from "@codecast/shared/contracts"; import { unconfirmedWords, type DecisionFormField } from "@codecast/shared/contracts/decisionForm";
 import * as fs from "fs";
 import * as http from "http";
 import * as path from "path";
@@ -44,7 +44,7 @@ import { commentOnDecision } from "./decideComment.js";
 import { stdinText } from "./sendBody.js";
 import { DECISION_KIT_GUIDE, DECISION_KIT_LINE, previewDecisionPage, usesDecisionKit } from "./decisionKit.js";
 import { READER_VERDICTS, repoAddendum, startReaders } from "./decideCheck.js";
-import { formFieldLines, withAddendum, type DecisionFormField } from "@codecast/shared/contracts/cardReaderBrief";
+import { formFieldLines, withAddendum } from "@codecast/shared/contracts/cardReaderBrief";
 // What a decision put to a person is, on any line: the brief a presenting station reads first.
 import presenterBrief from "./workflow/presenter.md" with { type: "text" };
 import { cliFetch, cliFetchRead } from "./cliHttp.js";
@@ -264,7 +264,7 @@ export interface DecisionRow {
   holder?: { kind: "user" | "role"; id: string };
   hops?: { role_id: string; recommendation?: number; note?: string; at: number; passed_at?: number }[];
   answered_by?: { kind: "user" | "role" | "policy"; id: string };
-  answer_json?: any;
+  answer_json?: any; answer_unconfirmed?: string[]; // form fields an older app may have sent untouched
   blocking: boolean;
   default_option?: number;
   impact?: number;
@@ -363,9 +363,8 @@ export function describeResolution(row: DecisionRow): string {
     const answer =
       row.answer_label ??
       (row.answer_index !== undefined ? row.options[row.answer_index]?.label : undefined) ??
-      row.answer_text ??
-      "an answer";
-    return `answered: ${answer}`;
+      decisionAnswerLabel(row, row) ?? "an answer";
+    return [`answered: ${answer}`, unconfirmedWords(row)].filter(Boolean).join(". ");
   }
   if (row.status === "dismissed") return "dismissed by your human without an answer";
   return "withdrawn";

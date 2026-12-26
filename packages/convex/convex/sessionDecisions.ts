@@ -47,7 +47,7 @@ import { withParks } from "./lib/decisionParkView";
 import { cliRowShape } from "./lib/decisionCliRow";
 import { answerBubbleShape } from "./lib/decisionAnswerBubble";
 import { settleDecisionWaiting } from "./lib/decisionRing";
-import { answerLabel, normalizeVerdict, verdictOfRow, type Verdict } from "./lib/decisionVerdict";
+import { answerLabel, appFormAnswer, lateUnconfirmedNote, normalizeVerdict, verdictOfRow, type Verdict } from "./lib/decisionVerdict";
 import { areaHandoff, coverPeople, noticeAreaOwner, ownPersonAnswers, routeByArea } from "./decisionRouting";
 import { settleAreasCard } from "./decisionAreas";
 import { settleFolderMoveCard } from "./lib/folderMove";
@@ -1025,12 +1025,16 @@ async function noticeAnsweredForPeople(ctx: Ctx, row: DecisionRow, verdict: Verd
 export async function settleClientResolution(
   ctx: Ctx,
   row: DecisionRow,
-  patch: { status?: string; answer_index?: number; answer_text?: string; answer_json?: any },
+  patch: { status?: string; answer_index?: number; answer_text?: string; answer_json?: any; answer_unconfirmed?: string[] },
   userId: Id<"users">,
   now: number,
   presence?: string,
 ) {
   if (patch.status !== "answered" && patch.status !== "dismissed") return;
+  // The app sends the answer itself: one that got here before this row could mark it gets its note as a message of its own.
+  const late = patch.answer_unconfirmed ? await lateUnconfirmedNote(ctx, { ...row, ...patch } as DecisionRow) : null;
+  const asker = late ? await ctx.db.get(row.conversation_id) : null;
+  if (late && asker) await enqueuePendingMessage(ctx, asker, userId, { content: late, client_id: `decision-note:${row._id}:${now}` });
   // A person changing an answer on record (answerOpenToChange): the client sent
   // the new answer into the session, and the side effects already ran when
   // the row first settled, so the row only learns who answered last, and the
@@ -2180,6 +2184,9 @@ export const resolve = mutation({
     if (!takesAnswerFrom(row, userId)) return { already_resolved: true };
     const verdict = normalizeVerdict(row, args);
     if ("error" in verdict) throw new Error(verdict.error);
+    const form = appFormAnswer(row, args, false);
+    if ("error" in form) throw new Error(form.error);
+    if (form.answer_unconfirmed) await ctx.db.patch(row._id, form);
     return finalizeAnswer(ctx, row, verdict, { kind: "user", id: String(userId), user_id: userId, signed_in: true, presence: args.grant }, { deliver: false });
   },
 });

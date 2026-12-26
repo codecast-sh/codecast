@@ -3,7 +3,8 @@
 // the eye-off count, and every control writes through the store the web picker
 // reads, so the two apps show one list.
 import { beforeAll, beforeEach, expect, mock, test } from 'bun:test';
-import { MODEL_CONTROL_SIZE, SHEET_BACKDROP_STRIP, clampScroll, heldSheetHeight, keepPlaceAnchor, modelSheetMaxHeight } from '../lib/modelSheetLayout';
+import { profilesHeight, LIST_FADE_HEIGHT, MODEL_CONTROL_SIZE, MODEL_FONT_CAP, SHEET_BACKDROP_STRIP, clampScroll, hasMoreBelow, heldSheetHeight, keepPlaceAnchor, modelSheetMaxHeight } from '../lib/modelSheetLayout';
+import fs from 'node:fs';
 import React from 'react';
 
 const host = (name: string) => name;
@@ -17,10 +18,11 @@ mock.module('react-native', () => ({
   Platform: { OS: 'ios', select: (o: Record<string, unknown>) => o.ios ?? o.default },
   Dimensions: { get: () => ({ width: 402, height: 874 }) },
   useWindowDimensions: () => screen,
-  StyleSheet: { create: <T,>(s: T) => s, flatten: (s: unknown) => s, hairlineWidth: 1, absoluteFillObject: {} },
+  StyleSheet: { create: <T,>(s: T) => s, flatten: (s: unknown) => s, hairlineWidth: 1, absoluteFillObject: {}, absoluteFill: {} },
 }));
 mock.module('expo-haptics', () => ({ impactAsync: () => {}, ImpactFeedbackStyle: { Light: 'light' } }));
 mock.module('@expo/vector-icons', () => ({ Feather: host('Feather'), FontAwesome: host('FontAwesome') }));
+mock.module('@expo/vector-icons/Feather', () => ({ default: host('Feather') }));
 mock.module('@/components/Themed', () => ({ Text: host('Text'), TextInput: host('TextInput') }));
 // The shell keeps the props it was given, so a test reads the cap the sheet asked for.
 mock.module('@/components/BottomSheet', () => ({ BottomSheet: ({ children, maxHeight }: { children: React.ReactNode; maxHeight?: number }) => React.createElement('BottomSheet', { maxHeight }, children) }));
@@ -31,6 +33,8 @@ let store: typeof import('@codecast/web/store/inboxStore');
 let sheet: typeof import('./ModelEffortSheet');
 let contracts: typeof import('@codecast/shared/contracts');
 let rails: typeof import('@codecast/shared/contracts/modelRail');
+// Loaded after the mocks: the palette module reaches for react-native.
+let palette: typeof import('../constants/Theme');
 
 beforeAll(async () => {
   (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -41,6 +45,7 @@ beforeAll(async () => {
   sheet = await import('./ModelEffortSheet');
   contracts = await import('@codecast/shared/contracts');
   rails = await import('@codecast/shared/contracts/modelRail');
+  palette = await import('../constants/Theme');
 }, 120_000);
 
 const owner = {};
@@ -512,4 +517,224 @@ test('the rules for the place: the first row whose top is in view, and no offset
   expect(keepPlaceAnchor(['a', 'new'], rows, 30)).toEqual({ key: 'a', above: -30 });
   expect(keepPlaceAnchor([], rows, 30)).toBeNull();
   expect([clampScroll(50, 200, 100), clampScroll(150, 200, 100), clampScroll(-5, 200, 100), clampScroll(50, 80, 100)]).toEqual([50, 100, 0, 0]);
+});
+
+// ---- The list goes on: a fade over the lower edge ----
+
+/** The fade over the rows' lower edge: the one view with pointerEvents none after the scroll view. */
+const fadeOf = (tree: Tree) => tree.root.findAll((n) => (n.type as unknown) === 'View' && n.props.pointerEvents === 'none' && flat(n.props.style).marginTop === -LIST_FADE_HEIGHT);
+/** Reports the list at rest as a phone with this content and viewport would: the heights and where the finger left it. */
+const measure = (tree: Tree, content: number, viewport: number, offset = 0) => TestRenderer.act(() => {
+  const area = scroller(tree).findAll((n) => (n.type as unknown) === 'View')[0]!;
+  area.props.onLayout({ nativeEvent: { layout: { height: content } } });
+  scroller(tree).props.onLayout({ nativeEvent: { layout: { height: viewport } } });
+  scroller(tree).props.onScroll({ nativeEvent: { contentOffset: { y: offset } } });
+});
+
+test('the rule for more below: rows under the lower edge, a point of slack, nothing before the list is measured', () => {
+  expect([hasMoreBelow(0, 300, 100), hasMoreBelow(198, 300, 100), hasMoreBelow(199, 300, 100), hasMoreBelow(0, 100, 100), hasMoreBelow(0, 300, 0)]).toEqual([true, true, false, false, false]);
+});
+
+test('a list longer than its window fades over its lower edge, and the fade is gone at the end and when the list fits', () => {
+  const tree = render();
+  // Not measured yet, and a list that fits: no fade.
+  expect(fadeOf(tree).length).toBe(0);
+  measure(tree, 100, 100);
+  expect(fadeOf(tree).length).toBe(0);
+  measure(tree, 300, 100);
+  expect(fadeOf(tree).length).toBe(1);
+  // Dragged part of the way it stays, at the end it goes, and back up it returns.
+  measure(tree, 300, 100, 120);
+  expect(fadeOf(tree).length).toBe(1);
+  measure(tree, 300, 100, 200);
+  expect(fadeOf(tree).length).toBe(0);
+  measure(tree, 300, 100, 150);
+  expect(fadeOf(tree).length).toBe(1);
+});
+
+test('the fade takes no touch and no room: it lies after the rows, over their edge, and Effort stays where it was', () => {
+  const tree = render();
+  measure(tree, 300, 100);
+  const [fade] = fadeOf(tree);
+  // Taken by no touch: neither it nor anything in it is a target, so a press or a drag goes to the row under it.
+  expect(fade!.props.pointerEvents).toBe('none');
+  // The margin cancels the height, so the sheet is as tall with it as without.
+  const style = flat(fade!.props.style);
+  expect(style.height + style.marginTop).toBe(0);
+  expect(style.position).toBeUndefined();
+  expect(style.flexShrink).toBe(0);
+  // Laid out right after the scroll view, in the same column, before the Effort heading.
+  const column = scroller(tree).parent!;
+  const kids = column.children.filter((c) => typeof c !== 'string') as import('react-test-renderer').ReactTestInstance[];
+  const at = (n: import('react-test-renderer').ReactTestInstance) => kids.findIndex((k) => k.findAll((x) => x === n).length > 0);
+  expect(at(fade!) - at(scroller(tree))).toBe(1);
+});
+
+test('the fade is painted in the sheet\'s own colour, from clear to solid, in both palettes', () => {
+  // The shell paints the sheet in Theme.cardBg; the fade has to end in that colour or it shows as a band.
+  expect(fs.readFileSync(new URL('./BottomSheet.tsx', import.meta.url), 'utf8')).toMatch(/sheet: \{\s*backgroundColor: Theme\.cardBg/);
+  // The fade stack reads a #rrggbb colour and mixes it with an alpha suffix; both palettes give one.
+  for (const p of [palette.SolarizedLight, palette.SolarizedDark]) expect(p.cardBg).toMatch(/^#[0-9a-f]{6}$/i);
+  const tree = render();
+  measure(tree, 300, 100);
+  // The stack's first layer is clear, its last the solid sheet colour.
+  const layers = fadeOf(tree)[0]!.findAll((n) => (n.type as unknown) === 'View' && typeof flat(n.props.style).backgroundColor === 'string').map((n) => flat(n.props.style).backgroundColor as string);
+  expect(layers.length).toBeGreaterThan(2);
+  const hex = (c: string) => { const [r, g, b] = c.slice(1).match(/../g)!.map((x) => parseInt(x, 16)); return `rgba(${r},${g},${b},1)`; };
+  expect(layers[0]).toMatch(/,0\)$/);
+  expect(layers.at(-1)).toBe(hex(palette.Theme.cardBg));
+});
+
+test('the profile list above the models has the same fade over its own edge, and each list fades on its own', () => {
+  const profileScope = { profiles: [], profile: null, model: null, onPick: () => {} } as any;
+  let tree!: Tree;
+  TestRenderer.act(() => {
+    tree = TestRenderer.create(React.createElement(sheet.ModelEffortSheet, { visible: true, onClose: () => {}, models: [{ key: 'default', label: 'Default' }], hidden: [], agentType: 'claude_code', efforts: [], modelKey: 'default', effortKey: null, onSelect: () => {}, profileScope } as any));
+  });
+  mounted.push(tree);
+  const lists = tree.root.findAllByType('ScrollView' as never);
+  expect(lists.length).toBe(2);
+  const [profiles, models] = lists as [typeof lists[number], typeof lists[number]];
+  const report = (list: typeof lists[number], content: number, viewport: number, offset = 0) => TestRenderer.act(() => {
+    list.findAll((n) => (n.type as unknown) === 'View')[0]!.props.onLayout({ nativeEvent: { layout: { height: content } } });
+    list.props.onLayout({ nativeEvent: { layout: { height: viewport } } });
+    list.props.onScroll({ nativeEvent: { contentOffset: { y: offset } } });
+  });
+  /** Which lists a fade lies right after. */
+  const faded = () => {
+    const kids = profiles.parent!.children.filter((c) => typeof c !== 'string') as import('react-test-renderer').ReactTestInstance[];
+    const at = (n: import('react-test-renderer').ReactTestInstance) => kids.findIndex((k) => k === n || k.findAll((x) => x === n).length > 0);
+    const after = fadeOf(tree).map((f) => at(f) - 1);
+    return [profiles, models].map((l) => after.includes(at(l)));
+  };
+  report(profiles, 200, 200);
+  report(models, 100, 100);
+  expect(faded()).toEqual([false, false]);
+  report(profiles, 300, 200);
+  expect(faded()).toEqual([true, false]);
+  report(models, 300, 100);
+  expect(faded()).toEqual([true, true]);
+  report(profiles, 300, 200, 100);
+  expect(faded()).toEqual([false, true]);
+});
+
+test('a profile list past its share ends in the middle of a row, so the fade always cuts a name', () => {
+  // Rows as the largest text size lays them out: Default, then a name over an id.
+  const rows = [{ y: 28, height: 50 }, { y: 78, height: 80 }, { y: 158, height: 80 }, { y: 238, height: 80 }, { y: 318, height: 80 }];
+  // The share ends between two rows: down to the middle of the next, or back to the middle of the one before.
+  expect([profilesHeight(241, rows), profilesHeight(230, rows), profilesHeight(200, rows)]).toEqual([278, 198, 198]);
+  // Near its end the list shows whole, and one within its share keeps it.
+  expect([profilesHeight(390, rows), profilesHeight(398, rows), profilesHeight(500, rows)]).toEqual([398, 398, 500]);
+  // Not all measured yet, or nothing to measure: the share.
+  expect([profilesHeight(241, [...rows.slice(0, 4), undefined]), profilesHeight(241, [])]).toEqual([241, 241]);
+});
+
+test('the sheet gives the profile list that height once its rows report, and a profile that goes no longer counts', () => {
+  const profiles = [1, 2, 3, 4].map((n) => ({ id: `p${n}`, name: `P${n}`, models: [] }));
+  const at = (shown: typeof profiles) => React.createElement(sheet.ModelEffortSheet, { visible: true, onClose: () => {}, models: [{ key: 'default', label: 'Default' }], hidden: [], agentType: 'claude_code', efforts: [], modelKey: 'default', effortKey: null, onSelect: () => {}, profileScope: { profiles: shown, profile: null, model: null, onPick: () => {} } } as any);
+  let tree!: Tree;
+  TestRenderer.act(() => { tree = TestRenderer.create(at(profiles)); });
+  mounted.push(tree);
+  const height = () => flat(tree.root.findAllByType('ScrollView' as never)[0]!.props.style).maxHeight;
+  const share = height();
+  const report = (index: number, y: number, h: number) => TestRenderer.act(() => tree.root.findByType('ProfileRows' as never).props.onRow(index, { nativeEvent: { layout: { y, height: h } } }));
+  for (const i of [0, 1, 2, 3]) report(i, i * 66, 66);
+  expect(height()).toBe(share);
+  report(4, 264, 66);
+  // 197 of share, and the rows' middles at 165 and 231.
+  expect([share, height()]).toEqual([197, 165]);
+  TestRenderer.act(() => tree.update(at(profiles.slice(0, 1))));
+  expect(height()).toBe(share);
+});
+
+// ---- The largest text size ----
+
+test('the sheet\'s text holds to a cap, so the Effort labels stay whole words and the models keep room', () => {
+  st().setModelPreference('claude', { op: 'hide', key: 'fable' });
+  const tree = render();
+  const allText = () => tree.root.findAll((n) => (n.type as unknown) === 'Text');
+  const capOf = (t: { props: { maxFontSizeMultiplier?: number } }) => t.props.maxFontSizeMultiplier;
+  const words = (t: import('react-test-renderer').ReactTestInstance) => [t.props.children].flat().join('');
+  for (const level of ['default', 'low', 'medium', 'high', 'xhigh', 'max']) {
+    const pill = allText().filter((t) => words(t) === level);
+    expect(pill.length).toBe(1);
+    expect(capOf(pill[0]!)).toBe(palette.CHROME_FONT_CAP);
+  }
+  for (const heading of ['Model', 'Effort', '1 hidden']) expect(capOf(allText().find((t) => words(t) === heading)!)).toBe(palette.CHROME_FONT_CAP);
+  // A model's name and hint grow too, further, and still stop: free, one row fills the list at the largest size.
+  const names = allText().filter((t) => t.props.testID === 'model-label');
+  expect(names.length).toBe(4);
+  for (const name of names) expect(capOf(name)).toBe(MODEL_FONT_CAP);
+  expect(allText().filter((t) => ['Your saved default model', 'Best for everyday, complex tasks'].includes(words(t))).map(capOf)).toEqual([MODEL_FONT_CAP, MODEL_FONT_CAP]);
+  expect(MODEL_FONT_CAP).toBeGreaterThan(palette.CHROME_FONT_CAP);
+  // Arranging: the word Done, the names of the rows with controls, and the hidden row.
+  press(tool(tree, 'Arrange models'));
+  expect(capOf(allText().find((t) => words(t) === 'Done')!)).toBe(palette.CHROME_FONT_CAP);
+  for (const name of allText().filter((t) => t.props.testID === 'model-label')) expect(capOf(name)).toBe(MODEL_FONT_CAP);
+  // No text of the sheet is left to grow without a limit.
+  for (const t of allText()) expect(capOf(t)).toBeLessThanOrEqual(MODEL_FONT_CAP);
+});
+
+// ---- Scrolling in the step of the layout ----
+
+/** One layout pass, reported in this order (the content, then each row by its position, then the viewport) with no turn between. */
+const layPass = (tree: Tree, plain: number, arranged: number, order: (steps: Array<() => void>) => Array<() => void>) => {
+  const steps: Array<() => void> = [];
+  let y = 0;
+  for (const row of scroller(tree).findAll((n) => typeof n.props.onLayout === 'function' && ['View', 'TouchableOpacity'].includes(n.type as string)).slice(1)) {
+    const height = row.findAll((n) => n.props.accessibilityLabel === 'Star').length ? arranged : plain;
+    const box = { y, height };
+    steps.push(() => row.props.onLayout({ nativeEvent: { layout: box } }));
+    y += height;
+  }
+  const area = scroller(tree).findAll((n) => (n.type as unknown) === 'View')[0]!;
+  steps.push(() => area.props.onLayout({ nativeEvent: { layout: { height: y } } }));
+  steps.push(() => scroller(tree).props.onLayout({ nativeEvent: { layout: { height: VIEWPORT } } }));
+  TestRenderer.act(() => { for (const step of order(steps)) step(); });
+};
+
+test('the move runs in the layout report that completes it, in whatever order the reports come, before any later turn', () => {
+  const orders: Record<string, (s: Array<() => void>) => Array<() => void>> = {
+    'as drawn': (s) => s,
+    'last first': (s) => [...s].reverse(),
+    'content first': (s) => [s[s.length - 2]!, ...s.slice(0, -2), s[s.length - 1]!],
+    'content last': (s) => [...s.slice(0, -2).reverse(), s[s.length - 2]!, s[s.length - 1]!],
+  };
+  for (const [name, order] of Object.entries(orders)) {
+    const tree = render();
+    layPass(tree, 40, 40, (s) => s);
+    dragTo(tree, 70);
+    scrolls.length = 0;
+    press(tool(tree, 'Arrange models'));
+    layPass(tree, 40, 80, order);
+    // Nothing waited for a timer: the move is already made, once, from the numbers of that layout.
+    expect({ name, scrolls }).toEqual({ name, scrolls: [{ y: 110, animated: false }] });
+    press(tool(tree, 'Done'));
+    layPass(tree, 40, 40, order);
+    expect({ name, scrolls: scrolls.slice(1) }).toEqual({ name, scrolls: [{ y: 70, animated: false }] });
+  }
+});
+
+test('a layout report that never comes leaves the move to the next turn, with what was reported', async () => {
+  const tree = render();
+  layPass(tree, 40, 40, (s) => s);
+  dragTo(tree, 70);
+  scrolls.length = 0;
+  press(tool(tree, 'Arrange models'));
+  // The content reports, the row it is waiting for does not: nothing moves in this step.
+  layPass(tree, 40, 80, (s) => s.slice(-2, -1));
+  expect(scrolls).toEqual([]);
+  await TestRenderer.act(async () => { await new Promise((done) => setTimeout(done, 5)); });
+  expect(scrolls.length).toBe(1);
+});
+
+test('"N hidden" opening rows is made in the report of the list\'s new height, not before and not a turn later', () => {
+  st().setModelPreference('claude', { op: 'hide', key: 'fable' });
+  const tree = render();
+  layPass(tree, 40, 40, (s) => s);
+  scrolls.length = 0;
+  press(hiddenToggle(tree));
+  expect(scrolls).toEqual([]);
+  layPass(tree, 40, 40, (s) => s);
+  expect(scrolls.length).toBe(1);
 });

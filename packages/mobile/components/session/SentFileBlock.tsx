@@ -2,11 +2,14 @@
 //
 // Same delivery as the web (the daemon uploads the bytes and stamps the tool
 // call — see the CLI's userFiles.ts), rendered for a thumb: the name, what it
-// is, and one tap that opens it. Opening goes through openLink, so the file
-// lands in the in-app browser, where iOS previews PDFs and images and offers
-// its own share sheet for saving.
+// is, and one tap that opens it. A document, sheet, slide deck, csv, text or
+// picture opens in the phone's own viewer (Quick Look, drawn on the device,
+// with its share sheet for saving) and closing it leaves the conversation where
+// it was. Anything else, and a binary built before the viewer, opens in the
+// in-app browser as it always did (lib/fileViewer holds the rules).
 
-import { View as RNView, TouchableOpacity, Image } from 'react-native';
+import { useEffect, useId, useRef, useState } from 'react';
+import { ActivityIndicator, View as RNView, TouchableOpacity, Image } from 'react-native';
 import { Text as RNText } from '@/components/Themed';
 import { useStorageImageUrl } from '@codecast/web/hooks/useStorageImageUrl';
 import Feather from '@expo/vector-icons/Feather';
@@ -14,6 +17,10 @@ import { fileKind, formatFileSize, fileTypeLabel, type FileKind, type SentFileDa
 import { Theme } from '@/constants/Theme';
 import { openLink } from '@/lib/links';
 import { serverImageSource } from '@/lib/serverSources';
+import { ImageViewer } from '@/components/chat/ImageViewer';
+import { OPEN_IN_BROWSER_ACTION, cardActions, failureText, tapRoute, type CardState } from '@/lib/fileViewer';
+import { fileViewerAvailable, sharedFileViewer } from '@/lib/fileViewerConfig';
+import { isAppLockOn } from '@/lib/biometricSetting';
 
 export type { SentFileData };
 
@@ -46,11 +53,68 @@ function FileCard({ file }: { file: SentFileData }) {
   const meta = [label, file.size ? formatFileSize(file.size) : ''].filter(Boolean).join(' · ');
   const undelivered = !!file.error;
 
+  const key = useId();
+  const mounted = useRef(true);
+  const [state, setState] = useState<CardState>({ kind: 'idle' });
+  const [pictureUrl, setPictureUrl] = useState<string | null>(null);
+  // The gallery is a screen with hooks of its own: a card that was never a picture opened has none.
+  const [galleryUsed, setGalleryUsed] = useState(false);
+  const loading = state.kind === 'loading';
+  const failed = state.kind === 'failed';
+  // Closing the screen (or scrolling the card away) while it downloads stops it.
+  useEffect(() => {
+    mounted.current = true;
+    const viewer = sharedFileViewer();
+    return () => {
+      mounted.current = false;
+      viewer.cancel(key);
+    };
+  }, [key]);
+
+  // `timestamp`: when the finger lifted (the press event's). JS may handle the press late.
+  const press = (timestamp?: number) => {
+    if (!url) return;
+    const sent = { name: file.name, mediaType: file.media_type, size: file.size, url };
+    const route = tapRoute(sent, state, fileViewerAvailable());
+    if (route === 'gallery') {
+      setGalleryUsed(true);
+      setPictureUrl(url);
+      return;
+    }
+    if (route === 'browser') {
+      openLink(url);
+      return;
+    }
+    // The lock setting is read inside the press, after the mark, not kept in a hook: this card would draw again on every auth change.
+    void sharedFileViewer().press(
+      key,
+      sent,
+      (next) => { if (mounted.current) setState(next); },
+      { timestamp, readLock: isAppLockOn, stillWanted: () => mounted.current },
+    );
+  };
+
+  const detail = undelivered
+    ? `${meta} — ${ERROR_TEXT[file.error ?? ''] ?? 'not attached'}`
+    : loading ? 'Opening, tap to cancel'
+    : failed ? failureText(state.reason)
+    : meta;
+
   return (
+    <>
     <TouchableOpacity
       activeOpacity={0.7}
       disabled={!url}
-      onPress={() => url && openLink(url)}
+      onPress={(event) => press(event?.nativeEvent?.timestamp)}
+      accessibilityRole="button"
+      accessibilityLabel={`${file.name}, ${detail}`}
+      accessibilityHint={loading ? 'Cancels opening the file' : 'Opens the file'}
+      accessibilityState={{ disabled: !url, busy: loading }}
+      // The link below sits inside this touchable, where a screen reader cannot reach it.
+      accessibilityActions={cardActions(failed, !!url)}
+      onAccessibilityAction={(event) => {
+        if (event.nativeEvent.actionName === OPEN_IN_BROWSER_ACTION && url) openLink(url);
+      }}
       style={{
         flexDirection: 'row',
         alignItems: 'center',
@@ -65,12 +129,13 @@ function FileCard({ file }: { file: SentFileData }) {
       }}
     >
       {kind === 'image' && url ? (
-        <Image source={serverImageSource(url)} style={{ width: 40, height: 40, borderRadius: 6 }} />
+        <Image source={serverImageSource(url)} style={{ width: 40, height: 40, borderRadius: 6, flexShrink: 0 }} />
       ) : (
         <RNView
           style={{
             width: 40,
             height: 40,
+            flexShrink: 0,
             borderRadius: 6,
             alignItems: 'center',
             justifyContent: 'center',
@@ -87,13 +152,30 @@ function FileCard({ file }: { file: SentFileData }) {
         <RNText style={{ fontSize: 13, fontWeight: '600', color: Theme.text }} numberOfLines={1}>
           {file.name}
         </RNText>
-        <RNText style={{ fontSize: 11, color: Theme.textDim }} numberOfLines={1}>
-          {undelivered ? `${meta} — ${ERROR_TEXT[file.error ?? ''] ?? 'not attached'}` : meta}
+        {/* What went wrong, and what to do, has to be readable at the largest text size. */}
+        <RNText style={{ fontSize: 11, color: failed ? Theme.red : Theme.textDim }} numberOfLines={failed || loading ? 3 : 1}>
+          {detail}
         </RNText>
+        {failed && !!url && (
+          <TouchableOpacity
+            onPress={() => openLink(url)}
+            hitSlop={{ top: 8, bottom: 8, left: 8, right: 16 }}
+            accessibilityRole="link"
+            accessibilityLabel={`Open ${file.name} in browser`}
+          >
+            <RNText style={{ fontSize: 11, color: Theme.blue }} numberOfLines={2}>Open in browser</RNText>
+          </TouchableOpacity>
+        )}
       </RNView>
 
-      {!!url && <Feather name="external-link" size={14} color={Theme.textMuted} />}
+      {loading ? (
+        <ActivityIndicator size="small" color={Theme.textMuted} />
+      ) : (
+        !!url && <Feather name="external-link" size={14} color={Theme.textMuted} />
+      )}
     </TouchableOpacity>
+    {galleryUsed && <ImageViewer uri={pictureUrl} onClose={() => setPictureUrl(null)} />}
+    </>
   );
 }
 

@@ -3,15 +3,11 @@
 
 import { readStopNote } from "./lib/personNaming";
 import { v } from "convex/values";
-import type { Doc, Id } from "./_generated/dataModel";
+import type { Doc } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { internalMutation } from "./functions";
-import { formatSessionMessage } from "@codecast/shared/contracts";
-import { runSenderName } from "@codecast/shared/contracts/runSender";
-import { enqueuePendingMessage } from "./pendingMessages";
-import { distinctShortRef } from "./conversationSessionLookup";
-import { runWorkflowOf } from "./lib/runGraph";
 import { LIVE_RUN_STATUSES, runParksSpawner } from "./lib/parkedWake";
+import { runNameOf, spawnerToTell, tellSpawner } from "./lib/runSpawnerTell";
 
 /** Whether the session waits on the run, on whatever machine it is (runParksSpawner counts only runs on the session's own). */
 const awaited = (run: Doc<"workflow_runs">, spawner: Doc<"conversations">): boolean => runParksSpawner({ ...run, runner_device: undefined }, spawner);
@@ -21,14 +17,13 @@ const awaited = (run: Doc<"workflow_runs">, spawner: Doc<"conversations">): bool
  * stop without a word (runner.ts RunEndedOnServer), so without this nothing wakes the session and its pin goes
  * unverified once the stamp drops (ct-112910). Only a session that was waiting on the run hears it, judged on the run as
  * it stood before the stop (`run`, still live): a paused one with no card out, or one waiting on the session itself, kept
- * nobody waiting. Which machine the run was on changes nothing: its builder waits on it all the same. A stand-in spawner (a project lead's standing session) started nothing, a role's run
- * names its role's standing session (orgLine startRoleRun), whose line stops and restarts its runs itself, and a killed
- * session is left alone. The rest is judged after the stop commits (tell below).
+ * nobody waiting. Which machine the run was on changes nothing: its builder waits on it all the same. Which sessions
+ * may hear of a run at all is spawnerToTell's rule. The rest is judged after the stop commits (tell below).
  */
 export async function tellSpawnerRunStopped(ctx: { db: any; scheduler?: any }, run: any, reason: string): Promise<void> {
-  if (!run.spawner_conversation_id || run.spawner_stand_in || run.org_role_id || run.run_kind === "workflow") return;
-  const spawner: Doc<"conversations"> | null = await ctx.db.get(run.spawner_conversation_id as Id<"conversations">);
-  if (!spawner || spawner.inbox_killed_at || !awaited(run, spawner)) return;
+  if (run.run_kind === "workflow") return;
+  const spawner = await spawnerToTell(ctx, run);
+  if (!spawner || !awaited(run, spawner)) return;
   // Every caller is a mutation (cancelCore's narrow Ctx type does not name its scheduler).
   await ctx.scheduler!.runAfter(0, internal.runStopTell.tell, { run: run._id, reason });
 }
@@ -42,21 +37,16 @@ export const tell = internalMutation({
   args: { run: v.id("workflow_runs"), reason: v.string() },
   handler: async (ctx, args) => {
     const run: any = await ctx.db.get(args.run);
-    if (!run?.spawner_conversation_id) return;
-    const spawner: Doc<"conversations"> | null = await ctx.db.get(run.spawner_conversation_id as Id<"conversations">);
-    if (!spawner || spawner.inbox_killed_at) return;
+    const spawner = run && await spawnerToTell(ctx, run);
+    if (!spawner) return;
     for (const status of LIVE_RUN_STATUSES) {
       const live: any[] = await ctx.db.query("workflow_runs").withIndex("by_spawner_status", (q: any) => q.eq("spawner_conversation_id", spawner._id).eq("status", status)).take(50);
       if (live.some((r) => String(r._id) !== String(run._id) && String(r.task_id ?? "") === String(run.task_id ?? "") && awaited(r, spawner))) return;
     }
     const task: any = run.task_id ? await ctx.db.get(run.task_id) : null;
-    const wf: any = await runWorkflowOf(ctx, run);
-    const named = runSenderName(wf?.label || wf?.name || run.workflow_name || "flow", task?.short_id);
-    const content = `${named.replace(/^the /, "The ")} stopped: ${readStopNote(args.reason).replace(/^Stopped:\s*/, "").replace(/\.$/, "")}. Nothing more is waiting on this session for it.`;
-    const subject: Doc<"conversations"> | null = run.primary_conversation_id ? await ctx.db.get(run.primary_conversation_id as Id<"conversations">) : null;
-    const from = subject ? await distinctShortRef(ctx, subject) : "unknown";
-    const body = formatSessionMessage(from, content, subject ? {} : { name: named });
-    // A send refused (a hosted session the run's owner does not own) leaves the stop as it is.
-    await enqueuePendingMessage(ctx, spawner, run.user_id, { content: body, client_id: `run:${run._id}:end:stopped` }).catch(() => {});
+    const name = await runNameOf(ctx, run, task);
+    const text = `${name.replace(/^the /, "The ")} stopped: ${readStopNote(args.reason).replace(/^Stopped:\s*/, "").replace(/\.$/, "")}. Nothing more is waiting on this session for it.`;
+    // A send refused leaves the stop as it is.
+    await tellSpawner(ctx, run, spawner, { name, text, clientId: `run:${run._id}:end:stopped` });
   },
 });

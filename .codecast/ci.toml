@@ -6,6 +6,7 @@ repository = "codecast-sh/codecast"
 name = "codecast-ci"
 # A CI pool host (c8id.16xlarge, 64 vCPU / 128 GB) takes one run at a time; within it, job runners go sixteen at
 # once, four cores each, each in a checkout of its own, as GitHub gives each job a runner of its own.
+# A seventeenth would leave each three cores (the host's 64 are split evenly).
 runs_per_host = 1
 parallel_jobs = 16
 
