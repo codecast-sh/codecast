@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { ANA_TOKEN, api, finishBackends, seed } from "./originator.testkit";
-import { CALLER_SESSION_HEADER } from "@codecast/shared/contracts/memoryCaller";
+import { ANA_TOKEN, api, finishBackends } from "./originator.testkit";
+import { world } from "./noMemory.world.testkit";
 import { NO_MEMORY_CALLER_REFUSAL, NO_MEMORY_TARGET_REFUSAL } from "./lib/noMemory";
 
 afterEach(finishBackends);
@@ -8,22 +8,6 @@ afterEach(finishBackends);
 // What the first review of "no memory" found around the gate: links made after a
 // session started, the routes that named sessions while listed as open, a task's
 // linked sessions, the profile of typed lines and a batch with one refused id.
-
-async function world() {
-  const w = await seed();
-  const quiet = await w.conv({ no_memory: true, title: "Quiet one", session_id: "sess-quiet" });
-  const other = await w.conv({ title: "Ordinary one", session_id: "sess-other" });
-  const flag = async (id: unknown) => !!(await w.t.run((ctx: any) => ctx.db.get(id)))?.no_memory;
-  const call = async (path: string, body: Record<string, unknown>, session?: string) => {
-    const res = await w.t.fetch(path, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", ...(session ? { [CALLER_SESSION_HEADER]: session } : {}) },
-      body: JSON.stringify({ api_token: ANA_TOKEN, ...body }),
-    });
-    return { status: res.status, body: await res.json().catch(() => null) } as { status: number; body: any };
-  };
-  return { ...w, quiet, other, flag, call };
-}
 
 describe("a child linked to its parent after it started takes the flag", () => {
   test("by linkSessions, linkSpawnedBy, linkPlanHandoff, setParentConversation and adminLinkChildrenBySessionId", async () => {

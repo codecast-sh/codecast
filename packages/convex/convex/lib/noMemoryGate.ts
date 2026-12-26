@@ -36,6 +36,11 @@ function withoutLeftOut(rule: RouteRule, body: Record<string, unknown>, leftOut:
   return Object.fromEntries(rule.fields.filter((f) => Array.isArray(body[f])).map((f) => [f, (body[f] as unknown[]).slice(0, rule.batch).filter((one) => !(typeof one === "string" && out.has(one.trim())))]));
 }
 
+/** Whether a list in the body is longer than the rule checks. */
+function overBatch(rule: RouteRule, body: Record<string, unknown>): boolean {
+  return !("writes" in rule) && rule.reads === "targets" && !!rule.batch && rule.fields.some((f) => Array.isArray(body[f]) && (body[f] as unknown[]).length > rule.batch!);
+}
+
 /** The answer, with how many ids were left out. An answer that is not a JSON object goes as it is. */
 async function countLeftOut(res: Response, leftOut: number): Promise<Response> {
   if (!res.ok || !leftOut) return res;
@@ -73,7 +78,8 @@ function gated(rule: RouteRule, inner: any) {
         if (answer.error) return new Response(JSON.stringify(memoryRefusalBody(answer.error)), { status: 403, headers: JSON_HEADERS });
         if (answer.without_memory && !("writes" in rule) && (rule.reads === "withheld" || rule.reads === "hides")) fields = { no_memory: true };
         leftOut = answer.left_out ?? [];
-        if (leftOut.length) fields = withoutLeftOut(rule, body, leftOut);
+        // The ids the route answers are the ones the gate checked: the rest of a longer list goes, whether or not something was left out.
+        if (leftOut.length || overBatch(rule, body)) fields = withoutLeftOut(rule, body, leftOut);
       }
     }
     if (!("writes" in rule) && takesAgentRead(rule)) fields = { ...fields, agent_read: true };

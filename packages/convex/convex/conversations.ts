@@ -11314,6 +11314,7 @@ export const inboxForCLI = query({
       const conv = (await findConversationByAnyRef(ctx, ref, userId)) ?? await resolveConversationRefRanked(ctx, ref, userId, (c) => canAccessConversation(ctx, userId, c as any));
       if (conv) requestedIds.add(conv._id.toString());
     }
+    const namedByAgent = args.agent_read === true && !!args.session_ids?.length; // the gate judged the names alone: those rows, no label, no fallback to the whole inbox
 
     // Labels (buckets) are the user's personal filing, fetched BEFORE the inbox
     // so a --label query can hydrate its full filed set below. One fetch serves
@@ -11324,7 +11325,7 @@ export const inboxForCLI = query({
     // rows' labels and no summary, so it reads the filing of those
     // conversations alone. The user-wide reads were most of its ~1,080 docs a
     // run and re-ran every watch on any filing change (ct-56547).
-    const namedWatch = requestedIds.size > 0 && !args.label && !args.project_path;
+    const namedWatch = requestedIds.size > 0 && (!args.label || namedByAgent) && !args.project_path;
     const assignments = namedWatch
       ? (await Promise.all([...requestedIds].map((id) => ctx.db
         .query("bucket_assignments")
@@ -11357,7 +11358,7 @@ export const inboxForCLI = query({
     // same policy as feedForCLI's resolveLabelConvIds path. Same-named buckets
     // merge into one label, so collect every matching bucket id.
     let labelConvIds: Set<string> | null = null;
-    if (args.label) {
+    if (args.label && !namedByAgent) {
       const matched = matchBucketByName(activeBuckets, args.label);
       if ("error" in matched) return { error: matched.error };
       const matchedBucketIds = new Set(
@@ -11384,6 +11385,7 @@ export const inboxForCLI = query({
       includeKilled: !!args.include_killed,
       leaveOutNoMemory: args.agent_read,
     });
+    if (namedByAgent) sessions = sessions.filter((c) => requestedIds.has(c._id.toString()));
 
     // Project bounding (label views): scope the inbox to one project so labels
     // and their counts reflect the caller's cwd, not their whole filing cabinet.
