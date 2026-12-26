@@ -225,6 +225,7 @@ import { buildImplementerPrompt as _buildImplementerPrompt, buildCriticPrompt, r
 // ordinary invocation pays for it (see the laziness rule in commandGroups.ts).
 const prompts = () => import("@inquirer/prompts");
 import { type Config, getAgentArgs, isCloudMirrorEnabled } from "./config/types.js";
+import { automaticUpdates } from "./config/automaticUpdates.js";
 import { applyManagedPolicy, exitIfPolicyBlocks, serverOverlay, lockedConfigKey, managedByLabel, policyRefusal, readManagedProfile, snippetPolicyRefusal, writeEffectivePolicyFile } from "./config/managedPolicy.js";
 import { removedDeviceMessage } from "@codecast/shared/contracts/managedPolicy";
 import { readProviderKeyStore, writeProviderKeyStore } from "./providerKeyStore.js";
@@ -5170,9 +5171,11 @@ program
   .option("--repair", "Session form: rebuild the transcript from the server copy instead of resuming the local one")
   .addHelpText("after",
     "\nExamples:\n" +
-    "  cast restart --wait           # restart the daemon (updating it first), wait until connected\n" +
+    "  cast restart --wait           # restart the daemon, wait until connected\n" +
     "  cast restart jx7c6zk          # restart that session's agent\n" +
     "  cast restart jx7c6zk --tmux   # ...and attach to the pane it comes up in\n\n" +
+    "Without a session ID it installs a newer version first, unless automatic updates\n" +
+    "are off: then it restarts the installed version, and cast update installs the newer.\n\n" +
     "With a session ID this does what the web header's \"Restart session\" does: the\n" +
     "daemon stops the agent, DISCARDING what it was doing, then resumes the transcript\n" +
     "in a fresh pane (the pair to cast kill <session>). To attach without disturbing\n" +
@@ -5198,9 +5201,13 @@ program
     let installedAt: number | null = null;
     if (!staysUp) stopDaemon();
     const available = await checkForUpdates(true);
-    if (available) {
+    const auto = automaticUpdates(CONFIG_FILE);
+    if (available && auto !== "on") {
+      const why = auto === "off" ? "Automatic updates are off" : `${CONFIG_FILE} could not be read, so automatic updates count as off`;
+      console.log(`${why}: restarting v${getVersion()}. v${available} is available; install it with: cast update`);
+    } else if (available) {
       console.log(`Update available: v${getVersion()} -> v${available}, updating...`);
-      const { success, error } = await performUpdate();
+      const { success, error } = await performUpdate("command");
       if (success) {
         installedAt = Date.now();
         const config = readConfigToEdit();
@@ -12973,7 +12980,7 @@ program
     // left the machine with no daemon at all.
     const previous = daemonPids();
 
-    const { success, error } = await performUpdate();
+    const { success, error } = await performUpdate("command");
     const installedAt = Date.now();
     if (error === UPDATE_IN_PROGRESS) {
       console.error("Another cast process is updating this install; run `cast update` again in a minute.");
@@ -23176,11 +23183,11 @@ if (!isStableContextFastPath && !isCredentialHelperFastPath(process.argv) && !pr
   // managed install (Codecast.pkg, root-owned) is updated by the MDM.
   if (isDevMode() || isManagedInstall()) return;
 
-  const config = readConfig();
-  if (config?.auto_update === false) {
+  if (automaticUpdates(CONFIG_FILE) !== "on") {
     showUpdateNotice(available);
     return;
   }
+  const config = readConfig();
 
   // A version that just failed to install would fail again on the next
   // invocation — back off to the passive notice instead of a daemon bounce.
@@ -23195,7 +23202,7 @@ if (!isStableContextFastPath && !isCredentialHelperFastPath(process.argv) && !pr
 
   console.error(`\nAuto-updating to v${available}...`);
   autoUpdateInstalling = true;
-  const { success, error } = await performUpdate();
+  const { success, error } = await performUpdate("automatic");
   const installedAt = Date.now();
   // Another process is installing this release: not a failure to back off from.
   if (error === UPDATE_IN_PROGRESS) return;

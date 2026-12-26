@@ -75,7 +75,7 @@ describe("_watchdog pass", () => {
     expect(action.indexOf("Promise.race([settled")).toBeGreaterThan(-1);
     expect(waitAt).toBeLessThan(action.indexOf("process.exit(code)"));
     expect(source).toContain("autoUpdateSettled = checkForUpdates()");
-    expect(source.indexOf("autoUpdateInstalling = true")).toBeLessThan(source.indexOf("await performUpdate();", source.indexOf("autoUpdateInstalling = true")));
+    expect(source.indexOf("autoUpdateInstalling = true")).toBeLessThan(source.indexOf('await performUpdate("automatic");', source.indexOf("autoUpdateInstalling = true")));
   });
 });
 
@@ -159,6 +159,7 @@ describe("a macOS restart ends on the new code", () => {
   type Daemon = { pid: number; code: string; startedAt: number };
 
   function machine(opts: { running?: boolean; messagingOnly?: boolean; kickstartFails?: boolean; pended?: boolean; psFails?: boolean; noUpdate?: boolean; bootMs?: number;
+    automaticUpdates?: "on" | "off" | "unreadable"; installs?: string[];
     /** The old daemon stops responding during the download: SIGTERM does nothing and it saves no more state. */
     freezes?: boolean;
     /** A daemon started from now on boots but never reaches Convex, or never gets as far as saving state. */
@@ -228,7 +229,10 @@ describe("a macOS restart ends on the new code", () => {
         start();
         return { status: 0 };
       },
-      performUpdate: async () => {
+      CONFIG_FILE: "/fixture/config.json",
+      automaticUpdates: () => opts.automaticUpdates ?? "on",
+      performUpdate: async (cause: string) => {
+        opts.installs?.push(cause);
         now += 1000;
         opts.duringDownload?.({ die, start });
         now += 1000;
@@ -308,6 +312,27 @@ describe("a macOS restart ends on the new code", () => {
     expect(m.signals).toEqual([before]);
     expect(m.starts).toHaveLength(1);
     expect(m.daemon()?.pid).toBe(m.starts[0].pid);
+  });
+
+  test("cast restart with automatic updates off, or settings it cannot read, restarts the installed version and names the newer one", async () => {
+    for (const automaticUpdates of ["off", "unreadable"] as const) {
+      const installs: string[] = [];
+      const m = machine({ automaticUpdates, installs });
+      await m.restart();
+      expect(installs).toEqual([]);
+      expect(m.starts.map(d => d.code)).toEqual([OLD]);
+      const said = m.out.join("\n");
+      expect(said).toContain("v9.9.9 is available; install it with: cast update");
+      expect(said).toContain("restarting v9.9.8");
+      expect(said).toContain(automaticUpdates === "off" ? "Automatic updates are off" : "/fixture/config.json could not be read");
+      const current = machine({ automaticUpdates, noUpdate: true });
+      await current.restart();
+      expect(current.out.join("\n")).not.toContain("available");
+      expect(current.starts).toHaveLength(1);
+    }
+    const installs: string[] = [];
+    await machine({ installs }).restart();
+    expect(installs).toEqual(["command"]);
   });
 
   // It starts between the swap and performUpdate's return, in one second with

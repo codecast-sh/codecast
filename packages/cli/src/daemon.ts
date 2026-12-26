@@ -520,6 +520,8 @@ import { ensureKeepSessionsDropIn, findSystemDaemonUnit, supervisedBySystemdUnit
 import { teamHostHeartbeat } from "./hosts/teamMarker.js";
 import { ensureMemberGit } from "./hosts/memberGit.js";
 import { type Config, getAgentArgs, isCloudMirrorEnabled, isOpencodeServerEnabled, opencodeServerPort } from "./config/types.js";
+import { automaticUpdates } from "./config/automaticUpdates.js";
+import { formatInstall, installHarnessCause, installOf } from "./installLog.js";
 import { applyManagedPolicy, effectivePolicy, managedExcludedPaths, policySnippetAvailability, writeEffectivePolicyFile } from "./config/managedPolicy.js";
 import {
   CodexAppServerRuntimeDriver,
@@ -545,20 +547,6 @@ import { findTmuxSessionsById, matchesTmuxConversation } from "./tmuxSessionLook
 // history like any codecast write, so the history covers every change made
 // through codecast, not only the automatic ones.
 const EDITED_IN_CODECAST = { why: "edited in codecast", automatic: false };
-
-// Written when a person's Update button (force_update) replaced the binary;
-// read once by the next boot, so its refresh is attributed to that request.
-// A function, not a constant: this sits above CONFIG_DIR's declaration.
-const updateRequestedFile = () => path.join(CONFIG_DIR, "update-requested");
-function consumeUpdateRequested(): boolean {
-  try {
-    const at = Number(fs.readFileSync(updateRequestedFile(), "utf-8"));
-    fs.unlinkSync(updateRequestedFile());
-    return Number.isFinite(at) && Date.now() - at < 60 * 60 * 1000;
-  } catch {
-    return false;
-  }
-}
 
 const ENRICHED_PATH = [process.env.PATH, "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].filter(Boolean).join(":");
 const EXEC_TIMEOUT_MS = 10_000;
@@ -5852,12 +5840,8 @@ async function runSelfUpdate(why: string, at?: number): Promise<void> {
   void sendHeartbeat().catch(() => {});
   await flushRemoteLogs();
   // A round another updater deferred is tried again here, with the row still installing.
-  const failed = await selfUpdateOutcome(performUpdate, { at, onDeferred: (n) => logLifecycle("update_deferred", `Update deferred from v${currentVersion}: another updater holds the lock (try ${n})`) });
+  const failed = await selfUpdateOutcome(() => performUpdate("requested"), { at, onDeferred: (n) => logLifecycle("update_deferred", `Update deferred from v${currentVersion}: another updater holds the lock (try ${n})`) });
   if (!failed) {
-    // The refresh this daemon's successor runs on boot rewrites the
-    // harness; someone asked for this update, so its changes are
-    // recorded as requested, not automatic.
-    try { fs.writeFileSync(updateRequestedFile(), String(Date.now()), { mode: 0o600 }); } catch { /* recorded as automatic */ }
     logLifecycle("update_complete", `Binary replaced from v${currentVersion}, restarting`);
     await flushRemoteLogs();
     restartDaemonProcess(why);
@@ -30159,9 +30143,10 @@ async function checkForForcedUpdate(syncService: SyncService): Promise<boolean> 
       // The user turned automatic updates off: the device page shows that an
       // update is required, and the update waits for someone to ask for it.
       // A managed install (Codecast.pkg) waits for the MDM to ship a newer pkg.
-      if (readConfig()?.auto_update === false || isManagedInstall()) {
+      const auto = automaticUpdates(CONFIG_FILE);
+      if (auto !== "on" || isManagedInstall()) {
         if (forcedUpdateDeclinedFor !== minVersion) {
-          log(`[UPDATE] v${currentVersion} is below the minimum v${minVersion}; ${isManagedInstall() ? "installed by the organization's MDM, so waiting for a newer Codecast.pkg" : "automatic update is off, so waiting for a manual update"}`);
+          log(`[UPDATE] v${currentVersion} is below the minimum v${minVersion}; ${isManagedInstall() ? "installed by the organization's MDM, so waiting for a newer Codecast.pkg" : `automatic update is off${auto === "unreadable" ? " (the settings file could not be read)" : ""}, so waiting for a manual update`}`);
           forcedUpdateDeclinedFor = minVersion;
         }
         return false;
@@ -30179,7 +30164,7 @@ async function checkForForcedUpdate(syncService: SyncService): Promise<boolean> 
       if (restartWaitsForSends(`the update to v${minVersion}`, log)) return false;
       logLifecycle("forced_update_start", `current=${currentVersion} min=${minVersion}`);
       await flushRemoteLogs();
-      const result = await performUpdate();
+      const result = await performUpdate("automatic");
       if (result.success) {
         logLifecycle("forced_update_complete", `Binary replaced from v${currentVersion}, target>=${minVersion}`);
         await flushRemoteLogs();
@@ -30621,7 +30606,7 @@ function startVersionChecker(syncService: SyncService): NodeJS.Timeout {
 // job. Gated on config (opt-out) and guarded against disrupting a running app.
 function maybeUpdateDesktopApp(syncService: SyncService): void {
   const config = readConfig();
-  if (config?.desktop_auto_update === false) return;
+  if (!config || config.desktop_auto_update === false) return; // settings that cannot be read count as off
   // Pull the server-pinned floor: when the installed app is below it,
   // checkForDesktopUpdate applies even while the app is running so always-open
   // clients converge (the routine, unpinned path only swaps when the app is
@@ -31651,12 +31636,12 @@ async function main(): Promise<void> {
   loadPersistedLogQueue();
 
   if (harnessRefreshNeeded) {
+    const install = installOf(CONFIG_DIR, daemonVersion!);
+    log(`[UPDATE] ${install ? `installed ${formatInstall(install)}` : `now v${daemonVersion}; installs.jsonl does not say how it got here`}`);
     log(`[SNIPPET] version changed to v${daemonVersion} — refreshing enabled snippets`);
     runCastCommand(["snippets-refresh"], {
       timeoutMs: 60 * 1000,
-      env: harnessCauseEnv(consumeUpdateRequested()
-        ? { why: `update to v${daemonVersion}, requested in codecast`, automatic: false }
-        : { why: `automatic update to v${daemonVersion}`, automatic: true }),
+      env: harnessCauseEnv(installHarnessCause(daemonVersion!, install)),
     }).then((r) => {
       if (r.code === 0 && daemonVersion) markHarnessRefreshed(HARNESS_REFRESH_FILE, daemonVersion);
       else logError("snippets-refresh after update failed", new Error(`exit ${r.code}: ${r.stderr.slice(-300)}`));
@@ -35435,7 +35420,7 @@ export async function runWatchdog(): Promise<void> {
 
   // 3b. Check min_cli_version -- if daemon binary is outdated, update it
   // This catches cases where the daemon's own checkForForcedUpdate failed or killed the daemon
-  if (mayUpgradeDaemon && minCliVersion && compareVersions(version, minCliVersion) < 0 && (config.auto_update === false || isManagedInstall())) {
+  if (mayUpgradeDaemon && minCliVersion && compareVersions(version, minCliVersion) < 0 && (automaticUpdates(CONFIG_FILE) !== "on" || isManagedInstall())) {
     logLine(`Binary outdated: current=${version} min=${minCliVersion}; ${isManagedInstall() ? "managed install, the MDM ships updates" : "automatic update is off"}, leaving it`);
   } else if (mayUpgradeDaemon && minCliVersion && compareVersions(version, minCliVersion) < 0
     && forcedUpdateWaits(version, (await updater.fetchManifest().catch(() => null))?.version ?? null)) {
@@ -35446,7 +35431,7 @@ export async function runWatchdog(): Promise<void> {
   } else if (mayUpgradeDaemon && minCliVersion && compareVersions(version, minCliVersion) < 0) {
     logLine(`Binary outdated: current=${version} min=${minCliVersion}, updating...`);
     await sendWatchdogLog("info", `[LIFECYCLE] watchdog_update_start: current=${version} min=${minCliVersion}`);
-    const result = await performUpdate();
+    const result = await performUpdate("automatic");
     if (result.success) {
       logLine("Watchdog update successful");
       await sendWatchdogLog("info", `[LIFECYCLE] watchdog_update_complete: ${version} -> ${minCliVersion}`);
@@ -35513,7 +35498,7 @@ export async function runWatchdog(): Promise<void> {
     const updateCmd = commands.find(c => c.command === "force_update");
     if (updateCmd) {
       logLine("Force update pending, updating before restart...");
-      const result = await performUpdate();
+      const result = await performUpdate("requested");
       // Report result
       await fetch(`${siteUrl}/cli/command-result`, {
         method: "POST",
