@@ -1,8 +1,6 @@
 // The shell a host runs to take a Claude login pushed over ssh.
 
-export function shq(s: string): string {
-  return `'${s.replace(/'/g, "'\\''")}'`;
-}
+import { shq } from "../shq.js";
 
 /**
  * Remote shell that replaces `<dir>/<file>` with stdin (0600 via umask) by

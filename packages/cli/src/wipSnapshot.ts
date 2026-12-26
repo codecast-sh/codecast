@@ -624,6 +624,34 @@ export type ApplyResult =
 export const isWipSnapshotMessage = (message: string) => message.startsWith(WIP_SNAPSHOT_SUBJECT) && parseSnapshotTrailer(message, BRANCH_TRAILER) !== null;
 
 /**
+ * Why bringing `snap` home must not start, or null: it would replace, or write
+ * conflict markers into, a file only this folder has. That is one git ignores,
+ * or one named like a credential; any other untracked file is merged and named
+ * (`mergeDiffering`).
+ */
+async function keptHere(cwd: string, start: string, snap: string, skip: readonly string[]): Promise<string | null> {
+  // Loaded only here, to keep them off the daemon's boot graph.
+  const [{ ADDED_ARGS, inTheWay, onlyThereReason, parseAdded }, { isCredentialFilePath }] = await Promise.all([import("./remote/onlyHere.js"), import("./secretPatterns.js")]);
+  const reason = (rel: string) => onlyThereReason(rel, `this machine, in ${cwd}`);
+  const added = parseAdded(await git(cwd, [...ADDED_ARGS, start, snap]));
+  for (const rel of skip) added.files.delete(rel);
+  const there = [...added.files, ...added.folders].filter((rel) => {
+    try { return !!fs.lstatSync(path.join(cwd, rel)); } catch { return false; } // not there, or below something that is a file here
+  });
+  if (!there.length) return null;
+  const list = async (...which: string[]) => {
+    const found: string[] = [];
+    for (let i = 0; i < there.length; i += 500) found.push(...(await git(cwd, ["--literal-pathspecs", "ls-files", "-z", "--others", ...which, "--", ...there.slice(i, i + 500)])).split("\0").filter(Boolean));
+    return found;
+  };
+  const ignored = new Set(await list("--ignored", "--exclude-standard"));
+  const { same, lost } = inTheWay(added, (await list()).filter((rel) => ignored.has(rel) || isCredentialFilePath(rel)));
+  if (lost.length) return reason(lost[0]!);
+  for (const rel of same) if ((await gitTry(cwd, ["hash-object", "--no-filters", "--", rel])) !== (await gitTry(cwd, ["rev-parse", `${snap}:${rel}`]))) return reason(rel);
+  return null;
+}
+
+/**
  * Bring a session's work home from an already-fetched snapshot of the host
  * (`snapRef`: the host's tree, parented on the host's HEAD).
  *
@@ -663,10 +691,14 @@ export async function applySnapshotFastForward(
   }
   if (!start) return { ok: false, reason: "cannot tell where the host's work began; nothing was changed here" };
 
+  const kept = await keptHere(cwd, start, snap, opts.skip ?? []);
+  if (kept) return { ok: false, reason: kept };
+
   // Real host commits on a real local tip: keep them as commits when that is a clean fast-forward.
   let from = start;
   const startIsWip = isWipSnapshotMessage((await gitTry(cwd, ["show", "-s", "--format=%B", start])) ?? "");
-  if (!startIsWip && hostHead !== start && head === start
+  // The host's commits can hold a file its working tree no longer has, which only this step would write.
+  if (!startIsWip && hostHead !== start && head === start && !(await keptHere(cwd, start, hostHead, []))
     && (await gitTry(cwd, ["merge", "--ff-only", "-q", hostHead])) !== null) {
     from = hostHead;
   }

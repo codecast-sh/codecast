@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { clearHostLeftovers, cloneInto, gitPullWorktree, gitPushWorktree, remoteRepoPath, verifyRemoteSync, type RemoteHost } from "./session-move.js";
+import { clearHostLeftovers, cloneInto, gitPullWorktree, gitPushWorktree, remoteRepoPath, syncedRef, verifyRemoteSync, type RemoteHost } from "./session-move.js";
 
 // A move lands in the host's checkout of the repository, which other sessions
 // share the way they share the laptop folder. These run the real git on both
@@ -50,6 +50,107 @@ beforeEach(() => {
 afterEach(() => {
   process.env = saved;
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+describe("a file only one side has survives a move", () => {
+  const sides = ["host", "laptop"] as const;
+  /** Both sides at one landing with .env ignored; `go` moves toward the side that holds the file and says what came of it. */
+  async function setUp(way: (typeof sides)[number]) {
+    commit(laptop, ".gitignore", ".env\nlocal\nnode_modules/\n");
+    git(hostRepo, "pull", "-q");
+    await gitPushWorktree(host, laptop, hostRepo);
+    const [from, to] = way === "host" ? [laptop, hostRepo] : [hostRepo, laptop];
+    const go = async (): Promise<string> => {
+      if (way === "host") return gitPushWorktree(host, laptop, hostRepo).then(() => "moved", (e) => (e as Error).message);
+      const r = await gitPullWorktree(host, laptop, hostRepo);
+      return r.ff ? "moved" : r.reason!;
+    };
+    return { from, to, go };
+  }
+  const state = (repo: string) => [git(repo, "rev-parse", "HEAD"), git(repo, "status", "--porcelain"), read(repo, "a.txt")];
+  const track = (repo: string, rel: string, text: string) => { write(repo, rel, text); git(repo, "add", "-f", rel); git(repo, "commit", "-qm", "tracked"); };
+
+  test.each(sides)("in a folder the other side now has as a file: the move stops first and names it, on the %s", async (way) => {
+    const { from, to, go } = await setUp(way);
+    write(to, "conf/.env", "KEY\n");
+    write(from, "conf", "now a file\n");
+    write(from, "a.txt", "edited\n");
+    const before = state(to);
+    expect(await go()).toContain("conf/.env is only on");
+    expect([read(to, "conf/.env"), state(to)]).toEqual(["KEY\n", before]);
+    fs.renameSync(path.join(to, "conf"), path.join(to, "conf-here"));
+    expect(await go()).toBe("moved");
+    expect([read(to, "conf-here/.env"), read(to, "conf"), read(to, "a.txt")]).toEqual(["KEY\n", "now a file\n", "edited\n"]);
+  });
+
+  test.each(sides)("the other side tracks one of that name: the move stops first and names it, on the %s", async (way) => {
+    const { from, to, go } = await setUp(way);
+    write(to, "app/.env", "KEY\n");
+    track(from, "app/.env", "OTHER\n");
+    write(from, "a.txt", "edited\n");
+    const before = state(to);
+    expect(await go()).toContain("app/.env is only on");
+    expect([read(to, "app/.env"), state(to)]).toEqual(["KEY\n", before]);
+  });
+
+  test.each(sides)("a file where the other side now has a folder: the move stops first and names it, on the %s", async (way) => {
+    const { from, to, go } = await setUp(way);
+    write(to, "local", "MINE\n");
+    track(from, "local/x.txt", "x\n");
+    const before = state(to);
+    expect(await go()).toContain("local is only on");
+    expect([read(to, "local"), state(to)]).toEqual(["MINE\n", before]);
+  });
+
+  test.each(sides)("the same contents, or only what a machine rebuilds, stop nothing, on the %s", async (way) => {
+    const { from, to, go } = await setUp(way);
+    write(to, "app/.env", "SAME\n");
+    track(from, "app/.env", "SAME\n");
+    write(to, "other/.env", "KEY\n");
+    write(from, "other/new.txt", "new\n");
+    if (way === "host") { write(to, "pkg/node_modules/x.js", "built\n"); write(from, "pkg", "file\n"); }
+    expect(await go()).toBe("moved");
+    expect([read(to, "app/.env"), read(to, "other/.env"), read(to, "other/new.txt")]).toEqual(["SAME\n", "KEY\n", "new\n"]);
+    if (way === "host") expect(read(to, "pkg")).toBe("file\n");
+  });
+
+  test("a host commit that starts tracking one stops the fast-forward home", async () => {
+    const { from, to, go } = await setUp("laptop");
+    git(laptop, "update-ref", "-d", syncedRef(host, hostRepo));
+    write(to, "app/.env", "KEY\n");
+    track(from, "app/.env", "OTHER\n");
+    expect(await go()).toContain("app/.env is only on");
+    expect(read(to, "app/.env")).toBe("KEY\n");
+  });
+
+  test("a host commit that held one, since deleted there, does not overwrite it", async () => {
+    const { from, to, go } = await setUp("laptop");
+    git(laptop, "update-ref", "-d", syncedRef(host, hostRepo));
+    write(to, "app/.env", "KEY\n");
+    track(from, "app/.env", "OTHER\n");
+    fs.rmSync(path.join(from, "app/.env"));
+    write(from, "a.txt", "edited\n");
+    expect(await go()).toBe("moved");
+    expect([read(to, "app/.env"), read(to, "a.txt")]).toEqual(["KEY\n", "edited\n"]);
+  });
+
+  test("a host on another branch keeps one the moved branch tracks", async () => {
+    const { from, to, go } = await setUp("host");
+    git(from, "checkout", "-q", "-b", "other");
+    track(from, "app/.env", "OTHER\n");
+    write(to, "app/.env", "KEY\n");
+    expect(await go()).toContain("app/.env is only on");
+    expect([read(to, "app/.env"), git(to, "rev-parse", "--abbrev-ref", "HEAD")]).toEqual(["KEY\n", "main"]);
+  });
+
+  test("clearing the host's checkout keeps one in a folder that took a tracked file's place", async () => {
+    const { from, to } = await setUp("laptop");
+    for (const at of [from, to]) fs.rmSync(path.join(at, "b.txt"));
+    write(from, "b.txt/.env", "KEY\n");
+    await gitPullWorktree(host, laptop, hostRepo);
+    expect(clearHostLeftovers(host, laptop, hostRepo)).toContain("b.txt/.env is only on the host");
+    expect(read(hostRepo, "b.txt/.env")).toBe("KEY\n");
+  });
 });
 
 describe("a move merges into the host checkout", () => {
