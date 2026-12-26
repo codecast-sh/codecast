@@ -10,6 +10,9 @@
 //     reds in the branch's order: a red joins the open culprit owning a job it
 //     failed, names a new culprit (main_red), or is history (the job passed
 //     after it) or a baseline (no green is known to compare it with).
+//   A repository whose targets deploy on codecast's own runner has its pool's main
+//     verdicts judged too (mainRedRunner.ts): they carry their jobs and
+//     failures, so nothing is read from Actions and nothing is rerun.
 //   `recheck` reads a run whose verdict never came, `probeCandidates` asks
 //     whether earlier commits still have runs going, and `release` ends a hold.
 // Only CI is judged (a workflow that runs on pull requests too), only in a
@@ -26,6 +29,8 @@ import { isFailedConclusion } from "./lib/ciRunRead";
 import { announce, brief, linkScope, runThatMerged } from "./lib/mainRedBrief";
 import { recordExternalEventOnce } from "./externalEvents";
 import { commitBySha, mainCommitsAfter } from "./deployTargetsState";
+import { failureValidator, jobValidator } from "./lib/mainRedValidators";
+import { poolRunGoing } from "./lib/poolRuns";
 import type { CiRun } from "./ingest";
 import { MAIN_GREEN_EVENT, MAIN_RED_EVENT } from "@codecast/shared/contracts";
 import { parseFailures, type CiFailure } from "@codecast/shared/contracts/ciFailures";
@@ -62,22 +67,12 @@ const CANDIDATES_KEPT = 100;
  * Job conclusions that mean the job never ran. A job cancelled inside a finished run is not one: a person can only
  * cancel the whole run (NO_VERDICT drops that), so a cancelled job is one that hit its timeout-minutes, and failed.
  */
-const NOT_RUN = new Set(["skipped", "neutral", "stale"]);
-const jobFailed = (conclusion: string | null) => isFailedConclusion(conclusion) || conclusion === "cancelled";
+export const NOT_RUN = new Set(["skipped", "neutral", "stale"]);
+export const jobFailed = (conclusion: string | null) => isFailedConclusion(conclusion) || conclusion === "cancelled";
 /** Run conclusions that are no verdict. */
 const NO_VERDICT = new Set(["cancelled", "skipped", "neutral", "stale", "action_required"]);
 
-const failureValidator = v.object({
-  job: v.string(),
-  test: v.union(v.string(), v.null()),
-  assertion: v.union(v.string(), v.null()),
-  file: v.union(v.string(), v.null()),
-  line: v.union(v.number(), v.null()),
-  excerpt: v.string(),
-});
-const jobValidator = v.object({ name: v.string(), ok: v.boolean() });
-
-const kept = (failing: readonly CiFailure[]): CiFailure[] =>
+export const kept = (failing: readonly CiFailure[]): CiFailure[] =>
   failing.slice(0, FAILURES_KEPT).map((f) => ({ ...f, excerpt: f.excerpt.slice(-EXCERPT_KEPT) }));
 
 /** One workflow's runs on one repository in one workspace. */
@@ -254,7 +249,7 @@ export const runRow = internalQuery({
  * An installation token for the run's repository, with what the installation granted: the team's installation,
  * or for a personal workspace its owner's.
  */
-async function tokenFor(ctx: any, row: Doc<"main_ci_runs">): Promise<{ token: string; permissions?: Record<string, string> } | null> {
+export async function tokenFor(ctx: any, row: Doc<"main_ci_runs">): Promise<{ token: string; permissions?: Record<string, string> } | null> {
   const ws = parseWorkspaceKey(row.workspace);
   const installation: any = row.team_id
     ? await ctx.runQuery(internal.githubApp.getInstallationForRepoInTeam, { repository: row.repository, team_id: row.team_id })
@@ -301,7 +296,7 @@ export const judgeFailed = internalMutation({
 });
 
 /** The workflow file at the run's commit, as the jobs it declares; null when GitHub cannot give it. */
-async function workflowFile(token: string, row: Doc<"main_ci_runs">): Promise<ReturnType<typeof parseWorkflowJobs>> {
+export async function workflowFile(token: string, row: Doc<"main_ci_runs">): Promise<ReturnType<typeof parseWorkflowJobs>> {
   const res = await gh(token, `/repos/${row.repository}/contents/${row.path.split("/").map(encodeURIComponent).join("/")}?ref=${row.sha}`);
   if (!res.ok) return null;
   const body = await res.json();
@@ -588,7 +583,7 @@ export const settle = internalMutation({
 });
 
 /** No verdict will come: the run holds nothing and names nobody, and the reds held behind it are placed. */
-async function loseRun(ctx: any, row: Doc<"main_ci_runs">, now: number): Promise<void> {
+export async function loseRun(ctx: any, row: Doc<"main_ci_runs">, now: number): Promise<void> {
   await ctx.db.patch(row._id, { state: "lost", failing: [], held_since: undefined, updated_at: now });
   await reevaluate(ctx, row, now);
 }
@@ -626,7 +621,7 @@ async function reevaluate(ctx: any, s: Scope, now: number, also?: Doc<"main_ci_r
 /**
  * Whether a held red must still wait for the commits before it since its last green: one whose run here has no
  * verdict yet (or an unproven one), or one with no run here at all that is young enough for its run to still be
- * going. GitHub is asked about those (`probeCandidates`) once; if it cannot answer, every such young commit counts
+ * going. For a pool run the pool's own leases say so. GitHub is asked about any other (`probeCandidates`) once; if it cannot answer, every such young commit counts
  * as still going.
  */
 async function waitsOnCandidates(ctx: any, h: Doc<"main_ci_runs">, recent: Doc<"main_ci_runs">[], baseSeq: number | null, commits: Doc<"commits">[], now: number): Promise<boolean> {
@@ -635,6 +630,7 @@ async function waitsOnCandidates(ctx: any, h: Doc<"main_ci_runs">, recent: Doc<"
     .filter((c) => c.sha.toLowerCase() !== h.sha && c.main_at != null && c.main_at > now - HOLD_MS && !recent.some((r) => r.sha === c.sha.toLowerCase()))
     .map((c) => c.sha.toLowerCase());
   if (!young.length) return false;
+  if (h.runner) return await poolRunGoing(ctx, h.workspace, h.repository, h.sha, young);
   const probe = h.candidates_probe;
   if (!probe) {
     await ctx.db.patch(h._id, { candidates_probe: { at: now, answered: false, failed: false, pending: [] } });

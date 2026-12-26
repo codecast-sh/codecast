@@ -24,14 +24,14 @@ describe("killTmuxSessionAndTree", () => {
   test("leaves a tmux session codecast did not create", async () => {
     spawn("work");
     tmuxRun(["new-window", "-t", "=work:", "sleep 300"]);
-    await killTmuxSessionAndTree("work");
+    await killTmuxSessionAndTree("work", "ends");
     expect(alive("work")).toBe(true);
   });
 
   test("still kills the sessions codecast creates", async () => {
     for (const name of ["cc-resume-fa93c474", "cc-claude-abc123", "ct-claude-abc123", "wf-abc123", "codecast-fa93c474"]) {
       spawn(name);
-      await killTmuxSessionAndTree(name);
+      await killTmuxSessionAndTree(name, "ends");
       expect(alive(name)).toBe(false);
     }
   }, 30_000);

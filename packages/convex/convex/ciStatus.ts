@@ -38,7 +38,7 @@ export const leaseRunKind = (lease: Pick<Doc<"ci_leases">, "event">): RunKind =>
 const runLabel = (name: string, runKind: RunKind | undefined) => (!runKind || runKind === "main" ? name : `${name} ${runKind} run`);
 
 /** GitHub caps a status description at 140 characters. */
-const fit = (s: string) => (s.length <= 140 ? s : `${s.slice(0, 139)}…`);
+export const fit = (s: string) => (s.length <= 140 ? s : `${s.slice(0, 139)}…`);
 
 /**
  * The status a runner row reads as: pending while it runs, success or failure once it judged the commit, and error
@@ -83,7 +83,7 @@ export const post = internalAction({
 });
 
 /** Mint the installation's token and post `status` on the commit, linking the commit's CI page. */
-async function sendStatus(ctx: any, installationId: number, repository: string, sha: string, status: CommitStatus): Promise<{ posted: boolean; reason?: string; state?: string }> {
+export async function sendStatus(ctx: any, installationId: number, repository: string, sha: string, status: CommitStatus): Promise<{ posted: boolean; reason?: string; state?: string }> {
   const minted: { token: string; permissions?: Record<string, string> } = await getInstallationToken(ctx, { installation_id: installationId });
   const refusal = statusesRefusal(minted.permissions);
   if (refusal) return { posted: false, reason: refusal };

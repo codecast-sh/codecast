@@ -7,6 +7,7 @@
 // or, after a reload lost that answer, the docs row the server made carrying the placeholder as its
 // client_key (watchStubDocs finds it).
 import { fromElement, type ArtifactOp } from "@codecast/shared/artifacts";
+import { forEachRow } from "@platform/engine";
 import { useInboxStore } from "../../store/inboxStore";
 import type { LiveLayer } from "../../store/liveArtifactsSlice";
 import { routerNavigate } from "../../lib/tabRoutes";
@@ -55,13 +56,16 @@ export function watchStubDocs(): void {
   if (watching || typeof window === "undefined") return;
   watching = true;
   let lastDocs: unknown = null;
+  let lastElements: unknown = null;
   useInboxStore.subscribe((s: any) => {
-    if (!scanned && s.liveElements && Object.keys(s.liveElements).length) {
-      scanned = true;
-      for (const id in s.liveElements) {
-        const doc = s.liveElements[id]?.doc_id;
+    // Looked at only when the elements changed: an empty sharded collection still has 256 shards to visit.
+    if (!scanned && s.liveElements !== lastElements) {
+      lastElements = s.liveElements;
+      forEachRow(s.liveElements, (row: any) => {
+        scanned = true;
+        const doc = row?.doc_id;
         if (doc && isStubDoc(doc) && !promoted.has(doc)) waiting.add(doc);
-      }
+      });
     }
     if (waiting.size === 0 || s.docs === lastDocs) return;
     lastDocs = s.docs;

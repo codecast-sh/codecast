@@ -5,7 +5,7 @@ import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { api } from "./_generated/api";
 import { hashToken } from "./apiTokens";
 import { conversationForAccess, stampInboxViewerFields } from "./conversations";
-import { ownerPinOverlay } from "./lib/poolLogins";
+import { ACCOUNT_ERROR_TEXT, ownerPinOverlay } from "./lib/poolLogins";
 import { makeChangeTrackedDb } from "./changeLog";
 import { makeSyncAckCollector, projectAction } from "./syncLog";
 import { T0, pinWorld } from "./pinWorld.testkit";
@@ -15,6 +15,7 @@ setDefaultTimeout(60_000);
 const MATE_TOKEN = "n".repeat(64);
 const modelPin = { account: "work-account", model: "opus", at: 1, until: 2 };
 const pinnedRow = (fixed: boolean | undefined) => ({ user_id: "owner", title: "t", cc_account: "work-account", cc_account_model_pin: modelPin, claude_profile: "claude-go", ...(fixed === undefined ? {} : { cc_pin_fixed: fixed }) });
+const startError = 'Not started: no saved account named "work-account" on this machine';
 const leaks = (value: unknown) => ["work-account", "claude-go"].filter((n) => JSON.stringify(value ?? null).includes(n));
 
 describe("the fields that name a pinned run's account", () => {
@@ -66,6 +67,14 @@ describe("the fields that name a pinned run's account", () => {
     expect([gone.mate.patch, gone.mate.unset, gone.owner.unset]).toEqual([{ cc_pin_fixed: fixed }, undefined, ["cc_account"]]);
   });
 
+  test.each([true, false])("a write of the start error alone, on a run whose pin is %p, reads as a fixed text to a teammate", async (fixed) => {
+    const { mate, owner } = await writeAfterPrune(fixed, { session_error: startError });
+    expect(mate.patch).toEqual({ session_error: ACCOUNT_ERROR_TEXT, cc_pin_fixed: fixed });
+    expect(owner.patch).toEqual({ session_error: startError, cc_pin_fixed: fixed });
+    expect((await writeAfterPrune(undefined, { session_error: startError })).mate.patch).toEqual({ session_error: startError });
+    expect((await writeAfterPrune(fixed, { session_error: "Connection refused" })).mate.patch).toMatchObject({ session_error: "Connection refused" });
+  });
+
   test("an unpinned session's account rides as before, and a write of anything else names no pin", async () => {
     expect((await writeAfterPrune(undefined, { cc_account: "work-second" })).mate.patch).toEqual({ cc_account: "work-second" });
     expect((await writeAfterPrune(true, { title: "new" })).mate.patch).toEqual({ title: "new" });
@@ -74,7 +83,7 @@ describe("the fields that name a pinned run's account", () => {
 
 describe("the inbox row a co-owner reads", () => {
   const stamped = async (conv: any, viewer: string) => {
-    const row: any = {};
+    const row: any = conv.session_error ? { session_error: conv.session_error } : {};
     await stampInboxViewerFields(row, { ...conv, codex_account: "codex-acct", user_id: "owner" }, viewer as any, null, async () => ({ name: "A", email: "a@x.com" }));
     return row;
   };
@@ -85,6 +94,12 @@ describe("the inbox row a co-owner reads", () => {
       expect(row.cc_account).toBeNull();
       expect(row.codex_account).toBeNull();
     }
+  });
+
+  test("nor does its start error, which the owner and the readers of an unpinned session read as written", async () => {
+    const said = async (fixed: boolean | undefined, viewer: string) => (await stamped({ cc_account: "work-account", cc_pin_fixed: fixed, session_error: startError }, viewer)).session_error;
+    expect([await said(true, "mate"), await said(false, "mate")]).toEqual([ACCOUNT_ERROR_TEXT, ACCOUNT_ERROR_TEXT]);
+    expect([await said(true, "owner"), await said(undefined, "mate")]).toEqual([startError, startError]);
   });
 
   test("keeps the accounts of a session nobody pinned, as before, and of the owner's own row", async () => {

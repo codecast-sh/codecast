@@ -606,7 +606,7 @@ case "$2" in
 esac
 `, { mode: 0o755 });
       const child = Bun.spawn(["bash", "-c", step("Download and validate the builder artifacts").run], {
-        env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, RUNNER_TEMP: root, RELEASE_VERSION: "1.2.4", R2_BUCKET: "fixture", R2_ENDPOINT: "http://unused.invalid" },
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, RUNNER_TEMP: root, GITHUB_WORKSPACE: join(import.meta.dir, "../.."), RELEASE_VERSION: "1.2.4", R2_BUCKET: "fixture", R2_ENDPOINT: "http://unused.invalid" },
         stdout: "pipe",
         stderr: "pipe",
       });
@@ -755,7 +755,7 @@ describe("the CI gate on the source commit", () => {
    */
   async function gate(
     runs: Array<{ id: number; on: "S" | "D"; status: string; conclusion: string | null; verify?: [string, string | null] }>,
-    opts: { flaky?: boolean; statuses?: Partial<Record<"S" | "D", object[]>>; pushedMinutesAgo?: number } = {},
+    opts: { flaky?: boolean; statuses?: Partial<Record<"S" | "D" | "E", object[]>>; pushedMinutesAgo?: number; later?: boolean } = {},
   ) {
     const root = mkdtempSync(join(tmpdir(), "finalize-ci-gate-"));
     const git = (cwd: string, ...args: string[]) => Bun.spawnSync(["git", "-C", cwd, ...args], { env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } }).stdout.toString().trim();
@@ -769,6 +769,7 @@ describe("the CI gate on the source commit", () => {
       commit("base");
       const S = commit("source");
       const D = commit("later");
+      const E = opts.later ? commit("latest, no CI job") : "";
       git(work, "push", "-q", "origin", "HEAD:main");
       const sha = { S, D };
       const fixtures = join(root, "fixtures");
@@ -777,7 +778,7 @@ describe("the CI gate on the source commit", () => {
       writeFileSync(join(fixtures, "main.json"), JSON.stringify({ workflow_runs: runs.map(run) }));
       writeFileSync(join(fixtures, "own.json"), JSON.stringify({ workflow_runs: runs.map(run).filter((r) => r.head_sha === S) }));
       for (const r of runs) writeFileSync(join(fixtures, `jobs-${r.id}.json`), JSON.stringify({ jobs: r.verify ? [{ name: "test-cli", status: "completed", conclusion: "success" }, { name: "verify", status: r.verify[0], conclusion: r.verify[1] }] : [] }));
-      for (const on of ["S", "D"] as const) writeFileSync(join(fixtures, `statuses-${sha[on]}.json`), JSON.stringify(opts.statuses?.[on] ?? []));
+      for (const on of ["S", "D", "E"] as const) writeFileSync(join(fixtures, `statuses-${{ ...sha, E }[on]}.json`), JSON.stringify(opts.statuses?.[on] ?? []));
       const bin = join(root, "bin");
       mkdirSync(bin);
       writeFileSync(join(bin, "gh"), `#!/bin/bash
@@ -832,7 +833,7 @@ jq -r "$filter" "$FIXTURES/$f"
     const later = (state: string, verify: string, pushedMinutesAgo?: number) =>
       gate([{ id: 2, on: "D", status: "completed", conclusion: verify, verify: ["completed", verify] }, { id: 1, on: "S", status: "completed", conclusion: "cancelled" }], { statuses: { D: [status(state)] }, pushedMinutesAgo });
     expect(await later("success", "failure")).toMatchObject({ code: 0, out: expect.stringContaining("codecast CI is green on D, which holds S") });
-    expect(await later("failure", "success")).toMatchObject({ code: 1, out: expect.stringContaining("codecast CI ended failure on D, the newest main run holding S") });
+    expect(await later("failure", "success")).toMatchObject({ code: 1, out: expect.stringContaining("codecast CI ended failure on D, the newest main commit holding S") });
     expect(await later("pending", "failure", 9)).toMatchObject({ code: 1, out: expect.stringContaining("reached no verdict") });
     expect(await later("pending", "success", 9)).toMatchObject({ code: 1, out: expect.stringContaining("reached no verdict") });
     expect(await later("pending", "success", 11)).toMatchObject({ code: 0, out: expect.stringContaining("CI verify is green on D, which holds S (run 2") });
@@ -844,6 +845,21 @@ jq -r "$filter" "$FIXTURES/$f"
     // The source's GitHub run was replaced: codecast's pass on a later commit holding it counts, as GitHub's would.
     expect(await gate([{ id: 2, on: "D", status: "in_progress", conclusion: null, verify: ["in_progress", null] }, { id: 1, on: "S", status: "completed", conclusion: "cancelled" }], { statuses: { D: [status("success")] } }))
       .toMatchObject({ code: 0, out: expect.stringContaining("codecast CI is green on D, which holds S") });
+  }, 60_000);
+
+  test("with no CI run on GitHub at all, codecast's statuses alone decide", async () => {
+    expect(await gate([], { statuses: { S: [status("success")] } })).toMatchObject({ code: 0, out: expect.stringContaining("codecast CI is green on S") });
+    expect(await gate([], { statuses: { S: [status("failure")] } })).toMatchObject({ code: 1, out: expect.stringContaining("codecast CI ended failure on S") });
+    // Still going on the source: no later commit stands in for it.
+    expect(await gate([], { statuses: { S: [status("pending")], D: [status("success")] } })).toMatchObject({ code: 1, out: expect.stringContaining("reached no verdict") });
+    // Superseded on the source: the later commit whose run replaced it decides.
+    expect(await gate([], { statuses: { S: [status("error")], D: [status("success")] } })).toMatchObject({ code: 0, out: expect.stringContaining("codecast CI is green on D, which holds S") });
+    expect(await gate([], { statuses: { S: [status("error")], D: [status("failure")] } })).toMatchObject({ code: 1, out: expect.stringContaining("codecast CI ended failure on D") });
+    expect(await gate([])).toMatchObject({ code: 1, out: expect.stringContaining("reached no verdict") });
+    // A newer commit that ran no job hides neither a red nor a green under it.
+    const untriggered = status("success", { description: "not triggered: no CI job runs for this change" });
+    for (const [state, code] of [["failure", 1], ["success", 0]] as const)
+      expect(await gate([], { later: true, statuses: { S: [status("error")], D: [status(state)], E: [untriggered] } })).toMatchObject({ code, out: expect.stringContaining(code ? "codecast CI ended failure on D" : "codecast CI is green on D") });
   }, 60_000);
 
   test("a 502 from GitHub's API is retried, not fatal", async () => {
@@ -860,7 +876,7 @@ jq -r "$filter" "$FIXTURES/$f"
       const green = await gate([{ id: 2, on: "D", status: "completed", conclusion: "success", verify: ["completed", "success"] }, { id: 1, on: "S", ...own }]);
       expect(green).toMatchObject({ code: 0, out: expect.stringContaining("CI verify is green on D, which holds S (run 2") });
       const red = await gate([{ id: 2, on: "D", status: "completed", conclusion: "failure", verify: ["completed", "failure"] }, { id: 1, on: "S", ...own }]);
-      expect(red).toMatchObject({ code: 1, out: expect.stringContaining("CI verify ended failure on D, the newest main run holding S (run 2)") });
+      expect(red).toMatchObject({ code: 1, out: expect.stringContaining("CI verify ended failure on D, the newest main commit holding S (run 2)") });
     }
     // The later run is still going: the gate waits for it.
     expect(await gate([{ id: 2, on: "D", status: "in_progress", conclusion: null, verify: ["in_progress", null] }, { id: 1, on: "S", status: "completed", conclusion: "cancelled" }]))

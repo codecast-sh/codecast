@@ -136,7 +136,7 @@ async function oldestRowOfOtherSessions(ctx: any, ownerUserId: Id<"users">, devi
 // read may pass this limit by its own size, at most the 1 MiB a document holds. Each document counts as its JSON in
 // UTF-8, which is no smaller than what Convex charges for it.
 const DELIVERABLE_READ_BYTES = 14.75 * 1024 * 1024;
-const readBytes = (doc: unknown): number => doc ? new TextEncoder().encode(JSON.stringify(doc)).length : 0;
+export const readBytes = (doc: unknown): number => doc ? new TextEncoder().encode(JSON.stringify(doc)).length : 0;
 
 // The set of pending messages THIS daemon should deliver: every still-pending row whose target
 // conversation this user owns and this device may serve.

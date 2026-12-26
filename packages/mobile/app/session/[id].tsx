@@ -1,4 +1,5 @@
 import { captureError } from '@/lib/analytics';
+import { wasDispatchFailureReported } from '@codecast/web/lib/dispatchBinding';
 import { ChangesProvider } from '@codecast/web/components/changes/ChangesContext';
 import { sessionRepository } from '@codecast/web/lib/repoNavigation';
 import { MOVE_VERBS, moveAgentOptions, sessionMoveVerbs } from '@codecast/web/lib/sessionControl';
@@ -43,6 +44,7 @@ import { extractSessionImages, mergeSessionImages } from '@codecast/web/lib/sess
 import { isResentCopyOfSentMessage } from '@codecast/web/lib/staleDraft';
 import { typedPollAnswerTexts } from '@codecast/web/lib/pollPayload';
 import { AskUserQuestionBlock } from '@/components/session/AskUserQuestionCard';
+import { PlanModeCard } from '@/components/session/PlanModeCard';
 import { useComposerField, nativeComposerText } from '@/lib/composerField';
 import { ImageGallery } from '@/components/ImageGallery';
 import { isTrustedImageSrc } from '@/lib/convex';
@@ -100,13 +102,13 @@ import { AskSessionSheet } from '@/components/session/AskSessionSheet';
 import { invertedIndexOf } from '@/lib/scrollToMessage';
 import { appAlert, showActionSheet, type SheetItem } from '@/lib/popups';
 import { mutePatch, NOTIFY_LEVELS, useSessionNotify } from '@codecast/web/lib/sessionNotify';
-import { MessageIdentity } from '@codecast/web/lib/conversationBlockContexts';
+import { LiveTailContext, MessageIdentity } from '@codecast/web/lib/conversationBlockContexts';
 import { MessageLongPressContext, MessageTapContext, OutsideMessage, useMessageLongPress, type BlockCopy } from '@/components/MessageLongPress';
 import { CommentAnchorContext } from '@/components/comments/CommentBubble';
 import { CommentTray } from '@/components/comments/CommentTray';
 import { PictureCommentCount } from '@/components/comments/GalleryPins';
 import { unitCommentItem, withComments } from '@/components/comments/messageComments';
-import type { CommentUnit } from '@/lib/messageComments';
+import { hasStagedComments, type CommentUnit } from '@/lib/messageComments';
 import { openSelectText } from '@/components/SelectTextSheet';
 import { readableText } from '@/lib/markdown';
 import { reviewedKill } from '@/lib/sessionVerbs';
@@ -140,6 +142,7 @@ import { useRunningPermission } from '@codecast/web/hooks/useRunningPermission';
 import { ProposalBatchContext } from '@/components/org/ProposalCard';
 import { openQuestionFromMessages, usePendingDecisionItems } from '@codecast/web/hooks/useDecisionQueue';
 import { attachReviewToMessage } from '@codecast/web/lib/reviewActions';
+import { holdsAnswers, isPlanNote } from '@codecast/web/lib/planReview';
 import { hostedApprovalAnswer, hostedApprovalState, type HostedApprovalState } from '@codecast/web/lib/hostedApproval';
 import { HostedSources, HostedStep } from '@/components/hosted/Steps';
 import { ReplyChips } from '@/components/hosted/ReplyChips';
@@ -1791,7 +1794,8 @@ function SystemMessage({ message, conversationId }: { message: Message; conversa
           {warning ? 'warning' : message.subtype.replace(/_/g, ' ')}
         </RNText>
       )}
-      <RNText style={[styles.systemMessageText, warning && styles.systemWarningText]} numberOfLines={2}>{content}</RNText>
+      {/* Whole when it says why a plan started another way than its button: cut, it drops that Claude asks before each edit. */}
+      <RNText style={[styles.systemMessageText, warning && styles.systemWarningText]} numberOfLines={message.subtype === 'plan_context_kept' ? undefined : 2}>{content}</RNText>
     </RNView>
   );
 }
@@ -2089,7 +2093,8 @@ function MessageBubble({ message, agentType, model, showHeader = true, forkChild
     <MessageLongPressContext.Provider value={handleLongPress}>
     <MessageTapContext.Provider value={rowTap}>
     <MessageIdentity.Provider value={identity}>
-    <Pressable onLongPress={() => handleLongPress()} onPress={globalCollapsed && !localExpanded ? handleTapToExpand : Keyboard.dismiss}>
+    {/* A row with a question or a plan is not one element to a screen reader: its answers are buttons of their own. */}
+    <Pressable accessible={!holdsAnswers(message.tool_calls)} onLongPress={() => handleLongPress()} onPress={globalCollapsed && !localExpanded ? handleTapToExpand : Keyboard.dismiss}>
       {isUser && sender ? <RNText style={styles.userBubbleSender} numberOfLines={1}>{sender}</RNText> : null}
       <RNView
         style={[styles.messageBubble, isUser ? styles.userBubble : styles.assistantBubble, showHeader && !isUser && styles.assistantBubbleFirst, isToolCallOnly && styles.toolCallOnlyBubble]}>
@@ -2271,15 +2276,7 @@ function MessageBubble({ message, agentType, model, showHeader = true, forkChild
               return <SkillCard key={tc.id} tool={tc} />;
             }
             if (isPlanModeTool(tc.name)) {
-              return (
-                <RNView key={tc.id} style={{ flexDirection: 'row', alignItems: 'center', gap: 4, paddingVertical: 2 }}>
-                  <FontAwesome name="map-o" size={10} color={Theme.violet} />
-                  <RNText style={{ fontSize: 11, fontFamily: 'JetBrainsMono-Regular', color: Theme.violet, fontWeight: '600' }}>Plan Mode</RNText>
-                  <RNView style={{ paddingHorizontal: 5, paddingVertical: 1, borderRadius: 4, backgroundColor: 'rgba(108, 113, 196, 0.15)', borderWidth: 0.5, borderColor: 'rgba(108, 113, 196, 0.3)' }}>
-                    <RNText style={{ fontSize: 9, color: Theme.violet, fontFamily: 'JetBrainsMono-Regular' }}>{/^exit/i.test(tc.name) ? 'exit' : 'enter'}</RNText>
-                  </RNView>
-                </RNView>
-              );
+              return <PlanModeCard key={tc.id} tool={tc} result={result} conversationId={conversationId} messageId={message._id} noteBatchId={batch?.canSend ? batch.conversationId : undefined} canAnswer={!!batch?.canSend} />;
             }
 
             // A `cast …` command reads as what it did (a message sent, a
@@ -2511,8 +2508,8 @@ function MessageInput({ conversationId, isActive, isOwner, draft, autoFocus, hos
       inputRef.current as { _lastNativeText?: unknown } | null,
       message,
     ).trim();
-    // Answers staged on a proposal card ride this send (lib/reviewActions), as on the web.
-    const staged = (useInboxStore.getState().reviewComments[conversationId] ?? []).length > 0;
+    // Answers staged on a proposal card ride this send (lib/reviewActions), as on the web; a plan's notes stay for its card.
+    const staged = hasStagedComments(useInboxStore.getState().reviewComments[conversationId]);
     if (!trimmedMessage && !images.attached && !staged) return;
     if (allowanceOut) return;
     // A file still going up holds the send, as on web.
@@ -2553,7 +2550,7 @@ function MessageInput({ conversationId, isActive, isOwner, draft, autoFocus, hos
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
   };
 
-  const stagedAnswers = useInboxStore((s) => (s.reviewComments[conversationId]?.length ?? 0) > 0);
+  const stagedAnswers = useInboxStore((s) => hasStagedComments(s.reviewComments[conversationId]));
   const canSend = (!!message.trim() || images.attached || stagedAnswers) && !allowanceOut;
   const agentStatus = managedSession?.managed ? managedSession.agent_status : undefined;
   const agentWorking = !!agentStatus && ACTIVE_AGENT_STATUSES.has(agentStatus);
@@ -2572,6 +2569,7 @@ function MessageInput({ conversationId, isActive, isOwner, draft, autoFocus, hos
       return;
     }
     useInboxStore.getState().sendEscape(conversationId).catch((err: unknown) => {
+      if (wasDispatchFailureReported(err)) return;
       setError(err instanceof Error ? err.message : 'Could not stop the agent');
     });
   };
@@ -2863,6 +2861,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
     isLoadingOlder: hookIsLoadingOlder,
     loadOlder: hookLoadOlder,
     hasMoreBelow,
+    targetMode,
     isLoadingNewer,
     loadNewer,
     jumpToStart: hookJumpToStart,
@@ -2870,6 +2869,8 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
     jumpToTimestamp: hookJumpToTimestamp,
     abandonJump: hookAbandonJump,
   } = useConversationMessages(id as string, highlightMessageParam || undefined);
+  // In a window around a jump nothing new arrives and a waiting plan takes no answer, so the way back to the live end stays even when the window reaches the last message.
+  const endIsElsewhere = hasMoreBelow || targetMode;
 
   // A session the store does not hold (a deep link, a teammate's, one outside
   // the inbox window) is looked up as an inbox row and seeded, the same as
@@ -2916,7 +2917,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
     conversationId: String(id),
     canSend: !!conversation?.is_own,
     send: () => {
-      const text = attachReviewToMessage(String(id), '');
+      const text = attachReviewToMessage(String(id), '', { leave: isPlanNote });
       if (text) dispatchComposerSend(String(id), text);
     },
   }), [id, conversation?.is_own]);
@@ -2947,7 +2948,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
         else if (status === 'unavailable') showToast("Couldn't send. Check your connection and try again.");
         else if (status === 'cancelled') showToast('This message was cancelled');
       },
-      () => showToast("Couldn't send. Check your connection and try again."),
+      (e) => { if (!wasDispatchFailureReported(e)) showToast("Couldn't send. Check your connection and try again."); },
     );
   }, [id, showToast]);
   const title = hosted ? conversationTitle(conversation) : conversation?.title || 'Conversation';
@@ -3270,7 +3271,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
     const fork = beginLocalFork(forkInputs.current.conversation as any, messageUuid, {
       currentUser: useInboxStore.getState().currentUser,
       hasMoreAbove: forkInputs.current.hasMoreAbove,
-      onError: (message) => appAlert('Fork failed', message),
+      onError: (message, error) => { if (!wasDispatchFailureReported(error)) appAlert('Fork failed', message); },
     });
     if (fork) router.push(`/session/${fork.forkSessionId}`);
   }, [id, router]);
@@ -3916,13 +3917,13 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
         const row = sessionRowFor(conversation._id as string, agentType);
         if (verb === 'switch') {
-          void switchSessionAgent(row, o.type).catch((err) => appAlert('Could not switch agent', err instanceof Error ? err.message : undefined));
+          void switchSessionAgent(row, o.type).catch((err) => { if (!wasDispatchFailureReported(err)) appAlert('Could not switch agent', err instanceof Error ? err.message : undefined); });
           return;
         }
         try {
           const fork = forkSessionAsAgent(row, o.type);
           router.push(`/session/${fork.sessionId}` as any);
-          void fork.ready.catch((err) => appAlert('Could not fork', err instanceof Error ? err.message : undefined));
+          void fork.ready.catch((err) => { if (!wasDispatchFailureReported(err)) appAlert('Could not fork', err instanceof Error ? err.message : undefined); });
         } catch (err) {
           appAlert('Could not fork', err instanceof Error ? err.message : undefined);
         }
@@ -4539,7 +4540,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   const stoppedRowAt = stoppedHere ? stoppedListIndex(stoppedHereAt, allMessages.length, (i) => renderRow(invertedMessages[i], i)) : -1;
 
   return (
-    <ProposalBatchContext.Provider value={proposalBatch}>
+    <LiveTailContext.Provider value={!targetMode}><ProposalBatchContext.Provider value={proposalBatch}>
     {/* A branch a message names draws as its change, read from this session's repository (changes.md CH4). */}
     <ChangesProvider repository={conversation ? sessionRepository(conversation as any) : null}>
       <Stack.Screen options={SCREEN_NO_HEADER} />
@@ -4998,7 +4999,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
 
         {/* Jump arrows. Unmount when empty: an absolute box-none layer with
             zIndex still intercepts taps on some RN builds. */}
-        {(userScrolled || hasMoreAbove || hasMoreBelow || (!isNearTop && allMessages.length > 0)) && (
+        {(userScrolled || hasMoreAbove || endIsElsewhere || (!isNearTop && allMessages.length > 0)) && (
         <RNView style={styles.jumpButtonsOverlay} pointerEvents="box-none">
           {scrollProgressShown && <ScrollProgressTrack fill={scrollProgressFill} />}
           {((!isNearTop && allMessages.length > 0) || hasMoreAbove) && (
@@ -5035,7 +5036,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
               </TouchableOpacity>
             </Animated.View>
           )}
-          {(userScrolled || hasMoreBelow) && (
+          {(userScrolled || endIsElsewhere) && (
             <RNView style={styles.jumpBottomButtonWrap} pointerEvents="box-none">
               <TouchableOpacity
                 onPress={handleJumpToEnd}
@@ -5182,7 +5183,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
         comments={galleryComments}
       />
     </ChangesProvider>
-    </ProposalBatchContext.Provider>
+    </ProposalBatchContext.Provider></LiveTailContext.Provider>
   );
 }
 

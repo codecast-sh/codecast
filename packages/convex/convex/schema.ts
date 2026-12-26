@@ -2230,6 +2230,10 @@ export default defineSchema({
     // this is per-message; conversations.model is only the last-known value.
     model: v.optional(v.string()),
     timestamp: v.number(),
+    // On a compaction summary written ahead of its compaction: when it was
+    // written. `timestamp` is where it was inserted; the rows between are not
+    // in the summary, so a rebuilt transcript keeps them (cli jsonlGenerator).
+    covers_until: v.optional(v.number()),
     tokens_used: v.optional(v.number()),
     usage: v.optional(v.object({
       input_tokens: v.number(),
@@ -2786,6 +2790,9 @@ export default defineSchema({
     .index("by_conversation_status_queue", ["conversation_id", "status", "queue_at", "created_at"])
     .index("by_conversation_status_kill_generation", ["conversation_id", "status", "kill_generation"])
     .index("by_user_status", ["from_user_id", "status"])
+    // A person's newest messages whatever their status, sent and received (sessionThreads.listSessionThreads).
+    .index("by_user_created", ["from_user_id", "created_at"])
+    .index("by_owner_created", ["owner_user_id", "created_at"])
     // The daemon polls by the TARGET owner (owner_user_id), not the sender, so a teammate's
     // message lands in the right daemon's queue. Replaces by_user_status for delivery routing.
     .index("by_owner_status", ["owner_user_id", "status"])
@@ -3678,6 +3685,8 @@ export default defineSchema({
     // most urgent, so they are kept until the prompt is built and the headline
     // is chosen by severity. Cleared once the wake is handed over.
     shepherd_pending_reasons: v.optional(v.array(v.string())),
+    // The one live retry chain's mark: its deadline, which is also its identity. A wake that finds the run going joins only while it is in the future; a retry that carries a different number stops (lib/prWakeRetry).
+    shepherd_wake_chain_until: v.optional(v.number()),
     // ct- ids parsed from title, body and head_ref.
     task_ids: v.optional(v.array(v.id("tasks"))),
     // Merged into a branch other than the repository's default, so its change is not on main (lib/unlandedChange).
@@ -3940,8 +3949,11 @@ export default defineSchema({
     pending_review: v.optional(v.boolean()),
     codecast_origin: v.optional(v.boolean()),
     author_github_username: v.optional(v.string()),
+    author_github_id: v.optional(v.string()), // the account behind that login, which survives a rename
     // GitHub's author_association for a comment that arrived by webhook; see reviews.
     author_association: v.optional(v.string()),
+    // When a shepherd wake first listed this page comment to its session; GitHub edits clear it (prOutstanding).
+    shepherd_listed_at: v.optional(v.number()),
     author_user_id: v.optional(v.id("users")),
     // ── Review notes written from a worktree (`cast review`, ct-49560) ──
     // A note is a comment first, so it lives here and the web diff view picks
@@ -5473,6 +5485,9 @@ export default defineSchema({
     answer_text: v.optional(v.string()),
     // multi: number[] (indexes); rank: number[] (ordered); form: Record<key, value>.
     answer_json: v.optional(v.any()),
+    // Keys of a form's fields its answer may hold untouched: an older app filled them in and the person never said so
+    // (lib/decisionVerdict).
+    answer_unconfirmed: v.optional(v.array(v.string())),
     // The task this decision blocks or informs, and the station (task status
     // category or team status id) the task is held at.
     task_id: v.optional(v.id("tasks")),

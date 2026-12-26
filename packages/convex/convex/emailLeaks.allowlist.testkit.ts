@@ -147,7 +147,7 @@ export const ALLOWED = new Map<string, Allowed>([
   ["conversations.ts:feedForCLI", split(read(1, "the error object { error: scope.error }, no users row"), named(3))],
   ["conversations.ts:getConversation", named(1)],
   ["conversations.ts:getConversationPublic", named(1)],
-  ["conversations.ts:getConversationWithMeta", named(2)],
+  ["conversations.ts:getConversationWithMeta", named(1)],
   ["conversations.ts:getMessageFeed", named(2)],
   ["conversations.ts:listConversations", split(server(2, "spreads lists of users rows to build author names through the namer"), named(1))],
   ["conversations.ts:mapForkDetails", named(1)],
@@ -216,6 +216,7 @@ export const ALLOWED = new Map<string, Allowed>([
   ["issueSync.ts:resolveProviderUser", tracker(3)],
   ["issueSync.ts:taskPushContext", other(1, "a teammate's addresses go to the connected tracker only to find the person there")],
   ["lib/callRecordingRuns.ts:teammateName", named(1)],
+  ["lib/forkedFromDetails.ts:forkedFromDetails", named(1)],
   ["lib/recoveryRecord.ts:recordManualRecovery", account(3)],
   ["lib/recoveryRecord.ts:recoveryDecision", account(4)], // the switch notice names the logins to the device's owner only
   ["lib/conversationBasics.ts:attachSenderIdentities", named(1)],

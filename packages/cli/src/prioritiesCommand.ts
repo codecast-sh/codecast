@@ -236,11 +236,8 @@ export function formatHistory(res: PriorityHistory): string[] {
 
 /** The workspace a verb reads: --team, else the calling session's own (a ~/.claude session reads personal), else the active team. */
 async function scope(deps: PublishDeps, team: string | undefined, session: string | undefined): Promise<{ team_id?: string; personal?: boolean }> {
-  const { loadWorkspaceRoster, resolveWorkspaceForRead, sessionTeamStamp } = await import("./resolveWorkspace.js");
-  const roster = await loadWorkspaceRoster(async () => await apiPost(deps, "/cli/teams", {}, { read: true }));
-  const stamp = team ? null : await sessionTeamStamp((route, body) => apiPost(deps, route, body, { read: true, exitOnError: false }), session);
   try {
-    const ws = resolveWorkspaceForRead(roster, team, stamp);
+    const ws = await (await import("./writeWorkspace.js")).workspaceForRead(deps, team, session);
     return ws.kind === "team" ? { team_id: ws.teamId } : { personal: true };
   } catch (err) {
     fail(err instanceof Error ? err.message : String(err));

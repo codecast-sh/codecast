@@ -51,7 +51,6 @@ mock.module('@/components/PageEmbed', () => ({ PageEmbed: nothing }));
 mock.module('@/components/decisions/QueueMeta', () => ({ QueueChip: nothing, askingSessionLine: () => null }));
 mock.module('@/components/decisions/AnswerControls', () => ({ AnswerControls: host('AnswerControls'), AnswerButton: nothing, appAnswerLook: () => ({}) }));
 mock.module('@/components/decisions/DecisionThread', () => ({ DecisionThread: nothing }));
-mock.module('@/components/decisions/DecisionReexplain', () => ({ DecisionReexplain: nothing }));
 mock.module('@/components/decisions/DecisionSource', () => ({ DecisionSource: nothing }));
 mock.module('@/components/flow/FlowContext', () => ({ FlowContext: nothing }));
 mock.module('@/lib/presence', () => ({ confirmPresence: async () => 'ok' }));
@@ -61,7 +60,6 @@ mock.module('@codecast/web/store/orgSlice', () => ({ windowOrgTree: () => null }
 mock.module('@codecast/web/lib/activeTeam', () => ({ teamMembersOf: () => [] }));
 mock.module('@codecast/web/lib/priorities', () => ({ wakesLabel: () => '' }));
 mock.module('@codecast/web/lib/decisionQueue', () => ({ decisionQueueItems: () => [item] }));
-mock.module('@codecast/web/lib/decisionReexplain', () => ({ useViewerReexplain: () => ({}) }));
 mock.module('@codecast/web/lib/putSessionInInbox', () => ({ putSessionInInbox: (id: string) => inInbox.push(id) }));
 mock.module('@codecast/web/hooks/useDecisionQueue', () => ({ useDecisionQueue: () => [item] }));
 mock.module('@codecast/web/hooks/useParkCandidates', () => ({ parkedOnOf: nothing, useParkCandidates: () => [] }));

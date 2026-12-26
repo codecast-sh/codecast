@@ -545,7 +545,7 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
           </>
         )}
       </ContextMenu>
-      <div data-cc-user-message-toolbar className={`absolute -top-2 right-0 transition-opacity duration-150 ${TOOLBAR_SHELL} ${shareSelectionMode ? "opacity-0 pointer-events-none" : "opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto focus-within:opacity-100 focus-within:pointer-events-auto"}`}>
+      <div data-cc-user-message-toolbar data-cc-tap-actions className={`absolute -top-2 right-0 transition-opacity duration-150 ${TOOLBAR_SHELL} ${shareSelectionMode ? "opacity-0 pointer-events-none" : "opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto focus-within:opacity-100 focus-within:pointer-events-auto"}`}>
         {onStartShareSelection && (
           <button
             onClick={() => onStartShareSelection(messageId)}
@@ -1407,7 +1407,7 @@ function AssistantBlockImpl({
         </button>
       )}
       {(hasContent || visibleThinking || hasToolCalls) && !live && (
-        <div data-cc-assistant-message-toolbar className={`absolute ${toolbarTop} right-0 transition-opacity duration-150 ${TOOLBAR_SHELL} ${shareSelectionMode ? "opacity-0 pointer-events-none" : "opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto focus-within:opacity-100 focus-within:pointer-events-auto"}`}>
+        <div data-cc-assistant-message-toolbar data-cc-tap-actions data-cc-toolbar-above={toolbarTop === "-top-7" || toolbarTop === "-top-6" ? "" : undefined} className={`absolute ${toolbarTop} right-0 transition-opacity duration-150 ${TOOLBAR_SHELL} ${shareSelectionMode ? "opacity-0 pointer-events-none" : "opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto focus-within:opacity-100 focus-within:pointer-events-auto"}`}>
           {/* Respond actions (quote into your reply) live on each block's left
               gutter — see MessageReview. This corner is META only: a plain row
               of icon buttons, distinct icons + tooltips so link vs share read clearly. */}
@@ -1641,6 +1641,7 @@ function AssistantBlockImpl({
       {onForkFromMessage && messageUuid && !onlyToolCalls && !shareSelectionMode && !(forkChildren && forkChildren.length) && (
         <button
           data-cc-message-action
+          data-cc-tap-actions
           onClick={() => onForkFromMessage(messageUuid)}
           className={`absolute right-2 -bottom-3 ${TOOLBAR_SHELL} select-none opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto transition-opacity duration-150`}
           title="Fork the conversation from this message"

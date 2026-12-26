@@ -17,7 +17,7 @@ import { query } from "./_generated/server";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import type { ChangeEntity, ChangeScope } from "./changeLog";
 import { accessStampFromDoc, authorizedFor, heldKeysFor, isUserGrant, type AccessStamp } from "./lib/accessKeys";
-import { accountNamesOf, livePoolMasks, namesPooledCopy, readsSessionAccount, SESSION_ACCOUNT_FIELDS, type PoolMasks } from "./lib/poolLogins";
+import { accountNamesOf, livePoolMasks, namesPooledCopy, pooledNamesIn, readsSessionAccount, SESSION_ACCOUNT_FIELDS, sessionAccountNames, sessionErrorFor, type PoolMasks } from "./lib/poolLogins";
 import type { Id } from "./_generated/dataModel";
 export { accessStampFromDoc, authorizedFor, type AccessStamp };
 
@@ -267,7 +267,7 @@ export const STICKY_CARGO_FIELDS: Record<string, readonly string[]> = {
   conversations: ["cc_pin_fixed"],
 };
 /** A table named here carries its sticky fields only beside a write (or unset) of one of these. */
-const STICKY_BESIDE: Record<string, readonly string[]> = { conversations: SESSION_ACCOUNT_FIELDS };
+const STICKY_BESIDE: Record<string, readonly string[]> = { conversations: [...SESSION_ACCOUNT_FIELDS, "session_error"] };
 
 async function withStickyFields(extra: ActionExtra): Promise<Cargo> {
   const cargo = extra.cargo ?? { partial: true };
@@ -679,9 +679,11 @@ export function projectAction(
   // any viewer who is not the row's owner (a teammate holding the team grant),
   // gets the row without them, as getConversationWithMeta's team projection does.
   // A trigger's pin names its owner's account whatever that person hides, so a pinned run keeps its account fields back too.
-  const readsAccount = typeof row.patch?.cc_pin_fixed !== "boolean" && readsSessionAccount(viewer?.userId, row.access_owner, owner);
-  const hide = row.entity_type === "conversations" && viewer?.userId !== row.access_owner ? (readsAccount ? SETUP_ONLY_CARGO_FIELDS : OWNER_ONLY_CARGO_FIELDS) : null;
-  const patch = hide && row.patch ? Object.fromEntries(Object.entries(row.patch).filter(([k]) => !hide.has(k))) : row.patch;
+  const mayReadAccount = typeof row.patch?.cc_pin_fixed !== "boolean" && readsSessionAccount(viewer?.userId, row.access_owner, owner);
+  const hide = row.entity_type === "conversations" && viewer?.userId !== row.access_owner ? (mayReadAccount ? SETUP_ONLY_CARGO_FIELDS : OWNER_ONLY_CARGO_FIELDS) : null;
+  const shown = hide && row.patch ? Object.fromEntries(Object.entries(row.patch).filter(([k]) => !hide.has(k))) : row.patch;
+  // A start error that names the account reads as a fixed text to a reader who may not read the account.
+  const patch = hide && !mayReadAccount && typeof shown?.session_error === "string" ? { ...shown, session_error: sessionErrorFor(shown.session_error, false, sessionAccountNames(row.patch)) } : shown;
   const unset = hide && row.unset ? row.unset.filter((k: string) => !hide.has(k)) : row.unset;
   return {
     ...base,
@@ -734,7 +736,7 @@ export async function readRangePage(
   const masksFor = (runner: string) => {
     const hit = masks.get(runner) ?? livePoolMasks({ db }, viewer!.userId as Id<"users">, runner as Id<"users">, [...new Set<string | null | undefined>(rows
       .filter((r: any) => r.entity_type === "conversations" && r.patch && String(r.access_owner ?? viewer!.userId) === runner)
-      .flatMap((r: any) => accountNamesOf(typeof r.patch.cc_account === "string" ? r.patch.cc_account : undefined, r.patch.cc_account_model_pin)))]);
+      .flatMap((r: any) => [...accountNamesOf(typeof r.patch.cc_account === "string" ? r.patch.cc_account : undefined, r.patch.cc_account_model_pin), ...pooledNamesIn(r.patch.session_error)]))]);
     masks.set(runner, hit);
     return hit;
   };
@@ -750,10 +752,10 @@ export async function readRangePage(
       .query("sync_outbox")
       .withIndex("by_scope_entity", (q: any) => q.eq("scope_key", scopeKey).eq("entity_id", row.entity_id))
       .unique();
-    // Only a row another person reads and that carries an account field costs a read of its owner, once per owner on the page.
+    // Only a row another person reads and that carries an account field or a start error costs a read of its owner, once per owner on the page.
     let owner: { hide_email?: boolean | null } | null = null;
     if (opts.cargo && !pending?.pending && viewer && row.entity_type === "conversations" && row.access_owner && viewer.userId !== row.access_owner
-      && [...Object.keys(row.patch ?? {}), ...(row.unset ?? [])].some((k) => (SESSION_ACCOUNT_FIELDS as readonly string[]).includes(k))) {
+      && (typeof row.patch?.session_error === "string" || [...Object.keys(row.patch ?? {}), ...(row.unset ?? [])].some((k) => (SESSION_ACCOUNT_FIELDS as readonly string[]).includes(k)))) {
       const key = String(row.access_owner);
       if (!owners.has(key)) owners.set(key, await db.get(row.access_owner));
       owner = owners.get(key) ?? null;
@@ -769,14 +771,14 @@ export async function readRangePage(
       break;
     }
     bytes += size;
-    // The account a session is pinned to is a profile named on the owner's machine: a pooled copy of a login its sharer hides reads as its label, as it does on the owner's other reads.
+    // The account a session is pinned to is a profile named on the owner's machine: a pooled copy of a login its sharer hides reads as its label, as it does on the owner's other reads, and so does the one its error names.
     const pin = a.entity_type === "conversations" && viewer ? a.patch : undefined;
-    if (pin && namesPooledCopy(typeof pin.cc_account === "string" ? pin.cc_account : undefined, pin.cc_account_model_pin)) {
+    if (pin && (namesPooledCopy(typeof pin.cc_account === "string" ? pin.cc_account : undefined, pin.cc_account_model_pin) || pooledNamesIn(pin.session_error).length > 0)) {
       const held = pin.cc_account_model_pin;
       // Two machines can give one copy name to two people's accounts, so the session's machine decides, as on its other reads.
       const device = typeof pin.owner_device_id === "string" ? pin.owner_device_id : await machineOf(a.entity_id);
       const label = await masksFor(String(row.access_owner ?? viewer!.userId));
-      actions.push({ ...a, patch: { ...pin, ...(typeof pin.cc_account === "string" ? { cc_account: label.account(pin.cc_account, device) } : {}), ...(held ? { cc_account_model_pin: label.pin(held, device) } : {}) } });
+      actions.push({ ...a, patch: { ...pin, ...(typeof pin.cc_account === "string" ? { cc_account: label.account(pin.cc_account, device) } : {}), ...(held ? { cc_account_model_pin: label.pin(held, device) } : {}), ...(typeof pin.session_error === "string" ? { session_error: label.error(pin.session_error, device) } : {}) } });
       continue;
     }
     actions.push(a);

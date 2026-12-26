@@ -7,6 +7,7 @@
 // setVoiceIdEnabled, deleteMyVoiceprints).
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { isRefusedDispatchError } from '@codecast/web/store/mutativeMiddleware';
+import { wasDispatchFailureReported } from '@codecast/web/lib/dispatchBinding';
 import { useMyVoiceprint } from '@codecast/web/hooks/useSyncCalls';
 import { ledgerLines } from '@codecast/web/components/consequential/roleOnline';
 import { voiceIdLedger } from '@codecast/web/components/settings/voiceIdLedger';
@@ -32,9 +33,9 @@ export function VoicePage() {
   const count = mine?.count ?? 0;
   // Only a write the server refused for good is an error: the store puts the old value back and this says so. A dropped
   // connection or a write parked for the next sign-in is still queued and goes through on its own, with the switch where
-  // the person put it, so it says nothing.
+  // the person put it, so it says nothing. Nor does this repeat a refusal the app's own message already showed.
   const failed = (e: unknown) => {
-    if (isRefusedDispatchError(e)) showNotice("Couldn't save. Try again");
+    if (isRefusedDispatchError(e) && !wasDispatchFailureReported(e)) showNotice("Couldn't save. Try again");
   };
 
   const dictation = user?.dictation_enabled === true;

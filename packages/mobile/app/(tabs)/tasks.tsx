@@ -26,7 +26,7 @@ import { useInboxStore, type TaskItem, type PlanItem, type DocItem } from "@code
 import { createTaskAndAdopt } from "@codecast/web/lib/taskActions";
 import { buildTaskTree, isOnHumanBoard, taskFamilyIndex } from "@codecast/shared/tasks";
 import { filterDocsByShelf, compareDocsDefault, DOC_SHELF_FILTER_LABELS, type DocShelfFilter } from "@codecast/shared/docs";
-import { useWorkspaceCollection } from "@codecast/web/hooks/useWorkspaceCollection";
+import { useActiveWorkspaceKey, useWorkspaceCollection } from "@codecast/web/hooks/useWorkspaceCollection";
 import { filterToWorkspace } from "@codecast/web/lib/workspaceScope";
 import { useFeedLoading } from "@/hooks/useSyncWorkspaceData";
 import { useActiveTeam, useSwitchActiveTeam } from "@/hooks/useWorkspaceArgs";
@@ -41,6 +41,7 @@ import { showActionSheet } from "@/lib/popups";
 import { RoutineList } from "@/components/hosted/Routines";
 import { TrackerMark } from "@/components/tasks/TrackerMark";
 import { useTrackerMenu } from "@/hooks/useTrackerMenu";
+import { useTrackerPick } from "@/hooks/useTrackerPick";
 import { tasksForTracker } from "@codecast/web/lib/taskTracker";
 import { rowsOnScreen, trackerGroupKey, trackerGroupOrder, trackerName } from "@/lib/taskTrackerView";
 
@@ -233,7 +234,7 @@ export default function TasksScreen() {
   const [priorityFilter, setPriorityFilter] = useState<string>("");
   const [assigneeFilter, setAssigneeFilter] = useState<string>(linkParams.assignee ?? "");
   // The Tracker filter (lib/taskTrackerView): the picked trackers, and the one place a single tracker is narrowed to.
-  const [trackerPick, setTrackerPick] = useState({ filter: "", scope: "" });
+  const [trackerPick, setTrackerPick] = useTrackerPick(useActiveWorkspaceKey());
   // A person's page links here with their user id (`?assignee=`): it opens the
   // task list filtered to them, again whenever a new person's link arrives.
   // The link is an arrival, not a standing filter (lib/linkArrival): once

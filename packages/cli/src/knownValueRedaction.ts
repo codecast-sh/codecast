@@ -440,6 +440,8 @@ export class KnownValueStore {
   private syncReadsBlockedUntil = 0;
   // The values `matcher` was built from (rebuild).
   private built: { values: KnownValue[]; matcher: KnownValueMatcher } | null = null;
+  // The last build threw and left the matcher before it: the next poll builds again, changed or not.
+  private buildFailed = false;
 
   constructor(private readonly src: KnownValueSources) {}
 
@@ -558,12 +560,15 @@ export class KnownValueStore {
     try {
       const values = this.collect();
       if (this.built && this.built.matcher === active && sameValues(this.built.values, values)) {
+        this.buildFailed = false;
         this.watchFiles();
         return this.built.matcher;
       }
       matcher = buildMatcher(values);
       this.built = { values, matcher };
+      this.buildFailed = false;
     } catch (e) {
+      this.buildFailed = true;
       this.src.log?.(`[KNOWN-VALUES] rebuild failed: ${(e as Error)?.message ?? e}`);
       return active ?? buildMatcher([]);
     }
@@ -601,7 +606,7 @@ export class KnownValueStore {
   refreshVault(): Promise<void> {
     if (!this.src.vault) return Promise.resolve();
     return this.src.vault.refresh().then(
-      (changed) => { if (changed && !this.stopped) this.rebuild(); },
+      (changed) => { if ((changed || this.buildFailed) && !this.stopped) this.rebuild(); },
       (e) => this.src.log?.(`[KNOWN-VALUES] vault refresh failed: ${(e as Error)?.message ?? e}`),
     );
   }

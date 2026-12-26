@@ -256,7 +256,7 @@ describe("every ci.yml step a default run leaves out is named", () => {
     const grown = structuredClone(CI_YML);
     grown.jobs["test-web"].steps.push({ name: "Bundle size budget", run: "bun run size" });
     grown.jobs.typecheck.steps.push({ name: "Typecheck mobile", run: "bun run typecheck --filter=mobile" });
-    expect(unmodeledSteps(grown)).toEqual(["typecheck › Typecheck mobile", "test-web › Bundle size budget"]);
+    expect(unmodeledSteps(grown)).toEqual(["test-web › Bundle size budget", "typecheck › Typecheck mobile"]);
   });
 
   test("no entry names a step ci.yml no longer has", () => {

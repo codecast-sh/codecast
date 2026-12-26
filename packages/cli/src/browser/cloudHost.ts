@@ -479,13 +479,13 @@ export async function ensureUp(
         // A running host whose OS hung (out of memory, a kernel stall) never
         // answers again on its own, and its daemon is dead with it: every
         // later wake would wait here and fail the same way. Restart it once.
-        if (!opts.runningAt && !rebooted && provider.reboot && provider.impaired?.(host)) {
-          onProgress(`${host.id} is running but its OS is not responding (instance status impaired)`);
-          const { rebootRefusal } = await import("../hosts/autoReboot.js");
-          const left = await rebootRefusal(host);
+        const impaired = !opts.runningAt && !rebooted && provider.reboot ? provider.impaired?.(host) : undefined;
+        if (impaired) {
+          onProgress(`${host.id} is running but its OS is not responding (instance status impaired); asking to reboot it`);
+          const { autoReboot } = await import("../hosts/autoReboot.js");
+          const left = await autoReboot(host, provider, impaired.since);
           if (left) throw await neverAcceptedSsh(host, address, false, `its OS is not responding and codecast did not reboot it: ${left}`);
           onProgress(`rebooting ${host.id}`);
-          provider.reboot(host);
           rebooted = true;
           onPhase("booting");
           sshDeadline = Date.now() + bootLeash;

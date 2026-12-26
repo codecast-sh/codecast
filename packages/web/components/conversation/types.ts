@@ -103,8 +103,8 @@ export type ConversationData = {
   fork_copied?: number;
   fork_copy_total?: number;
   // The handoff pair (`cast handoff --to`, handoff.start): a child carries
-  // where it came from, a source where it continued. Details mirror
-  // forked_from_details' access rules; the bare ids ride the list payload.
+  // where it came from, a source where it continued. Details
+  // reach only a reader who can open that session; the bare ids ride the list payload.
   handed_off_from_conversation_id?: string | null;
   handed_off_to_conversation_id?: string | null;
   handed_off_from_details?: HandoffLinkDetails | null;
@@ -115,6 +115,7 @@ export type ConversationData = {
     share_token?: string;
     username: string;
     // Triage stamps for the parent-preload seed (see inboxVisibilityFields).
+    // Absent for a link reader who cannot open the parent: nothing to preload.
     inbox_dismissed_at?: number | null;
     inbox_stashed_at?: number | null;
     inbox_killed_at?: number | null;

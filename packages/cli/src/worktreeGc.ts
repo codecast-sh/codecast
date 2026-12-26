@@ -263,7 +263,7 @@ export async function releaseSessionWorktree(
   isShared?: (worktreePath: string) => Promise<boolean>,
   runTreesInUse?: RunTreesInUse,
   /** Why the tree is in use, asked once nothing else keeps it, just before it goes; null lets it go. */
-  usedNow?: () => Promise<string | null>,
+  usedNow?: (worktreePath: string) => Promise<string | null>,
 ): Promise<GcVerdict> {
   if (!cwd) return { action: "skipped", reason: "no cwd" };
   const wt = sessionTree(cwd);
@@ -412,8 +412,8 @@ function pidAlive(pid: number): boolean {
 }
 
 /** Remove a session's worktree (releaseTree), then its branch unless asked to keep it. */
-async function removeWorktree(repoRoot: string, name: string, worktreePath: string, log: (m: string) => void, opts: { keepBranch: boolean; usedNow?: () => Promise<string | null> }): Promise<GcVerdict> {
-  const using = opts.usedNow ? await opts.usedNow().catch((err) => `could not tell who uses it now: ${String(err).slice(0, 80)}`) : null;
+async function removeWorktree(repoRoot: string, name: string, worktreePath: string, log: (m: string) => void, opts: { keepBranch: boolean; usedNow?: (worktreePath: string) => Promise<string | null> }): Promise<GcVerdict> {
+  const using = opts.usedNow ? await opts.usedNow(worktreePath).catch((err) => `could not tell who uses it now: ${String(err).slice(0, 80)}`) : null;
   if (using) {
     log(`[WORKTREE-GC] kept ${name}: ${using}`);
     return { action: "kept", name, path: worktreePath, reason: using };

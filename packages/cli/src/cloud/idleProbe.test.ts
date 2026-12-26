@@ -65,6 +65,19 @@ test("tools below daemon-owned Codex and detached tmux jobs are protected", asyn
   expect((await f.run())).toMatchObject({ active: true, pid: 12 });
 });
 
+test("a program in a tmux session holds the host after the agent that opened it is gone, until it ends", async () => {
+  const f = fixture();
+  f.process(10, 1, ["tmux"], "tmux: server");
+  f.process(11, 10, ["claude", "--resume", "opener"]);
+  f.process(20, 10, ["bun", "run", "dev"], "bun", "S", undefined, 2);
+  expect((await f.run())).toMatchObject({ active: true, pid: 20 });
+  // The session moved to another machine: its agent stopped here, its program did not.
+  fs.rmSync(path.join(f.proc, "11"), { recursive: true });
+  expect((await f.run())).toMatchObject({ code: 1, reason: "live-task-process", pid: 20 });
+  fs.rmSync(path.join(f.proc, "20"), { recursive: true });
+  expect((await f.run())).toMatchObject({ code: 0, active: false });
+});
+
 test("a dormant agent of any registered client does not hold the host", async () => {
   const f = fixture();
   f.process(10, 1, ["tmux"], "tmux: server");

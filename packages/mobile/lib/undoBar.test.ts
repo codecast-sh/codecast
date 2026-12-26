@@ -3,7 +3,7 @@ import { _resetUndoStacks, getUndoHistory, resetUndoHistory } from "@platform/en
 import { placeInboxRows, useInboxStore } from "@codecast/web/store/inboxStore";
 import type { AfterCloseResult } from "@codecast/shared/contracts/closeKind";
 import { bindCloseAdviceCall, CLOSE_ADVICE_CARD_MS, CLOSE_ADVICE_HOLD_MS } from "@codecast/web/lib/closeAdviceBar";
-import { bindFocusedUndoBarOpen, bindUndoBarOpen, closeWithAdvice, dismissUndoBar, holdKill, leaveUndoBar, setAppActive, showNotice, UNDO_BAR_EXIT_MS, UNDO_BAR_MS, useUndoBar, type UndoBarItem } from "./undoBar";
+import { bindFocusedUndoBarOpen, bindUndoBarOpen, closeWithAdvice, dismissUndoBar, holdKill, leaveUndoBar, setAppActive, showNotice, UNDO_BAR_EXIT_MS, UNDO_BAR_MS, undoBarFloor, useUndoBar, type UndoBarItem } from "./undoBar";
 
 const A = "a".repeat(32);
 const B = "b".repeat(32);
@@ -23,6 +23,20 @@ beforeEach(() => {
     sessions: { [A]: { _id: A, title: "First", updated_at: 1 }, [B]: { _id: B, title: "Second", updated_at: 1 } },
     conversations: { [A]: { _id: A, title: "First" }, [B]: { _id: B, title: "Second" } },
   } as any);
+});
+
+test("the bar sits above the tab bar, a docked stack or the keyboard, whichever hides it", () => {
+  const HOST = 800, TABS = 80;
+  expect(undoBarFloor(HOST, null, null, TABS)).toBe(TABS);
+  expect(undoBarFloor(null, 700, 500, TABS)).toBe(TABS);
+  // A conversation's stack takes the tab bar's place, however low, and rides the keyboard.
+  expect(undoBarFloor(HOST, 740, null, TABS)).toBe(60);
+  expect(undoBarFloor(HOST, 440, 500, TABS)).toBe(360);
+  // A field on a screen with no stack, or over one that does not ride the keyboard.
+  expect(undoBarFloor(HOST, null, 500, TABS)).toBe(300);
+  expect(undoBarFloor(HOST, 740, 500, TABS)).toBe(300);
+  // A hardware keyboard's own strip is lower than the tab bar.
+  expect(undoBarFloor(HOST, null, 745, TABS)).toBe(TABS);
 });
 
 test("a stash shows its own Undo, which puts the row back", () => {

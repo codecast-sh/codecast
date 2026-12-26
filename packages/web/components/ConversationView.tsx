@@ -22,6 +22,7 @@ import { dragCarriesPane } from "../lib/stage";
 import { useRouter } from "next/navigation";
 import { useLayoutEffect, useRef, useState, useMemo, useReducer, useImperativeHandle, forwardRef, useCallback, memo, useContext, Fragment, Suspense, type ForwardedRef } from "react";
 import { useTranscriptRowHolds } from "../hooks/useTranscriptRowHolds";
+import { useTapMessageActions } from "../hooks/useTapMessageActions";
 import { useMountEffect } from "../hooks/useMountEffect";
 import { useEventListener } from "../hooks/useEventListener";
 import { useWatchEffect } from "../hooks/useWatchEffect";
@@ -530,6 +531,7 @@ const ConversationViewInner = (
   const newItemIdsRef = useRef<Set<string>>(new Set());
   const mountTimeRef = useRef(Date.now());
   const [shareSelectionMode, setShareSelectionMode] = useState(false);
+  useTapMessageActions(containerRef, !shareSelectionMode);
   const [selectedMessageIds, setSelectedMessageIds] = useState<Set<string>>(new Set());
   const [isCreatingShareLink, setIsCreatingShareLink] = useState(false);
   const [shareIncludeConversation, setShareIncludeConversation] = useState(false);
@@ -933,7 +935,7 @@ const ConversationViewInner = (
       preloadForkSessions(conversation.fork_siblings as ForkChild[], conversation.forked_from?.toString());
     }
     const ffd = conversation?.forked_from_details;
-    if (ffd?.conversation_id) {
+    if (ffd?.conversation_id && ffd.inbox_dismissed_at !== undefined) {
       // Pass the triage fields through: a stashed/dismissed parent must seed
       // as such, or it flashes into the inbox as an active card at boot.
       preloadForkSessions([{
@@ -2324,7 +2326,7 @@ const ConversationViewInner = (
     if (!useInboxStore.getState().sessions[targetId]) {
       if (convId === null) {
         const ffd = conversation?.forked_from_details;
-        if (ffd?.conversation_id) preloadForkSessions([{
+        if (ffd?.conversation_id && ffd.inbox_dismissed_at !== undefined) preloadForkSessions([{
           _id: ffd.conversation_id.toString(),
           title: ffd.title || "Parent session",
           inbox_dismissed_at: ffd.inbox_dismissed_at,

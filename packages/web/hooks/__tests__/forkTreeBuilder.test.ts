@@ -55,6 +55,11 @@ describe("buildForkFamily — tree shape", () => {
     expect(byId.B.depth).toBe(1);
   });
 
+  test("a parent sent without its title is named by its person", () => {
+    const fork: ForkConversationLike = { _id: "F", title: "Shared fork", forked_from: "P", forked_from_details: { conversation_id: "P", username: "Ada" } };
+    expect(buildForkFamily(fork, {}).map((n) => n.title)).toEqual(["@Ada", "Shared fork"]);
+  });
+
   test("DFS order: parent immediately precedes its own subtree", () => {
     const flat = buildForkFamily(conv, sessions);
     const order = flat.map((n) => n.id);

@@ -5,6 +5,8 @@ import type { KanbanLane } from "../components/tasks/KanbanView";
 import { TrackerIcon } from "../components/tasks/TrackerIcon";
 import { useT } from "./useI18n";
 import { useTrackerSources } from "./useSyncIssueSyncSources";
+import { useTrackerPlaceReset } from "./useTrackerPlaceReset";
+import { useActiveWorkspaceKey } from "./useWorkspaceCollection";
 import {
   CODECAST_TRACKER, REMOVED_PROJECT, compareTrackers, keepsTrackerScope, parseTrackerFilter, rowTrackerMarks, trackerCounts, trackerOf, trackerScopeCounts, trackerScopeNoun, trackerScopes, unlistedPlaceLabel, usedTrackers,
   type TrackerTask,
@@ -47,6 +49,9 @@ export function useTrackerFilter({ rows, counted, filtered, trackerFilter, scope
   const trackers = useMemo(() => usedTrackers(rows, sources, TRACKER_ORDER), [rows, sources]);
   const picked = useMemo(() => parseTrackerFilter(trackerFilter), [trackerFilter]);
   const single = picked.length === 1 ? picked[0] : "";
+
+  // The place belongs to the workspace it was picked in: a switch keeps the tracker and drops the place.
+  useTrackerPlaceReset(useActiveWorkspaceKey(), () => { if (scope) setParam({ tracker_scope: "" }); });
 
   const defs = useMemo<ListFilterDef[]>(() => {
     const out: ListFilterDef[] = [];

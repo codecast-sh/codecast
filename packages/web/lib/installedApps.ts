@@ -43,12 +43,21 @@ export type InstalledApp = {
   platform: "darwin" | "win32" | string;
   /** Whether a window or tray item of the app is open now; absent from a host that does not say. */
   running?: boolean;
-  /** The gate keys stored with the install, so the facts feed can read a gated page. */
+  /** The gate keys stored with the install, so the facts feed can read a gated page. Absent for an app that is `elsewhere`. */
   gate?: GateKeys;
+  /**
+   * The app belongs to another server than the one this window is signed in to
+   * (a codecast.sh install while a self-hosted server is chosen, or the other way
+   * round). Its keys are not handed over and the facts feed asks nothing for it:
+   * the desktop asks the app's own page itself.
+   */
+  elsewhere?: boolean;
   /** macOS: the app's notification authorization ("authorized", "denied", "notDetermined", …), when its shim reported one. */
   notifications?: string | null;
   /** macOS: System Settings › Notifications for this app. */
   notificationSettingsUrl?: string;
+  /** Where the page opens from, for an app installed from a self-hosted server (host and path, no scheme); absent for codecast.sh. */
+  pageAddress?: string;
 };
 
 export type ConsentKind = "install" | "request" | "review";
@@ -64,12 +73,17 @@ export type ConsentRequest = {
   current: AppPermission[];
   /** What `asked` adds over `current`: the only toggles a review shows. */
   added: AppPermission[];
+  /** Where the page opens from (host and path, no scheme), set by main for an app from a self-hosted server; absent for codecast.sh. */
+  pageAddress?: string;
 };
+
+/** What apps.install answers: installed, closed without installing, or turned down with words to show. */
+export type InstallResult = { installed: boolean; already?: boolean; slug?: string; refused?: string };
 
 /** window.__CODECAST_ELECTRON__.apps: present only in the desktop app. */
 export type DesktopAppsBridge = {
   list(): Promise<InstalledApp[]>;
-  install(info: AppInfo): Promise<void>;
+  install(info: AppInfo): Promise<InstallResult | void>;
   open(slug: string): Promise<void>;
   uninstall(slug: string): Promise<void>;
   setGrants(slug: string, grants: string[]): Promise<void>;
@@ -154,6 +168,13 @@ export function consentGrants(req: ConsentRequest, chosen: ReadonlySet<AppPermis
 
 /** The page's public address without the scheme: the identity a consent sheet shows, which a page cannot fake. */
 export const pageAddress = (shareUrl: string) => shareUrl.replace(/^https?:\/\//, "");
+
+/**
+ * The address a consent sheet or an installed app's row shows: the host the
+ * page opens from when main named one (an app from a self-hosted server), else
+ * the page's public link, as before.
+ */
+export const shownAddress = (held: { pageAddress?: string }, shareUrl: string) => held.pageAddress || pageAddress(shareUrl);
 
 /** The consent sheet's review (ConsequentialSwitch SwitchLedger) for one moment and the person's current choices. */
 export function consentLedger(req: ConsentRequest, chosen: ReadonlySet<AppPermission>, address: string, platform: string): SwitchLedger {
@@ -308,6 +329,9 @@ export function parseInstallDeepLink(url: string): { slug: string; gate: GateKey
 // ── Shared words and args ──
 
 export const INSTALL_AS_APP = "Install as app";
+
+/** The installs this window's server answers for: an app of another server is left to the desktop. */
+export const feedableApps = (apps: InstalledApp[]): InstalledApp[] => apps.filter((a) => !a.elsewhere);
 
 /** The gate keys as plain query args: only the keys the install holds, so an ungated page asks with its slug alone. */
 export function factsArgs(slug: string, gate: GateKeys | undefined): { slug: string } & GateKeys {

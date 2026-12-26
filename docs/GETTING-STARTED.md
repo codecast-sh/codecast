@@ -349,11 +349,11 @@ TMUX / TMUX_PANE                    # tmux session/pane detection
 
 ## CLI Binary Distribution
 
-Releases go out by themselves: when a commit that touches the CLI lands on `main`, the server sends the `cli` target, which runs `scripts/cut-cli-release.sh --runner codecast` while that commit's CI still runs, and publishes only once CI is green. That cuts on Codecast's own machines with no GitHub Actions in it: the darwin build and signing run on Ashot's Main Mac, whose login keychain holds the Developer ID certificate (`Developer ID Application: Ashot Petrosian (WRG9THCK9Q)`), and finalize runs on the codecast Linux host, which builds the linux and windows binaries and publishes with the vault's R2 and `latest.json` signing keys. So an automatic release waits until that Mac is on. A release is live once `https://dl.codecast.sh/latest.json` names its commit.
+Releases go out by themselves: when a commit that touches the CLI lands on `main`, the server sends the `cli` target, which runs `scripts/cut-cli-release.sh --runner codecast` while that commit's CI still runs, and publishes only once CI is green. That cuts on Codecast's own machines with no GitHub Actions in it: the darwin build and signing run on Ashot's Main Mac, whose login keychain holds the Developer ID certificate (`Developer ID Application: Ashot Petrosian (WRG9THCK9Q)`), and finalize runs on the codecast Linux host, which builds the linux and windows binaries and publishes with the vault's R2 and `latest.json` signing keys. A release is live once `https://dl.codecast.sh/latest.json` names its commit.
 
 ### Cut a release from CI (no local certificate)
 
-When the automatic path is stuck (the Main Mac is off, say), cut one on GitHub Actions instead. The certificate and its passphrase also live in two repo secrets, `MACOS_SIGN_CERT_P12` and `MACOS_SIGN_CERT_PASSPHRASE`, so this needs only repo access:
+The server cuts the release on GitHub by itself when the Main Mac is offline or out of room, has not picked the send up in 4 minutes, or took it and went offline for 10 minutes before its run began. Dispatch one by hand only when those waits have passed and the deploy still shows no GitHub run; a second cut races the server's for the same version tag. The certificate and its passphrase also live in two repo secrets, `MACOS_SIGN_CERT_P12` and `MACOS_SIGN_CERT_PASSPHRASE`, so this needs only repo access:
 
 ```bash
 gh workflow run cut-cli-release.yml -R codecast-sh/codecast

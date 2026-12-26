@@ -61,7 +61,7 @@ describe("each reader's brief", () => {
     expect(readerBrief("record", again, null)).not.toContain("The question names a test.");
   });
 
-  test("a form's every field reaches both readers as the person sees it: label, choices, what it starts on, whether it is required", () => {
+  test("a form's every field reaches both readers as the person sees it: label, choices, that it starts empty and is required", () => {
     const form = { fields: [
       { key: "k_scope", label: "Which orders?", type: "select" as const, options: ["All late orders", "Only the first"] },
       { key: "k_cap", label: "Most to refund", type: "number" as const },
@@ -70,14 +70,14 @@ describe("each reader's brief", () => {
     ] };
     const shown = { decision: { short_id: "sd-42", question: "How are late orders refunded?", kind: "form", form, read: { version: 1, passed: 0, of: 2, started: 0, verdicts: [] } } };
     const lines = [
-      `1. "Which orders?": a menu of "All late orders", "Only the first"; required, starts on "All late orders"`,
+      `1. "Which orders?": a menu of "All late orders", "Only the first"; required, starts empty`,
       `2. "Most to refund": a number; required, starts empty`,
       `3. "Words for the customer": a line of text; required, starts empty`,
-      `4. "Email them?": yes or no; starts on No`,
+      `4. "Email them?": yes or no; required, starts empty`,
     ];
     for (const angle of READER_ANGLES) {
       const brief = readerBrief(angle, cardToRead(shown, "sd-42"), null);
-      expect(brief).toContain(lines.join("\n"));
+      expect(brief).toContain(`it can be sent only once every field has an answer:\n${lines.join("\n")}`);
       expect(brief).not.toContain("k_scope");
     }
     const listed = formatDecisionList([{ id: "x", options: [], blocking: true, status: "checking", created_at: 0, ...shown.decision } as any]);

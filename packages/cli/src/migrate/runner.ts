@@ -145,7 +145,7 @@ export interface RunnerIo {
   transferToCloud(facts: Extract<BeginResult, { ok: true }>, opts: { skipTree: boolean; pushedHead?: string; bring: string[] }): Promise<TransferResult & { localCwd: string; pushedHead?: string }>;
   transferToLocal(facts: Extract<BeginResult, { ok: true }>, opts?: { leaveFiles?: boolean }): Promise<TransferResult>;
   /** The reorientation notice for the moved agent, from what the transfer proved and what the rehearsal found. */
-  notice(facts: Extract<BeginResult, { ok: true }>, transfer: TransferResult, stoppedOnSource?: Array<{ name: string; via?: string }>, rehearsal?: MoveRehearsal): string | null;
+  notice(facts: Extract<BeginResult, { ok: true }>, transfer: TransferResult, outsideOnSource?: Array<{ name: string; via?: string }>, rehearsal?: MoveRehearsal): string | null;
 }
 
 /** Statuses that mean "a turn is being produced"; the wait is for these to end. */
@@ -264,7 +264,7 @@ export async function migrateRow(
   // Set once the session's running agent was stopped for the move: a failure
   // after that restarts it where it is.
   let stoppedRunning = false;
-  // What the source's quiesce named as started outside the agent's tree; its release stops them.
+  // What the source's quiesce named as started outside the agent's tree; its release stops all but the tmux sessions.
   let outside: Array<{ name: string; via?: string }> = [];
   // Whether the stop cut a turn, by the status the source itself read; unset when it named none.
   let interrupted: boolean | undefined;

@@ -3,13 +3,14 @@
 // events turn the bot's meeting into a call owned by its sender, a teammate
 // Recall matched by email reads it, a retried line is written once, an
 // unsigned request is refused, and the end of the meeting ends the call.
-import { beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { anyApi } from "convex/server";
 import { RECALL_REALTIME_PATH, RECALL_STATUS_PATH } from "./lib/recall";
-import { BOT, MEET, SECRET, line, post, requestedRow, seed, sentBot, status } from "./meetingBots.testkit";
+import { BOT, MEET, SECRET, cancelLeftoverJobs, line, post, requestedRow, seed, sentBot, status } from "./meetingBots.testkit";
 import { MEETING_BOTS_PER_TEAM_PER_DAY, MEETING_BOTS_PER_USER_PER_DAY } from "@codecast/shared/contracts/meetingLinks";
 
 setDefaultTimeout(60_000);
+afterEach(cancelLeftoverJobs);
 
 const api = anyApi as any;
 beforeAll(() => {

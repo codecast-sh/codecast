@@ -25,6 +25,9 @@ mock.module('@/lib/readAloud/available', () => ({ readAloudAvailable: () => canP
 // The store's own reading of a failed write: refused for good, or still queued (a dropped connection, a parked write).
 class Refused extends Error {}
 mock.module('@codecast/web/store/mutativeMiddleware', () => ({ isRefusedDispatchError: (e: unknown) => e instanceof Refused }));
+// The app's own message already said this one (dispatchBinding).
+let reported = false;
+mock.module('@codecast/web/lib/dispatchBinding', () => ({ wasDispatchFailureReported: () => reported }));
 mock.module('@codecast/web/hooks/useSyncCalls', () => ({ useMyVoiceprint: () => null }));
 mock.module('@codecast/web/components/consequential/roleOnline', () => ({ ledgerLines: () => [] }));
 mock.module('@codecast/web/components/settings/voiceIdLedger', () => ({ voiceIdLedger: () => ({}) }));
@@ -78,6 +81,7 @@ beforeEach(() => {
   notices.length = 0;
   failWith = null;
   canPlay = true;
+  reported = false;
   storeState = { currentUser: { _id: 'u1', dictation_enabled: true }, teams: [] };
 });
 
@@ -152,4 +156,13 @@ test('a save the server refuses for good says so', async () => {
   failWith = new Refused('Uncaught Error: no');
   await TestRenderer.act(async () => { toggle().props.onValueChange(true); });
   expect(notices).toEqual(["Couldn't save. Try again"]);
+});
+
+test('a refusal the app already showed is not said a second time', async () => {
+  const m = await mount();
+  const toggle = () => m.r.root.findAll((n) => n.type === ('ToggleRow' as any) && n.props.label === 'Read aloud')[0]!;
+  failWith = new Refused('Uncaught Error: no');
+  reported = true;
+  await TestRenderer.act(async () => { toggle().props.onValueChange(true); });
+  expect([readWrites, notices]).toEqual([[true], []]);
 });

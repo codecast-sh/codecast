@@ -26,7 +26,8 @@ import { cloudPlacementFor,
   titleLine,
 } from "@codecast/shared/contracts";
 import { enqueueCloudSpawn } from "./cloudPlacement";
-import { SHARE_HIDDEN_CONVERSATION_FIELDS } from "./lib/shareHiddenFields";
+import { forkedFromDetails } from "./lib/forkedFromDetails";
+import { SHARE_LINK_CONVERSATION_FIELDS } from "./lib/shareLinkFields";
 import { codexProfileCarry, codexProfileForkTarget } from "./codexProfileLaunch";
 import { refuseOpencodeProfileFork, stampOpencodeStoreProfile } from "./opencodeProfileLaunch";
 import { claudeProfileCarry, claudeProfileForkTarget, claudeProfileModelPatch, orList, profileReconfigure, requireClaudeProfileRestart } from "./sessionLaunch";
@@ -97,7 +98,7 @@ import { scheduleLiveActivityRefresh } from "./lib/liveActivityRefresh";
 import { nestParentIdOf, subagentLinkFields } from "./ccAccountsShared";
 import { isSessionOwner, ownerRowsForUser, ownPeerByItsSpawnersHuman, sessionOwnerRow, teamOwnerRowsForUser } from "./sessionOwners";
 import { isTeamOwnedConversation, overlayViewerTriage, recordViewerTriage, refuseHidingTeamSession } from "./lib/viewerTriage";
-import { liveAccountLabel, ownerPinOverlay, readsSessionAccount } from "./lib/poolLogins";
+import { liveAccountLabel, maskedSessionError, ownerPinOverlay, readsSessionAccount, sessionAccountNames, sessionErrorFor } from "./lib/poolLogins";
 import { beforeOrNamed, emailHidden, findMemberByName, inboxNamer, namerFor, personNameFor, personNamer, withCtx, type MemoGet } from "./lib/personNaming";
 import { inboxMemoGet, inboxOwnersOf, ownersModelOnMemo, userMembershipsMemo, withInboxOwners } from "./lib/inboxOwners";
 import { CHILDREN_HORIZON, nestedOnParentCard, parentOwnedChildFields, sentOnParentCard, withAdoptedChildren } from "./lib/ownedChildRows";
@@ -899,10 +900,8 @@ async function computeOriginDivergentPreviews(
 }
 
 // The handoff link's display payload (`cast handoff --to`, handoff.start):
-// enough for a chip and a click-through, nothing that needs access rules of
-// its own — same contract as forked_from_details, which likewise names the
-// origin to anyone who can see this row. `getDoc` is the memo on the inbox
-// paths; a plain db.get elsewhere.
+// enough for a chip and a click-through. `getDoc` is the memo on the inbox
+// paths; the conversation page passes one that returns only what its reader can open.
 export type HandoffLinkDetails = {
   conversation_id: string;
   short_id: string;
@@ -1111,11 +1110,13 @@ function resolveUserSkills(userSkillsJson: string | undefined, projectPath: stri
  * for authenticated owner/team views, but never let a share token turn that
  * feed snapshot into public data.
  */
-/** Owner-only: the transfer row, and the provider profile, account and model pin named on the owner's machine (a profile is often named for the login's address). */
+/** Owner-only: the transfer row, and the provider profile, account and model pin named on the owner's machine (a profile is often named for the login's address).
+ *  A start error that names the account reads as a fixed text; ownerPinOverlay gives it back to a reader who may read the account. */
 function withoutOwnerSetup(conversation: Record<string, any>): Record<string, any> {
+  const names = sessionAccountNames(conversation);
   const { peer_transfer: _transfer, claude_profile: _profile, claude_profile_model: _profileModel, codex_profile: _codexProfile, codex_profile_model: _codexProfileModel, opencode_profile: _opencodeProfile, opencode_profile_model: _opencodeProfileModel, cc_account: _ccAccount, codex_account: _codexAccount, cc_account_model_pin: _pin, ...rest } = conversation;
   // Rows written before the write boundary normalized remotes can still hold userinfo.
-  return withNormalizedRemotes(rest);
+  return withNormalizedRemotes(rest.session_error === undefined ? rest : { ...rest, session_error: sessionErrorFor(rest.session_error, false, names) });
 }
 
 export function conversationForAccess<T extends Record<string, any>>(
@@ -1135,8 +1136,8 @@ export function conversationForAccess<T extends Record<string, any>>(
     return summary as T;
   }
   if (access === "team") return withoutOwnerSetup(conversation) as T;
-  const publicConversation: Record<string, any> = { ...conversation };
-  for (const key of SHARE_HIDDEN_CONVERSATION_FIELDS) delete publicConversation[key];
+  const publicConversation: Record<string, any> = {};
+  for (const key of SHARE_LINK_CONVERSATION_FIELDS) if (key in conversation) publicConversation[key] = conversation[key];
   return withNormalizedRemotes(publicConversation) as T;
 }
 
@@ -1163,7 +1164,6 @@ const SUMMARY_HIDDEN_CONVERSATION_FIELDS = [
   "first_prompt",
   "last_message_preview",
   "image_preview_url",
-  "last_comment_excerpt",
 ] as const;
 
 function matchChildByPrompt(
@@ -2527,6 +2527,8 @@ export const getConversationWithMeta = query({
       return await summaryOnlyConversation(ctx, authUserId, conversation);
     }
     const isOwner = access === "owner";
+    // The plan and task go to the same readers as in getConversation.
+    const hasFullAccess = isOwner || access === "team";
 
     const user = await ctx.db.get(conversation.user_id);
 
@@ -2537,35 +2539,16 @@ export const getConversationWithMeta = query({
     const { children: childConversations, map: childByParentUuid, agentNameEntries } =
       await findChildConversations(ctx, conversation._id, []);
 
-    let forkedFromDetails = null;
-    if (conversation.forked_from) {
-      const originalConv = await ctx.db.get(conversation.forked_from);
-      if (originalConv) {
-        const originalUser = await ctx.db.get(originalConv.user_id);
-        // The parent's share link is the parent owner's grant: hand it only to
-        // a viewer who can already open the parent, so a fork never spreads it
-        // further and rotating it still revokes past holders.
-        const parentAccess = originalConv.share_token
-          ? await checkConversationAccess(ctx, authUserId, originalConv)
-          : "denied";
-        forkedFromDetails = {
-          conversation_id: originalConv._id,
-          title: originalConv.title,
-          share_token: parentAccess === "denied" ? undefined : originalConv.share_token,
-          username: await personNameForAccess(originalUser, access, personNamer(ctx, authUserId)),
-          // Triage state for the client-side parent preload (same contract as
-          // mapForkDetails): a stashed/dismissed parent must seed as such, not
-          // as an active row that flashes into the inbox at boot.
-          ...inboxVisibilityFields(originalConv),
-        };
-      }
-    }
-
     const parentConversationId = await resolveSpawnParentId(ctx, conversation);
 
-    const getDocOnce = (id: any) => ctx.db.get(id);
-    const handedOffFromDetails = await handoffLinkDetails(getDocOnce, conversation.handed_off_from_conversation_id);
-    const handedOffToDetails = await handoffLinkDetails(getDocOnce, await handedOffToId(ctx, conversation));
+    // The session on either side of a handoff is named only to a reader who can
+    // open it, the rule the forks below follow.
+    const getOpenable = async (id: any) => {
+      const other = await ctx.db.get(id as Id<"conversations">);
+      return other && (await checkConversationAccess(ctx, authUserId, other)) !== "denied" ? other : null;
+    };
+    const handedOffFromDetails = await handoffLinkDetails(getOpenable, conversation.handed_off_from_conversation_id);
+    const handedOffToDetails = await handoffLinkDetails(getOpenable, await handedOffToId(ctx, conversation));
 
     const forkChildrenDetails = await getAccessibleForkChildren(ctx, authUserId, conversation._id);
 
@@ -2581,7 +2564,7 @@ export const getConversationWithMeta = query({
       forkSiblings,
     );
 
-    let effective_team_visibility = conversation.team_visibility;
+    let effective_team_visibility = hasFullAccess ? conversation.team_visibility : undefined;
     if (!effective_team_visibility && conversation.team_id && isOwner) {
       const membership = await ctx.db
         .query("team_memberships")
@@ -2593,13 +2576,13 @@ export const getConversationWithMeta = query({
     }
 
     let active_plan = null;
-    if (conversation.active_plan_id) {
+    if (hasFullAccess && conversation.active_plan_id) {
       const plan = await ctx.db.get(conversation.active_plan_id);
       if (plan) active_plan = { _id: plan._id, short_id: plan.short_id, title: plan.title, status: plan.status };
     }
 
     let active_task = null;
-    if (conversation.active_task_id) {
+    if (hasFullAccess && conversation.active_task_id) {
       const task = await ctx.db.get(conversation.active_task_id);
       if (task) active_task = { _id: task._id, short_id: task.short_id, title: task.title, status: task.status };
     }
@@ -2656,7 +2639,7 @@ export const getConversationWithMeta = query({
       agent_name_entries: agentNameEntries,
       fork_count: conversation.fork_count,
       forked_from: conversation.forked_from,
-      forked_from_details: forkedFromDetails,
+      forked_from_details: await forkedFromDetails(ctx, authUserId, access, conversation.forked_from),
       fork_children: forkChildrenDetails,
       fork_siblings: forkSiblings.length > 0 ? forkSiblings : undefined,
       parent_conversation_id: parentConversationId,
@@ -5394,6 +5377,7 @@ export const exportConversationMessagesPage = query({
           tool_calls: m.tool_calls,
           tool_results: m.tool_results,
           subtype: m.subtype || undefined,
+          covers_until: m.covers_until ? new Date(m.covers_until).toISOString() : undefined,
         });
       }
       return read >= pageSize;
@@ -8595,9 +8579,11 @@ export async function stampInboxViewerFields(
   if (conv.codex_profile && conv.user_id.toString() === viewerId.toString()) Object.assign(row, { codex_profile: conv.codex_profile, codex_profile_model: conv.codex_profile_model ?? null });
   if (conv.opencode_profile && conv.user_id.toString() === viewerId.toString()) Object.assign(row, { opencode_profile: conv.opencode_profile, opencode_profile_model: conv.opencode_profile_model ?? null });
   // The Claude account a session is pinned to (its setup-token) and the Codex account its process is signed in as (null when it never recorded one, which is not the machine's current login). A profile is often named for the login's address, so only the session's own person gets them, and the others only when that person hides none (a pooled copy reads as this viewer may read it). Explicitly null so a cleared pin clears in an open tab.
-  // The accounts of a run that carries a trigger's pin are its owner's choice of who pays: another reader's row names none.
-  if (pinKeptFrom(conv, viewerId)) Object.assign(row, { cc_account: null, codex_account: null });
-  else if (readsSessionAccount(viewerId, conv.user_id, author)) Object.assign(row, { cc_account: await liveAccountLabel(getDoc, viewerId, conv), codex_account: conv.codex_account ?? null });
+  // The accounts of a run that carries a trigger's pin are its owner's choice of who pays: another reader's row names none, a start error's text included.
+  const keptPin = pinKeptFrom(conv, viewerId), readsAccount = !keptPin && readsSessionAccount(viewerId, conv.user_id, author);
+  if (keptPin) Object.assign(row, { cc_account: null, codex_account: null });
+  else if (readsAccount) Object.assign(row, { cc_account: await liveAccountLabel(getDoc, viewerId, conv), codex_account: conv.codex_account ?? null });
+  if (row.session_error) row.session_error = await maskedSessionError(getDoc, viewerId, conv, sessionErrorFor(conv.session_error, readsAccount, sessionAccountNames(conv)));
   // A team session (the team owns it): this viewer's own triage replaces the
   // row's stamps, and the row says so.
   row.team_session = !!myOwnerRow?.team_id;

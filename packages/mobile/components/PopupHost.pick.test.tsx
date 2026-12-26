@@ -2,7 +2,7 @@
 // it: a tap acts at once and the sheet stays with the new checks, Done takes
 // it down. An ordinary sheet still goes with the tap. Drawn over host
 // stand-ins for React Native.
-import { beforeAll, beforeEach, describe, expect, mock, test } from 'bun:test';
+import { afterEach, beforeAll, beforeEach, describe, expect, mock, test } from 'bun:test';
 import React from 'react';
 
 const host = (name: string) => name;
@@ -40,11 +40,15 @@ beforeAll(async () => {
   ({ PopupHost } = await import('./PopupHost'));
 }, 120_000);
 beforeEach(() => popups.usePopups.setState({ queue: [], held: false }));
+// A host left mounted would draw, and listen to, the next test's sheet too.
+const mounted: import('react-test-renderer').ReactTestRenderer[] = [];
+afterEach(() => TestRenderer.act(() => { while (mounted.length) mounted.pop()!.unmount(); }));
 
 type Node = import('react-test-renderer').ReactTestInstance;
 function mount() {
   let r!: import('react-test-renderer').ReactTestRenderer;
   TestRenderer.act(() => { r = TestRenderer.create(<PopupHost />); });
+  mounted.push(r);
   const rows = () => r.root.findAll((n) => (n.type as unknown) === 'Pressable' && n.props.accessibilityRole === 'button');
   const words = (n: Node) => n.findAll((c) => (c.type as unknown) === 'Text').map((c) => c.props.children).join(' ');
   return {
@@ -100,5 +104,31 @@ describe('a sheet that picks several', () => {
     s.press('Priority');
     expect(ran).toBe(1);
     expect(s.rows()).toEqual([]);
+  });
+
+  test('rows that change under it are drawn again while it is up, and nothing listens once it is down', () => {
+    let count = 1;
+    let tell = () => {};
+    let listening = 0;
+    popups.showPickSheet('Tracker', () => [{ label: `GitHub (${count})`, onPress: () => {} }], (redraw) => {
+      listening += 1;
+      tell = redraw;
+      return () => { listening -= 1; };
+    });
+    expect(listening).toBe(0); // nothing listens before the sheet is on screen
+    const s = mount();
+    expect(listening).toBe(1);
+    count = 2;
+    TestRenderer.act(() => tell());
+    expect(s.rows()).toEqual([['GitHub (2)', false], ['Done', undefined]]);
+    s.press('Done');
+    expect(listening).toBe(0);
+  });
+
+  test('a sheet that does not follow its rows listens to nothing', () => {
+    popups.showActionSheet('Sort By', [{ label: 'Priority', onPress: () => {} }]);
+    const s = mount();
+    expect(s.rows().map(([label]) => label)).toEqual(['Priority', 'Cancel']);
+    expect((popups.usePopups.getState().queue[0] as { subscribe?: unknown }).subscribe).toBeUndefined();
   });
 });
