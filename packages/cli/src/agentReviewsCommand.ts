@@ -145,12 +145,18 @@ export function registerReviewsCommands(line: Command, deps: PublishDeps): void 
       .option("--cancelled", "retry: the cancelled ones instead of the failed")
       .action(async (options: { source: string; batch?: string; cancelled?: boolean }) => {
         let n = 0;
+        let noText = 0;
+        let cursor: string | undefined;
         for (;;) {
-          const r = await apiPost(deps, route, { ...(await scope()), source: options.source, ...(options.batch ? { batch: options.batch } : {}), ...(options.cancelled && name === "retry" ? { cancelled: true } : {}) });
+          const r = await apiPost(deps, route, { ...(await scope()), source: options.source, ...(options.batch ? { batch: options.batch } : {}), ...(options.cancelled && name === "retry" ? { cancelled: true } : {}), ...(cursor ? { cursor } : {}) });
           n += r.cancelled ?? r.queued ?? 0;
-          if (!r.left) break;
+          noText += r.no_text ?? 0;
+          cursor = r.next ?? undefined;
+          // A reply with `next` pages by cursor; one without says whether to ask again.
+          if (r.next === undefined ? !r.left : !r.next) break;
         }
         console.log(`${n} review${n === 1 ? "" : "s"} ${name === "cancel" ? "cancelled" : "queued again"}.`);
+        if (noText) console.log(`${noText} skipped: the text of ${noText === 1 ? "its moment" : "their moments"} is no longer stored. Read the subjects again with cast line reviews start.`);
       });
   }
 
