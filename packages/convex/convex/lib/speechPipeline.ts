@@ -15,6 +15,7 @@ import { parseTrackLevels, recorderVoiceKey, type TrackLevels } from "./trackLev
 import { budgetWindows, cleanWindows, CLUSTER_SECONDS, matchVoices, VOICE_ENGINE } from "./voiceMatch";
 import type { VendorGate } from "./vendorGuard";
 import type { Id } from "../_generated/dataModel";
+import { storageUrl, type StorageUrlCtx } from "./storageUrl";
 import {
   speakerIndex,
   speakerKey,
@@ -93,7 +94,7 @@ export const NAMING_MIN_MS = 60_000;
 export type SpeechPipelineCtx = {
   runQuery: (ref: any, args: any) => Promise<any>;
   runMutation: (ref: any, args: any) => Promise<any>;
-  storage: { get: (id: Id<"_storage">) => Promise<Blob | null>; getUrl: (id: Id<"_storage">) => Promise<string | null> };
+  storage: { get: (id: Id<"_storage">) => Promise<Blob | null> } & NonNullable<StorageUrlCtx["storage"]>;
 };
 
 export type PassSegment = { speaker_id: string; speaker_name: string; text: string; t0: number; t1: number };
@@ -154,7 +155,7 @@ export async function runSpeechPipeline(
   const left = () => deps.deadline - Date.now();
   const row = await ctx.runQuery(internal.transcripts.getForTranscription, { transcript_id: transcript._id });
   if (!row?.storage_id) throw new Error("no audio attached");
-  const audioUrl = await ctx.storage.getUrl(row.storage_id);
+  const audioUrl = await storageUrl(ctx, row.storage_id);
   const inline = typeof row.size === "number" && row.size <= SCRIBE_INLINE_MAX_BYTES;
   const audio = inline ? await ctx.storage.get(row.storage_id) : null;
   if (inline && !audio) throw new Error("audio missing from storage");

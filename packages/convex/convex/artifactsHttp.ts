@@ -41,6 +41,7 @@ import { servePageData, type PageDataSet } from "./pageData";
 import { HYPERFRAMES_RUNTIME, isPageHost, pageHasHyperframesRuntime, pageIsMotion, pageServingOrigin, pageUsesPlayer } from "@codecast/shared/contracts";
 import { injectPageTheme } from "@codecast/shared/render";
 import { sha256Hex, passwordHash, isMemberGated, isReaderKey, kTokenFor, eTokenFor } from "./lib/artifactGates";
+import { storageUrl } from "./lib/storageUrl";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -1384,7 +1385,7 @@ export const serve = httpAction(async (ctx, request) => {
     // from storage directly. Never a document type: storage answers on the
     // backend's own origin, without the page sandbox.
     if (asset.size > STREAM_MAX_BYTES && !/html|svg|xml/i.test(asset.content_type)) {
-      const direct = await ctx.storage.getUrl(asset.storage_id);
+      const direct = await storageUrl(ctx, asset.storage_id);
       if (!direct) return notFound("Not found");
       return new Response(null, { status: 302, headers: { Location: direct, "Cache-Control": cachePolicy(artifact), "Access-Control-Allow-Origin": "*" } });
     }

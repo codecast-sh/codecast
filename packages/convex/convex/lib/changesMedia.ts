@@ -5,6 +5,7 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import type { TeamVisibleInput } from "./changesAccess";
 import { sessionArtifacts, sessionImages, sessionInstructionEdits, type InstructionEdit, type SessionArtifact } from "./sessionMedia";
+import type { StorageUrlCtx } from "./storageUrl";
 
 type DbCtx = { db: any };
 
@@ -99,7 +100,7 @@ async function sinceOwnCommit(ctx: DbCtx, conversationId: Id<"conversations">, f
  * session at `summary` contributes nothing here, however much it made.
  */
 export async function teamVisibleMedia(
-  ctx: DbCtx & { storage?: { getUrl: (id: any) => Promise<string | null> } },
+  ctx: DbCtx & StorageUrlCtx,
   inputs: ReadonlyArray<Pick<TeamVisibleInput, "conversation_id" | "mode">>,
   work: { first_at: number; last_at: number },
 ): Promise<Map<string, ChangesMedia>> {

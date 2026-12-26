@@ -6,6 +6,7 @@ import type { Id } from "../_generated/dataModel";
 import type { QueryCtx } from "../functions";
 import type { FileChange } from "../fileChanges/extractor";
 import { readFoldChanges } from "../fileChangeBodies";
+import { storageUrl, type StorageUrlCtx } from "./storageUrl";
 
 /**
  * The changes a fold of the whole conversation reads, with their text, under
@@ -34,7 +35,7 @@ export function trustedImageOrigin(): string | null {
 }
 
 export async function latestImagePreviewUrl(
-  ctx: { storage: { getUrl: (id: any) => Promise<string | null> } },
+  ctx: StorageUrlCtx,
   msgs: Array<{ content?: string; images?: Array<{ storage_id?: string }> }>,
 ): Promise<string | undefined> {
   for (let i = msgs.length - 1; i >= 0; i--) {
@@ -43,7 +44,7 @@ export async function latestImagePreviewUrl(
       for (let j = m.images.length - 1; j >= 0; j--) {
         const sid = m.images[j].storage_id;
         if (!sid) continue;
-        const url = await ctx.storage.getUrl(sid as any);
+        const url = await storageUrl(ctx, sid);
         if (url) return url;
       }
     }

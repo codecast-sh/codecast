@@ -9,6 +9,7 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { verifyApiToken } from "./apiTokens";
 import { Id } from "./_generated/dataModel";
 import { checkConversationAccess } from "./privacy";
+import { storageUrl } from "./lib/storageUrl";
 
 async function getAuthenticatedUserId(
   ctx: { db: any },
@@ -55,7 +56,7 @@ export const getImageUrl = query({
   handler: async (ctx, args) => {
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!userId) return null;
-    return await ctx.storage.getUrl(args.storageId);
+    return await storageUrl(ctx, args.storageId);
   },
 });
 
@@ -83,7 +84,7 @@ export const getImageUrls = query({
     if (userId) {
       const urls: Record<string, string | null> = {};
       for (const id of storageIds) {
-        urls[id] = await ctx.storage.getUrl(id);
+        urls[id] = await storageUrl(ctx, id);
       }
       return urls;
     }
@@ -120,7 +121,7 @@ export const getImageUrls = query({
     // verdict (cached in memory, never persisted), not a transient miss.
     const urls: Record<string, string | null> = {};
     for (const id of storageIds) {
-      urls[id] = verified.has(id.toString()) ? await ctx.storage.getUrl(id) : null;
+      urls[id] = verified.has(id.toString()) ? await storageUrl(ctx, id) : null;
     }
     return urls;
   },
@@ -154,7 +155,7 @@ export const recordUpload = internalMutation({
     // Account deletion can revoke access while the body is being stored.
     const who = await verifyApiToken(ctx, args.api_token);
     if (!who) throw new Error("Authentication required");
-    const url = await ctx.storage.getUrl(args.storage_id);
+    const url = await storageUrl(ctx, args.storage_id);
     if (!url) throw new Error("Could not resolve image URL");
     await ctx.db.insert("image_uploads", { user_id: who.userId, storage_id: args.storage_id, url, storage_uuid: url.split("/").pop()! });
     return url;
@@ -208,7 +209,7 @@ export const removeLegacy = internalAction({
     requestedUuids(uuids);
     const htmlId: Id<"_storage"> = await ctx.runQuery(internal.images.pageHtml, { slug });
     const html = await ctx.storage.get(htmlId);
-    const url = await ctx.storage.getUrl(htmlId);
+    const url = await storageUrl(ctx, htmlId);
     if (!html || !url) throw new Error("Page HTML missing");
     const page = pageUuids(await html.text(), new URL(url).origin);
     return ctx.runMutation(internal.images.removeReferenced, { slug, htmlId, uuids, page, dryRun });
@@ -219,7 +220,7 @@ export const removeReferenced = internalMutation({
   args: { ...legacyArgs, htmlId: v.id("_storage"), page: v.array(v.string()) },
   handler: async (ctx, { slug, htmlId, uuids, page, dryRun = true }): Promise<CleanupCounts> => {
     if (await pageStorageId(ctx, slug) !== htmlId) throw new Error("Page changed during cleanup");
-    const url = await ctx.storage.getUrl(htmlId);
+    const url = await storageUrl(ctx, htmlId);
     if (!url) throw new Error("Page HTML missing");
     const hasOwner = async (id: string) => !!await ctx.db.query("image_uploads")
       .withIndex("by_uuid", q => q.eq("storage_uuid", id)).first();

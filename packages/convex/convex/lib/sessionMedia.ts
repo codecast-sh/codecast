@@ -6,8 +6,9 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import { readFileChangeBody } from "./fileChangeBody";
 import { isGated, isMemberGated } from "./artifactGates";
+import { storageUrl, type StorageUrlCtx } from "./storageUrl";
 
-type StorageCtx = { db: any; storage?: { getUrl: (id: any) => Promise<string | null> } };
+type StorageCtx = { db: any } & StorageUrlCtx;
 
 export type SessionImage = {
   conversation_id: Id<"conversations">;
@@ -17,14 +18,10 @@ export type SessionImage = {
   seq: number;
 };
 
-/** A stored file's serving URL, when the context can resolve one. */
-export const storageUrl = async (ctx: StorageCtx, storageId: unknown): Promise<string | undefined> =>
-  storageId && ctx.storage?.getUrl ? (await ctx.storage.getUrl(storageId)) ?? undefined : undefined;
-
 /** The picture a list draws a page with: an image page itself, else its capture. A locked page has none, as its own
  *  route serves none. */
 export const pagePictureUrl = async (ctx: StorageCtx, page: Doc<"artifacts"> | null | undefined): Promise<string | undefined> =>
-  !page || isGated(page) ? undefined : await storageUrl(ctx, page.kind === "image" ? page.storage_id : page.thumb_storage_id);
+  !page || isGated(page) ? undefined : (await storageUrl(ctx, page.kind === "image" ? page.storage_id : page.thumb_storage_id)) ?? undefined;
 
 /**
  * A session's images posted in [since, until], newest first, at most `max`,

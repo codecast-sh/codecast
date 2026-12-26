@@ -8,6 +8,7 @@ import { v } from "convex/values";
 import { mutation, query } from "./functions";
 import type { Id } from "./_generated/dataModel";
 import { getAuthenticatedUserId } from "./permissions";
+import { storageUrl } from "./lib/storageUrl";
 import {
   DATA_SYNC_MAX_FILE_BYTES,
   DATA_SYNC_MAX_USER_BYTES,
@@ -66,7 +67,7 @@ export const changes = query({
     const page = await ctx.db.query("data_files").withIndex("by_user_seq", (q: any) => q.eq("user_id", userId).gt("seq", args.since)).take(limit + 1);
     const rows = [];
     for (const r of page.slice(0, limit)) {
-      const url = !r.deleted && r.storage_id ? await ctx.storage.getUrl(r.storage_id) : null;
+      const url = r.deleted ? null : await storageUrl(ctx, r.storage_id);
       rows.push({ folder: r.folder, rel: r.rel, sha256: r.sha256, size: r.size, mtime: r.mtime, deleted: r.deleted, seq: r.seq, device_id: r.device_id ?? null, url });
     }
     return { rows, more: page.length > limit };
