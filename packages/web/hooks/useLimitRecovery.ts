@@ -6,13 +6,12 @@
 // composer's status line both read it, so they never disagree about whether
 // the session is parked or already on its way back.
 
-import { useRef } from "react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { useCoarseNow } from "./useCoarseNow";
 import { useQueryNoThrow } from "./useQueryNoThrow";
 import { peggedWindow } from "@codecast/shared/contracts";
 import { useInboxStore } from "../store/inboxStore";
-import { codexSessionLogin, isCodexAgent } from "../lib/limitContinue";
+import { codexActiveProfile, codexSessionLogin, isCodexAgent, meterSeenOpenAt } from "../lib/limitContinue";
 import { RESUMED_MATCH_MS, limitRecoveryAction, limitRecoveryPhase } from "../lib/limitRecovery";
 
 export function useLimitRecovery(
@@ -65,13 +64,13 @@ export function useLimitRecovery(
   const continueDelivered = !!action && pending?.status === "delivered" &&
     String(pending.content ?? "").trim().toLowerCase() === "continue" &&
     (pending.created_at ?? 0) >= action.at - 5_000;
-  // Codex prints its reset without a zone; the login's meter has the instant.
-  // Read as of the park and then kept, so a window that rolls reads as open
-  // again instead of falling back to the printed clock.
-  const kept = useRef<{ park: string; window: NonNullable<ReturnType<typeof peggedWindow>> } | null>(null);
-  const park = `${conversationId}:${parkedAt}:${codexAccount ?? ""}`;
-  const metered = login && live && parkedAt != null ? peggedWindow(login.usage, parkedAt) : undefined;
-  if (metered) kept.current = { park, window: metered };
-  const spentWindow = metered ?? (login && live && kept.current?.park === park ? kept.current.window : undefined);
-  return { now, device, codex, ownLogin, login, spentWindow, resetAt: spentWindow?.resets_at ?? printedResetAt, phase: limitRecoveryPhase({ live, parkedAt, action, continueDelivered }) };
+  // Codex prints its reset without a zone; the login's meter has the instant,
+  // and once it is read again with room, the window is open whatever was printed.
+  const spentWindow = login && live && parkedAt != null ? peggedWindow(login.usage, parkedAt) : undefined;
+  const seenOpenAt = live && parkedAt != null ? meterSeenOpenAt(login?.usage, parkedAt, now) : undefined;
+  const knownResetAt = spentWindow?.resets_at;
+  const resetAt = seenOpenAt != null && !(knownResetAt != null && knownResetAt <= now) ? seenOpenAt : knownResetAt ?? printedResetAt;
+  // The loop decides a Codex resume from the machine's current login alone.
+  const onMachineLogin = codex && !ownLogin && (!!login || !codexAccount) && login === codexActiveProfile(device);
+  return { now, device, codex, ownLogin, onMachineLogin, login, spentWindow, resetAt, seenOpen: resetAt === seenOpenAt && seenOpenAt != null, phase: limitRecoveryPhase({ live, parkedAt, action, continueDelivered }) };
 }

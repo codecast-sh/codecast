@@ -41,13 +41,13 @@ const client = {
 
 afterAll(() => { closeDomWindow(dom); restore(); });
 
-async function card(agent_type: string, message: string, row: Record<string, unknown> = {}) {
+async function card(agent_type: string, message: string, row: Record<string, unknown> = {}, parkedAt = now - 60_000) {
   useInboxStore.setState((s: any) => ({ sessions: { ...s.sessions, [agent_type]: { _id: agent_type, agent_type, owner_device_id: "mac", ...row } } }));
   const host = document.createElement("div");
   const root = createRoot(host);
   await act(() => root.render(
     <ConvexProvider client={client}><MemoryRouter>
-      <LimitParkCard message={message} timestamp={now - 60_000} conversationId={agent_type} live />
+      <LimitParkCard message={message} timestamp={parkedAt} conversationId={agent_type} live />
     </MemoryRouter></ConvexProvider>,
   ));
   const out = { text: host.textContent ?? "", links: [...host.querySelectorAll("a")].map((a) => a.getAttribute("href")) };
@@ -71,6 +71,9 @@ test("a session still on the login the machine left reads that login's meter", a
   device.codex_accounts.profiles = [gpt, { name: "old", email: "old@chatgpt.test", usage: { fetched_at: now, session: { percent: 100, resets_at: now + 5.5 * HOUR } } }];
   const { text } = await card("codex", PRINTED, { codex_account: "old" });
   expect(text).toContain("Session limit on old@chatgpt.test · resets in 5h");
+  // The loop resumes from the machine's login, so this reset promises nothing.
+  expect(text).not.toContain("Resumes on its own");
+  expect(text).toContain("Parked until this machine's current ChatGPT login has room, or you continue it.");
   // A login this machine no longer lists has no meter: the banner's own time stands.
   expect((await card("codex", PRINTED, { codex_account: "gone" })).text).not.toContain("Weekly limit");
   device.codex_accounts.profiles = [gpt];
@@ -90,6 +93,17 @@ test("a metered window that rolled reads as open, never as the printed clock aga
   expect(text).toContain("window reset");
   expect(text).toContain("Continue");
   expect(text).not.toContain("resets in");
+  device.codex_accounts.profiles = [gpt];
+});
+
+test("a card opened after the meter was read again with room says the window is open", async () => {
+  device.codex_accounts.profiles = [{ ...gpt, usage: { fetched_at: now - 60_000, weekly: { percent: 0, resets_at: now + 160 * HOUR } } }];
+  const { text } = await card("codex", PRINTED, {}, now - 3 * HOUR);
+  expect(text).toContain("window open again");
+  expect(text).toContain("continue it.Continue");
+  expect(text).not.toContain("resets in");
+  // A reading taken right after the park can lag it, so it proves nothing.
+  expect((await card("codex", PRINTED, {}, now - 90_000)).text).not.toContain("window open again");
   device.codex_accounts.profiles = [gpt];
 });
 
