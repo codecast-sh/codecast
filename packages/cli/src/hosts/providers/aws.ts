@@ -118,6 +118,9 @@ export const EC2_HOURLY_USD: Record<string, number> = {
 
 export const ec2HourlyUsd = (_host: CloudHost, instanceType: string): number | undefined => EC2_HOURLY_USD[instanceType];
 
+/** One tag per automatic reboot asked for: this, then the asker's own id. */
+const REBOOT_TAG = "codecast:auto-reboot/";
+
 export const awsProvider: HostProvider = {
   images: true,
   clones: true,
@@ -149,6 +152,20 @@ export const awsProvider: HostProvider = {
   },
   reboot(host) {
     aws(["ec2", "reboot-instances", "--instance-ids", host.id], host.region, host.profile);
+  },
+  rebootClaims: {
+    read(host) {
+      const inst = awsDescribe(host);
+      if (!inst) throw new Error(`AWS has no instance ${host.id}`);
+      const tags: Array<{ Key: string; Value: string }> = inst.Tags ?? [];
+      return Object.fromEntries(tags.filter((t) => t.Key.startsWith(REBOOT_TAG)).map((t) => [t.Key.slice(REBOOT_TAG.length), t.Value]));
+    },
+    write(host, id, record) {
+      aws(["ec2", "create-tags", "--resources", host.id, "--tags", JSON.stringify([{ Key: REBOOT_TAG + id, Value: record }])], host.region, host.profile);
+    },
+    remove(host, ids) {
+      aws(["ec2", "delete-tags", "--resources", host.id, "--tags", JSON.stringify(ids.map((id) => ({ Key: REBOOT_TAG + id })))], host.region, host.profile);
+    },
   },
   async sshBlock(host) {
     const { sshBlock } = await import("./ec2Start.js");
