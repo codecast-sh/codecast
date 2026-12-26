@@ -91,7 +91,7 @@ export function planIntent(poll: PollMessage, menu: Pick<InteractivePrompt, "opt
 }
 
 /** Why an answer has no line to press. Told to the person (lateAnswer.ts), who keeps the words they wrote. */
-export type PlanRefusal = "menu-unread" | "no-such-line" | "not-a-line" | "no-clear-line" | "no-keep-line" | "no-changes-line" | "two-lines" | "number-alone";
+export type PlanRefusal = "menu-unread" | "no-such-line" | "not-a-line" | "no-clear-line" | "no-keep-line" | "no-changes-line" | "two-lines" | "number-alone" | "above-nine";
 /** Why "Start (clear context)" started the plan with the context kept. */
 export type ContextKept = "no-line" | "loosens-permissions";
 const NO_LINE: Record<PlanIntent, PlanRefusal> = { clear: "no-clear-line", keep: "no-keep-line", changes: "no-changes-line" };
@@ -198,6 +198,8 @@ function lineFor(menu: InteractivePrompt, poll: PollMessage): PlanLine {
   const question = isAskUserQuestionMenu(menu);
   // A question menu is known by its free-text row, whose wording changes between builds, so a form is refused only where none can be: on a plan and on a Yes or No.
   const form = question || !menu.options.some((line) => /^(?:yes|no)\b/i.test(line.label));
+  // A number of two digits has no key: it would tick the options of its digits.
+  if (form && worded && steps.length > 1 && steps.some((step) => /^\d{2,}$/.test(step.key))) return { refuse: "above-nine" };
   if (form && worded && (poll.multi || steps.length > 1)) return formFits(menu, poll, steps) ? { steps } : { refuse: menu.misnumbered ? "menu-unread" : "no-such-line" };
   const intent = question ? null : planIntent(poll, menu);
   if (!intent) {

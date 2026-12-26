@@ -22,6 +22,7 @@
 
 import { isUsageLimitDialog } from "@codecast/shared/contracts";
 import { isAskUserQuestionMenu, writeInKey } from "./interactivePrompt.js";
+import { pollMenuSteps, type PollMessage } from "./pollMessage.js";
 
 // `toolUseId`: the agent's call the menu belongs to, when the transcript named it (a scraped dialog has none).
 type TypedPrompt = { options: MenuLine[]; isConfirmation?: boolean; toolUseId?: string; misnumbered?: number[] };
@@ -78,6 +79,17 @@ export function linesThatSay(lines: readonly MenuLine[], text: string, how: { qu
   const fits = lines.map((line) => lineSays(line, text, how));
   const best = [0, 1, 2].find((fit) => fits.some((f) => f === fit));
   return best === undefined ? [] : fits.flatMap((f, i) => (f === best ? [i] : []));
+}
+
+/**
+ * The label to write in for an answer that picks one option numbered above 9, on a menu with a write-in row; null for any
+ * other answer. Such a number has no key: its first digit would pick another option (jx723v2, 2026-12-26).
+ */
+export function labelToWriteIn(menu: TypedPrompt, poll: PollMessage): string | null {
+  const steps = pollMenuSteps(poll);
+  if (steps.length !== 1 || !/^\d{2,}$/.test(steps[0].key) || poll.display === undefined || !writeInKey(menu)) return null;
+  const says = linesThatSay(menu.options, String(poll.display), { question: true });
+  return says.length === 1 ? menu.options[says[0]].label : null;
 }
 
 export function typedPollAnswer(prompt: TypedPrompt, content: string): string | null {
