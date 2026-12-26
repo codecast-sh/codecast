@@ -46,6 +46,13 @@ test("a machine with nothing stored is off, and turning it on writes only after 
   expect(calls).toEqual([["box", "every_page", undefined]]);
 });
 
+test("until the CLI reads the setting, every position says it is not enforced", async () => {
+  for (const host_browser of [undefined, "own_pages", "every_page"]) {
+    await show(box({ host_browser }));
+    expect(document.querySelector("[data-host-browser-pending]")?.textContent).toBe("Not enforced yet");
+  }
+});
+
 test("less is one press, and an agent box is written under its owner", async () => {
   await show(box({ host_browser: "every_page" }), "bot-1");
   await press(button("Its own pages"));

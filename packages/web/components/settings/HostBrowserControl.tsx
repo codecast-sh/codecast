@@ -24,6 +24,8 @@ export function HostBrowserControl({ d, ownerUserId }: { d: Pick<Device, "device
   return (
     <div data-host-browser={now} className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 text-meta text-sol-text-muted">
       <span className="font-medium">{HOST_BROWSER_NAME}</span>
+      {/* No released CLI reads the setting yet. The CLI that refuses takes this line out (ct-119288). */}
+      <span data-host-browser-pending className="text-sol-yellow">Not enforced yet</span>
       <span className="ml-auto">
         <SegmentedToggle
           size="sm"
