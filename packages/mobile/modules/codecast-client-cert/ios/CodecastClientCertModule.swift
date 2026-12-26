@@ -72,31 +72,32 @@ public class CodecastClientCertModule: Module {
             ClientCertPicked.clean()
         }
 
-        /// Writes a staged identity to the keychain under `key`, replacing what
-        /// was there in place. The handle stays valid: a Connect that failed later
-        /// can be pressed again, and the form discards it when it goes.
-        Function("keep") { (handle: String, key: String) throws -> [String: Any] in
+        /// Writes a staged identity to the keychain under `key`, for `origin`,
+        /// replacing what was there in place. The handle stays valid: a Connect
+        /// that failed later can be pressed again, and the form discards it when it goes.
+        Function("keep") { (handle: String, key: String, origin: String) throws -> [String: Any] in
             guard let opened = Self.stagedIdentity(handle) else { throw Self.exception(ClientCertError.unreadable) }
             do {
-                try ClientCertStore.keep(opened, as: key)
+                try ClientCertStore.keep(opened, as: key, origin: origin)
             } catch let error as ClientCertError {
                 throw Self.exception(error)
             }
             return opened.info.dictionary
         }
 
-        /// What `key` holds (subject, issuer, dates), `{locked: true}` when the
-        /// keychain cannot be read now, or nil when it holds nothing.
-        Function("describe") { (key: String) -> [String: Any]? in
-            switch ClientCertStore.info(of: key) {
+        /// What `key` holds for `origin` (subject, issuer, dates), `{locked: true}`
+        /// when the keychain cannot be read now, or nil when it holds nothing for
+        /// that origin (an item kept for another one is not this server's).
+        Function("describe") { (key: String, origin: String) -> [String: Any]? in
+            switch ClientCertStore.info(of: key, origin: origin) {
             case .info(let info): return info.dictionary
             case .unavailable: return ["locked": true]
             case .none: return nil
             }
         }
 
-        Function("remove") { (key: String) in
-            try ClientCertStore.remove(key)
+        Function("remove") { (key: String, origin: String) in
+            try ClientCertStore.remove(key, origin: origin)
         }
 
         /// Arms the server this launch is on, before its first request.
@@ -120,7 +121,7 @@ public class CodecastClientCertModule: Module {
                 identity = Self.stagedIdentity(handle)
                 if identity == nil { return promise.reject(ClientCertError.unreadable.code, "staged identity is gone") }
             } else if let key = options["key"] as? String {
-                switch ClientCertStore.load(key) {
+                switch ClientCertStore.load(key, origin: origin) {
                 case .loaded(let opened): identity = opened
                 case .none: identity = nil
                 case .unavailable: return promise.reject(ClientCertError.locked.code, "keychain not readable yet")

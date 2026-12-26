@@ -26,7 +26,7 @@ export type FailureKind = "no-room" | "heap" | "no-tsc" | "no-node" | "no-bun" |
 /** The pass an ask stopped waiting on, as the watcher's state read then: what a later stop must find unchanged. */
 export type GivenUp = { pid: number; startedAt: number; passStartedAt?: number; askedAt?: number; at: number };
 export type ShortHere = { needBytes: number; roomBytes: number; wholeBytes: number };
-export type FailureDetail = { /** no-room: what the program needs, what this machine could give it now with every watcher stopped, and the most it ever could (shortHere). */ short?: ShortHere; /** wait-elapsed on a tsc watcher. */ gaveUp?: GivenUp; /** wait-elapsed before it was asked: the ask's time here ran out on others. */ unasked?: true; log?: string; command?: string; pid?: number; pgid?: number; lock?: string; /** busy: who held the watchers its queue waited on (liveWords). */ live?: string; /** no-room: the program is bigger than this whole machine. */ never?: boolean };
+export type FailureDetail = { /** no-room: what the program needs, what this machine could give it now with every watcher stopped, and the most it ever could (shortHere). */ short?: ShortHere; /** wait-elapsed on a tsc watcher. */ gaveUp?: GivenUp; /** wait-elapsed before it was asked: the ask's time here ran out on others. */ unasked?: true; log?: string; command?: string; pid?: number; pgid?: number; lock?: string; /** busy: who held the watchers its queue waited on (liveWords). */ live?: string; /** no-room: the program is bigger than this whole machine. */ never?: boolean; /** no-base. */ noBase?: MissingBase };
 
 export class CheckFailure extends Error {
   constructor(message: string, readonly kind: FailureKind, readonly detail: FailureDetail = {}) {
@@ -127,14 +127,29 @@ export function phantomErrors(diagnostics: string, cwd: string, resolve: ModuleR
 // The run's verdict
 // ---------------------------------------------------------------------------
 
+export type MissingBase = { base: string; dir: string };
+
+/**
+ * The package a project's tsconfig extends, when the pass could not find it.
+ * TypeScript then checks with its default options, so every JSX tag and import
+ * is an error: a worktree without desk-phone's packages printed 7,025 of them,
+ * with the one line that names the cause near the end (Dec 25).
+ */
+export function missingBase(diagnostics: string, tsconfig: string): MissingBase | undefined {
+  const base = /^[^\n]*\.json\(\d+,\d+\): error TS6053: File '([^'./][^']*)' not found/m.exec(diagnostics)?.[1];
+  return base ? { base, dir: path.dirname(tsconfig) } : undefined;
+}
+
 export type ProjectOutcome =
-  | { project: string; errors: number; phantom?: number; globalTsc?: boolean }
+  | { project: string; errors: number; phantom?: number; globalTsc?: boolean; /** missingBase: the package its tsconfig extends, not installed here, and where to install it. */ noBase?: MissingBase; /** The host that judged it; none when this machine did. */ machine?: string }
   | { project: string; failure: CheckFailure };
 
-// no-room first: with no verdict anywhere, a machine that could not hold a program decides the exit, so a flow reads the run as the machine's.
-const ORDER: Array<FailureKind | "phantom" | "global-tsc"> = ["no-room", "heap", "no-tsc", "no-node", "no-bun", "died", "stuck", "infra", "stale", "phantom", "wait-elapsed", "busy", "locked", "global-tsc"];
+type HintKind = FailureKind | "phantom" | "no-base" | "global-tsc";
 
-function hintFor(kind: FailureKind | "phantom" | "global-tsc", projects: string[], details: FailureDetail[], examples: string[]): string {
+// no-room first: with no verdict anywhere, a machine that could not hold a program decides the exit, so a flow reads the run as the machine's.
+const ORDER: Array<HintKind> = ["no-room", "heap", "no-tsc", "no-node", "no-bun", "died", "stuck", "infra", "stale", "phantom", "wait-elapsed", "busy", "locked", "no-base", "global-tsc"];
+
+function hintFor(kind: HintKind, projects: string[], details: FailureDetail[], examples: string[]): string {
   const names = projects.join(" ");
   const detail = details[0] ?? {};
   // A log path or a heap command belongs to one project; with several named, the hint stays general.
@@ -173,6 +188,8 @@ function hintFor(kind: FailureKind | "phantom" | "global-tsc", projects: string[
       return `run \`cast check ${names}\` again: the pass keeps running and the next ask picks it up`;
     case "busy":
       return `wait, then run \`cast check ${names}\` again; \`cast queue\` shows which watchers hold the room (do not use --fresh)`;
+    case "no-base":
+      return `install the packages first (\`cd ${detail.noBase!.dir} && bun install\`), then run \`cast check ${projects[0]}\`: its tsconfig extends ${detail.noBase!.base}, which is not installed here, so most of its errors are not the code's`;
     case "global-tsc":
       return `install this tree's dependencies, then run \`cast check --fresh ${names}\`: the tsc on PATH checked it`;
   }
@@ -215,11 +232,12 @@ export function summarize(outcomes: ProjectOutcome[], phantomExamples: string[] 
     if (o.errors > 0 && o.phantom) add("phantom", o.project);
     if (hasRealErrors(o)) realErrors = true;
     else if (o.errors > 0) noVerdictPhantom = true;
+    if (o.noBase) add("no-base", o.project, { noBase: o.noBase });
     if (o.globalTsc && o.errors > 0) add("global-tsc", o.project);
   }
   const top = ORDER.find((k) => byKind.has(k));
   const hint = top ? hintFor(top, byKind.get(top)!.projects, byKind.get(top)!.details, phantomExamples.slice(0, 2)) : null;
   if (realErrors) return { exit: 1, hint };
-  const worst = ORDER.find((k) => (k === "phantom" ? noVerdictPhantom : k !== "global-tsc" && byKind.has(k)));
+  const worst = ORDER.find((k) => (k === "phantom" ? noVerdictPhantom : k !== "global-tsc" && k !== "no-base" && byKind.has(k)));
   return { exit: !worst ? 0 : worst === "phantom" ? EXIT.stale : EXIT[worst as FailureKind], hint };
 }

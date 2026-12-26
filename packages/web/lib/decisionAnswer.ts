@@ -1,5 +1,6 @@
 import type { DecisionAnswerInput, SessionDecisionItem } from "../store/inboxStore";
 import { optionVerdict } from "@codecast/shared/contracts/changeCard";
+import { answersField, unansweredFields, UNCONFIRMED } from "@codecast/shared/contracts/decisionForm";
 import { tActive } from "@codecast/shared/i18n";
 
 // A decision's answer in progress (decisions-as-documents.md D1 / D4), as kept
@@ -21,13 +22,15 @@ export const ANSWER_WORDS = {
   openPage: "Open its page",
   yes: "Yes",
   no: "No",
+  choose: "Choose",
+  unconfirmed: UNCONFIRMED,
 } as const;
 
-type DecisionShape = Pick<SessionDecisionItem, "options" | "form" | "kind"> & Partial<Pick<SessionDecisionItem, "status" | "answer_index" | "answer_json">>;
+type DecisionShape = Pick<SessionDecisionItem, "options" | "form" | "kind"> & Partial<Pick<SessionDecisionItem, "status" | "answer_index" | "answer_json" | "answer_unconfirmed">>;
 
 /** The draft read against the decision as it stands now: an edited decision
  *  (cast decide edit) can drop options under a draft, and a form field the
- *  reader has not touched reads as its type's empty value. */
+ *  reader has not answered is empty: "", or undefined for a yes/no. */
 export function answerView(decision: DecisionShape, draft: Partial<AnswerDraft>): AnswerView {
   const optionCount = decision.options.length;
   // An answered decision opened to change it starts from the answer on record.
@@ -39,7 +42,9 @@ export function answerView(decision: DecisionShape, draft: Partial<AnswerDraft>)
   const order = draft.order?.length === optionCount ? draft.order : recordedOrder ?? decision.options.map((_, i) => i);
   const values: Record<string, any> = {};
   for (const f of decision.form?.fields ?? []) {
-    values[f.key] = draft.values?.[f.key] ?? recordedValues[f.key] ?? (f.type === "bool" ? false : f.type === "select" ? (f.options?.[0] ?? "") : "");
+    // A field an older app may have filled in by itself starts over when the answer is changed.
+    const v = draft.values?.[f.key] ?? (decision.answer_unconfirmed?.includes(f.key) ? undefined : recordedValues[f.key]);
+    values[f.key] = answersField(f, v) ? v : f.type === "bool" ? undefined : "";
   }
   return { picked, order, values };
 }
@@ -59,27 +64,27 @@ export function moveInOrder(order: number[], from: number, dir: -1 | 1): number[
   return next;
 }
 
-/** The submit of a multi, rank or form: the answer, or why it cannot go yet. */
+/** The submit of a multi, rank or form: the answer, or why it cannot go yet; `missing` holds the keys of the form
+ *  fields still unanswered, which each surface marks on the field itself. */
 export function buildDecisionAnswer(
   decision: DecisionShape,
   view: AnswerView,
-): { input: DecisionAnswerInput } | { error: string } | null {
+): { input: DecisionAnswerInput } | { error: string; missing: string[] } | null {
   const kind = decision.kind ?? "single";
   if (kind === "multi") {
-    if (view.picked.length === 0) return { error: "Pick at least one option." };
+    if (view.picked.length === 0) return { error: "Pick at least one option.", missing: [] };
     return { input: { json: [...view.picked].sort((a, b) => a - b) } };
   }
   if (kind === "rank") return { input: { json: view.order } };
   if (kind === "form") {
     const fields = decision.form?.fields ?? [];
-    for (const f of fields) {
-      const v = view.values[f.key];
-      if (f.type !== "bool" && (v === "" || v === undefined)) return { error: `${f.label} is required.` };
-      if (f.type === "number" && Number.isNaN(Number(v))) return { error: `${f.label} must be a number.` };
-    }
+    const left = unansweredFields(fields, view.values);
+    if (left.length) return { error: `Not answered: ${left.map((f) => f.label).join(", ")}`, missing: left.map((f) => f.key) };
+    const odd = fields.find((f) => f.type === "number" && Number.isNaN(Number(view.values[f.key])));
+    if (odd) return { error: `${odd.label} must be a number.`, missing: [] };
     const out: Record<string, any> = {};
     for (const f of fields) out[f.key] = f.type === "number" ? Number(view.values[f.key]) : view.values[f.key];
-    return { input: { json: out } };
+    return { input: { json: out, chosen: true } };
   }
   return null;
 }
@@ -111,4 +116,16 @@ export function leadingBox(decision: { kind?: SessionDecisionItem["kind"]; optio
  *  and drops them without a word (CC-design-5, CC-store-2). A Revise is never held: pressing it sends the words. */
 export function heldForWords(wordsTyped: boolean, option: { label?: string; route?: string } | undefined): string | undefined {
   return wordsTyped && !takesReviseNote(option) ? tActive("Send or clear your words") : undefined;
+}
+
+/** Whether an answer is the person talking to the asking session in their own words
+ *  (not a structured option pick, a Revise gate note, a dismissal, a workflow gate,
+ *  a silent card or a priority card). */
+export function isOwnWordsTalk(
+  decision: { workflow_run_id?: unknown; silent?: boolean | null; priority_card?: unknown } | null | undefined,
+  input: DecisionAnswerInput,
+): boolean {
+  if (!decision || decision.workflow_run_id || decision.silent || decision.priority_card) return false;
+  if ("dismiss" in input) return false;
+  return input.index === undefined && input.json === undefined && !!input.text?.trim();
 }

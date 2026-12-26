@@ -92,14 +92,15 @@ export function parseGoalSections(narrative: string): GoalSection[] {
 /** Two names for one person: the brief says "Ashot", the roster says "Ashot
  *  Petrosian" or the email. The first word wins ties, so a first name in the
  *  brief matches the roster's full name. */
-export function goalSectionMatchesPerson(sectionName: string, person: { name?: string | null; email?: string | null }): boolean {
+export function goalSectionMatchesPerson(sectionName: string, person: { name?: string | null; email?: string | null; hide_email?: boolean | null }): boolean {
   const norm = (s: string) => s.trim().toLowerCase().replace(/\s+/g, " ");
   const a = norm(sectionName);
   if (!a) return false;
   const name = norm(person.name ?? "");
   const email = norm(person.email ?? "");
   if (a === name || a === email) return true;
-  if (email && a === email.split("@")[0]) return true;
+  // The part before the @ names a person only while they show their address.
+  if (email && !person.hide_email && a === email.split("@")[0]) return true;
   if (name && (name.startsWith(a + " ") || a.startsWith(name + " "))) return true;
   const first = name.split(" ")[0];
   return !!first && a === first;

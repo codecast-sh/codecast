@@ -18,6 +18,7 @@ import { formatTimeAgo } from "../../lib/messageNavigator";
 import { chosenOptions } from "../../lib/decisionLinks";
 import { MarkdownRenderer } from "../tools/MarkdownRenderer";
 import { ChangeCardHeadline } from "./ChangeCardView";
+import { RecordedFormAnswer } from "./DecisionFormFields";
 import { priorityCardAsk, priorityCardRecord } from "../../lib/priorityCardDecision";
 import "./decisions.css";
 
@@ -123,9 +124,7 @@ function FeedEntry({ d, now, answerer }: { d: SessionDecisionItem; now: number; 
             <span className="text-sol-text font-medium whitespace-pre-wrap">{d.answer_text}</span>
           </div>
         ) : d.kind === "form" && d.answer_json && typeof d.answer_json === "object" ? (
-          <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-sm">
-            {Object.entries(d.answer_json).map(([k, v]) => <div key={k} className="contents"><dt className="text-sol-text-dim">{k}</dt><dd className="text-sol-text">{String(v)}</dd></div>)}
-          </dl>
+          <RecordedFormAnswer decision={d} />
         ) : null}
       </div>
 

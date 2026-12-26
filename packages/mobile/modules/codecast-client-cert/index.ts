@@ -20,15 +20,16 @@ export type ClientCertNative = {
   discard(handle: string): void;
   /** Deletes a file the picker made (a copy in its own folders only). */
   discardFile(uri: string): Promise<void>;
-  /** Deletes the .p12 and .pfx files an earlier run's picker left behind; the count. */
+  /** Empties the picker's tmp `*-Inbox` folders of what an earlier run left there, whatever it is named; the count. */
   cleanPicked(): number;
-  /** Writes a staged identity to the keychain under `key`, in place. The handle stays valid. */
-  keep(handle: string, key: string): CertInfo;
-  /** What `key` holds, `{ locked: true }` when the keychain cannot be read now, or null. */
-  describe(key: string): CertInfo | { locked: true } | null;
+  /** Writes a staged identity to the keychain under `key`, kept for `origin` (an https origin), in place. The handle stays valid. */
+  keep(handle: string, key: string, origin: string): CertInfo;
+  /** What `key` holds for `origin`, `{ locked: true }` when the keychain cannot be read now, or null. An item kept for another origin (or for none) is not this server's: null. */
+  describe(key: string, origin: string): CertInfo | { locked: true } | null;
+  /** Forgets what `key` holds for `origin`; an item kept for another origin stays. */
+  remove(key: string, origin: string): void;
   /** Names (never values) of the access headers set for `origin` (an http or https origin, in the form originOf gives): a redirect that leaves it is handed on without them. Empty names remove the entry. Installs the redirect hook with the first name; true when it is in place. */
   guardHeaders(origin: string, names: string[]): boolean;
-  remove(key: string): void;
   /** Arms the server this launch is on, and installs the hooks; call before its first request. An empty origin disarms. */
   arm(origin: string, key: string | null): CertSupport;
   /** One request in a session of its own that presents a staged identity, the one `key` holds, or none. Rejects with ERR_CERT_REQUIRED, ERR_CERT_REJECTED, ERR_KEYCHAIN_LOCKED or ERR_NETWORK. */

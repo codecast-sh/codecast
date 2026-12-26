@@ -56,11 +56,24 @@ export function clientCertSupported(): boolean {
 }
 
 // Each server's identity lives under its own key (lib/serverList scopedKey), so
-// one stored for a server is never read, let alone sent, for another. A server
-// not in the list yet has none.
+// one stored for a server is not read for another. A server not in the list yet
+// has none. The key is only a short name, though: a list that cannot be read
+// builds it from the active address alone, and two addresses can share one
+// (https://convex-a.example.com and https://convex.a-example.com). So the item
+// also holds the origin it was kept for, and every read and removal names the
+// origin it is for (the native side refuses an item of another one), which is
+// what keeps one server's identity from being presented to another.
 function certKeyFor(serverUrl: string): string | null {
   const ns = nsOf(readServerList(), serverUrl, DEFAULT_CONVEX_URL);
   return ns === null ? null : scopedKey(CLIENT_CERT_KEY, ns);
+}
+
+/** The keychain key and the origin of `serverUrl`'s identity; null when the
+ *  server has no key (not listed) or no origin to keep one for. */
+function certTargetFor(serverUrl: string): { key: string; origin: string } | null {
+  const key = certKeyFor(serverUrl);
+  const origin = originOf(serverUrl);
+  return key && origin ? { key, origin } : null;
 }
 
 /** What the keychain holds for `serverUrl` now: the identity's description,
@@ -68,8 +81,8 @@ function certKeyFor(serverUrl: string): string | null {
  *  restart), or null when there is none. The form must not show 'locked' as none. */
 export function storedClientCertState(serverUrl: string): CertInfo | 'locked' | null {
   try {
-    const key = certKeyFor(serverUrl);
-    const found = key ? certNative()?.describe(key) ?? null : null;
+    const target = certTargetFor(serverUrl);
+    const found = target ? certNative()?.describe(target.key, target.origin) ?? null : null;
     if (found && 'locked' in found) return 'locked';
     return found;
   } catch {
@@ -96,19 +109,19 @@ export function storedClientCert(serverUrl: string): CertInfo | null {
  *  on the next launch. The build's own server never has one. */
 export function storeClientCert(serverUrl: string | null, change: CertChange): void {
   if (!serverUrl || !change) return;
-  const key = certKeyFor(serverUrl);
+  const target = certTargetFor(serverUrl);
   const native = certNative();
-  if (!key || !native) return;
-  if (change.kind === 'set') native.keep(change.handle, key);
-  else native.remove(key);
+  if (!target || !native) return;
+  if (change.kind === 'set') native.keep(change.handle, target.key, target.origin);
+  else native.remove(target.key, target.origin);
 }
 
 /** Removing a server removes its identity, as it removes its access headers.
  *  Throws when the keychain keeps it, so the server stays listed and can be
  *  removed again rather than leave a key behind that nothing names. */
 export function forgetClientCert(serverUrl: string): void {
-  const key = certKeyFor(serverUrl);
-  if (key) certNative()?.remove(key);
+  const target = certTargetFor(serverUrl);
+  if (target) certNative()?.remove(target.key, target.origin);
 }
 
 /** Opens the .p12 the picker copied to `uri` into memory (nothing is kept yet).
@@ -149,8 +162,9 @@ export const BOOT_CLIENT_CERT: { armed: boolean; info: CertInfo | null; held: bo
 cleanPickedFiles();
 
 // A run that was killed at the passphrase prompt leaves the picker's copy of the
-// file, which holds a private key. Only .p12 and .pfx files in the picker's own
-// folders go (the native side never touches anything else).
+// file, which holds a private key, under any name the person's file had. The
+// native side empties the tmp `*-Inbox` folders (and touches nothing else: not
+// Caches/DocumentPicker, where chat attachments are uploaded from).
 function cleanPickedFiles(): void {
   try { certNative()?.cleanPicked(); } catch {}
 }
@@ -171,7 +185,7 @@ function armBootServer(): { armed: boolean; info: CertInfo | null; held: boolean
     }
     const key = certKeyFor(BOOT_SERVER.convexUrl);
     const found = native.arm(origin, key);
-    const described = key ? native.describe(key) : null;
+    const described = key ? native.describe(key, origin) : null;
     return { armed: found.fetch && found.socket, info: described && !('locked' in described) ? described : null, held: described !== null };
   } catch {
     return { armed: false, info: null, held: false };

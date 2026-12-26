@@ -73,6 +73,7 @@ export const PREFERENCE_MAP: Record<string, string> = {
   deploy_dropped_work: "mention",
   // An automatic deploy failed and holds its commit, addressed to the person it ran as.
   auto_deploy_failed: "mention",
+  deploy_behind: "mention",
   // Production is still paused, addressed to the person who lifts it.
   production_paused: "mention",
   // Decision notices have their own switch. An unset one reads as the mention

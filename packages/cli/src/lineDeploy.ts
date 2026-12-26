@@ -9,10 +9,12 @@
 // of the shipped line-deploy graph (DP8): `cast line deploy step` runs one,
 // and a failed one comes back to the line through `cast line deploy return`.
 
+import { pauseLine, type DeployPauseView } from "@codecast/shared/contracts/deployPause";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { spawn, spawnSync, type ChildProcess } from "./proc.js";
 import { deployCauseLine, deployNoteHeadline, deployStepCommand, LINE_DEPLOY_GRAPH, LINE_DEPLOY_STEP_LABELS, LINE_DEPLOY_STEPS, LIVE_NO_RUNNER, SEND_CI_RED, SEND_NOTHING_SENT, type DeployTargetBehind, type LineDeployProfile, type LineDeployStep } from "@codecast/shared/contracts/lineDeploy";
+import { fetchRemote, MAIN_WAIT_MS, waitAtMost } from "./gitFetch.js";
 import { resolveCastInvocation } from "./castInvocation.js";
 import { behindCommit, stepCheckout } from "./deployAtCommit.js";
 import type { ResolvedLineProfile } from "./lineProfile.js";
@@ -60,11 +62,12 @@ export function expandDeployCommand(command: string, vars: { sha: string; deploy
   return command.replace(/\$(sha|deploy|actor|version)\b/g, (_, k: keyof typeof vars) => q(vars[k] ?? ""));
 }
 
-/** The default branch's head on origin, after a fetch: what a deploy of main puts out. */
-export function originHead(root: string): { sha: string | null; branch: string } {
+/** The default branch's head on origin, after a fetch: what a deploy of main puts out. Says so when it is the head as last fetched. */
+export async function originHead(root: string): Promise<{ sha: string | null; branch: string }> {
   const head = spawnSync("git", ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], { cwd: root, encoding: "utf-8" });
   const branch = head.status === 0 ? String(head.stdout).trim().replace(/^origin\//, "") : "main";
-  spawnSync("git", ["fetch", "--quiet", "origin", branch], { cwd: root, encoding: "utf-8", timeout: 60_000 });
+  const fetched = await waitAtMost(fetchRemote(root, ["--quiet", "origin", branch]), MAIN_WAIT_MS);
+  if (!fetched?.ok) console.error(`origin did not answer; this is ${branch} as last fetched`);
   const sha = spawnSync("git", ["rev-parse", `origin/${branch}`], { cwd: root, encoding: "utf-8" });
   return { sha: sha.status === 0 ? String(sha.stdout).trim() : null, branch };
 }
@@ -236,7 +239,7 @@ export async function runDeployStep(opts: {
     return { code: 0, note: null };
   }
   let sha: string | null = d.sha ?? null;
-  if (!sha) sha = (opts.head ?? originHead)(opts.root).sha;
+  if (!sha) sha = (await (opts.head ?? originHead)(opts.root)).sha;
   if (!sha) return { code: 1, note: "Could not read the default branch's head on origin" };
   // Running, with the sha and the run, said once; a report never moves a deploy backwards.
   if (d.status === "requested" || !d.sha || (opts.runId && !d.run_id)) {
@@ -648,7 +651,7 @@ export async function deployProfileFor(d: { target: string; action?: string | nu
     // A checkout whose HEAD does not hold the deploy's commit on the default branch sends what that commit declares
     // (deployAtCommit.ts). A deploy that names no commit yet sends origin's head, which its first step fixes as its sha:
     // read that, fetched, as the steps will.
-    const sha = d.sha ?? originHead(root).sha;
+    const sha = d.sha ?? (await originHead(root)).sha;
     const behind = sha && (await behindCommit(root, sha)) === "behind" ? sha : null;
     const t = (behind ? (await commitTargets(root, behind)).targets : await checkoutTargets(root)).find((x) => x.name === d.target);
     if (!t) return { profile: null, root, why: `No target ${d.target} in ${behind ? `${behind.slice(0, 7)}'s` : "this checkout's"} .codecast/deploy.toml` };
@@ -682,10 +685,12 @@ export function devPushLine(p: TargetDevPush, now: number = Date.now()): string 
   ].filter(Boolean).join(" · ");
 }
 
-export function formatTargets(view: { targets: any[] }, now: number = Date.now()): string {
+export function formatTargets(view: { targets: any[]; productions?: Array<{ repository: string; pause: DeployPauseView | null }> }, now: number = Date.now()): string {
   if (!view.targets.length) return "No deploy targets published. Declare one as a [[target]] in .codecast/deploy.toml, then: cast line deploy targets --publish";
   const out: string[] = [];
   const short = (s: string | null | undefined) => (s ? s.slice(0, 9) : "-");
+  const paused = new Map((view.productions ?? []).flatMap((p) => (p.pause ? [[p.repository, p.pause] as const] : [])));
+  for (const p of paused.values()) out.push(`${pauseLine(p)} Paused ${agoWords(now - p.at)}, ${new Date(p.at).toLocaleString()}.`);
   for (const t of view.targets) {
     const live = t.live ? `${t.live.short_id} ${short(t.live.sha)}${t.live.version ? ` ${t.live.version}` : ""}, ${new Date(t.live.live_at ?? t.live.created_at).toLocaleString()}` : "nothing recorded live";
     out.push(`${t.name}  live: ${live}${t.open ? `  · ${t.open.short_id} ${t.open.status}` : ""}`);
@@ -708,6 +713,10 @@ export function formatTargets(view: { targets: any[] }, now: number = Date.now()
       if (!waiting) out.push(`  nothing else waiting`);
       else {
         out.push(`  ${waiting} commit${waiting === 1 ? "" : "s"} waiting, CI on main's head ${q.head_ci}`);
+        // Why they wait: the pause (a push target deploys itself, so none holds it), else what the automatic deploy last said.
+        if (t.runs === "here" && paused.has(t.repository)) out.push(`  held: production is paused`);
+        else if (t.auto_held) out.push(`  not sent: ${t.auto_held.why} (since ${agoWords(now - t.auto_held.at)})`);
+        if (t.behind) out.push(`  behind main past its deadline: ${short(t.behind.sha)} passed CI ${agoWords(now - t.behind.passed_at)}`);
         for (const g of groupQueueBySession(next)) {
           out.push(`    ${g.session ? `${g.session.short_id} ${g.session.title ?? ""}` : "(no session)"}  CI ${g.ci}`);
           for (const c of g.commits.slice(0, 5)) out.push(`      ${short(c.sha)} ${c.ci.padEnd(7)} ${c.subject}${c.tasks.length ? `  ${c.tasks.map((x: any) => x.short_id).filter(Boolean).join(" ")}` : ""}`);

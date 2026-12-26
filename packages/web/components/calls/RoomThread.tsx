@@ -521,12 +521,13 @@ export const RoomThread = memo(function RoomThread({
       ? passages.flatMap((p) => p.turns).find((t) => t.segments.some((sg) => sg.seq >= focus.from_seq && sg.seq <= focus.to_seq))
       : undefined;
   const hasSummary = !!call?.summary;
+  const hasTopic = focus?.kind === "topic" && !!call?.notes && focus.index < call.notes.topics.length;
   useWatchEffect(() => {
     if (!focus || !focusKey || landedRef.current === focusKey) return;
     // Passage and turn indices shift when the typed rows land and split
     // passages; land on indices taken after they have.
     if (!recording && rows === undefined) return;
-    if (focus.kind === "turns" ? !focusTurn : !hasSummary) return;
+    if (focus.kind === "turns" ? !focusTurn : focus.kind === "topic" ? !hasSummary || !hasTopic : !hasSummary) return;
     landedRef.current = focusKey;
     stuckRef.current = false;
     if (focus.kind === "turns") {
@@ -537,18 +538,23 @@ export const RoomThread = memo(function RoomThread({
       setOverrides((o) => ({ ...o, ...Object.fromEntries(held.map((p) => [p.index, true])) }));
     }
     const selector =
-      focus.kind === "turns" ? `[data-turn="${focusTurn!.index}"]` : `[data-call-anchor="${focus.kind === "summary" ? "summary" : `action-${focus.index}`}"]`;
-    // After the fold has mounted what it holds. A timer, not a frame: frames
-    // stall in a background tab and the link may open in one.
-    setTimeout(() => {
+      focus.kind === "turns" ? `[data-turn="${focusTurn!.index}"]` : `[data-call-anchor="${callAnchorKey(focus)}"]`;
+    const land = (flash: boolean) => {
       const el = scrollRef.current?.querySelector<HTMLElement>(selector);
       if (!el) return;
       // The thread alone: scrollIntoView would move the page it sits in.
       scrollIntoContainer(el, { block: "center" });
-      el.classList.add("cc-msg-flash");
-      setTimeout(() => el.classList.remove("cc-msg-flash"), 1300);
-    }, 60);
-  }, [focusKey, focusTurn, hasSummary, rows === undefined]);
+      if (flash) {
+        el.classList.add("cc-msg-flash");
+        setTimeout(() => el.classList.remove("cc-msg-flash"), 1300);
+      }
+    };
+    // After the fold has mounted what it holds. A timer, not a frame: frames
+    // stall in a background tab and the link may open in one.
+    setTimeout(() => land(true), 60);
+    // Nested folds (Summary + Full notes) expand over 200ms when opened from closed.
+    if (focus.kind === "topic") setTimeout(() => land(false), 240);
+  }, [focusKey, focusTurn, hasSummary, hasTopic, rows === undefined]);
 
   // Event rows are the room's log, not its content: a room that has only
   // ever seen agents come and go is still empty.

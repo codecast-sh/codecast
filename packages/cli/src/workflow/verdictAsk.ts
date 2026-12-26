@@ -19,6 +19,16 @@ export const VERDICT_ASK_GRACE_MS = 10 * 60_000;
 /** The one ask a reviewer's wait makes: when, and the transcript's length then. */
 export type VerdictAsk = { at: number; count: number } | null;
 
+/** Whether the task holds a verdict `by` this reviewer recorded since `since` (one that names no author counts), or
+ *  null when the task could not be read. */
+export async function leftVerdict(call: Call, taskId: string | undefined, since: number, by: string): Promise<boolean | null> {
+  if (!taskId) return false;
+  const task = await call("/cli/work/get", { short_id: taskId });
+  if (!task) return null;
+  const verdict = task.review_verdict;
+  return (verdict?.at ?? 0) >= since && (!verdict.by_conversation_id || verdict.by_conversation_id === by);
+}
+
 /**
  * Whether a reviewer's settled read is held: it pinned nothing and recorded no verdict on the task since `since` (when
  * its hand started), and it is asked now (the first such read) or has not taken the ask within the grace. `state.ask`
@@ -31,7 +41,7 @@ export async function holdForVerdict(call: Call, state: { ask: VerdictAsk }, o: 
   const count = o.row.message_count ?? 0;
   if (o.row.is_killed || count === 0 || o.pinned?.status) return false;
   if (o.row.blocked_on && !CONTINUE_BANNER_KINDS.includes(o.row.blocked_on)) return false;
-  if (o.taskId && ((await call("/cli/work/get", { short_id: o.taskId }))?.review_verdict?.at ?? 0) >= o.since) return false;
+  if (await leftVerdict(call, o.taskId, o.since, o.to)) return false;
   if (!state.ask) {
     state.ask = { at: Date.now(), count };
     console.log(`${c.yellow}  ${o.shortId}: read as finished with no verdict; asking it once to finish the review${c.reset}`);

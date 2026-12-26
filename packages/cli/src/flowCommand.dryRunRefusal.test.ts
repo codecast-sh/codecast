@@ -10,6 +10,8 @@ import * as path from "node:path";
 import { registerFlowCommands, type FlowDeps } from "./flowCommand";
 import { pushChangeBranch, pushRefusalOf } from "./workflow/placedChange";
 import { deviceId } from "./remote/device";
+import { checkFlowStart } from "./flowStartChecks";
+import { parseWorkflowSource } from "./workflow/parser";
 import { lineRunsRoot } from "./workflow/runDirs";
 import { claimCheckoutRun } from "./workflow/checkoutRunHold";
 
@@ -174,6 +176,14 @@ describe("cast flow run --dry-run refuses what the real start refuses", () => {
     await bothRefuse(r, { cwd: r.root }, ["--branch", "feature", "--task", "ct-404"], "Task not found: ct-404");
   });
 
+  test("the branch has nothing main lacks: made from main, or landed since", async () => {
+    const r = repo();
+    git(r.root, "branch", "empty", "main");
+    await bothRefuse(r, { cwd: r.root }, ["--branch", "empty"], "empty has no commits that main lacks");
+    git(r.root, "push", "-q", "origin", "feature", "feature:main");
+    await bothRefuse(r, { cwd: r.root }, ["--branch", "feature"], "feature has no commits that main lacks");
+  });
+
   test("the session speaks for a role that does not start work on its own", async () => {
     const r = repo();
     await bothRefuse(r, { cwd: r.root, role: { name: "Ada", handle: "ada", starts_on_its_own: false } }, ["--branch", "feature"], "Ada (@ada) does not start work on its own");
@@ -291,6 +301,14 @@ describe("cast flow run --dry-run when nothing refuses", () => {
     expect(state(r.root, r.origin)).toBe(before);
   });
 
+  test("a copy of the branch still at main, whose commits are on origin, starts from origin's", async () => {
+    const r = repo();
+    git(r.root, "push", "-q", "origin", "feature:theirs");
+    git(r.root, "branch", "theirs", "main");
+    const dry = await run({ cwd: r.root }, "--branch", "theirs", "--dry-run");
+    expect({ code: dry.code, err: dry.err }).toEqual({ code: null, err: "" });
+  });
+
   test("a branch only origin has is found there, and not brought here", async () => {
     const r = repo();
     git(r.root, "push", "-q", "origin", "feature:theirs");
@@ -326,5 +344,27 @@ describe("pushRefusalOf: a placed run's push, asked without pushing", () => {
     expect(state(r.root, r.origin)).toBe(before);
     expect(refusal).toContain("origin's feature has commits this copy lacks");
     expect(pushChangeBranch(r.root, { source: "branch", branch: "feature" })).toBe(refusal);
+  });
+});
+
+// ct-117714: a run placed on another machine is the server's to refuse, so the start asks it, dry or real alike
+// (flowCommand.ts asks checkFlowStart for both).
+describe("a run placed on another machine", () => {
+  const start = (r: { root: string }, answer: unknown, asked: Array<[string, any]> = []) => checkFlowStart({
+    top: r.root, branch: "feature", placedOn: { device_id: "box-id", name: "Linux B" },
+    graph: parseWorkflowSource(fs.readFileSync(path.join(r.root, ".codecast", "flows", "ship-now.cast"), "utf-8"), r.root),
+  }, { cliPost: async (route, body) => { asked.push([route, body]); return route === "/cli/workflow-runs/placement" ? answer : { runs: [] }; } });
+
+  test("refuses in the server's words, having asked it by the machine, the origin and the agents the flow starts", async () => {
+    const r = repo();
+    const asked: Array<[string, any]> = [];
+    await expect(start(r, { refusal: "Linux B reports no checkout of github.com/a/b" }, asked)).rejects.toThrow("The run cannot start on Linux B: Linux B reports no checkout of github.com/a/b");
+    const [, body] = asked.find(([route]) => route === "/cli/workflow-runs/placement")!;
+    expect(body).toMatchObject({ place_device: "box-id", place_origin: r.origin, workflow_name: "ship_now" });
+    expect(body.nodes.some((n: any) => n.type === "agent" || n.type === "prompt")).toBe(true);
+  });
+
+  test("goes on when the server would place it", async () => {
+    expect((await start(repo(), { project_path: "/src/b" })).unchecked.join()).toContain("Linux B's own checkout");
   });
 });

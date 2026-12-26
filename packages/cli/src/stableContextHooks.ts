@@ -23,13 +23,14 @@ export const DIR_BLOCK_KEY_MAX = 200;
 
 /** Clients whose session-start hook mechanism we install into. Each consumes
  * the same feed block; only the stdout envelope differs:
- *  - claude:   raw text (SessionStart hook stdout becomes context)
- *  - codex:    {"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":…}}
- *  - cursor:   {"additional_context":…} (sessionStart hook, JSON stdout required)
- *  - opencode: raw text (our plugin pushes stdout into the system prompt) */
-export type StableHookClient = "claude" | "codex" | "cursor" | "opencode";
+ *  - claude:      raw text (SessionStart hook stdout becomes context)
+ *  - codex:       {"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":…}}
+ *  - cursor:      {"additional_context":…} (sessionStart hook, JSON stdout required)
+ *  - opencode:    raw text (our plugin pushes stdout into the system prompt)
+ *  - antigravity: {"injectSteps":[{"systemMessage":{"systemMessage":…}}]} (SessionStart hook) */
+export type StableHookClient = "claude" | "codex" | "cursor" | "opencode" | "antigravity";
 
-export const STABLE_HOOK_CLIENTS: readonly StableHookClient[] = ["claude", "codex", "cursor", "opencode"];
+export const STABLE_HOOK_CLIENTS: readonly StableHookClient[] = ["claude", "codex", "cursor", "opencode", "antigravity"];
 
 export function parseStableHookClient(value: string | undefined): StableHookClient {
   return (STABLE_HOOK_CLIENTS as readonly string[]).includes(value ?? "")
@@ -45,6 +46,8 @@ export function wrapForClient(client: StableHookClient, text: string): string {
       return `${JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: text } })}\n`;
     case "cursor":
       return `${JSON.stringify({ additional_context: text })}\n`;
+    case "antigravity":
+      return `${JSON.stringify({ injectSteps: [{ systemMessage: { systemMessage: text } }] })}\n`;
     default:
       return `${text}\n`;
   }
@@ -416,11 +419,40 @@ export function removeStableHookOpencode(): void {
   try { removeHarnessFile(path.join(opencodeGlobalDir(), "plugins", "codecast-stable.js"), "stable-context"); } catch {}
 }
 
+/** Antigravity CLI: register a SessionStart hook in ~/.gemini/config/hooks.json
+ *  under the named hook `"codecast-stable"`. No-op when ~/.gemini/antigravity-cli
+ *  is absent. */
+export function installStableHookAntigravity(): void {
+  const home = process.env.HOME || "";
+  if (!fs.existsSync(path.join(home, ".gemini", "antigravity-cli"))) return;
+  try {
+    const hookFile = writeStableHookScript("antigravity");
+    editHarnessJson(path.join(home, ".gemini", "config", "hooks.json"), "stable-context", (config) => {
+      config["codecast-stable"] = {
+        SessionStart: [{ type: "command", command: hookFile, timeout: 30 }],
+      };
+    });
+  } catch {
+    // Optional enhancement.
+  }
+}
+
+export function removeStableHookAntigravity(): void {
+  const home = process.env.HOME || "";
+  try { removeHarnessFile(path.join(codecastHooksDir(), "stable-feed-antigravity.sh"), "stable-context"); } catch {}
+  try {
+    editHarnessJson(path.join(home, ".gemini", "config", "hooks.json"), "stable-context", (config) => {
+      delete config["codecast-stable"];
+    }, { createIfMissing: false });
+  } catch {}
+}
+
 const HOOK_INSTALLERS: Record<StableHookClient, () => void> = {
   claude: installStableHook,
   codex: installStableHookCodex,
   cursor: installStableHookCursor,
   opencode: installStableHookOpencode,
+  antigravity: installStableHookAntigravity,
 };
 
 /** Install the hook for every client present on this machine. Claude installs
@@ -436,6 +468,7 @@ export function removeAllStableHooks(): void {
   removeStableHookCodex();
   removeStableHookCursor();
   removeStableHookOpencode();
+  removeStableHookAntigravity();
 }
 
 /**

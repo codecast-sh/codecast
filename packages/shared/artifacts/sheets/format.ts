@@ -1,6 +1,6 @@
 // How a value reads in a cell: the cell's number format (number, percent,
 // currency, date, ...) with its decimals and sign, or a TEXT() format code.
-import { isError, serialToDate, numberToText, type NumberFormatKind, type Scalar, type ImpliedFormat } from "./values";
+import { isError, parseDateText, serialToDate, numberToText, type NumberFormatKind, type Scalar, type ImpliedFormat } from "./values";
 
 export type CellNumberFormat = {
   nf?: NumberFormatKind;
@@ -36,6 +36,36 @@ export function formatFixed(n: number, dp: number, group = true): string {
   const [i, f] = rounded.toFixed(dp).split(".");
   const body = (group ? groupThousands(i) : i) + (f ? `.${f}` : "");
   return (neg && rounded !== 0 ? "-" : "") + body;
+}
+
+/** The locale of whoever is reading, for what a file leaves to their system (Excel's built-in short date). Read here and nowhere else; callers that must be fixed pass one in. */
+export const readerLocale = (): string => (typeof navigator !== "undefined" && navigator.language) || "en-US";
+
+const shortDates = new Map<string, Intl.DateTimeFormat>();
+
+/**
+ * Excel's built-in short date (number format 14), which a file names by number only: Excel prints it in the
+ * reader's own regional format, 1/6/2024 in the US and 06/01/2024 in Britain. Only that built-in id means this;
+ * a code of the same letters ("m/d/yyyy") is the code's own and prints as written (formatWithCode).
+ * It is text to look at: a sheet reads 06/01/2024 as June, so whatever leaves the screen is written by formatDate.
+ */
+export function formatSystemShortDate(serial: number, locale: string = readerLocale()): string {
+  let f = shortDates.get(locale);
+  if (!f) {
+    // One calendar for every reader: Thai and Persian locales would otherwise count the year from another start.
+    const parts = { calendar: "gregory", year: "numeric", month: "numeric", day: "numeric", timeZone: "UTC" } as const;
+    try {
+      f = new Intl.DateTimeFormat(locale, parts);
+    } catch {
+      f = new Intl.DateTimeFormat("en-US", parts);
+    }
+    shortDates.set(locale, f);
+  }
+  const d = serialToDate(serial);
+  const at = new Date(0);
+  // setUTCFullYear, not Date.UTC, which reads the years 0 to 99 as 1900 to 1999.
+  at.setUTCFullYear(d.y, d.m - 1, d.d);
+  return f.format(at);
 }
 
 /** A time of day or a duration: 9:05, 14:30:15, or 27:30 past a day (hours keep counting, as a timesheet needs). */
@@ -183,18 +213,24 @@ export function formatWithCode(v: number, code: string): string {
   return formatCoded(v, code).trim();
 }
 
+/** Whether a code is one this reads at all (not a condition, a fraction, General, a text section or a code past Excel's limit); `bare` is the section with its quoted text out. */
+const isReadable = (code: string, bare: string) => !(code.length > MAX_CODE || splitSections(code).some(hasCondition) || /general|@|[0#?]\s*\/\s*[0#?\d]/i.test(bare));
+
+/** Whether a section is a date or time code: letters for a date part, and no digit placeholder beyond the zeros of a part of a second (mm:ss.0). */
+const isDateSection = (bare: string) => /[ymdhs]/i.test(bare) && !/[0#]/.test(bare.replace(SECOND_PARTS, "s"));
+
 function formatCoded(v: number, code: string): string {
   const { section: shown } = codeSection(v, code);
   // What is left of a section once quoted text and escaped characters are out: the code proper.
   const bare = shown.replace(/"[^"]*"|\\./g, "");
-  if (code.length > MAX_CODE || splitSections(code).some(hasCondition) || /general|@|[0#?]\s*\/\s*[0#?\d]/i.test(bare)) return plainNumber(v);
+  if (!isReadable(code, bare)) return plainNumber(v);
   let section = shown;
   const useAbs = v < 0 && splitSections(code).length > 1;
   const n = useAbs ? Math.abs(v) : v;
   // A section with no digit placeholder is plain text: it shows as written.
   if (!/[0#?]/.test(bare) && !/[ymdhs]/i.test(bare)) return strip(section);
   // Zeros after seconds are parts of a second (mm:ss.0), not a number.
-  if (/[ymdhs]/i.test(bare) && !/[0#]/.test(bare.replace(SECOND_PARTS, "s"))) return formatDateCode(n, section);
+  if (isDateSection(bare)) return formatDateCode(n, section);
   // A ? holds a digit's place when there is none to show, as # does.
   section = section.replace(/"[^"]*"|\\.|\?/g, (m) => (m === "?" ? "#" : m));
   const literalPrefix = section.match(/^(?:"[^"]*"|\\.|[^0#.,%"\\])*/)?.[0] ?? "";
@@ -259,21 +295,54 @@ function strip(s: string): string {
 /** Seconds with decimals in a date code: ss.0, s.000, [ss].00. */
 const SECOND_PARTS = /s\]?\.0+/gi;
 
+/** A token that is text, not a code: a quoted run, an escaped character, _x (a blank) or *x (a fill). It decides nothing about what an m beside it means. */
+const isLiteral = (t: string) => /^["\\_*]/.test(t);
+
+/** Which m and mm tokens read as minutes: those after an hour code, or before a seconds one, with only text between. Every other one is a month. */
+function minuteTokens(tokens: string[]): boolean[] {
+  const isMinute = tokens.map(() => false);
+  let afterHour = false;
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i];
+    if (isLiteral(t)) continue;
+    const lower = t.toLowerCase();
+    if (lower === "m" || lower === "mm") {
+      const next = tokens.slice(i + 1).find((x) => !isLiteral(x) && /[a-z]/i.test(x))?.toLowerCase();
+      isMinute[i] = afterHour || !!next?.startsWith("s");
+    }
+    if (/^\[?h+\]?$/.test(lower)) afterHour = true;
+    else if (/[a-z]/i.test(t)) afterHour = false;
+  }
+  return isMinute;
+}
+
+/** The decimals a date code shows on its seconds: 1 for ss.0. */
+const secondPlaces = (code: string) => clampDp((code.replace(/"[^"]*"|\\./g, "").match(SECOND_PARTS)?.[0].split(".")[1] ?? "").length);
+
+/** A date code's tokens. [h], [mm], [ss] are elapsed time that keeps counting past a day (a 29:45 timesheet total). */
+const dateTokens = (code: string) => code.match(/"[^"]*"|\\.|_.|\*.|\[h+\]|\[m+\]|\[s+\]|yyyy|yy|mmmm|mmm|mm|m|dddd|ddd|dd|d|hh|h|ss|s|\.0+|AM\/PM|./gi) ?? [];
+
 function formatDateCode(serial: number, code: string): string {
-  const parts = clampDp((code.replace(/"[^"]*"|\\./g, "").match(SECOND_PARTS)?.[0].split(".")[1] ?? "").length);
+  const parts = secondPlaces(code);
+  const tokens = dateTokens(code);
+  const minute = minuteTokens(tokens);
+  // A negative time has no clock reading (Excel fills the cell with ####, in its 1900 system), so every code that shows
+  // only hours, minutes and seconds shows a duration, signed: -0:05, -05:28.7, -29:45:36, as nf time and [h] do.
+  // A code with a day, month or year in it keeps the calendar day the serial falls on.
+  const dated = tokens.some((t, i) => /^(yyyy|yy|mmmm|mmm|dddd|ddd|dd|d)$/i.test(t) || (/^mm?$/i.test(t) && !minute[i]));
+  if (serial < 0 && !dated) {
+    const shown = formatDateCode(-serial, code);
+    return Math.round(-serial * 86400 * 10 ** parts) > 0 ? `-${shown}` : shown;
+  }
   // The parts are rounded, so the seconds are read from the rounded time: 28.96 with one place is 29.0.
   const ticks = parts ? Math.round(serial * 86400 * 10 ** parts) : 0;
   if (parts) serial = Math.floor(ticks / 10 ** parts) / 86400;
   const d = serialToDate(serial);
   const ampm = /AM\/PM/i.test(code);
-  // [h], [mm], [ss]: elapsed time that keeps counting past a day (a 29:45 timesheet total).
-  const tokens = code.match(/"[^"]*"|\\.|_.|\*.|\[h+\]|\[m+\]|\[s+\]|yyyy|yy|mmmm|mmm|mm|m|dddd|ddd|dd|d|hh|h|ss|s|\.0+|AM\/PM|./gi) ?? [];
   let out = "";
-  let lastWasHour = false;
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i];
     const lower = t.toLowerCase();
-    const nextIsSecond = tokens.slice(i + 1).find((x) => /[a-z]/i.test(x))?.toLowerCase().startsWith("s");
     if (t.startsWith('"')) out += t.slice(1, -1);
     else if (t.startsWith("\\")) out += t.slice(1);
     else if (t.startsWith("_") || t.startsWith("*")) continue;
@@ -289,8 +358,7 @@ function formatDateCode(serial: number, code: string): string {
     else if (lower === "mmmm") out += MONTHS_LONG[d.m - 1];
     else if (lower === "mmm") out += MONTHS_SHORT[d.m - 1];
     else if (lower === "mm" || lower === "m") {
-      const minute = lastWasHour || nextIsSecond;
-      const n = minute ? d.min : d.m;
+      const n = minute[i] ? d.min : d.m;
       out += lower === "mm" ? String(n).padStart(2, "0") : String(n);
     } else if (lower === "dddd") out += DAYS_LONG[d.dow];
     else if (lower === "ddd") out += DAYS_SHORT[d.dow];
@@ -304,8 +372,36 @@ function formatDateCode(serial: number, code: string): string {
     else if (parts && /^\.0+$/.test(t)) out += `.${String(ticks % 10 ** parts).padStart(parts, "0")}`;
     else if (lower === "am/pm") out += d.h < 12 ? "AM" : "PM";
     else out += t;
-    if (/^\[?h+\]?$/.test(lower)) lastWasHour = true;
-    else if (/[a-z]/i.test(t)) lastWasHour = false;
   }
   return out;
+}
+
+/**
+ * The text a copy of a date cell writes when what the cell shows is not safe to paste into a sheet, or undefined
+ * when the shown text is. A date the code writes in digits only (dd/mm/yyyy, m/d/yy, dd.mm.yyyy h:mm) reads as
+ * day-first to one person and month-first to another, so it goes out as 2024-01-06, with the time (2024-01-06 21:30,
+ * :ss when the code shows seconds) when the code shows one. A code that spells the month is not ambiguous and is
+ * kept when a sheet reads it back as the same day (6 Jan 2024), else it goes out the same way. A code that shows
+ * only a part of a date (mmm yyyy, dddd), or only a time, is kept as shown. `serial` is a day on the calendar.
+ */
+export function formatDateCopy(serial: number, code: string): string | undefined {
+  if (!(serial >= 0)) return undefined;
+  const { section } = codeSection(serial, code);
+  const bare = section.replace(/"[^"]*"|\\./g, "");
+  if (!isReadable(code, bare) || !isDateSection(bare)) return undefined;
+  const tokens = dateTokens(section);
+  const minute = minuteTokens(tokens);
+  const has = (re: RegExp) => tokens.some((t) => re.test(t));
+  const digitMonth = tokens.some((t, i) => /^mm?$/i.test(t) && !minute[i]);
+  if (!has(/^yy(yy)?$/i) || !has(/^dd?$/i) || !(digitMonth || has(/^mmmm?$/i))) return undefined;
+  const parts = secondPlaces(section);
+  // The seconds the screen shows: read from the time rounded to the places the code asks for.
+  const shown = parts ? Math.floor(Math.round(serial * 86400 * 10 ** parts) / 10 ** parts) / 86400 : serial;
+  const d = serialToDate(shown);
+  const day = `${d.y}-${String(d.m).padStart(2, "0")}-${String(d.d).padStart(2, "0")}`;
+  const two = (n: number) => String(n).padStart(2, "0");
+  const time = has(/^\[?h+\]?$/i) ? ` ${two(d.h)}:${two(d.min)}${has(/^\[?s+\]?$/i) ? `:${two(d.s)}` : ""}` : "";
+  const whole = parseDateText(day);
+  if (!digitMonth && whole !== null && parseDateText(formatWithCode(serial, code)) === whole) return undefined;
+  return day + time;
 }

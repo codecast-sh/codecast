@@ -32,18 +32,19 @@
 // Registered from index.ts via registerDecideCommand(program, deps), with the publish command's deps
 // contract, so it reuses cliFetch auth and the artifact publish payload builder rather than its own plumbing.
 import { RUN_OPTIONS, commandLine, parseRunCommand } from "@codecast/shared/contracts/commandRun";
-import { invalidImpact } from "@codecast/shared/contracts/decisionImpact";
-import { invalidCategory } from "@codecast/shared/contracts/decisionCategory";
+import { invalidImpact } from "@codecast/shared/contracts/decisionImpact"; import { cardNeedsReaders, UNPASSED_LABEL, unpassedNote } from "@codecast/shared/contracts/decisionChecking";
+import { invalidCategory } from "@codecast/shared/contracts/decisionCategory"; import { decisionAnswerLabel } from "@codecast/shared/contracts"; import { unconfirmedWords, type DecisionFormField } from "@codecast/shared/contracts/decisionForm";
 import * as fs from "fs";
 import * as http from "http";
 import * as path from "path";
 import { Option, type Command } from "commander";
 import { apiPost, parseApiAnswer, type PublishDeps } from "./castApi.js";
-import { buildPublishPayload } from "./publish.js";
+import { buildPublishPayload, sendFiles } from "./publish.js";
 import { commentOnDecision } from "./decideComment.js";
 import { stdinText } from "./sendBody.js";
 import { DECISION_KIT_GUIDE, DECISION_KIT_LINE, previewDecisionPage, usesDecisionKit } from "./decisionKit.js";
-import { READER_VERDICTS, repoAddendum, startReaders, withAddendum } from "./decideCheck.js";
+import { READER_VERDICTS, repoAddendum, startReaders } from "./decideCheck.js";
+import { formFieldLines, withAddendum } from "@codecast/shared/contracts/cardReaderBrief";
 // What a decision put to a person is, on any line: the brief a presenting station reads first.
 import presenterBrief from "./workflow/presenter.md" with { type: "text" };
 import { cliFetch, cliFetchRead } from "./cliHttp.js";
@@ -78,12 +79,7 @@ export interface DecideOption {
 export type DecideKind = "single" | "multi" | "rank" | "form";
 export const DECIDE_KINDS: DecideKind[] = ["single", "multi", "rank", "form"];
 
-export interface DecideFormField {
-  key: string;
-  label: string;
-  type: "text" | "number" | "select" | "bool";
-  options?: string[];
-}
+export type DecideFormField = DecisionFormField;
 
 // `--spec decision.json`: the whole ask in one file. Every key is optional
 // except options (or form fields for kind form); flags on the command line
@@ -268,7 +264,7 @@ export interface DecisionRow {
   holder?: { kind: "user" | "role"; id: string };
   hops?: { role_id: string; recommendation?: number; note?: string; at: number; passed_at?: number }[];
   answered_by?: { kind: "user" | "role" | "policy"; id: string };
-  answer_json?: any;
+  answer_json?: any; answer_unconfirmed?: string[]; // form fields an older app may have sent untouched
   blocking: boolean;
   default_option?: number;
   impact?: number;
@@ -279,7 +275,7 @@ export interface DecisionRow {
   /** The card's page, and where its independent read stands (sessionDecisions.readState). */
   report_slug?: string;
   report_url?: string;
-  read?: { version: number; passed: number; of: number; started: number; verdicts: Array<{ angle: string; verdict: string }> };
+  read?: { version: number; passed: number; of: number; started: number; verdicts: Array<{ angle: string; verdict: string }>; unpassed?: "unread" | "refused" };
   answer_index?: number;
   answer_text?: string;
   answer_label?: string;
@@ -367,9 +363,8 @@ export function describeResolution(row: DecisionRow): string {
     const answer =
       row.answer_label ??
       (row.answer_index !== undefined ? row.options[row.answer_index]?.label : undefined) ??
-      row.answer_text ??
-      "an answer";
-    return `answered: ${answer}`;
+      decisionAnswerLabel(row, row) ?? "an answer";
+    return [`answered: ${answer}`, unconfirmedWords(row)].filter(Boolean).join(". ");
   }
   if (row.status === "dismissed") return "dismissed by your human without an answer";
   return "withdrawn";
@@ -380,7 +375,7 @@ export function describeRead(row: Pick<DecisionRow, "read">): string {
   const r = row.read;
   if (!r) return "not read";
   const verdicts = r.verdicts.length ? `; ${r.verdicts.map((v) => `${v.angle} ${v.verdict}`).join(", ")}` : r.started ? "; reading" : "; no readers started";
-  return `read: ${r.passed} of ${r.of} passed (version ${r.version}${verdicts})`;
+  return `read: ${r.passed} of ${r.of} passed (version ${r.version}${verdicts})${r.unpassed ? `. ${UNPASSED_LABEL}: ${unpassedNote({ why: r.unpassed })}` : ""}`;
 }
 
 export function formatDecisionList(rows: DecisionRow[], now: number = Date.now(), empty = "No decisions posted from this session."): string {
@@ -404,6 +399,7 @@ export function formatDecisionList(rows: DecisionRow[], now: number = Date.now()
         lines.push(`    ${mark} ${i + 1}. ${o.label}${o.description ? `: ${o.description}` : ""}${recs ? `  (${recs} recommend${recs === 1 ? "s" : ""})` : ""}`);
         if (o.page_url ?? o.page_slug) lines.push(`         page: ${o.page_url ?? o.page_slug}`);
       });
+      for (const field of formFieldLines(r)) lines.push(`      ${field}`);
       return lines.join("\n");
     })
     .join("\n");
@@ -623,6 +619,7 @@ async function publishReport(deps: PublishDeps, file: string, sessionId: string)
   const absPath = path.resolve(file);
   if (!fs.existsSync(absPath)) fail(`No such report file: ${file}`);
   const payload = buildPublishPayload(absPath);
+  await sendFiles(deps, payload);
   const result = await apiPost(
     deps,
     "/cli/artifacts/publish",
@@ -1064,8 +1061,8 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
         if (Object.keys(payload).length === 0) {
           fail("Nothing to change. Pass --question, -o, --context, --report, --card, --doc, --kind, --task, --station, --stack, --category, --impact, --option-page, --advisory --default <n>, or --blocking.");
         }
-        const result = await decideApi(deps, { action: "edit", session_id: sessionId, decision_id: target, ...payload });
-        // A read card that changed is a new version: fresh readers read it before anyone is asked.
+        const result = await decideApi(deps, { action: "edit", session_id: sessionId, decision_id: target, check: true, ...payload });
+        // A read card that changed is a new version, and one given its page now gets its first read: this CLI starts the readers.
         const readers = result.reread ? await startReaders((body, route) => decideApi(deps, body, route), target, sessionId).catch((err) => ({ error: err instanceof Error ? err.message : String(err) })) : null;
         if (options.json) {
           console.log(JSON.stringify({ ...result, ...(reportUrl ? { report_url: reportUrl } : {}), ...(readers ? { readers } : {}) }, null, 2));
@@ -1142,7 +1139,7 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
         ...(options.to?.length ? { to: options.to } : {}),
         ...(options.proposal ? { proposal: options.proposal } : {}),
         // A card with a page is read by two fresh readers before anyone is asked; this CLI starts them below.
-        ...(reportSlug && runLine === undefined && kind !== "form" ? { check: true } : {}),
+        ...(cardNeedsReaders({ report_slug: reportSlug, run: runLine !== undefined }) ? { check: true } : {}),
       });
       const readers = result.checking ? await startReaders((body, route) => decideApi(deps, body, route), decisionHandle(result), sessionId).catch((err) => ({ error: err instanceof Error ? err.message : String(err) })) : null;
 

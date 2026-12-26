@@ -139,12 +139,16 @@ async function findConflicts(
  * heavy concurrency (TOCTOU), which is acceptable for workspace setup.
  */
 export async function isPortFree(port: number): Promise<boolean> {
-  const taken = await Promise.all(["127.0.0.1", "::1"].map((host) => accepts(host, port)));
+  const taken = await Promise.all(["127.0.0.1", "::1"].map((host) => acceptsConnections(host, port)));
   if (taken.includes(true)) return false;
   return bindsOnLoopback(port);
 }
 
-function accepts(host: string, port: number): Promise<boolean> {
+/**
+ * Whether a server answers there. Wait for a server you started with this, never with isPortFree, whose brief bind can
+ * hold the port at the moment that server asks for it, and the server then dies.
+ */
+export function acceptsConnections(host: string, port: number): Promise<boolean> {
   return new Promise((resolve) => {
     const socket = connect({ host, port });
     const done = (yes: boolean) => { socket.destroy(); resolve(yes); };

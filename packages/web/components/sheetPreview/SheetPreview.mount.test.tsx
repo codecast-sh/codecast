@@ -119,6 +119,14 @@ test("copy gives the selected cells even while words elsewhere on the page are s
   expect(set).toEqual([["text/plain", "1\t2\n4\t5"]]);
 });
 
+test("a date drawn in the reader's own order is copied as year, month, day", () => {
+  mount(<SheetPreviewGrid tab={tab({ rows: [["due", "06/01/2024"], ["paid", "07/01/2024"]], copies: new Map([[1, new Map([[2, "2024-01-06"]])], [2, new Map([[2, "2024-01-07"]])]]) })} height={300} />);
+  expect(cellAt(1, 2).textContent).toBe("06/01/2024");
+  press(cellAt(1, 1));
+  press(cellAt(2, 2), { shiftKey: true });
+  expect(copy().set).toEqual([["text/plain", "due\t2024-01-06\npaid\t2024-01-07"]]);
+});
+
 test("copy gives the selected cells after a textarea had text selected", () => {
   mount(<SheetPreviewGrid tab={tab()} height={300} />);
   const box = document.getElementById("box") as HTMLTextAreaElement;

@@ -11,6 +11,7 @@
 // line, and the role carries `failover`, which the role page draws with Move
 // back. With no host to move to, the owner gets the line once and nothing
 // moves.
+import { personNameFor } from "./lib/personNaming";
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import { internalAction, internalMutation, internalQuery, mutation } from "./functions";
@@ -23,7 +24,8 @@ import { ROLE_FAILOVER_QUIET_MS, moveBackRefusal, roleFailoverLine, roleHostQuie
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { LOOP_FREEZE_ALERT_MS } from "./daemonLogs";
 import { getSystemConfig } from "./systemConfig";
-import { listTeamMachines, resolveSessionLaunchDevice } from "./sessionLaunch";
+import { claudeProfileMoveRefusal, listTeamMachines, resolveSessionLaunchDevice } from "./sessionLaunch";
+import { templateMoveRefusals } from "./lib/templateHost";
 import { checkConversationAccess } from "./privacy";
 import { findPullableConversation } from "./devices";
 import { allRolesInBoundary, requireRole, userCanAdminRole } from "./lib/orgAccess";
@@ -114,21 +116,26 @@ async function queuedCount(ctx: any, conversationId: Id<"conversations">): Promi
   return n;
 }
 
-/** The machines `ownerId` may move this session to, each with what the move
- *  would check: their own, and a team machine only for a session they own
- *  (performReparentSessionToDevice refuses the rest). */
+/** The machines `ownerId` may move this session to, by the rules
+ *  performReparentSessionToDevice refuses on: their own, a team machine only
+ *  for a session they own, and of those only one that can run it (a template
+ *  role stays on its checkout's machine, a provider profile needs a machine
+ *  that has it). A machine the move would refuse must never be picked: the
+ *  refusal rolls back the owner's line with it, so a role pinned to a closed
+ *  laptop held its queued work and told nobody (2026-12-24). */
 async function candidateHosts(ctx: any, ownerId: Id<"users">, conv: any): Promise<any[]> {
   const own = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", ownerId)).collect();
   const ownsIt = (await checkConversationAccess(ctx, ownerId, conv)) === "owner";
   const team = ownsIt ? (await listTeamMachines(ctx, ownerId)).map((m) => m.device) : [];
-  return [...own, ...team];
+  const pinnedOff = await templateMoveRefusals(ctx, conv);
+  return [...own, ...team].filter((d) => !pinnedOff(d.device_id) && !claudeProfileMoveRefusal(conv, d));
 }
 
 const hostOf = (d: any) => ({ device_id: d.device_id as string, label: (d.label as string) || d.device_id, user_id: d.user_id as Id<"users"> });
 
 async function tellOwner(ctx: any, role: any, anchor: any, ownerId: Id<"users">, f: RoleFailover): Promise<void> {
   const runner = f.to && f.to.user_id !== String(ownerId) ? await ctx.db.get(f.to.user_id as Id<"users">) : null;
-  const line = roleFailoverLine(role.handle, f, String(ownerId), () => runner?.name || runner?.email || "a teammate");
+  const line = roleFailoverLine(role.handle, f, String(ownerId), () => (runner ? personNameFor(runner, null) : "a teammate"));
   await emitNotification(ctx, {
     event_type: "role_moved",
     entity_type: "org_role",
@@ -296,7 +303,7 @@ export async function performMoveRoleBack(ctx: any, userId: Id<"users">, args: {
   const state = roleMoveBackState(asFailover(f), machines, Date.now());
   if (state !== "ok") {
     const runner = await ctx.db.get(f.from.user_id);
-    throw new Error(moveBackRefusal(asFailover(f), state, () => runner?.name || runner?.email || "its owner"));
+    throw new Error(moveBackRefusal(asFailover(f), state, () => (runner ? personNameFor(runner, null) : "its owner")));
   }
   return moveStandingSession(ctx, userId, role, f.from.device_id);
 }

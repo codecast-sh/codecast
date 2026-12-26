@@ -118,6 +118,9 @@ describe("parseAntigravityTranscript", () => {
       { name: "edit_file", args: { Path: "/r/a.ts", Target: "old", Replacement: "new", ArtifactMetadata: "{}" } },
       { name: "write_file", args: { Path: "/r/b.md", Content: "# hi", Overwrite: "True" } },
       { name: "search_web", args: { query: "agy docs" } },
+      { name: "read_url_content", args: { Url: "https://antigravity.google/docs/models.md" } },
+      { name: "grep_search", args: { Query: "parseAgyModels", SearchPath: "/r/src" } },
+      { name: "find_by_name", args: { Pattern: "*.test.ts", SearchDirectory: "/r/src" } },
       { name: "invoke_subagent", args: { Prompt: "Audit startup", Role: "Startup auditor", TypeName: "research" } },
       { name: "manage_task", args: { Action: "list" } },
     ];
@@ -128,6 +131,9 @@ describe("parseAntigravityTranscript", () => {
       { name: "Edit", input: { file_path: "/r/a.ts", old_string: "old", new_string: "new" } },
       { name: "Write", input: { file_path: "/r/b.md", content: "# hi" } },
       { name: "WebSearch", input: { query: "agy docs" } },
+      { name: "WebFetch", input: { url: "https://antigravity.google/docs/models.md" } },
+      { name: "Grep", input: { pattern: "parseAgyModels", path: "/r/src" } },
+      { name: "Glob", input: { pattern: "*.test.ts", path: "/r/src" } },
       { name: "Agent", input: { description: "Startup auditor", subagent_type: "research", prompt: "Audit startup" } },
       { name: "manage_task", input: { Action: "list" } },
     ]);

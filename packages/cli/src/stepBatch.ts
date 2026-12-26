@@ -14,7 +14,10 @@
  * failures it caused.
  */
 
+import { tokenize } from "@codecast/shared/contracts/stepTokenize";
 import { fmt, icons } from "./colors.js";
+
+export { tokenize };
 
 export interface StepResult {
   step: string;
@@ -23,59 +26,6 @@ export interface StepResult {
   output: string;
   /** Set when the step failed. */
   error?: string;
-}
-
-/** `[aria-label*='Switch workspace']`: a CSS attribute test with a quoted value. */
-const QUOTED_ATTRIBUTE = /\[[\w:-]+\s*[~^$*|]?=\s*(["'])(?:\\.|(?!\1)[^\\])*\1\s*[is]?\s*\]/y;
-
-/**
- * Split a step into arguments, honouring quotes so a typed string may contain
- * spaces: `type #e7 "hello world" --submit`. An apostrophe between two letters
- * or digits (don't, it's) is text, never a quote: steps are typed prose. The
- * quotes inside a CSS attribute test belong to the selector and stay.
- */
-export function tokenize(line: string): string[] {
-  const out: string[] = [];
-  let cur = "";
-  let quote: '"' | "'" | null = null;
-  let has = false;
-  const wordy = (c: string | undefined) => !!c && /[\p{L}\p{N}]/u.test(c);
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    if (ch === "'" && quote !== '"' && wordy(line[i - 1]) && wordy(line[i + 1])) {
-      cur += ch;
-      continue;
-    }
-    if (quote) {
-      if (ch === quote) quote = null;
-      else if (ch === "\\" && line[i + 1] === quote) cur += line[++i];
-      else cur += ch;
-      continue;
-    }
-    if (ch === "[") {
-      QUOTED_ATTRIBUTE.lastIndex = i;
-      const attribute = QUOTED_ATTRIBUTE.exec(line)?.[0];
-      if (attribute) {
-        cur += attribute;
-        i += attribute.length - 1;
-        continue;
-      }
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      has = true;
-      continue;
-    }
-    if (/\s/.test(ch)) {
-      if (cur || has) out.push(cur);
-      cur = "";
-      has = false;
-      continue;
-    }
-    cur += ch;
-  }
-  if (cur || has) out.push(cur);
-  return out;
 }
 
 /** The steps as given, or one per line from stdin when the only step is `-`
@@ -126,11 +76,28 @@ export async function runSteps(
   return results;
 }
 
+/**
+ * A step as a flow prints it: the text of a `type` or `fill` and the choice of
+ * a `select` stay out, because the plan may come from a pipe and the text may
+ * be a card number or a password.
+ */
+export function stepLabel(step: string): string {
+  const [verb, ...rest] = tokenize(step);
+  if (!["type", "fill", "select"].includes(verb ?? "") || rest.some((a) => /^--vault\b/.test(a))) return step;
+  const words = rest.filter((a) => !a.startsWith("--"));
+  // The first word is the target when it is a ref, or reads as a selector with text after it; else it is the text.
+  const first = words[0] ?? "";
+  const isTarget = /^[#@]e\d+$/.test(first) || (words.length > 1 && /^(?:input|textarea|select|form|div)?[#.\[]\D/.test(first));
+  const target = isTarget ? first : undefined;
+  const flags = rest.filter((a) => /^--(submit|clear|per-key|no-shot|no-capture|json|stdin)$/.test(a));
+  return [verb, target, words.length > (target ? 1 : 0) ? "[text]" : undefined, ...flags].filter(Boolean).join(" ");
+}
+
 /** One line per step with its output indented under it, then the tally.
  *  Returns the number of failed steps. */
 export function printStepResults(results: StepResult[], planLength: number, startedAt: number): number {
   for (const r of results) {
-    console.log(`${r.ok ? fmt.success(icons.check) : fmt.error(icons.cross)} ${fmt.highlight(r.step)}`);
+    console.log(`${r.ok ? fmt.success(icons.check) : fmt.error(icons.cross)} ${fmt.highlight(stepLabel(r.step))}`);
     const body = r.ok ? r.output : (r.error ?? "");
     if (body) console.log(body.split("\n").map((l) => `    ${l}`).join("\n"));
   }

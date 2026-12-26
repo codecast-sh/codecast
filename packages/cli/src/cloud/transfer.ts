@@ -10,7 +10,9 @@ import { buildMirrorBundle } from "./mirror/bundle.js";
 import { kindForPath, transformForHost } from "./mirror/transform.js";
 import { collectProjectContext } from "./mirror/discovery.js";
 import { readLocalConfig } from "../config/readLocalConfig.js";
+import { leftBehindInRepo, reportLeft, withoutLeftBehind } from "../remote/leaveBehind.js";
 import { HOST_PATH_EXPORT, runSide, type Skipped, type SnapshotResult } from "./syncSide.js";
+import { GIT_PUSH } from "../gitPush.js";
 import { readSyncScope } from "./syncScope.js";
 
 function checked(result: SpawnSyncReturns<string>, operation: string): string {
@@ -191,7 +193,7 @@ export function refreshRemoteCheckout(
     if (fetch.error || fetch.status !== 0) {
       onProgress("host cannot fetch origin — fetching fresh origin/main on laptop before transfer");
       withFreshMain(origin, (repo) => {
-        checked(spawnSync("git", ["-C", repo, "push", "-q", "--force", "--",
+        checked(spawnSync("git", ["-C", repo, ...GIT_PUSH, "-q", "--force", "--",
           gitSshUrl(host, repoPath), "refs/heads/main:refs/remotes/origin/main"], {
           encoding: "utf-8", stdio: "pipe", timeout: 300_000,
           env: { ...process.env, GIT_SSH_COMMAND: sshShell(sshBase(host)) },
@@ -287,6 +289,7 @@ const SHA_RE = /^[0-9a-f]{40}$/;
 export async function planLaptopSeed(seedCwd: string): Promise<CloudSeed> {
   const head = spawnSync("git", ["-C", seedCwd, "rev-parse", "--verify", "HEAD"], { encoding: "utf-8", stdio: "pipe" });
   if (head.error || head.status !== 0) throw new CloudSeedUnavailable(`${seedCwd} is not a git checkout with commits`);
+  leftBehindInRepo(seedCwd, undefined, ["HEAD"]);
   // The whole working folder travels, gitignored files included: the same
   // program and rules as a live sync (cloud/syncSide.ts), so the session
   // starts with what a sync would have carried. The seed goes only to the
@@ -323,7 +326,7 @@ export function pushLaptopSeed(host: RemoteHost, seedCwd: string, repoPath: stri
   absoluteRemotePath(repoPath);
   const ref = cloudSeedRef(name);
   if (!seed.snapshot || !SHA_RE.test(seed.snapshot)) throw new Error("seed has no snapshot to push");
-  checked(spawnSync("git", ["-C", seedCwd, "push", "-q", "--force", "--", gitSshUrl(host, repoPath), `${seed.snapshot}:${ref}`], {
+  checked(spawnSync("git", ["-C", seedCwd, ...GIT_PUSH, "-q", "--force", "--", gitSshUrl(host, repoPath), `${seed.snapshot}:${ref}`], {
     encoding: "utf-8", stdio: "pipe", timeout: 300_000,
     env: { ...process.env, GIT_SSH_COMMAND: sshShell(sshBase(host)) },
   }), `push laptop seed for ${name} to cloud checkout`);
@@ -378,7 +381,8 @@ export function listDanglingSeedRefs(host: RemoteHost, repoPath: string): string
 export const DANGLING_SEED_REFS_SCRIPT =
   `for n in $(git for-each-ref --format='%(refname:strip=3)' ${CLOUD_SEED_REF_PREFIX}); do [ -d ".codecast/workspaces/$n" ] || echo "$n"; done`;
 
-export function cloudCopyFiles(localGitRoot: string): string[] {
+/** The setup files a cloud start copies. The credential files that stay here are added to `left`. */
+export function cloudCopyFiles(localGitRoot: string, left: string[] = []): string[] {
   const root = fs.realpathSync(localGitRoot);
   // Both of these must be real files before anything is read through them.
   sourceStat(root, MANIFEST_REL_PATH);
@@ -389,7 +393,7 @@ export function cloudCopyFiles(localGitRoot: string): string[] {
       .files.filter((f) => f.scope === "project")
       .map((f) => f.relativePath),
   );
-  return collectCopyFiles(root, [...candidates, MANIFEST_REL_PATH, ".wt-setup-files"], { known });
+  return withoutLeftBehind(root, collectCopyFiles(root, [...candidates, MANIFEST_REL_PATH, ".wt-setup-files"], { known }), left);
 }
 
 const receiveFile = `
@@ -461,13 +465,16 @@ export function stageCloudInputs(
   localGitRoot: string,
   repoPath: string,
   name: string,
-  opts: { warn?: (m: string) => void; reuse?: boolean } = {},
+  opts: { warn?: (m: string) => void; reuse?: boolean; seed?: CloudSeed } = {},
 ): string {
   absoluteRemotePath(repoPath);
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name)) {
     throw new Error(`worktree name ${JSON.stringify(name)} — use letters, digits, dot, dash, underscore`);
   }
-  const files = cloudCopyFiles(localGitRoot);
+  const root = fs.realpathSync(localGitRoot);
+  const left = (opts.seed?.skipped ?? []).filter((s) => s.reason === "credential").map((s) => path.join(root, s.path));
+  const files = cloudCopyFiles(root, left);
+  reportLeft(left, opts.warn);
   const inputRoot = path.posix.join(repoPath, ".codecast/workspaces", name, "inputs");
   // `reuse`: an existing state dir of that name keeps its record and only
   // has its inputs snapshot recreated (the shared-checkout record); a

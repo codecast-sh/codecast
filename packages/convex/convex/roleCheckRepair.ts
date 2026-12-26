@@ -1,3 +1,4 @@
+import { personNameFor } from "./lib/personNaming";
 import { internalMutation } from "./functions";
 import { v } from "convex/values";
 import { ensureRoleRoutine, standingConversationOf } from "./orgRoles";
@@ -55,7 +56,7 @@ export async function performRepairRoleChecks(ctx: any, args: { dryRun?: boolean
   const roles: any[] = args.team_id
     ? await ctx.db.query("org_roles").withIndex("by_team", (q: any) => q.eq("team_id", args.team_id)).collect()
     : await ctx.db.query("org_roles").collect();
-  const nameOf = async (id: any) => { const u: any = await ctx.db.get(id); return u?.name || u?.email || String(id); };
+  const nameOf = async (id: any) => { const u: any = await ctx.db.get(id); return u ? personNameFor(u, null) : String(id); };
   const ref = (t: any) => t.short_id ?? String(t._id);
   const rows: RoleCheckRepairRow[] = [];
   for (const role of roles.filter((r) => r.status !== "retired")) {

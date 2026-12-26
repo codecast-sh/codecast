@@ -9,6 +9,9 @@
 # It exits 4 when it waited its turn in line for the repository's lease and
 # kept its place: the graph runs Land again at once, so it asks with that place
 # before the server lets it go.
+# It exits 5, on Ship's own path alone, when the wait ended with the pull
+# request still open: its session goes on landing it, so no fault is raised.
+# A project's command that exits 5 for its own reasons reads as any refusal.
 # It exits 7 when CI went red on the landing, with its brief already on the
 # task as a blocker and printed on stdout: the graph sends the run back to the
 # builder with that brief.
@@ -46,7 +49,7 @@ landed() {
   said="$(printf '%s\n' "$out" | grep -v '^[[:space:]]*$' | tail -n 1)"
   code=1
   # Exit 2: the pull request is still open, which is no fault to raise.
-  [ "$c" -eq 2 ] && kind=progress
+  [ "$c" -eq 2 ] && kind=progress && code=5
   return 1
 }
 cmd=$line.commands.ship
@@ -82,6 +85,7 @@ wt="$(cast ws path $worktree)"
 start_at HEAD
 bash -c "$cmd" > "$dir/ship.out" 2> "$dir/ship.log"
 code=$?
+[ "$code" -eq 5 ] && code=1
 if landref="$(git rev-parse -q --verify HEAD)"; then
   landname="$(git symbolic-ref -q --short HEAD)" || landname=$branch
 else

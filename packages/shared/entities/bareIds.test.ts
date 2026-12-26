@@ -47,4 +47,10 @@ describe("a flow, named by its slug", () => {
     expect(flowSlugOf("Flow:Change")).toBe("change");
     expect(entityRoute("flow", "flow:prove-implement")).toBe("/flows?view=flows&item=prove-implement");
   });
+  test("one repository's own flow keeps its repository in the reference and the address", () => {
+    const text = "Compare flow:change@union-ai/union-mobile. With flow:change@codecast or flow:tidy@published, not flow:change@ashot";
+    expect([...text.matchAll(bareEntityIdRegex())].map((m) => m[0])).toEqual(["flow:change@union-ai/union-mobile", "flow:change@codecast", "flow:tidy@published", "flow:change"]);
+    expect(flowSlugOf("flow:change@union-ai/union-mobile")).toBe("change@union-ai/union-mobile");
+    expect(entityRoute("flow", "flow:change@union-ai/union-mobile")).toBe("/flows?view=flows&item=change%40union-ai%2Funion-mobile");
+  });
 });

@@ -12,7 +12,7 @@ import { execFileAsync } from "./proc.js";
 import { noTerminal } from "./psTerminal.js";
 
 /** The variables that name the session a process works for (sessionIdFromEnv reads them). */
-export const SESSION_ENV_KEYS = ["CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "CODECAST_SESSION_ID", "CODECAST_MANAGED_SESSION"];
+export const SESSION_ENV_KEYS = ["CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID", "CODECAST_SESSION_ID", "CODECAST_MANAGED_SESSION"];
 /** Env credentials Claude bills ahead of its credential store, so an inherited
  *  one (a dotfile, a unit's EnvironmentFile, tmux) survives every switch. */
 export const STORE_OUTRANKING_ENV = ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"] as const;
@@ -76,6 +76,11 @@ export function terminalProgramOf(pid: number, read: (pid: number) => Env | null
 /** The Orca pane ("<tabId>:<leafId>") a process was started in; orca.ts finds its live terminal from it. */
 export function orcaPaneKeyOf(pid: number, read: (pid: number) => Env | null = readEnv): string | undefined {
   return read(pid)?.ORCA_PANE_KEY || undefined;
+}
+
+/** The tmux session a process was started in, as `<server pid>,<session number>`: a program that detached itself still carries it. */
+export function tmuxSessionKeyOf(pid: number, read: (pid: number) => Env | null = readEnv): string | undefined {
+  return read(pid)?.TMUX?.split(",").slice(-2).join(",") || undefined;
 }
 
 /**
@@ -146,7 +151,9 @@ export async function terminalProgramOnTty(pid: number, read: (pid: number) => E
   return undefined;
 }
 
-const cache = new Map<number, { startedAt?: number; env: Env | null }>();
+type EnvCache = Map<number, { startedAt?: number; env: Env | null }>;
+/** One per reader: a test's made-up pids never meet the machine's own. */
+const caches = new WeakMap<(pid: number) => Env | null, EnvCache>();
 /** Reads per periodic sample. A daemon's first sample meets every process at once; the rest are read on later samples. */
 const READS_PER_SAMPLE = 400;
 
@@ -160,6 +167,8 @@ export type EnvSession = { sessionId: string; via: "tmux" | "background" };
  * agent's shell, its children all carry that agent's id).
  */
 export function envSessionLookup(snapshot: Map<number, ProcessInfo>, sessions: Map<string, number>, read: (pid: number) => Env | null = readEnv, self = process.pid, budget = READS_PER_SAMPLE): (p: ProcessInfo) => EnvSession | undefined {
+  const cache: EnvCache = caches.get(read) ?? new Map();
+  caches.set(read, cache);
   for (const pid of cache.keys()) if (!snapshot.has(pid)) cache.delete(pid);
   let reads = 0;
   const env = (pid: number): Env | null => {

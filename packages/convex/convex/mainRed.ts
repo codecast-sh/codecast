@@ -33,6 +33,7 @@ import {
   aggregateJobs, culpritOf, fixedBy, greenAfter, jobGone, lastGreenFor, parseWorkflowJobs, placeRed,
   type JobRef, type JudgedRun, type MainRedPayload,
 } from "@codecast/shared/contracts/mainRed";
+import { getInstallationToken } from "./lib/githubAppToken";
 
 const GITHUB_API = "https://api.github.com";
 const MINUTE = 60_000;
@@ -261,7 +262,7 @@ async function tokenFor(ctx: any, row: Doc<"main_ci_runs">): Promise<{ token: st
       ? await ctx.runQuery(internal.githubApp.getPersonalInstallationForRepo, { repository: row.repository, user_id: ws.userId })
       : null;
   if (!installation?.installation_id) return null;
-  return await ctx.runAction(internal.githubApp.getInstallationToken, { installation_id: installation.installation_id });
+  return await getInstallationToken(ctx, { installation_id: installation.installation_id });
 }
 
 /** Backoff before each retry of a judge that threw: a token mint or GitHub blip should not lose a red. */

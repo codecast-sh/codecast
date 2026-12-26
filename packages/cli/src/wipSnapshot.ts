@@ -38,6 +38,8 @@
  * needs nothing from the database.
  */
 
+import { PATCH_FLAGS } from "./gitPatch.js";
+import { GIT_PUSH } from "./gitPush.js";
 import { countingSemaphore } from "./semaphore.js";
 import { execFile } from "./proc.js";
 import * as fs from "node:fs";
@@ -51,6 +53,8 @@ const execFileAsync = promisify(execFile);
 /** Hidden ref namespace. Verified against real GitHub: the push is accepted and
  * `ls-remote --heads` does not list it. Not refs/heads/* — see property 4. */
 export const WIP_REF_PREFIX = "refs/codecast/wip";
+
+export const SNAPSHOT_HINT = "Automatic snapshots are off by default. For future turns, turn them on in Settings > Daemon > Rewind on the session's machine.";
 
 export const BRANCH_TRAILER = "codecast-branch";
 
@@ -321,12 +325,8 @@ export async function pushWipSnapshot(
   const { code, stderr, timedOut } = await runWipPush([
     "-C", cwd,
     ...(partial ? ["-c", "push.negotiate=true"] : []),
-    "push",
+    ...GIT_PUSH,
     "--force",
-    // A person's push.followTags makes git look up every ref origin has. In a
-    // partial clone each one it lacks is a fetch of its own: 39,000 of them on
-    // union-mobile, so the push never ended (ct-117143). It would push their tags too.
-    "--no-follow-tags",
     ...(partial ? ["--no-thin"] : []),
     opts.remote,
     ...opts.conversationIds.map((id) => `${opts.sha}:${wipRef(id)}`),
@@ -635,10 +635,12 @@ export async function applySnapshotFastForward(
     }
     return differing;
   };
-  const patch = await gitTry(cwd, ["diff", "--binary", "--full-index", from, snap, "--", ".", ...settled.map((rel) => `:(exclude,top,literal)${rel}`)]);
-  if (!patch) return { ok: true, base: from, branch, appliedWork: differing.length > 0, conflicts: await mergeDiffering() };
+  const patch = await execFileAsync("git", ["-C", cwd, "diff", ...PATCH_FLAGS, "--full-index", from, snap, "--", ".", ...settled.map((rel) => `:(exclude,top,literal)${rel}`)], { encoding: "buffer", maxBuffer: 1024 * 1024 * 1024 })
+    .then((r) => r.stdout as Buffer, () => null);
+  if (!patch) return { ok: false, reason: "the host's changes could not be read; nothing was changed here" };
+  if (!patch.length) return { ok: true, base: from, branch, appliedWork: differing.length > 0, conflicts: await mergeDiffering() };
   const file = path.join(os.tmpdir(), `codecast-back-${process.pid}-${Date.now()}.patch`);
-  fs.writeFileSync(file, patch + "\n");
+  fs.writeFileSync(file, patch);
   try {
     if ((await gitTry(cwd, ["apply", "--whitespace=nowarn", file])) !== null) {
       return { ok: true, base: from, branch, appliedWork: true, conflicts: await mergeDiffering() };

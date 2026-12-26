@@ -26,7 +26,8 @@ import { AGENT_CONTEXT_ROOTS, collectProjectContext } from "../cloud/mirror/disc
 import { readLocalConfig } from "../config/readLocalConfig.js";
 import { detectProject } from "./detect.js";
 import { DEFAULT_BROWSER, MANIFEST_REL_PATH, parseManifest } from "./manifest.js";
-import type { BrowserSpec, WorkspaceManifest } from "./types.js";
+import { setupMayFill } from "./share.js";
+import type { BrowserSpec, SetupSpec, WorkspaceManifest } from "./types.js";
 
 export { MANIFEST_REL_PATH };
 
@@ -75,7 +76,12 @@ export function mergeManifests(
   base: WorkspaceManifest,
   override: WorkspaceManifest | null,
 ): WorkspaceManifest {
-  if (!override) return base;
+  const replaceArrayIfNonEmpty = <T>(o: T[], b: T[]): T[] =>
+    o.length > 0 ? o : b;
+  // A detected directory is shared only when no setup command that will run may fill it (share.ts); one the file lists stays.
+  const withDetectedShare = (setup: SetupSpec): SetupSpec =>
+    ({ ...setup, share: setup.share.filter((rel) => !setupMayFill([...setup.install, ...setup.generate, ...setup.migrate], rel)) });
+  if (!override) return { ...base, setup: withDetectedShare(base.setup) };
 
   // Per-field: if the override declared the field non-empty, it replaces.
   // We treat "field present and non-empty in override" as "user intends this".
@@ -90,8 +96,13 @@ export function mergeManifests(
   // "use detection's value" (i.e., treat empty as "not set"). Users who want
   // to explicitly silence a step should set it via a no-op like ["true"].
   // This is documented in resolver.test.ts.
-  const replaceArrayIfNonEmpty = <T>(o: T[], b: T[]): T[] =>
-    o.length > 0 ? o : b;
+  const setup: SetupSpec = {
+    copy: replaceArrayIfNonEmpty(override.setup.copy, base.setup.copy),
+    share: replaceArrayIfNonEmpty(override.setup.share, base.setup.share),
+    install: replaceArrayIfNonEmpty(override.setup.install, base.setup.install),
+    generate: replaceArrayIfNonEmpty(override.setup.generate, base.setup.generate),
+    migrate: replaceArrayIfNonEmpty(override.setup.migrate, base.setup.migrate),
+  };
 
   const host = override.host ?? base.host;
   const ship = override.ship ?? base.ship;
@@ -102,13 +113,7 @@ export function mergeManifests(
     ...(ship ? { ship } : {}),
     // Detection never maps secrets, so the file's [vault] is the whole map.
     ...(override.vault ? { vault: override.vault } : {}),
-    setup: {
-      copy: replaceArrayIfNonEmpty(override.setup.copy, base.setup.copy),
-      share: replaceArrayIfNonEmpty(override.setup.share, base.setup.share),
-      install: replaceArrayIfNonEmpty(override.setup.install, base.setup.install),
-      generate: replaceArrayIfNonEmpty(override.setup.generate, base.setup.generate),
-      migrate: replaceArrayIfNonEmpty(override.setup.migrate, base.setup.migrate),
-    },
+    setup: override.setup.share.length > 0 ? setup : withDetectedShare(setup),
     ports: { ...base.ports, ...override.ports },
     services: { ...base.services, ...override.services },
     env: { ...base.env, ...override.env },

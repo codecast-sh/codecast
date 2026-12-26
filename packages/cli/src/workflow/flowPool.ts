@@ -8,7 +8,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { defaultFlowOf, foldFlow, flowPathWords, retiredFlowLine, type PoolFlowSummary } from "@codecast/shared/contracts/flowPool";
 export { unretired } from "@codecast/shared/contracts/flowPool";
-import { graphExtends, parseWorkflowSource, stationFileRefs, validateWorkflow } from "./parser.js";
+import { graphExtends, parseWorkflowSource, stationFileRefs, validateWorkflow, type ReadFile } from "./parser.js";
 import { BUILTIN_WORKFLOW_TEMPLATES } from "./templates.js";
 import { decideStart, safeStartFacts } from "./startFacts.js";
 import { DEFAULT_LINE_SLUG, DEFAULT_STEPS_LABEL } from "@codecast/shared/contracts/lineSlug";
@@ -173,11 +173,12 @@ export function joinsPool(slug: string, src: string): boolean {
 }
 
 /** One flow in the pool's terms, from its source. A flow that does not parse is listed with why. `facts`: the checkout's,
- *  which decide its start as a run there decides it (startFacts.ts). */
-export function describeFlow(slug: string, src: string, where: PoolWhere, file: string | null, dir?: string, facts: Record<string, string> = {}): PoolFlow {
+ *  which decide its start as a run there decides it (startFacts.ts). `read`: where the graph's files are read from when
+ *  not the disk (the default branch's, repoFlowsReport.ts). */
+export function describeFlow(slug: string, src: string, where: PoolWhere, file: string | null, dir?: string, facts: Record<string, string> = {}, read?: ReadFile): PoolFlow {
   let graph: WorkflowGraph;
   try {
-    graph = decideStart(parseWorkflowSource(src, file ? path.dirname(file) : dir), facts);
+    graph = decideStart(parseWorkflowSource(src, file ? path.dirname(file) : dir, read ? { read } : {}), facts);
   } catch (err) {
     return { slug, kind: "line", label: slug, description: null, takes: [], draft: null, where, file, extends: extendsSlug(graphExtendsOf(src)), stations: [], ends: [], uses: [], errors: [err instanceof Error ? err.message : String(err)] };
   }
@@ -210,7 +211,7 @@ function stationFileRefsOf(src: string): ReturnType<typeof stationFileRefs> {
 /** The flow an `extends` path names, by slug: `agentwatch.cast` and `../line/agentwatch.cast` are `agentwatch`. */
 export const extendsSlug = (ext: string | null | undefined): string | null => (ext ? path.basename(ext).replace(/\.cast$/, "") : null);
 
-const titleOf = (slug: string) => slug.replace(/[-_]+/g, " ").replace(/^\w/, (c) => c.toUpperCase());
+export const titleOf = (slug: string) => slug.replace(/[-_]+/g, " ").replace(/^\w/, (c) => c.toUpperCase());
 
 /** The flow a nameless `cast flow run` sends a change through: the workspace's default (`default_flow` on its pool read)
  *  by the web's rule (defaultFlowOf), among the flows here that parse. Null when no flow here takes a session's change. */

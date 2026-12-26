@@ -1,3 +1,5 @@
+*Updated 2026-12-23: these snapshots are now off by default. Turn on Rewind for a machine in Settings > Daemon > Rewind.*
+
 ## The edits the transcript cannot see
 
 Ask an agent what it changed and it will tell you what it changed with its editing tools, because that is what its transcript holds. The transcript does not hold the sed command it ran, the formatter the test suite invoked, the fixture a test rewrote, or the line you fixed yourself in your editor while it worked. Those edits reach the diff only when somebody commits, and by then the question of which turn introduced the thing that broke is unanswerable from the record.

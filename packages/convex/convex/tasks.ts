@@ -1,9 +1,11 @@
+import { beforeOrNamed, namerFor, personNamer } from "./lib/personNaming";
 import { v, type ObjectType, type Validator } from "convex/values";
 import { predictionPatch } from "./predictions";
 import { paginationOptsValidator } from "convex/server";
 import { internalMutation, mutation, query, type MutationCtx, type QueryCtx } from "./functions";
 import { verifyApiToken } from "./apiTokens";
 import { patchTask } from "./lib/taskWrite";
+import { unlandedChange } from "./lib/unlandedChange";
 import { releaseEndedRun, type RunEnd } from "./lib/runHold";
 import { projectFromPlan, sessionDefaultProject } from "./lib/planFiling";
 import { resolveActor, roleOfConversation } from "./lib/actor";
@@ -216,10 +218,10 @@ async function findTeamMemberId(
   );
   if (exact) return exact._id;
   if (opts.exactOnly) return null;
+  // A part of an address its person hides finds nobody: only the whole address (above) names them.
   const partial = members.filter((u: any) =>
     u.name?.toLowerCase().includes(lower) ||
-    u.email?.toLowerCase().includes(lower) ||
-    u.alternate_emails?.some((e: string) => e.toLowerCase().includes(lower))
+    (!u.hide_email && (u.email?.toLowerCase().includes(lower) || u.alternate_emails?.some((e: string) => e.toLowerCase().includes(lower))))
   );
   return partial.length === 1 ? partial[0]._id : null;
 }
@@ -413,7 +415,7 @@ export async function notifyTaskStatus(
 }
 
 /** The task's bound run, while it is still going, whatever its graph. */
-async function liveRun(ctx: any, task: any): Promise<any | null> {
+export async function liveRun(ctx: any, task: any): Promise<any | null> {
   const run = task.workflow_run_id ? await ctx.db.get(task.workflow_run_id) : null;
   return run && (run.status === "pending" || run.status === "running" || run.status === "paused") ? run : null;
 }
@@ -1466,9 +1468,10 @@ export const snippet = query({
 
     const userIds = [...new Set(activeTasks.map((t: any) => t.user_id as Id<"users">))] as Id<"users">[];
     const userMap = new Map<string, string>();
+    const namer = personNamer(ctx, auth.userId);
     for (const uid of userIds) {
       const u = await ctx.db.get(uid) as any;
-      if (u) userMap.set(uid.toString(), u.name || u.email || "unknown");
+      if (u) userMap.set(uid.toString(), await beforeOrNamed(namer, u, u.name || u.email || "unknown"));
     }
 
     let sessionPlans: { title: string; doc_type: string }[] = [];
@@ -2205,10 +2208,10 @@ export const update = mutation({
     // A review approve inside a live run is one station, not the end: the
     // run decides when the task is done (LE16, runEndStatus), so it stays in
     // review. An approve that closed the task left it done after Land then
-    // stopped the run at Not shipped (ct-98836).
-    if (args.review_verdict === "approve" && statusWrite.status === "done" && (await liveRun(ctx, task))) {
-      statusWrite.status = "in_review";
-    }
+    // stopped the run at Not shipped (ct-98836). With no run going, approve
+    // is still not landed: a change off the default branch waits in review.
+    const approveWaits = args.review_verdict === "approve" && statusWrite.status === "done" && ((await liveRun(ctx, task)) || (!isTerminalTaskStatus(task.status) && (await unlandedChange(ctx, task))));
+    if (approveWaits) statusWrite.status = "in_review";
     const nextStatus = statusWrite.status;
 
     const now = Date.now();
@@ -2335,7 +2338,7 @@ export const update = mutation({
     let startedForRole: any | null = null;
     let releasedOwners: TaskOwnerRef[] = [];
     if (args.review_verdict) {
-      updates.review_verdict = await reviewVerdictOf(ctx, args.review_verdict, args.review_note, conv, now);
+      updates.review_verdict = { ...(await reviewVerdictOf(ctx, args.review_verdict, args.review_note, conv, now)), ...(approveWaits ? { waits: true } : {}) };
     }
     // The hold (the-line.md L5): a session is refused; a person moves past it
     // and the note below names the decision.
@@ -2991,6 +2994,7 @@ async function enrichTasks(ctx: any, userId: Id<"users">, result: any[], thread:
     if (t.assignee) allUserIds.add(t.assignee.toString());
   }
   const userMap = new Map<string, { name: string; image?: string; github_username?: string }>();
+  const namer = personNamer(ctx, userId);
   await Promise.all([...allUserIds].map(async (uid) => {
     // A role assignee (org-roles-run-work.md R5) is NOT read here. A role row
     // is patched on every message its sessions sync (the daily token counter),
@@ -3001,13 +3005,13 @@ async function enrichTasks(ctx: any, userId: Id<"users">, result: any[], thread:
     if (ctx.db.normalizeId("org_roles", uid)) return;
     try {
       const u = await ctx.db.get(uid as Id<"users">);
-      if (u) userMap.set(uid, { name: u.name || u.email || "Unknown", image: u.image || u.github_avatar_url, github_username: u.github_username });
+      if (u) userMap.set(uid, { name: await beforeOrNamed(namer, u, u.name || u.email || "Unknown"), image: u.image || u.github_avatar_url, github_username: u.github_username });
     } catch {
       const lower = uid.toLowerCase();
       const u = await ctx.db.query("users").withIndex("by_github_username", (q: any) => q.eq("github_username", uid)).first()
         || await ctx.db.query("users").withIndex("by_github_username", (q: any) => q.eq("github_username", lower)).first();
       if (u) {
-        userMap.set(uid, { name: u.name || u.email || "Unknown", image: u.image || u.github_avatar_url, github_username: u.github_username });
+        userMap.set(uid, { name: await beforeOrNamed(namer, u, u.name || u.email || "Unknown"), image: u.image || u.github_avatar_url, github_username: u.github_username });
       }
     }
   }));
@@ -3427,7 +3431,7 @@ export const webTaskOrigins = query({
       const key = uid.toString();
       if (nameCache.has(key)) return nameCache.get(key);
       let name: string | undefined;
-      try { const u = await ctx.db.get(uid as Id<"users">); name = u ? (u.name || u.email || undefined) : undefined; } catch {}
+      try { const u = await ctx.db.get(uid as Id<"users">); name = u ? await beforeOrNamed(namerFor(ctx, userId), u, u.name || u.email || undefined) : undefined; } catch {}
       nameCache.set(key, name);
       return name;
     };
@@ -3484,7 +3488,7 @@ export async function performWebActiveSessions(ctx: { db: any }, userId: Id<"use
       const cached = nameCache.get(key);
       if (cached) return cached;
       const p: Promise<string | undefined> = ctx.db.get(uid as Id<"users">)
-        .then((u: any) => (u ? (u.name || u.email || undefined) : undefined))
+        .then(async (u: any) => (u ? await beforeOrNamed(namerFor(ctx, userId), u, u.name || u.email || undefined) : undefined))
         .catch(() => undefined);
       nameCache.set(key, p);
       return p;
@@ -4289,8 +4293,8 @@ export const webCreate = mutation({
 
 /** Create a task as `userId`, the way the web's create does: the hosted
  *  assistant's create_task runs this same path for the person it works for. */
-/** `source`: a task the priority pass made for the person (priorityPassLinkWrite writeLinks), not one they made; every other caller is a person's create. */
-export async function createTaskAs(ctx: MutationCtx, userId: Id<"users">, args: ObjectType<typeof webCreateArgs>, { source }: { source?: "priority_pass" } = {}) {
+/** `source`: a task the priority pass made for the person (priorityPassLinkWrite writeLinks), not one they made; "agent": one the server files for a role (cardRescue.ts); every other caller is a person's create. */
+export async function createTaskAs(ctx: MutationCtx, userId: Id<"users">, args: ObjectType<typeof webCreateArgs>, { source }: { source?: "priority_pass" | "agent" } = {}) {
   // Idempotency: a retried or replayed create carries the same client_key,
   // so return the row it already made instead of inserting a duplicate.
   if (args.client_key) {

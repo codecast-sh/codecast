@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { api } from "./_generated/api";
-import { DAY, NOW, world } from "./prioritiesWorld.testkit";
+import { DAY, NOW, holdClock, world } from "./prioritiesWorld.testkit";
+
+holdClock();
 
 // A priority's pushes to main and the deploys that carried them (priorityShips.forPriority), read end to end from
 // the tables. Synthetic data only.

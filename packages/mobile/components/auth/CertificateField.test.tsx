@@ -51,11 +51,11 @@ beforeEach(() => {
 const EMPTY: CertDraft = { saved: null, locked: false, staged: null, removed: false };
 const PICKED = { canceled: false, assets: [{ uri: 'file:///tmp/me.p12', name: 'me.p12' }] };
 
-function open() {
+function open(extra: { offered?: boolean; onPrompt?: (open: boolean) => void } = {}) {
   const changes: CertDraft[] = [];
   let tree!: import('react-test-renderer').ReactTestRenderer;
   // StrictMode mounts, unmounts and mounts again: the row must still work after it.
-  TestRenderer.act(() => { tree = TestRenderer.create(<React.StrictMode><CertificateField draft={EMPTY} onChange={(d) => changes.push(d)} /></React.StrictMode>); });
+  TestRenderer.act(() => { tree = TestRenderer.create(<React.StrictMode><CertificateField draft={EMPTY} onChange={(d) => changes.push(d)} {...extra} /></React.StrictMode>); });
   const press = (label: string) => TestRenderer.act(async () => { tree.root.findByProps({ accessibilityLabel: label }).props.onPress(); });
   const settle = (done: () => void) => TestRenderer.act(async () => { done(); });
   return { changes, press, settle, leave: () => TestRenderer.act(() => tree.unmount()) };
@@ -89,4 +89,27 @@ test('a file picked after the form is gone is deleted', async () => {
   row.leave();
   await row.settle(() => pick.settle(PICKED));
   expect(log).toEqual(['file file:///tmp/me.p12']);
+});
+
+test('the form is told while the passphrase prompt is open, and when it is not', async () => {
+  const told: boolean[] = [];
+  const row = open({ onPrompt: (isOpen) => told.push(isOpen) });
+  await row.press('Add certificate');
+  await row.settle(() => pick.settle(PICKED));
+  expect(told[told.length - 1]).toBe(true);
+  await row.press('Cancel certificate import');
+  expect(told[told.length - 1]).toBe(false);
+  // Leaving with the prompt open ends it too.
+  pick = later();
+  await row.press('Add certificate');
+  await row.settle(() => pick.settle(PICKED));
+  expect(told[told.length - 1]).toBe(true);
+  row.leave();
+  expect(told[told.length - 1]).toBe(false);
+});
+
+test('a row that is not offered draws nothing', async () => {
+  const row = open({ offered: false });
+  await expect((async () => row.press('Add certificate'))()).rejects.toThrow();
+  row.leave();
 });

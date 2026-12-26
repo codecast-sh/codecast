@@ -15,6 +15,7 @@ import { authTables } from "@convex-dev/auth/server";
 import { v } from "convex/values";
 import { AGENT_STATUSES, DAEMON_COMMANDS, TEAM_FEATURE_KEYS, type TeamFeatureKey } from "@codecast/shared/contracts";
 import { secretExtraFields } from "./lib/secretFields";
+import { userModelPreferenceFields } from "./lib/userModelPreferences";
 import { userPrivacyFields } from "./lib/userPrivacyFields";
 import { cloudAutoscaleValidator, cloudHostReportValidator, cloudPlacementProgressValidator, hostReadinessValidator, localMirrorValidator } from "./lib/cloudHostValidators";
 import { openTaskValidator } from "./lib/openTasksValidator";
@@ -55,6 +56,7 @@ import { deliveryTargetValidator } from "./lib/registerOnly";
 import { assistantTables } from "./assistantSchema";
 import { castMachineTables } from "./castMachinesSchema";
 import { daemonCommandClaimTables } from "./daemonCommandClaimsSchema";
+import { stopRecordValidator } from "./stopRecordSchema";
 import { dataSyncTables } from "./dataSyncSchema";
 import { oauthConnectorTables } from "./oauthConnectorsSchema";
 import { issueSyncTables, taskExternalValidator, taskCommentExternalValidator } from "./issueSyncSchema";
@@ -63,6 +65,7 @@ import { expectationTables } from "./expectationsSchema";
 import { machineResourceTables } from "./machineResourcesSchema";
 import { deviceStartQueueFields, startQueueFields, subagentFleetFields, subagentSlotsTable } from "./startQueuesSchema";
 import { teamHostTables } from "./teamHostsSchema";
+import { voiceFeatureFields } from "./lib/voiceFeatureSchema";
 import { repoReadTables } from "./repoReadSchema";
 import { accountPoolTables } from "./accountPoolSchema";
 import { managedDeviceTables, teamPolicyValidator } from "./managedDevicesSchema";
@@ -241,8 +244,7 @@ export default defineSchema({
     // with it off nothing about their voice is stored and they are never
     // suggested as a speaker. Written only by the person (setVoiceIdEnabled).
     voice_id_enabled: v.optional(v.boolean()),
-    // Whether this person may dictate into text boxes (dictation.ts). Absent is off.
-    dictation_enabled: v.optional(v.boolean()),
+    ...voiceFeatureFields,
     // "anchor" is an anchor's synthetic identity. "slack" is the bridge identity
     // a Slack workspace speaks through when a Slack person has no codecast
     // account (slackSync): one per installation, named after the workspace, and
@@ -299,19 +301,7 @@ export default defineSchema({
     telemetry_opt_out: v.optional(v.boolean()),
     // Retired with the automatic ask suggestions; kept for the rows that hold it.
     ask_observer_enabled: v.optional(v.boolean()),
-    // Codecast-owned default model per agent client (client id → shared-contract
-    // option key, e.g. { claude: "fable" }). enqueueStartSession applies it when
-    // a launch carries no explicit per-session model, so every managed session
-    // launches with an explicit model flag and the agent's own saved default —
-    // a file any /model one-shot can rewrite — never decides. Set from the
-    // model picker's "Set as default"; validated against findModelOption.
-    default_models: v.optional(v.record(v.string(), v.string())),
-    // The agent clients this user's pickers show (registry ids). Absent means
-    // the registry default (pinnedAgentIds in shared/contracts/agentClients).
-    pinned_agents: v.optional(v.array(v.string())),
-    // The registry ids pinned_agents was chosen from, written with it. A client
-    // missing here was added later and follows its own default.
-    pinned_agents_known: v.optional(v.array(v.string())),
+    ...userModelPreferenceFields,
     notification_preferences: v.optional(v.object({
       team_session_start: v.boolean(),
       mention: v.boolean(),
@@ -490,6 +480,7 @@ export default defineSchema({
       codex: v.optional(v.union(v.literal("default"), v.literal("full_auto"), v.literal("bypass"))),
       gemini: v.optional(v.union(v.literal("default"), v.literal("bypass"))),
       muse: v.optional(v.union(v.literal("default"), v.literal("bypass"))),
+      antigravity: v.optional(v.union(v.literal("default"), v.literal("auto"), v.literal("bypass"))),
     })),
     // Settings → Agents "Claude sessions run in": the backend new Claude
     // sessions start on. Unset = DEFAULT_CLAUDE_BACKEND (shared/contracts).
@@ -501,6 +492,7 @@ export default defineSchema({
       gemini: v.optional(v.record(v.string(), v.string())),
       cursor: v.optional(v.record(v.string(), v.string())),
       muse: v.optional(v.record(v.string(), v.string())),
+      antigravity: v.optional(v.record(v.string(), v.string())),
     })),
     available_agents: v.optional(v.array(v.object({
       name: v.string(),
@@ -1012,6 +1004,8 @@ export default defineSchema({
     team_visibility: v.optional(v.union(v.literal("summary"), v.literal("full"), v.literal("private"))),
     status: v.union(v.literal("active"), v.literal("completed")),
     share_token: v.optional(v.string()),
+    // When it last became private: links to its messages made before then are closed (lib/shareToken.ts).
+    message_links_closed_at: v.optional(v.number()),
     // The owner lets anonymous viewers of the share link suggest messages
     // (guestSuggestions.ts). Each one waits for the owner to send it.
     guest_suggestions: v.optional(v.boolean()),
@@ -1253,6 +1247,7 @@ export default defineSchema({
     // opens or the agent pins (shared isDimmed derives it; a stale stamp is inert).
     inbox_dimmed_at: v.optional(v.number()),
     inbox_killed_at: v.optional(v.number()),
+    stop_record: v.optional(stopRecordValidator), // who ended the session, and when its machine said the process was gone (lib/seatKill.ts)
     // Set when a temporary session expired (lib/temporarySessions): access checks, isRunLog and the inbox projection hide the row until Keep clears it. A list that reads this table directly must test isExpiredTemporary itself.
     temporary_expired_at: v.optional(v.number()),
     named_outside: v.optional(v.string()), // what a doc, plan or task row wrote this session's id into: "doc", "plan" or "task" (nameOutside, lib/accessKeys)
@@ -2336,6 +2331,23 @@ export default defineSchema({
     live: v.boolean(),
   }),
 
+  // What one silent state correction replaced, so a whole run of them can be
+  // undone (idleSummary.correctSettle; modelOutageBackfill `undoChecks`).
+  settle_corrections: defineTable({
+    conversation_id: v.id("conversations"),
+    /** The run that wrote it: when it started. */
+    run: v.number(),
+    /** The session's updated_at at the write; a session that moved on since is left alone. */
+    updated_at: v.number(),
+    /** Each field written, as [before, after]; null stands for absent. */
+    fields: v.record(v.string(), v.array(v.any())),
+    viewers: v.array(v.object({ id: v.id("session_viewer_triage"), fields: v.record(v.string(), v.array(v.any())) })),
+    was_waiting: v.boolean(),
+    now_waiting: v.boolean(),
+  })
+    .index("by_run", ["run"])
+    .index("by_conversation", ["conversation_id"]),
+
   // Story & Summary densities. Both are chunked first-person retellings cached
   // as JSON. `story` is an array of beats (each spans several turns); `summary`
   // is a coarser array of phases built by grouping the beats. Each level tracks
@@ -2774,6 +2786,9 @@ export default defineSchema({
     .index("by_conversation_status_queue", ["conversation_id", "status", "queue_at", "created_at"])
     .index("by_conversation_status_kill_generation", ["conversation_id", "status", "kill_generation"])
     .index("by_user_status", ["from_user_id", "status"])
+    // A person's newest messages whatever their status, sent and received (sessionThreads.listSessionThreads).
+    .index("by_user_created", ["from_user_id", "created_at"])
+    .index("by_owner_created", ["owner_user_id", "created_at"])
     // The daemon polls by the TARGET owner (owner_user_id), not the sender, so a teammate's
     // message lands in the right daemon's queue. Replaces by_user_status for delivery routing.
     .index("by_owner_status", ["owner_user_id", "status"])
@@ -3274,6 +3289,18 @@ export default defineSchema({
     })),
     // "Accept direct links" off: folderSync never asks this machine for a direct grant.
     direct_links_off: v.optional(v.boolean()),
+    // True while this desktop machine's Chrome bridge host holds a connected real
+    // Chrome extension (not a cloud host's own Chrome). Lets cloud/team boxes
+    // route `cast browser` to an online signed-in Mac without SSH setup.
+    browser_bridge_ready: v.optional(v.boolean()),
+    // Turned off on this machine (`cast browser extension peer off`):
+    // other devices of the same user may not drive this machine's Chrome.
+    peer_browser_off: v.optional(v.boolean()),
+    // Shared team host device ids explicitly opted in on this desktop
+    // (`cast browser extension peer allow <device-id>`). Stored on the
+    // desktop's own disk and reported via heartbeat so a shared box can never
+    // grant itself access.
+    peer_browser_allowed_devices: v.optional(v.array(v.string())),
     // When this machine asked for folders (folderSync rate limit), inside the window only.
     folder_export_at: v.optional(v.array(v.number())),
   })
@@ -3656,6 +3683,8 @@ export default defineSchema({
     shepherd_pending_reasons: v.optional(v.array(v.string())),
     // ct- ids parsed from title, body and head_ref.
     task_ids: v.optional(v.array(v.id("tasks"))),
+    // Merged into a branch other than the repository's default, so its change is not on main (lib/unlandedChange).
+    merged_off_main: v.optional(v.boolean()),
     // Tasks with a wait still waiting on this PR (task-graph.md TG2), so a
     // state or checks move settles only them. Added by lib/waitWrite.writeWaits,
     // pruned by taskWaits.settlePr.
@@ -3808,6 +3837,8 @@ export default defineSchema({
       v.literal("dismissed")
     ),
     body: v.optional(v.string()),
+    // GitHub's time for that body: an older edit that comes late does not replace it.
+    github_updated_at: v.optional(v.number()),
     submitted_at: v.number(),
     // Set when the pull request's owning session was handed this review as a
     // message (reviews.deliverSubmittedReview). The webhook's own wake for the
@@ -3895,6 +3926,8 @@ export default defineSchema({
     created_at: v.number(),
     updated_at: v.optional(v.number()),
     github_comment_id: v.optional(v.number()),
+    // GitHub's time for the text we hold: an older edit that comes late does not replace it.
+    github_edited_at: v.optional(v.number()),
     // The FIRST comment of the thread this one replies to (GitHub's
     // comment.in_reply_to_id). A review thread is a conversation, and whether it
     // is still outstanding depends on who spoke last in it, not on the comment
@@ -4095,7 +4128,9 @@ export default defineSchema({
     group_id: v.optional(v.id("event_groups")),
     data: v.optional(externalEventDataValidator),
     dedupe_key: v.string(),
+    // When we heard of it. `made_at` is when it was made, kept only for news that came late (lib/lateNews).
     created_at: v.number(),
+    made_at: v.optional(v.number()),
   })
     .index("by_team_created", ["team_id", "created_at"])
     // listForTeam and the Changes scans read source_id = undefined here, so a
@@ -4108,6 +4143,16 @@ export default defineSchema({
     .index("by_conversation_created", ["conversation_id", "created_at"])
     .index("by_task_created", ["task_id", "created_at"])
     .index("by_dedupe_key", ["dedupe_key"]),
+
+  // The tasks an external event names after its first (external_events.task_id), so each finds its own pushes and pull
+  // requests (lib/unlandedChange). Written with the event (externalEvents.ts).
+  external_event_tasks: defineTable({
+    task_id: v.id("tasks"),
+    event_id: v.id("external_events"),
+    created_at: v.number(),
+  })
+    .index("by_task_created", ["task_id", "created_at"])
+    .index("by_event", ["event_id"]),
 
   // A deploy as an object (docs/architecture/deploys.md): one version going
   // live on one target, with what it carried and who started it. The line's
@@ -4936,6 +4981,7 @@ export default defineSchema({
       v.literal("deploy_dropped_work"),
       // A deploy that went out by itself (policy auto) failed, addressed to the person it ran as (deploys.onDeployStatus).
       v.literal("auto_deploy_failed"),
+      v.literal("deploy_behind"), // a target stays behind main past its deadline (deployBehind.ts)
       // Production is still paused and the recipient lifts it (deployPause.remindPauses), in working hours.
       v.literal("production_paused"),
       // The last blocker of a task assigned to the recipient cleared and no
@@ -5356,6 +5402,9 @@ export default defineSchema({
     ),
     // Published artifact slug (cast publish) carrying a full HTML report.
     report_slug: v.optional(v.string()),
+    // The pages a run named when it asked through another account's session (askCore), and the account it asked as:
+    // that account alone vouches for them, the card's own for every other page (lib/decisionAccess cardFilesPage).
+    run_pages: v.optional(v.object({ by: v.id("users"), slugs: v.array(v.string()) })),
     // A change card (the-line-end-to-end.md LE10, shared/contracts/changeCard.ts):
     // the web renders it natively in place of a report. Validated on ask.
     card: v.optional(v.any()),
@@ -5427,6 +5476,9 @@ export default defineSchema({
     answer_text: v.optional(v.string()),
     // multi: number[] (indexes); rank: number[] (ordered); form: Record<key, value>.
     answer_json: v.optional(v.any()),
+    // Keys of a form's fields its answer may hold untouched: an older app filled them in and the person never said so
+    // (lib/decisionVerdict).
+    answer_unconfirmed: v.optional(v.array(v.string())),
     // The task this decision blocks or informs, and the station (task status
     // category or team status id) the task is held at.
     task_id: v.optional(v.id("tasks")),
@@ -5882,8 +5934,16 @@ export default defineSchema({
     ci_redrain_at: v.optional(v.number()),
   })
     .index("by_delivery_id", ["delivery_id"])
+    // Nothing reads by_processed. Convex refuses to drop an index this large unless the deploy is run with
+    // --allow-deleting-large-indexes, which Land does not pass, so it goes in a deploy of its own.
     .index("by_processed", ["processed"])
     .index("by_ci_pending", ["ci_repository", "processed"]),
+
+  // Pull request comments deleted on GitHub, so an older event of one that comes late does not store it again
+  // (lib/githubDeletedComments.ts). Kept a week.
+  github_deleted_comments: defineTable({
+    github_comment_id: v.number(),
+  }).index("by_github_comment_id", ["github_comment_id"]),
 
   // Whether a drain is on its way for a key (lib/drainMarker.ts): a sync
   // outbox scope ("outbox:<scope>") or a repository's CI queue ("ci:<repo>").
@@ -5992,8 +6052,15 @@ export default defineSchema({
     // share_token (minted at share time if the sharer owns the conversation).
     include_conversation_link: v.optional(v.boolean()),
     created_at: v.number(),
+    // The session the messages are in. Absent on older links, placed by message_id.
+    conversation_id: v.optional(v.id("conversations")),
+    // Turned off, when and by whom. A closed link never opens again.
+    revoked_at: v.optional(v.number()),
+    revoked_by: v.optional(v.id("users")),
   })
-    .index("by_share_token", ["share_token"]),
+    .index("by_share_token", ["share_token"])
+    .index("by_conversation", ["conversation_id"])
+    .index("by_user_conversation", ["user_id", "conversation_id"]),
 
   system_config: defineTable({
     key: v.string(),
@@ -6935,6 +7002,9 @@ export default defineSchema({
       by_conversation_id: v.optional(v.id("conversations")),
       at: v.number(),
       note: v.optional(v.string()),
+      // An approve that did not close the task: its change was not on the default branch, or a run was still going.
+      // The task closes when that change lands (lib/taskLanded). Gone once the task leaves review.
+      waits: v.optional(v.boolean()),
     })),
     estimated_minutes: v.optional(v.number()),
     actual_minutes: v.optional(v.number()),
@@ -6960,8 +7030,10 @@ export default defineSchema({
     closed_at: v.optional(v.number()),
     // The newest commit that names this task and landed on its repository's
     // default branch (a push webhook, lib/taskLanded): a fix merged by hand or
-    // committed straight to main, which no run of the line recorded.
-    landed: v.optional(v.object({ sha: v.string(), at: v.number(), url: v.string(), repository: v.string(), branch: v.string() })),
+    // committed straight to main, which no run of the line recorded. `own_at` is when the task's own change last landed
+    // (0 or absent: none is known to have), which a later commit that mentions the task leaves alone. `at` is when we
+    // heard of it; `landed_at` its place in the branch's order (or when its pull request merged), kept when that differs.
+    landed: v.optional(v.object({ sha: v.string(), at: v.number(), url: v.string(), repository: v.string(), branch: v.string(), own_at: v.optional(v.number()), landed_at: v.optional(v.number()) })),
     // Provider twin: a Linear issue or a GitHub issue backing this task.
     // Server authored only. docs/architecture/issue-sync.md S1.1.
     // Public sharing: "anyone with the link" (publicShare.ts).
@@ -8416,6 +8488,25 @@ export default defineSchema({
     // A session in a checkout that never reported reads its repository's newest report.
     .index("by_user_repository_updated", ["user_id", "repository", "updated_at"]),
 
+  // The own flows a repository's default branch holds (repoFlows.ts reportDefaultBranch), one row per workspace key
+  // that may read them and repository: the team's when the reporter's folder rule shares the checkout, else the
+  // person's own. `root` is the checkout that read it: the person's folder rules are asked about it again on every
+  // read, so a repository they stop sharing leaves the team at once. `committed_at` is the commit's time and
+  // `position` how many commits lead to it: the newest stands. `flows` is shaped as checkout_flows', checked by the mutation's validator.
+  repository_flows: defineTable({
+    user_id: v.id("users"),
+    workspace: v.string(),
+    root: v.string(),
+    repository: v.string(),
+    hash: v.string(),
+    flows: v.array(v.any()),
+    committed_at: v.number(),
+    position: v.number(),
+    updated_at: v.number(),
+  })
+    .index("by_user", ["user_id", "repository"])
+    .index("by_workspace_repository", ["workspace", "repository"]),
+
   workflows: defineTable({
     user_id: v.id("users"),
     team_id: v.optional(v.id("teams")),
@@ -8679,6 +8770,12 @@ export default defineSchema({
     })),
     goal_override: v.optional(v.string()),
     project_path: v.optional(v.string()),
+    // The repository the run works in (`owner/name`), from what the person's sessions recorded in its folder: whose
+    // own flow of a shared name it ran (web flowOfRun). Unset when no session there saw a remote.
+    repository: v.optional(v.string()),
+    // The branch the run was given to judge or land, from its runner: a merge of it is the task's own change, whatever
+    // the branch is called (lib/unlandedChange). A line run makes its own later, named for its task.
+    branch: v.optional(v.string()),
     primary_session_id: v.optional(v.string()),
     primary_conversation_id: v.optional(v.id("conversations")),
     // The session that ran `cast workflow run`: session nodes spawn under it
@@ -8808,6 +8905,7 @@ export default defineSchema({
     .index("by_share_token", ["share_token"])
     // A daemon's sweep for its own live runs whose runner is gone.
     .index("by_runner_device_status", ["runner_device", "status"])
+    .index("by_branch", ["branch"])
     .index("by_user_id", ["user_id"])
     // One person's live runs (sessionMigrations.movabilityFacts), without reading everyone's.
     .index("by_user_status", ["user_id", "status"])

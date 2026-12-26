@@ -53,6 +53,7 @@ export const deviceSettingsValidator = v.object({
   auto_update: v.optional(v.boolean()),
   // Does the session trailer hook add Codecast-Session to commits here?
   session_trailer: v.optional(v.boolean()),
+  wip_snapshots_enabled: optionalBoolean,
   // This machine's `subagents.per_machine` (0 = no limit): the limit every
   // worker counting against it is judged by, whoever spawned it (subagentFleet.ts).
   subagents_per_machine: v.optional(v.number()),

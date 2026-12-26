@@ -34,9 +34,10 @@ import {
   type AccessFlagValues,
   type ArtifactLsRow,
 } from "./publishCommand.js";
-import { apiPost, type PublishDeps } from "./castApi.js";
-import { uploadLargeFiles, uploadMedia } from "./publishUpload.js";
-export { INLINE_BUDGET_BYTES, pathsToUpload, uploadLargeFiles, uploadMedia, uploadMediaFile } from "./publishUpload.js";
+import { apiPost, isOlderBackendRefusal, type PublishDeps } from "./castApi.js";
+import { sendFiles } from "./publishUpload.js";
+export { INLINE_BUDGET_BYTES, pathsToUpload } from "./publishBudget.js";
+export { sendFiles, uploadLargeFiles, uploadMedia, uploadMediaFile } from "./publishUpload.js";
 import { CAST_PLAYER_GUIDE, describePageAnchor, pageEmbedUrl, pageIsMotion, pageUsesPlayer, parsePageAnchor } from "@codecast/shared/contracts";
 import { commandGroup } from "./commandGroupLookup.js";
 import { addVerbHelp, type VerbHelpSpec } from "./verbHelp.js";
@@ -74,7 +75,8 @@ export interface PublishPayload {
   source_path: string;
   kind?: "markdown" | "bundle";
   content?: string;
-  files?: Array<{ path: string; content_b64?: string; upload_id?: string; media_url?: string; size?: number }>;
+  /** A bundle's files, or the pictures of a single page (publishPictures.ts), whose `from` lists the addresses each replaces. */
+  files?: Array<{ path: string; content_b64?: string; upload_id?: string; media_url?: string; size?: number; from?: string[] }>;
   /** Video and audio files, uploaded to media hosting before the publish. */
   media?: Array<{ path: string; abs: string; size: number }>;
   /** Local path of the html document a thumbnail should render. */
@@ -247,17 +249,79 @@ function accessFromOptions(options: {
   return built.payload;
 }
 
+/** --password-stdin keeps the secret out of argv (and out of `ps`). */
+async function readPasswordStdin(options: PublishOptions): Promise<void> {
+  if (!options.passwordStdin) return;
+  const chunks: Buffer[] = [];
+  for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
+  const value = Buffer.concat(chunks).toString("utf8").replace(/\r?\n$/, "");
+  if (!value) {
+    console.error(fmt.error("--password-stdin was set but stdin was empty"));
+    process.exit(1);
+  }
+  options.passwordValue = value;
+}
+
 // ── subcommand actions ───────────────────────────────────────────────────────
 
 async function runLs(deps: PublishDeps, json: boolean): Promise<void> {
   const result = await apiPost(deps, "/cli/artifacts/list", {}, { read: true });
+  const rows: ArtifactLsRow[] = result.artifacts ?? [];
   if (json) {
     console.log(JSON.stringify(result, null, 2));
+    if (result.truncated) console.error(NEWEST_ONLY(rows.length));
     return;
   }
-  const rows: ArtifactLsRow[] = result.artifacts ?? [];
   for (const line of formatArtifactTable(rows)) console.log(line);
-  if (result.truncated) console.log(fmt.muted(`  showing the ${rows.length} most recently updated pages; any page opens by slug or path with cast publish open`));
+  if (result.truncated) console.log(fmt.muted(`  ${NEWEST_ONLY(rows.length)}`));
+}
+
+const NEWEST_ONLY = (shown: number) => `showing only the ${shown} most recently updated pages; cast publish ls --all lists every page`;
+
+/** Every page the account owns, most recently updated first. Throws when any
+ * request fails, so a caller never holds a partial list by mistake. */
+export async function listEveryPage(deps: PublishDeps, manageUrls: boolean): Promise<ArtifactLsRow[]> {
+  const rows: ArtifactLsRow[] = [];
+  let cursor: string | null = null;
+  try {
+    do {
+      const result: any = await apiPost(
+        deps,
+        "/cli/artifacts/list",
+        { all: true, ...(cursor ? { cursor } : {}), ...(manageUrls ? { manage_urls: true } : {}) },
+        { read: true, exitOnError: false },
+      );
+      const next = result?.next_cursor;
+      // Only a null cursor means the end: an answer without one is not the last page.
+      if (!Array.isArray(result?.artifacts) || (next !== null && (typeof next !== "string" || next === cursor))) {
+        throw new Error("the server's answer does not say whether more pages follow");
+      }
+      rows.push(...result.artifacts);
+      cursor = next;
+    } while (cursor !== null);
+  } catch (err) {
+    const why = isOlderBackendRefusal(err) ? "this server is older than the CLI and cannot list every page" : err instanceof Error ? err.message : String(err);
+    throw new Error(`Could not list every page: ${why} (stopped after ${rows.length})`);
+  }
+  return rows.sort((a, b) => b.updated_at - a.updated_at);
+}
+
+async function runLsAll(deps: PublishDeps, json: boolean, manageUrls: boolean): Promise<void> {
+  let rows: ArtifactLsRow[];
+  try {
+    rows = await listEveryPage(deps, manageUrls);
+  } catch (err) {
+    const error = err instanceof Error ? err.message : String(err);
+    if (json) console.log(JSON.stringify({ complete: false, error }, null, 2));
+    console.error(fmt.error(`${error}. No pages were printed.`));
+    process.exit(1);
+  }
+  if (json) {
+    console.log(JSON.stringify({ complete: true, count: rows.length, artifacts: rows }, null, 2));
+    return;
+  }
+  for (const line of formatArtifactTable(rows)) console.log(line);
+  if (rows.length) console.log(fmt.muted(`  complete: all ${rows.length} of your published pages`));
 }
 
 async function runRm(deps: PublishDeps, target: string, json: boolean): Promise<void> {
@@ -516,6 +580,7 @@ interface PublishOptions {
   url?: boolean;
   watch?: boolean;
   password?: string | boolean;
+  passwordStdin?: boolean;
   passwordValue?: string;
   emailGate?: boolean;
   expires?: string;
@@ -561,8 +626,7 @@ export async function publishOnce(
   const payload = buildPublishPayload(absPath, options.title);
   const iconProblem = await localAppIconProblem(payload);
   if (iconProblem) throw new Error(iconProblem);
-  await uploadMedia(deps, payload);
-  await uploadLargeFiles(deps, payload);
+  await sendFiles(deps, payload);
   let thumbB64: string | undefined;
   if (extra.withThumb && options.thumb !== false && payload.entryHtmlPath) {
     thumbB64 = (payload.motion ? await captureMotionThumb(payload.entryHtmlPath) : await captureThumb(payload.entryHtmlPath)) ?? undefined;
@@ -719,7 +783,12 @@ const GATE_FLAGS = ["--password", "--password-stdin", "--no-password", "--email-
 
 /** What `cast publish <verb> --help` prints: each verb's usage and only the flags it reads. */
 export const PUBLISH_VERB_HELP: Record<string, VerbHelpSpec> = {
-  ls: { usage: "cast publish ls [--json]", summary: "Your published pages, newest first", flags: ["--json"] },
+  ls: {
+    usage: "cast publish ls [--all [--manage-urls]] [--json]",
+    summary: "Your 200 most recently updated pages, or every page with --all",
+    flags: ["--all", "--manage-urls", "--json"],
+    note: "--all prints the whole list and says it is complete, or prints no pages and exits 1. Its --json rows carry owner and gate, and no comment counts.",
+  },
   rm: { usage: "cast publish rm <slug|path> [--json]", summary: "Unpublish a page: its URL stops answering", flags: ["--json"] },
   rollback: { usage: "cast publish rollback <slug|path> <version> [--json]", summary: "Publish an earlier version again as the newest one", flags: ["--json"] },
   open: { usage: "cast publish open <slug|path> [--json]", summary: "Print a page's URL (--json for its whole row)", flags: ["--json"] },
@@ -788,14 +857,18 @@ export function registerPublishCommand(program: Command, deps: PublishDeps): voi
     .option("--clear", "state: delete every row of the collection")
     .option("--prompt <text>", stdinText("watch: the brief each wake starts with (default: answer on the page)"))
     .option("--spawn", "watch: run each wake in a fresh session instead of this one")
-    .option("--all", "unwatch: stop every watch of yours on the page, not only this session's")
+    .option("--manage-urls", "ls --all --json: include each page's manage and edit links (whoever holds one can change the page)")
+    .option("--all", "ls: every page you own, not only the newest 200; unwatch: stop every watch of yours on the page, not only this session's")
     .action(async (target: string | undefined, args: string[], options: PublishOptions) => {
       const json = !!options.json;
       if (!target) {
         console.error(fmt.error(PUBLISH_USAGE));
         process.exit(1);
       }
-      if (target === "ls") return runLs(deps, json);
+      if (target === "ls") {
+        const o = options as { all?: boolean; manageUrls?: boolean };
+        return o.all ? runLsAll(deps, json, !!o.manageUrls) : runLs(deps, json);
+      }
       if (target === "video" && !fs.existsSync(target)) return void console.log(CAST_PLAYER_GUIDE);
       if (target === "apps" && !fs.existsSync(target)) return runPublishApps(deps.getCliEndpoint().siteUrl, json);
       if ((target === "install" || target === "uninstall") && !fs.existsSync(target)) {
@@ -838,6 +911,7 @@ export function registerPublishCommand(program: Command, deps: PublishDeps): voi
           const o = options as PublishOptions & { resolve?: string; resolveAll?: boolean };
           return runComments(deps, sub, { resolveId: o.resolve, resolveAll: !!o.resolveAll, json });
         }
+        await readPasswordStdin(options);
         return runSet(deps, sub, options, json);
       }
       if (target === "data" && !fs.existsSync(target)) {
@@ -892,17 +966,7 @@ export function registerPublishCommand(program: Command, deps: PublishDeps): voi
         }
         return runOpen(deps, args[0], json);
       }
-      // --password-stdin keeps the secret out of argv (and out of `ps`).
-      if ((options as { passwordStdin?: boolean }).passwordStdin) {
-        const chunks: Buffer[] = [];
-        for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
-        const value = Buffer.concat(chunks).toString("utf8").replace(/\r?\n$/, "");
-        if (!value) {
-          console.error(fmt.error("--password-stdin was set but stdin was empty"));
-          process.exit(1);
-        }
-        options.passwordValue = value;
-      }
+      await readPasswordStdin(options);
       return runPublish(deps, target, options);
     });
 }

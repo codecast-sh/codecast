@@ -218,6 +218,9 @@ describe("the personal journey, as its reports arrive", () => {
     expect(resumeOf(quoted as any, personal.nodes)).toBeNull();
     expect(resumeOf(cut as any, storedRow.nodes)).toEqual(resumeOf(cut as any, personal.nodes));
     expect(resumeOf(quoted as any, storedRow.nodes)).toBeNull();
+    // Nodes that keep no words of their own read the library's, whatever sets the flow apart in a workspace's pool.
+    const bare = personal.nodes.map(({ stop: _, ...n }: any) => n);
+    for (const slug of ["personal", "personal@acme/app"]) expect(resumeOf(cut as any, bare, slug)).toEqual({ at: "land", label: "Land" });
   });
 
   test("a refused resume says the server's own words, never the error's envelope", () => {

@@ -1,9 +1,10 @@
+import { personNameFor } from "./lib/personNaming";
 import { internalMutation, mutation, query } from "./functions";
 import { chainReaches, currentManagers, dropLegacyEntry, mayEditManagersAs, rolePeopleIds, writeManagers } from "./orgPeople";
 import { roleRunner } from "./lib/seatPlace";
 import { internalQuery } from "./_generated/server";
 import { internal } from "./_generated/api";
-import { applyPause, applyReactivate, applyResume, applyRunNow, applyTaskUpdate, cancelTasksOriginatingFrom, patchTask, ensureRoleEventTriggers, refreshArmedTriggerKind } from "./agentTasks";
+import { applyPause, applyReactivate, applyResume, applyRunNow, applyTaskUpdate, cancelTasksOriginatingFrom, patchTask, ensureRoleEventTriggers } from "./agentTasks";
 import { insertTask } from "./lib/triggerInsert";
 import { handRoleTriggersToRunner } from "./lib/agentTaskRows";
 import { HEAD_OF_PEOPLE_JOB } from "@codecast/shared/contracts/headOfPeoplePrompt";
@@ -72,8 +73,7 @@ import { COMPANY_REVIEW_EVERY_MS, COMPANY_REVIEW_PROMPT, COMPANY_REVIEW_TITLE, R
 import { autonomyChangeWords, defaultTrustFor, switchFromStageWord, trustForSwitch } from "@codecast/shared/contracts/roleAutonomy";
 
 // Org roles: named seats in the reporting structure (docs/architecture/
-// org-roles.md S1, S2, S5). A role has no standing session in this slice; it is
-// the node sessions and other roles report to, plus the scope it owns.
+// org-roles.md S1, S2, S5). A role has no standing session in this slice; it is the node sessions and other roles report to, plus the scope it owns.
 //
 // Every mutation is a thin wrapper over a `perform*` function that takes the
 // db and the caller, so the fake-db tests drive the same code the mutation
@@ -1959,7 +1959,6 @@ async function carrySeat(ctx: any, role: any, fromId: Id<"conversations">, to: a
   }
   const spawned: any[] = await ctx.db.query("agent_tasks").withIndex("by_created_by_conversation", (q: any) => q.eq("created_by_conversation_id", fromId)).collect();
   for (const trigger of spawned) if (isLiveTrigger(trigger)) await patchTask(ctx, trigger, repoint(trigger));
-  await refreshArmedTriggerKind(ctx, to._id);
 
   const queued = (await queuedTurnsOf(ctx, fromId)).filter((row) => !isBootstrapPrompt(row.content));
   if (!queued.length) return;
@@ -1980,7 +1979,7 @@ export async function performRestartRole(ctx: any, userId: Id<"users">, args: { 
     // A restart is a person's gesture: it brings a closed, stashed or killed
     // seat back to the list the way a session's Restart does.
     const { conv: seat } = await resolveRestartTarget(ctx, conv.user_id, conv._id, {});
-    await enqueueKillAndResume(ctx, conv.user_id, seat);
+    await enqueueKillAndResume(ctx, conv.user_id, seat, { explicitRestart: true });
     return { role_id: role._id, conversation_id: conv._id, short_id: conv.short_id };
   }
   refuseReseat(role, "restart it fresh");
@@ -2550,7 +2549,7 @@ export async function performSetReports(
     const u = await ctx.db.get(uid);
     if (!u || u.is_bot) throw new Error("Only a person can report to a role");
     if (role.team_id ? !(await isTeamMember(ctx as any, uid, role.team_id)) : String(uid) !== String(role.scope_user_id)) {
-      throw new Error(`${u.name ?? u.email ?? "That person"} is not in this workspace`);
+      throw new Error(`${personNameFor(u, null)} is not in this workspace`);
     }
   }
   const me: ReportsTo = { kind: "role", role_id: role._id };

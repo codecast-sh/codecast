@@ -9,7 +9,7 @@ import * as path from "node:path";
 import { claudeProjectDirName } from "../../projectPathResolver";
 import { readMcpSources } from "../hostTools";
 import { mirrorForPrepare } from "../prepare";
-import { applyMirrorBundle, readStamp, verifyMirrorStamp } from "./apply";
+import { applyMirrorBundle, mirrorVerifyAnswer, readStamp, verifyMirrorStamp } from "./apply";
 import { parseMirrorBundle } from "./bundle";
 import { pullHostMemory } from "./memoryBack";
 import { readProjectRegistrations, registerProjectContext, unregisterProjectContext } from "./projectRefresh";
@@ -61,7 +61,7 @@ beforeEach(async () => {
     writeLocalStamps: (next) => { stamps = next; },
     log: (m) => logged.push(m),
     build: (opts) => buildHomeMirror({ ...opts, home: local, deviceId: "d", gitEnv: { GIT_CONFIG_GLOBAL: path.join(local, ".gitconfig"), GIT_CONFIG_NOSYSTEM: "1" } }),
-    readStamp: async () => verifyMirrorStamp(remote),
+    readStamp: () => mirrorVerifyAnswer(remote),
     push: async (_host, bytes) => {
       const result = await applyMirrorBundle(await parseMirrorBundle(bytes), { home: remote, configUserId: "u", previousStamp: readStamp(remote), refresh: () => {} });
       return { pushed: true, hash: result.hash, result };

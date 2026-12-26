@@ -316,3 +316,50 @@ test("a decision review opens without moving the reader, and is still open after
     expect(feed.scrollTop).toBe(reading + 100);
   } finally { useInboxStore.setState({ currentUser, sessionDecisions } as any); keyedSizes.clear(); await act(() => root.unmount()); host.remove(); }
 }, 30_000);
+
+test("outgoing handoff notice sits inside a positioned tail wrapper above the virtualizer and navigates on click", async () => {
+  const host = document.createElement("div"); document.body.append(host);
+  const root = createRoot(host);
+  const targetId = "handoff-target-conv";
+  const prevNav = useInboxStore.getState().pendingNavigateId;
+  try {
+    await act(async () => {
+      root.render(
+        <ConvexProviderWithAuth client={client} useAuth={useAuth}>
+          <MemoryRouter>
+            <ConversationView
+              conversation={{
+                ...conversation,
+                _id: "handoff-tail-fixture" as any,
+                handed_off_to_details: { conversation_id: targetId, short_id: "jx7mq99", title: "Merge queue" },
+              }}
+              commits={empty}
+              pullRequests={empty}
+              backHref="/"
+              hideHeader
+              showMessageInput={false}
+              isOwner={false}
+            />
+          </MemoryRouter>
+        </ConvexProviderWithAuth>,
+      );
+    });
+    const notice = host.querySelector<HTMLElement>('[data-session-handoff="outgoing"]');
+    expect(notice).not.toBeNull();
+    // Negative marginTop pulls tail items into the virtualizer's trailing
+    // paddingEnd; the wrapper must stay positioned (`relative`) so the
+    // positioned virtualizer box does not intercept clicks on the link.
+    const tail = notice!.closest<HTMLElement>("[data-conversation-tail]");
+    expect(tail).not.toBeNull();
+    expect(tail!.classList.contains("relative")).toBe(true);
+    expect(Number.parseFloat(tail!.style.marginTop)).toBeLessThan(0);
+    const link = notice!.querySelector<HTMLAnchorElement>("a")!;
+    expect(link.textContent).toContain("Merge queue");
+    await act(async () => { link.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true, cancelable: true, button: 0 })); });
+    expect(useInboxStore.getState().pendingNavigateId).toBe(targetId);
+  } finally {
+    useInboxStore.setState({ pendingNavigateId: prevNav } as any);
+    await act(() => root.unmount());
+    host.remove();
+  }
+}, 30_000);

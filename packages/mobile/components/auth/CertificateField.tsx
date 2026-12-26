@@ -33,7 +33,17 @@ function pickFile(): Promise<Picked | null> {
     .catch(() => null);
 }
 
-export function CertificateField({ draft, onChange, disabled }: { draft: CertDraft; onChange: (draft: CertDraft) => void; disabled?: boolean }) {
+export function CertificateField({ draft, onChange, disabled, offered = true, onPrompt }: {
+  draft: CertDraft;
+  onChange: (draft: CertDraft) => void;
+  disabled?: boolean;
+  /** False for an address that can never hold a certificate (the build's own
+   *  server): the row is not drawn. A passphrase prompt already open stays until it is done with. */
+  offered?: boolean;
+  /** Told when the passphrase prompt opens and when it closes: the form holds
+   *  Check while it is open, so the picked file is never dropped by a Check. */
+  onPrompt?: (open: boolean) => void;
+}) {
   const Theme = useTheme();
   const [supported] = useState(clientCertSupported);
   const [picked, setPicked] = useState<Picked | null>(null);
@@ -42,6 +52,14 @@ export function CertificateField({ draft, onChange, disabled }: { draft: CertDra
   const [importing, setImporting] = useState(false);
   const pickedRef = useRef<Picked | null>(null);
   pickedRef.current = picked;
+
+  const promptOpen = picked !== null;
+  const told = useRef(onPrompt);
+  told.current = onPrompt;
+  useEffect(() => {
+    told.current?.(promptOpen);
+  }, [promptOpen]);
+  useEffect(() => () => told.current?.(false), []);
 
   // The picker's copy of the file holds a private key: it goes with the prompt
   // (import, cancel, replace or leaving the form). A pick or an import
@@ -55,7 +73,7 @@ export function CertificateField({ draft, onChange, disabled }: { draft: CertDra
     };
   }, []);
 
-  if (!supported) return null;
+  if (!supported || (!offered && !picked)) return null;
 
   const info = draftInfo(draft);
   const expiry = info ? certExpiry(info, Date.now()) : null;
@@ -136,6 +154,7 @@ export function CertificateField({ draft, onChange, disabled }: { draft: CertDra
           accessibilityLabel="Certificate passphrase"
         />
         {error && <Text style={styles.error} accessibilityLiveRegion="polite">{error}</Text>}
+        <Text style={styles.muted}>Import or cancel before checking the server</Text>
         <View style={styles.actions}>
           <TouchableOpacity onPress={cancelPrompt} disabled={importing} hitSlop={8} style={styles.action} accessibilityRole="button" accessibilityLabel="Cancel certificate import">
             <Text style={styles.actionText}>Cancel</Text>

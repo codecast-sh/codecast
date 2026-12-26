@@ -8,6 +8,7 @@
 // open pull request, it is mirrored there so the reviewer sees it where they
 // already work.
 
+import { personNameFor } from "./lib/personNaming";
 import { v } from "convex/values";
 import { mutation, query, internalMutation, internalQuery, internalAction } from "./functions";
 import { internal } from "./_generated/api";
@@ -35,7 +36,7 @@ import { codeThreadRootKey } from "@codecast/shared/comments";
 import { codeAnchorValidator } from "./lib/codeAnchorValidator";
 import { isQuoteRow } from "./lib/quoteRows";
 import { isConversationComment, withoutBorrowedRows } from "./lib/conversationCommentRows";
-import { forgetRevokedMirrorToken, mirrorTokenFor } from "./lib/prAppAccess";
+import { forgetRevokedMirrorToken, mirrorTokenFor, tokenForPR } from "./lib/prAppAccess";
 
 const GITHUB_API_BASE = "https://api.github.com";
 // The feed row clips a long summary and expands it on click, so keep the whole
@@ -241,7 +242,7 @@ async function fanOutCodeComment(
   opts: { teamId: Id<"teams">; actorId: Id<"users">; parent?: Doc<"review_comments"> | null },
 ): Promise<void> {
   const actor = await ctx.db.get(opts.actorId);
-  const actorName = actor?.name || actor?.github_username || actor?.email || "Someone";
+  const actorName = personNameFor(actor, null);
   const repository = comment.repository ?? "";
   const place = codeCommentPlace(comment);
   const entityId = await codeCommentEntityId(ctx, comment);
@@ -706,7 +707,7 @@ export const mirrorThreadResolution = internalAction({
       }
     }
     if (!result) {
-      const token: string | null = await ctx.runAction(internal.prShepherd.tokenForPR, { pr_id: pr._id });
+      const token: string | null = await tokenForPR(ctx, pr._id);
       if (!token) return { ok: false, reason: "no_token" };
       result = await resolve(token);
     }

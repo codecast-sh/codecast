@@ -39,7 +39,7 @@ export interface AdoptDeps {
   upsert: (h: CloudHost) => void;
 }
 
-async function serverDevices(): Promise<HostDeviceRow[]> {
+export async function serverDevices(): Promise<HostDeviceRow[]> {
   const { convexClient } = await import("../remote/convexClient.js");
   const cc = await convexClient({ timeoutMs: 10_000 });
   return cc.client.query(cc.api.devices.listDevices, { api_token: cc.token });
@@ -185,12 +185,12 @@ export function noAwsAccess(message: string): string | null {
 
 const openToChecks = (d: HostDeviceRow) => d.cloud_host?.provider === "aws" && !d.reserved_for?.trim();
 
-/** The check hosts saved earlier that are still this person's and reserved for nothing. With the server out of reach, the last answer stands. */
+/** The check hosts saved earlier that are still this person's and reserved for nothing. With the server out of reach nobody can say so, and none is used. */
 export async function currentCheckHosts(devices: () => Promise<HostDeviceRow[]> = serverDevices): Promise<CloudHost[]> {
   const hosts = readCheckHosts();
   if (!hosts.length) return [];
-  const rows = await devices().catch(() => null);
-  return rows ? hosts.filter((h) => rows.some((d) => d.cloud_host?.instance_id === h.id && openToChecks(d))) : hosts;
+  const rows = await devices().catch(() => []);
+  return hosts.filter((h) => rows.some((d) => d.cloud_host?.instance_id === h.id && openToChecks(d)));
 }
 
 /**

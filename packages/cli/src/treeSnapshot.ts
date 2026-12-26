@@ -205,29 +205,37 @@ function queueSignal(stateDir: string, queue: boolean): AbortSignal | undefined 
  * index and every path is root-relative.
  */
 async function dropUnwanted(top: string, head: string, env: NodeJS.ProcessEnv, opts: { ignored: boolean }): Promise<void> {
-  const candidates = new Set<string>();
-  if (opts.ignored) {
-    const listed = await gitTry(top, ["ls-files", "-z", "--cached", "--ignored", "--exclude-standard"], env);
-    for (const p of (listed ?? "").split("\0")) if (p) candidates.add(p);
+  // Only additions to HEAD can be removed. Compare the private index with
+  // the tree in Git, so a clean checkout never needs an ignore lookup or a
+  // list of all its tracked files. A rename's destination is also an addition.
+  const changes = await git(top, [
+    "diff-index", "--cached", "--no-renames", "--diff-filter=A", "--ignore-submodules=none", "--raw", "-z", head, "--",
+  ], env);
+  const fields = changes.split("\0");
+  const drop: string[] = [];
+  const files: string[] = [];
+  // Raw -z records alternate between a header and the literal path.
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    const name = fields[i + 1];
+    if (fields[i].startsWith(":000000 160000 ")) drop.push(name);
+    else if (opts.ignored) files.push(name);
   }
-  // `ls-files -s -z`: "<mode> <sha> <stage>\t<path>\0"; 160000 is a gitlink.
-  const staged = await gitTry(top, ["ls-files", "-s", "-z"], env);
-  for (const entry of (staged ?? "").split("\0")) {
-    if (!entry.startsWith("160000 ")) continue;
-    const tab = entry.indexOf("\t");
-    if (tab > 0) candidates.add(entry.slice(tab + 1));
+  if (files.length) {
+    // Prefix paths to preserve leading whitespace through the git helper's
+    // trim. --no-index lets Git apply current rules to previously staged files.
+    const input = files.map(name => "./" + name).join("\0");
+    const ignored = await gitTry(top, ["check-ignore", "--no-index", "-z", "--stdin"], env, input);
+    if (ignored !== null) {
+      for (const name of ignored.split("\0")) if (name) drop.push(name.slice(2));
+    } else {
+      // The previous snapshot can still name children of a directory that is
+      // now a symlink. check-ignore refuses those paths; listing the private
+      // index still applies ignore rules without traversing the new symlink.
+      const listed = await gitTry(top, ["ls-files", "-z", "--cached", "--ignored", "--exclude-standard"], env);
+      const additions = new Set(files);
+      for (const name of (listed ?? "").split("\0")) if (additions.has(name)) drop.push(name);
+    }
   }
-  if (!candidates.size) return;
-  const list = [...candidates];
-  // A newly ignored node_modules can name tens of thousands of paths: past a
-  // few hundred, list HEAD whole rather than risk the argument limit. A failed
-  // listing drops nothing, since dropping is only right for what HEAD lacks.
-  const tracked = await gitTry(top, list.length > 500
-    ? ["ls-tree", "-r", "-z", "--name-only", head]
-    : ["--literal-pathspecs", "ls-tree", "-r", "-z", "--name-only", head, "--", ...list]);
-  if (tracked === null) return;
-  const inHead = new Set((tracked ?? "").split("\0").filter(Boolean));
-  const drop = list.filter((p) => !inHead.has(p));
   // Not `git rm --cached`: before it drops a gitlink it runs `git status
   // --porcelain -uall` inside that checkout, untracked walk and all, which is
   // the very cost this removes. update-index edits the index and nothing else.
@@ -246,10 +254,11 @@ async function dropUnwanted(top: string, head: string, env: NodeJS.ProcessEnv, o
  * snapshot nothing waits on (a turn's end). A prompt's must hold the tree from
  * before the agent writes, a person waits on a rewind's, and the sweep has its
  * own limit; those wait only for their own checkout.
+ * `opts.restart`: begin a new chain, so nothing taken before is behind this one.
  */
 export async function createTurnSnapshot(
   cwd: string,
-  opts: { paths?: string[]; exclude?: string[]; queue?: boolean } = {},
+  opts: { paths?: string[]; exclude?: string[]; queue?: boolean; restart?: boolean } = {},
 ): Promise<TurnSnapshot | null> {
   const stateDir = await snapshotStateDir(cwd);
   if (!stateDir) return null;
@@ -288,7 +297,7 @@ export async function createTurnSnapshot(
     const headTree = await git(cwd, ["rev-parse", `${head}^{tree}`]);
     const dirty = tree !== headTree;
 
-    let prev = readHead(stateDir);
+    let prev = opts.restart ? null : readHead(stateDir);
     if (prev && (await gitTry(cwd, ["cat-file", "-e", `${prev.sha}^{commit}`])) === null) prev = null;
     const takenAt = Date.now();
 
@@ -328,6 +337,40 @@ export async function createTurnSnapshot(
     };
   };
   return serialized(stateDir, () => queued ? snapshotSlots.run(capture, { hurry: queued }) : capture());
+}
+
+/**
+ * The snapshot to push for `snap`: itself, or the first of a new chain when an
+ * earlier snapshot behind it holds a file the ignore rules now cover. A push
+ * sends the whole chain, and dropUnwanted cleans only the newest tree: an .env
+ * captured before anyone ignored it would still go out inside the older one.
+ * So would a token written into a tracked .env that was untracked and ignored
+ * afterwards. A git that cannot answer restarts the chain too. A file today's
+ * HEAD still tracks never does: ignored or not, it is content.
+ */
+export async function snapshotToPush(cwd: string, snap: TurnSnapshot): Promise<TurnSnapshot | null> {
+  // A chain's first snapshot, just taken, has no other behind it and its own
+  // tree is clean. An unchanged one may sit on an older HEAD: a commit since
+  // squashed away to take a token out would go out as its parent.
+  if (snap.depth <= 1 && !snap.unchanged) return snap;
+  const top = await gitTry(cwd, ["rev-parse", "--show-toplevel"]);
+  const captured = top && await gitTry(top, [
+    "-c", "log.showSignature=false", "-c", "log.follow=false", "-c", "log.showRoot=true",
+    "log", "-z", "--format=", "--name-only", "--no-renames", "--no-relative", "--diff-filter=AMT", "--diff-merges=first-parent", "--ignore-submodules=none",
+    snap.sha, "--not", snap.base, "--",
+  ]);
+  if (top && captured === "") return snap;
+  if (top && captured) {
+    const input = [...new Set(captured.split("\0").filter(Boolean))].map((name) => "./" + name).join("\0");
+    const ignored = await gitTry(top, ["check-ignore", "--no-index", "-z", "--stdin"], undefined, input);
+    if (ignored === "") return snap;
+    const listed = ignored && await gitTry(top, ["ls-tree", "-r", "-z", "--name-only", "--full-tree", snap.base]);
+    if (ignored && listed) {
+      const tracked = new Set(listed.split("\0"));
+      if (ignored.split("\0").every((name) => !name || tracked.has(name.slice(2)))) return snap;
+    }
+  }
+  return createTurnSnapshot(cwd, { restart: true });
 }
 
 async function namedPathsToAdd(cwd: string, paths: string[], env: NodeJS.ProcessEnv): Promise<string[]> {

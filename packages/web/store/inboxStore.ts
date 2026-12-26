@@ -1,5 +1,6 @@
 import { resourceOffloadStubs, cancelResourceBatch, requeueMigrationBatch } from "./resourceOffloadActions";
-import { UNPARKED, type ParkFields } from "@codecast/shared/contracts/decisionPark";
+import { slotsLeaveOut, type InboxProjectionStamp, type SessionsProjectionSlot } from "./livenessSlots";
+import { UNPARKED, type ParkFields } from "@codecast/shared/contracts/decisionPark"; import { leavesFieldsOut } from "@codecast/shared/contracts/decisionForm";
 import { setFocusTop, type PriorityFocus } from "@codecast/shared/contracts/priorityFocus";
 import { movedQueueOrder, queueOrder, renumberQueue } from "../lib/workQueue";
 import { planSyncChange } from "@codecast/shared/team/syncPlan";
@@ -25,7 +26,6 @@ import { crawlScopesClearedBy, crawlWatermarkScope } from "../hooks/syncMetaKeys
 import type { SharedObjectKind } from "@codecast/shared/entities";
 import type { CodeAnchorText } from "@codecast/shared/comments";
 import type { GraphRefStatus, TaskWait } from "@codecast/shared/tasks";
-import { derivePlanState, PLAN_MOVING_MS, PLAN_STATE_RANK, type PlanMember, type PlanStanding } from "@codecast/shared/tasks";
 import { addWaitDraft, removeBlockerEdge, removeBlocksEdge, removeWaitDraft, rollbackWaitDraft, setBlockerEdge, setRelatedEdge, type TaskWaitInput } from "./taskGraphDraft";
 import { carryRingStubs, dropSettledRings } from "../lib/calls/ringStubs";
 import { carryNodeSessions } from "../lib/workflowRun";
@@ -54,15 +54,18 @@ import {
   sync,
   bindUndoStore,
   type DurableCreateContinuation,
+  isLargeStoreKey,
 } from "./mutativeMiddleware";
 import { holdEarlySettle, noteRetiredAck, sameLockValue, takeEarlySettle } from "./replicatedFieldPolicy";
 import { shadowSyncTable, withLiveShadow } from "./liveShadow";
-import { afterCommit, deleteRow, freezeTable, hasRow, rekeyUndoIds, sameShape, seenValue, withoutUndo } from "@platform/engine";
+import { afterCommit, deleteRow, freezeTable, hasRow, rekeyUndoIds, rowOf, sameShape, seenValue, withoutUndo } from "@platform/engine";
 import { isAckSettledLockKey } from "./ackSettledLocks";
 import { adoptWorkspaceSnapshot, createWorkspace, serializeWorkspace, hydrateWorkspace, autoAllowed as wsAutoAllowedPure, isSessionRailOpen, isCommentRailOpen, SESSION_LIST_PANE, TERMINAL_PANE, type PersistedWorkspace, showPane, hidePane, togglePane, setPresentation as wsSetPresentationPure, setSize as wsSetSizePure, type WorkspaceState, type SlotId, type Pane, type Presentation } from "./workspace";
 import { applyWorkbench as applyWorkbenchPure, captureStage, captureViews, captureWorkbench, chipFilterOf, resolveWorkbenchFilter, snapshotViews, type WorkbenchSnapshot } from "./workbench";
 import { declareViewNav, freshHomeLaunchPending, hasViewNavigated, recordNavEvent, settleFreshHomeLaunch, type ViewNavSource } from "./viewNav";
 import { applySyncTable, applySyncRecord, applySyncPatch, applyShapeLocks, noteAckedLock, type PendingEntry } from "./syncProtocol";
+import { dropLock, lockAt, lockEntries } from "./pendingLocks";
+import { createLargeSync } from "./largeSync";
 import { syncTransaction } from "./syncTransaction";
 import { installStoreListenerCensus } from "./storeListenerCensus";
 import { current, isDraft, original } from "mutative";
@@ -380,7 +383,7 @@ import { DEFAULT_SETTINGS_SECTION, type SettingsSectionId } from "../lib/setting
 import { activeWorkspaceKey } from "../lib/workspaceScope";
 import type { AgentChainSpec, AgentDefinitionSpec } from "@codecast/shared/contracts";
 import type { PendingComment } from "../lib/quoteFormat";
-import { isRecordedQuote, mirrorQuoteBatch, type QuoteDraftWire } from "../lib/quoteDraftWire";
+import { isRecordedQuote, mirrorQuoteBatch, refileComments, type QuoteDraftWire } from "../lib/quoteDraftWire";
 import type { Comment as CommentRow } from "../lib/commentThread";
 import { pushInboxViewHistory, sameInboxView, type InboxViewSnapshot } from "../lib/inboxViewHistory";
 import { recordVisitInDraft, type RecentVisit } from "./recentVisitsList";
@@ -402,6 +405,7 @@ import { createProjectUpdatesSlice, type ProjectUpdatesSliceActions } from "./pr
 import { createRepoIconsSlice, type RepoIconsSliceActions } from "./repoIconsSlice";
 import { createProjectRepoLinksSlice, type ProjectRepoLinksSliceActions } from "./projectRepoLinksSlice";
 import { createVoiceSettingsSlice, type VoiceSettingsSliceActions, type VoiceSettingsSliceState } from "./voiceSettingsSlice";
+import { createModelSettingsSlice, type ModelSettingsSliceActions } from "./modelSettingsSlice";
 import { createPhoneSettingsSlice, type PhoneSettingsSliceActions, type PhoneSettingsSliceState } from "./phoneSettingsSlice";
 import { createLineWorkflowSlice, type LineWorkflowSliceActions } from "./lineWorkflowSlice";
 import { createLineSlice, type LineSliceActions } from "./lineSlice";
@@ -1614,9 +1618,9 @@ export type DecisionKind = "single" | "multi" | "rank" | "form";
 // What the web hands answerDecision: one index (single), a typed answer, a
 // list of indexes (multi / rank) or a key→value map (form), or a dismissal.
 // `presence`: the passkey grant string an Ask first Approve spends; it rides
-// the dispatch's arguments to the server's gate and is written to no row.
-export type DecisionAnswerInput = { index?: number; text?: string; json?: any; presence?: string } | { dismiss: true };
-export type DecisionFormField = { key: string; label: string; type: "text" | "number" | "select" | "bool"; options?: string[] };
+// the dispatch's arguments to the server's gate and is written to no row. So does `chosen`: the person answered every
+// field of the form, where an older app may have filled some in (shared/contracts/decisionForm).
+export type DecisionAnswerInput = { index?: number; text?: string; json?: any; presence?: string; chosen?: true } | { dismiss: true };
 export type DecisionHop = { role_id: string; recommendation?: number; note?: string; at: number; passed_at?: number };
 // `via`: the session that carried a person's answer at their word (cast decide answer --for-human).
 export type DecisionParty = { kind: "user" | "role" | "policy"; id: string; via?: string };
@@ -1663,7 +1667,8 @@ export type SessionDecisionItem = {
   category?: string;
   category_proposed?: string;
   doc_id?: string;
-  form?: { fields: DecisionFormField[] };
+  form?: import("@codecast/shared/contracts/decisionForm").DecisionForm;
+  answer_unconfirmed?: string[]; // keys of the form fields an older app may have sent untouched (convex lib/decisionVerdict)
   task_id?: string;
   station?: string;
   stack_id?: string;
@@ -1687,6 +1692,9 @@ export type SessionDecisionItem = {
   /** A line decision's problem: the worst finding's severity, 1 to 10, when a judge scored one. */
   problem_severity?: number | null;
   asked_user_ids?: string[];
+  /** Shown to its people without its readers' pass, and what they found (convex cardRescue.ts). */
+  unpassed?: import("@codecast/shared/contracts/decisionChecking").Unpassed;
+  checks?: Array<{ angle: string; verdict: string; findings: string }>;
   hops?: DecisionHop[];
   answered_by?: DecisionParty;
   grant_id?: string;
@@ -2650,7 +2658,7 @@ function passDecisionDraft(draft: Draft, decisionId: string, to: { kind: "user" 
   if (detail.decision !== row) detail.decision = { ...row };
   if (to.kind === "user") {
     const m = teamMembersOf(draft).find((u: any) => String(u._id) === to.id) ?? draft.decisionHandoffParties[decisionId]?.people.find((u: any) => u._id === to.id);
-    detail.asked_users = [{ _id: to.id, name: m?.name ?? m?.email ?? "a teammate" }];
+    detail.asked_users = [{ _id: to.id, name: m?.name ?? m?.display_name ?? m?.email ?? "a teammate" }];
     return;
   }
   const r = draft.orgTree?.roles.find((x) => String(x._id) === to.id) ?? (draft as any).viewerRoles?.[to.id];
@@ -3029,33 +3037,7 @@ export function filterInboxScopeFromState(st: TeamInboxIdsState & {
 
 // ── Projection stamps: checking data, never render sources (C1/C6) ──────────
 
-// One stamped row from the overlay payload: the server's placement of a
-// projection MEMBER. Stored per scope in sessionsProjection, NEVER on the
-// session row.
-export type InboxProjectionStamp = {
-  bucket: InboxBucket;
-  work_state: WorkState;
-  asking: boolean;
-  below_fold: boolean;
-  // A client recompute scheduling hint and payload staleness signal; the
-  // stale_bucket twin is never rendered.
-  bucket_stale_at: number | null;
-  stale_bucket: InboxBucket | null;
-};
-
-export type SessionsProjectionSlot = {
-  // The payload's projection version — compared against the client's own
-  // INBOX_PROJECTION_VERSION before any diff (deploy skew = silence + metric).
-  v: number;
-  // The payload's epoch: the compare evaluates the shared module AT this clock.
-  epoch: number;
-  // Receipt time on the monotonic clock — payload age for the compare gates.
-  receivedAtMono: number;
-  tally: { shown: InboxTally; folded: InboxTally };
-  set_digest: string | null;
-  truncated: InboxTruncation[];
-  stamps: Record<string, InboxProjectionStamp>;
-};
+export type { InboxProjectionStamp, SessionsProjectionSlot } from "./livenessSlots";
 
 // The overlay-owned FACT fields as the client preserve list: the base list and
 // every other sessions channel carry null for these (the server strips them),
@@ -3152,6 +3134,11 @@ function applyHeldOverlayFacts(sessions: Record<string, unknown>, pending: Recor
     }
   }
   return pending;
+}
+/** No running feed carries this session's liveness: the personal one, and the team's while its board is up. */
+export function livenessFeedsLeaveOut(s: Pick<InboxStoreState, "sessionsProjection" | "clientState">, id: string): boolean {
+  const ui = s.clientState.ui;
+  return slotsLeaveOut(s.sessionsProjection, ui?.inbox_scope === "team" ? ["mine", `team:${ui.active_team_id ?? ""}`] : ["mine"], id);
 }
 export function __resetHeldOverlayFactsForTests(): void {
   _heldOverlayFacts = {};
@@ -4367,8 +4354,10 @@ export function projectReplicaInbox(
 // Result memo, one slot per (scope, focus) so the badges' forced-"mine" call
 // and the panel's scoped call don't evict each other on alternating renders.
 // `sessions` is the collection identity the fast path checks alongside the
-// placement key; `val` also seeds the stable-ref reuse below.
-const _placedMemo = new Map<string, { key: unknown[]; sessions: Record<string, InboxSession>; val: PlacedInbox }>();
+// placement keys (`dataKey` + `timeKey`); `val` also seeds the stable-ref reuse
+// below. `now` and `held` keep the slot's memo monotonic in time for a fixed
+// `dataKey` so a lagging coarse clock never rewinds `lastPlacedInbox` / `sidebarStatusOf`.
+const _placedMemo = new Map<string, { dataKey: unknown[]; timeKey: unknown[]; sessions: Record<string, InboxSession>; now: number; held: number | null; val: PlacedInbox }>();
 const PLACED_MEMO_CAP = 8;
 
 // A surface that reads the last placement (sidebarStatusOf) re-reads when the
@@ -4378,7 +4367,7 @@ const PLACED_MEMO_CAP = 8;
 let _placedVersion = 0;
 let _placedNotifyQueued = false;
 const _placedListeners = new Set<() => void>();
-function writePlacedMemo(slot: string, entry: { key: unknown[]; sessions: Record<string, InboxSession>; val: PlacedInbox }): void {
+function writePlacedMemo(slot: string, entry: { dataKey: unknown[]; timeKey: unknown[]; sessions: Record<string, InboxSession>; now: number; held: number | null; val: PlacedInbox }): void {
   const changed = _placedMemo.get(slot)?.val !== entry.val;
   _placedMemo.set(slot, entry);
   if (!changed) return;
@@ -4590,7 +4579,8 @@ export function placeInboxRows(
   if (isDraft(state)) state = currentDraft(state);
   // While the liveness facts are held (livenessHeldAt), every time-driven term
   // is read at the moment they were last known current, never past it.
-  const now = Math.min(opts.now ?? Date.now(), state.livenessHeldAt ?? Infinity);
+  const held = state.livenessHeldAt ?? null;
+  const now = Math.min(opts.now ?? Date.now(), held ?? Infinity);
   const scope = opts.scope ?? state.clientState.ui?.inbox_scope ?? "mine";
   const showOld = resolveShowOld(state.clientState.ui);
   const meId = state.currentUser?._id?.toString?.() ?? null;
@@ -4600,24 +4590,30 @@ export function placeInboxRows(
   const pendingCreates = state.pendingSessionCreates ?? EMPTY_PLACEMENT_OBJ;
   const decisions = state.sessionDecisions ?? (EMPTY_PLACEMENT_OBJ as Record<string, SessionDecisionItem>);
   const slot = `${scope}\x1f${focusedId ?? ""}`;
-  // The PLACEMENT key: every input a verdict, the membership or the fold can
-  // depend on, heartbeat-blind. Equal keys mean nothing can have moved.
-  const key = [
+  // The PLACEMENT keys: every input a verdict, the membership or the fold can
+  // depend on, heartbeat-blind. Kept in two arrays (`dataKey` for store state,
+  // `timeKey` for `now`-derived terms) so the older-clock guard below compares
+  // store-state identity directly without positional indices.
+  const dataKey = [
     sessionsWakeSig(state.sessions),
     membershipTimeSig(state.sessions),
-    placementDeadlineSig(state, now),
-    showOld, meId, teamInboxIds, epoch,
+    showOld, meId, teamInboxIds,
     state.sessionsWithQueuedMessages,
     pendingSendWakeSig(state.pendingMessages),
-    [...sessionsWithPendingSend(state.pendingMessages, now, state.sessions)].sort().join(","), // which still move placement (pending_send overlay)
     Object.keys(pendingCreates).sort().join(","),
     placementDecisionsSig(decisions),
     state.questionResolutions,
     state.newSessionHolds,
     state.killedShelf?.ids,
   ];
+  const timeKey = [
+    placementDeadlineSig(state, now),
+    epoch,
+    [...sessionsWithPendingSend(state.pendingMessages, now, state.sessions)].sort().join(","), // which still move placement (pending_send overlay)
+  ];
   const memo = _placedMemo.get(slot);
-  const sameKey = memo != null && memo.key.length === key.length && key.every((v, i) => Object.is(v, memo.key[i]));
+  const sameDataKey = memo != null && memo.dataKey.length === dataKey.length && dataKey.every((v, i) => Object.is(v, memo.dataKey[i]));
+  const sameKey = sameDataKey && memo.timeKey.length === timeKey.length && timeKey.every((v, i) => Object.is(v, memo.timeKey[i]));
   // Equal keys mean no placement moved. A heartbeat mints a new sessions ref
   // without touching the key, and the contract is fresh rows: the cached
   // answer is handed back with the changed rows swapped in, unless one of them
@@ -4626,7 +4622,7 @@ export function placeInboxRows(
     if (memo.sessions === state.sessions) return memo.val;
     const refreshed = refreshPlacedRows(memo, state.sessions, now);
     if (refreshed) {
-      writePlacedMemo(slot, { key, sessions: state.sessions, val: refreshed });
+      writePlacedMemo(slot, { dataKey, timeKey, sessions: state.sessions, now: Math.max(memo.now, now), held, val: refreshed });
       return refreshed;
     }
   }
@@ -4676,6 +4672,11 @@ export function placeInboxRows(
       bucket = "working";
       work_state = "working";
     } else if (bucket === "new" && deps.pendingSendIds.has(s._id)) {
+      bucket = "working";
+      work_state = "working";
+    } else if (bucket === "hidden" && deps.pendingSendIds.has(s._id)) {
+      // A person just sent into a standing role's thread: it leaves hidden for
+      // working until the server's person_waiting_since echo lands.
       bucket = "working";
       work_state = "working";
     }
@@ -5124,10 +5125,18 @@ export function placeInboxRows(
     assertPlacementParity(state, { scope, focusedId, epoch, now, scoped, askingOf, inFlight, placements, membership });
   }
 
-  writePlacedMemo(slot, { key, sessions: state.sessions, val });
-  if (_placedMemo.size > PLACED_MEMO_CAP) {
-    const first = _placedMemo.keys().next().value;
-    if (first !== undefined && first !== slot) _placedMemo.delete(first);
+  // Never walk a slot's memo backwards in time for the same store state and
+  // liveness hold: a caller on a lagging coarse clock still gets its own
+  // placement back, but leaves the newer memo and placedInboxVersion alone so
+  // surfaces reading sidebarStatusOf (ThreadStatePanel, pinned cards) cannot
+  // flicker across a deadline (e.g. AGENT_IDLE_GRACE_MS: Needs you ↔ In progress).
+  const olderClock = sameDataKey && memo!.held === held && now < memo!.now;
+  if (!olderClock) {
+    writePlacedMemo(slot, { dataKey, timeKey, sessions: state.sessions, now, held, val });
+    if (_placedMemo.size > PLACED_MEMO_CAP) {
+      const first = _placedMemo.keys().next().value;
+      if (first !== undefined && first !== slot) _placedMemo.delete(first);
+    }
   }
   return val;
 }
@@ -5645,145 +5654,8 @@ export function groupSessionsByMachine(items: InboxSession[], named: (deviceId: 
   return { machineGroups: primaryGroups, projectGroups };
 }
 
-// "By plan" lens: the sibling of groupSessionsForLabelView, keyed on the
-// session's plan instead of a manual label. EVERY plan gets its own section,
-// even a plan of one, because this view's whole job is to show a plan's
-// sessions together. This lens is the ONLY place the inbox groups by plan; the
-// status view keeps every session in its status bucket. Sessions with no plan
-// fall to project groups, exactly as unlabeled sessions do in the label view.
-//
-// Each plan carries where it stands (shared derivePlanState), read over EVERY
-// cached session bound to it, not only the ones the inbox lists: a plan's lead
-// is often a role's standing session (hidden until it needs a person) or a
-// thread someone stashed. A dismissed or killed session is off the plan. An
-// ask counts only from a row the inbox would surface; a stashed row or a role's
-// own machine turn has asked nobody, so it reads as a settled turn.
-//
-// A plan gets a group when the inbox lists one of its sessions, or when it is
-// waiting on a person, moving or parked without one; the group opens with the
-// plan's longest thread that no other thread spawned, fetched from the cache when the inbox sets it aside
-// (the reports lens does the same for a role's standing session). Groups sort
-// by state: waiting on a person first, the oldest wait leading, then moving,
-// then parked. Plans the store holds with open work and no group come back as
-// `restingPlans`, stalled or finished. The panel, keyboard order and mobile
-// all call this, so they agree.
-export type PlanGroup = {
-  key: string;
-  label: string;
-  /** The plan's title alone, for a header that draws its id apart. */
-  title: string;
-  items: InboxSession[];
-  standing: PlanStanding;
-  plan: PlanItem | null;
-  /** The role the lead thread works under, as the row carries it (any workspace). */
-  role: SessionRoleSnapshot | null;
-};
-export type RestingPlan = { plan: PlanItem; state: "stalled" | "finished" };
-
-// The bands the lens draws its groups under, in order: a plan waiting on a
-// person, one with work running, one parked on a wake, and the rest.
-export const PLAN_TIERS = ["needs_you", "moving", "parked", "quiet"] as const;
-export type PlanTier = (typeof PLAN_TIERS)[number];
-export function planTierOf(state: PlanStanding["state"]): PlanTier {
-  return state === "needs_you" || state === "moving" || state === "parked" ? state : "quiet";
-}
-// Waiting and moving plans start open; parked and quiet ones start folded to a
-// line each, so the tiers a person acts on lead without scrolling past cards
-// that need nothing. The fold is one collapsedSections key per tier: a
-// "_closed" mark for the open-by-default tiers, an "_open" mark for the others.
-const TIER_OPEN_BY_DEFAULT: Record<PlanTier, boolean> = { needs_you: true, moving: true, parked: false, quiet: false };
-export const planTierKey = (tier: PlanTier) => `plan_tier_${tier}_${TIER_OPEN_BY_DEFAULT[tier] ? "closed" : "open"}`;
-export function planTierFolded(tier: PlanTier, collapsed: Record<string, boolean>): boolean {
-  return TIER_OPEN_BY_DEFAULT[tier] ? !!collapsed[planTierKey(tier)] : !collapsed[planTierKey(tier)];
-}
-
-// Placements that keep a row out of the person's view: what such a row
-// "needs" asks nobody.
-const QUIET_BUCKETS: ReadonlySet<InboxBucket> = new Set<InboxBucket>(["hidden", "stashed", "snoozed", "dismissed"]);
-const SURFACED_PLAN_STATES: ReadonlySet<PlanStanding["state"]> = new Set(["needs_you", "moving", "parked"]);
-
-export function groupSessionsByPlan(
-  items: InboxSession[],
-  opts: {
-    plans?: Record<string, PlanItem>;
-    placements?: ReadonlyMap<string, { bucket: InboxBucket; work_state: WorkState }>;
-    /** The whole session cache, for bound sessions the inbox does not list. */
-    sessions?: Record<string, InboxSession>;
-    /** The plans the resting list draws from (the active workspace's); every plan by default. */
-    restingFrom?: readonly PlanItem[];
-    now?: number;
-  } = {},
-): {
-  planGroups: PlanGroup[];
-  projectGroups: Array<{ name: string; items: InboxSession[] }>;
-  restingPlans: RestingPlan[];
-} {
-  const now = opts.now ?? Date.now();
-  const plans = opts.plans ?? {};
-  const memberOf = (sess: InboxSession): PlanMember => {
-    const placed = opts.placements?.get(sess._id);
-    // An open `cast decide` files the row under questions: that waits on a person too.
-    let work_state: WorkState = placed?.bucket === "questions" ? "needs_input" : personWorkState(sess, placed ?? sessionPlacement(sess, now));
-    const quiet = placed ? QUIET_BUCKETS.has(placed.bucket) : !!(sess.inbox_stashed_at || sess.is_anchor || sess.standing_role_id);
-    if (work_state === "needs_input" && quiet) work_state = "done";
-    return { id: sess._id, work_state, at: inboxSortTimeOfRow(sess, work_state, inboxEpoch(now)).at };
-  };
-  const { primaryGroups: listed, projectGroups } = groupSessionsBy(
-    items,
-    (sess) => sess.active_plan?.short_id ?? null,
-    (byPlan) => Array.from(byPlan.entries()),
-  );
-  const listedByPlan = new Map(listed);
-  const boundByPlan = new Map<string, InboxSession[]>();
-  for (const sess of Object.values(opts.sessions ?? {})) {
-    const key = sess.active_plan?.short_id;
-    if (!key || sess.inbox_dismissed_at || sess.inbox_killed_at) continue;
-    if (!boundByPlan.has(key)) boundByPlan.set(key, []);
-    boundByPlan.get(key)!.push(sess);
-  }
-  const planGroups: PlanGroup[] = [];
-  for (const key of new Set([...listedByPlan.keys(), ...boundByPlan.keys()])) {
-    const shown = listedByPlan.get(key) ?? [];
-    const members = new Map([...(boundByPlan.get(key) ?? []), ...shown].map((x) => [x._id, x]));
-    const any = shown[0] ?? members.values().next().value!;
-    const plan = plans[any.active_plan!._id] ?? null;
-    const standing = derivePlanState(plan, [...members.values()].map(memberOf), now);
-    if (!shown.length && !SURFACED_PLAN_STATES.has(standing.state)) continue;
-    const sorted = [...members.values()].sort(byPinThenActivity);
-    // The lead is the longest thread nobody else started: a worker a thread
-    // spawned (or its subagent) is that thread's, however long it ran.
-    const roots = sorted.filter((x) => !x.spawned_by_conversation_id && !isOrphanOrSubagent(x));
-    const lead = (roots.length ? roots : sorted).reduce((a, b) => ((b.message_count ?? 0) > (a.message_count ?? 0) ? b : a));
-    planGroups.push({
-      key,
-      label: orchestrationGroupLabelOf(any)!,
-      title: plan?.title ?? any.active_plan!.title,
-      items: [lead, ...shown.filter((x) => x !== lead).sort(byPinThenActivity)],
-      standing,
-      plan,
-      role: lead.role ?? null,
-    });
-  }
-  // Waiting plans: the oldest wait first. The rest: the latest move first.
-  planGroups.sort((a, b) =>
-    PLAN_STATE_RANK[a.standing.state] - PLAN_STATE_RANK[b.standing.state]
-    || (a.standing.askedAt ?? 0) - (b.standing.askedAt ?? 0)
-    || (b.standing.movedAt ?? 0) - (a.standing.movedAt ?? 0)
-    || b.items.length - a.items.length
-    || a.label.localeCompare(b.label));
-  const grouped = new Set(planGroups.map((g) => g.items[0].active_plan!._id));
-  const restingPlans: RestingPlan[] = [];
-  for (const plan of opts.restingFrom ?? Object.values(plans)) {
-    if (grouped.has(plan._id) || !plan.progress?.total) continue;
-    // A plan someone touched today may have sessions this inbox does not show.
-    if (now - (plan.updated_at ?? 0) < PLAN_MOVING_MS) continue;
-    const { state } = derivePlanState(plan, [], now);
-    if (state === "stalled" || state === "finished") restingPlans.push({ plan, state });
-  }
-  restingPlans.sort((a, b) => (b.plan.updated_at ?? 0) - (a.plan.updated_at ?? 0));
-  return { planGroups, projectGroups, restingPlans };
-}
-
+export { PLAN_TIERS, groupSessionsByPlan, planTierFolded, planTierKey, planTierOf, type PlanGroup, type PlanTier, type RestingPlan } from "./planLens";
+import { groupSessionsByPlan, planTierFolded, planTierOf } from "./planLens";
 export { ORG_LENS_MODES, groupSessionsForOrgLens, isOrgLensMode, orgLensAvailable, orgLensSourcesOf, orgLensWakeSig, sessionProjectId, type OrgLensGroup, type OrgLensMode, type OrgLensSources } from "./orgLens";
 import { ORG_LENS_MODES, isOrgLensMode, groupSessionsForOrgLens, orgLensAvailable, orgLensSourcesOf, type OrgLensMode, type OrgLensSources, type OrgLensState } from "./orgLens";
 import { priorityPlaceReader, sortByPriority, type PriorityOrderState, type PriorityRankEntry, type PriorityStanding } from "./priorityOrder";
@@ -6598,7 +6470,7 @@ function dropGuestKnock(draft: any, guestId: string): void {
 // RegisteredCollectionSlots: every collection in CLIENT_SYNC_REGISTRY gets a
 // typed `Record<string, any>` slot here by registration alone; the explicit
 // fields below narrow the ones with a real row type.
-interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSliceActions, ProjectUpdatesSliceActions, RepoIconsSliceActions, ProjectRepoLinksSliceActions, VoiceSettingsSliceActions, VoiceSettingsSliceState, PhoneSettingsSliceActions, PhoneSettingsSliceState, LineWorkflowSliceActions, LineSliceActions, PrioritiesSliceActions, TrialSliceActions, ExpectationsSliceActions, OpsSliceActions, McpSliceActions, LiveArtifactsSliceActions, MeetingBotsSliceActions, HuddleSliceActions, AgentConnectionsSliceActions, SessionOwnersSliceActions, DecisionReexplainSliceActions, SessionTagSliceActions, ClaudeProfileSliceActions, AgentProfileSliceActions, ShareLinkSliceActions, ComposeSliceState, Omit<RegisteredCollectionSlots, keyof ChatSliceState | keyof OrgSliceState> {
+interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSliceActions, ProjectUpdatesSliceActions, RepoIconsSliceActions, ProjectRepoLinksSliceActions, VoiceSettingsSliceActions, VoiceSettingsSliceState, PhoneSettingsSliceActions, PhoneSettingsSliceState, ModelSettingsSliceActions, LineWorkflowSliceActions, LineSliceActions, PrioritiesSliceActions, TrialSliceActions, ExpectationsSliceActions, OpsSliceActions, McpSliceActions, LiveArtifactsSliceActions, MeetingBotsSliceActions, HuddleSliceActions, AgentConnectionsSliceActions, SessionOwnersSliceActions, DecisionReexplainSliceActions, SessionTagSliceActions, ClaudeProfileSliceActions, AgentProfileSliceActions, ShareLinkSliceActions, ComposeSliceState, Omit<RegisteredCollectionSlots, keyof ChatSliceState | keyof OrgSliceState> {
   sessions: Record<string, InboxSession>;
   pending: Record<string, PendingEntry>;
   currentSessionId: string | null;
@@ -6810,6 +6682,8 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   commitReviewComment: (conversationId: string, id: string, body: string) => void;
   /** `sent`: the item rides a message that stamps its record, so the record stays. */
   removeReviewComment: (conversationId: string, id: string, sent?: boolean) => void;
+  /** Re-file the comments of one message key under another, in one write: each keeps its id, so an editor open on one carries on. */
+  moveReviewComments: (conversationId: string, from: string, to: string) => void;
   applyReviewVerdict: (conversationId: string, item: PendingComment) => void;
   clearReviewVerdict: (conversationId: string, id: string) => void;
   /** `sent`: ids riding a message that stamps their records, which stay. */
@@ -7003,7 +6877,7 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   /** Answer a workflow run's open gate (a choice key or free text). */
   respondToGate: (runId: string, response: string) => void;
   setMyStatus: (status: "available" | "busy" | "away") => void;
-  updateMyProfile: (patch: MyProfilePatch) => void;
+  updateMyProfile: (patch: MyProfilePatch) => Promise<unknown>;
   setActiveTeamPointer: (teamId: string | null) => void;
   setWalkiePref: (pref: "team" | "off") => void;
   adoptTimezone: (timezone: string) => void;
@@ -7259,7 +7133,7 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   applyTailMessages: (convId: string, anchorTs: number, msgs: Message[], lastTimestamp: number | null) => void;
   setUserMessages: (convId: string, msgs: UserMessage[], source?: "cache") => void;
   dropConversationContent: (convId: string) => void;
-  addOptimisticMessage: (convId: string, content: string, images?: Array<OptimisticImage>, clientId?: string) => string;
+  addOptimisticMessage: (convId: string, content: string, images?: Array<OptimisticImage>, clientId?: string, at?: number) => string;
   markOptimisticAsQueued: (convId: string, content: string) => void;
   markOptimisticAsFailed: (convId: string, clientId: string) => void;
   markOptimisticAsRetrying: (convId: string, clientId: string) => void;
@@ -7981,11 +7855,10 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   revokeTeamReadKey: (teamId: string, keyId: string) => void;
   revokeDeviceEnrollment: (teamId: string, enrollmentId: string) => void;
   restoreDeviceEnrollment: (teamId: string, enrollmentId: string) => void;
-  setDefaultModel: (agentClient: string, model: string | null) => void;
   updateNotificationSettings: (patch: { notifications_enabled?: boolean; notification_preferences?: Record<string, any>; muted_members?: string[]; muted_projects?: string[]; muted_folders?: string[]; machine_wide_presence?: boolean; sessions_read_dms?: boolean }) => void;
   /** "Only my top priorities" (convex priorityFocus.set): one workspace's line, a top N or null for All. */
   setPriorityFocus: (workspace: string, top: number | null) => void;
-  setAgentPermissionModes: (modes: { claude?: string; codex?: string; gemini?: string; muse?: string }) => void;
+  setAgentPermissionModes: (modes: { claude?: string; codex?: string; gemini?: string; muse?: string; antigravity?: string }) => void;
   setClaudeBackend: (backend: "sdk" | "tmux") => void;
   setAgentDefaultParams: (agent: string, params: Record<string, string>) => void;
   setPinnedAgents: (agents: string[]) => void;
@@ -8128,7 +8001,7 @@ function draftQueuedRow(draft: Draft, convId: string, content: string, clientId:
   }];
 }
 
-export function appendOptimisticMessage(draft: Draft, convId: string, content: string, images?: OptimisticImage[], clientId?: string): string {
+export function appendOptimisticMessage(draft: Draft, convId: string, content: string, images?: OptimisticImage[], clientId?: string, at = Date.now()): string {
   // A caller-supplied clientId lets a DIFFERENT window (the compose popup) seed
   // an optimistic bubble in this window that still dedupes against the server
   // echo of the send the popup already dispatched — the echo's client_id matches
@@ -8140,7 +8013,7 @@ export function appendOptimisticMessage(draft: Draft, convId: string, content: s
     _id: id,
     role: "user",
     content,
-    timestamp: Date.now(),
+    timestamp: at,
     _isOptimistic: true,
     ...(isInterruptControlMessage(content) ? {} : { _clientId: id }),
     // Snapshot the conversation's current server updated_at so the absence-prune
@@ -8925,6 +8798,8 @@ const SYNC_REGISTRY: Record<string, SyncOpts> = Object.fromEntries(
     { ...REGISTRY_SYNC_OPTS[key], ...STORE_SYNC_OPTS[key] } as SyncOpts,
   ]),
 );
+
+const largeSync = createLargeSync(SYNC_REGISTRY as any);
 
 // Rename pending protection entries from oldId → newId so field
 // overrides survive the stub-to-Convex ID transition.
@@ -9989,8 +9864,8 @@ const ACK_DERIVED_TWINS: Record<string, string> = CONVERSATION_FIELD_TWINS;
 // (replicatedFieldPolicy.ts).
 
 function retireAckedLockInDraft(draft: any, key: string, restore = true): void {
-  const entry = draft.pending[key] as any;
-  delete draft.pending[key];
+  const entry = lockAt(draft, key) as any;
+  dropLock(draft, key);
   noteRetiredAck(key, entry?.ts);
   if (!restore || entry?.type !== "field" || !entry.seen?.length) return;
   // An absent field is recorded as a sentinel that survives JSON (engine F35).
@@ -9999,7 +9874,7 @@ function retireAckedLockInDraft(draft: any, key: string, restore = true): void {
   const fieldAt = key.lastIndexOf(":");
   const storeAt = key.indexOf(":");
   if (storeAt < 0 || fieldAt <= storeAt) return;
-  const row = draft[key.slice(0, storeAt)]?.[key.slice(storeAt + 1, fieldAt)];
+  const row = rowOf(draft[key.slice(0, storeAt)], key.slice(storeAt + 1, fieldAt));
   const field = key.slice(fieldAt + 1);
   if (!row || typeof row !== "object" || !sameShape(row[field], entry.value)) return;
   if (newest === undefined) delete row[field];
@@ -10068,7 +9943,7 @@ function stampSyncAckInDraft(
   if (!patches || typeof patches !== "object" || !Array.isArray(ack) || ack.length === 0) return false;
   const compact = ack.map((a) => ({ s: a.scope_key, p: a.position }));
   const stamp = (key: string) => {
-    const entry = draft.pending[key] as any;
+    const entry = lockAt(draft, key) as any;
     if (!entry) return;
     if (compact.some((a) => (draft.syncMeta[syncLogScopeMetaKey(a.s)]?.cursor ?? 0) >= a.p)) {
       retireAckedLockInDraft(draft, key);
@@ -10084,7 +9959,7 @@ function stampSyncAckInDraft(
       for (const storeKey of storeKeys) {
         for (const [field, sentValue] of Object.entries(fields as Record<string, any>)) {
           const key = `${storeKey}:${docId}:${field}`;
-          const entry = draft.pending[key] as any;
+          const entry = lockAt(draft, key) as any;
           if (!entry) continue;
           // Guard by VALUE, not send-time ordering: an outbox redrive or
           // retry invokes the binding long after the write was drafted, so a
@@ -10574,6 +10449,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     const liveness = livenessMapOf(payload);
     if (!liveness) return;
     const stamps: Record<string, InboxProjectionStamp> = {};
+    const unstamped: Record<string, true> = {};
     const held: Record<string, Record<string, unknown>> = {};
     const collection = this.sessions;
     // Plain views of the state as this action found it, for the unchanged-row
@@ -10595,7 +10471,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
           bucket_stale_at: row.bucket_stale_at ?? null,
           stale_bucket: row.stale_bucket ?? null,
         };
-      }
+      } else unstamped[id] = true;
       // Field-by-field merge over untyped bags: the payload row is unvalidated
       // wire data and the session row's fact fields are an open set.
       const base = baseSessions[id];
@@ -10620,6 +10496,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
         set_digest: projection.set_digest ?? null,
         truncated: Array.isArray(projection.truncated) ? projection.truncated : [],
         stamps,
+        unstamped,
       };
     }
   }),
@@ -10643,7 +10520,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     if (!rows) return;
     const now = Date.now();
     for (const { id, field, value, ts = now, ack } of entries) {
-      const row = rows[id];
+      const row = rowOf(rows, id);
       if (!row) continue;
       // Lock only a value that landed: the merge may have kept a fresher
       // local value (an in-flight write of this window's own).
@@ -10663,7 +10540,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     const table = (this as any)[key];
     if (!table) return;
     for (const id of ids) {
-      if (this.pending[`${key}:${id}`]?.type === "include") continue;
+      if (lockAt(this, `${key}:${id}`, "include")?.type === "include") continue;
       // The host evicted a detail row past its cap (evictDetailRows); this
       // window has it on screen, and its own reader is what keeps it there.
       if (isDetailPinned(key, id)) continue;
@@ -10672,8 +10549,8 @@ const inboxStoreConfig = (set: any, get: any) => ({
       // thread may be closed (so nothing pins it), and a later list push only
       // refreshes threads the store still holds, so the comment would vanish
       // from this window until the thread is read again.
-      if (holdsUnsentComment(table[id])) continue;
-      if (table[id] !== undefined) delete table[id];
+      if (holdsUnsentComment(rowOf(table, id))) continue;
+      if (rowOf(table, id) !== undefined) deleteRow(table, id);
     }
   }),
 
@@ -10826,6 +10703,10 @@ const inboxStoreConfig = (set: any, get: any) => ({
       this.reviewActiveBlock = 0;
       this.reviewEditingId = null;
     }
+  }),
+  moveReviewComments: sync(function (this: Draft, conversationId: string, from: string, to: string) {
+    const ids = refileComments(this.reviewComments[conversationId], from, to);
+    if (ids.length) afterCommit(() => mirrorQuoteBatch(get(), conversationId, ids));
   }),
   clearReviewComments: sync(function (this: Draft, conversationId: string, sent?: string[]) {
     const list = this.reviewComments[conversationId];
@@ -11869,7 +11750,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
         dropSessionInDraft(this, id, now);
       } else {
         const coll = (this as any)[collection] as Record<string, any> | undefined;
-        if (coll && id in coll) delete coll[id];
+        if (hasRow(coll, id)) deleteRow(coll!, id);
         this.pending[`${collection}:${id}`] = { type: "exclude", ts: now };
       }
     }
@@ -11892,14 +11773,13 @@ const inboxStoreConfig = (set: any, get: any) => ({
   releaseSettledFieldLocks: sync(function (this: Draft, ids: string[]) {
     const now = Date.now();
     const wanted = new Set(ids);
-    const pending = (original(this) as InboxStoreState).pending;
-    for (const [key, entry] of Object.entries(pending)) {
+    for (const [key, entry] of lockEntries(original(this))) {
       if ((entry as any)?.type !== "field") continue;
       const parts = key.split(":");
       if (parts.length < 3 || !wanted.has(parts[1])) continue;
       const ts = (entry as any).ts;
       if (ts == null || now - ts < HIDDEN_OVERRIDE_SETTLE_MS) continue;
-      delete this.pending[key];
+      dropLock(this, key);
     }
   }),
 
@@ -11917,7 +11797,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
 
   clearFeedExcludes: sync(function (this: Draft, collection: FeedCollection, ids: string[]) {
     for (const id of ids) {
-      if (this.pending[`${collection}:${id}`]?.type === "exclude") delete this.pending[`${collection}:${id}`];
+      if (lockAt(this, `${collection}:${id}`, "exclude")?.type === "exclude") dropLock(this, `${collection}:${id}`, "exclude");
       if (collection === "sessions" && this.pending[`conversations:${id}`]?.type === "exclude") {
         delete this.pending[`conversations:${id}`];
       }
@@ -11986,17 +11866,17 @@ const inboxStoreConfig = (set: any, get: any) => ({
   // that write, so an acknowledgement must not land one of them.
   forgetLockSeen: sync(function (this: Draft, keys: string[], rowPrefixes: string[] = []) {
     const forget = (key: string) => {
-      const entry = this.pending[key] as any;
+      const entry = lockAt(this, key) as any;
       if (entry?.type === "field" && entry.seen) delete entry.seen;
     };
     for (const key of keys) forget(key);
     if (rowPrefixes.length > 0) {
-      for (const key of Object.keys(this.pending)) if (rowPrefixes.some((p) => key.startsWith(p))) forget(key);
+      for (const [key] of lockEntries(this)) if (rowPrefixes.some((p) => key.startsWith(p))) forget(key);
     }
   }),
 
   retireAckedPending: sync(function (this: Draft, scopeKey: string, upTo: number, opts?: { restore?: boolean }) {
-    for (const [key, entry] of Object.entries(this.pending)) {
+    for (const [key, entry] of lockEntries(this)) {
       const ackList = (entry as any)?.ack as Array<{ s: string; p: number }> | undefined;
       if (ackList?.some((a) => a.s === scopeKey && a.p <= upTo)) {
         retireAckedLockInDraft(this, key, !!opts?.restore);
@@ -12045,8 +11925,8 @@ const inboxStoreConfig = (set: any, get: any) => ({
   }),
 
   liftScopeExcludes: sync(function (this: Draft, scopeKey: string) {
-    for (const [key, entry] of Object.entries(this.pending)) {
-      if ((entry as any)?.type === "exclude" && (entry as any).scope === scopeKey) delete this.pending[key];
+    for (const [key, entry] of lockEntries(this)) {
+      if ((entry as any)?.type === "exclude" && (entry as any).scope === scopeKey) dropLock(this, key, "exclude");
     }
   }),
 
@@ -12552,7 +12432,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   }),
   // The identity fields (name, title, bio, timezone, status), same two rows
   // and same authority: the updateMyProfile side effect runs users.updateProfile.
-  updateMyProfile: action(function (this: Draft, patch: MyProfilePatch) {
+  updateMyProfile: asyncAction(function (this: Draft, patch: MyProfilePatch) {
     patchMyProfileInDraft(this, patch);
   }),
 
@@ -13392,6 +13272,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
         if (out.details.length) get().applySyncTableRows(split.key, out.details);
         incoming = out.rows;
       }
+      if (Array.isArray(incoming) && largeSync.liftsExcludes(field, opts as any)) get().clearFeedExcludes(field, incoming.map((r: any) => String(r._id)));
       get().applySyncTableRows(field, incoming, opts);
       if (isDetailKey(field) && Array.isArray(incoming) && incoming.length) evictDetailRows(field, incoming);
     });
@@ -13498,6 +13379,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
         return out;
       });
     }
+    if (isLargeStoreKey(field)) return largeSync.syncTable(this, field, incoming, config as any);
     const syncOpts = (config.isDelta || config.ignoreFields || config.deepFields || config.preserveFields || config.pruneAbsentScope || config.incomingLiftsExcludes)
       ? {
           isDelta: config.isDelta,
@@ -13677,6 +13559,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   },
 
   applySyncRecordRow: sync(function (this: Draft, field: string, id: string, record: any) {
+    if (isLargeStoreKey(field)) return largeSync.syncRecord(this, field, id, record);
     // Apply pending protection: local-first field values win over server
     const { record: protectedRecord, pending: newPending } =
       applySyncRecord(field, id, record, this.pending);
@@ -14215,8 +14098,8 @@ const inboxStoreConfig = (set: any, get: any) => ({
     if (source !== "cache") writeConversationUserMessages(convId, msgs);
   }),
 
-  addOptimisticMessage: sync(function (this: Draft, convId: string, content: string, images?: Array<OptimisticImage>, clientId?: string) {
-    return appendOptimisticMessage(this, convId, content, images, clientId);
+  addOptimisticMessage: sync(function (this: Draft, convId: string, content: string, images?: Array<OptimisticImage>, clientId?: string, at?: number) {
+    return appendOptimisticMessage(this, convId, content, images, clientId, at);
   }),
 
   markOptimisticAsQueued: sync(function (this: Draft, convId: string, content: string) {
@@ -16602,18 +16485,6 @@ const inboxStoreConfig = (set: any, get: any) => ({
     if (row?.value) row.value = { ...row.value, cap_usd: Math.round(capUsd * 100) / 100 };
   }),
 
-  // The viewer's codecast-wide default model for one agent client
-  // (users.default_models, applied server-side at launch). currentUser is a
-  // localFirst singleton, so the pin holds until the echo and rolls back if
-  // the server refuses.
-  setDefaultModel: action(function (this: Draft, agentClient: string, model: string | null) {
-    if (!this.currentUser) return;
-    const next: Record<string, string> = { ...((this.currentUser as any).default_models ?? {}) };
-    if (model === null) delete next[agentClient];
-    else next[agentClient] = model;
-    (this.currentUser as any).default_models = next;
-  }),
-
   // The viewer's settings on the users row. currentUser is a localFirst
   // singleton: each switch holds until the echo and rolls back (with the
   // standard dispatch toast) if the server refuses, and two quick toggles
@@ -16844,9 +16715,10 @@ const inboxStoreConfig = (set: any, get: any) => ({
     }
     return { transcriptId, seq, key };
   }),
-  // Settings › Voice and Settings › Phone (voiceSettingsSlice, phoneSettingsSlice).
+  // Settings › Voice and Settings › Phone (voiceSettingsSlice, phoneSettingsSlice), and the models a person picks from (modelSettingsSlice).
   ...createVoiceSettingsSlice(),
   ...createPhoneSettingsSlice(),
+  ...createModelSettingsSlice(),
 
   // =====================
   // SELECTORS
@@ -16997,7 +16869,7 @@ function answerDecisionDraft(draft: Draft, decisionId: string, answer: DecisionA
   const row = draft.sessionDecisions[decisionId];
   // Open (pending, or still with its readers, whose people the page lets answer: takesAnswerFrom), or an answer on
   // record a person is changing (answerOpenToChange): the new pick is one more message, naming the answer it replaces.
-  if (!row || (row.status !== "pending" && row.status !== "checking" && ("dismiss" in answer || !answerOpenToChange(row)))) return;
+  if (!row || (row.status !== "pending" && row.status !== "checking" && ("dismiss" in answer || !answerOpenToChange(row))) || (!("dismiss" in answer) && leavesFieldsOut(row, answer))) return;
   const replaced = row.status === "answered" ? decisionAnswerLabel(row, { answer_index: row.answer_index, answer_text: row.answer_text, answer_json: row.answer_json }) : undefined;
   // A typed answer still waiting for its pause must not write the draft back.
   cancelDraftWrite(decisionDraftKey(decisionId));
@@ -17009,12 +16881,13 @@ function answerDecisionDraft(draft: Draft, decisionId: string, answer: DecisionA
     return;
   }
   const answerText = decisionAnswerLabel(row, { answer_index: answer.index ?? (Array.isArray(answer.json) ? answer.json[0] : undefined), answer_text: answer.text, answer_json: answer.json });
-  // Picking the answer already on record changes nothing and tells the agent nothing.
-  if (replaced !== undefined && answerText === replaced) return;
+  // Picking the answer already on record changes nothing and tells the agent nothing, unless it confirms one it was told to doubt.
+  const confirms = replaced !== undefined && answerText === replaced;
+  if (confirms && !row.answer_unconfirmed?.length) return;
   row.status = "answered";
   row.answer_index = answer.index ?? (Array.isArray(answer.json) ? answer.json[0] : undefined);
   row.answer_text = answer.text;
-  row.answer_json = answer.json;
+  row.answer_json = answer.json; row.answer_unconfirmed = undefined;
   row.resolved_at = now;
   // The chosen option enters the session as a normal user message so the
   // parked agent resumes with it — same rail as typing into the composer,
@@ -17029,7 +16902,7 @@ function answerDecisionDraft(draft: Draft, decisionId: string, answer: DecisionA
   // against its ask and link back to the `cast decide` call.
   // A silent card (a staffing proposal's pointer, org-staffing.md S4) is
   // cleared by the answer and delivers nothing: the author is not woken.
-  const content = answerText && !row.silent ? formatDecisionAnswer({ id: decisionId, question: row.question, answer: answerText, ...(replaced ? { detail: `This changes my earlier answer, which was: ${replaced}` } : {}) }) : undefined;
+  const content = answerText && !row.silent ? formatDecisionAnswer({ id: decisionId, question: row.question, answer: answerText, ...(replaced ? { detail: confirms ? "This confirms my earlier answer." : `This changes my earlier answer, which was: ${replaced}` } : {}) }) : undefined;
   const convId = row.conversation_id;
   // A Run on a `cast decide --run` card (commandRun.ts) is the server's to
   // deliver, with the command's output, once the machine has run it.

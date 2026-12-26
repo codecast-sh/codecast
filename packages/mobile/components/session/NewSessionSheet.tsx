@@ -5,7 +5,8 @@
 // The sheet opens with the keyboard down so every choice is in view; agent,
 // machine, folder, model and the rest are pre-filled and only need a tap when
 // the default is wrong.
-import { StyleSheet, TouchableOpacity, View as RNView, Modal, ScrollView, KeyboardAvoidingView, Platform } from 'react-native';
+import { StyleSheet, TouchableOpacity, View as RNView, ScrollView, KeyboardAvoidingView, Platform } from 'react-native';
+import { CoverModal } from '@/components/CoverModal';
 import { TextInput, Text as RNText } from '@/components/Themed';
 import { Component, useEffect, useState, useRef, useMemo, type ReactNode } from 'react';
 import { router as appRouter, useRouter } from 'expo-router';
@@ -13,12 +14,14 @@ import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { Theme, Spacing, themedStyles, useTheme } from '@/constants/Theme';
 import { useInboxStore, type BucketItem, sortLabels } from '@codecast/web/store/inboxStore';
 import {
-  AGENT_MODEL_CONFIG, AGENT_PICKER_OPTIONS, compareMachineChips, featuredModelsFor, fromConvexAgentType, isHostedAgentType, launchRailOptions, toConvexAgentType,
+  AGENT_MODEL_CONFIG, AGENT_PICKER_OPTIONS, compareMachineChips, fromConvexAgentType, isHostedAgentType, toConvexAgentType,
   type AgentClientId, type DeviceClaudeProfileInventory, type DeviceModelInventory,
 } from '@codecast/shared/contracts';
+import { modelInventoryIds, modelRail } from '@codecast/shared/contracts/modelRail';
 import { defaultMachineId, intendedMachineId, listedMachines, projectOfPath, savedDefaultProject } from '@codecast/web/lib/machinePicker';
 import { firstServableProject, machineLacksProject, projectPathOnPick, routeProjectPick } from '@codecast/web/lib/sessionMachines';
 import { ModelEffortSheet } from '@/components/ModelEffortSheet';
+import { modelKeepKeys, useDefaultModelPin, useModelPreference } from '@codecast/web/hooks/useModelPreferences';
 import { type ClaudeProfileLooks } from '@codecast/shared/contracts/claudeProfileLook';
 import type { AgentProfileLooks } from '@codecast/shared/contracts/agentProfile';
 import type { DeviceCodexProfileInventory } from '@codecast/shared/contracts/codexProfile';
@@ -37,7 +40,7 @@ import { useStartFolderPath } from '@/hooks/useStartFolderPath';
 import { AssistantStart } from '@/components/hosted/AssistantStart';
 import { RecentScreenshots } from '@/components/session/RecentScreenshots';
 import { folderChipList } from '@/lib/folderSearch';
-import { MessageComposer, dispatchComposerSend, useComposerImages, IMAGE_ONLY_CONTENT } from '@/components/session/MessageComposer';
+import { AttachmentStrip, MessageComposer, dispatchComposerSend, useComposerImages, IMAGE_ONLY_CONTENT } from '@/components/session/MessageComposer';
 import { useComposerField, nativeComposerText } from '@/lib/composerField';
 import { GestureHandlerRootView } from '@/lib/gestureHandler';
 import { useNewSessionProjects } from '@codecast/web/hooks/useNewSessionProjects';
@@ -45,7 +48,7 @@ import { labelHexColor } from '@/lib/labelColors';
 import { type Device, deviceDisplayName } from '@/components/DevicesSection';
 import { AgentGlyph } from '@/components/AgentLogo';
 import { mobileCreateErrorMessage } from '@/lib/durableCreatePolicy';
-import { awaitSessionLanding, closeCompose, linkedCreateArgs, useCompose, type ComposeImage, type ComposeTask } from '@/lib/compose';
+import { awaitSessionLanding, closeCompose, hostedAttachmentRefusal, linkedCreateArgs, openingAgent, useCompose, type ComposeImage, type ComposeTask } from '@/lib/compose';
 import { bindComposeStart, bindComposeTask, type SessionStart } from '@codecast/web/store/composeSlice';
 
 // A sheet that throws closes itself rather than taking the app down with it
@@ -157,7 +160,9 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
   const defaultAgent = fromConvexAgentType(useDefaultAgentType());
   const onlyHosted = useOnlyHostedAgent();
   const [agentPick, setAgentId] = useState<AgentClientId | null>(null);
-  const agentId: AgentClientId = onlyHosted ? defaultAgent : agentPick ?? defaultAgent;
+  // Most used first, as the agent row, so a shared photo opens on the agent they usually run.
+  const defaultOptions = useAgentsByUse(usePinnedPickerOptions(defaultAgent), visible && sharedImages.length > 0);
+  const agentId: AgentClientId = onlyHosted ? defaultAgent : agentPick ?? openingAgent(defaultAgent, defaultOptions, sharedImages.length > 0);
   const hosted = isHostedAgentType(agentId);
   // The pinned agents, and always the hosted assistant: the phone has no
   // palette to reach it from, and it is the one agent that needs no machine.
@@ -384,35 +389,23 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
   // with no model UI (cursor, gemini), which hides the chip entirely.
   const modelCfg = hosted ? undefined : AGENT_MODEL_CONFIG[agentId];
   const selectedDevice = devices.find((d) => d.device_id === selectedDeviceId);
-  // model_inventory is the {hash, collected_at, clients} record the daemon
-  // heartbeats (DeviceModelInventory), keyed by client id inside `clients` —
-  // never a flat id list. The literal narrowing matches the keys the contract
-  // declares; a future dynamic client extends both together.
-  const inventoryIds = agentId === "opencode" || agentId === "pi" || agentId === "antigravity"
-    ? selectedDevice?.model_inventory?.clients?.[agentId]
-    : undefined;
-  const rail = useMemo(() => {
-    if (!modelCfg) return null;
-    const base = launchRailOptions(modelCfg);
-    if (!modelCfg.dynamic) return base;
-    // Dynamic clients (opencode, pi) address an open provider/model namespace,
-    // so the picked machine's heartbeat-reported inventory is the only list that
-    // reflects what will actually launch. Default + the live featured head,
-    // mirroring web's ModelEffortMenu — the curated aliases are dropped so the
-    // same model can't appear twice under two keys.
-    const featured = featuredModelsFor(agentId, inventoryIds ?? []);
-    if (featured.length === 0) return base;
-    return {
-      models: [...base.models.filter((m) => m.key === "default"), ...featured],
-      efforts: base.efforts,
-    };
-  }, [modelCfg, inventoryIds]);
+  // The picked machine's own heartbeat-reported inventory is the only list that
+  // reflects what will actually launch (a dynamic client's namespace is open).
+  const inventoryIds = useMemo(() => modelInventoryIds(selectedDevice ? [selectedDevice] : [], agentId), [selectedDevice, agentId]);
+  const { pref } = useModelPreference(agentId);
+  const { defaultKey } = useDefaultModelPin(agentId);
+  const keep = useMemo(() => modelKeepKeys(pref, model, defaultKey), [pref, model, defaultKey]);
+  // Default row, featured head, catalog fallback and hidden list: modelRail decides all of it, as on the web.
+  const rail = useMemo(
+    () => (modelCfg ? modelRail({ agentType: agentId, launch: true, inventory: inventoryIds, pref, keep }) : null),
+    [modelCfg, agentId, inventoryIds, pref, keep],
+  );
   // What the machine can start decides what shows: a profile it lacks reads as the default account.
   const profile = newSessionProfile(agentId, selectedDevice, profileChoice, selectedDeviceId ?? null);
   const profileStamps = profile?.stamps ?? {};
   const profileScope = profile ? { profiles: profile.profiles, ...profile.pick, onPick: setProfileChoice } : undefined;
   const pickedProfile = profileScope?.profiles.find((p) => p.id === profile?.pick.profile);
-  const modelLabel = pickedProfile ? profile?.pick.model ?? pickedProfile.name : rail?.models.find((m) => m.key === model)?.label ?? "Default";
+  const modelLabel = pickedProfile ? profile?.pick.model ?? pickedProfile.name : rail?.models.find((m) => m.key === (model === "default" && defaultKey ? defaultKey : model))?.label ?? rail?.hidden.find((m) => m.key === model)?.label ?? "Default";
 
   // Pre-create filing. The pill shows where the session will actually land —
   // the explicit pick when there is one, else the focused chip's bucket the
@@ -498,7 +491,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
   );
 
   return (
-    <Modal visible={visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
+    <CoverModal visible={visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
       {/* An Android Modal renders outside the app's root view, so the
           composer's gesture-handler send button needs a root of its own. */}
       <GestureHandlerRootView style={{ flex: 1 }}>
@@ -516,6 +509,8 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
                 key={seed ?? ''}
                 seed={seed}
                 onStart={startHosted}
+                attachments={<AttachmentStrip images={images} />}
+                refusal={hostedAttachmentRefusal(images)}
                 // The sheet is a native modal: close it first, so the Plan
                 // page opens in front rather than under it.
                 onOpenPlan={() => { onClose(); appRouter.push('/settings/plan' as never); }}
@@ -680,6 +675,8 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
             visible={modelSheetVisible}
             onClose={() => setModelSheetVisible(false)}
             models={rail.models}
+            hidden={rail.hidden}
+            agentType={agentId}
             efforts={rail.efforts}
             modelKey={model}
             effortKey={effort === "default" ? null : effort}
@@ -721,7 +718,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
         />
       </KeyboardAvoidingView>
       </GestureHandlerRootView>
-    </Modal>
+    </CoverModal>
   );
 }
 

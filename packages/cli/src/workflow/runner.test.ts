@@ -1,4 +1,5 @@
 import { describe, test, expect, beforeEach, afterEach, setSystemTime, spyOn } from "bun:test";
+import { rowAfterKill } from "../test-helpers/stoppedRow";
 import * as fs from "fs";
 import * as path from "path";
 import * as os from "os";
@@ -755,7 +756,7 @@ describe("workflow/runner (stations nest under the run, gates complete)", () => 
       if (route === "/cli/spawn") return reply({ conversation_id: "conv_hand", short_id: "jx7hand" });
       if (route === "/cli/inbox") {
         const next = inboxReads.shift();
-        return reply({ sessions: [next ?? { id: "conv_hand", work_state: workState, is_live: false }] });
+        return reply({ sessions: [rowAfterKill(calls, next ?? { id: "conv_hand", work_state: workState, is_live: true, agent_status: "idle" } as any)] });
       }
       if (route === "/cli/decide" && body.action === "ls" && body.session_id === "conv_hand") {
         return reply({ decisions: decisionReads.shift() ?? [] });
@@ -907,6 +908,7 @@ describe("workflow/runner (stations nest under the run, gates complete)", () => 
   }
 
   test("an unpinned station waits through its blocking card and the wake after the answer", async () => {
+    workState = "done";
     const parked = { id: "conv_hand", session_id: "sdk-hand", work_state: "done", is_live: false, agent_status: "hibernated" };
     inboxReads = [parked, parked, parked, parked];
     pinnedReads = Array(4).fill({ state: null, status: null });
@@ -1001,7 +1003,7 @@ describe("workflow/runner (stations nest under the run, gates complete)", () => 
     inboxReads = [{ id: "conv_hand", work_state: "needs_input", is_live: false, message_count: 0 } as any];
     expect(await run()).toBe("failed");
     expect(handEnded("failed")).toBe(true);
-    expect(calls.some(c => c.route === "/cli/workflow-runs/poll-gate")).toBe(false);
+    expect(calls.some(c => c.route === "/cli/workflow-runs/gate")).toBe(false);
   }, 30000);
 
   test("a hand whose start failed fails the station with the error, not at the node's timeout", async () => {
@@ -1032,7 +1034,7 @@ describe("workflow/runner (stations nest under the run, gates complete)", () => 
     pinned = { state: "", status: "" };
     inboxReads = [{ id: "conv_hand", work_state: "needs_input", is_live: false, message_count: 2, blocked_on: "auth" } as any];
     expect(await run()).toBe("failed");
-    expect(calls.some(c => c.route === "/cli/workflow-runs/poll-gate")).toBe(false);
+    expect(calls.some(c => c.route === "/cli/workflow-runs/gate")).toBe(false);
     expect(cap.logs.some(l => l.includes("jx7hand stopped on an auth error"))).toBe(true);
   }, 30000);
 
@@ -1200,7 +1202,8 @@ describe("workflow/runner (stations nest under the run, gates complete)", () => 
   test("a resumed run does not wait again on a hand that was stopped", async () => {
     // A Ctrl-C ends the run and the server stops its hands; a later resume
     // that reattached to the stopped hand read it as settled, with half a turn.
-    inboxReads = [{ id: "conv_left", work_state: "needs_input", is_live: true, is_killed: true, message_count: 9 } as any];
+    const stopped = { id: "conv_left", work_state: "needs_input", is_live: true, is_killed: true, message_count: 9 } as any;
+    inboxReads = [stopped, stopped, stopped]; // as it was found, then before and after the run's own kill
     const outcome = await runWorkflow(graph(), { cwd: tmpDir, runId: "run-1", runSession: "conv_run", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1, resumed: { node_id: "ground", hands: { ground: "conv_left" } } } as any);
     expect(outcome).toBe("completed");
     expect(calls.filter(c => c.route === "/cli/spawn")).toHaveLength(1);
@@ -1212,7 +1215,7 @@ describe("workflow/runner (stations nest under the run, gates complete)", () => 
   // about to come back, or read the dead one as settled.
   test("a resumed run waits for the hand it left to come back, without spawning another", async () => {
     const dead = (work_state: string) => ({ id: "conv_left", work_state, is_live: false, agent_status: "stopped", message_count: 40 });
-    inboxReads = [dead("working"), dead("needs_input"), dead("needs_input"), { ...dead("working"), is_live: true, agent_status: "working" }, dead("done")] as any;
+    inboxReads = [dead("working"), dead("needs_input"), dead("needs_input"), { ...dead("working"), is_live: true, agent_status: "working" }, { ...dead("done"), thread_state_status: "done" }] as any;
     pinned = { state: "Halfway through the check", status: "working" };
     pinnedReads = [{ state: "Grounded ct-9", status: "done" }];
     const outcome = await runWorkflow(graph(), { cwd: tmpDir, runId: "run-1", runSession: "conv_run", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1, resumed: { node_id: "ground", hands: { ground: "conv_left" } } } as any);
@@ -1287,7 +1290,7 @@ describe("workflow/runner (a station whose edges route on the handoff)", () => {
       if (route === "/cli/spawn") return reply({ conversation_id: "conv_hand", short_id: "jx7hand" });
       if (route === "/cli/inbox") {
         if (calls.filter(c => c.route === "/cli/inbox").length >= handsOffAtRead) task = handedOff;
-        return reply({ sessions: [inboxReads.length > 1 ? inboxReads.shift() : inboxReads[0]] });
+        return reply({ sessions: [rowAfterKill(calls, (inboxReads.length > 1 ? inboxReads.shift() : inboxReads[0]) as any)] });
       }
       if (route === "/cli/sessions/state/get") return reply(pinned);
       if (route === "/cli/work/get") return reply(task);
@@ -1328,9 +1331,9 @@ describe("workflow/runner (a station whose edges route on the handoff)", () => {
   test("a hand read as finished without a handoff is asked once, and its handoff then routes the run", async () => {
     // ct-60376, ct-57854, ct-61269, ct-58286: the hand read idle in the middle
     // of a tool call and the run routed on an empty handoff.
-    inboxReads = [{ id: "conv_hand", work_state: "needs_input", is_live: false, agent_status: "stopped", message_count: 22 }];
+    inboxReads = [{ id: "conv_hand", work_state: "needs_input", is_live: true, agent_status: "idle", message_count: 22 }];
     handsOffAtRead = 4;
-    expect(await run()).toBe("completed");
+    expect(await run({ handoffAskGraceMs: 5_000 })).toBe("completed");
     const asks = calls.filter(c => c.route === "/cli/messages/send");
     expect(asks.length).toBe(1);
     expect(asks[0]!.body.to).toBe("conv_hand");
@@ -1338,7 +1341,7 @@ describe("workflow/runner (a station whose edges route on the handoff)", () => {
   }, 30000);
 
   test("a hand that settles again without a handoff fails the station instead of routing", async () => {
-    inboxReads = [{ id: "conv_hand", work_state: "needs_input", is_live: false, agent_status: "stopped", message_count: 22 }];
+    inboxReads = [{ id: "conv_hand", work_state: "needs_input", is_live: true, agent_status: "idle", message_count: 22 }];
     expect(await run()).toBe("failed");
     expect(calls.filter(c => c.route === "/cli/messages/send").length).toBe(1);
     const failed = calls.find(c => c.route === "/cli/workflow-runs/progress" && c.body.run_status === "failed");
@@ -1546,7 +1549,7 @@ describe("workflow/runner (a station that presents a decision, sent back to)", (
       if (route === "/cli/inbox") {
         // Brought back, it works a while and then pins again.
         if (readsSinceSend >= 0 && ++readsSinceSend === 4) pin = { state: "Corrected the decision", status: "done", at: 200 };
-        return reply({ sessions: [{ id: "conv_presenter", work_state: pin.status || "working", is_live: readsSinceSend > 0, message_count: 12 }] });
+        return reply({ sessions: [{ id: "conv_presenter", work_state: pin.status || "working", is_live: readsSinceSend > 0, message_count: 12, thread_state_status: pin.status }] });
       }
       if (route === "/cli/sessions/state/get") return reply(pin);
       return reply({ ok: true });

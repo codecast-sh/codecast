@@ -51,6 +51,23 @@ function stamp(): string {
   return new Date().toISOString().slice(11, 19);
 }
 
+/** The move a pull home undoes: where the session is now, with what the move out recorded about the files. */
+export function moveHome(now: Pick<MoveResult, "sessionId" | "localCwd" | "remoteCwd" | "remoteRoot" | "remoteProjectDir">, recorded: MoveResult | undefined): MoveResult {
+  return {
+    ...now,
+    pushedHead: recorded?.pushedHead ?? recorded?.verification?.remoteHead ?? undefined,
+    ...(recorded?.brought ? { brought: recorded.brought } : {}),
+    // Files that never left: the pull must not delete them for being absent there.
+    ...(recorded?.left ? { left: recorded.left } : {}),
+  };
+}
+
+/** What a move left on this machine, for the batch row; empty when nothing. */
+function leftNote(move: MoveResult): string {
+  const left = [...(move.left ?? []), ...(move.brought ?? []).flatMap((b) => b.left ?? [])];
+  return left.length ? `left on the source machine: ${left.join(", ")}` : "";
+}
+
 /** Two origins name the same repository: ignore protocol, user, .git and case. */
 export function sameOrigin(a: string | null | undefined, b: string | null | undefined): boolean {
   const norm = (s: string) =>
@@ -295,7 +312,7 @@ export function createRunnerIo(batchId: string, opts: { out?: (line: string) => 
         destinationPath: move.remoteCwd,
         gitRoot: move.remoteRoot,
         sourcePath: `${move.localCwd}`,
-        verification: [describeVerification(move.verification), readiness].filter(Boolean).join("; "),
+        verification: [describeVerification(move.verification), readiness, leftNote(move)].filter(Boolean).join("; "),
         localCwd: move.localCwd,
         ...(move.brought ? { brought: move.brought } : {}),
       };
@@ -356,8 +373,7 @@ export function createRunnerIo(batchId: string, opts: { out?: (line: string) => 
           execFileSync("git", ["-C", dest.createIn, "worktree", "add", "--detach", worktree, ref], { stdio: "pipe" });
         }
       }
-      const recordedMove = readMoves()[facts.session_id];
-      const move: MoveResult = { sessionId: facts.session_id, localCwd: dest.localCwd, remoteCwd, remoteRoot, remoteProjectDir, pushedHead: recordedMove?.pushedHead ?? recordedMove?.verification?.remoteHead ?? undefined, ...(recordedMove?.brought ? { brought: recordedMove.brought } : {}) };
+      const move = moveHome({ sessionId: facts.session_id, localCwd: dest.localCwd, remoteCwd, remoteRoot, remoteProjectDir }, readMoves()[facts.session_id]);
       const { checkoutAloneProbe } = await import("../cloud/prepare.js");
       const pulled = await pullSession(facts.session_id, host, move, { leaveFiles: opts.leaveFiles, hostFolderInRepo: probedHost ? !!remoteRoot : undefined, aloneInCheckout: checkoutAloneProbe(client, api, token, facts.owner_device_id, facts.conversation_id) });
       if (!pulled.ff) throw new Error(`CONFLICT: ${pulled.reason}`);
@@ -370,7 +386,7 @@ export function createRunnerIo(batchId: string, opts: { out?: (line: string) => 
       return { destinationPath: dest.localCwd, gitRoot, sourcePath: remoteCwd, verification };
     },
 
-    notice: (facts: Facts, transfer: TransferResult, stoppedOnSource, rehearsal) => {
+    notice: (facts: Facts, transfer: TransferResult, outsideOnSource, rehearsal) => {
       const entry = hosts.get(facts.direction === "to_cloud" ? facts.to_device_id : (facts.owner_device_id ?? ""));
       const hostName = entry ? `${entry.host.user}@${entry.host.address}` : null;
       return moveNotice({
@@ -378,7 +394,7 @@ export function createRunnerIo(batchId: string, opts: { out?: (line: string) => 
         newCwd: transfer.destinationPath,
         oldCwd: facts.direction === "to_cloud" ? `${transfer.sourcePath} on ${os.hostname()}` : `${transfer.sourcePath} on ${hostName ?? facts.owner_label ?? "the cloud host"}`,
         verification: transfer.verification,
-        stoppedOnSource,
+        outsideOnSource,
         brought: transfer.brought,
         missingHere: rehearsal ? rehearsalNotice(rehearsal) : undefined,
       });

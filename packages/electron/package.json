@@ -1,6 +1,6 @@
 {
   "name": "@codecast/electron",
-  "version": "1.1.150",
+  "version": "1.1.152",
   "description": "Codecast Desktop (Electron)",
   "main": "main.js",
   "private": true,
@@ -46,6 +46,7 @@
       "settingsFile.js",
       "appWindows.mjs",
       "callWindowPolicy.js",
+      "voiceHostWatch.js",
       "paletteFace.js",
       "composeShot.js",
       "meetingDetector.js",

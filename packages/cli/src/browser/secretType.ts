@@ -43,7 +43,7 @@ import {
 import { freshTotp, type ReadSecret } from "../secrets/inject.js";
 import { checkUrl, isInternalUrl, loadSitePolicy, parsePattern, type SitePolicy } from "./policy.js";
 import type { CdpClient } from "./cdp.js";
-import { childFrames } from "./oopif.js";
+import { tabFrames } from "./oopif.js";
 import type { Command } from "commander";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -408,15 +408,8 @@ async function crossFrames(conn: CdpClient, sessionId: string): Promise<SecretTy
       insertText: async (text) => void (await conn.send("Input.insertText", { text, [AS_SENT]: true }, sid)),
     });
   };
-  const top = await treeOf(conn, sessionId);
-  const children = await childFrames({ conn, sessionId, targetId: "" }).catch(() => []);
-  const remote = new Set(children.map((c) => c.targetId));
-  // An out-of-process frame shows in the tab's tree too, but only its own session can run script in it.
-  for (const f of flatten(top).slice(1)) if (!remote.has(f.id)) add(sessionId, f.id);
-  for (const c of children) {
-    const own = await treeOf(conn, c.sessionId).catch(() => null);
-    if (own) for (const f of flatten(own)) add(c.sessionId, f.id);
-  }
+  const { frames } = await tabFrames({ conn, sessionId });
+  for (const f of frames) if (!f.top) add(f.sessionId, f.frame.id);
   return docs;
 }
 

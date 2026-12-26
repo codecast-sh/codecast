@@ -73,8 +73,10 @@ export interface CloudHost {
    * map a wake request (a device id) back to an instance it can boot. */
   deviceId?: string;
   /** The job this host's daemon is kept for (devices.reserved_for), as last read
-   *  from the server by openCloudHosts. Automatic host picks skip it. */
+   *  from the server by hostReservations. Automatic host picks skip it. */
   reservedFor?: string;
+  /** When the server last said whether this host is reserved. */
+  reservationReadAt?: number;
   /** The host's git device key (~/.codecast/git/id_ed25519.pub), as last read by the host git setup. */
   gitPubkey?: string;
   /** What the host's key could do against the origin last probed (cloud/hostGit.ts). */
@@ -147,7 +149,7 @@ export function resolveCloudHost(hostArg?: string): CloudHost {
 }
 
 /** The default among hosts automatic placement may use: a Linux EC2 host, else the first. */
-function defaultHostOf(hosts: CloudHost[]): CloudHost {
+export function defaultHostOf(hosts: CloudHost[]): CloudHost {
   const open = hosts.filter((h) => !h.reservedFor);
   const pick = open.find((h) => isEc2Host(h) && h.platform !== "darwin") ?? open[0];
   if (pick) return pick;
@@ -158,36 +160,67 @@ function defaultHostOf(hosts: CloudHost[]): CloudHost {
   );
 }
 
+interface ReservationRow {
+  device_id: string;
+  reserved_for?: string;
+  cloud_host?: { instance_id: string } | null;
+}
+
+async function reservationRows(): Promise<ReservationRow[]> {
+  const { convexClient } = await import("../remote/convexClient.js");
+  const cc = await convexClient({ timeoutMs: 5000 });
+  return cc.client.query(cc.api.devices.listDevices, { api_token: cc.token });
+}
+
+/** How long a reservation read from the server still answers for a host while the server is out of reach. */
+const RESERVATION_READ_MS = 10 * 60_000;
+
 /**
- * The registered hosts automatic placement may use: those whose daemon is not
- * reserved for one job (devices.reserved_for). Reads the reservations from the
- * server and records each on its registry entry, so a laptop that cannot reach
- * the server decides from the last answer. A host named by hand skips this.
+ * These hosts (the registered ones, unless others are given) with their reservations as the server has them now, each
+ * recorded on its registry entry when it has one. A device row is a host's when it carries the host's device id or
+ * reports its instance, and any reservation among them holds: an entry may never have learned its device id, or keep
+ * one the host has since left. `told` is false when nobody can say whether the host is reserved: no device row is
+ * its, or the server is out of reach and the last answer is old.
+ */
+export async function hostReservations(rows: () => Promise<ReservationRow[]> = reservationRows, now = Date.now(), hosts = readHosts()): Promise<Array<{ host: CloudHost; told: boolean }>> {
+  if (!hosts.length) return [];
+  const devices = await rows().catch(() => null);
+  // Recorded for a later read with the server out of reach, so a registry that cannot be written now costs that alone:
+  // the answer in hand stands, and one wait on a held lock is enough.
+  let writable = true;
+  const record = (id: string, patch: Partial<CloudHost>) => {
+    if (writable) try { patchHost(id, patch); } catch { writable = false; }
+  };
+  return hosts.map((host) => {
+    if (!devices) return { host, told: !!host.reservedFor || now - (host.reservationReadAt ?? 0) < RESERVATION_READ_MS };
+    const mine = devices.filter((d) => d.device_id === host.deviceId || d.cloud_host?.instance_id === host.id);
+    if (!mine.length) return { host, told: false };
+    const reservedFor = mine.map((d) => d.reserved_for?.trim()).find(Boolean);
+    if (host.reservedFor !== reservedFor || now - (host.reservationReadAt ?? 0) > 60_000) record(host.id, { reservedFor, reservationReadAt: now });
+    return { host: { ...host, reservedFor }, told: true };
+  });
+}
+
+/**
+ * The registered hosts a session may be placed on when none is named: those not known to be reserved for one job
+ * (devices.reserved_for). A host set up a minute ago has no device row yet and is still one of them. A host named by
+ * hand skips this.
  */
 export async function openCloudHosts(): Promise<CloudHost[]> {
-  const hosts = readHosts();
-  if (hosts.some((h) => h.deviceId)) {
-    try {
-      const { convexClient } = await import("../remote/convexClient.js");
-      const cc = await convexClient({ timeoutMs: 5000 });
-      const devices: Array<{ device_id: string; reserved_for?: string }> = await cc.client.query(cc.api.devices.listDevices, { api_token: cc.token });
-      const reserved = new Map(devices.map((d) => [d.device_id, d.reserved_for?.trim() || undefined]));
-      for (const h of hosts) {
-        if (!h.deviceId || !reserved.has(h.deviceId)) continue;
-        const now = reserved.get(h.deviceId);
-        if (h.reservedFor !== now) patchHost(h.id, { reservedFor: now });
-        h.reservedFor = now;
-      }
-    } catch {
-      // The server is out of reach: the reservations last recorded stand.
-    }
-  }
-  return hosts.filter((h) => !h.reservedFor);
+  return (await hostReservations()).map((r) => r.host).filter((h) => !h.reservedFor);
+}
+
+/**
+ * The registered hosts cast may send a run to on its own: those the server says are not reserved. Nobody watches where
+ * such a run goes, so a host whose reservation cannot be told takes none.
+ */
+export async function hostsOpenToRuns(rows?: () => Promise<ReservationRow[]>): Promise<CloudHost[]> {
+  return (await hostReservations(rows)).filter((r) => r.told && !r.host.reservedFor).map((r) => r.host);
 }
 
 /**
  * The registered hosts a laptop's credentials travel to (the Claude login, provider keys, the agent-login bundle):
- * all but CI machines (isCiReservation), whose reservation is read from their device rows by openCloudHosts.
+ * all but CI machines (isCiReservation), whose reservation is read from their device rows by hostReservations.
  */
 export function credentialPushHosts(hosts: CloudHost[]): CloudHost[] {
   return hosts.filter((h) => !isCiReservation({ reserved_for: h.reservedFor }));
@@ -198,14 +231,12 @@ export function credentialPushHosts(hosts: CloudHost[]): CloudHost[] {
  * reservations are re-read from the device rows first, so a host reserved "ci:…" is left out from the next push on.
  */
 export async function reachableCredentialHosts(also: RemoteHost[] = []): Promise<RemoteHost[]> {
-  await openCloudHosts().catch(() => {});
-  return reachableRemoteHosts(also, sshReachable, credentialPushHosts(readHosts()));
+  return reachableRemoteHosts(also, sshReachable, credentialPushHosts((await hostReservations()).map((r) => r.host)));
 }
 
 /** resolveCloudHost with no host named, from fresh reservations. */
 export async function defaultCloudHost(): Promise<CloudHost> {
-  await openCloudHosts();
-  return defaultHostOf(readHosts());
+  return defaultHostOf((await hostReservations()).map((r) => r.host));
 }
 
 /** The registered host whose daemon is this device, if we have learned it. */
@@ -352,6 +383,12 @@ export function inspectHost(host: CloudHost): HostInspection {
   return hostProvider(host).inspect(host);
 }
 
+/** The error for a host that runs and never let this machine in, with what its firewall may have to do with it. */
+export async function neverAcceptedSsh(host: CloudHost, address: string, rebooted: boolean, notRebooted?: string): Promise<Error> {
+  const block = await hostProvider(host).sshBlock?.(host).catch(() => undefined);
+  return new Error(`${host.id} is running but never accepted SSH at ${address}${rebooted ? " (even after a reboot)" : ""}${[notRebooted, block].filter(Boolean).map((why) => `; ${why}`).join("")}`);
+}
+
 /**
  * Make a host reachable, starting it if it is asleep.
  *
@@ -443,7 +480,11 @@ export async function ensureUp(
         // answers again on its own, and its daemon is dead with it: every
         // later wake would wait here and fail the same way. Restart it once.
         if (!opts.runningAt && !rebooted && provider.reboot && provider.impaired?.(host)) {
-          onProgress(`${host.id} is running but its OS is not responding (instance status impaired); rebooting it`);
+          onProgress(`${host.id} is running but its OS is not responding (instance status impaired)`);
+          const { rebootRefusal } = await import("../hosts/autoReboot.js");
+          const left = await rebootRefusal(host);
+          if (left) throw await neverAcceptedSsh(host, address, false, `its OS is not responding and codecast did not reboot it: ${left}`);
+          onProgress(`rebooting ${host.id}`);
           provider.reboot(host);
           rebooted = true;
           onPhase("booting");
@@ -451,7 +492,7 @@ export async function ensureUp(
           await new Promise((r) => setTimeout(r, 30_000));
           continue;
         }
-        throw new Error(`${host.id} is running but never accepted SSH at ${address}${rebooted ? " (even after a reboot)" : ""}`);
+        throw await neverAcceptedSsh(host, address, rebooted);
       }
       onProgress("waiting for it to accept connections…");
       onPhase("ssh_wait");

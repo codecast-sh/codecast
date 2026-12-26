@@ -2,7 +2,7 @@
  * `cast ws acquire <name> --rewind <session>[@<line>]`: a worktree holding the
  * files as they stood at a point in a session's conversation.
  *
- * Every turn end the daemon snapshots the checkout's tree (treeSnapshot.ts)
+ * With automatic snapshots enabled, the daemon saves the checkout's tree (treeSnapshot.ts)
  * and records which snapshot closes which turn (treeSnapshots table). So the
  * tree "at message N" is the newest snapshot taken at or before that message
  * (turns.ts snapshotAtLine), and a worktree seeded from it is the session's
@@ -18,7 +18,7 @@
 import { cliFetchRead } from "../cliHttp.js";
 import { fetchTurnSnapshots } from "../turnsCommand.js";
 import { snapshotAtLine, snapshotMoment, type TurnMessage, type TurnSnapshotRow } from "../turns.js";
-import { gitTry, wipRef } from "../wipSnapshot.js";
+import { gitTry, SNAPSHOT_HINT, wipRef } from "../wipSnapshot.js";
 import { fetchPickupConversation, PickupError, preparePickup, type PickupConversation } from "./pickup.js";
 
 export interface ResolvedRewind {
@@ -63,7 +63,7 @@ export async function resolveRewind(
   const rows = await fetchTurnSnapshots(conversation.id);
   if (!rows.length) {
     throw new PickupError(
-      `session ${conversation.id.slice(0, 7)} has no turn snapshots. The daemon on its machine records one at the end of every turn (cast 1.1.144 and later); an older session has only the tree its sweep last pushed, which --from picks up.`,
+      `session ${conversation.id.slice(0, 7)} has no turn snapshots. ${SNAPSHOT_HINT}`,
     );
   }
   let snapshot: TurnSnapshotRow | null;
@@ -88,7 +88,7 @@ export async function resolveRewind(
     warnings.push(...prepared.warnings);
     if ((await gitTry(repoRoot, ["cat-file", "-e", `${snapshot.sha}^{commit}`])) === null) {
       throw new PickupError(
-        `snapshot ${snapshot.sha.slice(0, 10)} is not on ${wipRef(conversation.id)}: the session's daemon has pushed a newer chain that no longer reaches it, or has not pushed since. Its machine pushes every few minutes while the session runs.`,
+        `snapshot ${snapshot.sha.slice(0, 10)} is not on ${wipRef(conversation.id)}: the session's daemon has pushed a newer chain that no longer reaches it, or has not pushed since. Check automatic snapshots and push access on the original machine.`,
       );
     }
   }

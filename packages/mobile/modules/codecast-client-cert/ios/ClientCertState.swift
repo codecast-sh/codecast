@@ -104,7 +104,8 @@ final class ClientCertState {
         let started = generation
         lock.unlock()
         guard let key else { settle(started, nil); return (true, nil) }
-        switch ClientCertStore.load(key) {
+        // Only an identity kept for this very origin is presented to it.
+        switch ClientCertStore.load(key, origin: origin) {
         case .loaded(let identity):
             settle(started, identity)
             return (true, identity)

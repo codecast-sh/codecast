@@ -67,7 +67,13 @@ describe("cast ws destroy refuses a tree that holds work", () => {
     expect(said).toEqual([]);
     expect(fs.existsSync(tree)).toBe(false);
     const [t] = trash();
-    expect(readDestroyMark(t)).toMatchObject({ name: "clean", formerPath: tree, forced: false, branch: "codecast/clean", seen: { files: {}, nested: [], pids: [], unchecked: [] } });
+    expect(readDestroyMark(t)).toMatchObject({ name: "clean", formerPath: tree, forced: false, branch: "codecast/clean", seen: { nested: [], pids: [], unchecked: [] } });
+    const mark = readDestroyMark(t)!;
+    expect(mark.v).toBe(1);
+    expect(mark.filesVersion).toBe(2);
+    expect(Object.keys(mark.seen.files)).toEqual([".env"]);
+    const envStat = fs.lstatSync(path.join(t, ".env"));
+    expect(mark.seen.files[".env"]).toBe(`${Math.round(envStat.mtimeMs)}:${envStat.size}`);
     // Its git directory went into the trash with it, HEAD pinned to its commit: git answers there, and its branch is
     // free for a new tree.
     expect(run(t, "rev-parse", "HEAD")).toBe(git("rev-parse", "codecast/clean"));
@@ -179,6 +185,82 @@ describe("cast ws destroy refuses a tree that holds work", () => {
     expect(await refusal("busy")).toContain(`1 process with a working directory or an open file in it: pid ${child.pid} (sleep)`);
   }, 60_000);
 
+  // A `find .` from the main checkout walks every worktree. Nine trees were refused for two of them (Dec 25).
+  test("a search passing through holds nothing; a file open for writing, or kept open for reading, does", async () => {
+    const tree = await make("searched");
+    // Holds the tree open as a directory and opens one file after another to read, as a search does.
+    const holder = async (body: string) => {
+      const child = spawn("bun", ["-e", `const fs = require("fs"); const t = process.argv[1]; ${body}; console.log("up"); setInterval(() => {}, 1000);`, tree], { cwd: base, stdio: ["ignore", "pipe", "inherit"] });
+      children.push(child);
+      await new Promise((r) => child.stdout!.once("data", r));
+      return child;
+    };
+    fs.mkdirSync(path.join(tree, "node_modules"));
+    for (let i = 0; i < 40; i++) fs.writeFileSync(path.join(tree, "node_modules", `${i}`), "x");
+    const search = await holder(`fs.openSync(t, "r"); let n = 0, fd, walk; const step = () => { if (fd) fs.closeSync(fd); try { fd = fs.openSync(t + "/node_modules/" + (n++ % 40), "r"); } catch { clearInterval(walk); } }; step(); walk = setInterval(step, 100)`);
+    expect(await readTreeProcesses([tree])).toEqual([]);
+    const reader = await holder(`fs.openSync(t + "/README.md", "r")`);
+    expect((await readTreeProcesses([tree]))!.map((p) => p.pid)).toEqual([reader.pid!]);
+    reader.kill("SIGKILL");
+    await new Promise((r) => reader.once("exit", r));
+    const writer = await holder(`fs.openSync(t + "/node_modules/0", "a")`);
+    expect(await refusal("searched")).toContain(`1 process with a working directory or an open file in it: pid ${writer.pid} (`);
+    writer.kill("SIGKILL");
+    await new Promise((r) => writer.once("exit", r));
+    expect(search.exitCode).toBeNull();
+    expect(await destroyWorkspace(repoRoot, "searched")).toBe("released");
+  }, 60_000);
+
+  // What the leniency above must never let through: someone at work in the tree.
+  test("an agent in one of its folders, an editor with a file open from outside, or a program run from it still stops it", async () => {
+    const tree = await make("worked");
+    const folder = path.join(tree, "node_modules", "dep"); // git ignores it, so only the process is in the way
+    fs.mkdirSync(folder, { recursive: true });
+    const start = async (cwd: string, body: string, program = "bun") => {
+      const child = spawn(program, ["-e", `const fs = require("fs"); ${body}; console.log("up"); setInterval(() => {}, 1000);`, folder], { cwd, stdio: ["ignore", "pipe", "inherit"] });
+      children.push(child);
+      await new Promise((r) => child.stdout!.once("data", r));
+      return child;
+    };
+    const stop = async (child: ChildProcess) => { child.kill("SIGKILL"); await new Promise((r) => child.once("exit", r)); };
+    const stops = async (child: ChildProcess) => expect(await refusal("worked")).toContain(`1 process with a working directory or an open file in it: pid ${child.pid} (`);
+
+    // An idle agent has no file open: its working directory alone counts, below the tree's root too.
+    const agent = await start(folder, "");
+    await stops(agent);
+    await stop(agent);
+    // An editor started elsewhere keeps its swap file open to read and write, the directory beside it.
+    const editor = await start(base, `fs.openSync(process.argv[1], "r"); fs.openSync(process.argv[1] + "/.index.js.swp", "w+")`);
+    await stops(editor);
+    await stop(editor);
+    // A program that lives in the tree, run from elsewhere.
+    const program = path.join(folder, "tool");
+    fs.copyFileSync(process.execPath, program, fs.constants.COPYFILE_FICLONE);
+    const tool = await start(base, "", program);
+    await stops(tool);
+    await stop(tool);
+    expect(await destroyWorkspace(repoRoot, "worked")).toBe("released");
+  }, 60_000);
+
+  test("a process that starts work in the tree while a reader is looked at again is named too", async () => {
+    const tree = await make("joined");
+    const reader = spawn("tail", ["-f", path.join(tree, "README.md")], { cwd: base, stdio: ["ignore", "pipe", "ignore"] });
+    children.push(reader);
+    await new Promise((r) => reader.stdout!.once("data", r)); // it prints the file once it has it open
+    let joined: ChildProcess | undefined;
+    const real = globalThis.setTimeout;
+    // The wait between the two readings is the one timer of a second.
+    const timer = spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void, ms?: number) => {
+      if (ms === 1_000 && !joined) children.push((joined = spawn("sleep", ["60"], { cwd: tree, stdio: "ignore" })));
+      return real(fn, ms);
+    }) as typeof setTimeout);
+    try {
+      const pids = (await readTreeProcesses([tree]))!.map((p) => p.pid);
+      expect(joined).toBeDefined();
+      expect(pids.sort()).toEqual([reader.pid!, joined!.pid!].sort());
+    } finally { timer.mockRestore(); }
+  }, 60_000);
+
   // The reading Macs use, run on any machine: there it outlasted the tests' waits looking up each connection's host name.
   test("lsof is asked for no host or port names, and one cut off part way is no answer", async () => {
     const tree = await make("mac");
@@ -262,6 +344,26 @@ describe("cast ws destroy refuses a tree that holds work", () => {
   }, 60_000);
 });
 
+describe("a destroy that fails after its tree was moved", () => {
+  for (const sameName of [false, true]) test(`gives the tree back to git where it stands${sameName ? ", a worktree added under its name meanwhile left alone" : ""}`, async () => {
+    const tree = await make("back");
+    const other = path.join(base, "elsewhere", "back");
+    const real = fs.renameSync;
+    // The workspace's record is dropped last, after git's own.
+    const rename = spyOn(fs, "renameSync").mockImplementation((from, to) => {
+      if (!String(to).includes("_released-")) return real(from, to);
+      if (sameName) git("worktree", "add", "-q", "-b", "other", other, "main");
+      throw new Error("the last step failed");
+    });
+    try { await expect(destroyWorkspace(repoRoot, "back")).rejects.toThrow(/the last step failed/); } finally { rename.mockRestore(); }
+    git("worktree", "prune");
+    expect(run(tree, "rev-parse", "--abbrev-ref", "HEAD")).toBe("codecast/back");
+    expect(run(tree, "status", "--porcelain")).toBe("");
+    expect(git("worktree", "list", "--porcelain")).toContain(`worktree ${tree}\n`);
+    if (sameName) expect(run(other, "rev-parse", "--abbrev-ref", "HEAD")).toBe("other");
+  }, 60_000);
+});
+
 describe("the check again just before the delayed delete", () => {
   const told: Array<{ mark: DestroyMark; body: string }> = [];
   const tell = async (mark: DestroyMark, body: string) => { told.push({ mark, body }); return "test"; };
@@ -274,6 +376,47 @@ describe("the check again just before the delayed delete", () => {
     expect(await reapDestroyed(t, { tell })).toEqual({ deleted: true });
     expect(fs.existsSync(t)).toBe(false);
     expect(told).toEqual([]);
+  }, 60_000);
+
+  test("changing main's env does not restore an unchanged destroyed tree", async () => {
+    const tree = await make("env-main");
+    fs.copyFileSync(path.join(repoRoot, ".env"), path.join(tree, ".env"));
+    await destroyWorkspace(repoRoot, "env-main", { processes: async () => [] });
+    fs.writeFileSync(path.join(repoRoot, ".env"), "KEY=new-main-value\n");
+    expect(await reapDestroyed(trash()[0], { tell, processes: async () => [] })).toEqual({ deleted: true });
+    expect(told).toEqual([]);
+  }, 60_000);
+
+  test("an env edited in the trash stays protected even when main has the same new value", async () => {
+    const tree = await make("env-edited");
+    fs.copyFileSync(path.join(repoRoot, ".env"), path.join(tree, ".env"));
+    await destroyWorkspace(repoRoot, "env-edited", { processes: async () => [] });
+    const [t] = trash();
+    fs.writeFileSync(path.join(t, ".env"), "KEY=new-shared-value\n");
+    fs.copyFileSync(path.join(t, ".env"), path.join(repoRoot, ".env"));
+    expect(await reapDestroyed(t, { tell, processes: async () => [] })).toMatchObject({
+      deleted: false, keptAt: tree, changed: ["1 file written or changed in it: .env"],
+    });
+  }, 60_000);
+
+  test.each([false, true])("a legacy mark keeps its original ignored-file rule (trash edited: %s)", async (edited) => {
+    const tree = await make("legacy-env");
+    fs.copyFileSync(path.join(repoRoot, ".env"), path.join(tree, ".env"));
+    await destroyWorkspace(repoRoot, "legacy-env", { processes: async () => [] });
+    const [t] = trash();
+    const mark = readDestroyMark(t)!;
+    // The old CLI wrote v1 and omitted this env because it matched main.
+    delete mark.seen.files[".env"];
+    delete mark.filesVersion;
+    fs.writeFileSync(path.join(t, ".git", "codecast-destroy.json"), JSON.stringify({ ...mark, v: 1 }));
+    if (edited) fs.writeFileSync(path.join(t, ".env"), "KEY=edited-in-trash\n");
+    const result = await reapDestroyed(t, { tell, processes: async () => [] });
+    if (edited) {
+      expect(result).toMatchObject({ deleted: false, keptAt: tree, changed: ["1 file written or changed in it: .env"] });
+    } else {
+      expect(result).toEqual({ deleted: true });
+      expect(told).toEqual([]);
+    }
   }, 60_000);
 
   test("a forced tree that changed no further is deleted", async () => {

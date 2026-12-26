@@ -155,6 +155,32 @@ export function readOldestUnsyncedTimestamp(
   }
 }
 
+// True when the bytes past the synced position hold no newline: an agent killed
+// while writing leaves half a line at the end of its transcript. A pass consumes
+// whole lines only, so there is nothing to sync until the agent writes again, and
+// without this the file counts as stuck and is synced again on every sweep.
+export function endsMidLine(filePath: string, position: number, size: number): boolean {
+  if (size <= position) return false;
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(filePath, "r");
+    const buf = Buffer.allocUnsafe(Math.min(size - position, 64 * 1024));
+    for (let at = position; at < size; ) {
+      const bytes = fs.readSync(fd, buf, 0, buf.length, at);
+      if (bytes <= 0) return false;
+      if (buf.subarray(0, bytes).includes(0x0a)) return false;
+      at += bytes;
+    }
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch { /* ignore */ }
+    }
+  }
+}
+
 // The one decision both walkers share: does this .jsonl file have unsynced content?
 // JSONL session files are append-only, so size > lastSyncedPosition is the only real
 // signal of unsynced content. We surface those regardless of age — otherwise a sync
@@ -172,7 +198,7 @@ function isUnsynced(
   positions: Record<string, number>,
 ): boolean {
   const record = ledger[fullPath];
-  if (record) return stats.size > record.lastSyncedPosition;
+  if (record) return stats.size > record.lastSyncedPosition && !endsMidLine(fullPath, record.lastSyncedPosition, stats.size);
 
   const legacyPosition = positions[fullPath];
   if (legacyPosition !== undefined) return stats.size > legacyPosition;

@@ -6,7 +6,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { conversationFromSessionTrailer, normalizeRepository, resolveTaskLinksFromText } from "./lib/gitRefs";
 import { afterFor, deployStepsOf } from "./deploysView";
 import { ciOf } from "./deployTargetsCi";
-import { canRedeploySha, commitRowFiles, commitTouchesTarget, groupQueueBySession, isLiveVersionBump, type QueueCommit } from "@codecast/shared/contracts/deployTargets";
+import { canRedeploySha, commitRowFiles, commitTouchesTarget, groupQueueBySession, isLiveVersionBump, sameSha, type QueueCommit } from "@codecast/shared/contracts/deployTargets";
 import { deviceDisplayName } from "@codecast/shared/contracts";
 import { liveDeployOf, type DeployPushSummary } from "@codecast/shared/contracts/deploys";
 import type { TargetDevPush } from "@codecast/shared/contracts/deployTargets";
@@ -287,6 +287,22 @@ export async function targetDeploys(ctx: any, workspace: string, target: string,
     .take(take);
 }
 
+/** Deploys read for the ones that took a push out before it was heard. */
+const DEPLOYS_SINCE_MAX = 500;
+
+/** The repository's live deploys that can hold a commit placed on main at `at`, first live first: a deploy goes out after its push, or shortly before it (deploy.sh runs first). */
+export async function liveDeploysSince(ctx: any, repository: string, at: number): Promise<Doc<"deploys">[]> {
+  const rows: Doc<"deploys">[] = await ctx.db
+    .query("deploys")
+    .withIndex("by_repository_created", (q: any) => q.eq("repository", repository).gte("created_at", at - 60 * 60_000))
+    .order("asc")
+    .take(DEPLOYS_SINCE_MAX);
+  return rows.filter((d) => d.status === "live" && d.sha).sort((a, b) => (a.live_at ?? a.created_at) - (b.live_at ?? b.created_at));
+}
+
+/** Whether a live deploy was made at one of these commits before it had a place on main, so nothing it carried is on it yet. */
+export const awaitsPlace = (d: Doc<"deploys">, shas: string[]): boolean => d.cut_at == null && shas.some((s) => sameSha(s, d.sha!));
+
 /** A target's dev pushes, the one saved last first; `after` keeps those saved since then. */
 export async function targetDevPushes(ctx: any, workspace: string, target: string, take: number, after?: number): Promise<Doc<"dev_pushes">[]> {
   return await ctx.db
@@ -407,6 +423,9 @@ export async function targetState(ctx: any, t: Doc<"deploy_targets">, viewer?: I
     open: open ? { ...(await deployLine(ctx, open, caches, undefined, reader)), steps: open.run_id ? await deployStepsOf(ctx, open.run_id) : [], commit_rows: (open.commits ?? []).map((c) => ({ sha: c.sha })) } : null,
     history: await Promise.all(history.map((d) => deployLine(ctx, d, caches, countsOf(d), reader))),
     last_read: t.last_read ?? null,
+    // Why the automatic deploy last sent nothing, and whether it is past its deadline behind main (deployBehind.ts).
+    auto_held: t.auto_held ?? null,
+    behind: t.behind ?? null,
     queue: {
       // False when the live sha is not on main as codecast knows it (no deploy yet, or main's order not backfilled).
       known: after.known,
@@ -491,12 +510,19 @@ export async function targetRows(ctx: any, workspace: string, repository?: strin
   return rows.filter((r) => !r.retired_at);
 }
 
+/** What a target runs: its live reader's last read (a health or version endpoint), which a box restarted on an old image
+ *  moves back with no deploy, else its last live deploy's commit. A reader that stopped answering keeps the last sha it
+ *  saw, so a deploy that went live after that read is the newer word. */
+export function runningOf(t: Doc<"deploy_targets">, live: Doc<"deploys"> | null): { sha: string | null; version?: string; read_at: number | null } {
+  const outrun = !!t.last_read?.error && t.last_read.sha_at !== undefined && !!live?.sha && (live.live_at ?? live.created_at) > t.last_read.sha_at;
+  return t.last_read?.sha && !outrun ? { sha: t.last_read.sha, version: t.last_read.version ?? live?.version, read_at: t.last_read.at } : { sha: live?.sha ?? null, version: live?.version, read_at: null };
+}
+
 /**
  * How far a line's deploy target is behind main, for `cast line deploy` (ct-114502). A stage that lists only the
  * shipped fixes no live deploy carried says nothing is waiting while production sits commits behind main and every
- * deploy fails at its gate: 29 did over ten hours on Dec 18-19 while the stage said every fix was live. The sha
- * production runs is its live reader's last read (a health or version endpoint), else its last live deploy's; with
- * neither, how far behind it is stays unknown.
+ * deploy fails at its gate: 29 did over ten hours on Dec 18-19 while the stage said every fix was live. With no sha
+ * production is known to run (runningOf), how far behind it is stays unknown.
  */
 export async function targetBehind(ctx: any, workspace: string, target: string | null | undefined): Promise<DeployTargetBehind | null> {
   const name = target?.trim().toLowerCase();
@@ -504,16 +530,15 @@ export async function targetBehind(ctx: any, workspace: string, target: string |
   if (!t) return null;
   const deploys = (await targetDeploys(ctx, workspace, t.name)).filter((d) => !d.repository || d.repository === t.repository);
   const live = liveDeployOf(deploys) ?? null;
-  const read = t.last_read?.sha ? t.last_read : null;
-  const sha = read?.sha ?? live?.sha ?? null;
+  const { sha, version, read_at } = runningOf(t, live);
   // No sha at all (no read, no live deploy): main's last two weeks would be counted, which measures nothing.
-  const { after, waiting } = sha ? await waitingOn(ctx, t, sha, read?.version ?? live?.version) : { after: null, waiting: [] };
+  const { after, waiting } = sha ? await waitingOn(ctx, t, sha, version) : { after: null, waiting: [] };
   const failed = deploys.filter((d) => d.status === "failed" && d.created_at > (live?.created_at ?? 0));
   return {
     target: t.name,
     repository: t.repository,
     live_sha: sha,
-    read_at: read?.at ?? null,
+    read_at,
     behind: after?.known ? waiting.length : null,
     head_sha: after?.commits.at(-1)?.sha ?? sha,
     failed: failed.length,
