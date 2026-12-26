@@ -78,6 +78,32 @@ ${STEP_END()}`;
     ]);
   });
 
+  describe("a step that reruns a file", () => {
+    const t = "2026-12-26T10:00:00.0Z";
+    const FILE = "tests/integration/purge.test.ts";
+    const bunRun = (...results: string[]) =>
+      ["bun test v1.4.4 (abc)", `##[group]${FILE}:`, ...results.map((r) => `(${r}) purge > reads once [4.00ms]`), "##[endgroup]", ` ${results.filter((r) => r === "fail").length} fail`];
+    const read = (...lines: string[]) => parseFailures("test-unit", `${lines.map((l) => `${t} ${l}`).join("\n")}\n${STEP_END()}`).map((f) => [f.test, f.file]);
+
+    test("a test that passes on the retry is no failure, and the file that broke the step is named", () => {
+      expect(read(...bunRun("fail"), "==> failures, retry 1/3...", ...bunRun("pass"), "ERROR: units failed (exit 1):", "136:FAIL tests/unit/spill.test.ts", "    time shared 0 tests/unit/other.test.ts"))
+        .toEqual([[null, "tests/unit/spill.test.ts"]]);
+    });
+
+    test("a test that fails every try is one failure, and so is one that fails again after a pass", () => {
+      expect(read(...bunRun("fail"), ...bunRun("fail"))).toEqual([["purge > reads once", FILE]]);
+      expect(read(...bunRun("fail"), ...bunRun("pass"), ...bunRun("fail"))).toEqual([["purge > reads once", FILE]]);
+    });
+
+    test("a pass in the same run is another test of that name and clears nothing", () => {
+      expect(read(...bunRun("fail", "pass"))).toEqual([["purge > reads once", FILE]]);
+    });
+
+    test("a step whose every named failure passed later is still red, with its tail", () => {
+      expect(read(...bunRun("fail"), ...bunRun("pass"), "fatal: coverage below the floor")).toEqual([[null, null]]);
+    });
+  });
+
   test("more failures than the log names is a failure with no test", () => {
     const log = bunLogBody.replace(" 1 fail", " 3 fail") + `\n${STEP_END()}`;
     expect(parseFailures("test-cli", log)[1]).toMatchObject({ test: null, assertion: "bun reported 2 failures the log names no test for" });
