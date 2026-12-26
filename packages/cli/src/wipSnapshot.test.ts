@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { credentialRule } from "./remote/credentialRule";
 import {
   buildSnapshotMessage,
   CLOUD_SEED_EXCLUDES,
@@ -432,6 +433,21 @@ describe("applySnapshotFastForward (cast remote back)", () => {
     expect(parseSnapshotTrailer(msg, "codecast-branch")).toBe("main");
     // ...and .gitignore is still respected by the shell path.
     expect(git(remoteRepo, ["ls-tree", "-r", "--name-only", sha])).not.toContain(".env");
+  });
+
+  test("both recipes leave the same credential files, but for the ones the project names", async () => {
+    const { remoteRepo, ref } = await remoteWithWork();
+    fs.mkdirSync(path.join(remoteRepo, ".codecast"));
+    fs.mkdirSync(path.join(remoteRepo, "deep/.aws"), { recursive: true });
+    fs.writeFileSync(path.join(remoteRepo, ".codecast/workspace.toml"), `[setup]\ncopy = ["certs", "sent.pem"]\n`);
+    fs.mkdirSync(path.join(remoteRepo, "certs"));
+    for (const f of ["certs/a.pem", "sent.pem", "left.pem", "deep/B.KEY", "deep/.aws/config", "deep/keys.txt"]) fs.writeFileSync(path.join(remoteRepo, f), "v\n");
+    const rule = credentialRule(remoteRepo);
+    const snap = (await createWipSnapshot(remoteRepo, { leave: rule.leave }))!;
+    expect(snap.left.sort()).toEqual(["deep/.aws/config", "deep/B.KEY", "left.pem"]);
+    expect(git(remoteRepo, ["ls-tree", "-r", "--name-only", snap.tree])).toContain("certs/a.pem");
+    execFileSync("sh", ["-c", remoteSnapshotScript({ cwd: remoteRepo, ref, leave: rule })]);
+    expect(git(remoteRepo, ["rev-parse", `${ref}^{tree}`])).toBe(snap.tree);
   });
 
   test("the Mac's uncommitted work lands here as UNCOMMITTED, with no junk commit", async () => {

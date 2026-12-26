@@ -33,7 +33,7 @@ Not everything should travel. Dependency folders are rebuilt on the machine, bec
 
 ```figure
 TravelFigure
-What a cloud start carries. Tracked files always travel, whatever their size; .env files travel too, since both machines are yours.
+What a cloud start carries. Tracked files always travel, whatever their size. An untracked credential file, such as .env.local, stays unless the project's setup list names it.
 ```
 
 Agents can start cloud sessions too. One that fans out five tasks gets five worktrees from a single snapshot, so all five start from the same instant of your work (for an agent, that is `cast spawn --cloud`).

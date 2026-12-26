@@ -97,11 +97,13 @@ const TRAVELS = [
   "your branch and unpushed commits",
   "uncommitted edits, staged or not",
   "untracked files",
-  "gitignored files: .env.local and friends",
+  "gitignored files: local config, logs, data",
+  "the .env files your setup list names",
   "tracked files of any size",
 ];
 
 const STAYS: [string, string][] = [
+  ["untracked keys and .env files nobody named", "credential"],
   ["node_modules, .venv, dist, target, Pods…", "rebuilt"],
   ["an untracked video or audio file", "media"],
   ["an untracked native binary ≥ 256 KB", "binary"],

@@ -144,6 +144,35 @@ describe("logins and keys outside the stores never travel", () => {
   });
 });
 
+describe("a named folder leaves its untracked credential files", () => {
+  test("they are out of the tar and named, tracked ones and one named by its own path go", async () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "sync-folder-")));
+    const saved = process.env.PATH;
+    try {
+      const bin = path.join(root, "bin"), laptop = path.join(root, "home/src/app"), cloud = path.join(root, "cloud"), copy = path.join(root, "copy");
+      for (const d of [bin, laptop, cloud, copy]) fs.mkdirSync(d, { recursive: true });
+      fs.writeFileSync(path.join(bin, "ssh"), `#!/bin/sh\nfor a; do last=$a; done\nexec /bin/sh -c "$last"\n`, { mode: 0o755 });
+      process.env.PATH = `${bin}:${saved}`;
+      const put = (at: string, rel: string) => { fs.mkdirSync(path.dirname(path.join(at, rel)), { recursive: true }); fs.writeFileSync(path.join(at, rel), "v\n"); };
+      for (const at of [laptop, cloud]) {
+        for (const f of ["app/a.ts", "app/.env", "app/deep/[x].pem", "app/.env.example"]) put(at, f);
+        execFileSync("git", ["-C", at, "init", "-q"]);
+        execFileSync("git", ["-C", at, "add", "app/.env.example"]);
+      }
+      fs.rmSync(path.join(cloud, "app"), { recursive: true });
+      const deps = { jobs: { describe: () => ({ dir: copy }) } as any, hostFor: () => ({ user: "u", address: "host.invalid", homeDir: path.join(root, "hosthome") }) as any, scopeFor: () => undefined, isProjectRoot: async () => true, home: path.join(root, "home") };
+      const ask = (op: "pull" | "push", p: string) => handleSyncRequest({ op, conversation_id: "c", host_device_id: "d", remote_cwd: cloud, local_root: laptop, paths: [p] }, deps);
+      const list = (at: string) => execFileSync("find", [".", "-path", "./.git", "-prune", "-o", "-type", "f", "-print"], { cwd: at, encoding: "utf-8" }).trim().split("\n").sort();
+      expect((await ask("pull", "app")).lines.at(-1)).toBe("credential files left on the laptop: app/.env, app/deep/[x].pem");
+      expect(list(cloud)).toEqual(["./app/.env.example", "./app/a.ts"]);
+      await ask("pull", "app/.env");
+      expect(list(cloud)).toContain("./app/.env");
+      expect((await ask("push", "app")).lines.at(-1)).toBe("credential files left on this machine: app/.env");
+      expect(list(copy)).toEqual(["./app/.env.example", "./app/a.ts"]);
+    } finally { process.env.PATH = saved; fs.rmSync(root, { recursive: true, force: true }); }
+  });
+});
+
 describe("only this laptop's own checkouts are served", () => {
   test("a local_root the laptop never reported is refused before anything is read", async () => {
     const deps = { jobs: {} as any, hostFor: () => ({ user: "u", address: "h" }) as any, scopeFor: () => undefined, isProjectRoot: async (r: string) => r === "/Users/me/src/app" };

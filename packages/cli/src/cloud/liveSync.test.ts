@@ -25,7 +25,7 @@ beforeEach(async () => {
   hostDir = path.join(root, "host");
   fs.mkdirSync(laptopRepo);
   git(laptopRepo, "init", "-q", "-b", "main");
-  put(laptopRepo, ".gitignore", "node_modules/\n.env\n");
+  put(laptopRepo, ".gitignore", "node_modules/\n.env\nlocal.cfg\n");
   put(laptopRepo, "a.txt", "1\n2\n3\n4\n5\n");
   put(laptopRepo, "b.txt", "b\n");
   commit(laptopRepo, "base");
@@ -53,12 +53,12 @@ const opts = { name: "c1" };
 describe("two-way", () => {
   test("the first tick brings the host's folder here, gitignored files included and dependencies left", async () => {
     put(hostDir, "a.txt", "host\n");
-    put(hostDir, ".env", "K=1\n");
+    put(hostDir, "local.cfg", "K=1\n");
     put(hostDir, "node_modules/x.js", "built\n");
     const state: SyncState = {};
     expect(await syncTick(local, state, hostSide(), opts)).toMatchObject({ kind: "synced", first: true });
     expect(read(local, "a.txt")).toBe("host\n");
-    expect(read(local, ".env")).toBe("K=1\n");
+    expect(read(local, "local.cfg")).toBe("K=1\n");
     expect(read(local, "node_modules/x.js")).toBeNull();
     expect(await syncTick(local, state, hostSide(), opts)).toEqual({ kind: "idle" });
   });
@@ -67,13 +67,13 @@ describe("two-way", () => {
     const state: SyncState = {};
     await syncTick(local, state, hostSide(), opts);
     put(local, "b.txt", "from laptop\n");
-    put(local, ".env", "LAPTOP=1\n");
+    put(local, "local.cfg", "LAPTOP=1\n");
     put(local, "c.txt", "new\n");
     fs.rmSync(path.join(local, "a.txt"));
     const r = await syncTick(local, state, hostSide(), opts);
     expect(r).toMatchObject({ kind: "synced", toLaptop: [] });
     expect(read(hostDir, "b.txt")).toBe("from laptop\n");
-    expect(read(hostDir, ".env")).toBe("LAPTOP=1\n");
+    expect(read(hostDir, "local.cfg")).toBe("LAPTOP=1\n");
     expect(read(hostDir, "c.txt")).toBe("new\n");
     expect(read(hostDir, "a.txt")).toBeNull();
     expect(git(hostDir, "diff", "--cached", "--name-only")).toBe("");
@@ -233,6 +233,70 @@ describe("credential files", () => {
     put(hostDir, "a.txt", "host edit\n");
     await syncTick(local, state, hostSide(), opts);
     expect([read(local, NAMED), read(hostDir, NAMED)]).toEqual(["LAPTOPKEY\n", "HOSTKEY\n"]);
+  });
+
+  test("an untracked one named like a credential stays on its side, each way, and is named", async () => {
+    const state: SyncState = {};
+    const seen: string[] = [];
+    const watch = { ...opts, onHost: (x: SnapshotResult) => { seen.push(...x.skipped.map((f) => `host ${f.path}`)); }, onLaptop: (x: SnapshotResult) => { seen.push(...x.skipped.map((f) => `laptop ${f.path}`)); } };
+    put(hostDir, "app/.env.local", "HOST\n");
+    await syncTick(local, state, hostSide(), watch);
+    put(local, "ops/key.pem", "LAPTOP\n");
+    put(local, "b.txt", "edit\n");
+    expect(await syncTick(local, state, hostSide(), watch)).toMatchObject({ kind: "synced", toHost: ["b.txt"] });
+    expect([read(local, "app/.env.local"), read(hostDir, "ops/key.pem")]).toEqual([null, null]);
+    expect([...new Set(seen)].sort()).toEqual(["host app/.env.local", "laptop ops/key.pem"]);
+  });
+
+  /** What a sync that still carried `rel` agreed on: it is on both sides and in the base. */
+  async function carriedBefore(rel: string): Promise<SyncState> {
+    const state: SyncState = {};
+    await syncTick(local, state, hostSide(), opts);
+    for (const d of [local, hostDir]) put(d, rel, "SAME\n");
+    const blob = git(local, "hash-object", "-w", rel);
+    const env = { ...process.env, GIT_INDEX_FILE: path.join(root, "carried-index") };
+    execFileSync("git", ["-C", local, "read-tree", state.base!], { env });
+    execFileSync("git", ["-C", local, "update-index", "--add", "--cacheinfo", `100644,${blob},${rel}`], { env });
+    state.base = execFileSync("git", ["-C", local, "write-tree"], { env, encoding: "utf-8" }).trim();
+    return state;
+  }
+
+  test("one an earlier sync carried is kept on both sides, and is no edit", async () => {
+    const state = await carriedBefore(".env");
+    put(hostDir, "a.txt", "host edit\n");
+    expect(await syncTick(local, state, hostSide(), { ...opts, mode: "from_cloud" })).toEqual({ kind: "synced", toLaptop: ["a.txt"], toHost: [] });
+    put(hostDir, ".env", "HOST\n");
+    put(local, "b.txt", "laptop edit\n");
+    expect(await syncTick(local, state, hostSide(), opts)).toEqual({ kind: "synced", toLaptop: [], toHost: ["b.txt"] });
+    expect([read(local, ".env"), read(hostDir, ".env")]).toEqual(["SAME\n", "HOST\n"]);
+    expect(await syncTick(local, state, hostSide(), opts)).toEqual({ kind: "idle" });
+  });
+
+  test("one git stops tracking on one side is not deleted on the other", async () => {
+    put(hostDir, ".env", "TRACKED\n");
+    git(hostDir, "add", "-f", ".env");
+    commit(hostDir, "tracked");
+    const state: SyncState = {};
+    await syncTick(local, state, hostSide(), opts);
+    expect(read(local, ".env")).toBe("TRACKED\n");
+    git(hostDir, "rm", "-q", "--cached", ".env");
+    put(hostDir, "a.txt", "edit\n");
+    expect(await syncTick(local, state, hostSide(), opts)).toMatchObject({ kind: "synced", toLaptop: ["a.txt"] });
+    expect(await syncTick(local, state, hostSide(), opts)).toEqual({ kind: "idle" });
+    commit(hostDir, "untracked");
+    await syncTick(local, state, hostSide(), opts);
+    expect([read(local, ".env"), read(hostDir, ".env")]).toEqual(["TRACKED\n", "TRACKED\n"]);
+  });
+
+  test("one git starts tracking on one side does not replace the other's own", async () => {
+    const state: SyncState = {};
+    await syncTick(local, state, hostSide(), opts);
+    put(local, ".env", "LAPTOP\n");
+    put(hostDir, ".env", "HOST\n");
+    git(hostDir, "add", "-f", ".env");
+    commit(hostDir, "tracked");
+    for (let i = 0; i < 3; i++) await syncTick(local, state, hostSide(), opts);
+    expect([read(local, ".env"), read(hostDir, ".env")]).toEqual(["LAPTOP\n", "HOST\n"]);
   });
 
   test("a commit that holds one is never sent, even once the file is gone", async () => {

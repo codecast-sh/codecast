@@ -21,8 +21,9 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { ManifestError } from "./manifest.js";
-import { resolveManifest } from "./resolver.js";
+import { detectProject } from "./detect.js";
+import { ManifestError, parseManifest } from "./manifest.js";
+import { MANIFEST_REL_PATH, resolveManifest } from "./resolver.js";
 
 /** A copy entry names a file inside the repository and nothing else. */
 export function validateRelativePath(rel: string): void {
@@ -73,6 +74,13 @@ export function manifestCopyEntries(root: string, failMessage = "invalid workspa
     if (!(err instanceof ManifestError)) throw err;
     throw new InvalidWorkspaceManifest(failMessage);
   }
+}
+
+/** The copy entries the project wrote down itself: `[setup] copy` in its workspace manifest, else its .wt-setup-files. None when both are absent and copyFiles only guessed. */
+export function namedCopyEntries(root: string): string[] {
+  const named = parseManifest(path.join(root, MANIFEST_REL_PATH))?.setup.copy ?? [];
+  if (named.length) return named;
+  return fs.existsSync(path.join(root, ".wt-setup-files")) ? detectProject(root).setup.copy : [];
 }
 
 export interface CollectCopyOptions {

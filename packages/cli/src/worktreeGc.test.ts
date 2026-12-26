@@ -335,6 +335,22 @@ describe("seeded worktrees (ct-49433): released when the laptop still holds all 
     expect(await releaseSessionWorktree(committed.wt)).toMatchObject({ action: "kept", reason: "changes since the laptop seed" });
   });
 
+  test("a credential file is host-only work unless it holds what the start brought", async () => {
+    const { repo, wt } = await seeded("s5");
+    const inputs = path.join(repo, ".codecast/workspaces/s5/inputs");
+    fs.mkdirSync(path.join(inputs, "app"), { recursive: true });
+    fs.mkdirSync(path.join(wt, "app"));
+    fs.writeFileSync(path.join(inputs, "app/.env"), "V=1\n");
+    fs.writeFileSync(path.join(wt, "app/.env"), "V=1\n");
+    const work = async () => (await probeWorktree(wt, readState(repo, "s5"))).hostOnlyWork;
+    expect(await work()).toBe(false);
+    fs.writeFileSync(path.join(wt, "app/.env"), "V=2\n");
+    expect(await work()).toBe(true);
+    fs.writeFileSync(path.join(wt, "app/.env"), "V=1\n");
+    fs.writeFileSync(path.join(wt, "new.key"), "K\n");
+    expect(await work()).toBe(true);
+  });
+
   test("a missing seed ref falls through to today's rules (dirty → kept)", async () => {
     const { repo, wt, ref } = await seeded("s4");
     sh(repo, "git", ["update-ref", "-d", ref]);

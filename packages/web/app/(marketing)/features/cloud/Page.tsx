@@ -157,7 +157,7 @@ export default function CloudPage() {
         id="spawn"
         route="out"
         title="A cloud session starts from your current checkout"
-        lede={<>Your branch, your unpushed commits and your uncommitted, untracked and gitignored files all travel. Dependency and build folders are rebuilt on the host. The laptop takes the snapshot with a temporary index, so nothing in your checkout moves.</>}
+        lede={<>Your branch, your unpushed commits and your uncommitted, untracked and gitignored files all travel. Untracked keys and <C>.env</C> files go only when the project names them. Dependency and build folders are rebuilt on the host. The laptop takes the snapshot with a temporary index, so nothing in your checkout moves.</>}
       >
         <SpawnSection />
       </Section>

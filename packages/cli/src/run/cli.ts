@@ -5,7 +5,6 @@ import { currentCheckHosts, readCheckHosts } from "../hosts/adopt.js";
 import { isMacHost } from "../hosts/providers/registry.js";
 import { remoteRepoPath } from "../remote/session-move.js";
 import { resolveSeedRoots } from "../cloud/prepare.js";
-import { createWipSnapshotStrict, CLOUD_SEED_EXCLUDES } from "../wipSnapshot.js";
 import { EXIT_BUSY, EXIT_CANCELLED, EXIT_INFRA, EXIT_WAIT_ELAPSED, formatHint } from "../infraExit.js";
 import {
   awaitRun,
@@ -25,6 +24,7 @@ import {
   flushAndExit,
   runnerCommand as runnerCmd,
   runnerProgram,
+  runSnapshot,
   saveRecord,
   sshTransport,
   stdio,
@@ -301,7 +301,7 @@ async function mainAction(args: string[]): Promise<number> {
   const log = (m: string) => { if (!flags.quiet) process.stderr.write(`cast: ${m}\n`); };
 
   if (flags.dryRun) {
-    const snap = await createWipSnapshotStrict(plan.seedCwd, { exclude: CLOUD_SEED_EXCLUDES });
+    const snap = await runSnapshot(plan.seedCwd);
     if (!snap) throw new InfraError(`${plan.seedCwd} has no commits to snapshot`);
     const est = estimateUpload(plan.seedCwd, snap.sha);
     const limit = flags.maxUploadMb ?? plan.spec.maxUploadMb;
@@ -313,6 +313,7 @@ async function mainAction(args: string[]): Promise<number> {
       `upload    ${fmtBytes(est.bytes)} in ${est.objects} objects beyond origin (the push sends what the host lacks)${est.bytes > limit * 1048576 ? `, OVER the ${limit} MB limit` : ""}`,
       ...est.top.map((d) => `            ${fmtBytes(d.bytes).padStart(8)}  ${d.dir}`),
       ...(plan.notSent.length ? [`not sent  ${plan.notSent.join(", ")} (git ignores them; [setup] copy does not apply to cast run)`] : []),
+      ...(snap.left.length ? [`not sent  ${snap.left.join(", ")} (untracked credential files)`] : []),
       `deps      ${plan.install.length ? `keyed by ${plan.spec.depsKey?.join(", ") || "the lockfiles"}, installed with ${plan.install.join(" && ")}` : "no install step"}`,
       `host      ${chosen.host.id}${chosen.info ? `: ${chosen.info.memAvailGb} of ${chosen.info.memTotalGb} GB free, load ${chosen.info.load1.toFixed(1)} on ${chosen.info.cpus} cores, ${chosen.info.active} running, ${chosen.info.queued} queued` : chosen.wouldWake ? ": not answering; a real run would wake it" : ""}`,
     ];

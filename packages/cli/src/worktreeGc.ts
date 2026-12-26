@@ -228,20 +228,42 @@ export async function probeWorktree(
 
 /**
  * Has the host made anything since the seed? A commit past the seed base is
- * work; otherwise the worktree's tree is written the same way the laptop's
- * snapshot was (temp index, same exclusions) and compared with the seed ref's.
- * null when the ref is gone or git fails: the caller falls through to the
- * dirty/ahead rules, which keep the worktree.
+ * work; otherwise the worktree is read the way the seed was taken
+ * (cloud/syncSide.ts, gitignored files included) and compared with the seed
+ * ref's tree. A credential file, which that read leaves out, is work too
+ * unless it still holds what the start brought. null when the ref is gone or
+ * git fails: the caller falls through to the dirty/ahead rules, which keep the
+ * worktree.
  */
 async function hostOnlyWorkSince(worktreePath: string, startPoint: string, seedBase: string): Promise<boolean | null> {
   try {
     if ((await git(worktreePath, ["rev-parse", "HEAD"])) !== seedBase) return true;
-    const seedTree = await git(worktreePath, ["rev-parse", `${startPoint}^{tree}`]);
-    // Read the way the seed was taken (cloud/syncSide.ts), gitignored files included.
-    return (await runSide<SnapshotResult>({ op: "snapshot", cwd: worktreePath })).tree !== seedTree;
+    const now = await runSide<SnapshotResult>({ op: "snapshot", cwd: worktreePath });
+    const paths = (out: string) => out.split("\0").filter(Boolean);
+    const differ = paths(await git(worktreePath, ["diff", "--name-only", "--no-renames", "-z", startPoint, now.tree]));
+    const left = await credentialFiles(worktreePath, now);
+    if (differ.some((f) => !left.includes(f))) return true;
+    const owner = worktreeOwner(worktreePath);
+    for (const f of left) {
+      const here = fs.readFileSync(path.join(worktreePath, f));
+      // From the seed when an older cast put it there, else from the setup files the start copied.
+      const seeded = await git(worktreePath, ["rev-parse", "--verify", "--quiet", `${startPoint}:${f}`]).catch(() => "");
+      if (seeded && seeded === (await git(worktreePath, ["hash-object", "--no-filters", "--", f]))) continue;
+      const staged = owner && path.join(owner.repoRoot, ".codecast", "workspaces", owner.name, "inputs", f);
+      if (!staged || !fs.existsSync(staged) || !fs.readFileSync(staged).equals(here)) return true;
+    }
+    return false;
   } catch {
     return null;
   }
+}
+
+/** The credential files a read left out, each folder of them as its files. */
+async function credentialFiles(cwd: string, read: SnapshotResult): Promise<string[]> {
+  const left = read.skipped.filter((s) => s.reason === "credential").map((s) => s.path);
+  const folders = left.filter((p) => p.endsWith("/"));
+  const inside = folders.length ? await runSide<string[]>({ op: "credentials", cwd, paths: folders }) : [];
+  return [...new Set([...left.filter((p) => !p.endsWith("/")), ...inside])];
 }
 
 /** The innermost worktree `cwd` is in. A plain folder where worktrees are kept is not one: git answers there for the tree around it. */

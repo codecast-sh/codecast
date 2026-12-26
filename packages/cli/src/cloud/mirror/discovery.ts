@@ -140,8 +140,8 @@ export function homeLoginReason(homeRel: string): string | null {
   return null;
 }
 
-// Keys, token files and stores, at any depth: the mirror and a fetch from outside a repo never carry one, and a
-// cloud start leaves an untracked one behind unless the project names it.
+// Keys, token files and stores, at any depth: the mirror and a fetch from outside a repo never carry one, and whatever
+// else sends a checkout to another machine leaves an untracked one behind unless the project names it.
 export const CREDENTIAL_FILE_NAMES: readonly string[] = [
   ".ssh", ".aws", ".gnupg", ".kube", ".netrc", ".npmrc", ".pgpass", ".git-credentials", ".credentials.json", "auth.json", "oauth_creds.json", "hosts.yml",
   ".env", ".env.*", "*.pem", "*.key", "*.p8", "*.p12", "*.pfx", "*.jks", "*.keystore", "*.kdbx", "*.keychain", "*.keychain-db",

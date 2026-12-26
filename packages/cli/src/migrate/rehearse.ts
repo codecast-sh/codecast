@@ -35,7 +35,8 @@ import {
   ssh,
   type RemoteHost,
 } from "../remote/session-move.js";
-import { leftBehindInFolder, leftBehindInRepo } from "../remote/leaveBehind.js";
+import { credentialsLeftInPath } from "../remote/moveCredentials.js";
+import { addLeft, leftBehindInFolder, leftBehindInRepo } from "../remote/leaveBehind.js";
 import { sessionFootprint, type Footprint } from "./footprint.js";
 import { hostLoginGap, hostRoom } from "./hosts.js";
 
@@ -126,6 +127,7 @@ export async function rehearseMove(sessionId: string, ctx: RehearseContext): Pro
   try {
     const left = repo ? leftBehindInRepo(root) : leftBehindInFolder(s.cwd);
     for (const p of ctx.bring ?? []) left.push(...leftInPath(path.resolve(p)));
+    for (const p of [root, ...(ctx.bring ?? []).map((b) => path.resolve(b))]) addLeft(left, await credentialsLeftInPath(p));
     if (left.length) transfer.note = [transfer.note, `leaves here: ${left.join(", ")}`].filter(Boolean).join("; ");
   } catch (err) {
     blockers.push(err instanceof Error ? err.message : String(err));
