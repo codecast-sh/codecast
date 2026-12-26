@@ -15,6 +15,8 @@ import { allModules } from "./testModules.testkit";
 
 /** The marker: the address in full and the part before the @, in any case. */
 export const MARKER = /mia\.cole/i;
+/** What a machine stores on her session when a start under her saved account fails: the profile name a machine makes of her login, and the saved list. */
+export const SESSION_ERROR_NAMING = 'Not started: no saved account named "mia.cole" on this machine (saved: mia.cole, mia.side). Sign into it, then run: cast accounts save mia.cole';
 const FEATURES = ["calls", "org", "chat", "transcripts", "line", "billing", "artifacts", "mcp"];
 const now = Date.now();
 
@@ -57,7 +59,7 @@ export async function sweepWorld(opts: { hide?: boolean; coOwner?: boolean; viaS
       : LOCAL.test(k) && table ? (owner === w.mia ? "mia.cole" : "own-profile") // a profile or account named after the part before the @, which is what a machine makes of a login
       : /color/.test(k) ? "#fff"
       : /email/.test(k) ? (table ? (owner === w.mia ? MIA : "max.viewer@example.dev") : "nobody@none.dev") // every stored address field holds the hider's, so an answer that returns one is found; an argument is only an address somebody typed
-      : k === "doc_id" ? `compose:${ids.conversations ?? "x"}` : "x";
+      : k === "doc_id" ? `compose:${ids.conversations ?? "x"}` : k === "session_error" && table && owner === w.mia ? SESSION_ERROR_NAMING : "x";
   const synth = (val: Kind | undefined, k: string, table: string, depth = 0): any => {
     switch (kindOf(val)) {
       case "string": return stringFor(k, table);

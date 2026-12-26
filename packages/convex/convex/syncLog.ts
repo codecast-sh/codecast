@@ -17,7 +17,7 @@ import { query } from "./_generated/server";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import type { ChangeEntity, ChangeScope } from "./changeLog";
 import { accessStampFromDoc, authorizedFor, heldKeysFor, isUserGrant, type AccessStamp } from "./lib/accessKeys";
-import { accountNamesOf, livePoolMasks, namesPooledCopy, readsSessionAccount, SESSION_ACCOUNT_FIELDS, type PoolMasks } from "./lib/poolLogins";
+import { accountNamesOf, livePoolMasks, namesPooledCopy, readsSessionAccount, SESSION_ACCOUNT_FIELDS, sessionAccountNames, sessionErrorFor, type PoolMasks } from "./lib/poolLogins";
 import type { Id } from "./_generated/dataModel";
 export { accessStampFromDoc, authorizedFor, type AccessStamp };
 
@@ -672,8 +672,11 @@ export function projectAction(
   // Owner-only fields ride the owner's own cargo and nobody else's. No viewer, or
   // any viewer who is not the row's owner (a teammate holding the team grant),
   // gets the row without them, as getConversationWithMeta's team projection does.
-  const hide = row.entity_type === "conversations" && viewer?.userId !== row.access_owner ? (readsSessionAccount(viewer?.userId, row.access_owner, owner) ? SETUP_ONLY_CARGO_FIELDS : OWNER_ONLY_CARGO_FIELDS) : null;
-  const patch = hide && row.patch ? Object.fromEntries(Object.entries(row.patch).filter(([k]) => !hide.has(k))) : row.patch;
+  const mayReadAccount = readsSessionAccount(viewer?.userId, row.access_owner, owner);
+  const hide = row.entity_type === "conversations" && viewer?.userId !== row.access_owner ? (mayReadAccount ? SETUP_ONLY_CARGO_FIELDS : OWNER_ONLY_CARGO_FIELDS) : null;
+  const shown = hide && row.patch ? Object.fromEntries(Object.entries(row.patch).filter(([k]) => !hide.has(k))) : row.patch;
+  // A start error that names the account reads as a fixed text to a reader who may not read the account.
+  const patch = hide && !mayReadAccount && typeof shown?.session_error === "string" ? { ...shown, session_error: sessionErrorFor(shown.session_error, false, sessionAccountNames(row.patch)) } : shown;
   const unset = hide && row.unset ? row.unset.filter((k: string) => !hide.has(k)) : row.unset;
   return {
     ...base,

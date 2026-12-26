@@ -3,6 +3,7 @@
 
 import type { Doc, Id } from "../_generated/dataModel";
 import { listLiveManagedSessions } from "./liveSessions";
+import { readsSessionAccount, sessionAccountNames, sessionErrorFor } from "./poolLogins";
 import { auqQuestionPreview, notifPreview } from "../notifications";
 import { deriveConversationVerdict } from "./conversationVerdict";
 import { needsInputKind, HEARTBEAT_ALIVE_MS } from "../inboxFilters";
@@ -56,6 +57,8 @@ export function liveActivitySessionOf(
     lastMsg: any;
   },
   statusChangedAt: number,
+  // Whether the strip's person may read the session's account: a start error that names one reads as a fixed text to anyone else.
+  mayReadAccount = true,
 ): LiveActivitySessionInput | null {
   const kind =
     verdict.state === "needs_input"
@@ -84,7 +87,7 @@ export function liveActivitySessionOf(
       "Waiting for your input";
   } else if (status === "failed") {
     detail = conv.session_error
-      ? clipLiveActivityText(String(conv.session_error), LIVE_ACTIVITY_DETAIL_LIMIT)
+      ? clipLiveActivityText(String(sessionErrorFor(conv.session_error, mayReadAccount, sessionAccountNames(conv))), LIVE_ACTIVITY_DETAIL_LIMIT)
       : conv.pending_api_error
         ? "Parked on an API error"
         : "The agent stopped";
@@ -151,7 +154,8 @@ export async function collectLiveActivitySessions(
     if (!isStripCandidate(conv)) continue;
     if (user && (await focusHolds(ctx, user, conv, readGroup))) continue;
     const verdict = await deriveConversationVerdict(ctx, conv, session, now);
-    const row = liveActivitySessionOf(conv, verdict, session.agent_status_updated_at ?? conv.updated_at);
+    const mayRead = String(conv.user_id) === String(userId) || readsSessionAccount(userId, conv.user_id, await ctx.db.get(conv.user_id));
+    const row = liveActivitySessionOf(conv, verdict, session.agent_status_updated_at ?? conv.updated_at, mayRead);
     if (row) out.push(strip ? stripLiveActivitySession(row) : row);
   }
   return out;

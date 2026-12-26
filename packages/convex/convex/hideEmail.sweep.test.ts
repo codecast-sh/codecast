@@ -79,7 +79,12 @@ const OWN_ADDRESS_STORED = [/^work_email_codes\.email=/, /^JOB .*deliverWorkEmai
 // person alone and a pooled login to those who read it (syncLog OWNER_ONLY_CARGO_FIELDS, through projectAction).
 const SESSION_OWNER_ONLY = /^(sync_actions\.patch|sync_outbox\.cargo\.patch)\.(cc_account|cc_account_model_pin|claude_profile|codex_account|codex_profile|opencode_profile)(\.|=|$)/;
 
-const DRAWER_STORED = [/^daemon_commands\.args=/, /^devices\.cc_login_flow\.email=/, /^conversations\.cc_account=/, /^sync_actions\.patch\.cc_account=/, /^sync_actions\.patch\.cc_account_model_pin\./, SESSION_OWNER_ONLY];
+// A start error that names the session's account is stored on its row as the machine wrote it, and the lifecycle trail keeps
+// the value a write replaced. The trail has no public reader (conversationEvents is an internal query, run by an operator);
+// every public read of the row goes through sessionErrorFor.
+const SESSION_ERROR_STORED = /^conversation_events\.changes\.session_error(\.|=|$)/;
+
+const DRAWER_STORED = [SESSION_ERROR_STORED, /^daemon_commands\.args=/, /^devices\.cc_login_flow\.email=/, /^conversations\.cc_account=/, /^sync_actions\.patch\.cc_account=/, /^sync_actions\.patch\.cc_account_model_pin\./, SESSION_OWNER_ONLY];
 
 test("no public mutation stores her address as a name or hands it to a teammate, when her name was her address", async () => {
   const sw = await sweepWorld({ viaSetting: true });

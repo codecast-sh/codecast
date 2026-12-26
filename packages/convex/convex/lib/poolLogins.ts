@@ -406,6 +406,33 @@ export function readsSessionAccount(viewerId: unknown, ownerId: unknown, owner: 
   return viewerId != null && (String(viewerId) === String(ownerId) || (!!owner && !emailHidden(owner as any)));
 }
 
+/** What anyone who may not read a session's account reads in place of a start error that names one. */
+export const ACCOUNT_ERROR_TEXT = "Its saved account cannot be used on this machine";
+// The fixed words around the name in every text a failed start puts on the row (the CLI's pinnedAccountProblem and the
+// profile launch refusals, the server's profile refusals), so a stored string and an older CLI's are known without the name.
+const ACCOUNT_ERROR_SHAPES: readonly RegExp[] = [
+  /\b(?:Claude provider|Codex|OpenCode) profile\s+"/,
+  /\bno saved account named\b/i,
+  /\bis not a profile name\b/i,
+  /\baccount\s+"[^"]*"\s+has no launch credential\b/i,
+  /\bcc_account\s+"/,
+  /\bcast accounts (?:ls|save|token|use)\b/,
+];
+type AccountNamed = { cc_account?: string | null; codex_account?: string | null; claude_profile?: string | null; codex_profile?: string | null; opencode_profile?: string | null; cc_account_model_pin?: Pin };
+/** Every account and profile a session names. */
+export const sessionAccountNames = (c: AccountNamed): string[] => [...accountNamesOf(c.cc_account, c.cc_account_model_pin), c.codex_account, c.claude_profile, c.codex_profile, c.opencode_profile].filter((n): n is string => !!n);
+
+/** A session's `session_error` as this reader may read it. Its person, and anyone while that person hides nothing
+ *  (readsSessionAccount), read it as stored. Everyone else reads ACCOUNT_ERROR_TEXT when it names an account: it has one of
+ *  the known shapes above, or quotes (or, for a login, spells) a name the session itself holds. An ordinary error (a missing
+ *  checkout, an API error, a refused pane, a safety banner) is theirs unchanged. */
+export function sessionErrorFor<E extends string | null | undefined>(error: E, mayReadAccount: boolean, names: ReadonlyArray<string> = []): E | string {
+  if (!error || mayReadAccount) return error;
+  const lower = error.toLowerCase();
+  const named = names.some((n) => !!n && (lower.includes(`"${n.toLowerCase()}"`) || lower.includes(`'${n.toLowerCase()}'`) || (n.includes("@") && lower.includes(n.toLowerCase()))));
+  return named || ACCOUNT_ERROR_SHAPES.some((rx) => rx.test(error)) ? ACCOUNT_ERROR_TEXT : error;
+}
+
 /** What a read of a session says about the account it is pinned to, as this viewer may read it: the profile name and the
  *  profiles the pin tried, a pooled copy of a login its sharer hides reading as its label. The owner's read already holds
  *  the fields, so this only rewrites them; a teammate or co-owner (`access` owner or team) gets them added while the
@@ -421,6 +448,8 @@ export async function ownerPinOverlay(ctx: Ctx, conversation: { user_id: unknown
   const pin = conversation.cc_account_model_pin;
   const fields: Record<string, unknown> = {};
   for (const k of SESSION_ACCOUNT_FIELDS) if ((conversation as any)[k] !== undefined) fields[k] = (conversation as any)[k];
+  // The read that took the account fields off (conversationForAccess) read the error as a stranger would: its reader gets it back as stored.
+  if (!own && (conversation as any).session_error !== undefined) fields.session_error = (conversation as any).session_error;
   const masks = namesPooledCopy(conversation.cc_account, pin) ? await livePoolMasks(ctx, viewerId as Id<"users">, conversation.user_id as Id<"users">, accountNamesOf(conversation.cc_account, pin)) : null;
   if (masks?.active) {
     if (conversation.cc_account) fields.cc_account = masks.account(conversation.cc_account, conversation.owner_device_id);
