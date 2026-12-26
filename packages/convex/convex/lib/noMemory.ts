@@ -38,7 +38,7 @@ export type ReadRule =
   | { reads: "targets"; fields: string[]; listing?: boolean; leaves?: string; batch?: number }
   /** It is never refused. A session without memory is answered without the project's memory: the gate sets `no_memory` in the body. */
   | { reads: "withheld" }
-  /** It is never refused: a work object (a task) stays readable, and the function behind the route leaves out the sessions it holds (`sessionLeftOut`): those that ran without memory when `agent_read` is set, all of them when the caller runs without memory (`no_memory`). The gate sets both. */
+  /** It is never refused: a work object (a task, a trigger, a priority, a proposal, a role's brief, a page's state) stays readable, and the function behind the route leaves out the sessions it holds (`sessionLeftOut`): those that ran without memory when `agent_read` is set, all of them when the caller runs without memory (`no_memory`). The gate sets both. */
   | { reads: "hides" };
 /** A write that keeps something for later sessions. `pinned`: only when the body pins a doc (a project's memory is its pinned docs). */
 export type WriteRule = { writes: "always" } | { writes: "pinned" };
@@ -95,6 +95,15 @@ export const MEMORY_ROUTES: Record<string, RouteRule> = {
   "/cli/sessions/rename": T("session"),
   "/cli/work/snippet": T("conversation_id"),
   "/cli/work/get": { reads: "hides" },
+  "/cli/tasks/list": { reads: "hides" },
+  "/cli/priorities/list": { reads: "hides" },
+  "/cli/priorities/show": { reads: "hides" },
+  "/cli/priorities/history": { reads: "hides" },
+  "/cli/org/proposals": { reads: "hides" },
+  "/cli/org/proposal": { reads: "hides" },
+  "/cli/brief/get": { reads: "hides" },
+  "/cli/artifacts/state": { reads: "hides" },
+  "/cli/sessions/state/set": T("session"),
   "/cli/sessions/state/get": T("session"),
   "/cli/sessions/originator": T("conversation_id"),
   "/cli/read": T("conversation_id"),

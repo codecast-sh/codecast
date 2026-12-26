@@ -55,6 +55,8 @@ export function registerAgentTaskRoutes(http: HttpRouter): void {
           ...(body.project_id ? { project_id: body.project_id } : {}),
           ...(typeof body.include_finished === "boolean" ? { include_finished: body.include_finished } : {}),
           ...(typeof body.originating_conversation_id === "string" ? { originating_conversation_id: body.originating_conversation_id } : {}), ...(Array.isArray(body.refs) ? { refs: body.refs.filter((r: unknown) => typeof r === "string").slice(0, 200) } : {}),
+          // The gate's (lib/noMemory.ts): which sessions the answer leaves untitled.
+          ...(body.agent_read === true ? { agent_read: true } : {}), ...(body.no_memory === true ? { no_memory: true } : {}),
         });
         return new Response(JSON.stringify(result), {
           status: 200,

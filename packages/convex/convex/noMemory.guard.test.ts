@@ -69,8 +69,12 @@ describe("every gated route is behind the gate", () => {
       (res.status === 403 && (await res.json()).no_memory === true ? refused : ok).push(path);
     }
     // Only a route that is never refused answers it: the project's context (less), and the work objects (a task, a pull request, a doc list or search), whose sessions and docs the function leaves out.
-    expect(ok.sort(), "a gated route that answered a session without memory").toEqual(["/cli/docs/list", "/cli/docs/search", "/cli/pr/show", "/cli/projects/context", "/cli/work/context", "/cli/work/get"]);
-    expect(refused.length).toBe(Object.keys(MEMORY_ROUTES).length - 6);
+    expect(ok.sort(), "a gated route that answered a session without memory").toEqual([
+      "/cli/artifacts/state", "/cli/brief/get", "/cli/docs/list", "/cli/docs/search", "/cli/org/proposal", "/cli/org/proposals",
+      "/cli/pr/show", "/cli/priorities/history", "/cli/priorities/list", "/cli/priorities/show", "/cli/projects/context",
+      "/cli/tasks/list", "/cli/work/context", "/cli/work/get",
+    ]);
+    expect(refused.length).toBe(Object.keys(MEMORY_ROUTES).length - 14);
   });
 });
 
@@ -115,6 +119,12 @@ describe("the rule for staying out of memory has a list of users", () => {
     "chat.ts": "a chat line a session wrote carries no title of it",
     "chatSessionReplies.ts": "a chat reply a session wrote carries no title of it",
     "tasks.ts": "a task's sessions, comments and context for an agent",
+    "agentTasks.ts": "the trigger list names the session behind a run only to those told of it",
+    "lib/priorityAccess.ts": "the priorities reader lists a session only where the caller may be told of it",
+    "orgProposals.ts": "a proposal's author and thread leave out the title of a session without memory",
+    "pageState.ts": "a page's watch session and the writer of a row",
+    "priorities.ts": "the priority list, show and history hand the rule to the reader",
+    "priorityRead.ts": "the priority reader takes the rule from its callers",
   };
   test("exactly these files use it", () => {
     expect(Object.keys(countIn(/\b(leavesNoMemory|inheritNoMemory|withoutNoMemorySources|sessionLeftOut)\b/g)).sort()).toEqual(Object.keys(USERS).sort());

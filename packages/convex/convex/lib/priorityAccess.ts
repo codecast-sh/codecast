@@ -138,7 +138,8 @@ export type Reader = {
   refsCut: (p: Priority) => boolean;
 };
 
-export async function readerFor(ctx: Ctx, viewer: Id<"users">, opts: { refBudget?: number } = {}): Promise<Reader> {
+/** `leftOut`: a session an agent is not told of (sessionLeftOut, lib/searchSelf), which `listed` then answers no for: its title, its chip and its count are the three things that name it. */
+export async function readerFor(ctx: Ctx, viewer: Id<"users">, opts: { refBudget?: number; leftOut?: (c: Doc<"conversations">) => boolean } = {}): Promise<Reader> {
   const held = await heldKeysFor(ctx, viewer);
   const vis = sessionVisibility(ctx);
   const reads = new Map<string, { n: number; rows: Promise<Doc<"conversations">[]> }>();
@@ -271,5 +272,6 @@ export async function readerFor(ctx: Ctx, viewer: Id<"users">, opts: { refBudget
     if (refused > refusedBefore) cutIds.add(String(p._id));
     return Promise.all(verdicts).then((ok) => refs.filter((_, i) => ok[i]));
   };
-  return { viewer, held, vis, sessionsOf, listed, owns, canRead, prefetch, linkRow, refsFor, refsCut: (p) => cutIds.has(String(p._id)) };
+  const hidden = opts.leftOut;
+  return { viewer, held, vis, sessionsOf, listed: hidden ? async (c) => !hidden(c) && (await listed(c)) : listed, owns, canRead, prefetch, linkRow, refsFor, refsCut: (p) => cutIds.has(String(p._id)) };
 }

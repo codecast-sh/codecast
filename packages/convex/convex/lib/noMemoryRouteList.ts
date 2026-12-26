@@ -15,9 +15,8 @@ GET:/cli/share/call/video GET:/cli/v1/team/sessions /cli/accounts/continue-block
 /cli/anchor/list /cli/anchor/resolve /cli/anchor/say /cli/anchor/say-chat /cli/anchor/unlink-channel
 /cli/anchor/wake /cli/artifacts/attach /cli/artifacts/comment /cli/artifacts/data /cli/artifacts/delete
 /cli/artifacts/edit /cli/artifacts/email-unlock /cli/artifacts/identity /cli/artifacts/list
-/cli/artifacts/manage /cli/artifacts/publish /cli/artifacts/rollback /cli/artifacts/state
-/cli/artifacts/unlock /cli/artifacts/upload /cli/artifacts/view /cli/auth-request
-/cli/bookmark /cli/bookmark/delete /cli/brief/edit /cli/brief/get /cli/browser/frame /cli/browser/pane-offer
+/cli/artifacts/manage /cli/artifacts/publish /cli/artifacts/rollback /cli/artifacts/unlock /cli/artifacts/upload /cli/artifacts/view /cli/auth-request
+/cli/bookmark /cli/bookmark/delete /cli/brief/edit /cli/browser/frame /cli/browser/pane-offer
 /cli/calls/board /cli/calls/bots/cancel /cli/calls/bots/list /cli/calls/bots/send /cli/calls/frame-share
 /cli/calls/get /cli/calls/hold /cli/calls/list /cli/calls/pin /cli/calls/pins /cli/calls/recordings
 /cli/calls/unpin /cli/cap/bind /cli/cap/bindings /cli/cap/consents /cli/cap/kit/adoptions /cli/cap/kit/applied
@@ -81,9 +80,9 @@ GET:/cli/share/call/video GET:/cli/v1/team/sessions /cli/accounts/continue-block
 /cli/moments/rejudge /cli/moments/retry /cli/moments/rulings /cli/oauth/register /cli/oauth/token
 /cli/objects/create /cli/objects/get /cli/objects/kinds /cli/objects/list /cli/objects/update
 /cli/orchestration/emit /cli/orchestration/events /cli/org/apply-decision /cli/org/assistant /cli/org/create
-/cli/org/person /cli/org/person/set /cli/org/proposal /cli/org/proposal/accept-all /cli/org/proposal/decide
+/cli/org/person /cli/org/person/set /cli/org/proposal/accept-all /cli/org/proposal/decide
 /cli/org/proposal/decide-ask /cli/org/proposal/hire /cli/org/proposal/revise /cli/org/proposal/withdraw
-/cli/org/proposals /cli/org/propose /cli/org/reparent /cli/org/reparent-person /cli/org/reparent-session
+/cli/org/propose /cli/org/reparent /cli/org/reparent-person /cli/org/reparent-session
 /cli/org/reset /cli/org/retire /cli/org/role-managers /cli/org/roles /cli/org/scope /cli/org/staff
 /cli/org/template/activate /cli/org/template/catalog /cli/org/template/charter /cli/org/template/evidence
 /cli/org/template/get /cli/org/template/instance /cli/org/template/instance-status /cli/org/template/instances
@@ -102,10 +101,10 @@ GET:/cli/share/call/video GET:/cli/v1/team/sessions /cli/accounts/continue-block
 /cli/pr/reopen /cli/pr/resolve /cli/pr/review /cli/pr/reviewers /cli/pr/shepherd /cli/pr/threads
 /cli/pr/threads/resolve /cli/pr/threads/unresolve /cli/pr/update-branch /cli/priorities/check
 /cli/priorities/close /cli/priorities/correct /cli/priorities/correction-delete /cli/priorities/create
-/cli/priorities/done /cli/priorities/history /cli/priorities/link /cli/priorities/list /cli/priorities/merge
+/cli/priorities/done /cli/priorities/link /cli/priorities/merge
 /cli/priorities/milestone /cli/priorities/move /cli/priorities/notes-seen /cli/priorities/rename
 /cli/priorities/restore /cli/priorities/run /cli/priorities/session-move /cli/priorities/session-not-this
-/cli/priorities/set /cli/priorities/set-aside /cli/priorities/show /cli/priorities/snooze /cli/priorities/step
+/cli/priorities/set /cli/priorities/set-aside /cli/priorities/snooze /cli/priorities/step
 /cli/priorities/tell /cli/progress/append /cli/progress/latest /cli/progress/replay
 /cli/projects/comment-update /cli/projects/create /cli/projects/get /cli/projects/list /cli/projects/outputs
 /cli/projects/post /cli/projects/set-session /cli/projects/timeline /cli/projects/update /cli/projects/updates
@@ -126,7 +125,7 @@ GET:/cli/share/call/video GET:/cli/v1/team/sessions /cli/accounts/continue-block
 /cli/sessions/disown /cli/sessions/hibernate /cli/sessions/kill /cli/sessions/own /cli/sessions/owners
 /cli/sessions/owners/apply /cli/sessions/owners/set /cli/sessions/pass-up
 /cli/sessions/pin /cli/sessions/reparent
-/cli/sessions/retire /cli/sessions/share /cli/sessions/state/set /cli/sessions/switch
+/cli/sessions/retire /cli/sessions/share /cli/sessions/switch
 /cli/sessions/undismiss /cli/sessions/unpin /cli/sharing/delete /cli/sharing/impact /cli/sharing/overview
 /cli/sharing/rule /cli/sharing/rule/remove /cli/sharing/session /cli/sharing/session/level /cli/sharing/stats
 /cli/sharing/sync /cli/sharing/team /cli/signal/add /cli/signal/diagnosis
@@ -135,7 +134,7 @@ GET:/cli/share/call/video GET:/cli/v1/team/sessions /cli/accounts/continue-block
 /cli/sources/update /cli/spawn /cli/stable-context /cli/stack/add /cli/stack/create /cli/stack/ls
 /cli/stack/policy /cli/stack/remove /cli/stack/reorder /cli/stack/show
 /cli/sync-settings /cli/sync-settings/update /cli/tasks/cancel /cli/tasks/claim /cli/tasks/complete
-/cli/tasks/create /cli/tasks/due /cli/tasks/fail /cli/tasks/history /cli/tasks/list /cli/tasks/pause
+/cli/tasks/create /cli/tasks/due /cli/tasks/fail /cli/tasks/history /cli/tasks/pause
 /cli/tasks/renew-lease /cli/tasks/resolve /cli/tasks/resume /cli/tasks/run /cli/tasks/update
 /cli/team-cli-floor/fleet /cli/team-cli-floor/forced /cli/team-cli-floor/lower /cli/team-cli-floor/set
 /cli/team-cli-floor/tell-other-teams /cli/team-cli-floor/tell-release /cli/team/focus /cli/teams

@@ -8,7 +8,7 @@ import { TEAM_VISIBILITY_RANK, effectiveMembershipVisibility } from "./teamVisib
 import { isOpenPriority, type PriorityHistory, type PriorityHistoryLane, type PriorityLooseSession } from "@codecast/shared/contracts/priorities";
 import type { Doc, Id } from "./_generated/dataModel";
 import { QUARTER_MS, sessionSendDayStart } from "./lib/sessionSendDaily";
-import { type Ctx, DAY, HISTORY_CONVERSATION_CAP, HISTORY_SESSION_DAYS_CAP, LOOSE_SESSIONS, MAX_HISTORY_DAYS, type Priority, HISTORY_REACH_READS, OWN_PRIORITIES_READ, STATUS_ORDER, TEAMMATE_LINKED, type LinkReads, linkReads, owners, refReach, visiblePriorities } from "./priorityRead";
+import { type Ctx, DAY, HISTORY_CONVERSATION_CAP, HISTORY_SESSION_DAYS_CAP, LOOSE_SESSIONS, MAX_HISTORY_DAYS, type Priority, HISTORY_REACH_READS, OWN_PRIORITIES_READ, STATUS_ORDER, TEAMMATE_LINKED, type LinkReads, type SessionHider, linkReads, owners, refReach, visiblePriorities } from "./priorityRead";
 
 /**
  * The sessions each person's active priorities reach without holding them
@@ -77,7 +77,7 @@ function lowestVisibility(m: any, from: number, to: number) {
  * over every workspace serves a per-workspace view (the web's "Where your
  * messages went") without a read per workspace.
  */
-export async function historyFor(ctx: Ctx, viewer: Id<"users">, args: { days?: number; workspace?: string; tz_offset_minutes?: number }): Promise<PriorityHistory> {
+export async function historyFor(ctx: Ctx, viewer: Id<"users">, args: { days?: number; workspace?: string; tz_offset_minutes?: number; leftOut?: SessionHider }): Promise<PriorityHistory> {
   const days = Math.min(MAX_HISTORY_DAYS, Math.max(1, Math.floor(args.days ?? 15)));
   const shift = (args.tz_offset_minutes ?? 0) * 60_000;
   const firstLocal = Math.floor((Date.now() - shift) / DAY) * DAY - (days - 1) * DAY;
@@ -85,7 +85,7 @@ export async function historyFor(ctx: Ctx, viewer: Id<"users">, args: { days?: n
   const dayOf = (ts: number) => Math.floor((ts - shift - firstLocal) / DAY);
 
   // Teammates' refs are judged within the list's budget (REF_JUDGE_BUDGET).
-  const r = await readerFor(ctx, viewer, { refBudget: REF_JUDGE_BUDGET });
+  const r = await readerFor(ctx, viewer, { refBudget: REF_JUDGE_BUDGET, leftOut: args.leftOut });
   const featureOn = featureCheck(ctx);
   const { rows: visible } = await visiblePriorities(ctx, r, args.workspace, undefined, false);
   const own = new Map(visible.filter((p) => String(p.user_id) === String(viewer)).map((p) => [String(p._id), p]));
@@ -184,7 +184,8 @@ export async function historyFor(ctx: Ctx, viewer: Id<"users">, args: { days?: n
     if (!(await featureOn(key))) continue;
     laneFor("unassigned", null, null).counts[day] += n;
     (unassignedBy[key] ??= new Array(days).fill(0))[day] += n;
-    if (day !== days - 1) continue;
+    // Its typing counts in the lane; its title is told only where the viewer's reader lists it (a session an agent is not told of is not).
+    if (day !== days - 1 || !(await r.listed(conv))) continue;
     const cid = String(conv._id);
     const had = loose.get(cid);
     if (!had) loose.set(cid, { short_id: conv.short_id ?? cid, conversation_id: cid, title: conv.title ?? "", last_active_at: last_at, count: n });

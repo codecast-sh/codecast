@@ -30,7 +30,7 @@ import { computeReportingPeople, type BriefPerson } from "./orgGoals";
 import { roleProjectNumbers, roleServedInitiatives, servedMetricLines } from "./lib/roleInitiatives";
 import { type IntentSource } from "@codecast/shared/contracts/initiative";
 import { parseCallRef } from "@codecast/shared/entities";
-import { leavesNoMemory } from "./lib/searchSelf";
+import { hiddenSessions, leavesNoMemory, sessionLeftOut } from "./lib/searchSelf";
 import { isActiveTask } from "@codecast/shared/tasks";
 import { findInitiative } from "./lib/initiativeRef";
 import { canReadCall } from "./lib/callReadAccess";
@@ -1492,7 +1492,8 @@ async function wholeWorkspaceItems(ctx: Ctx, role: any): Promise<{ projects: any
 // `viewerId` is whose grants the facts are read with: the caller of
 // org.brief, or the role's host for the wake frame (the host runs the
 // session, so the frame carries what the host may see and nothing more).
-export async function computeBriefFacts(ctx: Ctx, viewerId: Id<"users">, role: any, now: number): Promise<BriefFacts> {
+// `leftOut`: the sessions an agent is not told of (sessionLeftOut): they are no hand of the brief, and the standing session's state line is not read for one.
+export async function computeBriefFacts(ctx: Ctx, viewerId: Id<"users">, role: any, now: number, leftOut?: (conv: any) => boolean): Promise<BriefFacts> {
   let resolved = await resolveScope(ctx, viewerId, { role_id: String(role._id) });
   const whole = isWholeWorkspaceRole(role);
   if (!resolved) {
@@ -1512,7 +1513,7 @@ export async function computeBriefFacts(ctx: Ctx, viewerId: Id<"users">, role: a
   const hands: BriefHand[] = [];
   for (const session of scan.byParent.get(`role:${role._id.toString()}`) ?? []) {
     const c = scan.sessions.get(session._id.toString())?.raw;
-    if (!c) continue;
+    if (!c || leftOut?.(c)) continue;
     const task = c.active_task_id ? await ctx.db.get(c.active_task_id) : null;
     hands.push({
       _id: c._id,
@@ -1560,7 +1561,7 @@ export async function computeBriefFacts(ctx: Ctx, viewerId: Id<"users">, role: a
   // The numbers of the projects it looks after, read the same way.
   const project_numbers = (await roleProjectNumbers(ctx, role)).map((p) => ({ short_id: p.short_id, title: p.title, metrics: servedMetricLines(p, now) }));
   const standingEntry = standing ? scan.sessions.get(String(standing._id))?.session : undefined;
-  const standingFacts: BriefStanding | null = standing ? { short_id: standing.short_id ?? null, state: standingEntry?.state ?? null, ...stateOf(standing) } : null;
+  const standingFacts: BriefStanding | null = standing ? { short_id: standing.short_id ?? null, state: standingEntry?.state ?? null, ...(leftOut?.(standing) ? stateOf(null) : stateOf(standing)) } : null;
 
   // The people who report to the role, read with the same grants and the same
   // scan as the hands; "changed" is since the role last read its brief.
@@ -1637,14 +1638,14 @@ export const roleCard = query({
 });
 
 export const brief = query({
-  args: { api_token: v.optional(v.string()), role_id: v.string() },
+  args: { api_token: v.optional(v.string()), role_id: v.string(), ...hiddenSessions },
   handler: async (ctx, args) => {
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!userId) return null;
     const role = await resolveRoleRef(ctx, args.role_id);
     if (!role || !(await userCanAccessRole(ctx, userId, role))) return null;
     const now = Date.now();
-    const facts = await computeBriefFacts(ctx, userId, role, now);
+    const facts = await computeBriefFacts(ctx, userId, role, now, sessionLeftOut(args));
     // `role` is untyped (resolveRoleRef), so the ids below resolve to the
     // union of every table; the rows are read as plain objects.
     const briefDoc: any = role.brief_doc_id ? await ctx.db.get(role.brief_doc_id) : null;
