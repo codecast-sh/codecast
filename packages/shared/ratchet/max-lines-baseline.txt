@@ -19,7 +19,7 @@ packages/cli/src/capabilities/inventory.ts 1150
 packages/cli/src/capabilities/manifests.ts 1100
 packages/cli/src/capabilities/nativeCatalog.ts 1050
 packages/cli/src/ccAccounts.test.ts 2450
-packages/cli/src/ccAccounts.ts 3300
+packages/cli/src/ccAccounts.ts 3250
 packages/cli/src/check.ts 1100
 packages/cli/src/cloud/hostTools.ts 1200
 packages/cli/src/cloud/mirror/apply.ts 1300

@@ -56,6 +56,20 @@ describe("fleet store: the store is the account, nothing is pinned", () => {
     // A person's --account pin stays.
     expect(resumePinFor({ cc_account: "roomy" }, device, now)).toBe("roomy");
   });
+
+  test("a pin to a pooled copy holds only while the store carries that copy, since the copy runs nowhere else", () => {
+    const pooled = { ...device, cc_accounts: { ...accounts, launch_profile: "pool-a", profiles: [
+      ...accounts.profiles,
+      { name: "pool-a", email: "a@x.com", pool_share_id: "s-a", usage: usage(10), setup_token: { stored_at: 1, expires_at: now + 1e10 } },
+      { name: "pool-b", email: "b@x.com", pool_share_id: "s-b", usage: usage(10), setup_token: { stored_at: 1, expires_at: now + 1e10 } },
+    ] } };
+    expect(resumePinFor({ cc_account: "pool-a" }, pooled, now)).toBe("pool-a");
+    // The resume runs on the store, so the row stops naming an account the session is not on.
+    expect(resumePinFor({ cc_account: "pool-b" }, pooled, now)).toBeUndefined();
+    const held = { family: "opus", profile: "pool-b", at: now, tried: [] };
+    expect(resumePinFor({ cc_account: "pool-b", cc_account_auto: true, cc_account_model_pin: held }, pooled, now)).toBeUndefined();
+    expect(resumePinFor({ cc_account: "roomy" }, pooled, now)).toBe("roomy");
+  });
 });
 
 describe("decideSwitchAhead", () => {
