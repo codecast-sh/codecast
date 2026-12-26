@@ -73,13 +73,15 @@ export async function autoReboot(host: CloudHost, provider: HostProvider, deps: 
   if (reserved) return `it is reserved for "${reserved}". A person or the job's owner must reboot it`;
 
   const mine = randomUUID();
+  let wrote = false;
   try {
     const before = claims.read(host);
     const last = Object.values(before).find((record) => !isOver(record, deps.now()));
-    if (last) return `codecast already asked to reboot it at ${last}, less than ${CLAIM_OVER_MS / 60_000} minutes ago`;
+    if (last) return `an automatic reboot of it was claimed at ${last}, less than ${CLAIM_OVER_MS / 60_000} minutes ago, and may have gone ahead. If it is still down after that, try again; a person can reboot it now`;
     takeBack(claims, host, Object.keys(before));
     // Written before the reboot, so no reboot goes unrecorded.
     const at = deps.now();
+    wrote = true;
     claims.write(host, mine, `${new Date(at).toISOString()} ${deps.asker()}`);
     await deps.sleep(CLAIM_SETTLE_MS);
     const after = claims.read(host);
@@ -93,6 +95,8 @@ export async function autoReboot(host: CloudHost, provider: HostProvider, deps: 
       return drop;
     }
   } catch (err) {
+    // No reboot was sent, and a write whose answer was lost may still have landed.
+    if (wrote) takeBack(claims, host, [mine]);
     return `the reboot could not be recorded (${detailOf(err)})`;
   }
   // A claim stays when this throws: AWS may have taken the reboot and its answer been lost.

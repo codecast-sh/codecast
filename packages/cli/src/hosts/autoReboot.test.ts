@@ -94,7 +94,7 @@ describe("ensureUp on a running host whose OS stopped answering", () => {
     ["reserved on its current device row, with an old unreserved one listed first", { devices: [device({ device_id: "dev-old" }), device({ reserved_for: "Union overnight checks" })] }, 'reserved for "Union overnight checks"'],
     ["whose reservation cannot be read", { devices: "down" }, "could not read whether it is reserved (server unreachable)"],
     ["the server lists no device for", { devices: [] }, "lists no device for it"],
-    ["another machine rebooted 10 minutes ago", { tag: `${ago(10)} machine other` }, "codecast already asked to reboot it at"],
+    ["another machine rebooted 10 minutes ago", { tag: `${ago(10)} machine other` }, "an automatic reboot of it was claimed at"],
     ["another machine is claiming at the same moment", { tagWrite: "raced" }, "another machine asked to reboot it at the same moment"],
     ["whose reboot cannot be recorded", { tagWrite: "refused" }, "could not be recorded"],
   ])("leaves alone one %s, and says so", async (_name, c, why) => {
@@ -146,19 +146,21 @@ describe("the 15 minutes between two automatic reboots", () => {
   function aws() {
     let now = Date.parse("2026-12-23T00:00:00Z");
     const tags: Record<string, string> = {};
-    const ask = (callMs: number, settle?: number) => {
+    let reboots = 0;
+    const ask = (callMs: number, settle?: number, fail?: "second read" | "answer to the write") => {
       const slow = () => { now += callMs; };
+      let reads = 0;
       const provider = {
-        reboot: slow,
+        reboot: () => { slow(); reboots++; },
         rebootClaims: {
-          read: () => { slow(); return { ...tags }; },
-          write: (_h: CloudHost, id: string, record: string) => { slow(); tags[id] = record; },
+          read: () => { slow(); if (fail === "second read" && ++reads === 2) throw new Error("timed out"); return { ...tags }; },
+          write: (_h: CloudHost, id: string, record: string) => { slow(); tags[id] = record; if (fail === "answer to the write") throw new Error("timed out"); },
           remove: (_h: CloudHost, ids: string[]) => { slow(); for (const id of ids) delete tags[id]; },
         },
       } as unknown as HostProvider;
       return autoReboot(HOST as unknown as CloudHost, provider, { devices: async () => [device()] as unknown as HostDeviceRow[], now: () => now, sleep: async (ms) => { now += settle ?? ms; }, asker: () => "machine a" });
     };
-    return { ask, tags, now: () => now, pass: (ms: number) => { now += ms; } };
+    return { ask, tags, reboots: () => reboots, now: () => now, pass: (ms: number) => { now += ms; } };
   }
 
   test.each([1, 10, 40, 70, 119])("hold when each AWS call of the first machine takes %d seconds", async (seconds) => {
@@ -178,6 +180,15 @@ describe("the 15 minutes between two automatic reboots", () => {
     expect(await ec2.ask(100, 20 * MIN)).toContain("took too long");
     expect(ec2.tags).toEqual({});
     expect(await ec2.ask(100)).toBeUndefined();
+  });
+
+  test.each(["second read", "answer to the write"] as const)("a claim is taken back when the %s is lost, so the next try reboots", async (fail) => {
+    const ec2 = aws();
+    expect(await ec2.ask(100, undefined, fail)).toContain("could not be recorded (timed out)");
+    expect(ec2.reboots()).toBe(0);
+    expect(ec2.tags).toEqual({});
+    expect(await ec2.ask(100)).toBeUndefined();
+    expect(ec2.reboots()).toBe(1);
   });
 });
 
