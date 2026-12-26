@@ -16,6 +16,7 @@ const GUARDED: Array<[string, number]> = [
   ["components/priorities/PriorityParts.tsx", 1],
   ["components/session/TagRequests.tsx", 1],
   ["components/settings/PhonePage.tsx", 3],
+  ["components/settings/SettingsPages.tsx", 1],
   ["components/settings/VoicePage.tsx", 1],
 ];
 
