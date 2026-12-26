@@ -24,6 +24,8 @@ export type VoiceSettingsSliceActions = {
   /** `currentUser.read_aloud` (dictation.setReadAloud): "on" shows Read aloud on a
    *  reply; off clears it. */
   setReadAloud: (enabled: boolean) => Promise<unknown>;
+  /** `currentUser.read_aloud_replies` (dictation.setReadAloudReplies): "on" also reads a finished reply as it arrives. Off is absent. */
+  setReadAloudReplies: (enabled: boolean) => Promise<unknown>;
   /** `currentUser.clear_sessions_on_pr` (dispatch setClearSessionsOnPr), null turns it off. */
   setClearSessionsOnPr: (mode: "merged" | "merged_or_closed" | null) => void;
   /** `currentUser.telemetry_opt_out` (dispatch setTelemetryOptOut, convex users.setTelemetryOptOut). Off is absent. */
@@ -56,9 +58,16 @@ export function createVoiceSettingsSlice(): VoiceSettingsSliceActions {
       return { enabled };
     }) as unknown as VoiceSettingsSliceActions["setDictationEnabled"],
     setReadAloud: asyncAction(function (this: VoiceSettingsDraft, enabled: boolean) {
-      if (this.currentUser) this.currentUser.read_aloud = enabled ? "on" : undefined;
+      if (this.currentUser) {
+        this.currentUser.read_aloud = enabled ? "on" : undefined;
+        if (!enabled) this.currentUser.read_aloud_replies = undefined;
+      }
       return { enabled };
     }) as unknown as VoiceSettingsSliceActions["setReadAloud"],
+    setReadAloudReplies: asyncAction(function (this: VoiceSettingsDraft, enabled: boolean) {
+      if (this.currentUser) this.currentUser.read_aloud_replies = enabled && this.currentUser.read_aloud === "on" ? "on" : undefined;
+      return { enabled };
+    }) as unknown as VoiceSettingsSliceActions["setReadAloudReplies"],
     setClearSessionsOnPr: action(function (this: VoiceSettingsDraft, mode: "merged" | "merged_or_closed" | null) {
       if (this.currentUser) this.currentUser.clear_sessions_on_pr = mode ?? undefined;
     }) as unknown as VoiceSettingsSliceActions["setClearSessionsOnPr"],

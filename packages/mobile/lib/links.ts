@@ -24,7 +24,7 @@ import { router } from 'expo-router';
 import { mobileRouteForUrl } from '@/lib/linkRoutes';
 import { goToTab, isTabAddress, type TabRouter } from '@/lib/tabNavigation';
 import { Theme } from '@/constants/Theme';
-import { stopReadAloudForCover } from '@/lib/readAloud/cover';
+import { coverWhile, stopReadAloudForCover } from '@/lib/readAloud/cover';
 import { BOOT_SERVER } from '@/lib/serverConfig';
 import { DEFAULT_WEB_ORIGIN, pathOnWebOrigin, webUrl } from '@/lib/serverUrl';
 
@@ -124,9 +124,12 @@ export async function openInBrowser(url: string): Promise<void> {
 export function openInAppBrowser(url: string): Promise<WebBrowser.WebBrowserResult> {
   // The sheet hides the Stop pill of a reply being read: the voice stops as it opens.
   stopReadAloudForCover();
-  return WebBrowser.openBrowserAsync(url, {
+  const closed = WebBrowser.openBrowserAsync(url, {
     presentationStyle: WebBrowser.WebBrowserPresentationStyle.PAGE_SHEET,
     controlsColor: Theme.blue,
     toolbarColor: Theme.bg,
   });
+  // A new reply is not read under the sheet.
+  coverWhile(closed);
+  return closed;
 }

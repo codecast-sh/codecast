@@ -1,10 +1,12 @@
 import { Platform, Share, type ShareContent } from 'react-native';
-import { stopReadAloudForCover } from '@/lib/readAloud/cover';
+import { coverWhile, stopReadAloudForCover } from '@/lib/readAloud/cover';
 
 function openSheet(content: ShareContent): void {
   // The sheet hides the Stop pill of a reply being read: the voice stops as it opens.
   stopReadAloudForCover();
-  void Share.share(content).catch(() => {});
+  // A new reply is not read under the sheet.
+  const closed = Share.share(content).catch(() => {});
+  coverWhile(closed);
 }
 
 /** Open the system share sheet on one link. iOS reads `url` as the link and
