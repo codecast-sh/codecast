@@ -33,7 +33,22 @@ export function logLines(turns: string[][], mark: (argv: string[]) => string = (
   return out;
 }
 
-/** The real stand-in `cast` in a temporary run folder: `sh(script)` runs a shell script with `cast` on its PATH, `log()` reads calls.log. */
+const SYSTEM_PATH = '/usr/bin:/bin';
+const SHELLS: Record<string, string[]> = { bash: ['bash', '-c'], zsh: ['zsh', '-f', '-c'] };
+
+/** A shell that can parse an apostrophe in a heredoc inside `"$( )"`: bash, or zsh where bash cannot (a Mac's own bash is 3.2, which refuses the whole command). */
+export function heredocShell(): string {
+  const env = { PATH: SYSTEM_PATH };
+  const parses = (shell: string) => {
+    if (!Bun.which(shell, { PATH: SYSTEM_PATH })) return false;
+    return Bun.spawnSync([...SHELLS[shell]!, `printf %s "$(cat <<'EOF'\nit's\nEOF\n)"`], { env }).stdout.toString() === "it's";
+  };
+  const shell = Object.keys(SHELLS).find(parses);
+  if (!shell) throw new Error('no shell here parses an apostrophe in a heredoc inside "$( )": bash 4 or newer, or zsh, is needed');
+  return shell;
+}
+
+/** The real stand-in `cast` in a temporary run folder: `sh(script)` runs a shell script (in bash unless told otherwise) with `cast` on its PATH, `log()` reads calls.log. */
 export function standIn(world: WorldSeed = SPENT_WORLD) {
   const run = mkdtempSync(join(tmpdir(), 'limits-standin-'));
   const bin = join(run, 'bin');
@@ -46,11 +61,11 @@ export function standIn(world: WorldSeed = SPENT_WORLD) {
   writeFileSync(join(run, 'seed.json'), JSON.stringify(world));
   // The guard finds the real CLI by skipping its own directory on PATH, so it is linked, not wrapped.
   symlinkSync(GUARD_CAST, join(bin, 'cast'));
-  const env = { PATH: `${bin}:${dirname(process.execPath)}:/usr/bin:/bin`, RUN_DIR: run, HOME: run, TMPDIR: run, DRY_RUN_FAKE: FAKE_BIN, DRY_RUN_FAKE_SEED: join(run, 'seed.json') };
+  const env = { PATH: `${bin}:${dirname(process.execPath)}:${SYSTEM_PATH}`, RUN_DIR: run, HOME: run, TMPDIR: run, DRY_RUN_FAKE: FAKE_BIN, DRY_RUN_FAKE_SEED: join(run, 'seed.json') };
   const calls = join(run, 'calls.log');
   return {
     run,
-    sh: (script: string) => Bun.spawnSync(['bash', '-c', script], { cwd: run, env }),
+    sh: (script: string, shell = 'bash') => Bun.spawnSync([...SHELLS[shell]!, script], { cwd: run, env }),
     /** What prompt-dry-run.ts writes when a later message opens turn N. */
     turn: (n: number) => appendFileSync(calls, `# turn ${n}\n`),
     log: (): string[] => readFileSync(calls, 'utf8').split('\n').filter(Boolean),
