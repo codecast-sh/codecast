@@ -139,6 +139,43 @@ export async function bindCardPages(ctx: Ctx, cardId: Id<"session_decisions">): 
   return open;
 }
 
+/** The cards that filed this page, oldest first, the newest MAX_CARDS of them: every card whose report it is, and the
+ *  cards of its publishing session, which name it as an answer's page. */
+export async function cardsFiling(ctx: { db: QueryCtx["db"] }, page: Artifact): Promise<Card[]> {
+  const reports = await ctx.db.query("session_decisions").withIndex("by_report_slug", (q) => q.eq("report_slug", page.slug)).collect();
+  const asked = page.session_conversation_id
+    ? await ctx.db.query("session_decisions").withIndex("by_conversation_status", (q) => q.eq("conversation_id", page.session_conversation_id!)).collect()
+    : [];
+  const cards = new Map([...reports, ...asked].filter((card) => cardFilesPage(card, page)).map((card) => [String(card._id), card]));
+  return [...cards.values()].sort((a, b) => a._creationTime - b._creationTime).slice(-MAX_CARDS);
+}
+
+/** What closes a page that is already out to the people a new page of its cards opens for. A regulated page is closed to
+ *  fewer people already, and a closed one keeps the cards it has. Throws for a page no card filed: it has no audience. */
+export async function closeToCards(ctx: { db: QueryCtx["db"] }, page: Artifact): Promise<Partial<Artifact>> {
+  if (isMemberGated(page)) return {};
+  const cards = await cardsFiling(ctx, page);
+  if (!cards.length) throw new Error("No decision was asked with this page, so there is no team to close it to. A password closes it: cast publish set <page> --password-stdin");
+  return { card_gate: cards.map((card) => card._id) };
+}
+
+/** What closing this page to its team, or opening it, would do, and what stands in the way. Changes nothing. */
+export async function audienceChange(ctx: { db: QueryCtx["db"] }, page: Artifact, audience: "team" | "public") {
+  const cards = await cardsFiling(ctx, page);
+  const teams = new Set<string>();
+  for (const card of cards) {
+    const team = await decisionPageTeam(ctx, card);
+    if (team) teams.add((await ctx.db.get(team))?.name ?? "");
+  }
+  const skip = page.team_gate ? "regulated"
+    : audience === "public" ? (page.card_gate ? null : "already_open")
+    : page.card_gate ? "already_closed"
+    // A lock its author put on it says who it is for; such a page stays as it is.
+    : page.password_hash || page.email_gate ? "own_lock"
+    : cards.length ? null : "no_decision";
+  return { skip, teams: [...teams].filter(Boolean), decisions: cards.map((card) => card.short_id ?? String(card._id)) };
+}
+
 /** The addresses a card's reader sessions open its pages at, by a browser with no sign-in or by curl: a closed page's
  *  carries a key of the card's own, nobody's account key, that stops with the reading (readerKeyAdmits). Undefined for a
  *  card with no closed page. */

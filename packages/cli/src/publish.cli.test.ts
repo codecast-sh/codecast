@@ -14,6 +14,7 @@ let home: string;
 let server: http.Server;
 let seen: any[] = [];
 let managed: any[] = [];
+let asked: any[] = [];
 let answer: (body: any) => Answer;
 
 const row = (i: number) => ({
@@ -35,6 +36,13 @@ beforeAll(async () => {
       if (req.url === "/cli/artifacts/manage") {
         managed.push(JSON.parse(text));
         return res.end(JSON.stringify({ access: { has_password: true } }));
+      }
+      if (req.url === "/cli/artifacts/audience") {
+        const body = JSON.parse(text);
+        asked.push(body);
+        const skip = body.slug === "locked1" ? "own_lock" : body.slug === "gone99" ? "not_found" : null;
+        if (body.slug === "broken") return res.end(JSON.stringify({ error: "Uncaught Error: the server gave up" }));
+        return res.end(JSON.stringify({ slug: body.slug, title: `Page ${body.slug}`, gate: "none", teams: ["Studio"], last_viewed_at: body.slug === "warm11" ? Date.now() : 1, result: skip ?? (body.dry_run ? "would_close" : body.audience === "team" ? "closed" : "opened") }));
       }
       if (req.url !== "/cli/artifacts/list") return res.end("{}");
       const body = JSON.parse(text);
@@ -132,3 +140,44 @@ test("set --password-stdin sends the piped password without its newline, and an 
   expect([empty.code, managed.length]).toEqual([1, 1]);
   expect(empty.err).toContain("stdin was empty");
 }, 30_000);
+
+const sent = () => asked.map(({ slug, audience, dry_run }) => [slug, audience, !!dry_run]).sort();
+
+test("set --team closes one page; --dry-run is passed on and says nothing was changed; no other flag goes with it", async () => {
+  asked = [];
+  const one = await castPublish(["set", "warm11", "--team"], "");
+  expect([one.code, sent()]).toEqual([0, [["warm11", "team", false]]]);
+  expect(one.out).toContain("closed");
+  expect(one.err).toContain("Opened in the last 6 minutes");
+  asked = [];
+  const dry = await castPublish(["set", "https://codecast.sh/a/plain1", "--team", "--dry-run"], "");
+  expect([dry.code, sent()]).toEqual([0, [["plain1", "team", true]]]);
+  expect(dry.out).toContain("nothing was changed");
+  asked = [];
+  for (const flags of [["--team", "--public"], ["--team", "--no-password"], ["--team", "--title", "New"]]) expect((await castPublish(["set", "plain1", ...flags], "")).code).toBe(1);
+  managed = [];
+  for (const args of [["set", "plain1", "--public", "--dry-run"], ["set", "plain1", "--dry-run", "--no-comments"], [__filename, "--team"], [__filename, "--dry-run"]]) {
+    const { code, err } = await castPublish(args, "");
+    expect([code, err.includes("Nothing was changed")]).toEqual([1, true]);
+  }
+  expect([asked, managed]).toEqual([[], []]);
+}, 60_000);
+
+test("set - takes a list; one failure stops nothing and fails the run; its --json undoes only what it closed", async () => {
+  asked = [];
+  const run = await castPublish(["set", "-", "--team", "--json"], "plain1\n\nhttps://codecast.sh/a/plain2\nlocked1\nbroken\nplain1\n");
+  expect(run.code).toBe(1);
+  const { pages } = JSON.parse(run.out);
+  expect(pages.map((p: any) => [p.slug, p.result])).toEqual([["plain1", "closed"], ["plain2", "closed"], ["locked1", "own_lock"], ["broken", "failed"]]);
+  expect(pages[3].error).toContain("the server gave up");
+  asked = [];
+  expect((await castPublish(["set", "-", "--public"], run.out)).code).toBe(0);
+  expect(sent()).toEqual([["plain1", "public", false], ["plain2", "public", false]]);
+}, 60_000);
+
+test("a dry run is no run to undo", async () => {
+  asked = [];
+  const dry = await castPublish(["set", "-", "--team", "--dry-run", "--json"], "plain1\n");
+  expect((await castPublish(["set", "-", "--public"], dry.out)).code).toBe(1);
+  expect(asked.length).toBe(1);
+}, 60_000);

@@ -4181,6 +4181,7 @@ for (const [path, kind, fn] of [
 for (const [path, kind, fn] of [["call", "runAction", "call"], ["describe", "runQuery", "definitions"], ["calls", "runQuery", "calls"]] as const) cliRoute(`/cli/mcp/${path}`, async (ctx, body) => ctx[kind]((api as any).mcpGateway[fn], body));
 
 cliRoute("/cli/artifacts/list", async (ctx, body) => ctx.runQuery(api.artifacts.listFromCLI, body));
+cliRoute("/cli/artifacts/audience", async (ctx, body) => ctx.runAction(api.artifactsHttp.setAudience, body));
 cliRoute("/cli/artifacts/delete", async (ctx, body) => ctx.runMutation(api.artifacts.deleteFromCLI, body));
 // Evidence (docs/architecture/the-line.md L6): `cast task handoff --page`
 // attaches an existing page to a task; `cast task show` and the task page

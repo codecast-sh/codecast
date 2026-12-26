@@ -106,18 +106,19 @@ describe("lists name a closed page to the people who may open it", () => {
   });
 });
 
-test("an expired page that was closed is not named; an ordinary one still is", async () => {
+test("an expired page that was closed or had a password is not named; an ordinary one still is", async () => {
   const w = await world();
   const conv = await w.session("team");
   const card = await w.publish(conv);
   const regulated = await w.publish(conv, { source_path: "/w/regulated.html", access: undefined });
+  const locked = await w.publish(conv, { source_path: "/w/locked.html", access: { password: "a word" } });
   const ordinary = await w.publish(conv, { source_path: "/w/ordinary.html", access: undefined });
-  for (const { slug } of [card, regulated, ordinary]) {
+  for (const { slug } of [card, regulated, locked, ordinary]) {
     const { _id } = await w.page(slug);
     await w.t.run((ctx: any) => ctx.db.patch(_id, { expires_at: 1, ...(slug === regulated.slug ? { team_gate: w.team } : {}) }));
   }
   const m = (await w.as(w.mate).query(api.artifacts.ownerUnlock, { slug: card.slug }))?.m ?? "none";
-  for (const [slug, named] of [[card.slug, false], [regulated.slug, false], [ordinary.slug, true]] as const) {
+  for (const [slug, named] of [[card.slug, false], [regulated.slug, false], [locked.slug, false], [ordinary.slug, true]] as const) {
     for (const query of ["", `?m=${m}`, "?meta=1", "?app=1", "?thumb=1"]) {
       const res = await w.serve(slug, query);
       expect([slug, query, res.status, res.text.includes(TITLE)]).toEqual([slug, query, 410, named]);

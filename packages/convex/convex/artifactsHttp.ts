@@ -807,6 +807,23 @@ export const manage = httpAction(async (ctx, request) => {
   }
 });
 
+/** `cast publish set <page> --team`, and --public for a list: close one of the caller's own pages to its decision's team, or
+ *  open it again. Says how the page stood and what was done; `dry_run` stops before the change. */
+export const setAudience = action({
+  args: { api_token: v.string(), slug: v.string(), audience: v.union(v.literal("team"), v.literal("public")), dry_run: v.optional(v.boolean()) },
+  handler: async (ctx, args): Promise<any> => {
+    const who = await ctx.runQuery(internal.artifacts.verify, { api_token: args.api_token });
+    if (!who) throw new Error("Unauthorized");
+    const found = await ctx.runQuery(internal.artifacts.audienceOf, { user_id: who.user_id, slug: args.slug, audience: args.audience });
+    if (!found) return { slug: args.slug, result: "not_found" };
+    const { artifact_id, skip, ...page } = found;
+    if (skip) return { ...page, result: skip };
+    if (args.dry_run) return { ...page, result: args.audience === "team" ? "would_close" : "would_open" };
+    await ctx.runMutation(internal.artifacts.applyManage, { artifact_id, set: args.audience === "team" ? { close_to_cards: true } : { card_only: false } });
+    return { ...page, result: args.audience === "team" ? "closed" : "opened" };
+  },
+});
+
 // ---------------------------------------------------------------------------
 // Rollback — promote a past version to a NEW current version, copying its
 // blobs (blob-ownership invariant: no row ever shares a storage_id).
@@ -1227,7 +1244,7 @@ export const serve = httpAction(sayingWhenItCloses(async (ctx, request, page) =>
 
   // --- Gates (order: expiry → team → password → email wall) ---
   if (artifact.expires_at && Date.now() > artifact.expires_at) {
-    return htmlResponse(expiredPage({ title: isMemberGated(artifact) ? null : artifact.title }), 410, CACHE_PROTECTED);
+    return htmlResponse(expiredPage({ title: isMemberGated(artifact) || artifact.password_hash ? null : artifact.title }), 410, CACHE_PROTECTED);
   }
   // A member gate (a regulated team's page, a decision card's page) is access
   // control, not a shared secret: whoever it admits opens the

@@ -47,6 +47,7 @@ import { jsonText, parseKeyValue, readInlinePageData, readPageData, runPublishDa
 import { PAGE_DATA_FILE } from "@codecast/shared/contracts/pageData";
 import { captureMotionThumb, renderMotion, splitMotionOutputs, staleRenderNote } from "./publishMotion.js";
 import { captureThumb } from "./publishThumb.js";
+import { runSetAudience, SET_AUDIENCE_NOTE } from "./publishAudience.js";
 import { appInstallLine, declaredApp, localAppIconProblem, parsePageTarget, runPublishApps, runPublishInstall, runPublishUninstall, type GateKeys } from "./publishApps.js";
 import type { PageApp } from "@codecast/shared/contracts/pageApp";
 
@@ -453,7 +454,7 @@ async function runSet(deps: PublishDeps, target: string, options: PublishOptions
     set.expires_in_ms = parsed.ms;
   }
   if (!Object.keys(set).length) {
-    console.error(fmt.error("Nothing to set. Pass one or more of: --password-stdin, --no-password, --email-gate, --no-email-gate, --expires 7d|never, --edit-mode owner|link|team, --no-session, --no-comments, --comments, --public, --title T"));
+    console.error(fmt.error("Nothing to set. Pass one or more of: --password-stdin, --no-password, --email-gate, --no-email-gate, --expires 7d|never, --edit-mode owner|link|team, --no-session, --no-comments, --comments, --public, --team, --title T"));
     process.exit(1);
   }
   const result = await callManage(deps, row, { set });
@@ -595,6 +596,10 @@ interface PublishOptions {
   open?: boolean;
   /** Open a decision card's page to anyone with its link. */
   public?: boolean;
+  /** set: close a decision's page to its team, as a new one is. */
+  team?: boolean;
+  /** set --team: say what would change and change nothing. */
+  dryRun?: boolean;
   /** Evidence (the-line.md L6): the task (ct-N) or plan (pl-N) this page is for. */
   task?: string;
   plan?: string;
@@ -803,7 +808,7 @@ export const PUBLISH_VERB_HELP: Record<string, VerbHelpSpec> = {
   comments: { usage: "cast publish comments <slug|path> [--resolve <id> | --resolve-all] [--json]", summary: "Viewer comments on a page; revise, republish, then resolve them", flags: ["--resolve", "--resolve-all", "--json"] },
   viewers: { usage: "cast publish viewers <slug|path> [--json]", summary: "How often a page was viewed, and by which addresses behind an email gate", flags: ["--json"] },
   links: { usage: "cast publish links <slug|path> [--json]", summary: "A page's share, manage (owner, keep private), edit, source and live links", flags: ["--json"] },
-  set: { usage: "cast publish set <slug|path> [gates]", summary: "Change a page's gates and settings without republishing", flags: [...GATE_FLAGS, "--public", "--json"] },
+  set: { usage: "cast publish set <slug|path> [gates]", summary: "Change a page's gates and settings without republishing", flags: [...GATE_FLAGS, "--team", "--dry-run", "--public", "--json"], note: SET_AUDIENCE_NOTE },
   data: { usage: "cast publish data <slug|path> [query-id] [--refresh] [--json]", summary: "A page's live queries and their latest rows", flags: ["--refresh", "--json"] },
   state: {
     usage: "cast publish state <slug|path> [collection] [--set key=<json> | --insert <json> | --patch key=<json> | --delete key | --clear] [--json]",
@@ -850,6 +855,8 @@ export function registerPublishCommand(program: Command, deps: PublishDeps): voi
     .option("--comments", "Let viewers discuss the page (default)")
     .option("--no-comments", "Turn off the viewer discussion")
     .option("--public", "Open a decision card's page to anyone who has its link, signed in or not")
+    .option("--team", "set: close a decision's page to the people a new one opens for: you, its decision's team and whoever may read the decision")
+    .option("--dry-run", "set --team: list what would change and change nothing")
     .option("--no-thumb", "Skip the headless-Chrome thumbnail screenshot")
     .option("--task <ct-N>", "Attach the page to a task as evidence at its current station (default: the session's active task)")
     .option("--plan <pl-N>", "Attach the page to a plan")
@@ -871,6 +878,12 @@ export function registerPublishCommand(program: Command, deps: PublishDeps): voi
       const json = !!options.json;
       if (!target) {
         console.error(fmt.error(PUBLISH_USAGE));
+        process.exit(1);
+      }
+      // Anywhere else these would be dropped without a word, and a dry run would be the real thing.
+      const settingAudience = target === "set" && !fs.existsSync(target) && (options.team || (options.public && args[0] === "-"));
+      if ((options.team || options.dryRun) && !settingAudience) {
+        console.error(fmt.error("--team and --dry-run go with: cast publish set <page> --team [--dry-run]. Nothing was changed."));
         process.exit(1);
       }
       if (target === "ls") {
@@ -918,6 +931,14 @@ export function registerPublishCommand(program: Command, deps: PublishDeps): voi
         if (target === "comments") {
           const o = options as PublishOptions & { resolve?: string; resolveAll?: boolean };
           return runComments(deps, sub, { resolveId: o.resolve, resolveAll: !!o.resolveAll, json });
+        }
+        if (settingAudience) {
+          const others = [options.title, options.password, options.passwordStdin, options.emailGate, options.expires, options.editMode, options.session, options.comments];
+          if (others.some((x) => x !== undefined)) {
+            console.error(fmt.error(`${options.team ? "--team" : "set - --public"} changes who a page opens for and nothing else. Set the other flags in a call of their own.`));
+            process.exit(1);
+          }
+          return runSetAudience(deps, sub, async (page) => (await resolveAppTarget(deps, page)).slug, { ...options, json });
         }
         await readPasswordStdin(options);
         return runSet(deps, sub, options, json);

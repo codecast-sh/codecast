@@ -47,8 +47,8 @@ import { pageWorkspace, stampPageWorkspace } from "./lib/pageWorkspace";
 import { pageThreadParticipants, touchThread } from "./threadReads";
 import { evidencePatch, resolveEvidenceBinding } from "./taskEvidence";
 import { CARD_GATE_MESSAGE, gateFailure, isExpired, isGated, isMemberGated, mTokenHolder, teamGateMessage } from "./lib/artifactGates";
-import { type GateReads, gateKeysFor, mayNamePage, memberGateAdmits, memberKeysFor, opensWith, pageToUpdate, readerKeyAdmits } from "./lib/cardPages";
-import { CLI_LIST_LIMIT, cliListRow, everyPage, toCliRow } from "./lib/artifactList";
+import { type GateReads, gateKeysFor, mayNamePage, memberGateAdmits, memberKeysFor, opensWith, pageToUpdate, readerKeyAdmits, audienceChange, closeToCards } from "./lib/cardPages";
+import { CLI_LIST_LIMIT, cliListRow, everyPage, toCliRow, pageStanding } from "./lib/artifactList";
 import { regulatedTeamFor, teamPolicyRefusal } from "./lib/teamPolicyGuard";
 import { isRegulatedTeam } from "./lib/accessLog";
 import { purgeRow } from "./lib/purgeTree";
@@ -904,6 +904,16 @@ export const appendVersion = internalMutation({
   },
 });
 
+/** One of the caller's own pages as `cast publish set --team` lists it: how it stands, and what the change would do. */
+export const audienceOf = internalQuery({
+  args: { user_id: v.id("users"), slug: v.string(), audience: v.union(v.literal("team"), v.literal("public")) },
+  handler: async (ctx, args) => {
+    const page = await ctx.db.query("artifacts").withIndex("by_slug", (q) => q.eq("slug", args.slug)).first();
+    if (!page || page.user_id !== args.user_id) return null;
+    return { artifact_id: page._id, ...(await pageStanding(ctx, page)), ...(await audienceChange(ctx, page, args.audience)) };
+  },
+});
+
 export const applyManage = internalMutation({
   args: {
     artifact_id: v.id("artifacts"),
@@ -919,6 +929,9 @@ export const applyManage = internalMutation({
         comments_disabled: v.optional(v.boolean()),
         team_gate: v.optional(v.id("teams")),
         card_only: v.optional(v.boolean()),
+        // Closes the page that is there to its decision's team (closeToCards). Its own field: a publish sends card_only
+        // for every page a decision carries, and that must leave an open one open.
+        close_to_cards: v.optional(v.boolean()),
       }),
     ),
     resolve_comment_id: v.optional(v.id("artifact_comments")),
@@ -926,13 +939,13 @@ export const applyManage = internalMutation({
   },
   handler: async (ctx, args) => {
     if (args.set) {
-      const { title, ...access } = args.set;
+      const { title, close_to_cards, ...access } = args.set;
       const row = await ctx.db.get(args.artifact_id);
       if (!row) throw new Error("Page not found");
       const gate = await teamGateFor(ctx, { ...row, team_gate: row.team_gate ?? access.team_gate });
       const refusal = gate ? teamGateRefusal(gate.team_name, access) : null;
       if (refusal) throw new Error(refusal);
-      const patch: Record<string, unknown> = { ...buildAccessPatch(access), ...gatePatch(row, gate?.team_id) };
+      const patch: Record<string, unknown> = { ...buildAccessPatch(access), ...(close_to_cards ? await closeToCards(ctx, row) : {}), ...gatePatch(row, gate?.team_id) };
       if (title !== undefined) patch.title = title.slice(0, 200);
       if (Object.keys(patch).length) await patchPageAccess(ctx, row, patch as Partial<Doc<"artifacts">>);
     }

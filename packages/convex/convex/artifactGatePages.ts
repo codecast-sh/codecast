@@ -30,7 +30,7 @@ ${PAGE_GATE_SIGNAL}
   return pageShell(o.card ? "Part of a decision" : "Members only", body);
 }
 
-/** An expired page is shut to everyone, so nobody has shown they may read it: a closed page (`title` null) goes unnamed. */
+/** An expired page is shut to everyone, so nobody has shown they may read it: a page that was closed or had a password (`title` null) goes unnamed. */
 export function expiredPage(o: { title: string | null }): string {
   const body = `
 ${PAGE_GATE_SIGNAL}
