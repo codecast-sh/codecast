@@ -183,7 +183,7 @@ describe("daemon restart gating", () => {
     // inode. The stop that used to run before the update bought nothing and
     // left the machine with no daemon whenever the update failed.
     const updateAction = index.slice(index.indexOf('.command("update")'));
-    const performAt = updateAction.indexOf("await performUpdate()");
+    const performAt = updateAction.indexOf('await performUpdate("command")');
     expect(performAt).toBeGreaterThan(-1);
     expect(updateAction.slice(0, performAt)).not.toContain("stopDaemon()");
   });
