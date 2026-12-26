@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { modelOptionKey, findModelOption, modelFitsAgent, featuredModelsFor } from "./agentClients";
+import { modelOptionKey, findModelOption, modelFitsAgent } from "./agentClients";
+import { featuredModelsFor } from "./modelRail";
 import { splitJoinedModelEffort, formatCatalogModelLabel } from "./joinedModelStamp";
 import { isDynamicModelKey, dynamicModelOption, featuredModelOptions, agyBaseModelIds, agyModelTakesEffort, agyEffortForModel } from "./modelOptions";
 

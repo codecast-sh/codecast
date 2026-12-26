@@ -377,7 +377,7 @@ export const CLIENT_SYNC_REGISTRY = {
     hydration: { phase: "deferred" },
     localFirst: true,
     // `parked_on` is painted from the picked row before the server checks it; the echo's object replaces it whole.
-    unprotectedFields: ["reask_at", "parked_on", "reexplain_req", "reexplain_off"],
+    unprotectedFields: ["reask_at", "parked_on", "reexplain_req", "reexplain_off", "answer_unconfirmed"],
     dispatchTable: {
       table: "session_decisions",
       kind: "collection",
@@ -556,6 +556,9 @@ export const CLIENT_SYNC_REGISTRY = {
     indexes: "_id, conversation_id",
     feeds: ["sideAnswers.listForConversation"],
   },
+  // Links to single messages of the viewer's sessions, never their codes. Delta: a session's answer must not evict another's.
+  // localFirst: turning one off removes the row, and the exclude it plants keeps an answer computed before that from bringing it back.
+  messageLinks: { persistence: { kind: "collection", key: "messageLinks" }, hydration: { phase: "deferred" }, localFirst: true, sync: { isDelta: true }, indexes: "_id, conversation_id", feeds: ["messageLinks.forConversation"] },
   // Task evidence (the-line.md L6): the one object taskEvidence.get computes
   // for a task (pages by station, docs, images, files, PR, verdict), one row
   // per task viewed, keyed by the task's Convex id. Delta: each task page
@@ -2528,6 +2531,7 @@ export const REPLICATION_CLASSIFICATION: Record<ClientSyncStoreKey, "shared" | "
   orgWaiting: "shared",
   decisionThreads: "shared",
   sideAnswers: "shared",
+  messageLinks: "shared",
   sessionRecaps: "shared",
   taskEvidence: "shared",
   prGuides: "shared",

@@ -32,6 +32,7 @@ import { requireTeamAdmin } from "./lib/access";
 import { addTeamMember } from "./teams";
 import { teamPolicyRefusal } from "./lib/teamPolicyGuard";
 import { MDM_VENDORS, mdmEmailVariable } from "./lib/mdmVendors";
+import { personNamer } from "./lib/personNaming";
 
 /**
  * The desktop app, pre-approved for Accessibility (cast computer) by the
@@ -108,6 +109,7 @@ export const adminOverview = query({
       ctx.db.query("team_enrollment_tokens").withIndex("by_team", (q) => q.eq("team_id", args.team_id)).collect(),
       ctx.db.query("device_enrollments").withIndex("by_team", (q) => q.eq("team_id", args.team_id)).collect(),
     ]);
+    const namer = personNamer(ctx, userId);
     const people = new Map<string, Doc<"users"> | null>();
     for (const id of new Set(enrollments.map((e) => e.user_id).filter(Boolean).map(String))) {
       people.set(id, await ctx.db.get(id as Id<"users">));
@@ -135,16 +137,17 @@ export const adminOverview = query({
           last_used_at: t.last_used_at ?? null,
           devices: enrollments.filter((e) => e.token_id === t._id && e.status !== "revoked").length,
         })),
-      devices: enrollments
+      devices: await Promise.all(enrollments
         .sort((a, b) => (b.enrolled_at ?? b.created_at) - (a.enrolled_at ?? a.created_at))
-        .map((e) => {
+        .map(async (e) => {
           const person = e.user_id ? people.get(String(e.user_id)) : null;
           return {
             _id: e._id,
             device_id: e.device_id,
             hostname: e.hostname ?? null,
             platform: e.platform ?? null,
-            email: person?.email ?? e.email ?? null,
+            // An admin reads a hidden address on the team page only, not here: a person with an account is read as a teammate.
+            email: person ? await namer.address(person) : e.email ?? null,
             person_name: person?.name ?? null,
             status: e.status,
             token_name: tokenNames.get(String(e.token_id)) ?? null,
@@ -153,7 +156,7 @@ export const adminOverview = query({
             // Bucketed to the minute: the device row moves on every heartbeat.
             last_seen: lastSeen.has(String(e._id)) ? Math.floor(lastSeen.get(String(e._id))! / 60_000) * 60_000 : null,
           };
-        }),
+        })),
     };
   },
 });

@@ -11,6 +11,7 @@ import { useState } from "react";
 import { Check, ChevronDown, ArrowRight } from "lucide-react";
 import type { CcUsage } from "@codecast/convex/convex/ccAccountsShared";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover";
+import { modernFocusRing } from "./ui/styles";
 import { AccountUsageBars } from "./AccountUsageMeter";
 
 export type PickerMachine = {
@@ -65,7 +66,7 @@ export function ContinueAccountPicker({
       <PopoverTrigger asChild disabled={disabled}>
         <button
           type="button"
-          className="flex min-w-0 max-w-full items-center gap-1.5 rounded border border-amber-500/25 bg-sol-bg px-2 py-0.5 text-meta text-sol-text hover:border-amber-500/50 focus:border-amber-500 focus:outline-none disabled:opacity-60"
+          className={`inline-flex h-7 min-w-0 max-w-full items-center gap-1.5 rounded-md border border-sol-border/70 bg-sol-card px-2 text-meta text-sol-text hover:border-sol-border hover:bg-sol-card-hover disabled:opacity-50 transition-colors modern:rounded-control modern:border-sol-border modern:duration-press modern:ease-ui ${modernFocusRing}`}
         >
           <span className={`truncate ${target ? "text-sol-text-dim" : ""}`}>{from}</span>
           {target && (

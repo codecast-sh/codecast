@@ -9,8 +9,9 @@ import { declaredBlocked } from "@codecast/shared/contracts/inboxPlacement";
 import { v } from "convex/values";
 import { scheduleClearOnSettle } from "./lib/prClearSettle";
 import { internal } from "./_generated/api";
+import type { Doc, Id } from "./_generated/dataModel";
 import { isLowSignalPrompt } from "./lib/titleText";
-import { callModel, CHEAP_MODEL, type SurfaceRequest } from "./lib/anthropic";
+import { callModelMetered, cheapModelCost, CHEAP_MODEL, estimatedUsage, type SurfaceRequest } from "./lib/anthropic";
 
 // Which rows carry human-readable conversation: real user/assistant text, not
 // tool-result carriers or machine noise (task notifications, interruption
@@ -145,7 +146,8 @@ export async function performSetIdleSummary(ctx: any, args: { conversation_id: a
     }
     if (Object.keys(patch).length) await ctx.db.patch(args.conversation_id, patch);
     // A session its pull request already ended for, now read as finished, may leave the inbox (prSessionClear.ts).
-    if (args.settle_verdict === "done") await scheduleClearOnSettle(ctx, args.conversation_id);
+    // A silent correction only changes how the row files, so it can be undone.
+    if (args.settle_verdict === "done" && !args.silent) await scheduleClearOnSettle(ctx, args.conversation_id);
     // A session under a role that ended a turn asking something in prose tells
     // its role now that the verdict says so (org-staffing.md S28); stalls and
     // declared blocks were routed at settle time (notifications).
@@ -298,31 +300,41 @@ export function settleRequest(tail: SettleTailMessage[]): SurfaceRequest {
   return { model: CHEAP_MODEL, max_tokens: 200, prompt: buildSettlePrompt(tail) };
 }
 
+/** What one settle check cost and said. `answered` is null when there was nothing to ask. */
+export type SettlePass = { cost_usd: number; answered: boolean | null; verdict?: SettleVerdict; summary?: string };
+
+async function askSettle(ctx: any, conversationId: any, messages: SettleTailMessage[], timeout_ms?: number): Promise<SettlePass> {
+  if (messages.length === 0) return { cost_usd: 0, answered: null };
+  const request = settleRequest(messages);
+  const { reply, usage, transient } = await callModelMetered({ ...request, label: "Idle summary", timeout_ms, gate: { ctx, scope: { conversationId } } });
+  // A call that timed out may still have been billed: count its prompt.
+  const billed = usage ?? (transient ? estimatedUsage(request.system, request.prompt) : null);
+  const pass: SettlePass = { cost_usd: billed ? cheapModelCost(billed) : 0, answered: !!reply };
+  if (!reply) return pass;
+  const { verdict, summary } = parseSettleReply(reply.text);
+  return { ...pass, verdict: verdict ?? undefined, summary: summary && isUsableIdleSummary(summary) ? summary : undefined };
+}
+
 async function classifySettledTail(ctx: any, conversationId: any, silent?: boolean): Promise<void> {
   const messages: SettleTailMessage[] = await ctx.runQuery(internal.idleSummary.getMessagesForSummary, {
     conversation_id: conversationId,
   });
 
-  if (messages.length === 0) return;
-
   try {
-    const reply = await callModel({ ...settleRequest(messages), label: "Idle summary", gate: { ctx, scope: { conversationId } } });
-    if (!reply) return;
-    const { verdict, summary } = parseSettleReply(reply.text);
-    const usableSummary = summary && isUsableIdleSummary(summary) ? summary : undefined;
+    const { verdict, summary } = await askSettle(ctx, conversationId, messages);
 
     // The verdict is written even when the summary line fails the prose
     // guards — the two are independent claims about the same settle. A
     // missing verdict writes nothing, so the row keeps its needs-input default.
-    if (usableSummary || verdict) {
+    if (summary || verdict) {
       await ctx.runMutation(internal.idleSummary.setIdleSummary, {
         conversation_id: conversationId,
-        idle_summary: usableSummary,
-        settle_verdict: verdict ?? undefined,
+        idle_summary: summary,
+        settle_verdict: verdict,
         ...(silent ? { silent } : {}),
       });
     }
-    if (usableSummary && !silent) {
+    if (summary && !silent) {
       await ctx.runAction(internal.sessionInsights.generateSessionInsight, {
         conversation_id: conversationId,
         reason: "idle",
@@ -395,11 +407,121 @@ export async function settleCheckRefusal(ctx: any, conv: any, args: { status_ts?
 }
 
 export const classifySettle = internalMutation({
-  args: { conversation_id: v.id("conversations"), status_ts: v.optional(v.number()), silent: v.optional(v.boolean()) },
+  args: { conversation_id: v.id("conversations"), status_ts: v.optional(v.number()) },
   handler: async (ctx, args) => {
     const refusal = await settleCheckRefusal(ctx, await ctx.db.get(args.conversation_id), args);
     if (refusal) return refusal;
-    await ctx.scheduler.runAfter(0, internal.idleSummary.generateIdleSummary, { conversation_id: args.conversation_id, ...(args.silent ? { silent: true } : {}) });
+    await ctx.scheduler.runAfter(0, internal.idleSummary.generateIdleSummary, { conversation_id: args.conversation_id });
     return { scheduled: true };
   },
 });
+
+// ── Correcting a missed check in silence (modelOutageBackfill `checks`) ───────
+
+type SilentCheck = { refusal: string | null; updated_at: number; waiting: boolean; owner: Id<"users"> | null };
+
+/** Whether a silent check would ask about a session now, and where it files today. */
+export const silentCheck = internalQuery({
+  args: { conversation_id: v.id("conversations") },
+  handler: async (ctx, { conversation_id }): Promise<SilentCheck> => {
+    const conv = await ctx.db.get(conversation_id);
+    const refusal = await settleCheckRefusal(ctx, conv, { silent: true });
+    return { refusal: refusal?.reason ?? null, updated_at: conv?.updated_at ?? 0, waiting: !!conv && (await placedNeedsInput(ctx, conv)), owner: conv?.user_id ?? null };
+  },
+});
+
+const SILENT_TIMEOUT_MS = 60_000;
+
+export type SilentSettle = SettlePass & { left?: string; waiting: boolean; owner: Id<"users"> | null };
+
+/** Ask about one session. With `run` the answer is written, told to nobody, beside a record that undoes it; without, it is only returned. */
+export const settleSilently = internalAction({
+  args: { conversation_id: v.id("conversations"), run: v.optional(v.number()) },
+  handler: async (ctx, { conversation_id, run }): Promise<SilentSettle> => {
+    const { refusal, updated_at, waiting, owner }: SilentCheck = await ctx.runQuery(internal.idleSummary.silentCheck, { conversation_id });
+    if (refusal) return { cost_usd: 0, answered: null, left: refusal, waiting, owner };
+    const messages: SettleTailMessage[] = await ctx.runQuery(internal.idleSummary.getMessagesForSummary, { conversation_id });
+    const pass = await askSettle(ctx, conversation_id, messages, SILENT_TIMEOUT_MS);
+    if (run === undefined || !pass.verdict) return { ...pass, waiting, owner };
+    try {
+      const left: string | null = await ctx.runMutation(internal.idleSummary.correctSettle, { conversation_id, run, updated_at, idle_summary: pass.summary, settle_verdict: pass.verdict });
+      return { ...pass, ...(left ? { left } : {}), waiting, owner };
+    } catch (error) {
+      // The call is paid for either way.
+      console.error("settleSilently: the write failed:", error);
+      return { ...pass, left: "write_failed", waiting, owner };
+    }
+  },
+});
+
+/** The conversation fields performSetIdleSummary writes. */
+const SETTLE_FIELDS = ["idle_summary", "settle_verdict", "settle_verdict_at", "inbox_stashed_at", "inbox_stash_hidden"] as const;
+const VIEWER_FIELDS = ["inbox_stashed_at", "inbox_stash_hidden", "updated_at"] as const;
+
+/** Those of `fields` that differ between two reads of a row, as [before, after]; null stands for absent. */
+function changed(fields: readonly string[], before: any, after: any): Record<string, [unknown, unknown]> {
+  const out: Record<string, [unknown, unknown]> = {};
+  for (const f of fields) if (before[f] !== after[f]) out[f] = [before[f] ?? null, after[f] ?? null];
+  return out;
+}
+
+const viewerRows = (ctx: any, id: any): Promise<any[]> =>
+  ctx.db.query("session_viewer_triage").withIndex("by_conversation", (q: any) => q.eq("conversation_id", id)).collect();
+
+/** Write one silent verdict and, in the same transaction, what it replaced. Returns why it wrote nothing, or null. */
+export const correctSettle = internalMutation({
+  args: {
+    conversation_id: v.id("conversations"),
+    run: v.number(),
+    /** The row's updated_at when its messages were read: a verdict on a turn that is no longer the last would read as current. */
+    updated_at: v.number(),
+    idle_summary: v.optional(v.string()),
+    settle_verdict: v.union(...SETTLE_VERDICTS.map((s) => v.literal(s))),
+  },
+  handler: async (ctx, { conversation_id, run, updated_at, idle_summary, settle_verdict }): Promise<string | null> => {
+    const conv = await ctx.db.get(conversation_id);
+    if (!conv || conv.updated_at !== updated_at) return "moved_on";
+    const refusal = await settleCheckRefusal(ctx, conv, { silent: true });
+    if (refusal) return refusal.reason;
+    const viewers = await viewerRows(ctx, conversation_id);
+    const was_waiting = await placedNeedsInput(ctx, conv);
+    await performSetIdleSummary(ctx, { conversation_id, idle_summary, settle_verdict, silent: true });
+    const after = (await ctx.db.get(conversation_id))!;
+    const changes = [];
+    for (const viewer of viewers) {
+      const fields = changed(VIEWER_FIELDS, viewer, await ctx.db.get(viewer._id));
+      if (Object.keys(fields).length) changes.push({ id: viewer._id, fields });
+    }
+    await ctx.db.insert("settle_corrections", {
+      conversation_id,
+      run,
+      updated_at,
+      fields: changed(SETTLE_FIELDS, conv, after),
+      viewers: changes,
+      was_waiting,
+      now_waiting: await placedNeedsInput(ctx, after),
+    });
+    return null;
+  },
+});
+
+/** The patch that takes `fields` back, or null when the row no longer holds what was written. */
+function takeBack(row: any, fields: Record<string, unknown[]>): Record<string, unknown> | null {
+  if (!row || Object.entries(fields).some(([f, [, after]]) => (row[f] ?? null) !== after)) return null;
+  return Object.fromEntries(Object.entries(fields).map(([f, [before]]) => [f, before ?? undefined]));
+}
+
+/** Put one correction back as it was. A session that has moved on, or that someone has changed since, keeps what it has. */
+export async function undoCorrection(ctx: any, record: Doc<"settle_corrections">, dryRun: boolean): Promise<"undone" | "moved_on"> {
+  const conv = await ctx.db.get(record.conversation_id);
+  const back = conv?.updated_at === record.updated_at ? takeBack(conv, record.fields) : null;
+  if (!back) return "moved_on";
+  if (dryRun) return "undone";
+  await ctx.db.patch(conv._id, back);
+  for (const { id, fields } of record.viewers) {
+    const theirs = takeBack(await ctx.db.get(id), fields);
+    if (theirs) await ctx.db.patch(id, theirs);
+  }
+  await ctx.db.delete(record._id);
+  return "undone";
+}

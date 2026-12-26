@@ -12,6 +12,8 @@
 // disk.
 
 delete process.env.CODECAST_REMOTE_DEVICE;
-// The same registered symbol device.ts reads (REMOTE_MARKER_PIN_KEY); set here
-// without importing device.ts, so it is in place before any test loads it.
+delete process.env.CODECAST_CLOUD;
+// The same registered symbols device.ts / hostScreen.ts read; set here
+// without importing them, so they are in place before any test loads them.
 (globalThis as Record<symbol, unknown>)[Symbol.for("codecast.remoteMarkerTestPin")] = false;
+(globalThis as Record<symbol, unknown>)[Symbol.for("codecast.sharedHostMarkerTestPin")] = false;

@@ -504,7 +504,7 @@ describe("mergeBranch", () => {
       r.git(r.work, "push", "-q", "origin", "b");
       let raced = false;
       const exec: Exec = (cmd, args, cwd, env) => {
-        if (!raced && cmd === "git" && args[0] === "push" && args[2]?.endsWith(":refs/heads/main")) { raced = true; r.advanceMain("record.txt", "a run's record\n"); }
+        if (!raced && cmd === "git" && args[0] === "push" && args.at(-1)?.endsWith(":refs/heads/main")) { raced = true; r.advanceMain("record.txt", "a run's record\n"); }
         return defaultExec(cmd, args, cwd, env);
       };
       expect(mergeBranch({ cwd: r.work, branch: "b", into: "main", pr_url: null, exec }).kind).toBe("merged");
@@ -525,7 +525,7 @@ describe("mergeBranch", () => {
     expect(green.calls.find((c) => c.args[0] === "pr" && c.args[1] === "merge")?.args).toEqual(["pr", "merge", pr, "--squash", "--match-head-commit", "abc"]);
     // Only origin's branch goes, and only while it stands at the merged head: gh's --delete-branch would also take
     // the local branch and any worktree holding it.
-    expect(green.calls.at(-1)?.args).toEqual(["push", "--force-with-lease=refs/heads/b:abc", "origin", "--delete", "b"]);
+    expect(green.calls.at(-1)?.args).toEqual(["push", "--no-follow-tags", "--force-with-lease=refs/heads/b:abc", "origin", "--delete", "b"]);
     expect(green.calls.some((c) => c.args.join(" ") === "merge-base --is-ancestor squashed origin/main")).toBe(true);
 
     // gh calls it merged, but main does not hold the commit: nothing landed.

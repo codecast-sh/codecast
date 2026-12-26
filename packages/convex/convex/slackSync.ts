@@ -41,6 +41,7 @@ import {
   wakeMentionedParties,
 } from "./chat";
 import { externalAuthorValidator } from "./lib/externalAuthor";
+import { emailHidden, hiddenAmong, personNamer, publicPersonName } from "./lib/personNaming";
 import { chatAttachmentValidator, type ChatAttachment } from "./lib/chatAttachment";
 import { mirrorFiles, recoverLinkedFiles, slackFileLinkLines } from "./lib/slackFiles";
 import { slackApi } from "./lib/slackApi";
@@ -1553,7 +1554,7 @@ export const teammateHandles = internalQuery({
     const out: Record<string, string | null> = {};
     for (const id of args.user_ids) {
       const u = await ctx.db.get(id);
-      out[id] = u ? memberHandle({ github_username: u.github_username, email: u.email, name: u.name, is_bot: u.is_bot }) : null;
+      out[id] = u ? memberHandle({ _id: u._id, github_username: u.github_username, email: u.email, name: u.name, is_bot: u.is_bot, hide_email: u.hide_email }) : null;
     }
     return out;
   },
@@ -1586,16 +1587,15 @@ export const listSlackPeople = query({
     if (!(await isTeamMember(ctx, userId, args.team_id))) return null;
     const installs = await installationsForTeam(ctx, args.team_id);
     if (installs.length === 0) return { people: [], is_admin: false };
-    const rows = [];
-    for (const install of installs) {
-      rows.push(...await ctx.db
-        .query("slack_users")
-        .withIndex("by_workspace_user", (q: any) => q.eq("workspace_id", install.workspace_id))
-        .collect());
-    }
+    const everyone = await Promise.all(installs.map((install) => ctx.db
+      .query("slack_users")
+      .withIndex("by_workspace_user", (q: any) => q.eq("workspace_id", install.workspace_id))
+      .collect()));
+    const rows = everyone.flat().filter((r) => !r.is_bot && !r.deleted);
+    const unmatched = rows.filter((r) => !r.codecast_user_id).map((r) => r.email).filter((x: unknown): x is string => !!x);
+    const hiding = await hiddenAmong(ctx, await teamRoster(ctx, args.team_id), userId, unmatched);
     const people = [];
     for (const r of rows) {
-      if (r.is_bot || r.deleted) continue;
       const teammate = r.codecast_user_id ? await ctx.db.get(r.codecast_user_id) : null;
       people.push({
         slack_user_id: r.slack_user_id,
@@ -1603,9 +1603,9 @@ export const listSlackPeople = query({
         handle: r.handle ?? null,
         real_name: r.real_name ?? null,
         avatar_url: r.avatar_url ?? null,
-        email: r.email ?? null,
+        email: (teammate && emailHidden(teammate) && String(teammate._id) !== String(userId)) || (r.email && hiding.has(r.email.trim().toLowerCase())) ? null : r.email ?? null,
         codecast_user_id: r.codecast_user_id ?? null,
-        codecast_user_name: teammate ? displayName(teammate) : null,
+        codecast_user_name: teammate ? await personNamer(ctx, userId).name(teammate) : null,
         mapped_by: r.mapped_by ?? null,
       });
     }
@@ -1639,7 +1639,7 @@ export const mapSlackPerson = mutation({
         const hit = (await teamRoster(ctx, args.team_id)).find((u: any) =>
           !u.is_bot && (
             u._id.toString() === args.teammate_ref ||
-            (memberHandle({ github_username: u.github_username, email: u.email, name: u.name, is_bot: u.is_bot }) ?? "").toLowerCase() === ref ||
+            (memberHandle({ _id: u._id, github_username: u.github_username, email: u.email, name: u.name, is_bot: u.is_bot, hide_email: u.hide_email }) ?? "").toLowerCase() === ref ||
             (u.email ?? "").toLowerCase() === ref ||
             (u.name ?? "").toLowerCase() === ref));
         if (!hit) chatFail("NOT_FOUND", `No teammate matches ${args.teammate_ref}`);
@@ -2954,7 +2954,7 @@ export const pushContext = internalQuery({
       if (typeof ref !== "string") continue;
       const u = await ctx.db.get(ref as Id<"users">);
       if (!u) continue;
-      const handle = memberHandle({ github_username: u.github_username, email: u.email, name: u.name, is_bot: u.is_bot });
+      const handle = memberHandle({ _id: u._id, github_username: u.github_username, email: u.email, name: u.name, is_bot: u.is_bot, hide_email: u.hide_email });
       if (!handle) continue;
       const rows = await ctx.db
         .query("slack_users")
@@ -2970,11 +2970,11 @@ export const pushContext = internalQuery({
     // reads as a name in Slack instead of a broken token.
     for (const written of extractMentionHandles(message.content)) {
       if (handleToSlack[written]) continue;
-      const person = await slackPersonForHandle(ctx, link.workspace_id, written);
+      const person = await slackPersonForHandle(ctx, link.workspace_id, written, await teamRoster(ctx, (await ctx.db.get(link.installation_id))!.team_id as Id<"teams">));
       if (person) handleToSlack[written] = person.slack_user_id;
     }
     let via: string | null = null;
-    let name = author?.name || author?.github_username || author?.email || "Someone";
+    let name = publicPersonName(author) ?? "Someone"; // sent to Slack: a chosen name or a GitHub login, never any part of an address
     if (message.origin === "agent" && message.origin_session_title) {
       via = name;
       name = message.origin_session_title;

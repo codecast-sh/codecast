@@ -36,6 +36,7 @@
 //              approvals of an unchanged diff, and a Revise or Drop on any of them takes back the task's. A commit no run reported is not evaluated at all: nothing posts on it.
 //
 // Nothing posts for a repository until an admin opts it in (setGate), "shadow" first, under its own context.
+import { publicPersonName } from "./lib/personNaming";
 import { v } from "convex/values";
 import { internalAction, internalMutation, internalQuery, mutation, query } from "./functions";
 import { internal } from "./_generated/api";
@@ -54,6 +55,7 @@ import { automaticOutcome, automaticReviewFor, claimHead, countedWithoutRun, typ
 import { automaticReviewValidator } from "./lib/automaticReviewValidator";
 import { GITHUB, rest } from "./lib/githubRest";
 import { readLanding, readPull, shownStatus, wholeKey } from "./lib/changeApprovalReads";
+import { getInstallationToken } from "./lib/githubAppToken";
 
 /** GitHub cuts a status description at 140 characters. */
 const DESCRIPTION_MAX = 140;
@@ -183,7 +185,7 @@ async function evaluateCore(ctx: any, args: { repository: string; post: boolean 
   const landing: { sha: string; title: string; first_sha?: string } | null = "run_id" in args ? await ctx.runQuery(internal.changeApprovals.landingOf, { repository, run_id: args.run_id }) : null;
   if ("run_id" in args && !landing) return { opted: true, open: false };
   const subject: Subject = "run_id" in args ? { run_id: args.run_id } : { pr_number: args.pr_number };
-  const minted: { token: string; permissions?: Record<string, string> } = await ctx.runAction(internal.githubApp.getInstallationToken, { installation_id: gate.installation_id });
+  const minted: { token: string; permissions?: Record<string, string> } = await getInstallationToken(ctx, { installation_id: gate.installation_id });
   const read = landing ? await readLanding(repository, landing.sha, minted.token, gate.judges_path, landing.title) : await readPull(repository, (subject as { pr_number: number }).pr_number, minted.token, gate.judges_path);
   if (!read.open) return { opted: true, open: false };
   // A landing carried off its first commit: that commit's judged diff, which a press or a pre-build yes approved, is read
@@ -358,7 +360,7 @@ export const gateFor = internalQuery({
 
 const nameOf = async (ctx: any, userId: Id<"users"> | undefined): Promise<string> => {
   const u: any = userId ? await ctx.db.get(userId) : null;
-  return u?.name || u?.github_username || u?.email?.split("@")[0] || "a person";
+  return publicPersonName(u) ?? "a person";
 };
 
 /**

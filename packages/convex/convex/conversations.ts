@@ -1,3 +1,4 @@
+import { DAEMON_COMMAND_TTL_MS } from "@codecast/shared/contracts";
 import { hasDeliverableMessage } from "./lib/closeAside";
 import { rowAsks } from "./lib/rowAsks";
 import { parkedNow } from "./lib/decisionRing";
@@ -95,6 +96,8 @@ import { scheduleLiveActivityRefresh } from "./lib/liveActivityRefresh";
 import { nestParentIdOf, subagentLinkFields } from "./ccAccountsShared";
 import { isSessionOwner, ownerRowsForUser, ownPeerByItsSpawnersHuman, sessionOwnerRow, teamOwnerRowsForUser } from "./sessionOwners";
 import { isTeamOwnedConversation, overlayViewerTriage, recordViewerTriage, refuseHidingTeamSession } from "./lib/viewerTriage";
+import { liveAccountLabel, ownerPinOverlay, readsSessionAccount } from "./lib/poolLogins";
+import { beforeOrNamed, emailHidden, findMemberByName, inboxNamer, namerFor, personNameFor, personNamer, withCtx, type MemoGet } from "./lib/personNaming";
 import { inboxMemoGet, inboxOwnersOf, ownersModelOnMemo, userMembershipsMemo, withInboxOwners } from "./lib/inboxOwners";
 import { CHILDREN_HORIZON, nestedOnParentCard, parentOwnedChildFields, sentOnParentCard, withAdoptedChildren } from "./lib/ownedChildRows";
 import { releaseDeadParentChildrenLater } from "./lib/deadParentRelease";
@@ -967,7 +970,8 @@ export async function handedOffToId(
   return child?._id ?? null;
 }
 
-async function mapForkDetails(ctx: { db: any }, forks: any[], accessOf: Map<string, AccessLevel>) {
+async function mapForkDetails(ctx: { db: any }, forks: any[], accessOf: Map<string, AccessLevel>, viewerId?: unknown) {
+  const namer = personNamer(ctx, viewerId);
   return Promise.all(
     forks.map(async (fork: any) => {
       const forkUser = await ctx.db.get(fork.user_id);
@@ -987,7 +991,7 @@ async function mapForkDetails(ctx: { db: any }, forks: any[], accessOf: Map<stri
         title: fork.title || "New Session",
         short_id: fork.short_id,
         started_at: fork.started_at,
-        username: personNameForAccess(forkUser, accessOf.get(String(fork._id))),
+        username: await personNameForAccess(forkUser, accessOf.get(String(fork._id)), namer),
         parent_message_uuid: fork.parent_message_uuid,
         agent_type: fork.agent_type,
         // A cloud agent's branch is named by it (another attempt of a Codex Cloud task).
@@ -1071,7 +1075,7 @@ async function getAccessibleForkChildren(
       accessOf.set(String(fork._id), level);
     }
   }
-  return mapForkDetails(ctx, visible, accessOf);
+  return mapForkDetails(ctx, visible, accessOf, authUserId);
 }
 
 async function getAuthenticatedUserId(
@@ -1135,24 +1139,30 @@ function resolveUserSkills(userSkillsJson: string | undefined, projectPath: stri
  * for authenticated owner/team views, but never let a share token turn that
  * feed snapshot into public data.
  */
+/** Owner-only: the transfer row, and the provider profile, account and model pin named on the owner's machine (a profile is often named for the login's address). */
+function withoutOwnerSetup(conversation: Record<string, any>): Record<string, any> {
+  const { peer_transfer: _transfer, claude_profile: _profile, claude_profile_model: _profileModel, codex_profile: _codexProfile, codex_profile_model: _codexProfileModel, opencode_profile: _opencodeProfile, opencode_profile_model: _opencodeProfileModel, cc_account: _ccAccount, codex_account: _codexAccount, cc_account_model_pin: _pin, ...rest } = conversation;
+  // Rows written before the write boundary normalized remotes can still hold userinfo.
+  return withNormalizedRemotes(rest);
+}
+
 export function conversationForAccess<T extends Record<string, any>>(
   conversation: T,
   // "summary": a teammate the session is shared with as a summary. They get
   // the share-link shape minus every field that quotes the conversation.
   access: AccessLevel | "summary",
+  // Who reads it. The owner level also covers a co-owner or an assigned owner, who runs on another person's machine
+  // and account: the machine setup below goes to the person the session belongs to, nobody else.
+  viewerId: unknown,
 ): T {
-  if (access === "owner") return conversation;
+  if (access === "owner" && viewerId != null && String(viewerId) === String(conversation.user_id)) return conversation;
+  if (access === "owner") return withoutOwnerSetup(conversation) as T;
   if (access === "summary") {
-    const summary: Record<string, any> = conversationForAccess(conversation, "shared");
+    const summary: Record<string, any> = conversationForAccess(conversation, "shared", null);
     for (const key of SUMMARY_HIDDEN_CONVERSATION_FIELDS) delete summary[key];
     return summary as T;
   }
-  if (access === "team") {
-    // Owner-only: the transfer row, and the provider profile named on the owner's machine.
-    const { peer_transfer: _transfer, claude_profile: _profile, claude_profile_model: _profileModel, codex_profile: _codexProfile, codex_profile_model: _codexProfileModel, opencode_profile: _opencodeProfile, opencode_profile_model: _opencodeProfileModel, ...teamConversation } = conversation;
-    // Rows written before the write boundary normalized remotes can still hold userinfo.
-    return withNormalizedRemotes(teamConversation) as T;
-  }
+  if (access === "team") return withoutOwnerSetup(conversation) as T;
   const publicConversation: Record<string, any> = { ...conversation };
   for (const key of SHARE_HIDDEN_CONVERSATION_FIELDS) delete publicConversation[key];
   return withNormalizedRemotes(publicConversation) as T;
@@ -1168,9 +1178,9 @@ async function summaryOnlyConversation(ctx: QueryCtx, viewerId: Id<"users"> | nu
   if (!viewerId || !(await canTeamMemberReadSummary(ctx, viewerId, conversation))) return null;
   const owner = await ctx.db.get(conversation.user_id);
   return sanitizeConvexObjectKeys({
-    ...conversationForAccess(conversation, "summary"),
+    ...conversationForAccess(conversation, "summary", null),
     title: conversation.title || (conversation.slug ? formatSlugAsTitle(conversation.slug) : "New Session"),
-    user: conversationAuthorForAccess(owner, "shared"),
+    user: await conversationAuthorForAccess(owner, "shared", personNamer(ctx, null)),
     content_access: "summary" as const,
   });
 }
@@ -1959,7 +1969,7 @@ export const webGet = query({
     // The reference pill/hover use this to show the author's avatar when the
     // session isn't yours — same name/avatar convention as the inbox feed rows.
     // An anchor always shows its bot identity, even on the host's own session.
-    const owner = isOwner ? null : conversationAuthorForAccess(await ctx.db.get(conv.user_id), access);
+    const owner = isOwner ? null : await conversationAuthorForAccess(await ctx.db.get(conv.user_id), access, personNamer(ctx, userId));
     const acting = await resolveActingAuthor(ctx, conv);
 
     return {
@@ -1988,7 +1998,7 @@ export const webGet = query({
       acting_user_id: conv.acting_user_id ?? null,
       is_anchor: !!conv.anchor_id,
       anchor_id: conv.anchor_id ?? null,
-      author_name: acting ? acting.name : owner ? (owner.name || owner.email?.split("@")[0] || "Unknown") : null,
+      author_name: acting ? acting.name : owner ? (owner.name || "Unknown") : null,
       author_avatar: acting ? acting.avatar : owner ? owner.avatar_url : null,
       // Summary/context fields (already on the doc — no extra reads). The pill
       // card coalesces these into a one-line summary + last-message preview so
@@ -2095,11 +2105,12 @@ export const getConversation = query({
     }
 
     return sanitizeConvexObjectKeys({
-      ...conversationForAccess(conversation, accessLevel),
+      ...conversationForAccess(conversation, accessLevel, authUserId),
+      ...(await ownerPinOverlay(ctx, conversation, authUserId, accessLevel, user)),
       ...(await publicPreviewFields(ctx, conversation, accessLevel)),
       title,
       messages: sortedMessages,
-      user: conversationAuthorForAccess(user, accessLevel),
+      user: await conversationAuthorForAccess(user, accessLevel, personNamer(ctx, authUserId)),
       has_more_above: hasMore,
       oldest_timestamp: oldestTimestamp,
       active_plan,
@@ -2172,7 +2183,7 @@ export const getAllMessages = query({
       { before: args.before_timestamp, order: "desc", limit: args.limit ?? 50 },
     );
     newestFirst.reverse();
-    const messages = await attachSenderIdentities(ctx, conversation, newestFirst, accessLevel);
+    const messages = await attachSenderIdentities(ctx, conversation, newestFirst, accessLevel, authUserId);
 
     // No conversation row in the result: the client already has meta from
     // getConversationWithMeta, and a live subscription (target-mode loadOlder)
@@ -2245,6 +2256,9 @@ export const getProjectInfo = query({
     const repo = conv.git_remote_url
       ? null
       : await recordedRepoForFolder(ctx, conv.user_id, conv.git_root ?? conv.project_path ?? null);
+    // Its person reads the account as the machine stores it (a resume re-sources the token from it), anyone else who may read the session only the label they may read.
+    const ccAccountForReader = conv.user_id === userId ? conv.cc_account ?? null
+      : readsSessionAccount(userId, conv.user_id, await ctx.db.get(conv.user_id)) ? (conv.cc_account ? await liveAccountLabel(makeMemoGet(ctx), userId, conv) : null) : undefined;
     return {
       project_path: conv.project_path ?? null,
       git_root: conv.git_root ?? repo?.git_root ?? null,
@@ -2254,7 +2268,8 @@ export const getProjectInfo = query({
       // conversation row is the only durable record.
       effort: conv.effort ?? null,
       // Same for the Claude account: a resume re-sources its token file, else it hops to the keychain.
-      cc_account: conv.cc_account ?? null,
+      // The profile is often named for the login's address: the session's own person gets it, and anyone else while that person hides nothing.
+      ...(ccAccountForReader !== undefined ? { cc_account: ccAccountForReader } : {}),
       // The owner's machine-local profile: a teammate who can read the session never gets it.
       ...(conv.user_id === userId ? { claude_profile: conv.claude_profile, claude_profile_model: conv.claude_profile_model, codex_profile: conv.codex_profile, codex_profile_model: conv.codex_profile_model, opencode_profile: conv.opencode_profile, opencode_profile_model: conv.opencode_profile_model } : {}),
       cc_account_auto: conv.cc_account_auto === true, // the machine's pin, not a person's: yields when spent (chooseLaunchAccount)
@@ -2299,7 +2314,7 @@ export const getMessagesAroundTimestamp = query({
     });
 
     const messages = await attachSenderIdentities(
-      ctx, conversation, [...before.messages, ...after.messages], accessLevel,
+      ctx, conversation, [...before.messages, ...after.messages], accessLevel, authUserId,
     );
 
     // Messages + cursors only. Spreading the conversation row made this live
@@ -2350,7 +2365,7 @@ export const getNewMessages = query({
     // computing it here cost O(children) queries per poll and timed out on
     // sessions with many subagent children.
     return sanitizeConvexObjectKeys({
-      messages: await attachSenderIdentities(ctx, conversation, messages, "team"),
+      messages: await attachSenderIdentities(ctx, conversation, messages, "team", authUserId),
       last_timestamp: messages.length > 0 ? messages[messages.length - 1].timestamp : null,
       has_more: hasMore,
       updated_at: conversation.updated_at,
@@ -2400,7 +2415,7 @@ export const listMessagesTail = query({
     if (hasMore) messages.length = TAIL_LIMIT;
 
     return sanitizeConvexObjectKeys({
-      messages: await attachSenderIdentities(ctx, conversation, messages, accessLevel),
+      messages: await attachSenderIdentities(ctx, conversation, messages, accessLevel, authUserId),
       last_timestamp: messages.length > 0 ? messages[messages.length - 1].timestamp : null,
       has_more: hasMore,
     });
@@ -2510,7 +2525,7 @@ export const listMessages = query({
       )
       .order("desc")
       .paginate(args.paginationOpts);
-    const page = await attachSenderIdentities(ctx, conversation, result.page, accessLevel);
+    const page = await attachSenderIdentities(ctx, conversation, result.page, accessLevel, authUserId);
     return { ...result, page: sanitizeConvexObjectKeys(page) };
   },
 });
@@ -2563,7 +2578,7 @@ export const getConversationWithMeta = query({
           conversation_id: originalConv._id,
           title: originalConv.title,
           share_token: parentAccess === "denied" ? undefined : originalConv.share_token,
-          username: personNameForAccess(originalUser, access),
+          username: await personNameForAccess(originalUser, access, personNamer(ctx, authUserId)),
           // Triage state for the client-side parent preload (same contract as
           // mapForkDetails): a stashed/dismissed parent must seed as such, not
           // as an active row that flashes into the inbox at boot.
@@ -2620,7 +2635,7 @@ export const getConversationWithMeta = query({
     const {
       available_skills: _convSkills,
       ...conversationLight
-    } = { ...conversationForAccess(conversation, access), ...(await publicPreviewFields(ctx, conversation, access)) };
+    } = { ...conversationForAccess(conversation, access, authUserId), ...(await ownerPinOverlay(ctx, conversation, authUserId, access, user)), ...(await publicPreviewFields(ctx, conversation, access)) };
     if (args.strip_volatile) {
       for (const k of ["updated_at", "message_count", "last_message_at", "last_metrics_at", "last_active_at", "last_heartbeat"]) {
         delete (conversationLight as any)[k];
@@ -2654,14 +2669,14 @@ export const getConversationWithMeta = query({
       peer_transfer: isOwner ? (conversationLight as any).peer_transfer ?? null : null,
       // Explicit null for the owner too: a profile cleared on the server (a blank
       // session set back to Default) must clear it in an open tab's merged row.
-      ...(isOwner ? { claude_profile: conversation.claude_profile ?? null, claude_profile_model: conversation.claude_profile_model ?? null, codex_profile: conversation.codex_profile ?? null, codex_profile_model: conversation.codex_profile_model ?? null, opencode_profile: conversation.opencode_profile ?? null, opencode_profile_model: conversation.opencode_profile_model ?? null } : {}),
+      ...(isOwner && String(conversation.user_id) === String(authUserId) ? { claude_profile: conversation.claude_profile ?? null, claude_profile_model: conversation.claude_profile_model ?? null, codex_profile: conversation.codex_profile ?? null, codex_profile_model: conversation.codex_profile_model ?? null, opencode_profile: conversation.opencode_profile ?? null, opencode_profile_model: conversation.opencode_profile_model ?? null } : {}),
       is_own: !!isOwner,
       // A share-link viewer reads but may not fork or steer: forkFromMessage
       // admits owners and team members only, so the web hides those actions.
       access_level: access,
       title,
       effective_team_visibility,
-      user: conversationAuthorForAccess(user, access),
+      user: await conversationAuthorForAccess(user, access, personNamer(ctx, authUserId)),
       child_conversations: childConversations,
       child_by_parent_uuid_entries: Object.entries(childByParentUuid),
       agent_name_entries: agentNameEntries,
@@ -3071,6 +3086,7 @@ export const listConversations = query({
       nextCursor = continuation.length > 0 ? String(Math.max(...continuation)) : null;
     }
 
+    const namer = personNamer(ctx, userId);
     const conversationsWithUsers = await Promise.all(
       resultConversations.map(async (c) => {
         const conversationUser =
@@ -3083,7 +3099,7 @@ export const listConversations = query({
           feedFilter?.getVisibilityFor(c),
           args.filter === "team"
         );
-        let authorName = (conversationUser as any)?.name || (conversationUser as any)?.email?.split("@")[0] || "Unknown";
+        let authorName = conversationUser ? await beforeOrNamed(namer, conversationUser, (conversationUser as any).name || (conversationUser as any).email?.split("@")[0] || "Unknown") : "Unknown";
         let authorAvatar = (conversationUser as any)?.image || (conversationUser as any)?.github_avatar_url || null;
         // An anchor renders under its bot identity even on the host's own row.
         const acting = await resolveActingAuthor(ctx, c);
@@ -3448,7 +3464,8 @@ export const generateShareLink = mutation({
 // write lands at once (dispatch setShareLink). Clearing the token kills every
 // copy of the link, guests and past signed-in redeemers alike (a redemption
 // counts only while its token matches), and turning it back on takes a new
-// token, so an old link never comes back to life. A profile pin is served by
+// token, so an old link never comes back to life, except by hand from the list
+// a team's links were turned off with (teamLinks.ts). A profile pin is served by
 // that same token, so turning the link off also takes it off the profile.
 export async function writeShareLink(ctx: Pick<MutationCtx, "db">, userId: Id<"users">, conversationId: string, token: string | null) {
   const id = ctx.db.normalizeId("conversations", conversationId);
@@ -3670,11 +3687,12 @@ export const getConversationPublic = query({
     return sanitizeConvexObjectKeys({
       access_level: accessLevel,
       conversation: {
-        ...conversationForAccess(conversation, accessLevel),
+        ...conversationForAccess(conversation, accessLevel, authUserId),
+        ...(await ownerPinOverlay(ctx, conversation, authUserId, accessLevel, user)),
         ...(await publicPreviewFields(ctx, conversation, accessLevel)),
         title,
         messages: sortedMessages,
-        user: conversationAuthorForAccess(user, accessLevel),
+        user: await conversationAuthorForAccess(user, accessLevel, personNamer(ctx, authUserId)),
         has_more_above: hasMore,
         oldest_timestamp: oldestTimestamp,
         fork_count: conversation.fork_count,
@@ -3723,9 +3741,10 @@ export async function performListRecentSessions(ctx: { db: QueryCtx["db"] }, use
       ctx, effectiveTeamId, userId, thirtyDaysAgo, () => 10,
     );
     const memberUsers = await Promise.all(visibleMembers.map((m) => ctx.db.get(m.user_id)));
+    const namer = personNamer(ctx, userId);
     for (const u of memberUsers) {
       if (u) authorById.set(u._id.toString(), {
-        name: (u as any).name || (u as any).email?.split("@")[0] || "Unknown",
+        name: await beforeOrNamed(namer, u, (u as any).name || (u as any).email?.split("@")[0] || "Unknown"),
         avatar: (u as any).image || (u as any).github_avatar_url || null,
       });
     }
@@ -4438,6 +4457,7 @@ export const resolveConversation = query({
   },
 });
 
+// A lookup: it answers with the session's address and changes nothing.
 export const getSessionLinks = mutation({
   args: {
     session_id: v.string(),
@@ -4459,15 +4479,8 @@ export const getSessionLinks = mutation({
       return { error: "Session not found" };
     }
 
-    let shareToken = conversation.share_token;
-    if (!shareToken) {
-      shareToken = generateShareToken();
-      await claimShareToken(ctx, "conversations", conversation, shareToken, authUserId, args.api_token);
-    }
-
     return {
       conversation_id: conversation._id,
-      share_token: shareToken,
       title: conversation.title,
       slug: conversation.slug,
       started_at: conversation.started_at,
@@ -4558,16 +4571,13 @@ export const searchForCLI = query({
     };
     const effectiveTeamIdSet = new Set(effectiveTeamIds.map(id => id.toString()));
 
+    const namer = personNamer(ctx, authUserId);
     let filterUserId: string | null = null;
     if (args.mine_only) {
       filterUserId = authUserId.toString();
     } else if (args.member_name) {
       const memberNameLower = args.member_name.toLowerCase();
-      const matchingMember = teamUsers.find(u => {
-        const name = u.name?.toLowerCase() || "";
-        const email = u.email?.toLowerCase() || "";
-        return name.includes(memberNameLower) || email.includes(memberNameLower);
-      });
+      const matchingMember = await findMemberByName(namer, teamUsers, memberNameLower);
       if (!matchingMember) {
         return { error: `No team member found matching "${args.member_name}"` };
       }
@@ -4701,7 +4711,7 @@ export const searchForCLI = query({
         origin: originMatch(searchableAs(scope, conv), terms),
         // Worker sessions that matched and are folded into this row.
         ...(hit.workers ? { workers: hit.workers } : {}),
-        user: !isOwnConv && owner ? { name: owner.name || null, email: owner.email || null } : undefined,
+        user: !isOwnConv && owner ? { name: emailHidden(owner) ? await namer.name(owner) : owner.name || null, email: await namer.address(owner) } : undefined,
         ...(scope.contentVisible(conv) && conv.recent_files && conv.recent_files.length > 0 ? { recent_files: conv.recent_files } : {}),
         ...((conv as any).worktree_name &&
         (conv as any).worktree_status !== "merged" &&
@@ -7053,7 +7063,8 @@ export const getMessageFeed = query({
       args.filter !== "team" ||
       (scopeTeamId ? String(conv.team_id ?? "") === String(scopeTeamId) : !conv.team_id);
 
-    const ownAuthor = user.name || user.email?.split("@")[0] || "Unknown";
+    const ownAuthor = emailHidden(user) ? personNameFor(user, { userId }) : user.name || user.email?.split("@")[0] || "Unknown";
+    const namer = personNamer(ctx, userId);
     const ownConvs = await ctx.db
       .query("conversations")
       .withIndex("by_user_updated", (q) => q.eq("user_id", userId))
@@ -7070,8 +7081,7 @@ export const getMessageFeed = query({
         if (String(member.user_id) === String(userId)) continue;
         if (currentMembershipVisibility(member) === "hidden") continue;
         const memberUser = await ctx.db.get(member.user_id);
-        const memberAuthor =
-          memberUser?.name || memberUser?.email?.split("@")[0] || "Unknown";
+        const memberAuthor = memberUser ? await beforeOrNamed(namer, memberUser, memberUser.name || memberUser.email?.split("@")[0] || "Unknown") : "Unknown";
         const memberConvs = await ctx.db
           .query("conversations")
           .withIndex("by_team_user_updated", (q) =>
@@ -7231,16 +7241,13 @@ export const feedForCLI = query({
     const teamUserMap = scope.userById;
     const effectiveTeamIdSet = new Set(effectiveTeamIds.map(id => id.toString()));
 
+    const namer = personNamer(ctx, authUserId);
     let filterUserId: string | null = null;
     if (args.mine_only) {
       filterUserId = authUserId.toString();
     } else if (args.member_name) {
       const memberNameLower = args.member_name.toLowerCase();
-      const matchingMember = teamUsers.find(u => {
-        const name = u.name?.toLowerCase() || "";
-        const email = u.email?.toLowerCase() || "";
-        return name.includes(memberNameLower) || email.includes(memberNameLower);
-      });
+      const matchingMember = await findMemberByName(namer, teamUsers, memberNameLower);
       if (!matchingMember) {
         return { error: `No team member found matching "${args.member_name}"` };
       }
@@ -7651,7 +7658,7 @@ export const feedForCLI = query({
         const ownerDoc =
           teamUserMap.get(sessionOwnerId) ||
           (sessionOwnerId === authUserId.toString() ? user : await ctx.db.get((conv as any).owner_user_id as Id<"users">));
-        if (ownerDoc) sessionOwner = { name: ownerDoc.name || null, email: ownerDoc.email || null };
+        if (ownerDoc) sessionOwner = { name: emailHidden(ownerDoc) ? await namer.name(ownerDoc) : ownerDoc.name || null, email: await namer.address(ownerDoc) };
       }
 
       results.push({
@@ -7667,7 +7674,7 @@ export const feedForCLI = query({
         is_pinned: !!conv.inbox_pinned_at,
         thread_state_status: conv.thread_state_status ?? null,
         start_queued: conv.start_queue_key != null,
-        user: !isOwnConv && owner ? { name: owner.name || null, email: owner.email || null } : undefined,
+        user: !isOwnConv && owner ? { name: emailHidden(owner) ? await namer.name(owner) : owner.name || null, email: await namer.address(owner) } : undefined,
         ...(sessionOwner ? { owner: sessionOwner } : {}),
         ...(sessionOwnerId === authUserId.toString() ? { owned_by_me: true } : {}),
         // With a tail present the head shrinks to the goal + first reply; a
@@ -8008,7 +8015,6 @@ export const debugConversationVisibility = query({
       convOwner: convOwner ? {
         _id: convOwner._id,
         name: convOwner.name,
-        email: convOwner.email,
         team_id: convOwner.team_id,
       } : null,
       convTeam: convTeam ? { _id: convTeam._id, name: convTeam.name } : null,
@@ -8570,9 +8576,9 @@ export type InboxEnrichSkip = {
 // A db.get memoized on the PROMISE for one recompute: rows enrich concurrently,
 // and two rows asking for the same plan, task, workflow run or user must share
 // one read — every duplicate counts against the system-operation budget.
-export function makeMemoGet(ctx: any): (id: any) => Promise<any> {
+export function makeMemoGet(ctx: any): MemoGet {
   const cache = new Map<string, Promise<any>>();
-  return (id: any) => {
+  return withCtx((id: any) => {
     const key = id.toString();
     let hit = cache.get(key);
     if (!hit) {
@@ -8580,7 +8586,7 @@ export function makeMemoGet(ctx: any): (id: any) => Promise<any> {
       cache.set(key, hit);
     }
     return hit;
-  };
+  }, ctx);
 }
 
 // The viewer-relative half of an inbox row: what this row means to the person
@@ -8600,18 +8606,22 @@ export async function stampInboxViewerFields(
   conv: any,
   viewerId: Id<"users">,
   myOwnerRow: any | null,
-  getDoc: (id: any) => Promise<any>,
+  getDoc: MemoGet,
 ): Promise<void> {
-  if (conv.user_id.toString() !== viewerId.toString()) {
-    const author = await getDoc(conv.user_id);
-    row.author_name = author?.name ?? author?.email ?? null;
-    row.author_email = author?.email ?? null;
+  const namer = inboxNamer(getDoc, viewerId);
+  const own = conv.user_id.toString() === viewerId.toString();
+  const author = own ? null : await getDoc(conv.user_id);
+  if (!own) {
+    row.author_name = author ? await namer.name(author) : null;
+    row.author_email = await namer.address(author);
   }
   row.owned_by_me = !!myOwnerRow;
   // The profile is the runner's machine setup: only their row carries it (INBOX_OWNER_ROW_FIELDS), and a session with none keeps the row it always had.
   if (conv.claude_profile && conv.user_id.toString() === viewerId.toString()) Object.assign(row, { claude_profile: conv.claude_profile, claude_profile_model: conv.claude_profile_model ?? null });
   if (conv.codex_profile && conv.user_id.toString() === viewerId.toString()) Object.assign(row, { codex_profile: conv.codex_profile, codex_profile_model: conv.codex_profile_model ?? null });
   if (conv.opencode_profile && conv.user_id.toString() === viewerId.toString()) Object.assign(row, { opencode_profile: conv.opencode_profile, opencode_profile_model: conv.opencode_profile_model ?? null });
+  // The Claude account a session is pinned to (its setup-token) and the Codex account its process is signed in as (null when it never recorded one, which is not the machine's current login). A profile is often named for the login's address, so only the session's own person gets them, and the others only when that person hides none (a pooled copy reads as this viewer may read it). Explicitly null so a cleared pin clears in an open tab.
+  if (readsSessionAccount(viewerId, conv.user_id, author)) Object.assign(row, { cc_account: await liveAccountLabel(getDoc, viewerId, conv), codex_account: conv.codex_account ?? null });
   // A team session (the team owns it): this viewer's own triage replaces the
   // row's stamps, and the row says so.
   row.team_session = !!myOwnerRow?.team_id;
@@ -8619,7 +8629,7 @@ export async function stampInboxViewerFields(
   if (myOwnerRow && !myOwnerRow.seen_at && myOwnerRow.added_by?.toString() !== viewerId.toString()) {
     const byDoc = await getDoc(myOwnerRow.added_by);
     row.assigned_ping = {
-      by_name: byDoc?.name ?? byDoc?.email ?? "A teammate",
+      by_name: byDoc ? await namer.name(byDoc) : "A teammate",
       note: myOwnerRow.note ?? null,
       at: myOwnerRow.added_at,
     };
@@ -8627,7 +8637,7 @@ export async function stampInboxViewerFields(
   if (conv.owner_user_id) {
     const ownerDoc = await getDoc(conv.owner_user_id);
     row.owner_name = ownerDoc?.name ?? null;
-    row.owner_email = ownerDoc?.email ?? null;
+    row.owner_email = await namer.address(ownerDoc);
   }
 }
 
@@ -9071,14 +9081,6 @@ async function enrichInboxSessionRow(
     team_answered_by: (conv as any).team_answered_by ?? null,
     team_answered_at: (conv as any).team_answered_at ?? null,
     owner_device_id: (conv as any).owner_device_id ?? null,
-    // The saved Claude account this session is pinned to (its setup-token),
-    // null when it runs on the machine's login. The park card names the
-    // account that actually hit the limit from it.
-    cc_account: conv.cc_account ?? null,
-    // The Codex account the process is signed in as. Null when the session
-    // never recorded one: that is not the machine's current login, which a
-    // switch can change out from under a still-running process.
-    codex_account: conv.codex_account ?? null,
     // Second-party owner (the member responsible for steering; see schema).
     // author/owner display names are stamped by computeInboxSessions, which
     // caches the user docs across rows.
@@ -9260,8 +9262,6 @@ async function buildSubagentChildRow(child: any, maps: InboxSessionMaps, now: nu
     agent_team_name: child.agent_team_name ?? null,
     agent_name: child.agent_name ?? null,
     owner_device_id: child.owner_device_id ?? null,
-    cc_account: child.cc_account ?? null,
-    codex_account: child.codex_account ?? null,
     cloud_placement: child.cloud_placement ?? null,
     cloud_workspace: child.cloud_workspace ?? null,
     cloud_seed: child.cloud_seed ?? null, local_mirror: child.local_mirror ?? null,
@@ -10296,7 +10296,7 @@ export const listTeamInboxSessions = query({
 
 // The heartbeat-derived fields the sessionsLiveness overlay ships — the exact set the
 // full row (enrichInboxSessionRow) exposes and the web client merges via syncOverlay.
-type LivenessFields = {
+export type LivenessFields = {
   // The daemon's own status, before any trust rule: every reader (this file's
   // placement included) derives the verdict at its own clock through
   // trustedStatusAt, since a verdict does not replay at a later instant
@@ -10833,7 +10833,7 @@ function producingUntilOf(children: any[], maps: InboxSessionMaps): number | nul
 // deriveLiveAt. The same call a replica makes over the shipped facts, so the
 // stamp, the time flip (placeAt at each deadline) and the replica's render
 // are one function of (facts, t) — sync-convergence C1/C2, ct-47609.
-function deriveLivenessAt(
+export function deriveLivenessAt(
   conv: any,
   maps: InboxSessionMaps,
   reads: LivenessRowReads,
@@ -10993,7 +10993,7 @@ export async function classifyNamedWorkState(
 
 // The reads for one row: the un-backfilled last-role fallback and the AUQ
 // probe are the same newest-message read, so a row pays it at most once.
-async function readLivenessRowInputs(ctx: any, conv: any, maps: InboxSessionMaps, now: number): Promise<LivenessRowReads> {
+export async function readLivenessRowInputs(ctx: any, conv: any, maps: InboxSessionMaps, now: number): Promise<LivenessRowReads> {
   let lastMsgRole: string | undefined = conv.last_message_role;
   let lastUserMessage: string | null = conv.last_message_preview || null;
   let facts: NewestMessageFacts | null | undefined = undefined; // undefined = not read yet
@@ -11728,7 +11728,7 @@ export const getInboxSessionsByIds = query({
 });
 
 // The escalated window's admission for one row (scanInboxConversations).
-async function escalatedToCaller(ctx: any, conv: any, userId: Id<"users">): Promise<boolean> {
+export async function escalatedToCaller(ctx: any, conv: any, userId: Id<"users">): Promise<boolean> {
   if (!escalatedToViewer({ ...conv, owners_model: true }, userId.toString())) return false;
   return (await ownersModelOnMemo(ctx, conv)) && (await checkConversationAccess(ctx, userId, conv)) !== "denied";
 }
@@ -12429,7 +12429,7 @@ export const cliRestartSession = mutation({
     const conv = await resolveCommandableSession(ctx, userId, args.session, "restart");
     const { wasHidden, rearmed } = await resurfaceHiddenSession(ctx, conv, userId);
     const { deduplicated } = await enqueueKillAndResume(ctx, conv.user_id, conv, {
-      forceReconstitute: !!args.repair,
+      explicitRestart: true, forceReconstitute: !!args.repair,
     });
 
     return {
@@ -14102,20 +14102,21 @@ export async function resolveRestartTarget(
 }
 
 // Enqueue the kill→resume daemon command pair for a conversation, deduped
-// against an already-pending resume. Shared by restartSession (gentle resume
-// ladder on the daemon) and repairSession (force reconstitution from DB).
+// against an already-pending restart. Explicit Codex restarts rebuild history
+// with current settings; automatic recovery omits explicitRestart.
 export async function enqueueKillAndResume(
   ctx: MutationCtx,
   userId: Id<"users">,
-  conv: { _id: Id<"conversations">; session_id?: string; project_path?: string; git_root?: string; agent_type?: string; fork_status?: string; fork_daemon_args?: string; register_only?: boolean; model?: string; model_from_default?: string },
+  conv: { _id: Id<"conversations">; session_id?: string; project_path?: string; git_root?: string; agent_type?: string; owner_device_id?: string; fork_status?: string; fork_daemon_args?: string; register_only?: boolean; model?: string; model_from_default?: string },
   // requestId: the client's id for this restart (store restartSession).
   // It lands on the resume row, the one whose outcome IS the restart's, so the
   // row the click painted settles from it. A replayed request queues nothing.
   // start: fields a row still waiting in the work queue starts with instead of
   // its stored ones (a folder move's new folder). Only for that row: a
   // restart of a running session ignores it.
-  opts: { forceReconstitute?: boolean; switchAgent?: boolean; model?: string; effort?: string; requestId?: string; cause?: string; start?: Record<string, unknown> } = {},
+  opts: { explicitRestart?: boolean; forceReconstitute?: boolean; switchAgent?: boolean; model?: string; effort?: string; requestId?: string; cause?: string; start?: Record<string, unknown> } = {},
 ) {
+  opts = { ...opts, forceReconstitute: opts.forceReconstitute || (opts.explicitRestart && conv.agent_type === "codex") };
   if (conv.register_only) throw new Error("codecast does not resume a registered session");
   if (opts.cause) noteWriteCause(ctx, opts.cause);
   const now = Date.now();
@@ -14156,8 +14157,35 @@ export async function enqueueKillAndResume(
     .collect();
 
   const changesModel = opts.model !== undefined || opts.effort !== undefined;
+  // A plain resume has no stop ahead of it. Replace it before rebuilding so
+  // the new kill runs first and the old thread cannot keep editing unseen.
+  const replaced = new Set<string>();
+  let carriedArgs: Record<string, unknown> = {};
+  let carriedDevice: string | undefined;
+  if (opts.forceReconstitute && !opts.switchAgent) {
+    for (const command of pendingCommands) {
+      if (command.command !== "resume_session" || command.claimed_by ||
+          extractDaemonCommandConversationId(command.args) !== conv._id.toString()) continue;
+      const hasKill = pendingCommands.some(kill => kill.command === "kill_session" &&
+        extractDaemonCommandConversationId(kill.args) === conv._id.toString() &&
+        now - kill._creationTime < DAEMON_COMMAND_TTL_MS &&
+        kill.created_at < command.created_at &&
+        !pendingCommands.some(resume => resume.command === "resume_session" &&
+          extractDaemonCommandConversationId(resume.args) === conv._id.toString() &&
+          resume.created_at > kill.created_at && resume.created_at < command.created_at));
+      if (!hasKill) {
+        if (!conv.owner_device_id || !command.target_device_id || command.target_device_id === conv.owner_device_id) {
+          carriedArgs = { ...carriedArgs, ...JSON.parse(command.args || "{}") };
+          carriedDevice = command.target_device_id ?? carriedDevice;
+        }
+        await ctx.db.patch(command._id, { executed_at: now, error: "Superseded by restart; this resume did not execute", result: JSON.stringify({ superseded_by_restart: true }) });
+        replaced.add(command._id);
+      }
+    }
+  }
   const candidates = pendingCommands.filter(command => {
-    if ((changesModel || opts.switchAgent) && command.claimed_by) return false;
+    if (replaced.has(command._id)) return false;
+    if ((changesModel || opts.switchAgent || opts.forceReconstitute) && command.claimed_by) return false;
     if (!opts.switchAgent) return true;
     if (extractDaemonCommandConversationId(command.args) !== conv._id.toString()) return false;
     const args = JSON.parse(command.args || "{}");
@@ -14168,15 +14196,18 @@ export async function enqueueKillAndResume(
     command: "resume_session",
     now,
   })) {
-    if (changesModel) {
+    if (changesModel || opts.forceReconstitute) {
       const queued = candidates.find(command => hasRecentPendingDaemonCommand([command], {
         conversationId: conv._id.toString(), command: "resume_session", now,
       }));
       if (queued) {
         await ctx.db.patch(queued._id, {
+          ...(conv.owner_device_id ? { target_device_id: conv.owner_device_id } : {}),
           args: JSON.stringify({
+            ...carriedArgs,
             ...JSON.parse(queued.args || "{}"),
             ...modelArgs,
+            ...(opts.forceReconstitute ? { force_reconstitute: true } : {}),
             ...(opts.effort !== undefined ? { effort: opts.effort } : {}),
           }),
         });
@@ -14212,8 +14243,9 @@ export async function enqueueKillAndResume(
   await ctx.db.insert("daemon_commands", {
     user_id: userId,
     command: "resume_session",
+    target_device_id: conv.owner_device_id ?? carriedDevice,
     request_id: opts.requestId,
-    args: JSON.stringify(resumeArgs),
+    args: JSON.stringify({ ...carriedArgs, ...resumeArgs }),
     created_at: now + 1,
   });
 
@@ -14361,7 +14393,7 @@ export const restartSession = mutation({
     // Daemon commands are polled by the RUNNER's daemon — for a second-party
     // owner restarting a session run by another account, address the commands
     // to the runner, not the caller (same routing as dispatch.resumeSession).
-    await enqueueKillAndResume(ctx, conv.user_id, conv, { requestId: args.request_id, cause: "restart" });
+    await enqueueKillAndResume(ctx, conv.user_id, conv, { requestId: args.request_id, cause: "restart", explicitRestart: true });
     return { conversation_id: conv._id, restored };
   },
 });

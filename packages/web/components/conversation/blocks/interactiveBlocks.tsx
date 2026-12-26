@@ -1,4 +1,4 @@
-import { useState, Fragment } from "react";
+import { useContext, useState, Fragment } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { pressable } from "../../ops/parts";
 import { Button } from "../../ui/button";
@@ -7,13 +7,13 @@ import { hasDecodedSrc, markSrcDecoded } from "../../../hooks/useStorageImageUrl
 import { useCoarseNow } from "../../../hooks/useCoarseNow";
 import { ShortcutTooltip } from "../../KeyboardShortcutsHelp";
 import { LivePulseDot } from "../../SessionActivityLine";
-import { formatPlanFeedback } from "../../../lib/quoteFormat";
+import { isEnterPlanTool, isExitPlanTool, planAnswerPayload, planCanRequestChanges, planHasText, planNotesKey, planOfInput, planWaiting } from "../../../lib/planReview";
 import { takeReviewBatch } from "../../../lib/reviewActions";
 import { MessageReview } from "../../MessageReview";
 import { fmtDuration } from "../../triggerCadence";
 import { monitorRowsFor, effectiveMonitorStatus, isWatchHostDead, reportSaysDead, type MonitorStatus } from "../../monitorRows";
 import { OptionPreview } from "../../tools/AskUserQuestionToolView";
-import { buildPollPayload, pollCardAnswers, pollClosedLabel, pollDeadline, pollKeyForOption, pollTakesWords, POLL_TIMED_OUT, SYNTHETIC_POLL_OPTION } from "../../../lib/pollPayload";
+import { buildKeysPayload, buildPollPayload, pollCardAnswers, pollClosedLabel, pollDeadline, pollKeyForOption, pollTakesWords, POLL_TIMED_OUT, SYNTHETIC_POLL_OPTION } from "../../../lib/pollPayload";
 import { useImageGallery, useGalleryMessageId } from "../../ImageGallery";
 import { useInboxStore } from "../../../store/inboxStore";
 import { Radar, Terminal } from "lucide-react";
@@ -25,8 +25,11 @@ import { useIsModernStyle } from "../../../hooks/useVisualStyle";
 import { ModernImage } from "./ModernImage";
 import { ModernMonitorRow, ModernThinking } from "./ModernEventRows";
 import { ModernPlanMode } from "./ModernPlanMode";
+import { planPlace } from "../../../lib/planPlace";
+import { LiveTailContext } from "../../../lib/conversationBlockContexts";
 import { ModernAskUserQuestion } from "./ModernAskUserQuestion";
 import { forgetModernAskSent, markModernAskSent } from "../../../lib/modernAskSent";
+import { noteCallSent, useRefusedAfterSend } from "../../../lib/lateRefusals";
 import { AnswerProposals, MyProposalStatus } from "../teamProposals";
 import { newProposalKey, proposeOrExplain, useMyName, useMyProposalFor, useTeamProposalRole } from "../../../hooks/useTeamProposals";
 import { MarkerNotes } from "../../MarkerNotes";
@@ -156,22 +159,29 @@ export function MonitorBlock({ tool, conversationId }: { tool: ToolCall; convers
 }
 
 export function PlanModeBlock({ tool, result, conversationId, messageId, onSendMessage }: { tool: ToolCall; result?: ToolResult; conversationId?: string; messageId?: string; onSendMessage?: (content: string) => void }) {
-  const isEnter = tool.name === "EnterPlanMode" || tool.name === "enter_plan_mode";
-  const isExit = tool.name === "ExitPlanMode" || tool.name === "exit_plan_mode";
-  const isWaitingForApproval = isExit && !result && !!onSendMessage;
-  const [sent, setSent] = useState(false);
+  const isEnter = isEnterPlanTool(tool.name);
+  const isExit = isExitPlanTool(tool.name);
+  // The answers press a menu key in the session, so an older plan with no result has none: its key would answer what the agent asks now.
+  // A window drawn around a jump keeps the store's rows where they were, and they say nothing of what the agent asks now.
+  const liveTail = useContext(LiveTailContext);
+  const current = useInboxStore((s) => !conversationId || (liveTail && isExit && !result && planPlace(s.messages[conversationId], tool.id) === "current"));
+  const isWaitingForApproval = planWaiting({ exit: isExit, resulted: !!result, canAnswer: !!onSendMessage, sent: false, current });
+  const [sentState, setSentState] = useState(false);
+  // The daemon refused the answer this card sent (the plan menu has no line for it, or it came too late): open again.
+  const refused = useRefusedAfterSend(tool.id);
+  const sent = sentState && !refused;
+  const setSent = (_sent: true) => { noteCallSent(tool.id); setSentState(true); };
   const modern = useIsModernStyle();
 
   // The plan markdown the agent submitted. Rendered as an annotatable document
   // while it's awaiting approval so the user can quote/comment specific sections
   // (reusing MessageReview) and send those notes back as the rejection feedback.
-  let plan = "";
-  try { plan = JSON.parse(tool.input)?.plan ?? ""; } catch {}
+  const plan = planOfInput(tool.input);
 
   // Namespace the plan's review batch under its own key so its comments never
   // collide with comments on this message's prose body (both render their own
   // MessageReview with the same messageId otherwise).
-  const reviewKey = conversationId && messageId ? `${messageId}#plan` : undefined;
+  const reviewKey = conversationId && messageId ? planNotesKey(messageId) : undefined;
   const canReview = isWaitingForApproval && !sent && !!plan && !!conversationId && !!reviewKey;
   const pendingCount = useInboxStore((s) =>
     reviewKey ? (s.reviewComments[conversationId!] ?? []).filter((c) => c.messageId === reviewKey).length : 0,
@@ -180,9 +190,9 @@ export function PlanModeBlock({ tool, result, conversationId, messageId, onSendM
   const requestChanges = () => {
     const batch = reviewKey ? takeReviewBatch(conversationId!, reviewKey) : "";
     setSent(true);
-    onSendMessage!(JSON.stringify({ __cc_poll: true, keys: ["4"], text: formatPlanFeedback(batch), display: "Requested changes" }));
+    onSendMessage!(planAnswerPayload("changes", batch, tool.id));
   };
-  const start = (keep: boolean) => { setSent(true); onSendMessage!(JSON.stringify({ __cc_poll: true, keys: [keep ? "3" : "1"], display: keep ? "Start (keep context)" : "Start (clear context)" })); };
+  const start = (keep: boolean) => { setSent(true); onSendMessage!(planAnswerPayload(keep ? "keep" : "clear", "", tool.id)); };
   if (modern) return <ModernPlanMode enter={isEnter} plan={plan} result={result} waiting={isWaitingForApproval && !sent} sent={sent} reviewKey={canReview ? reviewKey : undefined} conversationId={conversationId} pendingCount={pendingCount} onStart={start} onRequestChanges={requestChanges} />;
 
   return (
@@ -209,21 +219,23 @@ export function PlanModeBlock({ tool, result, conversationId, messageId, onSendM
       {isWaitingForApproval && !sent && (
         <>
           <div className="flex items-center gap-1.5 mt-2 ml-0.5 flex-wrap">
+            {planHasText(plan) && (<>
             <button
-              onClick={() => { setSent(true); onSendMessage(JSON.stringify({ __cc_poll: true, keys: ["1"], display: "Start (clear context)" })); }}
+              onClick={() => start(false)}
               className="text-meta px-2.5 py-1 rounded border border-sol-border/40 bg-sol-bg-alt text-sol-text hover:border-sol-green/40 hover:bg-sol-green/10 hover:text-sol-green transition-colors cursor-pointer"
             >
               Start (clear context)
             </button>
             <button
-              onClick={() => { setSent(true); onSendMessage(JSON.stringify({ __cc_poll: true, keys: ["3"], display: "Start (keep context)" })); }}
+              onClick={() => start(true)}
               className="text-meta px-2.5 py-1 rounded border border-sol-border/40 bg-sol-bg-alt text-sol-text hover:border-sol-green/40 hover:bg-sol-green/10 hover:text-sol-green transition-colors cursor-pointer"
             >
               Start (keep context)
             </button>
+            </>)}
             <button
               onClick={requestChanges}
-              disabled={canReview && pendingCount === 0}
+              disabled={!planCanRequestChanges(canReview, pendingCount)}
               title={canReview && pendingCount === 0 ? "Quote a section of the plan first" : undefined}
               className="text-meta px-2.5 py-1 rounded border transition-colors disabled:opacity-40 disabled:cursor-not-allowed enabled:cursor-pointer border-sol-yellow/40 bg-sol-yellow/5 text-sol-yellow enabled:hover:bg-sol-yellow/15 enabled:hover:border-sol-yellow/60"
             >
@@ -328,7 +340,11 @@ function TimedAskUserQuestion({ deniesAt, ...props }: AskUserQuestionProps & { p
 }
 
 function AskUserQuestionCard({ tool, result, onSendMessage, parsedInput, deadline }: AskUserQuestionProps & { parsedInput: AskUserQuestionInput; deadline?: ReturnType<typeof pollDeadline> }) {
-  const [sent, setSent] = useState(() => _askUserSentState.has(tool.id));
+  const [sentState, setSentState] = useState(() => _askUserSentState.has(tool.id));
+  // The daemon refused the answer this card sent (it came too late, or another dialog covered the question): open again.
+  const refused = useRefusedAfterSend(tool.id);
+  const sent = sentState && !refused;
+  const setSent = (_sent: true) => { noteCallSent(tool.id); setSentState(true); };
   // Per-question selections. multiSelect questions hold several entries (checkbox
   // semantics); single-select questions hold at most one.
   const [selections, setSelections] = useState<Record<number, Array<{ key: string; label: string; text?: string }>>>(() => _askUserSentState.get(tool.id) ?? {});
@@ -357,7 +373,7 @@ function AskUserQuestionCard({ tool, result, onSendMessage, parsedInput, deadlin
   const closedLabel = expired ? POLL_TIMED_OUT : pollClosedLabel(result, answers);
   const allAnswered = needsSubmit && questions.every((_, i) => (selections[i]?.length ?? 0) > 0);
 
-  const buildPayload = (sels: typeof selections) => buildPollPayload(questions, sels);
+  const buildPayload = (sels: typeof selections) => buildPollPayload(questions, sels, tool.id);
 
   const handleSubmitAll = () => {
     if (!onSendMessage || !allAnswered) return;
@@ -446,7 +462,7 @@ function AskUserQuestionCard({ tool, result, onSendMessage, parsedInput, deadlin
                     _askUserSentState.set(tool.id, newSels);
                     setSelections(newSels);
                     setSent(true);
-                    onSendMessage!(JSON.stringify({ __cc_poll: true, keys: [pollKey], display: cleanLabel }));
+                    onSendMessage!(buildKeysPayload([pollKey], cleanLabel, tool.id));
                   }
                 };
                 // Rich row: a numbered index slot (becomes a check when chosen) plus the

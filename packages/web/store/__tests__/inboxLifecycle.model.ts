@@ -284,7 +284,12 @@ export function holdCheck(m: Model) {
   const h = m.hold;
   if (!h.running) return;
   const now = m.t;
-  if (now - h.lastAlive > LIVENESS_SUSPEND_GAP_MS) holdAt(m, h.lastAlive);
+  const suspended = now - h.lastAlive > LIVENESS_SUSPEND_GAP_MS;
+  // A read in flight across a suspension or a dropped socket may never answer:
+  // it is dropped, and a new one starts. (One unanswered past its deadline is
+  // replaced too, for the same hold, so nothing here tells the two apart.)
+  if (!m.connected || suspended) h.probe = null;
+  if (suspended) holdAt(m, h.lastAlive);
   else if (!m.connected && h.heldAt == null) holdAt(m, h.lastAlive);
   if (m.connected) h.lastAlive = now;
   startProbe(m);

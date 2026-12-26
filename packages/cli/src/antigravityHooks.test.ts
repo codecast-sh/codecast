@@ -116,7 +116,42 @@ describe("antigravity hooks", () => {
       encoding: "utf-8",
     });
     expect(JSON.parse(out2)).toEqual({});
-    expect(JSON.parse(fs.readFileSync(path.join(ccDir, "agent-status", `${sid}.json`), "utf-8")).status).toBe("idle");
+    const stop2 = JSON.parse(fs.readFileSync(path.join(ccDir, "agent-status", `${sid}.json`), "utf-8"));
+    expect(stop2.status).toBe("idle");
+    expect(stop2.message).toBeUndefined();
+
+    // fullyIdle: true tags antigravity:fully_idle so the daemon doesn't invent waiting from the lagging DB row.
+    const out3 = execFileSync("bash", [script], {
+      input: JSON.stringify({ conversationId: sid, hookEventName: "Stop", fullyIdle: true, terminationReason: "NO_TOOL_CALL" }),
+      env: { ...process.env, HOME: home, CODECAST_DIR: ccDir, CODECAST_CONFIG_DIR: ccDir },
+      encoding: "utf-8",
+    });
+    expect(JSON.parse(out3)).toEqual({});
+    const stop3 = JSON.parse(fs.readFileSync(path.join(ccDir, "agent-status", `${sid}.json`), "utf-8"));
+    expect(stop3.status).toBe("idle");
+    expect(stop3.message).toBe("antigravity:fully_idle");
+
+    // fullyIdle: false leaves message unset so the daemon resolves open tasks -> waiting.
+    const out4 = execFileSync("bash", [script], {
+      input: JSON.stringify({ conversationId: sid, hookEventName: "Stop", fullyIdle: false, terminationReason: "NO_TOOL_CALL" }),
+      env: { ...process.env, HOME: home, CODECAST_DIR: ccDir, CODECAST_CONFIG_DIR: ccDir },
+      encoding: "utf-8",
+    });
+    expect(JSON.parse(out4)).toEqual({});
+    const stop4 = JSON.parse(fs.readFileSync(path.join(ccDir, "agent-status", `${sid}.json`), "utf-8"));
+    expect(stop4.status).toBe("idle");
+    expect(stop4.message).toBeUndefined();
+
+    // USER_CANCELED tags antigravity:user_canceled even if fullyIdle is false.
+    const out5 = execFileSync("bash", [script], {
+      input: JSON.stringify({ conversationId: sid, hookEventName: "Stop", fullyIdle: false, terminationReason: "USER_CANCELED" }),
+      env: { ...process.env, HOME: home, CODECAST_DIR: ccDir, CODECAST_CONFIG_DIR: ccDir },
+      encoding: "utf-8",
+    });
+    expect(JSON.parse(out5)).toEqual({});
+    const stop5 = JSON.parse(fs.readFileSync(path.join(ccDir, "agent-status", `${sid}.json`), "utf-8"));
+    expect(stop5.status).toBe("idle");
+    expect(stop5.message).toBe("antigravity:user_canceled");
   });
 
   test("sessionTrailerHookOutput rewrites agy PreToolUse run_command git commit into overwrite.CommandLine", async () => {
