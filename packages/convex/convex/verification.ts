@@ -6,7 +6,8 @@
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import { internalAction } from "./_generated/server";
-import { internalQuery } from "./functions";
+import { internalMutation, internalQuery } from "./functions";
+import { sameTool, TOOL_SESSION_MS, toolSessionMark } from "./lib/toolSessions";
 import type { Id } from "./_generated/dataModel";
 
 type FoundUser = { _id: Id<"users">; email?: string; name?: string } | null;
@@ -25,20 +26,58 @@ export const findUser = internalQuery({
   },
 });
 
+/** The session row of a tool, marked and with its end time from its first moment. */
+export const openToolSession = internalMutation({
+  args: { user_id: v.id("users"), made_by: toolSessionMark },
+  handler: async (ctx, { user_id, made_by }): Promise<{ session_id: Id<"authSessions">; ends_at: number }> => {
+    const ends_at = Date.now() + TOOL_SESSION_MS[made_by.kind];
+    return { session_id: await ctx.db.insert("authSessions", { userId: user_id, expirationTime: ends_at, made_by }), ends_at };
+  },
+});
+
 /**
  * A real token pair for the user, minted the way a login mints one, so the
  * client's refresh path works (a hand-signed JWT dies on the first reconnect).
+ * With `made_by` the session is a tool's: marked, and over within hours. A
+ * checkout from before the mark sends none and gets an ordinary session.
  */
 export const mintSession = internalAction({
-  args: { email: v.optional(v.string()), user_id: v.optional(v.string()) },
-  handler: async (ctx, args): Promise<{ user: NonNullable<FoundUser>; token: string; refreshToken: string }> => {
-    const user = await ctx.runQuery(internal.verification.findUser, args);
+  args: { email: v.optional(v.string()), user_id: v.optional(v.string()), made_by: v.optional(toolSessionMark) },
+  handler: async (ctx, args): Promise<{ user: NonNullable<FoundUser>; token: string; refreshToken: string; session_id?: string; ends_at?: number }> => {
+    const { made_by } = args;
+    const user = await ctx.runQuery(internal.verification.findUser, { email: args.email, user_id: args.user_id });
     if (!user) throw new Error(`no user for ${args.email ?? args.user_id}`);
+    const session = made_by ? await ctx.runMutation(internal.verification.openToolSession, { user_id: user._id, made_by }) : undefined;
     const res: any = await ctx.runMutation(internal.auth.store, {
-      args: { type: "signIn", userId: user._id, generateTokens: true },
+      args: { type: "signIn", userId: user._id, sessionId: session?.session_id, generateTokens: true },
     });
     const tokens = res?.tokens;
     if (!tokens?.token || !tokens?.refreshToken) throw new Error("auth store returned no tokens");
-    return { user, token: tokens.token, refreshToken: tokens.refreshToken };
+    return { user, token: tokens.token, refreshToken: tokens.refreshToken, ...session };
+  },
+});
+
+/**
+ * End the sessions a tool made, by id. An id counts only when its row carries
+ * the caller's own mark, so this never ends a person's sign-in or another
+ * server's session, whatever ids it is handed.
+ */
+export const endToolSessions = internalMutation({
+  args: { session_ids: v.array(v.string()), made_by: toolSessionMark },
+  handler: async (ctx, { session_ids, made_by }): Promise<{ ended: number }> => {
+    let ended = 0;
+    for (const raw of session_ids) {
+      const id = ctx.db.normalizeId("authSessions", raw);
+      const session = id && (await ctx.db.get(id));
+      if (!session || !sameTool(session.made_by, made_by)) continue;
+      const refreshTokens = await ctx.db
+        .query("authRefreshTokens")
+        .withIndex("sessionIdAndParentRefreshTokenId", (q) => q.eq("sessionId", session._id))
+        .collect();
+      for (const token of refreshTokens) await ctx.db.delete(token._id);
+      await ctx.db.delete(session._id);
+      ended++;
+    }
+    return { ended };
   },
 });
