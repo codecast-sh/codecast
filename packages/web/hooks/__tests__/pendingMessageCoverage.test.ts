@@ -20,15 +20,18 @@ test("settles confirmed control deliveries and exposes rejected sends without dr
 
 test("drops a send cancelled outright, which no echo will ever retire", async () => {
   const dropped: string[][] = [];
+  const settled: string[][] = [];
   await reconcilePendingMessageCoverage({
     pending: { [conversation]: rows(3) },
     query: async () => ({ access: "granted", coverage: { kind: "command-ids", commandIds: ["command-2"] }, delivery: { settled: ["command-0", "command-1"], failed: [], cancelled: ["command-1", "command-2"] } }),
-    settle: () => {},
+    settle: (_id, ids) => { settled.push(ids); },
     drop: (_id, ids) => { dropped.push(ids); },
     isCurrent: () => true,
   });
   // command-2's transcript row exists, so its bubble retires through the echo instead.
   expect(dropped).toEqual([["command-1"]]);
+  // Settled says a send went, so a cancelled one is never that, though the server lists it there.
+  expect(settled).toEqual([["command-2", "command-0"]]);
 });
 
 test("reconciles unopened conversations only with exact server command coverage", async () => {

@@ -445,7 +445,7 @@ describe("clearSessionTrackingForKill", () => {
       registerManagedStartedSession(convId, sid, "cc-claude-zeropanetest");
       expect(sessionKillTrackingSnapshot(sid).pane).toBe(true);
 
-      const killed = await killLocalPanesForConversation(convId, sid, "TEST");
+      const killed = await killLocalPanesForConversation(convId, sid, "TEST", "ends");
       expect(killed).toBe(0);
       // Proof the unconditional clear ran: clearSessionTrackingForKill empties every
       // map in one body (covered above), so the pane bit flipping is the whole set.
