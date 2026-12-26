@@ -10,7 +10,7 @@ const sha = (b: Uint8Array) => new Bun.CryptoHasher("sha256").update(b).digest("
 describe.skipIf(!process.env.CI && !Bun.which("zstd"))("staging the darwin binaries", () => {
   test("a release goes whole without a base, then as a delta that rebuilds exactly", async () => {
     const root = mkdtempSync(join(tmpdir(), "staging-delta-"));
-    const published: Record<string, Uint8Array | string> = {};
+    const published: Record<string, Uint8Array<ArrayBuffer> | string> = {};
     const server = Bun.serve({ port: 0, fetch: (r) => {
       const body = published[new URL(r.url).pathname];
       return body ? new Response(body) : new Response("", { status: 404 });
