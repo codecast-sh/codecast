@@ -19,10 +19,19 @@
 //
 // It acts only when CI_POOL_ENABLED is set, and touches only instances carrying the pool's tag: the backend's AWS
 // user (CAST_MACHINES_AWS_*) may start and stop nothing else (IAM policy cast-machines, StartStopTaggedOnly).
+//
+// Each tick first looks at main itself (watchMain): a push whose webhook was lost or mishandled is queued here within
+// a minute, asleep hosts or not.
 import { v } from "convex/values";
+import { pushQueue } from "@codecast/shared/contracts/ciQueue";
 import { internalAction, internalMutation, internalQuery } from "./functions";
 import { internal } from "./_generated/api";
+import type { ActionCtx } from "./_generated/server";
+import type { Id } from "./_generated/dataModel";
+import { installationRoutingRepoTo } from "./githubApp";
 import { ec2, Ec2Error } from "./lib/castMachineAws";
+import { getInstallationToken } from "./lib/githubAppToken";
+import { GITHUB } from "./lib/githubRest";
 
 export const CI_POOL_TAG = { Key: "codecast-role", Value: "ci-pool" } as const;
 export const CI_POOL_REPOSITORY = "codecast-sh/codecast";
@@ -272,12 +281,69 @@ async function missingOk<T>(fn: () => Promise<T>): Promise<T | null> {
   }
 }
 
+/** The pool whose branch the tick watches: the head the last look left it at, and the App installation to look with. */
+export const watched = internalQuery({
+  args: {},
+  handler: async (ctx): Promise<{ team_id: Id<"teams">; branch: string; head: string | null; installation_id: number } | null> => {
+    const pools = await ctx.db.query("ci_pools").withIndex("by_repository", (q) => q.eq("repository", CI_POOL_REPOSITORY)).take(10);
+    for (const p of pools) {
+      const installation = p.team_id ? await installationRoutingRepoTo(ctx, CI_POOL_REPOSITORY, p.team_id) : null;
+      if (installation) return { team_id: p.team_id!, branch: p.branch, head: p.seen_head ?? null, installation_id: installation.installation_id };
+    }
+    return null;
+  },
+});
+
+/** Commits read back from main's tip: as many as a push queues at most (shared QUEUE_CAP). */
+const WATCH_COMMITS = 50;
+
+/**
+ * Queue what main moved to since the last look, for a push whose webhook never came or queued nothing. The rules are
+ * the webhook's (shared pushQueue), and a commit it queued is left as it stands. A quiet minute costs one query and one
+ * conditional request, which GitHub answers 304 and does not count against the rate limit; it writes nothing.
+ */
+export async function watchMain(ctx: Pick<ActionCtx, "runQuery" | "runMutation">): Promise<{ queued: number }> {
+  const at: { team_id: Id<"teams">; branch: string; head: string | null; installation_id: number } | null = await ctx.runQuery(internal.ciPool.watched, {});
+  if (!at) throw new Error(`${CI_POOL_REPOSITORY} has no registered pool the GitHub App covers`);
+  const { token } = await getInstallationToken(ctx, { installation_id: at.installation_id });
+  const get = async (path: string, accept: string, etag?: string): Promise<Response | null> => {
+    const r = await fetch(`${GITHUB}/repos/${CI_POOL_REPOSITORY}/commits${path}`, { headers: { Authorization: `Bearer ${token}`, Accept: accept, "X-GitHub-Api-Version": "2022-11-28", ...(etag ? { "If-None-Match": `"${etag}"` } : {}) } });
+    if (r.status === 304) return null;
+    if (!r.ok) throw new Error(`GitHub answered ${r.status}: ${(await r.text()).slice(0, 200)}`);
+    return r;
+  };
+  const tip = await get(`/${encodeURIComponent(at.branch)}`, "application/vnd.github.sha", at.head ?? undefined);
+  const head = tip ? (await tip.text()).trim() : at.head;
+  if (!head || head === at.head) return { queued: 0 };
+  const listed = (await (await get(`?sha=${head}&per_page=${WATCH_COMMITS}`, "application/vnd.github+json"))!.json()) as Array<{ sha: string; parents: Array<{ sha: string }> }>;
+  const parents = new Map(listed.map((c) => [c.sha, c.parents[0]?.sha ?? null]));
+  // First parents from the tip down to the last head seen. Not meeting it means main was rewritten, or moved further
+  // than a push queues: then the tip runs alone, with no base, as a forced push's does.
+  const chain: string[] = [];
+  let sha: string | null = head;
+  while (sha && sha !== at.head && parents.has(sha)) {
+    chain.unshift(sha);
+    sha = parents.get(sha)!;
+  }
+  const commits = pushQueue({ before: at.head, after: head, chain, forced: sha !== at.head, parentOf: (s) => parents.get(s) ?? null });
+  const { queued }: { queued: number } = await ctx.runMutation(internal.ciLeases.queueWatched, { team_id: at.team_id, repository: CI_POOL_REPOSITORY, commits });
+  if (queued) console.log(`ci pool: queued ${queued} commit(s) of ${at.branch} at ${head.slice(0, 10)} that no push webhook had queued yet`);
+  return { queued };
+}
+
+/** The longest a tick waits on GitHub before it goes on to wake and stop hosts. */
+const WATCH_MS = 10_000;
+
 export type TickResult = { skipped?: string; hosts?: number; queued?: number; busy?: string[]; started?: string[]; stopped?: string[]; on_demand_hours?: number };
 
 export const tick = internalAction({
   args: {},
   handler: async (ctx): Promise<TickResult> => {
     if (!process.env.CI_POOL_ENABLED) return { skipped: "CI_POOL_ENABLED is not set" };
+    // First, so what it queues wakes a host in this same pass. GitHub failing or hanging never keeps hosts from waking.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`no answer in ${WATCH_MS / 1000}s`)), WATCH_MS); });
+    await Promise.race([watchMain(ctx), late]).catch((e) => console.warn(`ci pool: looking at main failed: ${String(e)}`)).finally(() => clearTimeout(timer));
     // An AWS error ends the pass; what it had done and the error are kept before it goes on up.
     const failed = (saw: (error: string) => string) => async (e: unknown): Promise<never> => {
       await ctx.runMutation(internal.ciPool.recordPass, { saw: saw(`the pass failed: ${e instanceof Ec2Error ? e.code : String(e)}`) });

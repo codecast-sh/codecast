@@ -220,6 +220,8 @@ export const deployTables = {
     // The standing alert that no host picks up a landing's CI (ciUnclaimed.ts): the request it named and when it was
     // told. Absent once a host claims again.
     unclaimed: v.optional(v.object({ lease_id: v.id("ci_leases"), told_at: v.number() })),
+    // The branch's tip when the pool controller last looked (ciPool.ts watchMain): what landed since is queued from here.
+    seen_head: v.optional(v.string()),
     last_host: v.string(),
     registered_at: v.number(),
     updated_at: v.number(),

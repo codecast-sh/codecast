@@ -8,10 +8,12 @@
 // it once that run gives a verdict (widenBelow, supersedeJudged), and hosts are offered only the newest of a queued
 // chain (queueHeads).
 //
-// Two paths queue commits, by one rule (shared/contracts/ciQueue.ts): GitHub's push and pull_request webhooks
-// (enqueueFromWebhook, called as a delivery is stored), which work while every pool host is asleep, and the hosts'
-// own tick, a fallback for a missed delivery. Both go through enqueueCommits, which skips any sha already queued. The
-// commit a push leaves main at runs no CI of its own when Land's landing run already passed it (adoptLanding).
+// Webhooks and watchers queue commits, by one rule (shared/contracts/ciQueue.ts): GitHub's push and pull_request webhooks
+// (enqueueFromWebhook, called as a delivery is stored), which work while every pool host is asleep, and a look at
+// main itself, for a delivery that was lost or queued nothing: the hosts' own tick while one is awake, and for
+// codecast's pool the controller's every minute (ciPool.ts watchMain, queueWatched). All go through enqueueCommits,
+// which skips any sha already queued. The commit a push leaves main at runs no CI of its own when Land's landing run
+// already passed it (adoptLanding).
 
 import { personNameFor } from "./lib/personNaming";
 import { v } from "convex/values";
@@ -544,5 +546,19 @@ export const demand = internalQuery({
       }
     }
     return out;
+  },
+});
+
+/** Queue what the pool controller saw land on the branch (ciPool.ts watchMain), oldest first, and keep its tip as the head seen. */
+export const queueWatched = internalMutation({
+  args: { team_id: v.id("teams"), repository: v.string(), commits: v.array(v.object({ sha: v.string(), before: v.optional(v.string()) })) },
+  handler: async (ctx, args): Promise<{ queued: number }> => {
+    const pool = await poolOf(ctx, args.team_id, args.repository);
+    const tip = args.commits.at(-1)?.sha;
+    if (!pool || !tip) return { queued: 0 };
+    let queued = 0;
+    for (const l of pool.lanes) queued += await enqueueCommits(ctx, args.team_id, args.repository, l, "push", args.commits, { tip });
+    await ctx.db.patch(pool._id, { seen_head: tip });
+    return { queued };
   },
 });
