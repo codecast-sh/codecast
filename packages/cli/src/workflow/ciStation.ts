@@ -777,13 +777,13 @@ function ghCli(args: string[]): { code: number; out: string } {
 type MainJob = { failed: boolean; failures: NamedFailure[]; /** From a run before the tested sha, which main's CI never judged. */ unsure?: boolean };
 
 /**
- * Whether a change's failure is one main's job has too: a named one by its test and file. One the log cannot name
- * (`step:<header>`) only when main's failed the same step with the same excerpt, its numbers aside (a duration, a pass
- * count): the same step broken another way (a typecheck red on different errors) is the change's.
+ * Whether a change's failure is one main's job has too: a named one by its test and file. One with no test (a step's,
+ * or a file's) only when main's has the same excerpt too, its numbers aside (a duration, a pass count): the same step or
+ * file broken another way (a typecheck red on different errors) is the change's.
  */
 export function onMain(main: MainJob | null, n: NamedFailure): boolean {
   if (!main?.failed) return false;
-  return main.failures.some((m) => m.id === n.id && (!n.id.startsWith("step:") || excerptShape(m.failure.excerpt) === excerptShape(n.failure.excerpt)));
+  return main.failures.some((m) => m.id === n.id && (n.failure.test !== null || excerptShape(m.failure.excerpt) === excerptShape(n.failure.excerpt)));
 }
 
 /** An excerpt with its numbers masked: bun's `[1.20s]`, `in 12.3s`, `412 pass` differ run to run on the same failure. */

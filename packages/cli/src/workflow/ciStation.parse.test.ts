@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { parseFailures } from "@codecast/shared/contracts/ciFailures";
-import { parseDeadline } from "./ciStation.js";
+import { jobFailures, parseFailures } from "@codecast/shared/contracts/ciFailures";
+import { onMain, parseDeadline } from "./ciStation.js";
 import { BUN_LOG, BUN_TEST, STEP_END, bunLogBody, VITE_LOG, tests } from "./ciStation.testkit.js";
 
 describe("parseFailures", () => {
@@ -101,6 +101,24 @@ ${STEP_END()}`;
 
     test("a step whose every named failure passed later is still red, with its tail", () => {
       expect(read(...bunRun("fail"), ...bunRun("pass"), "fatal: coverage below the floor")).toEqual([[null, null]]);
+    });
+
+    describe("a file listed with no failed test", () => {
+      const SPILL = "tests/unit/spill.test.ts";
+      const named = (...under: string[]) => jobFailures("test-unit", `${[`FAIL ${SPILL}`, ...under].map((l) => `${t} ${l}`).join("\n")}\n${STEP_END()}`);
+      const mainHas = (main: string[], change: string[]) => onMain({ failed: true, failures: named(...main) }, named(...change)[0]!);
+
+      test("is main's only when main's file failed the same way", () => {
+        expect(mainHas(["error: DATABASE_URL missing"], ["error: Cannot find module './gone'"])).toBe(false);
+        expect(mainHas(["error: timed out after 4.1s"], ["error: timed out after 5.3s"])).toBe(true);
+      });
+
+      test("keeps only its own lines, so the order of the files listed after it changes nothing", () => {
+        const others = ["    time shared 0 tests/unit/a.test.ts", "    time shared 0 tests/unit/b.test.ts"];
+        const own = ["error: gone", `    at /work/app/${SPILL}:12:3`];
+        expect(named(...own, ...others)[0]!.failure.excerpt).toBe([`FAIL ${SPILL}`, ...own].join("\n"));
+        expect(mainHas(["error: gone", ...others], ["error: gone", ...others.toReversed()])).toBe(true);
+      });
     });
   });
 
