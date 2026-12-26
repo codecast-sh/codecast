@@ -369,15 +369,12 @@ export const CLIENT_SYNC_REGISTRY = {
     // The Team feed's stamp survives the queue feed's push of the same row, so the row stays in the Team view.
     // `reask_at` is this window's mark that it asked the decision's run again (store reaskDecision): the server never
     // sends it, so a push keeps it and it holds no lock waiting for an echo; a refused re-ask clears it.
-    // `reexplain_req` and `reexplain_off` are the same kind of window-only marks, for Re-explain (store decisionReexplainSlice).
-    // `reexplain` is the viewer's rewrite, joined from decision_reexplains: it changes with no scalar on the row, so it
-    // is compared by content, or a landed rewrite never reaches the card.
-    sync: { preserveFields: ["team_workspace", "reask_at", "reexplain_req", "reexplain_off"], deepFields: ["reexplain"] },
+    sync: { preserveFields: ["team_workspace", "reask_at"] },
     persistence: { kind: "collection", key: "sessionDecisions" },
     hydration: { phase: "deferred" },
     localFirst: true,
     // `parked_on` is painted from the picked row before the server checks it; the echo's object replaces it whole.
-    unprotectedFields: ["reask_at", "parked_on", "reexplain_req", "reexplain_off", "answer_unconfirmed"],
+    unprotectedFields: ["reask_at", "parked_on", "answer_unconfirmed"],
     dispatchTable: {
       table: "session_decisions",
       kind: "collection",
@@ -517,8 +514,8 @@ export const CLIENT_SYNC_REGISTRY = {
   decisionDetails: {
     persistence: { kind: "collection", key: "decisionDetails" },
     hydration: { phase: "deferred" },
-    // `reask_at`, `reexplain_req` and `reexplain_off`: the same window-only marks as on sessionDecisions, for a decision the viewer holds no queue row of.
-    sync: { isDelta: true, deepFields: ["decision", "doc", "task", "stack", "ladder", "asked_users", "holder_role", "grant_offer", "grant", "superseded", "origin"], preserveFields: ["reask_at", "reexplain_req", "reexplain_off"] },
+    // `reask_at`: the same window-only mark as on sessionDecisions, for a decision the viewer holds no queue row of.
+    sync: { isDelta: true, deepFields: ["decision", "doc", "task", "stack", "ladder", "asked_users", "holder_role", "grant_offer", "grant", "superseded", "origin"], preserveFields: ["reask_at"] },
     // getWithDocMany: the sync host keeps every open decision's context cached (useSyncOpenDecisionDetails).
     feeds: ["sessionDecisions.getWithDoc", "sessionDecisions.getWithDocMany"],
   },
