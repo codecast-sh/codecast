@@ -18,7 +18,7 @@ export const DATA_COMMAND_GROUPS: readonly CommandGroup[] = [
   cast sources add app <name> --base-url <url>   The product's connector (cast connector), no secret
   cast sources show|pause|resume|rm|test <source>
   cast sources set <source> --moment-storage host|codecast   Change one setting, keep the rest
-  cast sources set <source> --moment-retention 30d|keep     How long codecast keeps moment bodies
+  cast sources set <source> --moment-retention 30d|keep|review  How long codecast keeps moment bodies (review: until reviewed, 24h at most)
   cast sources set <source> --judge-on api|subscription     Where its judges make model calls
   cast sources key rotate <source>
 

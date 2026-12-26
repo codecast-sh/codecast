@@ -221,6 +221,8 @@ export const momentsTables = {
     transcript_key: v.optional(v.string()),
     transcript_bytes: v.optional(v.number()),
     error: v.optional(v.string()),
+    /** The product refused this moment as a review of it was about to start: no review of it runs again, and none keeps a transcript. */
+    refused: v.optional(v.boolean()),
     created_at: v.number(),
     updated_at: v.number(),
   })
