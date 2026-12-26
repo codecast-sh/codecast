@@ -105,7 +105,7 @@ function UndoBar({ item, hostBottom }: { item: UndoBarItem; hostBottom: number |
       accessibilityLiveRegion="polite"
     >
       <RNView style={styles.words}>
-        <RNText style={styles.title} numberOfLines={1}>{item.title}</RNText>
+        <RNText style={styles.title} numberOfLines={item.lines ?? 1}>{item.title}</RNText>
         {item.ask ? <RNText style={styles.ask} numberOfLines={2}>{item.ask}</RNText> : null}
         {item.note ? <RNText style={styles.note} numberOfLines={1}>{item.note}</RNText> : null}
       </RNView>
