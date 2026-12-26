@@ -25,7 +25,13 @@ import { siteUrl } from "./lib/siteUrl";
 const byToken = (ctx: { db: any }, token: string): Promise<Doc<"closed_pictures"> | null> =>
   ctx.db.query("closed_pictures").withIndex("by_token", (q: any) => q.eq("token", token)).first();
 
-/** May this person open this picture now? The rule tasks and docs linked to a session follow. */
+/**
+ * May this person open this picture now? The rule tasks and docs linked to a
+ * session follow, and by choice not the one for reading the session: a teammate
+ * who gets only its summary still opens a picture they hold the address of.
+ * The promise is "people of the workspace", and a picture posted in a task
+ * would otherwise stay grey for the colleagues reading that task.
+ */
 async function mayOpen(ctx: { db: any }, userId: Id<"users">, picture: Doc<"closed_pictures">): Promise<boolean> {
   if (isExpiredTemporary(await ctx.db.get(picture.conversation_id))) return false;
   const stamp = await accessStampFor(ctx, "closed_pictures", picture);

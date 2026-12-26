@@ -10,6 +10,7 @@ import { verifiedEchoImages } from "./lib/echoMatch";
 import { latestImagePreviewUrl } from "./lib/messageReads";
 import { sessionImages } from "./lib/sessionMedia";
 import { storageBlob, storageUrl } from "./lib/storageUrl";
+import { checkConversationAccess } from "./privacy";
 import schema from "./schema";
 import { allModules } from "./testModules.testkit";
 
@@ -105,6 +106,15 @@ test("the picture follows its session: private, back to the team, to another wor
   await share({ team_id: otherTeam });
   expect(await status(token, mate)).toBe(404);
   expect(await status(token, stranger)).toBe(200);
+});
+
+test("a teammate who gets only the session's summary opens its picture by address, on purpose", async () => {
+  const token = await picture();
+  await share({ team_visibility: "summary" });
+  const reads = (who: Person) => t.run(async (ctx) => checkConversationAccess(ctx as any, who.user_id, (await ctx.db.get(session))!));
+  expect(await reads(mate)).toBe("denied");
+  expect(await status(token, mate)).toBe(200);
+  expect(await status(token, stranger)).toBe(404);
 });
 
 test("a public link to the session does not open its pictures", async () => {
