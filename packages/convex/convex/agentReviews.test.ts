@@ -44,6 +44,7 @@ function stubs() {
           const key = decodeURIComponent(new URL(u).pathname.split("/").slice(2).join("/"));
           const method = init?.method ?? "GET";
           if (method === "PUT") { objects.set(key, new Uint8Array(init.body)); return new Response(null, { status: 200 }); }
+          if (method === "DELETE") { objects.delete(key); return new Response(null, { status: 204 }); }
           if (method === "HEAD") return new Response(null, { status: objects.has(key) ? 200 : 404 });
           const body = objects.get(key);
           return body ? new Response(body as any, { status: 200 }) : new Response(null, { status: 404 });
@@ -212,6 +213,128 @@ describe("agent reviews", () => {
     await t.run(async (ctx) => { const row = (await ctx.db.query("agent_reviews").collect())[0]!; await ctx.db.patch(row._id, { lease_until: Date.now() - 1 }); });
     expect((await lease()).review).toBe(again.review);
     expect(await t.mutation(api.agentReviews.renewForCli, { api_token: TOKEN, device_id: "host-2", reviews: [again.review] })).toEqual({ lost: [again.review] });
+  }, 120_000);
+
+  test("a refusal as a review starts ends every review of the moment for good, and its text and every transcript go", async () => {
+    s.objects.clear();
+    const { t, ids, scope, extract } = await setup();
+    // A source that keeps its bodies: nothing but this ever deletes them.
+    await t.run((ctx) => ctx.db.patch(ids.source, { config: { moment_storage: "codecast", moment_retention: "keep" } } as any));
+    await t.mutation(api.agentReviews.startForCli, { ...scope, source: "app", kind: "conversation", subjects: ["c_1"] });
+    await extract();
+    const lease = (slots = 1) => t.action(api.agentReviews.claimForCli, { api_token: TOKEN, device_id: "host-1", slots });
+    const done = (review: string, o: Record<string, unknown>) => t.action(api.agentReviews.doneForCli, { api_token: TOKEN, device_id: "host-1", review, ok: false, ...o });
+    const rows = () => t.run((ctx) => ctx.db.query("agent_reviews").collect());
+    const gz = (said: string) => btoa(String.fromCharCode(...gzipSync(strToU8(JSON.stringify({ turns: [[{ kind: "text", text: said }]] })))));
+    const mine = () => [...s.objects.keys()].filter((k) => k.includes(String(ids.source)));
+    const [r] = await lease();
+    // Other judges' reviews of the same moment: one waits, one runs, one is over and kept its transcript.
+    await t.run(async (ctx) => {
+      const { _id, _creationTime, ...fields } = (await ctx.db.query("agent_reviews").collect())[0]! as any;
+      const key = `moments/${ids.source}/reviews/rv-93.json.gz`;
+      s.objects.set(key, new Uint8Array([1]));
+      await ctx.db.insert("agent_reviews", { ...fields, short_id: "rv-91", status: "queued", created_at: fields.created_at + 1000 });
+      await ctx.db.insert("agent_reviews", { ...fields, short_id: "rv-92" });
+      await ctx.db.insert("agent_reviews", { ...fields, short_id: "rv-93", status: "done", transcript_key: key });
+    });
+    // Two tries break off, each with a transcript of its own: the later one takes the earlier one's place.
+    expect(await done(r.review, { error: "crash 1", transcript_gz: gz("first") })).toMatchObject({ status: "queued" });
+    const first = (await rows())[0]!.transcript_key!;
+    await lease();
+    expect(await done(r.review, { error: "crash 2", transcript_gz: gz("second") })).toMatchObject({ status: "queued" });
+    await filing(t);
+    expect(s.objects.has(first)).toBe(false);
+    expect(mine()).toHaveLength(3);
+    await lease();
+    expect(await done(r.review, { refused: true, error: "left out" })).toMatchObject({ status: "cancelled" });
+    // The one running meanwhile files nothing and leaves nothing.
+    await done("rv-92", { ok: true, findings_text: FINDINGS, transcript_gz: gz("third") });
+    await filing(t);
+    expect(mine()).toEqual([]);
+    expect(await t.run((ctx) => ctx.db.query("signals").collect())).toEqual([]);
+    const after = await rows();
+    expect(after.map((x) => [x.short_id, x.status])).toEqual([[r.review, "cancelled"], ["rv-91", "cancelled"], ["rv-92", "cancelled"], ["rv-93", "done"]]);
+    expect(after.every((x) => x.transcript_key === undefined)).toBe(true);
+    expect((await t.run((ctx) => ctx.db.query("moments").collect()))[0]!.body_key).toBeUndefined();
+    for (const cancelled of [false, true]) expect(await t.mutation(api.agentReviews.retryForCli, { ...scope, source: "app", cancelled })).toMatchObject({ queued: 0 });
+    expect((await rows())[0]!.error).toBe("left out");
+    expect(await lease(5)).toEqual([]);
+  }, 120_000);
+
+  test("a moment read again keeps only its newest body", async () => {
+    const { t, ids, scope, extract } = await setup();
+    await t.mutation(api.agentReviews.startForCli, { ...scope, source: "app", kind: "conversation", subjects: ["c_1"] });
+    await extract();
+    const m = (await t.run((ctx) => ctx.db.query("moments").collect()))[0]!;
+    await t.run((ctx) => ctx.db.patch(m._id, { status: "extracting" }));
+    s.objects.set("moments-30d/again", new Uint8Array([1]));
+    const again = { moment_id: m._id, extractor_version: "b".repeat(40), extracted_at: T0, gap_ms: 0, blocks: 1, body_bytes: 1, body_key: "moments-30d/again" };
+    expect(await t.mutation(internal.moments.markReady, again)).toBe(true);
+    await filing(t);
+    expect(s.objects.has(m.body_key!)).toBe(false);
+    expect(s.objects.has("moments-30d/again")).toBe(true);
+  }, 120_000);
+
+  test("a source that keeps text only until its review lets it go once the review has filed, and its transcript never holds it", async () => {
+    const { t, ids, scope, extract } = await setup();
+    await t.run((ctx) => ctx.db.patch(ids.source, { config: { moment_storage: "codecast", moment_retention: "review" } } as any));
+    await t.mutation(api.agentReviews.startForCli, { ...scope, source: "app", kind: "conversation", subjects: ["c_1"] });
+    await extract();
+    const [r] = await t.action(api.agentReviews.claimForCli, { api_token: TOKEN, device_id: "host-1", slots: 1 });
+    const bodyKey = (await t.run((ctx) => ctx.db.query("moments").collect()))[0]!.body_key!;
+    expect(s.objects.has(bodyKey)).toBe(true);
+    const transcript = { review: r.review, moment: r.moment, judge: "review", model: "m", turns: [[{ kind: "prompt", text: "PAGE FOR c_1" }, { kind: "tool_use", name: "Bash", text: "./app show" }, { kind: "tool_result", text: "Can we talk Tuesday?" }, { kind: "text", text: "Looked." }]] };
+    const gz = btoa(String.fromCharCode(...gzipSync(strToU8(JSON.stringify(transcript)))));
+    expect(await t.action(api.agentReviews.doneForCli, { api_token: TOKEN, device_id: "host-1", review: r.review, ok: true, findings_text: '{"findings": []}', transcript_gz: gz })).toMatchObject({ status: "done" });
+    await filing(t);
+    await filing(t);
+    expect(s.objects.has(bodyKey)).toBe(false);
+    expect((await t.run((ctx) => ctx.db.query("moments").collect()))[0]!.body_key).toBeUndefined();
+    const review = await t.run(async (ctx) => (await ctx.db.query("agent_reviews").collect())[0]!);
+    const kept = strFromU8(gunzipSync(s.objects.get(review.transcript_key!)!));
+    expect(kept).toContain("Looked.");
+    expect(kept).toContain("./app show");
+    expect(kept).not.toContain("PAGE FOR");
+    expect(kept).not.toContain("Can we talk Tuesday?");
+  }, 120_000);
+
+  test("under review retention the text goes when its review fails for good or is cancelled, and after 24 hours at the latest", async () => {
+    const { t, ids, scope, extract } = await setup();
+    await t.run((ctx) => ctx.db.patch(ids.source, { config: { moment_storage: "codecast", moment_retention: "review" } } as any));
+    await t.mutation(api.agentReviews.startForCli, { ...scope, source: "app", kind: "conversation", subjects: ["c_1", "c_2", "c_3"] });
+    await extract();
+    const moments = async () => new Map((await t.run((ctx) => ctx.db.query("moments").collect())).map((m) => [m.subject, m]));
+    const at = await moments();
+    const held = (subject: string) => s.objects.has(at.get(subject)!.body_key!);
+    for (const m of at.values()) expect(m.body_expires_at! - m.extracted_at!).toBe(24 * 60 * 60_000);
+    const ends = (await t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect())).filter((f) => f.name.includes("endKeep"));
+    expect(ends.map((f) => f.scheduledTime).sort()).toEqual([...at.values()].map((m) => m.body_expires_at!).sort());
+
+    // A try that broke off keeps the text for the next one; the last one lets it go.
+    const [first] = await t.action(api.agentReviews.claimForCli, { api_token: TOKEN, device_id: "host-1", slots: 1 });
+    let claim = first;
+    for (const status of ["queued", "queued", "failed"]) {
+      expect(held(first.subject)).toBe(true);
+      expect(await t.action(api.agentReviews.doneForCli, { api_token: TOKEN, device_id: "host-1", review: claim.review, ok: false, error: "crash" })).toMatchObject({ status });
+      if (status === "queued") claim = (await t.action(api.agentReviews.claimForCli, { api_token: TOKEN, device_id: "host-1", slots: 1 }))[0];
+      expect(claim.review).toBe(first.review);
+    }
+    await filing(t);
+    expect(held(first.subject)).toBe(false);
+
+    // One that never ran is ended by its hour, and no other reading's body is.
+    const [waits, stopped] = [...at.keys()].filter((k) => k !== first.subject);
+    await t.mutation(internal.moments.endKeep, { moment_id: at.get(waits)!._id, body_key: "another reading's" });
+    await filing(t);
+    expect(held(waits)).toBe(true);
+    await t.mutation(internal.moments.endKeep, { moment_id: at.get(waits)!._id, body_key: at.get(waits)!.body_key! });
+    await filing(t);
+    expect(held(waits)).toBe(false);
+    expect(held(stopped)).toBe(true);
+    await t.mutation(api.agentReviews.cancelForCli, { ...scope, source: "app" });
+    await filing(t);
+    expect(held(stopped)).toBe(false);
+    for (const m of (await moments()).values()) expect(m.body_key).toBeUndefined();
   }, 120_000);
 
   test("a filing cut off before it recorded its run runs again from the review and files nothing twice", async () => {
