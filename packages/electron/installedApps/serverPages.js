@@ -277,8 +277,8 @@ async function exchangeProxyCookies({ page, slug, gate, getAccess, convex, fetch
   const withHeaders = createPageFetch({ base: page.base, getAccess, fetchImpl: collecting });
   const first = await reach(withHeaders);
   if (!(await isPageAnswer(first, slug))) throw new PageError("proxy");
-  const backendHosts = [...backendOrigins({ server: page.server, convex })].map((o) => new URL(o).hostname);
-  const handed = handOver(seen, { pageHost, backendHosts, requestPath: url.pathname, now: now() });
+  const backends = backendHosts({ server: page.server, convex });
+  const handed = handOver(seen, { pageHost, backendHosts: backends, requestPath: url.pathname, now: now() });
   if (handed.problem) throw new PageError(handed.problem);
   if (handed.cookies.length === 0) throw new PageError("no-cookie");
   // The cookie alone, with no headers at all, must be enough for the page.
