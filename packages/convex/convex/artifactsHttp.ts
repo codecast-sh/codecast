@@ -42,7 +42,7 @@ import { servePageData, type PageDataSet } from "./pageData";
 import { HYPERFRAMES_RUNTIME, isPageHost, pageHasHyperframesRuntime, pageIsMotion, pageServingOrigin, pageUsesPlayer } from "@codecast/shared/contracts";
 import { injectPageTheme } from "@codecast/shared/render";
 import { sha256Hex, passwordHash, isMemberGated, isReaderKey, kTokenFor, eTokenFor } from "./lib/artifactGates";
-import { storageUrl } from "./lib/storageUrl";
+import { ownFileBlob, ownFileUrl } from "./lib/storageUrl";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -585,7 +585,7 @@ export const publish = httpAction(async (ctx, request) => {
     const { app, data } = split as { app?: PageApp; data: any };
     const iconProblem = await appIconProblem(app, assetInputs, async (f) => {
       if (f.bytes) return f.bytes.subarray(0, 24);
-      const blob = f.upload ? await ctx.storage.get(f.upload.storage_id) : null;
+      const blob = f.upload ? await ownFileBlob(ctx, f.upload.storage_id) : null;
       return blob ? new Uint8Array(await blob.slice(0, 24).arrayBuffer()) : null;
     });
     if (iconProblem) return json({ error: `cast-data.json: ${iconProblem}` }, 400);
@@ -820,7 +820,7 @@ async function performRollback(ctx: ActionCtx, slug: string, targetVersion: numb
   const past = art.versions.find((x: { version: number }) => x.version === targetVersion);
   if (!past) return `Version ${targetVersion} is no longer available (history keeps the last 20)`;
 
-  const mainBlob = await ctx.storage.get(past.storage_id);
+  const mainBlob = await ownFileBlob(ctx, past.storage_id);
   if (!mainBlob) return "Version content missing";
   const mainText = await mainBlob.text();
   const newMain = await ctx.storage.store(new Blob([mainText], { type: "text/html; charset=utf-8" }));
@@ -828,7 +828,7 @@ async function performRollback(ctx: ActionCtx, slug: string, targetVersion: numb
   let newSource;
   let sourceText: string | undefined;
   if (past.source_storage_id) {
-    const src = await ctx.storage.get(past.source_storage_id);
+    const src = await ownFileBlob(ctx, past.source_storage_id);
     if (src) {
       sourceText = await src.text();
       newSource = await ctx.storage.store(new Blob([sourceText], { type: "text/markdown; charset=utf-8" }));
@@ -842,7 +842,7 @@ async function performRollback(ctx: ActionCtx, slug: string, targetVersion: numb
   const assets = [];
   const assetHashes: string[] = [];
   for (const a of pastAssets) {
-    const blob = await ctx.storage.get(a.storage_id);
+    const blob = await ownFileBlob(ctx, a.storage_id);
     if (!blob) continue;
     const buf = await blob.arrayBuffer();
     const id = await ctx.storage.store(new Blob([buf], { type: a.content_type }));
@@ -945,7 +945,7 @@ export async function applyEditVersion(
   // page's pictures) carry forward as blob copies (ownership invariant).
   const assets = [];
   for (const a of current) {
-    const blob = await ctx.storage.get(a.storage_id);
+    const blob = await ownFileBlob(ctx, a.storage_id);
     if (!blob) continue;
     const buf = await blob.arrayBuffer();
     const id = await ctx.storage.store(new Blob([buf], { type: a.content_type }));
@@ -1012,7 +1012,7 @@ export const sourceForWeb = action({
     const artifact = auth.artifact;
     const kind = artifact.kind ?? "html";
     const id = kind === "markdown" && artifact.source_storage_id ? artifact.source_storage_id : artifact.storage_id;
-    const blob = await ctx.storage.get(id);
+    const blob = await ownFileBlob(ctx, id);
     if (!blob) return { error: "Source missing" };
     return { source: await blob.text(), kind, version: artifact.version };
   },
@@ -1335,7 +1335,7 @@ export const serve = httpAction(sayingWhenItCloses(async (ctx, request, page) =>
     const declared = artifact.app?.icon
       ? await ctx.runQuery(internal.artifacts.assetByPath, { artifact_id: artifact._id, version: artifact.version, path: artifact.app.icon })
       : null;
-    const blob = declared ? await ctx.storage.get(declared.storage_id) : null;
+    const blob = declared ? await ownFileBlob(ctx, declared.storage_id) : null;
     if (blob) return new Response(blob, { status: 200, headers });
     return new Response(monogramPng(artifact.title, artifact.slug, appIconSize(q.get("icon"))) as unknown as BodyInit, { status: 200, headers });
   }
@@ -1343,7 +1343,7 @@ export const serve = httpAction(sayingWhenItCloses(async (ctx, request, page) =>
   // --- ?thumb=1 (gated artifacts never serve it — checked above) ---
   if (q.get("thumb") === "1") {
     if (!artifact.thumb_storage_id) return notFound("No thumbnail");
-    const blob = await ctx.storage.get(artifact.thumb_storage_id);
+    const blob = await ownFileBlob(ctx, artifact.thumb_storage_id);
     if (!blob) return notFound("No thumbnail");
     return new Response(blob, {
       status: 200,
@@ -1381,11 +1381,11 @@ export const serve = httpAction(sayingWhenItCloses(async (ctx, request, page) =>
     // from storage directly. Never a document type: storage answers on the
     // backend's own origin, without the page sandbox.
     if (asset.size > STREAM_MAX_BYTES && !/html|svg|xml/i.test(asset.content_type)) {
-      const direct = await storageUrl(ctx, asset.storage_id);
+      const direct = await ownFileUrl(ctx, asset.storage_id);
       if (!direct) return notFound("Not found");
       return new Response(null, { status: 302, headers: { Location: direct, "Cache-Control": cachePolicy(artifact), "Access-Control-Allow-Origin": "*" } });
     }
-    const blob = await ctx.storage.get(asset.storage_id);
+    const blob = await ownFileBlob(ctx, asset.storage_id);
     if (!blob) return notFound("Not found");
     if (asset.content_type === MEDIA_POINTER_TYPE) {
       const { url: mediaUrl } = JSON.parse(await blob.text()) as { url: string };
@@ -1452,7 +1452,7 @@ export const serve = httpAction(sayingWhenItCloses(async (ctx, request, page) =>
     const load = async (row: typeof va) => {
       // Diff the meaningful source: raw markdown for markdown artifacts.
       const id = art.kind === "markdown" && row.source_storage_id ? row.source_storage_id : row.storage_id;
-      const blob = await ctx.storage.get(id);
+      const blob = await ownFileBlob(ctx, id);
       return blob ? await blob.text() : "";
     };
     const [textA, textB] = [await load(va), await load(vb)];
@@ -1489,7 +1489,7 @@ export const serve = httpAction(sayingWhenItCloses(async (ctx, request, page) =>
   }
 
   const loadText = async (id: typeof doc.storage_id) => {
-    const blob = await ctx.storage.get(id);
+    const blob = await ownFileBlob(ctx, id);
     return blob ? await blob.text() : null;
   };
 

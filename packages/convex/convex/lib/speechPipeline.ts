@@ -15,7 +15,7 @@ import { parseTrackLevels, recorderVoiceKey, type TrackLevels } from "./trackLev
 import { budgetWindows, cleanWindows, CLUSTER_SECONDS, matchVoices, VOICE_ENGINE } from "./voiceMatch";
 import type { VendorGate } from "./vendorGuard";
 import type { Id } from "../_generated/dataModel";
-import { storageUrl, type StorageUrlCtx } from "./storageUrl";
+import { storageBlob, storageUrl, type StorageUrlCtx } from "./storageUrl";
 import {
   speakerIndex,
   speakerKey,
@@ -157,7 +157,7 @@ export async function runSpeechPipeline(
   if (!row?.storage_id) throw new Error("no audio attached");
   const audioUrl = await storageUrl(ctx, row.storage_id);
   const inline = typeof row.size === "number" && row.size <= SCRIBE_INLINE_MAX_BYTES;
-  const audio = inline ? await ctx.storage.get(row.storage_id) : null;
+  const audio = inline ? await storageBlob(ctx, row.storage_id) : null;
   if (inline && !audio) throw new Error("audio missing from storage");
   const durationMs = Math.max(0, (row.ended_at ?? row.started_at) - row.started_at);
   const heard = await deps.words.words({
@@ -198,7 +198,7 @@ export async function runSpeechPipeline(
 async function readTrackLevels(ctx: SpeechPipelineCtx, id: Id<"_storage"> | null | undefined): Promise<TrackLevels | null> {
   if (!id) return null;
   try {
-    const blob = await ctx.storage.get(id);
+    const blob = await storageBlob(ctx, id);
     return blob ? parseTrackLevels(JSON.parse(await blob.text())) : null;
   } catch {
     return null;

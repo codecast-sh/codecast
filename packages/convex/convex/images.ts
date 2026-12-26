@@ -9,7 +9,7 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { verifyApiToken } from "./apiTokens";
 import { Id } from "./_generated/dataModel";
 import { checkConversationAccess } from "./privacy";
-import { storageUrl } from "./lib/storageUrl";
+import { ownFileBlob, storageUrl } from "./lib/storageUrl";
 
 async function getAuthenticatedUserId(
   ctx: { db: any },
@@ -208,7 +208,7 @@ export const removeLegacy = internalAction({
   handler: async (ctx, { slug, uuids, dryRun = true }): Promise<CleanupCounts> => {
     requestedUuids(uuids);
     const htmlId: Id<"_storage"> = await ctx.runQuery(internal.images.pageHtml, { slug });
-    const html = await ctx.storage.get(htmlId);
+    const html = await ownFileBlob(ctx, htmlId);
     const url = await storageUrl(ctx, htmlId);
     if (!html || !url) throw new Error("Page HTML missing");
     const page = pageUuids(await html.text(), new URL(url).origin);

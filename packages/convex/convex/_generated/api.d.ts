@@ -135,6 +135,7 @@ import type * as cliAuthHttp from "../cliAuthHttp.js";
 import type * as cliSessionClassifier from "../cliSessionClassifier.js";
 import type * as client_state from "../client_state.js";
 import type * as closeAdvice from "../closeAdvice.js";
+import type * as closedPictures from "../closedPictures.js";
 import type * as cloud from "../cloud.js";
 import type * as cloudPlacement from "../cloudPlacement.js";
 import type * as cloudWake from "../cloudWake.js";
@@ -1369,6 +1370,7 @@ declare const fullApi: ApiFromModules<{
   cliSessionClassifier: typeof cliSessionClassifier;
   client_state: typeof client_state;
   closeAdvice: typeof closeAdvice;
+  closedPictures: typeof closedPictures;
   cloud: typeof cloud;
   cloudPlacement: typeof cloudPlacement;
   cloudWake: typeof cloudWake;
