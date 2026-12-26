@@ -606,7 +606,7 @@ case "$2" in
 esac
 `, { mode: 0o755 });
       const child = Bun.spawn(["bash", "-c", step("Download and validate the builder artifacts").run], {
-        env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, RUNNER_TEMP: root, RELEASE_VERSION: "1.2.4", R2_BUCKET: "fixture", R2_ENDPOINT: "http://unused.invalid" },
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, RUNNER_TEMP: root, GITHUB_WORKSPACE: join(import.meta.dir, "../.."), RELEASE_VERSION: "1.2.4", R2_BUCKET: "fixture", R2_ENDPOINT: "http://unused.invalid" },
         stdout: "pipe",
         stderr: "pipe",
       });

@@ -192,8 +192,8 @@ describe("only darwin is built on the Mac; finalize builds the rest on Linux", (
     expect(step(BUILD).run).toContain('CODECAST_BUILD_TARGETS="darwin-arm64 darwin-x64" ./scripts/build-binaries.sh');
     expect(step(MANIFEST).run).toContain("for artifact in codecast-darwin-arm64 codecast-darwin-x64; do");
     const upload = step("Upload the staging objects to R2").run;
-    expect(upload).toContain('r2-put.ts "$R2_BUCKET" --zstd');
-    expect(upload).toContain('"$staging/codecast-darwin-arm64.zst=codecast-darwin-arm64"');
+    expect(upload).toContain("staging-delta.ts pack codecast-darwin-arm64 codecast-darwin-x64");
+    expect(upload).toContain('"$staging/codecast-darwin-arm64.zst=codecast-darwin-arm64.zst"');
     expect(upload).not.toMatch(/linux|windows/);
   });
 
