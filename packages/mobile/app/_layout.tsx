@@ -486,11 +486,13 @@ function RealAuthGate({ children }: { children: React.ReactNode }) {
 
   // The store's server feeders, once for the whole app, so every screen
   // reads the same replica. They run from boot
-  // (a cached, still-verifying sign-in) and stop only once signed out.
+  // (a cached, still-verifying sign-in) and stop only once signed out. The
+  // refused-write line runs as long, and starts first: the writes a last run
+  // left behind are sent as soon as the bridge has bound the store.
   return (
     <>
+      {isAuthenticated || isLoading ? <DispatchFailureNotice /> : null}
       {isAuthenticated || isLoading ? <StoreSyncBridge /> : null}
-      {isAuthenticated ? <DispatchFailureNotice /> : null}
       {children}
     </>
   );

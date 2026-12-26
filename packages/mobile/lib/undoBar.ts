@@ -172,6 +172,15 @@ export function showFailure(title: string) {
   else offerCard(card);
 }
 
+/** No failure is said any more: the one on the bar and those waiting go, and everything else stays. */
+export function dropFailures() {
+  queued = queued.filter((c) => !c.item.lines);
+  const item = useUndoBar.getState().item;
+  if (!item?.lines) return;
+  leaveUndoBar(item.key);
+  dismissUndoBar(item.key);
+}
+
 /** The bar showing `key` starts to leave on its own (its life ran out, a
  *  swipe): a card on it is finished, so a bar that takes its place during the
  *  exit does not put it back in the queue. */

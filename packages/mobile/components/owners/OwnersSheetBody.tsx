@@ -47,7 +47,7 @@ export function OwnersSheetBody({ conversationId, view, onClose }: {
   };
   const takeFromTeam = () => {
     tap();
-    m.setTeamOwned(false).then(() => showNotice("It's yours now"), (e) => showNotice(humanizeConvexError(e, 'Could not take ownership')));
+    m.setTeamOwned(false).then(() => showNotice("It's yours now"), (e) => { if (!wasDispatchFailureReported(e)) showNotice(humanizeConvexError(e, 'Could not take ownership')); });
     onClose();
   };
   const addMe = () => {

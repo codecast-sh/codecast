@@ -37,6 +37,7 @@ import { useDecisionQueue } from '@codecast/web/hooks/useDecisionQueue';
 import type { QueueItem } from '@codecast/web/lib/decisionQueue';
 import { DecisionRow, DecisionStackRow } from '@/components/inbox/DecisionRow';
 import { useQuery } from 'convex/react';
+import { callerTells } from '@/lib/dispatchFailureNotice';
 import { mobileCreateErrorMessage, mobileCreateFailureDisposition } from '@/lib/durableCreatePolicy';
 import { bootMark } from '@/lib/bootProfile';
 import { MenuButton } from '@/components/nav/MenuButton';
@@ -321,6 +322,8 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
               showNotice('Label queued until CodeCast reconnects');
               return;
             }
+            // The dialog holds the Retry, so it speaks and the root line does not.
+            callerTells(error);
             appAlert(
               "Couldn't create label",
               mobileCreateErrorMessage("label", error),

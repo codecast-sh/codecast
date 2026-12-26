@@ -27,7 +27,7 @@ mock.module('@/components/Themed', () => ({ Text: host('Text'), TextInput: host(
 const THEME = new Proxy({}, { get: () => '#777' }) as Record<string, string>;
 mock.module('@/constants/Theme', () => ({ Spacing: {}, TAB_BAR_HEIGHT: 0, useTheme: () => THEME, themedStyles: (build: (t: unknown) => unknown) => build(THEME) }));
 const reports: unknown[][] = [];
-mock.module('@/lib/analytics', () => ({ captureError: (...args: unknown[]) => reports.push(args) }));
+mock.module('@/lib/captureWithoutConsole', () => ({ captureWithoutConsole: (...args: unknown[]) => reports.push(args) }));
 
 let TestRenderer: typeof import('react-test-renderer');
 let UndoBarHost: typeof import('./UndoBar').UndoBarHost;
@@ -97,12 +97,13 @@ describe('the line on the phone', () => {
     expect(announced).toEqual([WORDS]);
   });
 
-  test('is reported by action name only', () => {
+  test('is reported by its action and command only', () => {
     mount();
     refuse('convCommand', ['a', 'setModel', { typed: 'private words' }]);
     expect(reports).toHaveLength(1);
     expect(JSON.stringify(reports)).not.toContain('private words');
     expect(String((reports[0][0] as Error).message)).toBe('dispatch failed: convCommand');
+    expect(reports[0][1]).toEqual({ source: 'dispatch-failure', dispatch_action: 'convCommand', dispatch_command: 'setModel' });
   });
 
   test('does not show the same failure again when the store changes', () => {
@@ -197,6 +198,34 @@ describe('signed in and signed out', () => {
     refuse();
     rerender(true);
     TestRenderer.act(() => { useInboxStore.setState({ dispatchErrors: 7 } as any); });
+    wait();
+    expect(lines()).toEqual([]);
+  });
+
+  // From boot the line runs while the server still verifies the sign-in: the phone may turn out to be signed out.
+  test('the sign-in screen shows no line that was up, and none that waited behind it', () => {
+    mount();
+    refuse();
+    wait();
+    refuse('renameSession', ['a', 'x']);
+    wait();
+    expect(lines()).toHaveLength(1);
+    rerender(false);
+    expect(lines()).toEqual([]);
+  });
+
+  test('a bar that is not a failure stays when the line ends', () => {
+    mount();
+    TestRenderer.act(() => { undoBar.showNotice('Copied'); });
+    rerender(false);
+    expect(lines()).toEqual([{ text: 'Copied', lines: 1 }]);
+  });
+
+  test('a line still waiting goes with the account, though the sign-out unmounts it only later', async () => {
+    const { resetUndoHistory } = await import('@platform/engine');
+    mount();
+    refuse();
+    TestRenderer.act(() => { resetUndoHistory(); });
     wait();
     expect(lines()).toEqual([]);
   });

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, jest, spyOn, test } from 'bun:
 import { applyDispatchFailure, wasDispatchFailureReported } from '@codecast/web/lib/dispatchBinding';
 import { describeDispatchFailure } from '@codecast/web/lib/dispatchFailureText';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
-import { BURST_MS, burstLine, watchDispatchFailures, type DispatchFailure } from './dispatchFailureNotice';
+import { BURST_MS, burstLine, callerTells, watchDispatchFailures, type DispatchFailure } from './dispatchFailureNotice';
 
 // Driven through the web's own applyDispatchFailure, so what stays silent is
 // the rule the web's toast follows, not a copy of it.
@@ -14,10 +14,10 @@ const store = () => useInboxStore.getState();
 
 let shown: string[];
 let reported: string[];
-let stop: (() => void) | null;
+let watching: ReturnType<typeof watchDispatchFailures> | null;
 const watch = () => {
-  stop = watchDispatchFailures(useInboxStore, { show: (t) => shown.push(t), report: (a) => reported.push(a) });
-  return stop;
+  watching = watchDispatchFailures(useInboxStore, { show: (t) => shown.push(t), report: (a, c) => reported.push(c ? `${a} ${c}` : a) });
+  return watching;
 };
 const fail = (action: string, args?: unknown, error: Error = refusal()) => applyDispatchFailure(action, error, args);
 const burstOver = () => jest.advanceTimersByTime(BURST_MS + 1);
@@ -26,14 +26,14 @@ beforeEach(() => {
   jest.useFakeTimers();
   shown = [];
   reported = [];
-  stop = null;
+  watching = null;
   useInboxStore.setState({ sessions: {}, conversations: {}, messages: {}, pendingMessages: {}, pending: {}, lastDispatchFailure: null } as any);
   store()._setDispatch(async () => null);
   spyOn(console, 'error').mockImplementation(() => {});
   spyOn(console, 'warn').mockImplementation(() => {});
 });
 afterEach(() => {
-  stop?.();
+  watching?.stop();
   store()._clearRuntimeBindings();
   jest.useRealTimers();
   jest.restoreAllMocks();
@@ -49,10 +49,13 @@ describe('a refused write', () => {
     expect(shown[0]).toBe(describeDispatchFailure(store().lastDispatchFailure as DispatchFailure));
   });
 
-  test('is reported by action name only, never its args', () => {
+  test('is reported by its action and command, never its args', () => {
     watch();
     fail('convCommand', [ID, 'setModel', { secret: 'typed text' }]);
-    expect(reported).toEqual(['convCommand']);
+    fail('renameSession', [ID, 'typed']);
+    // Only a name out of the code is a command.
+    fail('convCommand', [ID, 'typed by a person']);
+    expect(reported).toEqual(['convCommand setModel', 'renameSession', 'convCommand']);
   });
 
   test('the same failure is not shown twice when the store changes again', () => {
@@ -83,6 +86,40 @@ describe('a refused write', () => {
     const error = refusal();
     fail('convCommand', [ID, 'setModel'], error);
     expect(wasDispatchFailureReported(error)).toBe(true);
+  });
+});
+
+describe('a caller that must speak itself', () => {
+  test('takes its failure off the line, which is still reported', () => {
+    watch();
+    const mine = refusal();
+    fail('createSession', [{ session_id: ID }], mine);
+    callerTells(mine);
+    burstOver();
+    expect(shown).toEqual([]);
+    expect(reported).toEqual(['createSession']);
+  });
+
+  test('takes only its own: another of the same burst is said, and so is the next one', () => {
+    watch();
+    const mine = refusal();
+    fail('createSession', [{ session_id: ID }], mine);
+    fail('convCommand', [ID, 'setModel']);
+    callerTells(mine);
+    burstOver();
+    expect(shown).toEqual(["Set model didn't go through — you don't have access to that session"]);
+    fail('createSession', [{ session_id: ID }]);
+    burstOver();
+    expect(shown).toHaveLength(2);
+  });
+
+  test('changes nothing with an error the line never heard of', () => {
+    watch();
+    callerTells(new Error('offline'));
+    callerTells('text');
+    fail('convCommand', [ID, 'setModel']);
+    burstOver();
+    expect(shown).toHaveLength(1);
   });
 });
 
@@ -123,14 +160,25 @@ describe('sign-out and sign-in', () => {
   test('sign-out drops a line still waiting for its burst', () => {
     watch();
     fail('convCommand', [ID, 'setModel']);
-    stop!();
+    watching!.stop();
     burstOver();
     expect(shown).toEqual([]);
   });
 
+  test('drop forgets the waiting line and keeps watching', () => {
+    watch();
+    fail('convCommand', [ID, 'setModel']);
+    watching!.drop();
+    burstOver();
+    expect(shown).toEqual([]);
+    fail('convCommand', [ID, 'resumeSession']);
+    burstOver();
+    // Its own words alone: the dropped one is not counted into it either.
+    expect(shown).toEqual([describeDispatchFailure(store().lastDispatchFailure as DispatchFailure)]);
+  });
+
   test('nothing is shown after sign-out', () => {
-    const off = watch();
-    off();
+    watch().stop();
     fail('convCommand', [ID, 'setModel']);
     burstOver();
     expect(shown).toEqual([]);
@@ -141,7 +189,7 @@ describe('sign-out and sign-in', () => {
     const first = watch();
     fail('convCommand', [ID, 'setModel']);
     burstOver();
-    first();
+    first.stop();
     shown = [];
     watch();
     useInboxStore.setState({ dispatchErrors: 99 } as any);
