@@ -212,11 +212,10 @@ export default defineSchema({
   // Triggers (`cast trigger`): the triggers, their edit history and precheck skips.
   ...agentTaskTables,
   ...authTables,
-  // The library's own table plus our mark. The library writes and reads its two
+  // The library's own table plus our mark. The library writes and reads its own
   // fields; a refresh is refused once expirationTime is past.
   authSessions: defineTable({
-    userId: v.id("users"),
-    expirationTime: v.number(),
+    ...authTables.authSessions.validator.fields,
     // Set on a session a tool made for itself (lib/toolSessions.ts), never on a person's sign-in.
     made_by: v.optional(toolSessionMark),
   }).index("userId", ["userId"]),
