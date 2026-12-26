@@ -5774,7 +5774,7 @@ stayed full or the watcher's answer was stale; 124 the pass outlived the wait an
 (75 with --elsewhere, when no host answered either).
 Whenever a failure has a next action, the last stderr line is "cast: hint: <next action>".`,
   )
-  .option("--fresh", "Restart the watcher before asking (the escape hatch for a watcher that lost track)")
+  .option("--fresh", "Restart the watcher before asking (the escape hatch for a watcher that lost track); with checker = \"bun\", check every file again")
   .option("--changed-since <ref>", "Only the projects whose program holds a file changed since <ref> (committed or not)")
   .option("--all", "Every project, whatever this tree changed")
   .option("--json", "Machine-readable: { project, errors, diagnostics } per project")
@@ -5789,7 +5789,8 @@ program
   .description("Run one typecheck watcher in the foreground (internal; `cast check` starts these detached)")
   .option("--bun <bin>", "One bun check run instead")
   .option("--run <id>", "Its id")
-  .action(async (root: string, project: string, tsconfig: string, o: { bun?: string; run?: string }) => {
+  .option("--fresh", "Check every file, whatever bun saved")
+  .action(async (root: string, project: string, tsconfig: string, o: { bun?: string; run?: string; fresh?: boolean }) => {
     const { runCheckProcess } = await import("./checkBun.js");
     await runCheckProcess(root, project, tsconfig, o);
   });
