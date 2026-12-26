@@ -23,6 +23,8 @@ import {
   OpencodeServer,
   type OpencodeRawEvent,
 } from "./opencodeServer.js";
+import { OPENCODE_V1 } from "./opencodeServerDialect.js";
+import { pollUntil } from "./test-helpers/pollUntil.js";
 
 // ── parseListeningPort ────────────────────────────────────────────────────────
 
@@ -202,7 +204,7 @@ function makeFetch(opts: { eventFrames?: string; forkId?: string; sessions?: unk
   return { fetchImpl, calls };
 }
 
-function once(emitter: EventEmitter, event: string, timeoutMs = 2000): Promise<unknown[]> {
+function once(emitter: EventEmitter, event: string, timeoutMs = 15_000): Promise<unknown[]> {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(`timed out waiting for "${event}"`)), timeoutMs);
     emitter.once(event, (...args) => {
@@ -242,7 +244,7 @@ describe("OpencodeServer lifecycle", () => {
     expect(server.baseUrl).toBe("http://127.0.0.1:45999");
 
     // The SSE stream (busy then idle) should have driven two work-state emissions.
-    await new Promise((r) => setTimeout(r, 50));
+    await pollUntil(() => workStates.length >= 2, "the two work states from the stream", { ms: 10_000, every: 2 });
     expect(workStates).toEqual([
       ["ses_a", "working"],
       ["ses_a", "idle"],
@@ -485,6 +487,7 @@ describe("OpencodeServer rebuild calls", () => {
     const { fetchImpl, calls } = makeFetch();
     const server = new OpencodeServer({ log: () => {}, fetchImpl, spawnFn: (() => { throw new Error("no spawn"); }) as any });
     (server as any).resolvedPort = 4096;
+    (server as any).dialect = OPENCODE_V1; // skips the start, so says which API it fakes
     const created = await server.createSession({ title: "Rebuilt" }, { directory: "/tmp/my project" });
     expect(created.id).toBe("ses_created");
     const appended = await server.appendUserMessage("ses_created", "[Codecast import] …", { directory: "/tmp/my project" });

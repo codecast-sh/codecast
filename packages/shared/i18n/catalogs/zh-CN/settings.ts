@@ -201,4 +201,8 @@ export const settingsZhCN: Record<string, string> = {
   "Privacy": "隐私",
   "Turn off telemetry": "关闭遥测",
   "Deletes your stored replays, error reports and daemon logs. Sync, heartbeats and what the product needs to work stay on.": "会删除你已存储的回放、错误报告和守护进程日志。同步、心跳以及产品正常运行所需的一切仍会保持开启。",
+
+  // A machine whose OpenCode store this codecast cannot read (Settings > Devices)
+  "Can't read this OpenCode version, update codecast": "无法读取此 OpenCode 版本，请更新 codecast",
+  "Can't read this OpenCode version yet": "暂时无法读取此 OpenCode 版本",
 };

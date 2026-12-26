@@ -18,6 +18,7 @@ import { cn } from "../../../lib/utils";
 import { ConfirmButton } from "../../../components/integrations/parts";
 import { canRemoveMachine, splitStaleMachines } from "../../../lib/staleMachines";
 import { describeDeviceFreeze } from "../../../lib/daemonHealthCopy";
+import { DeviceOpencodeLine } from "../../../components/settings/DeviceOpencodeLine";
 import { useSettingsData } from "../../../hooks/useSyncSettings";
 import { Bot, Users } from "lucide-react";
 import { DeviceShareControl } from "../../../components/settings/DeviceShareControl";
@@ -465,6 +466,7 @@ function DeviceDetails({ d }: { d: Device }) {
         <span className="font-mono opacity-60">{d.device_id.slice(0, 12)}</span>
       </div>
       <DeviceFreezeLine d={d} />
+      <DeviceOpencodeLine d={d} />
       {d.is_remote && <CloudHostPanel d={d} />}
       {measured.length > 0 && (
         <ul className="mt-2 space-y-1">

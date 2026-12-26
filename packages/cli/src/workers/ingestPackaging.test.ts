@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {Database} from 'bun:sqlite';
 import {WorkerHost} from './host.js';
+import {addV2Message,addV2Session,createV2Store} from '../test-helpers/opencodeV2Store.js';
 import {ingestIdentity} from './ingestJobs.js';
 import {IngestAssembler} from './ingestTransport.js';
 import {INGEST_PAGE_BYTES,INGEST_PAGE_TOKENS,type IngestJob,type IngestPage} from './ingestTypes.js';
@@ -25,6 +26,8 @@ for(const runtime of ['source','node','bun','compiled']) test.skipIf(runtime!=='
     const dbFile=path.join(home,'cursor.db'),db=new Database(dbFile);db.run('CREATE TABLE ItemTable(key TEXT,value TEXT)');db.run('INSERT INTO ItemTable VALUES(?,?)',['workbench.panel.aichat.view.aichat.chatdata',JSON.stringify({tabs:[{bubbles:[{type:'user',id:'sqlite-id',initText:'SQLite package',contextCacheTimestamp:1000}]}]})]);db.close();
     expect((await read('cursorDb',dbFile)).messages[0].content).toBe('SQLite package');
     const opFile=path.join(home,'opencode.db'),op=new Database(opFile);op.run('CREATE TABLE session(id TEXT,directory TEXT,title TEXT,version TEXT,project_id TEXT,slug TEXT,time_created INTEGER,time_updated INTEGER)');op.run('CREATE TABLE message(id TEXT,session_id TEXT,time_created INTEGER,data TEXT)');op.run('CREATE TABLE part(id TEXT,message_id TEXT,session_id TEXT,data TEXT)');op.run("INSERT INTO session VALUES('ses_fixture','/tmp','title','1','p','s',1,2)");op.run('INSERT INTO message VALUES(?,?,?,?)',['m','ses_fixture',1,JSON.stringify({role:'user',time:{created:1}})]);op.run('INSERT INTO part VALUES(?,?,?,?)',['p','m','ses_fixture',JSON.stringify({type:'text',text:'Opencode package'})]);op.close();
-    expect((await read('opencode',opFile,'ses_fixture')).messages[0].content).toBe('Opencode package');expect(fs.readdirSync(config)).toEqual([]);expect(fs.existsSync(path.join(home,'.codecast'))).toBe(false);
+    expect((await read('opencode',opFile,'ses_fixture')).messages[0].content).toBe('Opencode package');
+    const op2File=path.join(home,'opencode2.db'),op2=new Database(op2File);createV2Store(op2);addV2Session(op2,{id:'ses_two',directory:'/tmp'});addV2Message(op2,{id:'msg_two',session:'ses_two',type:'user',seq:0,data:{text:'Opencode 2.x package',time:{created:1}}});op2.close();
+    const two=await read('opencode',op2File,'ses_two');expect(two.messages[0].content).toBe('Opencode 2.x package');expect(two.metadata.storeSource).toBe('v2');expect(fs.readdirSync(config)).toEqual([]);expect(fs.existsSync(path.join(home,'.codecast'))).toBe(false);
   } finally {host.close();fs.rmSync(home,{recursive:true,force:true});}
 },30_000);

@@ -229,7 +229,7 @@ import {
   OpencodeStorageWatcher,
   opencodeDbPath, opencodeCountKey, opencodeStoreProfileId, launchedInOpencodeStore, setOpencodeStoreHost,
   assembleOpencodeSession,
-  sessionExistsInOpencodeDb,
+  sessionExistsInOpencodeDb, sessionMissingFromOpencodeDb, opencodeCountCovers, opencodeCountFor, opencodeBeatFields,
   resolveOpencodeSessionCwd,
 } from "./opencodeStorage.js";
 import { OpencodeServer } from "./opencodeServer.js";
@@ -4405,13 +4405,9 @@ async function syncHealthFields(owns?: (id: string) => boolean): Promise<{
   // draining and keep "stalled" for a queue that is stuck.
   sync_no_progress_ms: number;
   daemon_started_at: number;
-  loop_freeze_ms: number;
-  loop_freeze_1h_ms: number;
-  loop_freeze_max_ms: number;
-  loop_freeze_top: string;
   boot_pacing_tier: BootPacingTier;
   boot_pacing_reason: string;
-}> {
+} & ReturnType<typeof freezeBeatFields> & ReturnType<typeof opencodeBeatFields>> {
   const { readStuckSyncs } = await import("./syncHealth.js");
   const health = retryQueueRef?.getHealth(readStuckSyncs(), owns ?? (await import("./servers/boot.js")).defaultOwns());
   return {
@@ -4427,6 +4423,8 @@ async function syncHealthFields(owns?: (id: string) => boolean): Promise<{
     // How hard this boot was allowed to push (bootPacing.ts).
     boot_pacing_tier: bootPacing.tier,
     boot_pacing_reason: bootPacing.reason,
+    // Whether an OpenCode store here has neither generation's tables: read from the watcher's state, never the store.
+    ...opencodeBeatFields(),
   };
 }
 
@@ -14491,6 +14489,7 @@ async function processGeminiSessionPass(
 // so we re-send the last already-synced message too (addMessages upserts by uuid,
 // patching it in place) to pick up a message whose body grew after its first sync.
 const opencodeSyncedCounts = new Map<string, number>();
+export const opencodeSyncedCountsForTests = opencodeSyncedCounts;
 
 // The opencode `serve` sidecar (opencodeServer.ts) is a daemon-wide, LAZY singleton:
 // its only job today is the fork-by-id API, which is rare, so — unlike the codex
@@ -14551,9 +14550,9 @@ export async function ensureOpencodeServer(config: Config | null | undefined): P
 export function seedOpencodeForkSyncBaseline(forkSessionId: string): number {
   try {
     const assembled = assembleOpencodeSession(forkSessionId);
-    const count = assembled ? parseTranscriptFor("opencode", assembled).length : 0;
-    const baseline = count + 1;
-    opencodeSyncedCounts.set(opencodeCountKey(opencodeDbPath(forkSessionId), forkSessionId), baseline);
+    const copied = assembled ? parseTranscriptFor("opencode", assembled) : [], key = opencodeCountKey(opencodeDbPath(forkSessionId), forkSessionId);
+    const baseline = copied.length + 1;
+    opencodeSyncedCounts.set(key, opencodeCountCovers(key, copied, baseline));
     return baseline;
   } catch {
     /* leave unseeded — worst case the watcher re-forwards copies, never data loss */
@@ -14607,6 +14606,7 @@ async function processOpencodeSessionPass(
       return;
     }
     if (transcriptCountReplaced(ingest,opencodeSyncedCounts.get(countKey) ?? 0)) opencodeSyncedCounts.delete(countKey);
+    else if (opencodeSyncedCounts.has(countKey)) opencodeSyncedCounts.set(countKey, opencodeCountFor(countKey, ingest.messages, opencodeSyncedCounts.get(countKey) ?? 0));
     const allMessages = ingest.messages;
     if (allMessages.length === 0) return;
     const cwd = ingest.metadata.cwd;
@@ -14715,7 +14715,7 @@ async function processOpencodeSessionPass(
       }
     }
     await commitTranscriptIngest(ingest,sessionId,conversationId,conversationCache,() => {
-      opencodeSyncedCounts.set(countKey, committedCount);
+      opencodeSyncedCounts.set(countKey, opencodeCountCovers(countKey, allMessages, toSync.length > 0 ? committedCount : Math.max(committedCount, prevCount)));
     }, [sessionId], undefined, toSync);
     if (committedCount < allMessages.length) transcriptRetries.add(sessionId);
 
@@ -26685,7 +26685,7 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
   // A store-owned client (opencode) never has a session file; its rebuild is
   // needed only when the store lacks the session (cross-device, or a synthetic
   // fork key) — an existing session resumes as-is.
-  const storeLacksSession = storeOwnedResumeType === "opencode" && !sessionExistsInOpencodeDb(sessionId);
+  const storeLacksSession = storeOwnedResumeType === "opencode" && sessionMissingFromOpencodeDb(sessionId);
   // Under a profile the launch is made here, before any rebuild, kill or relocation: a profile that cannot launch, or whose store lacks the session, throws with nothing changed.
   const opencodeProfile = storeOwnedResumeType === "opencode" ? await (await import("./opencodeProfileLaunch.js")).opencodeResumeLaunch(syncServiceRef, conversationId, sessionId, true) : null;
   // The real transcript from the machine that ran it beats a regenerated one,

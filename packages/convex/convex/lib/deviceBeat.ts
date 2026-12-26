@@ -85,6 +85,8 @@ export const daemonHeartbeatArgs = {
   managed_provider_ids: v.optional(v.array(v.string())),
   // What keeps this machine from reading each cloud agent provider (schema devices.cloud_agent_blocks).
   cloud_agent_blocks: v.optional(cloudAgentBlocksValidator),
+  // An OpenCode store here has neither generation's tables (schema devices.opencode_store_unreadable). False clears it.
+  opencode_store_unreadable: v.optional(v.boolean()),
   // Installed agent-feature snippets (by slug) + stable mode on this device.
   settings: v.optional(deviceSettingsValidator),
   // A newer release the daemon could update to; "" once it checked and found
