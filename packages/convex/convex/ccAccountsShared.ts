@@ -93,6 +93,8 @@ const ccAccountsFields = {
   waiting_for_restart: v.optional(v.array(v.string())),
   active_email: v.optional(v.string()),
   active_uuid: v.optional(v.string()),
+  // The daemon understands codex_switch and owns this login.
+  can_switch: v.optional(v.boolean()),
   // When the active account last changed on that machine. A usage snapshot
   // of the active account counts as evidence only if fetched after this;
   // a limit park stamped before it belongs to the previous login.
