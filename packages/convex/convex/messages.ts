@@ -656,7 +656,9 @@ export const getFileChangeBodies = query({
 /** Server-side trust gate for markdown images in prose: our own storage origin
  *  only, matching latestImagePreviewUrl. The web also trusts its own web origin
  *  — a superset — so an image dropped here is one the client's own window
- *  extraction can still add back through the merge. */
+ *  extraction can still add back through the merge. A closed picture lives on
+ *  the web origin and so is never listed here: these rows also feed task
+ *  evidence, stories and mail, where nobody's sign-in is checked. */
 function isTrustedMarkdownImageSrc(src: string): boolean {
   const origin = trustedImageOrigin();
   if (!origin) return false;
