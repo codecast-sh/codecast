@@ -5,7 +5,8 @@
 // OPEN_COMPARE_CHARS is compared when the person presses Changes, after the press has painted (a 4,000 row table takes half a second
 // to read), and one past MAX_COMPARE_CHARS is not compared at all and says so. Two rounds with the same text never run the
 // comparison. A round is "same" only once it was compared, or when its text is the very same text.
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
+import { useWatchEffect } from "./useWatchEffect";
 import { useInboxStore } from "../store/inboxStore";
 import { useCollectionRows } from "./useCollectionRows";
 import { usePlanRoundText } from "./usePlanRoundText";
@@ -80,7 +81,7 @@ export function usePlanChanges(planId: string | undefined, review: PlanReviewVie
   const cheap = size <= OPEN_COMPARE_CHARS;
   const pair = `${against}:${wasText?.length ?? 0}:${currentText?.length ?? 0}`;
   // A big plan is compared after the press painted: the button shows work in hand first.
-  useEffect(() => {
+  useWatchEffect(() => {
     if (!open || cheap || asked === pair) return;
     const id = setTimeout(() => setAsked(pair), 30);
     return () => clearTimeout(id);
