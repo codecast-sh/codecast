@@ -17442,6 +17442,16 @@ async function paneHeadlessAgent(target: string): Promise<string | null> {
   }
 }
 
+/**
+ * A headless run (`claude -p` from a spawned trigger run, `codex exec`) draws no composer, so no repaint will ever make
+ * its pane typeable: delivery retried into one every 5s for hours (jx74025, 2026-11-12). Hold the message with that
+ * reason; once the run exits, the next attempt resumes the session interactively and delivers it.
+ */
+async function holdForHeadlessRun(target: string): Promise<void> {
+  const headless = await paneHeadlessAgent(target);
+  if (headless) throw new TerminalHoldError(`a headless ${headless} run`, "it goes out when the run ends");
+}
+
 export async function assertResumePaneReplaceable(target: string, deps = { exec: tmuxExec, presence: panePresenceVerdict }): Promise<void> {
   try {
     await deps.exec(["has-session", "-t", target], { timeout: 3000, killSignal: "SIGKILL" });
@@ -17949,6 +17959,8 @@ export async function ensureTmuxReady(target: string, agentType?: AgentClientId,
     }
     if (state === "idle") return { busy: false, turnRunning: false };
     if (state === "exited") {
+      // A trigger's own `claude -p` run prints nothing until it ends: "No such file" there is its login profile's complaint.
+      await holdForHeadlessRun(target);
       throw new Error("SESSION_EXITED: agent has exited, refusing to inject into bare shell");
     }
 
@@ -18052,13 +18064,7 @@ export async function ensureTmuxReady(target: string, agentType?: AgentClientId,
         log(`Unrecognized live UI in ${target} AND no agent process in the pane — treating as exited: ${region.replace(/\s+/g, " ").slice(0, 160)}`);
         throw new Error(DEAD_PANE_ERROR);
       }
-      // A headless run (`claude -p` from a spawned trigger run, `codex exec`)
-      // draws no composer, so no repaint will ever make it typeable: delivery
-      // retried into one every 5s for hours (jx74025, 2026-11-12). Hold the
-      // message with that reason; once the run exits, the next attempt
-      // resumes the session interactively and delivers it.
-      const headless = await paneHeadlessAgent(target);
-      if (headless) throw new TerminalHoldError(`a headless ${headless} run`, "it goes out when the run ends");
+      await holdForHeadlessRun(target);
       // The sender saw this screen on the held message and chose Send anyway:
       // the message goes in, as it does past a dialog they chose to send past.
       if (pastDialog) return { busy: false, turnRunning: false };

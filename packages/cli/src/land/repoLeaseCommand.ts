@@ -213,11 +213,13 @@ export function registerRepoCommand(program: Command, deps: PublishDeps): void {
     });
   repo.command("leases")
     .description("A repository's recent lease grants, newest first: who held it, for which run, how long each waited in line and held it, and who holds and waits now")
-    .argument("<repository>", "The repository (owner/name)")
+    .argument("[repository]", "The repository (owner/name; default: this checkout's)")
     .option("--team <name|id>", "The team that reads it, when more than one of yours works on the repository")
     .option("-n, --limit <n>", "How many grants (most 200)", "30")
     .option("--json", "Print the answer as JSON")
-    .action(async (repository: string, opts: { team?: string; limit: string; json?: boolean }) => {
+    .action(async (named: string | undefined, opts: { team?: string; limit: string; json?: boolean }) => {
+      const repository = named ?? (await import("../prCommand.js")).readLocalGitContext().repository;
+      if (!repository) { console.error("Name the repository (cast repo leases owner/name): this folder is not a checkout of a GitHub one"); process.exit(2); }
       let teamId: string | undefined;
       if (opts.team) {
         const roster = await loadWorkspaceRoster(() => apiPost(deps, "/cli/teams", {}, { read: true }));

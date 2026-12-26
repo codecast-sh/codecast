@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -479,4 +479,41 @@ test("cast repo leases says who holds and waits now, then each grant with its wa
   expect(parked).toContain("o/r: free, 0 waiting, 1 parked");
   expect(parked).toContain('parked  1.0h  landing E, its place kept until 11:30 UTC\n           {"sha":"eee"}');
   expect(leaseHistoryText({ repository: "o/r", holder: null, waiting: [], grants: [] }, now)).toStartWith("o/r: free, 0 waiting\n");
+});
+
+test("cast repo leases reads the checkout's own repository when none is named, and says what to do outside one", async () => {
+  const { Command } = await import("commander");
+  const { registerRepoCommand } = await import("./repoLeaseCommand");
+  const dir = mkdtempSync(join(tmpdir(), "repo-leases-"));
+  const asked: unknown[] = [];
+  const route = Bun.serve({ port: 0, async fetch(req) {
+    const body = await req.json() as { repository: string };
+    asked.push([new URL(req.url).pathname, body.repository]);
+    return Response.json({ repository: body.repository, holder: null, waiting: [], grants: [] });
+  } });
+  const run = async (...args: string[]) => {
+    const program = new Command();
+    registerRepoCommand(program, { getCliEndpoint: () => ({ siteUrl: `http://127.0.0.1:${route.port}`, apiToken: "tok" }), detectCurrentSessionId: () => null });
+    await program.parseAsync(["repo", "leases", ...args], { from: "user" });
+  };
+  const cwd = process.cwd();
+  const said = spyOn(console, "error").mockImplementation(() => {});
+  const printed = spyOn(console, "log").mockImplementation(() => {});
+  const exit = spyOn(process, "exit").mockImplementation((code) => { throw new Error(`exit ${code}`); });
+  try {
+    process.chdir(dir);
+    await expect(run()).rejects.toThrow("exit 2");
+    expect(String(said.mock.calls[0]?.[0])).toContain("cast repo leases owner/name");
+    Bun.spawnSync(["git", "init", "-q", dir]);
+    Bun.spawnSync(["git", "-C", dir, "remote", "add", "origin", "git@github.com:acme/app.git"]);
+    await run();
+    await run("other/repo");
+    expect(asked).toEqual([["/cli/repo-lease/history", "acme/app"], ["/cli/repo-lease/history", "other/repo"]]);
+    expect(String(printed.mock.calls[0]?.[0])).toStartWith("acme/app: free");
+  } finally {
+    process.chdir(cwd);
+    for (const spy of [said, printed, exit]) spy.mockRestore();
+    route.stop(true);
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
