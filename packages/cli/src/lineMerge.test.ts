@@ -515,8 +515,8 @@ describe("mergeBranch", () => {
 
   test("where the repository's own pool runs its CI and GitHub does not, other apps' green checks do not merge a pull request the pool is silent on", () => {
     const pr = "https://github.com/o/r/pull/5";
-    const on = (checks: unknown[], workflows: { status?: number; stdout?: string } = { stdout: ".github/workflows/release.yml\n" }) => scripted({
-      "git rev-parse": { stdout: "abc\n" }, "git show origin/main:.codecast/ci.toml": { stdout: 'name = "app-ci"\n' },
+    const on = (checks: unknown[], workflows: { status?: number; stdout?: string } = { stdout: ".github/workflows/release.yml\n" }, toml: { status?: number; stdout?: string } = { stdout: 'name = "app-ci"\n' }) => scripted({
+      "git rev-parse": { stdout: "abc\n" }, "git ls-tree": { stdout: ".codecast/ci.toml\n" }, "git show origin/main:.codecast/ci.toml": toml,
       "gh api --paginate repos/{owner}/{repo}/actions/workflows": workflows,
       "gh pr view": { stdout: JSON.stringify({ state: "OPEN", mergeable: "MERGEABLE", statusCheckRollup: checks, mergeCommit: { oid: "squashed" } }) },
     });
@@ -525,6 +525,13 @@ describe("mergeBranch", () => {
     for (const checks of [[], [guard]]) expect(merge(on(checks))).toEqual({ kind: "left", reason: "checks are not green: codecast/app-ci-landing has not reported" });
     expect(merge(on([guard], { status: 1 }))).toMatchObject({ kind: "left", reason: expect.stringContaining("GitHub did not say") });
     expect(merge(on([guard, { context: "codecast/app-ci-landing", state: "SUCCESS" }])).kind).toBe("merged");
+    // A key this CLI does not know hides nothing; a file that cannot be read merges nothing, and one naming no pool requires nothing.
+    const withToml = (toml: { status?: number; stdout?: string }) => merge(on([guard], undefined, toml));
+    expect(withToml({ stdout: 'new_key = 1\nname = "app-ci"\n' })).toEqual({ kind: "left", reason: "checks are not green: codecast/app-ci-landing has not reported" });
+    expect(withToml({ stdout: 'name = "app-ci' })).toEqual({ kind: "left", reason: "checks are not green: .codecast/ci.toml does not parse" });
+    expect(withToml({ stdout: "name = 7\n" })).toEqual({ kind: "left", reason: "checks are not green: .codecast/ci.toml's name is not a name" });
+    expect(withToml({ status: 128 })).toEqual({ kind: "left", reason: "checks are not green: .codecast/ci.toml on main could not be read" });
+    expect(withToml({ stdout: "parallel_jobs = 4\n" }).kind).toBe("merged");
     // GitHub still runs ci.yml: its checks are the CI.
     expect(merge(on([{ name: "test", conclusion: "SUCCESS" }], { stdout: ".github/workflows/ci.yml\n" })).kind).toBe("merged");
   });
