@@ -345,13 +345,12 @@ test("a deck that was cut and left things out says both, in one line", async () 
   mount(card({ actions: <button>Download</button> }));
   await settle();
   const line = drawn().querySelector("[data-deck-cut]")!.parentElement!.parentElement!;
-  expect(line.textContent).toContain("Showing the first part of this presentation");
-  expect(line.textContent).toContain("Comments aren't shown");
+  expect(line.textContent).toContain("Showing the first part of this presentation Comments aren't shown");
   expect(line.querySelector("button")?.textContent).toBe("Download");
 });
 
 test("a deck with no slides that left something out is not called empty", () => {
-  data = { ...data, slides: [], left: ["other"] };
+  data = { ...data, slides: [], cut: false, stopped: undefined, left: ["other"] };
   mount(card({ actions: <button>Download</button> }));
   expect(document.body.textContent).not.toContain("Empty presentation");
   expect(drawn().textContent).toContain("Some content isn't shown");
