@@ -15,7 +15,7 @@ let act: typeof import("react").act;
 let createRoot: typeof import("react-dom/client").createRoot;
 let DeckPreview: typeof import("./DeckPreview").DeckPreview;
 let dom: import("jsdom").JSDOM;
-let data: DeckPreviewData = { cx: 12_192_000, cy: 6_858_000, slides: [], layers: [], images: [], cut: false };
+let data: DeckPreviewData = { cx: 12_192_000, cy: 6_858_000, slides: [], layers: [], images: [], cut: false, left: [] };
 
 const analytics = await import("../../lib/analytics");
 mock.module("../../lib/analytics", () => ({ ...analytics, captureError: () => {} }));

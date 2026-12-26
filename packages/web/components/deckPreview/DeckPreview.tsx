@@ -3,10 +3,11 @@
 // the reader, the worker and the page are their own chunks and the main bundle carries none of them.
 import "./deckPreview.css";
 import { useRef, useState, type ReactNode } from "react";
-import { useT } from "../../hooks/useI18n";
+import { useLocale, useT } from "../../hooks/useI18n";
 import { ErrorBoundary } from "../ErrorBoundary";
 import { PreviewFailed, PreviewLoading } from "../filePreview/PreviewStates";
 import type { PreviewFailure } from "../filePreview/failure";
+import { leftText } from "../docPreview/leftText";
 import { DeckSlides } from "./DeckSlides";
 import { useDeckPreview } from "./useDeckPreview";
 
@@ -28,15 +29,16 @@ export function DeckPreview({ url, name, size, height = 448, actions, failure }:
   const t = useT();
   const [attempt, setAttempt] = useState(0);
   const scroll = useRef<HTMLDivElement>(null);
+  const locale = useLocale();
   const state = useDeckPreview(url, name, size, attempt);
   if (state.status === "loading") return <PreviewLoading />;
   /** A failed read, in the caller's own style or as one line with the ways past it. */
   const failed = (f: PreviewFailure) => <PreviewFailed failure={f} noun="presentation" actions={actions} custom={failure} onRetry={() => setAttempt((n) => n + 1)} />;
   if (state.status === "failed") return failed(state.failure);
 
-  const { slides, cut, stopped } = state.data;
+  const { slides, cut, stopped, left } = state.data;
   // A deck cut before its first whole slide is not an empty one: it says it was cut, with Download beside it.
-  if (!slides.length && !cut) return <div className="px-3 py-6 text-center text-xs text-sol-text-dim">{t("Empty presentation")}</div>;
+  if (!slides.length && !cut && !left.length) return <div className="px-3 py-6 text-center text-xs text-sol-text-dim">{t("Empty presentation")}</div>;
   return (
     <div className="deck-preview flex min-h-0 flex-col" data-deck-preview>
       {/* A file the page cannot draw (whatever it holds) takes down this card and nothing around it. */}
@@ -46,9 +48,14 @@ export function DeckPreview({ url, name, size, height = 448, actions, failure }:
           <DeckSlides data={state.data} scroll={scroll} />
         </div>
       </ErrorBoundary>
-      {cut && (
+      {/* What is left out is said once, beside Download; a deck that was cut says so first, and the one line carries both when both are true. */}
+      {(cut || left.length > 0) && (
         <div className="flex items-center gap-3 border-t border-sol-border px-3 py-1.5 text-meta text-sol-text-dim">
-          <span className="min-w-0 flex-1">{stopped ? t("Showing the first part of this presentation") : t("Some of this presentation is not shown")}</span>
+          <span className="min-w-0 flex-1">
+            {cut && <span data-deck-cut>{stopped ? t("Showing the first part of this presentation") : t("Some of this presentation is not shown")}</span>}
+            {cut && left.length > 0 && " "}
+            {left.length > 0 && <span data-deck-left>{leftText(left, t, locale)}</span>}
+          </span>
           {actions}
         </div>
       )}

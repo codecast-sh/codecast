@@ -17,7 +17,7 @@ let act: typeof import("react").act;
 let createRoot: typeof import("react-dom/client").createRoot;
 let DeckPreview: typeof import("./DeckPreview").DeckPreview;
 let dom: import("jsdom").JSDOM;
-let data: DeckPreviewData = { cx: 12_192_000, cy: 6_858_000, slides: [], layers: [], images: [], cut: false };
+let data: DeckPreviewData = { cx: 12_192_000, cy: 6_858_000, slides: [], layers: [], images: [], cut: false, left: [] };
 /** When set, the hook answers with this instead of a ready file. */
 let failed: PreviewFailure | null = null;
 let loading = false;
@@ -325,6 +325,39 @@ test("a deck cut before its first whole slide is not called empty", () => {
   expect([...drawn().querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Download"]);
 });
 
+test("what the deck holds and the page does not draw is said in one line with Download beside it, and a deck that holds nothing of it says nothing", async () => {
+  await rich();
+  data = { ...data, left: ["comments", "shapes"] };
+  mount(card({ actions: <button>Download</button> }));
+  await settle();
+  const note = drawn().querySelector("[data-deck-left]");
+  expect(note?.textContent).toBe("Comments and shapes aren't shown");
+  expect(note?.parentElement?.parentElement?.querySelector("button")?.textContent).toBe("Download");
+  data = { ...data, left: [] };
+  mount(card({ actions: <button>Download</button> }));
+  expect(drawn().querySelector("[data-deck-left]")).toBeNull();
+  expect(drawn().textContent).not.toContain("aren't shown");
+});
+
+test("a deck that was cut and left things out says both, in one line", async () => {
+  await rich();
+  data = { ...data, cut: true, stopped: true, left: ["comments"] };
+  mount(card({ actions: <button>Download</button> }));
+  await settle();
+  const line = drawn().querySelector("[data-deck-cut]")!.parentElement!.parentElement!;
+  expect(line.textContent).toContain("Showing the first part of this presentation");
+  expect(line.textContent).toContain("Comments aren't shown");
+  expect(line.querySelector("button")?.textContent).toBe("Download");
+});
+
+test("a deck with no slides that left something out is not called empty", () => {
+  data = { ...data, slides: [], left: ["other"] };
+  mount(card({ actions: <button>Download</button> }));
+  expect(document.body.textContent).not.toContain("Empty presentation");
+  expect(drawn().textContent).toContain("Some content isn't shown");
+  expect([...drawn().querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Download"]);
+});
+
 test("a slide the page cannot draw takes down only itself, and a deck it cannot draw only its own card", async () => {
   await rich();
   const errors = console.error;
@@ -353,7 +386,7 @@ test("a slide the page cannot draw takes down only itself, and a deck it cannot 
 const box = { x: 0, y: 0, w: 1_000_000, h: 500_000 };
 const words = (t: string) => ({ paras: [{ runs: [{ t }], sz: 18, c: "#000000", f: "sans" as const }], anchor: "t" as const, ins: [0, 0, 0, 0] as [number, number, number, number] });
 async function drawOne(shape: Record<string, unknown>) {
-  data = { cx: 12_192_000, cy: 6_858_000, layers: [], images: [], cut: false, slides: [{ title: "", layers: [], shapes: [shape as never] }] };
+  data = { cx: 12_192_000, cy: 6_858_000, layers: [], images: [], cut: false, left: [], slides: [{ title: "", layers: [], shapes: [shape as never] }] };
   mount(card());
   await settle();
   return slideAt(0).querySelector(".dk-sh") as HTMLElement;
@@ -380,7 +413,7 @@ test("a mark for something the page cannot draw is never mirrored or turned over
   expect(await mark({ fv: true })).toBe("scaleY(-1)");
   expect(await mark({ fh: true, fv: true })).toBe("scaleX(-1) scaleY(-1)");
   const png = Uint8Array.from([137, 80, 78, 71]);
-  data = { cx: 12_192_000, cy: 6_858_000, layers: [], images: [{ bytes: png, type: "image/png" } as never], cut: false, slides: [{ title: "", layers: [], shapes: [{ k: "pic", ...box, fh: true, fv: true, at: 0, alt: "p" } as never] }] };
+  data = { cx: 12_192_000, cy: 6_858_000, layers: [], images: [{ bytes: png, type: "image/png" } as never], cut: false, left: [], slides: [{ title: "", layers: [], shapes: [{ k: "pic", ...box, fh: true, fv: true, at: 0, alt: "p" } as never] }] };
   mount(card());
   await settle();
   const sh = slideAt(0).querySelector<HTMLElement>(".dk-sh")!;
@@ -411,7 +444,7 @@ test("a paragraph that ends a cut body is drawn with an ellipsis after its text,
 test("a cropped picture is drawn larger than its box and moved, so that only the part kept shows, and an uncropped one fills its box", async () => {
   const png = Uint8Array.from([137, 80, 78, 71]);
   const draw = async (crop: [number, number, number, number] | undefined) => {
-    data = { cx: 12_192_000, cy: 6_858_000, layers: [], images: [{ bytes: png, type: "image/png" } as never], cut: false, slides: [{ title: "", layers: [], shapes: [{ k: "pic", ...box, at: 0, alt: "p", ...(crop ? { crop } : {}) } as never] }] };
+    data = { cx: 12_192_000, cy: 6_858_000, layers: [], images: [{ bytes: png, type: "image/png" } as never], cut: false, left: [], slides: [{ title: "", layers: [], shapes: [{ k: "pic", ...box, at: 0, alt: "p", ...(crop ? { crop } : {}) } as never] }] };
     mount(card());
     await settle();
     return slideAt(0).querySelector<HTMLElement>(".dk-img")!.style;
