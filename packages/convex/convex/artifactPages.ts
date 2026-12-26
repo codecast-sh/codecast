@@ -1667,7 +1667,7 @@ ${PAGE_VIEWS_JS}
     if(ac.card_only){
       var cg=el("div","__cc_kv");
       cg.appendChild(el("span","__cc_k","Opens for"));
-      cg.appendChild(el("span","__cc_v __cc_on",mgrOpen?"Anyone with the link?":"decision readers"));
+      cg.appendChild(el("span","__cc_v __cc_on",mgrOpen?"Anyone with the link?":"team members"));
       cg.appendChild(el("span","__cc_sp"));
       var og=el("button","__cc_btn __cc_danger",mgrOpen?"Open to anyone":"Open up");og.type="button";
       og.title="Let anyone who has the link open this page, signed in or not";

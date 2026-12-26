@@ -87,7 +87,7 @@ export function lineDiff(aText: string, bText: string): { ops: DiffOp[]; truncat
 export function accessSummary(a: Doc<"artifacts">) {
   return {
     team_only: !!a.team_gate,
-    // Published with a decision card, and still opens only for that card's readers (lib/cardPages).
+    // Published with a decision card, and still opens only for that card's team (lib/cardPages).
     card_only: !!a.card_gate,
     has_password: !!a.password_hash,
     email_gate: !!a.email_gate,

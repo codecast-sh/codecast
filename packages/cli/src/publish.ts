@@ -416,7 +416,7 @@ function ago(timestamp: number | null | undefined): string {
 
 function describeGates(access: any): string {
   const bits: string[] = [];
-  if (access.card_only) bits.push("opens only for the people who can read its decision");
+  if (access.card_only) bits.push("opens only for its decision's team members");
   bits.push(access.has_password ? "password on" : "no password");
   if (access.email_gate) bits.push("email gate on");
   if (access.expires_at) {

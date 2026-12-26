@@ -16,7 +16,7 @@ export function memberGatePage(o: { slug: string; teamName: string | null; card:
   const open = `${origin}/pages/auth?slug=${encodeURIComponent(o.slug)}&back=${encodeURIComponent(o.shareUrl)}`;
   const team = o.teamName ? escHtml(o.teamName) : "this team";
   const heading = o.card ? "Part of a decision" : `${team} members only`;
-  const who = o.card ? "Sign in with an account that can read the decision to open it." : `Sign in with an account in ${team} to open it.`;
+  const who = o.card ? "For team members. Sign in with an account in the team to open it." : `Sign in with an account in ${team} to open it.`;
   const body = `
 ${PAGE_GATE_SIGNAL}
 <div class="top"><a class="brand" href="https://codecast.sh" target="_blank" rel="noopener noreferrer">${logoSvg(22)}</a></div>

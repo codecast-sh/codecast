@@ -1,5 +1,5 @@
-// A page published with a decision card opens for its owner and for whoever may
-// read the card, and for nobody else (lib/cardPages). Runs the routes `cast
+// A page published with a decision card opens for its owner and for every
+// signed-in member of the card's team, and for nobody else (lib/cardPages). Runs the routes `cast
 // decide`, `cast publish` and a browser use, under convex-test.
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { convexTest } from "convex-test";
@@ -11,7 +11,6 @@ import type { Id } from "./_generated/dataModel";
 import { allModules } from "./testModules.testkit";
 import { hashToken } from "./apiTokens";
 import { cachePolicy } from "./artifactsHttp";
-import { passCore } from "./decisionHandoff";
 
 setDefaultTimeout(120_000);
 
@@ -117,6 +116,7 @@ describe("a page published with a card", () => {
     const shut = await w.serve(slug);
     expect(shut.cache).toBe("private, no-store");
     expect(shut.text).toContain("Part of a decision");
+    expect(shut.text).toContain("team members");
     expect(shut.text).toContain("/pages/auth?slug=");
     expect(await w.t.mutation(api.artifacts.recordView, { slug })).toEqual({ ok: false });
     // What an admitted reader gets is no shared cache's to keep either.
@@ -164,37 +164,73 @@ describe("a page published with a card", () => {
     await refused(w, slug, null);
   });
 
-  test("a private session's card inside a team: the asked person gets in, a teammate who can't read the card does not", async () => {
+  test("a private session's card inside a team: the page opens for the whole team, the card itself still does not", async () => {
     const w = await world();
     const { slug, id } = await w.card("private");
-    await refused(w, slug, w.mate);
-    await refused(w, slug, w.admin);
-    expect(await w.t.run((ctx: any) => passCore(ctx, w.owner, String(id), { kind: "user", id: String(w.mate) }))).toEqual({ passed: true });
-    expect(await w.opens(w.mate, slug)).toBe(true);
-    await refused(w, slug, w.admin);
+    for (const user of [w.owner, w.mate, w.admin]) expect(await w.opens(user, slug)).toBe(true);
+    await refused(w, slug, w.outsider);
+    await refused(w, slug, null);
+    expect(await w.t.run(async (ctx: any) => (await import("./lib/decisionAccess")).userMayRead(ctx, w.mate, await ctx.db.get(id)))).toBe(false);
   });
 
-  test("someone asked who stands outside the card's team reads it while they are asked", async () => {
+  test("the app of today and the phone frame it for a teammate by its slug alone, with or without its decision", async () => {
     const w = await world();
-    const { slug, id } = await w.card("team");
-    await w.t.run((ctx: any) => ctx.db.patch(id, { asked_user_ids: [w.outsider] }));
-    expect(await w.opens(w.outsider, slug)).toBe(true);
-    // The phone's own path: the card names its decision, the page's screen only the slug, both frame the same address.
+    const { slug, id } = await w.card("private");
     for (const ref of [{ slug, decision: id }, { slug }]) {
-      const [info] = (await w.as(w.outsider).query(api.artifacts.embedInfo, { pages: [ref] })) as any[];
+      const [info] = (await w.as(w.mate).query(api.artifacts.embedInfo, { pages: [ref] })) as any[];
       expect(info).toMatchObject({ gated: true, title: TITLE });
       expect(info.locked).toBeUndefined();
       const framed = new URL(pageEmbedUrl("https://some.convex.site", slug, "dark", `&m=${info.m}`, info.version, true));
       expect(await w.serve(slug, framed.search)).toMatchObject({ status: 200, text: expect.stringContaining("Two swatches") });
     }
-    expect(await w.as(w.outsider).query(api.artifacts.discussionForApp, { slug })).toMatchObject({ slug, title: TITLE });
-    const m = (await w.as(w.outsider).query(api.artifacts.ownerUnlock, { slug }))!.m;
-    await w.t.run((ctx: any) => ctx.db.patch(id, { asked_user_ids: [w.owner] }));
-    await refused(w, slug, w.outsider);
-    expect((await w.serve(slug, `?m=${m}`)).status).toBe(403);
+    expect(await w.as(w.mate).query(api.artifacts.discussionForApp, { slug })).toMatchObject({ slug, title: TITLE });
+    // The plain address an older command line prints: the browser's sign-in step hands the teammate a key for it.
+    expect((await w.as(w.mate).mutation(api.artifacts.mintCommentIdentity, { slug })).token).toBeTruthy();
   });
 
-  test("losing the card loses the page: leaving the team, or the session turned private, shuts a key already handed out", async () => {
+  test("a card whose team is missing or in doubt: its owner, nobody else", async () => {
+    const doubts: Array<[string, (w: World, card: { id: Id<"session_decisions">; conv: Id<"conversations"> }, ctx: any) => Promise<unknown>]> = [
+      ["no team on the card", (w, c, ctx) => ctx.db.patch(c.id, { team_id: undefined })],
+      ["another team on the card than its session is in", (w, c, ctx) => ctx.db.patch(c.id, { team_id: w.other })],
+      ["its session left the team and the card did not follow", (w, c, ctx) => ctx.db.patch(c.conv, { team_id: undefined })],
+      ["its task belongs to another team", async (w, c, ctx) => ctx.db.patch(c.id, { task_id: await ctx.db.insert("tasks", { user_id: w.owner, team_id: w.other, short_id: "ct-1", title: "Paint", status: "open", priority: "medium", task_type: "task", source: "human", created_at: 1, updated_at: 1 }) })],
+      ["the team was deleted", (w, c, ctx) => ctx.db.patch(w.team, { deleted_at: 2 })],
+      ["its owner is not in the team", async (w, c, ctx) => ctx.db.delete((await ctx.db.query("team_memberships").withIndex("by_user_team", (q: any) => q.eq("user_id", w.owner).eq("team_id", w.team)).first())._id)],
+      ["the card is gone", (w, c, ctx) => ctx.db.delete(c.id)],
+    ];
+    for (const [doubt, make] of doubts) {
+      const w = await world();
+      const { slug, id, conv } = await w.card("team");
+      const m = (await w.as(w.mate).query(api.artifacts.ownerUnlock, { slug }))!.m;
+      expect(await w.opens(w.mate, slug)).toBe(true);
+      await w.t.run((ctx: any) => make(w, { id, conv }, ctx));
+      expect([doubt, await w.opens(w.owner, slug)]).toEqual([doubt, true]);
+      for (const user of [w.mate, w.outsider, null]) await refused(w, slug, user);
+      expect([doubt, (await w.serve(slug, `?m=${m}`)).status]).toEqual([doubt, 403]);
+    }
+  });
+
+  test("a password its author put on the page still stands before a teammate who can't read the card", async () => {
+    const w = await world();
+    const { slug, owner_key } = await w.card("private");
+    expect((await w.post("/cli/artifacts/manage", { slug, owner_key, set: { password: "teal" } })).body.error).toBeUndefined();
+    expect((await w.page(slug)).password_hash).toBeTruthy();
+    const handed = (await w.as(w.mate).query(api.artifacts.ownerUnlock, { slug }))!;
+    expect([!!handed.m, handed.k]).toEqual([true, null]);
+    const wall = await w.serve(slug, `?m=${handed.m}`);
+    expect(wall.text).toContain("password protected");
+    expect(wall.text).not.toContain("Two swatches");
+    expect(await w.as(w.mate).query(api.artifacts.embedInfo, { pages: [{ slug }] })).toEqual([{ slug, gated: true, locked: true, kind: "html" }]);
+    expect(await w.as(w.mate).query(api.artifacts.discussionForApp, { slug })).toBeNull();
+    // The password they were given opens it, and only together with the team's key.
+    const { k } = (await w.post("/cli/artifacts/unlock", { slug, password: "teal" })).body;
+    expect((await w.serve(slug, `?m=${handed.m}&k=${k}`)).text).toContain("Two swatches");
+    expect((await w.serve(slug, `?k=${k}`)).status).toBe(403);
+    // Its owner is past it, as on any page.
+    expect((await w.as(w.owner).query(api.artifacts.ownerUnlock, { slug }))!.k).toBe(k);
+  });
+
+  test("leaving the team, or the session moving out of it, shuts a key already handed out; turning the session private does not", async () => {
     const w = await world();
     const { slug, conv } = await w.card("team");
     const key = async (user: User) => (await w.as(user).query(api.artifacts.ownerUnlock, { slug }))!.m!;
@@ -207,8 +243,13 @@ describe("a page published with a card", () => {
     expect((await w.serve(slug, `?m=${mate}`)).status).toBe(403);
     await refused(w, slug, w.mate);
     expect((await w.serve(slug, `?m=${admin}`)).status).toBe(200);
-    await w.t.run((ctx: any) => ctx.db.patch(conv, { is_private: true, team_visibility: "private" }));
+    const { patchConversationVisibility } = await import("./lib/conversationVisibility");
+    const change = (updates: any) => w.t.run(async (ctx: any) => { await patchConversationVisibility(ctx, await ctx.db.get(conv), updates); });
+    await change({ is_private: true, team_visibility: "private" });
+    expect((await w.serve(slug, `?m=${admin}`)).status).toBe(200);
+    await change({ team_id: undefined });
     expect((await w.serve(slug, `?m=${admin}`)).status).toBe(403);
+    expect(await w.opens(w.owner, slug)).toBe(true);
   });
 
   test("an option's page follows the card, and so does a page a later edit brings", async () => {

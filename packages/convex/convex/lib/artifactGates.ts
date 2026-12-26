@@ -19,7 +19,7 @@
 // password or email wall on top of it never opens it to anyone else.
 //
 // A page published with a decision card (card_gate) is shut the same way and
-// opens with the same token, for the readers of its card (lib/cardPages).
+// opens with the same token, for the members of its card's team (lib/cardPages).
 import { sha256Hex } from "./hash";
 
 export type GatedArtifact = {
@@ -90,7 +90,7 @@ export function teamGateMessage(teamName: string | null | undefined): string {
 }
 
 /** The words a closed decision page shows anyone who may not open it. */
-export const CARD_GATE_MESSAGE = "This page belongs to a decision and opens only for the people who can read that decision";
+export const CARD_GATE_MESSAGE = "This page belongs to a decision and opens only for its team members";
 
 /** True when the artifact's own state makes it unreadable without a token.
  * The email wall counts: it is a capture step, not secrecy, but it still
@@ -109,7 +109,7 @@ export async function gateFailure(
   a: GatedArtifact,
   presented: { k?: string; e?: string; m?: string; now?: number },
   // Whether the member token's holder may open the page today (owner, or a
-  // current member of the gate team, or a reader of its card). Required for a
+  // current member of the gate team, or of its card's team). Required for a
   // member-gated page: without it the gate stays shut.
   admits?: (holder: string) => Promise<boolean>,
 ): Promise<string | null> {

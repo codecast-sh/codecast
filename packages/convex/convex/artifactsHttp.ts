@@ -207,7 +207,7 @@ type AccessInput = {
   edit_mode?: string;
   show_session?: boolean;
   comments?: boolean;
-  /** true: a page this publish creates opens only for its card's readers (`cast decide`). false: open it to anyone with its link. */
+  /** true: a page this publish creates opens only for its card's team (`cast decide`). false: open it to anyone with its link. */
   card_only?: boolean;
 };
 

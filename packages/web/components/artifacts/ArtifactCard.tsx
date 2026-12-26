@@ -61,7 +61,7 @@ export type ArtifactRow = {
   team_gate?: string | null;
   has_password?: boolean;
   email_gate?: boolean;
-  /** Published with a decision card: opens only for the people who can read that card. */
+  /** Published with a decision card: opens only for that card's team. */
   card_only?: boolean;
   expires_at?: number | null;
   edit_mode?: string;
@@ -79,7 +79,7 @@ const KIND_GLYPH: Record<string, { glyph: string; cls: string; label: string }> 
 
 function GateBadges({ a }: { a: ArtifactRow }) {
   const badges: Array<{ icon: React.ReactNode; title: string }> = [];
-  if (a.card_only) badges.push({ icon: <Lock className="w-3 h-3" />, title: "Only people who can read its decision" });
+  if (a.card_only) badges.push({ icon: <Lock className="w-3 h-3" />, title: "Only its decision's team members" });
   if (a.has_password) badges.push({ icon: <Lock className="w-3 h-3" />, title: "Password protected" });
   if (a.email_gate) badges.push({ icon: <Mail className="w-3 h-3" />, title: "Email gate" });
   if (a.expires_at)

@@ -155,7 +155,9 @@ the open decisions by `by_task`.
   document page renders option pages as a comparison row above the option
   list: thumbnail, title, open in a pane, open in full.
 - A page a card publishes is closed from its first version: it opens for its
-  owner and whoever may read the card, asked of the card on every load
+  owner and every signed-in member of the card's team, also when the card's
+  session is private, and for its owner alone when the card is personal or its
+  team is in doubt. The team is asked of the card on every load
   (`artifacts.card_gate`, `convex/lib/cardPages.ts`). `cast decide --public`
   or the page's own sharing panel opens it to anyone with the link. A page
   that existed before the card keeps the access it had.

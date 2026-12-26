@@ -58,7 +58,7 @@ export async function attachOptionPages(
 // A report is a file to publish, or a page already published (its codecast
 // url or slug), attached as it is, the way --option-page attaches one.
 //
-// A page this creates opens only for the people who may read the card. One
+// A page this creates opens only for its owner and the card's team. One
 // that was published from this path before keeps the access it has, and
 // `open` (--public) opens either to anyone with the link.
 export async function publishReport(deps: PublishDeps, file: string, sessionId: string, open: boolean): Promise<{ slug?: string; url?: string; card_only?: boolean }> {
@@ -91,10 +91,10 @@ export function pageAccessLine(published: Array<{ url?: string; card_only?: bool
   const files = published.filter((p) => p.card_only !== undefined);
   const kept = files.filter((p) => !p.card_only);
   const lines: string[] = [];
-  if (files.length && !kept.length) lines.push("  Page opens for: you and the people who can read this card, signed in. For anyone else: --public.");
+  if (files.length && !kept.length) lines.push("  Page opens for: you and this card's team, signed in (a personal card: you alone). For anyone else: --public.");
   else if (files.length && asked) lines.push("  Page opens for: anyone with the link (--public), unless it carries another lock.");
-  else if (files.length) lines.push(`  Page access unchanged: ${kept.map((p) => p.url).join(", ")} was published from this file before, so it keeps the access it had, which may be anyone with the link. For a page only this card's readers can open, save it under a new file name and attach that.`);
-  if (open.length && !asked) lines.push(`  Page stays open to anyone with the link, later versions too: ${open.map(pageShareUrl).join(", ")}. For a page only this card's readers can open, attach the file itself, not a link, under a file name never published before.`);
+  else if (files.length) lines.push(`  Page access unchanged: ${kept.map((p) => p.url).join(", ")} was published from this file before, so it keeps the access it had, which may be anyone with the link. For a page only this card's team can open, save it under a new file name and attach that.`);
+  if (open.length && !asked) lines.push(`  Page stays open to anyone with the link, later versions too: ${open.map(pageShareUrl).join(", ")}. For a page only this card's team can open, attach the file itself, not a link, under a file name never published before.`);
   return lines.join("\n") || null;
 }
 

@@ -1,9 +1,11 @@
 // The team a decision routes to, stamped as session_decisions.team_id so a
 // team's Decisions page and its Flows' decisions read one team's rows by index
 // (by_team_status_created) instead of the deployment's newest. ROUTING only:
-// every read still answers to userMayRead. A decision about a problem goes to
+// every read still answers to userMayRead, except the pages published with a
+// decision (decisionPageTeam). A decision about a problem goes to
 // the problem's team, else to the asking conversation's; unset is personal.
 import type { Doc, Id } from "../_generated/dataModel";
+import { isTeamMember } from "../privacy";
 import { isPriorityCard } from "./priorityCardAccess";
 
 type Ctx = { db: any };
@@ -21,6 +23,22 @@ export async function decisionTeamFor(ctx: Ctx, row: Pick<Doc<"session_decisions
   if (task?.team_id) return task.team_id;
   const conversation: Doc<"conversations"> | null = await ctx.db.get(row.conversation_id);
   return decisionTeamOf(conversation, task);
+}
+
+/**
+ * The team whose members may open the pages published with this decision (lib/cardPages), or null for its owner alone.
+ *
+ * The one read of a routing team that grants something, by the founder's rule for these pages (sd-7973): closed to the
+ * public, open to the whole team, with no narrower circle inside it by default, a private session's decision included.
+ * The decision itself still answers to userMayRead. Null whenever the team is in doubt: none stamped, a stamp that is
+ * not the team its session or task is in now, a deleted team, one its owner is not in. A priority card is its person's.
+ */
+export async function decisionPageTeam(ctx: Ctx, row: Doc<"session_decisions">): Promise<Id<"teams"> | null> {
+  if (!row.team_id || isPriorityCard(row)) return null;
+  if (String((await decisionTeamFor(ctx, row)) ?? "") !== String(row.team_id)) return null;
+  const team = await ctx.db.get(row.team_id);
+  if (!team || team.deleted_at || !(await isTeamMember(ctx as any, row.user_id, row.team_id))) return null;
+  return row.team_id;
 }
 
 /** After a conversation moves team (patchConversationVisibility), its decisions move with it. */
