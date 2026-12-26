@@ -49,6 +49,7 @@ const many = <T,>(n: number, f: (i: number) => T) => Array.from({ length: n }, (
 const KINDS: Array<[string, Shape]> = [
   ["a shape with nothing in it", { ...box, k: "sp", geom: "rect" }],
   ["a line", { ...box, k: "sp", geom: "line", ln: { c: "#000000", w: 1 } }],
+  ["a line with words on it", { ...box, k: "sp", geom: "line", ln: { c: "#000000", w: 1 }, text: text([para([{ t: "a" }])]) }],
   ["a shape of one empty paragraph", { ...box, k: "sp", geom: "rect", text: text([para([])]) }],
   ["a shape of many empty paragraphs", { ...box, k: "sp", geom: "rect", text: text(many(50, () => para([]))) }],
   ["a paragraph of one run", { ...box, k: "sp", geom: "rect", text: text([para([{ t: "a" }])]) }],

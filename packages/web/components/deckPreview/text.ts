@@ -29,8 +29,8 @@ export type TextEnv = {
   /** The styles that apply to the shape, weakest first, before its own list style. */
   chain: Style[];
   body: BodyProps;
-  /** A master or layout: a slide number field shows the number of the slide it is drawn on. */
-  layer?: boolean;
+  /** The number of the slide, which its title says where it has a slide number field. */
+  number?: number;
   /** What the text of this shape, row or part may still take, in units of drawing: text past it is cut. */
   units: Units;
 };
@@ -142,7 +142,7 @@ export function readText(sc: Scanner, env: TextEnv, head = false, title?: { plai
   if (!paras.length) return undefined;
   // The page ends a cut body with an ellipsis: a mark on the paragraph, so that no text, character or weight is added to what the caps hold.
   if (cutHere) paras[paras.length - 1].cut = true;
-  if (title) title.plain = paras.map((p) => p.runs.map((r) => r.t).join("")).join(" ").slice(0, 300);
+  if (title) title.plain = paras.map((p) => p.runs.map((r) => (r.n ? String(env.number ?? "") : r.t)).join("")).join(" ").slice(0, 300);
   const ins = [0, 1, 2, 3].map((i) => body.ins?.[i] ?? INSET[i]) as [number, number, number, number];
   return { paras, anchor: body.anchor ?? "t", ins, ...(body.wrap === false ? { nowrap: true as const } : {}), ...(body.vert ? { vert: body.vert } : {}), ...(head ? { head: true as const } : {}) };
 }
@@ -248,7 +248,8 @@ function readPara(sc: Scanner, env: TextEnv, chain: Style[], body: BodyProps, nu
     if (name === "a:r" || name === "a:fld") {
       const props: Lvl = {};
       let text = "";
-      const slideNumber = name === "a:fld" && env.layer && /^slidenum/.test(sc.attr("type") ?? "");
+      // PowerPoint works the number out, and what the file saved beside the field can be old: the page shows the number of the slide the field is drawn on.
+      const slideNumber = name === "a:fld" && /^slidenum/.test(sc.attr("type") ?? "");
       eachChild(sc, (n) => {
         if (n === "a:rPr") {
           readRPr(sc, props);

@@ -6,7 +6,7 @@ import type { CSSProperties } from "react";
 import type { Box, Cell, Fill, Line, Para, Run, Shape, Slide } from "./model";
 import { DECK_MAX_OUTLINE_CHARS } from "./limits";
 
-/** What drawing a slide needs: the deck's width, the object URL of each picture, and the number of the slide (for the number field of a master). */
+/** What drawing a slide needs: the deck's width, the object URL of each picture, and the number of the slide (for its number fields). */
 export type Draw = { cx: number; urls: string[]; number: number };
 
 const r4 = (n: number) => Math.round(n * 10_000) / 10_000;
@@ -44,14 +44,20 @@ export function diagonalStyle(b: Box, ln: Line | undefined, cx: number): CSSProp
   const length = Math.hypot(b.w, b.h);
   const up = !!b.fh !== !!b.fv;
   const angle = (Math.atan2(b.h, b.w) * 180) / Math.PI;
+  // The end the bar starts from, carried around the middle of the box when the shape is turned.
+  const turn = ((b.rot ?? 0) * Math.PI) / 180;
+  const dx = -b.w / 2;
+  const dy = up ? b.h / 2 : -b.h / 2;
+  const x = b.x + b.w / 2 + dx * Math.cos(turn) - dy * Math.sin(turn);
+  const y = b.y + b.h / 2 + dx * Math.sin(turn) + dy * Math.cos(turn);
   return {
-    left: cq(b.x, cx),
-    top: cq(up ? b.y + b.h : b.y, cx),
+    left: cq(x, cx),
+    top: cq(y, cx),
     width: cq(length, cx),
     height: 0,
     borderTop: ln ? `${cq(Math.max(ln.w, 6_350), cx)} ${ln.dash === "dot" ? "dotted" : ln.dash === "dash" ? "dashed" : "solid"} ${ln.c}` : "none",
     transformOrigin: "0 0",
-    transform: `rotate(${r4(up ? -angle : angle)}deg)`,
+    transform: `rotate(${r4((up ? -angle : angle) + (b.rot ?? 0))}deg)`,
   };
 }
 
@@ -96,9 +102,9 @@ export function cellStyle(c: Cell): CSSProperties {
 
 // ── What a slide that is not drawn still says ──────────────────────────────
 
-const textOfParas = (paras: Para[], into: string[]) => {
+const textOfParas = (paras: Para[], into: string[], number: string) => {
   for (const p of paras) {
-    const line = p.runs.map((r) => r.t).join("").trim();
+    const line = p.runs.map((r) => (r.n ? number : r.t)).join("").trim();
     if (line) into.push(line);
   }
 };
@@ -111,7 +117,8 @@ export type Drawn = { shapes: number; rows: (own: number) => number };
  * that is not on the page. A slide that is not drawn has all of it, one that is coming onto the page piece by piece has what
  * is not in yet, so that every word is on the page once. Cut at a fixed length.
  */
-export function outlineOf(slide: Slide, drawn: Drawn = { shapes: 0, rows: () => 0 }): string {
+export function outlineOf(slide: Slide, drawn: Drawn = { shapes: 0, rows: () => 0 }, slideNumber?: number): string {
+  const number = String(slideNumber ?? "");
   const lines: string[] = [];
   let used = 0;
   for (const [at, s] of slide.shapes.entries()) {
@@ -119,9 +126,9 @@ export function outlineOf(slide: Slide, drawn: Drawn = { shapes: 0, rows: () => 
     const before = lines.length;
     const done = at < drawn.shapes;
     if (s.k === "sp" && s.text && !s.text.head) {
-      if (!done) textOfParas(s.text.paras, lines);
+      if (!done) textOfParas(s.text.paras, lines, number);
     } else if (s.k === "tbl") {
-      for (const row of s.rows.slice(done ? drawn.rows(at) : 0)) for (const cell of row.cells) textOfParas(cell.paras, lines);
+      for (const row of s.rows.slice(done ? drawn.rows(at) : 0)) for (const cell of row.cells) textOfParas(cell.paras, lines, number);
     } else if (s.k === "pic" && s.alt && !done) lines.push(s.alt);
     for (let i = before; i < lines.length; i++) used += lines[i].length;
   }

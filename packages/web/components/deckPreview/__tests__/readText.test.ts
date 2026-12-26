@@ -122,12 +122,12 @@ describe("paragraphs and runs", () => {
     expect(paras(d.slides[0].shapes[0])[0].runs.map((r) => r.f)).toEqual(["serif", "mono", undefined]);
   });
 
-  test("a slide number field in a master shows the number of the slide it is drawn on, and one in a slide keeps its cached text", async () => {
+  test("a slide number field in a master shows the number of the slide it is drawn on, and so does one in a slide, whatever the file saved beside it", async () => {
     const fld = `<a:fld id="{1}" type="slidenum"><a:rPr lang="en-US"/><a:t>&#8249;#&#8250;</a:t></a:fld>`;
     const master = masterOf(sp({ name: "Number", txBox: true, box: [0, 0, 100, 100], paras: `<a:p>${fld}</a:p>` }));
     const d = await read(sp({ txBox: true, box: [0, 0, 100, 100], paras: `<a:p><a:fld id="{2}" type="slidenum"><a:rPr/><a:t>7</a:t></a:fld></a:p>` }), { master });
     expect(d.layers[0][0].k === "sp" && d.layers[0][0].text!.paras[0].runs[0]).toMatchObject({ n: true });
-    expect(paras(d.slides[0].shapes[0])[0].runs[0].t).toBe("7");
+    expect(paras(d.slides[0].shapes[0])[0].runs).toEqual([{ t: "", n: true }]);
   });
 
   test("an equation is a mark, not text", async () => {

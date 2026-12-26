@@ -28,7 +28,7 @@ const SlideCard = memo(function SlideCard({ slide, index, total, data, urls, nea
   const t = useT();
   const number = index + 1;
   const label = `${t("Slide {n} of {total}", { n: String(number), total: String(total) })}${slide.title ? `: ${slide.title}` : ""}`;
-  const d = useMemo<Draw>(() => ({ cx: data.cx, urls, number }), [data.cx, urls, number]);
+  const d = useMemo<Draw>(() => ({ cx: data.cx, urls, number: slide.number ?? number }), [data.cx, urls, slide.number, number]);
   return (
     <section className="dk-slide" aria-label={label} data-dk-slot={index}>
       <div className="dk-bar">

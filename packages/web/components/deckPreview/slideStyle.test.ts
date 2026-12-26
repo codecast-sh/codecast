@@ -3,7 +3,7 @@
 import { describe, expect, test } from "bun:test";
 import { DECK_MAX_OUTLINE_CHARS } from "./limits";
 import type { Row, Shape, Slide } from "./model";
-import { outlineOf } from "./slideStyle";
+import { diagonalStyle, outlineOf } from "./slideStyle";
 
 const para = (t: string) => ({ runs: [{ t }], sz: 18, c: "#000000", f: "sans" as const });
 const sp = (...lines: string[]): Shape => ({ k: "sp", x: 0, y: 0, w: 1, h: 1, geom: "rect", text: { paras: lines.map(para), anchor: "t", ins: [0, 0, 0, 0] } });
@@ -13,7 +13,28 @@ const tbl = (...rows: string[]): Shape => ({ k: "tbl", x: 0, y: 0, w: 1, h: 1, c
 const pic = (alt: string): Shape => ({ k: "pic", x: 0, y: 0, w: 1, h: 1, at: 0, alt });
 const slide = (...shapes: Shape[]): Slide => ({ title: "", layers: [], shapes });
 
+describe("a line", () => {
+  const at = (rot: number | undefined, extra = {}) => diagonalStyle({ x: 0, y: 40, w: 100, h: 20, ...(rot ? { rot } : {}), ...extra }, undefined, 100);
+
+  test("goes from corner to corner of its box, down or up", () => {
+    expect(at(undefined)).toMatchObject({ left: "0cqw", top: "40cqw", width: "101.9804cqw", transform: "rotate(11.3099deg)" });
+    expect(at(undefined, { fv: true })).toMatchObject({ left: "0cqw", top: "60cqw", transform: "rotate(-11.3099deg)" });
+  });
+
+  test("is turned about the middle of its box when the shape is", () => {
+    // The top left corner of a box of 100 by 20, turned a quarter about its middle (50, 50), is at (60, 0).
+    expect(at(90)).toMatchObject({ left: "60cqw", top: "0cqw", transform: "rotate(101.3099deg)" });
+    expect(at(180)).toMatchObject({ left: "100cqw", top: "60cqw", transform: "rotate(191.3099deg)" });
+  });
+});
+
 describe("the outline of a slide", () => {
+  test("says the number of the slide where a number field is", () => {
+    const numbered = sp("x") as Extract<Shape, { k: "sp" }>;
+    numbered.text!.paras[0].runs = [{ t: "Page " }, { t: "", n: true }];
+    expect(outlineOf(slide(numbered), undefined, 12)).toBe("Page 12");
+  });
+
   test("the words of its shapes, its tables and its pictures in reading order, and not the title, which is a heading", () => {
     expect(outlineOf(slide(head("Title"), sp("one", "two"), tbl("a", "b"), pic("a chart"), sp("three")))).toBe("one\ntwo\na\nb\na chart\nthree");
   });

@@ -10,9 +10,10 @@ import { eachChild, intAttr, openRoot, Walk } from "../filePreview/walk";
 import { Cut, Damaged, Scanner } from "../filePreview/xml";
 import { SheetFileError, openZip } from "../sheets/xlsxZip";
 import { ImageUses } from "./imageUses";
-import { guarded, readClrMap, readCSld, readLayout, readLayerAgain, readMaster, targetOf, type CSld, type Layout, type LayerCtx, type Master } from "./layers";
+import { guarded, readClrMap, readCSld, readLayout, readLayerAgain, readMaster, targetOf, unknownBeside, type CSld, type Layout, type LayerCtx, type Master } from "./layers";
 import {
   DECK_MAX_EVENTS,
+  DECK_MAX_FIRST_NUMBER,
   DECK_MAX_LAYER_VARIANTS,
   DECK_MAX_LAYOUTS,
   DECK_MAX_MASTERS,
@@ -104,6 +105,8 @@ export async function parseDeckPreview(bytes: Uint8Array, name: string): Promise
   const defStyle = newStyle();
   let cx = 9_144_000;
   let cy = 6_858_000;
+  /** The number of the first slide listed: a deck may start at another than 1. */
+  let number = 1;
   const slideIds: string[] = [];
   /** Slides are missing: the read stopped before the last one. */
   let stopped = false;
@@ -114,6 +117,7 @@ export async function parseDeckPreview(bytes: Uint8Array, name: string): Promise
   try {
     const sc = new Scanner(presXml, { left: DECK_MAX_SIDE_EVENTS });
     if (!openRoot(sc, "p:presentation")) throw new Damaged();
+    number = intAttr(sc.attr("firstSlideNum"), 0, DECK_MAX_FIRST_NUMBER, 1)!;
     eachChild(sc, (n) => {
       if (n === "p:sldSz") {
         cx = clampSide(intAttr(sc.attr("cx"), 0, DECK_MAX_SIDE * 2), cx);
@@ -163,6 +167,12 @@ export async function parseDeckPreview(bytes: Uint8Array, name: string): Promise
     let theme = themePath ? themes.get(themePath) : undefined;
     if (!theme) {
       theme = (await side(themePath, (sc) => (openRoot(sc, "a:theme") ? readTheme(sc) : undefined))) ?? emptyTheme();
+      // A picture among the theme's fills is named by the theme's own relationships, not by those of the slide that uses the style.
+      const pictures = [...theme.fills, ...theme.bgFills].filter((f) => f?.k === "pic");
+      if (themePath && pictures.length) {
+        const from = { rels: await relsOf(themePath), dir: themePath.slice(0, themePath.lastIndexOf("/")) };
+        for (const f of pictures) f.from = from;
+      }
       if (themePath) themes.set(themePath, theme);
     }
     const t = theme;
@@ -228,7 +238,7 @@ export async function parseDeckPreview(bytes: Uint8Array, name: string): Promise
       throw e;
     }
   };
-  for (const rid of slideIds) {
+  for (const [at, rid] of slideIds.entries()) {
     if (spend.exhausted) {
       spend.cut = true;
       stopped = true;
@@ -245,12 +255,14 @@ export async function parseDeckPreview(bytes: Uint8Array, name: string): Promise
     const sdir = slidePath.slice(0, slidePath.lastIndexOf("/"));
     const layoutPath = targetOf(rels, "slideLayout", sdir);
     const found = layoutPath ? await layoutOf(layoutPath) : null;
-    const slide = await readSlide(xml, slidePath, rels, found, ctx);
+    const slide = await readSlide(xml, slidePath, rels, found, ctx, number + at);
     // A slide that cannot show its master and layout within the deck's draws is not kept without them: the deck stops before it.
     if (!slide) {
       stopped = true;
       break;
     }
+    // A slide's number is its place in the deck's list: the same as its place here, unless the deck starts elsewhere or a slide before it is missing.
+    if (number + at !== slides.length + 1) slide.number = number + at;
     const notesPath = targetOf(rels, "notesSlide", sdir);
     if (notesPath) {
       // The notes have a budget of their own: text past it is cut and says so (notes.ts), so a page with no room left is still read.
@@ -285,9 +297,9 @@ export async function parseDeckPreview(bytes: Uint8Array, name: string): Promise
       for (const use of list) use.at(images.length - 1);
     } else for (const use of list) use.unshown(what);
   }
-  return { cx, cy, slides, layers, images, cut: spend.cut, left: LEFT_KINDS.filter((k) => spend.left.has(k)), ...(stopped ? { stopped: true as const } : {}) };
+  return { cx, cy, slides, layers, images, cut: spend.cut, left: LEFT_KINDS.filter((k) => spend.left.has(k)), ...(spend.simpler ? { simpler: true as const } : {}), ...(stopped ? { stopped: true as const } : {}) };
 
-  async function readSlide(xml: string, path: string, rels: Map<string, Rel>, found: Found | null, c: LayerCtx): Promise<Slide | null> {
+  async function readSlide(xml: string, path: string, rels: Map<string, Rel>, found: Found | null, c: LayerCtx, number: number): Promise<Slide | null> {
     const master = found?.master;
     const theme = master?.theme ?? emptyTheme();
     // The slide may override the layout's color map (`p:clrMapOvr`).
@@ -305,6 +317,7 @@ export async function parseDeckPreview(bytes: Uint8Array, name: string): Promise
       layout: found?.layout.phs,
       master: master?.phs,
       title: slideTitle,
+      number,
     };
     const cs: CSld = { shapes: [] };
     let hidden = false;
@@ -323,8 +336,7 @@ export async function parseDeckPreview(bytes: Uint8Array, name: string): Promise
           readCSld(sc, env, cs);
           return Walk.Done;
         }
-        // Transitions come wrapped in a choice of their own: how the slide plays, not what it holds.
-        if (name !== "mc:AlternateContent") c.spend.unknown(name);
+        unknownBeside(c.spend, name);
       });
     });
     events.left -= Math.min(events.left, startEvents - own.left);

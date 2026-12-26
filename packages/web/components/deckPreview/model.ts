@@ -32,7 +32,7 @@ export type Run = {
   href?: string;
   /** Raised (1) or lowered (-1). */
   v?: 1 | -1;
-  /** A slide number field in a master or layout: the page shows the number of the slide it is drawn on. */
+  /** A slide number field, on the slide or in its master or layout: the page shows the number of the slide it is drawn on. */
   n?: true;
   /** An equation, which is not drawn: the page shows a small mark in its place. */
   eq?: true;
@@ -86,6 +86,8 @@ export type Shape =
 export type Slide = {
   /** The title, for the label of the slide. */
   title: string;
+  /** The number PowerPoint gives the slide, when it is not its place among `slides`. */
+  number?: number;
   hidden?: true;
   bg?: Fill;
   /** Indexes into `DeckPreviewData.layers`, drawn first to last under the slide's own shapes. */
@@ -113,6 +115,8 @@ export type DeckPreviewData = {
   cut: boolean;
   /** What the deck holds that is not shown, in the order of `LEFT_KINDS`; empty for an ordinary deck. */
   left: Left[];
+  /** A shape is drawn as a plainer one than the deck names: a box for an arrow or a star, a straight line for a curved one. */
+  simpler?: true;
   /** The reader stopped before the last slide: slides are missing, and not only a part of one. */
   stopped?: true;
 };

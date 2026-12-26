@@ -45,6 +45,8 @@ export type ReadEnv = {
   units?: Units;
   /** The title of the slide. */
   title: { plain: string };
+  /** The number PowerPoint gives the slide being read. */
+  number?: number;
 };
 
 /** The children of a shape tree. */
@@ -285,7 +287,7 @@ export class ShapeReader {
           }
           isTitle = nv.ph.type === "title" || nv.ph.type === "ctrTitle";
         }
-        const tenv: TextEnv = { spend, pal, theme, rels: env.rels, chain, body, layer: !!env.collect, units: env.units ?? new Units(DECK_MAX_SHAPE_UNITS) };
+        const tenv: TextEnv = { spend, pal, theme, rels: env.rels, chain, body, number: env.number, units: env.units ?? new Units(DECK_MAX_SHAPE_UNITS) };
         const title = { plain: "" };
         text = readText(sc, tenv, isTitle, title);
         if (isTitle && title.plain && !env.title.plain) env.title.plain = title.plain.trim();
@@ -328,6 +330,8 @@ export class ShapeReader {
     const resolved: Fill | undefined = g.geom === "line" ? undefined : this.fill(sfill, fillPh);
     const line = resolveLine(sln, pal, linePh);
     if (!resolved && !line && !text) return undefined;
+    // An arrow or a star drawn as its box looks like one only where the box is seen: words in a shape with no fill and no outline are where they belong.
+    if (g.simpler && (resolved || line)) this.spend.simpler = true;
     const shape: Shape = { k: "sp", ...box, geom: g.geom };
     if (g.radius !== undefined) shape.radius = g.radius;
     if (resolved) shape.fill = resolved;
@@ -339,8 +343,14 @@ export class ShapeReader {
   /** A fill as the page draws it, with a picture fill registered with the uses of that picture. */
   private fill(f: SFill | null | undefined, ph: Rgb | undefined): Fill | undefined {
     const { env } = this;
+    const from = f?.k === "pic" ? f.from : undefined;
+    // A theme paints its texture in two shades of the color the style is used with. The page has no such effect, and the texture in its own gray would hide the words on it: the color alone is drawn, and said.
+    if (from && f?.k === "pic" && f.tone) {
+      env.spend.omit("images");
+      return resolveFill({ k: "solid", c: f.tone }, env.pal, ph, () => undefined);
+    }
     return resolveFill(f, env.pal, ph, (rid) => {
-      const found = env.uses.find(env.spend, env.rels, env.dir, rid);
+      const found = env.uses.find(env.spend, from?.rels ?? env.rels, from?.dir ?? env.dir, rid);
       if (!found.part) {
         // A picture the shape was filled with that is not there to be read (outside the file, or past a cap): left out, and said.
         env.spend.omit("images");
@@ -409,6 +419,9 @@ export class ShapeReader {
         if (nv.ph && !env.collect) info = findIn(env.layout, nv.ph) ?? findInMaster(env.master, nv.ph);
         return Walk.Done;
       }
+      // PowerPoint for Mac writes a pasted PDF as a choice only a Mac draws, with a bitmap of it as the fallback: the fallback is the one to show.
+      if (name === "mc:AlternateContent" || name === "mc:Fallback") return Walk.Into;
+      if (name === "mc:Choice") return;
       if (name === "p:blipFill") {
         eachChild(sc, (n) => {
           if (n === "a:blip") rid = sc.attr("r:embed") ?? sc.attr("r:link");
@@ -429,13 +442,19 @@ export class ShapeReader {
       }
       this.spend.unknown(name);
     });
-    if (env.collect) return undefined;
+    // Of a layout or master its placeholders and what it hides are not on the slides, and nothing is said of them. A logo or a photo it draws is on every slide.
+    if (env.collect && (nv.ph || nv.hidden)) return undefined;
     if (nv.hidden) {
       this.spend.omit("images");
       return undefined;
     }
     const box = xfrm ?? info?.box;
-    if (!box) return undefined;
+    if (!box) {
+      // A picture with nowhere to be drawn: said, as it is for words and frames.
+      this.spend.omit("images");
+      return undefined;
+    }
+    if (geom?.simpler) this.spend.simpler = true;
     if (nv.media) return { k: "ph", ...box, what: nv.media, alt: nv.alt || undefined };
     const found = env.uses.find(env.spend, env.rels, env.dir, rid);
     if (found.linked) return { k: "ph", ...box, what: "linked", alt: nv.alt || undefined };
@@ -470,7 +489,7 @@ export class ShapeReader {
       this.spend.omit("shapes");
       return undefined;
     }
-    return this.env.collect ? undefined : { k: "ph", ...box, what: "ink" };
+    return { k: "ph", ...box, what: "ink" };
   }
 
   // ── Tables and the frames that hold what the page cannot draw ─────────────
@@ -505,7 +524,7 @@ export class ShapeReader {
             return;
           }
           if (!xfrm || nv.hidden) return;
-          const tenv: Omit<TextEnv, "units"> = { spend: env.spend, pal: env.pal, theme: env.theme, rels: env.rels, chain: [env.defStyle], body: {}, layer: !!env.collect };
+          const tenv: Omit<TextEnv, "units"> = { spend: env.spend, pal: env.pal, theme: env.theme, rels: env.rels, chain: [env.defStyle], body: {} };
           result = readTable(sc, tenv, xfrm);
           return Walk.Done;
         });
@@ -514,7 +533,7 @@ export class ShapeReader {
       kind = /chart/.test(uri) ? "chart" : /diagram/.test(uri) ? "diagram" : "object";
       return; // skipped whole: an embedded object is a mark, not something read
     });
-    if (env.collect) return undefined;
+    if (env.collect && (nv.ph || nv.hidden)) return undefined;
     if (nv.hidden) {
       this.spend.omit("shapes");
       return undefined;
@@ -536,7 +555,7 @@ function readSpPr(sc: Scanner): { box?: Box; geom?: Geom; fill?: SFill | null; l
     if (n === "a:xfrm") out.box = readXfrm(sc)?.box;
     else if (n === "a:prstGeom") out.geom = readPrst(sc);
     else if (n === "a:custGeom") {
-      out.geom = { geom: "rect" };
+      out.geom = { geom: "rect", simpler: true };
       return;
     } else if (isFillName(n)) {
       const f = readFill(sc);

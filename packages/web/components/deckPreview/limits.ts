@@ -14,6 +14,8 @@ export const DECK_MAX_SLIDE_EVENTS = 300_000;
 export const DECK_MAX_SIDE_EVENTS = 300_000;
 /** Slides kept. Measured in Chromium, 1,000 slides draw in about a second because only those near the view are drawn in full. */
 export const DECK_MAX_SLIDES = 1_000;
+/** The highest number a deck may give its first slide (PowerPoint's own limit). */
+export const DECK_MAX_FIRST_NUMBER = 9_999;
 /** Shapes one slide keeps (a group's children count, a group does too), and shapes one layout or master keeps. */
 export const DECK_MAX_SHAPES = 1_500;
 export const DECK_MAX_LAYER_SHAPES = 300;

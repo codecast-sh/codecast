@@ -66,6 +66,11 @@ function keep(c: LayerCtx, shapes: Shape[]): number {
   return c.layers.length - 1;
 }
 
+/** An element beside the `p:cSld` of a slide, a layout or a master that nothing reads. A transition comes wrapped in a choice of its own: how the slide plays, not what it holds. */
+export function unknownBeside(spend: Spend, name: string): void {
+  if (name !== "mc:AlternateContent") spend.unknown(name);
+}
+
 /** Runs a read of one part, which may run out of a budget: what was read stays, and the deck says it was cut. */
 export function guarded(spend: Spend, read: () => void): void {
   try {
@@ -97,7 +102,7 @@ export function readMaster(sc: Scanner, xml: string, c: LayerCtx, theme: Theme, 
         });
         return Walk.Done;
       }
-      c.spend.unknown(name);
+      unknownBeside(c.spend, name);
     }),
   );
   return { theme, map, styles, phs: env.collect!, layer: keep(c, cs.shapes), bg: cs.bg, bgAgain: cs.bgAgain };
@@ -116,7 +121,7 @@ export function readLayout(sc: Scanner, xml: string, c: LayerCtx, master: Master
         readCSld(sc, env, cs);
         return Walk.Done;
       }
-      c.spend.unknown(name);
+      unknownBeside(c.spend, name);
     }),
   );
   return { phs: env.collect!, layer: keep(c, cs.shapes), bg: cs.bg, bgAgain: cs.bgAgain, showMaster: show !== "0" && show !== "false", map };

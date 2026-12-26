@@ -22,6 +22,8 @@ export class Spend {
   cut = false;
   /** What the deck holds that the page does not draw (see `omit`). */
   readonly left = new Set<Left>();
+  /** A shape is drawn as a plainer one than the deck names (geometry.ts). */
+  simpler = false;
   nest = 0;
   private drawn = DECK_MAX_DRAWN;
   private chars = DECK_MAX_CHARS;
