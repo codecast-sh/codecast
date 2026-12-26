@@ -47,6 +47,8 @@ export interface StampFile {
   removed?: true;
   /** Its project's folder is gone from the laptop (heldProjects.ts), or it is a key that stays there: carried forward as it was, neither checked nor pruned. */
   held?: true;
+  /** Kept as a key: a link's own name may not say so once the laptop stops naming it. Gone when the file is sent again. */
+  key?: true;
   alias?: string;
   satisfied_alias?: { project: string; target: string };
   mcp_disabled?: string[];
@@ -1011,10 +1013,10 @@ export async function applyMirrorBundle(bundle: ParsedBundle, opts: ApplyOptions
       if (carried) { stampFiles[rel] = carried; continue; }
       // A push never deletes a key, by its path or, for a link to one, as the bundle names it: what is here may be in use. The entry
       // is held, so a version listed later replaces the mirror's own and not the host's edit; with git's version here, git decides.
-      if ((isKeyPath(rel) || bundle.header.unmanaged_roots?.includes(rel)) && !info.removed) {
+      if ((isKeyPath(rel) || info.key || bundle.header.unmanaged_roots?.includes(rel)) && !info.removed) {
         const here = await keyHere(home, rel, tracking);
-        if (here && !opts.previousStamp?.files[rel]?.held) (result.kept ??= []).push({ path: rel, error: "it is a key, by its path or by the file it links to, and a push never deletes those" });
-        if (here && !here.committed) stampFiles[rel] = { ...info, held: true };
+        if (here && !info.key) (result.kept ??= []).push({ path: rel, error: "it is a key, by its path or by the file it links to, and a push never deletes those" });
+        if (here && !here.committed) stampFiles[rel] = { ...info, held: true, key: true };
         continue;
       }
       if (bundle.header.unmanaged_roots?.some((root) => !held.roots.includes(root) && (rel === root || rel.startsWith(`${root}/`)))) continue;
