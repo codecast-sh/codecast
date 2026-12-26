@@ -105,8 +105,9 @@ async function supersedeBelow(ctx: any, team: Id<"teams">, repository: string, l
  * Queue commits for a lane unless already known (any status). Returns how many were queued. `tip` is the commit a push
  * left main at: when it carries its `before` (main fast-forwarded to it: a forced push, or a head a watcher sees first,
  * comes without one), its main run takes its passed landing run's verdict (adoptLanding) rather than queueing.
+ * `look` says the commits were read off main and may span several pushes, so that verdict is the tip's alone.
  */
-async function enqueueCommits(ctx: any, team: Id<"teams">, repository: string, l: Lane, ev: Event, commits: QueuedCommit[], opts: { landing?: string; tip?: string; askedRunId?: string } = {}): Promise<number> {
+async function enqueueCommits(ctx: any, team: Id<"teams">, repository: string, l: Lane, ev: Event, commits: QueuedCommit[], opts: { landing?: string; tip?: string; askedRunId?: string; look?: boolean } = {}): Promise<number> {
   const { landing, askedRunId } = opts;
   const now = Date.now();
   let added = 0;
@@ -115,9 +116,10 @@ async function enqueueCommits(ctx: any, team: Id<"teams">, repository: string, l
     if (await leaseAt(ctx, team, repository, sha, l, ev)) continue;
     if (ev === "push" && c.before && opts.tip && sha === sha40(opts.tip) && (await adoptLanding(ctx, team, repository, sha, l))) {
       // The commits this push brought under the tip are judged with it, as a widened run's are (supersedeJudged): the
-      // landing run's base sat at or below the push's `before`, and the pool runs only main's tips.
+      // landing run's base sat at or below the push's `before`, and the pool runs only main's tips. An earlier push's
+      // commit is not: the landing run may have compared only what came after it, so after a look they stay queued.
       const stop = commits[0]?.before;
-      await supersedeBelow(ctx, team, repository, l, sha, sha40(c.before), stop ? sha40(stop) : undefined);
+      if (!opts.look) await supersedeBelow(ctx, team, repository, l, sha, sha40(c.before), stop ? sha40(stop) : undefined);
       continue;
     }
     const id = await ctx.db.insert("ci_leases", {
@@ -234,7 +236,7 @@ export const enqueue = mutation({
     const { team, repository } = await teamOf(ctx, args);
     if ((args.event ?? "push") !== "push") throw new Error("Only GitHub's webhook queues a pull request head.");
     if (args.commits.length > 100) throw new Error("Enqueue at most 100 commits at once.");
-    return { added: await enqueueCommits(ctx, team, repository, args.lane, "push", args.commits, { tip: args.commits.at(-1)?.sha }) };
+    return { added: await enqueueCommits(ctx, team, repository, args.lane, "push", args.commits, { tip: args.commits.at(-1)?.sha, look: true }) };
   },
 });
 
@@ -557,7 +559,7 @@ export const queueWatched = internalMutation({
     const tip = args.commits.at(-1)?.sha;
     if (!pool || !tip) return { queued: 0 };
     let queued = 0;
-    for (const l of pool.lanes) queued += await enqueueCommits(ctx, args.team_id, args.repository, l, "push", args.commits, { tip });
+    for (const l of pool.lanes) queued += await enqueueCommits(ctx, args.team_id, args.repository, l, "push", args.commits, { tip, look: true });
     await ctx.db.patch(pool._id, { seen_head: tip });
     return { queued };
   },

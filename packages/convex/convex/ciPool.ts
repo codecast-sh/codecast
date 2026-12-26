@@ -299,7 +299,8 @@ const WATCH_COMMITS = 50;
 
 /**
  * Queue what main moved to since the last look, for a push whose webhook never came or queued nothing. The rules are
- * the webhook's (shared pushQueue), and a commit it queued is left as it stands. A quiet minute costs one query and one
+ * the webhook's (shared pushQueue), and a commit it queued is left as it stands. A look may span several pushes, so a
+ * tip that takes its landing run's pass leaves the commits below it queued (enqueueCommits `look`). A quiet minute costs one query and one
  * conditional request, which GitHub answers 304 and does not count against the rate limit; it writes nothing.
  */
 export async function watchMain(ctx: Pick<ActionCtx, "runQuery" | "runMutation">): Promise<{ queued: number }> {
