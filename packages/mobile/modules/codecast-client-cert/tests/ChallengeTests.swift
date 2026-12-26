@@ -63,6 +63,11 @@ func runChallengeTests() {
     check(system(port) && port.ask == nil, "another port of the same host gets nothing")
     let plain = answer("convex.example.com", 8443, scheme: "http", original: url("http://convex.example.com:8443/a"), current: url("http://convex.example.com:8443/a"))
     check(system(plain), "http gets nothing, whatever the host")
+    // The challenge names the server, and the request's URLs alone do not decide: a challenge from another
+    // server (or port, or as plain http) on a request whose URLs are the armed origin gets nothing.
+    check(system(answer("other.example.com", 8443, original: home, current: home)), "a challenge from another host on a request for ours gets nothing")
+    check(system(answer("convex.example.com", 9443, original: home, current: home)), "a challenge from another port on a request for ours gets nothing")
+    check(system(answer("convex.example.com", 8443, scheme: "http", original: home, current: home)), "a plain http challenge on a request for ours gets nothing")
     let wrongURL = answer("convex.example.com", 8443, original: url("http://convex.example.com:8443/a"), current: url("http://convex.example.com:8443/a"))
     check(system(wrongURL), "a challenge that says https for an http URL gets nothing")
 
