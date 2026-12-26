@@ -23272,7 +23272,7 @@ program.hook('preAction', (thisCommand, actionCommand) => {
 // names the session, so a person's shell never pays the round-trip.
 program.hook('postAction', async (_thisCommand, actionCommand) => {
   const sessionId = sessionIdFromEnv();
-  if (!sessionId) return;
+  if (!sessionId || !readConfig()?.auth_token) return; // signed out there is no log to ask for, and asking would end the command with an error
   const names: string[] = [];
   for (let c: typeof actionCommand | null = actionCommand; c && c !== program; c = c.parent) names.unshift(c.name());
   const json = !!actionCommand.opts().json || process.argv.includes("--json");
