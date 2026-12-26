@@ -1,5 +1,5 @@
 // The ledger behind noMemory.words.guard.test.ts: how many places in each convex module read a session's words straight off
-// a row (title, subtitle, idle_summary, headline, thread_state, first_prompt, by the names the code gives a session). The
+// a row (title, subtitle, idle_summary, thread_state, first_prompt and the headline of an insight, by the names the code gives a session). The
 // way a session's words reach an agent is `wordOf` (lib/searchSelf.ts); a direct read is allowed only where it is counted
 // here, and a new one fails the guard until a person says which of the two lists it belongs to and why.
 //
