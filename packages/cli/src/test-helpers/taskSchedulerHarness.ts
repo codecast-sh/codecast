@@ -32,6 +32,8 @@ export interface MockCalls {
   completed: string[];
   /** The exact prompt each injection carried. */
   prompts: string[];
+  /** Each hand-back request, with the firings it named. */
+  handedBack: Array<Array<{ task_id: string; claimed_at?: number }>>;
   /** Firings the precheck gate refused, with what it reported. */
   skipped: Array<{ taskId: string; reason: string; command: string; exitCode?: number; timedOut: boolean; source?: string }>;
 }
@@ -40,7 +42,7 @@ export function makeScheduler(
   dueTasks: any[],
   opts: { claimResult?: (task: any) => any; filing?: "stashed" | "killed" | null; frame?: string; runsFile?: string } = {},
 ) {
-  const calls: MockCalls = { claimed: [], failed: [], injected: [], completed: [], prompts: [], skipped: [] };
+  const calls: MockCalls = { claimed: [], failed: [], injected: [], completed: [], prompts: [], handedBack: [], skipped: [] };
   const byId = new Map(dueTasks.map((t) => [t._id, t]));
   const syncService = {
     getDueTasks: async () => dueTasks,
@@ -62,6 +64,10 @@ export function makeScheduler(
       calls.completed.push(taskId);
     },
     renewTaskLease: async () => true,
+    handBackFirings: async (firings: MockCalls["handedBack"][number]) => {
+      calls.handedBack.push(firings);
+      return firings.length;
+    },
     // The injection path reads the session's inbox filing to decide whether to
     // append the stashed preamble. The real one fails open (null on any error);
     // the fake must exist at all, or the read throws and the whole injection is
@@ -94,7 +100,7 @@ export function makeScheduler(
     log: () => {},
     runsFile: opts.runsFile ?? path.join(dir, "trigger-runs.json"),
   });
-  return { scheduler: scheduler as any, calls };
+  return { scheduler: scheduler as any, calls, syncService };
 }
 
 export const spawnTask = (id: string, projectPath?: string) => ({

@@ -35179,6 +35179,7 @@ async function main(): Promise<void> {
     clearInterval(appServerRecoveryTimer);
     skipRespawn = true;
     log("Shutting down gracefully");
+    taskScheduler.beginShutdown();
 
     // Hard exit guarantee: if graceful shutdown takes too long, force exit.
     // This prevents zombie daemons that hold the event loop open via in-flight retries.
@@ -35246,6 +35247,9 @@ async function main(): Promise<void> {
     }
     retryQueue.stop();
 
+    // Last, so a precheck that ended meanwhile has reported for itself.
+    const firingsHandedBack = taskScheduler.handBackUnstarted();
+
     // Give back any command lease still held, so the next daemon on this device
     // is offered the command now rather than after the grace window.
     try {
@@ -35257,6 +35261,7 @@ async function main(): Promise<void> {
     } catch (err) {
       log(`Command claim release failed: ${err instanceof Error ? err.message : String(err)}`);
     }
+    await firingsHandedBack;
 
     for (const sync of fileSyncs.values()) {
       sync.stop();

@@ -219,3 +219,45 @@ test("a watch cannot be created on, moved to or enabled on a hosted session", as
   await t.mutation(api.agentTasks.updateTask, { ...args, originating_conversation_id: null, watch: true });
   expect((await row())?.watch).toBe(true);
 });
+
+test("a stopping daemon hands back a firing that never started: due at once, no retry counted, its slot kept", async () => {
+  const { t, id, claim, row } = await fixture();
+  const before = await row();
+  const claimed = await t.mutation(api.agentTasks.claimTask, claim);
+  const firings = [{ task_id: id, claimed_at: claimed!.firing_claimed_at }];
+  const back = { ...auth, daemon_id: claim.daemon_id, firings };
+  expect(await t.mutation(api.agentTasks.handBackFirings, { ...back, daemon_id: "other" })).toBe(0);
+  expect((await row())?.status).toBe("running");
+  expect(await t.mutation(api.agentTasks.handBackFirings, back)).toBe(1);
+  const after = await row();
+  expect(after).toMatchObject({ status: "scheduled", run_at: before!.run_at, retry_count: 0, run_count: 0 });
+  expect(after?.lease_holder).toBeUndefined();
+  expect((await t.query(api.agentTasks.getDueTasks, auth)).map((task) => task._id)).toEqual([id]);
+  expect(await t.mutation(api.agentTasks.handBackFirings, back)).toBe(0);
+});
+
+test("a hand-back leaves a started run, and a firing the restarted daemon claimed since, as they are", async () => {
+  const { t, id, owner, claim, row } = await fixture();
+  const now = Date.now();
+  const handBack = (claimed_at?: number) =>
+    t.mutation(api.agentTasks.handBackFirings, { ...auth, daemon_id: claim.daemon_id, firings: [{ task_id: id, claimed_at }] });
+  try {
+    setSystemTime(now);
+    const first = await t.mutation(api.agentTasks.claimTask, claim);
+    // The claim's answer was lost, so the daemon cannot say when it was.
+    expect(await handBack()).toBe(1);
+    setSystemTime(now + 5_000);
+    // The same daemon identity, after its restart.
+    const second = await t.mutation(api.agentTasks.claimTask, claim);
+    expect(await handBack(first!.firing_claimed_at)).toBe(0);
+    expect((await row())?.status).toBe("running");
+    await t.run((ctx) => ctx.db.insert("conversations", {
+      user_id: owner, session_id: "run", status: "active", agent_type: "claude_code", agent_task_id: id,
+      started_at: now, updated_at: now, message_count: 1, is_private: false,
+    }));
+    expect(await handBack(second!.firing_claimed_at)).toBe(0);
+    expect((await row())?.status).toBe("running");
+  } finally {
+    setSystemTime();
+  }
+});
