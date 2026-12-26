@@ -140,16 +140,12 @@ export function homeLoginReason(homeRel: string): string | null {
   return null;
 }
 
-/**
- * Names of keys, token files and stores, at any depth: the mirror never carries
- * one, tar leaves them out of a folder fetched from outside a repo, and a cloud
- * start leaves an untracked one behind unless the project names it.
- */
+// Keys, token files and stores, at any depth: the mirror and a fetch from outside a repo never carry one, and a
+// cloud start leaves an untracked one behind unless the project names it.
 export const CREDENTIAL_FILE_NAMES: readonly string[] = [
   ".ssh", ".aws", ".gnupg", ".kube", ".netrc", ".npmrc", ".pgpass", ".git-credentials", ".credentials.json", "auth.json", "oauth_creds.json", "hosts.yml",
   ".env", ".env.*", "*.pem", "*.key", "*.p8", "*.p12", "*.pfx", "*.jks", "*.keystore", "*.kdbx", "*.keychain", "*.keychain-db",
-  "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "id_ecdsa_sk", "id_ed25519_sk",
-  "credentials*.json", "auth.json.*", "pass.txt", "passwords.txt", "passwords.csv", "*.1password",
+  "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "id_ecdsa_sk", "id_ed25519_sk", "credentials*.json", "auth.json.*", "pass.txt", "passwords.txt", "passwords.csv", "*.1password",
 ];
 
 export const CONTEXT_DENYLIST: readonly string[] = [
