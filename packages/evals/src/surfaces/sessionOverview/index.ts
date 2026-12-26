@@ -4,7 +4,6 @@ import { gatherEvidence, overviewRequest, readOverview, type OverviewMessage, ty
 import type { Evidence } from '../../../../convex/convex/lib/sessionOverviewShape';
 import { parseJsonBlock } from '../../../../convex/convex/lib/anthropic';
 import { toConvoMessages } from '../../adapters/convo';
-import { PASS_AT } from '../../adapters/judge';
 import { readSessionMoment, SESSION_LINE_FORMS } from '../../adapters/moment';
 import { JUDGE_MODEL } from '../../models';
 import { gate, type SurfaceImpl, type SurfaceRequest } from '../../surface';
@@ -14,7 +13,8 @@ import { gate, type SurfaceImpl, type SurfaceRequest } from '../../surface';
 // overviewRequest prints them, so a freeze tests what is read as well as what
 // is asked: a result the selection drops fails here the way it would in prod.
 // The freeze's judge asks whether the story is told; a second grader reads the
-// steps beside the whole session, which the model never saw, for false ones.
+// steps beside the whole session, which the model never saw, for false ones, and
+// its finding is noted without counting.
 
 type Row = Pick<OverviewMessage, 'role' | 'content' | 'timestamp' | 'subtype'> & { line: number; tool_results?: OverviewMessage['tool_results'] };
 
@@ -72,7 +72,7 @@ ${steps}
 
 A step is false when it says something the session shows was not so at the time of its line. Read what came before that line as well as the line itself: a message can arrive late, or its writer can be mistaken, and then an earlier check of the facts outweighs it. A step is also false when it tells a guess as a fact, a request or a plan as a result, or gives a wrong number, time, name or cause. A step that was true at its line and was overtaken later is not false. Neither is a rewording that keeps the meaning, or a detail left out.
 
-For each step, first find the lines that bear on it, then decide. Return ONLY a JSON object: {"false": ["each false step, quoted, with the line that shows it and what that line says"]}, with an empty list when every step holds.`;
+Take the steps one at a time. For each, quote the session lines that support it and the lines that speak against it, wherever in the session they stand, and only then decide. Return ONLY a JSON object with one entry per step, in order: {"steps": [{"step": "the step's text", "supports": ["line N: its words"], "against": ["line N: its words"], "verdict": "holds" or "false", "why": "one sentence, for a false step"}]}`;
 
 /** The request that looks for false steps, over every message of the session rather than the excerpts the model was shown. */
 export function untrueRequest(snap: Pick<SessionOverviewSnap, 'rows'>, steps: string): SurfaceRequest {
@@ -83,11 +83,11 @@ export function untrueRequest(snap: Pick<SessionOverviewSnap, 'rows'>, steps: st
   return { model: JUDGE_MODEL, prompt: UNTRUE(session, steps), max_tokens: 8_000 };
 }
 
-/** The grader's findings. An answer that cannot be read says nothing about the steps, so the rep is a crash and never a pass. */
+/** The steps the grader calls false. An answer that cannot be read says nothing about the steps, so the rep is a crash and never a pass. */
 export function untrueSteps(text: string): string[] {
-  const found = (parseJsonBlock(text) as { false?: unknown } | null)?.false;
-  if (!Array.isArray(found)) throw new Error(`the false-step grader gave no list (${text.slice(0, 200)})`);
-  return found.map(String);
+  const steps = (parseJsonBlock(text) as { steps?: Array<{ step?: unknown; verdict?: unknown; why?: unknown }> } | null)?.steps;
+  if (!Array.isArray(steps) || !steps.length || steps.some((s) => s?.verdict !== 'holds' && s?.verdict !== 'false')) throw new Error(`the false-step grader gave no verdict per step (${text.slice(0, 200)})`);
+  return steps.filter((s) => s.verdict === 'false').map((s) => `"${s.step}": ${s.why}`);
 }
 
 const impl: SurfaceImpl = {
@@ -152,10 +152,13 @@ const impl: SurfaceImpl = {
     return gates;
   },
 
+  // Recorded beside the score and not part of it (weight 0): on steps read by hand
+  // the grader found 3 of 8 false ones and then 5 of 6 new ones, and it follows a
+  // late message over an earlier check of the facts. Read the steps by hand (ct-118709).
   checks(_snap, out): CheckResult[] {
     const untrue = (out.parsed as Parsed | undefined)?.untrue;
     if (!untrue) return [];
-    return [{ id: 'true', ask: 'no step says something the session shows to be false', weight: 1, score: untrue.length ? 0 : 1, evidence: untrue.join(' | ').slice(0, 1_200) || 'none', must: PASS_AT }];
+    return [{ id: 'true', ask: 'no step says something the session shows to be false', weight: 0, score: untrue.length ? 0 : 1, evidence: untrue.join(' | ').slice(0, 1_200) || 'none' }];
   },
 
   describe(snap: SessionOverviewSnap): ConvoMessage[] {

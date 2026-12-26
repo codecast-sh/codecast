@@ -1,9 +1,10 @@
 import { describe, expect, test } from 'bun:test';
 
+import { scoreOf } from '../../adapters/replay';
 import impl, { untrueRequest, untrueSteps } from './index';
 
-// The false-step grader: it reads the whole session, tool rows aside, and one
-// false step fails the rep whatever the freeze's judge gave it.
+// The false-step grader: it reads the whole session, tool rows aside, and
+// what it finds is recorded without moving the score.
 
 const rows = [
   { role: 'user' as const, content: 'Fix both findings', timestamp: 0, line: 1 },
@@ -21,14 +22,18 @@ describe('session-overview: false steps', () => {
     expect(prompt).not.toContain('tool output');
   });
 
-  test('one false step falls under the floor, none passes', () => {
+  test('a false step is recorded and leaves the score to the judge', () => {
     expect(check([])).toMatchObject([{ id: 'true', score: 1 }]);
-    const [failed] = check(['"Both fixes are being made": line 2 has them in the checkout']);
-    expect(failed!.score).toBeLessThan(failed!.must!);
+    const found = '"Both fixes are being made": line 2 has them in the checkout';
+    expect(check([found])).toMatchObject([{ score: 0, evidence: found }]);
+    const judged = { id: 'criteria', ask: '', weight: 1, score: 0.8 };
+    expect(scoreOf([], [...check([found]), judged])).toMatchObject({ pass: true, score: 0.8 });
   });
 
-  test('an answer without a list is a crash, never a pass', () => {
-    expect(untrueSteps('{"false": []}')).toEqual([]);
-    expect(() => untrueSteps('every step holds')).toThrow();
+  test('only the steps called false come back, and an answer without a verdict per step is a crash', () => {
+    const answer = (...verdicts: string[]) => JSON.stringify({ steps: verdicts.map((verdict, n) => ({ step: `Step ${n}`, supports: [], against: [], verdict, why: 'line 2' })) });
+    expect(untrueSteps(answer('holds', 'false'))).toEqual(['"Step 1": line 2']);
+    expect(untrueSteps(answer('holds'))).toEqual([]);
+    for (const bad of [answer(), answer('unsure'), 'every step holds']) expect(() => untrueSteps(bad)).toThrow();
   });
 });
