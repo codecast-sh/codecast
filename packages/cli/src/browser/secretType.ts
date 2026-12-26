@@ -26,6 +26,12 @@
  * and the insert (a redirect, or a page that navigated when the field took
  * focus) is refused. The checks run again right before the value is inserted.
  *
+ * A page its server sandboxes (every published codecast page) has an opaque
+ * security origin, which Chrome 159 reports as "://" where 157 gave the URL's
+ * origin. Its URL still says who served it. By default that URL
+ * counts, as on any https page. Strict Sites refuse it: a host that sandboxes
+ * its pages does so because they come from different authors.
+ *
  * Only values the transcript redaction knows (redactionValuesOf: a key, a
  * login's password) are typed as secrets, so if one ever shows up in output
  * (a snapshot of a text field, a page echoing it) the daemon's known-value
@@ -88,6 +94,10 @@ export function webOrigin(url: string): string | null {
   }
 }
 
+/** Marks the URL of a sandboxed document, whose security origin is opaque. No URL with it has a web origin. */
+const SANDBOXED = "sandboxed:";
+const servedUrl = (url: string): string => (url.startsWith(SANDBOXED) ? url.slice(SANDBOXED.length) : url);
+
 /** A secret's site as patterns: a named host and its subdomains; an IP, a port or a `*.` pattern as written. */
 export function withSubdomains(site: string): string[] {
   const p = parsePattern(site);
@@ -137,6 +147,9 @@ export function originVerdict(
       `${name} names no site it belongs to, so it is typed nowhere`,
       `A person adds the site on the Vault page (Sites), or stores it with \`cast vault add ${name} --site <host>\``,
     );
+  }
+  if (url.startsWith(SANDBOXED)) {
+    throw new SecretTypeRefusal(`${webOrigin(servedUrl(url))} serves this page sandboxed, so with strict vault_sites ${name} is not typed there`);
   }
   const origin = webOrigin(url);
   if (!origin || isInternalUrl(url)) throw new SecretTypeRefusal(`the page is ${url || "blank"}, which is no site ${name} belongs to`);
@@ -286,17 +299,19 @@ export async function typeSecret(name: string, opts: { field?: SecretTypeField; 
   if (meta.status !== "ready") throw new SecretTypeRefusal(`${name} is requested and has no value yet`);
   const field = fieldFor(meta.kind, opts.field, name);
   const strict = d.strictSites ?? strictSitesConfigured();
-  const first = await d.page.topUrl();
+  const seen = (url: string) => (strict ? url : servedUrl(url));
+  const topUrl = async () => seen(await d.page.topUrl());
+  const first = await topUrl();
   const top = webOrigin(first) ?? first;
 
   await d.page.focus();
   // The top frame first: a page that navigated on focus would otherwise read as a field in a foreign frame.
-  const afterFocus = await d.page.topUrl();
+  const afterFocus = await topUrl();
   if ((webOrigin(afterFocus) ?? afterFocus) !== top) throw new SecretTypeRefusal(`the page moved from ${top} to ${webOrigin(afterFocus) ?? afterFocus} when the field took focus, so nothing is typed`);
   // The document holding the field: the top page, or the cross-origin frame that has focus.
   const frame = (await d.page.probe()).frame === "cross" ? await focusedFrame(d.page) : null;
   // With strict Sites they guard every field, the username included: they say which account, on which site.
-  const fieldUrl = frame ? await frame.url() : afterFocus;
+  const fieldUrl = frame ? seen(await frame.url()) : afterFocus;
   const { origin } = originVerdict(meta, fieldUrl, d.policy, strict);
   if (frame) inAllowlist(first, d.policy);
   const target: SecretTypeDoc = frame ?? { ...d.page, url: d.page.topUrl };
@@ -306,9 +321,9 @@ export async function typeSecret(name: string, opts: { field?: SecretTypeField; 
   const text = await valueFor(secret, field, d.otp);
 
   // Again, right before the insert: the read and a 2FA wait take time a page can use.
-  const last = await d.page.topUrl();
+  const last = await topUrl();
   if ((webOrigin(last) ?? last) !== top) throw new SecretTypeRefusal(`the page moved from ${top} to ${webOrigin(last) ?? last} before the value went in, so nothing is typed`);
-  const lastField = frame ? await frame.url() : last;
+  const lastField = frame ? seen(await frame.url()) : last;
   if (webOrigin(lastField) !== origin) throw new SecretTypeRefusal(`the field's frame moved from ${origin} to ${webOrigin(lastField) ?? (lastField || "nowhere")} before the value went in, so nothing is typed`);
   originVerdict(secret, lastField, d.policy, strict);
   // Focus must still sit inside that frame, seen from the top as well as from the frame.
@@ -345,10 +360,15 @@ interface FrameTree {
   childFrames?: FrameTree[];
 }
 
-/** A frame's URL as the browser knows it; a document whose security origin disagrees with its URL (opaque, sandboxed) is no site. */
+/**
+ * A frame's URL as the browser knows it. A document whose security origin
+ * disagrees with its URL is the security origin's; an opaque one ("://" or
+ * "null") is marked SANDBOXED when a web server sent it, and no site otherwise.
+ */
 function browserUrl(f: FrameNode): string {
-  if (f.securityOrigin && webOrigin(f.url) !== f.securityOrigin) return f.securityOrigin === "null" ? "about:blank" : f.securityOrigin;
-  return f.url;
+  if (!f.securityOrigin || webOrigin(f.url) === f.securityOrigin) return f.url;
+  if (webOrigin(f.securityOrigin)) return f.securityOrigin;
+  return webOrigin(f.url) ? SANDBOXED + f.url : "about:blank";
 }
 
 const treeOf = async (conn: CdpClient, sessionId: string) => (await conn.send<{ frameTree: FrameTree }>("Page.getFrameTree", {}, sessionId)).frameTree;
