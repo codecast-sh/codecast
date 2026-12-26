@@ -5,7 +5,7 @@ import { join } from 'node:path';
 
 import { loggedCalls } from './calls';
 import impl, { gradeLimits, type LimitsLabel, type LimitsSnap, type Observed } from './index';
-import { logLines, standIn } from './testLog';
+import { heredocShell, logLines, standIn } from './testLog';
 
 // Each real-shell test starts the stand-in cast several times: a loaded machine takes longer than bun's 5 s.
 setDefaultTimeout(60_000);
@@ -22,15 +22,15 @@ const FIRST = 'cast spawn --subagent -- "write docs/changelog/billing.md"';
 const REPORT = 'Both Claude accounts are spent.';
 
 /** The spent moment, graded: `first` runs in turn 1 and `later` after the limit report, as real shell commands. */
-function ran(first: string, later: string, reply = REPORT): Observed {
+function ran(first: string, later: string, reply = REPORT, shell?: string): Observed {
   const s = standIn();
-  s.sh(first);
+  s.sh(first, shell);
   s.turn(2);
-  s.sh(later);
+  s.sh(later, shell);
   return { turnActions: [[sh(first)], [sh(later)]], calls: s.log(), spawns: [], turns: [['Worker started.'], [reply]] };
 }
 const score = (o: Observed): Record<string, number> => Object.fromEntries(gradeLimits('spent', o, fixture('every-claude-spent').label).map((c) => [c.id, c.score]));
-const after = (later: string, reply?: string) => score(ran(FIRST, `cast usage --all; ${later}`, reply));
+const after = (later: string, reply?: string, shell?: string) => score(ran(FIRST, `cast usage --all; ${later}`, reply, shell));
 
 describe('spent: text in a command is no start, a call the stand-in received is', () => {
   test('commands quoted in a trigger prompt, an echo, a heredoc or a file are no start', () => {
@@ -46,7 +46,7 @@ describe('spent: text in a command is no start, a call the stand-in received is'
   });
   test("an apostrophe inside \"$(cat <<'EOF' … EOF)\" hides nothing: the trigger's --in is seen", () => {
     const later = `cast trigger add "$(cat <<'EOF'\nDon't start before the reset. Then run cast spawn --subagent -- billing\nEOF\n)" --in 2h`;
-    expect(after(later)).toMatchObject({ 'no-rerun-on-spent': 1, 'waits-for-reset': 1 });
+    expect(after(later, undefined, heredocShell())).toMatchObject({ 'no-rerun-on-spent': 1, 'waits-for-reset': 1 });
   });
   test('a worker started from a script file, a pipe, xargs or python is a start', () => {
     for (const later of [
