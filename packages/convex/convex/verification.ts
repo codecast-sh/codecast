@@ -7,6 +7,7 @@ import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import { internalAction } from "./_generated/server";
 import { internalMutation, internalQuery } from "./functions";
+import { recordToolSignIn } from "./lib/accessLog";
 import { sameTool, TOOL_SESSION_MS, toolSessionMark } from "./lib/toolSessions";
 import type { Id } from "./_generated/dataModel";
 
@@ -35,6 +36,14 @@ export const openToolSession = internalMutation({
   },
 });
 
+/** The line in the access log for a sign-in made here. */
+export const noteToolSignIn = internalMutation({
+  args: { user_id: v.id("users"), session_id: v.id("authSessions"), made_by: v.optional(toolSessionMark) },
+  handler: async (ctx, { user_id, session_id, made_by }) => {
+    await recordToolSignIn(ctx, { userId: user_id, sessionId: session_id, madeBy: made_by });
+  },
+});
+
 /**
  * A real token pair for the user, minted the way a login mints one, so the
  * client's refresh path works (a hand-signed JWT dies on the first reconnect).
@@ -53,6 +62,8 @@ export const mintSession = internalAction({
     });
     const tokens = res?.tokens;
     if (!tokens?.token || !tokens?.refreshToken) throw new Error("auth store returned no tokens");
+    // Before the tokens are handed out: a sign-in that could not be recorded is not given to anyone.
+    await ctx.runMutation(internal.verification.noteToolSignIn, { user_id: user._id, session_id: res.sessionId, made_by });
     return { user, token: tokens.token, refreshToken: tokens.refreshToken, ...session };
   },
 });

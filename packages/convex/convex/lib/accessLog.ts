@@ -9,6 +9,7 @@
 // same actor inside ACCESS_REPEAT_WINDOW_MS writes nothing, so a reload, a
 // re-mount or a paged CLI read is one entry.
 import type { Id } from "../_generated/dataModel";
+import type { ToolSessionMark } from "./toolSessions";
 import { policyTeamOf } from "@codecast/shared/contracts";
 import { teamPolicyOf } from "./teamPolicyGuard";
 
@@ -16,7 +17,7 @@ type DbCtx = { db: any };
 
 export const ACCESS_REPEAT_WINDOW_MS = 5 * 60_000;
 
-export type AccessAction = "open" | "export" | "download" | "staff_read" | "delete";
+export type AccessAction = "open" | "export" | "download" | "staff_read" | "sign_in" | "delete";
 export type AccessClient = "web" | "desktop" | "mobile" | "cli" | "page" | "script";
 export type AccessActor = { userId: Id<"users"> } | { label: string };
 export type AccessObject = { table: string; id: string; shortId?: string | null };
@@ -164,4 +165,23 @@ export async function recordStaffRead(
     if (await insertAccess(ctx, undefined, { ...base, object: { table: "functions", id: e.fn } })) written++;
   }
   return written;
+}
+
+/**
+ * A sign-in a tool made for an account (verification.ts mintSession): one row
+ * each, whoever the account is, in the staff trail like a run that names no
+ * team. The session is the object, so two sign-ins are never one row. A
+ * checkout from before the mark cannot say its machine.
+ */
+export function recordToolSignIn(ctx: DbCtx, e: { userId: Id<"users">; sessionId: Id<"authSessions">; madeBy?: ToolSessionMark }): Promise<boolean> {
+  const { madeBy } = e;
+  const tool = madeBy ? { dev_server: "test copy", as_user: "cast app as-user" }[madeBy.kind] : "unmarked tool";
+  const where = madeBy ? `${madeBy.machine}${madeBy.port ? `:${madeBy.port}` : ""}` : "unknown machine";
+  return insertAccess(ctx, undefined, {
+    actor: { label: `${tool} on ${where}` },
+    action: "sign_in",
+    object: { table: "authSessions", id: String(e.sessionId) },
+    client: "script",
+    detail: `account ${e.userId}`,
+  });
 }

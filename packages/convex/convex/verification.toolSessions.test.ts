@@ -76,3 +76,15 @@ test("a tool ends its own sessions and nobody else's, whatever ids it names", as
   for (const other of others) expect(await refresh(other.refreshToken)).not.toBeNull();
   expect(await t.run((ctx) => ctx.db.query("authRefreshTokens").filter((q) => q.eq(q.field("sessionId"), mine.session_id as any)).collect())).toEqual([]);
 });
+
+test("every sign-in made here leaves one line with its machine, tool and account, and never a token", async () => {
+  const { t, mint, sessions } = await setup();
+  const minted = [await mint(server(3401)), await mint(server(3401)), await mint(server(3401, "box-2")), await mint(asUser), await mint()];
+  const lines = await t.run((ctx) => ctx.db.query("access_log").collect());
+  expect(lines.map((l) => l.actor_label)).toEqual(["test copy on box-1:3401", "test copy on box-1:3401", "test copy on box-2:3401", "cast app as-user on box-1", "unmarked tool on unknown machine"]);
+  const every = await sessions();
+  expect(lines.map((l) => l.object_id)).toEqual(every.map((s) => String(s._id)));
+  for (const line of lines) expect(line).toMatchObject({ at: START, action: "sign_in", detail: `account ${every[0].userId}` });
+  const written = JSON.stringify(lines);
+  for (const m of minted) for (const secret of [m.token, m.refreshToken]) expect(written).not.toContain(secret);
+});
