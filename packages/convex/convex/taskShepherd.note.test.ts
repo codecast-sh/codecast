@@ -96,12 +96,15 @@ describe("a comment that came from a tracker", () => {
     expect((await shepherdRow(bot.w)).kept ?? []).toEqual([]);
   });
 
-  test("an owner with no linked GitHub account is woken only by a linked teammate", async () => {
+  test("an owner with no linked GitHub account is woken only by a linked teammate who has signed in", async () => {
     expect((await wake({ id: "16", login: "octo", role: "COLLABORATOR", bot: false }, null)).got).toEqual({ waits: 0, kept: 1 });
     const w = await shepherded();
     await w.t.run((ctx: any) => ctx.db.patch(w.ids.mate, { github_username: "bo-gh" }));
-    const id = await addComment(w, { author: "bo-gh" });
-    expect(await note(w, { comment_id: id, author: from({ id: "17", login: "bo-gh", role: "CONTRIBUTOR", bot: false }) })).toEqual({ waits: 1 });
+    const says = async () => note(w, { comment_id: await addComment(w, { author: "bo-gh" }), author: from({ id: "17", login: "bo-gh", role: "CONTRIBUTOR", bot: false }) });
+    // An organization import made this member: it may be the owner's own GitHub account.
+    expect(await says()).toEqual({ waits: 0, kept: 1 });
+    await w.t.run((ctx: any) => ctx.db.insert("authAccounts", { userId: w.ids.mate, provider: "github", providerAccountId: "17" }));
+    expect(await says()).toEqual({ waits: 1 });
   });
 
   test("the owner's own GitHub account does not", async () => {

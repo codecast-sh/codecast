@@ -58,7 +58,7 @@ async function teamMemberOf(ctx: Ctx, pr: Doc<"pull_requests">, author: NonNulla
  * every account in the org, the session owner's own among them; only a sign-in
  * leaves an auth account.
  */
-async function hasSignedIn(ctx: Ctx, userId: Id<"users">): Promise<boolean> {
+export async function hasSignedIn(ctx: Ctx, userId: Id<"users">): Promise<boolean> {
   return !!(await ctx.db.query("authAccounts").withIndex("userIdAndProvider", (q: any) => q.eq("userId", userId)).first());
 }
 

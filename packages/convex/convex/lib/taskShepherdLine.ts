@@ -2,7 +2,7 @@
 // CLI and the tests read the same answer.
 
 import type { Doc } from "../_generated/dataModel";
-import { delivered, holdsUnread, limitFreeAt, TASK_WAKES_PER_HOUR } from "./taskShepherdWake";
+import { beingRead, delivered, holdsUnread, limitFreeAt, TASK_WAKES_PER_HOUR } from "./taskShepherdWake";
 
 type Row = Doc<"task_shepherds">;
 
@@ -22,15 +22,15 @@ export type ShepherdLine = {
 };
 
 export function shepherdLine(row: Row, trigger: Pick<Doc<"agent_tasks">, "status" | "run_at" | "last_run_at" | "firing_claimed_at"> | null, stamps: number[], now: number): ShepherdLine {
-  // What the last message carried and a run read is told already, settled or not.
-  const told = row.sent_at != null && delivered(row, trigger);
+  // What the last message carried is told already once a run read it, or while one is reading it, settled or not.
+  const told = delivered(row, trigger) || beingRead(row, trigger);
   const kept = (row.kept ?? []).filter((k) => !told || k.at > row.sent_at!).map((k) => ({ ...(k.who ? { who: k.who } : {}), where: k.where, what: k.comment_id ? ("comment" as const) : (k.reason ?? "edited") }));
   const base = { per_hour: TASK_WAKES_PER_HOUR, ...(kept.length ? { kept } : {}) };
   if (!row.enabled) return { state: "off", waiting: 0, ...base };
   const waits = row.waits ?? [];
-  const fresh = row.sent_at != null && delivered(row, trigger) ? waits.filter((w) => w.at > row.sent_at!).length : waits.length;
+  const fresh = told ? waits.filter((w) => w.at > row.sent_at!).length : waits.length;
   if (trigger?.status === "paused") return { state: "paused", waiting: fresh, ...base };
-  if (row.sent_at != null && delivered(row, trigger) && fresh === 0) return { state: "told", waiting: 0, ...base };
+  if (told && fresh === 0) return { state: "told", waiting: 0, ...base };
   if (row.sent_at != null && holdsUnread(row, trigger)) return { state: "sent", waiting: fresh, ...base };
   if (fresh === 0) return { state: "idle", waiting: 0, ...base };
   const at = limitFreeAt(stamps.filter((s) => now - s < 3_600_000));

@@ -112,7 +112,7 @@ describe("B: what is kept, and the press that lets it through", () => {
     await fire(w);
     expect(await prompt(w)).toContain("Kept for this briefing, not a reason to wake you: Mia, Linear edited it");
     await claim(w);
-    await changed(w, "claimed");
+    await changed(w, "ended");
     expect((await shepherdRow(w)).kept).toBeUndefined();
   });
 
@@ -151,7 +151,7 @@ describe("C5: the time it reached us decides, never the tracker's own clock", ()
     await note(w, { comment_id: late });
     expect((await waits(w)).map((x) => x.at > sent)).toEqual([false, true]);
     await claim(w);
-    await changed(w, "claimed");
+    await changed(w, "ended");
     // The first is told, the late one is still owed.
     expect((await waits(w)).length).toBe(1);
     expect(await fire(w)).toMatchObject({ woken: true });
@@ -164,7 +164,7 @@ describe("C5: the time it reached us decides, never the tracker's own clock", ()
     await hear(w, "one");
     await fire(w);
     await claim(w);
-    await changed(w, "claimed");
+    await changed(w, "ended");
     await tick();
     const late = await addComment(w, { author_user_id: w.ids.mate, author: "Bo", text: "arrived late", created_at: 5 });
     expect(await note(w, { comment_id: late })).toEqual({ waits: 1 });
@@ -246,14 +246,61 @@ describe("C8: the end of a run starts the chain for what waits", () => {
     expect(await prompt(w)).not.toContain("one\n");
   });
 
-  test("a run that claims the message settles it at once, so the line says it was read", async () => {
+  const claimed = { status: "running", lease_holder: "daemon", run_at: undefined };
+  const state = async (w: ShepherdWorld) => (await w.as(w.ids.owner).query(taskShepherdApi.forTask, { task_id: "ct-1" }) as any).state;
+
+  test("the line says read while the run goes, and the end of the run settles it", async () => {
     const w = await shepherded();
     await hear(w, "one");
     await fire(w);
     await tick();
-    await patch(w, { status: "running", lease_holder: "daemon", firing_claimed_at: Date.now(), last_run_at: Date.now() });
+    await patch(w, { ...claimed, firing_claimed_at: Date.now() });
+    expect(await state(w)).toBe("told");
+    expect((await shepherdRow(w)).sent_at).toBeTruthy();
+    await patch(w, { status: "scheduled", last_run_at: Date.now() + 1, lease_holder: undefined });
     expect((await shepherdRow(w)).sent_at).toBeUndefined();
     expect((await shepherdRow(w)).waits).toEqual([]);
+  });
+
+  test("a message claimed and never sent is still unread: the retry keeps it, and one built again lists it", async () => {
+    const w = await shepherded();
+    await hear(w, "one");
+    await fire(w);
+    await tick();
+    await patch(w, { ...claimed, firing_claimed_at: Date.now() });
+    // The send failed: the retry waits its minutes, and no run has finished (agentTasks failTaskRun).
+    await patch(w, { status: "scheduled", run_at: Date.now() + 120_000, lease_holder: undefined });
+    expect(await state(w)).toBe("sent");
+    expect((await waits(w)).length).toBe(1);
+    // The retry is long overdue when the next comment comes: the message is built again with both.
+    await patch(w, { run_at: Date.now() - 3_600_000 });
+    await hear(w, "two");
+    expect(await fire(w)).toMatchObject({ woken: true });
+    expect(await prompt(w)).toContain("one\n");
+    expect(await prompt(w)).toContain("two");
+  });
+
+  test("after the last failure what the message said is still owed", async () => {
+    const w = await shepherded();
+    await hear(w, "one");
+    await fire(w);
+    await tick();
+    await patch(w, { ...claimed, firing_claimed_at: Date.now() });
+    await patch(w, { status: "failed", lease_holder: undefined });
+    expect(await shepherdRow(w)).toMatchObject({ enabled: false, off_reason: "stopped" });
+    expect((await waits(w)).length).toBe(1);
+  });
+
+  test("the run that closes the task has read its message: a reopen does not tell it again", async () => {
+    const w = await shepherded();
+    await hear(w, "one");
+    await fire(w);
+    await tick();
+    await patch(w, { ...claimed, firing_claimed_at: Date.now() });
+    const sent = (await shepherdRow(w)).sent_at;
+    await note(w, { closed: "done" });
+    expect((await shepherdRow(w)).told_at).toBe(sent);
+    expect(await waits(w)).toEqual([]);
   });
 });
 

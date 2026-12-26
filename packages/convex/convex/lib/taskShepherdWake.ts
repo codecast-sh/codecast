@@ -7,7 +7,7 @@
 // holding until it allows another, otherwise every task that waits goes out in one message, at most five.
 //
 // Nothing is lost on the way. A message is never cleared from the rows when it is handed to the trigger: its waits stay
-// until a run claims the trigger (`settledRow`), so a trigger that is paused, cancelled or killed before anyone read the
+// until a run of the trigger has finished (`settledRow`), so a trigger that is paused, cancelled or killed before anyone read the
 // message hands everything back the next time anything looks. Comments are read from the task by a watermark
 // (`told_at`) on the time they reached us (`_creationTime`, never a tracker's own clock), so the same comment is told
 // once however many times the message is rebuilt. A message nobody has read is rebuilt only when something new came, and
@@ -68,9 +68,16 @@ export const limitFreeAt = (stamps: number[]): number | null =>
 
 type Carrier = Pick<Doc<"agent_tasks">, "status" | "run_at" | "last_run_at" | "firing_claimed_at"> | null | undefined;
 
-/** Did a run claim the trigger since this row's message went out? Then the message was heard. */
+/**
+ * Did a run finish since this row's message went out? Then the message was heard. A claim does not say so: the machine
+ * claims first and sends after, so a send that failed leaves the claim's stamp on a trigger whose session got nothing.
+ */
 export const delivered = (row: Pick<Row, "sent_at">, trigger: Carrier): boolean =>
-  row.sent_at != null && !!trigger && Math.max(trigger.last_run_at ?? 0, trigger.firing_claimed_at ?? 0) >= row.sent_at;
+  row.sent_at != null && !!trigger && (trigger.last_run_at ?? 0) >= row.sent_at;
+
+/** Is a run that claimed this message going now? It counts as read while the run lasts, and is owed again if the run fails. */
+export const beingRead = (row: Pick<Row, "sent_at">, trigger: Carrier): boolean =>
+  row.sent_at != null && trigger?.status === "running" && (trigger.firing_claimed_at ?? 0) >= row.sent_at;
 
 /** Does the trigger still hold the message, unread? */
 export const holdsUnread = (row: Pick<Row, "sent_at">, trigger: Carrier): boolean =>
@@ -78,11 +85,12 @@ export const holdsUnread = (row: Pick<Row, "sent_at">, trigger: Carrier): boolea
 
 /**
  * What a row's sent message has become: heard (its waits and comments are told), still unread (nothing to change), or
- * gone (the trigger was paused or cancelled before anyone read it, so everything is owed again).
+ * gone (the trigger was paused or cancelled before anyone read it, so everything is owed again). A row that goes off
+ * while the run is going counts its message as heard: that run is most often the one that closed the task.
  */
-export function settledRow(row: Row, trigger: Carrier): Partial<Row> | null {
+export function settledRow(row: Row, trigger: Carrier, goingOff = false): Partial<Row> | null {
   if (row.sent_at == null) return null;
-  if (delivered(row, trigger)) {
+  if (delivered(row, trigger) || (goingOff && beingRead(row, trigger))) {
     const kept = (row.kept ?? []).filter((k) => k.at > row.sent_at!);
     return { waits: (row.waits ?? []).filter((w) => w.at > row.sent_at!), kept: kept.length ? kept : undefined, told_at: row.sent_at, sent_at: undefined };
   }
@@ -98,9 +106,9 @@ async function carrierOf(ctx: Ctx, row: Row, trigger?: Carrier & { _id?: Id<"age
 }
 
 /** Settle a row's sent message now (what was heard is told, the rest owed again) and return the row as it stands. */
-export async function settleRow(ctx: Ctx, row: Row, trigger?: Carrier): Promise<Row> {
+export async function settleRow(ctx: Ctx, row: Row, trigger?: Carrier, goingOff = false): Promise<Row> {
   if (row.sent_at == null) return row;
-  const patch = settledRow(row, await carrierOf(ctx, row, trigger as any));
+  const patch = settledRow(row, await carrierOf(ctx, row, trigger as any), goingOff);
   if (!patch) return row;
   await ctx.db.patch(row._id, patch);
   return { ...row, ...patch } as Row;
@@ -111,7 +119,7 @@ export async function settleRow(ctx: Ctx, row: Row, trigger?: Carrier): Promise<
  * are not told again after a reopen or an undo), what was not heard stays owed, and the message's stamp goes either way.
  */
 export async function settleBeforeOff(ctx: Ctx, row: Row): Promise<Row> {
-  const settled = await settleRow(ctx, row);
+  const settled = await settleRow(ctx, row, undefined, true);
   if (settled.sent_at == null) return settled;
   await ctx.db.patch(row._id, { sent_at: undefined });
   return { ...settled, sent_at: undefined } as Row;

@@ -391,14 +391,13 @@ export const wake = internalMutation({
  *   killed   the session was killed: the same, and `rearm` brings it back with the undo;
  *   pause    its run_at is gone already, so what was sent and unread is owed again; the line says paused;
  *   resume   what waits starts its chain again;
- *   claimed  a run took the message: what it carried is told;
- *   ended    the run is over: what did not fit in its message, or came while it ran, starts its chain.
+ *   ended    the run is over: what its message carried is told if it finished, and what did not fit in its message, or came while it ran, starts its chain.
  */
 export const triggerChanged = internalMutation({
   args: {
     conversation_id: v.id("conversations"),
     trigger_id: v.id("agent_tasks"),
-    mode: v.union(v.literal("spent"), v.literal("killed"), v.literal("rearm"), v.literal("pause"), v.literal("resume"), v.literal("claimed"), v.literal("ended")),
+    mode: v.union(v.literal("spent"), v.literal("killed"), v.literal("rearm"), v.literal("pause"), v.literal("resume"), v.literal("ended")),
   },
   handler: async (ctx, args): Promise<{ rows: number }> => {
     const rows = (await rowsOfSession(ctx, args.conversation_id)).filter((r) => String(r.trigger_id ?? "") === String(args.trigger_id));
@@ -415,7 +414,7 @@ export const triggerChanged = internalMutation({
         const settled = await settleBeforeOff(ctx, row);
         await ctx.db.patch(row._id, { enabled: true, off_reason: undefined, sent_at: undefined, told_at: settled.told_at, waits: settled.waits, kept: settled.kept, trigger_id: args.trigger_id, updated_at: now });
         moved++;
-      } else if ((args.mode === "claimed" || args.mode === "ended") && row.enabled) {
+      } else if (args.mode === "ended" && row.enabled) {
         const trigger = await ctx.db.get(args.trigger_id);
         await settleRow(ctx, row, trigger);
       }

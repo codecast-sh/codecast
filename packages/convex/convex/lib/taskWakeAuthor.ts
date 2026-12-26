@@ -6,7 +6,8 @@
 //   GitHub  author_association OWNER, MEMBER or COLLABORATOR, or a teammate whose linked GitHub account is in the
 //           task's team (a private organization membership reaches us as CONTRIBUTOR or NONE). Never type Bot, never
 //           the owner's own account. An owner with no linked GitHub account cannot be told from the session's own
-//           words, so then only a linked teammate wakes it, as for pull requests.
+//           words, so then only a linked teammate who has signed in to codecast wakes it, as for pull requests: an
+//           organization import makes a member for every account, the owner's own among them.
 //   Linear  the comment names a user and no bot actor, external user or integration (`author_bot: false`).
 //   Kaneo   the comment carries a workspace member's user id (`author_bot: false`).
 //   Both    neither says an author's role, and a webhook carries no email, so a person who cannot be told from the
@@ -19,6 +20,7 @@
 
 import type { Doc } from "../_generated/dataModel";
 import { resolveActorUserIdForTeam } from "../pull_requests";
+import { hasSignedIn } from "./prWakeAuthor";
 
 type Ctx = { db: any };
 
@@ -87,7 +89,11 @@ export function trackerCommentVerdict(who: TrackerWho, owner: ShepherdOwner, tea
 export async function isTeammate(ctx: Ctx, task: Pick<Doc<"tasks">, "team_id">, who: TrackerWho, owner: ShepherdOwner): Promise<boolean> {
   if (!task.team_id) return false;
   let userId: unknown = null;
-  if (who.provider === "github" && who.login) userId = await resolveActorUserIdForTeam(ctx, task.team_id, who.login, who.id);
+  if (who.provider === "github" && who.login) {
+    const member = await resolveActorUserIdForTeam(ctx, task.team_id, who.login, who.id);
+    if (member && !owner.githubLogin && !owner.githubId && !(await hasSignedIn(ctx, member))) return false;
+    userId = member;
+  }
   else if (who.email) {
     const user = await ctx.db.query("users").withIndex("email", (q: any) => q.eq("email", who.email)).first();
     const member = user && (await ctx.db.query("team_memberships").withIndex("by_user_team", (q: any) => q.eq("user_id", user._id).eq("team_id", task.team_id)).first());
