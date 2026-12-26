@@ -14,6 +14,8 @@ type TriggerFacts = {
   schedule: "once" | "recurring" | "event" | string | undefined;
   intervalMs?: number | null;
   agent?: string | null;
+  /** Whose account or profile pays, when the trigger carries a pin ("account work"). */
+  pin?: string | null;
   project?: string | null;
   applies: boolean;
   /** Its home is the hosted assistant: no agent or project of its own. */
@@ -27,6 +29,7 @@ function whoRows(t: TriggerFacts): SwitchLedger["rows"] {
   if (t.hosted) return [{ k: "Agent", v: "Assistant" }];
   return [
     { k: "Agent", v: t.agent || "claude" },
+    ...(t.pin ? [{ k: "Runs on", v: t.pin }] : []),
     { k: "Project", v: t.project || "None set" },
   ];
 }

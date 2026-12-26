@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { accountDisplayName, describeDecision, describeLastAction } from "@codecast/shared/contracts";
 import { limitRecoveryAction } from "../limitRecovery";
+import { leftPinnedLine, switchedLine } from "../limitContinue";
 
 const profiles = [
   { name: "pool-mike-2", email: "mike@apetrosian.com" },
@@ -40,4 +41,17 @@ describe("recovery copy never shows a pool- id", () => {
   test("a last action resolves its profile id", () => {
     expect(describeLastAction("switch:pool-mike-2", profiles)).toBe("switched to mike@apetrosian.com");
   });
+});
+
+describe("the toast of a switch", () => {
+  test("a session on a provider profile is never counted among the ones that continue on the account", () => {
+    expect(switchedLine("a@x.com", { conversations: 3, on_profile: 1 })).toBe("Switching to a@x.com — 2 blocked sessions will continue on it, 1 on a provider profile will continue on that profile");
+    expect(switchedLine("a@x.com", { conversations: 3, on_profile: 2 })).toContain("1 blocked session will continue on it, 2 on a provider profile will continue on their profiles");
+    expect(switchedLine("a@x.com", { conversations: 1 })).toBe("Switching to a@x.com — 1 blocked session will continue on it");
+  });
+});
+
+test("the runs a press for everything left are counted in words", () => {
+  expect(leftPinnedLine(1)).toContain("1 trigger run stays");
+  expect(leftPinnedLine(3)).toContain("3 trigger runs stay");
 });

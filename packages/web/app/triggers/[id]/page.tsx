@@ -16,6 +16,8 @@
 import { useMemo, useState } from "react";
 import { ShareControl } from "../../../components/ShareControl";
 import { policyTeamOf } from "@codecast/shared/contracts";
+import { triggerAgentLabel, triggerPinLabel } from "@codecast/shared/contracts/triggerAgent";
+import { TriggerRunsOn } from "../../../components/triggers/TriggerRunsOn";
 import { useParams } from "next/navigation";
 import Link from "next/link";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
@@ -277,7 +279,8 @@ export default function TriggerDetailPage() {
     cadence: describeTaskCadence(t),
     schedule: t.schedule_type,
     intervalMs: t.interval_ms ?? null,
-    agent: t.agent_type ?? null,
+    agent: t.agent_type || t.agent_definition ? triggerAgentLabel({ ...t, cc_account: undefined, claude_profile: undefined }) : null,
+    pin: triggerPinLabel(t) ?? (t.pinned ? "Pinned by its owner" : null),
     project: projectName ?? null,
     applies: t.mode === "apply",
     hosted: t.hosted_home === true,
@@ -605,7 +608,7 @@ export default function TriggerDetailPage() {
               </StatCell>
               <StatCell
                 label="Where"
-                sub={t.agent_type ? `agent: ${t.agent_type}` : undefined}
+                sub={t.agent_type || t.agent_definition ? `agent: ${triggerAgentLabel({ ...t, cc_account: undefined, claude_profile: undefined })}` : undefined}
               >
                 {projectName ? (
                   <span className="inline-flex items-center gap-1.5 font-mono text-xs">
@@ -617,6 +620,8 @@ export default function TriggerDetailPage() {
                 )}
               </StatCell>
             </div>
+
+            <TriggerRunsOn task={t} />
 
             {/* ── Body: runs timeline + the contract ── */}
             <div className="mt-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">

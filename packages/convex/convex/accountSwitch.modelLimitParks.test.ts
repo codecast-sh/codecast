@@ -5,7 +5,7 @@ import { api, internal } from "./_generated/api";
 import { hashToken } from "./apiTokens";
 import { allModules } from "./testModules.testkit";
 import { makeFakeDb } from "./testDb";
-import { splitModelLimitParks, modelPinTarget } from "./lib/modelLimitPins";
+import { splitModelLimitParks, modelPinTarget, pinModelLimitParks } from "./lib/modelLimitPins";
 import { hasModelRoom } from "./lib/modelRoom";
 import { resumePinFor } from "./ccAccountsShared";
 
@@ -186,6 +186,21 @@ describe("autoSwitchCheck: a park on one model's week the fleet does not run", (
     });
     expect((await w.check()).pinned).toBeUndefined();
     expect(await w.commands()).toHaveLength(0);
+  });
+});
+
+describe("pinModelLimitParks", () => {
+  test("never moves a run held to its trigger's pin, whoever chose the account", async () => {
+    const w = await setup({ profiles: [...SIX.map((n) => profile(n, usage(40, 100))), profile("adanovagreen", usage(11, 22))] });
+    const moved = (fixed: boolean) => w.t.run(async (ctx: any) => {
+      await ctx.db.patch(w.ids.fable, { cc_pin_fixed: fixed ? true : undefined, cc_account_model_pin: undefined, cc_account: "studiomgmt", cc_account_auto: true });
+      const device = await ctx.db.query("devices").first();
+      return pinModelLimitParks(ctx, device.user_id, { parks: [{ conv: await ctx.db.get(w.ids.fable), family: "fable" }], online: [device], primary: device, now: T0 });
+    });
+    expect(await moved(true)).toEqual([]);
+    expect((await w.row(w.ids.fable)).cc_account).toBe("studiomgmt");
+    // The same park with no trigger's pin on it moves.
+    expect(await moved(false)).toMatchObject([{ profile: "adanovagreen", family: "fable" }]);
   });
 });
 

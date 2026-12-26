@@ -409,12 +409,13 @@ export function readsSessionAccount(viewerId: unknown, ownerId: unknown, owner: 
 /** What a read of a session says about the account it is pinned to, as this viewer may read it: the profile name and the
  *  profiles the pin tried, a pooled copy of a login its sharer hides reading as its label. The owner's read already holds
  *  the fields, so this only rewrites them; a teammate or co-owner (`access` owner or team) gets them added while the
- *  session's person hides nothing, `owner` being their row when the caller has it. */
-export async function ownerPinOverlay(ctx: Ctx, conversation: { user_id: unknown; owner_device_id?: string | null; cc_account?: string | null; codex_account?: string | null; cc_account_model_pin?: { profile?: string; tried?: Array<{ profile: string; at: number }> } | null }, viewerId: unknown, access: string, owner?: { hide_email?: boolean | null } | null): Promise<Record<string, unknown>> {
+ *  session's person hides nothing, `owner` being their row when the caller has it. A run that carries a trigger's pin, held
+ *  or moved off by a person (`cc_pin_fixed` a boolean), names its accounts to that person only (pinKeptFrom). */
+export async function ownerPinOverlay(ctx: Ctx, conversation: { user_id: unknown; owner_device_id?: string | null; cc_account?: string | null; codex_account?: string | null; cc_pin_fixed?: boolean; cc_account_model_pin?: { profile?: string; tried?: Array<{ profile: string; at: number }> } | null }, viewerId: unknown, access: string, owner?: { hide_email?: boolean | null } | null): Promise<Record<string, unknown>> {
   if (viewerId == null) return {};
   const own = String(viewerId) === String(conversation.user_id);
   if (!own) {
-    if (access !== "owner" && access !== "team") return {};
+    if ((access !== "owner" && access !== "team") || typeof conversation.cc_pin_fixed === "boolean") return {};
     const person = owner === undefined ? await ctx.db.get(conversation.user_id as Id<"users">) : owner;
     if (!readsSessionAccount(viewerId, conversation.user_id, person as any)) return {};
   }

@@ -365,6 +365,7 @@ export function BlockedSessionsBanner({
         skippedWorkers,
         includeSubagents: includeSubs,
         dismissWorkers: dismissing,
+        leavePinned: pickable.length > 1 && chosen.length === pickable.length,
         executorLabelFor: (sess) => executorFor(sess)?.label ?? "",
       });
     }

@@ -289,7 +289,7 @@ export const LOCAL_ONLY_UNDO_KEYS: Record<string, string> = {
   modObjects:
     "Written by createModObject, a create and never undoable, and updateModObject, whose spec carries an inverse naming the prior fields.",
   agentTasks:
-    "Owned triggers. triggerAction pause/resume, setTriggerInterval and editTrigger carry an inverse naming the opposite verb, the prior interval or the prior prompt and schedule; run now, cancel, reactivate and delete are never undoable.",
+    "Owned triggers. triggerAction pause/resume, setTriggerInterval, editTrigger and editTriggerChecked carry an inverse naming the opposite verb, the prior interval or the prior prompt and schedule; run now, cancel, reactivate and delete are never undoable.",
   foreignTriggers: "Triggers the viewer manages but does not own; the same verbs and inverses as agentTasks.",
   agentDefinitions: "Written only by deletes, which are never undoable.",
   teamKitItems: "Written only by shareToKit, a publish that creates the item, and removeKitItem, which uninstalls it on every machine; both never undoable.",

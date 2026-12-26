@@ -14,7 +14,6 @@ import {
   TRIGGER_EVENT_SHORTHANDS,
   TRIGGER_EVENT_NAMES,
   TRIGGER_EVENT_LABELS,
-  triggerEventShorthand,
   eventFilterForSave,
   isChatTriggerEvent,
   isPageTriggerEvent,
@@ -33,7 +32,11 @@ import { SelectBox } from "../../components/ui/select-box";
 import { SegmentedToggle } from "../../components/SegmentedToggle";
 import { useInboxStore, useTrackedStore, filterInboxScopeFromState, type TriggerEdit } from "../../store/inboxStore";
 import { runValuesOf, triggerFormFields } from "./triggerFormFields";
-import { gestureToast } from "../../store/undoStack";
+import { formRefusal, pinOf, readOnlyOffered } from "./triggerFormCheck";
+import { deriveInitial, parseDuration, type SchedKind } from "./triggerSchedule";
+import { FormRow, RunsOnRow } from "./TriggerFormRows";
+import { gestureToast, gestureToastOnceSaved } from "../../store/undoStack";
+import { isRefusedDispatchError } from "../../store/mutativeMiddleware";
 import { isTriggerEditable } from "../../lib/triggerEditable";
 import {
   Clock,
@@ -54,6 +57,8 @@ import { PageFrame, PageHeader } from "../../components/ui/page-header";
 import { TriggersLegacyHeader } from "./TriggersLegacyHeader";
 import { useMountEffect } from "../../hooks/useMountEffect";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
+import { triggerClientOf, triggerPinLabel } from "@codecast/shared/contracts/triggerAgent";
+import { useT } from "../../hooks/useI18n";
 import { FeatureUpsell } from "../../components/agentFeatures/FeatureUpsell";
 import { Button } from "../../components/ui/button";
 import { SwitchReview } from "../../components/consequential/ConsequentialSwitch";
@@ -61,22 +66,6 @@ import { useRunCost } from "../../components/consequential/useRunCost";
 import { newTriggerLedger } from "../../components/work/startLedgers";
 import { modernButton, modernChip, modernField, modernLook, modernToneOf } from "../../components/ui/modernLook";
 const api = _api as any;
-
-// ── Time helpers (parseDuration is a parity port of `cast trigger add --in/--every`) ──
-
-function parseDuration(input: string): number | undefined {
-  const match = input.toLowerCase().trim().match(/^(\d+)\s*(s|sec|m|min|h|hr|hour|d|day)s?$/);
-  if (!match) return undefined;
-  const num = parseInt(match[1]);
-  const unit = match[2][0];
-  if (unit === "s") return num * 1000;
-  if (unit === "m") return num * 60 * 1000;
-  if (unit === "h") return num * 60 * 60 * 1000;
-  if (unit === "d") return num * 24 * 60 * 60 * 1000;
-  return undefined;
-}
-
-
 
 function projectName(path?: string): string {
   if (!path) return "";
@@ -121,63 +110,11 @@ function PageHorizonRail({ tasks, now }: { tasks: any[]; now: number }) {
 
 // ── Schedule composer (create / edit / duplicate) ──
 
-type SchedKind = "now" | "in" | "every" | "on";
-
-// interval_ms / delay back to a token parseDuration understands ("90m" if not a
-// clean hour/day boundary, else "2h" / "3d").
-function msToDurationToken(ms: number): string {
-  const mins = Math.max(Math.round(ms / 60_000), 1);
-  if (mins % (60 * 24) === 0) return `${mins / (60 * 24)}d`;
-  if (mins % 60 === 0) return `${mins / 60}h`;
-  return `${mins}m`;
-}
-
-function deriveInitial(t: any | undefined) {
-  if (!t) {
-    // Human-created schedules default to apply: you wrote the prompt, it just
-    // does the task. Read-only is the marked exception (the checkbox below).
-    // Agent-created schedules (cast trigger add) still default to propose —
-    // their prompts were never reviewed by a person.
-    return { ...runValuesOf(undefined), kind: "in" as SchedKind, duration: "30m", eventKey: "pr_comment" };
-  }
-  let kind: SchedKind = "in";
-  let duration = "30m";
-  let eventKey = "pr_comment";
-  if (t.schedule_type === "recurring" && t.interval_ms) {
-    kind = "every";
-    duration = msToDurationToken(t.interval_ms);
-  } else if (t.schedule_type === "event") {
-    kind = "on";
-    // A filter nothing names reads back as its raw pair, which is not one of
-    // the options, so fall back to a real key rather than blanking the select.
-    const named = triggerEventShorthand(t.event_filter ?? undefined);
-    eventKey = named && TRIGGER_EVENT_SHORTHANDS[named] ? named : "pr_comment";
-  } else if (t.schedule_type === "once" && t.run_at) {
-    kind = "in";
-    duration = msToDurationToken(Math.max(t.run_at - Date.now(), 60_000));
-  }
-  return { ...runValuesOf(t), kind, duration, eventKey };
-}
-
 /** Why a run field is locked for a viewer who does not own the trigger. */
 const LOCKED_TITLE = "Only its owner can change this";
 
 /** The form's example once the person's mail is connected. */
 const MAIL_ROUTINE_PLACEHOLDER = 'What should the assistant do? e.g. "Summarize my unread mail and flag anything urgent"';
-
-// A labeled row on a hairline: label in a fixed column, the control bare
-// beside it. The rule under each row is the control's line; it turns cyan
-// while the row holds focus. Same grammar as the settings kit's rows.
-// Module scope on purpose: declared inside TriggerForm it was a new component
-// type each render, so every field remounted and lost focus.
-function FormRow({ label, children, className = "" }: { label: string; children: React.ReactNode; className?: string }) {
-  return (
-    <div className={`flex items-start gap-4 border-b border-sol-border/40 focus-within:border-sol-cyan/70 transition-colors ${className}`}>
-      <span className="w-14 flex-shrink-0 pt-2 select-none text-mark uppercase tracking-widest text-sol-text-dim">{label}</span>
-      <div className="flex-1 min-w-0 flex flex-wrap items-center gap-x-4 gap-y-1">{children}</div>
-    </div>
-  );
-}
 
 export function TriggerForm({ onClose, editTask, seedTask, embedded }: {
   onClose: () => void;
@@ -185,6 +122,7 @@ export function TriggerForm({ onClose, editTask, seedTask, embedded }: {
   seedTask?: any;
   embedded?: boolean;
 }) {
+  const t = useT();
   const isEdit = !!editTask;
   const init = useMemo(() => deriveInitial(editTask ?? seedTask), [editTask, seedTask]);
   // What a trigger runs (prompt, agent, read-only, checkout) is its owner's to
@@ -198,9 +136,15 @@ export function TriggerForm({ onClose, editTask, seedTask, embedded }: {
   const [duration, setDuration] = useState(init.duration);
   const [eventKey, setEventKey] = useState(init.eventKey);
   const [mode, setMode] = useState<"propose" | "apply">(init.mode);
-  const [agent, setAgent] = useState<"claude" | "codex">(init.agent);
+  const [agent, setAgent] = useState<string>(init.agent);
   const [project, setProject] = useState(init.project);
   const [submitting, setSubmitting] = useState(false);
+  // The pin comes off with the save that carries it; the server's refusal (a limit only it holds) stays in the form.
+  const [pinRemoved, setPinRemoved] = useState(false);
+  const [refusedBy, setRefusedBy] = useState<{ reason: string; choice: string } | null>(null);
+  // What the server refused is that agent, mode and pin together: a change to any of them takes its sentence away.
+  const choice = JSON.stringify([agent, mode, pinRemoved]);
+  const serverReason = refusedBy?.choice === choice ? refusedBy.reason : "";
   // A new trigger spends agent runs: Set trigger opens the shared review and
   // only its confirm creates. Saving an edit stays one press.
   const [reviewing, setReviewing] = useState(false);
@@ -209,6 +153,13 @@ export function TriggerForm({ onClose, editTask, seedTask, embedded }: {
   // hosted conversation. It takes no agent or project and runs on a schedule
   // only (webCreate starts its home conversation).
   const hostedRoutine = (editTask ?? seedTask)?.hosted_home === true;
+  const source = editTask ?? seedTask;
+  const pinBefore = pinOf(source); // names reach only the trigger's owner: a teammate's row says "pinned" and no more
+  const pinLabel = triggerPinLabel(pinBefore);
+  const showsPin = !hostedRoutine && (isEdit || agent === "claude"); // a copy takes a pin only onto claude, and the server copies it off the original
+  const copiedPin = !isEdit && showsPin && pinLabel && !pinRemoved ? pinLabel : undefined;
+  const pinLost = !isEdit && showsPin && !pinLabel && seedTask?.pinned === true; // a teammate's trigger arrives with no names
+  const refusal = hostedRoutine ? null : formRefusal(init, { agent, mode }, { before: pinBefore, after: showsPin && !pinRemoved ? pinBefore : {} }, { isEdit, storedAgent: editTask?.agent_type });
   // A mail example only once mail is connected (lane.ts firstAsks' rule).
   const mailAbilities = useLaneMailAbilities();
 
@@ -231,7 +182,7 @@ export function TriggerForm({ onClose, editTask, seedTask, embedded }: {
 
   const parsed = parseDuration(duration);
   const needsDuration = kind === "in" || kind === "every";
-  const valid = prompt.trim().length > 0 && (!needsDuration || parsed !== undefined);
+  const valid = prompt.trim().length > 0 && (!needsDuration || parsed !== undefined) && !refusal;
 
   const preview = !needsDuration
     ? null
@@ -250,6 +201,7 @@ export function TriggerForm({ onClose, editTask, seedTask, embedded }: {
   const submit = async () => {
     if (!valid || submitting) return;
     setSubmitting(true);
+    setRefusedBy(null);
     try {
       const args: TriggerEdit & Record<string, any> = triggerFormFields(init, { prompt, title, mode, agent, project }, { isEdit, hosted: hostedRoutine });
       if (kind === "on") {
@@ -265,20 +217,26 @@ export function TriggerForm({ onClose, editTask, seedTask, embedded }: {
         args.schedule_type = "once";
         args.run_at = kind === "in" ? Date.now() + parsed! : Date.now();
       }
+      if (isEdit && pinRemoved) for (const k of Object.keys(pinBefore)) args[k] = "";
       if (isEdit) {
         // Through the store: the edit paints at once and is one undo.
         const state = useInboxStore.getState();
         const row = state.agentTasks[editTask._id] ?? state.foreignTriggers[editTask._id];
         if (!isTriggerEditable((row ?? editTask).status)) { toast.error("Can't edit — it may be running or finished"); return; }
-        gestureToast("Saved", () => state.editTrigger(editTask._id, args));
+        // A definition's limits on the client are the server's to judge: what they refuse is awaited, so the form stays open with its text.
+        if (editTask.agent_definition && ["agent_type", "mode", "cc_account", "claude_profile"].some((k) => k in args)) {
+          // A write parked while offline is still on its way, so only a refusal keeps the form open.
+          await gestureToastOnceSaved(t("Saved"), () => state.editTriggerChecked(editTask._id, args).catch((e: unknown) => { if (isRefusedDispatchError(e)) throw e; }));
+        } else gestureToast("Saved", () => state.editTrigger(editTask._id, args));
       } else {
-        await create(args);
+        await create(copiedPin ? { ...args, copy_pins_from: seedTask._id } : args);
         toast.success(kind === "now" ? "Queued, runs within a minute" : "Trigger set");
       }
       onClose();
     } catch (e) {
-      // A hosted routine's refusal (the plan's limits) is the sentence to show.
-      const reason = hostedRoutine ? serverErrorText(e) : "";
+      // The server's refusal is the sentence to show, whoever the trigger is for, and the form keeps what was typed.
+      const reason = serverErrorText(e);
+      setRefusedBy({ reason, choice });
       toast.error(isEdit ? "Failed to save" : "Failed to set trigger", reason ? { description: reason } : undefined);
     } finally {
       setSubmitting(false);
@@ -299,8 +257,8 @@ export function TriggerForm({ onClose, editTask, seedTask, embedded }: {
       ))}
     </div>
   );
-  // Beside the agent.
-  const readOnlyBox = (
+  // Beside the agent, for a client that can hold it (or a run that already is read-only, to turn off).
+  const readOnlyBox = !readOnlyOffered(agent, mode) ? <span className="text-meta text-sol-text-dim">{t("read-only: claude only")}</span> : (
     <label className={`inline-flex items-center gap-1.5 py-1 text-xs text-sol-text-muted select-none ${runLocked ? "cursor-not-allowed opacity-60" : "cursor-pointer"}`} title={runLocked ? LOCKED_TITLE : undefined}>
       <input
         type="checkbox"
@@ -309,7 +267,7 @@ export function TriggerForm({ onClose, editTask, seedTask, embedded }: {
         onChange={(e) => setMode(e.target.checked ? "propose" : "apply")}
         className="accent-sol-cyan"
       />
-      read-only: report, don't change anything
+      {t("read-only: report, don't change anything")}
     </label>
   );
 
@@ -320,7 +278,8 @@ export function TriggerForm({ onClose, editTask, seedTask, embedded }: {
     <div className={embedded ? "pt-1" : "border-t border-sol-border/40 pt-1 mb-6"}>
       {isEdit && (
         <div className="flex items-center gap-1.5 text-mark uppercase tracking-widest text-sol-cyan pt-2 pb-1">
-          <Pencil className="w-3 h-3" /> Editing trigger
+          <Pencil className="w-3 h-3" /> {t("Editing trigger")}
+          {runLocked && <span className="normal-case tracking-normal text-sol-text-dim">{t("Only its owner can change what it runs")}</span>}
         </div>
       )}
       <FormRow label="Prompt">
@@ -386,15 +345,27 @@ export function TriggerForm({ onClose, editTask, seedTask, embedded }: {
           <SegmentedToggle
             variant="bare"
             value={agent}
-            onChange={(a) => setAgent(a as "claude" | "codex")}
+            onChange={setAgent}
             items={[
               { key: "claude", label: "claude", disabled: runLocked, title: runLocked ? LOCKED_TITLE : undefined },
               { key: "codex", label: "codex", disabled: runLocked, title: runLocked ? LOCKED_TITLE : undefined },
+              ...(init.agent !== "claude" && init.agent !== "codex" ? [{ key: init.agent, label: init.agent, disabled: runLocked, title: runLocked ? LOCKED_TITLE : undefined }] : []),
             ]}
           />
           {readOnlyBox}
         </FormRow>
       )}
+      {!hostedRoutine && (
+        <RunsOnRow
+          label={showsPin ? pinLabel : undefined}
+          hidden={isEdit && !pinLabel && source?.pinned === true}
+          none={pinLost}
+          removed={pinRemoved}
+          locked={runLocked}
+          onToggle={() => setPinRemoved((v) => !v)}
+        />
+      )}
+      {(refusal || serverReason) && <p role="alert" className="py-2 pl-[5.75rem] text-meta text-sol-red">{refusal ?? serverReason}</p>}
       {!hostedRoutine && (
         <FormRow label="Project">
           <input
@@ -441,6 +412,7 @@ export function TriggerForm({ onClose, editTask, seedTask, embedded }: {
             schedule: kind === "every" ? "recurring" : kind === "on" ? "event" : "once",
             intervalMs: kind === "every" ? parsed ?? null : null,
             agent: hostedRoutine ? null : agent,
+            pin: copiedPin ?? (pinLost ? t("No pin") : undefined),
             project: hostedRoutine ? null : project.trim() || null,
             applies: mode === "apply",
             hosted: hostedRoutine,
@@ -653,11 +625,11 @@ const TYPE_TOGGLES: { key: string; label: string; Icon: any; on: string }[] = [
 // draws its own box; the bar's rules are the only lines.
 type Grouping = "session" | "project" | "none";
 
-function FilterBar({ filters, update, projects, hasCodex, hasEvent, shown, total, grouping, setGrouping }: {
+function FilterBar({ filters, update, projects, agents, hasEvent, shown, total, grouping, setGrouping }: {
   filters: Filters;
   update: (patch: Partial<Filters>) => void;
   projects: string[];
-  hasCodex: boolean;
+  agents: string[];
   hasEvent: boolean;
   shown: number;
   total: string;
@@ -721,11 +693,11 @@ function FilterBar({ filters, update, projects, hasCodex, hasEvent, shown, total
             {projects.map((p) => <option key={p} value={p}>{projectName(p)}</option>)}
           </SelectBox>
         )}
-        {hasCodex && (
+        {agents.length > 0 && (
           <SelectBox variant="bare" className="text-meta" value={filters.agent} onChange={(e) => update({ agent: e.target.value })}>
             <option value="all">all agents</option>
             <option value="claude">claude</option>
-            <option value="codex">codex</option>
+            {agents.map((a) => <option key={a} value={a}>{a}</option>)}
           </SelectBox>
         )}
         {/* The same grouping the inbox roster uses — by the session each
@@ -1105,7 +1077,7 @@ function TriggersContent() {
     () => ([...new Set((tasks ?? []).map((t) => t.project_path).filter(Boolean))] as string[]).sort(),
     [tasks]
   );
-  const hasCodex = useMemo(() => (tasks ?? []).some((t) => t.agent_type === "codex"), [tasks]);
+  const agents = useMemo(() => [...new Set((tasks ?? []).map((t) => triggerClientOf(t.agent_type)).filter((a): a is NonNullable<typeof a> => !!a && a !== "claude"))].sort(), [tasks]);
   const hasEvent = useMemo(() => (tasks ?? []).some((t) => t.schedule_type === "event"), [tasks]);
 
   const activeSubtitle = useMemo(() => {
@@ -1196,7 +1168,7 @@ function TriggersContent() {
               filters={filters}
               update={update}
               projects={projects}
-              hasCodex={hasCodex}
+              agents={agents}
               hasEvent={hasEvent}
               shown={filtered.length}
               total={`${tasks.length}${more}`}

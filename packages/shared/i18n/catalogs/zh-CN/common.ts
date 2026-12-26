@@ -75,6 +75,20 @@ export const commonZhCN: Record<string, string> = {
   "Something went wrong": "出错了",
   "No results": "无结果",
   "No matches": "无匹配项",
+  // Trigger form and page: who pays for a trigger's runs.
+  "Runs on": "运行于",
+  "Pinned by its owner": "由所有者固定",
+  "no pin": "未固定",
+  "No pin": "未固定",
+  "Remove the pin": "取消固定",
+  "Keep the pin": "保留固定",
+  "Keep": "保留",
+  "read-only: claude only": "只读：仅限 claude",
+  "read-only: report, don't change anything": "只读：只汇报，不做任何更改",
+  "Editing trigger": "正在编辑触发器",
+  "Only its owner can change what it runs": "只有所有者能更改它运行的内容",
+  "Saved": "已保存",
+  "Can't edit — it may be running or finished": "无法编辑：它可能正在运行或已结束",
 
   // Spreadsheet preview
   "Loading…": "加载中…",

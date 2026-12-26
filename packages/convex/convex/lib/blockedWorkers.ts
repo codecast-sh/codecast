@@ -43,3 +43,35 @@ export function skippedBlockedWorkers<T extends { _id?: unknown; pending_api_err
   const acted = new Set(actedBlockedConversations(blocked, true).map((c) => String(c._id)));
   return workers.filter((c) => !acted.has(String(c._id)));
 }
+
+// The one-line cause a blocked FLEET is reported on — the banner headline and
+// the blocked-notification title both read it here, so a push and the banner
+// can never name different causes for the same incident.
+//
+// Two rules earn their own definition. It is computed over the WHOLE blocked
+// set, the same set whose size the headline states: deriving it from the
+// ACTED set (subagent workers are held out by default) named a cause nothing
+// was in — 44 workers parked on a usage limit left every acted count at zero,
+// and the label fell through to the first entry, "safety review". And the
+// order breaks ties toward the ordinary cause, so "safety review" leads only
+// when it is strictly the largest slice.
+export function blockedHeadlineCause<T extends { pending_api_error_kind?: string | null }>(blocked: T[]): string {
+  const of = (kind: string) => blocked.filter((c) => c.pending_api_error_kind === kind).length;
+  const auth = of("auth");
+  const conn = of("connection");
+  const fatal = of("fatal");
+  const throttle = of("throttle");
+  const safety = of("safety");
+  const context = of("context");
+  // A park with no kind recorded is a usage limit — the original park shape.
+  const limit = blocked.length - auth - conn - fatal - throttle - safety - context;
+  return ([
+    [limit, "usage limits"],
+    [auth, "login"],
+    [throttle, "rate-limit bursts"],
+    [conn, "dropped connections"],
+    [fatal, "api errors"],
+    [context, "full context windows"],
+    [safety, "safety review"],
+  ] as const).reduce((best, cur) => (cur[0] > best[0] ? cur : best))[1];
+}

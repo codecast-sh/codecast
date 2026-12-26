@@ -183,6 +183,64 @@ export async function applyReactivate(ctx: TaskCtx, task: Doc<"agent_tasks">) {
   return true;
 }
 
+/** Whether `conv` is the conversation the claim in flight began, and not a session that existed before it (a parked run
+ *  it resumes included: that run keeps the pins it began with) or the one the trigger was armed from. */
+export function beganWithThisRun(
+  task: Pick<Doc<"agent_tasks">, "firing_claimed_at" | "created_by_conversation_id">,
+  conv: Pick<Doc<"conversations">, "_id" | "_creationTime">,
+): boolean {
+  if (task.created_by_conversation_id && String(task.created_by_conversation_id) === String(conv._id)) return false;
+  return conv._creationTime >= (task.firing_claimed_at ?? 0);
+}
+
+/** The pins a trigger's run carries on its own conversation row, for a spawned run only (an inject trigger has no
+ *  run of its own). Every later launch of the run reads its account and profile from that row: a person's reply,
+ *  a revived pane, limit recovery. `cc_pin_fixed` tells the account rules (resumePinFor, the switch and the model
+ *  room moves) that this pin is a choice about who pays and is never moved to an account with room. */
+export function runPinsOf(
+  task: Pick<Doc<"agent_tasks">, "cc_account" | "claude_profile" | "originating_conversation_id">,
+  conv: Pick<Doc<"conversations">, "cc_account" | "claude_profile" | "cc_pin_fixed" | "cc_account_auto">,
+): Record<string, unknown> {
+  // The pin a run started with is the pin it keeps: a later edit of the trigger, or taking its pin away, changes the
+  // next run and leaves this one on what it was launched under.
+  if (conv.cc_pin_fixed !== undefined || task.originating_conversation_id || (!task.cc_account && !task.claude_profile)) return {};
+  const patch: Record<string, unknown> = {};
+  if (conv.cc_account !== task.cc_account) patch.cc_account = task.cc_account;
+  if (conv.claude_profile !== task.claude_profile) patch.claude_profile = task.claude_profile;
+  patch.cc_pin_fixed = true;
+  if (conv.cc_account_auto === true) patch.cc_account_auto = false;
+  return patch;
+}
+
+/** What a trigger edit does to a run parked at a limit, and the one rule for it: the owner's change wins. An edit of the
+ *  agent, account, profile or definition drops the parked session (the patch says so, in every path that edits them), and
+ *  a claim whose trigger moved some other way (the definition's own client) drops it in parkedRunKept. */
+export function parkedRunDroppedBy(task: Pick<Doc<"agent_tasks">, "parked_run_session_uuid" | "agent_type">, patch: Record<string, unknown>, changed: readonly string[]): { parked_run_session_uuid?: undefined } {
+  const moved = changed.some((k) => (k === "agent_type" ? ((patch.agent_type as string | undefined) ?? "claude") !== (task.agent_type ?? "claude") : ["cc_account", "claude_profile", "agent_definition"].includes(k)));
+  return task.parked_run_session_uuid && moved ? { parked_run_session_uuid: undefined } : {};
+}
+
+/** Whether a run parked at a limit is still the one the trigger starts, and what its claim then carries (undefined: not
+ *  the same run, start fresh on the trigger's settings as they are now). `cc_pin_fixed` on the run's conversation says
+ *  whose pin it holds: true is the trigger's, kept only while it equals the trigger's pin now, and undefined is a run
+ *  that never had one. false is a person's: they moved the run off the pin (a switch, a profile pick), so it resumes
+ *  on the account and profile its own conversation holds, which the returned override puts on the claim in place of the
+ *  trigger's. A client that is not claude never resumes. A run whose conversation has not synced yet is the trigger's own. */
+export async function parkedRunKept(ctx: TaskCtx, task: Pick<Doc<"agent_tasks">, "user_id" | "parked_run_session_uuid" | "cc_account" | "claude_profile">, client: string | null): Promise<Record<string, unknown> | undefined> {
+  const uuid = task.parked_run_session_uuid;
+  if (!uuid || (client !== "claude" && client !== null)) return undefined;
+  const conv = await ctx.db.query("conversations").withIndex("by_session_id", (q: any) => q.eq("session_id", uuid)).filter((q: any) => q.eq(q.field("user_id"), task.user_id)).first();
+  if (!conv) return {};
+  // A run holds an account or a profile, never both (the daemon refuses a claim that carries both). A profile on the
+  // conversation wins: it is what a person's pick left there, and an account beside it is only a restart's own pin.
+  const own = conv.claude_profile ? { cc_account: undefined, claude_profile: conv.claude_profile as string } : { cc_account: conv.cc_account || undefined, claude_profile: undefined };
+  if (conv.cc_pin_fixed === false) return own;
+  const same = (conv.cc_account || undefined) === (task.cc_account || undefined) && (conv.claude_profile || undefined) === (task.claude_profile || undefined);
+  if (conv.cc_pin_fixed === true) return same ? {} : undefined;
+  if (!task.cc_account && !task.claude_profile) return {};
+  return conv.cc_account && conv.cc_account_auto !== true ? own : undefined;
+}
+
 // Resolve a spawned run's conversation (session_id IS the uuid the daemon
 // assigned via `claude --session-id`) and stamp agent_task_id on it, so the run
 // stays attributable to its schedule forever — not just while it's the latest.
@@ -197,7 +255,10 @@ export async function stampRunConversation(
   userId: Id<"users">,
   task: Doc<"agent_tasks">,
   runSessionUuid: string,
-  opts: { backfill?: boolean } = {},
+  // `spawned`: the caller is the daemon naming a run it launched (the run's own create or its link). Only such a call
+  // pins, and only the conversation that run began: one born after this claim (or the run being resumed), never the
+  // session that armed the trigger or any other that a hand-typed `cast trigger complete` names.
+  opts: { backfill?: boolean; spawned?: boolean } = {},
 ): Promise<Doc<"conversations"> | null> {
   const conv = await ctx.db
     .query("conversations")
@@ -235,6 +296,7 @@ export async function stampRunConversation(
       patch.inbox_stashed_at = Date.now();
     }
   }
+  if (opts.spawned && beganWithThisRun(task, conv)) Object.assign(patch, runPinsOf(task, conv));
   if (Object.keys(patch).length > 0) {
     await ctx.db.patch(conv._id, patch);
     Object.assign(conv, patch);
@@ -424,6 +486,7 @@ export async function recordPrecheckSkip(
     retry_count: 0,
     lease_holder: undefined,
     lease_expires_at: undefined,
+    parked_run_session_uuid: undefined, // the claim kept it for a launch, and this firing launched nothing: the next one starts new
     ...fields,
   });
 }

@@ -43,6 +43,9 @@ export const startQueueFields = {
     start: v.any(),
     moved: v.optional(v.boolean()),
   })),
+  // The account or profile a trigger pinned for its run (lib/startQueue.ts
+  // fixedPinOf): a restart, a resume and recovery never move it.
+  cc_pin_fixed: v.optional(v.boolean()),
 };
 
 /** Spread into the devices table. */

@@ -15,6 +15,7 @@
     "./contracts/modelPreferences": "./contracts/modelPreferences.ts",
     "./contracts/modelRail": "./contracts/modelRail.ts",
     "./contracts/agentNotice": "./contracts/agentNotice.ts",
+    "./contracts/triggerAgent": "./contracts/triggerAgent.ts",
     "./contracts/agentAccess": "./contracts/agentAccess.ts",
     "./contracts/accessHeaders": "./contracts/accessHeaders.ts",
     "./contracts/ingestEndpoint": "./contracts/ingestEndpoint.ts",

@@ -14,6 +14,7 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import Feather from '@expo/vector-icons/Feather';
 import { api } from '@codecast/convex/convex/_generated/api';
 import { isConvexId } from '@codecast/shared/entities';
+import { triggerAgentLabel, triggerPinLabel } from '@codecast/shared/contracts/triggerAgent';
 import { Text as RNText } from '@/components/Themed';
 import { CHROME_FONT_CAP, themedStyles, useTheme } from '@/constants/Theme';
 import { Mono, uiFace } from '@/constants/fonts';
@@ -88,6 +89,8 @@ export default function TriggerScreen() {
   const brief = t.display_summary?.trim();
   const ending = triggerEndWords('cancel', 'Trigger');
 
+  // Who pays for the runs: the pin's name only for its owner, and that there is one for everyone else.
+  const pinText = triggerPinLabel(t) ?? ((t as { pinned?: boolean }).pinned ? 'Pinned by its owner' : undefined);
   const act = (verb: Verb) => useInboxStore.getState().triggerAction(t._id, verb);
   // A start spends an agent run, so it asks first with the same ledger the
   // web's review draws (the phone's confirm: lines in an alert).
@@ -96,7 +99,8 @@ export default function TriggerScreen() {
     cadence,
     schedule: t.schedule_type,
     intervalMs: t.interval_ms ?? null,
-    agent: t.agent_type ?? null,
+    agent: t.agent_type || t.agent_definition ? triggerAgentLabel({ ...t, cc_account: undefined, claude_profile: undefined }) : null,
+    pin: pinText ?? null,
     project: projectName ?? null,
     applies: t.mode === 'apply',
     hosted: t.hosted_home === true,
@@ -205,9 +209,14 @@ export default function TriggerScreen() {
               </RNView>
             ) : <RNText style={styles.vitalValue}>never</RNText>}
           </Vital>
-          <Vital label="Where" sub={t.agent_type ? `agent: ${t.agent_type}` : undefined}>
+          <Vital label="Where" sub={t.agent_type || t.agent_definition ? `agent: ${triggerAgentLabel({ ...t, cc_account: undefined, claude_profile: undefined })}` : undefined}>
             <RNText style={[styles.vitalValue, projectName && styles.mono]} numberOfLines={1}>{projectName ?? (t.hosted_home ? 'Assistant' : 'none')}</RNText>
           </Vital>
+          {pinText ? (
+            <Vital label="Runs on" wide>
+              <RNText style={[styles.vitalValue, styles.mono, styles.wrap]}>{pinText}</RNText>
+            </Vital>
+          ) : null}
         </RNView>
 
         {sessions.length > 0 && (
@@ -290,9 +299,9 @@ function statusLook(t: Trigger, Theme: ReturnType<typeof useTheme>): { label: st
   }
 }
 
-function Vital({ label, sub, subColor, children }: { label: string; sub?: string; subColor?: string; children: React.ReactNode }) {
+function Vital({ label, sub, subColor, wide, children }: { label: string; sub?: string; subColor?: string; wide?: boolean; children: React.ReactNode }) {
   return (
-    <RNView style={styles.vital}>
+    <RNView style={[styles.vital, wide && styles.vitalWide]}>
       <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.vitalLabel}>{label}</RNText>
       {children}
       {sub ? <RNText style={[styles.vitalSub, subColor && { color: subColor }]} numberOfLines={2}>{sub}</RNText> : null}
@@ -352,6 +361,8 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   bannerBody: { marginTop: 5, fontSize: 13, lineHeight: 19, color: Theme.textMuted },
   vitals: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 18 },
   vital: { flexBasis: '48%', flexGrow: 1, minWidth: 0, borderRadius: 8, borderWidth: StyleSheet.hairlineWidth, borderColor: Theme.borderLight, backgroundColor: Theme.bgAlt, paddingHorizontal: 12, paddingVertical: 10 },
+  vitalWide: { flexBasis: '100%' },
+  wrap: { flexShrink: 1, fontSize: 13 },
   vitalLabel: { fontSize: 10, fontWeight: '600', letterSpacing: 1, textTransform: 'uppercase', color: Theme.textMuted0, marginBottom: 4 },
   vitalValue: { fontSize: 15, fontWeight: '500', color: Theme.text, fontVariant: ['tabular-nums'] },
   vitalSub: { marginTop: 2, fontSize: 11, color: Theme.textMuted0 },

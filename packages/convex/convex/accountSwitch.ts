@@ -77,11 +77,10 @@ import { canOwnerOrTeamAccess } from "./privacy";
 import { recoveryFleet } from "./lib/hostRecovery";
 import { AUTO_SWITCH_COOLDOWN_MS, appendAttempts, othersMovedHold, recordManualRecovery, recordOthersMoved, recoveryDecision, type DecisionTarget, type RecoveryDecisionKind } from "./lib/recoveryRecord";
 import { capPass, claimRecoveryPass, isPassPark, readRecoveryPass, recoveryTurns, type RecoveryDelivery } from "./lib/recoveryPass";
-import { withSafetyBlock, oauthApprovalCode, fleetModels, DAEMON_COMMAND_TTL_MS, isUsageExhausted, exhaustedLabel, peggedWindow, formatCountdown, standingLabel } from "@codecast/shared/contracts";
-import { usageMayBlockAnyModel } from "./lib/modelRoom";
+import { withSafetyBlock, oauthApprovalCode, fleetModels, DAEMON_COMMAND_TTL_MS } from "@codecast/shared/contracts";
 import { spendCapsOf } from "./lib/spendCaps";
 import { runsOnClaudeProfile } from "./sessionLaunch";
-import { hasUndeliveredContinue, insertSwitchCommands, offlineOwnerLabels } from "./lib/switchCommands";
+import { hasUndeliveredContinue, insertSwitchCommands, offlineOwnerLabels, spentTargetRefusal } from "./lib/switchCommands";
 import { pinModelLimitParks, splitModelLimitParks } from "./lib/modelLimitPins";
 import { onFreshApiErrorPark, scheduleAutoSwitchCheck } from "./lib/apiErrorPark";
 
@@ -123,6 +122,9 @@ async function listBlockedConversations(
   // null: the person named this revive (requestAccountSwitch, continueAllBlocked).
   // The default bounds every automatic caller.
   cap: number | null = MAX_REVIVE,
+  // A trigger's run is held to its pinned account (cc_pin_fixed) and no fleet-wide decision moves it, so it is left out
+  // of the set and the counts and only counted in `leftPinned`. A caller that names one run asks to keep it in.
+  withPinned = false,
 ): Promise<{
   blocked: Doc<"conversations">[];
   // The same rows before the cap, for a caller that caps per machine.
@@ -131,6 +133,7 @@ async function listBlockedConversations(
   topLevelCount: number;
   subagentCount: number;
   totalBlocked: number;
+  leftPinned: number;
 }> {
   const now = Date.now();
   // Only the flagged rows: a read of every recently updated conversation took
@@ -144,7 +147,9 @@ async function listBlockedConversations(
       q.eq("user_id", userId).eq("pending_api_error", true).gt("updated_at", now - BLOCKED_WINDOW_MS))
     .order("desc")
     .take(1000);
-  const all: Doc<"conversations">[] = recent.map(withSafetyBlock).filter((c: Doc<"conversations">) => isBlockedConversation(c) && isCurrentBlock(c, now));
+  const parked: Doc<"conversations">[] = recent.map(withSafetyBlock).filter((c: Doc<"conversations">) => isBlockedConversation(c) && isCurrentBlock(c, now));
+  const all = withPinned ? parked : parked.filter((c) => c.cc_pin_fixed !== true);
+  const leftPinned = withPinned ? 0 : parked.length - all.length;
   const topLevel = all.filter((c: Doc<"conversations">) => !runsInParentProcess(c));
   const subagents = all.filter(runsInParentProcess);
   const acted = includeSafety
@@ -158,6 +163,7 @@ async function listBlockedConversations(
     topLevelCount: topLevel.length,
     subagentCount: subagents.length,
     totalBlocked: all.length,
+    leftPinned,
   };
 }
 
@@ -295,7 +301,7 @@ export const continueAllBlocked = mutation({
     // need a switch (plain continue re-fails) and error-kind (statusful
     // 429/5xx, self-retrying) never enters the selection at all.
     const kinds = new Set(args.kinds ?? CONTINUE_BANNER_KINDS);
-    const { blocked: candidates, skipped, topLevelCount, subagentCount, totalBlocked } =
+    const { blocked: candidates, skipped, topLevelCount, subagentCount, totalBlocked, leftPinned } =
       await listBlockedConversations(ctx, userId, args.include_subagents === true, false, null);
     const blocked = actedBlockedConversations(candidates, args.include_subagents === true)
       .filter((c) => kinds.has(c.pending_api_error_kind ?? "error"));
@@ -307,6 +313,7 @@ export const continueAllBlocked = mutation({
         top_level: topLevelCount,
         subagents: subagentCount,
         total_blocked: totalBlocked,
+        left_pinned: leftPinned,
       };
     }
     const dismissedSubagents = await dismissSkippedWorkers(ctx, skipped);
@@ -334,6 +341,7 @@ export const continueAllBlocked = mutation({
       subagents: subagentCount,
       dismissed_subagents: dismissedSubagents,
       total_blocked: totalBlocked,
+      left_pinned: leftPinned,
     };
   },
 });
@@ -379,6 +387,10 @@ export const requestAccountSwitch = mutation({
     // dismissed. Absent = the sessions continue_client_ids names, or the whole
     // blocked set when that is absent too (the CLI).
     conversation_ids: v.optional(v.array(v.id("conversations"))),
+    // The banner acting on everything it lists, which it may send as several
+    // scoped requests (one per account): a trigger's pinned runs stay where
+    // they are, as in a switch of the whole fleet.
+    leave_pinned: v.optional(v.boolean()),
     // The web store's id for this switch (requestAccountSwitch). It lands on
     // the swapping machine's switch_account row, so the row the click painted
     // settles when that daemon reports; a replayed request queues nothing.
@@ -402,29 +414,39 @@ export const requestAccountSwitch = mutation({
     const scope = args.conversation_ids ? new Set<string>(args.conversation_ids) : null;
     const includeSubagents = args.include_subagents === true || scope !== null;
     const listed = reviveWanted
-      ? await listBlockedConversations(ctx, userId, includeSubagents, false, null)
+      ? await listBlockedConversations(ctx, userId, includeSubagents, false, null, true)
       : { blocked: [], skipped: [], topLevelCount: 0, subagentCount: 0, totalBlocked: 0 };
     const { topLevelCount, subagentCount, totalBlocked } = listed;
     // A whole-banner request can also dismiss skipped workers. It still only
     // restarts the sessions the person saw, even if new ones parked in transit.
     const selected = scope ?? (args.continue_client_ids ? new Set(Object.keys(args.continue_client_ids)) : null);
-    const candidates = selected ? listed.blocked.filter((c) => selected.has(c._id)) : listed.blocked;
+    // A press for everything that is blocked (the fleet, the banner) leaves a trigger's pinned runs where they are and
+    // names them. A person acting on named runs moves them, and the move clears the pin below: that is their choice, not a fallback.
+    const named = scope !== null && args.leave_pinned !== true;
+    const inReach = selected ? listed.blocked.filter((c) => selected.has(c._id)) : listed.blocked;
+    const leftIds = named ? [] : inReach.filter((c) => c.cc_pin_fixed === true).map((c) => c._id);
+    const leftPinned = leftIds.length;
+    const candidates = named ? inReach : inReach.filter((c) => c.cc_pin_fixed !== true);
     // A scoped revive dismisses nothing: the caller named its targets, and the
     // workers it did not name are someone else's decision.
     const skipped = scope ? [] : listed.skipped;
     const blocked = actedBlockedConversations(candidates, includeSubagents);
+    // A run on a provider profile runs on that profile's credentials, which another account cannot move. Named alone it is
+    // refused, since a success would say it moved. Beside sessions that do move it must not stop them: it restarts on its
+    // own profile and is counted in `on_profile`.
+    if ((args.profile || args.email) && named && blocked.length > 0 && !blocked.some(onClaudeAccount)) throw new Error("A session on a provider profile can't move to another account. Change its profile instead.");
     // Named sessions that already recovered never become a pure account swap,
     // but the workers a banner press said it would dismiss still are.
     if (selected && !blocked.length && !args.dry_run && reviveWanted) {
       const dismissed = await dismissSkippedWorkers(ctx, skipped);
-      return { devices: 0, conversations: 0, unreachable: 0, command_ids: [], dismissed_subagents: dismissed };
+      return { devices: 0, conversations: 0, unreachable: 0, command_ids: [], dismissed_subagents: dismissed, left_pinned: leftPinned, left_pinned_ids: leftIds };
     }
     // Asked before the dry run answers, so the CLI's probe reports a refusal
     // before it asks to confirm a revive that would then be refused.
     if ((wanted.profile || wanted.email) && args.refuse_spent) {
       const { online: seen, primary: seenPrimary } = await listOnlineDevices(ctx, userId, now);
       const target = args.device_id ? seen.find((d: any) => d.device_id === args.device_id) : seenPrimary;
-      const refusal = await spentTargetRefusal(ctx, userId, seen, target, { profile: wanted.profile, email: wanted.email }, now);
+      const refusal = await spentTargetRefusal(ctx, userId, seen, target, { profile: wanted.profile, email: wanted.email }, now, () => runningClaudeModels(ctx, userId, now));
       if (refusal) throw new Error(masks.text(refusal));
     }
     if (args.dry_run) {
@@ -434,7 +456,8 @@ export const requestAccountSwitch = mutation({
         would_dismiss: (await dismissibleWorkers(ctx, skipped)).length,
         top_level: topLevelCount,
         subagents: subagentCount,
-        total_blocked: totalBlocked,
+        total_blocked: totalBlocked - leftPinned,
+        left_pinned: leftPinned,
         unreachable: 0,
         command_ids: [],
         dry_run: true,
@@ -459,6 +482,7 @@ export const requestAccountSwitch = mutation({
     // empty there and Settings' account switch never touches a session.
     const dismissedSubagents = await dismissSkippedWorkers(ctx, skipped);
     const res = await insertSwitchCommands(ctx, userId, {
+      releasePins: named, // a person moving named runs on purpose: the ones that move are released from their trigger's pin
       profile: wanted.profile,
       email: wanted.email,
       blocked,
@@ -526,14 +550,19 @@ export const requestAccountSwitch = mutation({
     return {
       devices: res.devices,
       conversations: res.routed,
+      // Of those, the ones on a provider profile: restarted on that profile, not on the account.
+      on_profile: res.onProfile,
       // No-switch revives split: sessions a message reaches vs. sessions
       // killed + resumed first (signed out, or pinned to another account).
       restarted: res.restarted,
       messaged: res.messaged,
       subagents: subagentCount,
       dismissed_subagents: dismissedSubagents,
-      total_blocked: totalBlocked,
-      unreachable: blocked.length - res.routed - res.unswitchable,
+      total_blocked: totalBlocked - leftPinned,
+      left_pinned: leftPinned,
+      left_pinned_ids: leftIds,
+      // A pinned run named for a plain continue is sent on its own account, not routed through a device.
+      unreachable: blocked.length - res.routed - res.unswitchable - (args.profile || args.email ? 0 : blocked.filter((c) => c.cc_pin_fixed === true).length),
       // Sessions owned by machines that don't have the target account saved —
       // no command was sent for them; the account must be saved there first.
       unswitchable: res.unswitchable,
@@ -544,51 +573,6 @@ export const requestAccountSwitch = mutation({
     };
   },
 });
-
-// A manual switch moves the whole fleet, the cloud hosts that draw the pool
-// included, so a switch onto an account with no room parks every session
-// again a turn later. On 2026-12-16 agents on several machines each picked a
-// target from a view that showed pool accounts as unmeasured, and one host's
-// fleet went claude@ (week full) -> nora@ (5-hour window full) -> claude7@
-// (week full) in 25 minutes, every hop a fresh round of limit banners. The
-// server holds the one meter that counts (poolUsageOverlay: a pool copy reads
-// its holder's), so it refuses the hop and names the accounts that have room.
-async function spentTargetRefusal(
-  ctx: { db: any },
-  userId: Id<"users">,
-  online: Doc<"devices">[],
-  primary: Doc<"devices"> | undefined,
-  target: { profile?: string; email?: string },
-  now: number,
-): Promise<string | null> {
-  const inventories = [primary, ...online.filter((d) => d.device_id !== primary?.device_id)].filter(Boolean) as Doc<"devices">[];
-  let email = target.email?.toLowerCase();
-  for (const d of inventories) {
-    if (email) break;
-    email = targetAccountEmail(d.cc_accounts, target)?.toLowerCase();
-  }
-  if (!email) return null;
-  const base = inventories.find((d) => d.cc_accounts?.profiles?.some((p: any) => p.email?.toLowerCase() === email)) ?? primary;
-  if (!base) return null;
-  const profiles = await poolUsageOverlay(ctx, userId, base.cc_accounts?.profiles ?? []);
-  const hit = profiles.find((p) => p.email?.toLowerCase() === email);
-  if (!hit) return null;
-  if (!usageMayBlockAnyModel(hit.usage, now)) return null;
-  const models = await runningClaudeModels(ctx, userId, now);
-  if (!isUsageExhausted(hit.usage, now, models)) return null;
-  const resetsAt = peggedWindow(hit.usage, now)?.resets_at;
-  const fleetEmail = fleetAccount(base.cc_accounts, now).email;
-  const room = fallbackProfiles(profiles, fleetEmail, now, models)
-    .filter((p) => p.email?.toLowerCase() !== email)
-    .slice(0, 3)
-    .map((p) => `${p.name} (${standingLabel(p.usage, now)})`);
-  return (
-    `${hit.email} has no room: ${exhaustedLabel(hit.usage, now)}` +
-    (resetsAt && resetsAt > now ? `, resets in ${formatCountdown(resetsAt - now)}` : "") +
-    `. ${room.length ? `Accounts with room: ${room.join(", ")}.` : "No saved account has room right now."}` +
-    " Switch anyway with --force."
-  );
-}
 
 const SWITCH_CONTINUE_POLL_MS = 3_000;
 
@@ -1741,7 +1725,7 @@ export const autoSwitchCheck = internalMutation({
     // (With auto-switch on the user opted into the wider BLOCKED_WINDOW_MS revive.)
     const recentEnough = (c: Doc<"conversations">): boolean =>
       allowSwitch || blockedAt(c) >= now - AUTO_CONTINUE_WINDOW_MS;
-    const actable = (c: Doc<"conversations">): boolean => onClaudeAccount(c) && recentEnough(c) &&
+    const actable = (c: Doc<"conversations">): boolean => onClaudeAccount(c) && c.cc_pin_fixed !== true && recentEnough(c) &&
       (c.pending_api_error_kind === "limit"
         ? c.agent_type !== "codex" || onCodexLogin(c)
         : c.pending_api_error_kind === "auth" && (!c.owner_device_id || c.owner_device_id === primary.device_id));
@@ -2184,13 +2168,13 @@ export const pinForResume = mutation({
     device_id: v.string(),
     api_token: v.optional(v.string()),
   },
-  handler: async (ctx, args): Promise<{ cc_account: string | null; cc_account_auto: boolean } | null> => {
+  handler: async (ctx, args): Promise<{ cc_account: string | null; cc_account_auto: boolean; cc_pin_fixed?: boolean } | null> => {
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!userId) return null;
     const conv = await ctx.db.get(args.conversation_id);
     if (!conv) return null;
     if (!(await canOwnerOrTeamAccess(ctx, userId, conv))) return null;
-    if (String(conv.user_id) !== String(userId)) return { cc_account: null, cc_account_auto: false }; // the pin may name a pooled copy: only the runner is told
+    if (String(conv.user_id) !== String(userId)) return { cc_account: null, cc_account_auto: false, ...(conv.cc_pin_fixed === true ? { cc_pin_fixed: true } : {}) }; // the pin may name a pooled copy: only the runner is told, and a trigger's pin still says it is held
     const device = await ctx.db
       .query("devices")
       .withIndex("by_user_device", (q: any) => q.eq("user_id", userId).eq("device_id", args.device_id))
@@ -2206,7 +2190,7 @@ export const pinForResume = mutation({
     }
     // A pin the machine chose (or one this answer rewrote) yields to an account
     // with room when its own is spent; a person's --account does not.
-    return { cc_account: pin ?? null, cc_account_auto: rewritten || conv.cc_account_auto === true };
+    return { cc_account: pin ?? null, cc_account_auto: rewritten || conv.cc_account_auto === true, ...(conv.cc_pin_fixed === true ? { cc_pin_fixed: true } : {}) };
   },
 });
 

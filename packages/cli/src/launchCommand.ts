@@ -560,7 +560,7 @@ export function buildPrintArgs(input: PrintArgsInput): PrintArgsResult {
   if (agentType === "codex" && end !== -1) codexPromptArgs.push(...configured.splice(end));
   args.push(...configured);
 
-  if (agentType === "opencode" && !input.configuredArgs.includes("--auto")) {
+  if (agentType === "opencode" && !input.configuredArgs.includes("--auto") && input.autoApprove !== false) {
     args.push("--auto");
   }
 

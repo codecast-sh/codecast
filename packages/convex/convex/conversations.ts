@@ -13,9 +13,10 @@ import { cliSessionClassifier, recencyRankOf, type RecencyRank } from "./cliSess
 import { mutation, query, internalMutation, internalQuery, type QueryCtx, type MutationCtx } from "./functions";
 import { v } from "convex/values";
 import { clipText } from "./lib/wellFormed";
+import { resolveFirstMessageTitles } from "./lib/provisionalTitle";
 import { commandModelArgs, enqueueStartSession, launchModelKeyOf, modelIsFromDefault, resolveOwnerDevice } from "./lib/startQueue";
 import { fleetRowFields, subagentEnded } from "./subagentFleet";
-import { leaveStartQueue, startQueuedForResume } from "./lib/startQueue";
+import { fixedPinRefusal, leaveStartQueue, pinKeptFrom, startQueuedForResume } from "./lib/startQueue";
 import { CLOUD_UNPARK_PATCH, parkOnCloudHost, resolveCloudDevice, supersedeCloudSpawns, unparkForMove } from "./cloudPlacement";
 import { cloudSeedArg, cloudStartFromArg, effectiveStartFrom, cloudWorkspaceValidator, findSharedCheckoutOccupant } from "./cloudPlacement";
 import { cloudPlacementFor,
@@ -714,35 +715,6 @@ async function foldWorkersUnderParents(
     folded.add(c.conv._id.toString());
   }
   return [...candidates, ...added].filter((c) => !folded.has(c.conv._id.toString()));
-}
-
-// First-message fetch only feeds a title fallback, so it's only needed for
-// the title-less conversations that actually made the displayed slice.
-async function resolveFirstMessageTitles(ctx: QueryCtx, convs: Doc<"conversations">[]) {
-  const firstMsgByConv = new Map<string, string>();
-  await Promise.all(
-    convs.map(async (conv) => {
-      if (conv.title) return;
-      const firstMessages = await ctx.db
-        .query("messages")
-        .withIndex("by_conversation_timestamp", (q) => q.eq("conversation_id", conv._id))
-        .order("asc")
-        .take(10);
-      for (const msg of firstMessages) {
-        const hasToolResults = msg.tool_results && msg.tool_results.length > 0;
-        if (msg.role === "user" && !hasToolResults) {
-          const text = msg.content?.trim();
-          if (text) {
-            let firstUserMessage = clipText(text, 120);
-            if (text.length > 120) firstUserMessage += "...";
-            firstMsgByConv.set(conv._id.toString(), firstUserMessage);
-            break;
-          }
-        }
-      }
-    })
-  );
-  return firstMsgByConv;
 }
 
 // Hard cap on per-field diff size stored on conversation rows. Daemon already
@@ -1578,7 +1550,7 @@ export const createConversation = mutation({
       // still a trigger run: stamp it so it nests like one born here.
       if (args.agent_task_id && !existing.agent_task_id) {
         const task = await ctx.db.get(args.agent_task_id);
-        if (task && task.user_id === args.user_id) await stampRunConversation(ctx, args.user_id, task, args.session_id);
+        if (task && task.user_id === args.user_id) await stampRunConversation(ctx, args.user_id, task, args.session_id, { spawned: true });
       }
       return existing._id;
     }
@@ -1681,7 +1653,7 @@ export const createConversation = mutation({
     await consumeStableContextSpool(ctx, args.user_id, args.session_id, conversationId);
     if (args.agent_task_id) {
       const task = await ctx.db.get(args.agent_task_id);
-      if (task && task.user_id === args.user_id) await stampRunConversation(ctx, args.user_id, task, args.session_id);
+      if (task && task.user_id === args.user_id) await stampRunConversation(ctx, args.user_id, task, args.session_id, { spawned: true });
     }
 
     // Auto-dismiss parent only for plan handoffs (clear context -> implementation session)
@@ -2268,11 +2240,13 @@ export const getProjectInfo = query({
       // conversation row is the only durable record.
       effort: conv.effort ?? null,
       // Same for the Claude account: a resume re-sources its token file, else it hops to the keychain.
+      // A trigger's pin names its owner's account, so another reader gets none of it.
       // The profile is often named for the login's address: the session's own person gets it, and anyone else while that person hides nothing.
-      ...(ccAccountForReader !== undefined ? { cc_account: ccAccountForReader } : {}),
+      ...(pinKeptFrom(conv, userId) ? { cc_account: null } : ccAccountForReader !== undefined ? { cc_account: ccAccountForReader } : {}),
       // The owner's machine-local profile: a teammate who can read the session never gets it.
       ...(conv.user_id === userId ? { claude_profile: conv.claude_profile, claude_profile_model: conv.claude_profile_model, codex_profile: conv.codex_profile, codex_profile_model: conv.codex_profile_model, opencode_profile: conv.opencode_profile, opencode_profile_model: conv.opencode_profile_model } : {}),
       cc_account_auto: conv.cc_account_auto === true, // the machine's pin, not a person's: yields when spent (chooseLaunchAccount)
+      cc_pin_fixed: conv.cc_pin_fixed === true, // a trigger's pin: never moved, never replaced by another account
       // Lets the daemon refuse a legacy start_session that was enqueued before
       // this conversation crossed onto the fenced execution rail.
       execution_protocol_state: conv.execution_protocol_state ?? null,
@@ -8621,7 +8595,9 @@ export async function stampInboxViewerFields(
   if (conv.codex_profile && conv.user_id.toString() === viewerId.toString()) Object.assign(row, { codex_profile: conv.codex_profile, codex_profile_model: conv.codex_profile_model ?? null });
   if (conv.opencode_profile && conv.user_id.toString() === viewerId.toString()) Object.assign(row, { opencode_profile: conv.opencode_profile, opencode_profile_model: conv.opencode_profile_model ?? null });
   // The Claude account a session is pinned to (its setup-token) and the Codex account its process is signed in as (null when it never recorded one, which is not the machine's current login). A profile is often named for the login's address, so only the session's own person gets them, and the others only when that person hides none (a pooled copy reads as this viewer may read it). Explicitly null so a cleared pin clears in an open tab.
-  if (readsSessionAccount(viewerId, conv.user_id, author)) Object.assign(row, { cc_account: await liveAccountLabel(getDoc, viewerId, conv), codex_account: conv.codex_account ?? null });
+  // The accounts of a run that carries a trigger's pin are its owner's choice of who pays: another reader's row names none.
+  if (pinKeptFrom(conv, viewerId)) Object.assign(row, { cc_account: null, codex_account: null });
+  else if (readsSessionAccount(viewerId, conv.user_id, author)) Object.assign(row, { cc_account: await liveAccountLabel(getDoc, viewerId, conv), codex_account: conv.codex_account ?? null });
   // A team session (the team owns it): this viewer's own triage replaces the
   // row's stamps, and the row says so.
   row.team_session = !!myOwnerRow?.team_id;
@@ -12954,6 +12930,8 @@ export const reconfigureSession = mutation({
     const hostedRefusal = agentTypeChangeRefusal(conv.agent_type, "claude_code");
     if (hostedRefusal) throw new Error(hostedRefusal);
     if ((conv.message_count ?? 0) > 0) throw new Error("Cannot reconfigure session with messages");
+    const pinRefusal = args.agent_type ? fixedPinRefusal(conv, fromConvexAgentType(args.agent_type)) : null;
+    if (pinRefusal) throw new Error(pinRefusal);
     // What the row said BEFORE this call's patch — the placed-row rule below
     // compares the requested folder against it.
     const priorProjectPath = conv.project_path;
@@ -13008,6 +12986,7 @@ export const reconfigureSession = mutation({
     // A profile pick (or leaving one) carries its own model: the provider's id, checked against the machine below.
     const profilePick = profileReconfigure(reconfAgent, args);
     Object.assign(patch, profilePick?.patch);
+    if (profilePick && conv.cc_pin_fixed === true && (args.claude_profile ?? undefined) !== conv.claude_profile) patch.cc_pin_fixed = false; // a person moving a trigger's run to another profile releases it (false, as a switch does)
     const launchModelOpt = args.model && !profilePick?.providerModel ? findModelOption(reconfAgent, args.model) : undefined;
     if (args.model !== undefined && !profilePick?.providerModel) {
       if (!launchModelOpt) throw new Error(`Unknown model: ${args.model}`);
@@ -13186,6 +13165,8 @@ export const switchSessionAgent = mutation({
     const prevAgent = conv.agent_type || "claude_code";
     const nextAgent = args.agent_type || prevAgent;
     const agentChanged = !!args.agent_type && args.agent_type !== prevAgent;
+    const pinRefusal = agentChanged ? fixedPinRefusal(conv, fromConvexAgentType(nextAgent)) : null;
+    if (pinRefusal) throw new Error(pinRefusal);
     const retryCodexSwitch = args.agent_type === "codex" && prevAgent === "codex";
     if (!agentChanged && !retryCodexSwitch && args.model === undefined && args.effort === undefined) {
       throw new Error("Nothing to switch");

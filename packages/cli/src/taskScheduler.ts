@@ -14,11 +14,12 @@ import { RUN_SESSION_TTL_MS, liveRunTasks, noteRunConversation, triggerPromptKey
 export { forgetTriggerRun, triggerRunTaskId } from "./triggerPane.js";
 import type { RegisterTriggerRun } from "./triggerRunRegister.js";
 import { launchTokenLedger } from "./launchToken.js";
-import { launchAccountPrefix } from "./ccAccounts.js";
-import { type Config, getAgentArgs } from "./config/types.js";
-import { appendModelEffortFlags, resolvePrintModelAlias } from "./launchCommand.js";
-import { SAFE_MODE_DENY_RULES, SAFE_MODE_MANDATE, definitionLaunchFlags } from "./agentLaunch.js";
-import { resolveAgentLaunch, type AgentDefinitionSpec } from "@codecast/shared/contracts";
+import type { Config } from "./config/types.js";
+import type { AgentDefinitionSpec } from "@codecast/shared/contracts";
+import { markClaudeSessionLive } from "./ccLiveGate.js";
+import { rememberFixedPin } from "./profileShared.js";
+import { definitionGoneReason } from "@codecast/shared/contracts/triggerAgent";
+import type { PreparedRunLaunch } from "./triggerRunLaunch.js";
 import { precheckFingerprint, runTriggerPrecheck } from "./precheckRunner.js";
 import { buildTriggerFrame } from "./triggerFrame.js";
 import { watchPrecheckDue, describeTriggerPrecheckFailure, judgeTriggerPrecheck, precheckMessageBlock, triggerFiringContinues, triggerFiringSource, triggerPrecheckApplies, triggerPrecheckMode, triggerLifecycleInstructions, STASHED_RUN_NOTE, TRIGGER_PRECHECK_STATE_ENV, type TriggerFiringSource, type TriggerPrecheckMode, type TriggerPrecheckResult } from "@codecast/shared/contracts";
@@ -116,130 +117,8 @@ interface TaskSchedulerConfig {
   registerRun?: RegisterTriggerRun;
 }
 
-/** The binary and flags a spawned run launches with. Pure — the safe-mode
- *  fences, the configured args, the per-trigger model pin and the session id
- *  are all decided here, so they are testable without tmux or a real agent. */
-export function buildRunLaunch(
-  task: any,
-  config: Config,
-  definition?: AgentDefinitionSpec,
-): { agentBin: string; extraAgentArgs: string[]; runSessionUuid?: string } {
-  // `cast trigger add --as`: the definition picks the client, model and effort
-  // unless the trigger pinned them; its tool policy and prompt are appended
-  // below through the same flags safe mode uses.
-  const launch = resolveAgentLaunch(definition, {
-    agent: task.agent_type === "codex" ? "codex" : task.agent_type ? "claude" : undefined,
-    model: task.model || undefined,
-  }, "claude");
-  const agentType = launch.agent === "codex" ? "codex" : "claude";
-  // Build agent command args (will be passed to the script, which quotes them via "$(cat promptFile)")
-  let extraAgentArgs: string[] = [];
-  let agentBin: string;
-  // Assigned for claude runs so completion can link the run's conversation back
-  // to the task. `claude --session-id <uuid>` writes <uuid>.jsonl, which the
-  // daemon syncs into a conversation keyed by session_id=<uuid>. Left undefined
-  // for codex (different session scheme).
-  let runSessionUuid: string | undefined;
-  if (agentType === "codex") {
-    agentBin = "codex";
-    const extraArgs = getAgentArgs(config, "codex");
-    if (extraArgs) {
-      extraAgentArgs.push(...extraArgs.split(/\s+/).filter(Boolean));
-    }
-    if (!extraAgentArgs.some(a => a.includes("--full-auto") || a.includes("--ask-for-approval") || a.includes("--dangerously-bypass"))) {
-      extraAgentArgs.push("--dangerously-bypass-approvals-and-sandbox");
-    }
-  } else {
-    agentBin = "claude";
-    extraAgentArgs.push("--dangerously-skip-permissions");
-    // Safe mode is fenced in three layers, strongest first: the file-mutation
-    // tools are removed outright; SAFE_MODE_DENY_RULES block the
-    // state-changing shell commands (deny rules bind even under
-    // --dangerously-skip-permissions); and the mandate covers what neither can
-    // pattern-match. Anything not "apply" fences — fail closed on a bad value.
-    if (task.mode !== "apply") {
-      extraAgentArgs.push("--disallowedTools", "Edit", "Write", "NotebookEdit", ...SAFE_MODE_DENY_RULES);
-      extraAgentArgs.push("--append-system-prompt", SAFE_MODE_MANDATE);
-    }
-    if (definition) {
-      const flags = definitionLaunchFlags(launch, "claude");
-      extraAgentArgs.push(...flags.args);
-      if (flags.systemPrompt) extraAgentArgs.push("--system-prompt", flags.systemPrompt);
-      else if (flags.appendSystemPrompt && (task.mode === "apply" || flags.appendSystemPrompt !== SAFE_MODE_MANDATE)) {
-        extraAgentArgs.push("--append-system-prompt", flags.appendSystemPrompt);
-      }
-    }
-    const extraArgs = getAgentArgs(config, "claude");
-    if (extraArgs) {
-      const skip = new Set(["--dangerously-skip-permissions"]);
-      const extra = extraArgs.split(/\s+/).filter(Boolean);
-      for (const arg of extra) {
-        if (!skip.has(arg) && !extraAgentArgs.includes(arg)) extraAgentArgs.push(arg);
-      }
-    }
-    // A run parked at a usage limit resumes its own session, so the firing
-    // stays one conversation and the agent continues where it stopped.
-    // Otherwise a fresh uuid — only auto-assigned if the operator didn't pin
-    // one via agent_args.claude.
-    if (task.parked_run_session_uuid) {
-      const parked: string = task.parked_run_session_uuid;
-      runSessionUuid = parked;
-      extraAgentArgs.push("--resume", parked);
-    } else if (!extraAgentArgs.includes("--session-id")) {
-      runSessionUuid = crypto.randomUUID();
-      extraAgentArgs.push("--session-id", runSessionUuid);
-    }
-  }
-
-  // Per-trigger model pin (`cast trigger add --model`), resolved and appended
-  // after the configured flags exactly like `cast spawn --model` — the last
-  // occurrence wins in both CLIs, so the trigger's choice beats any default.
-  const launchClient = agentType === "codex" ? "codex" : "claude";
-  appendModelEffortFlags(extraAgentArgs, {
-    agentType: launchClient,
-    modelAlias: resolvePrintModelAlias(launchClient, launch.model),
-    requestedEffort: launch.effort,
-  });
-  return { agentBin, extraAgentArgs, runSessionUuid };
-}
-
-/** The run's launch script. A shell script so the shell inside tmux does all
- *  quoting and expansion, rather than the daemon's exec shell expanding
- *  $(cat ...) after the prompt's quotes and newlines were already read.
- *
- *  A Claude run starts on the account every other codecast launch uses
- *  (`accountPrefix`, from launchAccountPrefix): the fleet store, which the
- *  daemon keeps on a live credential and moves on every account switch. A bare
- *  `claude` reads the machine's keychain login instead, which the daemon leaves
- *  alone and which can sit signed out for hours: every tr-1245 run from
- *  2026-10-03 19:39Z died on its first turn that way (ct-56748). */
-export function buildRunScript(input: {
-  agentType: "claude" | "codex";
-  agentBin: string;
-  extraAgentArgs: string[];
-  promptFile: string;
-  scriptFile: string;
-  runSessionUuid?: string;
-  accountPrefix?: string;
-}): string {
-  const { agentType, agentBin, extraAgentArgs, promptFile, scriptFile, runSessionUuid } = input;
-  const quotedArgs = extraAgentArgs.map(a => `'${a.replace(/'/g, "'\\''")}'`).join(" ");
-  const agentInvocation = agentType === "codex"
-    ? `${agentBin} "$(cat ${promptFile})" ${quotedArgs}`
-    : `${input.accountPrefix ?? ""}${agentBin} -p "$(cat ${promptFile})" ${quotedArgs}`;
-  return [
-    "#!/bin/bash",
-    "unset CLAUDECODE",
-    "unset ANTHROPIC_API_KEY",
-    // Hand the run's session UUID to the agent so a self-report via
-    // `cast trigger complete` can link the run's conversation back to the task
-    // (the agent's own session_id IS this UUID, assigned via --session-id above).
-    ...(runSessionUuid ? [`export CODECAST_RUN_SESSION_UUID='${runSessionUuid}'`] : []),
-    agentInvocation,
-    `rm -f ${promptFile} ${scriptFile}`,
-    "",
-  ].join("\n");
-}
+/** What a run is launched as, and the parked session it resumes. Read from the row the claim returned and never from the polled copy. */
+const CLAIMED_ONLY = ["cc_account", "claude_profile", "agent_type", "mode", "agent_definition", "parked_run_session_uuid"] as const;
 
 export class TaskScheduler {
   private daemonId: string;
@@ -409,6 +288,11 @@ export class TaskScheduler {
     }
 
     this.log(`Claimed task "${task.title}" (${task._id})`);
+    // The firing is the claimed row, not the polled copy: a pin, an agent or a mode edited between the poll and the
+    // claim is on it, and the launch must not run the older one (a pin is a choice about who pays).
+    // An unset field is absent from the claimed row, so a spread alone would keep the polled value of a pin, an agent,
+    // a mode or a definition that was taken off in between: those come from the claimed row only.
+    task = { ...task, ...claimed, ...Object.fromEntries(CLAIMED_ONLY.map((k) => [k, claimed[k]])) };
 
     // The claimed row's message is the one this firing carries (claimTask
     // clears it unless the firing continues a woken one); the polled copy may
@@ -463,7 +347,6 @@ export class TaskScheduler {
     // The claimed row is current: an event that fired between the poll and
     // the claim is on it, not on the polled copy.
     const prompt = this.buildPrompt({ ...task, pending_events: claimed.pending_events ?? task.pending_events });
-    const agentType = task.agent_type || "claude";
     // canServeTask gated the claim; this catches the checkout vanishing between
     // poll and spawn. Fail loudly — never fall back to $HOME, which runs the
     // agent (possibly apply-mode) blind in an unrelated directory.
@@ -474,29 +357,56 @@ export class TaskScheduler {
     }
     const cwd = task.project_path || process.env.HOME || "/tmp";
     const shortId = task._id.toString().slice(-6);
+
+    let definition: AgentDefinitionSpec | undefined;
+    if (task.agent_definition) {
+      // A run never starts without the definition it was armed with: it may be what makes the run read-only. A read
+      // that fails is retried by the usual path, and a definition that is gone fails the run with the reason.
+      let reason: string | undefined;
+      try {
+        definition = (await this.syncService.resolveAgentDefinition(task.agent_definition)) ?? undefined;
+        if (!definition) reason = definitionGoneReason(task.agent_definition);
+      } catch (err) {
+        reason = `could not read agent definition "${task.agent_definition}" (${err instanceof Error ? err.message : String(err)}), so the run did not start without it`;
+      }
+      if (reason) {
+        this.log(`Cannot launch task "${task.title}": ${reason}`, "error");
+        await this.syncService.failTaskRun(task._id, this.daemonId, reason);
+        return false;
+      }
+    }
+    // The agent, its flags and the account it runs on are settled before anything is written: a run that cannot be
+    // launched as the trigger asks fails here, on the trigger's log, and starts on nothing else.
+    let launched: PreparedRunLaunch;
+    // Loaded here: the daemon's boot graph does not hold the client table's launch builders.
+    const { buildRunScript, prepareRunLaunch } = await import("./triggerRunLaunch.js");
+    try {
+      launched = await prepareRunLaunch(task, this.config, definition, (msg) => this.log(msg, "warn"));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.log(`Cannot launch task "${task.title}": ${msg}`, "error");
+      await this.syncService.failTaskRun(task._id, this.daemonId, msg);
+      return false;
+    }
+    const { agentBin, extraAgentArgs, runSessionUuid } = launched.launch;
+    for (const warning of launched.launch.warnings) this.log(`Task "${task.title}": ${warning}`, "warn");
+    const agentType = launched.launch.agent;
     const tmuxSession = `ct-${agentType}-${shortId}`;
 
     // Write prompt to temp file to avoid shell quoting issues with newlines
     const promptFile = `/tmp/codecast-task-${shortId}.txt`;
     fs.writeFileSync(promptFile, prompt);
 
-    let definition: AgentDefinitionSpec | undefined;
-    if (task.agent_definition) {
-      definition = (await this.syncService.resolveAgentDefinition(task.agent_definition)) ?? undefined;
-      if (!definition) this.log(`agent definition "${task.agent_definition}" not found; running task "${task.title}" without it`, "warn");
-    }
-    const { agentBin, extraAgentArgs, runSessionUuid } = buildRunLaunch(task, this.config, definition);
-
     const scriptFile = `/tmp/codecast-task-${shortId}.sh`;
-    const runAgent = agentType === "codex" ? "codex" : "claude";
     const scriptBody = buildRunScript({
-      agentType: runAgent,
+      agentType: launched.scriptKind,
       agentBin,
       extraAgentArgs,
       promptFile,
       scriptFile,
       runSessionUuid,
-      accountPrefix: runAgent === "claude" ? launchAccountPrefix(undefined, (msg) => this.log(msg, "warn")).prefix : undefined,
+      accountPrefix: launched.account.prefix,
+      providerKeyPrefix: launched.providerKeyPrefix,
     });
     fs.writeFileSync(scriptFile, scriptBody, { mode: 0o755 });
 
@@ -519,7 +429,10 @@ export class TaskScheduler {
       // Live from here, not from track(): the run may message its parent, and be answered, while its pane still opens.
       markTriggerRun({ tmuxSession, runSessionUuid }, true);
       const registered = this.untilAnswered(`register the run of task ${task._id}`, () => this.registerRun!(run))
-        .then((conversationId) => { if (conversationId && noteRunConversation(run.sessionId, conversationId)) this.saveRuns(); })
+        .then(async (conversationId) => {
+          if (conversationId && noteRunConversation(run.sessionId, conversationId)) this.saveRuns();
+          if (conversationId && launched.account.pinned) await rememberFixedPin(conversationId, task.claude_profile ? { profile: task.claude_profile } : { account: launched.account.account }); // a resume that cannot read the server still knows, so the pane waits for the write
+        })
         .catch(() => {});
       await Promise.race([registered, new Promise((r) => setTimeout(r, this.registerWaitMs))]);
     }
@@ -527,7 +440,8 @@ export class TaskScheduler {
       {
         tmuxSession,
         cwd,
-        agentType: agentType === "codex" ? "codex" : "claude",
+        agentType,
+        ccAccount: launched.account.pinned ? launched.account.account ?? undefined : undefined,
         command: `bash ${scriptFile}`,
         // Fences this pane's hook posts to this run: a previous run's agent left
         // alive in the same pane name reports for nothing (ct-49532). A parked run
@@ -547,7 +461,9 @@ export class TaskScheduler {
       await this.syncService.failTaskRun(task._id, this.daemonId, `Failed to spawn tmux session: ${spawn.reason}`, task.parked_run_session_uuid ? undefined : runSessionUuid);
       return false;
     }
-    this.log(`Spawned tmux session ${tmuxSession} for task "${task.title}"`);
+    this.log(`Spawned tmux session ${tmuxSession} for task "${task.title}"${launched.account.pinned ? ` on ${launched.account.pinned}` : ""}`);
+    // The OAuth refresh gate learns which account this pane holds, as it does for every pane the daemon starts on a pin.
+    if (launched.account.pinned && launched.account.account) markClaudeSessionLive(tmuxSession, launched.account.account);
 
     this.track({
       taskId: task._id,
@@ -556,6 +472,8 @@ export class TaskScheduler {
       maxRuntimeMs: task.max_runtime_ms || 10 * 60 * 1000,
       runSessionUuid,
     });
+    // Alive and tracked: the beat tells the server a parked run it handed over was taken, which it keeps until then for a launch that fails.
+    if (task.parked_run_session_uuid) await this.syncService.renewTaskLease(task._id, this.daemonId).catch(() => null);
     return true;
   }
 

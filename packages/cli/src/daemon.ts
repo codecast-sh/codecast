@@ -90,7 +90,7 @@ import { collectClaudeProviderProfileDirs, ensureClaudeProfileInventoryFresh, pe
 import type { CodexProfileChoice, ResolvedCodexProfile } from "./codexProfileLaunch.js";
 import type { CodexProfileServers } from "./codexProfileServers.js";
 import type { CodexHomePin } from "./profileShared.js";
-import { accountProblem, launchAccountOf } from "./profileShared.js";
+import { accountProblem, blankLaunchPin, launchAccountOf, pinByOf, resumePinOf, sdkResumeAccount, sdkStartAccount } from "./profileShared.js";
 export { buildAppServerStreamingTailMessages };
 import { reconcileClaudeSettingsModel } from "./claudeDefaultModel.js";
 import { reconcileAntigravitySettingsModel } from "./antigravityDefaultModel.js";
@@ -377,7 +377,7 @@ import { restoreMissingConversations } from "./conversationCacheRestore.js";
 import { folderOnThisMachine } from "@codecast/shared/team/folderLists";
 import { parseOrphanProcessIdentity } from "./orphanProcessIdentity.js";
 import { TaskScheduler } from "./taskScheduler.js";
-import { awaitsRunTranscript, forgetTriggerRun, runningTriggerRuns, triggerRunTaskId } from "./triggerPane.js";
+import { awaitsRunTranscript, createRunConversation, forgetTriggerRun, runningTriggerRuns, triggerRunTaskId } from "./triggerPane.js";
 import { hasTmux, isTmuxSessionMissingError, joinText, listCodecastPanesAsync, runTmux, runTmuxSync, tmuxRunAsync } from "./tmux.js";
 import { classifyTmuxLiveness } from "./tmuxLiveness.js";
 import { closeSideSession, describeSide, fateOfKill, findSideSessions, markSideSession, type SessionFate, type SideOwner, type SideSession } from "./sideSessions.js";
@@ -6441,7 +6441,7 @@ async function startClaudeSdkSession(o: {
   launchToken: string;
   account?: string;
   /** The machine chose `account` (cc_account_auto), so a spent account yields (chooseLaunchAccount). */
-  accountPinBy?: "machine";
+  accountPinBy?: "machine" | "task";
   claudeProfile?: ClaudeProfileChoice;
   /** Where Claude wrote this session, when it already did (found by id, not guessed from cwd). */
   transcriptPath?: string;
@@ -6585,7 +6585,7 @@ async function switchConversationBackend(conversationId: string, sessionIdHint: 
         assignedClaudeSessionId: sessionId,
         hasCodexPermissionMode: false,
       });
-      const pin = await syncServiceRef?.pinForResume(conversationId).catch(() => null);
+      const pin = await sdkStartAccount(syncServiceRef, conversationId);
       await startClaudeSdkSession({
         conversationId,
         sessionId,
@@ -6594,8 +6594,7 @@ async function switchConversationBackend(conversationId: string, sessionIdHint: 
         binaryArgs: sanitizeBinaryArgs(binaryArgs),
         stableEnvVars: /^[a-z0-9]+$/i.test(conversationId) ? { [STABLE_ENV_CONVERSATION_ID]: conversationId } : {},
         launchToken: launchTokenLedger().issue(`cc-claude-${conversationId.slice(-12)}`, sessionId),
-        account: pin?.cc_account ?? undefined, claudeProfile: profile ?? undefined,
-        ...(pin?.cc_account_auto ? { accountPinBy: "machine" as const } : {}),
+        ...pin, claudeProfile: profile ?? undefined,
         transcriptPath: transcript?.agentType === "claude" ? transcript.path : undefined,
       });
     },
@@ -7883,7 +7882,7 @@ async function executeRemoteCommand(
         // Before the old backend is torn down or a worktree made, so a refused start leaves both as they were.
         if ((error = await refuseMissingAgent(agentType, "start_session", conversationId))) break;
         if ((error = (await import("./accountStartHold.js")).refuseAccountStart(commandId, parsed, conversationId, syncServiceRef, log))) break;
-        const claudeProfile = agentType === "claude" ? await claudeProfileLaunchFor(syncServiceRef, conversationId, requestedClaudeProfile(parsed)) : null; // throws, backend untouched, when the profile is not here
+        const claudeProfile = agentType === "claude" ? await claudeProfileLaunchFor(syncServiceRef, conversationId, requestedClaudeProfile(parsed), parsed) : null; // throws, backend untouched, when the profile is not here
         const codexLaunch = agentType === "codex" ? await import("./codexProfileLaunch.js") : null;
         const codexProfile = codexLaunch ? await codexLaunch.codexProfileLaunchFor(syncServiceRef, conversationId, codexLaunch.requestedCodexProfile(parsed)) : null; // the same for Codex
         const opencodeProfile = agentType === "opencode" ? await (await import("./opencodeProfileLaunch.js")).startOpencodeProfileLaunch(syncServiceRef, conversationId, parsed) : null; // and for OpenCode, which also needs v2
@@ -8004,7 +8003,7 @@ async function executeRemoteCommand(
         // the launch falls back to the keychain login — which the OAuth refresh
         // gate must then treat as held. Attribute what runs, not what was asked.
         const { prefix: accountPrefix, account: launchedAccount } = agentType === "claude"
-          ? claudeProfile ?? await launchAccountOf(conversationId, requestedAccount, log, { pinBy: parsed.cc_account_auto === true ? "machine" : "person" })
+          ? claudeProfile ?? await launchAccountOf(conversationId, requestedAccount, log, { pinBy: pinByOf(parsed) ?? "person" })
           : { prefix: opencodeProfile?.prefix ?? "", account: undefined };
         // Launch through the disclaim wrapper so the agent is TCC
         // self-responsible: privacy prompts name the agent (its own signed
@@ -8151,7 +8150,7 @@ async function executeRemoteCommand(
                 stableEnvVars,
                 launchToken,
                 account: requestedAccount, claudeProfile: claudeProfile ?? undefined,
-                ...(parsed.cc_account_auto === true ? { accountPinBy: "machine" as const } : {}),
+                accountPinBy: pinByOf(parsed),
                 steps: startSteps,
               });
               const resultObj: Record<string, any> = { sdk_session: assignedClaudeSessionId, agent_type: agentType, project_path: cwd };
@@ -13663,7 +13662,7 @@ async function processCursorSessionPass(
       const title = firstUserMessage ? ingestMessageTitle(firstUserMessage) : undefined;
 
       const finishCreate = captureTranscriptMapping(sessionId,conversationCache);
-      conversationId = await syncService.createConversation({
+      conversationId = await createRunConversation(syncService, messages, {
         userId,
         teamId,
         sessionId,
@@ -13726,7 +13725,7 @@ async function processCursorSessionPass(
 
     try {
       const finishCreate = captureTranscriptMapping(sessionId,conversationCache);
-      conversationId = await syncService.createConversation({
+      conversationId = await createRunConversation(syncService, messages, {
         userId,
         teamId,
         sessionId,
@@ -13832,7 +13831,7 @@ async function processCursorTranscriptFilePass(
 
       try {
         const finishCreate = captureTranscriptMapping(sessionId,conversationCache);
-        conversationId = await syncService.createConversation({
+        conversationId = await createRunConversation(syncService, messages, {
           userId,
           teamId,
           sessionId,
@@ -13901,7 +13900,7 @@ async function processCursorTranscriptFilePass(
         const gitInfo = projectPath ? await getGitInfo(projectPath) : undefined;
 
         const finishCreate = captureTranscriptMapping(sessionId,conversationCache);
-        conversationId = await syncService.createConversation({
+        conversationId = await createRunConversation(syncService, messages, {
           userId,
           teamId,
           sessionId,
@@ -14251,7 +14250,7 @@ async function processCodexSessionPass(
 
       try {
         const finishCreate = captureTranscriptMapping(sessionId,conversationCache,lineageKeys);
-        conversationId = await syncService.createConversation({
+        conversationId = await createRunConversation(syncService, messages, {
           userId,
           teamId,
           sessionId,
@@ -14372,7 +14371,7 @@ async function processGeminiSessionPass(
         const startTime = allMessages[0]?.timestamp;
 
         const finishCreate = captureTranscriptMapping(sessionId,conversationCache);
-        conversationId = await syncService.createConversation({
+        conversationId = await createRunConversation(syncService, allMessages, {
           userId,
           teamId,
           sessionId,
@@ -14445,7 +14444,7 @@ async function processGeminiSessionPass(
 
       try {
         const finishCreate = captureTranscriptMapping(sessionId,conversationCache);
-        conversationId = await syncService.createConversation({
+        conversationId = await createRunConversation(syncService, allMessages, {
           userId,
           teamId,
           sessionId,
@@ -14662,7 +14661,7 @@ async function processOpencodeSessionPass(
         }
         try {
           const finishCreate = captureTranscriptMapping(sessionId,conversationCache);
-          conversationId = await syncService.createConversation({
+          conversationId = await createRunConversation(syncService, allMessages, {
             userId,
             teamId,
             sessionId,
@@ -15053,7 +15052,7 @@ async function processTranscriptDeltaSessionPass(
           }
           const forkPoint = forkedFrom ? allMessages.findIndex((m) => m.uuid === ingest.metadata.forkAtUuid) : -1;
           const finishCreate = captureTranscriptMapping(sessionId,conversationCache);
-          conversationId = await syncService.createConversation({
+          conversationId = await createRunConversation(syncService, allMessages, {
             userId,
             teamId,
             sessionId,
@@ -15127,7 +15126,7 @@ async function processTranscriptDeltaSessionPass(
 
         try {
           const finishCreate = captureTranscriptMapping(sessionId,conversationCache);
-          conversationId = await syncService.createConversation({
+          conversationId = await createRunConversation(syncService, allMessages, {
             userId, teamId, sessionId, agentType: client, ...deltaSessionTitle(ingest.metadata, allMessages, mirror), startedAt: allMessages[0]?.timestamp,
           });
           conversationId = finishCreate(conversationId);
@@ -26528,14 +26527,12 @@ export async function buildClaudeResumeCommand(a: {
   // The pin is the SERVER's answer, not the raw row: a session parked on a
   // limit under a spent account's token would otherwise re-source that
   // token on every resume (accountSwitch.pinForResume rewrites such a pin
-  // to the account this device continues on). The raw read is the fallback.
-  const resumePin = conversationId && syncServiceRef
-    ? await syncServiceRef.pinForResume(conversationId)
-    : null;
+  // to the account this device continues on). The raw read is the fallback, and a pin neither can read throws (resumePinOf).
+  const resumePin = conversationId && syncServiceRef ? await resumePinOf(syncServiceRef, conversationId, convInfo) : null;
   // No pin at all = the fleet store, else the launch profile after a token
   // switch, else the keychain: the same rule as a fresh launch.
   const pinnedAccount = resumePin ? resumePin.cc_account ?? undefined : convInfo?.cc_account ?? undefined;
-  const pinBy = (resumePin ? resumePin.cc_account_auto : convInfo?.cc_account_auto) ? "machine" : "person";
+  const pinBy = (resumePin ? resumePin.cc_pin_fixed : convInfo?.cc_pin_fixed) ? "task" : (resumePin ? resumePin.cc_account_auto : convInfo?.cc_account_auto) ? "machine" : "person";
   // An empty prefix means the pin did not resolve to a launch file, so this
   // resume lands on the keychain login after all — and then it DOES hold the
   // credential the refresh gate protects. Attribute what happens, not what
@@ -27624,16 +27621,11 @@ async function recoverBlankCodexForDelivery(
  *  answer for a parked row, else the raw row), else the launch profile after
  *  a token switch, else the keychain. Without this a token switched fleet
  *  quietly regrew sessions on the keychain login every time one lost its pane. */
-async function blankLaunchAccount(conversationId: string | undefined): Promise<{ prefix: string; account?: string; model?: string }> {
+export async function blankLaunchAccount(conversationId: string | undefined): Promise<{ prefix: string; account?: string; model?: string }> {
   const info = conversationId && syncServiceRef ? await syncServiceRef.getProjectInfo(conversationId, { strict: true }).catch(() => undefined) : null; // one strict read: the profile's answer and the pin's
   const profile = await claudeProfileLaunchFor(syncServiceRef, conversationId, undefined, info); // its own credentials and model, never a Claude account
   if (profile) return profile;
-  let pin: string | undefined, pinBy: "person" | "machine" = "person";
-  if (conversationId && syncServiceRef) {
-    const read = (await syncServiceRef.pinForResume(conversationId).catch(() => null)) ?? info ?? null;
-    pin = read?.cc_account ?? undefined;
-    if (read?.cc_account_auto) pinBy = "machine";
-  }
+  const { pin, pinBy } = conversationId ? await blankLaunchPin(syncServiceRef, conversationId, info) : { pin: undefined, pinBy: "person" as const };
   return launchAccountOf(conversationId, pin, log, { pinBy });
 }
 
@@ -33305,9 +33297,7 @@ async function main(): Promise<void> {
     turnError: (convId, sessionId, err) => log(`[claude-sdk] turn for ${shortId(sessionId)} ended on ${err.kind}: ${err.message.slice(0, 200)}`),
     resumeAccount: async (convId, saved) => {
       // The same answer the tmux resume asks for (buildClaudeResumeCommand).
-      const pin = await syncService.pinForResume(convId).catch(() => null);
-      if (!pin) return { account: saved };
-      return { account: pin.cc_account ?? undefined, ...(pin.cc_account_auto ? { pinBy: "machine" as const } : {}) };
+      return sdkResumeAccount(syncService, convId, saved);
     },
     mayResume: async (convId, sessionId, userInitiated) => !backendSwitchHeld(convId, sessionId) && resumeAllowed(sessionId, convId, userInitiated ? { userInitiated: true } : undefined),
     resumeCwd: async (convId, sessionId, cwd) => { const placed = await resolveResumeCwdOrRefuse({ recordedCwd: cwd, conversationId: convId }); return placed ? { cwd: placed } : { refused: await refuseResumeNoLocalCheckout(sessionId, convId, cwd, { stopped: true }) }; },

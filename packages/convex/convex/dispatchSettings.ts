@@ -37,6 +37,13 @@ export const SETTINGS_SIDE_EFFECTS: Record<string, (ctx: Ctx, userId: unknown, a
   setClearSessionsOnPr: async (ctx, userId, [mode]: [string | null]) => setClearSessionsOnPrFor(ctx, userId as Id<"users">, mode as any),
   // The telemetry opt-out (store setTelemetryOptOut), on the users row.
   setTelemetryOptOut: async (ctx, _userId, [enabled]: [boolean]) => ctx.runMutation!(api.users.setTelemetryOptOut, { enabled: !!enabled }),
+  // The trigger form's edit when only the server can judge it (store editTriggerChecked): the form waits for this answer.
+  // Same write and same undo as dispatch's editTrigger.
+  editTriggerChecked: async (ctx, _userId, [taskId, fields]: [string, Record<string, unknown>]) => {
+    const ok = await ctx.runMutation!(api.agentTasks.webUpdate, { ...fields, task_id: taskId });
+    if (ok === false) throw new Error("This trigger can no longer be edited: it is running or finished");
+    return ok;
+  },
   // One operation on a client's starred, hidden and ordered models (store
   // setModelPreference paints currentUser.model_preferences first). A refusal
   // throws and the client's write rolls back.

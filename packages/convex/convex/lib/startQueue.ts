@@ -472,6 +472,14 @@ export async function enqueueStartSession(
 
   const profiled = await claudeProfileStart(ctx, userId, conv, opts.agentType, target) ?? await codexProfileStart(ctx, userId, conv, opts.agentType, target) ?? await opencodeProfileStart(ctx, userId, conv, opts.agentType, target);
   if (profiled?.refused) return null;
+  // A trigger's pin holds for the run's whole life (cc_pin_fixed): a restart (project, agent, reconfigure, handoff)
+  // starts on the pinned account or profile, and an agent that cannot hold the pin is refused, never run unpinned.
+  const fixedRefusal = fixedPinRefusal(conv, opts.agentType);
+  if (fixedRefusal) {
+    await ctx.db.patch(opts.conversationId, { session_error: fixedRefusal, updated_at: Date.now() });
+    return null;
+  }
+  const fixedPin = fixedPinOf(conv);
 
   // Keep ownership in lockstep with routing: the machine we route to becomes the
   // owner, which also lets a live device reclaim a session whose prior owner went
@@ -527,7 +535,8 @@ export async function enqueueStartSession(
   // that machine's current login when it has a live setup-token. Stamped on
   // the row too, so the pin survives every resume. Resolved here, the single
   // start chokepoint.
-  let ccAccount = profiled ? undefined : opts.ccAccount;
+  const pinnedAccount = !profiled && fixedPin && conv?.cc_account ? conv.cc_account : undefined;
+  let ccAccount = profiled ? undefined : (pinnedAccount ?? opts.ccAccount);
   if (!ccAccount && !profiled && opts.agentType === "claude" && target) {
     const targetDevice = await ownDevice(ctx, userId, target);
     ccAccount = activeTokenProfile(targetDevice?.cc_accounts, Date.now());
@@ -536,7 +545,9 @@ export async function enqueueStartSession(
     }
   }
   if (ccAccount) args.cc_account = ccAccount;
-  if (ccAccount && (opts.ccAccountAuto || ccAccount !== opts.ccAccount)) args.cc_account_auto = true;
+  if (pinnedAccount) Object.assign(args, { cc_account_required: true, cc_pin_fixed: true }); // fixed: the daemon words a refusal without the account's name
+  else if (fixedPin && profiled) args.cc_pin_fixed = true; // and without the profile's
+  else if (ccAccount && (opts.ccAccountAuto || ccAccount !== opts.ccAccount)) args.cc_account_auto = true;
   else if (ccAccount && opts.ccAccountRequired && opts.agentType === "claude") args.cc_account_required = true;
   if (opts.stableMode) args.stable_mode = opts.stableMode;
   if (opts.stableExclude?.length) args.stable_exclude = opts.stableExclude;
@@ -552,6 +563,25 @@ export async function enqueueStartSession(
 }
 
 export { ownDevice };
+
+/** The trigger pin a run's conversation holds for its whole life (cc_pin_fixed), or null. */
+export function fixedPinOf(conv: Pick<Doc<"conversations">, "cc_pin_fixed" | "claude_profile" | "cc_account"> | null | undefined): string | null {
+  if (conv?.cc_pin_fixed !== true) return null;
+  return conv.claude_profile ? `profile ${conv.claude_profile}` : conv.cc_account ? `account ${conv.cc_account}` : null;
+}
+
+/** Whether a reader must not see the account and profile of a run that carries a trigger pin, held or moved off by a person
+ *  (cc_pin_fixed true or false): which account pays for a trigger's runs is its owner's business, and a co-owner of the
+ *  session is not that person. */
+export function pinKeptFrom(conv: Pick<Doc<"conversations">, "user_id" | "cc_pin_fixed">, viewerId: Id<"users"> | null | undefined): boolean {
+  return typeof conv.cc_pin_fixed === "boolean" && String(viewerId ?? "") !== String(conv.user_id);
+}
+
+/** Why a run held to its trigger's pin cannot start as `agentType`, or null. Only Claude can take the pin. */
+export function fixedPinRefusal(conv: Parameters<typeof fixedPinOf>[0], agentType: string): string | null {
+  const pin = fixedPinOf(conv);
+  return pin && agentType !== "claude" ? `This run is pinned to the account or profile its trigger names, which only Claude can use. Keep it on claude, or change the trigger's pin` : null;
+}
 
 /** Each queued row's place (1 = next), by conversation id. */
 export function placesOf(rows: Doc<"conversations">[]): Map<string, number> {

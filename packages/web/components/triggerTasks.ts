@@ -56,6 +56,13 @@ export type TaskRow = {
   status: string;
   mode?: string;
   agent_type?: string;
+  /** The launch the runs get beyond the client: model, definition and the pin (convex agentTasksSchema). */
+  model?: string;
+  agent_definition?: string;
+  cc_account?: string;
+  claude_profile?: string;
+  /** Set instead of the two names above on a trigger someone else owns and has pinned. */
+  pinned?: boolean;
   schedule_type: "once" | "recurring" | "event";
   run_at?: number;
   interval_ms?: number;

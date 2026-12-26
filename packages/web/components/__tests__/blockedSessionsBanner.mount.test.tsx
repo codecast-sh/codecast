@@ -176,6 +176,46 @@ test("sessions still queued when their continue stamp expires read as working ev
   }
 }, 60_000);
 
+test("Continue with every row ticked leaves a trigger's pinned run and takes its painted continue back", async () => {
+  await withBanner([machine("Mac", "ashley")], [parked("free", "Mac"), parked("held", "Mac")], async (host) => {
+    const sent: any[] = [];
+    const taken: string[] = [];
+    const { removeOptimisticMessage } = useInboxStore.getState();
+    useInboxStore.setState({
+      requestAccountSwitch: (async (_id: string, args: any) => {
+        sent.push(args);
+        return { conversations: 1, command_ids: ["c"], unreachable: 0, left_pinned: 1, left_pinned_ids: ["held"] };
+      }) as any,
+      removeOptimisticMessage: ((id: string) => { taken.push(id); }) as any,
+    });
+    try {
+      await act(async () => Array.from(host.querySelectorAll("button")).find((b) => b.textContent === "Continue 2")!.click());
+      expect(sent.map((a) => a.leave_pinned)).toEqual([true]);
+      expect(taken).toEqual(["held"]);
+    } finally {
+      useInboxStore.setState({ removeOptimisticMessage });
+    }
+  });
+}, 60_000);
+
+test("a row the person picked, or the only one there is, is named by the press and may move", async () => {
+  for (const rows of [["one", "two"], ["alone"]]) {
+    await withBanner([machine("Mac", "ashley")], rows.map((id) => parked(id, "Mac")), async (host) => {
+      const sent: any[] = [];
+      useInboxStore.setState({ requestAccountSwitch: (async (_id: string, args: any) => { sent.push(args); return { conversations: 1, command_ids: ["c"], unreachable: 0 }; }) as any });
+      const button = (label: string) => Array.from(host.querySelectorAll("button")).find((b) => b.textContent?.startsWith(label))!;
+      if (rows.length > 1) {
+        await act(async () => button("Show list").click());
+        await act(async () => host.querySelector<HTMLInputElement>('input[aria-label="Include this session in the restart"]')!.click());
+      }
+      await act(async () => button("Continue").click());
+      expect(sent).toHaveLength(1);
+      expect(sent[0].conversation_ids).toHaveLength(1);
+      expect(sent[0].leave_pinned).toBeUndefined();
+    });
+  }
+}, 60_000);
+
 test("a fresh account outage after clearing resets unticked rows, resets picked account, and auto-expands workers-only", async () => {
   const now = Date.now();
   const before = useInboxStore.getState();

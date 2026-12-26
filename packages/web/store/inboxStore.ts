@@ -258,18 +258,7 @@ export type CreateModalKind = 'task' | 'plan' | 'doc' | 'chat' | 'huddle';
 
 // A trigger strip request (see triggerStripRequest): taskId null means the
 // conversation's all-triggers view; expand asks the strip to open.
-/** The fields the triggers page's form edits (agentTasks.webUpdate's args). */
-export type TriggerEdit = {
-  prompt?: string;
-  title?: string;
-  mode?: string;
-  agent_type?: string;
-  project_path?: string;
-  schedule_type?: "once" | "recurring" | "event";
-  interval_ms?: number;
-  run_at?: number;
-  event_filter?: import("@codecast/shared/contracts").TriggerScopeFilter;
-};
+export type { TriggerEdit } from "./triggerEdit";
 export type TriggerStripRequest = { convId: string; taskId: string | null; expand: boolean; nonce: number };
 /** accountSwitch.requestAccountSwitch's args, as the store action forwards them. */
 export type AccountSwitchArgs = {
@@ -280,6 +269,7 @@ export type AccountSwitchArgs = {
   include_subagents?: boolean;
   continue_client_ids?: Record<string, string>;
   conversation_ids?: string[];
+  leave_pinned?: boolean;
 };
 
 import { stampSessionCommand } from "./sessionCommandStamp";
@@ -468,7 +458,7 @@ export { threadRowId } from "./threadTypes";
 import type { ThreadsCursor } from "./threadTypes";
 import type { CallRoomFlags, GuestWaiting, LiveRoom, RoomKnock } from "./callRoomTypes";
 import { sessionNotifyKey, type SessionNotifyItem, type SessionNotifyLevel } from "./sessionNotifyTypes";
-import { isTriggerEditable } from "../lib/triggerEditable";
+import { applyTriggerEdit, type TriggerEdit } from "./triggerEdit";
 import { computeChipCounts, getProjectName } from "./chipCounts";
 import { detailRowsToEvict, isDetailKey, isDetailPinned, pullRequestDetailRow, taskCommentsRow, thinPullRequestRow, thinTaskRow, type DetailKey, type PullRequestDetailRow, type TaskCommentsRow } from "../lib/detailRows";
 export type { ThreadsCursor } from "./threadTypes";
@@ -7351,6 +7341,8 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   // The triggers page's edit form: prompt, title and schedule in one gesture.
   // False when the trigger already ran or ended (the server refuses those).
   editTrigger: (taskId: string, fields: TriggerEdit) => boolean;
+  /** The same edit, for a caller that needs the server's verdict: rejects with the refusal. */
+  editTriggerChecked: (taskId: string, fields: TriggerEdit) => Promise<unknown>;
   // Remove rows from a NON-localFirst collection without planting tombstones —
   // for transient per-scope collections whose server answer of "nothing" is
   // itself the deletion (pendingMessageStatus). A localFirst collection must
@@ -11043,35 +11035,12 @@ const inboxStoreConfig = (set: any, get: any) => ({
     t.interval_ms = intervalMs;
     if (t.status === "scheduled") t.run_at = Math.max(Date.now(), last + intervalMs);
   }),
-  // Mirrors the server's applyTaskUpdate on the draft. The stored
-  // event_filter is the server's to write (it resolves the project's repo),
-  // so an event schedule only clears the cadence fields here.
   editTrigger: action(function (this: Draft, taskId: string, fields: TriggerEdit) {
-    const t = (this.agentTasks as any)[taskId] ?? (this.foreignTriggers as any)[taskId];
-    if (t && !isTriggerEditable(t.status)) return false;
-    if (!t) return true;
-    if (fields.title !== undefined) t.title = fields.title.trim() || t.title;
-    if (fields.prompt?.trim()) t.prompt = fields.prompt.trim();
-    if (fields.mode !== undefined) t.mode = fields.mode === "apply" ? "apply" : "propose";
-    if (fields.agent_type !== undefined) t.agent_type = fields.agent_type || "claude";
-    if (fields.project_path !== undefined) t.project_path = fields.project_path || undefined;
-    if (fields.schedule_type === "recurring" && fields.interval_ms) {
-      t.schedule_type = "recurring";
-      t.interval_ms = fields.interval_ms;
-      t.run_at = fields.run_at ?? Date.now() + fields.interval_ms;
-    } else if (fields.schedule_type === "event") {
-      t.schedule_type = "event";
-      t.run_at = undefined;
-      t.interval_ms = undefined;
-    } else if (fields.schedule_type === "once") {
-      t.schedule_type = "once";
-      t.run_at = fields.run_at ?? Date.now();
-      t.interval_ms = undefined;
-    } else if (fields.schedule_type === undefined) {
-      if (fields.interval_ms !== undefined) t.interval_ms = fields.interval_ms;
-      if (fields.run_at !== undefined) t.run_at = fields.run_at;
-    }
-    return true;
+    return applyTriggerEdit(this, taskId, fields);
+  }),
+  // A definition's limits on the client are the server's to judge, so the form waits for its answer. A refusal takes the painted edit back.
+  editTriggerChecked: asyncAction(function (this: Draft, taskId: string, fields: TriggerEdit) {
+    applyTriggerEdit(this, taskId, fields);
   }),
   dropRows: sync(function (this: Draft, key: string, ids: string[]) {
     const coll = (this as any)[key];
