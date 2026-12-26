@@ -88,7 +88,7 @@ import { useHeaderPlacement } from '@codecast/web/hooks/useDrawnInSplit';
 import { beginLocalFork } from '@codecast/web/store/beginLocalFork';
 import { useMissingSessionLookup } from '@codecast/web/hooks/useMissingSessionRow';
 import { useAckActiveSession } from '@/hooks/useAckActiveSession';
-import { useReportSessionView, sessionViewClientId } from '@/hooks/useReportSessionView';
+import { useReportSessionView } from '@/hooks/useReportSessionView';
 import { PermissionCard } from '@/components/PermissionCard';
 import { useComposerSuggestion } from '@codecast/web/hooks/useComposerSuggestion';
 import { SlashCommandPills } from '@/components/session/SlashCommandPills';
@@ -124,10 +124,7 @@ import { mobileEntityRoute } from '@/lib/linkRoutes';
 import { StoppedHereRow } from '@/components/session/StoppedHereRow';
 import { RecapTile } from '@/components/session/RecapTile';
 import { promptMessageId } from '@/lib/recapTile';
-import { useStoppedHere } from '@codecast/web/hooks/useStoppedHere';
-import { useVisitKey } from '@codecast/web/hooks/useVisitKey';
-import { useScreenOnShow } from '@/hooks/useScreenOnShow';
-import { stoppedHereIndex } from '@codecast/web/lib/stoppedHere';
+import { useSessionVisit } from '@/hooks/useSessionVisit';
 import { stoppedListIndex } from '@/lib/stoppedHereRow';
 import { SessionActionsSheet, type SessionRow, type SessionTile } from '@/components/session/SessionActionsSheet';
 import { ModelSwitcherChip } from '@/components/ModelSwitcherChip';
@@ -3053,13 +3050,8 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
     const kinds = classifyUserRows(timeline, allMessages as any, { agentType: conversation?.agent_type, parentConversationId: conversation?.parent_conversation_id, hasMoreAbove });
     return { kinds, expansions: pairCommandExpansions(timeline, kinds) };
   }, [allMessages, conversation?.agent_type, conversation?.parent_conversation_id, hasMoreAbove]);
-  // Where this person stopped reading on any device, held for the visit.
-  const onShow = useScreenOnShow();
-  const stoppedHere = useStoppedHere(conversation?._id && isConvexId(String(conversation._id)) ? String(conversation._id) : undefined, sessionViewClientId(), useVisitKey(onShow));
-  const stoppedHereAt = useMemo(
-    () => (stoppedHere ? stoppedHereIndex(allMessages.map((m) => m.timestamp), stoppedHere.until, !!hasMoreAbove) : -1),
-    [stoppedHere, allMessages, hasMoreAbove],
-  );
+  // Where this person stopped reading on any device, held for the visit, and the recap's feed and ask with the screen.
+  const { stoppedHere, stoppedHereAt } = useSessionVisit(conversation?._id ? String(conversation._id) : undefined, allMessages, !!hasMoreAbove);
   // Each run of tool calls folds to one row the person opens by tapping; a
   // hosted conversation already tells its steps in its own words.
   const toolRuns = useMemo(() => hosted ? new Map<string, ToolRun>() : foldToolRuns(allMessages, isToolResultCarrier), [allMessages, hosted]);
