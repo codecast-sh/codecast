@@ -22,6 +22,11 @@ describe('sessionRowRenderEqual', () => {
     expect(sessionRowRenderEqual(stale, fresh, NOW)).toBe(false);
   });
 
+  it('sees a heartbeat that brings the machine back', () => {
+    const quiet = { agent_status: null, last_heartbeat: null, last_role_is_user: true, is_unresponsive: false, updated_at: NOW - 3_600_000 };
+    expect(sessionRowRenderEqual(row({ ...quiet, daemon_alive_until: NOW - 60_000 }), row({ ...quiet, daemon_alive_until: NOW + 60_000 }), NOW)).toBe(false);
+  });
+
   it('sees every drawn field', () => {
     expect(sessionRowRenderEqual(row(), row({ title: 'Renamed' }), NOW)).toBe(false);
     expect(sessionRowRenderEqual(row(), row({ updated_at: NOW }), NOW)).toBe(false);

@@ -13,6 +13,18 @@ const working = {
   updated_at: Date.now(),
 };
 
+// An unanswered turn, quiet for a day, with no daemon behind it.
+const unserved = { updated_at: Date.now() - 86_400_000, last_role_is_user: true, agent_status: null, session_id: "0b6e2c1a-uuid", runs_in_parent: false };
+
+describe("sessionLivenessState reads the row's facts, never its stored flag", () => {
+  it("a finished subagent inside its parent's process is idle, though its row stores unresponsive", () => {
+    expect(sessionLivenessState({ ...working, ...unserved, session_id: "agent-ab12", runs_in_parent: true, is_unresponsive: true } as any)).toBe("idle");
+  });
+  it("an unserved session is unresponsive, though its row stores false", () => {
+    expect(sessionLivenessState({ ...working, ...unserved, is_unresponsive: false } as any)).toBe("unresponsive");
+  });
+});
+
 describe("sessionLivenessState — killed rows never read active", () => {
   it("a session killed mid-turn stops pulsing immediately", () => {
     expect(sessionLivenessState({ ...working, inbox_killed_at: Date.now() })).toBe("idle");
@@ -30,7 +42,7 @@ describe("sessionLivenessState — killed rows never read active", () => {
 
   it("leaves the error / unresponsive / pinned branches ahead of it alone", () => {
     expect(sessionLivenessState({ ...working, inbox_killed_at: 1, session_error: "boom" })).toBe("error");
-    expect(sessionLivenessState({ ...working, inbox_killed_at: 1, is_unresponsive: true })).toBe("unresponsive");
+    expect(sessionLivenessState({ ...working, ...unserved, inbox_killed_at: 1 })).toBe("unresponsive");
     expect(sessionLivenessState({ ...working, is_idle: true, is_pinned: true, inbox_killed_at: 1 })).toBe("pinned");
   });
 

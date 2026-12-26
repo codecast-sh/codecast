@@ -18,7 +18,7 @@ const row = (over: Record<string, unknown> = {}) => ({
 }) as any;
 
 const signals = (session: any, over: Record<string, boolean> = {}) =>
-  renderToStaticMarkup(<CardStatusSignals session={session} showBlockedBadge={false} isWorking={false} isLive={false} dismissed={false} isPendingWorking={false} isRowRestarting={false} {...over} />);
+  renderToStaticMarkup(<CardStatusSignals session={session} showBlockedBadge={false} isWorking={false} isLive={false} dismissed={false} isPendingWorking={false} isRowRestarting={false} unserved={false} unresponsive={false} {...over} />);
 
 test("a working card's dot holds still", () => {
   const html = signals(row(), { isWorking: true, isLive: true });

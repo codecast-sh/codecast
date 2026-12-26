@@ -163,11 +163,14 @@ export function CardStatusSignals({
   dismissed,
   isPendingWorking,
   isRowRestarting,
-  unresponsive = !!session.is_unresponsive,
+  unserved,
+  unresponsive,
 }: {
   session: InboxSession;
-  /** False for a row whose pin stands while its machine is away (keepsPinAt). */
-  unresponsive?: boolean;
+  /** Waiting on a machine that does not serve it (unresponsiveAt): no idle or working dot. */
+  unserved: boolean;
+  /** The same, but false for a row whose pin stands meanwhile (keepsPinAt): it has no fault to mark. */
+  unresponsive: boolean;
   showBlockedBadge: boolean;
   isWorking: boolean;
   isLive: boolean;
@@ -195,7 +198,7 @@ export function CardStatusSignals({
             {/* Settled with content gets the gray idle dot. Keyed on !isLive (now
                 staleness-aware) rather than the raw is_idle flag, so a frozen
                 is_idle:false row that's really finished shows idle, not nothing. */}
-            {!isWorking && !isLive && !dismissed && !showBlockedBadge && !session.session_error && !session.is_unresponsive && !session.has_pending && !isPendingWorking && !isRowRestarting && session.message_count > 0 && (
+            {!isWorking && !isLive && !dismissed && !showBlockedBadge && !session.session_error && !unserved && !session.has_pending && !isPendingWorking && !isRowRestarting && session.message_count > 0 && (
               <span data-sv-idle-dot className="flex-shrink-0 w-1.5 h-1.5 rounded-full bg-sol-text-dim/40 ring-1 ring-sol-text-dim/20" title="Idle" />
             )}
             {/* A kill+restart owns the row's signal while it runs: the re-pended
@@ -214,7 +217,7 @@ export function CardStatusSignals({
                 pending
               </span>
             )}
-            {(hosted ? isWorking || isPendingWorking : (isWorking || (isLive && !session.is_unresponsive)) && !isPendingWorking) && !isRowRestarting && !showBlockedBadge && (
+            {(hosted ? isWorking || isPendingWorking : (isWorking || (isLive && !unserved)) && !isPendingWorking) && !isRowRestarting && !showBlockedBadge && (
               // A solid dot, no ping halo: a card is one of many, and one running
               // halo per working agent makes the browser re-layer the page on
               // every frame, keystrokes included.

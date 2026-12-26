@@ -1,9 +1,9 @@
 import { rowSigExcluding } from '@codecast/web/store/wakeSig';
-import { agentStatusAt } from '@codecast/web/lib/liveness';
+import { agentStatusAt, unresponsiveAt } from '@codecast/web/lib/liveness';
 
 // Row fields that move on every daemon beat or model call without changing
-// anything a row draws by themselves. The heartbeat's one visible effect, the
-// trusted status at this instant, is compared on its own below.
+// anything a row draws by themselves. Their visible effects, the trusted status
+// and whether the machine serves the row at this instant, are compared below.
 const LIVENESS_ONLY_ROW_FIELDS = new Set([
   'last_heartbeat',
   'daemon_alive_until',
@@ -21,7 +21,8 @@ type Row = Record<string, any>;
 export function sessionRowRenderEqual(a: Row, b: Row, now: number): boolean {
   if (a === b) return true;
   return rowSigExcluding(a, LIVENESS_ONLY_ROW_FIELDS) === rowSigExcluding(b, LIVENESS_ONLY_ROW_FIELDS)
-    && agentStatusAt(a, now) === agentStatusAt(b, now);
+    && agentStatusAt(a, now) === agentStatusAt(b, now)
+    && unresponsiveAt(a, now) === unresponsiveAt(b, now);
 }
 
 /** memo() comparator for a row component whose `session` prop is a session

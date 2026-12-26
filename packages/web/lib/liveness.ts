@@ -80,8 +80,8 @@ export function agentStatusAt(
   }, now);
 }
 
-// Waiting on a machine that does not serve it, at instant `now`. A card reads
-// this, never the row's stored is_unresponsive: that is the server's answer as
+// Waiting on a machine that does not serve it, at instant `now`. A card, a
+// dot and a phone row read this, never the row's stored is_unresponsive: that is the server's answer as
 // of the row's last change, so a quiet row keeps one an older rule gave it.
 export function unresponsiveAt(s: Parameters<typeof liveFactsOf>[0], now: number): boolean {
   return deriveLiveAt(liveFactsOf(s), now).is_unresponsive;
@@ -142,11 +142,10 @@ export type LivenessState =
   | "done"
   | "dormant";
 
-export function sessionLivenessState(session: {
+export function sessionLivenessState(session: Parameters<typeof liveFactsOf>[0] & {
   is_idle: boolean;
   message_count: number;
   is_pinned?: boolean;
-  is_unresponsive?: boolean;
   session_error?: string;
   updated_at?: number;
   agent_status?: string | null;
@@ -158,12 +157,13 @@ export function sessionLivenessState(session: {
   inbox_killed_at?: number | null;
 }): LivenessState {
   if (session.session_error) return "error";
-  if (session.is_unresponsive) return "unresponsive";
+  const now = Date.now();
+  if (unresponsiveAt(session, now)) return "unresponsive";
   if (session.is_pinned && session.is_idle) return "pinned";
   // "active" only while the shared live rule says so at this instant: a frozen
   // is_idle:false re-derives from the row's facts (the same rule the inbox
   // bucket uses), so it reads idle instead of pulsing green forever.
-  const live = sessionLiveAt(session, Date.now());
+  const live = sessionLiveAt(session, now);
   if (live) return "active";
   if (session.message_count > 0) return "idle";
   return "new";

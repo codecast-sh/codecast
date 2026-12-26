@@ -195,7 +195,9 @@ export function SessionCardView({
   // A message the machine has not taken is what this row needs the person for,
   // so it takes the line. One whose pin stands over the wait has no fault to mark.
   const undelivered = isPendingWorking ? null : undeliveredLine(session, now);
-  const unresponsive = unresponsiveAt(session, now) && !keepsPinAt(session, now);
+  // Every dot reads this one answer: a row whose pin stands shows neither the fault nor a live or idle dot.
+  const unserved = unresponsiveAt(session, now);
+  const unresponsive = unserved && !keepsPinAt(session, now);
   // "Working" = the agent is actively running right now. The green pulse keys
   // off this ACTUAL state rather than the section the card lives in, so pinned
   // and flat-view cards — which always render with the "default" variant —
@@ -333,10 +335,10 @@ export function SessionCardView({
               )}
               {/* Reuse the staleness-aware isLive so an aged-out subagent row
                   stops pulsing green, matching the main card and the bucket. */}
-              {isLive && !showBlockedBadge && !session.session_error && !session.is_unresponsive && !session.has_pending && (
+              {isLive && !showBlockedBadge && !session.session_error && !unserved && !session.has_pending && (
                 <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-sol-green" title="Live" />
               )}
-              {!isLive && !showBlockedBadge && !session.session_error && !session.is_unresponsive && !session.has_pending && session.message_count > 0 && (
+              {!isLive && !showBlockedBadge && !session.session_error && !unserved && !session.has_pending && session.message_count > 0 && (
                 <span className="w-1.5 h-1.5 rounded-full bg-sol-text-dim/40 ring-1 ring-sol-text-dim/20" title="Idle" />
               )}
               {session.message_count > 0 && (
@@ -742,6 +744,7 @@ export function SessionCardView({
             <WithOwnerMark withOwner={withOwner} withAgent={isWorking || (sectionStatus ?? placedStatus) === "dormant"} pendingSend={isPendingSend} />
             <CardStatusSignals
               session={session}
+              unserved={unserved}
               unresponsive={unresponsive}
               showBlockedBadge={showBlockedBadge}
               isWorking={isWorking}
