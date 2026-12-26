@@ -207,9 +207,9 @@ export async function buildHomeMirror(opts: BuildHomeMirrorOptions): Promise<Hom
   const homeKeys = inv.skipped.filter((s) => s.reason === KEY_FILE_REASON).map((s) => s.path);
   for (const key of homeKeys) for (const dest of [key, ...memoryCopies(key).map((m) => m.dest)]) keys.left.set(dest, key);
   for (const e of inv.entries) {
-    const owner = keys.projectOf(e.path, e.real ?? e.path);
-    if (owner) add({ ...e, path: projectDestination(path.join(home, e.path), owner, home, opts.hostHome) }, { fromHome: home, toHome: opts.hostHome, pathMappings: mappings(owner) });
-    else add(e);
+    const checkouts = keys.checkoutsOf(e.path, e.real ?? e.path);
+    for (const owner of checkouts) add({ ...e, path: projectDestination(path.join(home, e.path), owner, home, opts.hostHome) }, { fromHome: home, toHome: opts.hostHome, pathMappings: mappings(owner) });
+    if (!checkouts.length) add(e);
     for (const { project, dest } of memoryCopies(e.path)) add({ ...e, path: dest }, { fromHome: home, toHome: opts.hostHome, pathMappings: mappings(project) });
   }
   const targetRel = (project: ProjectRegistration) => path.posix.relative(opts.hostHome, project.targetRoot);

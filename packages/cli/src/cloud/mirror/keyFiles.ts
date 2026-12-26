@@ -41,9 +41,11 @@ export class KeyFiles {
   private fromHome(real: string): string {
     return path.isAbsolute(real) ? path.relative(this.realHome, real) : real;
   }
-  /** The project a listed key lies in: the host may have it under another name. */
-  projectOf(source: string, real: string): ProjectRegistration | undefined {
-    return this.isListed(source, real) ? this.deepestFirst.find((p) => path.join(this.home, source).startsWith(`${p.sourceRoot}/`)) : undefined;
+  /** Every checkout the host has of the project a listed key lies in: one folder here is registered once for each of its cloud worktrees. */
+  checkoutsOf(source: string, real: string): ProjectRegistration[] {
+    if (!this.isListed(source, real)) return [];
+    const owner = this.deepestFirst.find((p) => path.join(this.home, source).startsWith(`${p.sourceRoot}/`));
+    return this.deepestFirst.filter((p) => p.sourceRoot === owner?.sourceRoot);
   }
   /** A project walk's skipped files without the keys it refused for their text, which are left like the others. */
   skippedBut(skipped: ReadonlyArray<{ path: string; reason: string }>, project: ProjectRegistration): Array<{ path: string; reason: string }> {

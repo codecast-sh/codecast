@@ -111,10 +111,10 @@ test("a file is a key by its name alone", () => {
   for (const name of ["secret/SKILL.md", "tokens.css", "keys/bindings.ts", "upload-key-sha256.txt", "key-press.mp3", "monkey", "keys.md", "keyboard"]) expect([name, isKeyFileName(name)]).toEqual([name, false]);
 });
 
-function laptopHome(onHost = "src/app", config: object = {}) {
+function laptopHome(onHost: string | string[] = "src/app", config: object = {}) {
   const laptop = fs.realpathSync(fs.mkdtempSync(path.join(home, "laptop-")));
   const put = (rel: string, text: string) => { fs.mkdirSync(path.dirname(path.join(laptop, rel)), { recursive: true }); fs.writeFileSync(path.join(laptop, rel), text); };
-  const build = () => buildHomeMirror({ home: laptop, hostHome: home, config: { user_id: "u1", ...config } as never, deviceId: "laptop-1", castVersion: "1", projects: [{ sourceRoot: path.join(laptop, "src/app"), targetRoot: path.join(home, onHost) } as never] });
+  const build = () => buildHomeMirror({ home: laptop, hostHome: home, config: { user_id: "u1", ...config } as never, deviceId: "laptop-1", castVersion: "1", projects: [onHost].flat().map((rel) => ({ sourceRoot: path.join(laptop, "src/app"), targetRoot: path.join(home, rel) }) as never) });
   return { laptop, put, build };
 }
 
@@ -197,13 +197,13 @@ test("a tracked file put back to its commit, and a .gitconfig that held only the
   expect(r.copied?.map((c) => c.path).sort()).toEqual([".claude/c.md", ".gitconfig"]);
 });
 
-test("a listed key inside a project the host has elsewhere goes to that project only", async () => {
-  const { put, build } = laptopHome("work/app", { cloud_mirror_include: "~/src/app/conf/token" });
+test("a listed key inside a project goes to every checkout the host has of it, and nowhere else", async () => {
+  const { put, build } = laptopHome(["work/app", "work/app/.codecast/worktrees/w"], { cloud_mirror_include: "~/src/app/conf/token" });
   put("src/app/CLAUDE.md", "See ~/src/app/conf/token\n");
   for (const text of ["plain\n", 'export API_KEY="8f14e45fceea167a5a36dedd4bea2543"\n']) {
     put("src/app/conf/token", text);
     const { header, summary } = await build();
-    expect([header.files.map((f) => f.path).filter((p) => /token/.test(p)), summary.keysLeft]).toEqual([["work/app/conf/token"], []]);
+    expect([header.files.map((f) => f.path).filter((p) => /token/.test(p)).sort(), summary.keysLeft]).toEqual([["work/app/.codecast/worktrees/w/conf/token", "work/app/conf/token"], []]);
   }
 });
 
@@ -218,11 +218,11 @@ test("a project's link to a key is named, whatever the key's text", async () => 
 test("a link to a key travels when the link's own path is listed", async () => {
   for (const rel of [".claude/skills/l/ref.txt", "src/app/.claude/skills/l/ref.txt"]) {
     for (const [config, travels] of [[{}, false], [{ cloud_mirror_include: rel }, true]] as const) {
-      const { laptop, put, build } = laptopHome("work/app", config);
+      const { laptop, put, build } = laptopHome(["work/app", "work/w2"], config);
       put(KEY, 'export API_KEY="8f14e45fceea167a5a36dedd4bea2543"\n'); put(path.dirname(rel) + "/SKILL.md", "l\n");
       fs.symlinkSync(path.join(laptop, KEY), path.join(laptop, rel));
       const { header, summary } = await build();
-      expect([rel, header.files.filter((f) => f.path.endsWith("ref.txt")).map((f) => f.path), summary.keysLeft]).toEqual([rel, travels ? [rel.replace("src/app", "work/app")] : [], travels ? [] : [rel]]);
+      expect([rel, header.files.filter((f) => f.path.endsWith("ref.txt")).map((f) => f.path).sort(), summary.keysLeft]).toEqual([rel, travels ? [...new Set(["work/app", "work/w2"].map((at) => rel.replace("src/app", at)))] : [], travels ? [] : [rel]]);
     }
   }
 });
