@@ -1,4 +1,5 @@
 import { deriveLiveAt, isHibernated, rowHeartbeatAliveAt, trustedStatusAt, type LiveFactsRow } from "@codecast/shared/contracts";
+import { runsInParentProcess, type RunsInParentFacts } from "@codecast/shared/contracts/runsInParent";
 
 // A session row as the shared live derivation reads it (deriveLiveAt): the
 // replicated facts plus the base fields the rules branch on. ONE adapter for
@@ -30,10 +31,11 @@ export function liveFactsOf(s: {
   person_waiting_since?: number | null;
   thread_state_at?: number | null;
   last_turn_at?: number | null;
-}): LiveFactsRow {
+} & RunsInParentFacts): LiveFactsRow {
   return {
     status: s.status ?? "active",
     agent_type: s.agent_type ?? null,
+    runs_in_parent: runsInParentProcess(s),
     updated_at: s.updated_at ?? 0,
     message_count: s.message_count ?? 0,
     has_pending_messages: s.has_pending ?? null,
