@@ -23,6 +23,7 @@ import { parseTranscriptFor } from "../parser";
 import { DELIVERY_FAILED_SUBTYPE, formatDeliveryFailedNotice, parseDeliveryFailedNotice } from "@codecast/shared/contracts/deliveryFailed";
 import { typedMenuReply, typedPollAnswer } from "../typedPollAnswer";
 import { planMenuSteps } from "../planMenu";
+import { answerInWriteInField, holdsForeignDraft, leaveWriteInField } from "../writeInField";
 import { closeOwnCommandPanel, mayOpenPanel, paneDialogQuestion, rememberCommandPanel } from "../commandPanel";
 import { redactSecrets } from "../redact";
 import { stepTimer } from "../stepTimer";
@@ -194,6 +195,7 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
     isMachineDeliveredMessage, AGENT_CLIENTS, localAgentClient, authorizesTeardown, PendingDeliveryHeldError, createDeliveryAdmission, deadStartedPaneShell,
     LaunchPromptCarriedError, transcriptHasUserPrompt, launchPromptCarries,
     holdConversationForPrompt, promptHoldRemainingMs, releasePromptHold, noteResumeFailure, resumeParkRemainingMs, clearResumeFailures, explainParkedRow, typedPollAnswer, typedMenuReply, planMenuSteps, tellContextKept: async (_sync: unknown, conversationId: string, kept: string) => { contextKept.push({ conversationId, kept, pressed: [...events] }); }, isForcedPastDialog, isLateResend, setForcedPastDialog,
+    answerInWriteInField, holdsForeignDraft, leaveWriteInField,
     closeOwnCommandPanel, mayOpenPanel, paneDialogQuestion, rememberCommandPanel, settleCopyDialog: async (target: string, skip: boolean) => hooks.settled(target, skip),
     clientAcceptsBracketedPaste, deliverTextIntoPane, deliveryTimeoutMsFor, pasteAndSubmitText, prepareInjectedContent, stripComposerChrome, typedNewlineKey, PASTE_START, PASTE_END,
     tmuxExec, execAsync, redactSecrets, stepTimer,
@@ -333,7 +335,7 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
       "tmuxWatchablePrefix", "promptIsOwnText", "holdScreen", "surfaceHeldDialog", "tmuxComposerPayloadMatcher", "tmuxComposerHoldsPayload", "composerShowsOnlyPayloadTail", "matchAtFullWindowSize", "awaitTmuxComposerPayload", "normalizePromptText",
       "captureTmuxComposerPane", "stripAnsi", "stripTmuxFaintText", "lineEndingAt", "skipSuggestionMenu", "composerTextStart", "tmuxComposerRegion", "tmuxPromptStillHasInput", "tmuxPromptShowsPastePlaceholder", "pasteChipLines", "pasteChipContradicts",
       "tmuxPaneShowsBlockingPrompt", "takeTmuxSubmitVerdict", "recordTmuxSubmitVerdict", "verifyTmuxSubmitAfterPaste", "runTmuxSubmitVerify",
-      "deliverIntoPane", "paneInteractiveQuestion", "paneInteractivePrompt", "transcriptEchoes", "injectViaTmux", "injectViaTmuxInner",
+      "deliverIntoPane", "paneInteractiveQuestion", "paneInteractivePrompt", "transcriptEchoes", "tmuxFieldIo", "holdOnWriteInDraft", "leaveTmuxWriteIn", "injectViaTmux", "injectViaTmuxInner",
       "planHighlightStep", "selectRowHasLabel", "highlightFailureCount", "trustHighlightHold", "selectHighlightedOption", "isClaudeIdleResumeDialog", "isIdleResumeOptionRow",
       "buildAppleScript", "captureAppleScriptPane", "injectViaAppleScript", "writeTerminalInjectionScript",
       "findKittyWindowId", "mapKeyForKitty", "kittySendText", "writeKittyInjectionPayload", "injectViaKitty",

@@ -2,11 +2,12 @@ import { afterAll, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { injectViaTmux } from "./daemon.js";
+import { injectThroughPane, injectViaTmux } from "./daemon.js";
 import { isAskUserQuestionMenu, parseInteractivePrompt, resolveInteractiveQuestions, writeInFieldOpen, writeInKey } from "./interactivePrompt.js";
 import { tmuxRun } from "./tmux.js";
 import { hasBinary } from "./test-helpers/binaryProbe.js";
 import { pollUntil } from "./test-helpers/pollUntil.js";
+import { answerInWriteInField, leaveWriteInField, writeInFieldText } from "./writeInField.js";
 
 // Antigravity 1.6.4's question menu, copied from its terminal. Its free-text row is "Write-in...": a digit opens a field
 // under the options, and Enter sends what was typed there. Escape answers "skipped" and starts a turn. A person's reply
@@ -14,7 +15,7 @@ import { pollUntil } from "./test-helpers/pollUntil.js";
 const RULE = "─".repeat(60);
 const FOOTER = "esc to cancel                                  auto · Gemini Neon · high · ⚑ 1 needs you · alt+[ agents";
 const MENU = ["? Which color do you like?", "", "Question", RULE, "", "Question 1/1: Which color do you like?", "", "> 1. Red", "  2. Green", "  3. Blue", "  4. Write-in...", "", "  ↑/↓ Navigate · enter Select · esc Skip", FOOTER].join("\n");
-const FIELD = ["Question 1/1: Which color do you like?", "", "  1. Red", "  2. Green", "  3. Blue", "> 4. Write-in...", "  Your answer:", "  teal", "", "  enter Submit · esc Back", FOOTER].join("\n");
+const FIELD = ["Question 1/1: Which color do you like?", "", "  1. Red", "  2. Green", "  3. Blue", "> 4. Write-in...", "", "  Your answer:", "  teal", "", "  enter Submit · esc Back", FOOTER].join("\n");
 
 describe("Antigravity's question menu", () => {
   test("is the agent's question, so its card takes words", () => {
@@ -30,21 +31,61 @@ describe("Antigravity's question menu", () => {
     expect(writeInFieldOpen(FIELD)).toBe(true);
   });
 
+  test("a long draft that scrolled the field's title away is still a draft", async () => {
+    const long = [...Array.from({ length: 60 }, (_, i) => `  line ${i}`), "", "  enter Submit · esc Back", FOOTER].join("\n");
+    expect(writeInFieldOpen(long)).toBe(true);
+    const keys: string[] = [];
+    const io = { read: async () => long, key: async (k: string) => keys.push(k), type: async (t: string) => keys.push(t) };
+    expect(await leaveWriteInField(io, "teal")).toBe("draft");
+    expect(keys).toEqual([]);
+  });
+
+  test("nothing is typed when the field did not open empty", async () => {
+    const keys: string[] = [];
+    const io = { read: async () => FIELD, key: async (k: string) => keys.push(k), type: async (t: string) => keys.push(t) };
+    expect(writeInFieldText(FIELD)).toBe("teal");
+    await expect(answerInWriteInField(io, parseInteractivePrompt(MENU, true)!, "blue")).rejects.toThrow("did not open empty");
+    expect(keys).toEqual(["4"]);
+  });
+
+  test("in a terminal outside tmux the card's words go into the field too, for Antigravity only", async () => {
+    const drive = async (agent: "antigravity" | "claude") => {
+      const seen: string[] = [];
+      let screen = MENU;
+      const pane = {
+        name: "test", readScreen: async () => screen, sendKeystrokes: async () => {},
+        sendText: async (text: string) => seen.push(text),
+        sendKey: async (key: string) => { seen.push(key); if (key === "4") screen = FIELD.replace("  teal", ""); },
+      };
+      await injectThroughPane(pane, JSON.stringify({ __cc_poll: true, text: "teal", display: "teal" }), false, agent);
+      return seen;
+    };
+    expect(await drive("antigravity")).toEqual(["4", "teal", "Enter"]);
+    expect(await drive("claude")).toEqual(["Escape", "teal", "Enter"]);
+  });
+
   test("Claude Code's menu has no write-in row", () => {
     expect(writeInKey({ options: [{ label: "Write-in..." }, { label: "Type something." }] })).toBeNull();
   });
 });
 
 const FAKE = `
-import sys, tty, termios
+import sys, tty, termios, select, os
 FOOTER = ${JSON.stringify(FOOTER)}
 RULE = ${JSON.stringify(RULE)}
-opts = ["Red", "Green", "Blue", "Write-in..."]
+opts = sys.argv[1].split(",") + ["Write-in..."]
 sel, field, words = 0, False, ""
+def key():
+    global buf
+    while not buf:
+        buf = os.read(0, 4096).decode("utf-8", "ignore")
+    ch, buf = buf[0], buf[1:]
+    return ch
+buf = ""
 def render():
     rows = ["? Which color do you like?", "", "Question", RULE, "", "Question 1/1: Which color do you like?", ""]
     rows += [("> " if i == sel else "  ") + str(i + 1) + ". " + o for i, o in enumerate(opts)]
-    rows += ["  Your answer:"] + ["  " + w for w in words.split(chr(10))] + ["", "  enter Submit · esc Back"] if field else ["", "  ↑/↓ Navigate · enter Select · esc Skip"]
+    rows += ["", "  Your answer:"] + ["  " + w for w in words.split(chr(10))] + ["", "  enter Submit · esc Back"] if field else ["", "  ↑/↓ Navigate · enter Select · esc Skip"]
     sys.stdout.write(chr(27) + "[2J" + chr(27) + "[H" + (chr(13) + chr(10)).join(rows + [FOOTER]))
     sys.stdout.flush()
 def done(answer):
@@ -59,14 +100,17 @@ try:
     render()
     paste = False
     while True:
-        ch = sys.stdin.read(1)
+        ch = key()
         if ch == chr(27):
-            nxt = sys.stdin.read(1) if field else ""
-            if nxt == "[":
+            if field and (buf or select.select([0], [], [], 0.1)[0]) and key() == "[":
                 seq = ""
                 while not seq.endswith("~"):
-                    seq += sys.stdin.read(1)
+                    seq += key()
                 paste = seq == "200~"
+                continue
+            if field:
+                field, words = False, ""
+                render()
                 continue
             done("skipped")
         if field:
@@ -89,12 +133,19 @@ describe.skipIf(!hasBinary("tmux") || !hasBinary("python3"))("a person's reply t
   fs.writeFileSync(script, FAKE);
   afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
 
-  async function answer(label: string, content: string): Promise<string> {
+  const OPEN = "enter Submit";
+  async function answer(label: string, content: string, { options = "Red,Green,Blue", before }: { options?: string; before?: string } = {}): Promise<string> {
     const session = `agy-question-${label}-${process.pid}`;
     const pane = () => tmuxRun(["capture-pane", "-p", "-J", "-t", `${session}:0.0`]).stdout;
-    tmuxRun(["new-session", "-d", "-s", session, "-x", "150", "-y", "40", `python3 ${script}; sleep 60`]);
+    tmuxRun(["new-session", "-d", "-s", session, "-x", "150", "-y", "40", `python3 ${script} ${options}; sleep 60`]);
     try {
       await pollUntil(() => pane().includes("esc Skip"), "the menu");
+      if (before !== undefined) {
+        tmuxRun(["send-keys", "-t", `${session}:0.0`, "4"]);
+        await pollUntil(() => pane().includes(OPEN), "the field");
+        if (before) tmuxRun(["send-keys", "-t", `${session}:0.0`, "-l", before]);
+        if (before) await pollUntil(() => pane().includes(before.trim()), "the draft");
+      }
       await injectViaTmux(`${session}:0.0`, content, "antigravity");
       await pollUntil(() => pane().includes("ANSWER="), "the answer");
       return pane().match(/ANSWER=\[([\s\S]*?)\]/)![1];
@@ -119,4 +170,25 @@ describe.skipIf(!hasBinary("tmux") || !hasBinary("python3"))("a person's reply t
     const sent = answer("machine", '<session-message from="jx70000">status?</session-message>');
     expect((await sent.then(() => null, (e) => e))?.message).toContain("waiting for a human answer");
   }, 60_000);
+
+  test("the write-in row's own number is the person's words, or the option of that name", async () => {
+    expect(await answer("number", "4")).toBe("4");
+    expect(await answer("numbered", "4", { options: "2,4,8" })).toBe("4");
+  }, 60_000);
+
+  test("a field left open and empty takes the words, and a named option is still picked", async () => {
+    expect(await answer("open-words", "teal", { before: "" })).toBe("teal");
+    expect(await answer("open-named", "green", { before: "" })).toBe("Green");
+    expect(await answer("open-card", JSON.stringify({ __cc_poll: true, keys: ["2"], display: "Green" }), { before: "" })).toBe("Green");
+  }, 90_000);
+
+  test("words an earlier attempt left in the field are sent once", async () => {
+    expect(await answer("own", "teal", { before: "teal" })).toBe("teal");
+  }, 60_000);
+
+  test.each([["typed", "teal", "maybe "], ["named", "green", "maybe "], ["card", '{"__cc_poll":true,"text":"teal","display":"teal"}', "1. maybe"], ["click", '{"__cc_poll":true,"keys":["2"],"display":"Green"}', "maybe "]])(
+    "someone's draft in the field holds the answer (%s)", async (label, content, before) => {
+      const sent = answer(`draft-${label}`, content, { before });
+      expect((await sent.then(() => null, (e) => e))?.message).toContain("waiting for a human answer");
+    }, 60_000);
 });

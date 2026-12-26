@@ -21,7 +21,7 @@
 // message at the composer instead.
 
 import { isUsageLimitDialog } from "@codecast/shared/contracts";
-import { isAskUserQuestionMenu } from "./interactivePrompt.js";
+import { isAskUserQuestionMenu, writeInKey } from "./interactivePrompt.js";
 
 // `toolUseId`: the agent's call the menu belongs to, when the transcript named it (a scraped dialog has none).
 type TypedPrompt = { options: MenuLine[]; isConfirmation?: boolean; toolUseId?: string; misnumbered?: number[] };
@@ -104,14 +104,16 @@ export function typedPollAnswer(prompt: TypedPrompt, content: string): string | 
   const numbers = prompt.misnumbered ?? labels.map((_, i) => i + 1);
   const pick = (i: number) => JSON.stringify({ __cc_poll: true, keys: [String(numbers[i])], display: prompt.options[i].label, ...typedOf(content), ...callOf(prompt) });
   let idx = -1;
-  if (/^\d+$/.test(text)) {
+  // Antigravity's write-in row is no answer by itself: the card does not show it, so its number or name is the person's words.
+  const writeIn = writeInKey(prompt);
+  if (/^\d+$/.test(text) && text !== writeIn) {
     idx = numbers.indexOf(Number(text));
   } else {
     const question = !!prompt.toolUseId || isAskUserQuestionMenu(prompt);
     const says = linesThatSay(prompt.options, content, { question, typed: true });
     // The agent's question takes words too, so any that do not name one option go to it whole (typedMenuReply). On another
     // dialog the option they come nearest to is only a reading: planMenu.ts presses it when the words are enough.
-    if (question) return says.length === 1 ? pick(says[0]) : null;
+    if (question) return says.length === 1 && String(numbers[says[0]]) !== writeIn ? pick(says[0]) : null;
     const start = text.replace(/[.!]+$/, "");
     idx = says[0] ?? labels.findIndex(l => text.includes(l) || (!!start && l.startsWith(start) && /\W/.test(l.charAt(start.length))));
   }

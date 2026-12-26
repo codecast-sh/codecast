@@ -14,7 +14,7 @@
 // The same holds for every other answer that carries words, on every menu: the
 // words pick the line, and the number it came with is no more than where that
 // line stood on another screen (lineThatSays).
-import { isAskUserQuestionMenu, type InteractivePrompt } from "./interactivePrompt.js";
+import { isAskUserQuestionMenu, type InteractivePrompt, writeInKey } from "./interactivePrompt.js";
 import { pollMenuSteps, type PollMessage } from "./pollMessage.js";
 import { lineSays, linesThatSay, wholeLine, type MenuLine } from "./typedPollAnswer.js";
 
@@ -137,7 +137,7 @@ function lineThatSays(menu: InteractivePrompt, poll: PollMessage, steps: Steps):
   if (poll.typed !== undefined && !menu.isConfirmation) {
     const typed = poll.typed.trim();
     // The line it was read as on the card of its time must be the line it is now: a "yes" or a "1" typed for one dialog is not an answer to the next.
-    const chosen = /^\d$/.test(typed) ? [numbers.indexOf(Number(typed))] : typedLines(menu, typed, question);
+    const chosen = /^\d$/.test(typed) && typed !== writeInKey(menu) ? [numbers.indexOf(Number(typed))] : typedLines(menu, typed, question);
     fits = fits.filter((i) => chosen.includes(i));
   }
   if (fits.length > 1) return { refuse: "two-lines" };

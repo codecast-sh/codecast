@@ -16073,6 +16073,7 @@ async function findTmuxPaneForTty(tty: string, candidates: string[] = []): Promi
 }
 
 import { autoDenyDeadline, extractAssistantProseAbovePrompt, isAskUserQuestionMenu, isComposerRow, limitDialogOnPane, liveSelectRows, parseInteractivePrompt, parseSelectDialog, resolveInteractiveQuestions, spendLimitDialogBanner, usageLimitMenuBanner, type InteractivePrompt, writeInFieldOpen, writeInKey } from "./interactivePrompt.js";
+import { answerInWriteInField, holdsForeignDraft, leaveWriteInField, type FieldIo } from "./writeInField.js";
 export { autoDenyDeadline, extractAssistantProseAbovePrompt, limitDialogOnPane, menuFooterBelowOptions, parseInteractivePrompt, parseSelectDialog, spendLimitDialogBanner, usageLimitMenuBanner } from "./interactivePrompt.js";
 
 // A real AskUserQuestion's full tool_input (every question, header, option label AND
@@ -17861,7 +17862,7 @@ function assertPromptAbsent(pane: string, ownText?: string, pastDialog = false):
   const signedOutAgent = agentAtLoginScreen(pane);
   if (signedOutAgent) throw signedOutError(signedOutAgent, holdScreen(pane));
   const prompt = parseInteractivePrompt(pane, true);
-  if (prompt && !promptIsOwnText(prompt, ownText)) throw new InputBlockedError("terminal is waiting for a human answer", undefined, holdScreen(pane));
+  if ((prompt && !promptIsOwnText(prompt, ownText)) || writeInFieldOpen(pane)) throw new InputBlockedError("terminal is waiting for a human answer", undefined, holdScreen(pane));
 }
 
 // The check every paste runs before it touches the pane, whoever wrote the
@@ -18901,6 +18902,27 @@ async function refuseLateAnswer(target: string, poll: NonNullable<ReturnType<typ
   return (await import("./lateAnswer.js")).refuseLateTmuxAnswer(target, poll, agentType, delivery, screen, { tmuxExec, findSessionFile: awaitRecentSessionFile, log, readScreen: () => paneInteractivePrompt(target), onConfirmed });
 }
 
+function tmuxFieldIo(target: string, agentType?: AgentClientId): FieldIo {
+  const bracketed = clientAcceptsBracketedPaste(agentType);
+  return {
+    read: async () => (await tmuxExec(["capture-pane", "-p", "-J", "-t", target, "-S", "-80"])).stdout,
+    key: (key) => tmuxExec(["send-keys", "-t", target, key]),
+    type: (text) => deliverIntoPane(target, prepareInjectedContent(text, { bracketed }), bracketed, agentType),
+  };
+}
+/** Someone is writing in Antigravity's write-in field: their draft is neither added to nor thrown away. */
+async function holdOnWriteInDraft(target: string, words: string | null): Promise<void> {
+  const pane = await tmuxFieldIo(target).read();
+  if (holdsForeignDraft(pane, words)) throw new InputBlockedError("terminal is waiting for a human answer", undefined, holdScreen(pane));
+}
+/** True when the open field already held these words and they are now sent. */
+async function leaveTmuxWriteIn(target: string, words: string | null, agentType?: AgentClientId): Promise<boolean> {
+  await holdOnWriteInDraft(target, words);
+  const left = await leaveWriteInField(tmuxFieldIo(target, agentType), words);
+  if (left === "draft") throw new InputBlockedError("terminal is waiting for a human answer");
+  return left === "sent";
+}
+
 async function injectViaTmuxInner(target: string, content: string, agentType?: AgentClientId, opts?: TmuxInjectionOptions): Promise<void> {
   if (await restoreSuspendedAgent(target, tmuxExec)) log(`[RECOVER] Restored suspended agent and terminal input in ${target}`);
   // Does this client's TUI bracket a paste? Decides whether newlines in the
@@ -18916,9 +18938,13 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
     // opened a Shell-details overlay and wedged every later delivery
     // (2026-08-21). Menu gone: a free-text answer still delivers as a plain
     // message; a key-only answer is dropped as stale.
+    const declineText = pollDeclineText(poll);
+    // What a write-in row is given: the words as typed, newlines and all.
+    const words = declineText === null ? null : (poll.text ?? declineText).trim();
+    await holdOnWriteInDraft(target, words);
     let liveMenu = await paneInteractivePrompt(target);
     // The person's own words. The menu can close while the check waits for the transcript, so they are not tied to the first look.
-    const fallbackText = (poll.typed || poll.text || pollDeclineText(poll) || "").trim();
+    const fallbackText = (poll.typed || poll.text || declineText || "").trim();
     let answersThisCall = false;
     if (liveMenu || !fallbackText) liveMenu = await refuseLateAnswer(target, poll, agentType, opts?.delivery, liveMenu, () => { answersThisCall = true; });
     if (!liveMenu) {
@@ -18931,7 +18957,6 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
     }
     // A free-text answer can't be entered into Claude Code's AUQ menu — decline the whole
     // menu once (Escape) and type the answer at the prompt. See pollDeclineText for why.
-    const declineText = pollDeclineText(poll);
     // Only the agent's question menu is declined by Escape. On the terminal's
     // own dialogs Escape is Cancel: a card's typed words, Escaped into a
     // "This session belongs to another account" confirmation, cancelled the
@@ -18939,24 +18964,15 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
     // as the composer's would: naming an option presses it, anything else is
     // held on the dialog (typedMenuReply and the paste guard).
     if (declineText !== null && !isAskUserQuestionMenu(liveMenu)) {
-      const words = declineText.trim();
-      if (!words) return;
-      const named = typedPollAnswer(liveMenu, words);
+      if (!declineText) return;
+      const named = typedPollAnswer(liveMenu, declineText);
       log(`Typed answer to the "${liveMenu.question}" dialog in ${target} goes as a message${named ? " that picks an option" : ""}, not a decline`);
-      return injectViaTmuxInner(target, named ?? words, agentType, opts);
+      return injectViaTmuxInner(target, named ?? declineText, agentType, opts);
     }
     // Antigravity's menu takes the words itself, in its write-in row. Escape there answers "skipped" and starts a turn.
-    const writeIn = declineText ? writeInKey(liveMenu) : null;
-    if (writeIn) {
-      const fieldOpen = async () => writeInFieldOpen((await tmuxExec(["capture-pane", "-p", "-J", "-t", target])).stdout);
-      if (!(await fieldOpen())) {
-        await tmuxExec(["send-keys", "-t", target, writeIn]);
-        await new Promise(resolve => setTimeout(resolve, 500));
-      }
-      if (!(await fieldOpen())) throw new Error(`AGENT_STDIN_NOT_READY: the write-in field of "${liveMenu.question}" did not open`);
-      await deliverIntoPane(target, prepareInjectedContent((poll.text ?? declineText)!.trim(), { bracketed }), bracketed, agentType);
-      await new Promise(resolve => setTimeout(resolve, 300));
-      await tmuxExec(["send-keys", "-t", target, "Enter"]);
+    if (await leaveTmuxWriteIn(target, words, agentType)) return;
+    if (words && writeInKey(liveMenu)) {
+      await answerInWriteInField(tmuxFieldIo(target, agentType), liveMenu, words);
       log(`Injected poll free-text answer (write-in row) via tmux to ${target}`);
       return;
     }
@@ -19004,7 +19020,8 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
       const qBefore = !poll.multi && /^\d+$/.test(step.key) ? await paneInteractiveQuestion(target) : null;
       await tmuxExec(["send-keys", "-t", target, step.key]);
       await new Promise(resolve => setTimeout(resolve, 500));
-      if (qBefore && (await paneInteractiveQuestion(target)) === qBefore) {
+      // The write-in row's own key opens its field, where Enter would submit nothing.
+      if (qBefore && step.key !== writeInKey(liveMenu) && (await paneInteractiveQuestion(target)) === qBefore) {
         await tmuxExec(["send-keys", "-t", target, "Enter"]);
         await new Promise(resolve => setTimeout(resolve, 500));
       }
@@ -19112,10 +19129,12 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
   if ((agentType ?? "claude") === "claude") await settleCopyDialog(target, pastDialog);
   // A person's message answers an open question menu (typedMenuReply); a machine's waits for one.
   // Only a menu the paste guard would hold on (assertPromptAbsent's reading) is answered.
-  const menuPane = !pastDialog && ["claude", "antigravity"].includes(agentType ?? "claude") && !isMachineDeliveredMessage(content) ? (await tmuxExec(["capture-pane", "-p", "-J", "-t", target, "-S", "-80"]).catch(() => ({ stdout: "" }))).stdout : "";
+  const answers = !pastDialog && ["claude", "antigravity"].includes(agentType ?? "claude") && !isMachineDeliveredMessage(content) && !isLateResend(opts?.delivery?.messageId);
+  if (answers && agentType === "antigravity" && await leaveTmuxWriteIn(target, withoutDeliveryId(content).trim(), agentType)) return;
+  const menuPane = answers ? (await tmuxExec(["capture-pane", "-p", "-J", "-t", target, "-S", "-80"]).catch(() => ({ stdout: "" }))).stdout : "";
   const held = menuPane && !isClaudeOnboardingScreen(menuPane) ? parseInteractivePrompt(menuPane, true) : null;
   const menu = held && (parseInteractivePrompt(menuPane) ?? held);
-  const reply = menu && !promptIsOwnText(menu, sanitized) && !isLateResend(opts?.delivery?.messageId) ? typedMenuReply(menu, withoutDeliveryId(content)) : null;
+  const reply = menu && !promptIsOwnText(menu, sanitized) ? typedMenuReply(menu, withoutDeliveryId(content)) : null;
   if (reply) {
     log(`Answering "${menu!.question}" in ${target} with the person's message`);
     return injectViaTmuxInner(target, reply, agentType, opts);
@@ -19730,6 +19749,7 @@ async function injectViaKitty(
   content: string,
   keystrokes = false,
   bracketed = true,
+  agentType?: AgentClientId,
 ): Promise<void> {
   const normalizedTty = normalizeTty(tty);
   const windowId = await findKittyWindowId(normalizedTty);
@@ -19743,7 +19763,7 @@ async function injectViaKitty(
     sendKey: (key) => execAsync(`kitty @ send-key ${match} ${mapKeyForKitty(key)}`),
     sendKeystrokes: (keys) => execAsync(`kitty @ send-text ${match} '${keys.replace(/'/g, "'\\''")}'`),
     readScreen: async () => (await execAsync(`kitty @ get-text ${match} --extent screen`)).stdout,
-  }, content, keystrokes);
+  }, content, keystrokes, agentType);
 }
 
 // ── WezTerm injection via CLI (`wezterm cli`) ──────────────────────────────
@@ -19793,6 +19813,7 @@ async function injectViaWezTerm(
   content: string,
   keystrokes = false,
   bracketed = true,
+  agentType?: AgentClientId,
 ): Promise<void> {
   const normalizedTty = normalizeTty(tty);
   const paneId = await findWezTermPaneId(normalizedTty);
@@ -19808,7 +19829,7 @@ async function injectViaWezTerm(
     sendKey: (key) => weztermSendKeys(paneId, WEZTERM_KEY_SEQUENCES[key] || key),
     sendKeystrokes: (keys) => weztermSendKeys(paneId, keys),
     readScreen: async () => (await execAsync(`wezterm cli get-text --pane-id ${paneId}`)).stdout,
-  }, content, keystrokes);
+  }, content, keystrokes, agentType);
 }
 
 // ── herdr injection via its socket API ─────────────────────────────────────
@@ -19823,6 +19844,7 @@ async function injectViaHerdr(
   content: string,
   keystrokes = false,
   bracketed = true,
+  agentType?: AgentClientId,
 ): Promise<void> {
   const normalizedTty = normalizeTty(tty);
   const target = await findHerdrPaneForTty(normalizedTty);
@@ -19843,13 +19865,13 @@ async function injectViaHerdr(
     sendKey: (key) => call("pane.send_keys", { keys: [herdrKey(key)] }),
     sendKeystrokes: (keys) => call("pane.send_text", { text: keys }),
     readScreen: async () => (await call("pane.read", { source: "visible" })).read.text as string,
-  }, content, keystrokes);
+  }, content, keystrokes, agentType);
 }
 
 // ── Ghostty injection via its AppleScript dictionary ───────────────────────
 
-async function injectViaGhostty(tty: string, content: string, keystrokes = false, bracketed = true): Promise<void> {
-  await injectThroughPane(await ghosttyPane(normalizeTty(tty), bracketed, log), content, keystrokes);
+async function injectViaGhostty(tty: string, content: string, keystrokes = false, bracketed = true, agentType?: AgentClientId): Promise<void> {
+  await injectThroughPane(await ghosttyPane(normalizeTty(tty), bracketed, log), content, keystrokes, agentType);
 }
 
 // ── Injection through a terminal's pane API ────────────────────────────────
@@ -19857,7 +19879,7 @@ async function injectViaGhostty(tty: string, content: string, keystrokes = false
 // transport differs: the keys around a poll and the paste-then-one-submit of a
 // message are the same for all of them (PaneTransport, paneTransport.ts).
 
-async function injectThroughPane(t: PaneTransport, content: string, keystrokes: boolean): Promise<void> {
+export async function injectThroughPane(t: PaneTransport, content: string, keystrokes: boolean, agentType?: AgentClientId): Promise<void> {
   if (keystrokes) {
     await t.sendKeystrokes(content);
     return;
@@ -19868,6 +19890,20 @@ async function injectThroughPane(t: PaneTransport, content: string, keystrokes: 
     // Free-text answer: decline the AUQ menu once (Escape) and type at the prompt. See
     // pollDeclineText — doing it per-step spilled leftover option digits into the prompt.
     const declineText = pollDeclineText(poll);
+    if (agentType === "antigravity") {
+      // Its menu takes words in its write-in row, as in injectViaTmuxInner. Only its screen is read before the keys.
+      const field: FieldIo = { read: t.readScreen, key: t.sendKey, type: (text) => t.sendText(text) };
+      const words = declineText === null ? null : (poll.text ?? declineText).trim();
+      const left = await leaveWriteInField(field, words);
+      if (left === "draft") throw new InputBlockedError("terminal is waiting for a human answer");
+      if (left === "sent") return;
+      const menu = words ? parseInteractivePrompt(await t.readScreen(), true) : null;
+      if (words && menu && writeInKey(menu)) {
+        await answerInWriteInField(field, menu, words);
+        log(`Injected poll free-text answer (write-in row) via ${t.name}`);
+        return;
+      }
+    }
     if (declineText !== null) {
       await t.sendKey("Escape");
       await new Promise(r => setTimeout(r, 500));
@@ -19922,20 +19958,20 @@ export async function injectViaTerminal(
   const keystrokes = opts.keystrokes ?? false;
   const bracketed = clientAcceptsBracketedPaste(opts.agentType);
   if (termProgram === "kitty") {
-    return injectViaKitty(tty, content, keystrokes, bracketed);
+    return injectViaKitty(tty, content, keystrokes, bracketed, opts.agentType);
   }
   if (termProgram === "WezTerm") {
-    return injectViaWezTerm(tty, content, keystrokes, bracketed);
+    return injectViaWezTerm(tty, content, keystrokes, bracketed, opts.agentType);
   }
   if (termProgram === "herdr") {
-    return injectViaHerdr(tty, content, keystrokes, bracketed);
+    return injectViaHerdr(tty, content, keystrokes, bracketed, opts.agentType);
   }
   if (termProgram === "ghostty") {
-    return injectViaGhostty(tty, content, keystrokes, bracketed);
+    return injectViaGhostty(tty, content, keystrokes, bracketed, opts.agentType);
   }
   if (termProgram === "Orca") {
     const paneKey = opts.pid ? orcaPaneKeyOf(opts.pid) : undefined;
-    return injectThroughPane(await orcaPane(paneKey, bracketed, log), content, keystrokes);
+    return injectThroughPane(await orcaPane(paneKey, bracketed, log), content, keystrokes, opts.agentType);
   }
   if (terminalLacksInjector(termProgram)) throw new TerminalHoldError(getTerminalLabel(termProgram));
   // Apple_Terminal, iTerm.app, unnamed → existing AppleScript path

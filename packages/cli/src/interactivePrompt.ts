@@ -88,12 +88,12 @@ const SYNTHETIC_OPTION = /^(?:type something(?: else)?\.?|chat about this|write-
  * The number key of the row that takes typed words in place, or null. Antigravity's "Write-in..." opens a field
  * under the options; Claude Code's free-text row does not, so words for its menu decline it (pollDeclineText).
  */
-export function writeInKey(prompt: { options: Array<{ label: string }> }): string | null {
+export function writeInKey(prompt: { options: ReadonlyArray<{ label: string }>; misnumbered?: number[] }): string | null {
   const last = prompt.options.length - 1;
-  return last >= 0 && WRITE_IN_OPTION.test(prompt.options[last].label.trim()) ? String(last + 1) : null;
+  return last >= 0 && WRITE_IN_OPTION.test(prompt.options[last].label.trim()) ? String(prompt.misnumbered?.[last] ?? last + 1) : null;
 }
-/** Antigravity's write-in field is open and takes the next keys as the answer. */
-export const writeInFieldOpen = (pane: string): boolean => /^\s*Your answer:[\s\S]*\benter Submit\b/m.test(pane.split("\n").slice(-30).join("\n"));
+/** Antigravity's write-in field is open and takes the next keys as the answer. Told by its footer: a long answer scrolls the field's own title away. */
+export const writeInFieldOpen = (pane: string): boolean => pane.split("\n").filter((row) => row.trim()).slice(-4).some((row) => /^\s*enter Submit · esc Back\s*$/.test(row));
 
 // The agent's own question (AskUserQuestion), told from the terminal's dialogs
 // (a permission confirmation, the safeguards interstitial, a select list) by
