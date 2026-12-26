@@ -57,6 +57,8 @@ mock.module('@/constants/Theme', () => ({
   useTheme: () => React.useSyncExternalStore((l) => (paletteListeners.add(l), () => paletteListeners.delete(l)), () => palette),
 }));
 const shown: boolean[] = [];
+// The new-replies watcher is tested apart (ReadAloudRuntime.replies.test.tsx): it is not mounted here.
+mock.module('./ReadNewReplies', () => ({ ReadNewReplies: () => null }));
 mock.module('@/lib/readAloud/composerRoom', () => ({ PILL_BUTTON: 32, PILL_MARGIN: 6, PILL_PADDING: 4, setPillShowing: (v: boolean) => void shown.push(v) }));
 const coverStops: string[] = [];
 mock.module('@/lib/readAloud/cover', () => ({ bindReadAloudCover: (stop: () => void) => (coverStops.push('bound'), () => coverStops.push('unbound')) }));
@@ -79,6 +81,7 @@ mock.module('@/lib/readAloud/player', () => ({
   },
   handReadAloudOver: (from: string, to: string) => void calls.push(`hand over ${from} to ${to}`),
   readAloudBusy: () => null,
+  readAloudIsAuto: () => false,
   readAloudState: () => state,
   stopReadAloud: () => void calls.push('stop'),
   stopReadAloudFor: (id: string) => void calls.push(`stop for ${id}`),

@@ -6,7 +6,7 @@ import { createReadAloud, READ_ALOUD_IDLE, type ReadAloud, type ReadAloudRequest
 import { dictationRunning } from "@codecast/shared/contracts/dictation";
 import { getWalkieStatus, walkieCallState } from "../calls/walkie";
 import { DICTATION_RECORDING_BUSY, holdsMicrophoneAgainstSpeechWhile, microphoneBusyElsewhere, microphoneBusyForSpeech, onMicrophoneClaimed } from "../dictation/crossWindow";
-import { claimVoiceAcrossWindows, listenForClaims } from "./crossWindow";
+import { claimVoiceAcrossWindows, holdVoiceAcrossWindows, listenForClaims, releaseVoiceAcrossWindows, voiceHeldElsewhere } from "./crossWindow";
 import { webReadAloudHost, type ConvexAction } from "./host";
 import { placeShowsConversation, placeShown } from "./place";
 
@@ -21,10 +21,16 @@ const slot: {
   convex: ConvexAction | null;
   /** Where the message being read was asked for. */
   place: HeldPlace | null;
+  /** This window told the others that it reads: they are told when it is over. */
+  announced: boolean;
+  /** The read now playing is a new reply read by itself. */
+  auto: boolean;
 } = {
   player: null,
   convex: null,
   place: null,
+  announced: false,
+  auto: false,
 };
 
 /** The one line shown when a huddle is on: a reply is never spoken over a call. */
@@ -63,7 +69,14 @@ function player(): ReadAloud {
   const p = createReadAloud(webReadAloudHost(() => slot.convex, readAloudBusyAnywhere));
   slot.player = p;
   p.subscribe((s) => {
-    if (s.phase === "idle") slot.place = null;
+    if (s.phase === "idle") {
+      slot.place = null;
+      slot.auto = false;
+      if (slot.announced) {
+        slot.announced = false;
+        releaseVoiceAcrossWindows();
+      }
+    }
   });
   listenForClaims(() => slot.player?.stop());
   // Any window opening a microphone (dictation, a recording, a call, a voice message) ends the read.
@@ -94,8 +107,37 @@ export function startReadAloud(req: Asked): string | null {
   const p = player();
   slot.place = { idNow: idNow ?? (() => conversationId), owner: owner ?? null };
   p.start({ ...rest, scope: conversationId });
+  slot.auto = false;
+  slot.announced = true;
   claimVoiceAcrossWindows();
   return null;
+}
+
+/**
+ * A new reply, read by itself. It never cuts a read that plays here, and it
+ * waits while another window's read plays or this window's microphone is open:
+ * false when it did not start (the caller lets go of the reply). Nothing of it
+ * is shown when it fails.
+ */
+export function startAutoReadAloud(req: Asked): boolean {
+  if (readAloudBusy() || voiceHeldElsewhere()) return false;
+  // A read pressed while this one asked for its right keeps its own place.
+  if (player().state.phase !== "idle") return false;
+  const { conversationId, idNow, owner, ...rest } = req;
+  slot.place = { idNow: idNow ?? (() => conversationId), owner: owner ?? null };
+  if (!player().startAuto({ ...rest, scope: conversationId })) {
+    slot.place = null;
+    return false;
+  }
+  slot.auto = true;
+  slot.announced = true;
+  holdVoiceAcrossWindows();
+  return true;
+}
+
+/** Whether the read now playing is a new reply read by itself (turning that off ends it). */
+export function readAloudIsAuto(): boolean {
+  return slot.auto && (slot.player?.state.phase ?? "idle") !== "idle";
 }
 
 /** Where the message being read was asked for, or null when nothing plays. */
@@ -127,4 +169,6 @@ export function _resetReadAloudForTests(): void {
   slot.player?.stop();
   slot.player = null;
   slot.place = null;
+  slot.announced = false;
+  slot.auto = false;
 }
