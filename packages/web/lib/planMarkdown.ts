@@ -1,0 +1,93 @@
+// A plan's markdown as a parse tree, fast for a table with thousands of rows (docs/architecture/plan-review.md P9).
+//
+// micromark's table construct is quadratic in a table's rows: 1,000 rows took 0.3 s, 2,000 took 1.3 s and 4,000 took 7.6 s, and a
+// plan may be 200,000 bytes. A table that long is parsed in slices of CHUNK_ROWS rows, each under its own copy of the header and the
+// delimiter row, and the slices' rows are joined into one table node: the same tree, in time linear in the rows. Only a table that
+// is surely a top-level one is sliced (it starts at the left edge after a blank line, every row starts with a pipe, and a blank
+// line or the end follows it); anything else goes through the parser whole.
+import { fromMarkdown } from "mdast-util-from-markdown";
+import { gfm } from "micromark-extension-gfm";
+import { gfmFromMarkdown } from "mdast-util-gfm";
+import type { Root, Table } from "mdast";
+
+const OPTIONS = { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] };
+
+/** A table with more rows than this is parsed in slices. */
+export const BIG_TABLE_ROWS = 200;
+const CHUNK_ROWS = 100;
+
+const DELIMITER = /^\|(?:\s*:?-+:?\s*\|)*(?:\s*:?-+:?\s*)?\r?$/;
+const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+
+type Big = { header: string; delimiter: string; rows: string[] };
+
+/** The markdown with each big table replaced by a one-word paragraph, and the tables. Null when no table is big. */
+function cutBigTables(md: string): { text: string; tables: Big[]; token: string } | null {
+  if (md.length < BIG_TABLE_ROWS * 4 || !md.includes("|")) return null;
+  const lines = md.split("\n");
+  const out: string[] = [];
+  const tables: Big[] = [];
+  const token = "zzplanbigtable";
+  let fence: { char: string; size: number } | null = null;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (fence) {
+      const close = line.match(/^ {0,3}(`{3,}|~{3,})\s*$/);
+      if (close && close[1][0] === fence.char && close[1].length >= fence.size) fence = null;
+      out.push(line);
+      continue;
+    }
+    const open = line.match(FENCE_OPEN);
+    if (open && !(open[1][0] === "`" && open[2].includes("`"))) { fence = { char: open[1][0], size: open[1].length }; out.push(line); continue; }
+    if (line.startsWith("|") && (i === 0 || !lines[i - 1].trim()) && i + 1 < lines.length && DELIMITER.test(lines[i + 1])) {
+      let end = i + 2;
+      while (end < lines.length && lines[end].startsWith("|")) end++;
+      const clean = end >= lines.length || !lines[end].trim();
+      if (clean && end - (i + 2) > BIG_TABLE_ROWS) {
+        tables.push({ header: line, delimiter: lines[i + 1], rows: lines.slice(i + 2, end) });
+        out.push(`${token}${tables.length - 1}zz`);
+        i = end - 1;
+        continue;
+      }
+    }
+    out.push(line);
+  }
+  return tables.length ? { text: out.join("\n"), tables, token } : null;
+}
+
+const parseTable = (big: Big): Table | null => {
+  let joined: Table | null = null;
+  for (let at = 0; at < big.rows.length; at += CHUNK_ROWS) {
+    const tree = fromMarkdown([big.header, big.delimiter, ...big.rows.slice(at, at + CHUNK_ROWS)].join("\n"), OPTIONS);
+    const table = tree.children.length === 1 && tree.children[0].type === "table" ? tree.children[0] : null;
+    if (!table) return null;
+    if (!joined) joined = table; else joined.children.push(...table.children.slice(1));
+  }
+  return joined;
+};
+
+let last: { text: string; tree: Root } | null = null;
+
+/** `md` as a tree. The last text parsed is kept: a unit list and a comparison of the same text parse it once. */
+export function parseMarkdown(md: string): Root {
+  if (last?.text === md) return last.tree;
+  let tree: Root | null = null;
+  const cut = cutBigTables(md);
+  if (cut) {
+    const sliced = fromMarkdown(cut.text, OPTIONS);
+    const made = cut.tables.map(parseTable);
+    if (made.every(Boolean)) {
+      const sentinel = (node: Root["children"][number]) => {
+        if (node.type !== "paragraph" || node.children.length !== 1 || node.children[0].type !== "text") return -1;
+        const m = node.children[0].value.match(new RegExp(`^${cut.token}(\\d+)zz$`));
+        return m ? Number(m[1]) : -1;
+      };
+      let used = 0;
+      sliced.children = sliced.children.map((node) => { const n = sentinel(node); if (n < 0 || !made[n]) return node; used++; return made[n]!; });
+      if (used === cut.tables.length) tree = sliced;
+    }
+  }
+  tree ??= fromMarkdown(md, OPTIONS);
+  last = { text: md, tree };
+  return tree;
+}
