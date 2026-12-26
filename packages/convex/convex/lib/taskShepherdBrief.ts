@@ -1,0 +1,108 @@
+// What a task's shepherd is told: the comments since it was last told, who wrote each, and what else happened.
+// Comments are read from the task, not copied into the shepherd row, so a chatty issue costs the row nothing and a
+// comment is told once whichever way it reached the session (lib/taskShepherdWake). "Since" is the time a comment
+// reached us (`_creationTime`), the same clock the waits and the watermark use: a tracker's own time says nothing about
+// which side of a message a late webhook fell on.
+
+import type { Doc } from "../_generated/dataModel";
+import { MAX_BRIEF_COMMENTS, type BriefComment, type TaskBrief } from "./taskWakePrompt";
+import { keptLabel } from "./taskWakeAuthor";
+
+type Row = Doc<"task_shepherds">;
+type Ctx = { db: any };
+type Wait = NonNullable<Row["waits"]>[number];
+
+/** Comments read from the newest back for one message. Past it the message says how many are not shown. */
+export const READ_CAP = 300;
+
+const providerName = (p: string) => (p === "github" ? "GitHub" : p === "linear" ? "Linear" : p === "kaneo" ? "Kaneo" : p);
+
+/** Are these the owner's or codecast's own words, or a session's, or already told to the session directly? */
+function isOwnWords(c: Doc<"task_comments">, row: Row, owner: Doc<"users"> | null): boolean {
+  if (c.conversation_id || String(c.delivered_to_conversation_id ?? "") === String(row.conversation_id)) return true;
+  if (c.author_user_id && String(c.author_user_id) === String(row.user_id)) return true;
+  const ext = c.external;
+  if (ext?.provider === "github" && ext.author && owner?.github_username && ext.author.toLowerCase() === owner.github_username.toLowerCase()) return true;
+  // A system note (an unblocked notice, a status line) is nobody's comment.
+  return !c.author_user_id && !ext;
+}
+
+async function labelOf(ctx: Ctx, c: Doc<"task_comments">): Promise<Pick<BriefComment, "where" | "author" | "standing">> {
+  if (c.author_user_id) {
+    const user = await ctx.db.get(c.author_user_id);
+    return { where: "codecast", author: user?.name ?? c.author, standing: user?.is_bot ? "bot account" : "codecast teammate" };
+  }
+  const ext = c.external!;
+  const name = providerName(ext.provider);
+  const standing = ext.author_bot === true ? "bot or integration"
+    : ext.author_role ? `${name} ${ext.author_role}`
+    : ext.author_bot === false ? `a person of the ${name} workspace` : `${name} did not say who wrote it`;
+  return { where: name, author: ext.author ?? "unknown", standing };
+}
+
+const KEPT_WHAT: Record<string, string> = { reopened: "reopened it", assigned: "assigned it", edited: "edited it", unblocked: "its blocker finished", comment: "commented" };
+
+/**
+ * The brief of one task, and what happened to its waits. `waits` are the ones this message carries: a comment wait whose
+ * comment was told to the session directly, or is its own, has nothing left and is dropped, so the session hears each
+ * comment once. `later` are waits for comments that reached us after `now`: they stay for the next message. `fresh` says
+ * the message holds something that reached us after the last one went out.
+ */
+export async function gatherBrief(ctx: Ctx, row: Row, task: Doc<"tasks">, now: number): Promise<{ brief: TaskBrief; waits: Wait[]; later: Wait[]; fresh: boolean }> {
+  const owner: Doc<"users"> | null = await ctx.db.get(row.user_id);
+  const since = row.told_at ?? row.created_at;
+  const ownWaits = row.waits ?? [];
+
+  // The comments that wait are read by their ids, so a long thread cannot push them out of the read.
+  const waited = new Map<string, Doc<"task_comments">>();
+  const later: Wait[] = [];
+  for (const w of ownWaits) {
+    if (!w.comment_id || waited.has(String(w.comment_id))) continue;
+    const c: Doc<"task_comments"> | null = await ctx.db.get(w.comment_id);
+    if (!c || c._creationTime <= since) continue;
+    if (c._creationTime > now) { later.push(w); continue; }
+    waited.set(String(c._id), c);
+  }
+  // The rest, from the newest back, within the read cap.
+  const recent: Doc<"task_comments">[] = await ctx.db
+    .query("task_comments")
+    .withIndex("by_task_id", (q: any) => q.eq("task_id", task._id).gt("_creationTime", since).lte("_creationTime", now))
+    .order("desc")
+    .take(READ_CAP + 1);
+  const capped = recent.length > READ_CAP;
+  const others = recent.slice(0, READ_CAP).filter((c) => !waited.has(String(c._id)) && !isOwnWords(c, row, owner));
+  const waitComments = [...waited.values()].filter((c) => !isOwnWords(c, row, owner)).sort((a, b) => a._creationTime - b._creationTime);
+
+  const shownWaited = waitComments.slice(-MAX_BRIEF_COMMENTS);
+  const shownOthers = others.slice(0, Math.max(0, MAX_BRIEF_COMMENTS - shownWaited.length));
+  const shown = [...shownWaited, ...shownOthers].sort((a, b) => a._creationTime - b._creationTime);
+  const comments: BriefComment[] = [];
+  for (const c of shown) comments.push({ ...(await labelOf(ctx, c)), at: c.created_at, text: c.text });
+
+  const told = new Set(waitComments.map((c) => String(c._id)));
+  const waits = ownWaits.filter((w) => (w.reason !== "comment" || (w.comment_id && told.has(String(w.comment_id)))) && !later.includes(w));
+  const edited = waits.some((w) => w.reason === "edited" && /description/.test(w.detail ?? ""));
+  const kept = (row.kept ?? []).map((k) => ({ label: keptLabel(k), what: KEPT_WHAT[k.comment_id ? "comment" : k.reason ?? "edited"] ?? "did something" }));
+  const sent = row.sent_at;
+  const fresh = sent == null
+    || waits.some((w) => w.at > sent)
+    || [...waitComments, ...others].some((c) => c._creationTime > sent)
+    || (row.kept ?? []).some((k) => k.at > sent);
+  return {
+    waits,
+    later,
+    fresh,
+    brief: {
+      short_id: task.short_id ?? String(task._id),
+      title: task.title ?? "",
+      status: task.status,
+      link: task.external?.url || undefined,
+      waits: waits.map((w) => ({ reason: w.reason, at: w.at, detail: w.detail })),
+      comments,
+      older: waitComments.length - shownWaited.length + others.length - shownOthers.length,
+      ...(capped ? { older_more: true } : {}),
+      ...(edited ? { description: task.description ?? "" } : {}),
+      ...(kept.length ? { kept } : {}),
+    },
+  };
+}

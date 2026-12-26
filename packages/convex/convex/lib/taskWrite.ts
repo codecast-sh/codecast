@@ -14,6 +14,7 @@
 
 import { internal } from "../_generated/api";
 import { linkedTaskMoved, movesCriticalPath } from "./priorityLinks";
+import { shepherdNoteWrite, type ChangeBy } from "./taskShepherdNote";
 
 export const SYNCED_EXTERNAL_FIELDS = ["title", "description", "status", "priority", "assignee", "labels", "parent_id"] as const;
 
@@ -45,12 +46,14 @@ export async function schedulePushTask(ctx: any, task: any, updates: Record<stri
  * the row as read BEFORE the write: the diff against it is what decides the
  * push, so a write that changes nothing the provider shows costs no call.
  */
-export async function patchTask(ctx: any, task: any, updates: Record<string, any>): Promise<void> {
+export async function patchTask(ctx: any, task: any, updates: Record<string, any>, by?: ChangeBy): Promise<void> {
   // An approve that waits for its change to land (lib/taskLanded) is spent once the task leaves review: the next round needs its own.
   if (updates.status && updates.status !== "in_review" && task.review_verdict?.waits && !updates.review_verdict) {
     updates = { ...updates, review_verdict: { ...task.review_verdict, waits: undefined } };
   }
   await ctx.db.patch(task._id, updates);
+  // The task's shepherd hears what a person did (`by`); a write that names nobody wakes it for nothing but a close.
+  await shepherdNoteWrite(ctx, task, updates, { by });
   await schedulePushTask(ctx, task, updates);
   // A write that moves the task's critical path settles the priorities linking it (lib/priorityLinks).
   if (movesCriticalPath(task, updates)) await linkedTaskMoved(ctx, task, updates);

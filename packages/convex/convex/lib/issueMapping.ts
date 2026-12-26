@@ -43,6 +43,12 @@ export type NormalizedIssue = {
   remote_updated_at: number;
   remote_created_at?: number;
   actor?: string;
+  /** What the tracker says about the actor (lib/taskWakeAuthor): a bot or an integration, and their standing where it names one. */
+  actor_bot?: boolean;
+  actor_role?: string;
+  /** The actor's account id and address where the delivery carries them (a Linear user's, a GitHub sender's id). */
+  actor_id?: string;
+  actor_email?: string;
   deleted?: boolean;
   /**
    * For a provider that stamps no update time (Kaneo): what the provider held
@@ -61,6 +67,12 @@ export type NormalizedComment = {
   author?: string;
   author_email?: string;
   author_login?: string;
+  /** What the tracker says about the author (lib/taskWakeAuthor). The account's id in the tracker. */
+  author_id?: string;
+  /** True: a bot or an integration. False: the tracker says a person wrote it. Absent: it does not say. */
+  author_bot?: boolean;
+  /** GitHub's author_association, or the tracker's own word for the author's standing in the workspace. */
+  author_role?: string;
   url?: string;
   created_at: number;
   updated_at?: number;
@@ -157,7 +169,7 @@ function ts(value: unknown, fallback: number): number {
  */
 export function normalizeLinearIssue(
   data: any,
-  opts: { deleted?: boolean; actor?: string; now?: number } = {},
+  opts: { deleted?: boolean; actor?: string; actor_bot?: boolean; actor_id?: string; actor_email?: string; now?: number } = {},
 ): NormalizedIssue {
   const now = opts.now ?? Date.now();
   const teamKey: string | undefined = data?.team?.key;
@@ -189,6 +201,9 @@ export function normalizeLinearIssue(
     remote_updated_at: ts(data?.updatedAt, now),
     remote_created_at: data?.createdAt ? ts(data.createdAt, now) : undefined,
     actor: opts.actor,
+    actor_bot: opts.actor_bot,
+    actor_id: opts.actor_id,
+    actor_email: opts.actor_email,
     // Trashed and archived issues are gone from every Linear view; the
     // remove webhook says `trashed`, an archive arrives as an update carrying
     // `archivedAt`. Either is the issue leaving (S6).
@@ -196,9 +211,15 @@ export function normalizeLinearIssue(
   };
 }
 
+/** Did a bot, an integration or someone outside the workspace write this Linear comment? */
+export function linearCommentIsBot(data: any, actorType?: string): boolean {
+  if (data?.botActor || data?.externalUser || !data?.user?.id) return true;
+  return actorType != null && actorType.toLowerCase() !== "user";
+}
+
 export function normalizeLinearComment(
   data: any,
-  opts: { issue_id?: string; deleted?: boolean; now?: number } = {},
+  opts: { issue_id?: string; deleted?: boolean; now?: number; actor_type?: string } = {},
 ): NormalizedComment {
   const now = opts.now ?? Date.now();
   const user = data?.user;
@@ -209,6 +230,10 @@ export function normalizeLinearComment(
     body: String(data?.body ?? ""),
     author: user?.name || user?.displayName || user?.email,
     author_email: user?.email,
+    // A person of the workspace is a comment with a user, from no bot actor, no external user and no OAuth app or
+    // integration behind the delivery (its `actor.type`, when the webhook named one). Anything else is not one.
+    author_id: user?.id != null ? String(user.id) : undefined,
+    author_bot: linearCommentIsBot(data, opts.actor_type),
     url: data?.url,
     created_at: ts(data?.createdAt, now),
     updated_at: data?.updatedAt ? ts(data.updatedAt, now) : undefined,
@@ -234,7 +259,7 @@ export function githubStateFor(category: string): { state: string; state_reason?
 export function normalizeGithubIssue(
   issue: any,
   repoFullName: string,
-  opts: { deleted?: boolean; actor?: string; now?: number } = {},
+  opts: { deleted?: boolean; actor?: string; actor_bot?: boolean; actor_role?: string; actor_id?: string; now?: number } = {},
 ): NormalizedIssue {
   const now = opts.now ?? Date.now();
   const assignee = issue?.assignees?.[0] ?? issue?.assignee ?? undefined;
@@ -257,7 +282,26 @@ export function normalizeGithubIssue(
     remote_updated_at: opts.deleted ? now : ts(issue?.updated_at, now),
     remote_created_at: issue?.created_at ? ts(issue.created_at, now) : undefined,
     actor: opts.actor,
+    actor_bot: opts.actor_bot,
+    actor_role: opts.actor_role,
+    actor_id: opts.actor_id,
     deleted: opts.deleted || undefined,
+  };
+}
+
+/**
+ * Who a GitHub delivery says made the change, as far as an issue payload tells: a bot, or not, and the standing of a
+ * person. Only the author of an issue can edit it without write access, so a sender who is not its author holds a role
+ * on the repository (`COLLABORATOR` stands for that), and the author's own standing is the association GitHub gives.
+ */
+export function githubActorStanding(payload: any): { actor_bot?: boolean; actor_role?: string; actor_id?: string } {
+  const sender = payload?.sender;
+  if (!sender?.login) return {};
+  const isAuthor = !!payload?.issue?.user?.login && String(sender.login).toLowerCase() === String(payload.issue.user.login).toLowerCase();
+  return {
+    actor_bot: sender.type === "Bot" || String(sender.login).toLowerCase().endsWith("[bot]"),
+    actor_role: isAuthor ? payload.issue.author_association : "COLLABORATOR",
+    ...(sender.id != null ? { actor_id: String(sender.id) } : {}),
   };
 }
 
@@ -274,6 +318,10 @@ export function normalizeGithubComment(
     body: String(comment?.body ?? ""),
     author: comment?.user?.login,
     author_login: comment?.user?.login,
+    // GitHub says all three: the account's id, its type, and the standing on the repository.
+    author_id: comment?.user?.id != null ? String(comment.user.id) : undefined,
+    author_bot: comment?.user ? comment.user.type === "Bot" || String(comment.user.login ?? "").toLowerCase().endsWith("[bot]") : undefined,
+    author_role: typeof comment?.author_association === "string" ? comment.author_association : undefined,
     url: comment?.html_url,
     created_at: ts(comment?.created_at, now),
     updated_at: comment?.updated_at ? ts(comment.updated_at, now) : undefined,

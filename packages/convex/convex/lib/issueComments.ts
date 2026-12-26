@@ -3,9 +3,22 @@
 import type { Id } from "../_generated/dataModel";
 import type { NormalizedComment } from "./issueMapping";
 import { insertTaskComment } from "../tasks";
+import { shepherdKeepsUnnamed, shepherdNote } from "./taskShepherdNote";
+import type { TrackerWho } from "./taskWakeAuthor";
 
 /** How long a comment we pushed may wait for its provider id: an inbound with the same text in this window is ours. */
 const COMMENT_LINK_WINDOW_MS = 5 * 60 * 1000;
+
+/** What the tracker said about who wrote a comment, for the shepherd (lib/taskWakeAuthor). */
+const whoWrote = (comment: NormalizedComment): TrackerWho => ({
+  provider: comment.provider,
+  name: comment.author,
+  id: comment.author_id,
+  login: comment.author_login,
+  email: comment.author_email,
+  bot: comment.author_bot,
+  role: comment.author_role,
+});
 
 /**
  * Land one provider comment on the task. True when it is new.
@@ -24,6 +37,17 @@ export async function upsertComment(ctx: any, taskId: Id<"tasks">, comment: Norm
     .first();
 
   if (existing) {
+    // A comment codecast pushed, seen from the tracker, is told by its id and wakes nothing (no account is learned from
+    // it: codecast cannot tell whose connection pushed it). An edit of what the tracker holds wakes nothing either. A
+    // comment first seen without enough to name its author is kept as `unnamed`; seen again with an email (the Linear
+    // pull) it may now be judged, so the shepherd is told of it only then: nothing else the second sighting says changes a verdict.
+    if (!comment.deleted && (existing.author_user_id || existing.conversation_id)) {
+      if (comment.author_id && existing.external?.author_id !== comment.author_id) {
+        await ctx.db.patch(existing._id, { external: { ...existing.external, author_id: comment.author_id } });
+      }
+    } else if (!comment.deleted && comment.author_email && !first && (await shepherdKeepsUnnamed(ctx, taskId, existing._id))) {
+      await shepherdNote(ctx, taskId, { comment_id: existing._id, author: whoWrote(comment) });
+    }
     // The stored text is the first one or an edit of it.
     if (comment.deleted || first) return false;
     const { updated_at: had } = existing.external;
@@ -47,9 +71,13 @@ export async function upsertComment(ctx: any, taskId: Id<"tasks">, comment: Norm
     id: comment.id,
     url: comment.url,
     author: comment.author,
+    author_id: comment.author_id,
+    author_bot: comment.author_bot,
+    author_role: comment.author_role,
     updated_at: comment.updated_at,
   };
   if (twin) {
+    // Ours, written before its own id was recorded: it wakes nothing.
     await ctx.db.patch(twin._id, { external });
     return false;
   }
@@ -60,5 +88,6 @@ export async function upsertComment(ctx: any, taskId: Id<"tasks">, comment: Norm
     comment_type: "note",
   });
   await ctx.db.patch(id, { external });
+  await shepherdNote(ctx, taskId, { comment_id: id, author: whoWrote(comment) });
   return true;
 }

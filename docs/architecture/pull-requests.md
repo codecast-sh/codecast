@@ -38,6 +38,212 @@ Two rules keep the inbound side honest:
   review may echo back before its id is recorded; the same words on the same
   line of the same pull request from an unmirrored codecast row is that note, and
   the row is adopted rather than inserted twice.
+- A task has a shepherd of its own that follows the same rule for its comments and changes (`task-shepherd.md`).
+- Who may wake the shepherd is one rule, `lib/prWakeAuthor.ts`, used by
+  conversation comments (`issue_comment`, wake reason `issue_comment_created`),
+  line comments and reviews. A person, not a bot, whose `author_association` is
+  OWNER, MEMBER or COLLABORATOR and who is not the pull request's author. An
+  absent association is no role, except for a teammate whose organization
+  membership is private (GitHub sends them as CONTRIBUTOR or NONE): a codecast
+  user with that linked GitHub account (by id when the payload has one, else the
+  login, without case) who is a member of the pull request's team counts as
+  holding a role. It is read only when the association gives none, and bots, the
+  author and the session's owner stay out. Everyone's comments are stored and reach the
+  briefing, fenced with their association; only the rule decides the wake. The
+  session's own words never wake it, also on someone else's pull request: the
+  author is the GitHub account of the person who owns the shepherd conversation
+  (`users.github_username` without case, then `users.github_id`). An owner with
+  neither linked cannot be told apart that way, however long after a run the
+  words arrive, so there only a teammate with a linked GitHub account who has
+  signed in to codecast wakes it, for comments, line comments and reviews alike.
+  A member that a GitHub org import made has not signed in, and may be the
+  owner's own GitHub account. Everyone else's words are
+  stored and listed at the next wake. `prShepherd.wakeLimits` and
+  `cast pr show` say so, and the pull request page offers the owner the link to
+  Settings > Accounts. A limit that stays: when the account the owner linked is
+  not the one `gh` uses on their machine, the session's comments are somebody
+  else's words to codecast.
+- A comment written in codecast (`codeComments.create`, on the page or a line)
+  wakes the shepherd too, through `prShepherd.wakeForCodecastComment`, scheduled
+  once with the row. Its rule is `codecastCommentMayWake` in the same file: a
+  person's words (not `author_kind: "agent"`), from someone who can open the pull
+  request (a member of its team) and is neither the session's owner nor the pull
+  request's author. A note in a review not yet sent wakes nothing. The GitHub
+  copy of the comment is adopted as its echo, before or after the wake, and an
+  echo wakes nothing, so the session hears it once. A comment that names the
+  session reached it as a message already and does not wake it again. In the
+  briefing a teammate's codecast comment is an ask on a line as on the page
+  (`lib/prOutstanding.ts`); an agent's or the owner's reply still answers a
+  thread.
+- A page comment written in codecast comes back as an echo. When no GitHub id is
+  on the row yet, a codecast row from the last five minutes (read through the
+  `by_pull_request` index range on `_creationTime`, not every comment) with the
+  same words, that the mirror posts as a page comment, and whose author is who
+  the mirror posts as, is adopted (id, link, avatar) and the webhook stops
+  there, as for a line comment; `recordMirror` landing later writes the same
+  values again. Who the mirror posts as follows `mirrorTokenFor`: the App's bot
+  (`<GITHUB_APP_SLUG>[bot]`) when the team has the App installed, else the
+  linked GitHub account of the row's own author. A reviewer's identical words
+  are therefore their own comment. "Goes out as a page comment" is one
+  predicate (`goesOutAsPageComment`, `lib/prPageComments.ts`) shared by the
+  mirror and the search, so a row with a file but no line, or no head commit, is
+  found too. An older row is not an echo.
+- Each pull request has a choice, `shepherd_wakes`, set with
+  `prShepherd.setShepherd`, `cast pr shepherd on --wake work|everything` or the
+  menu in the page header (absent means `work`). `work` wakes the session for
+  what needs its hands: a person's comment or review with words, changes
+  requested, a failed check, a conflict. `everything` adds the news: checks
+  going green, an approval without text, a bot's review or comment, and an
+  edited comment or review. Both choices keep the rules above: a person needs a
+  role, the session's own words and codecast's own App bot never wake it, and a
+  push, "behind" or a review request stays quiet. The news reasons are the
+  noise reasons (`NOISE_REASONS`, `lib/prWakePrompt.ts`); a wake for one is
+  dropped unless the row says `everything`, and a stale one (green checks that
+  have gone red) is dropped when the message is made. A CLI that sends `wakes`
+  to an older server reads the answer for it and does not claim success.
+- Events close together are one message (`lib/prWakeBatch.ts`, planned by the
+  pure `lib/prWakePlan.ts`). A wake stores its reason on its pull request and
+  starts the chain with a first wait of 30 seconds (`BATCH_FIRST_WAIT_MS`), or
+  joins the live chain. When the chain fires, the whole session is read: if
+  any trigger of the session's shepherded pull requests is running (or was
+  scheduled less than three minutes ago and not picked up), the chain waits on
+  with the growing waits below. Otherwise every pull request of that session
+  with waiting reasons goes in one message, at most five (`BATCH_MAX`): the
+  pull request with the most severe reason leads and its trigger runs, the
+  others follow in the same prompt, each with its own heading, link, reason
+  and comments. A pull request that was turned off, merged, closed or moved to
+  another session while it waited is left out. Handing over clears reasons and
+  chain mark and sets the stamps and wake count of each pull request that went.
+  What did not fit keeps its reasons and chain. A single pull request's prompt
+  is the one it always was. The run belongs to the lead's trigger:
+  `shepherd_wake_task_id` names the trigger that carried a pull request's last
+  wake, and `retire` and the unread check below read it, so a pull request
+  that went along reads the lead's run as its own. Rebinding
+  to another session, turning it off and turning it on again after off clear
+  it; turning on what is already on, for the same session, keeps it, the
+  reasons and the chain, whether or not the choice changes (a skill runs that
+  again and again). The comments of up to five pull requests are read in one mutation
+  against a budget of 3000 rows (`BATCH_READ_BUDGET`): the lead always goes,
+  and each further pull request goes only while the budget is unspent.
+- A message nobody picked up is one message per session, and it is rebuilt
+  whole (`lib/prWakeUnread.ts`). A machine can sleep for hours, so the trigger
+  keeps its message until a run has sent it. For a pull request `p` and the
+  trigger `T` that carried its last wake (`shepherd_wake_task_id`), the message
+  is unread when `T` is scheduled with a `run_at` and no run finished
+  (`last_run_at`) as late as `p.shepherd_last_wake_at`. A claim is no proof,
+  since the machine claims first and sends after, so the message of a failed
+  run's retry is still unread. Until three minutes after its `run_at`
+  (`PICKUP_GRACE_MS`), which for a retry lies ahead, an unread message counts
+  as a run going. Past that, a chain that fires takes it back:
+  every pull request it covered is a candidate again, with its last reason
+  (when still true) and whatever waits now, and the new message goes on the
+  same trigger `T` whoever leads its text, so the trigger that carries a
+  message and the pull request that leads it can differ. A trigger that cannot
+  be used (moved to another session) has its `run_at` cleared, so its old
+  prompt never goes out. Taking a message back and rebuilding it is not a new
+  wake: no second wake count, no second noise stamp. Pull requests that do not
+  fit in the five keep their reasons and a live chain; the chain waits for a
+  pickup without a limit, where waiting on a running run has one. An event on a
+  pull request the message never covered does not schedule its own trigger
+  beside it: it joins the rebuilt message. When the message is built, a review
+  reason is dropped if every review it can stand for (newer than the last
+  wake) was handed to the session directly (`session_delivered_at`).
+- The trigger that carries an unread message stops holding it before anyone
+  read it. The followers' briefing sits on the lead's trigger, so every way
+  that trigger can end or change gives the others their reasons back, and
+  all of them are decided in one place, `followShepherdTrigger`
+  (`lib/agentTaskRows.ts`, called by `patchTask` with the row as it was before
+  the write). It does not import the give-back, because that file is imported
+  by about twenty modules and the prompt and chain code would join every one
+  of their closures. It schedules `prShepherd.handBack` with a snapshot of the
+  trigger, which runs a moment after the write and calls `giveBackWakes`
+  (`lib/prWakeUnread.ts`). The pause clears the trigger's `run_at` in the same
+  write, so a message never goes out in the gap.
+  What is given back is each pull request's last reason (if still true) and
+  what waits, with a chain to ride on its own trigger, and its stamps of that
+  wake (`shepherd_wake_task_id`, `_last_wake_at`, `_last_wake_reason`) are
+  cleared, since the wake reached nobody; the next try judges its reviews
+  against every review, so one the session never heard is not dropped (one it
+  did read may be named a second time, the cheaper mistake). When that wake
+  went out stays on the row as `shepherd_unheard_at`: the page comments it
+  stamped (`shepherd_listed_at`) were never listed to the session, so the next
+  wake lists them again, also when the author has spoken since, and clears it.
+  The same holds for a pull request that did not fit the rebuilt message and
+  for one whose review was handed to the session directly. A trigger holds
+  an unread message whether it is scheduled or paused (`carriesUnread`); only a
+  scheduled one is taken back by a chain (`unreadWake`), a pause being a
+  person's choice.
+  - Spent (the pull request merges or closes, it is turned off or on again
+    after being paused, the trigger is cancelled from its page or with
+    `cast trigger cancel`, its run failed for the last time): the others get their reasons back, the owner is
+    left out.
+  - Moved to another session (`moveTrigger`): the old session's others get
+    theirs back, and the trigger starts over with a briefing of its own and
+    no `run_at`.
+  - Paused: everyone on it gets their reasons back, the owner too, and its
+    `run_at` goes, so a resume never delivers a message that names pull
+    requests which were told on their own meanwhile. Its prompt becomes a
+    briefing about the owner alone, since "Run now" sends what is stored. A
+    pull request whose trigger is paused is not told in anyone else's message
+    either. Resuming starts the owner's chain again.
+  - Killed with its session: nothing is given back then, since every pull
+    request of the session goes with it. Re-arming the killed trigger gives
+    everyone on its message their reasons back (re-arming drops the `run_at`
+    in any case), whether the undo comes in seconds or hours, so the message is
+    built again from what is true then and goes out once. A pull request that
+    ends, moves or is turned off meanwhile takes nothing from the others: the
+    message stays on the trigger that held it, even when that one does not come
+    back (`giveBackFromSpentCarrier`).
+  - A follower leaves (to another session, or turned off) or ends (merged,
+    closed) while its last wake sits unread on the lead's trigger: the others
+    on it, the lead too, get their reasons back and the trigger's `run_at` is
+    cleared, so the agent is never sent to work on a branch another session
+    now has or on a pull request that is over.
+  A run already going is left alone, since it holds the message. Not covered:
+  a killed session whose lead's trigger is re-armed by hand, alone, before the
+  undo brings the others back.
+  A chain waiting for a message to be picked up never gives up, and looks again
+  less often as the message ages (`pickupWait`: a quarter of its age, between
+  two minutes and a quarter of an hour). Turning on what is already on with a
+  new choice drops the reasons the choice no longer wakes for, and with none
+  left the chain's mark goes too.
+- The news is limited per session: at most six noise wakes an hour over all its
+  pull requests (`NOISE_PER_HOUR`; the stamps sit on the lead,
+  `shepherd_noise_wakes`). Past the limit a noise reason waits and goes out
+  when the hour allows, or rides along with the next wake that needs work.
+  Work is never held back and does not count. A chain whose reasons are all
+  noise and whose session is at the limit schedules one call for the moment the
+  limit frees, not a polling chain.
+- A wake that finds the session mid-run retries with waits growing to two
+  minutes until the run's own limit has passed (`lib/prWakeRetry.ts`). One live
+  chain per pull request, named by `shepherd_wake_chain_until`: a deadline (the
+  retries' total wait plus slack, with a fraction so two chains never share a
+  number) that is also the chain's identity, passed to each retry as `chain`. A
+  wake that finds the run going joins the chain only while the deadline is in
+  the future, else starts a new one. A retry whose `chain` is not the number on
+  the row stops at once and writes nothing, so a reasons list left by older code
+  or a lost scheduled call cannot pass for a live chain, and an old chain's end
+  cannot clear a newer chain's reasons. The handover clears the mark, giving up
+  clears it with the reasons (its own chain only), and turning the shepherd off,
+  closing out, binding to another session and turning it on after off clear it where they clear the reasons (turning on what is already on keeps both). A retry
+  scheduled before the mark existed carries no `chain` and counts as a new
+  wake. A retry writes only when the list changed.
+- What the wake prompt lists (`lib/prOutstanding.ts`): line threads whose last
+  word is not the author's or the owner's, and the page's ordinary comments read
+  as one conversation. The wake that first lists a page comment stamps it
+  (`shepherd_listed_at`); it leaves the list when the author or owner speaks
+  after that stamp, and a GitHub edit clears the stamp. The page has no threads,
+  so one answer clears every comment listed in the same wake. A wake that
+  replaces one no run has finished with (`last_run_at` is older than that wake,
+  `lib/prWakeUnread.ts`) counts the comments that one stamped as not yet listed,
+  and stamps them again, so they stay across any number of unread wakes. A
+  claimed run is no proof: the machine claims first and sends after. A comment
+  already answered may be listed once more after the shepherd is turned off and
+  on. A wake reads the newest 1000 comments and reviews
+  (`lib/prWakeContext.ts`), and says "at least" when there are more. The newest 25 show,
+  in time order, with a line counting the older ones (which are not stamped). A
+  page comment keeps 2000 characters, a line comment 400, and a cut says so and
+  links the comment.
 - A dismissed review stays in the history as `dismissed` and counts for nothing
   in the review decision. The decision is the newest verdict of each reviewer;
   one request for changes outranks any number of approvals.
@@ -103,8 +309,9 @@ leave together, one of two ways:
   review can land before that stamp, so when the review's author holds a
   codecast account the webhook schedules its wake 20 seconds out
   (`prShepherd.wake` with `unless_delivered_review`) and the wake stands down
-  when it finds the stamp. The session hears such a review once. A review by
-  anyone else wakes the session at once, as before.
+  when it finds the stamp. The session hears such a review once, also when it
+  goes along in a batch. A review by anyone else wakes the session, after the
+  first wait.
 - **To a session**, as one message with no verdict
   (`reviews.handPendingToSession`). The notes stay pending, so the same batch
   can still go to GitHub after the agent has acted.
@@ -120,7 +327,12 @@ them, `cast pr review` sends them.
 `cast pr shepherd on` (`prCli.shepherd`, then `prShepherd.bindShepherd`) binds
 the owning session and creates its standing trigger, an `agent_tasks` row with
 the `pr_shepherd` event filter. `wakeShepherd` sets that trigger's `run_at`
-with a prompt rebuilt from the current row; a merge or close retires it.
+with a prompt rebuilt from the current row; a merge or close retires it. A
+session's card (`conversations.pr_status`) keeps its newest open pull request as
+it always did and lists the rest of its open ones in `others` (the last opened
+first, which never moves, so a check run rewrites nothing; at most 20: id,
+repository, number, title, state), written in the same patch and
+only when something changed. The cards read them as chips behind a "+N".
 
 ## S5. One action layer
 

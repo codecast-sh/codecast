@@ -1,0 +1,45 @@
+// The Shepherd line on a task (docs/architecture/task-shepherd.md): a session of the person's hears the answer on the
+// task. setTaskShepherd paints the line at once and rides `dispatch` to the side effect of the same name
+// (convex dispatchSettings.ts, then taskShepherd.set), which checks the session is theirs, that they can open the task
+// and that no teammate already has it. The server's answer reaches the row through the feed (hooks/useSyncTaskShepherd),
+// so what the paint cannot know (the state, what waits) is the server's to say.
+//
+// setTaskShepherd and tellTaskShepherd hand their caller the server's answer: a refusal (a teammate has the shepherd) comes
+// back as a rejection, and the caller puts the row back with restoreTaskShepherd, which writes locally and tells no one.
+//
+// Spread into the store (inboxStore), so it gains this without a line of its own.
+import { action, asyncAction, sync } from "./mutativeMiddleware";
+
+export interface TaskShepherdSliceActions {
+  /** Turn the shepherd on for one of the person's sessions, or off. `session` is the title and short id the line shows until the server answers. Rejects when the server refuses. */
+  setTaskShepherd: (taskId: string, conversationId: string | undefined, enabled: boolean, session?: { title?: string; short_id?: string }) => Promise<unknown>;
+  /** The "Tell the session" press: what the shepherd kept goes out with the next message. Rejects when the server refuses. */
+  tellTaskShepherd: (taskId: string) => Promise<unknown>;
+  /** Put a row back as it was (the server refused the write that changed it). Local only. */
+  restoreTaskShepherd: (taskId: string, row: unknown) => void;
+}
+
+export function createTaskShepherdSlice() {
+  return {
+    setTaskShepherd: asyncAction(function (this: any, taskId: string, conversationId: string | undefined, enabled: boolean, session?: { title?: string; short_id?: string }) {
+      const rows = this.taskShepherds;
+      const row = rows[taskId];
+      if (!enabled) {
+        if (row) Object.assign(row, { enabled: false, off_reason: "person", state: "off", waiting: 0, kept: undefined });
+        return;
+      }
+      if (!conversationId) return;
+      rows[taskId] = { ...(row ?? {}), _id: taskId, task_id: taskId, enabled: true, mine: true, off_reason: undefined, state: "idle", waiting: 0, kept: undefined, per_hour: row?.per_hour ?? 6, session: { id: conversationId, ...session } };
+    }),
+    tellTaskShepherd: asyncAction(function (this: any, taskId: string) {
+      const row = this.taskShepherds[taskId];
+      if (!row?.enabled || !row.mine || !row.kept?.length) return;
+      // What was kept now waits for the next message.
+      Object.assign(row, { waiting: (row.waiting ?? 0) + row.kept.length, kept: undefined, ...(row.state === "idle" || row.state === "told" ? { state: "waiting" } : {}) });
+    }),
+    restoreTaskShepherd: sync(function (this: any, taskId: string, row: unknown) {
+      if (row === undefined || row === null) delete this.taskShepherds[taskId];
+      else this.taskShepherds[taskId] = row;
+    }),
+  };
+}

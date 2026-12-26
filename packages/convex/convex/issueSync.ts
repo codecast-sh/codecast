@@ -31,6 +31,7 @@ import { heldAfter, pushInOrder, pushStateOf, pushesInOrder, retryPush, stampLos
 import {
   kindFromDiff, overtakenIssue, provenNewer,
   normalizeGithubComment,
+  githubActorStanding,
   normalizeGithubIssue,
   normalizeLinearComment,
   normalizeLinearIssue,
@@ -64,6 +65,7 @@ import { teamTaskStatuses } from "@codecast/shared/tasks";
 import { mintProjectShortId } from "./lib/projectShortId";
 import { fireTriggers, maybeDelegate, recordFeedEvent } from "./lib/issueSyncDelegation";
 import { upsertComment } from "./lib/issueComments";
+import { shepherdNoteWrite } from "./lib/taskShepherdNote";
 
 /** A provider issue normalized to one shape before it touches a task (S2). */
 export const normalizedIssueValidator = v.object({
@@ -91,6 +93,10 @@ export const normalizedIssueValidator = v.object({
   remote_updated_at: v.number(),
   remote_created_at: v.optional(v.number()),
   actor: v.optional(v.string()),
+  actor_bot: v.optional(v.boolean()),
+  actor_role: v.optional(v.string()),
+  actor_id: v.optional(v.string()),
+  actor_email: v.optional(v.string()),
   deleted: v.optional(v.boolean()),
   seen: v.optional(v.record(v.string(), v.string())),
 });
@@ -103,6 +109,9 @@ export const normalizedCommentValidator = v.object({
   author: v.optional(v.string()),
   author_email: v.optional(v.string()),
   author_login: v.optional(v.string()),
+  author_id: v.optional(v.string()),
+  author_bot: v.optional(v.boolean()),
+  author_role: v.optional(v.string()),
   url: v.optional(v.string()),
   created_at: v.number(),
   updated_at: v.optional(v.number()),
@@ -329,7 +338,7 @@ export const onLinearEvent = internalMutation({
     await stampInboundHealth(ctx, source as SourceDoc, now);
 
     if (event.event_type === "Comment") {
-      const comment = normalizeLinearComment(data, { deleted: action === "remove", now });
+      const comment = normalizeLinearComment(data, { deleted: action === "remove", now, actor_type: payload?.actor?.type });
       // The comment's parent may not be in the payload. The task already knows
       // the issue, so rebuild the minimum applyRemote needs to touch comments.
       const issue = data.issue
@@ -351,6 +360,9 @@ export const onLinearEvent = internalMutation({
     const issue = normalizeLinearIssue(data, {
       deleted: action === "remove",
       actor: payload?.actor?.name,
+      actor_bot: payload?.actor?.type != null ? String(payload.actor.type).toLowerCase() !== "user" : undefined,
+      actor_id: payload?.actor?.id != null ? String(payload.actor.id) : undefined,
+      actor_email: typeof payload?.actor?.email === "string" ? payload.actor.email : undefined,
       now,
     });
     await applyRemoteInner(ctx, {
@@ -441,6 +453,7 @@ export const onGithubIssue = internalMutation({
     const issue = normalizeGithubIssue(payload.issue, repo, {
       deleted: action === "deleted",
       actor: payload?.sender?.login,
+      ...githubActorStanding(payload),
       now,
     });
     await applyRemoteInner(ctx, {
@@ -688,6 +701,8 @@ async function updateTaskFromIssue(
   const fields = (["status", "title", "assignee", "priority"] as const).filter((f) => diff[f] !== undefined);
   await recordTaskChange(ctx, task._id, SYNC, fields.map((f): TaskFieldChange => [f, task[f], diff[f]]), now);
   await ctx.db.patch(task._id, patch);
+  // The task's shepherd hears a tracker's edit as far as the tracker names who made it (lib/taskWakeAuthor).
+  await shepherdNoteWrite(ctx, task, patch, { tracker: { provider: issue.provider, name: issue.actor, id: issue.actor_id, login: issue.actor, email: issue.actor_email, bot: issue.actor_bot, role: issue.actor_role } });
   if (movesCriticalPath(task, patch)) await linkedTaskMoved(ctx, task, patch);
 
   if (diff.status && task.plan_id) {

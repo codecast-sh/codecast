@@ -24,6 +24,7 @@ const found: Record<string, [string, Make]> = {
   "a finished schedule it made": ["task", insert("agent_tasks", (w, c) => ({ originating_conversation_id: c, user_id: w.me, status: "completed" }))],
   "an armed schedule": ["schedule", insert("agent_tasks", (w, c) => ({ originating_conversation_id: c, user_id: w.me, status: "scheduled" }))],
   "a pull request that lists it": ["pull_request", insert("pull_request_sessions", (_w, c) => ({ conversation_id: c }))],
+  "a task it shepherds": ["task", insert("task_shepherds", (w, c) => ({ conversation_id: c, user_id: w.me, enabled: true }))],
   "a pull request it shepherds": ["pull_request", insert("pull_requests", (_w, c) => ({ shepherd_conversation_id: c }))],
   "a project's default session": ["project", insert("projects", (_w, c) => ({ default_session_id: c }))],
   "a grant to a collaborator": ["share", insert("collab_grants", (_w, c) => ({ conversation_id: c }))],
@@ -175,6 +176,6 @@ describe("what the write paths do at once", () => {
 describe("the list of traces", () => {
   test("every trace the sweep is meant to find by index has a test above, and the rest say where they are caught", () => {
     const indexed = Object.entries(TEMPORARY_TRACES).filter(([, t]) => t.index).map(([table]) => table);
-    expect(indexed.sort()).toEqual(["agent_tasks", "chat_messages", "collab_grants", "commits", "conversation_read_grants", "conversations", "docs", "entity_conversations", "artifacts", "event_groups", "session_decisions", "pending_messages", "plans", "projects", "pull_request_sessions", "pull_requests", "session_guests", "session_owners", "session_team_owners", "tasks", "workflow_runs"].sort());
+    expect(indexed.sort()).toEqual(["agent_tasks", "chat_messages", "collab_grants", "commits", "conversation_read_grants", "conversations", "docs", "entity_conversations", "artifacts", "event_groups", "session_decisions", "pending_messages", "plans", "projects", "pull_request_sessions", "pull_requests", "session_guests", "session_owners", "session_team_owners", "task_shepherds", "tasks", "workflow_runs"].sort());
   });
 });

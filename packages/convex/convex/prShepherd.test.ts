@@ -1,10 +1,13 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
+import { recordingScheduler, settleWakes } from "./prWake.testkit";
 import { makeFakeDb } from "./testDb";
 import { buildWakePrompt, pickWakeReason } from "./lib/prWakePrompt";
+import { BATCH_FIRST_WAIT_MS, MAX_WAKE_RETRIES, SHEPHERD_MAX_RUNTIME_MS, totalWakeWaitMs, wakeRetryDelay } from "./lib/prWakeRetry";
 import {
   patchPullRequest,
   recomputeReviewDecision,
   refreshConversationPrStatus,
+  wakeLimits,
   wakeShepherd,
 } from "./prShepherd";
 
@@ -35,8 +38,10 @@ function pullRequest(extra: Record<string, any> = {}) {
   };
 }
 
+afterEach(() => setSystemTime());
+
 function context(seed: Record<string, any[]> = {}) {
-  const scheduled: Array<{ delay: number; reference: unknown; args: any }> = [];
+  const scheduled: any[] = [];
   const db = makeFakeDb({
     conversations: [{ _id: CONV, user_id: "user_1", is_private: true, title: "Git backend" }],
     pull_requests: [pullRequest()],
@@ -63,11 +68,7 @@ function context(seed: Record<string, any[]> = {}) {
   });
   return {
     db,
-    scheduler: {
-      async runAfter(delay: number, reference: unknown, args: any) {
-        scheduled.push({ delay, reference, args });
-      },
-    },
+    scheduler: recordingScheduler(scheduled),
     _scheduled: scheduled,
   } as any;
 }
@@ -112,7 +113,7 @@ describe("buildWakePrompt", () => {
       ],
       reason: "review_comment_created",
     });
-    expect(prompt).toContain("## Unresolved review comments");
+    expect(prompt).toContain("## Comments waiting for an answer");
     expect(prompt).toMatch(/<untrusted-[0-9a-f]{8} source="GitHub review comment by @samvit \(author_association unknown\) on src\/foo\.ts:42">\nthis leaks\n<\/untrusted-[0-9a-f]{8}>\nhttps:\/\/gh\/c\/1/);
   });
 
@@ -195,10 +196,13 @@ describe("buildWakePrompt", () => {
 });
 
 describe("wakeShepherd", () => {
-  test("rebuilds the prompt and runs the trigger now", async () => {
-    const ctx = context();
-    const result = await wakeShepherd(ctx, PR, "check_failed", "test (ubuntu) failure");
-    expect(result.woken).toBe(true);
+  test("rebuilds the prompt and runs the trigger after the short wait that lets close events join", async () => {
+    const ctx = context({ pull_requests: [pullRequest({ checks_state: "failure" })] });
+    const queued = await wakeShepherd(ctx, PR, "check_failed", "test (ubuntu) failure");
+    expect(queued).toEqual({ woken: false, reason: "queued" });
+    expect(ctx._scheduled[0].delay).toBe(BATCH_FIRST_WAIT_MS);
+    expect(ctx.db._tables.agent_tasks[0].prompt).toBe("old prompt");
+    expect((await settleWakes(ctx, ctx._scheduled)).map((a) => a.woken)).toEqual([true]);
 
     const task = ctx.db._tables.agent_tasks[0];
     expect(task.status).toBe("scheduled");
@@ -212,6 +216,7 @@ describe("wakeShepherd", () => {
 
   test("waits rather than cutting a running agent short", async () => {
     const ctx = context({
+      pull_requests: [pullRequest({ checks_state: "failure" })],
       agent_tasks: [
         {
           _id: TASK,
@@ -228,10 +233,11 @@ describe("wakeShepherd", () => {
         },
       ],
     });
-    const result = await wakeShepherd(ctx, PR, "check_failed");
-    expect(result.woken).toBe(false);
-    expect(result.reason).toBe("retry_scheduled");
+    await wakeShepherd(ctx, PR, "check_failed");
     expect(ctx._scheduled[0].args).toMatchObject({ pr_id: PR, reason: "check_failed", attempt: 1 });
+    const [first] = await settleWakes(ctx, ctx._scheduled, 1);
+    expect(first).toEqual({ woken: false, reason: "retry_scheduled" });
+    expect(ctx._scheduled[0].args).toMatchObject({ pr_id: PR, reason: "check_failed", attempt: 2 });
     expect(ctx.db._tables.agent_tasks[0].prompt).toBe("old prompt");
   });
 
@@ -242,9 +248,54 @@ describe("wakeShepherd", () => {
         { _id: TASK, user_id: "user_1", title: "t", prompt: "p", status: "running", schedule_type: "event", retry_count: 0, run_count: 0, created_at: 0, mode: "apply" },
       ],
     });
-    const result = await wakeShepherd(ctx, PR, "check_failed", undefined, 5);
+    await wakeShepherd(ctx, PR, "check_failed");
+    expect(ctx.db._tables.pull_requests[0].shepherd_pending_reasons).toEqual(["check_failed"]);
+    const chain = ctx._scheduled[0].args.chain;
+    expect(ctx.db._tables.pull_requests[0].shepherd_wake_chain_until).toBe(chain);
+    ctx._scheduled.length = 0;
+    const result = await wakeShepherd(ctx, PR, "check_failed", undefined, MAX_WAKE_RETRIES, chain);
     expect(result.reason).toBe("still_running");
     expect(ctx._scheduled).toHaveLength(0);
+    // Let go of the reasons and the mark, so nothing passes for a chain in flight.
+    expect(ctx.db._tables.pull_requests[0].shepherd_pending_reasons).toEqual([]);
+    expect(ctx.db._tables.pull_requests[0].shepherd_wake_chain_until).toBeUndefined();
+  });
+
+  test("the retries wait out the run's own limit, with waits that grow to a ceiling", () => {
+    expect(wakeRetryDelay(0)).toBe(20_000);
+    expect(wakeRetryDelay(1)).toBeGreaterThan(wakeRetryDelay(0));
+    expect(wakeRetryDelay(MAX_WAKE_RETRIES)).toBeLessThanOrEqual(120_000);
+    expect(totalWakeWaitMs()).toBeGreaterThan(SHEPHERD_MAX_RUNTIME_MS);
+  });
+
+  test("one chain per pull request: later reasons join it, and a retry costs no write", async () => {
+    const ctx = context({
+      pull_requests: [pullRequest({ checks_state: "failure", mergeable: false })],
+      agent_tasks: [
+        { _id: TASK, user_id: "user_1", title: "t", prompt: "p", status: "running", schedule_type: "event", retry_count: 0, run_count: 0, created_at: 0, mode: "apply" },
+      ],
+    });
+    expect((await wakeShepherd(ctx, PR, "check_failed")).reason).toBe("queued");
+    expect((await wakeShepherd(ctx, PR, "conflict")).reason).toBe("joined");
+    expect((await wakeShepherd(ctx, PR, "review_comment_created")).reason).toBe("joined");
+    expect(ctx._scheduled).toHaveLength(1);
+
+    const chain = ctx._scheduled[0].args.chain;
+    const writes = ctx.db._patched.length;
+    for (let attempt = 1; attempt < 5; attempt++) await wakeShepherd(ctx, PR, "check_failed", undefined, attempt, chain);
+    expect(ctx.db._patched.length).toBe(writes);
+    expect(ctx._scheduled).toHaveLength(5);
+  });
+
+  test("a retry that finds nothing waiting stops, and a shepherd turned off forgets what waited", async () => {
+    const ctx = context();
+    expect((await wakeShepherd(ctx, PR, "check_failed", undefined, 3, 123.5)).reason).toBe("delivered");
+    expect(ctx._scheduled).toHaveLength(0);
+
+    const off = context({ pull_requests: [pullRequest({ shepherd_enabled: false, shepherd_pending_reasons: ["check_failed"], shepherd_wake_chain_until: Date.now() + 60_000 })] });
+    expect((await wakeShepherd(off, PR, "check_failed")).reason).toBe("disabled");
+    expect(off.db._tables.pull_requests[0].shepherd_pending_reasons).toEqual([]);
+    expect(off.db._tables.pull_requests[0].shepherd_wake_chain_until).toBeUndefined();
   });
 
   test("a shepherd that was turned off stays quiet", async () => {
@@ -262,6 +313,7 @@ describe("wakeShepherd", () => {
       ],
     });
     await wakeShepherd(ctx, PR, "review_comment_created");
+    await settleWakes(ctx, ctx._scheduled);
     const prompt = ctx.db._tables.agent_tasks[0].prompt;
     expect(prompt).toContain("still broken");
     expect(prompt).not.toContain("fixed already");
@@ -322,6 +374,31 @@ describe("refreshConversationPrStatus", () => {
     expect(ctx.db._tables.conversations[0].pr_status.number).toBe(12);
   });
 
+  test("every other open pull request of the session rides in the same object, and the row is written only when something changed", async () => {
+    const ctx = context({
+      pull_requests: [
+        pullRequest({ _id: "pr_a", number: 3, updated_at: 30 }),
+        pullRequest({ _id: "pr_b", number: 5, updated_at: 50 }),
+        pullRequest({ _id: "pr_c", number: 4, updated_at: 40, state: "merged" }),
+      ],
+    });
+    await refreshConversationPrStatus(ctx, CONV);
+    const card = () => ctx.db._tables.conversations[0].pr_status;
+    expect(card()).toMatchObject({ pr_id: "pr_b", number: 5 });
+    expect(card().others.map((o: any) => o.number)).toEqual([3]);
+    const writes = ctx.db._patched.filter((p: any) => p._id === CONV).length;
+    await refreshConversationPrStatus(ctx, CONV);
+    expect(ctx.db._patched.filter((p: any) => p._id === CONV).length).toBe(writes);
+    // The newest moves (a patch is the newest news): the card is written once, and the one it replaced is an other now.
+    await patchPullRequest(ctx, "pr_a", { checks: [{ name: "t", status: "completed", conclusion: "failure" }] });
+    expect(card()).toMatchObject({ pr_id: "pr_a", state: "ci_red" });
+    expect(card().others.map((o: any) => [o.number, o.state])).toEqual([[5, "review_pending"]]);
+    expect(ctx.db._patched.filter((p: any) => p._id === CONV).length).toBe(writes + 1);
+    // One merges: it leaves the card.
+    await patchPullRequest(ctx, "pr_b", { state: "merged" });
+    expect(card().others).toBeUndefined();
+  });
+
   test("a session shepherding nothing carries no stale pull request", async () => {
     const ctx = context({ pull_requests: [] });
     ctx.db._tables.conversations[0].pr_status = { pr_id: PR, repository: "r", number: 1, state: "open", at: 1 };
@@ -367,15 +444,17 @@ describe("a review thread is a conversation, not a note", () => {
       ],
     });
     await wakeShepherd(ctx, PR, "review_comment_created");
-    expect(ctx.db._tables.agent_tasks[0].prompt).not.toContain("Unresolved review comments");
+    await settleWakes(ctx, ctx._scheduled);
+    expect(ctx.db._tables.agent_tasks[0].prompt).not.toContain("Comments waiting for an answer");
   });
 
   test("a reviewer comment nobody answered is still outstanding", async () => {
     const ctx = context({ review_comments: [reviewComment({ github_comment_id: 1 })] });
     await wakeShepherd(ctx, PR, "review_comment_created");
+    await settleWakes(ctx, ctx._scheduled);
 
     const prompt = ctx.db._tables.agent_tasks[0].prompt;
-    expect(prompt).toContain("Unresolved review comments");
+    expect(prompt).toContain("Comments waiting for an answer");
     expect(prompt).toContain("please rename this");
   });
 
@@ -388,9 +467,10 @@ describe("a review thread is a conversation, not a note", () => {
       ],
     });
     await wakeShepherd(ctx, PR, "review_comment_created");
+    await settleWakes(ctx, ctx._scheduled);
 
     const prompt = ctx.db._tables.agent_tasks[0].prompt;
-    expect(prompt).toContain("Unresolved review comments");
+    expect(prompt).toContain("Comments waiting for an answer");
     // The ask is what opened the thread, not the follow-up.
     expect(prompt).toContain("please rename this");
   });
@@ -403,7 +483,8 @@ describe("a review thread is a conversation, not a note", () => {
       ],
     });
     await wakeShepherd(ctx, PR, "review_comment_created");
-    expect(ctx.db._tables.agent_tasks[0].prompt).not.toContain("Unresolved review comments");
+    await settleWakes(ctx, ctx._scheduled);
+    expect(ctx.db._tables.agent_tasks[0].prompt).not.toContain("Comments waiting for an answer");
   });
 });
 
@@ -452,6 +533,7 @@ describe("wakes that pile up while the shepherd is busy", () => {
 
     ctx.db._tables.agent_tasks[0].status = "scheduled";
     await wakeShepherd(ctx, PR, "review_comment_created");
+    await settleWakes(ctx, ctx._scheduled);
 
     const prompt = ctx.db._tables.agent_tasks[0].prompt;
     expect(prompt).toContain("Woken because the branch no longer merges cleanly");
@@ -463,8 +545,9 @@ describe("wakes that pile up while the shepherd is busy", () => {
   });
 
   test("a single reason says nothing about others", async () => {
-    const ctx = context();
+    const ctx = context({ pull_requests: [pullRequest({ checks_state: "failure" })] });
     await wakeShepherd(ctx, PR, "check_failed", "test (ubuntu) failure");
+    await settleWakes(ctx, ctx._scheduled);
     const prompt = ctx.db._tables.agent_tasks[0].prompt;
     expect(prompt).toContain("Woken because a check failed: test (ubuntu) failure");
     expect(prompt).not.toContain("Also since the last wake");
@@ -473,9 +556,10 @@ describe("wakes that pile up while the shepherd is busy", () => {
 
 describe("the prompt describes the row as it is when it is built", () => {
   test("a head commit written before the wake is the one reported", async () => {
-    const ctx = context();
+    const ctx = context({ pull_requests: [pullRequest({ checks_state: "failure" })] });
     await patchPullRequest(ctx, PR, { head_sha: "9999999999999999999999999999999999999999" });
     await wakeShepherd(ctx, PR, "check_failed");
+    await settleWakes(ctx, ctx._scheduled);
 
     const prompt = ctx.db._tables.agent_tasks[0].prompt;
     expect(prompt).toContain("9999999");
@@ -497,5 +581,30 @@ describe("a patch that changes nothing writes nothing", () => {
     expect(prRows()).toHaveLength(1);
     expect(prRows()[0].patch).not.toHaveProperty("state");
     expect((await ctx.db.get(PR)).head_sha).toBe("9999999999999999999999999999999999999999");
+  });
+});
+
+describe("what keeps reviewers from waking it", () => {
+  const ask = (viewer: string, owner: Record<string, any>, pr: Record<string, any> = {}) => {
+    const ctx: any = context({
+      pull_requests: [pullRequest(pr)],
+      users: [{ _id: "user_1", ...owner }, { _id: "user_2" }, { _id: "user_3" }],
+      team_memberships: [{ _id: "m1", user_id: "user_1", team_id: TEAM }, { _id: "m2", user_id: "user_2", team_id: TEAM }],
+    });
+    ctx.auth = { getUserIdentity: async () => ({ subject: `${viewer}|session` }) };
+    return (wakeLimits as any)._handler(ctx, { pr_id: PR });
+  };
+
+  test("an owner with no linked GitHub account, told apart from a teammate", async () => {
+    expect(await ask("user_1", {})).toEqual({ owner_unlinked: true, mine: true });
+    expect(await ask("user_2", {})).toEqual({ owner_unlinked: true, mine: false });
+  });
+
+  test("nothing for a linked owner, a shepherd that is off, an ended pull request or someone outside the team", async () => {
+    expect(await ask("user_1", { github_username: "a" })).toBeNull();
+    expect(await ask("user_1", { github_id: "1" })).toBeNull();
+    expect(await ask("user_1", {}, { shepherd_enabled: false })).toBeNull();
+    expect(await ask("user_1", {}, { state: "merged" })).toBeNull();
+    expect(await ask("user_3", {})).toBeNull();
   });
 });

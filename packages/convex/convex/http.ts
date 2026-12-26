@@ -3462,6 +3462,8 @@ cliRoute("/cli/work/relate", async (ctx, body) => {
 cliRoute("/cli/work/unrelate", async (ctx, body) => {
   return await ctx.runMutation(api.taskLinks.unrelate, body);
 });
+// `cast task shepherd <ct> on|off|status`: a session hears what happens on the task (taskShepherd.ts).
+cliRoute("/cli/work/shepherd", async (ctx, body) => ctx.runMutation((api as any).taskShepherd.cli, body));
 cliRoute("/cli/work/context", async (ctx, body) => {
   return await ctx.runQuery(api.tasks.context, body);
 });

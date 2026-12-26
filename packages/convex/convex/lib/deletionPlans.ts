@@ -12,6 +12,7 @@ import { purgeCallRecordings, deleteCallFrameShares } from "./callRecordingRuns"
 import { deleteShareFrames } from "./shareFrameRows";
 import { purgeThread } from "../threadReads";
 import { killConversation } from "../conversations";
+import { internal } from "../_generated/api";
 
 const idOf = (row: any) => row._id;
 const workspaceOf = (team: any) => `team:${team._id}`;
@@ -178,6 +179,8 @@ function plans() {
   const taskRows = [
     under("task_comments", "by_task_id", "task_id"),
     under("task_history", "by_task_id", "task_id"),
+    // A session whose last shepherded task goes stands its "Shepherd tasks" trigger down.
+    under("task_shepherds", "by_task", "task_id", { before: async (ctx: any, row: any) => { await ctx.scheduler?.runAfter(0, (internal as any).taskShepherd.rowsGone, { conversation_id: row.conversation_id }); } }),
     { ...artifactBase, table: "artifacts", index: "by_task", field: "task_id", value: idOf },
   ];
   const planRows = [

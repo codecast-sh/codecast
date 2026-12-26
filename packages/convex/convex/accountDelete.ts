@@ -51,6 +51,8 @@ const AFTER_CONVERSATIONS: ReadonlyArray<readonly [string, string, string]> = [
   ["team_memberships", "by_user_id", "user_id"],
   ["directory_team_mappings", "by_user_id", "user_id"],
   ["client_state", "by_user_id", "user_id"],
+  // The tasks the account's sessions shepherd.
+  ["task_shepherds", "by_user_id", "user_id"],
   ["authAccounts", "userIdAndProvider", "userId"],
 ];
 

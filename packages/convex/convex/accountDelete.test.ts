@@ -29,6 +29,8 @@ describe("purgeAccountPass", () => {
       // My "since you looked" notes go with my account; a teammate's note on the same session stays.
       session_recaps: [{ _id: "sr1", user_id: ME, conversation_id: "mateconv", created_at: 1 }, { _id: "sr2", user_id: MATE, conversation_id: "mateconv", created_at: 1 }],
       channel_messages: [{ _id: "cm1", user_id: ME, created_at: 1 }, { _id: "cm2", user_id: MATE, created_at: 1 }],
+      // The tasks I shepherded stop with my account; a teammate's shepherd on the same task stays.
+      task_shepherds: [{ _id: "ts1", user_id: ME, task_id: "t1", conversation_id: "conv1" }, { _id: "ts2", user_id: MATE, task_id: "t2", conversation_id: "mateconv" }],
     });
     const purged: string[] = [];
     const ctx: any = { db, scheduler: { runAfter: async (_ms: number, _fn: any, a: any) => { if (a.conversation_id) purged.push(a.conversation_id); } } };
@@ -52,6 +54,7 @@ describe("purgeAccountPass", () => {
     expect(rows("session_recaps").map((r: any) => r._id)).toEqual(["sr2"]);
     expect(rows("phone_links").map((r: any) => r._id)).toEqual(["pl2"]);
     expect(rows("channel_messages").map((r: any) => r._id)).toEqual(["cm2"]);
+    expect(rows("task_shepherds").map((r: any) => r._id)).toEqual(["ts2"]);
     expect(rows("authAccounts")).toEqual([]);
     expect(rows("users").map((r: any) => r._id)).toEqual([MATE]);
   });

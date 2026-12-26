@@ -8,6 +8,7 @@ import { REPO_ICON_REPLICATION, REPO_ICON_SYNC_COLLECTIONS } from "./clientSyncR
 import { ORG_SYNC_COLLECTIONS } from "./clientSyncRegistry.org";
 import { POOL_SYNC_COLLECTIONS } from "./clientSyncRegistry.pool";
 import { RECAP_SYNC_COLLECTIONS } from "./clientSyncRegistry.recap";
+import { TASK_SHEPHERD_SYNC_COLLECTIONS } from "./clientSyncRegistry.taskShepherd";
 import { SETTINGS_SYNC_SINGLETONS } from "./clientSyncRegistry.settings";
 import { DATA_SCOPE } from "./clientSyncRegistry.scope";
 import { thinPullRequestRow, thinTaskRow } from "../lib/detailRows";
@@ -353,6 +354,7 @@ export const CLIENT_SYNC_REGISTRY = {
   ...ORG_SYNC_COLLECTIONS,
   ...POOL_SYNC_COLLECTIONS,
   ...RECAP_SYNC_COLLECTIONS,
+  ...TASK_SHEPHERD_SYNC_COLLECTIONS,
   ...SETTINGS_SYNC_SINGLETONS,
   // The decision queue (cast decide). Answering is local-first: the action
   // flips status on the draft and the resolution fields ride the generic
@@ -559,10 +561,6 @@ export const CLIENT_SYNC_REGISTRY = {
   // Links to single messages of the viewer's sessions, never their codes. Delta: a session's answer must not evict another's.
   // localFirst: turning one off removes the row, and the exclude it plants keeps an answer computed before that from bringing it back.
   messageLinks: { persistence: { kind: "collection", key: "messageLinks" }, hydration: { phase: "deferred" }, localFirst: true, sync: { isDelta: true }, indexes: "_id, conversation_id", feeds: ["messageLinks.forConversation"] },
-  // Task evidence (the-line.md L6): the one object taskEvidence.get computes
-  // for a task (pages by station, docs, images, files, PR, verdict), one row
-  // per task viewed, keyed by the task's Convex id. Delta: each task page
-  // feeds its own row and must not evict the others.
   // One Ship control (docs/architecture/ship.md): per thing Ship can be
   // pressed on, the plan a press runs now and the latest run. Keyed by the
   // target ("task:<id>", "conversation:<id>", "pull_request:<id>").
@@ -571,12 +569,6 @@ export const CLIENT_SYNC_REGISTRY = {
     hydration: { phase: "deferred" },
     sync: { isDelta: true },
     feeds: ["ship.forTarget"],
-  },
-  taskEvidence: {
-    persistence: { kind: "collection", key: "taskEvidence" },
-    hydration: { phase: "deferred" },
-    sync: { isDelta: true },
-    feeds: ["taskEvidence.get"],
   },
   // The newest model-written change guide per pull request (prGuides.forPr),
   // keyed by the pull request's Convex id. Delta: each PR page feeds its own
@@ -2534,6 +2526,7 @@ export const REPLICATION_CLASSIFICATION: Record<ClientSyncStoreKey, "shared" | "
   messageLinks: "shared",
   sessionRecaps: "shared",
   taskEvidence: "shared",
+  taskShepherds: "shared",
   prGuides: "shared",
   projectExpectations: "shared",
   projectOutputs: "shared",

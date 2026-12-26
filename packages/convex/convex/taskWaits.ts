@@ -57,6 +57,7 @@ import { taskName } from "./lib/taskName";
 import { emitNotification } from "./notificationRouter";
 import { tellTaskWaiters } from "./lib/waitingOn";
 import { insertTaskComment } from "./tasks";
+import { shepherdNote } from "./lib/taskShepherdNote";
 import { settleIncidentRuns } from "./flowStops";
 import { answerLabel, userMayRead, verdictOfRow, type Verdict } from "./sessionDecisions";
 import { waitNoteOf } from "./lib/decisionVerdict";
@@ -841,6 +842,8 @@ export async function onUnblocked(ctx: Ctx, task: Task, cause: string, by: Unblo
   const key = `unblocked:${by.key ?? `${cause}@${task.updated_at ?? 0}`}`;
   const skip = [by.conversationId, by.told];
   const woke = await wakeOwner(ctx, task, key, `${taskName(task)} is unblocked: ${cause}. Nothing it waits on is open any more, so continue the work.`, skip);
+  // A shepherd that was not just woken as the owner hears that its last blocker finished.
+  if (!woke) await shepherdNote(ctx, task._id, { changes: [{ reason: "unblocked", detail: cause }] });
   await tellSetters(ctx, task, skip, { unblocked: cause, removed });
   if (woke || task.ephemeral || !task.assignee) return;
   const assignee = ctx.db.normalizeId("users", task.assignee);

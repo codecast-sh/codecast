@@ -348,6 +348,7 @@ cast task ready [-q "<topic>"]              # unclaimed work, highest priority f
 cast task dep <id> --blocked-by <refs>      # <id> waits on what it needs; --remove-blocked-by undoes one
 cast task supersede <old> --with <new>      # drops <old>; what waited on it now waits on <new>
 cast task relate <a> <b>                    # see-also link that never blocks (--remove)
+cast task shepherd <id> on|off|status|tell # woken when a person answers on the task (comment, reopen, reassign, edit, last blocker done); tell sends what was kept; --for <session>
 cast task ls -q "<topic>"                   # search active tasks (filters above)
 cast task show ct-1 --only comments --last 3   # just those sections (also runs, graph, evidence…)
 cast task show ct-1 ct-2 --json             # several ids; .sessions = linked sessions (short id + title)

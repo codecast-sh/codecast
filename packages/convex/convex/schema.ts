@@ -60,6 +60,7 @@ import { stopRecordValidator } from "./stopRecordSchema";
 import { dataSyncTables } from "./dataSyncSchema";
 import { oauthConnectorTables } from "./oauthConnectorsSchema";
 import { issueSyncTables, taskExternalValidator, taskCommentExternalValidator } from "./issueSyncSchema";
+import { taskShepherdTables } from "./taskShepherdSchema";
 import { agentTables } from "./agentSchema";
 import { expectationTables } from "./expectationsSchema";
 import { machineResourceTables } from "./machineResourcesSchema";
@@ -1627,6 +1628,14 @@ export default defineSchema({
       title: v.optional(v.string()),
       state: v.string(),
       at: v.number(),
+      // The other open pull requests the session shepherds, newest first, at most 20 (lib/prCardStatus).
+      others: v.optional(v.array(v.object({
+        pr_id: v.id("pull_requests"),
+        repository: v.string(),
+        number: v.number(),
+        title: v.optional(v.string()),
+        state: v.string(),
+      }))),
     })),
     // Harness /loop state, folded from the message stream at ingest (see
     // loopState.ts): the agent scheduled its own wakeup (ScheduleWakeup) or is
@@ -3678,6 +3687,16 @@ export default defineSchema({
     // most urgent, so they are kept until the prompt is built and the headline
     // is chosen by severity. Cleared once the wake is handed over.
     shepherd_pending_reasons: v.optional(v.array(v.string())),
+    // The one live retry chain's mark: its deadline, which is also its identity. A wake that finds the run going joins only while it is in the future; a retry that carries a different number stops (lib/prWakeRetry).
+    shepherd_wake_chain_until: v.optional(v.number()),
+    // What wakes the shepherd: absent or "work" is what needs work, "everything" adds checks going green, an approval without text, bots and edits (lib/prWakePlan).
+    shepherd_wakes: v.optional(v.union(v.literal("work"), v.literal("everything"))),
+    // The trigger that carried this pull request's last wake: one message for several pull requests runs on the lead's (lib/prWakeBatch).
+    shepherd_wake_task_id: v.optional(v.id("agent_tasks")),
+    // When a wake that reached nobody was handed over: the comments it stamped (shepherd_listed_at) were never listed to the session. The next wake clears it.
+    shepherd_unheard_at: v.optional(v.number()),
+    // When the wakes that were only noise went out in the last hour (at most six): the session's hourly limit adds these up.
+    shepherd_noise_wakes: v.optional(v.array(v.number())),
     // ct- ids parsed from title, body and head_ref.
     task_ids: v.optional(v.array(v.id("tasks"))),
     // Merged into a branch other than the repository's default, so its change is not on main (lib/unlandedChange).
@@ -3940,8 +3959,11 @@ export default defineSchema({
     pending_review: v.optional(v.boolean()),
     codecast_origin: v.optional(v.boolean()),
     author_github_username: v.optional(v.string()),
+    author_github_id: v.optional(v.string()), // the account behind that login, which survives a rename
     // GitHub's author_association for a comment that arrived by webhook; see reviews.
     author_association: v.optional(v.string()),
+    // When a shepherd wake first listed this page comment to its session; GitHub edits clear it (prOutstanding).
+    shepherd_listed_at: v.optional(v.number()),
     author_user_id: v.optional(v.id("users")),
     // ── Review notes written from a worktree (`cast review`, ct-49560) ──
     // A note is a comment first, so it lives here and the web diff view picks
@@ -9807,6 +9829,7 @@ export default defineSchema({
   }).index("by_url", ["url"]),
 
   ...issueSyncTables,
+  ...taskShepherdTables,
   ...agentTables,
   ...expectationTables,
   ...assistantTables,

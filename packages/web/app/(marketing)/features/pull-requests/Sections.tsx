@@ -178,8 +178,9 @@ export function Switchboard() {
         </div>
         <div className="mt-6 space-y-3 text-[14.5px] leading-[1.65]" style={{ color: SOL.base01 }}>
           <p>
-            <b style={{ color: SOL.base02 }}>Busy sessions are not interrupted.</b> If the shepherd is mid-run, the wake retries every
-            20 seconds, up to 5 times, and collects the reasons as they pile up.
+            <b style={{ color: SOL.base02 }}>Busy sessions are not interrupted.</b> If the shepherd is mid-run, the wake retries with growing
+            waits and collects the reasons as they pile up. Events that land close together wait 30 seconds and go out as one message,
+            with every pull request of the session that is waiting.
           </p>
           <p>
             <b style={{ color: SOL.base02 }}>The most urgent reason leads.</b> When several reasons wait, the briefing opens with the most urgent:
@@ -219,7 +220,7 @@ function Briefing() {
         State: changes_requested{"\n"}
         Woken because a reviewer asked for changes.{"\n"}
         Also since the last wake: a reviewer left a comment on the code.{"\n\n"}
-        {h("## Unresolved review comments")}{"\n"}
+        {h("## Comments waiting for an answer")}{"\n"}
         {NOTES.map((n) => `- ${REVIEWER} on ${n.file}:${n.line}: ${n.text}\n`).join("")}{"\n"}
         {h("## Reviews")}{"\n"}
         - {REVIEWER} changes_requested: Two notes, then good to go.{"\n\n"}
