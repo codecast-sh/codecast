@@ -507,8 +507,9 @@ not available on a Mac yet", and nothing is asked or recorded.
   own"). A 401, a 403 or any redirect that is no page address (to
   another host, or to the same host under a sign-in path such as
   `/oauth2/sign_in`, which is how a proxy sends a request to sign in) says the
-  proxy refused and points to Access Headers. "Does not say" is only for an
-  answer that is no redirect at all.
+  proxy refused and points to Access Headers. "Does not say" is for an answer
+  that is no redirect at all, and for a redirect to exactly `/a/<slug>`, which
+  is the web server sending the request to another name of itself (`www`).
 - **Kept with the install.** `page.base` and `page.server` are stored in the
   record. A later switch of servers moves nothing: the app keeps opening from
   its own address. Apps installed before this, and every install made with
@@ -526,20 +527,24 @@ not available on a Mac yet", and nothing is asked or recorded.
   so a redirect to another origin carries none.
 - **A page host of its own when the server needs headers.** An installed page
   runs with `allow-same-origin`, and the proxy usually sets its own cookie for
-  the whole host. A page on the backend's own origin could reach the rest of
-  the backend with that cookie and no headers, so when headers are saved for
-  the server and its page address is the backend's own origin, the install is
+  the whole host, on every port. A page on the backend's own host could reach
+  the rest of the backend with that cookie and no headers, so when headers are
+  saved for the server and its page address is on the backend's own host, the install is
   refused ("Your proxy needs access headers, so the pages must open from a host
   of their own. Set ARTIFACT_EDGE_URL to a host behind the same proxy"). With no
-  headers saved, such a page can be installed. The backend's own origin is the
+  headers saved, such a page can be installed. Host names are compared, without
+  the port and without a dot at the end. The backend's own hosts are the
   server's web host, its Convex cloud host (the Convex address saved with the
   headers), that address's Convex site host (`.convex.cloud` becomes
-  `.convex.site`), and any address under the backend's `/cli/` routes, where the
-  default of `/a/<slug>` lands on a site host the app cannot otherwise name.
+  `.convex.site`), and any address with the backend's `/cli/` in its path (a proxy can
+  serve those routes under `/http`), where the default of `/a/<slug>` lands on a
+  site host the app cannot otherwise name. A proxy cookie set for the whole
+  parent domain is not covered: the app cannot see it at install, and
+  `docs/SELF-HOSTING.md` says what to set.
   The record keeps `own`, and it is worked out again from today's
   addresses on every use, so a Convex address saved after the install counts: if
   headers are saved later for a server whose app opens from its backend's own
-  origin, the app stops and says what to set, and sends nothing.
+  host, the app stops and says what to set, and sends nothing.
 - **The app's own headers.** An installed app uses the headers saved for its
   own server (`page.server`), read again on every request. They are kept, sealed
   with the OS keystore, when another server is chosen: switching parks them in

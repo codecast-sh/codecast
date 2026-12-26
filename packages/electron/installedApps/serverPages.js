@@ -12,10 +12,10 @@
 //
 // Access headers go to the page's exact origin only, and never after a
 // redirect to another origin (pageFetch below; appAccess.js for the window).
-// A page address on the backend's own origin may not carry them: the proxy
-// sets its own cookie for the whole host and an installed page runs with
-// allow-same-origin, so its scripts could reach the rest of the backend with
-// that cookie alone. With headers saved, such an install is refused and the
+// A page address on the backend's own host may not carry them: the proxy sets
+// its own cookie for the whole host, whatever the port, and an installed page
+// runs with allow-same-origin, so its scripts could reach the rest of the
+// backend with that cookie alone. With headers saved, such an install is refused and the
 // message says what to set.
 //
 // Kept free of electron so it is unit-testable (serverPages.test.js).
@@ -26,8 +26,11 @@ const MAX_HOPS = 5;
 const FETCH_TIMEOUT_MS = 15_000;
 // A page address is an origin and, at most, a plain path in front of the slug.
 const PREFIX_SHAPE = /^(\/[A-Za-z0-9._~-]+)*$/;
-// The backend's own HTTP routes. The default redirect of /a/<slug> lands here.
-const BACKEND_PATH = /^\/cli(\/|$)/;
+// The backend's own HTTP routes. The default redirect of /a/<slug> lands here. A proxy can serve
+// them under a path of its own (docs/SELF-HOSTING.md puts them under /http), so it is matched anywhere.
+const BACKEND_PATH = /\/cli(\/|$)/;
+// The web server's own route for a page, /a/<slug>, without the slug.
+const WEB_ROUTE = "/a";
 
 const SERVER_WORDS = {
   "no-https": "Pages from your own server need an https address.",
@@ -72,32 +75,28 @@ function pageBaseOf(location, slug) {
 /** Where `location` points when it is not an https page address: http, or another scheme. */
 const isInsecure = (location) => URL.canParse(location) && new URL(location).protocol !== "https:";
 
-/** The origins of the backend behind `server`: its web host, its Convex address when the person saved one, and that address's HTTP (site) twin. */
-function backendOrigins({ server, convex }) {
+/** The host name of `u` as cookies see it: no port, and no dot at the end (codecast.sh. is codecast.sh). */
+const hostOf = (u) => new URL(u).hostname.replace(/\.+$/, "");
+const CODECAST_PAGE_HOST = hostOf(CODECAST_PAGE_ORIGIN);
+
+/** The host names of the backend behind `server`: its web host, its Convex address when the person saved one, and that address's HTTP (site) twin. */
+function backendHosts({ server, convex }) {
   const out = new Set();
-  const add = (u) => {
-    const o = u && originOf(u);
-    if (o) out.add(o);
-  };
-  add(server);
-  add(convex);
-  if (convex && URL.canParse(convex)) {
-    const c = new URL(convex);
-    if (c.hostname.endsWith(".convex.cloud")) add(`${c.protocol}//${c.hostname.replace(/\.convex\.cloud$/, ".convex.site")}${c.port ? `:${c.port}` : ""}`);
-  }
+  for (const u of [server, convex]) if (u && URL.canParse(u)) out.add(hostOf(u));
+  for (const host of [...out]) if (host.endsWith(".convex.cloud")) out.add(host.replace(/\.convex\.cloud$/, ".convex.site"));
   return out;
 }
 
 /**
- * Whether `base` is the backend's own origin: the web host, the Convex cloud
- * host or its site host, or any address under the backend's /cli/ routes (where
- * the default redirect of /a/<slug> lands, on a Convex site host the desktop
- * app cannot otherwise name).
+ * Whether `base` is on the backend: a host name of its own (on any port), any
+ * address under its /cli/ routes (where the default redirect of /a/<slug> lands,
+ * on a Convex site host the desktop app cannot otherwise name), or the web
+ * server's /a route on another name of it (www).
  */
 function isBackendOrigin(base, { server, convex }) {
   if (!URL.canParse(base)) return false;
-  const url = new URL(base);
-  return backendOrigins({ server, convex }).has(url.origin) || BACKEND_PATH.test(url.pathname);
+  const { pathname } = new URL(base);
+  return backendHosts({ server, convex }).has(hostOf(base)) || BACKEND_PATH.test(pathname) || pathname === WEB_ROUTE;
 }
 
 const headersOf = (pairs) => Object.fromEntries((pairs || []).map((p) => [p.name, p.value]));
@@ -105,7 +104,8 @@ const headersOf = (pairs) => Object.fromEntries((pairs || []).map((p) => [p.name
 /**
  * Asks `server` where its page for `slug` opens from. Returns the page address.
  * Throws a PageError: no-https, no-address (an older server, or a reply that is
- * no redirect), codecast-edge (a server pointing at codecast.sh's page host),
+ * no redirect, or one to the web server's own /a/<slug> on another name),
+ * codecast-edge (a server pointing at codecast.sh's page host),
  * proxy (401, 403, or a redirect to a host that is no page address, which is
  * what a sign-in redirect looks like) or unreachable. The saved `pairs` go to
  * `server`'s own origin only: the request is built from it and a redirect is
@@ -134,8 +134,9 @@ async function discoverPageBase({ server, slug, pairs, fetchImpl = fetch, defaul
   // (to its own host, or to the same one under /oauth2/sign_in). A reply that is
   // no redirect at all is a server that does not say.
   if (!base) throw new PageError("proxy");
-  const origin = new URL(base).origin;
-  if (origin === defaultOrigin || origin === CODECAST_PAGE_ORIGIN) throw new PageError("codecast-edge");
+  if (new URL(base).origin === defaultOrigin || hostOf(base) === CODECAST_PAGE_HOST) throw new PageError("codecast-edge");
+  // The web server sending the request to another name of itself (www) says nothing about its pages.
+  if (new URL(base).pathname === WEB_ROUTE) throw new PageError("no-address");
   return base;
 }
 
@@ -154,13 +155,13 @@ async function planPage({ server, slug, access, fetchImpl, defaultOrigin }) {
  * What an installed app from a server may do now, read fresh: {state:"ok",
  * pairs} (pairs null when none are saved and none were needed), or a state that
  * stops it: "headers-gone" (it was installed behind a proxy and its headers are
- * removed) or "own-origin" (its page is on the backend's own origin and headers
+ * removed) or "own-origin" (its page is on the backend's own host and headers
  * are now saved, which would reach the rest of the backend).
  */
 function accessOfPage(page, access) {
   // `own` was worked out at install. It is worked out again from today's addresses,
-  // so a Convex address saved since then counts.
-  const own = page.own || isBackendOrigin(page.base, { server: page.server, convex: access.convex });
+  // so a Convex address saved since then counts. No server's headers go to codecast.sh's page host.
+  const own = page.own || isBackendOrigin(page.base, { server: page.server, convex: access.convex }) || (URL.canParse(page.base) && hostOf(page.base) === CODECAST_PAGE_HOST);
   if (access.pairs && own) return { state: "own-origin", pairs: null };
   if (!access.pairs && page.proxy) return { state: "headers-gone", pairs: null };
   return { state: "ok", pairs: access.pairs };
@@ -253,7 +254,7 @@ module.exports = {
   SERVER_WORDS,
   CODECAST_PAGE_ORIGIN,
   pageBaseOf,
-  backendOrigins,
+  backendHosts,
   isBackendOrigin,
   discoverPageBase,
   planPage,
