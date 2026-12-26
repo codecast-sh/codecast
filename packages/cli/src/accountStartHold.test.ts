@@ -146,7 +146,7 @@ describe("the first message of a spawn refused for its account", () => {
     await d.start("cmd-1", spawnArgs("nope"));
     const hold = await held(d.deliver());
     expect(hold.holdReason).toBe(
-      'no saved account named "nope" on this machine (saved: none). Sign into it, then run: cast accounts save nope; it is sent within 5 minutes of signing in',
+      'no saved account named "nope" on this machine (saved: none). Sign into it, then run: cast accounts save nope; it is sent within 5 minutes of the account being ready here',
     );
     expect(hold.recheckMs).toBe(BLANK_START_HOLD_RECHECK_MS);
     expect(BLANK_START_HOLD_RECHECK_MS).toBe(5 * 60_000);
@@ -193,7 +193,7 @@ describe("the first message of a spawn refused for its account", () => {
     const d = await daemon();
     recordIsolatedStart(conv, "fix-login");
     await d.start("cmd-1", spawnArgs("late", { isolated: true, worktree_name: "fix-login" }));
-    expect((await held(d.deliver())).holdReason).toContain("within 5 minutes of signing in");
+    expect((await held(d.deliver())).holdReason).toContain("within 5 minutes of the account being ready here");
     signIn("late");
     expect((await d.deliver())?.worktreePath).toEndWith("fix-login");
   });

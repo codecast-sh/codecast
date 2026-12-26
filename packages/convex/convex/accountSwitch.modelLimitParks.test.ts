@@ -79,6 +79,8 @@ describe("hasModelRoom", () => {
     expect(modelPinTarget(profiles, "fable", undefined, ["b", "a"], T0)).toBeUndefined();
     // A profile with no launch credential cannot carry a pinned session.
     expect(modelPinTarget([{ ...profiles[1], token: undefined }], "fable", undefined, [], T0)).toBeUndefined();
+    // Nor can a pooled copy, which runs only on the machine's fleet store.
+    expect(modelPinTarget([{ ...profiles[1], pool_share_id: "s1" }, profiles[0]], "fable", undefined, [], T0)?.name).toBe("a");
   });
 });
 

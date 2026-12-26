@@ -28,9 +28,9 @@ import * as path from "path";
 import { readProfileIndexFile } from "./readForUpdate.js";
 import { atomicWriteFile } from "./atomicWrite.js";
 import { createMtimeGatedCache } from "./mtimeGatedCache.js";
-import { parseRateLimitFingerprint, parseScopedRateLimitWindow, type RateLimitFingerprint } from "./ccRateLimitHeaders.js";
 import { attributeFingerprint } from "./ccMintIdentity.js";
-export { parseRateLimitFingerprint, parseScopedRateLimitWindow, type RateLimitFingerprint };
+export { parseRateLimitFingerprint, parseScopedRateLimitWindow, type RateLimitFingerprint } from "./ccRateLimitHeaders.js";
+export { CC_SCOPED_PROBE_SYSTEM, fetchRateLimitFingerprint, fetchTokenUsageSnapshot } from "./ccTokenProbe.js";
 import { renderProviderEnvFile, sourceFilePrefix } from "./providerKeyLaunch.js";
 import { defaultConfigDir } from "./config/configDir.js";
 import { FLEET_GATE_ACCOUNT, fleetStatePath, fleetStoreDir, readFleetState, type FleetState } from "./ccFleetState.js";
@@ -1746,12 +1746,29 @@ export function storeLaunchPrefix(file: string): string {
 
 type LaunchRoute = { prefix: string; account?: string; profile?: string };
 
+function isPoolCopy(name: string | undefined): boolean {
+  return !!name && !!readProfileIndex().profiles[name]?.pool_share_id;
+}
+
+/** The profile the shared store runs sessions on now, or undefined when it carries none. */
+function storeProfile(): string | undefined {
+  return fleetStoreLaunches() && fs.existsSync(fleetLaunchFile()) ? readFleetState()?.profile : undefined;
+}
+
 /** Where a launch lands as asked, and the saved profile that actually runs
- *  (`profile`), which the spent check reads. */
+ *  (`profile`), which the spent check reads. A pool copy has no credential of
+ *  its own to source, so a pin to one lands where an unpinned launch does: on
+ *  the store, whichever account that carries. */
 function askedLaunchRoute(pin: string | undefined, warn?: (msg: string) => void): LaunchRoute {
-  if (!pin && fleetStoreLaunches() && fs.existsSync(fleetLaunchFile())) {
-    return { prefix: storeLaunchPrefix(fleetLaunchFile()), account: FLEET_GATE_ACCOUNT, profile: readFleetState()?.profile };
+  if (isPoolCopy(pin)) {
+    const route = askedLaunchRoute(undefined, warn);
+    if (route.profile !== pin) {
+      warn?.(`cc_account "${pin}" is a pooled copy this machine is not running on — launching on ${route.profile ? `"${route.profile}"` : "the machine's own login"}`);
+    }
+    return route;
   }
+  const carried = pin ? undefined : storeProfile();
+  if (carried) return { prefix: storeLaunchPrefix(fleetLaunchFile()), account: FLEET_GATE_ACCOUNT, profile: carried };
   const account = pin ?? launchProfileName();
   const prefix = accountSourcePrefix(account, warn);
   if (prefix) return { prefix, account, profile: account };
@@ -1761,7 +1778,7 @@ function askedLaunchRoute(pin: string | undefined, warn?: (msg: string) => void)
 /** How a launch can run on profile `name` right now, or null: the fleet store
  *  when it carries that profile, else the profile's own launch credential. */
 function launchRouteOnto(name: string): LaunchRoute | null {
-  if (fleetStoreLaunches() && fs.existsSync(fleetLaunchFile()) && readFleetState()?.profile === name) {
+  if (storeProfile() === name) {
     return { prefix: storeLaunchPrefix(fleetLaunchFile()), account: FLEET_GATE_ACCOUNT, profile: name };
   }
   const prefix = accountSourcePrefix(name);
@@ -1774,7 +1791,9 @@ function launchRouteOnto(name: string): LaunchRoute | null {
  *  An empty prefix is the keychain login, attributed as such. When the
  *  account that would run is spent, a launch the machine placed (no pin, or
  *  `pinBy: "machine"`, a pin the server kept) moves to an account with room
- *  (chooseLaunchAccount); a pin a person chose stays, and says it is spent. */
+ *  (chooseLaunchAccount); a pin a person chose stays, and says it is spent,
+ *  unless it names a pool copy the store does not carry: nobody chose the
+ *  account that runs then. */
 export function launchAccountPrefix(
   pin: string | undefined,
   warn?: (msg: string) => void,
@@ -1789,7 +1808,7 @@ export function launchAccountPrefix(
   const routes = new Map<string, LaunchRoute>();
   const choice = chooseLaunchAccount({
     natural: asked.profile && profiles[asked.profile] ? option(asked.profile) : undefined,
-    personPin: !!pin && opts.pinBy !== "machine",
+    personPin: !!pin && opts.pinBy !== "machine" && (!isPoolCopy(pin) || asked.profile === pin),
     others: () => Object.keys(profiles).flatMap((name) => {
       if (name === asked.profile) return [];
       const route = launchRouteOnto(name);
@@ -1842,123 +1861,6 @@ export function extractSetupToken(text: string): string | null {
   return raw;
 }
 
-const CC_MESSAGES_URL = process.env.CODECAST_CC_MESSAGES_URL || "https://api.anthropic.com/v1/messages";
-// Haiku 4.5, not 5.5: on a subscription token claude-haiku-5-5 answers a bare
-// call 429 with no window headers (three accounts, 2026-10-07).
-const CC_PROBE_MODEL = process.env.CODECAST_CC_PROBE_MODEL || "claude-haiku-4-5-20251001";
-
-/** One-token model call whose only purpose is the rate-limit headers. Costs a
- *  handful of input tokens on the account; never touches the credential store. */
-async function probeModel(
-  bearerToken: string,
-  model: string,
-  fetchImpl: typeof fetch = fetch,
-  system?: string,
-): Promise<{ status: number; fp: RateLimitFingerprint; scoped: CcUsageWindow | null; windowed: boolean; body: () => Promise<string> }> {
-  const res = await fetchImpl(CC_MESSAGES_URL, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${bearerToken}`,
-      "anthropic-beta": "oauth-2025-04-20",
-      "anthropic-version": "2023-06-01",
-      "content-type": "application/json",
-      "user-agent": "codecast-account-probe",
-    },
-    body: JSON.stringify({ model, max_tokens: 1, messages: [{ role: "user", content: "hi" }], ...(system && { system }) }),
-    signal: AbortSignal.timeout(20000),
-  });
-  const fp = parseRateLimitFingerprint(res.headers);
-  // A refusal for a spent window names the windows it was judged on. One that
-  // names none was refused for another reason and says nothing about them.
-  const windowed = fp.five_hour_reset != null || fp.seven_day_reset != null || !!res.headers.get("anthropic-ratelimit-unified-status");
-  return { status: res.status, fp, scoped: parseScopedRateLimitWindow(res.headers), windowed, body: () => res.text().catch(() => "") };
-}
-
-export async function fetchRateLimitFingerprint(bearerToken: string, fetchImpl?: typeof fetch): Promise<RateLimitFingerprint> {
-  const { status, fp, body } = await probeModel(bearerToken, CC_PROBE_MODEL, fetchImpl);
-  // A limit-parked account answers 429 — with the same window headers, which
-  // is all the fingerprint needs (2026-09-01: a mint for an exhausted account
-  // was thrown away because the probe treated its 429 as a failure).
-  // The 7d reset is the part an identity check needs; an account with no
-  // 5-hour window never sends the 5h one.
-  if ((status < 200 || status >= 300) && fp.seven_day_reset == null) {
-    throw new CcAccountError(`Account probe failed: HTTP ${status} ${(await body()).slice(0, 160)}`);
-  }
-  return fp;
-}
-
-// The model whose own weekly window the usage endpoint reports as
-// `weekly_scoped` (the /usage screen's third bar).
-const CC_SCOPED_PROBE_MODEL = process.env.CODECAST_CC_SCOPED_PROBE_MODEL || "claude-fable-5-2";
-// A subscription token reaches the scoped model only as Claude Code. Asked
-// bare, the API answers an empty 429 whatever the window holds; with Claude
-// Code's system line it answers with the model's own window headers. Without
-// it six token accounts read no Fable meter while every one was at 100%, and
-// auto-switch hopped a Fable session across all of them (2026-11-21).
-export const CC_SCOPED_PROBE_SYSTEM = "You are Claude Code, Anthropic's official CLI for Claude.";
-
-/**
- * A usage reading for an account whose saved login is dead but whose setup
- * token is live. The usage endpoint needs the login, so without this such an
- * account is read only by its own running sessions, whose statusLine carries
- * the two unified windows and never the model-scoped one: its Fable meter
- * froze at the last poll. On 2026-09-23 claude@ read Fable 55% from a poll 30
- * hours old while every Fable request on it was refused, and auto-switch kept
- * continuing sessions into it instead of moving them.
- *
- * The token can make model requests, and those answer the question directly.
- * One call on the probe model gives both unified windows from the headers. If
- * those windows admit requests, one call on the scoped model asks about its
- * window. An answer that carries the model's window is the reading itself. A
- * refusal that names rate-limit windows, with the unified ones open, can only
- * be the model's own window: it is spent. A success without the window means
- * it is not spent and its percent is unknowable, so an older reading below 100
- * is kept and a pegged one is dropped. When the unified windows refuse, the
- * scoped call proves nothing and the previous scoped reading stands.
- *
- * A refusal that names no window proves nothing either. The API answers a bare
- * request for the scoped model with an empty 429 whatever the window holds: on
- * 2026-11-17 six token accounts read "Fable 100%" with no reset time while one
- * of them ran Fable sessions at 31% of that window. Such a reading is dropped
- * unless it came with a reset time that has not passed.
- */
-export async function fetchTokenUsageSnapshot(
-  token: string,
-  prev: CcUsageSnapshot | undefined,
-  opts: { fetchImpl?: typeof fetch; now?: number } = {},
-): Promise<CcUsageSnapshot> {
-  const now = opts.now ?? Date.now();
-  const fp = await fetchRateLimitFingerprint(token, opts.fetchImpl);
-  const window = (util: number | null, reset: number | null): CcUsageWindow | undefined =>
-    util == null ? undefined : { percent: Math.round(util * 100), ...(reset != null && { resets_at: reset * 1000 }) };
-  const snap: CcUsageSnapshot = { fetched_at: now };
-  const session = window(fp.five_hour_utilization, fp.five_hour_reset);
-  const weekly = window(fp.seven_day_utilization, fp.seven_day_reset);
-  if (session) snap.session = session;
-  if (weekly) snap.weekly = weekly;
-  const prevScoped = prev?.weekly_scoped;
-  const unifiedOpen = (session?.percent ?? 0) < 100 && (weekly?.percent ?? 0) < 100;
-  if (!unifiedOpen) {
-    if (prevScoped) snap.weekly_scoped = prevScoped;
-    return snap;
-  }
-  const scoped = await probeModel(token, CC_SCOPED_PROBE_MODEL, opts.fetchImpl, CC_SCOPED_PROBE_SYSTEM);
-  const label = prevScoped?.label ?? "Fable";
-  const liveReset = prevScoped?.resets_at && prevScoped.resets_at > now ? prevScoped.resets_at : undefined;
-  if (scoped.scoped) {
-    snap.weekly_scoped = { ...scoped.scoped, label };
-  } else if (scoped.status === 429 && scoped.windowed) {
-    snap.weekly_scoped = { percent: 100, ...(liveReset && { resets_at: liveReset }), label };
-  } else if (scoped.status === 429) {
-    if (prevScoped && (prevScoped.percent < 100 || liveReset)) snap.weekly_scoped = prevScoped;
-  } else if (scoped.status >= 200 && scoped.status < 300) {
-    if (prevScoped && prevScoped.percent < 100) snap.weekly_scoped = prevScoped;
-  } else if (prevScoped) {
-    snap.weekly_scoped = prevScoped;
-  }
-  return snap;
-}
-
 /** The stored setup token itself, or null. Only the usage probe reads it: a
  *  launch sources the file and never handles the secret. */
 export function readAccountTokenValue(name: string): string | null {
@@ -1989,7 +1891,7 @@ export function accountSourcePrefix(name: string | undefined, warn?: (msg: strin
   // gate can say which account the session runs on.
   // A pool copy rides only the fleet store, which a take-back can empty; a
   // token sourced into a process could not be taken back from it.
-  if (readProfileIndex().profiles[name]?.pool_share_id) return "";
+  if (isPoolCopy(name)) return "";
   const nameExport = `export CODECAST_CC_ACCOUNT=${name}; `;
   const token = accountTokenInfo(name);
   if (token && token.expires_at > Date.now()) return `${ACCOUNT_LAUNCH_UNSET}${sourceFilePrefix(token.file)}${nameExport}`;
@@ -2010,11 +1912,17 @@ export function accountSourcePrefix(name: string | undefined, warn?: (msg: strin
 
 /** Why a session a person asked to run on account `name` cannot, or null. The
  *  start is refused: accountSourcePrefix would leave it on the keychain login.
- *  A pool copy is left to the fleet store. */
+ *  A pool copy runs only while the fleet store carries it. */
 export function pinnedAccountProblem(name: string): string | null {
   if (!VALID_PROFILE_NAME.test(name)) return `"${name}" is not a profile name; see: cast accounts ls`;
   const profiles = readProfileIndex().profiles;
-  if (profiles[name]?.pool_share_id || accountSourcePrefix(name)) return null;
+  if (isPoolCopy(name)) {
+    const runsOn = askedLaunchRoute(undefined).profile;
+    if (runsOn === name) return null;
+    const now = runsOn ? `this machine runs on "${runsOn}" now` : "this machine's shared account store carries none now";
+    return `account "${name}" is a pooled copy, and ${now}. Start without --account, or move the machine first: cast accounts use ${name}`;
+  }
+  if (accountSourcePrefix(name)) return null;
   if (profiles[name]) return `account "${name}" has no launch credential on this machine. Sign into it again from Settings, or run: cast accounts token ${name}`;
   return `no saved account named "${name}" on this machine (saved: ${Object.keys(profiles).sort().join(", ") || "none"}). Sign into it, then run: cast accounts save ${name}`;
 }

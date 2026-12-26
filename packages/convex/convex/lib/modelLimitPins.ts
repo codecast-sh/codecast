@@ -32,12 +32,13 @@ type PinProfile = {
   setup_token?: { expires_at: number };
   token?: { expires_at: number };
   reserved_for?: string | null;
+  pool_share_id?: string;
 };
 
 /** Where a session parked on `family`'s week can go: a profile on its machine
  *  that is not the account it parked on, has not been tried for this session
- *  this week, can launch a pinned session, and proves room on `family`. Most
- *  room first. */
+ *  this week, can launch a pinned session (a pooled copy cannot: it runs only
+ *  on the machine's fleet store), and proves room on `family`. Most room first. */
 export function modelPinTarget<P extends PinProfile>(
   profiles: readonly P[],
   family: string,
@@ -46,7 +47,7 @@ export function modelPinTarget<P extends PinProfile>(
   now: number,
 ): P | undefined {
   const fits = fallbackProfiles(profiles, parkedOnEmail, now, [family]).filter(
-    (p) => !tried.includes(p.name) && profileHasToken(p, now) && hasModelRoom(p.usage, family, now),
+    (p) => !p.pool_share_id && !tried.includes(p.name) && profileHasToken(p, now) && hasModelRoom(p.usage, family, now),
   );
   return fits.sort((a, b) => modelRoomPercent(a.usage, family, now)! - modelRoomPercent(b.usage, family, now)!)[0];
 }
