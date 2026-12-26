@@ -1,4 +1,4 @@
-import { spawn } from "../../proc.js";
+import { execFile, spawn } from "../../proc.js";
 import { HOST_PATH_EXPORT } from "../syncSide.js";
 import { promisify } from "node:util";
 import { gzip } from "node:zlib";
@@ -20,6 +20,7 @@ import { pullHostMemory, sshMemoryReader, type PulledMemory } from "./memoryBack
 import { buildMirrorBundle, sha256, type BuiltBundle } from "./bundle.js";
 import { MIRROR_MANAGED_ROOTS, collectMirrorSources, renderInventoryForHost, type Inventory, type MirrorSources } from "./inventory.js";
 import { TouchLedger, ledgerUnchanged, signLedger, type MirrorLedger } from "./ledger.js";
+import { leftOutNames, withoutNames } from "../../workspace/leftOut.js";
 import { projectDestination, projectPathMappings, readProjectRegistrations, unregisterProjectContext, type ProjectRegistration } from "./projectRefresh.js";
 import { codecastHookTrustKeys, codexHookApproval } from "../../codexHookTrust.js";
 import { goneSourceRoots, noteGone } from "./heldProjects.js";
@@ -212,6 +213,11 @@ export async function buildHomeMirror(opts: BuildHomeMirrorOptions): Promise<Hom
     warnings.push(...discovered.warnings);
     const context = { fromHome: home, toHome: opts.hostHome, pathMappings: mappings(project) };
     const strandedLinks = new Set<string>();
+    let names: string[] | null;
+    // One project's unreadable list holds back that project's own files, not everybody's mirror.
+    try { names = leftOutNames(project.sourceRoot); } catch (err) { names = null; warnings.push(`setup files of ${project.sourceRoot} stay on this machine: ${err instanceof Error ? err.message : String(err)}`); }
+    // git carries a tracked file whole; this only trims what the mirror alone brings.
+    const tracked = !names || names.length ? new Set((await promisify(execFile)("git", ["-C", project.sourceRoot, "ls-files", "-z"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).then((r) => r.stdout, () => "")).split("\0")) : new Set<string>();
     for (const file of discovered.files) {
       const dest = projectDestination(file.sourcePath, project, home, opts.hostHome);
       // The host's checkout recreates a tracked link that leaves the project;
@@ -233,7 +239,10 @@ export async function buildHomeMirror(opts: BuildHomeMirrorOptions): Promise<Hom
       }
       const scoped = file.scope === "project" || dest !== path.relative(home, file.sourcePath);
       if (!scoped && dest === ".gitconfig") continue;
-      add({ path: dest, kind: file.kind, mode: file.mode, bytes: file.bytes }, scoped ? context : ctx);
+      const ownFile = file.scope === "project" && !tracked.has(file.relativePath);
+      if (ownFile && !names) continue;
+      const bytes = ownFile ? withoutNames(file.relativePath, file.bytes, names!).bytes : file.bytes;
+      add({ path: dest, kind: file.kind, mode: file.mode, bytes }, scoped ? context : ctx);
       if (!dest.startsWith(`${targetRel(project)}/`)) (namedBy[dest] ??= []).push(targetRel(project));
     }
   }

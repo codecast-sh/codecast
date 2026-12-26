@@ -12,7 +12,7 @@ import { readHosts, writeHosts } from "../browser/cloudHost";
 import { shq, type RemoteHost } from "../remote/session-move";
 import { healWorkspace, releaseWorkspace } from "../workspace/lifecycle";
 import { readState } from "../workspace/contract";
-import { git, snapshotRealHome, write } from "./transfer.testkit";
+import { git, repoState, snapshotRealHome, write } from "./transfer.testkit";
 
 // Every test here sets up real git repositories, which a busy machine cannot always finish in bun's default 5s.
 setDefaultTimeout(30_000);
@@ -32,16 +32,6 @@ function advanceOrigin(): string {
   const head = commit(publisher, "app.txt", "fresh main\n");
   git(publisher, "push", "-q", "origin", "main");
   return head;
-}
-
-function laptopState() {
-  return {
-    refs: git(laptop, "show-ref"),
-    head: fs.readFileSync(path.join(laptop, ".git/HEAD")),
-    index: fs.readFileSync(path.join(laptop, ".git/index")),
-    files: git(laptop, "diff", "HEAD"),
-    fetchHead: fs.existsSync(path.join(laptop, ".git/FETCH_HEAD")),
-  };
 }
 
 beforeEach(() => {
@@ -279,7 +269,7 @@ await program.parseAsync(process.argv);
     commit(laptop, "private.txt", "private local branch");
     git(laptop, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/private");
     const head = advanceOrigin();
-    const before = laptopState();
+    const before = repoState(laptop);
     expect(refreshRemoteCheckout(host, laptop, remote)).toEqual({ branch: "main", head, reset: false, via: "host" });
     expect(git(remote, "rev-parse", "HEAD")).toBe(head);
     expect(git(remote, "remote", "get-url", "origin")).toBe(origin);
@@ -289,7 +279,7 @@ await program.parseAsync(process.argv);
     expect(git(remote, "rev-parse", "--abbrev-ref", "HEAD")).toBe("HEAD");
     expect(fs.existsSync(path.join(remote, "private.txt"))).toBe(false);
     expect(fs.existsSync(process.env.CLOUD_TEST_BUNDLE!)).toBe(false);
-    expect(laptopState()).toEqual(before);
+    expect(repoState(laptop)).toEqual(before);
   }, 30_000);
 
   test("fetches fresh main in isolation before fallback push and preserves remote branches", () => {
@@ -299,7 +289,7 @@ await program.parseAsync(process.argv);
     write(laptop, "app.txt", "unstaged laptop edit");
     write(laptop, "staged.txt", "staged laptop edit");
     git(laptop, "add", "staged.txt");
-    const before = laptopState();
+    const before = repoState(laptop);
     const head = advanceOrigin();
     process.env.CLOUD_TEST_FAIL_ORIGIN = "1";
     const r = refreshRemoteCheckout(host, laptop, remote);
@@ -312,7 +302,7 @@ await program.parseAsync(process.argv);
     expect(git(remote, "rev-parse", "origin/main")).toBe(head);
     expect(r.reset).toBe(false);
     expect(r.branch).toBe("moved-session");
-    expect(laptopState()).toEqual(before);
+    expect(repoState(laptop)).toEqual(before);
   }, 30_000);
 
   test("missing-repo fallback bundles only fresh main, excluding private branches and tags", () => {
@@ -321,14 +311,14 @@ await program.parseAsync(process.argv);
     git(laptop, "tag", "private-tag");
     const head = advanceOrigin();
     process.env.CLOUD_TEST_FAIL_ORIGIN = "1";
-    const before = laptopState();
+    const before = repoState(laptop);
     const r = refreshRemoteCheckout(host, laptop, remote);
     expect(r.head).toBe(head);
     expect(r.via).toBe("laptop");
     expect(git(dir, "bundle", "list-heads", process.env.CLOUD_TEST_BUNDLE!)).toBe(`${head} refs/heads/main`);
     expect(spawnSync("git", ["-C", remote, "cat-file", "-e", privateHead]).status).not.toBe(0);
     expect(git(remote, "tag", "--list")).toBe("");
-    expect(laptopState()).toEqual(before);
+    expect(repoState(laptop)).toEqual(before);
   }, 30_000);
 
   test("the HOST reaches a GitHub origin as the credential it holds can (ssh for the key, https for an App token); the laptop fallbacks keep the laptop's origin", () => {
@@ -684,6 +674,21 @@ describe("agent config staging", () => {
     expect(fs.readFileSync(process.env.CLOUD_TEST_LOG!, "utf8")).not.toContain(secret.trim());
   }, 60_000);
 
+  test.each([1, 10])("a cloud start leaves out the settings the project lists, in %i staged files and in the seed", async (count) => {
+    for (const repo of [laptop, remote]) gitInit(repo);
+    write(laptop, ".codecast/workspace.toml", '[setup]\ncopy = [".env", "config"]\nleave_out = ["PAY_KEY"]\n');
+    commit(laptop, "app.txt", "app\n");
+    const files = [".env", ...Array.from({ length: count }, (_, n) => `config/dev.${n}`)];
+    for (const rel of files) write(laptop, rel, "PAY_KEY=value-one\nPORT=3000\n");
+    write(laptop, ".claude/settings.local.json", JSON.stringify({ env: { PAY_KEY: "value-one", PORT: "3000" } }));
+    const seed = await planLaptopSeed(laptop);
+    expect(git(laptop, "ls-tree", "-r", "--name-only", seed.snapshot!).split("\n")).not.toContain("config/dev.0");
+    const inputRoot = stageCloudInputs(host, laptop, remote, "cloud-1", { seed });
+    for (const rel of files) expect(fs.readFileSync(path.join(inputRoot, rel), "utf8")).toMatch(/^# Left out of this copy by the project's setup: PAY_KEY\. .*\nPORT=3000\n$/);
+    expect(JSON.parse(fs.readFileSync(path.join(inputRoot, ".claude/settings.local.json"), "utf8"))).toEqual({ env: { PORT: "3000" } });
+    expect(fs.readFileSync(process.env.CLOUD_TEST_LOG!, "utf8")).not.toContain("value-one");
+  }, 60_000);
+
   test("stages .claude/settings.local.json scrubbed + remapped and CLAUDE.local.md remapped, 0600, under the inputs dir", () => {
     gitInit(laptop);
     gitInit(remote);
@@ -954,7 +959,7 @@ await program.parseAsync(process.argv);
   test("seeds the worktree from the laptop checkout: branch, HEAD, uncommitted, untracked and gitignored files, machine state kept out", async () => {
     const { head } = dirtyFeatureLaptop();
     const mainHead = refreshRemoteCheckout(host, laptop, remote).head;
-    const before = laptopState();
+    const before = repoState(laptop);
     const seed = await seedForHost(prepared(mainHead), { startFrom: "checkout" });
     expect(seed).toMatchObject({ source: "checkout", base: head, branch: "feat/x", dirty: true, laptopRoot: laptop });
     expect(seed.reason).toBeUndefined();
@@ -983,7 +988,7 @@ await program.parseAsync(process.argv);
     expect(git(remote, "ls-remote", "--heads", remote)).not.toContain("refs/codecast");
     expect(seedRefs()).toEqual(["refs/codecast/cloud/cloud-ab12cd"]);
     expect(git(remote, "rev-parse", "HEAD")).toBe(mainHead);
-    expect(laptopState()).toEqual(before);
+    expect(repoState(laptop)).toEqual(before);
     expect(sshLog().some((l) => l.includes("git-receive-pack"))).toBe(true);
     expect(fs.readFileSync(process.env.CLOUD_TEST_LOG!, "utf-8")).not.toContain("SECRET_VALUE");
     // The state records the seed for the GC and heal.

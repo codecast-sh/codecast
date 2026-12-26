@@ -302,13 +302,14 @@ async function pullPaths(args: SyncRequestArgs, host: RemoteHost, where: Paramet
   const mapped = args.paths!.map((p) => ({ asked: p, ...mapPath(p, where) }));
   const sizes = await runSide<LsEntry[]>({ op: "ls", cwd: args.local_root, paths: mapped.map((m) => m.from) });
   const missing = mapped.filter((_, i) => sizes[i]!.kind === "missing");
-  const present = mapped.filter((_, i) => sizes[i]!.kind !== "missing");
+  let present = mapped.filter((_, i) => sizes[i]!.kind !== "missing");
   const total = sizes.reduce((n, s) => n + (s.bytes ?? 0), 0);
   if (total > PULL_HARD_CAP_BYTES) throw new Error(`that is ${mb(total)}, over the ${mb(PULL_HARD_CAP_BYTES)} a pull carries; name smaller parts`);
   const gits: string[] = [];
   for (const m of mapped) refuseLeftBehind(m, gits);
   const inside = present.filter((m) => !m.outside).map((m) => m.rel.split(path.sep).join("/"));
   const left = inside.length ? await runSide<string[]>({ op: "credentials", cwd: args.local_root, scope, paths: inside }) : [];
+  present = present.filter((m) => m.outside || !left.includes(m.rel.split(path.sep).join("/")));
   // One tar stream per root, unpacked in the matching place on the host.
   const groups = new Map<string, { fromRoot: string; toRoot: string; rels: string[]; outside: boolean }>();
   for (const m of present) {

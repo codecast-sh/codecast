@@ -6,6 +6,8 @@ import * as os from "os";
 import * as path from "path";
 import { execFileSync, execSync, spawn } from "./proc.js";
 import { worktreeDiskRefusal } from "./diskFull.js";
+import { copySetupEntry } from "./workspace/copy.js";
+import { leftOutNames } from "./workspace/leftOut.js";
 
 /**
  * Run a command with stderr in a temp file rather than a pipe, and stdout
@@ -191,6 +193,7 @@ function copySetupFiles(mainRoot: string, worktreePath: string): void {
     ? fs.readFileSync(configFile, "utf-8").split("\n").map(l => l.trim()).filter(l => l && !l.startsWith("#"))
     : [".env", ".env.local"];
 
+  const names = leftOutNames(mainRoot);
   for (const pattern of patterns) {
     const src = path.join(mainRoot, pattern);
     const dest = path.join(worktreePath, pattern);
@@ -198,7 +201,9 @@ function copySetupFiles(mainRoot: string, worktreePath: string): void {
     try {
       const destDir = path.dirname(dest);
       fs.mkdirSync(destDir, { recursive: true });
-      if (fs.statSync(src).isDirectory()) {
+      if (names.length) {
+        copySetupEntry(src, dest, pattern, names);
+      } else if (fs.statSync(src).isDirectory()) {
         execSync(`cp -r ${JSON.stringify(src)} ${JSON.stringify(dest)}`, { stdio: "ignore" });
       } else {
         fs.copyFileSync(src, dest);

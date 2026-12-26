@@ -327,6 +327,8 @@ NO_COLOR=1 cast status
 
 For parallel work in isolated worktrees, `cast ws acquire <name>` is the better tool: it copies env files and allocates ports from `.codecast/workspace.toml`.
 
+`[setup] leave_out = ["PAYMENT_KEY"]` in that file keeps the settings with those names out of every copy: new and warm worktrees, cloud starts and moves. The copied file says which names it leaves out, and whoever needs one asks with `cast vault request`. While a project has a list, a sync and `cast run` leave its setup files on each machine, since they carry a file whole. A cast from before this setting refuses a manifest that has it, so update every machine first.
+
 These are set automatically by coding agents (don't set manually):
 
 ```bash

@@ -33,6 +33,7 @@ import { readLocalConfig } from "../config/readLocalConfig.js";
 import { claudeProjectDirName } from "../projectPathResolver.js";
 import { addLeft, FOLDER_EXCLUDED_NAMES, leftBehindInFolder, leftBehindInRepo, reportLeft, SENT_REFS, withoutLeftBehind } from "./leaveBehind.js";
 import { credentialRule } from "./credentialRule.js";
+import { leftOutNames, sendTrimmed } from "../workspace/leftOut.js";
 import { CLAUDE_PROJECTS, resolveLocalSession } from "./localSession.js";
 import { credentialsLeftInPath, folderLeftOnHost, reportLeftOnHost, setupFiles } from "./moveCredentials.js";
 import { applySnapshotFastForward, buildSnapshotMessage, CLOUD_SEED_EXCLUDES, createWipSnapshot, isWipSnapshotMessage, remoteSnapshotScript, SNAPSHOT_IDENTITY, snapshotTreeShell, type LeaveNames } from "../wipSnapshot.js";
@@ -623,7 +624,7 @@ export async function gitPullWorktree(
   let left: string[];
   try {
     ssh(host, remoteSnapshotScript({ cwd: remotePath, ref, exclude: CLOUD_SEED_EXCLUDES, leave: rule }));
-    left = ssh(host, `cd ${shq(remotePath)} && git ls-files -z --others --exclude-standard -- ${rule.names.flatMap((n) => [`:(top,icase,glob)**/${n}`, `:(top,icase,glob)**/${n}/**`]).map(shq).join(" ")}`).split("\0").filter((f) => f && rule.leave(f));
+    left = ssh(host, `cd ${shq(remotePath)} && git ls-files -z --others --exclude-standard -- ${rule.names.flatMap((n) => [`:(top,icase,glob)**/${n}`, `:(top,icase,glob)**/${n}/**`]).concat((rule.also ?? []).map((p) => `:(top,literal)${p}`)).map(shq).join(" ")}`).split("\0").filter((f) => f && rule.leave(f));
   } catch (e) {
     const err = e as { stderr?: Buffer; message?: string };
     return { ff: false, reason: `could not snapshot the remote worktree: ${(err.stderr?.toString() || err.message || String(e)).slice(0, 200)}` };
@@ -1157,7 +1158,11 @@ async function pushFolder(host: RemoteHost, localDir: string, remoteDir: string,
     ssh(host, `mkdir -p ${shq(remoteTop)} && cd ${shq(remoteTop)} && { git rev-parse --git-dir >/dev/null 2>&1 || git init -q -b ${shq(unborn.out)}; }`);
     const copied = new Set(copyGitignoredFiles(host, top, remoteTop, { left }).map((rel) => path.join(fs.realpathSync(top), rel)));
     addLeft(left, named.filter((f) => !copied.has(f)));
-  } else addLeft(left, named);
+  } else {
+    // Under a leave-out list the folder's setup files stayed out of the rsync above and go trimmed.
+    const copied = leftOutNames(localDir).length ? new Set(copyGitignoredFiles(host, localDir, remoteDir, { left }).map((rel) => path.join(fs.realpathSync(localDir), rel))) : new Set<string>();
+    addLeft(left, named.filter((f) => !copied.has(f)));
+  }
 }
 
 /**
@@ -1339,7 +1344,7 @@ export function copyGitignoredFiles(
   }
 
   const files = setupFiles(root, warn);
-
+  const names = leftOutNames(root);
   const copied: string[] = [];
   for (const rel of withoutLeftBehind(root, files, opts.left)) {
     let destDir: string;
@@ -1350,10 +1355,9 @@ export function copyGitignoredFiles(
       continue;
     }
     const local = path.join(root, rel);
-    const args = ["-az", "-e", rsyncShell(host), local, `${sshDestination(host)}:${destDir}/`];
     try {
       if (destDir !== remoteCwd) mkdirRemote(destDir);
-      rsync(args);
+      sendTrimmed(local, rel, names, (from) => rsync(["-az", "-e", rsyncShell(host), from, `${sshDestination(host)}:${destDir}/`]));
       copied.push(rel);
     } catch { /* best-effort */ }
   }

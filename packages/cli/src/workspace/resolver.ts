@@ -102,6 +102,8 @@ export function mergeManifests(
     install: replaceArrayIfNonEmpty(override.setup.install, base.setup.install),
     generate: replaceArrayIfNonEmpty(override.setup.generate, base.setup.generate),
     migrate: replaceArrayIfNonEmpty(override.setup.migrate, base.setup.migrate),
+    // Detection never lists names, so the file's list is the whole one.
+    ...(override.setup.leaveOut ? { leaveOut: override.setup.leaveOut } : {}),
   };
 
   const host = override.host ?? base.host;

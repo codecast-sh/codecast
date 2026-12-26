@@ -54,6 +54,8 @@ export interface SetupSpec {
   generate: string[];
   /** Migrations / seed data (e.g., ["bun run db:migrate"]). */
   migrate: string[];
+  /** Names of settings a copied setup file leaves out (`leave_out`); absent when the project lists none. See leftOut.ts. */
+  leaveOut?: string[];
 }
 
 /** Commands to run when workspace is destroyed. */

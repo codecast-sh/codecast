@@ -89,7 +89,12 @@ export interface SnapshotOptions {
 export const isEnvFilePath = (rel: string): boolean => /(?:^|\/)\.env[^/]*(?:\/|$)/i.test(rel);
 
 /** `SnapshotOptions.leave` for a shell: file names or globs, and the paths they do not apply to. */
-export interface LeaveNames { names: readonly string[]; except: readonly string[] }
+export interface LeaveNames {
+  names: readonly string[];
+  except: readonly string[];
+  /** Files and folders that stay out by their own path, too. */
+  also?: readonly string[];
+}
 
 /** Where a session's snapshot lives on the remote. */
 export function wipRef(conversationId: string): string {
@@ -568,7 +573,7 @@ export function snapshotTreeShell(index: string, exclude: readonly string[] = []
   const spec = [":/", ...out].join(" ");
   const others = (specs: string) => `${env} git ls-files -z --others --exclude-standard -- ${specs}`;
   const untracked = [
-    others([spec, ...(leave?.names ?? []).flatMap((n) => [q(`:(top,exclude,icase,glob)**/${n}`), q(`:(top,exclude,icase,glob)**/${n}/**`)])].join(" ")),
+    others([spec, ...(leave?.names ?? []).flatMap((n) => [q(`:(top,exclude,icase,glob)**/${n}`), q(`:(top,exclude,icase,glob)**/${n}/**`)]), ...(leave?.also ?? []).map((p) => q(`:(top,exclude,literal)${p}`))].join(" ")),
     ...(leave?.except.length ? [others([...leave.except.map((p) => q(`:(top,literal)${p}`)), ...out].join(" "))] : []),
   ].join(" && ");
   // An empty list must add nothing: `git add --pathspec-from-file` given no paths adds everything.

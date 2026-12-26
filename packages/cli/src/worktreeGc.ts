@@ -242,15 +242,18 @@ async function hostOnlyWorkSince(worktreePath: string, startPoint: string, seedB
     const paths = (out: string) => out.split("\0").filter(Boolean);
     const differ = paths(await git(worktreePath, ["diff", "--name-only", "--no-renames", "-z", startPoint, now.tree]));
     const left = await credentialFiles(worktreePath, now);
-    if (differ.some((f) => !left.includes(f))) return true;
     const owner = worktreeOwner(worktreePath);
+    // The setup file as the start copied it, which a project's leave-out list keeps out of the seed.
+    const asStaged = (f: string) => {
+      const [staged, here] = [owner && path.join(owner.repoRoot, ".codecast", "workspaces", owner.name, "inputs", f), path.join(worktreePath, f)];
+      return !!staged && fs.existsSync(staged) && fs.existsSync(here) && fs.readFileSync(staged).equals(fs.readFileSync(here));
+    };
+    if (differ.some((f) => !left.includes(f) && !asStaged(f))) return true;
     for (const f of left) {
-      const here = fs.readFileSync(path.join(worktreePath, f));
       // From the seed when an older cast put it there, else from the setup files the start copied.
       const seeded = await git(worktreePath, ["rev-parse", "--verify", "--quiet", `${startPoint}:${f}`]).catch(() => "");
       if (seeded && seeded === (await git(worktreePath, ["hash-object", "--no-filters", "--", f]))) continue;
-      const staged = owner && path.join(owner.repoRoot, ".codecast", "workspaces", owner.name, "inputs", f);
-      if (!staged || !fs.existsSync(staged) || !fs.readFileSync(staged).equals(here)) return true;
+      if (!asStaged(f)) return true;
     }
     return false;
   } catch {

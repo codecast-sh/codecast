@@ -32,6 +32,27 @@ test("project references to home git config reuse its filtered canonical project
   expect(configs[0]!.bytes.toString()).not.toContain("owner@example.com");
 });
 
+test("a project's untracked agent files go without the settings it lists; tracked ones and other projects as they are", async () => {
+  const home = temp();
+  const [root, other] = [path.join(home, "src/repo"), path.join(home, "src/other")];
+  const settings = JSON.stringify({ env: { PAY_KEY: "value-one", PORT: "3000" } });
+  for (const at of [root, other]) { fs.mkdirSync(at, { recursive: true }); execFileSync("git", ["init", "-q", at]); write(at, ".claude/settings.local.json", settings); }
+  write(root, ".codecast/workspace.toml", '[setup]\nleave_out = ["PAY_KEY"]\n');
+  write(root, "AGENTS.md", "PAY_KEY: read the vault page\n");
+  execFileSync("git", ["-C", root, "add", "AGENTS.md", ".codecast"]);
+  const build = () => buildHomeMirror({ home, hostHome: "/home/u", config: { user_id: "u" }, deviceId: "d", gitEnv: { GIT_CONFIG_GLOBAL: path.join(home, ".gitconfig"), GIT_CONFIG_NOSYSTEM: "1" }, projects: [root, other].map((at) => ({ host: "u@host", sourceRoot: at, targetRoot: `/home/u/src/${path.basename(at)}` })) });
+  const sent = async () => Object.fromEntries((await parseMirrorBundle((await build()).bytes)).files.map((f) => [f.path, f.bytes.toString()]));
+  const files = await sent();
+  expect(JSON.parse(files["src/repo/.claude/settings.local.json"]!).env).toEqual({ PORT: "3000" });
+  expect(files["src/repo/AGENTS.md"]).toBe("PAY_KEY: read the vault page\n");
+  expect(files["src/other/.claude/settings.local.json"]).toContain("PORT");
+  // A list that cannot be read holds back that project's own files alone.
+  write(root, ".codecast/workspace.toml", '[setup]\nleave_out = ["PAY KEY"]\n');
+  const held = await sent();
+  expect(held["src/repo/.claude/settings.local.json"]).toBeUndefined();
+  expect(held["src/other/.claude/settings.local.json"]).toBe(files["src/other/.claude/settings.local.json"]!);
+});
+
 test("next generation releases unchanged and drifted Claude catalogs while ordinary source removals still prune", async () => {
   const local = temp();
   const remote = temp();

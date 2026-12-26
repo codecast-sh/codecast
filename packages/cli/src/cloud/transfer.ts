@@ -14,6 +14,7 @@ import { leftBehindInRepo, reportLeft, withoutLeftBehind } from "../remote/leave
 import { HOST_PATH_EXPORT, runSide, type Skipped, type SnapshotResult } from "./syncSide.js";
 import { GIT_PUSH } from "../gitPush.js";
 import { readSyncScope } from "./syncScope.js";
+import { leftOutNames, withoutNames } from "../workspace/leftOut.js";
 import { isCredentialFileName } from "../remote/credentialRule.js";
 
 function checked(result: SpawnSyncReturns<string>, operation: string): string {
@@ -527,12 +528,13 @@ export function copyCloudFiles(
   const root = fs.realpathSync(localGitRoot);
   const ctx = { fromHome: process.env.HOME || os.homedir(), toHome: remoteHome(host) };
   const staged: Array<{ rel: string; bytes: Buffer; mode: number }> = [];
+  const names = leftOutNames(root);
   const context = new Map(collectProjectContext({ root, includeTracked: false, includeAncestors: false, config: readLocalConfig() }).files.filter((f) => f.scope === "project").map((f) => [f.relativePath, f]));
   for (const rel of files) {
     validateRelativePath(rel);
     const discovered = context.get(rel);
     if (discovered) {
-      const bytes = transformForHost(rel, discovered.bytes, ctx);
+      const bytes = transformForHost(rel, withoutNames(rel, discovered.bytes, names).bytes, ctx);
       if (bytes === null) throw new Error(`project context cannot be parsed: ${rel}`);
       staged.push({ rel, bytes, mode: Number.parseInt(discovered.mode, 8) });
       continue;
@@ -541,7 +543,7 @@ export function copyCloudFiles(
     if (!stat?.isFile()) throw new Error(`workspace copy source changed: ${rel}`);
     const fd = fs.openSync(path.join(root, rel), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
     let raw: Buffer;
-    try { raw = fs.readFileSync(fd); } finally { fs.closeSync(fd); }
+    try { raw = withoutNames(rel, fs.readFileSync(fd), names).bytes; } finally { fs.closeSync(fd); }
     const bytes = kindForPath(rel) === "verbatim" ? raw : transformForHost(rel, raw, ctx);
     if (bytes === null) throw new Error(`project context cannot be parsed: ${rel}`);
     staged.push({ rel, bytes, mode: 0o600 | (stat.mode & 0o100) });

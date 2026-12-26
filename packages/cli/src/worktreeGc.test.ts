@@ -335,6 +335,17 @@ describe("seeded worktrees (ct-49433): released when the laptop still holds all 
     expect(await releaseSessionWorktree(committed.wt)).toMatchObject({ action: "kept", reason: "changes since the laptop seed" });
   });
 
+  test("a setup file the start copied beside the seed is no work, whatever its name, until it changes", async () => {
+    const { repo, wt } = await seeded("s6");
+    const inputs = path.join(repo, ".codecast/workspaces/s6/inputs");
+    fs.mkdirSync(inputs, { recursive: true });
+    for (const at of [inputs, wt]) fs.writeFileSync(path.join(at, "dev.settings"), "PORT=1\n");
+    const work = async () => (await probeWorktree(wt, readState(repo, "s6"))).hostOnlyWork;
+    expect(await work()).toBe(false);
+    fs.writeFileSync(path.join(wt, "dev.settings"), "PORT=2\n");
+    expect(await work()).toBe(true);
+  });
+
   test("a credential file is host-only work unless it holds what the start brought", async () => {
     const { repo, wt } = await seeded("s5");
     const inputs = path.join(repo, ".codecast/workspaces/s5/inputs");

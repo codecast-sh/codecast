@@ -395,13 +395,18 @@ function validateSetup(raw: unknown, file?: string): SetupSpec {
   if (!isPlainObject(raw)) {
     throw new ManifestError("'setup' must be a table", file, "setup");
   }
-  const known = new Set(["copy", "share", "install", "generate", "migrate"]);
+  const known = new Set(["copy", "share", "install", "generate", "migrate", "leave_out"]);
   for (const key of Object.keys(raw)) {
     if (!known.has(key)) {
       throw new ManifestError(`unknown key in [setup]: '${key}'`, file, `setup.${key}`);
     }
   }
+  const leaveOut = validateStringArray(raw["leave_out"], "setup.leave_out", file);
+  leaveOut.forEach((name, i) => {
+    if (!/^[A-Za-z_][\w.-]*$/.test(name)) throw new ManifestError(`'setup.leave_out[${i}]' is not the name of a setting`, file, `setup.leave_out[${i}]`);
+  });
   return {
+    ...(leaveOut.length ? { leaveOut } : {}),
     copy: validateStringArray(raw["copy"], "setup.copy", file),
     share: validateStringArray(raw["share"], "setup.share", file),
     install: validateStringArray(raw["install"], "setup.install", file),
