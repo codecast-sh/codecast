@@ -23,7 +23,7 @@ import * as path from "node:path";
 import { spawn } from "../proc.js";
 import { deepestRealPathSync } from "../realPath.js";
 import { gitSshUrl, remoteHome, shq, sshBase, sshDestination, sshShell, type RemoteHost } from "../remote/session-move.js";
-import { mergeTrees, overlayTree, sshHostSide } from "./liveSync.js";
+import { comparedTrees, mergeTrees, overlayTree, sshHostSide } from "./liveSync.js";
 import type { LiveSyncJobs } from "./liveSyncJobs.js";
 import { CREDENTIAL_FILE_NAMES, homeLoginReason } from "./mirror/discovery.js";
 import { groupSyncSkipped, syncFetchable } from "@codecast/shared/contracts";
@@ -90,8 +90,8 @@ const listed = (items: string[]) => items.length > LISTED ? [...items.slice(0, L
  * logins (homeLoginReason): the path as named, the place a symlink on the way
  * resolves to, and a folder that holds one. A link that resolves outside the
  * home folder is refused like a path named there. A repo file such as
- * .env.local still travels; that is what pull is for. The few that must stay
- * on the laptop (remote/leaveBehind.ts) do not: refuseLeftBehind.
+ * .env.local still travels when it is named; a folder leaves its untracked
+ * ones behind. The few that must stay on the laptop (remote/leaveBehind.ts) do not: refuseLeftBehind.
  */
 function refuseCredentialStore(asked: string, from: string, where: { localRoot: string; home: string }, outside: boolean): void {
   // A path not there yet resolves through its nearest parent that is.
@@ -150,10 +150,10 @@ export async function handleSyncRequest(args: SyncRequestArgs, deps: SyncRequest
     case "diff": return diff(args, deps, host, where);
     case "pull":
       if (args.ref) return pullRef(args, host);
-      if (args.paths?.length) return pullPaths(args, host, where);
+      if (args.paths?.length) return pullPaths(args, host, where, scope);
       return syncNow(args, deps, host, scope, "pull");
     case "push":
-      return args.paths?.length ? pushPaths(args, deps, host) : syncNow(args, deps, host, scope, "push");
+      return args.paths?.length ? pushPaths(args, deps, host, scope) : syncNow(args, deps, host, scope, "push");
   }
 }
 
@@ -201,14 +201,16 @@ async function status(args: SyncRequestArgs, deps: SyncRequestDeps, host: Remote
   const base = args.seed_tree && (await git(args.local_root, ["cat-file", "-t", args.seed_tree]).catch(() => "")) === "tree" ? args.seed_tree : null;
   const changed = async (a: string, b: string) => a === b ? [] : (await git(args.local_root, ["diff", "--name-only", "-z", a, b])).split("\0").filter(Boolean);
   const lines: string[] = [];
-  if (base) {
-    const onLaptop = await changed(base, l.tree);
-    const inCloud = await changed(base, h.tree);
+  const now = await comparedTrees(args.local_root, base ?? undefined, l, h);
+  const differ = await changed(now.host, now.laptop);
+  if (now.base) {
+    const inCloud = await changed(now.base, now.host);
+    // One changed to the same on both is nothing to bring.
+    const onLaptop = (await changed(now.base, now.laptop)).filter((p) => differ.includes(p));
     const both = onLaptop.filter((p) => inCloud.includes(p));
     lines.push(onLaptop.length ? `${onLaptop.length} file${onLaptop.length === 1 ? "" : "s"} changed on the laptop since this session started (cast sync pull brings them here):` : "nothing changed on the laptop since this session started");
     lines.push(...listed(onLaptop.map((p) => `  ${both.includes(p) ? "also changed here: " : ""}${p}`)));
   } else {
-    const differ = await changed(h.tree, l.tree);
     lines.push(differ.length ? `${differ.length} file${differ.length === 1 ? "" : "s"} differ between here and the laptop checkout:` : "the same as the laptop checkout");
     lines.push(...listed(differ.map((p) => `  ${p}`)));
   }
@@ -252,10 +254,12 @@ async function pullCheckout(args: SyncRequestArgs, host: RemoteHost, scope?: Syn
   const knownSeed = args.seed_tree && (await git(args.local_root, ["cat-file", "-t", args.seed_tree]).catch(() => "")) === "tree";
   // Without the start, the best common ground is the cloud's last commit.
   const base = knownSeed ? args.seed_tree! : await git(args.local_root, ["rev-parse", `${h.head}^{tree}`]);
-  if (l.tree === base) return { lines: ["nothing changed on the laptop since this session started"] };
-  const merged = await mergeTrees(args.local_root, base, l.tree, h.tree);
-  const tree = await overlayTree(args.local_root, merged.tree, h.tree, merged.conflicts);
-  if (tree === h.tree) return { lines: ["already here: the laptop's changes match this folder"], conflicts: merged.conflicts };
+  const now = await comparedTrees(args.local_root, base, l, h);
+  const left = leftLine("the laptop", l.skipped.filter((s) => s.reason === "credential").map((s) => s.path));
+  if (now.laptop === now.base) return { lines: ["nothing changed on the laptop since this session started", ...left] };
+  const merged = await mergeTrees(args.local_root, now.base!, now.laptop, now.host);
+  const tree = await overlayTree(args.local_root, merged.tree, h.tree, [...merged.conflicts, ...now.apart]);
+  if (tree === h.tree) return { lines: ["already here: the laptop's changes match this folder", ...left], conflicts: merged.conflicts };
   const date = await git(args.local_root, ["log", "-1", "--format=%cI", h.head]);
   const id = { GIT_AUTHOR_NAME: "codecast", GIT_AUTHOR_EMAIL: "codecast@localhost", GIT_COMMITTER_NAME: "codecast", GIT_COMMITTER_EMAIL: "codecast@localhost", GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date };
   const sha = await git(args.local_root, ["commit-tree", tree, "-p", h.head, "-m", "codecast sync"], id);
@@ -268,18 +272,23 @@ async function pullCheckout(args: SyncRequestArgs, host: RemoteHost, scope?: Syn
       `brought ${r.changed.length} file${r.changed.length === 1 ? "" : "s"} from the laptop checkout`,
       ...listed(r.changed.map((p) => `  ← ${p}`)),
       ...(merged.conflicts.length ? ["changed both here and on the laptop, kept as they are here (cast sync diff <path> compares):", ...listed(merged.conflicts.map((p) => `  ${p}`))] : []),
+      ...left,
     ],
     conflicts: merged.conflicts,
   };
 }
 
+/** The credential files that stayed on one machine, named on one line; no line when there are none. */
+const leftLine = (label: string, files: string[]) => files.length ? [`credential files left on ${label}: ${listed(files).join(", ")}`] : [];
+
 /**
  * The tar that packs a pull. A folder from outside the repo leaves out keys,
- * token files and stores at any depth inside it; a repo's own files all go.
- * No `.git` goes from either: its objects can hold a file that stays here.
+ * token files and stores at any depth inside it; a repo's own files go but for
+ * `left`, its untracked credential files. No `.git` goes from either: its
+ * objects can hold a file that stays here.
  */
-export function packCommand(fromRoot: string, rels: string[], outside: boolean): string {
-  const excludes = [".git", ...(outside ? CREDENTIAL_FILE_NAMES : [])].map((n) => `--exclude=${shq(n)}`).join(" ");
+export function packCommand(fromRoot: string, rels: string[], outside: boolean, left: string[] = []): string {
+  const excludes = [".git", ...(outside ? CREDENTIAL_FILE_NAMES : []), ...left.map((p) => p.replace(/[[*?\\]/g, "\\$&"))].map((n) => `--exclude=${shq(n)}`).join(" ");
   return `tar -C ${shq(fromRoot)} ${excludes} -cf - -- ${rels.map(shq).join(" ")}`;
 }
 
@@ -289,7 +298,7 @@ function refuseLeftBehind(m: { asked: string; from: string }, gits?: string[]): 
   if (held) throw new Error(held === m.from ? `${m.asked} stays on the laptop; a sync never carries it` : `${held} stays on the laptop; a sync never carries it, so name the parts of ${m.asked} you need`);
 }
 
-async function pullPaths(args: SyncRequestArgs, host: RemoteHost, where: Parameters<typeof mapPath>[1]): Promise<SyncAnswer> {
+async function pullPaths(args: SyncRequestArgs, host: RemoteHost, where: Parameters<typeof mapPath>[1], scope?: SyncScope): Promise<SyncAnswer> {
   const mapped = args.paths!.map((p) => ({ asked: p, ...mapPath(p, where) }));
   const sizes = await runSide<LsEntry[]>({ op: "ls", cwd: args.local_root, paths: mapped.map((m) => m.from) });
   const missing = mapped.filter((_, i) => sizes[i]!.kind === "missing");
@@ -298,6 +307,8 @@ async function pullPaths(args: SyncRequestArgs, host: RemoteHost, where: Paramet
   if (total > PULL_HARD_CAP_BYTES) throw new Error(`that is ${mb(total)}, over the ${mb(PULL_HARD_CAP_BYTES)} a pull carries; name smaller parts`);
   const gits: string[] = [];
   for (const m of mapped) refuseLeftBehind(m, gits);
+  const inside = present.filter((m) => !m.outside).map((m) => m.rel.split(path.sep).join("/"));
+  const left = inside.length ? await runSide<string[]>({ op: "credentials", cwd: args.local_root, scope, paths: inside }) : [];
   // One tar stream per root, unpacked in the matching place on the host.
   const groups = new Map<string, { fromRoot: string; toRoot: string; rels: string[]; outside: boolean }>();
   for (const m of present) {
@@ -309,7 +320,7 @@ async function pullPaths(args: SyncRequestArgs, host: RemoteHost, where: Paramet
   }
   for (const g of groups.values()) {
     // COPYFILE_DISABLE: macOS tar would otherwise add ._ resource files beside each file.
-    await pipeline(`${packCommand(g.fromRoot, g.rels, g.outside)} | ${sshLine(host, unpackInto(g.toRoot))}`, { COPYFILE_DISABLE: "1" });
+    await pipeline(`${packCommand(g.fromRoot, g.rels, g.outside, g.outside ? [] : left)} | ${sshLine(host, unpackInto(g.toRoot))}`, { COPYFILE_DISABLE: "1" });
   }
   const size = (m: (typeof mapped)[number]) => sizes[mapped.indexOf(m)]?.bytes;
   return {
@@ -317,6 +328,7 @@ async function pullPaths(args: SyncRequestArgs, host: RemoteHost, where: Paramet
       present.length ? `brought ${present.length} path${present.length === 1 ? "" : "s"} from the laptop` : "nothing brought",
       ...present.map((m) => `  ← ${m.asked}${size(m) ? ` (${mb(size(m)!)})` : ""}${m.outside ? ` into ${m.to}` : ""}`),
       ...listed(gits.map((g) => `  left on the laptop: ${g}, so this copy has no git history`)),
+      ...leftLine("the laptop", left),
       ...(missing.length ? [`not on the laptop: ${missing.map((m) => m.asked).join(", ")}`] : []),
     ],
   };
@@ -331,15 +343,16 @@ async function pullRef(args: SyncRequestArgs, host: RemoteHost): Promise<SyncAns
   return { lines: [`brought ${ref} (${sha.slice(0, 10)}) from the laptop as laptop/${name}: git log laptop/${name}, git checkout laptop/${name} -- <paths>, or git merge laptop/${name}`] };
 }
 
-async function pushPaths(args: SyncRequestArgs, deps: SyncRequestDeps, host: RemoteHost): Promise<SyncAnswer> {
+async function pushPaths(args: SyncRequestArgs, deps: SyncRequestDeps, host: RemoteHost, scope?: SyncScope): Promise<SyncAnswer> {
   const job = deps.jobs.describe(args.conversation_id) ?? (await deps.jobs.start({ conversation_id: args.conversation_id, host_device_id: args.host_device_id, remote_cwd: args.remote_cwd, local_root: args.local_root, mode: "two_way" }), deps.jobs.describe(args.conversation_id)!);
   const rels = args.paths!.map((p) => {
     const r = path.posix.normalize(p.trim().replace(/\/+$/, ""));
     if (!r || r === "." || r.startsWith("..") || path.posix.isAbsolute(r) || r.startsWith("~")) throw new Error(`${p}: push sends paths inside this folder to the laptop copy`);
     return r;
   });
-  await pipeline(`${sshLine(host, `cd ${shq(args.remote_cwd)} && tar -cf - -- ${rels.map(shq).join(" ")}`)} | bash -c ${shq(unpackInto(job.dir))}`);
-  return { lines: [`sent ${rels.length} path${rels.length === 1 ? "" : "s"} to the laptop copy at ${job.dir}`, ...listed(rels.map((r) => `  → ${r}`))] };
+  const left = await runRemoteSide<string[]>(host, { op: "credentials", cwd: args.remote_cwd, scope, paths: rels });
+  await pipeline(`${sshLine(host, packCommand(args.remote_cwd, rels, false, left))} | bash -c ${shq(unpackInto(job.dir))}`);
+  return { lines: [`sent ${rels.length} path${rels.length === 1 ? "" : "s"} to the laptop copy at ${job.dir}`, ...listed(rels.map((r) => `  → ${r}`)), ...leftLine("this machine", left)] };
 }
 
 async function diff(args: SyncRequestArgs, deps: SyncRequestDeps, host: RemoteHost, where: Parameters<typeof mapPath>[1]): Promise<SyncAnswer> {

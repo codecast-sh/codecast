@@ -120,6 +120,25 @@ describe("cast run over a local stand-in host", () => {
     git(laptop, "checkout", "-q", "--", "gen.txt", "src.txt");
   }, 60_000);
 
+  test("untracked credential files stay here and are named, but for the ones the project's copy list names", async () => {
+    const manifest = path.join(laptop, ".codecast", "workspace.toml");
+    const before = fs.readFileSync(manifest, "utf-8");
+    try {
+      fs.writeFileSync(manifest, before.replace("[setup]", '[setup]\ncopy = ["ops/shared.pem"]'));
+      fs.mkdirSync(path.join(laptop, "ops"));
+      for (const f of ["left.pem", "shared.pem", "notes.txt"]) fs.writeFileSync(path.join(laptop, "ops", f), "v\n");
+      const said = capture();
+      const rec = await submitRun({ plan: planRun(laptop, ["ls", "ops"]), transport: t, host: { id: "local", address: "localhost", user: "", keyPath: "", local: host }, hostRepo: path.join(host, "src", "demo"), env: {}, io: said });
+      expect(said.stderr()).toContain("credential files left on this machine: ops/left.pem\n");
+      const io = capture();
+      expect(await awaitRun(t, rec, io, { quiet: true })).toBe(0);
+      expect(io.stdout()).toBe("notes.txt\nshared.pem\n");
+    } finally {
+      fs.writeFileSync(manifest, before);
+      fs.rmSync(path.join(laptop, "ops"), { recursive: true, force: true });
+    }
+  }, 60_000);
+
   test("a second run reuses the warm dependency tree, and notes print unless quiet", async () => {
     const rec = await start(["bash", "gen.sh"]);
     const io = capture();

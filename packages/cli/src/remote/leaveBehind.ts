@@ -9,6 +9,8 @@
 // A cloud start, a folder sync and `cast cloud` leave them too: the program
 // that reads a folder for all three skips them (cloud/syncSide.ts), and
 // refuseCommitsHolding reads the commits they send.
+// An untracked file only named like a credential stays too, unless the project
+// names it: credentialRule.ts.
 
 import { execFileSync } from "../proc.js";
 import * as fs from "node:fs";
@@ -60,19 +62,30 @@ export function isLeftBehind(root: string, rel: string, names: readonly string[]
   return names.some((n) => file.endsWith(`/${fold(n)}`) || under.includes(`/${fold(n)}/`));
 }
 
+/** Add what stayed to `left`, but for what is in there or in a folder there already. */
+export function addLeft(left: string[], files: readonly string[]): void {
+  for (const file of files) if (!left.some((l) => l === file || file.startsWith(`${l}/`))) left.push(file);
+}
+
 /** `files` without the ones that stay, which are added to `left` as absolute paths. */
 export function withoutLeftBehind(root: string, files: string[], left: string[] = []): string[] {
   const names = leaveBehindNames();
   return files.filter((rel) => {
     if (!isLeftBehind(root, rel, names)) return true;
-    const file = path.join(root, rel);
-    if (!left.some((l) => l === file || file.startsWith(`${l}/`))) left.push(file);
+    addLeft(left, [path.join(root, rel)]);
     return false;
   });
 }
 
-export function reportLeft(left: string[], say: (line: string) => void = (line) => console.error(`  ${line}`)): void {
-  if (left.length) say(`left on this machine: ${left.join(", ")}`);
+/** Name what stayed. With `root`, also how the project sends the ones that stay only for their name. */
+export function reportLeft(left: string[], say: (line: string) => void = (line) => console.error(`  ${line}`), root?: string): void {
+  if (!left.length) return;
+  say(`left on this machine: ${left.join(", ")}`);
+  if (!root) return;
+  const names = leaveBehindNames();
+  if (left.some((f) => !isLeftBehind(root, path.relative(root, f), names))) {
+    say("credential files stay unless the project names them: add one to copy under [setup] in .codecast/workspace.toml to send it");
+  }
 }
 
 const namedPathspecs = (names: readonly string[]) => names.flatMap((n) => [`:(top,icase,glob)**/${n}`, `:(top,icase,glob)**/${n}/**`]);

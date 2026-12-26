@@ -21,7 +21,7 @@ function repo(): string {
   git(d, "init", "-q", "-b", "main");
   git(d, "config", "user.email", "t@t");
   git(d, "config", "user.name", "t");
-  write(d, ".gitignore", "node_modules/\n.env\ndist/\n*.log\n");
+  write(d, ".gitignore", "node_modules/\n.env\nlocal.cfg\ndist/\n*.log\n");
   write(d, "a.txt", "one\n");
   write(d, "dist/keep.js", "v1\n");
   git(d, "add", "-A");
@@ -69,7 +69,7 @@ describe("what travels", () => {
   test("listOnly reports what stays and what would travel without writing a tree; skippedLimit lifts the 200 cap", async () => {
     const d = repo();
     for (let i = 0; i < 230; i++) write(d, `media/clip${i}.mp4`, "v");
-    write(d, ".env", "SECRET=1\n");
+    write(d, "local.cfg", "V=1\n");
     write(d, ".claude/settings.local.json", "{}");
     const capped = await snap(d, { listOnly: true });
     expect(capped.tree).toBe("");
@@ -95,7 +95,7 @@ describe("what travels", () => {
 
   test("gitignored files travel; dependency folders, oversized files, process files and nested repos stay", async () => {
     const d = repo();
-    write(d, ".env", "SECRET=1\n");
+    write(d, "local.cfg", "V=1\n");
     write(d, "node_modules/x/i.js", "m\n");
     write(d, "dist/junk.js", "j\n");
     write(d, "run.log", "log\n");
@@ -108,7 +108,7 @@ describe("what travels", () => {
     git(path.join(d, "inner"), "init", "-q");
     git(d, "init", "-q", "--bare", "store.git");
     const r = await snap(d, { scope: { maxFileBytes: 400 * 1024 } });
-    expect(files(d, r.tree)).toEqual([".env", ".gitignore", "a.txt", "dist/keep.js", "run.log"]);
+    expect(files(d, r.tree)).toEqual([".gitignore", "a.txt", "dist/keep.js", "local.cfg", "run.log"]);
     expect(Object.fromEntries(r.skipped.map((s) => [s.path, s.reason]))).toEqual({ "node_modules/": "rebuilt", "dist/": "rebuilt", "web/dist-ssr/": "rebuilt", "big.bin": "large", "app.sock": "live", "renders/film.mp4": "media", "bin/tool": "binary", "inner/": "repo", "store.git/": "repo" });
   });
 
@@ -211,24 +211,24 @@ describe("landing", () => {
     const { a, b, base } = await pair();
     write(a, "a.txt", "edited\n");
     write(a, "new.txt", "n\n");
-    write(a, ".env", "K=1\n");
+    write(a, "local.cfg", "K=1\n");
     fs.rmSync(path.join(a, "dist/keep.js"));
     const s = await snap(a, { commit: true });
     git(b, "fetch", "-q", a, s.sha!);
     const r = await runSide<LandResult>({ op: "land", cwd: b, sha: s.sha!, expectTree: base });
     expect(r.landed).toBe(true);
     expect(fs.readFileSync(path.join(b, "a.txt"), "utf8")).toBe("edited\n");
-    expect(fs.readFileSync(path.join(b, ".env"), "utf8")).toBe("K=1\n");
+    expect(fs.readFileSync(path.join(b, "local.cfg"), "utf8")).toBe("K=1\n");
     expect(fs.existsSync(path.join(b, "dist/keep.js"))).toBe(false);
     expect(git(b, "diff", "--cached", "--name-only")).toBe("");
     expect((await snap(b)).tree).toBe(s.tree);
 
     // And a gitignored file deleted on the source is deleted here.
-    fs.rmSync(path.join(a, ".env"));
+    fs.rmSync(path.join(a, "local.cfg"));
     const s2 = await snap(a, { commit: true });
     git(b, "fetch", "-q", a, s2.sha!);
     await runSide<LandResult>({ op: "land", cwd: b, sha: s2.sha!, expectTree: s.tree });
-    expect(fs.existsSync(path.join(b, ".env"))).toBe(false);
+    expect(fs.existsSync(path.join(b, "local.cfg"))).toBe(false);
   });
 
   test("only changed files are written: the rest keep their bytes and times", async () => {
@@ -303,10 +303,10 @@ describe("landing", () => {
 describe("the host command", () => {
   test("runs the same program through bun and answers in JSON", () => {
     const d = repo();
-    write(d, ".env", "X=1\n");
+    write(d, "local.cfg", "X=1\n");
     const cmd = remoteSideCommand({ op: "snapshot", cwd: d });
     const r = JSON.parse(execFileSync("bash", ["-c", cmd], { encoding: "utf8" })) as SnapshotResult;
-    expect(git(d, "ls-tree", "-r", "--name-only", r.tree)).toContain(".env");
+    expect(git(d, "ls-tree", "-r", "--name-only", r.tree)).toContain("local.cfg");
   });
 
   test("names what it skipped in words", () => {
@@ -391,8 +391,8 @@ describe("credential files stay on their own machine", () => {
   });
 });
 
-describe("a cloud start leaves files named like a credential", () => {
-  const start = (cwd: string, scope?: object, sentApart: string[] = []) => snap(cwd, { commit: true, ...(scope ? { scope } : {}), credentialNames: { sentApart } });
+describe("files named like a credential stay", () => {
+  const start = (cwd: string, scope?: object, sentApart: string[] = []) => snap(cwd, { commit: true, ...(scope ? { scope } : {}), sentApart });
   const left = (s: SnapshotResult) => s.skipped.filter((x) => x.reason === "credential").map((x) => x.path).sort();
 
   test("in every folder, ignored or not, and names them; the rest of the folder travels", async () => {
@@ -404,10 +404,31 @@ describe("a cloud start leaves files named like a credential", () => {
     expect(left(s)).toEqual([".aws/", ".env", ".envrc", "app/.env-prod", "app/.env.local", "app/.env_staging", "app/.npmrc", "certs/Server.PEM", "ops/id_ed25519"]);
   });
 
-  test("a sync, which does not ask for it, carries them as before", async () => {
+  test("the project's copy list sends what it names, a folder of it whole", async () => {
     const d = repo();
-    write(d, "app/.env.local", "V\n");
-    expect(files(d, (await snap(d)).tree)).toContain("app/.env.local");
+    for (const f of ["app/.env.local", "app/.env", "certs/a.pem", ".aws/config", ".aws/credentials"]) write(d, f, "V\n");
+    const s = await start(d, { copyList: ["app/.env.local", "certs", ".aws/config"] });
+    expect(files(d, s.tree)).toEqual([".aws/config", ".gitignore", "a.txt", "app/.env.local", "certs/a.pem", "dist/keep.js"]);
+    expect(left(s)).toEqual([".aws/credentials", "app/.env"]);
+  });
+
+  test("each one is in the list however short it is cut", async () => {
+    const d = repo();
+    for (let i = 0; i < 5; i++) write(d, `keys/k${i}.pem`, "V\n");
+    expect(left(await snap(d, { skippedLimit: 2 }))).toHaveLength(5);
+  });
+
+  test("the ones under a path are listed: not one git tracks, nor one named by its own path", async () => {
+    const d = repo();
+    for (const f of ["app/.env", "app/deep/x.key", "app/.env.example", "app/a.ts"]) write(d, f, "V\n");
+    git(d, "add", "-f", "app/.env.example");
+    const under = (paths: string[], cwd = d) => runSide<string[]>({ op: "credentials", cwd, paths });
+    expect((await under(["app", "a.txt"])).sort()).toEqual(["app/.env", "app/deep/x.key"]);
+    expect(await under(["app/.env"])).toEqual([]);
+    const plain = fs.mkdtempSync(path.join(os.tmpdir(), "sync-side-plain-"));
+    dirs.push(plain);
+    write(plain, "b/.env", "V\n");
+    expect(await under(["."], plain)).toEqual(["b/.env"]);
   });
 
   test("one git tracks travels as it is now, inside a folder named like a store too", async () => {

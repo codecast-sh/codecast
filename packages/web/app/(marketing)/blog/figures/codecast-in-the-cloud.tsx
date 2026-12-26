@@ -102,6 +102,7 @@ const TRAVELS = [
 ];
 
 const STAYS: [string, string][] = [
+  ["untracked keys and .env files nobody named", "credential"],
   ["node_modules, .venv, dist, target, Pods…", "rebuilt"],
   ["an untracked video or audio file", "media"],
   ["an untracked native binary ≥ 256 KB", "binary"],

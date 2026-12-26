@@ -19,6 +19,10 @@
  * retried. The laptop's HEAD follows the host's, where the agent commits; a
  * laptop commit it leaves behind is kept under a backup ref.
  *
+ * An untracked credential file stays on its side. When the other side tracks
+ * one of that name, or `base` is from before it stayed, that path is out of
+ * the pair: neither side's version is changed, removed or read as an edit.
+ *
  * In `from_cloud` mode the laptop copy only watches: an edit made there
  * stops the sync and says where it is, instead of travelling.
  */
@@ -102,6 +106,11 @@ async function commitTree(dir: string, tree: string, parent?: string): Promise<s
 
 const names = async (dir: string, a: string, b: string) => (await git(dir, ["diff", "--name-only", "-z", a, b])).split("\0").filter(Boolean);
 
+/** `tree` without `paths`. */
+async function withoutPaths(dir: string, tree: string, paths: string[]): Promise<string> {
+  return overlayTree(dir, tree, await git(dir, ["mktree"]), paths);
+}
+
 /** `tree` with each of `paths` taken from `from` (or removed when `from` lacks it). */
 export async function overlayTree(dir: string, tree: string, from: string, paths: string[]): Promise<string> {
   if (!paths.length || tree === from) return paths.length ? from : tree;
@@ -120,6 +129,34 @@ export async function overlayTree(dir: string, tree: string, from: string, paths
     }
     return await git(dir, ["write-tree"], env);
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+}
+
+/** The files of `trees` that a side left on its own machine and does not carry itself. */
+async function filesLeft(dir: string, sides: SnapshotResult[], trees: string[]): Promise<string[]> {
+  const files = async (tree: string, under: string[]) => (await git(dir, ["--literal-pathspecs", "ls-tree", "-r", "-z", "--name-only", "--full-tree", tree, "--", ...under])).split("\0").filter(Boolean);
+  const found = new Set<string>();
+  for (const side of sides) {
+    const left = side.skipped.filter((s) => s.reason === "credential").map((s) => s.path.replace(/\/$/, ""));
+    if (!left.length) continue;
+    const own = new Set(await files(side.tree, left));
+    for (const tree of new Set(trees)) if (tree !== side.tree) for (const f of await files(tree, left)) if (!own.has(f)) found.add(f);
+  }
+  return [...found];
+}
+
+export interface Compared {
+  /** Files one side left on its own machine that a tree here holds: each side keeps its own. */
+  apart: string[];
+  base?: string;
+  laptop: string;
+  host: string;
+}
+
+/** The three trees without the files `filesLeft` finds, which is what a sync compares. Both sides' trees must be reachable here. */
+export async function comparedTrees(dir: string, base: string | undefined, laptop: SnapshotResult, host: SnapshotResult): Promise<Compared> {
+  const apart = await filesLeft(dir, [laptop, host], [laptop.tree, host.tree, ...(base ? [base] : [])]);
+  const without = async (tree: string) => apart.length ? await withoutPaths(dir, tree, apart) : tree;
+  return { apart, ...(base ? { base: await without(base) } : {}), laptop: await without(laptop.tree), host: await without(host.tree) };
 }
 
 /** A three-way merge of trees: the merged tree (conflicted files carry markers) and the conflicted paths. */
@@ -145,70 +182,80 @@ export async function syncTick(dir: string, state: SyncState, host: HostSide, op
   opts.onLaptop?.(l);
   const keep = async (tree: string) => { await git(dir, ["update-ref", `${SYNC_REF_PREFIX}/${opts.name}-base`, await commitTree(dir, tree)]); state.base = tree; };
   const fetchHost = async () => { await host.fetch(h.sha!, state.shared); state.shared = h.sha; };
-  const toLaptop = async (sha: string): Promise<string[] | null> => {
-    await fetchHost();
+  /** Land `tree`, with the side's own version of every file in `apart`; null when the side moved. `made` is a commit that already holds `tree`. */
+  const toLaptop = async (tree: string, apart: string[], made?: SnapshotResult): Promise<string[] | null> => {
+    const want = await overlayTree(dir, tree, l.tree, apart);
+    const sha = made && want === made.tree ? made.sha! : await commitTree(dir, want, h.head);
     const r = await runSide<LandResult>({ op: "land", cwd: dir, scope: opts.scope, sha, expectTree: l.tree, moveHead: h.head, backupPrefix: SYNC_BACKUP_PREFIX });
     return r.landed ? r.changed : null;
   };
-  const toHost = async (sha: string): Promise<string[] | null> => {
+  const toHost = async (tree: string, apart: string[], made?: SnapshotResult): Promise<string[] | null> => {
+    const want = await overlayTree(dir, tree, h.tree, apart);
+    const sha = made && want === made.tree ? made.sha! : await commitTree(dir, want, h.head);
     await host.send(sha, state.shared);
     const r = await host.land(sha, h.tree);
     return r.landed ? r.changed : null;
   };
 
+  if (state.base && h.tree === state.base && l.tree === state.base) return { kind: "idle" };
+  // Only a tree already here can be compared: the host's is, unless it moved or a file was left.
+  if (h.tree !== state.base || [h, l].some((s) => s.skipped.some((x) => x.reason === "credential"))) await fetchHost();
+  const now = await comparedTrees(dir, state.base, l, h);
+
   // First tick: the laptop copy was just made from the laptop's HEAD, so the
   // host's folder is the truth.
-  if (!state.base) {
-    const changed = await toLaptop(h.sha!);
+  if (!now.base) {
+    const changed = await toLaptop(now.host, now.apart, h);
     if (!changed) return { kind: "retry", side: "laptop" };
-    await keep(h.tree);
+    await keep(now.host);
     return { kind: "synced", toLaptop: changed, toHost: [], first: true };
   }
 
-  const hostMoved = h.tree !== state.base;
-  const laptopMoved = l.tree !== state.base;
-  if (mode === "from_cloud" && laptopMoved) return { kind: "local_edit", files: await names(dir, state.base, l.tree) };
-  if (!hostMoved && !laptopMoved) return { kind: "idle" };
+  const hostMoved = now.host !== now.base;
+  const laptopMoved = now.laptop !== now.base;
+  if (mode === "from_cloud" && laptopMoved) return { kind: "local_edit", files: await names(dir, now.base, now.laptop) };
+  if (!hostMoved && !laptopMoved) {
+    if (now.base !== state.base) await keep(now.base);
+    state.conflicts = state.conflicts?.filter((p) => !now.apart.includes(p));
+    return { kind: "idle" };
+  }
 
   if (hostMoved && !laptopMoved) {
-    const changed = await toLaptop(h.sha!);
+    const changed = await toLaptop(now.host, now.apart, h);
     if (!changed) return { kind: "retry", side: "laptop" };
-    await keep(h.tree);
+    await keep(now.host);
     return { kind: "synced", toLaptop: changed, toHost: [] };
   }
   if (laptopMoved && !hostMoved) {
-    const changed = await toHost(l.sha!);
+    const changed = await toHost(now.laptop, now.apart, l);
     if (!changed) return { kind: "retry", side: "host" };
-    await keep(l.tree);
+    await keep(now.laptop);
     return { kind: "synced", toLaptop: [], toHost: changed };
   }
 
   // Both moved.
-  await fetchHost();
-  const merged = await mergeTrees(dir, state.base, l.tree, h.tree);
+  const merged = await mergeTrees(dir, now.base, now.laptop, now.host);
   const conflicts = merged.conflicts;
-  const hostTree = await overlayTree(dir, merged.tree, h.tree, conflicts);
-  const laptopTree = await overlayTree(dir, merged.tree, l.tree, conflicts);
-  const baseTree = await overlayTree(dir, merged.tree, state.base, conflicts);
+  const hostTree = await overlayTree(dir, merged.tree, now.host, conflicts);
+  const laptopTree = await overlayTree(dir, merged.tree, now.laptop, conflicts);
+  const baseTree = await overlayTree(dir, merged.tree, now.base, conflicts);
   let sentToHost: string[] = [];
-  if (hostTree !== h.tree) {
-    const sha = await commitTree(dir, hostTree, h.head);
-    const changed = await toHost(sha);
+  if (hostTree !== now.host) {
+    const changed = await toHost(hostTree, now.apart);
     if (!changed) return { kind: "retry", side: "host" };
     sentToHost = changed;
   }
   let sentToLaptop: string[] = [];
-  if (laptopTree !== l.tree) {
-    const sha = await commitTree(dir, laptopTree, h.head);
-    const r = await runSide<LandResult>({ op: "land", cwd: dir, scope: opts.scope, sha, expectTree: l.tree, moveHead: h.head, backupPrefix: SYNC_BACKUP_PREFIX });
-    if (!r.landed) {
+  if (laptopTree !== now.laptop) {
+    const changed = await toLaptop(laptopTree, now.apart);
+    if (!changed) {
       // The host has the merge; the laptop moved again after it was read.
       // What both now descend from is the laptop as it was read, with the
       // conflicted files as they were before either side changed them.
-      if (sentToHost.length) await keep(await overlayTree(dir, l.tree, state.base, conflicts));
+      if (sentToHost.length) await keep(await overlayTree(dir, now.laptop, now.base, conflicts));
       return { kind: "retry", side: "laptop" };
     }
-    sentToLaptop = r.changed;
+    sentToLaptop = changed;
   }
   await keep(baseTree);
   state.conflicts = conflicts;

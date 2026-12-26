@@ -70,6 +70,15 @@ export interface WipSnapshot {
   dirty: boolean;
   /** Tree hash — cheap identity for "has anything changed since last time". */
   tree: string;
+  /** Untracked files `leave` kept out, relative to the checkout. */
+  left: string[];
+}
+
+export interface SnapshotOptions {
+  /** Pathspec excludes applied to everything the snapshot adds. */
+  exclude?: string[];
+  /** Untracked files that stay out, for a snapshot that goes to another machine (remote/credentialRule.ts). */
+  leave?: (rel: string) => boolean;
 }
 
 /**
@@ -78,6 +87,9 @@ export interface WipSnapshot {
  * tracks, whether or not anyone ignored the rest.
  */
 export const isEnvFilePath = (rel: string): boolean => /(?:^|\/)\.env[^/]*(?:\/|$)/i.test(rel);
+
+/** `SnapshotOptions.leave` for a shell: file names or globs, and the paths they do not apply to. */
+export interface LeaveNames { names: readonly string[]; except: readonly string[] }
 
 /** Where a session's snapshot lives on the remote. */
 export function wipRef(conversationId: string): string {
@@ -191,9 +203,7 @@ export const SNAPSHOT_IDENTITY = {
  * null ONLY when `cwd` has no HEAD to parent onto (not a repo, or no commits);
  * every other git failure (an unreadable file, a broken GIT_DIR, a missing
  * identity) propagates with git's stderr, so a caller that promised "my
- * checkout" can fail loudly instead of quietly degrading. `opts.exclude` are
- * pathspec excludes applied to the `add -A` (the cloud seed passes
- * CLOUD_SEED_EXCLUDES).
+ * checkout" can fail loudly instead of quietly degrading.
  *
  * Always creates a commit, even on a clean tree: the destination needs the
  * branch name and any unpushed commits regardless of dirtiness, and a uniform
@@ -201,12 +211,13 @@ export const SNAPSHOT_IDENTITY = {
  * conditional at the restore end. A clean snapshot is cheap — it reuses HEAD's
  * existing tree object.
  */
-export async function createWipSnapshotStrict(cwd: string, opts: { exclude?: string[] } = {}): Promise<WipSnapshot | null> {
+export async function createWipSnapshotStrict(cwd: string, opts: SnapshotOptions = {}): Promise<WipSnapshot | null> {
   const head = await gitTry(cwd, ["rev-parse", "--verify", "HEAD"]);
   if (!head) return null; // not a repo, or no commits yet
 
   const branch = (await gitTry(cwd, ["rev-parse", "--abbrev-ref", "HEAD"])) ?? "HEAD";
-  const tree = await snapshotTree(cwd, opts.exclude);
+  const left: string[] = [];
+  const tree = await snapshotTree(cwd, opts.exclude, (rel) => !!opts.leave?.(rel) && left.push(rel) > 0);
   // Dirty is what the SNAPSHOT carries beyond HEAD, not what `git status`
   // lists: untracked content under an excluded dir never reaches the
   // destination, so it must not claim uncommitted work either.
@@ -237,7 +248,7 @@ export async function createWipSnapshotStrict(cwd: string, opts: { exclude?: str
     // same for the same tree wherever it is taken.
     ...SNAPSHOT_IDENTITY,
   });
-  return { sha, base: head, branch, dirty, tree };
+  return { sha, base: head, branch, dirty, tree, left };
 }
 
 /**
@@ -245,9 +256,10 @@ export async function createWipSnapshotStrict(cwd: string, opts: { exclude?: str
  * excluded by git itself) plus pathspec excludes for the named dirs, staged
  * into a temp index so the real .git/index — and any staged-but-uncommitted
  * change in it — is untouched. Writes only the tree (and its blobs), never a
- * commit: the worktree GC compares trees and needs nothing more.
+ * commit: the worktree GC compares trees and needs nothing more. An untracked
+ * file `leave` picks is not added.
  */
-export async function snapshotTree(cwd: string, exclude: string[] = []): Promise<string> {
+export async function snapshotTree(cwd: string, exclude: string[] = [], leave: (rel: string) => boolean = () => false): Promise<string> {
   const indexDir = fs.mkdtempSync(path.join(os.tmpdir(), "codecast-wip-"));
   try {
     const env = { ...process.env, GIT_INDEX_FILE: path.join(indexDir, "index") };
@@ -259,7 +271,7 @@ export async function snapshotTree(cwd: string, exclude: string[] = []): Promise
     // holding a .git (a worktree or clone nested under an untracked dir).
     // Added, each becomes a gitlink: not content, and a restore can only
     // make an empty dir of it.
-    const paths = others.split("\0").filter((p) => p && !p.endsWith("/")).map((p) => `${p}\0`).join("");
+    const paths = others.split("\0").filter((p) => p && !p.endsWith("/") && !leave(p)).map((p) => `${p}\0`).join("");
     if (paths) {
       const pathspec = path.join(indexDir, "paths");
       fs.writeFileSync(pathspec, paths, { mode: 0o600 });
@@ -278,7 +290,7 @@ export async function snapshotTree(cwd: string, exclude: string[] = []): Promise
  * null (the caller keeps the plain clone). See createWipSnapshotStrict for
  * the recipe and its properties.
  */
-export async function createWipSnapshot(cwd: string, opts: { exclude?: string[] } = {}): Promise<WipSnapshot | null> {
+export async function createWipSnapshot(cwd: string, opts: SnapshotOptions = {}): Promise<WipSnapshot | null> {
   try {
     return await createWipSnapshotStrict(cwd, opts);
   } catch {
@@ -588,22 +600,32 @@ export async function defaultRemote(cwd: string): Promise<string | null> {
  * Tracked files and untracked ones are staged apart for the same reason as
  * there: `git add -A` with an exclude pathspec that names an ignored folder
  * refuses with "paths are ignored" (git 2.43).
+ *
+ * `leave` is snapshotTree's, as names instead of a function: an untracked file
+ * with one of `names` in its path stays out, unless `except` names it or a
+ * folder around it.
  */
-export function snapshotTreeShell(index: string, exclude: readonly string[] = []): string {
+export function snapshotTreeShell(index: string, exclude: readonly string[] = [], leave?: LeaveNames): string {
   const q = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
-  const spec = [":/", ...exclude.map((p) => q(`:(top,exclude)${p}`))].join(" ");
   const env = `GIT_INDEX_FILE="${index}"`;
+  const out = exclude.map((p) => q(`:(top,exclude)${p}`));
+  const spec = [":/", ...out].join(" ");
+  const others = (specs: string) => `${env} git ls-files -z --others --exclude-standard -- ${specs}`;
+  const untracked = [
+    others([spec, ...(leave?.names ?? []).flatMap((n) => [q(`:(top,exclude,icase,glob)**/${n}`), q(`:(top,exclude,icase,glob)**/${n}/**`)])].join(" ")),
+    ...(leave?.except.length ? [others([...leave.except.map((p) => q(`:(top,literal)${p}`)), ...out].join(" "))] : []),
+  ].join(" && ");
   // An empty list must add nothing: `git add --pathspec-from-file` given no paths adds everything.
-  return `${env} git read-tree HEAD && ${env} git add -u -- ${spec} && L=$(mktemp) && ${env} git ls-files -z --others --exclude-standard -- ${spec} > "$L"` +
+  return `${env} git read-tree HEAD && ${env} git add -u -- ${spec} && L=$(mktemp) && { ${untracked}; } > "$L"` +
     ` && { [ ! -s "$L" ] || ${env} git --literal-pathspecs add --pathspec-from-file="$L" --pathspec-file-nul; } && rm -f "$L" && ${env} git write-tree`;
 }
 
-export function remoteSnapshotScript(opts: { cwd: string; ref: string; exclude?: string[] }): string {
+export function remoteSnapshotScript(opts: { cwd: string; ref: string; exclude?: string[]; leave?: LeaveNames }): string {
   const q = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
   return [
     `cd ${q(opts.cwd)}`,
     `IDX=$(mktemp)`,
-    `TREE=$(${snapshotTreeShell("$IDX", opts.exclude)})`,
+    `TREE=$(${snapshotTreeShell("$IDX", opts.exclude, opts.leave)})`,
     `BR=$(git rev-parse --abbrev-ref HEAD)`,
     // Same date pinning as createWipSnapshot, for the same reason: the commit
     // must be a pure function of tree + parent, not of the second it ran in.

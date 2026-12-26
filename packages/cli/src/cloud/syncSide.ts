@@ -4,7 +4,7 @@
  * change lands.
  *
  * What travels is the whole working folder: tracked, untracked AND gitignored
- * files (a `.env`, a local config), because both machines are the person's
+ * files (a local config, a data file), because both machines are the person's
  * own. Only what is wrong to copy stays behind, each for a reason the person
  * can see in `cast sync status`:
  *
@@ -22,8 +22,8 @@
  *   never     a path the person's `never` patterns name
  *   credential  a file that stays on its own machine (remote/leaveBehind.ts);
  *             no `always` pattern lifts it, and one git tracks stops the read.
- *             A cloud start (`credentialNames`) also leaves untracked files
- *             named like a credential, unless a pattern names the file itself
+ *             So does an untracked file named like a credential, unless the
+ *             project's copy list or an `always` pattern names the file itself
  *
  * Untracked agent config (.claude, .codex, … folders, CLAUDE.local.md and
  * the like, .mcp.json) is the home mirror's: it carries it with host paths
@@ -80,6 +80,8 @@ export const SYNC_MAX_TOTAL_BYTES = 1024 * 1024 * 1024;
 export interface SyncScope {
   always?: string[];
   never?: string[];
+  /** The setup files the project names (`[setup] copy`): a credential among them travels. */
+  copyList?: string[];
   maxFileBytes?: number;
   maxTotalBytes?: number;
 }
@@ -93,6 +95,7 @@ export interface SnapshotResult {
   sha?: string;
   head: string;
   branch: string;
+  /** Cut to `skippedLimit`, but every credential file is in it. */
   skipped: Skipped[];
   skippedCount: number;
   /** With `agentPaths`: the untracked agent config the snapshot leaves to the home mirror. */
@@ -103,14 +106,17 @@ export interface SnapshotResult {
 }
 
 /**
- * `credentialNames` (a cloud start): untracked files named like a credential
- * stay too. Those under a `sentApart` path are not reported as left, since the
- * caller sends them by a step of its own.
+ * `sentApart` (a cloud start): setup files the caller sends by a step of its
+ * own. A credential among them is out of the snapshot and not reported as left.
+ *
+ * `credentials`: the untracked files named like a credential under `paths`, of
+ * which a file named by its own path is none.
  */
 export type SideRequest =
-  | { op: "snapshot"; cwd: string; scope?: SyncScope; commit?: boolean; ref?: string; skippedLimit?: number; agentPaths?: boolean; listOnly?: boolean; credentialNames?: { sentApart: string[] } }
+  | { op: "snapshot"; cwd: string; scope?: SyncScope; commit?: boolean; ref?: string; skippedLimit?: number; agentPaths?: boolean; listOnly?: boolean; sentApart?: string[] }
   | { op: "land"; cwd: string; scope?: SyncScope; sha: string; expectTree: string; moveHead?: string; backupPrefix?: string }
-  | { op: "ls"; cwd: string; paths: string[] };
+  | { op: "ls"; cwd: string; paths: string[] }
+  | { op: "credentials"; cwd: string; scope?: SyncScope; paths: string[] };
 
 export type LandResult =
   | { landed: true; tree: string; changed: string[]; backupRef?: string }
@@ -189,21 +195,22 @@ const credentialThrough = (rel) => {
   }
   return null;
 };
-// Untracked files named like a credential, when the caller leaves those too. An
-// always pattern lifts one only by naming the file, never by naming a folder around it.
-const nameList = req.credentialPatterns ? patterns(req.credentialPatterns).map((m) => new RegExp(m.re.source, "i")) : null;
-const sentApart = ((req.credentialNames || {}).sentApart || []).map((p) => String(p).replace(/^\.\//, "").replace(/\/+$/, ""));
-const isSentApart = (rel) => sentApart.some((p) => rel === p || rel.startsWith(p + "/"));
-const namesFile = (scope.always || []).map((p) => String(p).replace(/^\.\//, "").replace(/\/+$/, "")).filter((p) => !/^\**$/.test(p.split("/").pop()))
+// Files named like a credential stay when untracked. The copy list lifts what it
+// names, folders whole; an always pattern lifts one only by naming the file, never
+// by naming a folder around it.
+const trimmed = (list) => (list || []).map((p) => String(p).replace(/^\.\//, "").replace(/\/+$/, "")).filter(Boolean);
+const CREDENTIAL_RE = new RegExp(patterns(req.credentialPatterns).map((m) => m.re.source).join("|"), "i");
+const within = (list, rel) => list.some((p) => rel === p || rel.startsWith(p + "/"));
+const sentApart = trimmed(req.sentApart), copyList = trimmed(scope.copyList);
+const namesFile = trimmed(scope.always).filter((p) => !/^\**$/.test(p.split("/").pop()))
   .map((p) => ({ whole: globRe(p), last: globRe(p.split("/").pop()), base: !p.includes("/") }));
 const isNamed = (rel) => { const name = rel.split("/").pop(); return namesFile.some((m) => m.last.test(name) && (m.base || m.whole.test(rel))); };
-const isCredentialName = (rel) => !!nameList && rel.split("/").some((seg) => nameList.some((re) => re.test(seg))) && !isNamed(rel);
-// A folder named like a credential is walked when an always pattern names it on the way to something inside, or
-// the caller sends a file in it itself; a bare * or ** names no folder. What is inside is still judged one by one.
-const namedFolders = (scope.always || []).map((p) => String(p).replace(/^\.\//, "").replace(/\/+$/, "").split("/"))
+const isCredentialName = (rel) => rel.split("/").some((seg) => CREDENTIAL_RE.test(seg)) && !isNamed(rel) && (within(sentApart, rel) || !within(copyList, rel));
+// A folder an always pattern names on the way to something inside it; a bare * or ** names none.
+const namedFolders = trimmed(scope.always).map((p) => p.split("/"))
   .flatMap((segs) => segs.slice(0, -1).map((seg, i) => ({ seg, depth: i + 1, re: globRe(segs.slice(0, i + 1).join("/")), last: globRe(seg), deep: segs.slice(0, i + 1).includes("**") })))
   .filter((f) => !/^\**$/.test(f.seg));
-const credentialInside = (rel) => { const segs = rel.split("/"); return sentApart.some((p) => p.startsWith(rel + "/")) || namedFolders.some((f) => (f.deep || f.depth === segs.length) && f.last.test(segs[segs.length - 1]) && f.re.test(rel)); };
+const namedOnTheWay = (rel) => { const segs = rel.split("/"); return namedFolders.some((f) => (f.deep || f.depth === segs.length) && f.last.test(segs[segs.length - 1]) && f.re.test(rel)); };
 // A dir some always pattern reaches into must be walked, not skipped whole.
 const alwaysInside = (rel) => (scope.always || []).some((p) => String(p).replace(/^\.\//, "").startsWith(rel + "/"));
 
@@ -219,6 +226,8 @@ async function snapshot(commit, ref) {
 async function snapshotOnce(commit, ref) {
   const [real, head, branch] = (await out(["rev-parse", "--path-format=absolute", "--git-path", "index", "HEAD", "--abbrev-ref", "HEAD"])).split("\n");
   const indexed = new Set((await git(["ls-files", "-z"])).stdout.split("\0").filter(Boolean));
+  // A folder named like a credential store is left whole, unless something in it may travel.
+  const mayHoldMore = (rel) => namedOnTheWay(rel) || [copyList, sentApart, [...indexed]].some((l) => l.some((p) => p.startsWith(rel + "/")));
   for (const f of indexed) if (isCredential(f)) throw new Error("git tracks " + f + ", a file that must stay on its own machine; nothing was copied");
   const skipped = [], untracked = [], silent = [];
   // inRebuilt: walking a rebuilt folder only because an always pattern reaches into it.
@@ -236,8 +245,8 @@ async function snapshotOnce(commit, ref) {
       }
       const through = e.isSymbolicLink() && credentialThrough(r);
       if (through) throw new Error(through + " is reached through the link " + r + ", so a file that must stay on its own machine may also be here under another name; nothing was copied");
-      if (!indexed.has(r) && isCredentialName(r) && !(e.isDirectory() && !isSentApart(r) && credentialInside(r))) {
-        if (isSentApart(r)) silent.push(r);
+      if (!indexed.has(r) && isCredentialName(r) && !(e.isDirectory() && mayHoldMore(r))) {
+        if (within(sentApart, r)) silent.push(r);
         else skipped.push({ path: e.isDirectory() ? r + "/" : r, reason: "credential" });
         continue;
       }
@@ -275,6 +284,8 @@ async function snapshotOnce(commit, ref) {
   await walk("", false);
   // First, so a capped list still names them.
   skipped.sort((a, b) => (b.reason === "credential") - (a.reason === "credential"));
+  // Never cut from the list: a sync must know each one to keep it out of the comparison.
+  const limit = Math.max(req.skippedLimit || 200, skipped.filter((s) => s.reason === "credential").length);
   let total = untracked.reduce((n, f) => n + f.bytes, 0);
   if (total > maxTotal) {
     for (const f of untracked.filter((f) => !f.lifted).sort((a, b) => b.bytes - a.bytes)) {
@@ -287,7 +298,7 @@ async function snapshotOnce(commit, ref) {
   // listOnly: what would travel and what stays, without hashing a byte (a dry run).
   if (req.listOnly) {
     const kept = untracked.filter((f) => !f.drop);
-    return { tree: "", head, branch, skipped: skipped.slice(0, req.skippedLimit || 200), skippedCount: skipped.length, untrackedCount: kept.length, untrackedBytes: kept.reduce((n, f) => n + f.bytes, 0), ...(req.agentPaths ? { agentPaths: silent } : {}) };
+    return { tree: "", head, branch, skipped: skipped.slice(0, limit), skippedCount: skipped.length, untrackedCount: kept.length, untrackedBytes: kept.reduce((n, f) => n + f.bytes, 0), ...(req.agentPaths ? { agentPaths: silent } : {}) };
   }
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "codecast-sync-"));
   try {
@@ -317,12 +328,10 @@ async function snapshotOnce(commit, ref) {
       await git(["add", "-u", "--pathspec-from-file=" + list, "--pathspec-file-nul"], { env });
     }
     // One written after the walk is taken out again: the names cannot be excludes, which would hold back an edit to one git tracks.
-    if (nameList) {
-      const late = (await git(["ls-files", "-z"], { env })).stdout.split("\0").filter((f) => f && !indexed.has(f) && isCredentialName(f));
-      if (late.length) await git(["update-index", "--force-remove", "-z", "--stdin"], { env, input: late.join("\0") });
-    }
+    const late = (await git(["ls-files", "-z"], { env })).stdout.split("\0").filter((f) => f && !indexed.has(f) && isCredentialName(f));
+    if (late.length) await git(["update-index", "--force-remove", "-z", "--stdin"], { env, input: late.join("\0") });
     const tree = await out(["write-tree"], { env });
-    const res = { tree, head, branch, skipped: skipped.slice(0, req.skippedLimit || 200), skippedCount: skipped.length };
+    const res = { tree, head, branch, skipped: skipped.slice(0, limit), skippedCount: skipped.length };
     if (req.agentPaths) res.agentPaths = silent;
     if (commit) {
       const date = (await out(["log", "-1", "--format=%cI", head])) || "1970-01-01T00:00:00Z";
@@ -422,9 +431,26 @@ async function ls() {
   return res;
 }
 
+async function credentialsUnder() {
+  const listed = await git(["ls-files", "-z"], { ok: [128] });
+  const indexed = new Set(listed.stdout.split("\0").filter(Boolean));
+  const found = [];
+  const look = async (rel) => {
+    for (const e of await fsp.readdir(path.join(cwd, rel), { withFileTypes: true }).catch(() => [])) {
+      const r = rel ? rel + "/" + e.name : e.name;
+      if (e.name === ".git" || MACHINE.includes(r)) continue;
+      if (e.isDirectory()) await look(r);
+      else if (!indexed.has(r) && isCredentialName(r)) found.push(r);
+    }
+  };
+  for (const p of trimmed(req.paths)) await look(p === "." ? "" : p);
+  return found;
+}
+
 if (req.op === "snapshot") return await snapshot(req.commit, req.ref);
 if (req.op === "land") return await land();
 if (req.op === "ls") return await ls();
+if (req.op === "credentials") return await credentialsUnder();
 throw new Error("unknown op " + req.op);
 `;
 
@@ -433,7 +459,7 @@ const localRequire = createRequire(import.meta.url);
 
 function withConstants(req: SideRequest): object {
   // Throws when this machine's own list cannot be read, so nothing is copied on a guess.
-  return { ...req, ...(req.op === "snapshot" && req.credentialNames ? { credentialPatterns: CREDENTIAL_FILE_NAMES } : {}), credentials: req.op === "ls" ? [] : leaveBehindNames(), rebuilt: SYNC_REBUILT_DIRS, machine: SYNC_MACHINE_DIRS, media: MEDIA_FILE_RE.source, magics: NATIVE_BINARY_MAGICS, agentRoots: AGENT_CONTEXT_ROOTS.filter((r) => !r.includes("/")), instruction: INSTRUCTION_FILE_RE.source, defaults: { maxFile: SYNC_MAX_FILE_BYTES, maxTotal: SYNC_MAX_TOTAL_BYTES } };
+  return { ...req, credentialPatterns: CREDENTIAL_FILE_NAMES, credentials: req.op === "ls" || req.op === "credentials" ? [] : leaveBehindNames(), rebuilt: SYNC_REBUILT_DIRS, machine: SYNC_MACHINE_DIRS, media: MEDIA_FILE_RE.source, magics: NATIVE_BINARY_MAGICS, agentRoots: AGENT_CONTEXT_ROOTS.filter((r) => !r.includes("/")), instruction: INSTRUCTION_FILE_RE.source, defaults: { maxFile: SYNC_MAX_FILE_BYTES, maxTotal: SYNC_MAX_TOTAL_BYTES } };
 }
 
 let compiled: ((...a: unknown[]) => Promise<unknown>) | null = null;

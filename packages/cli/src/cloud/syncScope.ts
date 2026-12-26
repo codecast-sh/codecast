@@ -1,13 +1,14 @@
 /**
  * The person's adjustments to what travels for one repo: the repo's [sync]
- * table in .codecast/workspace.toml plus their own `sync_always` and
- * `sync_never` settings. Read on the laptop and sent with every request, so
+ * table and setup copy list in .codecast/workspace.toml plus their own
+ * `sync_always` and `sync_never` settings. Read on the laptop and sent with every request, so
  * the host applies exactly the same rules.
  */
 
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { readLocalConfig } from "../config/readLocalConfig.js";
+import { namedCopyEntries } from "../workspace/copyFiles.js";
 import { parseManifest } from "../workspace/manifest.js";
 import type { SyncScope } from "./syncSide.js";
 
@@ -21,5 +22,7 @@ export function readSyncScope(repoRoot: string, config = readLocalConfig()): Syn
   }
   const always = [...(spec?.always ?? []), ...list(config?.sync_always)];
   const never = [...(spec?.never ?? []), ...list(config?.sync_never)];
-  return always.length || never.length ? { always, never } : undefined;
+  let copyList: string[] = [];
+  try { copyList = namedCopyEntries(repoRoot); } catch { /* as above */ }
+  return always.length || never.length || copyList.length ? { always, never, ...(copyList.length ? { copyList } : {}) } : undefined;
 }

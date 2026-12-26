@@ -128,6 +128,31 @@ describe("a session's move", () => {
     expect(fs.existsSync(path.join(folder, "clones/app", SECOND))).toBe(true);
   });
 
+  test("untracked credential files stay here and are named, with how to send one; the project's setup files go", () => {
+    const repo = checkout();
+    write(repo, "ops/prod.pem", "ADMINKEY\n");
+    const { result, stderr } = move(repo);
+    expect(result?.left).toEqual([path.join(repo, "ops/prod.pem")]);
+    expect(stderr).toContain("add one to copy under [setup]");
+    expect(onHost("src/app/.env")).toBe(true);
+    expect(hostFilesHolding("ADMINKEY")).toEqual([]);
+  });
+
+  test("a plain folder leaves its credential files here, the host's stay there, and coming home deletes neither", async () => {
+    const folder = path.join(home, "stuff");
+    write(folder, "notes.txt", "notes\n");
+    write(folder, "app/.env", "ADMINKEY\n");
+    const brought = await pushPath(host, folder);
+    expect(brought.left).toEqual([path.join(folder, "app/.env")]);
+    expect(hostFilesHolding("ADMINKEY")).toEqual([]);
+    write(path.join(hostHome, "stuff"), "app/.env", "HOST\n");
+    write(path.join(hostHome, "stuff"), "b/server.key", "HOST\n");
+    write(path.join(hostHome, "stuff"), "b/new.txt", "new\n");
+    expect(await pullPath(host, brought)).toBeNull();
+    expect(fs.readFileSync(path.join(folder, "app/.env"), "utf-8")).toBe("ADMINKEY\n");
+    expect(fs.readdirSync(path.join(folder, "b"))).toEqual(["new.txt"]);
+  });
+
   test("coming home keeps a file that was left even when the config has stopped naming it", () => {
     config(JSON.stringify({ move_leave_behind: "keys/admin" }));
     const folder = path.join(home, "stuff");

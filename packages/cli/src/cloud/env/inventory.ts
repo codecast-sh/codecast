@@ -242,7 +242,7 @@ const SKIP_DETAIL: Record<SyncSkipReason, { reason: string; fix?: string }> = {
   repo: { reason: "nested repositories: each has its own history and travels as a repository if a session worked in it" },
   special: { reason: "not regular files (devices, fifos)" },
   never: { reason: "matched by your [sync] never patterns" },
-  credential: { reason: "credential files that stay on this laptop" },
+  credential: { reason: "credential files that stay on this laptop", fix: "add the ones the project needs to copy under [setup] in .codecast/workspace.toml" },
 };
 
 /** Group a snapshot's skipped paths into one ledger item per reason. */

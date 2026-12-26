@@ -132,7 +132,8 @@ describe("readLaptopEnvironment", () => {
   });
   test("every finding is planned or skipped with a reason, and the snapshot rules decide repo files", async () => {
     const home = path.join(tmp, "home-full");
-    const app = repo(path.join(home, "src", "app"), { "package.json": "{}", "src/index.ts": "x", ".gitignore": "node_modules\n.env\nlocal.db\n" });
+    const app = repo(path.join(home, "src", "app"), { "package.json": "{}", "src/index.ts": "x", ".gitignore": "node_modules\n.env\nlocal.cfg\nlocal.db\n" });
+    fs.writeFileSync(path.join(app, "local.cfg"), "v");
     fs.writeFileSync(path.join(app, "src", "index.ts"), "changed");
     fs.writeFileSync(path.join(app, ".env"), "SECRET=1");
     fs.mkdirSync(path.join(app, "node_modules", "dep"), { recursive: true });
@@ -181,9 +182,10 @@ describe("readLaptopEnvironment", () => {
     expect(plan.repos.map((r) => r.name)).toEqual(["~/src/app", "~/src/app-wt"]);
     expect(plan.repos[1]!.worktreeOf).toBe(app);
     expect(byName("~/src/app: branches")?.paths).toEqual(["~/src/app-clean"]);
-    // .env (gitignored) travels; node_modules and the venv are rebuilt; the video stays.
+    // A gitignored file travels, but not one named like a credential; node_modules and the venv are rebuilt; the video stays.
     const snap = plan.repos[0]!.snapshot;
-    expect(execFileSync("git", ["-C", app, "ls-tree", "-r", "--name-only", snap.sha!], { encoding: "utf-8" })).toContain(".env");
+    expect(execFileSync("git", ["-C", app, "ls-tree", "-r", "--name-only", snap.sha!], { encoding: "utf-8" }).trim().split("\n")).toEqual([".gitignore", "local.cfg", "package.json", "src/index.ts"]);
+    expect(byName("~/src/app: a credential file that stays on its own machine")?.paths).toEqual([".env"]);
     expect(byName("~/src/app: rebuilt on each machine")?.paths).toEqual(expect.arrayContaining(["node_modules/", "py/env/"]));
     expect(byName("~/src/app: audio or video, fetched when needed")?.paths).toEqual(["demo.mp4"]);
     expect(byName(path.join(tmp, "scratchpad"))?.reason).toContain("outside your home folder");

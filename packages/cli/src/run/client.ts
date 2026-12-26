@@ -20,7 +20,8 @@ import type { ChildProcess } from "../proc.js";
 import * as os from "node:os";
 import * as path from "node:path";
 import { spawn, spawnSync } from "../proc.js";
-import { createWipSnapshotStrict, CLOUD_SEED_EXCLUDES } from "../wipSnapshot.js";
+import { credentialRule } from "../remote/credentialRule.js";
+import { createWipSnapshotStrict, CLOUD_SEED_EXCLUDES, type WipSnapshot } from "../wipSnapshot.js";
 import { shq } from "../remote/session-move.js";
 import { mergeManifests } from "../workspace/resolver.js";
 import { detectProject } from "../workspace/detect.js";
@@ -447,6 +448,9 @@ export interface SubmitInput {
   onAccepted?: (id: string) => void;
 }
 
+/** The checkout as a run's host gets it: its untracked credential files stay here, but for the ones the project's copy list names. */
+export const runSnapshot = (seedCwd: string): Promise<WipSnapshot | null> => createWipSnapshotStrict(seedCwd, { exclude: CLOUD_SEED_EXCLUDES, leave: credentialRule(seedCwd).leave });
+
 /** Snapshot, push and submit. Returns the record once the host has accepted the run. */
 export async function submitRun(input: SubmitInput): Promise<RunRecord> {
   const { plan, transport: t } = input;
@@ -455,13 +459,14 @@ export async function submitRun(input: SubmitInput): Promise<RunRecord> {
   const lap = (name: string, since: number) => { timings[name] = Date.now() - since; return Date.now(); };
 
   let t0 = Date.now();
-  const snap = await createWipSnapshotStrict(plan.seedCwd, { exclude: CLOUD_SEED_EXCLUDES }).catch((e: Error) => {
+  const snap = await runSnapshot(plan.seedCwd).catch((e: Error) => {
     throw new InfraError(`snapshot of ${plan.seedCwd} failed: ${lastLine(e.message)}`);
   });
   if (!snap) throw new InfraError(`${plan.seedCwd} has no commits to snapshot`, "commit once, then cast run");
   if (plan.cwdRel && spawnSync("git", ["-C", plan.seedCwd, "cat-file", "-e", `${snap.sha}:${plan.cwdRel}`]).status !== 0) {
     throw new InfraError(`${plan.cwdRel} is not in the snapshot`, "git ignores it, or it holds no files git would track; run from a directory the checkout tracks");
   }
+  if (snap.left.length && !input.quiet) io.err(`cast: credential files left on this machine: ${snap.left.join(", ")}\n`);
   t0 = lap("snapshotMs", t0);
   const origin = spawnSync("git", ["-C", plan.seedCwd, "remote", "get-url", "origin"], { encoding: "utf-8" });
   // Never a credential: an https origin with a token in it travels as the bare URL (the host fetches with its own access).

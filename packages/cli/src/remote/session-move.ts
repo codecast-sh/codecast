@@ -25,15 +25,17 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { credentialHealth, readFleetCredential, readFleetCredentialAsync, readFleetState, readProfileIndex } from "../ccAccounts.js";
-import { collectCopyFiles, containedRemotePath, InvalidWorkspaceManifest, manifestCopyEntries } from "../workspace/copyFiles.js";
+import { containedRemotePath } from "../workspace/copyFiles.js";
 import { laptopHome, trustOnlyBundle, type AgentAuthBundle } from "./agentAuth.js";
 import { AGENT_AUTH_RECEIVER } from "./agentAuthReceiver.py.js";
 import { deviceId as localDeviceId } from "./device.js";
 import { readLocalConfig } from "../config/readLocalConfig.js";
 import { claudeProjectDirName } from "../projectPathResolver.js";
-import { FOLDER_EXCLUDED_NAMES, leftBehindInFolder, leftBehindInRepo, reportLeft, SENT_REFS, withoutLeftBehind } from "./leaveBehind.js";
+import { addLeft, FOLDER_EXCLUDED_NAMES, leftBehindInFolder, leftBehindInRepo, reportLeft, SENT_REFS, withoutLeftBehind } from "./leaveBehind.js";
+import { credentialRule } from "./credentialRule.js";
 import { CLAUDE_PROJECTS, resolveLocalSession } from "./localSession.js";
-import { applySnapshotFastForward, buildSnapshotMessage, CLOUD_SEED_EXCLUDES, createWipSnapshot, isWipSnapshotMessage, remoteSnapshotScript, SNAPSHOT_IDENTITY, snapshotTreeShell } from "../wipSnapshot.js";
+import { credentialsLeftInPath, folderLeftOnHost, reportLeftOnHost, setupFiles } from "./moveCredentials.js";
+import { applySnapshotFastForward, buildSnapshotMessage, CLOUD_SEED_EXCLUDES, createWipSnapshot, isWipSnapshotMessage, remoteSnapshotScript, SNAPSHOT_IDENTITY, snapshotTreeShell, type LeaveNames } from "../wipSnapshot.js";
 import { defaultConfigDir } from "../config/configDir.js";
 import { readLocalCredential, readLocalCredentialAsync } from "../ccKeychain.js";
 import { remapContextPaths } from "../cloud/mirror/transform.js";
@@ -182,9 +184,9 @@ function rsyncFolder(localDir: string, flags: string[], from: string, to: string
   }
 }
 
-function rsyncUp(host: RemoteHost, localDir: string, remoteDir: string) {
+function rsyncUp(host: RemoteHost, localDir: string, remoteDir: string, keep: string[]) {
   rsyncFolder(localDir, ["-az", "--update", "-e", rsyncShell(host)],
-    `${localDir.replace(/\/?$/, "/")}`, `${sshDestination(host)}:${remoteDir.replace(/\/?$/, "/")}`);
+    `${localDir.replace(/\/?$/, "/")}`, `${sshDestination(host)}:${remoteDir.replace(/\/?$/, "/")}`, keep);
 }
 
 function rsyncDown(host: RemoteHost, remoteDir: string, localDir: string, opts: { delete?: boolean; keep?: string[] } = {}) {
@@ -211,7 +213,7 @@ function git(cwd: string, args: string[], env?: Record<string, string>): string 
   return execFileSync("git", ["-C", cwd, ...args], { encoding: "utf-8", maxBuffer: 64 * 1024 * 1024, ...(env ? { env: { ...process.env, ...env } } : {}) }).trim();
 }
 
-function gitSafe(cwd: string, args: string[]): { ok: boolean; out: string } {
+export function gitSafe(cwd: string, args: string[]): { ok: boolean; out: string } {
   try { return { ok: true, out: git(cwd, args) }; }
   catch (e) { return { ok: false, out: (e as { stderr?: Buffer }).stderr?.toString() ?? String(e) }; }
 }
@@ -348,7 +350,9 @@ function repairRemoteOrigin(host: RemoteHost, localCwd: string, remotePath: stri
  *  - The change is everything this folder did since the host last took its
  *    work: the snapshot LANDED_REF names to this folder's snapshot now
  *    (createWipSnapshot: a dangling commit through a temp index, so this
- *    folder's branch, index and tree stay exactly as they were).
+ *    folder's branch, index and tree stay exactly as they were). Untracked
+ *    credential files are in neither side's snapshot (credentialRule.ts), so
+ *    each machine keeps its own; the ones here are returned as `left`.
  *  - It is merged three-way, here (git merge-tree), with the host's working
  *    tree as it is now. Edits to the same lines on both sides refuse the move,
  *    naming the files; nothing on the host changes.
@@ -378,9 +382,10 @@ export async function gitPushWorktree(
   localRoot: string,
   remotePath: string,
   seedFrom?: string,
-): Promise<{ branch: string; head: string }> {
+): Promise<{ branch: string; head: string; left: string[] }> {
   const branch = currentBranch(localRoot);
-  const snap = await createWipSnapshot(localRoot, { exclude: CLOUD_SEED_EXCLUDES });
+  const rule = credentialRule(localRoot);
+  const snap = await createWipSnapshot(localRoot, { exclude: CLOUD_SEED_EXCLUDES, leave: rule.leave });
   if (!snap) throw new Error(`${localRoot} has no commit to move`);
   ensureRemoteRepo(host, localRoot, remotePath, seedFrom);
   // The repo's own ignore list (.git/info/exclude) is not something a push
@@ -397,12 +402,12 @@ export async function gitPushWorktree(
   // host's snapshot and the apply, refuses the apply; the next attempt merges
   // against the tree as it is then.
   for (let attempt = 1; ; attempt++) {
-    const landing = planLanding(host, localRoot, remotePath, url, branch, snap.sha);
+    const landing = planLanding(host, localRoot, remotePath, url, branch, snap.sha, rule);
     if (landing.commit !== snap.sha) push(landing.commit);
     try {
       ssh(host, landing.apply);
       markSynced(localRoot, host, remotePath, landing.commit);
-      return { branch, head: landing.commit };
+      return { branch, head: landing.commit, left: snap.left };
     } catch (e) {
       if (attempt >= 3) throw new Error(`the host checkout ${remotePath} kept changing under the move: ${((e as { stderr?: string }).stderr ?? String(e)).trim().slice(0, 300)}`);
     }
@@ -446,10 +451,11 @@ export function hostFactLine(key: string, expr: string): string {
  */
 export async function rehearseLanding(host: RemoteHost, localRoot: string, remotePath: string): Promise<{ hostHas: boolean; error: string | null }> {
   if (!remoteRepoExists(host, remotePath)) return { hostHas: false, error: null };
-  const snap = await createWipSnapshot(localRoot, { exclude: CLOUD_SEED_EXCLUDES });
+  const rule = credentialRule(localRoot);
+  const snap = await createWipSnapshot(localRoot, { exclude: CLOUD_SEED_EXCLUDES, leave: rule.leave });
   if (!snap) return { hostHas: true, error: `${localRoot} has no commit to move` };
   try {
-    planLanding(host, localRoot, remotePath, gitSshUrl(host, remotePath), currentBranch(localRoot), snap.sha);
+    planLanding(host, localRoot, remotePath, gitSshUrl(host, remotePath), currentBranch(localRoot), snap.sha, rule);
     return { hostHas: true, error: null };
   } catch (e) {
     return { hostHas: true, error: ((e as { stderr?: string }).stderr || (e instanceof Error ? e.message : String(e))).trim().slice(0, 400) };
@@ -459,19 +465,19 @@ export async function rehearseLanding(host: RemoteHost, localRoot: string, remot
 const LANDING_FACTS = ["snap", "branch", "tip", "landed"] as const;
 
 /** Shell that snapshots the host checkout and reports what a landing plans from: its snapshot, branch, this branch's tip and the last landing (empty when absent). */
-export function landingFactsScript(remotePath: string, branch: string): string {
+export function landingFactsScript(remotePath: string, branch: string, leave?: LeaveNames): string {
   const fact = (k: string) => `${HOST_FACT_MARK}${k}=%s\\n`;
   return [
-    `snap=$(${remoteSnapshotScript({ cwd: remotePath, ref: HOST_TREE_REF, exclude: CLOUD_SEED_EXCLUDES })})`,
+    `snap=$(${remoteSnapshotScript({ cwd: remotePath, ref: HOST_TREE_REF, exclude: CLOUD_SEED_EXCLUDES, leave })})`,
     `cd ${shq(remotePath)}`,
     `printf '${LANDING_FACTS.map(fact).join("")}' "$snap" "$(git rev-parse --abbrev-ref HEAD)" "$(git rev-parse -q --verify ${shq(`refs/heads/${branch}`)})" "$(git rev-parse -q --verify ${LANDED_REF})"`,
   ].join(" && ");
 }
 
 /** The host's side of a landing, read and merged here; `apply` is the script that lands it there. */
-function planLanding(host: RemoteHost, localRoot: string, remotePath: string, url: string, branch: string, sent: string): { commit: string; apply: string } {
+function planLanding(host: RemoteHost, localRoot: string, remotePath: string, url: string, branch: string, sent: string, leave: LeaveNames): { commit: string; apply: string } {
   const q = shq(remotePath);
-  const facts = parseHostFacts(ssh(host, landingFactsScript(remotePath, branch)), LANDING_FACTS);
+  const facts = parseHostFacts(ssh(host, landingFactsScript(remotePath, branch, leave)), LANDING_FACTS);
   const hostSnap = facts.snap, hostBranch = facts.branch;
   const branchTip = facts.tip || "-", landed = facts.landed || "-";
   if (!hostSnap) throw new Error(`could not snapshot the host checkout ${remotePath}`);
@@ -600,6 +606,9 @@ function remoteBackRef(branch: string): string {
  * the remote runs its own codecast version and can't call ours), and we replay it
  * here as uncommitted work on top of its real commits.
  *
+ * The untracked credential files the host has stay there and are returned as
+ * `left`; one that an earlier move had carried is not removed here for it.
+ *
  * Any local tree state is backed up to a ref before it's overwritten — see
  * applySnapshotFastForward.
  */
@@ -608,15 +617,18 @@ export async function gitPullWorktree(
   localCwd: string,
   remotePath: string,
   start?: string,
-): Promise<{ ff: boolean; reason?: string; appliedWork?: boolean; conflicts?: string[] }> {
+): Promise<{ ff: boolean; reason?: string; appliedWork?: boolean; conflicts?: string[]; left?: string[] }> {
+  const rule = credentialRule(localCwd);
   const branch = currentBranch(localCwd);
   const ref = remoteBackRef(branch);
   let skip: string[] = [];
   try {
     skip = ssh(host, `python3 -c ${shq(mirrorUntouchedInCheckoutScript())} ${shq(remotePath)} 2>/dev/null || true`).split("\n").filter(Boolean);
   } catch { /* no stamp read: every change comes home */ }
+  let left: string[];
   try {
-    ssh(host, remoteSnapshotScript({ cwd: remotePath, ref, exclude: CLOUD_SEED_EXCLUDES }));
+    ssh(host, remoteSnapshotScript({ cwd: remotePath, ref, exclude: CLOUD_SEED_EXCLUDES, leave: rule }));
+    left = ssh(host, `cd ${shq(remotePath)} && git ls-files -z --others --exclude-standard -- ${rule.names.flatMap((n) => [`:(top,icase,glob)**/${n}`, `:(top,icase,glob)**/${n}/**`]).map(shq).join(" ")}`).split("\0").filter((f) => f && rule.leave(f));
   } catch (e) {
     const err = e as { stderr?: Buffer; message?: string };
     return { ff: false, reason: `could not snapshot the remote worktree: ${(err.stderr?.toString() || err.message || String(e)).slice(0, 200)}` };
@@ -629,10 +641,10 @@ export async function gitPullWorktree(
     return { ff: false, reason: `could not fetch the remote snapshot: ${(err.stderr?.toString() || err.message || String(e)).slice(0, 200)}` };
   }
   const synced = gitSafe(localCwd, ["rev-parse", "--verify", "-q", `${syncedRef(host, remotePath)}^{commit}`]);
-  const applied = await applySnapshotFastForward(localCwd, ref, { start: synced.ok && synced.out ? synced.out : start, skip });
+  const applied = await applySnapshotFastForward(localCwd, ref, { start: synced.ok && synced.out ? synced.out : start, skip: [...skip, ...left] });
   if (!applied.ok) return { ff: false, reason: applied.reason };
   markSynced(localCwd, host, remotePath, git(localCwd, ["rev-parse", ref]));
-  return { ff: true, appliedWork: applied.appliedWork, conflicts: applied.conflicts };
+  return { ff: true, appliedWork: applied.appliedWork, conflicts: applied.conflicts, ...(left.length ? { left } : {}) };
 }
 
 // --------------------------------------------------------------------------
@@ -950,7 +962,7 @@ export function verifyRemoteSync(
     // same recipe as snapshotTree), so uncommitted and untracked work count.
     const lines = ssh(
       host,
-      `cd ${shq(remoteCwd)} && git rev-parse HEAD && t=$(mktemp -d) && (${snapshotTreeShell("$t/index", CLOUD_SEED_EXCLUDES)} && GIT_INDEX_FILE="$t/index" git diff-index --cached --name-only ${shq(tree)} | wc -l); s=$?; rm -rf "$t"; exit $s`,
+      `cd ${shq(remoteCwd)} && git rev-parse HEAD && t=$(mktemp -d) && (${snapshotTreeShell("$t/index", CLOUD_SEED_EXCLUDES, credentialRule(localCwd))} && GIT_INDEX_FILE="$t/index" git diff-index --cached --name-only ${shq(tree)} | wc -l); s=$?; rm -rf "$t"; exit $s`,
     ).trim().split("\n");
     remoteHead = lines[0]?.trim() || null;
     const dirty = parseInt(lines[2]?.trim() ?? "", 10);
@@ -1075,15 +1087,14 @@ export async function pushSession(sessionId: string, host: RemoteHost, opts: { s
     // sibling pushed (its snapshot, never this folder's plain HEAD).
     if (repo) verification = verifyRemoteSync(host, root, remoteRoot, opts.pushedHead);
   } else if (repo) {
-    const { head } = await gitPushWorktree(host, root, remoteRoot, seedFor(host, root));
+    const { head } = await pushRepo(host, root, remoteRoot, left);
     pushedHead = head;
-    copyGitignoredFiles(host, root, remoteRoot, { left }); // .env etc, not carried by git
     // Verify against what landed (the merged commit), not local HEAD.
     verification = verifyRemoteSync(host, root, remoteRoot, head);
   } else {
-    pushFolder(host, s.cwd, remoteCwd, left);
+    await pushFolder(host, s.cwd, remoteCwd, left);
   }
-  reportLeft(left);
+  reportLeft(left, undefined, root);
   const brought: BroughtPath[] = [];
   for (const p of opts.bring ?? []) brought.push(await pushPath(host, p));
   // 4. transcript, its laptop paths rewritten to the host's, and the session
@@ -1102,11 +1113,19 @@ export async function pushSession(sessionId: string, host: RemoteHost, opts: { s
 }
 
 /** A path brought whole moves as a repository only from its own top level. */
-const movesAsRepo = (p: string) => isWorktree(p) && gitRootOf(p) === p;
+export const movesAsRepo = (p: string) => isWorktree(p) && gitRootOf(p) === p;
 
 /** The credential files bringing `p` leaves on this machine; throws when that cannot be told. */
 export function leftInPath(p: string): string[] {
   return movesAsRepo(p) ? leftBehindInRepo(p) : leftBehindInFolder(p);
+}
+
+/** A checkout and its setup files (.env etc), which git does not carry. What stays is added to `left` as absolute paths. */
+async function pushRepo(host: RemoteHost, root: string, remote: string, left: string[]): Promise<{ head: string }> {
+  const pushed = await gitPushWorktree(host, root, remote, seedFor(host, root));
+  const copied = copyGitignoredFiles(host, root, remote, { left });
+  addLeft(left, pushed.left.filter((rel) => !copied.includes(rel)).map((rel) => path.join(root, rel)));
+  return pushed;
 }
 
 /** A linked worktree seeds from the host's checkout of its main repository, so only its own snapshot crosses. */
@@ -1129,18 +1148,23 @@ function rsyncSessionDir(localDir: string, remoteDir: string, host: RemoteHost, 
  * Other sessions may share the host's copy too, so nothing there is deleted,
  * and a file changed there more recently than here stays. A repository with no
  * commit yet stays one on the host, on the same branch, and its gitignored
- * secrets (.env) come along as they would for a checkout with commits.
+ * setup files (.env) come along as they would for a checkout with commits.
+ * Untracked credential files stay here and are added to `left`.
  */
-function pushFolder(host: RemoteHost, localDir: string, remoteDir: string, left: string[]): void {
+async function pushFolder(host: RemoteHost, localDir: string, remoteDir: string, left: string[]): Promise<void> {
   ssh(host, `mkdir -p ${shq(remoteDir)}`);
-  rsyncUp(host, localDir, remoteDir);
+  const named = await credentialsLeftInPath(localDir);
+  rsyncUp(host, localDir, remoteDir, named);
+  const carry = (from: string, to: string) => new Set(copyGitignoredFiles(host, from, to, { left }).map((rel) => path.join(fs.realpathSync(from), rel)));
+  let copied = new Set<string>();
   const unborn = gitSafe(localDir, ["symbolic-ref", "--short", "HEAD"]);
   if (unborn.ok && !isWorktree(localDir)) {
     const top = gitRootOf(localDir);
     const remoteTop = remoteRepoPath(host, top);
     ssh(host, `mkdir -p ${shq(remoteTop)} && cd ${shq(remoteTop)} && { git rev-parse --git-dir >/dev/null 2>&1 || git init -q -b ${shq(unborn.out)}; }`);
-    copyGitignoredFiles(host, top, remoteTop, { left });
+    copied = carry(top, remoteTop);
   }
+  addLeft(left, named.filter((f) => !copied.has(f)));
 }
 
 /**
@@ -1155,14 +1179,13 @@ export async function pushPath(host: RemoteHost, localPath: string): Promise<Bro
   try {
     const left = leftInPath(localPath);
     if (repo) {
-      const { head } = await gitPushWorktree(host, localPath, remote, seedFor(host, localPath));
-      copyGitignoredFiles(host, localPath, remote, { left });
-      reportLeft(left);
+      const { head } = await pushRepo(host, localPath, remote, left);
+      reportLeft(left, undefined, localPath);
       return { local: localPath, remote, kind: "repo", head, ...(left.length ? { left } : {}) };
     }
     if (!fs.existsSync(localPath)) throw new Error("no longer exists here");
-    pushFolder(host, localPath, remote, left);
-    reportLeft(left);
+    await pushFolder(host, localPath, remote, left);
+    reportLeft(left, undefined, localPath);
     return { local: localPath, remote, kind: "folder", ...(left.length ? { left } : {}) };
   } catch (e) {
     return { local: localPath, remote, kind: repo ? "repo" : "folder", error: (e instanceof Error ? e.message : String(e)).slice(0, 300) };
@@ -1179,9 +1202,11 @@ export async function pullPath(host: RemoteHost, b: BroughtPath): Promise<string
   try {
     if (b.kind === "repo") {
       const r = await gitPullWorktree(host, b.local, b.remote, b.head);
+      reportLeftOnHost(b.remote, r.left);
       return r.ff && !r.conflicts?.length ? null : (r.reason ?? `conflicts in ${r.conflicts?.join(", ")}`);
     }
-    rsyncFolder(b.local, ["-az", "--update", "-e", rsyncShell(host)], `${sshDestination(host)}:${b.remote.replace(/\/?$/, "/")}`, `${b.local.replace(/\/?$/, "/")}`, b.left);
+    const keep = [...(b.left ?? []), ...await folderLeftOnHost(host, b.remote, b.local)];
+    rsyncFolder(b.local, ["-az", "--update", "-e", rsyncShell(host)], `${sshDestination(host)}:${b.remote.replace(/\/?$/, "/")}`, `${b.local.replace(/\/?$/, "/")}`, keep);
     return null;
   } catch (e) {
     return (e instanceof Error ? e.message : String(e)).slice(0, 300);
@@ -1269,12 +1294,13 @@ export async function pullSession(
     const localRoot = gitRootOf(move.localCwd);
     const remoteRoot = move.remoteRoot ?? move.remoteCwd;
     const pulled = await gitPullWorktree(host, localRoot, remoteRoot, move.pushedHead ?? move.verification?.remoteHead ?? undefined);
+    reportLeftOnHost(remoteRoot, pulled.left);
     if (!pulled.ff || pulled.conflicts?.length || !opts.aloneInCheckout) return pulled;
     if (!(await opts.aloneInCheckout(remoteRoot).catch(() => false))) return { ...pulled, hostKept: "another session works in the host checkout" };
     const kept = clearHostLeftovers(host, localRoot, remoteRoot);
     return kept ? { ...pulled, hostKept: kept } : { ...pulled, hostCleared: true };
   }
-  rsyncDown(host, move.remoteCwd, move.localCwd, { delete: true, keep: move.left });
+  rsyncDown(host, move.remoteCwd, move.localCwd, { delete: true, keep: [...(move.left ?? []), ...await folderLeftOnHost(host, move.remoteCwd, move.localCwd)] });
   return { ff: true };
 }
 
@@ -1312,36 +1338,10 @@ export function copyGitignoredFiles(
   const rsync = opts.rsync ?? ((args: string[]) => { execFileSync("rsync", args, { stdio: "pipe" }); });
   const mkdirRemote = opts.mkdirRemote ?? ((d: string) => { ssh(host, `mkdir -p ${shq(d)}`); });
 
-  let root: string;
-  try {
-    root = fs.realpathSync(localCwd);
-  } catch {
-    return [];
-  }
+  if (!fs.existsSync(localCwd)) return [];
+  const root = fs.realpathSync(localCwd);
 
-  let candidates: string[] = [];
-  try {
-    candidates = manifestCopyEntries(root);
-  } catch (err) {
-    // A manifest that exists and does not parse is a declaration this transfer
-    // must not guess around. A resolver that could not run at all (no git, no
-    // detectable project) is the ordinary case the fallback list is for.
-    if (err instanceof InvalidWorkspaceManifest) {
-      warn(`setup-file copy skipped: ${err.message}`);
-      return [];
-    }
-  }
-  if (candidates.length === 0) {
-    candidates = [".env", ".env.local", ".env.development", ".env.production"];
-  }
-
-  let files: string[];
-  try {
-    files = collectCopyFiles(root, candidates);
-  } catch (err) {
-    warn(`setup-file copy refused: ${err instanceof Error ? err.message : String(err)}`);
-    return [];
-  }
+  const files = setupFiles(root, warn);
 
   const copied: string[] = [];
   for (const rel of withoutLeftBehind(root, files, opts.left)) {

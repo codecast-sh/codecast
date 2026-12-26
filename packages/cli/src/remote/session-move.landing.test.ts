@@ -3,7 +3,9 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { clearHostLeftovers, cloneInto, gitPullWorktree, gitPushWorktree, remoteRepoPath, syncedRef, verifyRemoteSync, type RemoteHost } from "./session-move.js";
+import { clearHostLeftovers, cloneInto, gitPullWorktree, gitPushWorktree, LANDED_REF, remoteRepoPath, syncedRef, verifyRemoteSync, type RemoteHost } from "./session-move.js";
+
+import { createWipSnapshot } from "../wipSnapshot.js";
 
 // A move lands in the host's checkout of the repository, which other sessions
 // share the way they share the laptop folder. These run the real git on both
@@ -210,6 +212,39 @@ describe("a move merges into the host checkout", () => {
 });
 
 describe("host paths mirror this machine's", () => {
+  test("untracked credential files stay on their machine, both ways, but for the ones the project names", async () => {
+    commit(laptop, ".codecast/workspace.toml", `[setup]\ncopy = ["app/.env.shared"]\n`);
+    for (const f of ["app/.env.local", "Certs/Key.PEM", "app/.env.shared"]) write(laptop, f, "LAPTOP\n");
+    const { left } = await gitPushWorktree(host, laptop, hostRepo);
+    expect(left.sort()).toEqual(["Certs/Key.PEM", "app/.env.local"]);
+    expect(git(hostRepo, "ls-files", "--others", "--exclude=.codecast")).toBe("app/.env.shared");
+    write(hostRepo, "app/.env.local", "HOST\n");
+    write(hostRepo, "ops/id_ed25519", "HOST\n");
+    write(hostRepo, "done.txt", "done\n");
+    expect(verifyRemoteSync(host, laptop, hostRepo).remoteDirty).toBe(2);
+    const home = await gitPullWorktree(host, laptop, hostRepo);
+    expect(home.left?.sort()).toEqual(["app/.env.local", "ops/id_ed25519"]);
+    expect(read(laptop, "done.txt")).toBe("done\n");
+    expect(read(laptop, "app/.env.local")).toBe("LAPTOP\n");
+    expect(fs.existsSync(path.join(laptop, "ops"))).toBe(false);
+  });
+
+  test("one an earlier move carried is not removed on either side", async () => {
+    write(laptop, "app/.env.local", "SAME\n");
+    write(hostRepo, "app/.env.local", "SAME\n");
+    const { sha } = (await createWipSnapshot(laptop))!;
+    git(hostRepo, "fetch", "-q", laptop, `${sha}:${LANDED_REF}`);
+    git(hostRepo, "update-ref", LANDED_REF, sha);
+    git(laptop, "update-ref", syncedRef(host, hostRepo), sha);
+    write(hostRepo, "host.txt", "host\n");
+    expect(await gitPullWorktree(host, laptop, hostRepo)).toMatchObject({ ff: true, left: ["app/.env.local"] });
+    expect(read(laptop, "host.txt")).toBe("host\n");
+    write(laptop, "a.txt", lines("a1", "a2", "laptop"));
+    await gitPushWorktree(host, laptop, hostRepo);
+    expect(read(hostRepo, "a.txt")).toBe(lines("a1", "a2", "laptop"));
+    for (const at of [laptop, hostRepo]) expect(read(at, "app/.env.local")).toBe("SAME\n");
+  });
+
   test("a folder under the home keeps its place; the home itself and outside folders go under remoteBaseDir", () => {
     const home = process.env.HOME!;
     expect(remoteRepoPath(host, path.join(home, "src", "app"))).toBe(path.join(dir, "host", "src", "app"));
