@@ -1,10 +1,10 @@
 // `cast dev` and the project's [vault]: a read Ask first holds stops before any server starts.
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { NEEDS_APPROVAL_EXIT } from "../secrets/approval.js";
-import { vaultEnv } from "./devCli.js";
+import { fixtureStart, ownFixtureOnly, vaultEnv } from "./devCli.js";
 
 const realFetch = globalThis.fetch;
 const realExit = process.exit;
@@ -48,4 +48,37 @@ test("a mapped login with no password is a gap: an optional line starts without 
   expect(await vaultEnv(deps, { DATABASE_PASSWORD: { secret: "db-login", required: false } }, (l) => said.push(l))!()).toEqual({});
   expect(said).toEqual(["DATABASE_PASSWORD: db-login is a login with no password: store one with cast vault rotate db-login. Starting without it"]);
   await expect(vaultEnv(deps, { DATABASE_PASSWORD: { secret: "db-login", required: true } }, () => {})!()).rejects.toThrow("required in [vault]: DATABASE_PASSWORD: db-login is a login with no password");
+});
+
+describe("cast dev --fixture", () => {
+  function app(scripts: Record<string, string>): string {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "dev-fixture-"));
+    fs.mkdirSync(path.join(root, "packages/web"), { recursive: true });
+    fs.writeFileSync(path.join(root, "bun.lock"), "");
+    fs.writeFileSync(path.join(root, "package.json"), "{}");
+    fs.writeFileSync(path.join(root, "packages/web/vite.config.ts"), "");
+    fs.writeFileSync(path.join(root, "packages/web/package.json"), JSON.stringify({ scripts }));
+    return root;
+  }
+
+  test("starts the web app's dev:fixture script alone, with none of the project's secrets", () => {
+    const root = app({ dev: "vite", "dev:fixture": "vite" });
+    fs.mkdirSync(path.join(root, ".codecast"));
+    fs.writeFileSync(path.join(root, ".codecast/workspace.toml"), '[vault]\nDATABASE_URL = "staging-db"\n');
+    const { service, manifest } = fixtureStart(root, []);
+    expect(service.spec.start).toBe('cd packages/web && bun run dev:fixture --port "$PORT_FIXTURE"');
+    expect(manifest.vault).toBeUndefined();
+  });
+
+  test("with no such script it stops, and never offers the ordinary dev server instead", () => {
+    expect(() => fixtureStart(app({ dev: "vite" }), [])).toThrow("this project has no test copy");
+  });
+
+  test("takes no service name", () => {
+    expect(() => fixtureStart(app({ dev: "vite", "dev:fixture": "vite" }), ["web"])).toThrow("takes no service name (got web)");
+  });
+
+  test("a server someone else started on its port never passes for the test copy", () => {
+    expect(ownFixtureOnly({ name: "web-fixture", state: "external", port: 3600, url: "http://localhost:3600" }).state).toBe("failed");
+  });
 });
