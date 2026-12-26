@@ -308,3 +308,64 @@ describe("credential files", () => {
     await expect(sshHostSide(host, "/w", "c1", local).send(git(local, "rev-parse", "HEAD"))).rejects.toThrow("holds a file that must stay on this machine");
   });
 });
+
+describe("a key a side left is neither deleted nor overwritten", () => {
+  const pair = (way: "host" | "laptop") => way === "host" ? [local, hostDir] as const : [hostDir, local] as const;
+
+  test.each(["host", "laptop"] as const)("a file that takes the place of a folder holding one on the %s", async (way) => {
+    const [from, to] = pair(way);
+    const state: SyncState = {};
+    await syncTick(local, state, hostSide(), opts);
+    put(to, "conf/.env", "KEY\n");
+    await syncTick(local, state, hostSide(), opts);
+    put(from, "conf", "now a file\n");
+    put(from, "b.txt", "edit\n");
+    await expect(syncTick(local, state, hostSide(), opts)).rejects.toThrow("conf is a file on the other machine and a folder here that holds conf/.env");
+    expect([read(to, "conf/.env"), read(to, "b.txt")]).toEqual(["KEY\n", "b\n"]);
+    fs.renameSync(path.join(to, "conf"), path.join(to, "conf-here"));
+    await syncTick(local, state, hostSide(), opts);
+    expect([read(to, "conf-here/.env"), read(to, "b.txt"), read(from, "conf-here/.env")]).toEqual(["KEY\n", "edit\n", null]);
+  });
+
+  test.each(["host", "laptop"] as const)("a link that takes the place of a folder holding one on the %s", async (way) => {
+    const [from, to] = pair(way);
+    const state: SyncState = {};
+    await syncTick(local, state, hostSide(), opts);
+    put(to, "conf/.env", "KEY\n");
+    fs.symlinkSync("b.txt", path.join(from, "conf"));
+    put(from, "b.txt", "edit\n");
+    await expect(syncTick(local, state, hostSide(), opts)).rejects.toThrow("conf is a file on the other machine and a folder here that holds conf/.env");
+    expect([read(to, "conf/.env"), read(to, "b.txt")]).toEqual(["KEY\n", "b\n"]);
+    fs.renameSync(path.join(to, "conf"), path.join(to, "conf-here"));
+    await syncTick(local, state, hostSide(), opts);
+    expect([read(to, "conf-here/.env"), read(to, "b.txt"), read(from, "conf-here/.env")]).toEqual(["KEY\n", "edit\n", null]);
+  });
+
+  test.each(["host", "laptop"] as const)("the folder around one deleted on the other side, key on the %s", async (way) => {
+    const [from, to] = pair(way);
+    put(hostDir, "conf/a.txt", "a\n");
+    const state: SyncState = {};
+    await syncTick(local, state, hostSide(), opts);
+    put(to, "conf/.env", "KEY\n");
+    fs.rmSync(path.join(from, "conf"), { recursive: true });
+    await syncTick(local, state, hostSide(), opts);
+    expect([read(to, "conf/a.txt"), read(to, "conf/.env")]).toEqual([null, "KEY\n"]);
+  });
+
+  test.each(["host", "laptop"] as const)("one listed, carried, then no longer listed, the other side's changed or gone: key on the %s", async (way) => {
+    const [from, to] = pair(way);
+    const scope = { copyList: ["conf/.env"] };
+    const listed = { ...hostSide(), snapshot: () => runSide<SnapshotResult>({ op: "snapshot", cwd: hostDir, commit: true, ref: "refs/codecast/sync/c1", scope }), land: (sha: string, expectTree: string) => runSide<LandResult>({ op: "land", cwd: hostDir, sha, expectTree, scope }) };
+    const state: SyncState = {};
+    put(hostDir, "conf/.env", "SAME\n");
+    await syncTick(local, state, listed, { ...opts, scope });
+    expect(read(local, "conf/.env")).toBe("SAME\n");
+    put(from, "conf/.env", "CHANGED\n");
+    await syncTick(local, state, hostSide(), opts);
+    expect(read(to, "conf/.env")).toBe("SAME\n");
+    fs.rmSync(path.join(from, "conf"), { recursive: true });
+    put(from, "b.txt", "edit\n");
+    await syncTick(local, state, hostSide(), opts);
+    expect([read(to, "conf/.env"), read(to, "b.txt")]).toEqual(["SAME\n", "edit\n"]);
+  });
+});

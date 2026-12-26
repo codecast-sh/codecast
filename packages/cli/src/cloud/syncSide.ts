@@ -349,6 +349,25 @@ async function applyDiff(from, to) {
     if (meta.length < 5) continue;
     edits.push({ mode: meta[1], sha: meta[3], status: meta[4], path: raw[i + 1] });
   }
+  // A folder one of these files replaces is removed whole. What only this machine has in it, a key left out of the
+  // snapshot say, would go with it: nothing is written then. Only what a machine rebuilds itself may go.
+  const onlyHere = (dir, had) => {
+    for (const e of fs.readdirSync(path.join(cwd, dir), { withFileTypes: true })) {
+      const r = dir + "/" + e.name;
+      if (had.has(r) || e.name === ".DS_Store" || (e.isDirectory() && REBUILT.has(e.name))) continue;
+      const found = e.isDirectory() ? onlyHere(r, had) : r;
+      if (found) return found;
+    }
+    return null;
+  };
+  for (const e of edits) {
+    if (e.status === "D" || e.mode === "160000") continue;
+    let st; try { st = fs.lstatSync(path.join(cwd, e.path)); } catch { continue; }
+    if (!st.isDirectory()) continue;
+    const had = new Set((await git(["--literal-pathspecs", "ls-tree", "-r", "-z", "--name-only", "--full-tree", from, "--", e.path])).stdout.split("\0"));
+    const kept = onlyHere(e.path, had);
+    if (kept) throw new Error(e.path + " is a file on the other machine and a folder here that holds " + kept + ", which is only on this machine; move one of them, nothing was changed");
+  }
   const blobs = edits.filter((e) => e.status !== "D" && e.mode !== "160000").map((e) => e.sha);
   const bodies = new Map();
   if (blobs.length) {
