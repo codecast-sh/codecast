@@ -583,7 +583,7 @@ A browser pane sends the headers too, when it opens a page on one of those two a
 
 One limit on the desktop app. Apps you install in Codecast run in their own storage, apart from the app's windows, and send no headers, so a request they make to your server meets the proxy without a token. Let the paths they call through the proxy, as in the table above.
 
-Two limits on the phone. A published page opened in the app sends the headers on its first load only, so the page's own scripts and images need the proxy to let them through (a session cookie set by the proxy also works). The notification extension's push prefetch does not send the headers or a client certificate yet, so a conversation loads its new rows when the app opens instead of before.
+Two limits on the phone. A published page opened in the app sends the headers on its first load only. The page's own images, stylesheets, scripts, fonts and video then load through the session cookie the proxy sets, if that cookie has `SameSite=None` or no `SameSite` at all (the default in Cloudflare Access). They do not load when the cookie is `Lax` or `Strict`, or when the proxy sets none, as Cloudflare does with strict service token authentication on. A `fetch` that the page itself makes to your server does not get through in any of these cases. The notification extension's push prefetch does not send the headers or a client certificate yet, so a conversation loads its new rows when the app opens instead of before.
 
 ### Behind a proxy that asks for a client certificate
 
