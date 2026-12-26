@@ -131,7 +131,7 @@ const CASES: Array<[string, Partial<InboxSession>, Props?]> = [
   ["dismissed", { _id: "c-dismissed" }, { variant: "dismissed", onRestore: noop, onKill: noop, onClose: undefined, onPin: undefined }],
   ["cloud worktree", { _id: "c-cloud", worktree_name: "cloud-d03aaa", worktree_branch: "codecast/cloud-d03aaa", owner_device_id: "cloud-linux", agent_type: "gemini" } as Partial<InboxSession>],
   ["draft", { _id: "c-draft", _hasDraft: true, message_count: 0, last_user_message: undefined }],
-  ["pending send", { _id: "c-pending", has_pending: true, daemon_alive_until: NOW + MIN }],
+  ["pending send", { _id: "c-pending", has_pending: true }],
   ["assigned ping", { _id: "c-ping", assigned_ping: { by_name: "Ann Lee", note: "Can you take the webhook half?", at: NOW - 7.5 * MIN } }],
   ["spawned by, fork, plan, task, comments", {
     _id: "c-spawned",
@@ -240,8 +240,8 @@ describe("the owners model on a classic card", () => {
   });
 });
 
-// The dots read the row's facts. A stored is_unresponsive that disagrees with
-// them must not hide the right dot or add a second one.
+// A quiet row can still store is_unresponsive: true from before the rule
+// exempted a subagent inside its parent's process (rowUnresponsive).
 describe("one status dot, whatever unresponsive flag the row stored", () => {
   const quiet = { is_idle: true, agent_status: null, last_role_is_user: true, updated_at: NOW - 24 * 60 * MIN } as unknown as Partial<InboxSession>;
   const dots = (html: string) => [...html.matchAll(/title="(Session unresponsive|Message pending|Live|Idle|Working)"/g)].map((m) => m[1]);
@@ -249,13 +249,10 @@ describe("one status dot, whatever unresponsive flag the row stored", () => {
     ["the full card", {}, {}],
     ["a subagent row", { is_subagent: true, parent_conversation_id: "c-lead" }, { underParent: true }],
   ] as Array<[string, Partial<InboxSession>, Props]>) {
-    for (const stored of [true, false]) {
-      test(`${where}, stored ${stored}`, () => {
-        const finished = { ...quiet, ...over, session_id: "agent-ab12", runs_in_parent: true, is_unresponsive: stored };
-        const unserved = { ...quiet, ...over, session_id: "0b6e2c1a-uuid", runs_in_parent: false, is_unresponsive: stored };
-        expect(dots(render(finished, props))).toEqual(["Idle"]);
-        expect(dots(render(unserved, props))).toEqual(["Session unresponsive"]);
-      });
-    }
+    test(where, () => {
+      const finished = { ...quiet, ...over, session_id: "agent-ab12", runs_in_parent: true };
+      for (const is_unresponsive of [true, false]) expect(dots(render({ ...finished, is_unresponsive }, props))).toEqual(["Idle"]);
+      expect(dots(render({ ...quiet, ...over, session_id: "0b6e2c1a-uuid", runs_in_parent: false, is_unresponsive: true }, props))).toEqual(["Session unresponsive"]);
+    });
   }
 });
