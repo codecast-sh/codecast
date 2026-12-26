@@ -718,7 +718,7 @@ async function runPublish(deps: PublishDeps, target: string, options: PublishOpt
     console.log(result.url);
   } else {
     printPublishResult(result, title, access, showsVideo, app);
-    if (options.public && !result.updated) console.log(fmt.muted("  This is a new page. A closed page another session's decision made from the same file stays closed; to open that one: cast publish set <its slug> --public"));
+    if (options.public && !result.updated) console.log(fmt.muted("  This is a new page. Any closed page that another session's decision made from the same file stays closed; to open one: cast publish set <its slug> --public"));
   }
   await warmEdge(deps, result, access);
   if (options.open && result?.url) await open(result.url).catch(() => {});
