@@ -1830,6 +1830,7 @@ let remoteLogQueue: RemoteLog[] = [];
 let logSwitch: typeof import("./telemetrySwitch.js") | undefined;
 const logsOff = () => !logSwitch || logSwitch.logUploadsOff();
 let syncServiceRef: SyncService | null = null;
+let taskSchedulerRef: TaskScheduler | null = null;
 let retryQueueRef: RetryQueue | null = null;
 // The Claude Code cloud poller, when running: delivery and the create path ask
 // it whether a session is a cloud mirror (claudeCloud.ts).
@@ -4260,9 +4261,8 @@ async function pollDaemonCommands(): Promise<void> {
         logLifecycle("self_heal_restart", `Backend recovered after ${downSec}s down, restarting`);
         sendLogImmediate("warn", `[LIFECYCLE] self_heal_restart: backend recovered after ${downSec}s down`, { error_code: "self_heal_restart" });
         saveDaemonState({ lastSelfHealRestart: Date.now() });
-        flushRemoteLogs()
-          .then(() => restartDaemonProcess("backend recovered after outage"))
-          .catch(() => restartDaemonProcess("backend recovered after outage"));
+        const restart = () => plannedRestart("backend recovered after outage");
+        void flushRemoteLogs().then(restart, restart);
         return;
       }
     }
@@ -5852,7 +5852,7 @@ async function runSelfUpdate(why: string, at?: number): Promise<void> {
     try { fs.writeFileSync(updateRequestedFile(), String(Date.now()), { mode: 0o600 }); } catch { /* recorded as automatic */ }
     logLifecycle("update_complete", `Binary replaced from v${currentVersion}, restarting`);
     await flushRemoteLogs();
-    restartDaemonProcess(why);
+    await plannedRestart(why);
     return;
   }
   updateRun = failed;
@@ -7530,7 +7530,7 @@ async function executeRemoteCommand(
           }),
         });
         setTimeout(() => {
-          restartDaemonProcess("remote restart command");
+          void plannedRestart("remote restart command");
         }, 1000);
         return;
       }
@@ -29455,6 +29455,17 @@ function restartDaemonProcess(reason: string, stalledTimers = false): void {
   process.exit(0);
 }
 
+// Every restart a live event loop decides on goes through here. The process ends without the graceful shutdown, so the
+// triggers whose precheck it cuts off are handed back first. The stalled-timer self heal calls restartDaemonProcess
+// itself: the hand-back's limit is a timer too, and might never fire there.
+async function plannedRestart(reason: string): Promise<void> {
+  try {
+    await taskSchedulerRef?.handBackUnstarted();
+  } finally {
+    restartDaemonProcess(reason);
+  }
+}
+
 // Cross-platform self-heal. setInterval/setTimeout do not reliably survive a long
 // system sleep (kqueue-timer death on macOS, similar hazards elsewhere): they stop
 // firing and never re-arm, so the daemon stays alive but every interval-based safety
@@ -30131,7 +30142,7 @@ async function checkForForcedUpdate(syncService: SyncService): Promise<boolean> 
       if (result.success) {
         logLifecycle("forced_update_complete", `Binary replaced from v${currentVersion}, target>=${minVersion}`);
         await flushRemoteLogs();
-        restartDaemonProcess(`forced update to >=${minVersion}`);
+        await plannedRestart(`forced update to >=${minVersion}`);
       } else {
         logLifecycle("forced_update_failed", `current=${currentVersion} target>=${minVersion} error=${result.error}`);
         await flushRemoteLogs();
@@ -30205,7 +30216,7 @@ async function checkSourceChanged(): Promise<void> {
     try { fs.writeFileSync(SOURCE_RESTART_FILE, JSON.stringify({ lastRestartAt: Date.now(), to: observed }), { mode: 0o600 }); } catch {}
     logLifecycle("source_change_restart", `${sourceRestartState.bootId} -> ${observed}`);
     await flushRemoteLogs().catch(() => {});
-    restartDaemonProcess(`daemon source changed (${sourceRestartState.bootId} -> ${observed})`);
+    await plannedRestart(`daemon source changed (${sourceRestartState.bootId} -> ${observed})`);
   } catch (err) {
     log(`[SOURCE] source check failed: ${err instanceof Error ? err.message : String(err)}`);
   } finally {
@@ -30244,9 +30255,8 @@ async function checkDiskVersionMismatch(): Promise<void> {
       if (restartWaitsForSends(`the restart onto v${diskVersion}`, log)) return;
       log(`Disk version mismatch: running=${daemonVersion} disk=${diskVersion}, restarting`);
       logLifecycle("version_mismatch_restart", `${daemonVersion} -> ${diskVersion}`);
-      flushRemoteLogs()
-        .then(() => restartDaemonProcess("disk version mismatch"))
-        .catch(() => restartDaemonProcess("disk version mismatch"));
+      const restart = () => plannedRestart("disk version mismatch");
+      void flushRemoteLogs().then(restart, restart);
     }
   } catch {}
 }
@@ -31684,7 +31694,7 @@ async function main(): Promise<void> {
     log(`Excluded paths: ${config.excluded_paths}`);
   }
 
-  const syncService = (await import("./servers/boot.js")).createDaemonSync({ convexUrl, config, log, conversationCache: readConversationCache, restart: () => restartDaemonProcess("servers.json appeared") });
+  const syncService = (await import("./servers/boot.js")).createDaemonSync({ convexUrl, config, log, conversationCache: readConversationCache, restart: () => void plannedRestart("servers.json appeared") });
   syncServiceRef = syncService;
   // Before any transcript is read: redactSecrets replaces this machine's real
   // secret values from here on (knownValueRedaction.ts).
@@ -32038,7 +32048,7 @@ async function main(): Promise<void> {
   sendHeartbeat().catch(() => {});
 
   // Start task scheduler
-  const taskScheduler = new TaskScheduler({
+  const taskScheduler = taskSchedulerRef = new TaskScheduler({
     syncService, config, log,
     registerRun: async (run) => (await import("./triggerRunRegister.js")).triggerRunRegistrar({ syncService, config: () => activeConfig ?? config, gitInfo: getGitInfo, log })(run),
   });

@@ -125,7 +125,7 @@ describe("daemon restart gating", () => {
         daemonBuildUnchanged, sourceRestartState: boot ? { bootId: boot } : null,
         sourceBuildIdOnDisk: async () => build, vetoedDiskVersion: null,
         log: () => {}, logLifecycle: () => {}, flushRemoteLogs: async () => {},
-        restartDaemonProcess: (reason: string) => restarted.push(reason),
+        plannedRestart: (reason: string) => restarted.push(reason),
         restartWaitsForSends: () => !!sending,
       };
       const code = new Bun.Transpiler({ loader: "ts", define: { __dirname: "fixtureModuleDir" } }).transformSync(`async function diskPoll() ${functionBody(src("daemon.ts"), "checkDiskVersionMismatch")}`);
@@ -367,7 +367,7 @@ describe("daemon restart gating", () => {
     // The only early return is the case where the ids match. A null id falls
     // through and still restarts.
     expect(body).toContain("if (daemonBuildUnchanged(bootBuildId, diskBuildId)) {");
-    expect(body).toContain("restartDaemonProcess(\"disk version mismatch\")");
+    expect(body).toContain("plannedRestart(\"disk version mismatch\")");
   });
 
   // The veto is a steady state and this check runs every five minutes, so the
