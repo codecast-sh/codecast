@@ -45,9 +45,11 @@ export type St = {
   ticks: number;
   /** Characters of the word the text taken so far ends in (layout.ts `ticksOf`): the next text may join it, and the word goes on. */
   word: number;
+  /** A note reference with a mark of its own, shown with a star until the text that is its mark comes: in its run, or in the next one. */
+  pending?: { kind: NoteKind; id: string; item: Inline & { k: "fn" }; age: number };
 };
-/** The run being read: its look, and a note reference in it that carries a mark of its own and is waiting for the text that is the mark. */
-type RunState = { eff: RProps; mark?: { kind: NoteKind; id: string; n: number; first: boolean } };
+/** The run being read: its look. */
+type RunState = { eff: RProps };
 type WalkResult = (typeof Walk)[keyof typeof Walk] | void;
 
 // ── Blocks ──────────────────────────────────────────────────────────────────
@@ -291,7 +293,8 @@ function readControl(st: St): void {
 
 /** Steps over an element that is not shown, keeping the fields it opens and closes. */
 function fieldMarksIn(st: St): void {
-  fieldMarksOf(st.ctx, st.sc);
+  // A form field that ends inside a deletion still has its answer, said where it ends.
+  fieldMarksOf(st.ctx, st.sc, (answer) => addText(st, answer, st.baseR));
 }
 
 function readRun(st: St): void {
@@ -300,18 +303,34 @@ function readRun(st: St): void {
 
 function readRunBody(st: St, rs: RunState): void {
   eachChild(st.sc, (name) => runChild(st, rs, name));
-  // A reference with no mark after it in its run is shown with the usual star.
-  if (rs.mark) markNote(st, rs, "*");
+  // A reference waits for its mark through its own run and the next one; with none by then it keeps the usual star.
+  const wait = st.pending;
+  if (wait && wait.age++ >= 1) st.pending = undefined;
 }
 
-/** Shows a note whose reference carries a mark of its own, with that mark. */
-function markNote(st: St, rs: RunState, mark: string): void {
-  const note = rs.mark;
-  rs.mark = undefined;
-  if (!note) return;
-  const label = mark.slice(0, 8) || "*";
-  st.ctx.setNoteLabel(note.kind, note.id, label);
-  put(st, { k: "fn", n: note.n, label, ...(note.first ? { first: true as const } : {}) });
+/** The longest mark a note may carry of its own. */
+const MARK_MAX = 10;
+const GLUED_MARK = new RegExp(`^\\s*([*\u2020\u2021\u00a7\u00b6#]{1,${MARK_MAX}})(?=\\p{L})`, "u");
+const WORD_MARK = new RegExp(`^\\s*(\\S{1,${MARK_MAX}})(?!\\S)`);
+
+/**
+ * The mark a note carries of its own, taken from the head of the text that follows its reference: a short word (`*`, `Appendix-9`), or the
+ * symbols a word is glued to (`*The price`). Everything after it is text. A first word that is longer is no mark: the note keeps its
+ * star, and all of the text stays.
+ */
+function splitMark(text: string): { mark: string; rest: string } {
+  const own = GLUED_MARK.exec(text) ?? WORD_MARK.exec(text);
+  return own ? { mark: own[1], rest: text.slice(own[0].length) } : { mark: "", rest: text };
+}
+
+/** Gives the note waiting for its mark the mark, and spends the characters of it from the document. */
+function markNote(st: St, mark: string): void {
+  const wait = st.pending;
+  st.pending = undefined;
+  if (!wait) return;
+  st.ctx.spend(mark.length);
+  wait.item.label = mark || "*";
+  st.ctx.setNoteLabel(wait.kind, wait.id, wait.item.label);
 }
 
 const same = (a: Inline & { k: "t" }, b: Inline & { k: "t" }) =>
@@ -427,9 +446,11 @@ function runChild(st: St, rs: RunState, name: string): WalkResult {
         return;
       }
       const text = keep(ctx, preserve ? raw : trimXml(raw));
-      // The text after a reference that carries its own mark is the mark.
-      if (rs.mark) {
-        markNote(st, rs, text.trim());
+      // The text after a reference that carries its own mark begins with the mark.
+      if (st.pending) {
+        const { mark, rest } = splitMark(text);
+        markNote(st, mark);
+        if (/\S/.test(rest)) addText(st, rest, rs.eff);
         return;
       }
       addText(st, text, rs.eff);
@@ -464,9 +485,13 @@ function runChild(st: St, rs: RunState, name: string): WalkResult {
       const custom = flag === "1" || flag === "true" || flag === "on";
       const note = id === undefined ? undefined : ctx.noteNumber(kind, id, custom);
       if (!note || !id) return;
-      // A note with a mark of its own is not counted: its mark is the text that follows, in this run.
-      if (custom) rs.mark = { kind, id, n: note.n, first: note.first };
-      else put(st, { k: "fn", n: note.n, label: note.label, ...(note.first ? { first: true as const } : {}) });
+      // A note with a mark of its own is not counted: its mark is the text that follows, and until it comes the note has a star.
+      const item = { k: "fn" as const, n: note.n, label: custom ? "*" : note.label, ...(note.first ? { first: true as const } : {}) };
+      if (custom) {
+        ctx.setNoteLabel(kind, id, "*");
+        st.pending = { kind, id, item, age: 0 };
+      }
+      put(st, item);
       return;
     }
     case "w:fldChar": {
@@ -484,7 +509,12 @@ function runChild(st: St, rs: RunState, name: string): WalkResult {
     }
     case "w:sym":
       ctx.seen++;
-      if (show()) addText(st, symbolText(sc.attr("w:font"), sc.attr("w:char")), rs.eff);
+      if (show()) {
+        const symbol = symbolText(sc.attr("w:font"), sc.attr("w:char"));
+        // A symbol after a reference that carries its own mark is the mark.
+        if (st.pending) markNote(st, symbol);
+        else addText(st, symbol, rs.eff);
+      }
       return;
     case "w:instrText": {
       const field = ctx.fields[ctx.fields.length - 1];

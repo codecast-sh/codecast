@@ -3,6 +3,7 @@
 // result and an instruction a reader would have seen, a note the file does not hold, a header of only an equation.
 // Run: bun test components/docPreview/__tests__/readHidden.test.ts
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
+import { DOC_PREVIEW_MAX_CHARS } from "../limits";
 import type { Block, DocPreviewData, Para } from "../model";
 import { parseDocPreview } from "../parse";
 import { docxOf, p, pp, r, tbl, tc, tr, type DocxParts } from "./docxFixture";
@@ -111,10 +112,85 @@ describe("a note with a custom mark", () => {
     expect(data.notes.map((n) => n.label)).toEqual(["1", "\u2020", "i"]);
   });
 
-  test("a reference with no mark after it is shown with a star, and a long mark is cut short", async () => {
+  test("a reference with no mark after it is shown with a star", async () => {
     const bare = `<w:r><w:footnoteReference w:customMarkFollows="1" w:id="2"/></w:r>`;
     expect(marks(await read(p(bare, fn(3)), parts))).toEqual(["*", "1"]);
-    expect(marks(await read(p(custom("footnote", 2, "abcdefghijkl")), parts))).toEqual(["abcdefgh"]);
+    expect(marks(await read(p(bare), parts))).toEqual(["*"]);
+  });
+
+  test("the text after the mark in the same run is text, with its spaces: the sentence of the review reads whole", async () => {
+    const run = (text: string) => `<w:r><w:footnoteReference w:customMarkFollows="1" w:id="2"/><w:t xml:space="preserve">${text}</w:t></w:r>`;
+    const data = await read(p(run("* The price is 500 dollars.")), parts);
+    expect(marks(data)).toEqual(["*"]);
+    expect(lines(data.blocks)).toEqual(["<fn> The price is 500 dollars."]);
+    // Leading and trailing space of the rest stay; the space before the mark does not.
+    const spaced = await read(p(run("  *   The price  ")), parts);
+    expect(marks(spaced)).toEqual(["*"]);
+    expect(lines(spaced.blocks)).toEqual(["<fn>   The price  "]);
+    // A mark alone, or with only blank after it, leaves no text.
+    expect(lines((await read(p(run("* ")), parts)).blocks)).toEqual(["<fn>"]);
+  });
+
+  test("a rest that follows in a second text of the same run is text too", async () => {
+    const ref = `<w:r><w:footnoteReference w:customMarkFollows="1" w:id="2"/><w:t>\u2020</w:t><w:t xml:space="preserve"> and then more</w:t></w:r>`;
+    const data = await read(p(ref), parts);
+    expect(marks(data)).toEqual(["\u2020"]);
+    expect(lines(data.blocks)).toEqual(["<fn> and then more"]);
+  });
+
+  test("a mark is the first word of up to ten characters: ten is a mark, eleven is none and the star stays with all the text", async () => {
+    const run = (text: string) => `<w:r><w:footnoteReference w:customMarkFollows="1" w:id="2"/><w:t xml:space="preserve">${text}</w:t></w:r>`;
+    const ten = await read(p(run("Appendix-9 is here")), parts);
+    expect(marks(ten)).toEqual(["Appendix-9"]);
+    expect(lines(ten.blocks)).toEqual(["<fn> is here"]);
+    expect(marks(await read(p(run("abcdefghij")), parts))).toEqual(["abcdefghij"]);
+    const eleven = await read(p(run("Appendix-91 is here")), parts);
+    expect(marks(eleven)).toEqual(["*"]);
+    expect(lines(eleven.blocks)).toEqual(["<fn>Appendix-91 is here"]);
+    expect(lines((await read(p(run("abcdefghijk")), parts)).blocks)).toEqual(["<fn>abcdefghijk"]);
+  });
+
+  test("a mark glued to the text keeps its symbols as the mark and all of the text", async () => {
+    const run = (text: string) => `<w:r><w:footnoteReference w:customMarkFollows="1" w:id="2"/><w:t>${text}</w:t></w:r>`;
+    const data = await read(p(run("*The price is 500 dollars.")), parts);
+    expect(marks(data)).toEqual(["*"]);
+    expect(lines(data.blocks)).toEqual(["<fn>The price is 500 dollars."]);
+    expect(marks(await read(p(run("\u2020\u2021Note")), parts))).toEqual(["\u2020\u2021"]);
+  });
+
+  test("the characters of the mark and the text are spent from the document once: a document of them stops where one of plain text does", async () => {
+    const body = "z".repeat(40_000);
+    const marked = `<w:r><w:footnoteReference w:customMarkFollows="1" w:id="2"/><w:t xml:space="preserve">* ${body}</w:t></w:r>`;
+    const plain = `<w:r><w:t xml:space="preserve">* ${body}</w:t></w:r>`;
+    const count = Math.ceil(DOC_PREVIEW_MAX_CHARS / (body.length + 2)) + 5;
+    const withMarks = await read(p(marked).repeat(count), parts);
+    const without = await read(p(plain).repeat(count));
+    expect(without.cut).toBe(true);
+    expect(withMarks.cut).toBe(true);
+    expect(withMarks.blocks.length).toBe(without.blocks.length);
+  });
+
+  test("a mark stored as a symbol is the symbol, with no star after it", async () => {
+    const sym = `<w:r><w:footnoteReference w:customMarkFollows="1" w:id="2"/><w:sym w:font="Arial" w:char="2020"/></w:r>`;
+    const data = await read(p(r("a"), sym, r("b")), parts);
+    expect(marks(data)).toEqual(["\u2020"]);
+    expect(lines(data.blocks)).toEqual(["a<fn>b"]);
+    expect(data.notes.map((n) => n.label)).toEqual(["\u2020"]);
+  });
+
+  test("a mark in the next run is the mark, and the text after it in that run stays text", async () => {
+    const ref = `<w:r><w:footnoteReference w:customMarkFollows="1" w:id="2"/></w:r>`;
+    const next = await read(p(r("a"), ref, `<w:r><w:t xml:space="preserve">\u2020 and more</w:t></w:r>`, r("b")), parts);
+    expect(marks(next)).toEqual(["\u2020"]);
+    expect(lines(next.blocks)).toEqual(["a<fn> and moreb"]);
+    expect(next.notes.map((n) => n.label)).toEqual(["\u2020"]);
+    // Only the next run is waited for: the one after it is text, and the reference keeps its star.
+    const far = await read(p(ref, r("x"), r("y")), parts);
+    expect(marks(far)).toEqual(["x"]);
+    expect(lines(far.blocks)).toEqual(["<fn>y"]);
+    const none = await read(p(ref, `<w:r><w:rPr><w:b/></w:rPr></w:r>`, r("later")), parts);
+    expect(marks(none)).toEqual(["*"]);
+    expect(lines(none.blocks)).toEqual(["<fn>later"]);
   });
 
   test("the flag is an on and off value: true and on are on", async () => {
@@ -132,6 +208,21 @@ describe("a note with a custom mark", () => {
   test("a reference that says the custom mark is off counts as usual", async () => {
     const off = `<w:r><w:footnoteReference w:customMarkFollows="0" w:id="2"/></w:r>`;
     expect(marks(await read(p(off, fn(3)), parts))).toEqual(["1", "2"]);
+  });
+});
+
+describe("a legacy drop-down whose end marker sits in a tracked deletion", () => {
+  const begin = '<w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:name w:val="D"/><w:ddList><w:result w:val="1"/><w:listEntry w:val="Silver"/><w:listEntry w:val="Gold"/></w:ddList></w:ffData></w:fldChar></w:r><w:r><w:instrText> FORMDROPDOWN </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>';
+  const end = '<w:r><w:fldChar w:fldCharType="end"/></w:r>';
+  const deleted = (inner: string) => `<w:del w:id="1" w:author="A" w:date="2025-01-01T00:00:00Z">${inner}</w:del>`;
+
+  test("still says its answer, where it ends", async () => {
+    expect(lines((await read(p(r("Plan: "), begin, deleted(end), r(" end")))).blocks)).toEqual(["Plan: Gold end"]);
+  });
+
+  test("with a result that shows, the answer is not said twice, and a result that is itself deleted still holds text, so no answer is said", async () => {
+    expect(lines((await read(p(r("Plan: "), begin, r("Gold"), deleted(end)))).blocks)).toEqual(["Plan: Gold"]);
+    expect(lines((await read(p(r("Plan: "), begin, deleted(`<w:r><w:delText>Silver</w:delText></w:r>${end}`)))).blocks)).toEqual(["Plan: "]);
   });
 });
 

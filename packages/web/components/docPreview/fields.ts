@@ -66,16 +66,19 @@ export function linkOfInstruction(instr: string): string | undefined {
 }
 
 /** Steps over the element the scanner has just opened, keeping the fields it opens and closes. */
-export function fieldMarksOf(ctx: Ctx, sc: Scanner): void {
+export function fieldMarksOf(ctx: Ctx, sc: Scanner, answered?: (answer: string) => void): void {
   if (sc.empty) return;
   const target = sc.depth - 1;
   while (sc.depth > target) {
     if (!sc.next()) return;
     if (sc.type !== 1) continue;
     switch (sc.name) {
-      case "w:fldChar":
-        fieldChar(ctx, sc.attr("w:fldCharType"));
+      case "w:fldChar": {
+        const ended = fieldChar(ctx, sc.attr("w:fldCharType"));
+        // A form field with no result shows its answer, wherever it ends.
+        if (ended?.answer && ctx.seen === ended.seen) answered?.(ended.answer);
         break;
+      }
       // What a tracked change deleted shows nothing and still holds what it held.
       case "w:delText":
       case "w:t":
