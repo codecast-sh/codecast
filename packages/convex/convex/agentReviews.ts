@@ -194,7 +194,7 @@ export const claimForCli = action({
     for (const { review, judge, moment } of leased) {
       const body = await readKeptBody(liveBodyKey(moment, Date.now()));
       if (!body) {
-        await ctx.runMutation(internal.agentReviews.settle, { review_id: review._id, status: "failed", error: "its moment's body is not kept in codecast (an agent judge reads a moment its source stores in codecast)" });
+        await ctx.runMutation(internal.agentReviews.settle, { review_id: review._id, status: "failed", error: moment.storage === "codecast" ? "its moment's text is no longer stored: read the moment again" : "its moment's body is not kept in codecast (an agent judge reads a moment its source stores in codecast)" });
         continue;
       }
       const source = await ctx.runQuery(internal.agentReviews.sourceName, { source_id: review.source_id });
@@ -585,22 +585,26 @@ export const cancelForCli = mutation({
   },
 });
 
-/** `cast line reviews retry`: failed or cancelled reviews (of a batch, or all of a source) queue again with fresh tries, never one the product refused. */
+/** `cast line reviews retry`: failed or cancelled reviews (of a batch, or all of a source) queue again with fresh tries, never one the product refused. One whose moment's text is gone keeps its error and counts as `no_text`: the moment must be read again. One page per call; `next` is the cursor of the following one. */
 export const retryForCli = mutation({
-  args: { ...scopeArgs, source: v.string(), batch: v.optional(v.string()), cancelled: v.optional(v.boolean()) },
+  args: { ...scopeArgs, source: v.string(), batch: v.optional(v.string()), cancelled: v.optional(v.boolean()), cursor: v.optional(v.string()) },
   handler: async (ctx, args) => {
     const { userId, workspaceKey } = await scopeOf(ctx, args);
     const source = await sourceByRef(ctx, userId, workspaceKey, args.source);
     const status = args.cancelled ? "cancelled" : "failed";
-    const rows: Doc<"agent_reviews">[] = await ctx.db.query("agent_reviews").withIndex("by_source_status", (q: any) => q.eq("source_id", source._id).eq("status", status)).take(1000);
+    const page = await ctx.db.query("agent_reviews").withIndex("by_source_status", (q: any) => q.eq("source_id", source._id).eq("status", status)).paginate({ cursor: args.cursor ?? null, numItems: 1000 });
     const now = Date.now();
     let queued = 0;
-    for (const r of rows) {
+    let noText = 0;
+    for (const r of page.page as Doc<"agent_reviews">[]) {
       if (r.refused || (args.batch && r.batch !== args.batch)) continue;
+      const moment = await ctx.db.get(r.moment_id);
+      if (!moment || !liveBodyKey(moment, now)) { noText++; continue; }
       await ctx.db.patch(r._id, { status: "queued", attempts: 0, error: undefined, updated_at: now });
       queued++;
     }
-    return { queued, left: rows.length === 1000 };
+    // An older CLI sends no cursor and calls again while `left`: only what this call queued left the page it would read again.
+    return { queued, no_text: noText, next: page.isDone ? null : page.continueCursor, left: !page.isDone && queued > 0 };
   },
 });
 
