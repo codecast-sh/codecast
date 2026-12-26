@@ -39,6 +39,9 @@ describe("each version is its own row, and a tool call id is held once", () => {
     const fromFork = await w.save("One", { ...call("toolu_1", 1), conversation_id: (await w.mkConv(SHARED)).session_id });
     expect(again).toMatchObject({ held: true, id: one.id });
     expect(fromFork).toMatchObject({ held: true, id: one.id });
+    // Under a fork's own key the answer names no doc and no plan: they are the parent's.
+    const underOwnKey = await w.save("One", { ...call("toolu_1", 1), source_file: "exitplan/conv-2/" });
+    expect(underOwnKey).toEqual({ updated: true, held: true });
     expect(await w.rows("plan_versions")).toHaveLength(2);
     expect((await w.rows("docs"))[0].content).toContain("Plan Two");
     expect(await w.rows("plans")).toHaveLength(1);
@@ -197,6 +200,14 @@ describe("a version row is read by the readers of its session's plan", () => {
     const planId = (await w.rows("plans"))[0]._id;
     expect(await list(w, TOKEN, { plan_id: planId })).toHaveLength(1);
     expect(await list(w, OTHER_TOKEN, { plan_id: planId })).toEqual([]);
+    expect(await list(w, OTHER_TOKEN, { doc_id: one.id })).toEqual([]);
+  });
+
+  test("a version that made no plan (a text without a title) is read through its doc: by the owner, not by a teammate who guesses the doc id", async () => {
+    const w = await world({ is_private: true, auto_shared: undefined, team_id: undefined });
+    const one = await w.save("One", { ...call("toolu_1", 1), content: "just a step, no title" });
+    expect(await w.rows("plans")).toHaveLength(0);
+    expect(await list(w, TOKEN, { doc_id: one.id })).toHaveLength(1);
     expect(await list(w, OTHER_TOKEN, { doc_id: one.id })).toEqual([]);
   });
 

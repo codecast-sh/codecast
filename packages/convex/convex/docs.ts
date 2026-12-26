@@ -45,7 +45,7 @@ import {
 } from "./lib/access";
 import { notFound } from "./lib/auth";
 import { claimShareToken } from "./lib/shareToken";
-import { cliDocWriter, conversationHadPlan, deletePlanVersionsOf, docLiveState, docRevision, heldPlanVersion, insertPlanVersion, isLatePlanVersion, keepEditedText, markdownToDoc, planVersionCall, readPlanVersions, refuseUnsavedEdits, rewriteCollab, writeDocBody, type DocWriter } from "./lib/docBody";
+import { cliDocWriter, keyHadPlan, deletePlanVersionsOf, docLiveState, docRevision, heldPlanVersion, insertPlanVersion, isLatePlanVersion, keepEditedText, markdownToDoc, planVersionCall, readPlanVersions, refuseUnsavedEdits, rewriteCollab, writeDocBody, type DocWriter } from "./lib/docBody";
 export { markdownToDoc, writeDocBody, docRevision } from "./lib/docBody";
 import { docTitleFromContent, docTypeChangeAllowed, draftTextNodes, renderDocMentionExcerpt, setTitleHeading, withTitleHeading } from "@codecast/shared/docs";
 import { identityFieldsOf } from "./lib/sessionIdentityFields";
@@ -366,6 +366,8 @@ export const create = mutation({
       // An id this person already sent, from any session, does nothing.
       const held = await heldPlanVersion(ctx, auth.userId, call.toolUseId);
       const heldDoc = held ? await ctx.db.get(held.doc_id) : null;
+      // A fork's copy of its parent's call: held, and the doc it is held for is the parent's, not this key's.
+      if (heldDoc && heldDoc.source_file !== args.source_file) return { updated: true, held: true };
       if (held && heldDoc) return { id: held.doc_id, updated: true, held: true, plan_short_id: heldDoc.plan_id ? (await ctx.db.get(heldDoc.plan_id))?.short_id : undefined, revision: docRevision(heldDoc.content, (await docLiveState(ctx, held.doc_id)).version) };
     }
 
@@ -435,7 +437,7 @@ export const create = mutation({
         return { id: existing._id, updated: true, revision, plan_short_id, ...(late ? { shown: false } : {}) };
       }
       // The plan was made and its doc is gone: a person removed it, and no version makes a second plan.
-      if (call && conversation_id && (await conversationHadPlan(ctx, conversation_id))) return { updated: false, gone: true };
+      if (call && conversation_id && (await keyHadPlan(ctx, conversation_id, args.source_file))) return { updated: false, gone: true };
     }
 
     let team_id = db.workspace.type === "team" ? db.workspace.teamId : undefined;
@@ -540,6 +542,7 @@ async function syncDocToPlanEntity(
     goal,
     status: "active" as const,
     source: "plan_mode" as const,
+    plan_mode_key: doc?.source === "plan_mode" ? doc.source_file : undefined,
     doc_id: docId,
     session_ids: conversationId ? [conversationId] : [],
     created_from_conversation_id: conversationId || undefined,

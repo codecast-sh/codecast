@@ -15,7 +15,7 @@ export interface PlanVersionState {
   short?: string;
   /** The doc the first save made: asked for before a later version, so a doc a person deleted or archived stays that way. */
   docId?: string;
-  /** The doc is deleted or archived: nothing more is saved for this conversation. */
+  /** The doc was deleted or archived at the last save: the sweep leaves the conversation alone. A new version still asks, since a person can take a doc out of the archive. */
   gone?: boolean;
   /** An older CLI saved this conversation's plan and left no key to update it by: it stays as it is. */
   older?: boolean;
