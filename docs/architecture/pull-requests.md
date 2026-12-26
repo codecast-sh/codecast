@@ -54,8 +54,10 @@ Two rules keep the inbound side honest:
   author is the GitHub account of the person who owns the shepherd conversation
   (`users.github_username` without case, then `users.github_id`). An owner with
   neither linked cannot be told apart that way, however long after a run the
-  words arrive, so there only a teammate with a linked GitHub account wakes it,
-  for comments, line comments and reviews alike. Everyone else's words are
+  words arrive, so there only a teammate with a linked GitHub account who has
+  signed in to codecast wakes it, for comments, line comments and reviews alike.
+  A member that a GitHub org import made has not signed in, and may be the
+  owner's own GitHub account. Everyone else's words are
   stored and listed at the next wake. `prShepherd.wakeLimits` and
   `cast pr show` say so, and the pull request page offers the owner the link to
   Settings > Accounts. A limit that stays: when the account the owner linked is
@@ -125,14 +127,14 @@ Two rules keep the inbound side honest:
   and each further pull request goes only while the budget is unspent.
 - A message nobody picked up is one message per session, and it is rebuilt
   whole (`lib/prWakeUnread.ts`). A machine can sleep for hours, so the trigger
-  keeps its message until a run claims it. For a pull request `p` and the
+  keeps its message until a run has sent it. For a pull request `p` and the
   trigger `T` that carried its last wake (`shepherd_wake_task_id`), the message
-  is unread when `T` is scheduled with a `run_at` and neither the claim
-  (`firing_claimed_at`) nor a finished run (`last_run_at`) is as late as
-  `p.shepherd_last_wake_at`. A failed run's retry and a run parked at a usage
-  limit are scheduled again but keep the claim's stamp, so they read as picked
-  up. For three minutes after the hand-over (`PICKUP_GRACE_MS`) an unread
-  message counts as a run going. Past that, a chain that fires takes it back:
+  is unread when `T` is scheduled with a `run_at` and no run finished
+  (`last_run_at`) as late as `p.shepherd_last_wake_at`. A claim is no proof,
+  since the machine claims first and sends after, so the message of a failed
+  run's retry is still unread. Until three minutes after its `run_at`
+  (`PICKUP_GRACE_MS`), which for a retry lies ahead, an unread message counts
+  as a run going. Past that, a chain that fires takes it back:
   every pull request it covered is a candidate again, with its last reason
   (when still true) and whatever waits now, and the new message goes on the
   same trigger `T` whoever leads its text, so the trigger that carries a
@@ -168,12 +170,12 @@ Two rules keep the inbound side honest:
   wake lists them again, also when the author has spoken since, and clears it.
   The same holds for a pull request that did not fit the rebuilt message and
   for one whose review was handed to the session directly. A trigger holds
-  an unread message whether it is scheduled or paused (`holdsUnread`); only a
+  an unread message whether it is scheduled or paused (`carriesUnread`); only a
   scheduled one is taken back by a chain (`unreadWake`), a pause being a
   person's choice.
   - Spent (the pull request merges or closes, it is turned off or on again
     after being paused, the trigger is cancelled from its page or with
-    `cast trigger cancel`): the others get their reasons back, the owner is
+    `cast trigger cancel`, its run failed for the last time): the others get their reasons back, the owner is
     left out.
   - Moved to another session (`moveTrigger`): the old session's others get
     theirs back, and the trigger starts over with a briefing of its own and
@@ -232,10 +234,12 @@ Two rules keep the inbound side honest:
   (`shepherd_listed_at`); it leaves the list when the author or owner speaks
   after that stamp, and a GitHub edit clears the stamp. The page has no threads,
   so one answer clears every comment listed in the same wake. A wake that
-  replaces one no machine has taken yet (`run_at` is still set and nothing
-  claimed the run, `lib/prWakeUnread.ts`) counts the comments that one stamped
-  as not yet listed, and stamps them again, so they stay across any number of
-  unread wakes. A wake reads the newest 1000 comments and reviews
+  replaces one no run has finished with (`last_run_at` is older than that wake,
+  `lib/prWakeUnread.ts`) counts the comments that one stamped as not yet listed,
+  and stamps them again, so they stay across any number of unread wakes. A
+  claimed run is no proof: the machine claims first and sends after. A comment
+  already answered may be listed once more after the shepherd is turned off and
+  on. A wake reads the newest 1000 comments and reviews
   (`lib/prWakeContext.ts`), and says "at least" when there are more. The newest 25 show,
   in time order, with a line counting the older ones (which are not stamped). A
   page comment keeps 2000 characters, a line comment 400, and a cut says so and

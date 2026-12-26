@@ -14,7 +14,7 @@ import { MAX_COMMENTS, QUIET_REASONS, TERMINAL_REASONS, buildBatchPrompt, buildW
 import { gatherWakeContext } from "./prWakeContext";
 import { liveNoiseStamps, needsWork, planWake, NOISE_PER_HOUR } from "./prWakePlan";
 import { BATCH_FIRST_WAIT_MS, MAX_WAKE_RETRIES, chainLive, newChainMark, pickupWait, wakeRetryDelay } from "./prWakeRetry";
-import { reasonsAfterTakeBack, takeBackDue, triggerBusy, unheardWake, unreadWake, wakeTaskId } from "./prWakeUnread";
+import { holdsUnread, reasonsAfterTakeBack, takeBackDue, triggerBusy, unheardWake, unreadWake, wakeTaskId } from "./prWakeUnread";
 import { getPullRequest } from "./prParts";
 
 type PR = Doc<"pull_requests">;
@@ -105,13 +105,13 @@ const REVIEW_REASONS = new Set(["review_submitted", "changes_requested", "approv
 
 /**
  * The session already heard every review this reason can stand for (codecast handed each to it directly): nothing is
- * left to say. A pull request whose wake was taken back is judged against every review, because what that wake said
+ * left to say. A pull request whose last wake no session was given is judged against every review, because what that wake said
  * never reached anybody: R1 in the message nobody read, R2 handed over directly, must not leave R1 untold. The price is
  * a review the session did read being named a second time, which is cheaper than losing one.
  */
-const heardDirectly = (reason: string, pr: PR, stamps: Array<{ submitted_at: number; delivered: boolean }>, takenBack: boolean): boolean => {
+const heardDirectly = (reason: string, pr: PR, stamps: Array<{ submitted_at: number; delivered: boolean }>, untold: boolean): boolean => {
   if (!REVIEW_REASONS.has(reason)) return false;
-  const newer = stamps.filter((r) => takenBack || r.submitted_at > (pr.shepherd_last_wake_at ?? 0));
+  const newer = stamps.filter((r) => untold || r.submitted_at > (pr.shepherd_last_wake_at ?? 0));
   return newer.length > 0 && newer.every((r) => r.delivered);
 };
 
@@ -143,6 +143,8 @@ async function fire(ctx: Ctx, deps: WakeDeps, pr: PR, pending: string[], reason:
   let unreadSince: number | undefined;
   // The messages nobody picked up, by the trigger that carries them: past the grace they are taken back below.
   const unread = new Map<string, PR[]>();
+  // The pull requests whose last wake no session was given, taken back or not: what it listed counts as not listed.
+  const untold = new Set<string>();
   for (const p of prs) {
     for (const id of new Set([p.shepherd_task_id, wakeTaskId(p)])) {
       const task = await triggerOf(id);
@@ -150,6 +152,7 @@ async function fire(ctx: Ctx, deps: WakeDeps, pr: PR, pending: string[], reason:
       if (task?.status === "running") running = true;
     }
     const carrier = await triggerOf(wakeTaskId(p));
+    if (holdsUnread(p, carrier)) untold.add(String(p._id));
     if (carrier && unreadWake(p, carrier)) unreadSince = Math.min(unreadSince ?? carrier.run_at, carrier.run_at);
     if (carrier && unreadWake(p, carrier) && takeBackDue(carrier, now)) unread.set(String(carrier._id), [...(unread.get(String(carrier._id)) ?? []), p]);
   }
@@ -223,11 +226,11 @@ async function fire(ctx: Ctx, deps: WakeDeps, pr: PR, pending: string[], reason:
     if (parts.length > 0 && rows >= BATCH_READ_BUDGET) break;
     // Re-read immediately before building: a prompt that describes a head commit the branch has moved past sends the shepherd after the wrong commit.
     const fresh = ((await getPullRequest(ctx, p._id, ["merge", "checks"])) as PR | null) ?? p;
-    // What a wake nobody read had listed counts as not listed: the message taken back now, or one whose reasons were given back.
-    const context = await gatherWakeContext(ctx, fresh, takenBack.has(String(p._id)) ? p.shepherd_last_wake_at : p.shepherd_unheard_at);
+    // What a wake nobody read had listed counts as not listed: the last one, or one whose reasons were given back.
+    const context = await gatherWakeContext(ctx, fresh, untold.has(String(p._id)) ? p.shepherd_last_wake_at : p.shepherd_unheard_at);
     rows += context.rows;
     // A review the session was handed directly has nothing left to say, even when its wake was already in the chain.
-    const own = reasons.get(String(p._id))!.filter((r) => !heardDirectly(r, p, context.review_stamps, takenBack.has(String(p._id))));
+    const own = reasons.get(String(p._id))!.filter((r) => !heardDirectly(r, p, context.review_stamps, untold.has(String(p._id))));
     if (own.length === 0) { heard.push(p); continue; }
     const { headline, others } = pickWakeReason(own);
     // The detail belongs to the reason that was passed in. It only describes the headline when they are the same event.
@@ -255,7 +258,7 @@ async function fire(ctx: Ctx, deps: WakeDeps, pr: PR, pending: string[], reason:
       await ctx.db.patch(p._id, {
         shepherd_pending_reasons: [],
         ...(p._id === pr._id ? { shepherd_wake_chain_until: undefined } : {}),
-        ...(takenBack.has(String(p._id)) ? { shepherd_unheard_at: p.shepherd_last_wake_at } : {}),
+        ...(untold.has(String(p._id)) ? { shepherd_unheard_at: p.shepherd_last_wake_at } : {}),
       });
     }
   };

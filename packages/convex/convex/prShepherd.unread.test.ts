@@ -4,6 +4,7 @@ import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { armedTriggerRows, makeFakeDb } from "./testDb";
 import { PICKUP_GRACE_MS } from "./lib/prWakeRetry";
 import { unreadWake } from "./lib/prWakeUnread";
+import { patchTask } from "./lib/agentTaskRows";
 import { flushHandBacks, recordingScheduler, settleWakes, type Scheduled } from "./prWake.testkit";
 import { bindShepherd, closeOutShepherd, wakeShepherd } from "./prShepherd";
 
@@ -139,15 +140,31 @@ describe("the machine is asleep and the message sits unread", () => {
     for (const n of [1, 2, 3]) expect(w.pr(n).shepherd_wake_count).toBe(1);
   });
 
-  test("a message already claimed is not unread: the next one goes out on its own trigger after the run", async () => {
+  test("a message claimed and not sent is still unread: news waits for the retry, and once that is overdue it is rebuilt whole", async () => {
     const w = await handedOver();
     setSystemTime(T0 + 2 * MIN);
     w.claim(2);
-    // The run's retry after a failure is scheduled again with a run_at, and is still a message somebody picked up.
-    Object.assign(w.trig(2), { status: "scheduled", run_at: Date.now() + MIN, retry_count: 1, lease_holder: undefined });
     for (const n of [1, 2, 3]) expect(unreadWake(w.pr(n), w.trig(2))).toBe(false);
-    // So is one parked at a usage limit, hours from now.
-    Object.assign(w.trig(2), { run_at: Date.now() + 5 * 60 * MIN, parked_run_session_uuid: "s1" });
+    // The send failed: the run is scheduled again with a run_at and keeps the claim's stamp.
+    const retryAt = Date.now() + 10 * MIN;
+    Object.assign(w.trig(2), { status: "scheduled", run_at: retryAt, retry_count: 1, lease_holder: undefined });
+    for (const n of [1, 2, 3]) expect(unreadWake(w.pr(n), w.trig(2))).toBe(true);
+    // A trigger with nothing due has no message to take back.
+    expect(unreadWake(w.pr(1), { ...w.trig(2), run_at: undefined })).toBe(false);
+    w.comment(3, "c3b");
+    await wakeShepherd(w.ctx, "pr_3" as any, "review_comment_created", "samvit on a.ts:1");
+    await settleWakes(w.ctx, w.scheduled, 2);
+    expect(w.trig(2).run_at).toBe(retryAt);
+    // The machine never came back for it.
+    await settleWakes(w.ctx, w.scheduled, 20);
+    expect(w.armed()).toEqual(["task_2"]);
+    expect(w.trig(2).run_at).toBeGreaterThanOrEqual(retryAt + PICKUP_GRACE_MS);
+    expect(w.trig(2).prompt).toStartWith("This message covers 3 pull requests");
+    expect(w.trig(2).prompt).toContain("say c3b");
+    for (const n of [1, 2, 3]) expect(w.pr(n).shepherd_wake_count).toBe(1);
+    // A run that finished is the proof that it went.
+    w.claim(2);
+    w.finish(2);
     for (const n of [1, 2, 3]) expect(unreadWake(w.pr(n), w.trig(2))).toBe(false);
   });
 
@@ -312,6 +329,21 @@ describe("the pull request that carries the message ends, pauses or moves before
     expect(carrier.prompt).toStartWith("This message covers 2 pull requests");
     expect(carrier.prompt).not.toContain("PR #2");
     for (const n of [1, 3]) expect(w.pr(n).shepherd_wake_task_id).toBe(carrier._id);
+  });
+
+  test("the lead's run failing for the last time gives them back too: nothing was sent", async () => {
+    const w = await handedOver();
+    setSystemTime(T0 + MIN);
+    w.claim(2);
+    // What failTaskRun writes when no retry is left (retriesSpentFields).
+    await patchTask(w.ctx, w.trig(2), { status: "failed", retry_count: 3, lease_holder: undefined, last_run_failed: true });
+    await flushHandBacks(w.ctx, w.scheduled);
+    for (const n of [1, 3]) expect(w.pr(n).shepherd_pending_reasons.length).toBeGreaterThan(0);
+    await settleWakes(w.ctx, w.scheduled);
+    expect(w.armed()).toHaveLength(1);
+    const { prompt } = w.trig(Number(w.armed()[0].replace("task_", "")));
+    expect(prompt).toStartWith("This message covers 2 pull requests");
+    expect(prompt).not.toContain("PR #2");
   });
 
   test("a run already going on the lead's trigger is left alone", async () => {

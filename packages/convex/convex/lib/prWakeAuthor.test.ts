@@ -124,11 +124,12 @@ describe("mayWakeShepherd", () => {
 
 describe("an owner with no linked GitHub account", () => {
   const PR: any = { _id: "pr_1", team_id: "team_1", author_github_username: "ashot", shepherd_conversation_id: "conv_1" };
-  const world = (owner: Record<string, any> = {}) =>
+  const world = (owner: Record<string, any> = {}, signedIn = ["user_1", "user_2"]) =>
     ({ db: makeFakeDb({
       conversations: [{ _id: "conv_1", user_id: "user_1" }],
       users: [{ _id: "user_1", ...owner }, { _id: "user_2", github_username: "sam-vit", github_id: "22" }, { _id: "user_3", github_username: "outsider", github_id: "33" }],
       team_memberships: [{ _id: "m0", user_id: "user_1", team_id: "team_1" }, { _id: "m1", user_id: "user_2", team_id: "team_1" }],
+      authAccounts: signedIn.map((userId) => ({ _id: `auth_${userId}`, userId, provider: "github", providerAccountId: userId })),
     }) }) as any;
 
   test("nobody wakes it by a role alone: any of them may be the session's own voice", async () => {
@@ -142,6 +143,14 @@ describe("an owner with no linked GitHub account", () => {
     for (const association of ["MEMBER", "NONE", undefined]) {
       expect(await mayWakeShepherd(world(), PR, { login: "Sam-Vit", id: 22 }, association)).toBe(true);
     }
+  });
+
+  test("a teammate nobody has signed in as does not: an org import may have made it for the owner's own account", async () => {
+    for (const association of ["OWNER", "MEMBER", undefined]) {
+      expect(await mayWakeShepherd(world({}, ["user_1"]), PR, { login: "sam-vit", id: 22 }, association)).toBe(false);
+    }
+    // With a linked owner the session's own words are known, so the import's word on who is in the org is enough.
+    expect(await mayWakeShepherd(world({ github_id: "7" }, ["user_1"]), PR, { login: "sam-vit", id: 22 }, "NONE")).toBe(true);
   });
 
   test("a login or an id is enough to be linked, and then the role counts again", async () => {

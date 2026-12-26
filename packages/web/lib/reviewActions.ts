@@ -97,10 +97,18 @@ export function quoteToComposer(text: string, populate: PopulateFn): void {
 // `unmarked`: the quoted pictures go as they are, with no markers drawn on them
 // (the phone has no canvas to draw them), so each note names its spot by where
 // it sits on the picture rather than by a marker's number.
-export type SendPictures = { composer?: readonly ComposerPicture[]; firstQuoted?: number; unmarked?: boolean };
+// `leave`: comments this send does not take and does not clear (the phone leaves a
+// plan's notes for its own card to send; the web's composer takes them, as before).
+export type SendPictures = { composer?: readonly ComposerPicture[]; firstQuoted?: number; unmarked?: boolean; leave?: (c: PendingComment) => boolean };
 
 export function takeReviewBatch(conversationId: string, messageId?: string, pictures?: SendPictures): string {
   return takeBatch(conversationId, messageId, pictures, false).text;
+}
+
+/** takeReviewBatch for one message's comments, leaving them in the batch: the text a send
+ *  carries while the comments stay until the send is known to have arrived. */
+export function peekReviewBatch(conversationId: string, messageId: string): string {
+  return takeBatch(conversationId, messageId, undefined, false, true).text;
 }
 
 // The take a send makes when it carries the quote record (lib/quoteDraftWire):
@@ -108,12 +116,12 @@ export function takeReviewBatch(conversationId: string, messageId?: string, pict
 // hand the server (store sendMessage's quoteIds) so it stamps them sent. Their
 // records stay; with the record off, `quoteIds` is empty and this is
 // takeReviewBatch.
-function takeBatch(conversationId: string, messageId: string | undefined, pictures: SendPictures | undefined, sending: boolean): { text: string; quoteIds: string[] } {
+function takeBatch(conversationId: string, messageId: string | undefined, pictures: SendPictures | undefined, sending: boolean, keep = false): { text: string; quoteIds: string[] } {
   const s = useInboxStore.getState();
   const answers = messageId ? "" : takeProposalAnswers(conversationId, { sentIn: conversationId });
   const taken = sortPendingComments(s
     .getReviewComments(conversationId)
-    .filter((c) => !isProposalAnswer(c) && (c.body.trim() || c.quote.trim() || c.image) && (!messageId || c.messageId === messageId)));
+    .filter((c) => !isProposalAnswer(c) && !pictures?.leave?.(c) && (c.body.trim() || c.quote.trim() || c.image) && (!messageId || c.messageId === messageId)));
   const composer = pictures?.composer ?? [];
   const firstQuoted = pictures?.firstQuoted;
   const attached = firstQuoted ? attachedImageIds(taken.filter((c) => !c.image || composerPictureIndex(composer, c.image) < 0)) : [];
@@ -126,11 +134,16 @@ function takeBatch(conversationId: string, messageId: string | undefined, pictur
   }));
   const quotes = formatPendingComments(taken, numbers, pictures?.unmarked ? undefined : pinNumbers(s.getReviewComments(conversationId)));
   const text = [answers, quotes].filter(Boolean).join("\n\n");
-  if (!text) return { text: "", quoteIds: [] };
+  if (!text || keep) return { text, quoteIds: [] };
   const quoteIds = sending && quoteDraftsOn(s) ? taken.filter((c) => isRecordedQuote(conversationId, c)).map((c) => c.id) : [];
   const sent = new Set(quoteIds);
   if (messageId) {
     taken.forEach((c) => s.removeReviewComment(conversationId, c.id, sent.has(c.id)));
+  } else if (pictures?.leave) {
+    // Everything but what is left goes, as a whole clear would take it.
+    s.getReviewComments(conversationId).filter((c) => !pictures.leave!(c)).forEach((c) => s.removeReviewComment(conversationId, c.id, sent.has(c.id)));
+    s.setReviewTarget(null);
+    s.setReviewEditingId(null);
   } else {
     s.clearReviewComments(conversationId, quoteIds);
     s.setReviewTarget(null);

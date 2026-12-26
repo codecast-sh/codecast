@@ -10,7 +10,7 @@
 // too. Anyone else's words are still stored and still reach the briefing when
 // it is built; they just never start a run.
 
-import type { Doc } from "../_generated/dataModel";
+import type { Doc, Id } from "../_generated/dataModel";
 import { resolveActorUserIdForTeam } from "../pull_requests";
 import { canAccessPullRequest } from "./access";
 
@@ -39,17 +39,27 @@ export function personWithRoleMayWake(author: WakeAuthor, association: string | 
 }
 
 /**
- * Is this GitHub account a codecast user in the pull request's team? The GitHub
+ * The codecast user in the pull request's team with this GitHub account. The GitHub
  * id (a webhook carries it) settles it when there is one, as everywhere else
  * that matches an account to a member; the login is tried as written and then
  * lowercased.
  */
-async function isTeamMember(ctx: Ctx, pr: Doc<"pull_requests">, author: NonNullable<WakeAuthor>): Promise<boolean> {
+async function teamMemberOf(ctx: Ctx, pr: Doc<"pull_requests">, author: NonNullable<WakeAuthor>): Promise<Id<"users"> | null> {
   const login = author.login!;
   for (const candidate of new Set([login, login.toLowerCase()])) {
-    if (await resolveActorUserIdForTeam(ctx, pr.team_id, candidate, author.id)) return true;
+    const userId = await resolveActorUserIdForTeam(ctx, pr.team_id, candidate, author.id);
+    if (userId) return userId;
   }
-  return false;
+  return null;
+}
+
+/**
+ * Has this person signed in to codecast? A GitHub org import makes a member for
+ * every account in the org, the session owner's own among them; only a sign-in
+ * leaves an auth account.
+ */
+async function hasSignedIn(ctx: Ctx, userId: Id<"users">): Promise<boolean> {
+  return !!(await ctx.db.query("authAccounts").withIndex("userIdAndProvider", (q: any) => q.eq("userId", userId)).first());
 }
 
 /** The person whose session shepherds this pull request, as GitHub knows them. Null when no session does. */
@@ -80,7 +90,9 @@ export function isOwnerAuthor(author: WakeAuthor, owner: { login?: string; githu
  *
  * An owner with no linked GitHub login or id cannot be told apart that way, so
  * any GitHub account might be the session's own voice. Then only a teammate
- * with a linked GitHub account wakes it: that one is known to be somebody else.
+ * with a linked GitHub account who has signed in to codecast wakes it: that one
+ * is known to be somebody else. A member a GitHub org import made is not: it may
+ * hold the owner's own GitHub account.
  * Everyone else's words are still stored and listed at the next wake, and the
  * shepherd line says that linking GitHub lets them wake it (prShepherd.wakeLimits).
  */
@@ -94,8 +106,11 @@ export async function mayWakeShepherd(
 
   const owner = await shepherdOwner(ctx, pr);
   if (isOwnerAuthor(author, owner)) return false;
-  if (owner && !isLinked(owner)) return await isTeamMember(ctx, pr, author!);
-  return hasRole(association) || (await isTeamMember(ctx, pr, author!));
+  if (owner && !isLinked(owner)) {
+    const teammate = await teamMemberOf(ctx, pr, author!);
+    return !!teammate && (await hasSignedIn(ctx, teammate));
+  }
+  return hasRole(association) || !!(await teamMemberOf(ctx, pr, author!));
 }
 
 /**
