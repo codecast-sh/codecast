@@ -155,3 +155,43 @@ test("a small account is cleared within the one call, and a second call changes 
   expect(await unreadOf(t, user)).toBe(0);
   expect(await pendingContinuations(t)).toBe(0);
 });
+
+const newestUnread = (t: ReturnType<typeof convexTest>, user: any, count: number) => t.run(async (ctx) =>
+  (await ctx.db.query("notifications").withIndex("by_recipient_read", (q) => q.eq("recipient_user_id", user).eq("read", false)).order("desc").take(count))
+    .map((n) => n._id));
+
+test("closing the bell marks the lines it listed and leaves the backlog unread; the button then clears it", async () => {
+  const t = convexTest({ schema, modules: allModules, transactionLimits: true });
+  worlds.push(t);
+  const busy = await seedUnread(t, "Busy", UNREAD);
+  const seen = await newestUnread(t, busy, 20);
+
+  countWritesAsReads();
+  const asBusy = t.withIdentity({ subject: `${busy}|session` });
+  await asBusy.mutation(api.dispatch.dispatch, { action: "markNotificationsRead", args: [seen] });
+  await drainScheduled(t);
+  expect(await unreadOf(t, busy)).toBe(UNREAD - 20);
+  const listed = await asBusy.query(api.notifications.list, {});
+  expect(listed.filter((n: any) => n.read).map((n: any) => n._id)).toEqual(seen);
+
+  await asBusy.mutation(api.dispatch.dispatch, { action: "markAllNotificationsRead", args: [] });
+  await drainScheduled(t);
+  expect(await unreadOf(t, busy)).toBe(0);
+});
+
+test("a long list of seen lines finishes in follow-ups, and passes over a deleted row and another person's", async () => {
+  const t = convexTest({ schema, modules: allModules, transactionLimits: true });
+  worlds.push(t);
+  const user = await seedUnread(t, "Reader", 1_000);
+  const other = await seedUnread(t, "Other", 1);
+  const [theirs] = await newestUnread(t, other, 1);
+  const seen = await newestUnread(t, user, 501);
+  await t.run((ctx) => ctx.db.delete(seen[0]));
+
+  countWritesAsReads();
+  await t.withIdentity({ subject: `${user}|session` }).mutation(api.notifications.markManyAsRead, { notificationIds: [theirs, ...seen] });
+  await drainScheduled(t);
+  expect(await unreadOf(t, user)).toBe(499);
+  expect(await unreadOf(t, other)).toBe(1);
+  await expect(t.mutation(api.notifications.markManyAsRead, { notificationIds: seen })).rejects.toThrow("Not authenticated");
+});
