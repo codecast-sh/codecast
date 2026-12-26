@@ -941,6 +941,7 @@ export const applyManage = internalMutation({
     dry_run: v.optional(v.boolean()),
   },
   handler: async (ctx, args): Promise<{ ok: true; page?: AudienceAnswer }> => {
+    if (args.dry_run && !args.audience) throw new Error("dry_run goes with audience");
     let page: AudienceAnswer | undefined;
     if (args.set || args.audience) {
       const { title, ...access } = args.set ?? {};

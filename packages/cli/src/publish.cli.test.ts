@@ -41,6 +41,7 @@ beforeAll(async () => {
         const body = JSON.parse(text);
         asked.push(body);
         const skip = body.slug === "locked1" ? "own_lock" : body.slug === "gone99" ? "not_found" : null;
+        if (body.slug === "empty1") return res.end("");
         if (body.slug === "broken") return res.end(JSON.stringify({ error: "Uncaught Error: the server gave up" }));
         return res.end(JSON.stringify({ slug: body.slug, title: `Page ${body.slug}`, gate: "none", teams: ["Studio"], last_viewed_at: body.slug === "warm11" ? Date.now() : 1, result: skip ?? (body.dry_run ? "would_close" : body.audience === "team" ? "closed" : "opened") }));
       }
@@ -176,6 +177,15 @@ test("set - takes a list; one failure stops nothing and fails the run; its --jso
   const undo = await castPublish(["set", "-", "--public"], run.out);
   expect(sent()).toEqual([["plain1", "public", false], ["plain2", "public", false]]);
   expect([undo.code, /Not opened.*broken/.test(undo.err)]).toEqual([1, true]);
+}, 60_000);
+
+test("an empty answer is a failed row, and the rest of the list goes on", async () => {
+  asked = [];
+  const run = await castPublish(["set", "-", "--team", "--json"], "empty1\nplain1\nplain2\nplain3\nplain4\nplain5\n");
+  expect([run.code, asked.length]).toEqual([1, 6]);
+  expect(rows(run.out).map((r: any) => r.result)).toEqual(["failed", "closed", "closed", "closed", "closed", "closed"]);
+  const dry = await castPublish(["set", "-", "--team", "--dry-run", "--json"], "empty1\n");
+  expect(rows(dry.out)[0].error).not.toContain("changed");
 }, 60_000);
 
 test("each row is out before the run ends, and the dry run before it undoes a run that was cut off", async () => {

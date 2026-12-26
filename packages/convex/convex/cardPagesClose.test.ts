@@ -98,6 +98,15 @@ test("what stays as it is: a page with its own lock, one no decision was asked w
     if (before) expect(await w.page(slug)).toEqual(before);
   }
   expect((await set(w, foreign)).title).toBeUndefined();
+  // A closed page is described by the decision it holds, not by a search.
+  expect(await set(w, closed)).toMatchObject({ teams: ["Studio"], decisions: [expect.stringMatching(/^sd-/)] });
+  await w.t.run(async (ctx: any) => {
+    const row = await ctx.db.query("artifacts").withIndex("by_slug", (q: any) => q.eq("slug", closed)).first();
+    await ctx.db.patch(row._id, { session_conversation_id: await ctx.db.insert("conversations", { user_id: w.owner, agent_type: "claude_code", session_id: "elsewhere", started_at: 1, updated_at: 1, message_count: 0, status: "active" }), session_short_id: undefined });
+    const card = await ctx.db.get(row.card_gate[0]);
+    await ctx.db.patch(card._id, { report_slug: undefined, options: [{ ...OPTIONS[0], page_slug: closed }, OPTIONS[1]] });
+  });
+  expect(await set(w, closed)).toMatchObject({ result: "already_closed", teams: ["Studio"], decisions: [expect.stringMatching(/^sd-/)] });
 });
 
 test("an older command line does not open it again, by publishing the file or asking with it, from its session or another", async () => {
@@ -134,13 +143,17 @@ test("a page keeps the newest twenty of its decisions, and says how many it left
 
 test("a file another session published since still belongs to the decision of the session before", async () => {
   const w = await world();
-  const [first, second] = [await w.session("team"), await w.session("team")];
-  for (const [id, short_id] of [[first, "jxfirst"], [second, "jxsecnd"]] as const) await w.t.run((ctx: any) => ctx.db.patch(id, { short_id }));
-  const { slug } = await w.publish(first, { access: undefined });
-  const card = await w.ask(first, { options: [{ ...OPTIONS[0], page_slug: slug }, OPTIONS[1]] });
-  await w.publish(second, { access: undefined, content: `${BODY}<p>v2</p>` });
-  expect((await w.page(slug)).session_conversation_id).toBe(second);
-  expect(await set(w, slug)).toMatchObject({ result: "closed", decisions: [card.short_id], older_decisions: 0 });
+  for (const named of [true, false]) {
+    const [first, second] = [await w.session("team"), await w.session("team")];
+    for (const [id, short_id] of [[first, named ? "jxfirst" : undefined], [second, `jxsecn${named}`]] as const) await w.t.run((ctx: any) => ctx.db.patch(id, { short_id }));
+    const source_path = `/w/passed-on-${named}.html`;
+    const { slug } = await w.publish(first, { source_path, access: undefined });
+    const card = await w.ask(first, { options: [{ ...OPTIONS[0], page_slug: slug }, OPTIONS[1]] });
+    await w.publish(second, { source_path, access: undefined, content: `${BODY}<p>v2</p>` });
+    expect((await w.page(slug)).session_conversation_id).toBe(second);
+    // A session stored without a short id can't be looked up, and the row says one was missed.
+    expect(await set(w, slug)).toMatchObject(named ? { result: "closed", decisions: [card.short_id], older_decisions: 0, sessions_not_found: 0 } : { result: "no_decision", sessions_not_found: 1 });
+  }
 });
 
 test("a page whose team became regulated after it was published is left alone and says why, dry run and run alike", async () => {

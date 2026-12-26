@@ -141,25 +141,41 @@ export async function bindCardPages(ctx: Ctx, cardId: Id<"session_decisions">): 
 
 /** The cards that filed this page, oldest first: every card whose report it is, and the cards of the sessions that
  *  published its kept versions, which name it as an answer's page. A card of any other session that shows it as an
- *  answer's page is not looked for: no index leads there, and `cast publish set --team` says so. */
-export async function cardsFiling(ctx: { db: QueryCtx["db"] }, page: Artifact): Promise<Card[]> {
+ *  answer's page is not looked for: no index leads there, and `cast publish set --team` says so. `unfound` counts the
+ *  earlier sessions whose decisions could not be looked at. */
+export async function cardsFiling(ctx: { db: QueryCtx["db"] }, page: Artifact): Promise<{ cards: Card[]; unfound: number }> {
+  let unfound = 0;
   const found = await ctx.db.query("session_decisions").withIndex("by_report_slug", (q) => q.eq("report_slug", page.slug)).collect();
   const sessions = new Set<Id<"conversations">>(page.session_conversation_id ? [page.session_conversation_id] : []);
   const versions = await ctx.db.query("artifact_versions").withIndex("by_artifact", (q) => q.eq("artifact_id", page._id)).collect();
   for (const short of new Set([page, ...versions].map((x) => x.session_short_id))) {
     if (!short) continue;
     const rows = await ctx.db.query("conversations").withIndex("by_short_id", (q) => q.eq("short_id", short)).collect();
+    // One stored without a short id of its own can't be looked up by the one its page carries.
+    if (!rows.length && short !== page.session_short_id) unfound++;
     for (const row of rows) if (row.user_id === page.user_id) sessions.add(row._id);
   }
   for (const id of sessions) found.push(...(await ctx.db.query("session_decisions").withIndex("by_conversation_status", (q) => q.eq("conversation_id", id)).collect()));
   const cards = new Map(found.filter((card) => cardFilesPage(card, page)).map((card) => [String(card._id), card]));
-  return [...cards.values()].sort((a, b) => a._creationTime - b._creationTime);
+  return { cards: [...cards.values()].sort((a, b) => a._creationTime - b._creationTime), unfound };
 }
 
 /** What closing a page that is already out to the people a new page of its cards opens for would do to it, or opening it
  *  again: the patch, or the reason it stays as it is. `regulated` is the regulated team it answers to now, stamped or not. */
 export async function audienceChange(ctx: { db: QueryCtx["db"] }, page: Artifact, audience: "team" | "public", regulated: boolean) {
-  const cards = await cardsFiling(ctx, page);
+  // Settled before any card is looked for: opening a page, or leaving it, never waits on how many there are.
+  const settled = page.team_gate ? "regulated"
+    // Any change of its access would put that team's gate on it, which nothing takes off again.
+    : regulated ? "regulated_later"
+    : audience === "public" ? (page.card_gate ? null : "already_open")
+    : page.card_gate ? "already_closed"
+    // A lock its author put on it says who it is for; such a page stays as it is.
+    : page.password_hash || page.email_gate ? "own_lock"
+    : null;
+  // A closed page is described by the cards it holds, whichever sessions they came from.
+  const { cards, unfound } = page.card_gate
+    ? { cards: (await Promise.all(page.card_gate.map((id) => ctx.db.get(id)))).filter((card) => card !== null), unfound: 0 }
+    : settled ? { cards: [], unfound: 0 } : await cardsFiling(ctx, page);
   const kept = cards.slice(-MAX_CARDS);
   const teams = new Set<string>();
   for (const card of kept) {
@@ -167,16 +183,9 @@ export async function audienceChange(ctx: { db: QueryCtx["db"] }, page: Artifact
     const name = team && (await ctx.db.get(team))?.name;
     if (name) teams.add(name);
   }
-  const skip = page.team_gate ? "regulated"
-    // Any change of its access would put that team's gate on it, which nothing takes off again.
-    : regulated ? "regulated_later"
-    : audience === "public" ? (page.card_gate ? null : "already_open")
-    : page.card_gate ? "already_closed"
-    // A lock its author put on it says who it is for; such a page stays as it is.
-    : page.password_hash || page.email_gate ? "own_lock"
-    : kept.length ? null : "no_decision";
+  const skip = settled ?? (audience === "team" && !kept.length ? "no_decision" : null);
   const patch: Partial<Artifact> = { card_gate: audience === "team" ? kept.map((card) => card._id) : undefined };
-  return { patch: skip ? null : patch, said: { skip, teams: [...teams], decisions: kept.map((card) => card.short_id ?? String(card._id)), older_decisions: cards.length - kept.length } };
+  return { patch: skip ? null : patch, said: { skip, teams: [...teams], decisions: kept.map((card) => card.short_id ?? String(card._id)), older_decisions: cards.length - kept.length, sessions_not_found: unfound } };
 }
 
 /** The addresses a card's reader sessions open its pages at, by a browser with no sign-in or by curl: a closed page's

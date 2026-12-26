@@ -10,7 +10,7 @@ export const SET_AUDIENCE_NOTE =
   "--team closes a decision's page to you, its decision's team and whoever may read the decision; every version closes with it, and --public opens it again. " +
   "With - as the page it reads a list from stdin: one page per line, or the --json of an earlier run, which is a line per page, written as each is done. " +
   "Run --dry-run first. A page with a password or email gate, and one no decision was asked with, stays as it is. " +
-  "To undo a run: cast publish set - --public < run.json opens the pages it closed. If the run was cut off, give it the --json of the dry run before it.";
+  "To undo a run: cast publish set - --public < run.json opens the pages it closed. If the run was cut off, give it the --json of the dry run before it: that opens every page the run would have closed, also one somebody closed by hand in between.";
 
 const AT_ONCE = 4;
 
@@ -24,6 +24,8 @@ export type AudienceRow = {
   decisions?: string[];
   /** Decisions older than the newest twenty, which a page keeps no more than. */
   older_decisions?: number;
+  /** Earlier sessions that published the page and could not be found, so their decisions were not looked at. */
+  sessions_not_found?: number;
   views?: number;
   last_viewed_at?: number | null;
   error?: string;
@@ -45,7 +47,7 @@ const SAYS: Record<string, string> = {
 };
 
 /** The pages a list on stdin names: slugs or page URLs, one a line, or an earlier run's --json. To open, only the ones that
- *  run closed, or its dry run would have: both were open before it. `unsure` are pages whose answer never came back, so
+ *  run closed, or its dry run would have, which was open then. `unsure` are pages whose answer never came back, so
  *  nobody can say from this list whether the run closed them. */
 export function pagesFrom(text: string, audience: "team" | "public"): { slugs: string[]; unsure: string[] } {
   const slugs = new Set<string>();
@@ -70,6 +72,7 @@ function line(r: AudienceRow): string {
     r.title ? r.title.slice(0, 60) : "",
     /close/.test(r.result) && r.teams ? `team: ${r.teams.join(", ") || "none, only you and whoever may read the decision"}` : "",
     r.older_decisions ? `left out: ${r.older_decisions} decision${r.older_decisions === 1 ? "" : "s"} before the newest ${r.decisions?.length}` : "",
+    r.sessions_not_found ? `not looked at: ${r.sessions_not_found} earlier session${r.sessions_not_found === 1 ? "" : "s"} that published it` : "",
     r.last_viewed_at ? `last opened ${day(r.last_viewed_at)}` : "",
     r.error ?? "",
   ].filter(Boolean);
@@ -112,11 +115,15 @@ export async function runSetAudience(
   const work = async () => {
     for (let i = next++; i < slugs.length; i = next++) {
       const slug = slugs[i];
-      say(
-        await apiPost(deps, "/cli/artifacts/audience", { slug, audience, ...(options.dryRun ? { dry_run: true } : {}) }, { exitOnError: false }).catch(
-          (err: unknown): AudienceRow => ({ slug, result: "failed", error: `${err instanceof Error ? err.message : String(err)} It may or may not have been changed; look with --dry-run.` }),
-        ),
-      );
+      let row: AudienceRow | null = null;
+      let why = "The server's answer was empty.";
+      try {
+        row = await apiPost(deps, "/cli/artifacts/audience", { slug, audience, ...(options.dryRun ? { dry_run: true } : {}) }, { exitOnError: false });
+      } catch (err) {
+        why = err instanceof Error ? err.message : String(err);
+      }
+      // No row back, however that came about: the page was asked for, so it is never left out of the record.
+      say(row?.result ? row : { slug, result: "failed", error: options.dryRun ? why : `${why} It may or may not have been changed; look with --dry-run.` });
     }
   };
   await Promise.all(Array.from({ length: Math.min(AT_ONCE, slugs.length) }, work));
@@ -125,7 +132,7 @@ export async function runSetAudience(
   const aside = (text: string) => console.error(fmt.muted(`  ${text}`));
   if (slugs.length > 1) aside([...counts].map(([k, n]) => `${n} ${SAYS[k] ?? k}`).join(" · "));
   if (options.dryRun) aside("Dry run: nothing was changed.");
-  if (audience === "team") aside("Not looked for: a decision of another session that shows the page beside one of its answers. Someone it asks from outside the team can't open a closed page.");
+  if (audience === "team") aside("Not looked for: a decision of another session that shows the page beside one of its answers. A page closed here doesn't open for that decision's team or the people it asks, and a page that has no other decision stays open.");
   if (counts.get("closed")) aside("Copies kept on the way to a reader can take up to 6 minutes to go.");
   if (counts.get("failed") || counts.get("not_found")) process.exitCode = 1;
 }
