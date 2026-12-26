@@ -7,82 +7,30 @@
 // removed one, kept with the place it sat. Pure: no DOM, no store. Bounded: a plan that is one big rewrite, or a unit
 // too long to compare word by word, degrades to whole-unit marks instead of costing seconds.
 import { diffWordsWithSpace } from "diff";
-import { fromMarkdown } from "mdast-util-from-markdown";
-import { gfm } from "micromark-extension-gfm";
-import { gfmFromMarkdown } from "mdast-util-gfm";
-import type { Nodes, Root } from "mdast";
 import { proseSimilarity, resolveProseAnchor } from "@codecast/shared/comments";
+import { planUnits, type PlanUnit } from "./planUnits";
+import { unitLabels } from "./planUnitLabels";
 
-export type PlanUnitKind = "para" | "heading" | "item" | "table" | "code" | "quote" | "rule" | "block";
-export type PlanUnit = { kind: PlanUnitKind; /** The unit's words as a reader sees them, whitespace squashed. */ text: string; /** A heading's depth. */ level?: number };
-
-const squash = (s: string) => s.replace(/\s+/g, " ").trim();
-
-/** The words of a node the way the page shows them: markers dropped, an image holds no words, a block child sits apart from its neighbour. */
-function words(node: Nodes): string {
-  switch (node.type) {
-    case "text":
-    case "inlineCode":
-    case "code":
-      return node.value;
-    case "break":
-      return " ";
-    case "image":
-    case "html":
-    case "footnoteReference":
-    case "definition":
-    case "footnoteDefinition":
-      return "";
-    case "tableRow":
-      return node.children.map((cell) => squash(words(cell))).join(" | ");
-    case "paragraph":
-    case "heading":
-    case "emphasis":
-    case "strong":
-    case "delete":
-    case "link":
-    case "linkReference":
-    case "tableCell":
-      return (node.children as Nodes[]).map(words).join("");
-    default:
-      return "children" in node ? (node.children as Nodes[]).map(words).join(" ") : "";
-  }
-}
-
-let parsed: { text: string; tree: Root } | null = null;
-const parse = (md: string): Root => {
-  if (parsed?.text === md) return parsed.tree;
-  const tree = fromMarkdown(md, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] });
-  parsed = { text: md, tree };
-  return tree;
-};
-
-/**
- * The quote units of a plan's markdown, in the order the page draws them (lib/quoteUnits): a table is ONE unit here because the
- * page's table component wraps it in a scroller div (lib/markdownComponents), so lib/quoteUnits sees a block, not a TABLE with
- * rows. The phone splits a table into rows; the mounted test fails if the page ever does too, so the two cannot drift unseen.
- */
-export function planUnits(md: string): PlanUnit[] {
-  const units: PlanUnit[] = [];
-  for (const node of parse(md).children as Nodes[]) {
-    if (node.type === "definition" || node.type === "footnoteDefinition") continue;
-    if (node.type === "list") {
-      for (const item of node.children) units.push({ kind: "item", text: squash(words(item)) });
-    } else if (node.type === "table") units.push({ kind: "table", text: squash(words(node)) });
-    else if (node.type === "heading") units.push({ kind: "heading", level: node.depth, text: squash(words(node)) });
-    else if (node.type === "paragraph") units.push({ kind: "para", text: squash(words(node)) });
-    else if (node.type === "code") units.push({ kind: "code", text: squash(node.value) });
-    else if (node.type === "blockquote") units.push({ kind: "quote", text: squash(words(node)) });
-    else if (node.type === "thematicBreak") units.push({ kind: "rule", text: "" });
-    else units.push({ kind: "block", text: squash(words(node)) });
-  }
-  return units;
-}
+export { planUnits };
+export type { PlanUnit, PlanUnitKind } from "./planUnits";
 
 /** One changed stretch inside a changed unit, in the new unit's text: `was` is what it said before ("" for new words). A stretch with `start === end` marks words that are gone. */
 export type WordMark = { start: number; end: number; was: string };
 
-export type UnitDiff = { mark: "same" | "added" | "changed"; /** The unit's place in the earlier round, for a changed one. */ was?: number; words?: WordMark[] };
+/** What kind of change a block has when the words alone do not say (docs/architecture/plan-review.md P9). `was` and `now` are the old and the new value where they are short and useful (a link's target, a code language). */
+export type ChangeLabelName = "Type" | "Level" | "Language" | "Link" | "Image" | "Checkbox" | "Formatting" | "Line break" | "List type" | "Numbering" | "Nesting" | "Alignment" | "Footnote" | "HTML" | "Indentation" | "Lines" | "Whitespace" | "Rewritten" | "Other";
+export type ChangeLabel = { name: ChangeLabelName; was?: string; now?: string };
+
+export type UnitDiff = {
+  mark: "same" | "added" | "changed";
+  /** The unit's place in the earlier round, for a changed one. */
+  was?: number;
+  words?: WordMark[];
+  /** The marks are offsets into the unit's `raw` text (a code block keeps its lines and indentation), not its squashed words. */
+  onRaw?: true;
+  /** For a changed unit: what changed besides, or instead of, its words. */
+  labels?: ChangeLabel[];
+};
 
 export type PlanDiff = {
   /** One entry per unit of the newer round. */
@@ -98,7 +46,7 @@ export type PlanDiff = {
   coarse: boolean;
 };
 
-const key = (u: PlanUnit) => `${u.kind}${u.level ?? ""}\u0000${u.text}`;
+const key = (u: PlanUnit) => u.key;
 
 /** Most edits the unit alignment looks for before it reads two rounds as a rewrite. */
 const MAX_UNIT_EDITS = 1500;
@@ -192,6 +140,16 @@ function wordMarks(was: string, now: string, budget: { left: number }): WordMark
   return marks;
 }
 
+/** A unit of the newer round that is an edited unit of the earlier one: its changed words, and what else changed. */
+function changedUnit(was: PlanUnit, now: PlanUnit, at: number, budget: { left: number }): UnitDiff {
+  const alike = was.kind === now.kind && was.level === now.level;
+  // A code block's words are measured on its text as written, so a changed indent or a joined line shows where it is.
+  const onRaw = alike && was.kind === "code" && was.raw !== undefined && now.raw !== undefined;
+  const words = alike ? wordMarks(onRaw ? was.raw! : was.text, onRaw ? now.raw! : now.text, budget) : null;
+  const labels = unitLabels(was, now, !!words?.length);
+  return { mark: "changed", was: at, ...(words ? { words } : {}), ...(onRaw && words ? { onRaw: true as const } : {}), ...(labels.length ? { labels } : {}) };
+}
+
 /** Compare two rounds of a plan. Each round is its markdown. */
 export function diffPlanRounds(oldMd: string, newMd: string): { was: PlanUnit[]; now: PlanUnit[]; diff: PlanDiff } {
   const was = planUnits(oldMd);
@@ -226,7 +184,10 @@ export function diffPlanRounds(oldMd: string, newMd: string): { was: PlanUnit[];
       let bestScore = PAIR_THRESHOLD;
       for (let g = from; g < Math.min(gone.length, from + PAIR_WINDOW) && pairs.left > 0; g++) {
         pairs.left--;
-        const score = proseSimilarity(was[gone[g]].text, now[ni].text);
+        const w = was[gone[g]];
+        // Blocks with no words (a rule, an image alone) read as one edited block only when they are the same kind of block.
+        if (!w.text && !now[ni].text) { if (w.kind === now[ni].kind) { best = g; bestScore = 1; break; } continue; }
+        const score = proseSimilarity(w.text, now[ni].text);
         if (score >= bestScore) { best = g; bestScore = score; if (score === 1) break; }
       }
       if (best < 0) { units[ni] = { mark: "added" }; continue; }
@@ -234,7 +195,7 @@ export function diffPlanRounds(oldMd: string, newMd: string): { was: PlanUnit[];
       from = best + 1;
       const oi = gone[best];
       oldToNew[oi] = ni;
-      units[ni] = { mark: "changed", was: oi, ...(was[oi].kind === now[ni].kind && was[oi].level === now[ni].level ? (() => { const w = wordMarks(was[oi].text, now[ni].text, budget); return w ? { words: w } : {}; })() : {}) };
+      units[ni] = changedUnit(was[oi], now[ni], oi, budget);
     }
     const after = fresh.length ? fresh[fresh.length - 1] + 1 : n;
     for (let g = from; g < gone.length; g++) removed.push({ before: after, old: gone[g] });
@@ -262,10 +223,14 @@ export type EarlierNoteState = "changed" | "untouched" | "lost";
 export type EarlierNotePlace = { state: EarlierNoteState; /** The block now: its index in the newer round, or null when it is gone. */ unit: number | null; /** For a block that is gone: the unit of the earlier round it was. */ old: number | null };
 
 /** Where a sent note of the earlier round stands in the newer one. `quote` and `index` are what the note carried (the quote and the block index of its round); an overview comment (index -1) has no block and is not placed. */
-export function placeEarlierNote(note: { quote: string; block_index: number }, was: readonly PlanUnit[], diff: PlanDiff): EarlierNotePlace {
+export function placeEarlierNote(note: { quote: string; block_index: number }, was: readonly PlanUnit[], diff: PlanDiff, quick = false): EarlierNotePlace {
   if (note.block_index < 0) return { state: "lost", unit: null, old: null };
   const texts = was.map((u) => u.text);
-  const at = resolveProseAnchor({ text: note.quote || texts[note.block_index] || "", index: note.block_index }, texts);
+  const squash = (s: string) => s.replace(/\s+/g, " ").trim();
+  // `quick`: past the budget (planChanges) a note is looked for on its own block only; a quote that moved is "lost", and is still shown.
+  const at = quick
+    ? (squash(texts[note.block_index] ?? "").includes(squash(note.quote)) && texts[note.block_index] !== undefined ? { state: "exact", index: note.block_index } : { state: "outdated", index: null })
+    : resolveProseAnchor({ text: note.quote || texts[note.block_index] || "", index: note.block_index }, texts);
   if (at.state === "outdated" || at.state === "ambiguous" || at.index == null) return { state: "lost", unit: null, old: null };
   const unit = diff.oldToNew[at.index] ?? null;
   if (unit === null) return { state: "changed", unit: null, old: at.index };
