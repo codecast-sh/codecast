@@ -7,6 +7,8 @@ export const accessActionValidator = v.union(
   v.literal("export"),
   v.literal("download"),
   v.literal("staff_read"),
+  // A sign-in a tool made for an account (recordToolSignIn), one per session.
+  v.literal("sign_in"),
   // A regulated-data deletion (dataDeletions), one per object deleted; detail carries the row counts.
   v.literal("delete"),
 );
@@ -23,13 +25,14 @@ export const accessClientValidator = v.union(
 
 /**
  * The audit log of data access (lib/accessLog.ts recordAccess), written only
- * for teams whose managed policy sets regulated_data. Read by one paged
+ * for teams whose managed policy sets regulated_data, but for the staff trail
+ * (rows with no team). Read by one paged
  * settings query (accessLog.listForTeam) and nothing else: it is in no sync
  * registry and no subscription the inbox holds reads it.
  */
 export const accessLogTables = {
   access_log: defineTable({
-    // Absent only on a staff read whose arguments name no team's object.
+    // Absent only on a staff read whose arguments name no team's object, and on a tool's sign-in.
     team_id: v.optional(v.id("teams")),
     // A signed-in person, or a label for whoever has no account row here
     // (a staff git identity and machine, a page link holder).
