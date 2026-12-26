@@ -13,10 +13,11 @@ const refusal = () => Object.assign(new Error(REFUSAL.message), {});
 const store = () => useInboxStore.getState();
 
 let shown: string[];
+let counts: (string | undefined)[];
 let reported: string[];
 let watching: ReturnType<typeof watchDispatchFailures> | null;
 const watch = () => {
-  watching = watchDispatchFailures(useInboxStore, { show: (t) => shown.push(t), report: (a, c) => reported.push(c ? `${a} ${c}` : a) });
+  watching = watchDispatchFailures(useInboxStore, { show: (t, more) => { shown.push(t); counts.push(more); }, report: (a, c) => reported.push(c ? `${a} ${c}` : a) });
   return watching;
 };
 const fail = (action: string, args?: unknown, error: Error = refusal()) => applyDispatchFailure(action, error, args);
@@ -25,6 +26,7 @@ const burstOver = () => jest.advanceTimersByTime(BURST_MS + 1);
 beforeEach(() => {
   jest.useFakeTimers();
   shown = [];
+  counts = [];
   reported = [];
   watching = null;
   useInboxStore.setState({ sessions: {}, conversations: {}, messages: {}, pendingMessages: {}, pending: {}, lastDispatchFailure: null } as any);
@@ -138,12 +140,13 @@ describe('a burst', () => {
     fail('convCommand', [ID, 'resumeSession']);
     fail('convCommand', [ID, 'resumeSession']);
     burstOver();
-    expect(shown).toEqual(["Set model didn't go through — you don't have access to that session (+1 more)"]);
+    expect(shown).toEqual(["Set model didn't go through — you don't have access to that session"]);
+    expect(counts).toEqual(['+1 more']);
   });
 
   test('burstLine keeps one text as it is', () => {
-    expect(burstLine(['a', 'a'])).toBe('a');
-    expect(burstLine(['a', 'b', 'c'])).toBe('a (+2 more)');
+    expect(burstLine(['a', 'a'])).toEqual(['a']);
+    expect(burstLine(['a', 'b', 'c'])).toEqual(['a', '+2 more']);
   });
 });
 
@@ -191,6 +194,7 @@ describe('sign-out and sign-in', () => {
     burstOver();
     first.stop();
     shown = [];
+  counts = [];
     watch();
     useInboxStore.setState({ dispatchErrors: 99 } as any);
     burstOver();

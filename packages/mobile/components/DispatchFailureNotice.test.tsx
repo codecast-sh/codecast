@@ -6,6 +6,7 @@ import React from 'react';
 const host = (name: string) => name;
 class Value { interpolate() { return 0; } setValue() {} }
 const announced: string[] = [];
+const keyboard = new Map<string, (e?: unknown) => void>();
 mock.module('react-native', () => ({
   Animated: {
     Value, View: host('View'), add: () => 0,
@@ -15,6 +16,7 @@ mock.module('react-native', () => ({
   AccessibilityInfo: { announceForAccessibility: (text: string) => announced.push(text) },
   AppState: { addEventListener: () => ({ remove: () => {} }) },
   Easing: { out: () => 0, in: () => 0, linear: 0, cubic: 0 },
+  Keyboard: { isVisible: () => false, metrics: () => undefined, addListener: (name: string, run: (e?: unknown) => void) => { keyboard.set(name, run); return { remove: () => keyboard.delete(name) }; } },
   PanResponder: { create: () => ({ panHandlers: {} }) }, Platform: { OS: 'ios' },
   StyleSheet: { create: <T,>(s: T) => s, hairlineWidth: 1, absoluteFill: {} },
   TouchableOpacity: host('TouchableOpacity'), View: host('View'),
@@ -25,7 +27,7 @@ mock.module('expo-haptics', () => ({
 mock.module('expo-router', () => ({ router: { push: () => {} } }));
 mock.module('@/components/Themed', () => ({ Text: host('Text'), TextInput: host('TextInput') }));
 const THEME = new Proxy({}, { get: () => '#777' }) as Record<string, string>;
-mock.module('@/constants/Theme', () => ({ Spacing: {}, TAB_BAR_HEIGHT: 0, useTheme: () => THEME, themedStyles: (build: (t: unknown) => unknown) => build(THEME) }));
+mock.module('@/constants/Theme', () => ({ Spacing: { sm: 8 }, TAB_BAR_HEIGHT: 0, useTheme: () => THEME, themedStyles: (build: (t: unknown) => unknown) => build(THEME) }));
 const reports: unknown[][] = [];
 mock.module('@/lib/captureWithoutConsole', () => ({ captureWithoutConsole: (...args: unknown[]) => reports.push(args) }));
 
@@ -93,7 +95,7 @@ describe('the line on the phone', () => {
     refuse();
     expect(lines()).toEqual([]);
     wait();
-    expect(lines()).toEqual([{ text: WORDS, lines: 4 }]);
+    expect(lines()).toEqual([{ text: WORDS, lines: 8 }]);
     expect(announced).toEqual([WORDS]);
   });
 
@@ -120,8 +122,43 @@ describe('the line on the phone', () => {
     mount();
     for (let i = 0; i < 5; i++) refuse();
     wait();
-    expect(lines()).toEqual([{ text: WORDS, lines: 4 }]);
+    expect(lines()).toEqual([{ text: WORDS, lines: 8 }]);
     expect(announced).toHaveLength(1);
+  });
+
+  test('the count of the others has its own line, which long words cannot cut off', () => {
+    mount();
+    refuse();
+    refuse('renameSession', ['a', 'x']);
+    refuse('renameTeam', ['a', 'x']);
+    wait();
+    expect(lines()).toEqual([{ text: WORDS, lines: 8 }, { text: '+2 more', lines: 1 }]);
+    expect(announced).toEqual([`${WORDS}. +2 more`]);
+  });
+
+  test('its words stop growing before the reason is cut, and a gesture\'s bar still grows freely', () => {
+    mount();
+    refuse();
+    wait();
+    const caps = () => r.root.findAll((n) => (n.type as unknown) === 'Text').map((n) => n.props.maxFontSizeMultiplier);
+    expect(caps()).toEqual([undoBar.FAILURE_FONT_CAP]);
+    TestRenderer.act(() => { undoBar.dismissUndoBar(undoBar.useUndoBar.getState().item!.key); undoBar.showNotice('Copied'); });
+    expect(caps()).toEqual([undefined]);
+  });
+
+  test('stays above the keyboard over an ordinary field', () => {
+    TestRenderer.act(() => {
+      r = TestRenderer.create(<Root signedIn />, { createNodeMock: () => ({ measureInWindow: (cb: (...n: number[]) => void) => cb(0, 0, 390, 800) }) });
+    });
+    TestRenderer.act(() => { r.root.findAll((n) => typeof n.props.onLayout === 'function')[0]!.props.onLayout(); });
+    refuse();
+    wait();
+    const bottom = () => Object.assign({}, ...r.root.find((n) => (n.type as unknown) === 'View' && n.props.accessibilityLiveRegion === 'polite').props.style).bottom;
+    expect(bottom()).toBe(8);
+    TestRenderer.act(() => keyboard.get('keyboardDidShow')!({ endCoordinates: { screenY: 500 } }));
+    expect(bottom()).toBe(308);
+    TestRenderer.act(() => keyboard.get('keyboardDidHide')!());
+    expect(bottom()).toBe(8);
   });
 
   test('goes away by itself and can be swiped away', () => {
@@ -142,7 +179,7 @@ describe('the line on the phone', () => {
     expect(lines().some((l) => l.text === WORDS)).toBe(false);
     const key = undoBar.useUndoBar.getState().item!.key;
     TestRenderer.act(() => { undoBar.dismissUndoBar(key); });
-    expect(lines()).toEqual([{ text: WORDS, lines: 4 }]);
+    expect(lines()).toEqual([{ text: WORDS, lines: 8 }]);
   });
 });
 
@@ -164,7 +201,7 @@ describe('one failure after another', () => {
     undoBar.showUndo('Closed “First”', 'h2');
     for (let i = 0; i < 3; i++) { refuse(); wait(); }
     drop();
-    expect(lines()).toEqual([{ text: WORDS, lines: 4 }]);
+    expect(lines()).toEqual([{ text: WORDS, lines: 8 }]);
     drop();
     expect(lines()).toEqual([]);
   });
@@ -175,7 +212,7 @@ describe('one failure after another', () => {
     wait();
     refuse('renameSession', ['a', 'x']);
     wait();
-    expect(lines()).toEqual([{ text: WORDS, lines: 4 }]);
+    expect(lines()).toEqual([{ text: WORDS, lines: 8 }]);
     drop();
     expect(lines()).toHaveLength(1);
     expect(lines()[0]!.text).toStartWith(OTHER);
