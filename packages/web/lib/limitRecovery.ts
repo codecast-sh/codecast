@@ -15,6 +15,9 @@ const SKEW_MS = 5_000;
 // shortly after it and otherwise just says the session continued.
 export const RESUMED_MATCH_MS = 30 * 60_000;
 
+// What the recovery loop records for its Codex pass (accountSwitch.ts).
+const CODEX_ACTION_RE = /^(?:codex_|redeem_reset_credit:)/;
+
 export type LimitRecoveryAction = {
   kind: "switch" | "continue";
   // The account the session continues on (email, else profile name).
@@ -37,14 +40,19 @@ export function limitRecoveryAction(input: {
   // A revive this browser asked for, before the server's record of it arrives.
   localRequestAt?: number;
   localTarget?: string;
+  // The parked session runs Codex.
+  codex?: boolean;
 }): LimitRecoveryAction | null {
-  const { parkedAt, lastAction, lastActionAt, decision } = input;
+  const { parkedAt, lastActionAt, decision } = input;
   if (parkedAt == null) return null;
+  // The machine keeps one record for both providers, and a Claude switch says
+  // nothing about a Codex park (nor the reverse).
+  const lastAction = input.lastAction && CODEX_ACTION_RE.test(input.lastAction) === !!input.codex ? input.lastAction : undefined;
   if (lastActionAt != null && lastAction && lastActionAt >= parkedAt - SKEW_MS) {
     const recorded = decision && decision.at === lastActionAt && (decision.kind === "switch" || decision.kind === "continue")
       ? decision
       : null;
-    const switchedTo = lastAction.startsWith("switch:") ? lastAction.slice("switch:".length) : undefined;
+    const switchedTo = /^(?:codex_)?switch:(.*)$/.exec(lastAction)?.[1];
     return {
       kind: recorded ? (recorded.kind as "switch" | "continue") : switchedTo ? "switch" : "continue",
       target: recorded?.target_email ?? recorded?.target_name ?? switchedTo,

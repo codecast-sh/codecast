@@ -76,3 +76,12 @@ describe("isSupersededBanner", () => {
     expect(isSupersededBanner(undefined, PARK)).toBe(false);
   });
 });
+
+describe("one machine record, two providers", () => {
+  test("a Claude switch never reads as a Codex session's recovery, nor the reverse", () => {
+    const at = PARK + 5_000;
+    expect(limitRecoveryAction({ parkedAt: PARK, lastAction: "switch:laurence", lastActionAt: at, codex: true })).toBeNull();
+    expect(limitRecoveryAction({ parkedAt: PARK, lastAction: "codex_continue", lastActionAt: at })).toBeNull();
+    expect(limitRecoveryAction({ parkedAt: PARK, lastAction: "codex_continue", lastActionAt: at, codex: true })).toMatchObject({ kind: "continue", by: "auto" });
+  });
+});

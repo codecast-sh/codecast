@@ -28,7 +28,7 @@ import { holdConversationForPrompt, isForcedPastDialog, isMachineSent, promptHol
 import { labelToWriteIn, newlyAsked, typedMenuReply, typedPollAnswer } from "./typedPollAnswer.js";
 import { planMenuSteps, tellContextKept } from "./planMenu.js";
 import { closeOwnCommandPanel, confirmModelSwitch, mayOpenPanel, paneDialogQuestion, rememberCommandPanel } from "./commandPanel.js";
-import { codexTurnErrorMessage } from "./codexTurnError.js";
+import { codexTurnErrorMessage, codexTurnSessionError } from "./codexTurnError.js";
 import { INGEST_CLIENTS, INGEST_WINDOW_ROWS, type IngestJob } from "./workers/ingestTypes.js";
 import { TranscriptRetryOwner, transcriptFailureLog, type TranscriptRetrySource } from "./workers/ingestRetryOwner.js";
 import { ingestRetainedWeight } from "./workers/ingestTransport.js";
@@ -33942,7 +33942,7 @@ async function main(): Promise<void> {
           codexServerFor(entry.conversationId)?.noteAuthRefreshFailure();
         }
         logError(`[codex-app-server] turn ${turnId.slice(0, 8)} failed`, new Error(message), threadId);
-        await syncService.setSessionError(entry.conversationId, message, { force: true });
+        await syncService.setSessionError(entry.conversationId, codexTurnSessionError(turnError), { force: true });
       }
       sendAgentStatus(syncService, entry.conversationId, threadId, status === "completed" ? resolveTurnEndStatus(threadId, null) : "stopped");
       await syncAppServerTurnMessagesIfChanged(

@@ -9,7 +9,9 @@
 import { api } from "@codecast/convex/convex/_generated/api";
 import { useCoarseNow } from "./useCoarseNow";
 import { useQueryNoThrow } from "./useQueryNoThrow";
+import { peggedWindow } from "@codecast/shared/contracts";
 import { useInboxStore } from "../store/inboxStore";
+import { codexActiveProfile, isCodexAgent } from "../lib/limitContinue";
 import { RESUMED_MATCH_MS, limitRecoveryAction, limitRecoveryPhase } from "../lib/limitRecovery";
 
 export function useLimitRecovery(
@@ -20,6 +22,7 @@ export function useLimitRecovery(
 ) {
   const now = useCoarseNow(30_000);
   const ownerDeviceId = useInboxStore((s) => (conversationId ? s.sessions[conversationId]?.owner_device_id : undefined));
+  const codex = useInboxStore((s) => isCodexAgent(conversationId ? s.sessions[conversationId]?.agent_type : undefined));
   const reviveRequestedAt = useInboxStore((s) => (conversationId ? s.blockedReviveRequestedAt[conversationId] : undefined));
   // The newest queued-or-settled message on the conversation (fed while the
   // thread is open): a "continue" that landed after the recovery acted means
@@ -41,14 +44,20 @@ export function useLimitRecovery(
     decision: state?.last_decision,
     localRequestAt: reviveRequestedAt,
     localTarget,
+    codex,
   });
   // Name the target by its saved profile when the record carried only an email.
   const action = found && {
     ...found,
-    target: device?.profiles?.find((p) => p.email === found.target)?.name ?? found.target,
+    target: codex
+      // A continue or a reset credit keeps the login the session already runs on.
+      ? found.target ?? codexActiveProfile(device)?.email
+      : device?.profiles?.find((p) => p.email === found.target)?.name ?? found.target,
   };
   const continueDelivered = !!action && pending?.status === "delivered" &&
     String(pending.content ?? "").trim().toLowerCase() === "continue" &&
     (pending.created_at ?? 0) >= action.at - 5_000;
-  return { now, device, phase: limitRecoveryPhase({ live, parkedAt, action, continueDelivered }) };
+  // Codex prints its reset without a zone; the account's meter has the instant.
+  const spentWindow = codex && live ? peggedWindow(codexActiveProfile(device)?.usage, now) : undefined;
+  return { now, device, codex, spentWindow, phase: limitRecoveryPhase({ live, parkedAt, action, continueDelivered }) };
 }
