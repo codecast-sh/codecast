@@ -136,14 +136,61 @@ export function darwinExecStrings(pid: number): ExecStrings | undefined {
 // break its row in two and pass for a row of its own.
 const onOneRow = (s: string) => s.replace(/[\x00-\x1f\x7f]/g, (c) => `\\${c.charCodeAt(0).toString(8).padStart(3, "0")}`);
 
+/** What the table prints of a process's arguments: `program` is the first one, `command` all of them on one row. */
+export interface ExecArgs { program: string | undefined; command: string }
+type ArgsOwner = Pick<DarwinProcess, "pid" | "uid" | "comm" | "startedAtMs">;
+
+/** While a process is this young its arguments are read each time: a shell becomes the agent it starts under the same pid. */
+export const YOUNG_PROCESS_MS = 30_000;
+
+/**
+ * Each process's arguments, asked of the kernel once and kept while it lives.
+ * The kernel copies them out of the process's own memory, which on a Mac short
+ * of memory has to come back from the compressor or the disk first: 3 to 100ms
+ * a process at load 600 (2026-12-26), and the caller's thread waits.
+ */
+export function createExecArgs(read: (pid: number) => { args: string[] } | undefined = darwinExecStrings, now: () => number = Date.now, me: number | undefined = process.geteuid?.()) {
+  const kept = new Map<number, { startedAtMs: number; comm: string } & ExecArgs>();
+  const same = (k: { startedAtMs: number; comm: string } | undefined, p: ArgsOwner) => k !== undefined && k.startedAtMs === p.startedAtMs && k.comm === p.comm;
+  return {
+    /** Undefined when they cannot be read. That is not kept: the next call asks again. */
+    of(p: ArgsOwner): ExecArgs | undefined {
+      const k = kept.get(p.pid);
+      if (k && same(k, p) && now() - p.startedAtMs >= YOUNG_PROCESS_MS) return k;
+      kept.delete(p.pid);
+      // The kernel refuses another user's process, so it is not asked.
+      const args = me !== 0 && p.uid !== me ? undefined : read(p.pid)?.args;
+      if (!args) return undefined;
+      const entry = { startedAtMs: p.startedAtMs, comm: p.comm, program: args[0], command: onOneRow(args.join(" ").trim()) };
+      kept.set(p.pid, entry);
+      return entry;
+    },
+    /** Drops what is kept for processes that are gone from `alive`, the whole table. */
+    keepOnly(alive: DarwinProcess[]): void {
+      const byPid = new Map(alive.map((p) => [p.pid, p]));
+      for (const [pid, k] of kept) {
+        const p = byPid.get(pid);
+        if (!p || !same(k, p)) kept.delete(pid);
+      }
+    },
+    size: () => kept.size,
+  };
+}
+export type ExecArgsStore = ReturnType<typeof createExecArgs>;
+/** The daemon's one store, shared by the whole tables and the one-process reads. */
+export const execArgs = createExecArgs();
+
 /** The command line as ps prints it: `(comm)` when the arguments cannot be read. */
-export function darwinCommand(p: Pick<DarwinProcess, "pid" | "comm" | "zombie">): string {
+export function darwinCommand(p: DarwinProcess, store: ExecArgsStore = execArgs): string {
   if (p.zombie) return DEFUNCT;
-  return onOneRow(darwinExecStrings(p.pid)?.args.join(" ").trim() || `(${p.comm})`);
+  return store.of(p)?.command || unreadCommand(p);
 }
 
+/** The command line of a process whose arguments were not read. */
+export const unreadCommand = (p: Pick<DarwinProcess, "comm" | "zombie">): string => (p.zombie ? DEFUNCT : onOneRow(`(${p.comm})`));
+
 /** The program as ps prints it in `comm`: the name it was exec'd as, path included. */
-export function darwinProgram(p: Pick<DarwinProcess, "pid" | "comm" | "zombie">): string {
+export function darwinProgram(p: DarwinProcess): string {
   if (p.zombie) return DEFUNCT;
-  return darwinExecStrings(p.pid)?.args[0] ?? p.comm;
+  return execArgs.of(p)?.program ?? p.comm;
 }

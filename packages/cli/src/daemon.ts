@@ -12332,6 +12332,7 @@ async function inheritedConversationOfPid(pid: number): Promise<string | null> {
   }
 }
 const spawnerCandidates = new Map<string, SpawnerCandidate[]>();
+const SPAWNER_PROCESS_WAIT_MS = 5_000;
 
 async function walkSpawnerCandidates(
   filePath: string,
@@ -12343,7 +12344,9 @@ async function walkSpawnerCandidates(
   // the machine is only for the clients that do.
   let pids = agentType === "claude" ? [] : await pidsWithFileOpen(filePath);
   if (pids.length === 0) {
-    const proc = await findSessionProcess(sessionId, agentType).catch(() => null);
+    // The first process table after a start on a loaded Mac takes a minute or more, and a new conversation waits on
+    // this walk. A spawner not named in time is looked for again on later passes (spawnLinkAttempts).
+    const proc = await withTimeout(findSessionProcess(sessionId, agentType), SPAWNER_PROCESS_WAIT_MS, "spawner process lookup").catch(() => null);
     pids = proc ? [proc.pid] : pidsRegisteredForSession(sessionId);
   }
   if (pids.length === 0) return [];
@@ -15339,7 +15342,7 @@ function tryRegisterSessionProcess(sessionId: string, agentType: AgentClientId):
       } catch {}
     }
 
-    findSessionProcess(sessionId, agentType).then((result) => {
+    findSessionProcess(sessionId, agentType, { aged: true }).then((result) => {
       if (!result) return;
       try {
         fs.mkdirSync(registryDir, { recursive: true });
@@ -15368,9 +15371,6 @@ const psSnapshotLines = createPsSnapshots({ env: SAFE_ENV, log: (line) => log(li
 // process" keeps the longer default, or a loaded host loses track of a live session.
 const psWithin3s = (cmd: string) => execAsync(cmd, { timeout: 3000, killSignal: "SIGKILL" });
 const psDefaultWait = (cmd: string) => execAsync(cmd);
-async function psAuxLines(): Promise<string[]> {
-  return psSnapshotLines(PS_AUX);
-}
 
 // tmux verbs the daemon runs to completion through tmuxExec. A client running one
 // of these whose parent is launchd (pid 1) has outlived the daemon that spawned
@@ -15416,7 +15416,7 @@ export function orphanedTmuxClientPids(psLines: string[], orphanParentPid = 1): 
 }
 
 async function reapOrphanedTmuxClients(): Promise<void> {
-  const orphans = orphanedTmuxClientPids(await psSnapshotLines(PS_PARENTS_ARGS));
+  const orphans = orphanedTmuxClientPids(await psSnapshotLines(PS_PARENTS_ARGS, { aged: true }));
   const killed: string[] = [];
   for (const { pid, args } of orphans) {
     try {
@@ -15427,9 +15427,9 @@ async function reapOrphanedTmuxClients(): Promise<void> {
   if (killed.length > 0) log(`[TMUX-REAP] killed ${killed.length} orphaned tmux client(s): ${killed.join("; ")}`);
 }
 /** Lines of the shared `ps aux` snapshot matching an ERE-style pattern. */
-async function psAuxGrep(pattern: string): Promise<string[]> {
+async function psAuxGrep(pattern: string, opts?: { aged?: boolean }): Promise<string[]> {
   const re = new RegExp(pattern);
-  return (await psAuxLines()).filter((l) => re.test(l));
+  return (await psSnapshotLines(PS_AUX, opts)).filter((l) => re.test(l));
 }
 
 const findSessionProcessInflight = new Map<string, Promise<ClaudeSessionInfo | null>>();
@@ -15480,8 +15480,9 @@ export function processLookupAllowsCwdFallback(agentType: AgentClientId): boolea
   return agentType !== "codex";
 }
 
-async function findSessionProcess(sessionId: string, agentType: AgentClientId = "claude"): Promise<ClaudeSessionInfo | null> {
-  const key = `${sessionId}:${agentType}`;
+/** `aged` is for a sweep that comes round again: it takes an older process table while reading one is slow (psTableMaxAge). */
+async function findSessionProcess(sessionId: string, agentType: AgentClientId = "claude", opts?: { aged?: boolean }): Promise<ClaudeSessionInfo | null> {
+  const key = `${sessionId}:${agentType}${opts?.aged ? ":aged" : ""}`;
   const inflight = findSessionProcessInflight.get(key);
   if (inflight) return inflight;
 
@@ -15489,7 +15490,7 @@ async function findSessionProcess(sessionId: string, agentType: AgentClientId = 
   // check answers "what does that pid run now". Strategies 0 and B check inline
   // so the search can continue past a foreign pid; this is the backstop for the
   // rest (the process cache, the cwd heuristics).
-  const promise = findSessionProcessImpl(sessionId, agentType).then(async (result) => {
+  const promise = findSessionProcessImpl(sessionId, agentType, opts).then(async (result) => {
     if (result && await rejectsForeignProcess(sessionId, result.pid, "lookup")) {
       sessionProcessCache.delete(sessionId);
       return null;
@@ -15732,7 +15733,7 @@ function rememberDeadClaim(sessionId: string, claim: unknown): void {
   }
 }
 
-async function findSessionProcessImpl(sessionId: string, agentType: AgentClientId = "claude"): Promise<ClaudeSessionInfo | null> {
+async function findSessionProcessImpl(sessionId: string, agentType: AgentClientId = "claude", opts?: { aged?: boolean }): Promise<ClaudeSessionInfo | null> {
   // Check process cache first
   const cached = await getCachedSessionProcess(sessionId);
   if (cached) {
@@ -15783,7 +15784,7 @@ async function findSessionProcessImpl(sessionId: string, agentType: AgentClientI
 
     // Strategy A: find resumed sessions by command line
     try {
-      const lines = await psAuxGrep(binaryPattern);
+      const lines = await psAuxGrep(binaryPattern, opts);
       const geminiCandidates: Array<{ pid: number; tty: string }> = [];
       for (const line of lines) {
         if (!line.trim()) continue;
@@ -15872,7 +15873,7 @@ async function findSessionProcessImpl(sessionId: string, agentType: AgentClientI
     // Strategy A2: Codex live-session matching by open JSONL file (works for non-resume iTerm sessions)
     if (agentType === "codex") {
       try {
-        const stdout = (await psAuxGrep("codex")).join("\n");
+        const stdout = (await psAuxGrep("codex", opts)).join("\n");
         const lines = stdout.trim().split("\n");
         const candidates: Array<{ pid: number; tty: string; tmuxTarget: string | null }> = [];
         for (const line of lines) {
@@ -15974,7 +15975,7 @@ async function findSessionProcessImpl(sessionId: string, agentType: AgentClientI
           try {
             const psPattern = sessionProcessGrepToken(agentType, "/claude\\b|claude-code");
             const { candidates, unclaimed } = await cwdMatchCandidates(jsonlPath, projectCwd, {
-              psLines: () => psAuxGrep(psPattern),
+              psLines: () => psAuxGrep(psPattern, opts),
               cwds: (pids) => processCwdCache.cwds(pids),
               claimedElsewhere: (pid) => [...sessionProcessCache].some(([sid, info]) => sid !== sessionId && info.pid === pid),
             });
