@@ -7812,6 +7812,22 @@ export default defineSchema({
     last_viewed_at: v.number(),
   }).index("by_artifact", ["artifact_id"]),
 
+  // Passes for a picture of a published page, and the browser seconds each took (pageShots.ts). Kept two days.
+  page_shots: defineTable({
+    pass_hash: v.string(),
+    artifact_id: v.id("artifacts"),
+    version: v.number(),
+    user_id: v.id("users"),
+    expires_at: v.number(),
+    started_at: v.optional(v.number()),
+    /** Held for it while it draws, then what it used. */
+    seconds: v.optional(v.number()),
+    receipt_hash: v.optional(v.string()),
+    settled: v.optional(v.boolean()),
+  })
+    .index("by_pass", ["pass_hash"])
+    .index("by_started", ["started_at"]),
+
   // Signed-in commenter identity for the sandboxed artifact pages. The pages
   // are an opaque origin (CSP sandbox) and can never read codecast.sh auth, so
   // the web app mints an unguessable token per (user, artifact) that travels

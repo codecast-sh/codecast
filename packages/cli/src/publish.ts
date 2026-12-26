@@ -47,6 +47,7 @@ import { jsonText, parseKeyValue, readInlinePageData, readPageData, runPublishDa
 import { PAGE_DATA_FILE } from "@codecast/shared/contracts/pageData";
 import { captureMotionThumb, renderMotion, splitMotionOutputs, staleRenderNote } from "./publishMotion.js";
 import { captureThumb } from "./publishThumb.js";
+import { runPublishShot } from "./publishShot.js";
 import { appInstallLine, declaredApp, localAppIconProblem, parsePageTarget, runPublishApps, runPublishInstall, runPublishUninstall, type GateKeys } from "./publishApps.js";
 import type { PageApp } from "@codecast/shared/contracts/pageApp";
 
@@ -777,7 +778,7 @@ async function runPublish(deps: PublishDeps, target: string, options: PublishOpt
 // ── registration ─────────────────────────────────────────────────────────────
 
 const PUBLISH_VERBS = ["ls", "rm", "rollback", "open", "versions", "comments", "viewers", "links", "set", "data", "state", "watch", "unwatch", "video", "install", "uninstall", "apps"];
-const PUBLISH_USAGE = "Usage: cast publish <file.html|file.md|dir> [--title T] [--task ct-N]; or a subcommand: ls | rm | rollback | open | versions | comments | viewers | links | set | data | state | watch | unwatch | video | install | uninstall | apps (each takes <slug|path>; cast publish --help)";
+const PUBLISH_USAGE = "Usage: cast publish <file.html|file.md|dir> [--title T] [--task ct-N]; or a subcommand: ls | rm | rollback | open | versions | comments | shot | viewers | links | set | data | state | watch | unwatch | video | install | uninstall | apps (each takes <slug|path>; cast publish --help)";
 
 const GATE_FLAGS = ["--password", "--password-stdin", "--no-password", "--email-gate", "--no-email-gate", "--expires", "--edit-mode", "--session", "--no-session", "--comments", "--no-comments"];
 
@@ -794,6 +795,12 @@ export const PUBLISH_VERB_HELP: Record<string, VerbHelpSpec> = {
   open: { usage: "cast publish open <slug|path> [--json]", summary: "Print a page's URL (--json for its whole row)", flags: ["--json"] },
   versions: { usage: "cast publish versions <slug|path> [--json]", summary: "A page's version history, with how to restore and compare", flags: ["--json"] },
   comments: { usage: "cast publish comments <slug|path> [--resolve <id> | --resolve-all] [--json]", summary: "Viewer comments on a page; revise, republish, then resolve them", flags: ["--resolve", "--resolve-all", "--json"] },
+  shot: {
+    usage: "cast publish shot <slug|url|path> [--width 390,1280] [--out <dir>] [--password-stdin] [--json]",
+    summary: "A page as pictures, drawn on codecast's server, top to bottom at a phone's and a laptop's width",
+    flags: ["--width", "--out", "--password-stdin", "--json"],
+    note: "Needs no browser on this computer. It draws the page as you would open it and prints the picture files; exit 1 and \"No picture\" mean the page was not seen.",
+  },
   viewers: { usage: "cast publish viewers <slug|path> [--json]", summary: "How often a page was viewed, and by which addresses behind an email gate", flags: ["--json"] },
   links: { usage: "cast publish links <slug|path> [--json]", summary: "A page's share, manage (owner, keep private), edit, source and live links", flags: ["--json"] },
   set: { usage: "cast publish set <slug|path> [gates]", summary: "Change a page's gates and settings without republishing", flags: [...GATE_FLAGS, "--json"] },
@@ -824,7 +831,7 @@ export const PUBLISH_VERB_HELP: Record<string, VerbHelpSpec> = {
 export function registerPublishCommand(program: Command, deps: PublishDeps): void {
   addVerbHelp(program.command("publish"), PUBLISH_VERB_HELP)
     .description(commandGroup("publish").description)
-    .argument("[target]", "file.html, file.md, or a directory; or a subcommand: ls | rm | rollback | open | versions | comments | viewers | links | set | data | state | watch | unwatch | video | install | uninstall | apps")
+    .argument("[target]", "file.html, file.md, or a directory; or a subcommand: ls | rm | rollback | open | versions | comments | shot | viewers | links | set | data | state | watch | unwatch | video | install | uninstall | apps")
     .argument("[args...]", "subcommand arguments")
     .option("--title <title>", stdinText("Override the page title (default: <title> tag / first heading / filename)"))
     .option("--new", "Publish under a fresh URL even if this path was published before")
@@ -849,6 +856,8 @@ export function registerPublishCommand(program: Command, deps: PublishDeps): voi
     .option("--render", "Render a HyperFrames composition directory to MP4 and offer it on the page (slow; only when an MP4 is wanted)")
     .option("--resolve <id>", "comments: mark one comment resolved")
     .option("--resolve-all", "comments: mark every open comment resolved")
+    .option("--width <list>", "shot: widths in pixels, comma separated (default 390,1280)")
+    .option("--out <dir>", "shot: where the pictures go (default: a new temporary folder)")
     .option("--refresh", "data: run the page's queries now and wait for the rows")
     .option("--set <key=json>", "state: write one row's whole value")
     .option("--insert <json>", "state: add a row under a fresh key")
@@ -880,6 +889,15 @@ export function registerPublishCommand(program: Command, deps: PublishDeps): voi
         const { siteUrl } = deps.getCliEndpoint();
         if (target === "install") return runPublishInstall(page, siteUrl, json);
         return runPublishUninstall(page.slug, siteUrl, json);
+      }
+      if (target === "shot" && !fs.existsSync(target)) {
+        if (!args[0] || typeof options.password === "string") {
+          console.error(fmt.error(args[0] ? "Give the page's password on stdin with --password-stdin: a command line is readable by other programs." : `Usage: ${PUBLISH_VERB_HELP.shot.usage}`));
+          process.exit(1);
+        }
+        await readPasswordStdin(options);
+        const o = options as PublishOptions & { width?: string; out?: string };
+        return runPublishShot(deps, await resolveAppTarget(deps, args[0]), { width: o.width, out: o.out, password: o.passwordValue, json });
       }
       if (target === "rm") {
         if (!args[0]) {

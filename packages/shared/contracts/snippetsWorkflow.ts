@@ -271,6 +271,7 @@ Versions are viewable (\`?v=N\`), diffable (\`?diff=A..B\`), restorable. \`--new
 cast publish versions <target>              # history + rollback/diff hints
 cast publish rollback <target> <n>          # restore version n as a new version
 cast publish comments <target>              # viewer comments (--resolve <id> | --resolve-all)
+cast publish shot <target>                  # the page as pictures (phone and laptop width), no browser needed here
 cast publish viewers <target>               # view count + who opened it (email gate)
 cast publish links <target>                 # share / manage / edit / source / live URLs
 cast publish set <target> --password p      # change gates or --title without republishing

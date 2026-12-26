@@ -168,12 +168,12 @@ jobs:
         run: bun scripts/ci/always-run-tests.ts
 
       # scripts/lineFinders.test.ts is left out: it is red against the finders
-      # .codecast/line.toml declares today. infra/replay-player/src/worker.test.ts
-      # and infra/call-face-worker/vision.test.mjs are left out too: the first
-      # needs that directory's own install, the second a local LiveKit server.
+      # .codecast/line.toml declares today. infra/replay-player/src/worker.test.ts,
+      # its pageShot.test.ts and infra/call-face-worker/vision.test.mjs are left out
+      # too: the first two need that directory's own install, the last a local LiveKit server.
       - name: Tests outside packages/ (scripts, infra)
         run: |
-          bun test ./scripts/line.test.ts ./scripts/cli-release-ci-watch.test.ts ./infra/artifact-edge/worker.test.js ./infra/replay-player/src/clock.test.ts
+          bun test ./scripts/line.test.ts ./scripts/cli-release-ci-watch.test.ts ./infra/artifact-edge/worker.test.js ./infra/replay-player/src/clock.test.ts ./infra/replay-player/src/pageShotNet.test.ts
           node --test infra/call-face-worker/turns.test.mjs
           node --experimental-strip-types --test infra/call-scribe/turns.test.mjs infra/call-scribe/scribe.test.mjs
 

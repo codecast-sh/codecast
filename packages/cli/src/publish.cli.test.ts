@@ -1,7 +1,7 @@
 // `cast publish` run as a real process against a fake server. `ls --all`
 // follows the cursor to the end and says so, or prints no pages and fails;
 // `set --password-stdin` sends the password it is piped.
-import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
@@ -132,3 +132,25 @@ test("set --password-stdin sends the piped password without its newline, and an 
   expect([empty.code, managed.length]).toEqual([1, 1]);
   expect(empty.err).toContain("stdin was empty");
 }, 30_000);
+
+describe("cast publish shot", () => {
+  test("a password on the command line is refused, and the message does not repeat it", async () => {
+    const { code, err } = await castPublish(["shot", "k3j2h4", "--password", "made-up-word"]);
+    expect(code).toBe(1);
+    expect(err).toContain("--password-stdin");
+    expect(err).not.toContain("made-up-word");
+  }, 30_000);
+
+  test("a link that carries the page's key is refused, without the key in the message", async () => {
+    const { code, out, err } = await castPublish(["shot", "https://codecast.sh/a/k3j2h4?k=made-up-key"]);
+    expect([code, out]).toEqual([1, ""]);
+    expect(err).toContain("No picture: This link carries the page's key.");
+    expect(err).not.toContain("made-up-key");
+  }, 30_000);
+
+  test("no answer from the server is no picture, exit 1", async () => {
+    const { code, out, err } = await castPublish(["shot", "k3j2h4"]);
+    expect([code, out]).toEqual([1, ""]);
+    expect(err).toContain("No picture: ");
+  }, 30_000);
+});

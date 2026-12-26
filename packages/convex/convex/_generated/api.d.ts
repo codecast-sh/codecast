@@ -959,6 +959,8 @@ import type * as originator from "../originator.js";
 import type * as ownerAttribution from "../ownerAttribution.js";
 import type * as ownerMigrations from "../ownerMigrations.js";
 import type * as pageData from "../pageData.js";
+import type * as pageShots from "../pageShots.js";
+import type * as pageShotsHttp from "../pageShotsHttp.js";
 import type * as pageState from "../pageState.js";
 import type * as pageStateSchema from "../pageStateSchema.js";
 import type * as paneRecovery from "../paneRecovery.js";
@@ -2191,6 +2193,8 @@ declare const fullApi: ApiFromModules<{
   ownerAttribution: typeof ownerAttribution;
   ownerMigrations: typeof ownerMigrations;
   pageData: typeof pageData;
+  pageShots: typeof pageShots;
+  pageShotsHttp: typeof pageShotsHttp;
   pageState: typeof pageState;
   pageStateSchema: typeof pageStateSchema;
   paneRecovery: typeof paneRecovery;

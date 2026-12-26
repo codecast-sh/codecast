@@ -5,6 +5,7 @@
 //   GET  /p/<cap>[?t=&mode=frame&controls=0&autoplay=1]   the player page
 //   GET  /player.js, /player.css                           its static assets (public/, built by `bun run build`)
 //   POST /frame { cap, times_ms }                          frames as PNG, rendered in Cloudflare's browser
+//   POST /page { pass, widths, k? }                        a published page as pictures (pageShot.ts)
 //
 // Its own origin on purpose: the player draws a customer's DOM, and that
 // markup must never share an origin with codecast.sh (nor with a.codecast.sh,
@@ -49,6 +50,8 @@ import {
   type ReplayFrame,
   type ReplayFrameRequest,
 } from "../../../packages/shared/contracts/replayPlayer";
+import { PAGE_SHOT_PATH } from "../../../packages/shared/contracts/pageShot";
+import { handlePage } from "./pageShot";
 
 export interface Env {
   /** Browser Rendering. */
@@ -66,6 +69,8 @@ export interface Env {
    * unset, they read from no bucket at all.
    */
   REPLAYS_BUCKET_URL?: string;
+  /** Where published pages are served, for POST /page. Defaults to a.codecast.sh. */
+  PAGES_ORIGIN?: string;
 }
 
 /** The replays bucket as an origin and a path prefix, or null when unset or malformed. */
@@ -268,6 +273,8 @@ export default {
       if (request.method !== "POST") return json(405, { error: "POST a frame request" });
       return handleFrame(request, env);
     }
+    // No CORS: only the CLI asks for a page's picture, never a page in a browser.
+    if (url.pathname === PAGE_SHOT_PATH) return request.method === "POST" ? handlePage(request, env) : json(405, { error: "POST a page request" });
     if (request.method !== "GET" && request.method !== "HEAD") return new Response("Method not allowed", { status: 405 });
     if (/^\/p\/[^/]+\/?$/.test(url.pathname)) {
       const params = parseReplayPlayerUrl(request.url);

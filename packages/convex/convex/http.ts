@@ -4066,6 +4066,9 @@ artifactPost("/cli/artifacts/edit", artifactHandler("edit"));
 artifactPost("/cli/artifacts/comment", artifactHandler("comment"));
 artifactPost("/cli/artifacts/identity", artifactHandler("identity"));
 artifactPost("/cli/artifacts/view", artifactHandler("view"));
+// A page as a picture (pageShots.ts): the CLI's pass, and the drawing worker's side of it.
+cliRoute("/cli/page-shots/pass", async (ctx, body) => ctx.runMutation(api.pageShots.pass, body));
+http.route({ path: "/cli/page-shots/worker", method: "POST", handler: lazyHttp(async () => (await import("./pageShotsHttp")).worker) });
 // Video and audio for published pages: presigned R2 uploads, and the player
 // script every page using <cast-player> loads (see lib/castPlayer.ts).
 artifactPost("/cli/media/sign", artifactHandler("mediaSign"));

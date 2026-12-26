@@ -193,6 +193,7 @@ Subcommands:
   cast publish open <slug|path>            Print + open the share URL
   cast publish versions <slug|path>        Version history (+ rollback/diff hints)
   cast publish comments <slug|path>        Read viewer comments; --resolve <id> | --resolve-all
+  cast publish shot <slug|url|path>        The page as pictures, with no browser on this machine
   cast publish viewers <slug|path>         View count + who opened it (email gate)
   cast publish links <slug|path>           share / manage / edit / source / live URLs
   cast publish set <slug|path> [flags]     Change gates or title WITHOUT republishing

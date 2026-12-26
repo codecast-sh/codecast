@@ -12,7 +12,7 @@ Configuration and code for what runs outside the app packages. Production Convex
 | `pg-backup/` | The image and script that backup runs | Built on the host as `codecast/pg-backup` |
 | [aws-cloud-waker/](aws-cloud-waker/README.md) | IAM policy for the identity that may start one approved EC2 instance | AWS IAM |
 | `artifact-edge/` | Cloudflare Worker: edge cache for published pages at `a.codecast.sh` | Cloudflare (`npx wrangler deploy`) |
-| `replay-player/` | Cloudflare Worker: the replay player and frame renderer at `replay.codecast.sh` | Cloudflare (`bun run deploy`) |
+| `replay-player/` | Cloudflare Worker: the replay player and frame renderer at `replay.codecast.sh`, and pictures of published pages | Cloudflare (`bun run deploy`) |
 | `call-face-worker/` | LiveKit agent worker that seats an agent's face in a call | Its own container (Dockerfile, `railway.json`) |
 | `convex-proxy/` | The Caddy proxy for a Convex deployment on Railway. Production no longer uses it; [docs/SELF-HOSTING.md](../docs/SELF-HOSTING.md) still builds it for a Railway setup | A self-hoster's Railway project |
 
@@ -26,4 +26,4 @@ The production proxy (`convex-host/Caddyfile`) sends the listed HTTP action pref
 
 ## Tests
 
-CI's `test-always` job runs `artifact-edge/worker.test.js`, `replay-player/src/clock.test.ts` and `call-face-worker/turns.test.mjs`. `replay-player/src/worker.test.ts` needs `bun install` in that directory first, and `call-face-worker/vision.test.mjs` needs a local LiveKit server; run those two by hand.
+CI's `test-always` job runs `artifact-edge/worker.test.js`, `replay-player/src/clock.test.ts`, `replay-player/src/pageShotNet.test.ts` and `call-face-worker/turns.test.mjs`. `replay-player/src/worker.test.ts` and `pageShot.test.ts` need `bun install` in that directory first, and `call-face-worker/vision.test.mjs` needs a local LiveKit server; run those two by hand.

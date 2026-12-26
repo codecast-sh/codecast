@@ -11,7 +11,8 @@
 name = "codecast-replay-player"
 main = "src/worker.ts"
 compatibility_date = "2026-07-01"
-compatibility_flags = ["nodejs_compat"]
+# Every fetch goes to the public internet: a page being drawn names addresses (src/pageShotNet.ts).
+compatibility_flags = ["nodejs_compat", "global_fetch_strictly_public"]
 workers_dev = false
 
 routes = [
@@ -21,8 +22,8 @@ routes = [
 [assets]
 directory = "./public"
 binding = "ASSETS"
-# The page route and /frame are the worker's; only player.js and player.css are files.
-run_worker_first = ["/p/*", "/frame", "/health"]
+# The page route, /frame and /page are the worker's; only player.js and player.css are files.
+run_worker_first = ["/p/*", "/frame", "/page", "/health"]
 
 [browser]
 binding = "BROWSER"
