@@ -108,12 +108,13 @@ export function PlanModeCard({ tool, result, conversationId, messageId, noteBatc
   }, [exit, stale, state, sent, reopened, notes, noteBatchId, conversationId, key, messageId, row, sentKey, result]);
 
   // The queue lets go of a settled row once the transcript has moved past it, so that it was settled is kept here.
+  // Not for a card open again: the effect above has just forgotten that answer.
   useEffect(() => {
-    if (!row?._isSettled || !remembered || remembered.settled) return;
+    if (reopened || !row?._isSettled || !remembered || remembered.settled) return;
     const settled: PlanSent = { ...remembered, settled: true };
     _planSent.set(sentKey, settled);
     setRemembered(settled);
-  }, [row, remembered, sentKey]);
+  }, [reopened, row, remembered, sentKey]);
 
   // A long press on a block offers a note on it, under this plan's own key.
   const press = useMemo<MessageLongPress | null>(() => (quotable ? (_copies, unit) => {

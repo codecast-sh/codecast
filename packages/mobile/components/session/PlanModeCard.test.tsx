@@ -548,6 +548,17 @@ describe('an answer the daemon refused', () => {
     expect(labels(r).some((l) => l.startsWith('Start'))).toBe(false);
   });
 
+  test('refused while its answer is still on its way, then settled, it opens with answers that send', () => {
+    const tool = fresh(); withNewest(tool);
+    const r = render({ tool });
+    press(buttons(r)[0]);
+    refuse(tool.id, Date.now() + 5);
+    settle();
+    expect(labels(r)).toEqual(['Start, clear context', 'Start, keep context', 'Request changes']);
+    press(buttons(r)[1]);
+    expect(sends.map((s) => JSON.parse(s).keys)).toEqual([['1'], ['3']]);
+  });
+
   test('a refusal of another call, or one from before this answer, leaves the card answered', () => {
     const tool = fresh(); withNewest(tool);
     const r = render({ tool });
