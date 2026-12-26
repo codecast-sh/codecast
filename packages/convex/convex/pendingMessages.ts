@@ -31,7 +31,7 @@ import { clearViewerTriageOnSend, hideViewerClosesOnWake, isTeamOwnedConversatio
 import { recordTeamAnswer } from "./lib/teamSessionAnswer";
 import { requireUser } from "./lib/auth";
 import { runLocalCommand } from "./localFirstCommands";
-import { composerChannel, insertEnqueuedPendingMessage, wakeHostedConversation, type WakeScheduler, putAheadOfMachineRows, isAlreadyRepended, type PendingRowFields, releaseQueuedRows, reviveConversationOnDelivery } from "./pendingMessageWrites";
+import { composerChannel, insertEnqueuedPendingMessage, wakeHostedConversation, type WakeScheduler, putAheadOfMachineRows, heldAs, isAlreadyRepended, type PendingRowFields, releaseQueuedRows, reviveConversationOnDelivery } from "./pendingMessageWrites";
 import { answeredThreadStateFields, formatUserMessage, hasThreadState, HEARTBEAT_ALIVE_MS, isHostedAgentType, isReviveClientId, isMachineWake, wakeHideFields, SETTLE_VERDICT_STATUSES, formatSessionMessage, sendArrival, trustedAgentStatus, SESSION_MESSAGE_OPEN_TAG, type SendArrival, type SessionMessageIntent } from "@codecast/shared/contracts";
 import { autoRecoveryEnabled, listOnlineDevices, releaseUnreachableWorkerPark } from "./ccAccountsShared";
 import { resolveOwnerDeviceView } from "./lib/ownerDevice";
@@ -2547,7 +2547,7 @@ export async function healAndNotifyStuckMessages(ctx: { db: any; scheduler?: Wak
       const action = planStuckMessageHeal(msg, now);
       if (action.kind === "skip") continue;
       // Rewriting an already-repended row only fans out a sync row (~240/min on prod, 2026-12-09); fix its flag.
-      if (action.kind === "repend" && isAlreadyRepended(msg)) {
+      if (action.kind === "repend" && isAlreadyRepended(msg, 0, heldAs(msg))) {
         if (!pendingFlag.get(conversationId)) { acted.add(msg._id); reflag.add(msg.conversation_id); }
         continue;
       }
@@ -2562,7 +2562,7 @@ export async function healAndNotifyStuckMessages(ctx: { db: any; scheduler?: Wak
         failedUnconfirmed++;
         continue;
       }
-      if (await rependPendingMessage(ctx, msg, 0)) {
+      if (await rependPendingMessage(ctx, msg, 0, heldAs(msg))) {
         reflag.add(msg.conversation_id);
         revived++;
       }
