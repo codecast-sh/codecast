@@ -138,7 +138,9 @@ def outside_workers(exp, since_ms, user):
     that. `own_workers` is the messages into `user`'s workers; `own_unplaced` of
     them have a sender or a line that runs off the lineage cache, so they could
     be inside or outside. `unknown_recipient` is not known to be to a worker.
-    `unopened_cases` is up to 20 to read, one per pair."""
+    `unopened_cases` is up to 20 to read, one per pair and only delivered ones:
+    `cast read <read>` opens the worker at that message. A worker that wrote to
+    the sender only before the window is in there too."""
     convs = {r["_id"]: r for r in monitor.load_jsonl(os.path.join(monitor.HOME, "lineage.jsonl"))}
     runs = {r["_id"]: r for r in monitor.load_jsonl(os.path.join(exp, "workflow_runs.jsonl"))}
     for c in convs.values(): c["workflow_spawner"] = runs.get(c.get("workflow_run_id") or "", {}).get("spawner_conversation_id")
@@ -169,8 +171,9 @@ def outside_workers(exp, since_ms, user):
         if ts == tw: continue
         n["outside"] += 1
         n["replies" if opened else "unopened"] += 1
-        if not opened: cases.setdefault((a, b), {"id": r["_id"], "from": a, "to": b, "worker_top": tw})
-    picked = sorted(cases.values(), key=lambda c: hashlib.sha256(c["id"].encode()).hexdigest())[:20]
+        if not opened and r.get("echo_message_id") and r.get("status") == "delivered":
+            cases.setdefault((a, b), {"read": f"{b}#msg-{r['echo_message_id']}", "from": a, "to": b, "worker_top": tw})
+    picked = sorted(cases.values(), key=lambda c: hashlib.sha256(c["read"].encode()).hexdigest())[:20]
     return {**n, "unopened_cases": picked}
 
 
