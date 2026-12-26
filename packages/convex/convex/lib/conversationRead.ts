@@ -6,7 +6,8 @@
 import { countMatches } from "@codecast/shared/search";
 import { isCompactionSummaryMessage } from "@codecast/shared/contracts";
 import { v } from "convex/values";
-import type { Id } from "../_generated/dataModel";
+import type { Doc, Id } from "../_generated/dataModel";
+import type { QueryCtx } from "../_generated/server";
 
 /**
  * A row a compaction writes: its boundary, its summary, and Claude Code's
@@ -309,4 +310,32 @@ export async function readConversationRange(steps: ReadSteps, args: ReadRangeArg
     target_message_id: targetLine !== undefined ? args.around_message_id : undefined,
     target_missing: (args.around_message_id !== undefined && targetLine === undefined) || undefined,
   };
+}
+
+const NEAR_BOUNDARY_MS = 5_000;
+const BOUNDARY_SCAN = 500;
+
+/**
+ * The latest compaction's summary, when it was written ahead of it. Such a
+ * summary is stored at its compaction, with the time it was written in
+ * `covers_until`. A CLI before 1.1.735 does not know that field and drops the
+ * rows between the two from a rebuilt session, so an export hands the summary
+ * out where it was written: every CLI rebuilds right from that order. A rebuild
+ * reads only the latest one.
+ */
+export async function latestEarlySummary(ctx: QueryCtx, conversationId: Id<"conversations">): Promise<Doc<"messages"> | null> {
+  let boundary: Doc<"messages"> | undefined;
+  let seen = 0;
+  for await (const m of ctx.db.query("messages")
+    .withIndex("by_conversation_role_timestamp", (q) => q.eq("conversation_id", conversationId).eq("role", "system")).order("desc")) {
+    if (m.subtype === "compact_boundary") boundary = m;
+    if (boundary || ++seen >= BOUNDARY_SCAN) break;
+  }
+  if (!boundary) return null;
+  const at = boundary.timestamp;
+  const near = await ctx.db.query("messages")
+    .withIndex("by_conversation_role_timestamp", (q) => q.eq("conversation_id", conversationId).eq("role", "user")
+      .gte("timestamp", at - NEAR_BOUNDARY_MS).lte("timestamp", at + NEAR_BOUNDARY_MS))
+    .order("desc").take(20);
+  return near.find((m) => m.covers_until !== undefined && m.covers_until < m.timestamp) ?? null;
 }

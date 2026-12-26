@@ -11530,7 +11530,7 @@ function mapRole(role: string): "human" | "assistant" | "system" {
   return role === "user" ? "human" : role === "system" ? "system" : "assistant";
 }
 
-function prepMessageForSync(msg: RawMessage): { messageUuid?: string; role: "human" | "assistant" | "system"; content: string; timestamp: number; thinking?: string; toolCalls?: any; toolResults?: any; images?: any; files?: any; subtype?: string; model?: string; usage?: ParsedMessage["usage"]; apiMessageId?: string; sourceUuid?: string; grows?: boolean } {
+function prepMessageForSync(msg: RawMessage): { messageUuid?: string; role: "human" | "assistant" | "system"; content: string; timestamp: number; thinking?: string; toolCalls?: any; toolResults?: any; images?: any; files?: any; subtype?: string; model?: string; usage?: ParsedMessage["usage"]; apiMessageId?: string; sourceUuid?: string; grows?: boolean; coversUntil?: number } {
   return {
     messageUuid: msg.uuid,
     grows: msg.grows,
@@ -11549,6 +11549,7 @@ function prepMessageForSync(msg: RawMessage): { messageUuid?: string; role: "hum
     // usage once per id (org-roles-standing.md T4).
     usage: (msg as ParsedMessage).usage,
     apiMessageId: (msg as ParsedMessage).apiMessageId,
+    coversUntil: (msg as ParsedMessage).coversUntil,
   };
 }
 

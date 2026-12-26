@@ -1,4 +1,4 @@
-/** What a compaction summary covers, for a transcript rebuilt from stored rows (jsonlGenerator.ts). */
+/** Where a compaction summary is filed (parser.ts) and what it covers, for a transcript rebuilt from stored rows (jsonlGenerator.ts). */
 import { isCompactionSummaryMessage } from "@codecast/shared/contracts";
 import type { ExportedMessage } from "./jsonlGenerator.js";
 
@@ -21,4 +21,12 @@ export function summaryCoverageEnd(messages: ExportedMessage[], summaryIndex: nu
   let end = summaryIndex;
   while (end > 0 && Date.parse(messages[end - 1].timestamp) > until) end -= 1;
   return end;
+}
+
+/** Claude Code can write a compaction summary ahead of time and insert it when
+ *  it compacts, up to an hour later, still stamped with the time it was
+ *  written. It is filed where it was inserted, right after its boundary, and
+ *  covers nothing after it was written, so a rebuild keeps those rows. */
+export function summaryTimes(writtenAt: number, latestEntryAt: number): { timestamp: number; coversUntil?: number } {
+  return latestEntryAt > writtenAt ? { timestamp: latestEntryAt, coversUntil: writtenAt } : { timestamp: writtenAt };
 }

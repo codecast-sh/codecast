@@ -1484,6 +1484,7 @@ export class SyncService {
     model?: string;
     usage?: import("./parser.js").ClaudeUsage;
     apiMessageId?: string;
+    coversUntil?: number;
   }): Promise<string> {
     await whenVaultSettled();
     await this.throttle();
@@ -1558,6 +1559,7 @@ export class SyncService {
           timestamp: params.timestamp,
           usage: params.usage,
           api_message_id: params.apiMessageId,
+          covers_until: params.coversUntil,
           api_token: this.apiToken,
         }
       );
@@ -1581,6 +1583,7 @@ export class SyncService {
       model?: string;
     usage?: import("./parser.js").ClaudeUsage;
     apiMessageId?: string;
+      coversUntil?: number;
     /** The uuid the turn was sent under, when Claude recorded it under its own (parser.ts ParsedMessage.sourceUuid). Read by the ledger stamp; never uploaded. */
     sourceUuid?: string;
     /** A line of a live stream, sent again under its uuid as it grows. A retry holds the newest copy, so it is sent also when the server has the line. */
@@ -1670,6 +1673,7 @@ export class SyncService {
         timestamp: msg.timestamp,
         usage: msg.usage,
         api_message_id: msg.apiMessageId,
+        covers_until: msg.coversUntil,
         ...(msg.deliveryIds?.length ? { delivery_ids: msg.deliveryIds } : {}),
       });
       preparedIndexes?.set(preparedMessages[preparedMessages.length - 1], inputIndex);
