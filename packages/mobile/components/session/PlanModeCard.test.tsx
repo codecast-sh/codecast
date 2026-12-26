@@ -557,8 +557,6 @@ describe('an answer the daemon refused', () => {
     expect(labels(r).some((l) => l.startsWith('Start'))).toBe(false);
     refuse(tool.id, Date.now() + 5);
     expect(labels(r)).toEqual(['Start, clear context', 'Start, keep context', 'Request changes']);
-    const later = Date.now() + 10;
-    while (Date.now() < later);
     press(buttons(r)[1]);
     expect(sends.map((s) => JSON.parse(s).keys)).toEqual([['1'], ['3']]);
     // The new answer closes the card again: the refusal was of the first one.
@@ -597,8 +595,6 @@ describe('an answer the daemon refused', () => {
     press(buttons(r)[0]);
     const first = queue()[0]._clientId!;
     refuse(tool.id, Date.now() + 5);
-    const later = Date.now() + 10;
-    while (Date.now() < later);
     press(buttons(r)[1]);
     TestRenderer.act(() => useInboxStore.getState().markOptimisticAsFailed(CONV, first));
     // The next answer is on its way, and the card says so.
@@ -610,6 +606,28 @@ describe('an answer the daemon refused', () => {
     TestRenderer.act(() => useInboxStore.getState().removeOptimisticMessage(CONV, queue()[0]._clientId!));
     expect(labels(r)).toEqual(['Start, clear context', 'Start, keep context', 'Request changes']);
     expect(textOf(r.root)).not.toContain('Not sent');
+  });
+
+  test('on a phone whose clock runs behind, the next answer stays sent, also after a relaunch, until it is refused itself', async () => {
+    const tool = fresh(); withNewest(tool);
+    const answers = (of: TestRenderer.ReactTestRenderer) => labels(of).some((l) => l.startsWith('Start'));
+    const r = render({ tool });
+    press(buttons(r)[0]);
+    const refusal = Date.now() + 5000;
+    refuse(tool.id, refusal);
+    press(buttons(r)[1]);
+    expect(answers(r)).toBe(false);
+    expect(queue().map((m) => JSON.parse(m.content!).keys)).toEqual([['3']]);
+    mounted.splice(0).forEach((x) => TestRenderer.act(() => x.unmount()));
+    // Only the queue is left to say when the answer was made, and the refusal's row is drawn again.
+    resetLateRefusalsForTest();
+    refuse(tool.id, refusal);
+    const again = render({ tool }, await relaunched());
+    expect(answers(again)).toBe(false);
+    expect(queue()).toHaveLength(1);
+    refuse(tool.id, refusal + 1000);
+    expect(answers(again)).toBe(true);
+    expect(queue()).toEqual([]);
   });
 
   test('after a relaunch the refusal opens a card whose refused answer the queue still holds', async () => {

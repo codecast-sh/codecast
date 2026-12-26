@@ -156,8 +156,8 @@ export function PlanModeCard({ tool, result, conversationId, messageId, noteBatc
     const content = planAnswerPayload(a, batch, tool.id);
     const store = useInboxStore.getState();
     // Queued before it is remembered: a remembered answer the queue does not hold reads as cancelled.
-    const clientId = store.addOptimisticMessage(conversationId, content);
-    noteCallSent(tool.id);
+    // Both keep the one time, so a relaunch still reads this answer as made after the refusal it follows.
+    const clientId = store.addOptimisticMessage(conversationId, content, undefined, undefined, noteCallSent(tool.id));
     _planSent.set(sentKey, { answer: a, clientId });
     setRemembered({ answer: a, clientId });
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
