@@ -266,9 +266,9 @@ type FleetAccounts = {
  * keychain still names the old account while the fleet runs elsewhere. A
  * launch profile counts only while the inventory still shows it with a live
  * setup-token (the daemon drops the record when the token goes, but a stale
- * heartbeat must not pin sessions to a token nobody can source). On the fleet
- * store the launch profile is simply the account the store carries, and
- * nothing about it needs a restart (viaToken false). */
+ * heartbeat must not pin sessions to a token nobody can source), and never a
+ * pooled copy, which runs on the fleet store alone. On that store the launch
+ * profile is the account it carries, with no restart needed (viaToken false). */
 export function fleetAccount(
   accounts: FleetAccounts | undefined | null,
   now: number,
@@ -280,7 +280,7 @@ export function fleetAccount(
   }
   if (accounts.launch_profile) {
     const launch = accounts.profiles.find((p) => p.name === accounts.launch_profile);
-    if (profileHasSetupToken(launch, now)) return { email: launch!.email, profile: launch!.name, viaToken: true };
+    if (!launch?.pool_share_id && profileHasSetupToken(launch, now)) return { email: launch!.email, profile: launch!.name, viaToken: true };
   }
   return { email: accounts.active_email, viaToken: false };
 }
@@ -479,7 +479,7 @@ export function resumePinFor(
   device: ContinueDevice | undefined,
   now: number,
 ): string | undefined {
-  if (pooledPinOffStore(conv.cc_account, device?.cc_accounts, fleetAccount(device?.cc_accounts, now).profile)) return undefined;
+  if (pooledPinOffStore(conv.cc_account, device?.cc_accounts?.profiles, fleetAccount(device?.cc_accounts, now).profile)) return undefined;
   // A session moved alone onto an account with room on its model
   // (lib/modelLimitPins.ts) resumes there, not on the fleet's account.
   const held = heldModelPin(conv, device, now);

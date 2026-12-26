@@ -2575,7 +2575,7 @@ export const listAccountProfiles = query({
           active_since: d.cc_accounts?.active_since,
           // The profile sessions launch on when a token switch moved the fleet
           // off the keychain login (fleetAccount); absent = the login.
-          launch_profile: masks.name(d.cc_accounts?.launch_profile, d.device_id),
+          launch_profile: masks.name(fleetAccount(d.cc_accounts, now).profile, d.device_id),
           fleet_store: d.cc_accounts?.fleet_store,
           waiting_for_restart: d.cc_accounts?.waiting_for_restart,
           // When the machine last said so. A dead machine writes nothing to run

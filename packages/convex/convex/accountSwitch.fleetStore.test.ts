@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { insertSwitchCommands } from "./accountSwitch";
 import { makeFakeDb } from "./testDb";
+import { accountOfSession } from "./lib/sessionAccount";
 import { fleetModels } from "@codecast/shared/contracts";
 import {
   activeTokenProfile,
@@ -69,6 +70,31 @@ describe("fleet store: the store is the account, nothing is pinned", () => {
     const held = { family: "opus", profile: "pool-b", at: now, tried: [] };
     expect(resumePinFor({ cc_account: "pool-b", cc_account_auto: true, cc_account_model_pin: held }, pooled, now)).toBeUndefined();
     expect(resumePinFor({ cc_account: "roomy" }, pooled, now)).toBe("roomy");
+  });
+
+  // What the machine reports while its store cannot launch: no fleet_store. A lapsed store leaves the launch record
+  // behind, and the copy's token still reads live; an emptied one may leave neither. Both launch on the machine's login.
+  const copy = { name: "pool-a", email: "a@x.com", pool_share_id: "s-a", usage: usage(10), setup_token: { stored_at: 1, expires_at: now + 1e10 } };
+  const offStore = (launch_profile?: string) => ({ active_email: "laptop@x.com", launch_profile, profiles: [copy, accounts.profiles[2]] });
+  for (const [state, reported] of [["lapsed", offStore("pool-a")], ["empty", offStore()]] as const) {
+    for (const is_remote of [true, false]) {
+      test(`with the store ${state}, a restart on a ${is_remote ? "cloud host" : "laptop"} drops the pooled pin and shows the machine's login`, async () => {
+        const host = { _id: "d1", user_id: "user_1", device_id: "mac", last_seen: now, is_remote, cc_accounts: reported } as any;
+        expect(resumePinFor({ cc_account: "pool-a" }, host, now)).toBeUndefined();
+        expect(resumePinFor({ cc_account: "pool-a", cc_account_auto: true }, host, now)).toBeUndefined();
+        expect(fleetAccount(reported, now)).toEqual({ email: "laptop@x.com", viaToken: false });
+        expect(activeTokenProfile(reported, now)).toBeUndefined();
+        const db = makeFakeDb({ devices: [host] });
+        const restarted = { user_id: "user_1", owner_device_id: "mac", agent_type: "claude_code" } as any;
+        expect(await accountOfSession({ db }, restarted, now)).toBe("laptop@x.com");
+        // An account of the person's own still runs on its own token.
+        expect(resumePinFor({ cc_account: "roomy" }, host, now)).toBe("roomy");
+      });
+    }
+  }
+
+  test("a person's own account keeps its token launch when no store is in use", () => {
+    expect(fleetAccount({ ...offStore("roomy") }, now)).toEqual({ email: "roomy@x.com", profile: "roomy", viaToken: true });
   });
 });
 
