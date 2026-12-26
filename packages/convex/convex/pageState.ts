@@ -28,6 +28,7 @@ import {
 } from "@codecast/shared/contracts/pageData";
 import { accountAdmission, artifactUrl, pageAdmission, type PageAdmission } from "./artifacts";
 import { isMemberGated } from "./lib/artifactGates";
+import { pageToUpdate } from "./lib/cardPages";
 import { pageTriggers, scheduleTriggerMatch } from "./lib/triggerMatch";
 import { bumpWindow } from "./ipRateLimit";
 import { teamPolicyRefusal } from "./lib/teamPolicyGuard";
@@ -388,7 +389,7 @@ async function pageFor(ctx: { db: QueryCtx["db"] }, userId: Id<"users">, target:
   const slug = target.match(/\/a\/([A-Za-z0-9_-]+)/)?.[1] ?? target;
   const bySlug = await ctx.db.query("artifacts").withIndex("by_slug", (q) => q.eq("slug", slug)).first();
   const artifact = bySlug
-    ?? await ctx.db.query("artifacts").withIndex("by_user_path", (q) => q.eq("user_id", userId).eq("source_path", target)).first();
+    ?? await pageToUpdate(ctx, { user_id: userId, source_path: target, card: false });
   if (!artifact) return { error: `No page matches "${target}" (cast publish ls lists yours)` };
   const admission = await accountAdmission(ctx, artifact, userId);
   if (admission.blocked) return { error: `${artifact.slug} is closed to your account: ${admission.blocked}` };

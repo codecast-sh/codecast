@@ -63,12 +63,15 @@ export async function mayNamePage(ctx: { db: QueryCtx["db"] }, artifact: Artifac
   return !isMemberGated(artifact) || (await memberGateAdmits(ctx, artifact, userId, reads));
 }
 
-/** Whether a card's own reader key opens this page now: while that card is with its readers, on a page it was filed on. */
+const readerHolder = (card: Card) => `${READER_HOLDER}${card._id}-${card.check_version ?? 0}`;
+
+/** Whether a card's own reader key opens this page now: on a page the card was filed on, while its readers have the version
+ *  of the card the key was made for. */
 export async function readerKeyAdmits(ctx: { db: QueryCtx["db"] }, artifact: Artifact, holder: string): Promise<boolean> {
-  const id = holder.startsWith(READER_HOLDER) ? ctx.db.normalizeId("session_decisions", holder.slice(READER_HOLDER.length)) : null;
+  const id = holder.startsWith(READER_HOLDER) ? ctx.db.normalizeId("session_decisions", holder.slice(READER_HOLDER.length).split("-")[0]) : null;
   if (!id || artifact.team_gate || !artifact.card_gate) return false;
   const card = await ctx.db.get(id);
-  return card?.status === "checking" && cardFilesPage(card, artifact);
+  return card?.status === "checking" && holder === readerHolder(card) && cardFilesPage(card, artifact);
 }
 
 /** The page a publish from `source_path` updates, or null for a new one. A closed page is never handed on: whoever its
@@ -143,7 +146,7 @@ export async function readerPages(ctx: Ctx, card: Card): Promise<{ report_url?: 
   let keyed = false;
   const address = async (slug: string): Promise<string> => {
     const page = await pageBySlug(ctx, slug);
-    const holder = `${READER_HOLDER}${card._id}`;
+    const holder = readerHolder(card);
     const m = page && !isExpired(page) && (await readerKeyAdmits(ctx, page, holder)) ? await mTokenFor(page, holder) : null;
     if (!m) return artifactUrl(slug);
     keyed = true;

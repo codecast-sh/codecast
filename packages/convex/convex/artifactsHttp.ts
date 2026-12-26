@@ -1364,7 +1364,7 @@ export const serve = httpAction(async (ctx, request) => {
   const gate = new URLSearchParams();
   if (mToken) gate.set("m", mToken);
   if (kToken) gate.set("k", kToken);
-  if (artifact.email_gate && q.get("e")) gate.set("e", q.get("e")!);
+  if (openedWith.e) gate.set("e", openedWith.e);
   const gateQuery = gate.toString();
   // Pinned to the version shown, so a copy of the page still open after a republish keeps its pictures.
   const pictureBase = (version: number) => `${pageServingOrigin(apiBase)}/cli/a/${artifact.slug}/_v/${version}/`;
@@ -1569,7 +1569,7 @@ export const serve = httpAction(async (ctx, request) => {
   const card = await ctx.runQuery(internal.artifacts.pageBacksLiveCard, { artifact_id: artifact._id });
   // Bake the validated gate tokens into the meta URL so the bar's polling
   // clears the same gates the document did.
-  const metaTokens = `${mToken ? `&m=${mToken}` : ""}${kToken ? `&k=${kToken}` : ""}${artifact.email_gate && q.get("e") ? `&e=${q.get("e")}` : ""}`;
+  const metaTokens = `${mToken ? `&m=${mToken}` : ""}${kToken ? `&k=${kToken}` : ""}${openedWith.e ? `&e=${openedWith.e}` : ""}`;
   const branded = brandArtifactHtml(html, {
     title: doc.title,
     author: artifact.author_name,

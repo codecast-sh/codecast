@@ -96,7 +96,7 @@ export function pageAccessLine(published: Array<{ url?: string; card_only?: bool
   else if (files.length && asked) lines.push("  Page opens for: anyone with the link (--public), unless it carries another lock.");
   else if (files.length) lines.push(`  Page access unchanged: ${kept.map((p) => p.url).join(", ")} was published from this file before, so it keeps the access it had, which may be anyone with the link. For a page only this card's team can open, save it under a new file name and attach that.`);
   if (open.length && !asked) lines.push(`  Page stays open to anyone with the link, later versions too: ${open.map(pageShareUrl).join(", ")}. For a page only this card's team can open, attach the file itself, not a link, under a file name never published before.`);
-  if (shut.length && asked) lines.push(`  --public opens the pages this command publishes from a file. Attached as already published, and still closed: ${shut.map(pageShareUrl).join(", ")}. To open one to anyone with the link: cast publish set ${shut[0]} --public.`);
+  if (shut.length && asked) lines.push(`  --public opens the pages this command publishes from a file. Attached as already published, and still closed: ${shut.map(pageShareUrl).join(", ")}. To open one to anyone with the link: cast publish set ${shut[0]} --public. A password on it stays.`);
   return lines.join("\n") || null;
 }
 

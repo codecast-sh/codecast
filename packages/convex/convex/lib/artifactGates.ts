@@ -70,7 +70,7 @@ export async function mTokenFor(
   return `${userId}.${(await sha256Hex(`${a.owner_key}:${a.team_gate ? `team:${a.team_gate}` : "card"}:${a.slug}:${userId}`)).slice(0, 24)}`;
 }
 
-/** What the holder of a decision's own reader key starts with, its card's id following: a key for the sessions that read
+/** What the holder of a decision's own reader key starts with, its card's id and version following: a key for the sessions that read
  *  the card before anyone sees it, tied to that card and to no account (cardPages.readerKeyAdmits). */
 export const READER_HOLDER = "reader-";
 

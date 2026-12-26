@@ -5,7 +5,7 @@
 // session; these readers only find what it made in a window of time.
 import type { Doc, Id } from "../_generated/dataModel";
 import { readFileChangeBody } from "./fileChangeBody";
-import { isGated } from "./artifactGates";
+import { isGated, isMemberGated } from "./artifactGates";
 
 type StorageCtx = { db: any; storage?: { getUrl: (id: any) => Promise<string | null> } };
 
@@ -130,8 +130,9 @@ export async function sessionArtifacts(
   const out: SessionArtifact[] = [];
   const seen = new Set<string>();
   const owner = (await ctx.db.get(conversationId))?.user_id;
-  // A locked page gives its title only through its own account's session.
-  const titled = (page: Doc<"artifacts">) => !isGated(page) || (!!owner && String(page.user_id) === String(owner));
+  // A locked page gives its title only through its own account's session, and a page closed to all but its people gives
+  // none: the article is read by others.
+  const titled = (page: Doc<"artifacts">) => !isGated(page) || (!isMemberGated(page) && !!owner && String(page.user_id) === String(owner));
   const messages: Doc<"messages">[] = await ctx.db
     .query("messages")
     .withIndex("by_conversation_role_timestamp", (q: any) =>

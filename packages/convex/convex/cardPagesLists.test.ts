@@ -165,6 +165,19 @@ describe("the key a card's readers get", () => {
     }
   });
 
+  test("a key kept from one reading opens nothing in the next, and an email wall adds nothing a reader sent to the page", async () => {
+    const w = await world();
+    const conv = await w.session("team");
+    const { slug, owner_key } = await w.publish(conv);
+    await w.post("/cli/artifacts/manage", { slug, owner_key, set: { email_gate: true } });
+    const { id, query } = await reading(w, conv, slug);
+    const shown = await w.serve(slug, `${query}&e=${encodeURIComponent("</script><b>zqx7</b>")}`);
+    expect(shown.text).toContain("Two swatches");
+    expect(shown.text.includes("zqx7")).toBe(false);
+    await w.t.run(async (ctx: any) => ctx.db.patch(id, { check_version: (await ctx.db.get(id)).check_version + 1 }));
+    expect((await w.serve(slug, query)).status).toBe(403);
+  });
+
   test("opens its own card's page and no other, and the key can't be pointed elsewhere", async () => {
     const w = await world();
     const conv = await w.session("team");
