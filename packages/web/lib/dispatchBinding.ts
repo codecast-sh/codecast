@@ -15,6 +15,7 @@ import { isAckSettledLockKey } from "../store/ackSettledLocks";
 import { PRIORITY_ACTIONS } from "../store/prioritiesSlice";
 import { deleteNowNotSent, endPress, settleDeleteNowAnswer, pressKeyOf, tellDeleteNowFailure } from "../store/temporaryDelete";
 import { reviewConnected } from "../store/temporaryReview";
+import { refuseKeep } from "../store/keepNotes";
 import { temporaryErrorText } from "./temporaryErrors";
 import { forgetPaint, learnRev, reportMarkIgnored, requestTailRefetch } from "../store/temporarySlice";
 import { offerRollbackToHost, offerRowsToHost } from "../store/syncReplication";
@@ -345,6 +346,7 @@ export function applyDispatchFailure(action: string, error: unknown, args?: unkn
     // A refused temporary-session write painted a row (or the idle limit) with no lock, and the engine's rollback tees no row to the
     // host, whose mirror would stay with no push coming. The rollback runs once this handler returns: offer what the window holds then.
     if (TEMPORARY_ROW_ACTIONS.has(action) && Array.isArray(args)) {
+      if (action === "keepTemporary" && typeof args[0] === "string") refuseKeep(args[0]);
       const ids = action === "setTemporaryIdle" ? null : typeof args[0] === "string" ? [args[0]] : [];
       // A Make temporary refused for good paints nothing the server will ever confirm: the kept row it replaced comes back.
       setTimeout(() => {

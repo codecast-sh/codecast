@@ -39,7 +39,7 @@ let LOCALE = 'en';
 mock.module('sonner', () => ({ toast: { error: () => { throw new Error('the phone mounts no toaster, so a failure must not go to one'); } } }));
 mock.module('@codecast/web/hooks/useI18n', () => ({ useI18n: () => ({ locale: LOCALE, t: (m: string, v?: Record<string, unknown>) => translate(LOCALE as 'en', m, v as never) }) }));
 mock.module('@codecast/web/hooks/useCoarseNow', () => ({ useCoarseNow: () => NOW }));
-mock.module('@codecast/web/store/mutativeMiddleware', () => ({ isParkedDispatchError: () => false, asyncAction: (f: unknown) => f, sync: (f: unknown) => f }));
+mock.module('@codecast/web/store/mutativeMiddleware', () => ({ isParkedDispatchError: () => false, isRefusedDispatchError: (e: unknown) => (e as Error)?.name === 'ConvexError', asyncAction: (f: unknown) => f, sync: (f: unknown) => f }));
 mock.module('@codecast/web/lib/errorCause', () => ({ serverErrorText: (e: unknown) => (e instanceof Error ? e.message : String(e)) }));
 mock.module('@codecast/web/lib/entityLinks', () => ({ isConvexId: (id: string) => id.length === 32 }));
 mock.module('@codecast/web/lib/sessionStatus', () => ({ sessionStatusOf: () => 'idle' }));
@@ -100,7 +100,8 @@ mock.module('@codecast/web/hooks/useTemporarySessions', () => ({
 let useDeletingNow: typeof import('@codecast/web/store/temporaryDelete').useDeletingNow;
 let useGoingAway: typeof import('@codecast/web/store/temporaryDelete').useGoingAway;
 let releaseGoingAway: typeof import('@codecast/web/store/temporaryDelete').releaseGoingAway;
-let forgetKeepNotes: typeof import('@codecast/web/hooks/useKeepOnExpiredNote').forgetKeepNotes;
+let forgetKeepNotes: typeof import('@codecast/web/store/keepNotes').forgetKeepNotes;
+let refuseKeep: typeof import('@codecast/web/store/keepNotes').refuseKeep;
 function useStore(pick: (s: any) => any) {
   return React.useSyncExternalStore((l) => { const ls = (globalThis as any).__tempListeners as Set<() => void>; ls.add(l); return () => ls.delete(l); }, () => pick(state));
 }
@@ -123,7 +124,7 @@ beforeAll(async () => {
   TestRenderer = await import('react-test-renderer');
   slice = await import('@codecast/web/store/temporarySlice');
   ({ useDeletingNow, useGoingAway, releaseGoingAway } = await import('@codecast/web/store/temporaryDelete'));
-  ({ forgetKeepNotes } = await import('@codecast/web/hooks/useKeepOnExpiredNote'));
+  ({ forgetKeepNotes, refuseKeep } = await import('@codecast/web/store/keepNotes'));
   ({ TemporaryChip } = await import('./TemporaryChip'));
   ({ SessionUnavailable } = await import('./SessionUnavailable'));
   ({ TemporaryNoticeBar } = await import('./TemporaryNoticeBar'));
@@ -442,6 +443,29 @@ describe('a session the phone cannot open', () => {
     expect(allText(r)).toContain('Keeping this session');
     expect(allText(r)).not.toContain("isn't available");
     expect(calls).toEqual([`keep ${ID}`]);
+  });
+
+  // The session was deleted while the Keep waited, so its row never comes back: the refusal says so itself, at once or when the queue
+  // sends the Keep again and the binding tells the note (web lib/dispatchBinding).
+  for (const late of [false, true]) test(`a Keep refused for a session that is gone says it was not kept${late ? ', also when it was refused later from the queue' : ''}`, async () => {
+    state.temporarySessions = { [ID]: expired };
+    let refuse!: (e: Error) => void;
+    state.keepTemporary = () => {
+      state = { ...state, temporarySessions: {} };
+      TestRenderer.act(() => { for (const l of (globalThis as any).__tempListeners as Set<() => void>) l(); });
+      return new Promise<void>((_, no) => { refuse = no; });
+    };
+    const r = render(<SessionUnavailable id={ID} failed={false} email="me@example.com" />);
+    press(byId(r.root, 'session-expired-keep')[0]);
+    const settle = (e: Error) => TestRenderer.act(async () => { refuse(e); await new Promise((res) => setTimeout(res, 10)); });
+    if (late) {
+      await settle(new Error('Failed to fetch'));
+      expect(allText(r)).toContain('Keeping this session');
+      TestRenderer.act(() => refuseKeep(ID));
+    } else await settle(Object.assign(new Error('[CONVEX M(dispatch)] Uncaught ConvexError: Session not found'), { name: 'ConvexError', data: 'Session not found' }));
+    expect(allText(r)).not.toContain('Keeping');
+    expect(allText(r)).toContain('Not kept');
+    expect(byId(r.root, 'session-expired-keep')[0].props.disabled).toBe(false);
   });
 
   test('someone with no such row (not the owner, or a row already gone) reads the old note and learns nothing', () => {

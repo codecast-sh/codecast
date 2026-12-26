@@ -21,7 +21,7 @@ const restoreGlobals = replaceGlobals({
 
 const { useInboxStore } = await import("../../store/inboxStore");
 const { ConversationUnavailable } = await import("../ConversationUnavailable");
-const { forgetKeepNotes } = await import("../../hooks/useKeepOnExpiredNote");
+const { forgetKeepNotes } = await import("../../store/keepNotes");
 const { createRoot } = await import("react-dom/client");
 const { readFileSync } = await import("node:fs");
 
@@ -145,6 +145,64 @@ describe("a link to a session that expired", () => {
       expect(m.container.textContent).toContain(holds ? "Keeping…" : "This session expired");
       await m.unmount();
     }
+  });
+
+  // The day of grace ends while the Keep waits, and the server deletes the session: the list without it comes first, so no row ever
+  // comes back to say the Keep was refused. The refusal itself does.
+  const refusal = () => Object.assign(new Error("[CONVEX M(dispatch)] Uncaught ConvexError: Session not found"), { name: "ConvexError", data: "Session not found" });
+  const keepButton = (m: { container: HTMLElement }) => m.container.querySelector("[data-conversation-expired-keep]") as HTMLButtonElement;
+  test("a Keep refused after the list came without the session says it was not kept, not that it is keeping for as long as the page lives", async () => {
+    let refuse!: () => void;
+    st()._setDispatch(() => new Promise((_, no) => { refuse = () => no(refusal()); }), { owner });
+    useInboxStore.setState({ temporarySessions: { [ID]: expiredRow } } as any);
+    const m = await mount(<ConversationUnavailable id={ID} />);
+    await act(async () => keepButton(m).click());
+    await act(async () => { st().syncTable("temporarySessions", []); });
+    expect(m.container.textContent).toContain("Keeping this session");
+    await act(async () => { refuse(); await new Promise((r) => setTimeout(r, 30)); });
+    await act(async () => { st().syncTable("temporarySessions", []); });
+    expect(m.container.textContent).not.toContain("Keeping");
+    expect(m.container.textContent).toContain("Not kept");
+    expect(keepButton(m).disabled).toBe(false);
+    await m.unmount();
+    const back = await mount(<ConversationUnavailable id={ID} />);
+    expect(back.container.textContent).toContain(OLD_NOTE);
+    await back.unmount();
+  });
+
+  // The same through the store's own queue: nothing could send the Keep, so it was parked and its promise settled, and the refusal comes
+  // when the queue sends it again. Only the store's failure handler hears that one.
+  test("a Keep that waited in the queue and is refused when it is sent again says so, on the page and on a visit after it", async () => {
+    const { applyDispatchFailure } = await import("../../lib/dispatchBinding");
+    const queued = new Map<string, any>();
+    st()._setOutbox(async (e: any) => { queued.set(e.id, e); }, async (id: string) => { queued.delete(id); }, async () => [...queued.values()]);
+    st()._setDispatchError(applyDispatchFailure);
+    const quiet = console.error; console.error = () => {};
+    try {
+      for (const away of [false, true]) {
+        forgetKeepNotes();
+        st()._clearDispatch(owner);
+        await act(async () => { useInboxStore.setState({ temporarySessions: { [ID]: expiredRow } } as any); });
+        const m = await mount(<ConversationUnavailable id={ID} />);
+        await act(async () => keepButton(m).click());
+        await act(async () => { await new Promise((r) => setTimeout(r, 50)); st().syncTable("temporarySessions", []); });
+        expect(m.container.textContent).toContain("Keeping this session");
+        expect([...queued.values()].map((e) => e.action)).toEqual(["keepTemporary"]);
+        if (away) await m.unmount();
+        const sent: string[] = [];
+        await act(async () => {
+          st()._setDispatch(async (action: string) => { sent.push(action); throw refusal(); }, { owner });
+          st()._drainOutbox();
+          for (const end = Date.now() + 5000; queued.size && Date.now() < end;) await new Promise((r) => setTimeout(r, 10));
+          st().syncTable("temporarySessions", []);
+        });
+        expect([sent, queued.size]).toEqual([["keepTemporary"], 0]);
+        const seen = away ? await mount(<ConversationUnavailable id={ID} />) : m;
+        expect(seen.container.textContent).not.toContain("Keeping");
+        expect(seen.container.textContent).toContain("Not kept");
+        await seen.unmount();
+      }
+    } finally { console.error = quiet; st()._setOutbox(null, null, null); st()._setDispatchError(undefined); }
   });
 
   // The watch reads the row coming back after the Keep took it out: another session changing before that is not an answer.
