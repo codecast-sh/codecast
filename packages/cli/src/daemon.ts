@@ -11378,7 +11378,7 @@ async function runTranscriptPass(sessionId: string, file: string, run: () => Pro
     transcriptRetries.delete(sessionId);
     try {
       await pruneAcceptedTranscript(file);
-      await run();
+      if (!(await import("./temporaryTombstones.js").then((m) => m.gateDeletedTranscript(sessionId, file)).catch(() => false))) await run();
       if (transcriptRetries.has(sessionId)) throw new TranscriptIngestRetry(`Transcript ${sessionId} retains unread data`);
     } finally { transcriptRetries.delete(sessionId); }
   }));
@@ -13007,7 +13007,7 @@ async function processSessionFilePass(
       if (!conversationId && !subagentTranscript) conversationId = await followCopy(filePath, sessionId, actualProjectPath, conversationCache, titleCache) ?? conversationId;
       let matchedStartedConversation: string | null = null;
       if (!conversationId && !subagentTranscript && !parentConversationId) {
-        matchedStartedConversation = (await matchStartedStub("claude", sessionId, actualProjectPath))?.conversationId ?? null;
+        matchedStartedConversation = (await matchStartedStub("claude", sessionId, actualProjectPath, filePath))?.conversationId ?? null;
       }
       createSteps.mark("match");
 
@@ -14116,7 +14116,7 @@ async function processCodexSessionPass(
         const firstMessageTimestamp = messages[0]?.timestamp;
         const firstUserMessage = messages.find(msg => msg.role === "user");
         const agentTaskId = triggerRunTaskId(sessionId, firstUserMessage?.content);
-        const matchedStartedConversation = (await matchStartedStub("codex", sessionId, projectPath))?.conversationId ?? null;
+        const matchedStartedConversation = (await matchStartedStub("codex", sessionId, projectPath, filePath))?.conversationId ?? null;
         if (matchedStartedConversation) {
           const tmuxEntry = startedSessionTmux.get(matchedStartedConversation);
           conversationId = await adoptStartedStub("codex", matchedStartedConversation, sessionId, projectPath, conversationCache);
@@ -14897,13 +14897,14 @@ export function isGrokInternalSessionDir(updatesPath: string): boolean {
 // conversations; fall back to a unique cwd match only when no process is found
 // (a process in a tmux we did not start belongs to someone else). A trigger run has its own row and is never a stub's
 // session: with its process unseen under load, the cwd fallback bound one to a person's waiting session (ct-116046).
-async function matchStartedStub(client: AgentClientId, sessionId: string, projectPath: string | undefined): Promise<{ conversationId: string } | null> {
+export async function matchStartedStub(client: AgentClientId, sessionId: string, projectPath: string | undefined, file?: string): Promise<{ conversationId: string } | null> {
   if (startedSessionTmux.size === 0 || triggerRunTaskId(sessionId)) return null;
   const entries = Array.from(startedSessionTmux.entries()).filter(([, entry]) => entry.agentType === client);
   if (entries.length === 0) return null;
   const assigned = matchStartedConversation(entries, { sessionId });
   if (assigned) {
     log(`Matched ${client} session ${sessionId.slice(0, 8)} to conversation ${assigned.slice(0, 12)} via assigned session id`);
+    if (client === "claude") void import("./provenLinks.js").then((m) => m.recordAssignedLink(sessionId, assigned, file, startedSessionTmux.get(assigned)?.startedAt)).catch(() => {});
     return { conversationId: assigned };
   }
   const proc = await findSessionProcess(sessionId, client).catch(() => null);
@@ -15034,7 +15035,7 @@ async function processTranscriptDeltaSessionPass(
         // A cloud agent codecast started is bound when it is created (the
         // registry's bindSession); any other is not a pane codecast launched,
         // so it never takes over a local session started in the same folder.
-        const matchedStartedConversation = mirror ? null : (await matchStartedStub(client, sessionId, projectPath))?.conversationId ?? null;
+        const matchedStartedConversation = mirror ? null : (await matchStartedStub(client, sessionId, projectPath, filePath))?.conversationId ?? null;
         if (matchedStartedConversation) {
           conversationId = await adoptStartedStub(client, matchedStartedConversation, sessionId, projectPath, conversationCache);
         } else {
@@ -25066,7 +25067,7 @@ export function startedSessionGuard(
   return now - entry.startedAt < STARTED_SESSION_BOOT_WINDOW_MS ? "skip_booting" : "replace_stale";
 }
 
-async function discoverAndLinkSession(
+export async function discoverAndLinkSession(
   conversationId: string,
   tmuxSession: string,
   cwd: string,
@@ -25123,6 +25124,7 @@ async function discoverAndLinkSession(
     if (entry.sessionId) {
       const probe = await probeStartedPane(entry);
       if (probe.state === "ready") {
+        if (entry.agentType === "claude") void import("./provenLinks.js").then((m) => m.recordAssignedLink(entry.sessionId, conversationId, path.join(projectDir, `${entry.sessionId}.jsonl`), entry.startedAt)).catch(() => {});
         await link(entry.sessionId, "prompt readiness");
         return;
       }
@@ -31996,8 +31998,8 @@ async function main(): Promise<void> {
   // Per-account usage snapshots for the web's meters + auto-switch decisions.
   setTimeout(() => { maintainCcUsageSnapshots("daemon start").catch(() => {}); }, 75_000 * bootPacing.fanoutOffsetScale);
   setInterval(() => { maintainCcUsageSnapshots("periodic").catch(() => {}); }, CC_USAGE_REFRESH_INTERVAL_MS);
-  setTimeout(() => { maintainCodexUsageSnapshot("daemon start").catch(() => {}); void import("./gatewayUsage.js").then((m) => m.maintainGatewayUsage()).catch(() => {}); }, 75_000 * bootPacing.fanoutOffsetScale);
-  setInterval(() => { maintainCodexUsageSnapshot("periodic").catch(() => {}); void import("./gatewayUsage.js").then((m) => m.maintainGatewayUsage()).catch(() => {}); }, CC_USAGE_REFRESH_INTERVAL_MS);
+  setTimeout(() => { maintainCodexUsageSnapshot("daemon start").catch(() => {}); void import("./gatewayUsage.js").then((m) => m.maintainGatewayUsage()).catch(() => {}); void import("./temporaryCleanup.js").then((m) => m.maintainTemporaryCleanup()).catch(() => {}); }, 75_000 * bootPacing.fanoutOffsetScale);
+  setInterval(() => { maintainCodexUsageSnapshot("periodic").catch(() => {}); void import("./gatewayUsage.js").then((m) => m.maintainGatewayUsage()).catch(() => {}); void import("./temporaryCleanup.js").then((m) => m.maintainTemporaryCleanup()).catch(() => {}); }, CC_USAGE_REFRESH_INTERVAL_MS);
 
   // The Codex panes this daemon's predecessor left running. Restored before the
   // first reconcile so a restart comes back knowing which account each pane is

@@ -309,6 +309,8 @@ export async function makePermanent(ctx: Ctx, conversationId: unknown, reason: P
     if (row.permanent_reason === "kept" && reason !== "kept") await ctx.db.patch(row._id, { permanent_reason: reason });
     return false;
   }
+  // From here the session is ordinary: the ids its row carried are recorded as left before the row stops being read as the temporary one.
+  await recordRowLeftIds(ctx, row);
   const now = Date.now();
   await ctx.db.patch(row._id, {
     phase: "permanent",
@@ -350,19 +352,91 @@ export async function dropDeadHeldRows(ctx: Ctx, conversationId: unknown, now: n
 }
 const DEAD_ROW_MS = 60 * 60 * 1000;
 
-/** A conversation takes another session id (a web or phone start's stub, then the daemon's real one, then a resume's): its temporary row
- *  remembers the id it leaves, so the tombstone covers every id the session had and not only the first and the last. The row's own
- *  `session_id` is the first, and the one the expiry stamps is the last. */
-export async function rememberSessionId(ctx: { db: any }, conversationId: unknown, leaving: string | undefined, arriving: string): Promise<void> {
-  if (!leaving || leaving === arriving) return;
-  const row = await temporaryRowOf(ctx, conversationId);
-  if (!row || row.never_temporary || row.phase === "permanent") return;
-  const earlier: string[] = row.earlier_session_ids ?? [];
-  if (leaving === row.session_id || earlier.includes(leaving)) return;
-  await ctx.db.patch(row._id, { earlier_session_ids: [...earlier, leaving] });
+// The history of session ids, and the one rule that decides whether an id may be tombstoned. A tombstone tells a daemon that the files
+// named by the id may go and that the id stops syncing, so an id any other conversation of the person holds or ever held (a resumed or
+// reused id, one a session was wrongly linked to, one a kept session used) must never be on one. The server cannot know that from who
+// holds an id now, so every conversation that leaves an id records it (left_session_ids), and a purge and a listing ask the same
+// question: idMayBeTombstoned. Here, and not in a file of their own, because rememberSessionId needs them and every Convex entry
+// already loads this file: a new one would grow each entry's static closure.
+
+/** Rows a purge reads of one id (holders now, and records of conversations that left it) before it counts the id as held. */
+export const HOLDER_READ_CAP = 100;
+/** The same for a listing: a page lists up to a hundred ids, so the cap is lower, and past it the id counts as held. */
+export const LIST_HOLDER_READ_CAP = 20;
+/** Ids one conversation's own record is read up to. A conversation that changed id more often than this is not recorded again for the
+ *  ids past it being found, and an id past it is simply written twice, which the rule does not mind. */
+const OWN_RECORD_READ_CAP = 200;
+
+const peopleOf = (conv: { user_id: unknown; author_user_id?: unknown }): unknown[] => {
+  const out: unknown[] = [];
+  for (const u of [conv.user_id, conv.author_user_id]) if (u && !out.some((p) => String(p) === String(u))) out.push(u);
+  return out;
+};
+
+/** A conversation leaves a session id: record it for the person it belongs to, and for its author when that is another (a conversation
+ *  moved to another account keeps its author). Idempotent. Every id change of every conversation, temporary or not, passes here. */
+export async function recordLeftId(ctx: Ctx, conv: { _id: unknown; user_id: unknown; author_user_id?: unknown }, leaving: string): Promise<void> {
+  const own = String(conv._id);
+  const mine = await ctx.db.query("left_session_ids").withIndex("by_conversation", (q: any) => q.eq("conversation_id", own)).take(OWN_RECORD_READ_CAP);
+  for (const user of peopleOf(conv)) {
+    if (mine.some((r: any) => r.session_id === leaving && String(r.user_id) === String(user))) continue;
+    await ctx.db.insert("left_session_ids", { user_id: user, session_id: leaving, conversation_id: own, left_at: Date.now() });
+  }
 }
 
-/** Give a conversation a new session id and keep its temporary row's list of earlier ones. */
+/** The ids a temporary row carries from before left_session_ids existed (`earlier_session_ids`, and the id the session was marked under when it has
+ *  moved on since) are recorded as left, for the people the conversation belongs to. Called wherever a temporary session stops being temporary
+ *  (kept, pointed at, a delete rescued, marked again) or leaves its account, since the row's array is the only place those ids are, and no index
+ *  reaches an id inside an array: the purge of another session could not find it there. Idempotent. */
+export async function recordRowLeftIds(ctx: Ctx, row: Doc<"temporary_sessions">, conv?: { _id: unknown; user_id: unknown; author_user_id?: unknown; session_id?: string } | null): Promise<void> {
+  const held = conv ?? (await ctx.db.get(row.conversation_id));
+  if (!held) return;
+  for (const id of new Set([...(row.earlier_session_ids ?? []), row.session_id])) if (id && id !== held.session_id) await recordLeftId(ctx, held, id);
+}
+
+/** A conversation is about to change accounts: the id it holds, and the ones its temporary row carries, are recorded for the account it leaves. */
+export async function recordIdsLeavingAccount(ctx: Ctx, conv: { _id: unknown; user_id: unknown; author_user_id?: unknown; session_id?: string }): Promise<void> {
+  if (conv.session_id) await recordLeftId(ctx, conv, conv.session_id);
+  const row = await temporaryRowOf(ctx, conv._id);
+  if (row) await recordRowLeftIds(ctx, row, conv);
+}
+
+/** A conversation takes another session id (a web or phone start's stub, then the daemon's real one, then a resume's): the id it leaves
+ *  is recorded. Whether the conversation is temporary decides nothing here, and the record is the only home of its history. */
+export async function rememberSessionId(ctx: { db: any }, conversationId: unknown, leaving: string | undefined, arriving: string): Promise<void> {
+  if (!leaving || leaving === arriving || !conversationId) return;
+  const conv = await ctx.db.get(conversationId);
+  if (conv) await recordLeftId(ctx, conv, leaving);
+}
+
+/** Every session id a conversation has held: the one it holds, `extra`, and each one it left. */
+export async function sessionIdsHeldBy(ctx: Ctx, conv: { _id: unknown; session_id?: string }, extra: ReadonlyArray<string | undefined> = []): Promise<string[]> {
+  const left = await ctx.db.query("left_session_ids").withIndex("by_conversation", (q: any) => q.eq("conversation_id", String(conv._id))).take(OWN_RECORD_READ_CAP);
+  return [...new Set([conv.session_id, ...extra, ...left.map((r: any) => r.session_id)].filter((s): s is string => !!s))];
+}
+
+/** The one rule: may `sessionId` be tombstoned for the temporary session `own` of this person. No other conversation of the person holds
+ *  it now (a conversation moved to another account keeps its author, so author_user_id counts), and no other conversation is recorded as
+ *  having held it. A conversation's own records never block it, so a session that was ordinary, changed ids and was then made temporary
+ *  cleans up after itself. More rows than `cap` counts as held: fail closed. */
+export async function idMayBeTombstoned(ctx: Ctx, userId: unknown, sessionId: string, own: unknown, cap = HOLDER_READ_CAP): Promise<boolean> {
+  const holders = await ctx.db.query("conversations").withIndex("by_session_id", (q: any) => q.eq("session_id", sessionId)).take(cap + 1);
+  if (holders.length > cap) return false;
+  if (holders.some((c: any) => (String(c.user_id) === String(userId) || String(c.author_user_id) === String(userId)) && String(c._id) !== String(own))) return false;
+  const left = await ctx.db.query("left_session_ids").withIndex("by_user_session", (q: any) => q.eq("user_id", userId).eq("session_id", sessionId)).take(cap + 1);
+  if (left.length > cap) return false;
+  return !left.some((r: any) => r.conversation_id !== String(own));
+}
+
+/** A temporary session's purge takes its own records away, so an id two temporary sessions used in turn goes with the last of the two.
+ *  An ordinary delete leaves them, its local files stay. Returns true when more are left to take (the caller's pass ends and goes on). */
+export async function dropLeftIds(ctx: Ctx, conversationId: unknown): Promise<boolean> {
+  const rows = await ctx.db.query("left_session_ids").withIndex("by_conversation", (q: any) => q.eq("conversation_id", String(conversationId))).take(OWN_RECORD_READ_CAP);
+  for (const r of rows) await ctx.db.delete(r._id);
+  return rows.length === OWN_RECORD_READ_CAP;
+}
+
+/** Give a conversation a new session id and record the one it leaves. */
 export async function setConversationSessionId(ctx: { db: any }, conversation: { _id: unknown; session_id?: string }, sessionId: string): Promise<void> {
   await ctx.db.patch(conversation._id, { session_id: sessionId });
   await rememberSessionId(ctx, conversation._id, conversation.session_id, sessionId);

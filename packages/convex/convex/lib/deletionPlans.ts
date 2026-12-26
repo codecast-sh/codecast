@@ -6,6 +6,7 @@
 // The coverage map (which tables hold a conversation's or a team's content,
 // and which are left out and why) is checked against the schema by
 // regulatedDeletion.test.ts, so a new table that holds content cannot slip past.
+import { tombstoneOrdinaryDelete } from "./deletedSessions";
 import { CONVERSATION_ROW_TABLES, conversationRowEffects } from "./conversationRows";
 import { addCount, deleteStored, type PurgeNode } from "./purgeTree";
 import { purgeCallRecordings, deleteCallFrameShares } from "./callRecordingRuns";
@@ -131,12 +132,7 @@ function plans() {
         await killConversation(ctx, row.user_id, { conversation_id: row._id, mark_completed: true }, { cause: "delete" });
       }
       if (row.session_id) {
-        await ctx.db.insert("deleted_sessions", {
-          user_id: row.user_id,
-          session_id: row.session_id,
-          conversation_id: String(row._id),
-          deleted_at: Date.now(),
-        });
+        await tombstoneOrdinaryDelete(ctx, row);
       }
     },
   };
@@ -377,6 +373,7 @@ export const LEFT_OUT: Record<string, string> = {
   data_deletions: "the record of each delete; it must outlive the data",
   access_log: "the audit log; it must outlive the data",
   deleted_sessions: "tombstones that stop a daemon re-uploading a deleted transcript",
+  left_session_ids: "the session ids a conversation left, which keep a temporary session's tombstone off an id a deleted conversation held",
   users: "accounts belong to people, not to the team; retireTeam repoints their team",
   team_subscriptions: "billing records",
   user_send_daily: "per-person counts, no content",

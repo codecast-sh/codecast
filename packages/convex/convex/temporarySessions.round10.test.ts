@@ -6,7 +6,7 @@ import * as path from "node:path";
 import { api } from "./_generated/api";
 import { hashToken } from "./apiTokens";
 import { RETURN_WAIT_MS, TEMPORARY_SWEEP_MS } from "./lib/temporaryHold";
-import { HOUR, convOf, live, phase, row, rowOf, setup, sweep, temporary, type World } from "./temporarySessions.testkit";
+import { HOUR, convOf, leftIds, live, phase, row, rowOf, setup, sweep, temporary, type World } from "./temporarySessions.testkit";
 
 const setBackAt = (w: World, conv: any, at: number) =>
   w.t.run(async (ctx: any) => ctx.db.patch((await ctx.db.query("temporary_sessions").withIndex("by_conversation", (q: any) => q.eq("conversation_id", conv)).first())._id, { device_back_at: at }));
@@ -44,6 +44,6 @@ describe("binding a managed session to a conversation", () => {
     await w.t.run((ctx: any) => ctx.db.insert("managed_sessions", { session_id: "real-f", user_id: w.me, pid: 1, started_at: 1, last_heartbeat: Date.now(), agent_status: "idle" }));
     await w.t.mutation(api.managedSessions.updateSessionConversation, { api_token: t, session_id: "real-f", conversation_id: conv } as any);
     expect((await convOf(w.t, conv)).session_id).toBe("real-f");
-    expect((await rowOf(w.t, conv)).earlier_session_ids).toEqual(["real-e"]);
+    expect(await leftIds(w.t, conv)).toEqual(["real-e", "stub-3"]);
   });
 });

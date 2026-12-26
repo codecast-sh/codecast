@@ -67,7 +67,7 @@ import { dropLateExportAnswer } from "./lib/folderExportLate";
 import { scheduleRecoveryOnNewAccount, scheduleSwitchAhead } from "./lib/hostRecovery";
 import { ensurePersonalShares } from "./lib/personalShares";
 import { beatDeviceAccountNames } from "./lib/deviceAccountNames";
-import { releaseDeadParentChildrenLater } from "./lib/deadParentRelease";
+import { keepIdOffTemporaryList, releaseDeadParentChildrenLater } from "./lib/deadParentRelease";
 import { provisionalTitle } from "./lib/provisionalTitle";
 import { daemonHeartbeatArgs, deviceBeatChanged } from "./lib/deviceBeat";
 import { normalizeUsername } from "./lib/username";
@@ -2913,6 +2913,7 @@ async function deleteConversationsForPathInternal(
   }
 
   await releaseDeadParentChildrenLater(ctx, conv);
+  await keepIdOffTemporaryList(ctx, conv);
   await ctx.db.delete(conv._id);
   const nextConv = await findNextConversationForPath(ctx, userId, pathPrefix);
   return { conversationsDeleted: 1, messagesDeleted: msgs.length, hasMore: !!nextConv };

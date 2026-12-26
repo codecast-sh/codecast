@@ -45,6 +45,9 @@ const AFTER_CONVERSATIONS: ReadonlyArray<readonly [string, string, string]> = [
   ["phone_links", "by_user", "user_id"],
   ["suggestion_outcomes", "by_user_created", "user_id"],
   ["notifications", "by_recipient", "recipient_user_id"],
+  // The ids their conversations left, kept so a daemon is never told to erase a kept session's files: nothing reads them once the account is gone.
+  ["left_session_ids", "by_user_session", "user_id"],
+  ["deleted_sessions", "by_user_session", "user_id"],
   ["daemon_logs", "by_user_timestamp", "user_id"],
   ["reviews", "by_reviewer", "reviewer_user_id"],
   ["team_activity_events", "by_actor", "actor_user_id"],

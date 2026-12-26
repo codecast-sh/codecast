@@ -68,6 +68,7 @@ export const TEMPORARY_KEPT: Record<string, string> = {
   devices: "a device's auto-switch state: the limit probe's conversation_id is an id beside a status, overwritten by the next probe",
   temporary_sessions: "the session's own state row; the delete removes it last, once everything else is gone",
   deleted_sessions: "the tombstone that keeps the session from coming back",
+  left_session_ids: "the ids a conversation left, the history the tombstone rule reads: the temporary purge removes its own session's rows (dropLeftIds) and every other conversation's stay",
   anchors: "a role seat: its session is persistent, with anchor_id and standing_role_id set. traceOf counts all three as a trace (reason seat), markTemporary refuses such a session, and adopting one as a seat makes a temporary session permanent (announceSeating)",
   org_roles: "a role's standing session: it carries standing_role_id, a trace like a seat's. A role's previous standing session is a record of a seat that has moved on",
   priorities: "a priority's own session (priorities.session_id): traceOf counts it as a trace (reason priority), markTemporary refuses it, and adopting a session as one makes it permanent (prioritySessions adoptPrioritySession)",
