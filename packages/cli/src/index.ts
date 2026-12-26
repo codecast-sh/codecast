@@ -16962,16 +16962,23 @@ function formatRunAt(timestamp: number): string {
 
 // --- Work Items (codecast task) ---
 
-function getCliEndpoint(): { siteUrl: string; apiToken: string } {
+/** Where the server is and who is asking; null when this machine is signed out. */
+function signedInEndpoint(): { siteUrl: string; apiToken: string } | null {
   const config = readConfig();
-  if (!config?.auth_token || !config?.convex_url) {
-    console.error("Not authenticated. Run: cast auth");
-    process.exit(1);
-  }
+  if (!config?.auth_token || !config?.convex_url) return null;
   return {
     siteUrl: config.convex_url.replace(".cloud", ".site"),
     apiToken: config.auth_token,
   };
+}
+
+function getCliEndpoint(): { siteUrl: string; apiToken: string } {
+  const endpoint = signedInEndpoint();
+  if (!endpoint) {
+    console.error("Not authenticated. Run: cast auth");
+    process.exit(1);
+  }
+  return endpoint;
 }
 
 // The CLI's single workspace resolver. Every subcommand that needs to know
@@ -23217,7 +23224,7 @@ program.hook('preAction', (thisCommand, actionCommand) => {
 // names the session, so a person's shell never pays the round-trip.
 program.hook('postAction', async (_thisCommand, actionCommand) => {
   const sessionId = sessionIdFromEnv();
-  if (!sessionId || !readConfig()?.auth_token) return; // signed out there is no log to ask for, and asking would end the command with an error
+  if (!sessionId || !signedInEndpoint()) return; // signed out there is no log to ask for, and asking would end the command with an error
   const names: string[] = [];
   for (let c: typeof actionCommand | null = actionCommand; c && c !== program; c = c.parent) names.unshift(c.name());
   const json = !!actionCommand.opts().json || process.argv.includes("--json");
