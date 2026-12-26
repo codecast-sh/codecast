@@ -27,7 +27,7 @@ import { WorkflowContextPanel } from "../../../components/WorkflowContextPanel";
 import { PlanBoardView } from "../../../components/PlanBoardView";
 import { PlanOriginSession } from "../../../components/PlanOriginSession";
 import { PlanReviewBar } from "../../../components/PlanReviewBar";
-import { usePlanReview, useSyncPlanReview } from "../../../hooks/useSyncPlanReview";
+import { usePlanReview, useSyncPlanReview, useDropPlanRoundsWhenRefused } from "../../../hooks/useSyncPlanReview";
 import { usePlanChanges } from "../../../hooks/usePlanChanges";
 import { planUnderRevision } from "../../../lib/planReview";
 import { EntryTimeline } from "../../../components/EntryTimeline";
@@ -182,8 +182,10 @@ export default function PlanDetailPage() {
   // An agent that asked for this plan's review (cast plan review, or plan mode) waits on it: the page opens in Review
   // mode with the round's bar (convex lib/planReview*).
   const reviewPlanId = plan?._id ? String(plan._id) : undefined;
-  useSyncPlanReview(reviewPlanId, plan?.doc_id ? String(plan.doc_id) : undefined);
+  useSyncPlanReview(reviewPlanId, plan?.doc_id ? String(plan.doc_id) : undefined, queryPlan === null);
   const review = usePlanReview(reviewPlanId);
+  // A plan the server hides from this person keeps no cached rounds (the page itself says it is gone).
+  useDropPlanRoundsWhenRefused(cachedRow?._id ? String(cachedRow._id) : undefined, queryPlan === null);
   // What changed since an earlier round, when there is one (a toggle in the review bar; the page draws it on its own blocks).
   const changes = usePlanChanges(reviewPlanId, review, plan?.doc_content);
 

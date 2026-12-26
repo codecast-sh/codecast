@@ -179,6 +179,20 @@ describe("who reads a round's text: the session's readers who also read the plan
     expect(await read(w, w.asAda, one.plan_id)).not.toBeNull();
   });
 
+  // What the web's Changes view relies on to drop a cached round when only the plan is hidden: the plan's own row answers
+  // null (and the round text answers null) while the review state still answers, so the web must read the plan's null.
+  test("a plan hidden from a session reader answers null on its own row and its rounds, while the review state still answers", async () => {
+    const w = await world();
+    const one = await w.ask(text("one"));
+    await w.ask(text("two"));
+    await w.t.run(async (ctx) => ctx.db.patch(one.plan_id, { workspace: `user:${w.ids.ada}` } as any));
+    expect(await w.asBea.query(api.reviewNotes.planReviewState, { plan_id: one.plan_id })).not.toBeNull();
+    expect(await w.asBea.query(api.reviewNotes.planRoundOf, { plan_id: one.plan_id, round: 1 })).toBeNull();
+    expect(await w.asBea.query(api.plans.webGet, { id: one.plan_id })).toBeNull();
+    // The owner is unaffected.
+    expect(await w.asAda.query(api.plans.webGet, { id: one.plan_id })).not.toBeNull();
+  });
+
   test("an earlier round still reads its own words after later rounds replaced the doc, and a round that does not exist reads null", async () => {
     const w = await world();
     const one = await w.ask(text("one"));
