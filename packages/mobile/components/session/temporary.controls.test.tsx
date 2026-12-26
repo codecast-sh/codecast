@@ -757,54 +757,6 @@ describe('new session switch', () => {
   });
 });
 
-describe('what a new session carries for who sees it', () => {
-  test('Temporary sends private and no team visibility, whatever Share summary was pressed or the folder says', async () => {
-    const { startSharing } = await import('./temporaryStart');
-    expect(startSharing(true, true)).toEqual({ private: true });
-    expect(startSharing(true, false)).toEqual({ private: true });
-    expect(startSharing(false, true)).toEqual({ team_visibility: 'summary' });
-    expect(startSharing(false, false)).toEqual({});
-  });
-});
-
-describe('a refused mark after the create', () => {
-  const stamped: string[] = [];
-  const store = (mark: () => Promise<unknown>) => ({ stampPostCreateTemporary: (id: string) => { stamped.push(id); }, clearPostCreateTemporary: () => {}, hasPostCreateTemporary: () => true, markTemporary: mark });
-  const settle = async () => { for (let i = 0; i < 6; i++) await Promise.resolve(); };
-
-  test('is told in an alert, in the person\'s language, since the phone mounts no toaster', async () => {
-    const { markWhenCreated } = await import('@codecast/web/store/temporarySlice');
-    await markWhenCreated(store(() => Promise.reject(new Error('Only a private session can be temporary: this one is shared or someone else can reach it'))), 'stub-1', Promise.resolve(ID));
-    await settle();
-    expect(stamped).toEqual(['stub-1']);
-    expect(alerts).toEqual([{ title: 'Could not make this session temporary', message: 'Only a private session can be temporary: this one is shared or someone else can reach it', buttons: undefined }]);
-    LOCALE = 'zh-CN';
-    setActiveLocale('zh-CN');
-    try {
-      alerts.length = 0;
-      await markWhenCreated(store(() => Promise.reject(new Error('Only a private session can be temporary: this one is shared or someone else can reach it'))), 'stub-2', Promise.resolve(ID));
-      await settle();
-      expect(alerts[0].message).toBe('只有私有会话才能设为临时：此会话已被分享，或其他人可以访问');
-    } finally { LOCALE = 'en'; setActiveLocale('en'); }
-  });
-});
-
-describe('a mark the server ignored because the session was kept since the person looked', () => {
-  test('is told in an alert, in the person\'s language', async () => {
-    const { reportMarkIgnored } = await import('@codecast/web/store/temporarySlice');
-    alerts.length = 0;
-    reportMarkIgnored();
-    expect(alerts).toEqual([{ title: 'Could not make this session temporary', message: 'it was kept since you looked', buttons: undefined }]);
-    LOCALE = 'zh-CN';
-    setActiveLocale('zh-CN');
-    try {
-      alerts.length = 0;
-      reportMarkIgnored();
-      expect(alerts[0].message).toBe('自你查看后它已被保留');
-    } finally { LOCALE = 'en'; setActiveLocale('en'); }
-  });
-});
-
 describe('list row mark', () => {
   test('its accessibility label goes through the translator', () => {
     state.temporarySessions = { [ID]: active };

@@ -25,6 +25,7 @@ export type SlotClass = "window" | "memo" | "transient" | { shared: string };
 const CONSTANT: SlotClass = { shared: "constant lookup set, never written after module load" };
 const DESKTOP: SlotClass = { shared: "desktop shell bridge; the sim has no shell, so it stays at its defaults" };
 const NO_REACT: SlotClass = { shared: "subscribers registered by mounted components; the sim mounts no React" };
+const NO_KEEP_NOTE: SlotClass = { shared: "notes a Keep pressed on the expired page leaves (hooks/useKeepOnExpiredNote); the sim mounts no React, so none is ever written" };
 const IDB: SlotClass = { shared: "IndexedDB persistence: sim windows persist through their own _setIDBWrite tee, never idbCache" };
 const DISK_LEDGER: SlotClass = { shared: "disk-write ledger: syncTable writes it, only the IndexedDB writer and hydration read it, and the sim runs neither" };
 const OPEN_INTENT: SlotClass = { shared: "an open-beside intent set by a pointer gesture on a page; the sim makes none" };
@@ -62,6 +63,9 @@ export const WINDOW_SLOTS: Record<string, SlotClass> = {
   "store/temporaryReview.ts:windows": "window",
   "store/temporaryReview.ts:inFlight": "transient",
   "store/temporaryReview.ts:watchers": "transient",
+  "store/keepNotes.ts:keepNotes": NO_KEEP_NOTE,
+  "store/keepNotes.ts:keepWatches": NO_KEEP_NOTE,
+  "store/keepNotes.ts:listeners": NO_REACT,
   "store/temporaryDelete.ts:awaited": "transient",
   "store/temporaryDelete.ts:pressed": "transient",
   "store/temporaryDelete.ts:going": "transient",
