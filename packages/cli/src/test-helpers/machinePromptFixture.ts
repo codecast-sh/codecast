@@ -221,7 +221,7 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
     acceptTrustPrompt: fail("trust input"), answerResumeCwdPicker: fail("cwd input"), DEAD_PANE_ERROR: "dead",
     CLAUDE_OVERPAINTED_RULE, composerScrolledPastCaret,
     // An agent is alive in the pane and it is not a headless run: the unknown-screen path's two questions.
-    panePresenceVerdict: async () => "live", paneHeadlessAgent: async () => null,
+    panePresenceVerdict: async () => "live", holdForHeadlessRun: async () => {},
     CLAUDE_TURN_STATUS_LINE, CODEX_RESUMING_LINE,
     CLAUDE_COMPOSER_SCROLLED_ABOVE,
     CLAUDE_COMPOSER_SCROLLED_BELOW,
