@@ -6,12 +6,13 @@
 // composer's status line both read it, so they never disagree about whether
 // the session is parked or already on its way back.
 
+import { useRef } from "react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { useCoarseNow } from "./useCoarseNow";
 import { useQueryNoThrow } from "./useQueryNoThrow";
 import { peggedWindow } from "@codecast/shared/contracts";
 import { useInboxStore } from "../store/inboxStore";
-import { codexActiveProfile, isCodexAgent } from "../lib/limitContinue";
+import { codexSessionLogin, isCodexAgent } from "../lib/limitContinue";
 import { RESUMED_MATCH_MS, limitRecoveryAction, limitRecoveryPhase } from "../lib/limitRecovery";
 
 export function useLimitRecovery(
@@ -19,10 +20,16 @@ export function useLimitRecovery(
   parkedAt: number | undefined,
   live: boolean,
   localTarget?: string,
+  // The reset the banner printed (parseLimitResetAt).
+  printedResetAt?: number,
 ) {
   const now = useCoarseNow(30_000);
   const ownerDeviceId = useInboxStore((s) => (conversationId ? s.sessions[conversationId]?.owner_device_id : undefined));
   const codex = useInboxStore((s) => isCodexAgent(conversationId ? s.sessions[conversationId]?.agent_type : undefined));
+  const codexAccount = useInboxStore((s) => (conversationId ? s.sessions[conversationId]?.codex_account : undefined));
+  // A Codex profile session runs on its profile's own login: it has no meter
+  // here, and the recovery loop leaves it to the person (onCodexLogin).
+  const ownLogin = useInboxStore((s) => codex && !!(conversationId && s.sessions[conversationId]?.codex_profile));
   const reviveRequestedAt = useInboxStore((s) => (conversationId ? s.blockedReviveRequestedAt[conversationId] : undefined));
   // The newest queued-or-settled message on the conversation (fed while the
   // thread is open): a "continue" that landed after the recovery acted means
@@ -37,9 +44,10 @@ export function useLimitRecovery(
   const devices = data?.devices ?? [];
   const device = devices.find((d) => d.device_id === ownerDeviceId) ?? devices.find((d) => !d.is_remote && d.online);
   const state = device?.auto_switch_state;
+  const login = codex && !ownLogin ? codexSessionLogin(device, codexAccount) : undefined;
   const found = limitRecoveryAction({
     parkedAt,
-    lastAction: state?.last_action,
+    lastAction: ownLogin && state?.last_action !== "manual" ? undefined : state?.last_action,
     lastActionAt: state?.last_action_at,
     decision: state?.last_decision,
     localRequestAt: reviveRequestedAt,
@@ -51,13 +59,19 @@ export function useLimitRecovery(
     ...found,
     target: codex
       // A continue or a reset credit keeps the login the session already runs on.
-      ? found.target ?? codexActiveProfile(device)?.email
+      ? found.target ?? login?.email ?? codexAccount ?? undefined
       : device?.profiles?.find((p) => p.email === found.target)?.name ?? found.target,
   };
   const continueDelivered = !!action && pending?.status === "delivered" &&
     String(pending.content ?? "").trim().toLowerCase() === "continue" &&
     (pending.created_at ?? 0) >= action.at - 5_000;
-  // Codex prints its reset without a zone; the account's meter has the instant.
-  const spentWindow = codex && live ? peggedWindow(codexActiveProfile(device)?.usage, now) : undefined;
-  return { now, device, codex, spentWindow, phase: limitRecoveryPhase({ live, parkedAt, action, continueDelivered }) };
+  // Codex prints its reset without a zone; the login's meter has the instant.
+  // Read as of the park and then kept, so a window that rolls reads as open
+  // again instead of falling back to the printed clock.
+  const kept = useRef<{ park: string; window: NonNullable<ReturnType<typeof peggedWindow>> } | null>(null);
+  const park = `${conversationId}:${parkedAt}:${codexAccount ?? ""}`;
+  const metered = login && live && parkedAt != null ? peggedWindow(login.usage, parkedAt) : undefined;
+  if (metered) kept.current = { park, window: metered };
+  const spentWindow = metered ?? (login && live && kept.current?.park === park ? kept.current.window : undefined);
+  return { now, device, codex, ownLogin, login, spentWindow, resetAt: spentWindow?.resets_at ?? printedResetAt, phase: limitRecoveryPhase({ live, parkedAt, action, continueDelivered }) };
 }

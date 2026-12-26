@@ -24,6 +24,15 @@ export function codexActiveProfile(device: any): LimitProfile | undefined {
   return email ? profiles.find((p) => p.email === email) : profiles.length === 1 ? profiles[0] : undefined;
 }
 
+/** The ChatGPT login one Codex session spends. Codex holds the login it started
+ *  with after the machine signs into another, so the recorded account goes
+ *  first, and an account this machine no longer lists has no meter to read. */
+export function codexSessionLogin(device: any, account: string | null | undefined): LimitProfile | undefined {
+  if (!account) return codexActiveProfile(device);
+  const profiles: LimitProfile[] = device?.codex_accounts?.profiles ?? [];
+  return profiles.find((p) => p.name === account || p.email === account);
+}
+
 /** The account the session ran on (fleet), and the best other one to continue
  *  on. `family` is the model whose week alone parked the session ("fable"):
  *  that week is per account, so the pick must have room on it. Ranked without

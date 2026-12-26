@@ -279,8 +279,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   });
   // A recovery acting on the park (the same phase the park card shows): the
   // status line follows it instead of counting down a window nobody waits on.
-  const { phase: limitPhase, spentWindow } = useLimitRecovery(conversationId, limitParkedAt || undefined, limitParkedAt != null);
-  const limitResetAt = spentWindow?.resets_at ?? printedResetAt;
+  const { phase: limitPhase, resetAt: limitResetAt } = useLimitRecovery(conversationId, limitParkedAt || undefined, limitParkedAt != null, undefined, printedResetAt);
   // Re-render only when the countdown's printed minutes change.
   const limitNow = useNowWhen(
     (t) => (limitParkedAt == null ? "" : limitResetAt != null ? formatCountdown(limitResetAt - t) + (t >= limitResetAt ? "!" : "") : "parked"),

@@ -46,10 +46,12 @@ export function limitRecoveryAction(input: {
   const { parkedAt, lastActionAt, decision } = input;
   if (parkedAt == null) return null;
   // The machine keeps one record for both providers, and a Claude switch says
-  // nothing about a Codex park (nor the reverse).
-  const lastAction = input.lastAction && CODEX_ACTION_RE.test(input.lastAction) === !!input.codex ? input.lastAction : undefined;
+  // nothing about a Codex park (nor the reverse). A person's own continue
+  // covers both, and its record names a Claude account either way.
+  const manualContinue = !!input.codex && input.lastAction === "manual" && !(decision?.at === lastActionAt && decision?.kind === "switch");
+  const lastAction = input.lastAction && (manualContinue || CODEX_ACTION_RE.test(input.lastAction) === !!input.codex) ? input.lastAction : undefined;
   if (lastActionAt != null && lastAction && lastActionAt >= parkedAt - SKEW_MS) {
-    const recorded = decision && decision.at === lastActionAt && (decision.kind === "switch" || decision.kind === "continue")
+    const recorded = !input.codex && decision && decision.at === lastActionAt && (decision.kind === "switch" || decision.kind === "continue")
       ? decision
       : null;
     const switchedTo = /^(?:codex_)?switch:(.*)$/.exec(lastAction)?.[1];

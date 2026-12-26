@@ -53,9 +53,8 @@ export function LimitParkCard({
     ? latestSessionCommand(s.sessionCommands, (r) => r.kind === "switch" && r.conversation_id === conversationId)
     : undefined));
   const requestedTarget = switchRow && switchRow.result !== DISPATCH_REFUSED && !switchRow.error ? switchRow.profile : undefined;
-  const { now, device, codex, spentWindow, phase } = useLimitRecovery(conversationId, timestamp, live, requestedTarget);
+  const { now, device, codex, ownLogin, login, spentWindow, resetAt, phase } = useLimitRecovery(conversationId, timestamp, live, requestedTarget, parseLimitResetAt(message, timestamp));
   const busy = switchPending(switchRow, now);
-  const resetAt = spentWindow?.resets_at ?? parseLimitResetAt(message, timestamp);
   const resetPassed = resetAt != null && now >= resetAt;
   // Codex's banner never says which window closed; its meter does.
   const windowLabel = spentWindow?.label.startsWith("Week") ? "Weekly limit"
@@ -78,7 +77,7 @@ export function LimitParkCard({
   // the machine's fleet account) and the account the button continues on: one
   // rule, shared with the phone (lib/limitContinue).
   const { fleetEmail, active, best } = limitContinueTarget(device, now, live, limitFamily, codex ? "codex" : undefined);
-  const accountLabel = accountDisplayName(profiles, pinnedAccount ?? active?.email ?? fleetEmail);
+  const accountLabel = ownLogin ? undefined : accountDisplayName(profiles, pinnedAccount ?? (codex ? login : active)?.email ?? fleetEmail);
   const bestLabel = accountDisplayName(profiles, best?.email ?? best?.name);
   // The exhaustion stamp and the proposed switch are about the Claude accounts.
   const exhausted = !codex && isExhaustionCurrent(device?.auto_switch_state?.exhausted_at, profiles, now);
@@ -144,7 +143,7 @@ export function LimitParkCard({
     next = `${windowLabel.replace(/ limit$/, "")} is out${best ? "" : " on every account"} — continue on ${otherModelLabel}, or it waits for the reset.`;
   } else if (!device) {
     next = "Parked until the window resets — send a message after that.";
-  } else if (codex && (device.auto_continue || device.auto_switch)) {
+  } else if (codex && !ownLogin && (device.auto_continue || device.auto_switch)) {
     nextIcon = <TimerReset className="h-3 w-3 shrink-0 text-sol-cyan" />;
     next = "Resumes on its own when the window resets — nothing to do.";
   } else if (codex) {
@@ -242,7 +241,7 @@ export function LimitParkCard({
                 Buy credits
               </a>
             )}
-            {device && <RecoveryModePicker control={recovery} />}
+            {device && !ownLogin && <RecoveryModePicker control={recovery} />}
             <Link href="/settings/claude-accounts" className="text-meta text-sol-cyan hover:underline">
               Accounts
             </Link>

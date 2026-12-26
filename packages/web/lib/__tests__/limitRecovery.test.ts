@@ -84,4 +84,12 @@ describe("one machine record, two providers", () => {
     expect(limitRecoveryAction({ parkedAt: PARK, lastAction: "codex_continue", lastActionAt: at })).toBeNull();
     expect(limitRecoveryAction({ parkedAt: PARK, lastAction: "codex_continue", lastActionAt: at, codex: true })).toMatchObject({ kind: "continue", by: "auto" });
   });
+
+  test("a person's own continue covers Codex too, without the Claude account it recorded; their Claude switch does not", () => {
+    const at = PARK + 5_000;
+    const decision = (kind: "switch" | "continue") => ({ at, kind, target_email: "one@claude.test" }) as any;
+    expect(limitRecoveryAction({ parkedAt: PARK, lastAction: "manual", lastActionAt: at, decision: decision("continue"), codex: true }))
+      .toEqual({ kind: "continue", target: undefined, by: "you", at });
+    expect(limitRecoveryAction({ parkedAt: PARK, lastAction: "manual", lastActionAt: at, decision: decision("switch"), codex: true })).toBeNull();
+  });
 });

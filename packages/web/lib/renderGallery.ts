@@ -28,6 +28,7 @@ import {
   formatSessionMessage,
   formatUserMessage,
   LIMIT_BANNER_PREFIX,
+  limitBannerContent,
   SAFETY_BANNER_PREFIX,
   THROTTLE_BANNER_PREFIX,
   CLIENT_ERROR_BANNER_PREFIX,
@@ -615,6 +616,7 @@ export function renderGalleryMessages(now: number): Row[] {
 
   section("Failures and progress");
   asst(`${LIMIT_BANNER_PREFIX} · resets 11:30pm (America/New_York)`);
+  asst(limitBannerContent("You've hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 30th, 2026 2:12 PM."));
   asst('API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"OAuth token has expired."}}');
   asst(`${THROTTLE_BANNER_PREFIX} the request burst exceeded the account's per-minute rate limit · retried automatically`);
   asst(`${SAFETY_BANNER_PREFIX} misalignment_policy_violation · This conversation was paused for review.`);
