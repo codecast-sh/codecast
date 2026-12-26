@@ -99,7 +99,7 @@ import { ensureCapabilityInventoryFresh, pendingCapabilityPayload, markCapabilit
 import { reconcileFromHeartbeat } from "./capabilities/reconcile.js";
 import { deviceId, deviceLabel, isRemoteDevice, recordRemoteLaunch, stableHostnameAsync } from "./remote/device.js";
 import { UNSAFE_PATH_RE, cloneDestination, creatableStartFolder, excludedFolderStartError, missingFolderError, missingResumeFolderError, noLocalCheckoutBannerActionable, noLocalCheckoutError, placeFreshDeliverySession, type ConversationProjectInfo } from "./resumePlacement.js";
-import { clearWayForAttempt, closeDeadRunPanes, currentRunnerPid, paneReplaceable, parseRunPane, readRunnerExit, restartsForNewerFlow, runAttempt, RUN_PANE_FORMAT, runPaneName, startRunPane } from "./workflow/runResume.js";
+import { clearWayForAttempt, closeDeadRunPanes, currentRunnerPid, findRunWindow, paneReplaceable, readRunnerExit, restartsForNewerFlow, runAttempt, runPaneName, startRunPane } from "./workflow/runResume.js";
 import { liveRunIdsOf, type LiveRunsOnDevice } from "./workflow/liveRuns.js";
 import {
   accountSwitchRestartReason,
@@ -1942,20 +1942,15 @@ async function launchWorkflowRun(siteUrl: string, apiToken: string, runId: strin
   if (way.stopped) log(`[WORKFLOW] ${runId}: stopped pid ${way.stopped}, its runner from an attempt that ended, to start the attempt it is on now`);
   if (!hasTmux()) return { error: "tmux is not installed" };
   const tmuxSession = runPaneName(runId);
-  let pane: (ReturnType<typeof parseRunPane> & { createdS: number }) | null = null;
-  try {
-    // list-panes, not display-message: display-message answers for a missing session with empty output and exit 0.
-    // A printable separator: the routed tmux path prints a tab as "_", which read a dead runner's shell as "bash_1791761667", never replaceable.
-    const [created, command, runner] = tmuxExecSync(["list-panes", "-s", "-t", `=${tmuxSession}`, "-F", `#{session_created}|${RUN_PANE_FORMAT}`], { timeout: 5000 }).trim().split("\n")[0].split("|");
-    pane = { ...parseRunPane(command ?? "", runner), createdS: Number(created) || 0 };
-  } catch { /* no pane */ }
+  const held = findRunWindow(runId, (args) => tmuxExecSync(args, { timeout: 5000 }));
+  if (held && !held.own) return { error: `the tmux window ${held.session} is not run ${runId}'s, so the run was not started` };
   // The pane of a leftover just stopped is that runner's, however far its exit has got.
-  if (!way.stopped && !paneReplaceable(pane, Date.now() / 1000)) {
-    log(`[REMOTE] Workflow run ${runId} already has its pane ${tmuxSession} (${pane!.command}); not launching it twice`);
-    return { tmux_session: tmuxSession };
+  if (held && !way.stopped && !paneReplaceable(held.pane, Date.now() / 1000)) {
+    log(`[REMOTE] Workflow run ${runId} already has its pane ${held.session} (${held.pane.command}); not launching it twice`);
+    return { tmux_session: held.session };
   }
   const projectPath = (run?.project_path ? validatePath(run.project_path) : null) || process.env.HOME || "/tmp";
-  if (pane) try { tmuxExecSync(["kill-session", "-t", `=${tmuxSession}`], { timeout: 5000 }); } catch { /* none left */ }
+  if (held) try { tmuxExecSync(["kill-session", "-t", `=${held.session}`], { timeout: 5000 }); } catch { /* none left */ }
   const { cmd: castCmd, prefixArgs: castPrefix } = resolveCastInvocation();
   try {
     // The pane runs no shell, so the PATH an interactive shell used to give the runner comes from here: the daemon's

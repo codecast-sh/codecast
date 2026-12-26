@@ -1274,7 +1274,8 @@ export async function cancelSendsFor(
   const { sender, target } = await sendPair(ctx, authUserId, args);
   const rows = await sendRowsInto(ctx, sender._id, target, SEND_HISTORY_READ_LIMIT);
   const picked = rows.filter((row) => (args.ref ? sendRef(row) === args.ref : !isTerminalPendingStatus(row.status)));
-  if (args.ref && picked.length !== 1) throw new Error(`No send from this session to "${args.to}" has ref ${args.ref}; cast send ${args.to} --status lists them`);
+  if (args.ref && picked.length > 1) throw new Error(`${picked.length} sends from this session to "${args.to}" have ref ${args.ref}, so none was cancelled; cast send ${args.to} --cancel without a ref cancels every one still waiting`);
+  if (args.ref && !picked.length) throw new Error(`No send from this session to "${args.to}" has ref ${args.ref}; cast send ${args.to} --status lists them`);
   return { to_short_id: await distinctShortRef(ctx, target), sends: await cancelRows(picked, (row) => cancelPendingMessageForUser(ctx, authUserId, row.conversation_id, { messageId: row._id })) };
 }
 
