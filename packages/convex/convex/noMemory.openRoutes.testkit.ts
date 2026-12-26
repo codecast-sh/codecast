@@ -21,7 +21,7 @@ export type Direction = {
 };
 
 export type Outcome = { path: string; status: number; kind: "reached" | "refused" | "unreached"; leaked: boolean; note: string; attempts: number; text?: string };
-export type Person = { path: string; status: number; says: { quiet: boolean; plain: boolean }; note: string };
+export type Person = { path: string; status: number; says: { quiet: boolean; plain: boolean }; note: string; answer: string };
 
 export const openPostRoutes = () => OPEN_CLI_ROUTES.split(/\s+/).filter((r) => r.startsWith("/cli/") && !r.endsWith("*"));
 
@@ -170,7 +170,7 @@ export async function personShows(path: string): Promise<Person> {
   const calls: Outcome[] = [];
   for (const target of ["quiet", "plain"] as const) calls.push(await reach(path, { name: `person names ${target}`, caller: "", forbidden: "", target }));
   const said = (marker: string) => calls.some((c) => ((c as any).full as string).includes(marker));
-  return { path, status: calls.every((c) => c.status === 200) ? 200 : calls.find((c) => c.status !== 200)!.status, says: { quiet: said(MARK_QUIET), plain: said(MARK_PLAIN) }, note: calls[0].note };
+  return { path, status: calls.every((c) => c.status === 200) ? 200 : calls.find((c) => c.status !== 200)!.status, says: { quiet: said(MARK_QUIET), plain: said(MARK_PLAIN) }, note: calls[0].note, answer: String((calls[0] as any).full).slice(0, 6000) };
 }
 
 /** What each route keeps of the session's row, whoever asks: a word of the work object itself, never of the session. */

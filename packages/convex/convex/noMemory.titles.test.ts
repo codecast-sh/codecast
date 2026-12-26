@@ -45,3 +45,27 @@ describe("a route that switches a session names it, and answers with its title",
     }
   });
 });
+
+describe("a page row written by a session without memory", () => {
+  test("is announced to the page's watchers without the session's title", async () => {
+    const w = await world();
+    await w.t.run(async (ctx: any) => {
+      const storage = await ctx.storage.store(new Blob(["<html></html>"], { type: "text/html" }));
+      const now = Date.now();
+      const artifact = await ctx.db.insert("artifacts", { slug: "pg", user_id: w.ana, title: "Page", storage_id: storage, size: 13, version: 1, created_at: now, updated_at: now } as any);
+      // A session that watches the page: without one armed, a write announces nothing.
+      await ctx.db.insert("agent_tasks", { user_id: w.ana, short_id: "tw-1", title: "Watch", prompt: "page changed", schedule_type: "event", mode: "propose", status: "scheduled", retry_count: 0, run_count: 0, created_at: now, event_filter: { event_type: "page_state", page_id: String(artifact) } } as any);
+      await ctx.db.insert("page_state_config", { artifact_id: artifact, collections_json: JSON.stringify([{ id: "notes", read: "owner", write: "owner", own: false }]), workspace: `user:${w.ana}`, updated_at: now });
+    });
+    const wrote = async (session: string) => {
+      const res = await w.call("/cli/artifacts/state", { target: "pg", collection: "notes", op: "set", key: `k-${session}`, value_json: "1", session_id: session }, session);
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+    };
+    await wrote("sess-quiet");
+    await wrote("sess-other");
+    const told = await w.t.run(async (ctx: any) => JSON.stringify((await ctx.db.system.query("_scheduled_functions").collect()).map((f: any) => f.args)));
+    expect(told).toContain("(Ordinary one) set k-sess-other");
+    expect(told).not.toContain("Quiet one");
+    expect(told).toContain("(agent) set k-sess-quiet");
+  });
+});

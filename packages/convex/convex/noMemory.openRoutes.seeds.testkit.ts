@@ -35,6 +35,18 @@ export async function seedWorkObjects(ctx: any, w: { ana: Id<"users"> }, ids: Re
       user_id: w.ana, short_id: `tr-${n}`, title: `Trigger ${key}`, prompt: "run it", schedule_type: "recurring", interval_ms: 3_600_000, run_at: now + 3_600_000, mode: "propose", status: "scheduled", retry_count: 0, run_count: 1, created_at: now,
       project_path: "/repo", originating_conversation_id: conv, created_by_conversation_id: conv, last_run_conversation_id: conv, last_run_at: now,
     } as any);
+    // A trigger that names its sessions by uuid alone: the list finds the rows by it (agentTasks withResolvedRunConversations).
+    const row = await ctx.db.get(conv);
+    await ctx.db.insert("agent_tasks", {
+      user_id: w.ana, short_id: `tu-${n}`, title: `Uuid trigger ${key}`, prompt: "run it", schedule_type: "recurring", interval_ms: 3_600_000, run_at: now + 3_600_000, mode: "propose", status: "scheduled", retry_count: 0, run_count: 1, created_at: now,
+      project_path: "/repo", last_run_session_uuid: row.session_id, created_by_session_uuid: row.session_id, last_run_at: now,
+    } as any);
+    // A session working for the role, seen from the role's brief as one of its hands, as quiet as the session it is seeded beside.
+    const hand = await ctx.db.insert("conversations", {
+      user_id: w.ana, agent_type: "claude_code", session_id: `sess-hand-${n}`, title: `${seededMarker(seeded, key)} hand`, started_at: now, updated_at: now, message_count: 2, status: "active", project_path: "/repo",
+      cli_flags: "--interactive", team_id: team, is_private: false, team_visibility: "full", org_role_id: role, ...(row.no_memory ? { no_memory: true } : {}),
+    });
+    await ctx.db.patch(hand, { short_id: `jxhan${n}` });
     await ctx.db.insert("agent_tasks", {
       user_id: w.ana, short_id: `tw-${n}`, title: `Watch ${key}`, prompt: "page changed", schedule_type: "event", mode: "propose", status: "scheduled", retry_count: 0, run_count: 0, created_at: now,
       event_filter: { event_type: "page_state", page_id: String(artifact) }, originating_conversation_id: conv,

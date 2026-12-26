@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { finishBackends } from "./originator.testkit";
-import { MARK_PLAIN, MARK_QUIET, openPostRoutes, reach, sweepOrder, sweepWorld, type Direction, type Outcome } from "./noMemory.openRoutes.testkit";
+import { MARK_PLAIN, MARK_QUIET, openPostRoutes, personShows, reach, type Outcome, type Person } from "./noMemory.openRoutes.testkit";
+import { UNCOVERED } from "./noMemory.openRoutes.uncovered.testkit";
 
 setDefaultTimeout(600_000);
 afterEach(finishBackends);
@@ -12,6 +13,7 @@ afterEach(finishBackends);
 // memory is not told of an ordinary one. A new open route is in the sweep the day it is listed.
 
 const realFetch = globalThis.fetch;
+const NO_NETWORK = (async () => { throw new Error("no network in the sweep"); }) as any;
 
 // Routes that hand back a doc named by its own id. The docs routes stay open: a doc is a work object a person can point
 // an agent at (docs/architecture/no-memory.md, "What it does not cover"), and the live routes answer in the doc's title.
@@ -23,17 +25,15 @@ const NAMED_DOC = new Set(["/cli/docs/get", "/cli/live/apply", "/cli/live/checkp
 const ROOM_LINES = new Set(["/cli/chat/read"]);
 const leaks = (outcomes: Outcome[], allowed: Set<string> = NAMED_DOC) => outcomes.filter((o) => o.leaked && !allowed.has(o.path)).map((o) => `${o.path}: ${o.note}`);
 
-async function sweep(direction: (s: Awaited<ReturnType<typeof sweepWorld>>["sessions"]) => Direction) {
-  const world = await sweepWorld();
-  const d = direction(world.sessions);
-  globalThis.fetch = (async () => { throw new Error("no network in the sweep"); }) as any;
-  const outcomes: Outcome[] = [];
+async function sweep(direction: (path: string) => Parameters<typeof reach>[1]) {
+  globalThis.fetch = NO_NETWORK;
   try {
-    for (const path of sweepOrder(openPostRoutes())) outcomes.push(await reach(world, path, d));
+    const outcomes: Outcome[] = [];
+    for (const path of openPostRoutes()) outcomes.push(await reach(path, direction(path)));
+    return outcomes;
   } finally {
     globalThis.fetch = realFetch;
   }
-  return outcomes;
 }
 
 describe("the open routes, both ways", () => {
@@ -42,15 +42,34 @@ describe("the open routes, both ways", () => {
   });
 
   test("an ordinary agent is not told of a session without memory by any of them", async () => {
-    const outcomes = await sweep((s) => ({ name: "agent names a quiet session", caller: "sess-caller", forbidden: MARK_QUIET, target: s.quiet }));
+    const outcomes = await sweep(() => ({ name: "agent names a quiet session", caller: "sess-caller", forbidden: MARK_QUIET, target: "quiet" }));
     if (process.env.NO_MEMORY_SWEEP_OUT) writeFileSync(`${process.env.NO_MEMORY_SWEEP_OUT}.agent.json`, JSON.stringify(outcomes, null, 1));
     expect(leaks(outcomes)).toEqual([]);
     expect(outcomes.length).toBe(openPostRoutes().length);
   });
 
   test("a session without memory is not told of an ordinary session by any of them", async () => {
-    const outcomes = await sweep((s) => ({ name: "quiet names an ordinary session", caller: "sess-quietCaller", forbidden: MARK_PLAIN, target: s.plain }));
+    const outcomes = await sweep(() => ({ name: "quiet names an ordinary session", caller: "sess-quietCaller", forbidden: MARK_PLAIN, target: "plain" }));
     if (process.env.NO_MEMORY_SWEEP_OUT) writeFileSync(`${process.env.NO_MEMORY_SWEEP_OUT}.quiet.json`, JSON.stringify(outcomes, null, 1));
     expect(leaks(outcomes, new Set([...NAMED_DOC, ...ROOM_LINES]))).toEqual([]);
+  });
+
+  // The two sweeps above can only fail on a route whose answer carries a session's words. A route counts as reached for
+  // them when the person's own call, in the same world, answers 200 and carries the marker of a session (both, or the one
+  // it can show): it can show a session, so a leak would show. Every other route is in UNCOVERED with the reason its answer holds no session.
+  test("every route is reached by the person's own call or says why not", async () => {
+    globalThis.fetch = NO_NETWORK;
+    const people: Person[] = [];
+    try {
+      for (const path of openPostRoutes()) people.push(await personShows(path));
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    if (process.env.NO_MEMORY_SWEEP_OUT) writeFileSync(`${process.env.NO_MEMORY_SWEEP_OUT}.person.json`, JSON.stringify(people, null, 1));
+    const covered = (p: Person) => p.status === 200 && (p.says.quiet || p.says.plain);
+    const unexplained = people.filter((p) => !covered(p) && !(p.path in UNCOVERED)).map((p) => `${p.path} (${p.status}): ${p.note}`);
+    const stale = people.filter((p) => covered(p) && p.path in UNCOVERED).map((p) => p.path);
+    const gone = Object.keys(UNCOVERED).filter((r) => !openPostRoutes().includes(r));
+    expect({ unexplained, stale, gone }).toEqual({ unexplained: [], stale: [], gone: [] });
   });
 });
