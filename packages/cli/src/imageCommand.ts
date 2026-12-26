@@ -22,7 +22,10 @@ import { forgetUpload, lookupByHash, storeUpload } from "./imageCache.js";
 import { detectImageMediaType, hashImageBytes } from "./imagePayload.js";
 import { fmt, icons } from "./colors.js";
 import { commandGroup } from "./commandGroupLookup.js";
-import { UPLOADABLE_IMAGE_TYPES } from "@codecast/shared/files";
+import { UPLOADABLE_IMAGE_TYPES, pictureTypeOf } from "@codecast/shared/files";
+import { CLOSED_PICTURE_REMOVE_PATH, CLOSED_PICTURE_ROUTE, CLOSED_PICTURE_UPLOAD_PATH, DEFAULT_PICTURE_KIND, closedPictureToken } from "@codecast/shared/contracts/closedPictures";
+import { cliFetchRead } from "./cliHttp.js";
+import { webBaseUrl } from "./config/readLocalConfig.js";
 import { isVideoSrc } from "@codecast/shared/contracts/castPlayer";
 
 const FETCH_TIMEOUT_MS = 20_000;
@@ -51,7 +54,11 @@ export function markdownFor(img: { source: string; url: string; alt?: string }):
 export interface SharedImage {
   source: string;
   url: string;
-  storageId: string;
+  /** Absent for a closed picture: its storage id never leaves the server. */
+  storageId?: string;
+  closed?: true;
+  /** An open upload of the same file this machine made earlier, which stays open. */
+  openCopy?: string;
   mediaType: string;
   bytes: number;
   markdown: string;
@@ -139,6 +146,39 @@ export async function uploadOne(deps: PublishDeps, target: string, alt?: string)
   return { ...base, url, storageId, markdown: markdownFor({ source: target, url, alt }) };
 }
 
+/** `cast image --closed`: only signed-in people of this session's workspace open
+ *  it, checked by the server at every view. It neither reads nor writes the
+ *  upload cache, whose entries are open addresses the daemon reuses. */
+export async function uploadClosed(deps: PublishDeps, target: string, alt?: string): Promise<SharedImage> {
+  if (isVideoSrc(target)) throw new Error("--closed takes pictures only, not videos");
+  const session = deps.detectCurrentSessionId();
+  if (!session) throw new Error("--closed files the picture under this session's workspace, so it works only inside a codecast session");
+  const { bytes, mediaType, downscaledFrom } = await prepareImage(target);
+  if (!pictureTypeOf(bytes)) throw new Error(`--closed takes png, jpg, webp and gif, and this is ${mediaType}`);
+  const openCopy = lookupByHash(hashImageBytes(bytes))?.url;
+  const { url } = await apiUpload(deps, CLOSED_PICTURE_UPLOAD_PATH, new Blob([new Uint8Array(bytes)], { type: mediaType }), {
+    exitOnError: false,
+    headers: { "X-Codecast-Session": session },
+  });
+  if (!url) throw new Error("the server returned no address for the picture");
+  return { source: target, url, closed: true, mediaType, bytes: bytes.length, downscaledFrom, openCopy, markdown: markdownFor({ source: target, url, alt }) };
+}
+
+function closedToken(address: string): string {
+  const token = closedPictureToken(address, webBaseUrl());
+  if (!token) throw new Error(`not a closed picture's address: ${address}`);
+  return token;
+}
+
+/** The bytes behind a closed picture's address, for someone who may open it. */
+export async function fetchClosed(deps: PublishDeps, address: string): Promise<{ bytes: Buffer; mediaType: string }> {
+  const { siteUrl, apiToken } = deps.getCliEndpoint();
+  const response = await cliFetchRead(`${siteUrl}${CLOSED_PICTURE_ROUTE}${closedToken(address)}`, { headers: { "X-Api-Token": apiToken } });
+  if (response.status === 401) throw new Error("this machine is not signed in to codecast; run cast login");
+  if (!response.ok) throw new Error(response.status === 404 ? "no picture opens for you at this address: it is only for people in its workspace, or it was deleted" : `could not read the picture (HTTP ${response.status})`);
+  return { bytes: Buffer.from(await response.arrayBuffer()), mediaType: response.headers.get("content-type") ?? "image/png" };
+}
+
 /** A local video file, uploaded to media hosting (publish.ts, the same upload
  *  `cast publish` uses), where it streams with range requests. */
 async function shareVideo(deps: PublishDeps, target: string, alt?: string): Promise<SharedImage> {
@@ -169,20 +209,27 @@ export function registerImageCommand(program: Command, deps: PublishDeps): void 
   const image = program
     .command("image <target...>")
     .description(commandGroup("image").description)
+    .option("--closed", "Only signed-in people of this session's workspace can open it. Not for a pull request, a public page or anyone outside")
+    .option("--open", "Anyone with the address can open it (the default)")
     .option("--alt <text>", "Alt text for the printed markdown (defaults to the file name)")
     .option("--json", 'Machine-readable output: {"images": [{source, url, markdown, mediaType, bytes}], "failures": [{source, error}]}')
     .option("--url", "Print only the URL, one line per file")
     .option("--markdown", "Print only the markdown line, one per file")
-    .action(async (targets: string[], options: { alt?: string; json?: boolean; url?: boolean; markdown?: boolean }) => {
+    .action(async (targets: string[], options: { alt?: string; closed?: boolean; open?: boolean; json?: boolean; url?: boolean; markdown?: boolean }) => {
       if ([options.json, options.url, options.markdown].filter(Boolean).length > 1) {
         console.error(fmt.error("Pick one of --json, --url and --markdown."));
         process.exit(1);
       }
+      if (options.closed && options.open) {
+        console.error(fmt.error("Pick one of --closed and --open."));
+        process.exit(1);
+      }
+      const closed = !options.open && (options.closed || DEFAULT_PICTURE_KIND === "closed");
       const shared: SharedImage[] = [];
       const failures: { source: string; error: string }[] = [];
       for (const target of targets) {
         try {
-          shared.push(await (isVideoSrc(target) ? shareVideo : uploadOne)(deps, target, options.alt));
+          shared.push(await (closed ? uploadClosed : isVideoSrc(target) ? shareVideo : uploadOne)(deps, target, options.alt));
         } catch (err) {
           failures.push({ source: target, error: err instanceof Error ? err.message : String(err) });
         }
@@ -197,6 +244,7 @@ export function registerImageCommand(program: Command, deps: PublishDeps): void 
           const notes = [
             `${img.mediaType}, ${img.bytes >= 1e6 ? `${(img.bytes / 1e6).toFixed(1)}MB` : `${(img.bytes / 1000).toFixed(0)}KB`}`,
             ...(img.downscaledFrom ? [`downscaled from ${(img.downscaledFrom / 1e6).toFixed(1)}MB`] : []),
+            ...(img.closed ? ["only for people in this session's workspace"] : []),
             ...(img.deduped ? ["already uploaded, same link"] : []),
           ];
           console.log(`${fmt.success(icons.check)} ${fmt.highlight(img.source)} ${fmt.muted(`(${notes.join(", ")})`)}`);
@@ -207,13 +255,33 @@ export function registerImageCommand(program: Command, deps: PublishDeps): void 
           console.error(`${fmt.error(icons.cross)} ${failure.source} — ${failure.error}`);
         }
       }
+      for (const img of shared) {
+        if (img.openCopy) console.error(fmt.warning(`${img.source} was uploaded openly before, and that copy still opens for anyone who has it: ${img.openCopy}. To delete it: cast image rm ${img.openCopy}`));
+      }
       if (failures.length > 0) process.exit(1);
+    });
+
+  image.command("get <url>")
+    .description("Download a closed picture you may open, checked against your account")
+    .option("-o, --output <file>", "Where to save it (default: its id, in the current folder)")
+    .allowExcessArguments(false)
+    .action(async (url: string, options: { output?: string }) => {
+      const { bytes, mediaType } = await fetchClosed(deps, url);
+      const file = path.resolve(options.output ?? `${closedToken(url).slice(0, 8)}.${mediaType.split("/")[1].replace("jpeg", "jpg")}`);
+      fs.writeFileSync(file, bytes);
+      console.log(file);
     });
 
   image.command("rm <url>")
     .description("Permanently delete an image you uploaded with cast image")
     .allowExcessArguments(false)
     .action(async (url: string) => {
+      if (closedPictureToken(url, webBaseUrl())) {
+        const gone = await apiPost(deps, CLOSED_PICTURE_REMOVE_PATH, { token: closedToken(url) });
+        if (!gone?.removed) throw new Error("Server did not confirm image deletion");
+        console.log("Image deleted.");
+        return;
+      }
       const removed = await apiPost(deps, "/cli/images/remove", { url });
       if (!removed?.storageId) throw new Error("Server did not confirm image deletion");
       forgetUpload(removed.storageId);
