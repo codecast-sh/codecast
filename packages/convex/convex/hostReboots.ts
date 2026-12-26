@@ -3,14 +3,11 @@
 // that its machine was restarted: the run's own runner died with the machine and can say nothing.
 
 import { ConvexError, v } from "convex/values";
-import type { Doc, Id } from "./_generated/dataModel";
+import type { Doc } from "./_generated/dataModel";
 import { mutation, query } from "./functions";
 import { verifyApiToken } from "./apiTokens";
-import { formatSessionMessage } from "@codecast/shared/contracts";
-import { runSenderName } from "@codecast/shared/contracts/runSender";
-import { distinctShortRef } from "./conversationSessionLookup";
-import { runWorkflowOf } from "./lib/runGraph";
-import { enqueuePendingMessage } from "./pendingMessages";
+import { runNameOf, spawnerToTell, tellSpawner } from "./lib/runSpawnerTell";
+import { emitNotification } from "./notificationRouter";
 import { insertTaskComment } from "./tasks";
 
 const args = { api_token: v.string(), device_ids: v.array(v.string()) };
@@ -34,7 +31,10 @@ export const runningFlows = query({
   handler: async (ctx, input) => ({ running: (await runsOn(ctx, input)).length }),
 });
 
-/** Tell the owner of each run on the machine that it was restarted: a note on the run's task, and a message to the session that started it. */
+/**
+ * Tell the owner of each run on the machine that it was restarted: a note on the run's task, which reaches them, and a
+ * message to the session that started it. A run with no task whose starting session cannot be told notifies them itself.
+ */
 export const tellRunOwners = mutation({
   args: { ...args, machine: v.string(), impaired_since: v.optional(v.number()) },
   handler: async (ctx, input) => {
@@ -42,18 +42,25 @@ export const tellRunOwners = mutation({
     const down = input.impaired_since ? ` AWS had reported it unresponsive for ${Math.max(1, Math.round((now - input.impaired_since) / 60_000))} minutes.` : "";
     const runs = await runsOn(ctx, input);
     for (const run of runs) {
-      const task: any = run.task_id ? await ctx.db.get(run.task_id) : null;
-      const wf: any = await runWorkflowOf(ctx, run);
-      const name = runSenderName(wf?.label || wf?.name || run.workflow_name || "flow", task?.short_id);
-      const text = `${input.machine} stopped answering while ${name} was running there, so codecast restarted it.${down} The run's step was cut off. Once the machine is back its daemon resumes the run; if it does not move, look at it with \`cast workflow show ${task?.short_id ?? run._id}\`.`;
+      const task = run.task_id ? await ctx.db.get(run.task_id) : null;
+      const name = await runNameOf(ctx, run, task);
+      const happened = `${input.machine} stopped answering while ${name} was running there, so codecast restarted it.${down} Any step the run was working on was cut off. Once the machine is back its daemon resumes the run`;
+      const text = `${happened}; if it does not move, look at it with \`cast workflow show ${task?.short_id ?? run._id}\`.`;
       if (task) await insertTaskComment(ctx, task._id, { author: "codecast", comment_type: "note", text }, undefined, { tokenOwner: run.user_id, run: { name, owner: run.user_id, ownerOnly: true } });
-      const id = run.spawner_stand_in ? undefined : run.spawner_conversation_id as Id<"conversations"> | undefined;
-      const spawner: Doc<"conversations"> | null = id ? await ctx.db.get(id) : null;
-      if (!spawner || spawner.inbox_killed_at) continue;
-      const subject: Doc<"conversations"> | null = run.primary_conversation_id ? await ctx.db.get(run.primary_conversation_id as Id<"conversations">) : null;
-      const body = formatSessionMessage(subject ? await distinctShortRef(ctx, subject) : "unknown", text, subject ? {} : { name });
-      // A send refused (a hosted session the run's owner does not own) leaves the note as the word.
-      await enqueuePendingMessage(ctx, spawner, run.user_id, { content: body, client_id: `run:${run._id}:reboot:${now}` }).catch(() => {});
+      const spawner = await spawnerToTell(ctx, run);
+      const told = !!spawner && await tellSpawner(ctx, run, spawner, { name, text, clientId: `run:${run._id}:reboot:${now}` });
+      if (task || told) continue;
+      await emitNotification(ctx, {
+        event_type: "daemon_down",
+        entity_type: "machine",
+        entity_id: run.runner_device!,
+        direct_recipient_id: run.user_id,
+        actor_name: input.machine,
+        message: `${happened}.`,
+        push_subtitle: "Restarted by codecast",
+        push_body: `${name.replace(/^the /, "The ")} was running there and resumes once the machine is back.`,
+        link: `/workflows/runs/${run._id}`,
+      });
     }
     return { runs: runs.length };
   },
