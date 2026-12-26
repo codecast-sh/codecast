@@ -129,6 +129,8 @@ export function partitionDocDetailRetention(
 // Capped by last-open recency (`_cachedAt`). A dropped row is one read away:
 // the surface that shows it fetches it again.
 export const DETAIL_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+/** The viewer's sent plan notes the cache keeps across plans (a plan's review state sends the newest 200 of one plan). */
+export const MAX_CACHED_PLAN_SENT_NOTES = 600;
 export const MAX_CACHED_TASK_THREADS = DETAIL_ROW_CAPS.taskComments;
 export const MAX_CACHED_PULL_REQUEST_DETAILS = DETAIL_ROW_CAPS.pullRequestDetails;
 
@@ -333,6 +335,8 @@ export const COLLECTION_RETENTION: Record<string, (rows: any[], now: number) => 
   priorityDetails: detailRetention(DETAIL_ROW_CAPS.priorityDetails),
   priorityShips: detailRetention(DETAIL_ROW_CAPS.priorityShips),
   commitCi: detailRetention(DETAIL_ROW_CAPS.commitCi),
+  planRounds: detailRetention(DETAIL_ROW_CAPS.planRounds),
+  planSentNotes: (rows, now) => partitionCacheRetention(rows, now, { ttlMs: DETAIL_CACHE_TTL_MS * 3, maxRows: MAX_CACHED_PLAN_SENT_NOTES, alwaysKeep: () => false, stampedAt: (row) => row.sent_at ?? 0, sortStamp: (row) => row.sent_at ?? 0 }),
   externalEvents: partitionExternalEventRetention,
   settingsData: (rows) => {
     const keep: any[] = [];

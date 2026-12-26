@@ -37,7 +37,7 @@ function collectUnits(container: HTMLElement, units: HTMLElement[]) {
     // a line: skipping it keeps every unit after it at its index.
     if (child.hasAttribute("data-reveal-slot")) continue;
     if (child.tagName === "OL" || child.tagName === "UL") {
-      const items = (Array.from(child.children) as HTMLElement[]).filter((li) => li.tagName === "LI");
+      const items = (Array.from(child.children) as HTMLElement[]).filter((li) => li.tagName === "LI" && !li.hasAttribute("data-reveal-slot"));
       if (items.length) {
         units.push(...items);
         continue;
@@ -64,13 +64,15 @@ function collectUnits(container: HTMLElement, units: HTMLElement[]) {
 }
 
 // A table's rows in document order: those of its <thead>/<tbody>/<tfoot>
-// sections, and any <tr> that sits directly under the table.
+// sections, and any <tr> that sits directly under the table. A row or item
+// that carries data-reveal-slot is chrome drawn between lines (a removed line
+// in the plan's Changes view), not a line.
 function tableRows(table: HTMLElement): HTMLElement[] {
   const rows: HTMLElement[] = [];
   for (const part of Array.from(table.children) as HTMLElement[]) {
-    if (part.tagName === "TR") rows.push(part);
+    if (part.tagName === "TR" && !part.hasAttribute("data-reveal-slot")) rows.push(part);
     else if (part.tagName === "THEAD" || part.tagName === "TBODY" || part.tagName === "TFOOT") {
-      rows.push(...(Array.from(part.children) as HTMLElement[]).filter((tr) => tr.tagName === "TR"));
+      rows.push(...(Array.from(part.children) as HTMLElement[]).filter((tr) => tr.tagName === "TR" && !tr.hasAttribute("data-reveal-slot")));
     }
   }
   return rows;

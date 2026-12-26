@@ -534,6 +534,8 @@ import { MintFlowControl, submitApprovalCode } from "./mintFlowControl.js";
 import { getProviderKeyPublicKey, applyProviderKeyCommand, decryptProviderKeyPayload, type ProviderKeyVerifier } from "./providerKeyCrypto.js";
 import type { LoopFreezeSummary, LoopFreezeState } from "./loopFreezeState.js";
 import { defaultConfigDir } from "./config/configDir.js";
+import { planModePlanMap, planModeSynced, planModeTaskMap, savePlanModeCache } from "./planMode/state.js";
+import { backfillPlanVersions, planBlocksOf, syncPlanVersions } from "./planMode/versions.js";
 import { readTitleCache, saveTitleCache, type TitleCache } from "./titleCache.js";
 import { answerAccountCopyDialog, FLEET_STORE_OPTION, fleetStoreStamp, followAccountCopy, isAccountCopyDialog, isCopyTitle, settleAccountCopyDialog } from "./accountCopyResume.js";
 import { findTmuxSessionsById, matchesTmuxConversation } from "./tmuxSessionLookup.js";
@@ -13258,29 +13260,19 @@ async function processSessionFilePass(
     });
   }
 
-  // Intercept plan mode tool calls (ExitPlanMode, TaskCreate, TaskUpdate) and sync to Convex
+  // Every ExitPlanMode is a version of the session's one plan (planMode/versions.ts)
+  const planBlocks = planBlocksOf(metadata.planTools);
+  const planDir = path.basename(path.dirname(filePath));
+  if (conversationId) {
+    const planProject = planBlocks.length && planDir
+      ? pickProjectPath({ decodedSlugPath: decodeProjectDirName(planDir), recordedCwd: metadata.cwd, home: process.env.HOME })
+      : undefined;
+    await syncPlanVersions({ save: (p) => syncService.syncPlanFromPlanMode(p), log, conversationIdOf: (id) => conversationCache[id] }, { sessionId, conversationId, blocks: planBlocks, projectPath: planProject });
+  }
+
+  // Intercept plan mode tool calls (TaskCreate, TaskUpdate) and sync to Convex
   if (conversationId && metadata.planTools?.length) {
     for (const block of metadata.planTools) {
-          if (block.name === "ExitPlanMode" && block.input?.plan && !planModeSynced.has(sessionId)) {
-            planModeSynced.add(sessionId);
-            const dirName = path.basename(path.dirname(filePath));
-            const projPath = dirName ? pickProjectPath({decodedSlugPath:decodeProjectDirName(dirName),recordedCwd:metadata.cwd,home:process.env.HOME}) : undefined;
-            try {
-              const planShortId = await syncService.syncPlanFromPlanMode({
-                sessionId,
-                planContent: block.input.plan,
-                projectPath: projPath,
-              });
-              if (planShortId) {
-                planModePlanMap.set(sessionId, planShortId);
-                savePlanModeCache();
-              }
-              log(`Synced plan_mode plan ${planShortId} for session ${sessionId.slice(0, 8)} (${block.input.plan.length} chars)`);
-            } catch (err) {
-              log(`Failed to sync plan_mode: ${err instanceof Error ? err.message : String(err)}`);
-            }
-          }
-
           if (block.name === "TaskCreate" && block.input?.subject) {
             const receiptKey = `occurrence:${block.occurrence}`;
             let taskMap = planModeTaskMap.get(sessionId);
@@ -25245,45 +25237,6 @@ function rebindConversationSession(
 const sessionBindingAsserted = new Set<string>();
 const planHandoffChildren = new Map<string, string>();
 const planHandoffChecked = new Set<string>();
-const planModeSynced = new Set<string>();
-const planModePlanMap = new Map<string, string>(); // sessionId -> plan short_id
-const planModeTaskMap = new Map<string, Map<string, string>>(); // sessionId -> (localTaskId -> shortId)
-
-const PLAN_MODE_CACHE_FILE = path.join(CONFIG_DIR, "plan-mode-cache.json");
-
-function loadPlanModeCache(): void {
-  try {
-    if (!fs.existsSync(PLAN_MODE_CACHE_FILE)) return;
-    const data = JSON.parse(fs.readFileSync(PLAN_MODE_CACHE_FILE, "utf-8"));
-    if (data.synced) for (const s of data.synced) planModeSynced.add(s);
-    if (data.plans) for (const [k, v] of Object.entries(data.plans)) planModePlanMap.set(k, v as string);
-    if (data.tasks) {
-      for (const [sessionId, taskObj] of Object.entries(data.tasks)) {
-        const map = new Map<string, string>();
-        for (const [localId, shortId] of Object.entries(taskObj as Record<string, string>)) {
-          map.set(localId, shortId);
-        }
-        planModeTaskMap.set(sessionId, map);
-      }
-    }
-  } catch {}
-}
-
-function savePlanModeCache(): void {
-  try {
-    const tasks: Record<string, Record<string, string>> = {};
-    for (const [sessionId, map] of planModeTaskMap) {
-      tasks[sessionId] = Object.fromEntries(map);
-    }
-    fs.writeFileSync(PLAN_MODE_CACHE_FILE, JSON.stringify({
-      synced: [...planModeSynced],
-      plans: Object.fromEntries(planModePlanMap),
-      tasks,
-    }), { mode: 0o600 });
-  } catch {}
-}
-
-loadPlanModeCache();
 
 // Track subagent sessions whose parent hasn't been cached yet: childSessionId -> parentSessionId
 const pendingSubagentParents = new Map<string, string>();
@@ -29014,82 +28967,6 @@ export async function repairProjectPaths(syncService: SyncService, config: Confi
   log(`Project path sweep: checked ${checked}, unchanged ${skipped}, sent ${sent}, repaired ${repaired}`);
 }
 
-async function backfillPlanModeFromJSONL(syncService: SyncService): Promise<void> {
-  const claudeProjectsDir = path.join(process.env.HOME || "", ".claude", "projects");
-  if (!fs.existsSync(claudeProjectsDir)) return;
-
-  let synced = 0;
-  const projectDirs = fs.readdirSync(claudeProjectsDir, { withFileTypes: true })
-    .filter(d => d.isDirectory())
-    .map(d => d.name);
-
-  for (const dir of projectDirs) {
-    const dirPath = path.join(claudeProjectsDir, dir);
-    let sessionFiles: string[];
-    try {
-      sessionFiles = fs.readdirSync(dirPath).filter(f => f.endsWith(".jsonl") && !f.includes("sessions-index"));
-    } catch { continue; }
-
-    const decodedPath = decodeProjectDirName(dir);
-
-    for (const file of sessionFiles) {
-      const filePath = path.join(dirPath, file);
-      const sessionId = file.replace(".jsonl", "");
-      if (planModeSynced.has(sessionId)) continue;
-
-      try {
-        // Async read + a yield per file: this walks every transcript (gigabytes
-        // here) at boot, and readFileSync back-to-back starved the event loop —
-        // the watchdog then killed the daemon mid-boot as "wedged".
-        await new Promise(resolve => setImmediate(resolve));
-        const content = await fs.promises.readFile(filePath, "utf-8");
-        if (!content.includes("ExitPlanMode")) continue;
-
-        let planContent: string | undefined;
-        for (const line of content.split("\n")) {
-          if (!line.includes("ExitPlanMode")) continue;
-          try {
-            const entry = JSON.parse(line);
-            const msg = entry.message || entry;
-            const blocks = Array.isArray(msg.content) ? msg.content : [];
-            for (const block of blocks) {
-              if (block.type === "tool_use" && block.name === "ExitPlanMode" && block.input?.plan) {
-                planContent = block.input.plan;
-                break;
-              }
-            }
-          } catch { continue; }
-          if (planContent) break;
-        }
-
-        if (!planContent) continue;
-
-        // Trust the transcript cwd over a slug that only resolves to $HOME (a
-        // stray $HOME-fallback dir); keep undefined when nothing resolves.
-        const projPath =
-          decodedPath && decodedPath !== process.env.HOME && fs.existsSync(decodedPath)
-            ? decodedPath
-            : (extractCwd(content) || undefined);
-        const planShortId = await syncService.syncPlanFromPlanMode({
-          sessionId,
-          planContent,
-          projectPath: projPath,
-        });
-
-        planModeSynced.add(sessionId);
-        if (planShortId) planModePlanMap.set(sessionId, planShortId);
-        savePlanModeCache();
-        synced++;
-        log(`Backfilled plan_mode plan ${planShortId || "doc-only"} for session ${sessionId.slice(0, 8)}`);
-      } catch (err) {
-        // Skip individual failures silently
-      }
-    }
-  }
-
-  if (synced > 0) log(`Backfilled ${synced} plan_mode plan(s) from JSONL history`);
-}
-
 async function waitForConfig(): Promise<{ config: Config; convexUrl: string }> {
   const checkInterval = 30000;
   let lastReason: string | null = null;
@@ -31809,7 +31686,16 @@ async function main(): Promise<void> {
   }
 
   // Backfill plan_mode plans from JSONL files that the daemon missed (e.g., sessions completed before daemon started)
-  backfillPlanModeFromJSONL(syncService).catch(err => {
+  // The conversation cache is read once for the whole sweep, not once per transcript.
+  const sweepConversations = readConversationCache();
+  backfillPlanVersions({
+    save: (p) => syncService.syncPlanFromPlanMode(p),
+    log,
+    conversationIdOf: (id) => sweepConversations[id],
+    home: process.env.HOME || "",
+    decodeProjectDirName,
+    extractCwd,
+  }).catch(err => {
     log(`Failed to backfill plan_mode from JSONL: ${err instanceof Error ? err.message : String(err)}`);
   });
 

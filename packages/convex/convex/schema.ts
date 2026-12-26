@@ -60,6 +60,7 @@ import { stopRecordValidator } from "./stopRecordSchema";
 import { dataSyncTables } from "./dataSyncSchema";
 import { oauthConnectorTables } from "./oauthConnectorsSchema";
 import { issueSyncTables, taskExternalValidator, taskCommentExternalValidator } from "./issueSyncSchema";
+import { planVersionTables } from "./planVersionsSchema";
 import { agentTables } from "./agentSchema";
 import { expectationTables } from "./expectationsSchema";
 import { machineResourceTables } from "./machineResourcesSchema";
@@ -5333,6 +5334,35 @@ export default defineSchema({
     conversation_ids: v.array(v.id("conversations")),
     promoted: v.boolean(),
   }).index("by_workspace_project", ["workspace", "project_path"]),
+  // One row per round of a plan, written once: it points at the version row that holds the text as it was asked and its hash (plan_versions, lib/planReview.ts), and keeps no copy. The doc holds the current text.
+  plan_rounds: defineTable({
+    plan_id: v.id("plans"),
+    conversation_id: v.id("conversations"),
+    round: v.number(),
+    version_id: v.id("plan_versions"),
+    path: v.optional(v.string()),
+    created_at: v.number(),
+  }).index("by_plan_round", ["plan_id", "round"]).index("by_conversation", ["conversation_id"]),
+  // A note on a plan, kept with the round it was written on. Readable by whoever reads the session; sent once, stamped sent_at.
+  plan_notes: defineTable({
+    plan_id: v.id("plans"),
+    conversation_id: v.id("conversations"),
+    round: v.number(),
+    author_id: v.id("users"),
+    client_id: v.string(),
+    quote: v.string(),
+    body: v.string(),
+    block_index: v.number(),
+    created_at: v.number(),
+    updated_at: v.number(),
+    sent_at: v.optional(v.number()),
+    // Goes up with each accepted text, and names the window that wrote it: two windows of one person are told apart by these, never by their clocks (lib/planReviewFlow writeNotes).
+    rev: v.optional(v.number()),
+    writer: v.optional(v.string()),
+  }).index("by_plan_round", ["plan_id", "round"]).index("by_author_client", ["author_id", "client_id"]).index("by_conversation", ["conversation_id"])
+    // One person's unsent notes of a plan, and a plan's newest sent ones: what a save and a press count and what the page reads, never the whole plan's notes.
+    .index("by_plan_author_sent", ["plan_id", "author_id", "sent_at"]).index("by_plan_sent", ["plan_id", "sent_at"]),
+
   session_decisions: defineTable({
     conversation_id: v.id("conversations"),
     session_id: v.string(),
@@ -5413,6 +5443,8 @@ export default defineSchema({
     // from (its held plan) and, once answered, its outcome. The decision row
     // is the proposal's one home (priorityCardPost.ts, lib/priorityCardApply.ts).
     priority_card: v.optional(v.any()),
+    // A plan review (lib/planReview.ts): the round of the plan this card asks about, fixed when it was asked. Approve and Request changes answer it.
+    plan_review: v.optional(v.object({ plan_id: v.id("plans"), round: v.number(), hash: v.string() })),
     // A command the asker wants a person to run (`cast decide --run`,
     // shared/contracts/commandRun.ts): the card shows it, a person's Run
     // executes it on the session's machine (daemon run_cast) and the result
@@ -5590,6 +5622,7 @@ export default defineSchema({
     ),
   })
     .index("by_share_token", ["share_token"])
+    .index("by_plan_review", ["plan_review.plan_id", "status"])
     .index("by_user_status", ["user_id", "status"])
     .index("by_conversation_status", ["conversation_id", "status"])
     // Global recency scan for the email digest sweep: recent pending decisions.
@@ -6678,6 +6711,7 @@ export default defineSchema({
       v.literal("plan_mode"),
       v.literal("imported"),
     ),
+    plan_mode_key: v.optional(v.string()), // The key an ExitPlanMode plan was saved under (its doc's source_file): it outlives the doc. A Plan subagent's plan has none.
     owner_id: v.optional(v.id("users")),
     task_ids: v.optional(v.array(v.id("tasks"))),
     progress: v.optional(v.object({
@@ -9810,6 +9844,7 @@ export default defineSchema({
   }).index("by_url", ["url"]),
 
   ...issueSyncTables,
+  ...planVersionTables,
   ...agentTables,
   ...expectationTables,
   ...assistantTables,

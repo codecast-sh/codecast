@@ -172,6 +172,19 @@ describe("coverage map", () => {
     expect(callPlan().children!.some((n) => n.table === "priority_pass_runs" && n.field === "transcript_id")).toBe(true);
   });
 
+  test("the texts of a plan (plan_versions) go with the session, the doc and the plan, and with a whole team", () => {
+    // A session's own versions (lib/conversationRows, so the ordinary session delete reaches them too).
+    expect(CONVERSATION_ROW_TABLES.some(([t, index]) => t === "plan_versions" && index === "by_conversation_called")).toBe(true);
+    // The rows of a team's docs and plans, whichever of the two the delete reaches first.
+    const steps = teamDeletionSteps();
+    for (const [table, field] of [["docs", "doc_id"], ["plans", "plan_id"]] as const) {
+      for (const by of ["by_team_id", "by_workspace"]) {
+        const step = steps.find((n) => n.table === table && n.index === by)!;
+        expect({ table, by, reached: step.children!.some((c) => c.table === "plan_versions" && c.field === field) }).toEqual({ table, by, reached: true });
+      }
+    }
+  });
+
   test("a retired table whose rows were never purged stays defined and deleted with its workspace", () => {
     // priority_rechecks (pl-1199): milestones went, its rows did not.
     expect(tables.priority_rechecks).toBeDefined();

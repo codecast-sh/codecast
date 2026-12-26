@@ -550,6 +550,7 @@ export const DELETE_ACTIONS: ReadonlySet<string> = new Set<string>([
   "deleteProjectUpdate", // the project update
   "unlinkEntityConversation", // the conversation link
   "removeQuoteDrafts", // the quote drafts, by client id
+  "removePlanNotes", // a plan's unsent notes, by client id
   "archiveDoc", // archives the doc (archived_at); docs delete by archive
   "removeAgentDefinition", // the agent definition
   "removeAgentChain", // the agent chain

@@ -301,11 +301,13 @@ export async function readIngestJob(job: IngestJob, checkpoint: () => void = () 
         if (Array.isArray(message.content)) for (const [blockIndex,block] of message.content.entries()) {
           if (block.type === 'tool_use' && ['ExitPlanMode','TaskCreate','TaskUpdate'].includes(block.name)) {
             const nativeIds = [job.sessionId,entry.uuid,block.id];
-            const native = nativeIds.every(id => typeof id === 'string' && id.length > 0 && id.length <= 256 && !/[\s\x00-\x1f]/.test(id));
+            const nativeId = (id: unknown) => typeof id === 'string' && id.length > 0 && id.length <= 256 && !/[\s\x00-\x1f]/.test(id);
+            const native = nativeIds.every(nativeId);
             const occurrence = createHash('sha256').update(JSON.stringify(native
               ? ['native',job.client,...nativeIds]
               : ['physical-fallback',job.client,job.sessionId,job.file,job.identity.dev,job.identity.ino,job.identity.birthtimeMs,entry.uuid ?? [job.offset,lineIndex],blockIndex,block.id ?? null])).digest('hex');
-            meta.planTools.push({name:block.name,input:block.input,occurrence});
+            const at = typeof entry.timestamp === 'string' || typeof entry.timestamp === 'number' ? new Date(entry.timestamp).getTime() : NaN;
+            meta.planTools.push({name:block.name,input:block.input,occurrence,...(nativeId(block.id) ? {toolUseId:block.id} : {}),...(Number.isFinite(at) && at > 0 ? {at} : {})});
           }
         }
       }

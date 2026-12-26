@@ -36,7 +36,7 @@ import { conversationOfSessionRef, writingSessionOfRef } from "./conversationSes
 import { roleStartsOnItsOwn } from "./lib/orgCaps";
 import { roleOfConversation } from "./lib/actor";
 import { headOfPeopleIn, routingLeadRole, userCanAccessRole, userCanAdminRole } from "./lib/orgAccess";
-import { approvalOutsideOwners, decisionPageSlugs, findDecision, isAskingSession, ownedDecision, resolvedSummary, runAsksThrough, userMayRead } from "./lib/decisionAccess";
+import { approvalOutsideOwners, decisionPageSlugs, findDecision, isAskingSession, ownedDecision, planReviewRefusal, sameReviewCard, resolvedSummary, runAsksThrough, userMayRead } from "./lib/decisionAccess";
 import { missingOptionPage, validateShape } from "./lib/decisionShape";
 import { gateMirror, gateResponseOf, optionMoves, pinnedGateChoices } from "./lib/gateChoices";
 import { ciEditStamp } from "./lib/ciApproval";
@@ -768,7 +768,7 @@ export { answerLabel, normalizeVerdict, verdictOfRow, type Verdict };
 // session that asked holds too. presence: the grant string a passkey
 // confirmation handed that person's client (passkeys.ts presenceBegin). Only
 // Vault's Ask first reads them (secretApprovalRefusal).
-export type AnsweredBy = { kind: "user" | "role" | "policy"; id: string; user_id?: Id<"users">; grant_id?: Id<"decision_grants">; via?: Id<"conversations">; signed_in?: boolean; presence?: string };
+export type AnsweredBy = { kind: "user" | "role" | "policy"; id: string; user_id?: Id<"users">; grant_id?: Id<"decision_grants">; via?: Id<"conversations">; signed_in?: boolean; presence?: string; plan_review?: boolean };
 
 export const HOSTED_ANSWER_REFUSED = "Only the owner can answer a hosted assistant's question";
 
@@ -804,7 +804,7 @@ async function folderMoveCardRefusal(ctx: Ctx, row: DecisionRow, by: AnsweredBy)
 // signed-in person's, whose Approve takes a passkey (secretApprovalRefusal,
 // which reads the verdict for that). Returns why, or null.
 export async function answerRefusal(ctx: Ctx, row: DecisionRow, by: AnsweredBy, verdict?: Pick<Verdict, "status" | "answer_index">): Promise<string | null> {
-  return (await hostedAnswerRefusal(ctx, row, by)) ?? (await folderMoveCardRefusal(ctx, row, by)) ?? priorityCardRefusal(row, by) ?? (await secretApprovalRefusal(ctx, row, by, verdict)) ?? (await accessAskRefusal(ctx, row, by as any, verdict as any)) ?? (await commandRunRefusal(ctx, row as any, by, verdict)) ?? (await approvalCardRefusal(ctx, row as any, by, verdict));
+  return (await hostedAnswerRefusal(ctx, row, by)) ?? planReviewRefusal(row, by, verdict) ?? (await folderMoveCardRefusal(ctx, row, by)) ?? priorityCardRefusal(row, by) ?? (await secretApprovalRefusal(ctx, row, by, verdict)) ?? (await accessAskRefusal(ctx, row, by as any, verdict as any)) ?? (await commandRunRefusal(ctx, row as any, by, verdict)) ?? (await approvalCardRefusal(ctx, row as any, by, verdict));
 }
 
 // The one place a decision is resolved, for every path (web resolve, CLI
@@ -1143,6 +1143,7 @@ export type AskArgs = {
   /** Where `run` runs (`cast decide --run --on`): `laptop`, or a machine's label, name or id (runDeviceFor). Absent: the asking session's machine. */
   run_on?: string;
   blocking?: boolean;
+  plan_review?: { plan_id: Id<"plans">; round: number; hash: string };
   /** A pointer card: answering resolves it and delivers nothing into the
    *  asking session (a staffing proposal's queue card, org-staffing.md S4). */
   silent?: boolean;
@@ -1274,7 +1275,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
   // to one and left the other paused on a card it no longer held. A session's own re-ask (no run named) still updates
   // its open card, a run's station re-asking the card its gate took up included.
   const otherRuns = (r: DecisionRow) => !!args.workflow_run_id && !!r.workflow_run_id && String(r.workflow_run_id) !== String(args.workflow_run_id);
-  const existing = openRows.find((r) => r.question === args.question && !otherRuns(r));
+  const existing = openRows.find((r) => r.question === args.question && !otherRuns(r) && sameReviewCard(r.plan_review, args.plan_review));
   const vault = existing ? await vaultFiled(ctx, existing._id) : null;
   if (vault) return { error: `${vault} cannot be asked again: it is open as ${existing!.short_id}` };
   // Who may answer (D1): the run's own asks take the flow's category; a card a session of the run posts, or one a gate
@@ -1294,7 +1295,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
     : null;
   if (named && "error" in named) return named;
   // A run request is the session's people's alone, like a named card: no role hears it and no area owner takes it.
-  const addressed = named ?? (parsedRun ? { people: routed.people } : null);
+  const addressed = named ?? (parsedRun || args.plan_review ? { people: routed.people } : null);
   // An addressed card (--to) is the named people's alone: the ladder does not
   // hear it and nobody else is asked.
   const { role, ladder, people: routedPeople, hears } = addressed
@@ -1396,6 +1397,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
     ...(run_pages ? { run_pages } : {}),
     card: args.card,
     ...(run ? { run } : {}),
+    ...(args.plan_review ? { plan_review: args.plan_review } : {}),
     blocking: args.blocking ?? true,
     silent: args.silent || undefined,
     ...(trialProject ? { trial: true } : {}),

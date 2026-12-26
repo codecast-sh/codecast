@@ -31,6 +31,7 @@ import { useOpenSessionAfterTalk } from '@/hooks/useOpenSessionAfterTalk';
 import { answerWords, unconfirmedWords } from '@codecast/shared/contracts/decisionForm';
 import { CHECKING_LABEL, CHECKING_NEXT, CHECKING_YOURS, isCheckingDecision, takesAnswerFrom, UNPASSED_LABEL, unpassedNote } from '@codecast/shared/contracts/decisionChecking';
 import { appAlert } from '@/lib/popups';
+import { PLAN_OPEN_OPTIONS, planOfDecision, planPressRoute } from '@/lib/planReviewRoute';
 
 
 /** An answered decision in words, with the fields nobody is known to have chosen named under it. */
@@ -59,9 +60,17 @@ export function openToViewer(row: SessionDecisionItem | undefined, askedIds: str
  * answer (which adopts a row read by id from outside the viewer's queue).
  * `after` runs once the answer is in.
  */
-export function useDecisionAnswer(source: Parameters<typeof approveNeedsPresence>[0] | undefined, decisionId: string, after?: (input: DecisionAnswerInput) => void) {
+export function useDecisionAnswer(source: (Parameters<typeof approveNeedsPresence>[0] & { plan_review?: { plan_id: string } | null }) | undefined, decisionId: string, after?: (input: DecisionAnswerInput) => void) {
   const confirming = useRef(false);
+  const router = useRouter();
+  const planId = planOfDecision(source);
   return useCallback(async (input: DecisionAnswerInput) => {
+    // A plan's review card is answered on the plan's page, never by the generic answer, which the server refuses.
+    const route = planPressRoute(planId, input as { index?: number }, useInboxStore.getState().plans as never);
+    if (route) {
+      router.push(route as never);
+      return;
+    }
     if (source && 'index' in input && input.index !== undefined && approveNeedsPresence(source, input.index)) {
       if (confirming.current) return;
       confirming.current = true;
@@ -79,7 +88,7 @@ export function useDecisionAnswer(source: Parameters<typeof approveNeedsPresence
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
     useInboxStore.getState().answerDecision(decisionId, input);
     after?.(input);
-  }, [source, decisionId, after]);
+  }, [source, decisionId, after, planId, router]);
 }
 
 /** The decision a reference names, from the store first, then its detail feed, with everything it says about itself
@@ -118,7 +127,7 @@ export function DecisionCard({ decisionRef, docked = false }: { decisionRef: str
   }
 
   const open = () => router.push(`/decisions/${row._id}` as never);
-  const options = row.options ?? [];
+  const options = planOfDecision(row) ? PLAN_OPEN_OPTIONS : row.options ?? [];
   // Docked above the composer, the card keeps the transcript in view: the
   // question and one-line answers; the reasoning and every other kind of
   // answer are a tap away on the decision's screen.
@@ -167,7 +176,7 @@ export function DecisionCard({ decisionRef, docked = false }: { decisionRef: str
           {item ? <QueueChip item={item} now={now} /> : null}
           <Text style={styles.question} numberOfLines={3}>{row.question}</Text>
         </Pressable>
-        {box.field ? (
+        {box.field && !planOfDecision(row) ? (
           <View style={styles.dockWords}>
             <TextInput
               style={[styles.input, { flex: 1 }]}
@@ -250,7 +259,7 @@ export function DecisionCard({ decisionRef, docked = false }: { decisionRef: str
             look={look}
             proceedingWith={row.blocking ? undefined : row.default_option}
             guarded={(i) => approveNeedsPresence(row, i)}
-            ownWords
+            ownWords={!planOfDecision(row)}
           />
           <View style={styles.footer}>
             <View />

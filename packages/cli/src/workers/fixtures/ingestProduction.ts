@@ -193,6 +193,12 @@ try {
     console.log(JSON.stringify({review,enabled,parentParses,workerPid:ingestWorkerHost()?.state.pid}));
     await closeFixtureWorkers();process.exit(0);
   }
+  if (process.argv[3] === 'plan-review') {
+    const {planReplay}=await import('./ingestPlanMode.js');
+    const review=await planReplay({d,home,getPosition,setPosition,claudeLine});
+    console.log(JSON.stringify({review,enabled,parentParses,workerPid:ingestWorkerHost()?.state.pid}));
+    await closeFixtureWorkers();process.exit(0);
+  }
   if (process.argv[3] === 'task-review') {
     const {taskReplay}=await import('./ingestReview.js');
     const review=await taskReplay({d,home,getPosition,claudeLine});
