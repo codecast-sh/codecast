@@ -12,6 +12,9 @@ import {
 import { CoverModal } from '@/components/CoverModal';
 import { isTrustedImageSrc, isTrustedVideoSrc } from '@/lib/convex';
 import { InlineVideo } from './InlineVideo';
+import { ClosedPictureBox } from './ClosedPicture';
+import { closedPictureOf } from '@codecast/web/lib/closedPictures';
+import { useClosedPicture } from '@codecast/web/hooks/useClosedPicture';
 import { Text as RNText } from '@/components/Themed';
 import * as Haptics from 'expo-haptics';
 import { copyToClipboard } from '@/lib/clipboard';
@@ -295,7 +298,16 @@ function captionFromAlt(alt: string): string | undefined {
 function MarkdownMedia({ img, tiled }: { img: Image; tiled?: boolean }) {
   const alt = img.alt ?? '';
   if (isTrustedVideoSrc(img.url)) return <InlineVideo src={img.url} caption={captionFromAlt(alt)} tiled={tiled} />;
+  const closed = closedPictureOf(img.url);
+  if (closed) return <ClosedMarkdownImage token={closed} alt={alt} tiled={tiled} />;
   return <MarkdownImage src={img.url} alt={alt} tiled={tiled} />;
+}
+
+/** A closed picture (`cast image --closed`): drawn for people of its workspace, a grey box for everyone else. */
+function ClosedMarkdownImage({ token, alt, tiled }: { token: string; alt: string; tiled?: boolean }) {
+  const { picture, retry } = useClosedPicture(token);
+  if (picture.state === 'ready') return <MarkdownImage src={picture.url} alt={alt} tiled={tiled} />;
+  return <ClosedPictureBox picture={picture} caption={captionFromAlt(alt)} onRetry={retry} style={tiled ? mdStyles.imageTile : undefined} />;
 }
 
 function MarkdownImage({ src, alt, tiled }: { src: string; alt: string; tiled?: boolean }) {
@@ -340,7 +352,7 @@ function trustedImages(p: Paragraph): Image[] | null {
     else if (c.type === 'break' || (c.type === 'text' && !c.value.trim())) continue;
     else return null;
   }
-  return imgs.length > 0 && imgs.every((img) => isTrustedImageSrc(img.url) || isTrustedVideoSrc(img.url)) ? imgs : null;
+  return imgs.length > 0 && imgs.every((img) => isTrustedImageSrc(img.url) || isTrustedVideoSrc(img.url) || closedPictureOf(img.url)) ? imgs : null;
 }
 
 // Box-drawing/em-dash rule runs (optionally `code`/**bold**-wrapped) — the

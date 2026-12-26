@@ -149,6 +149,13 @@ describe('mobileRouteForUrl', () => {
     expect(mobileRouteForUrl('https://codecast.sh/projects')).toBeNull();
   });
 
+  test('a closed picture opens its own screen', () => {
+    const token = '0123456789abcdef0123456789abcdef';
+    expect(mobileRouteForUrl(`https://codecast.sh/i/${token}`)).toBe(`/picture/${token}`);
+    expect(mobileRouteForUrl(`https://codecast.sh/i/${token}0`)).toBeNull();
+    expect(mobileRouteForUrl(`https://example.com/i/${token}`)).toBeNull();
+  });
+
   test('a published page opens its screen in the app', () => {
     expect(mobileRouteForUrl('https://codecast.sh/a/my-report')).toBe('/page/my-report');
     expect(mobileRouteForUrl('https://codecast.sh/a/my-report?c=k1')).toBe('/page/my-report?c=k1');
