@@ -13,13 +13,30 @@ import { requestAccountSwitchCommand } from "./sessionCommands";
 
 export type LimitProfile = { name: string; email?: string; usage?: CcUsage; login_expired_at?: number; setup_token?: { stored_at: number; expires_at: number } };
 
+export function isCodexAgent(agentType: string | null | undefined): boolean {
+  return agentType === "codex" || agentType === "codex_cli";
+}
+
+/** The ChatGPT login a machine's Codex sessions run on. */
+export function codexActiveProfile(device: any): LimitProfile | undefined {
+  const profiles: LimitProfile[] = device?.codex_accounts?.profiles ?? [];
+  const email = device?.codex_accounts?.active_email;
+  return email ? profiles.find((p) => p.email === email) : profiles.length === 1 ? profiles[0] : undefined;
+}
+
 /** The account the session ran on (fleet), and the best other one to continue
  *  on. `family` is the model whose week alone parked the session ("fable"):
  *  that week is per account, so the pick must have room on it. Ranked without
  *  it, a Fable park pointed at an account whose Fable week was as spent as the
  *  one it left, while the one account with Fable left went unoffered
- *  (2026-11-22). */
-export function limitContinueTarget(device: any, now: number, live: boolean, family?: string): { fleetEmail?: string; active?: LimitProfile; best?: LimitProfile } {
+ *  (2026-11-22). A Codex session runs on the machine's ChatGPT login: no Claude
+ *  account can continue it, so it has an active account and no best one. */
+export function limitContinueTarget(device: any, now: number, live: boolean, family?: string, agentType?: string | null): { fleetEmail?: string; active?: LimitProfile; best?: LimitProfile } {
+  if (isCodexAgent(agentType)) {
+    const codex = device?.codex_accounts;
+    const active = codexActiveProfile(device);
+    return { fleetEmail: codex?.active_email ?? active?.email, active };
+  }
   const profiles: LimitProfile[] = device?.profiles ?? [];
   const fleetEmail = fleetAccount(device, now).email;
   const active = profiles.find((p) => p.email && p.email === fleetEmail);
