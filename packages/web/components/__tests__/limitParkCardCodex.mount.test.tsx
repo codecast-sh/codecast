@@ -131,6 +131,20 @@ test("a Claude limit follows the same rule", () =>
     device.auto_switch_state = { last_action: "switch:two", last_action_at: now };
   }));
 
+test("a continue recorded hours ago does not keep a stopped session recovering; a fresh one does", async () => {
+  const before = device.auto_switch_state;
+  device.codex_accounts.profiles = [{ ...gpt, usage: { fetched_at: now, weekly: { percent: 18, resets_at: now + 90 * HOUR } } }];
+  device.auto_switch_state = { last_action: "manual", last_action_at: now - 2.7 * HOUR };
+  const stale = (await card("codex", PRINTED, {}, now - 28 * HOUR)).text;
+  expect(stale).toContain("window open again");
+  expect(stale).toContain("continue it.Continue");
+  expect(stale).not.toContain("Recovering");
+  device.auto_switch_state = { last_action: "manual", last_action_at: now - 60_000 };
+  expect((await card("codex", PRINTED, {}, now - 28 * HOUR)).text).toContain("Recovering");
+  device.auto_switch_state = before;
+  device.codex_accounts.profiles = [gpt];
+});
+
 test("a card opened after the meter was read again with room says the window is open", async () => {
   device.codex_accounts.profiles = [{ ...gpt, usage: { fetched_at: now - 60_000, weekly: { percent: 0, resets_at: now + 160 * HOUR } } }];
   const { text } = await card("codex", PRINTED, {}, now - 3 * HOUR);

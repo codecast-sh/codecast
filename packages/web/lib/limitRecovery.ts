@@ -15,6 +15,11 @@ const SKEW_MS = 5_000;
 // shortly after it and otherwise just says the session continued.
 export const RESUMED_MATCH_MS = 30 * 60_000;
 
+// How long a recovery can still be under way. The machine's record names no
+// sessions, so one that has not brought this session back by then either passed
+// it over or failed: the session is parked, and says so.
+export const RECOVERING_MAX_MS = 30 * 60_000;
+
 // What the recovery loop records for its Codex pass (accountSwitch.ts).
 const CODEX_ACTION_RE = /^(?:codex_|redeem_reset_credit:)/;
 
@@ -50,7 +55,9 @@ export function limitRecoveryAction(input: {
   // covers both, and its record names a Claude account either way.
   const manualContinue = !!input.codex && input.lastAction === "manual" && !(decision?.at === lastActionAt && decision?.kind === "switch");
   const lastAction = input.lastAction && (manualContinue || CODEX_ACTION_RE.test(input.lastAction) === !!input.codex) ? input.lastAction : undefined;
-  if (lastActionAt != null && lastAction && lastActionAt >= parkedAt - SKEW_MS) {
+  // A record already too old to be under way yields to a click made since.
+  const clickedSince = input.localRequestAt != null && lastActionAt != null && input.localRequestAt - lastActionAt > RECOVERING_MAX_MS;
+  if (lastActionAt != null && lastAction && lastActionAt >= parkedAt - SKEW_MS && !clickedSince) {
     const recorded = !input.codex && decision && decision.at === lastActionAt && (decision.kind === "switch" || decision.kind === "continue")
       ? decision
       : null;
@@ -73,6 +80,7 @@ export function limitRecoveryPhase(input: {
   live: boolean;
   parkedAt?: number;
   action: LimitRecoveryAction | null;
+  now: number;
   // The recovery's "continue" reached the restarted session.
   continueDelivered?: boolean;
 }): LimitRecoveryPhase {
@@ -82,7 +90,7 @@ export function limitRecoveryPhase(input: {
       ? { phase: "resumed", action }
       : { phase: "moved_on" };
   }
-  if (!action) return { phase: "parked" };
+  if (!action || input.now - action.at > RECOVERING_MAX_MS) return { phase: "parked" };
   return { phase: "recovering", action, step: input.continueDelivered ? "resuming" : "moving" };
 }
 

@@ -72,5 +72,5 @@ export function useLimitRecovery(
   const resetAt = seenOpenAt != null && !(knownResetAt != null && knownResetAt <= now) ? seenOpenAt : knownResetAt ?? printedResetAt;
   // The loop decides a Codex resume from the machine's current login alone.
   const onMachineLogin = codex && !ownLogin && (!!login || !codexAccount) && login === codexActiveProfile(device);
-  return { now, device, codex, ownLogin, onMachineLogin, login, spentWindow, resetAt, seenOpen: resetAt === seenOpenAt && seenOpenAt != null, phase: limitRecoveryPhase({ live, parkedAt, action, continueDelivered }) };
+  return { now, device, codex, ownLogin, onMachineLogin, login, spentWindow, resetAt, seenOpen: resetAt === seenOpenAt && seenOpenAt != null, phase: limitRecoveryPhase({ live, parkedAt, action, now, continueDelivered }) };
 }
