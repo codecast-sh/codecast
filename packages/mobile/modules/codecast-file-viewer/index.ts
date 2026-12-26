@@ -17,6 +17,8 @@ export type ViewerFailure =
   | 'mismatch'
   | 'http'
   | 'insecure'
+  | 'cert_required'
+  | 'cert_rejected'
   | 'cancelled'
   | 'empty'
   | 'damaged'

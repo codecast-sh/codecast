@@ -14,6 +14,8 @@ func check(_ condition: Bool, _ name: String, file: StaticString = #file, line: 
 
 runStoreTests()
 runPickedTests()
+runChallengeTests()
+runViewerDownloadTests()
 
 if failures.isEmpty {
     print("ok: \(checks) checks")

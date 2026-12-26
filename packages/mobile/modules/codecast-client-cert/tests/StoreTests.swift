@@ -5,7 +5,7 @@
 import Foundation
 import Security
 
-private final class FakeKeychain {
+final class FakeKeychain {
     var items: [String: Data] = [:]
     var calls = 0
     /// What the next copy answers instead of the item (a locked keychain).
@@ -38,7 +38,7 @@ private final class FakeKeychain {
     }
 }
 
-private func info(_ subject: String) -> CertInfo {
+func info(_ subject: String) -> CertInfo {
     CertInfo(subject: subject, issuer: "Test CA", notBefore: 1, notAfter: 2)
 }
 
