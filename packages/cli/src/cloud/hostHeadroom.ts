@@ -16,7 +16,7 @@ import { readRepoNeed, tooSmallFor, type RepoNeed } from "../repoNeed.js";
 import { hostState, readHosts, resolveCloudHost, toRemoteHost, type CloudHost } from "../browser/cloudHost.js";
 import { ssh } from "../remote/session-move.js";
 import type { HostFacts } from "../hosts/providers/types.js";
-import { CLOUD_HOST_SIZES, RUN_LIMIT_HOLD_MINUTES, runEndsAt, runMinutesLeft } from "@codecast/shared/contracts";
+import { CLOUD_HOST_SIZES, RUN_LIMIT_HOLD_MINUTES, runEndsAt, runMinutesLeft, noRoomText, type CloudNoRoom } from "@codecast/shared/contracts";
 
 export { readRepoNeed, tooSmallFor, type RepoNeed };
 
@@ -131,6 +131,11 @@ export interface HostChoice {
   small?: string;
 }
 
+/** The host asked for has no room, and the session was not to go to another one. */
+export class CloudHostFull extends Error {
+  constructor(message: string, readonly asked: CloudHost, readonly noRoom: CloudNoRoom) { super(message); }
+}
+
 /** The smallest offered size whose memory covers the need, never below the one asked for. */
 export function sizeFor(need: RepoNeed | undefined, atLeast: string): string {
   const fits = CLOUD_HOST_SIZES.filter((s) => s.memory_gb * GiB * 0.9 >= (need?.memoryBytes ?? 0));
@@ -157,11 +162,16 @@ export function sizeFor(need: RepoNeed | undefined, atLeast: string): string {
  * session lands there with `small` saying why, so it is told up front that
  * its typecheck and dev server will not run. Throws when no host can take
  * the session.
+ *
+ * `stay`: the session runs on the asked host or not at all, because a person
+ * or an agent named it, or because it brings uncommitted changes to a default.
+ * Nothing else is woken or launched; a full host throws CloudHostFull with the
+ * awake hosts that have room, for whoever chooses next.
  */
 export function chooseCloudHost(
   hostArg: string | undefined,
   log: (m: string) => void,
-  opts: { fallback: boolean; autoscale?: AutoscalePlan; need?: RepoNeed },
+  opts: { fallback: boolean; stay?: "named" | "changes"; autoscale?: AutoscalePlan; need?: RepoNeed },
   deps: HostChoiceDeps = placementDeps(),
 ): HostChoice {
   const asked = deps.resolve(hostArg);
@@ -172,21 +182,33 @@ export function chooseCloudHost(
   const room: Headroom = askedEndsIn !== undefined ? { fit: false, why: `reaches its run limit in ${askedEndsIn} min` } : deps.probe(asked);
   const small = tooSmallFor(room, opts.need);
   const free = room.memoryAvailable !== undefined ? `${gb(room.memoryAvailable)} GB free` : "free memory unknown";
-  if (room.fit && !small && (!opts.fallback || (room.memoryAvailable ?? 0) >= ROOMY)) return { host: asked, moved: false };
+  const fallback = opts.fallback && !opts.stay;
+  if (room.fit && !small && (!fallback || (room.memoryAvailable ?? 0) >= ROOMY)) return { host: asked, moved: false };
   const full = `${asked.id} has no room for another session (${room.why})`;
-  if (!opts.fallback) {
-    if (room.fit) return { host: asked, moved: false, small };
-    throw new Error(`${full}: free memory there (stop sessions on it), or start this session in its own worktree so it can go to another host`);
-  }
-  const platform = (h: CloudHost) => h.platform ?? "linux";
-  const samePlatformFirst = (a: CloudHost, b: CloudHost) => Number(platform(b) === platform(asked)) - Number(platform(a) === platform(asked));
   // A host reserved for one job (devices.reserved_for) is never a fallback; it takes work only when named.
   const others = deps.hosts().filter((h) => h.id !== asked.id && h.deviceId && !h.reservedFor);
-  const best = others
+  const platform = (h: CloudHost) => h.platform ?? "linux";
+  const samePlatformFirst = (a: CloudHost, b: CloudHost) => Number(platform(b) === platform(asked)) - Number(platform(a) === platform(asked));
+  /** The other awake hosts that can take the session, same platform first, then the most free memory. */
+  const withRoom = () => others
     .filter((h) => h.address && awake(h) && endsIn(h) === undefined)
     .map((h) => ({ h, room: deps.probe(h) }))
-    .filter((c) => c.room.fit && !tooSmallFor(c.room, opts.need) && (room.fit && !small ? (c.room.memoryAvailable ?? 0) >= ROOMY : true))
-    .sort((a, b) => samePlatformFirst(a.h, b.h) || (b.room.memoryAvailable ?? 0) - (a.room.memoryAvailable ?? 0))[0];
+    .filter((c) => c.room.fit && !tooSmallFor(c.room, opts.need))
+    .sort((a, b) => samePlatformFirst(a.h, b.h) || (b.room.memoryAvailable ?? 0) - (a.room.memoryAvailable ?? 0));
+  if (!fallback) {
+    if (room.fit) return { host: asked, moved: false, small };
+    if (opts.stay) {
+      const noRoom: CloudNoRoom = {
+        why: room.why!,
+        ...(opts.need && room.why!.endsWith("memory free") ? { need: `${Math.round(opts.need.memoryBytes / GiB)} GB` } : {}),
+        ...(opts.stay === "changes" ? { changes: true } : {}),
+        rooms: withRoom().map((c) => ({ host_id: c.h.id, host_device_id: c.h.deviceId, ...(c.room.memoryAvailable !== undefined ? { free_gb: Math.floor(c.room.memoryAvailable / GiB) } : {}) })),
+      };
+      throw new CloudHostFull(noRoomText(asked.id, noRoom, (h) => h.host_id), asked, noRoom);
+    }
+    throw new Error(`${full}: free memory there (stop sessions on it), or start this session in its own worktree so it can go to another host`);
+  }
+  const best = withRoom().find((c) => (room.fit && !small ? (c.room.memoryAvailable ?? 0) >= ROOMY : true));
   const why = !room.fit ? room.why! : small ? `too small: ${small}` : `only ${free}`;
   const lead = `${asked.id} ${!room.fit ? `has no room for another session (${why})` : small ? `is ${why}` : `is tight (${why})`}`;
   if (best) {
