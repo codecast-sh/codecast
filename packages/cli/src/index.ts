@@ -17861,6 +17861,7 @@ async function printTaskShow(t: any, options: any, line?: import("./taskShow.js"
     }
   }
   if (t.labels?.length && want("details")) console.log(`  ${c.dim}Labels: ${t.labels.join(", ")}${c.reset}`);
+  if (want("details")) for (const l of (await import("./taskShow.js")).formatTrackerFields(t.external?.provider, t.tracker_fields)) console.log(l);
   if (t.assignee && want("details")) console.log(`  ${c.dim}Assignee: ${t.assignee_name || t.assignee}${c.reset}`);
   if (t.created_at && want("details")) console.log(`  ${c.dim}Created: ${new Date(t.created_at).toLocaleString()}${t.creator_name ? ` by ${t.creator_name}` : ""}${c.reset}`);
   if (t.predicted && want("details")) {

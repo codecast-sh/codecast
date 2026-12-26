@@ -18,6 +18,7 @@ import type {
   TaskDiff,
 } from "../issueMapping";
 import type { ConnectionEndpoint } from "../issueEndpoint";
+import type { TrackerFieldSpec } from "@codecast/shared/contracts/trackerFields";
 
 /** Which connection a call acts through: the work's team, else the acting user (issueSync.tokenFor's rule). */
 export type ProviderScope = {
@@ -124,6 +125,17 @@ export interface IssueProviderAdapter {
    * override could only send it elsewhere.
    */
   readonly customEndpoint: boolean;
+  /**
+   * The fields this tracker has that a task does not (S14): the one description the screens draw from,
+   * shared/contracts/trackerFields. Read-only for now (`editable: false`).
+   */
+  readonly fields: readonly TrackerFieldSpec[];
+  /**
+   * Whose clock stamps a read's `remote_updated_at`: the "provider"'s own update time, or "read", the moment
+   * we read it (a provider that stamps none, Kaneo). A newer read of the same values moves a row's time only
+   * on the provider's clock, so a read-stamped provider's reconcile writes nothing for a task that did not change.
+   */
+  readonly fieldClock: "provider" | "read";
 
   /** The credential for a call, or null when no connection serves it. A refused refresh is thrown. */
   connect(ctx: any, scope: ProviderScope): Promise<ProviderConn | null>;
@@ -152,7 +164,7 @@ export interface IssueProviderAdapter {
   pull(
     conn: ProviderConn,
     source: AdapterSource,
-    opts: { since?: number; resume: PullResume; maxPages: number },
+    opts: { since?: number; resume: PullResume; maxPages: number; /** Hand over the issues alone, and make no request for a comment. */ withoutComments?: boolean },
     apply: (issue: NormalizedIssue, comments: NormalizedComment[]) => Promise<void>,
   ): Promise<{ next?: PullResume; seen?: string[] }>;
 

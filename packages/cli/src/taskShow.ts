@@ -6,6 +6,7 @@
 // prints.
 import { flowName } from "@codecast/shared/contracts/flowPool";
 import { sessionEndWords } from "@codecast/shared/contracts/sessionEnd";
+import { shownTrackerFields, trackerDateText } from "@codecast/shared/contracts/trackerFields";
 import { c } from "./colors.js";
 import { decisionHandle, describeResolution, formatAge, type DecisionRow } from "./decideCommand.js";
 import { graphChange, graphChangeText } from "@codecast/shared/tasks";
@@ -263,4 +264,17 @@ export function pickComments<T>(comments: T[], opts: { all?: boolean; last?: num
   const shown = comments.slice(-n);
   const note = shown.length < comments.length ? `showing last ${shown.length}, -c for all or --last <n>` : "";
   return { shown, note };
+}
+
+/**
+ * A synced task's tracker fields as `Label: value` lines, in its tracker's order. The server sends them with the
+ * task (`tracker_fields`, absent from an older server); a value of a kind this build does not know is skipped, so an
+ * older CLI against a newer server prints what it understands and nothing else.
+ */
+export function formatTrackerFields(provider: string | undefined, stored: unknown): string[] {
+  if (!Array.isArray(stored)) return [];
+  return shownTrackerFields(provider, stored).map(({ spec, value }) => {
+    const text = spec.type === "number" ? String(value.number) : spec.type === "date" ? trackerDateText(value.date!) : value.text;
+    return `  ${c.dim}${spec.label}:${c.reset} ${text}${spec.type === "link" && value.url ? ` ${c.dim}${value.url}${c.reset}` : ""}`;
+  });
 }

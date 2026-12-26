@@ -17,6 +17,7 @@ import { type ExternalEventRecord } from "../../../lib/externalEvents";
 import { useOpenLinkedSession } from "../../../hooks/useOpenLinkedSession";
 import { DetailSplitLayout } from "../../../components/DetailSplitLayout";
 import { TaskIssueLink } from "../../../components/tasks/IssueLink";
+import { TrackerFields } from "../../../components/tasks/TrackerFields";
 import { useIssueSyncSources } from "../../../hooks/useSyncIssueSyncSources";
 import { PaneLoader } from "../../../components/PaneLoader";
 import { TaskListContent } from "../page";
@@ -629,6 +630,7 @@ export function TaskDetailContent({ taskId, variant = "page", onClose, onOpen, c
                 </span>
               </div>
             )}
+            {data.external && <TrackerFields task={data} />}
             {/* Created */}
             <div className="grid grid-cols-[7rem_1fr] items-center px-4 py-1.5 hover:bg-sol-bg-alt/30 transition-colors">
               <span className="text-xs text-sol-text-dim">Created</span>

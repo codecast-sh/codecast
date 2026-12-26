@@ -178,6 +178,7 @@ function plans() {
   const taskRows = [
     under("task_comments", "by_task_id", "task_id"),
     under("task_history", "by_task_id", "task_id"),
+    under("task_tracker_fields", "by_task_id", "task_id"),
     { ...artifactBase, table: "artifacts", index: "by_task", field: "task_id", value: idOf },
   ];
   const planRows = [

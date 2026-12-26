@@ -26,7 +26,7 @@ import type { NormalizedIssue } from "./lib/issueMapping";
 import type { ProviderConn } from "./lib/issueProviders/types";
 import { connectionSecretsKey, encryptConnectionSecret, TOKEN_CONNECTIONS_NOT_CONFIGURED } from "./tokenConnectors";
 
-/** The events that can change something we sync. Others (due dates, reminders) are skipped without a read. */
+/** The events that can change something we sync or show (S13, S14). Others (reminders) are skipped without a read. */
 const HANDLED_EVENTS = new Set([
   "task.created",
   "task.status_changed",
@@ -35,6 +35,7 @@ const HANDLED_EVENTS = new Set([
   "task.description_changed",
   "task.assignee_changed",
   "task.unassigned",
+  "task.due_date_changed",
   "task.comment_created",
   "task.deleted",
   "task.moved",

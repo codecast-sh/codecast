@@ -515,11 +515,26 @@ describe("a delivery writes only after a read", () => {
   });
 });
 
+describe("the fields a task has that ours does not (S14)", () => {
+  test("a due date change reads the task and keeps the new date, clearing it clears the field", async () => {
+    const w = await world();
+    const held = () => w.t.run(async (ctx) => (await ctx.db.query("task_tracker_fields").collect()).map((r: any) => r.fields.map((f: any) => [f.key, f.date])));
+    kaneo({ task: task({ dueDate: "2026-12-24T00:00:00.000Z" }) });
+    await w.deliver("task.created");
+    expect(await held()).toEqual([[["due_date", "2026-12-24T00:00:00.000Z"]]]);
+    for (const [dueDate, want] of [["2026-12-31T00:00:00.000Z", [["due_date", "2026-12-31T00:00:00.000Z"]]], [null, []]] as const) {
+      kaneo({ task: task({ dueDate }) });
+      expect(await w.deliver("task.due_date_changed")).toEqual({ applied: true });
+      expect(await held()).toEqual([want]);
+    }
+  });
+});
+
 describe("what a delivery skips", () => {
   test("an event we do not sync, an unknown source and a paused source do nothing and call nothing", async () => {
     const w = await world();
     const fake = kaneo();
-    expect(await w.deliver("task.due_date_changed")).toEqual({ skipped: "unhandled_event" });
+    expect(await w.deliver("task.reminder_sent")).toEqual({ skipped: "unhandled_event" });
     const paused = await world({ status: "paused" });
     expect(await paused.deliver("task.created")).toEqual({ skipped: "source_paused" });
     const gone = await world();

@@ -290,7 +290,8 @@
     "./contracts/textLinks": "./contracts/textLinks.ts",
     "./contracts/theme": "./contracts/theme.ts",
     "./mods/inspect": "./mods/inspect.ts",
-    "./contracts/remoteUrl": "./contracts/remoteUrl.ts"
+    "./contracts/remoteUrl": "./contracts/remoteUrl.ts",
+    "./contracts/trackerFields": "./contracts/trackerFields.ts"
   },
   "dependencies": {
     "css-tree": "3.2.1",

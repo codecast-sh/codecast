@@ -53,6 +53,16 @@ export const taskCommentExternalValidator = v.object({
   updated_at: v.optional(v.number()),
 });
 
+/** One field value of a synced task (shared/contracts/trackerFields). Its `type` says which of the rest is set. */
+export const trackerFieldValueValidator = v.object({
+  key: v.string(),
+  type: v.string(),
+  text: v.optional(v.string()),
+  number: v.optional(v.number()),
+  date: v.optional(v.string()),
+  url: v.optional(v.string()),
+});
+
 export const issueSyncSourceKindValidator = v.union(
   v.literal("linear_project"),
   v.literal("linear_team"),
@@ -77,6 +87,10 @@ export const issueSyncTables = {
     last_synced_at: v.optional(v.number()),
     /** Pulls completed, counted by markSourceSynced: the step a provider that reads part of the source each time rotates by. */
     comment_round: v.optional(v.number()),
+    /** The version of the field set (lib/trackerFields FIELDS_VERSION) an import or the one read for old tasks has filled: an older one is read once more. */
+    fields_read: v.optional(v.number()),
+    /** The last sign of life of that one read while it runs: no second one starts beside it, until it is silent too long (lib/trackerFields READ_LEASE_MS). */
+    fields_reading_at: v.optional(v.number()),
     last_webhook_at: v.optional(v.number()),
     last_error: v.optional(v.string()),
     delegate_label: v.optional(v.string()),
@@ -99,6 +113,18 @@ export const issueSyncTables = {
     .index("by_workspace", ["workspace"])
     .index("by_team_id", ["team_id"])
     .index("by_status", ["status"]),
+
+  /**
+   * S14: the fields a synced task's tracker has that a task does not, one row per task. Kept off `tasks`
+   * so a list row stays light; read through the task's own access rule and deleted with the task.
+   */
+  task_tracker_fields: defineTable({
+    task_id: v.id("tasks"),
+    fields: v.array(trackerFieldValueValidator),
+    /** The provider's time of the newest read this row holds (a provider with no update time: the time of the read). */
+    remote_updated_at: v.number(),
+  })
+    .index("by_task_id", ["task_id"]),
 
   /** S1.4: inbound dedupe + audit, mirrors github_webhook_events. */
   linear_webhook_events: defineTable({

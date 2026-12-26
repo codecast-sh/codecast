@@ -24,7 +24,7 @@ import { linkedTaskMoved } from "./lib/priorityLinks";
 import { outcomeOfDeclaration, subagentEnded } from "./subagentFleet";
 import { formatTaskCommentMessage, fromConvexAgentType, inlineForeignText, toConvexAgentType } from "@codecast/shared/contracts";
 import { blockersHoldingBack, docRelatesToTask, isStaleTask, readinessOf, topologicalOrder } from "@codecast/shared/tasks";
-import { assertDependencyEdges, offFrontierReason, openBlockersOf, orderFrontier, readinessLookups, readyTasks, requireTaskByRef, stampGraphStatus, storedGraphRefs, taskByRef } from "./lib/taskGraph";
+import { assertDependencyEdges, getCriticalPath, offFrontierReason, openBlockersOf, orderFrontier, readinessLookups, readyTasks, requireTaskByRef, stampGraphStatus, storedGraphRefs, taskByRef } from "./lib/taskGraph";
 import { patchDepMirror, writeEdges } from "./lib/taskEdges";
 import { addWaitsAtCreate, cliCaller, pendingReleases, tellReleased } from "./taskWaits";
 import { commentReaches, executionHintArgs, executionHintPatch, isEphemeralTask } from "./lib/taskExecution";
@@ -107,6 +107,7 @@ import { boundSessionsOf, changeSessionOf, claimTaskOwnership, isSessionWorking,
 import { changeGuideInputValidator } from "./lib/changeGuideValidator";
 import { runWorkflowOf } from "./lib/runGraph";
 import { nobodyAnswersMessage } from "./lib/assigneeRefusal";
+import { readTrackerFields } from "./lib/trackerFields";
 export { canAccessTask };
 
 // The six status CATEGORIES (see @codecast/shared/tasks/statuses.ts). Teams
@@ -2089,6 +2090,7 @@ export const get = query({
       })),
       links: await taskLinksOf(ctx, auth.userId, task),
       not_ready: await offFrontierReason(ctx, task),
+      tracker_fields: task.external ? await readTrackerFields(ctx, task._id) : undefined,
     };
   },
 });
@@ -4763,58 +4765,6 @@ export const heartbeat = mutation({
   },
 });
 
-// --- Dependency graph helpers ---
-
-type TaskNode = { short_id: string; blocked_by?: string[]; status?: string };
-
-function getCriticalPath(tasks: TaskNode[]): string[] {
-  const taskMap = new Map<string, TaskNode>();
-  for (const t of tasks) taskMap.set(t.short_id, t);
-
-  const { sorted, cycles } = topologicalOrder(tasks);
-  if (cycles.length > 0) return [];
-
-  const dist = new Map<string, number>();
-  const prev = new Map<string, string | null>();
-  for (const id of sorted) {
-    dist.set(id, 0);
-    prev.set(id, null);
-  }
-
-  for (const id of sorted) {
-    const node = taskMap.get(id);
-    if (node?.blocked_by) {
-      for (const dep of node.blocked_by) {
-        if (taskMap.has(dep)) {
-          const newDist = (dist.get(dep) || 0) + 1;
-          if (newDist > (dist.get(id) || 0)) {
-            dist.set(id, newDist);
-            prev.set(id, dep);
-          }
-        }
-      }
-    }
-  }
-
-  let maxId = sorted[0];
-  let maxDist = 0;
-  for (const [id, d] of dist) {
-    if (d > maxDist) {
-      maxDist = d;
-      maxId = id;
-    }
-  }
-
-  const path: string[] = [];
-  let cur: string | null | undefined = maxId;
-  while (cur) {
-    path.unshift(cur);
-    cur = prev.get(cur);
-  }
-
-  return path;
-}
-
 export const getReadyTasks = query({
   args: {
     api_token: v.string(),
@@ -4937,7 +4887,7 @@ export const adminDeleteTask = internalMutation({
       .withIndex("by_short_id", (q) => q.eq("short_id", args.short_id))
       .first();
     if (!task) return { found: false };
-    for (const table of ["task_comments", "task_history"] as const) {
+    for (const table of ["task_comments", "task_history", "task_tracker_fields"] as const) {
       const rows = await ctx.db
         .query(table)
         .withIndex("by_task_id", (q: any) => q.eq("task_id", task._id))
