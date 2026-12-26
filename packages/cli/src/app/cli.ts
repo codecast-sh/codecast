@@ -16,6 +16,7 @@
  */
 import { Command } from "commander";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import * as net from "node:net";
 import { spawnSync } from "../proc.js";
@@ -722,6 +723,20 @@ async function parkAll(conn: CdpClient, pages: { sessionId: string }[], url: str
   await new Promise((r) => setTimeout(r, 1200));
 }
 
+/** What marks a session as made by as-user on this machine (convex lib/toolSessions.ts). */
+const asUserMark = () => ({ kind: "as_user" as const, machine: os.hostname() });
+
+/** End the sessions as-user made. The identity is already restored, so a failure is said and never fatal: they run out by themselves. */
+async function endAsUserSessions(session_ids: string[]): Promise<void> {
+  const root = await codecastCheckout();
+  const res = root && spawnSync("bash", [path.join(root, "packages", "convex", "run.sh"), "verification:endToolSessions", JSON.stringify({ session_ids, made_by: asUserMark() })], {
+    encoding: "utf-8", cwd: root, timeout: 60_000,
+  });
+  console.log(res && res.status === 0
+    ? fmt.muted("  the as-user session is ended")
+    : fmt.warning("  could not end the as-user session; it runs out within 2 hours of its start"));
+}
+
 /** Become a named account for this run (or `--restore` the one that was there). */
 async function asUser(who: string | undefined, o: TargetOpts & { restore?: boolean; force?: boolean; json?: boolean }, deps: PublishDeps): Promise<void> {
   const target = await targetFor(o, deps);
@@ -731,12 +746,12 @@ async function asUser(who: string | undefined, o: TargetOpts & { restore?: boole
   const landing = `${target.origin}/inbox`;
   const parked = `${target.origin}/robots.txt`;
 
-  let minted: { user: { _id: string; email?: string; name?: string }; token: string; refreshToken: string } | null = null;
+  let minted: { user: { _id: string; email?: string; name?: string }; token: string; refreshToken: string; session_id?: string } | null = null;
   if (!o.restore) {
     if (!who) die("who? an email or a user id", "cast app as-user someone@example.com");
     const root = await codecastCheckout();
     if (!root) die("minting a session needs the codecast checkout (packages/convex/run.sh with the admin key)", "run from ~/src/codecast");
-    const args = who.includes("@") ? { email: who } : { user_id: who };
+    const args = { ...(who.includes("@") ? { email: who } : { user_id: who }), made_by: asUserMark() };
     const res = spawnSync("bash", [path.join(root, "packages", "convex", "run.sh"), "verification:mintSession", JSON.stringify(args)], {
       encoding: "utf-8", cwd: root, timeout: 60_000,
     });
@@ -755,6 +770,7 @@ async function asUser(who: string | undefined, o: TargetOpts & { restore?: boole
     );
   }
   const { conn, pages, main } = await appWindows(target);
+  let swappedOut: string[] = [];
   try {
     // The agent browser's profile is shared by every session: an identity
     // swap there re-signs every other agent's tab on this origin too.
@@ -773,21 +789,26 @@ async function asUser(who: string | undefined, o: TargetOpts & { restore?: boole
         const pair = JSON.parse(saved);
         if (pair.jwt) localStorage.setItem(${JSON.stringify(keys.jwt)}, pair.jwt); else localStorage.removeItem(${JSON.stringify(keys.jwt)});
         if (pair.refresh) localStorage.setItem(${JSON.stringify(keys.refresh)}, pair.refresh); else localStorage.removeItem(${JSON.stringify(keys.refresh)});
+        const sessions = JSON.parse(localStorage.getItem("__castApp_asUserSessions") || "[]");
+        localStorage.removeItem("__castApp_asUserSessions");
         localStorage.removeItem("__castApp_savedAuth");
-        return { ok: true };
+        return { ok: true, sessions };
       })()`
       : `(() => {
         const jwtKey = ${JSON.stringify(keys.jwt)}, refKey = ${JSON.stringify(keys.refresh)};
         if (!localStorage.getItem("__castApp_savedAuth")) {
           localStorage.setItem("__castApp_savedAuth", JSON.stringify({ jwt: localStorage.getItem(jwtKey), refresh: localStorage.getItem(refKey) }));
         }
+        const session = ${JSON.stringify(minted!.session_id ?? null)};
+        if (session) localStorage.setItem("__castApp_asUserSessions", JSON.stringify([...JSON.parse(localStorage.getItem("__castApp_asUserSessions") || "[]"), session]));
         localStorage.setItem(jwtKey, ${JSON.stringify(minted!.token)});
         localStorage.setItem(refKey, ${JSON.stringify(minted!.refreshToken)});
         return { ok: true };
       })()`;
-    const r = await evalJson<{ ok: boolean; reason?: string }>(at, script);
+    const r = await evalJson<{ ok: boolean; reason?: string; sessions?: string[] }>(at, script);
     if (!r.ok) die(`could not swap the identity: ${r.error}`, r.hint);
     if (!r.value.ok) die(r.value.reason!);
+    swappedOut = r.value.sessions ?? [];
     // Main window to the app; the others back to where they were.
     for (let i = 0; i < pages.length; i++) {
       const url = i === main ? landing : pages[i].url;
@@ -799,13 +820,14 @@ async function asUser(who: string | undefined, o: TargetOpts & { restore?: boole
 
   if (o.restore) {
     console.log(`${OK} restored the previous identity; reloading ${landing}`);
+    if (swappedOut.length) await endAsUserSessions(swappedOut);
     return;
   }
   const label = minted!.user.email ?? minted!.user.name ?? minted!.user._id;
   if (o.json) console.log(JSON.stringify({ ok: true, user: minted!.user, windows: pages.length, restoredBy: "cast app as-user --restore" }));
   else {
     console.log(`${OK} signed in as ${label} (${minted!.user._id}) across ${pages.length} window(s); reloading ${landing}`);
-    console.log(fmt.muted(`  the previous identity is saved on the page — cast app as-user --restore puts it back`));
+    console.log(fmt.muted(`  the previous identity is saved on the page — cast app as-user --restore puts it back and ends this session, which lasts 2 hours at most`));
   }
 }
 

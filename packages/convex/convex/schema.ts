@@ -15,6 +15,7 @@ import { authTables } from "@convex-dev/auth/server";
 import { v } from "convex/values";
 import { AGENT_STATUSES, DAEMON_COMMANDS, TEAM_FEATURE_KEYS, type TeamFeatureKey } from "@codecast/shared/contracts";
 import { secretExtraFields } from "./lib/secretFields";
+import { toolSessionMark } from "./lib/toolSessions";
 import { userModelPreferenceFields } from "./lib/userModelPreferences";
 import { userPrivacyFields } from "./lib/userPrivacyFields";
 import { cloudAutoscaleValidator, cloudHostReportValidator, cloudPlacementProgressValidator, hostReadinessValidator, localMirrorValidator } from "./lib/cloudHostValidators";
@@ -213,6 +214,14 @@ export default defineSchema({
   // Triggers (`cast trigger`): the triggers, their edit history and precheck skips.
   ...agentTaskTables,
   ...authTables,
+  // The library's own table plus our mark. The library writes and reads its two
+  // fields; a refresh is refused once expirationTime is past.
+  authSessions: defineTable({
+    userId: v.id("users"),
+    expirationTime: v.number(),
+    // Set on a session a tool made for itself (lib/toolSessions.ts), never on a person's sign-in.
+    made_by: v.optional(toolSessionMark),
+  }).index("userId", ["userId"]),
   users: defineTable({
     email: v.optional(v.string()),
     // Extra known addresses for assignee/name resolution only — never auth.
