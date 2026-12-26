@@ -62,16 +62,15 @@ export interface PlanBlock {
   at?: number;
 }
 
-/** What docs:create is asked for a plan version (without the token). `withVersion` adds the tool call and its time: a server that knows them keeps each id once and shows the newest call. */
-export function planCreateArgs(p: { sessionId: string; planContent: string; projectPath?: string; sourceFile?: string; toolUseId?: string; calledAt?: number }, withVersion: boolean): Record<string, unknown> {
+/** What docs:create is asked for a plan (without the token). A save under a key always names its tool call and time (0 when the transcript gives none): a server that keeps versions reads them, and an older one refuses the call instead of writing over the doc. */
+export function planCreateArgs(p: { sessionId: string; planContent: string; projectPath?: string; sourceFile?: string; toolUseId?: string; calledAt?: number }): Record<string, unknown> {
   return {
     title: "",
     content: p.planContent,
     source: "plan_mode",
     conversation_id: p.sessionId,
     project_path: p.projectPath,
-    ...(p.sourceFile ? { source_file: p.sourceFile } : {}),
-    ...(withVersion ? { tool_use_id: p.toolUseId, called_at: p.calledAt } : {}),
+    ...(p.sourceFile ? { source_file: p.sourceFile, tool_use_id: p.toolUseId, called_at: p.calledAt ?? 0 } : {}),
   };
 }
 
@@ -163,7 +162,7 @@ async function attempt(deps: PlanVersionDeps, conversationId: string, st: PlanVe
     if (err instanceof PlanDocGoneError) {
       st.gone = true;
       st.pending = undefined;
-      deps.log(`Plan doc of session ${p.sessionId.slice(0, 8)} was deleted or archived: nothing more is saved for it`);
+      deps.log(`Plan doc of session ${p.sessionId.slice(0, 8)} was deleted or archived: the version is not saved`);
       return "gone";
     }
     if (REFUSED_FOR_GOOD.has(code)) {
@@ -192,6 +191,7 @@ async function attempt(deps: PlanVersionDeps, conversationId: string, st: PlanVe
   const short = typeof answer === "string" && answer ? answer : undefined;
   if (short) st.short = short;
   st.pending = undefined;
+  st.gone = undefined;
   // Only the version that never arrived clears the flag: an older one of the same conversation, saved from another file, leaves it.
   if (!st.unsavedId || st.unsavedId === p.toolUseId) { st.unsaved = undefined; st.unsavedId = undefined; }
   planModeSynced.add(p.sessionId);
@@ -255,7 +255,7 @@ export function syncPlanVersions(deps: PlanVersionDeps, o: PlanVersionsOpts): Pr
     }
     if (!st) return "idle";
     // The newest version wins over one still waiting for a retry. Whether the server already holds it, shows it or has removed the plan is the server's to say.
-    if (candidate && !st.older && !st.gone) {
+    if (candidate && !st.older) {
       st.pending = { sessionId: o.sessionId, plan: candidate.plan, toolUseId: candidate.toolUseId, calledAt: candidate.at, projectPath: o.projectPath, attempts: 0, notBefore: 0 };
     }
     // A sweep writes the cache once per transcript, after the attempt; a live pass records the ids first, so a crash mid-save loses neither.

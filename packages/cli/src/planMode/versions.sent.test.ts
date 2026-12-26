@@ -54,13 +54,12 @@ describe("a version goes with its tool call and the time of the call", () => {
     expect(sent).toEqual({ toolu_2: Date.parse("2026-12-20T10:05:00.000Z"), toolu_3: undefined });
   });
 
-  test("the request carries the id and time only for a server that knows them", () => {
+  test("a save under a key always names the call and its time, 0 when the transcript gives none, so an older server refuses it", () => {
     const p = { sessionId: "s", planContent: "# One", projectPath: "/p", sourceFile: "exitplan/c1/", toolUseId: "toolu_1", calledAt: 5 };
-    expect(planCreateArgs(p, true)).toMatchObject({ source: "plan_mode", conversation_id: "s", source_file: "exitplan/c1/", tool_use_id: "toolu_1", called_at: 5 });
-    const older = planCreateArgs(p, false);
-    expect(older).not.toHaveProperty("tool_use_id");
-    expect(older).not.toHaveProperty("called_at");
-    expect(older).toMatchObject({ source: "plan_mode", content: "# One" });
+    expect(planCreateArgs(p)).toMatchObject({ source: "plan_mode", conversation_id: "s", source_file: "exitplan/c1/", tool_use_id: "toolu_1", called_at: 5 });
+    expect(planCreateArgs({ ...p, toolUseId: undefined, calledAt: undefined })).toMatchObject({ called_at: 0 });
+    const keyless = planCreateArgs({ ...p, sourceFile: undefined });
+    for (const field of ["source_file", "tool_use_id", "called_at"]) expect(keyless).not.toHaveProperty(field);
   });
 
   test("the answer gives the plan's short id, an update's too, and a removed plan stops the save", () => {

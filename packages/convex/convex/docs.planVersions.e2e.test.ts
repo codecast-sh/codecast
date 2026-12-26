@@ -14,7 +14,7 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), "plan-e2e-"));
 process.env.CODECAST_DIR = dir;
 const state = await import("../../cli/src/planMode/state");
 const V = await import("../../cli/src/planMode/versions");
-const { PlanDocGoneError } = await import("../../cli/src/syncRefusals");
+const { SyncService } = await import("../../cli/src/syncService");
 const home = fs.mkdtempSync(path.join(os.tmpdir(), "plan-e2e-home-"));
 const projectDir = path.join(home, ".claude", "projects", "-work-app");
 afterAll(() => { fs.rmSync(dir, { recursive: true, force: true }); fs.rmSync(home, { recursive: true, force: true }); });
@@ -28,10 +28,20 @@ const text = (n: string) => plan(n);
 
 type World = Awaited<ReturnType<typeof world>>;
 
-/** The daemon's side: what syncService.syncPlanFromPlanMode sends, against the real docs functions. */
-function daemon(w: World, conversations: Record<string, string>, opts: { down?: () => boolean } = {}) {
+/** The daemon's side: the CLI's own save (SyncService.syncPlanFromPlanMode) against the real docs functions. `older` is a server from before the version fields: its validator refuses them. */
+function daemon(w: World, conversations: Record<string, string>, opts: { down?: () => boolean; older?: () => boolean } = {}) {
   const logs: string[] = [];
   const calls: any[] = [];
+  const service: any = {
+    apiToken: TOKEN,
+    throttle: async () => {},
+    guarded: (run: () => Promise<unknown>) => run(),
+    client: { query: (_name: string, args: any) => w.t.query(api.docs.get, args) },
+    mutate: async (_name: string, args: any) => {
+      if (opts.older?.() && (args.tool_use_id !== undefined || args.called_at !== undefined)) throw new Error("[CONVEX M(docs:create)] ArgumentValidationError: Object contains extra field `called_at` that is not in the validator.");
+      return w.t.mutation(api.docs.create, args);
+    },
+  };
   const deps = {
     log: (m: string) => logs.push(m),
     conversationIdOf: (id: string) => conversations[id],
@@ -40,15 +50,12 @@ function daemon(w: World, conversations: Record<string, string>, opts: { down?: 
     save: async (p: any) => {
       calls.push(p);
       if (opts.down?.()) throw new Error("server down");
-      if (p.docId) {
-        const doc = await w.t.query(api.docs.get, { api_token: TOKEN, id: p.docId }).catch(() => null);
-        if (!doc || doc.archived_at) throw new PlanDocGoneError();
-      }
-      const result = await w.t.mutation(api.docs.create, { api_token: TOKEN, ...V.planCreateArgs(p, true) } as any);
-      return V.planAnswerOf(result, p.onDoc);
+      return SyncService.prototype.syncPlanFromPlanMode.call(service, p);
     },
   };
-  return { deps, logs, calls };
+  /** What daemon.ts saves on the parent session when it starts a Plan subagent. */
+  const planSubagent = (session: string) => SyncService.prototype.syncPlanFromPlanMode.call(service, { sessionId: session, planContent: "# Look at the login code" });
+  return { deps, logs, calls, planSubagent };
 }
 
 /** A transcript file the sweep reads: one ExitPlanMode per entry, each with its tool call id and its time. */
@@ -224,7 +231,7 @@ describe("3. a second plan, or a removed doc written again", () => {
 });
 
 describe("a plan a person removed is known to the server, not to the cache", () => {
-  test("the server's answer for a removed doc says gone, and the CLI stops saving for it", async () => {
+  test("the server's answer for a removed doc says gone, and no later version makes it again", async () => {
     const w = await world(SHARED);
     const d = daemon(w, { "conv-1": "conv-1" });
     await live(d, "conv-1", "conv-1", [blk("One", "toolu_1", 1)]);
@@ -233,8 +240,132 @@ describe("a plan a person removed is known to the server, not to the cache", () 
     await live(d, "conv-1", "conv-1", [blk("Two", "toolu_2", 2)]);
     expect(await w.rows("docs")).toHaveLength(0);
     expect(state.planModeVersions.get("conv-1")?.gone).toBe(true);
-    const before = d.calls.length;
     await live(d, "conv-1", "conv-1", [blk("Three", "toolu_3", 3)]);
-    expect(d.calls.length).toBe(before);
+    expect(await w.rows("docs")).toHaveLength(0);
+    expect(await w.rows("plans")).toHaveLength(1);
+  });
+
+  test("an archived doc a person takes out again gets the next version", async () => {
+    const w = await world(SHARED);
+    const d = daemon(w, { "conv-1": "conv-1" });
+    await live(d, "conv-1", "conv-1", [blk("One", "toolu_1", 1)]);
+    const archive = (archived_at: number | undefined) => w.t.run(async (ctx) => { const [doc] = await ctx.db.query("docs").collect(); await ctx.db.patch(doc._id, { archived_at }); });
+    await archive(5);
+    await live(d, "conv-1", "conv-1", [blk("Two", "toolu_2", 2)]);
+    expect(await shown(w)).toBe("One");
+    await archive(undefined);
+    await live(d, "conv-1", "conv-1", [blk("Three", "toolu_3", 3)]);
+    expect(await shown(w)).toBe("Three");
+  });
+});
+
+describe("a Plan subagent's plan is not the session's own", () => {
+  for (const removed of [false, true]) {
+    test(`the session's first ExitPlanMode is saved after a Plan subagent${removed ? " whose doc a person deleted" : ""}`, async () => {
+      const w = await world(SHARED);
+      const d = daemon(w, { "conv-1": "conv-1" });
+      await d.planSubagent("conv-1");
+      if (removed) await w.t.mutation(api.docs.remove, { api_token: TOKEN, id: (await w.rows("docs"))[0]._id });
+      await live(d, "conv-1", "conv-1", [blk("One", "toolu_1", 1)]);
+      await live(d, "conv-1", "conv-1", [blk("Two", "toolu_2", 2)]);
+      expect((await w.rows("docs")).map((r) => r.content.split("\n")[0])).toEqual([...(removed ? [] : ["# Look at the login code"]), "# Plan Two"]);
+      expect(await w.rows("plans")).toHaveLength(2);
+      expect(state.planModeVersions.get("conv-1")?.gone).toBeUndefined();
+    });
+  }
+
+  test("the session's own plan is still known as removed among many subagents' plans", async () => {
+    const w = await world(SHARED);
+    const d = daemon(w, { "conv-1": "conv-1" });
+    for (let i = 0; i < 21; i++) await d.planSubagent("conv-1");
+    await live(d, "conv-1", "conv-1", [blk("One", "toolu_1", 1)]);
+    await w.t.mutation(api.docs.remove, { api_token: TOKEN, id: state.planModeVersions.get("conv-1")!.docId as any });
+    loseCache();
+    await live(d, "conv-1", "conv-1", [blk("Two", "toolu_2", 2)]);
+    expect(state.planModeVersions.get("conv-1")?.gone).toBe(true);
+    expect(await w.rows("plans")).toHaveLength(22);
+  });
+});
+
+describe("a fork on a machine that never saw its parent", () => {
+  for (const removal of ["archived", "deleted"] as const) {
+    test(`keeps its own plan after the parent's doc is ${removal}`, async () => {
+      const w = await world(SHARED);
+      await live(daemon(w, { "conv-1": "conv-1" }), "conv-1", "conv-1", [blk("Parent", "toolu_1", 1)]);
+      const parentDoc = (await w.rows("docs"))[0]._id;
+      const fork = await w.mkConv(SHARED);
+      loseCache();
+      const d = daemon(w, { [fork.session_id]: fork.session_id });
+      await live(d, fork.session_id, fork.session_id, [blk("Parent", "toolu_1", 1)]);
+      expect(state.planModeVersions.get(fork.session_id)?.docId).toBeUndefined();
+      expect(state.planModePlanMap.get(fork.session_id)).toBeUndefined();
+      if (removal === "deleted") await w.t.mutation(api.docs.remove, { api_token: TOKEN, id: parentDoc });
+      else await w.t.run(async (ctx) => { await ctx.db.patch(parentDoc, { archived_at: 5 }); });
+      await live(d, fork.session_id, fork.session_id, [blk("Own", "toolu_2", 2)]);
+      const own = (await w.rows("docs")).filter((r) => r.source_file === `exitplan/${fork.session_id}/`);
+      expect(own.map((r) => r.content)).toEqual([text("Own")]);
+      expect(state.planModeVersions.get(fork.session_id)?.docId).toBe(own[0]._id);
+    });
+  }
+});
+
+describe("a server older than the CLI, which writes over a doc by its key and keeps no copy", () => {
+  const MINE = "# Plan One\n\nGoal: mine.\n\n- my step\n";
+  const texts = async (w: World) => (await w.rows("docs")).map((r) => r.content);
+
+  test("a first version is saved, an edit made in the app is not written over, and the version goes in once the server is newer", async () => {
+    const w = await world(SHARED);
+    let older = true;
+    const d = daemon(w, { "conv-1": "conv-1" }, { older: () => older });
+    await live(d, "conv-1", "conv-1", [blk("One", "toolu_1", 1)]);
+    expect(await texts(w)).toEqual([text("One")]);
+    await edit(w, MINE);
+    await live(d, "conv-1", "conv-1", [blk("Two", "toolu_2", 2)]);
+    expect(await texts(w)).toEqual([MINE]);
+    const waiting = state.planModeVersions.get("conv-1")!.pending!;
+    expect(waiting.plan).toBe(text("Two"));
+    older = false;
+    waiting.notBefore = 0;
+    await V.retryPendingPlans(d.deps);
+    expect((await texts(w)).sort()).toEqual([MINE, text("Two")].sort());
+  });
+
+  test("a server rolled back under a saved plan: the version waits, and the edit stays", async () => {
+    const w = await world(SHARED);
+    let older = false;
+    const d = daemon(w, { "conv-1": "conv-1" }, { older: () => older });
+    await live(d, "conv-1", "conv-1", [blk("One", "toolu_1", 1)]);
+    await edit(w, MINE);
+    older = true;
+    await live(d, "conv-1", "conv-1", [blk("Two", "toolu_2", 2)]);
+    expect(await texts(w)).toEqual([MINE]);
+    older = false;
+    state.planModeVersions.get("conv-1")!.pending!.notBefore = 0;
+    await V.retryPendingPlans(d.deps);
+    expect(await texts(w)).toEqual([text("Two")]);
+    expect((await w.rows("plan_versions")).filter((r) => r.kind === "edit").map((r) => r.content)).toEqual([MINE]);
+  });
+
+  test("after a lost cache the version makes a doc of its own and never writes to the one that exists", async () => {
+    const w = await world(SHARED);
+    let older = false;
+    const d = daemon(w, { "conv-1": "conv-1" }, { older: () => older });
+    await live(d, "conv-1", "conv-1", [blk("One", "toolu_1", 1)]);
+    await edit(w, MINE);
+    older = true;
+    loseCache();
+    await live(d, "conv-1", "conv-1", [blk("Two", "toolu_2", 2)]);
+    expect((await texts(w)).sort()).toEqual([MINE, text("Two")].sort());
+  });
+
+  test("a version whose transcript gives no tool call and no time does not write over the doc either", async () => {
+    const w = await world(SHARED);
+    let older = false;
+    const d = daemon(w, { "conv-1": "conv-1" }, { older: () => older });
+    await live(d, "conv-1", "conv-1", [blk("One", "toolu_1", 1)]);
+    await edit(w, MINE);
+    older = true;
+    await live(d, "conv-1", "conv-1", [{ plan: text("Two"), occurrence: "occ-x" }]);
+    expect(await texts(w)).toEqual([MINE]);
   });
 });

@@ -320,10 +320,9 @@ export async function insertPlanVersion(ctx: MutationCtx, row: { userId: Id<"use
   });
 }
 
-/** Does a plan_mode plan of this conversation exist, whatever became of its doc? Then the plan existed and a missing doc was removed. */
-export async function conversationHadPlan(ctx: QueryCtx, conversationId: Id<"conversations">): Promise<boolean> {
-  const plans = await ctx.db.query("plans").withIndex("by_created_from_conversation_id", (q) => q.eq("created_from_conversation_id", conversationId)).take(20);
-  return plans.some((p) => p.source === "plan_mode");
+/** Was a plan of this conversation saved under this key, whatever became of its doc? Then a missing doc was removed. A Plan subagent's plan on the same session has no key and says nothing about the session's own. */
+export async function keyHadPlan(ctx: QueryCtx, conversationId: Id<"conversations">, sourceFile: string): Promise<boolean> {
+  return !!(await ctx.db.query("plans").withIndex("by_created_from_conversation_id", (q) => q.eq("created_from_conversation_id", conversationId)).filter((q) => q.eq(q.field("plan_mode_key"), sourceFile)).first());
 }
 
 export async function deletePlanVersionsOf(ctx: MutationCtx, docId: Id<"docs">): Promise<void> {
