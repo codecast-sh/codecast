@@ -80,6 +80,13 @@ export function agentStatusAt(
   }, now);
 }
 
+// Waiting on a machine that does not serve it, at instant `now`. A card reads
+// this, never the row's stored is_unresponsive: that is the server's answer as
+// of the row's last change, so a quiet row keeps one an older rule gave it.
+export function unresponsiveAt(s: Parameters<typeof liveFactsOf>[0], now: number): boolean {
+  return deriveLiveAt(liveFactsOf(s), now).is_unresponsive;
+}
+
 // Settled at instant `now` by the shared rule — or retired: a killed row's
 // live-looking fields are never believable, whatever they still carry.
 export function sessionIdleAt(s: Parameters<typeof liveFactsOf>[0] & { inbox_killed_at?: number | null }, now: number): boolean {

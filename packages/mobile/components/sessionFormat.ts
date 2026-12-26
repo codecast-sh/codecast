@@ -1,7 +1,7 @@
 // Pure helpers for naming and colouring a session row, shared by the inbox,
 // search and the long-press sheet. SessionItem.tsx re-exports them.
 import { Theme } from '@/constants/Theme';
-import { agentStatusAt } from '@codecast/web/lib/liveness';
+import { agentStatusAt, unresponsiveAt } from '@codecast/web/lib/liveness';
 import { keepsPinAt, undeliveredLine } from '@codecast/web/lib/machineWait';
 import { threadStateView } from '@codecast/web/lib/threadState';
 import { agentDisplayName, isHostedAgentType, worktreeOfPath } from '@codecast/shared/contracts';
@@ -77,7 +77,7 @@ export const isProducingStatus = (status: string | undefined) => status === "wor
 
 export function statusColor(session: SessionData, now = Date.now()): string {
   if (session.session_error) return Theme.red;
-  if (session.is_unresponsive) return Theme.orange;
+  if (unresponsiveAt(session, now)) return Theme.orange;
   if (session.has_pending) return Theme.accent;
   const status = agentStatusAt(session, now);
   if (isProducingStatus(status)) return Theme.greenBright;
@@ -94,7 +94,7 @@ export function statusLabel(session: SessionData): string | null {
   if (session.agent_status === "permission_blocked") return "blocked";
   // A row whose pin stands has no fault to name, and an undelivered message is said on its line.
   const now = Date.now();
-  if (session.is_unresponsive && !keepsPinAt(session, now) && !undeliveredLine(session, now)) return "unresponsive";
+  if (unresponsiveAt(session, now) && !keepsPinAt(session, now) && !undeliveredLine(session, now)) return "unresponsive";
   return null;
 }
 

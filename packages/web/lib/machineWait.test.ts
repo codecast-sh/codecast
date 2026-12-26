@@ -80,8 +80,9 @@ describe("the line for a machine", () => {
     expect(waiting({ session_id: "agent-a1b2c3d4e5", runs_in_parent: true, has_pending: true, pending_since: NOW - HOUR })).toHaveLength(1);
   });
 
+  // The row still stores is_unresponsive: true, as one fetched before the rule did.
   test("that finished subagent's own card reads done, not failed", () => {
-    const quiet = { is_subagent: true, has_pending: false, pending_since: null, last_role_is_user: true, thread_state: null, thread_state_status: null, agent_status: null, last_heartbeat: null, is_unresponsive: false };
+    const quiet = { is_subagent: true, has_pending: false, pending_since: null, last_role_is_user: true, thread_state: null, thread_state_status: null, agent_status: null, last_heartbeat: null };
     const inParent = row({ ...quiet, session_id: "agent-ab12", runs_in_parent: true });
     const ownProcess = row({ ...quiet, session_id: "0b6e2c1a-uuid", runs_in_parent: false });
     expect(statusFailure(inParent, NOW)).toBeNull();

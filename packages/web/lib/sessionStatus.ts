@@ -31,11 +31,11 @@
 //   - Process liveness (/sessions' "active / idle 2h+ / dead / hibernated") is
 //     a different axis; it stays on that page as process facts, not a status.
 
-import { DEAD_AGENT_STATUSES, deriveLiveAt, isExitAfterDone, personStateOf, type InboxBucket, type ThreadStateStatus, type WorkState } from "@codecast/shared/contracts";
+import { DEAD_AGENT_STATUSES, isExitAfterDone, personStateOf, type InboxBucket, type ThreadStateStatus, type WorkState } from "@codecast/shared/contracts";
 import { rowPinStale, rowWakeInputs } from "@codecast/shared/contracts/inboxPlacement";
 import { producingByOutput } from "@codecast/shared/contracts/subagentProducing";
 import type { PlanState } from "@codecast/shared/tasks";
-import { agentStatusAt, liveFactsOf } from "./liveness";
+import { agentStatusAt, unresponsiveAt } from "./liveness";
 import { apiErrorBadge } from "./apiErrorBadge";
 import { keepsPinAt, undeliveredLine } from "./machineWait";
 import { sessionStartupState } from "./sessionLifecycle";
@@ -201,6 +201,8 @@ export type StatusRow = {
   agent_status_updated_at?: number | null;
   daemon_alive_until?: number | null;
   last_role_is_user?: boolean | null;
+  runs_in_parent?: boolean | null;
+  session_id?: string | null;
   /** A kept new-session draft: a local stub nothing is starting. */
   _hasDraft?: boolean;
 };
@@ -265,12 +267,11 @@ export function statusFailure(row: StatusRow, now: number, live: StatusLive = {}
     return badge ? { label: capitalize(badge.label), title: badge.title } : { label: "API error" };
   }
   if (row.session_error && row.pending_api_error_kind !== "safety") return { label: firstLine(row.session_error), title: row.session_error };
-  // The rail re-derives unresponsiveness from the row's facts (deriveLiveAt);
-  // the shipped flag says the same once the server has settled it. A row only
+  // Derived from the row's facts (unresponsiveAt). A row only
   // machines wait on did not fail: its machine has the one line for all of them.
   // A message not delivered is what the row needs the person for (reasonOf says it).
   if (keepsPinAt(row, now) || undeliveredLine(row, now)) return null;
-  if (row.is_unresponsive || deriveLiveAt(liveFactsOf(row), now).is_unresponsive) return { label: "Unresponsive" };
+  if (unresponsiveAt(row, now)) return { label: "Unresponsive" };
   // An exit after the agent parked itself as dormant ended a turn, not the
   // work: a claimed wake the system cannot see is the person's move (Needs
   // you), not a failure to clear. A pin older than the latest turn (done or
@@ -279,7 +280,7 @@ export function statusFailure(row: StatusRow, now: number, live: StatusLive = {}
   if (
     status && DEAD_AGENT_STATUSES.has(status) && (row.message_count ?? 0) > 0 &&
     (row.thread_state_status !== "dormant" || rowPinStale(row)) &&
-    !isExitAfterDone({ agentStatus: status, declaredStatus: row.thread_state_status ?? null, hasPending: !!row.has_pending, isUnresponsive: !!row.is_unresponsive, pinPredatesTurn: rowPinStale(row) })
+    !isExitAfterDone({ agentStatus: status, declaredStatus: row.thread_state_status ?? null, hasPending: !!row.has_pending, isUnresponsive: unresponsiveAt(row, now), pinPredatesTurn: rowPinStale(row) })
   ) return { label: "Agent stopped" };
   return null;
 }
@@ -415,7 +416,7 @@ function workStateOfRow(row: StatusRow, now: number): WorkState {
   const status = agentStatusAt(row, now);
   if (row.awaiting_input || status === "permission_blocked") return "needs_input";
   const kept = keepsPinAt(row, now);
-  const failed = !!(row.pending_api_error || row.session_error || (row.is_unresponsive && !kept));
+  const failed = !!(row.pending_api_error || row.session_error || (unresponsiveAt(row, now) && !kept));
   const wake = carriesWakeFacts(row) ? rowWakeInputs({ ...row, updated_at: row.updated_at ?? 0 }, { trusted: status, raw: row.agent_status }, now) : null;
   // A done rest under a live server-seen park (its ship run in CI) is dormant,
   // as classifyWorkState's doneRest files it.

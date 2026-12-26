@@ -131,7 +131,7 @@ const CASES: Array<[string, Partial<InboxSession>, Props?]> = [
   ["dismissed", { _id: "c-dismissed" }, { variant: "dismissed", onRestore: noop, onKill: noop, onClose: undefined, onPin: undefined }],
   ["cloud worktree", { _id: "c-cloud", worktree_name: "cloud-d03aaa", worktree_branch: "codecast/cloud-d03aaa", owner_device_id: "cloud-linux", agent_type: "gemini" } as Partial<InboxSession>],
   ["draft", { _id: "c-draft", _hasDraft: true, message_count: 0, last_user_message: undefined }],
-  ["pending send", { _id: "c-pending", has_pending: true }],
+  ["pending send", { _id: "c-pending", has_pending: true, daemon_alive_until: NOW + MIN }],
   ["assigned ping", { _id: "c-ping", assigned_ping: { by_name: "Ann Lee", note: "Can you take the webhook half?", at: NOW - 7.5 * MIN } }],
   ["spawned by, fork, plan, task, comments", {
     _id: "c-spawned",
