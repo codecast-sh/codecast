@@ -24,7 +24,7 @@ import { createHash } from "node:crypto";
 import { spawnSync } from "../proc.js";
 import { LINE_PROFILE_REL_PATH, parseLineProfileText } from "../lineProfile.js";
 import { jobFailures, type CiFailure, type NamedFailure } from "@codecast/shared/contracts/ciFailures";
-import { poolCiOf } from "./poolCi.js";
+import { requiredLanding } from "./poolCi.js";
 import { stationCli, type StationCli } from "./stationReexec.js";
 
 export type Gh = (args: string[]) => { code: number; out: string };
@@ -462,8 +462,7 @@ class Station {
     const active = list.out.split("\n").map((l) => l.trim()).filter(Boolean);
     const toml = this.gh(["api", `repos/${this.repo}/contents/.codecast/ci.toml?ref=${pr.baseRefOid}`, "--jq", ".content"]);
     if (toml.code !== 0 && !/\b404\b|Not Found/i.test(toml.out)) return `gh api .codecast/ci.toml failed: ${toml.out.trim().split("\n").slice(-3).join(" | ")}`;
-    const pool = toml.code === 0 ? poolCiOf(Buffer.from(toml.out.replace(/\s/g, ""), "base64").toString("utf-8")) : null;
-    if (pool && !active.includes(pool.workflow)) out.pool = pool.landing;
+    if (toml.code === 0) out.pool = requiredLanding(Buffer.from(toml.out.replace(/\s/g, ""), "base64").toString("utf-8"), () => active) as string | null;
     for (const file of active) {
       const r = this.gh(["api", `repos/${this.repo}/contents/${file}?ref=${pr.headRefOid}`, "--jq", ".content"]);
       const wf = r.code === 0 ? parseWorkflow(Buffer.from(r.out.replace(/\s/g, ""), "base64").toString("utf-8"), file) : null;

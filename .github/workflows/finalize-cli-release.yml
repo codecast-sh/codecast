@@ -476,17 +476,17 @@ jobs:
             gh_api "repos/$GITHUB_REPOSITORY/actions/runs/$1/jobs?per_page=100" \
               --jq '[.jobs[] | select(.name == "verify")][0] | if . == null then "none" else "\(.status) \(.conclusion)" end'
           }
-          # Codecast CI's state on one commit (success, failure, pending, error), or "none". "not triggered" is a
-          # success that ran no job, so it says nothing here.
+          # Codecast CI's state on one commit (success, failure, pending, error), "untriggered" for a success that ran
+          # no job and so says nothing, or "none".
           codecast_state() {
             gh_api "repos/$GITHUB_REPOSITORY/commits/$1/statuses?per_page=100" \
-              --jq '[.[] | select(.context == "codecast/codecast-ci" and .creator.login == "codecast-sh[bot]")][0] | if . == null or ((.description // "") | startswith("not triggered")) then "none" else .state end'
+              --jq '[.[] | select(.context == "codecast/codecast-ci" and .creator.login == "codecast-sh[bot]")][0] | if . == null then "none" elif ((.description // "") | startswith("not triggered")) then "untriggered" else .state end'
           }
           # What one commit's CI says, in `result`: green, red, wait, or none. Codecast CI's pass or failure decides. While
           # it is pending and the commit was pushed under 10 minutes ago, wait for it; past that, or with no codecast
           # status, GitHub's verify decides. `who`, `ended` and `run` say whose verdict it was, and `state` is
-          # codecast CI's. It sets variables rather
-          # than printing, because set -e does not reach into a command substitution.
+          # codecast CI's. It sets variables rather than printing, because set -e does not reach into a command
+          # substitution.
           judge() {
             local sha=$1 run_id=$2 status=$3 conclusion=$4 pushed_at=$5 verdict
             who="codecast CI" ended=failure run=""
@@ -517,7 +517,7 @@ jobs:
               wait) sleep 15; continue ;;
             esac
             # No verdict is coming on the source commit (its run was replaced, finished without jobs, or is not listed):
-            # the newest main commits that hold it decide (at most 8 read a pass; one whose run was replaced is passed over).
+            # the newest main commits that hold it decide (at most 8 read a pass; one whose run was replaced, or ran no job, is passed over).
             git fetch -q origin main
             newest=""
             red=""
@@ -528,7 +528,7 @@ jobs:
               read -r _ run_id status conclusion pushed_at <<<"$(grep -m1 "^$sha " <<<"$main_runs" || true)"
               judge "$sha" "$run_id" "$status" "$conclusion" "$pushed_at"
               if [[ "$result" == "green" ]]; then echo "$who is green on $sha, which holds $SOURCE_COMMIT$run"; exit 0; fi
-              if [[ "$result" == "none" && ( "$state" == "error" || "$conclusion" == "cancelled" ) ]]; then continue; fi
+              if [[ "$result" == "none" && ( "$state" == "error" || "$state" == "untriggered" || "$conclusion" == "cancelled" ) ]]; then continue; fi
               if [[ -z "$newest" ]]; then
                 newest=$result
                 red="$who ended $ended on $sha, the newest main commit holding $SOURCE_COMMIT$run"

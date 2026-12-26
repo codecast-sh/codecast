@@ -5,19 +5,25 @@ import { convexTest } from "convex-test";
 import schema from "./schema";
 import { api, internal } from "./_generated/api";
 import { allModules } from "./testModules.testkit";
+import { dropScheduled } from "./scheduled.testkit";
 
 setDefaultTimeout(120_000);
 
 const REPO = "acme/app";
 const HEAD = "ab".repeat(20);
 const realFetch = globalThis.fetch;
-afterEach(() => { globalThis.fetch = realFetch; });
+const opened: any[] = [];
+afterEach(async () => {
+  for (const t of opened.splice(0)) await dropScheduled(t);
+  globalThis.fetch = realFetch;
+});
 
 type Answer = string | number;
 
 /** A pool on acme/app, and GitHub answering each login's permission (a number is an HTTP error; absent is a 404). */
 async function world(people: Record<string, Answer>) {
   const t = convexTest(schema, allModules);
+  opened.push(t);
   const host = await t.run(async (ctx) => {
     const user = await ctx.db.insert("users", { name: "CI host", email: "ci@acme.dev" } as any);
     const team = await ctx.db.insert("teams", { name: "Acme", invite_code: "ACME1234", created_at: 1 } as any);

@@ -307,6 +307,8 @@ export const deployTables = {
     // The workflow file (`.github/workflows/ci.yml`): what a candidate commit's runs are matched on.
     path: v.string(),
     run_id: v.string(),
+    // A run of codecast's own CI pool (mainRedRunner.ts), not of a GitHub workflow.
+    runner: v.optional(v.boolean()),
     attempt: v.number(),
     sha: v.string(),
     seq: v.number(),

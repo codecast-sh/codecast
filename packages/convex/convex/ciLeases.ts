@@ -26,7 +26,7 @@ import { requireUserOrToken } from "./lib/auth";
 import { kickAutoDeploy, teamKey } from "./deployTargetsCi";
 import { routedTeamFor, runnerMainCiRun } from "./ciVerdicts";
 import { recordCiRun } from "./ingest";
-import { noteRunnerMainRun } from "./mainRed";
+import { noteRunnerMainRun } from "./mainRedRunner";
 import { internal } from "./_generated/api";
 import { CI_POOL_REPOSITORY } from "./ciPool";
 import { installationRoutingRepoTo } from "./githubApp";
@@ -393,7 +393,7 @@ export const claim = mutation({
     const row = await leaseAt(ctx, team, repository, sha, args.lane, args.event ?? "push");
     const holder = { status: "running" as const, host: args.host, run_id: args.run_id, claimed_at: now, heartbeat_at: now, updated_at: now };
     if (!row) {
-      // A pull request lease exists only once the webhook queued it (it refuses forks); a claim never makes one.
+      // A pull request lease exists only once the webhook queued it (it takes a fork's only once cleared); a claim never makes one.
       if ((args.event ?? "push") !== "push") return { claimed: false as const, reason: "not_queued" as const, lease: null };
       const id = await ctx.db.insert("ci_leases", {
         workspace: teamKey(team), team_id: team, repository, sha, lane: args.lane, event: args.event ?? "push",
