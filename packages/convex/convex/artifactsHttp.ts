@@ -40,7 +40,7 @@ import { monogramPng } from "./lib/appIcon";
 import { servePageData, type PageDataSet } from "./pageData";
 import { HYPERFRAMES_RUNTIME, isPageHost, pageHasHyperframesRuntime, pageIsMotion, pageServingOrigin, pageUsesPlayer } from "@codecast/shared/contracts";
 import { injectPageTheme } from "@codecast/shared/render";
-import { sha256Hex, passwordHash, isMemberGated, kTokenFor, eTokenFor } from "./lib/artifactGates";
+import { sha256Hex, passwordHash, isMemberGated, isReaderKey, kTokenFor, eTokenFor } from "./lib/artifactGates";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -488,11 +488,22 @@ export const publish = httpAction(async (ctx, request) => {
     const refusal = await ctx.runQuery(internal.managedDevices.publishRefusal, { api_token });
     if (refusal) return json({ error: refusal }, 403);
 
+    // Provenance.
+    let sessionShortId: string | undefined;
+    let sessionConversationId: string | undefined;
+    if (typeof session_ref === "string" && session_ref) {
+      const resolved = await ctx.runQuery(internal.artifacts.resolveSessionRef, { ref: session_ref, user_id: who.user_id });
+      if (resolved) {
+        sessionShortId = resolved.short_id;
+        sessionConversationId = resolved.conversation_id;
+      }
+    }
+
     // Resolve the row this publish updates (slug is the password-hash salt, so
     // it must exist before hashing). Create path: pre-mint slug + owner_key.
     const existing =
       !force_new && source_path
-        ? await ctx.runQuery(internal.artifacts.byUserPath, { user_id: who.user_id, source_path })
+        ? await ctx.runQuery(internal.artifacts.byUserPath, { user_id: who.user_id, source_path, session: sessionConversationId as never, card: access?.card_only !== undefined })
         : null;
     let slug = existing?.slug;
     let ownerKey = existing?.owner_key;
@@ -596,17 +607,6 @@ export const publish = httpAction(async (ctx, request) => {
       contentHash = await withDataHash(contentHash, JSON.stringify(dataSet));
     }
 
-    // Provenance.
-    let sessionShortId: string | undefined;
-    let sessionConversationId: string | undefined;
-    if (typeof session_ref === "string" && session_ref) {
-      const resolved = await ctx.runQuery(internal.artifacts.resolveSessionRef, { ref: session_ref, user_id: who.user_id });
-      if (resolved) {
-        sessionShortId = resolved.short_id;
-        sessionConversationId = resolved.conversation_id;
-      }
-    }
-
     // Evidence (the-line.md L6): --task / --plan, else the publishing
     // session's active task. Resolved before the blobs so a bad ref costs
     // nothing; a bad ref is the caller's mistake, not a server error.
@@ -636,9 +636,9 @@ export const publish = httpAction(async (ctx, request) => {
       const refusal = teamGateRefusal(gate.team_name, (accessSet ?? {}) as { edit_mode?: string });
       if (refusal) return json({ error: refusal }, 403);
       accessSet = { ...(accessSet ?? {}), team_gate: gate.team_id };
-    } else if (dataSet) {
+    } else if (dataSet && !(existing ? existing.card_gate && access?.card_only !== false : access?.card_only)) {
       // Live data from a team that turned public sharing off never goes on an
-      // open page, whatever device publishes it (a team-gated page is not open).
+      // open page, whatever device publishes it (a member-gated page is not open).
       const refusal = await ctx.runQuery(internal.managedDevices.publishRefusal, { api_token, workspace: dataSet.workspace });
       if (refusal) return json({ error: refusal }, 403);
     }
@@ -1252,8 +1252,10 @@ export const serve = httpAction(async (ctx, request) => {
     if (q.get("thumb") === "1" || q.has("icon") || tail) return notFound("Not found");
     return htmlResponse(memberGatePage({ slug, teamName: artifact.team_gate_name, card: !artifact.team_gate, shareUrl }), 403, CACHE_PROTECTED);
   }
+  // A card's readers were sent by the page's author: their key passes the walls below too.
+  const readerKey = isReaderKey(mToken);
   let kToken = "";
-  if (artifact.password_hash) {
+  if (artifact.password_hash && !readerKey) {
     kToken = await kTokenFor(artifact.password_hash, slug);
     if (q.get("k") !== kToken) {
       if (q.get("meta") === "1" || q.get("app") === "1") return json({ error: "Locked" }, 403);
@@ -1262,7 +1264,7 @@ export const serve = httpAction(async (ctx, request) => {
     }
     openedWith.k = kToken;
   }
-  if (artifact.email_gate && artifact.owner_key) {
+  if (artifact.email_gate && artifact.owner_key && !readerKey) {
     const eToken = await eTokenFor(artifact.owner_key, slug);
     // The email wall is a capture step, not secrecy: the page's own meta JSON
     // stays open, thumb stays hidden (no visual leak in unfurls). The meta
@@ -1280,7 +1282,7 @@ export const serve = httpAction(async (ctx, request) => {
   if (tail === "_data" || tail.startsWith("_data/")) {
     // Re-checked on every read, so a team that turns public sharing off later
     // stops its data serving (and refreshing) on pages already out there.
-    const refusal: string | null = artifact.team_gate ? null : await ctx.runQuery(internal.artifacts.pageDataRefusal, { artifact_id: artifact._id });
+    const refusal: string | null = memberGated ? null : await ctx.runQuery(internal.artifacts.pageDataRefusal, { artifact_id: artifact._id });
     if (refusal) return json({ error: refusal }, 403);
     return await servePageData(ctx, artifact._id, tail.slice("_data".length));
   }

@@ -13,6 +13,7 @@ import { nestParentIdOf } from "./ccAccountsShared";
 import { derivePresenceState } from "./presenceState";
 import { WORKING_SET_RECENCY_MS, addressesAgent, inboxEpoch, extractRepoFromRemoteUrl, parseThreadStateStatus, threadStateHeadline, type ThreadStateStatus } from "@codecast/shared/contracts";
 import { pagePictureUrl, storageUrl } from "./lib/sessionMedia";
+import { type GateReads, mayNamePage } from "./lib/cardPages";
 import { accessJudgeFor, canAccessDoc, workspaceKey } from "./lib/access";
 import { userCanAccessRole } from "./lib/orgAccess";
 import { workspaceHasFeature } from "./lib/teamFeatureGuard";
@@ -1264,11 +1265,14 @@ export async function computeScopeFeed(
   const hasMore = merged.length > page.length || !!calls?.more;
 
   // Thumbnails only for the rows that ship: an image artifact or a page
-  // thumbnail, and the newest image a session showed.
+  // thumbnail, and the newest image a session showed. A page closed to this
+  // reader keeps its row and gives up its title.
+  const gateReads: GateReads = new Map();
   for (const row of page) {
     if (row.kind === "artifact") {
-      const a = await ctx.db.get(row.id as any);
-      row.image_url = await pagePictureUrl(ctx, a as any);
+      const a: any = await ctx.db.get(row.id as any);
+      if (a && !(await mayNamePage(ctx as any, a, resolved.userId, gateReads))) row.title = "Protected page";
+      row.image_url = await pagePictureUrl(ctx, a);
     } else if (row.kind === "session") {
       const img = await ctx.db.query("conversation_images")
         .withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", row.id))

@@ -155,7 +155,7 @@ export async function nextStep(ctx: any, card: Card, now: number): Promise<Step>
 /** The same brief `cast decide` hands a reader. The checkout's addendum is not on the server, so the reader opens it. */
 async function briefFor(ctx: any, card: Card, asker: Conv, angle: ReaderAngle): Promise<string> {
   const task = card.task_id ? await ctx.db.get(card.task_id) : null;
-  const pages = await readerPages(ctx, card, card.user_id);
+  const pages = await readerPages(ctx, card);
   return readerBrief(angle, {
     handle: card.short_id ?? String(card._id),
     version: card.check_version ?? 1,

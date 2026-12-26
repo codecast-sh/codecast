@@ -33,11 +33,15 @@ export async function decisionTeamFor(ctx: Ctx, row: Pick<Doc<"session_decisions
  * The decision itself still answers to userMayRead. Null whenever the team is in doubt: none stamped, a stamp that is
  * not the team its session or task is in now, a deleted team, one its owner is not in. A priority card is its person's.
  */
-export async function decisionPageTeam(ctx: Ctx, row: Doc<"session_decisions">): Promise<Id<"teams"> | null> {
+export async function decisionPageTeam(
+  ctx: Ctx,
+  row: Doc<"session_decisions">,
+  inTeam: (user: Id<"users">, team: Id<"teams">) => Promise<boolean> = (user, team) => isTeamMember(ctx as any, user, team),
+): Promise<Id<"teams"> | null> {
   if (!row.team_id || isPriorityCard(row)) return null;
   if (String((await decisionTeamFor(ctx, row)) ?? "") !== String(row.team_id)) return null;
   const team = await ctx.db.get(row.team_id);
-  if (!team || team.deleted_at || !(await isTeamMember(ctx as any, row.user_id, row.team_id))) return null;
+  if (!team || team.deleted_at || !(await inTeam(row.user_id, row.team_id))) return null;
   return row.team_id;
 }
 

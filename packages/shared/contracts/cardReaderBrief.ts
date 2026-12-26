@@ -233,7 +233,7 @@ export interface CardToRead {
   kind?: string;
   form?: DecisionForm;
   report_url?: string;
-  /** The addresses to open a closed page at: each carries the reader's own key, so a browser with no sign-in and curl both open it. */
+  /** The addresses to open a closed page at: each carries the card's reader key, good while the card is being read, so a browser with no sign-in and curl both open it. */
   pages?: { report_url?: string; options: Array<{ label: string; url: string }> };
   task?: string;
   asked_in?: string;

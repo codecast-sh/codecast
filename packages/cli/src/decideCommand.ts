@@ -179,8 +179,8 @@ export function parseAnswerSpec(
 
 export { parseOptionBodyArg, parseOptionFileArg, parseOptionPageArg } from "./decideOptions";
 import { applyOptionRoutes, parseOptionBodyArg, parseOptionPageArg } from "./decideOptions";
-export { attachOptionPages, openAttached, pageAccessLine, pageRefToSlug } from "./decidePages.js";
-import { attachOptionPages, openAttached, pageAccessLine, publishReport } from "./decidePages.js";
+export { attachOptionPages, attachedPages, pageAccessLine, pageRefToSlug } from "./decidePages.js";
+import { attachOptionPages, attachedPages, pageAccessLine, publishReport } from "./decidePages.js";
 
 
 // A markdown body from a file path, or the text itself when it arrived via
@@ -922,6 +922,10 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
         published.push(page);
         return page;
       };
+      const pageAccess = (result: { open_pages?: string[] }, given: Array<string | undefined>) => {
+        const { open, shut } = attachedPages(result, given, published);
+        return pageAccessLine(published, !!options.public, open, shut);
+      };
 
       // ── edit / cancel: resolve the target first ──
       if (sub) {
@@ -998,7 +1002,7 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
           fail("Nothing to change. Pass --question, -o, --context, --report, --card, --doc, --kind, --task, --station, --stack, --category, --impact, --option-page, --advisory --default <n>, or --blocking.");
         }
         const result = await decideApi(deps, { action: "edit", session_id: sessionId, decision_id: target, check: true, ...payload });
-        const access = pageAccessLine(published, !!options.public, openAttached(result, [payload.report_slug, ...(optionList ?? []).map((o) => o.page_slug)], published));
+        const access = pageAccess(result, [payload.report_slug, ...(optionList ?? []).map((o) => o.page_slug)]);
         // A read card that changed is a new version, and one given its page now gets its first read: this CLI starts the readers.
         const readers = result.reread ? await startReaders((body, route) => decideApi(deps, body, route), target, sessionId).catch((err) => ({ error: err instanceof Error ? err.message : String(err) })) : null;
         if (options.json) {
@@ -1101,7 +1105,7 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
         console.log(fmt.muted(`  ladder: ${ladder.length} role${ladder.length === 1 ? "" : "s"} (${ladder.filter((h) => h.woken).length} woken${ladder.some((h) => h.skipped) ? `, ${ladder.filter((h) => h.skipped).length} skipped` : ""}); people: ${result.people ?? 1}`));
       }
       printPreview(question, optionList, defaultOption, contextMd, reportUrl, reportSlug, pageUrls, runLine !== undefined);
-      const access = pageAccessLine(published, !!options.public, openAttached(result, [reportSlug, ...optionList.map((o) => o.page_slug)], published));
+      const access = pageAccess(result, [reportSlug, ...optionList.map((o) => o.page_slug)]);
       if (access) console.log(fmt.muted(access));
 
       if (runLine !== undefined) {

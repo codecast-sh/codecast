@@ -70,6 +70,14 @@ export async function mTokenFor(
   return `${userId}.${(await sha256Hex(`${a.owner_key}:${a.team_gate ? `team:${a.team_gate}` : "card"}:${a.slug}:${userId}`)).slice(0, 24)}`;
 }
 
+/** What the holder of a decision's own reader key starts with, its card's id following: a key for the sessions that read
+ *  the card before anyone sees it, tied to that card and to no account (cardPages.readerKeyAdmits). */
+export const READER_HOLDER = "reader-";
+
+/** Whether a presented member token is a reader key. It passes the walls behind the member gate too: the page's author
+ *  sent those readers, who are handed no account's password or email key. */
+export const isReaderKey = (m: string | null | undefined): boolean => !!m?.startsWith(READER_HOLDER);
+
 /** Who a presented member token was handed to, or null when it is not a
  * genuine token for this page. Says nothing about whether they may still
  * open it: that is a membership read the caller makes. */
@@ -118,6 +126,7 @@ export async function gateFailure(
   if (isMemberGated(a)) {
     const holder = await mTokenHolder(a, presented.m);
     if (!holder || !admits || !(await admits(holder))) return a.team_gate ? teamGateMessage(null) : CARD_GATE_MESSAGE;
+    if (isReaderKey(presented.m)) return null;
   }
   if (a.password_hash && presented.k !== (await kTokenFor(a.password_hash, a.slug))) {
     return "This page is password protected";

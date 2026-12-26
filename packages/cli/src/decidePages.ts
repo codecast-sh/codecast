@@ -58,9 +58,10 @@ export async function attachOptionPages(
 // A report is a file to publish, or a page already published (its codecast
 // url or slug), attached as it is, the way --option-page attaches one.
 //
-// A page this creates opens only for its owner and the card's team. One
-// that was published from this path before keeps the access it has, and
-// `open` (--public) opens either to anyone with the link.
+// A page this creates opens only for its owner and the card's team. An open one
+// published from this path before is updated and stays open; a closed one is
+// updated only for the session that filed it, and any other gets a new page.
+// `open` (--public) opens the page to anyone with the link.
 export async function publishReport(deps: PublishDeps, file: string, sessionId: string, open: boolean): Promise<{ slug?: string; url?: string; card_only?: boolean }> {
   const existing = pageRefToSlug(file);
   if (existing) return { slug: existing, url: /^https?:\/\//.test(file) ? file : undefined };
@@ -86,8 +87,8 @@ export async function publishReport(deps: PublishDeps, file: string, sessionId: 
 }
 
 /** Who the card's pages open for: a line for the ones just published from a file, and one for each kind attached by link
- *  or slug that the server says is open (`open`). Null when there is nothing to say. */
-export function pageAccessLine(published: Array<{ url?: string; card_only?: boolean }>, asked: boolean, open: string[] = []): string | null {
+ *  or slug that the server says is open (`open`) or not (`shut`). Null when there is nothing to say. */
+export function pageAccessLine(published: Array<{ url?: string; card_only?: boolean }>, asked: boolean, open: string[] = [], shut: string[] = []): string | null {
   const files = published.filter((p) => p.card_only !== undefined);
   const kept = files.filter((p) => !p.card_only);
   const lines: string[] = [];
@@ -95,11 +96,14 @@ export function pageAccessLine(published: Array<{ url?: string; card_only?: bool
   else if (files.length && asked) lines.push("  Page opens for: anyone with the link (--public), unless it carries another lock.");
   else if (files.length) lines.push(`  Page access unchanged: ${kept.map((p) => p.url).join(", ")} was published from this file before, so it keeps the access it had, which may be anyone with the link. For a page only this card's team can open, save it under a new file name and attach that.`);
   if (open.length && !asked) lines.push(`  Page stays open to anyone with the link, later versions too: ${open.map(pageShareUrl).join(", ")}. For a page only this card's team can open, attach the file itself, not a link, under a file name never published before.`);
+  if (shut.length && asked) lines.push(`  --public opens the pages this command publishes from a file. Attached as already published, and still closed: ${shut.map(pageShareUrl).join(", ")}. To open one to anyone with the link: cast publish set ${shut[0]} --public.`);
   return lines.join("\n") || null;
 }
 
-/** The pages this command attached by link or slug that anyone with the link can open. */
-export function openAttached(result: { open_pages?: string[] }, given: Array<string | undefined>, published: Array<{ slug?: string; card_only?: boolean }>): string[] {
+/** The pages this command attached by link or slug: those the server says anyone with the link can open, and the rest. */
+export function attachedPages(result: { open_pages?: string[] }, given: Array<string | undefined>, published: Array<{ slug?: string; card_only?: boolean }>): { open: string[]; shut: string[] } {
   const fromFile = new Set(published.filter((p) => p.card_only !== undefined).map((p) => p.slug));
-  return (result.open_pages ?? []).filter((slug) => given.includes(slug) && !fromFile.has(slug));
+  const attached = [...new Set(given)].filter((slug): slug is string => !!slug && !fromFile.has(slug));
+  const isOpen = (slug: string) => !!result.open_pages?.includes(slug);
+  return { open: attached.filter(isOpen), shut: attached.filter((slug) => !isOpen(slug)) };
 }

@@ -14,7 +14,7 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
 import { isTeamMember } from "../privacy";
-import { eTokenFor, isExpired, isGated, isMemberGated, kTokenFor, mTokenFor } from "./artifactGates";
+import { eTokenFor, isExpired, isGated, isMemberGated, kTokenFor, mTokenFor, READER_HOLDER } from "./artifactGates";
 import { artifactUrl } from "./artifactRules";
 import { cardFilesPage, decisionPageSlugs, userMayRead } from "./decisionAccess";
 import { decisionPageTeam } from "./decisionTeam";
@@ -30,20 +30,65 @@ const MAX_CARDS = 20;
 const pageBySlug = (ctx: Ctx, slug: string): Promise<Artifact | null> =>
   ctx.db.query("artifacts").withIndex("by_slug", (q: any) => q.eq("slug", slug)).first();
 
+/** The reads `memberGateAdmits` repeats from page to page (a session, a team, who is in it), kept for one list of pages. */
+export type GateReads = Map<string, Promise<any>>;
+
+const once = <T>(reads: GateReads | undefined, key: string, read: () => Promise<T>): Promise<T> => {
+  if (!reads) return read();
+  if (!reads.has(key)) reads.set(key, read());
+  return reads.get(key)!;
+};
+
 /** Whether `userId` may open a member gated page today: its owner, else a current member of a regulated page's team
  *  (nobody else, whatever card it hangs on), else a team member or a reader of a card the page was filed on. */
-export async function memberGateAdmits(ctx: { db: QueryCtx["db"] }, artifact: Artifact, userId: Id<"users">): Promise<boolean> {
+export async function memberGateAdmits(ctx: { db: QueryCtx["db"] }, artifact: Artifact, userId: Id<"users">, reads?: GateReads): Promise<boolean> {
   if (!isMemberGated(artifact)) return false;
   if (userId === artifact.user_id) return true;
-  if (artifact.team_gate) return await isTeamMember(ctx, userId, artifact.team_gate);
+  const inTeam = (user: Id<"users">, team: Id<"teams">) => once(reads, `${user}|${team}`, () => isTeamMember(ctx, user, team));
+  if (artifact.team_gate) return await inTeam(userId, artifact.team_gate);
+  const get = (id: any) => once(reads, String(id), () => ctx.db.get(id));
   for (const id of artifact.card_gate ?? []) {
-    const card = await ctx.db.get(id);
+    const card = (await get(id)) as Card | null;
     if (!card) continue;
-    const team = await decisionPageTeam(ctx, card);
-    if (team && (await isTeamMember(ctx, userId, team))) return true;
+    const team = await decisionPageTeam({ db: { get } }, card, inTeam);
+    if (team && (await inTeam(userId, team))) return true;
     if (await userMayRead(ctx, userId, card)) return true;
   }
   return false;
+}
+
+/** Whether a list may name this page to `userId`. A closed page's title says what it holds, so it is named to the people
+ *  who may open it and to nobody else; every other page is the list's own question. */
+export async function mayNamePage(ctx: { db: QueryCtx["db"] }, artifact: Artifact, userId: Id<"users">, reads?: GateReads): Promise<boolean> {
+  return !isMemberGated(artifact) || (await memberGateAdmits(ctx, artifact, userId, reads));
+}
+
+/** Whether a card's own reader key opens this page now: while that card is with its readers, on a page it was filed on. */
+export async function readerKeyAdmits(ctx: { db: QueryCtx["db"] }, artifact: Artifact, holder: string): Promise<boolean> {
+  const id = holder.startsWith(READER_HOLDER) ? ctx.db.normalizeId("session_decisions", holder.slice(READER_HOLDER.length)) : null;
+  if (!id || artifact.team_gate || !artifact.card_gate) return false;
+  const card = await ctx.db.get(id);
+  return card?.status === "checking" && cardFilesPage(card, artifact);
+}
+
+/** The page a publish from `source_path` updates, or null for a new one. A closed page is never handed on: whoever its
+ *  cards admit would read what a later one says, and the later card's people the versions before it. So a card's publish
+ *  (`card`, with or without --public) reuses a closed page only within the session that filed it, and a plain publish
+ *  takes its own session's closed page, else the first ordinary one, else the closed one there is, which stays closed. */
+export async function pageToUpdate(
+  ctx: { db: QueryCtx["db"] },
+  args: { user_id: Id<"users">; source_path: string; session?: Id<"conversations">; card: boolean },
+): Promise<Artifact | null> {
+  if (args.session) {
+    const published = await ctx.db.query("artifacts").withIndex("by_session_conversation", (q) => q.eq("session_conversation_id", args.session)).order("desc").collect();
+    for (const page of published) {
+      if (!page.card_gate || page.user_id !== args.user_id || page.source_path !== args.source_path) continue;
+      const cards = await Promise.all(page.card_gate.map((id) => ctx.db.get(id)));
+      if (cards.every((c) => c?.conversation_id === args.session)) return page;
+    }
+  }
+  const atPath = await ctx.db.query("artifacts").withIndex("by_user_path", (q) => q.eq("user_id", args.user_id).eq("source_path", args.source_path)).collect();
+  return atPath.find((page) => !page.card_gate) ?? (args.card ? null : (atPath[0] ?? null));
 }
 
 /** The gate tokens for a page as `holder` would hold them: k for the password wall, e for the email wall, m for the
@@ -92,16 +137,17 @@ export async function bindCardPages(ctx: Ctx, cardId: Id<"session_decisions">): 
 }
 
 /** The addresses a card's reader sessions open its pages at, by a browser with no sign-in or by curl: a closed page's
- *  carries `userId`'s own key. Undefined for a card with no closed page. */
-export async function readerPages(ctx: Ctx, card: Pick<Card, "report_slug" | "options">, userId: Id<"users">): Promise<{ report_url?: string; options: Array<{ label: string; url: string }>; keyed: true } | undefined> {
+ *  carries a key of the card's own, nobody's account key, that stops with the reading (readerKeyAdmits). Undefined for a
+ *  card with no closed page. */
+export async function readerPages(ctx: Ctx, card: Card): Promise<{ report_url?: string; options: Array<{ label: string; url: string }>; keyed: true } | undefined> {
   let keyed = false;
   const address = async (slug: string): Promise<string> => {
     const page = await pageBySlug(ctx, slug);
-    const held = page?.card_gate && !page.team_gate && !isExpired(page) ? await memberKeysFor(ctx, page, userId) : null;
-    if (!held) return artifactUrl(slug);
+    const holder = `${READER_HOLDER}${card._id}`;
+    const m = page && !isExpired(page) && (await readerKeyAdmits(ctx, page, holder)) ? await mTokenFor(page, holder) : null;
+    if (!m) return artifactUrl(slug);
     keyed = true;
-    const keys = Object.entries(held).filter((e): e is [string, string] => !!e[1]);
-    return `${artifactUrl(slug)}?${new URLSearchParams(keys)}`;
+    return `${artifactUrl(slug)}?${new URLSearchParams({ m })}`;
   };
   const report_url = card.report_slug ? await address(card.report_slug) : undefined;
   const options: Array<{ label: string; url: string }> = [];

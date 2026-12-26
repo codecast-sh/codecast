@@ -7,7 +7,7 @@ import * as path from "path";
 import { execFileSync } from "child_process";
 import { cardToRead, readersFromRoster, readersSpawnInput, repoAddendum } from "./decideCheck";
 import { READER_ANGLES, readerBrief, withAddendum, type CardToRead } from "@codecast/shared/contracts/cardReaderBrief";
-import { describeRead, formatDecisionList, openAttached, pageAccessLine, pickDecisionTarget, type DecisionRow } from "./decideCommand";
+import { describeRead, attachedPages, formatDecisionList, pageAccessLine, pickDecisionTarget, type DecisionRow } from "./decideCommand";
 
 const card: CardToRead = { handle: "sd-42", version: 2, question: "Should a declined card get one retry?", report_url: "https://codecast.sh/a/abc123", task: "ct-9", asked_in: "jx7abcd" };
 
@@ -45,7 +45,8 @@ describe("each reader's brief", () => {
   test("a page attached by link or slug that is open is named, with what to do for a closed one", () => {
     const published = [{ slug: "abc123" }, { slug: "file01", card_only: false }];
     const given = ["abc123", "def456", "file01", undefined];
-    const open = openAttached({ open_pages: ["abc123", "def456", "file01", "older1"] }, given, published);
+    const { open, shut } = attachedPages({ open_pages: ["abc123", "def456", "file01", "older1"] }, given, published);
+    expect(shut).toEqual([]);
     expect(open).toEqual(["abc123", "def456"]);
     const line = pageAccessLine([{ slug: "abc123" } as any], false, open)!;
     expect(line).toContain("stays open to anyone with the link");
@@ -55,7 +56,16 @@ describe("each reader's brief", () => {
     expect(line).not.toContain("\n");
     // Opened on purpose, or a server that does not say: no line.
     expect(pageAccessLine([], true, open)).toBeNull();
-    expect(openAttached({}, given, published)).toEqual([]);
+  });
+
+  test("--public with a closed page attached by link or slug says it stays closed and how to open it", () => {
+    const { open, shut } = attachedPages({ open_pages: ["abc123"] }, ["abc123", "def456", undefined], []);
+    expect([open, shut]).toEqual([["abc123"], ["def456"]]);
+    const line = pageAccessLine([], true, open, shut)!;
+    expect(line).toContain("still closed: https://codecast.sh/a/def456");
+    expect(line).toContain("cast publish set def456 --public");
+    expect(line).not.toContain("abc123");
+    expect(pageAccessLine([], false, [], shut)).toBeNull();
   });
 
   test("the cold reader is not told where the card came from; the record reader is", () => {

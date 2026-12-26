@@ -2161,7 +2161,7 @@ export const showForCli = query({
     const yours = String(row.user_id) === String(auth.userId);
     // Its person also gets what its readers wrote and the presenter's answer to them (readDetail).
     const [shaped] = await withParks(ctx, auth.userId, [row], (r) => cliRowShape(r));
-    return { decision: { ...shaped, context_md: row.context_md, asked_in, yours, ...readDetail(row, yours), ...(yours && row.status === "checking" ? { reader_pages: await readerPages(ctx, row, auth.userId) } : {}) }, ...(await decisionContext(ctx, row, auth.userId)) };
+    return { decision: { ...shaped, context_md: row.context_md, asked_in, yours, ...readDetail(row, yours), ...(yours && row.status === "checking" ? { reader_pages: await readerPages(ctx, row) } : {}) }, ...(await decisionContext(ctx, row, auth.userId)) };
   },
 });
 

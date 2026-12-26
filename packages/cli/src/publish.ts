@@ -223,6 +223,7 @@ function accessFromOptions(options: {
   editMode?: string;
   session?: boolean;
   comments?: boolean;
+  public?: boolean;
 }): Record<string, unknown> | undefined {
   const flags: AccessFlagValues = {};
   // commander: undefined = untouched, string = --password P, false = --no-password.
@@ -246,7 +247,8 @@ function accessFromOptions(options: {
     console.error(fmt.error(built.error));
     process.exit(1);
   }
-  return built.payload;
+  // A plain publish leaves a closed page closed; --public opens the one it updates.
+  return options.public ? { ...built.payload, card_only: false } : built.payload;
 }
 
 /** --password-stdin keeps the secret out of argv (and out of `ps`). */
@@ -591,7 +593,7 @@ interface PublishOptions {
   comments?: boolean;
   thumb?: boolean;
   open?: boolean;
-  /** set: open a decision card's page to anyone with its link. */
+  /** Open a decision card's page to anyone with its link. */
   public?: boolean;
   /** Evidence (the-line.md L6): the task (ct-N) or plan (pl-N) this page is for. */
   task?: string;
@@ -846,7 +848,7 @@ export function registerPublishCommand(program: Command, deps: PublishDeps): voi
     .option("--no-session", "Hide the publishing-session link from the page")
     .option("--comments", "Let viewers discuss the page (default)")
     .option("--no-comments", "Turn off the viewer discussion")
-    .option("--public", "set: open a decision card's page to anyone who has its link, signed in or not")
+    .option("--public", "Open a decision card's page to anyone who has its link, signed in or not")
     .option("--no-thumb", "Skip the headless-Chrome thumbnail screenshot")
     .option("--task <ct-N>", "Attach the page to a task as evidence at its current station (default: the session's active task)")
     .option("--plan <pl-N>", "Attach the page to a plan")

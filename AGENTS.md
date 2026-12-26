@@ -85,7 +85,7 @@ Two separate fields; conflating them is the bug class this design replaced.
 - **`workspace` is ACCESS**: `team:<id>` or `user:<id>`, written at create time by `computeWorkspaceKey`, recomputed only when a linked conversation's visibility changes. Every read, server and client, is one equality against the viewer's key.
 - **`team_id` is ROUTING**: which team's inbox, feed and notifications a row flows to. It grants nothing.
 
-**No access path may read `team_id`; no routing path may read `workspace`.** "Routed to team T, readable only by its owner" (`team_id: T`, `workspace: user:<owner>`) is a product requirement. The sync log's delivery side is the one deliberate exception (`packages/convex/AGENTS.md`).
+**No access path may read `team_id`; no routing path may read `workspace`.** "Routed to team T, readable only by its owner" (`team_id: T`, `workspace: user:<owner>`) is a product requirement. Two deliberate exceptions: the sync log's delivery side (`packages/convex/AGENTS.md`), and the pages published with a decision, which open for the decision's whole team besides its readers (`decisionPageTeam` in `convex/lib/decisionTeam.ts`, sd-7973).
 
 **Reads may default, writes must be explicit.** A wrong guess on a write puts a row in a workspace nobody was looking at. Use `resolveWorkspaceForRead` / `resolveWorkspaceForWrite` in the CLI, `resolveTeamForRead` / `requireTeamForWrite` in chat.
 

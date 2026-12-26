@@ -161,6 +161,11 @@ the open decisions by `by_task`.
   (`artifacts.card_gate`, `convex/lib/cardPages.ts`). `cast decide --public`
   or the page's own sharing panel opens it to anyone with the link. A page
   that existed before the card keeps the access it had.
+  A file published again updates its closed page only from the session that
+  filed it; another session's card gets a page of its own
+  (`pageToUpdate`). Lists, the Threads inbox and tools name a closed page only
+  to the people it opens for (`mayNamePage`), and a card's reader sessions open
+  it with a key of the card's that ends with the reading (`readerKeyAdmits`).
 - `tasks.evidence({ task_id })` returns one object the task page and `cast
   task show` render: pages by station (with thumbnail urls), docs with the
   task in `task_ids`, images from bound sessions (`conversation_images`),

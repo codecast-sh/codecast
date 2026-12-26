@@ -46,7 +46,7 @@ import { pageWorkspace, stampPageWorkspace } from "./lib/pageWorkspace";
 import { pageThreadParticipants, touchThread } from "./threadReads";
 import { evidencePatch, resolveEvidenceBinding } from "./taskEvidence";
 import { CARD_GATE_MESSAGE, gateFailure, isExpired, isGated, isMemberGated, mTokenHolder, teamGateMessage } from "./lib/artifactGates";
-import { gateKeysFor, memberGateAdmits, memberKeysFor, opensWith } from "./lib/cardPages";
+import { type GateReads, gateKeysFor, mayNamePage, memberGateAdmits, memberKeysFor, opensWith, pageToUpdate, readerKeyAdmits } from "./lib/cardPages";
 import { CLI_LIST_LIMIT, cliListRow, everyPage, toCliRow } from "./lib/artifactList";
 import { regulatedTeamFor, teamPolicyRefusal } from "./lib/teamPolicyGuard";
 import { isRegulatedTeam } from "./lib/accessLog";
@@ -285,16 +285,11 @@ export function awaitingSince(
   return newest;
 }
 
-// The (user, source_path) row the publish action updates; lets the action know
+// The row the publish action updates (pageToUpdate); lets the action know
 // slug/owner_key/kind before it stores blobs (password hashing needs the slug).
 export const byUserPath = internalQuery({
-  args: { user_id: v.id("users"), source_path: v.string() },
-  handler: async (ctx, args) => {
-    return await ctx.db
-      .query("artifacts")
-      .withIndex("by_user_path", (q) => q.eq("user_id", args.user_id).eq("source_path", args.source_path))
-      .first();
-  },
+  args: { user_id: v.id("users"), source_path: v.string(), session: v.optional(v.id("conversations")), card: v.boolean() },
+  handler: async (ctx, args) => await pageToUpdate(ctx, args),
 });
 
 export const slugTaken = internalQuery({
@@ -750,12 +745,7 @@ export const upsertFromPublish = internalMutation({
     const evidence = evidencePatch(args);
     const existing =
       !args.force_new && args.source_path
-        ? await ctx.db
-            .query("artifacts")
-            .withIndex("by_user_path", (q) =>
-              q.eq("user_id", args.user_id).eq("source_path", args.source_path),
-            )
-            .first()
+        ? await pageToUpdate(ctx, { user_id: args.user_id, source_path: args.source_path, session: args.session_conversation_id, card: args.access?.card_only !== undefined })
         : null;
 
     const now = Date.now();
@@ -1241,9 +1231,7 @@ export async function commentAdmission(
   const admission = await pageAdmission(ctx, artifact, presented);
   if (!admission.blocked || !presented.from_app || presented.identity_token || !admission.identity) return admission;
   const inApp = admission.role === "owner"
-    || (admission.role === "teammate"
-      && !isExpired(artifact)
-      && (!isMemberGated(artifact) || (await memberGateAdmits(ctx, artifact, admission.identity.user._id))));
+    || (admission.role === "teammate" && !isExpired(artifact) && (await passesMemberGate(ctx, artifact, admission.identity.user._id)));
   return inApp ? { ...admission, blocked: null } : admission;
 }
 
@@ -1433,7 +1421,7 @@ async function emitCommentNotifications(
         for (const id of rosterIds) {
           if (notified.has(id)) continue;
           const u = await ctx.db.get(id as Id<"users">);
-          if (!u) continue;
+          if (!u || !(await mayNamePage(ctx, artifact, u._id))) continue;
           const handles = [u.github_username, u.name].filter(Boolean).map((s) => String(s).toLowerCase());
           if (handles.some((h) => mentions.has(h))) {
             await emit("mention", u._id, `${o.actorName} mentioned you on "${title}"`);
@@ -1443,7 +1431,7 @@ async function emitCommentNotifications(
       }
     }
   }
-  if (o.parentAuthorId && !notified.has(o.parentAuthorId.toString())) {
+  if (o.parentAuthorId && !notified.has(o.parentAuthorId.toString()) && (await mayNamePage(ctx, artifact, o.parentAuthorId))) {
     await emit("comment_reply", o.parentAuthorId, `${o.actorName} replied to your comment on "${title}"`);
   }
   if (!o.actedAsOwner && !notified.has(artifact.user_id.toString())) {
@@ -1909,10 +1897,10 @@ async function teammatesWhoCanSee(ctx: { db: QueryCtx["db"] }, artifact: Doc<"ar
 }
 
 /** Whether `viewerId` sees this page in their gallery: its owner, or a teammate
- * by teammatesWhoCanSee. Surfaces that list pages beside other work use this. */
+ * by teammatesWhoCanSee whom a closed page also admits. Surfaces that list pages beside other work use this. */
 export async function viewerSeesPage(ctx: { db: QueryCtx["db"] }, viewerId: Id<"users">, artifact: Doc<"artifacts">): Promise<boolean> {
   if (artifact.user_id === viewerId) return true;
-  return (await teammatesWhoCanSee(ctx, artifact)).has(viewerId.toString());
+  return (await teammatesWhoCanSee(ctx, artifact)).has(viewerId.toString()) && (await mayNamePage(ctx, artifact, viewerId));
 }
 
 /** Whether a member-gated page's token admits whoever presents it: it must be
@@ -1920,7 +1908,15 @@ export async function viewerSeesPage(ctx: { db: QueryCtx["db"] }, viewerId: Id<"
  * was handed to today (memberGateAdmits). */
 export async function teamGateAdmitsHolder(ctx: { db: QueryCtx["db"] }, artifact: Doc<"artifacts">, holder: string): Promise<boolean> {
   const userId = ctx.db.normalizeId("users", holder);
-  return !!userId && (await memberGateAdmits(ctx, artifact, userId));
+  return userId ? await memberGateAdmits(ctx, artifact, userId) : await readerKeyAdmits(ctx, artifact, holder);
+}
+
+/** Whether a teammate who sees the page may act on it from the app, where no key is presented: always on a page with no
+ * member gate, else only with keys that pass every wall behind the gate too (memberKeysFor). */
+async function passesMemberGate(ctx: { db: QueryCtx["db"] }, artifact: Doc<"artifacts">, userId: Id<"users">): Promise<boolean> {
+  if (!isMemberGated(artifact)) return true;
+  const keys = await memberKeysFor(ctx, artifact, userId);
+  return !!keys && opensWith(artifact, keys);
 }
 
 /** For the serve route: why this page's live data may not be served on an
@@ -1987,7 +1983,8 @@ export type VisiblePage = { row: Doc<"artifacts">; workspace: WorkspaceKey; auth
  *  The ranges are merged lazily newest first, so a gallery reads about `limit`
  *  pages plus one per range however large the team is. Every page is placed
  *  by the live rule (pageWorkspace) before it is kept, so a stale key can drop
- *  a page but never leak one. `perOwner` caps each range; `match` filters a
+ *  a page but never leak one. A closed page is listed to the people who may
+ *  open it (mayNamePage). `perOwner` caps each range; `match` filters a
  *  row by the key it claims before it costs a placement read, and again by
  *  its live key when the two differ. */
 export async function pagesVisibleTo(
@@ -2027,6 +2024,7 @@ export async function pagesVisibleTo(
   }
 
   const seen = new Map<string, any>();
+  const gateReads: GateReads = new Map();
   const authors = new Map<string, VisiblePage["author"]>();
   const authorOf = async (uid: Id<"users">) => {
     if (!authors.has(uid)) {
@@ -2046,6 +2044,7 @@ export async function pagesVisibleTo(
     const workspace = await pageWorkspace(ctx, row, seen);
     if (next.teams && !next.teams.has(workspace)) continue;
     if (opts.match && row.workspace !== workspace && !opts.match(row, workspace)) continue;
+    if (next.teams && !(await mayNamePage(ctx, row, userId, gateReads))) continue;
     rows.push({ row, workspace, author: await authorOf(row.user_id), mine: !next.teams });
   }
   for (const r of ranges) await r.it.return?.();
@@ -2129,7 +2128,7 @@ export const teamEditAuth = internalQuery({
       if (artifact.edit_mode !== "team") return null;
       const allowed = await teammatesWhoCanSee(ctx, artifact);
       if (!allowed.has(args.editor_user_id.toString())) return null;
-      if (isMemberGated(artifact) && !(await memberGateAdmits(ctx, artifact, args.editor_user_id))) return null;
+      if (!(await passesMemberGate(ctx, artifact, args.editor_user_id))) return null;
     }
     const editor = await ctx.db.get(args.editor_user_id);
     return {
