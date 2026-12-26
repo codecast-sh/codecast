@@ -18,6 +18,7 @@ import { openSubtasksOf } from '@codecast/web/lib/taskActions';
 import { convex } from '@/lib/convex';
 import { priorityHref } from '@codecast/web/lib/priorities';
 import { priorityWrites } from '@codecast/web/lib/priorityWrites';
+import { wasDispatchFailureReported } from '@codecast/web/lib/dispatchBinding';
 import { newSessionPrompt } from '@codecast/shared/contracts/priorityNewSession';
 import { getUndoHistory, pushUndo, showUndoToast } from '@platform/engine';
 import { appAlert, appPrompt, showActionSheet } from '@/lib/popups';
@@ -26,7 +27,7 @@ import { clearFinishedAlert, dayBar, dayLabel, moveToItems, priorityMenu, snooze
 import { openCompose } from '@/lib/compose';
 
 /** The owner's writes; a refusal puts the paint back and says the server's reason. */
-export const writes = priorityWrites((message) => appAlert("Couldn't save that", message));
+export const writes = priorityWrites((message, error) => { if (!wasDispatchFailureReported(error)) appAlert("Couldn't save that", message); });
 
 /**
  * The store's own undoable actions an item's ⋯ presses (web ItemActions), read when pressed. A session's write

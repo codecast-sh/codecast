@@ -10,6 +10,7 @@ import { useMutation } from 'convex/react';
 import { api } from '@codecast/convex/convex/_generated/api';
 import { useQueryNoThrow } from '@codecast/web/hooks/useQueryNoThrow';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
+import { wasDispatchFailureReported } from '@codecast/web/lib/dispatchBinding';
 import { sessionBringInLedger, tagRequestWords, type TagRequest } from '@codecast/web/components/consequential/sessionBringInLedger';
 import { ledgerLines } from '@codecast/web/components/consequential/roleOnline';
 import { Text as RNText } from '@/components/Themed';
@@ -34,7 +35,7 @@ export function TagRequests({ conversationId }: { conversationId: string }) {
   const busyOn = (r: Row) => busy === r.grant_id || busy === `bring:${r.grant_id}`;
   const act = (id: string, run: () => Promise<unknown>, failed: string) => {
     setBusy(id);
-    void run().catch(() => showNotice(failed)).finally(() => setBusy(null));
+    void run().catch((e) => { if (!wasDispatchFailureReported(e)) showNotice(failed); }).finally(() => setBusy(null));
   };
 
   const bringIn = (r: Row) => {

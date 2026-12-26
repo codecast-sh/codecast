@@ -10,7 +10,7 @@ import { pollUntil } from "../test-helpers/pollUntil.js";
 import { tryFileLockSync } from "../lockFile.js";
 import { releaseEndedRunTree, restoreRunWorktree } from "../workflow/runWorktree.js";
 import { reapDestroyed } from "./destroyGuard.js";
-import { heldRecordFile, noteHeldTrees } from "./heldRecord.js";
+import { birthMoves, heldRecordFile, noteHeldTrees } from "./heldRecord.js";
 import { heldTrashTick, startHeldTrashRestorer } from "./heldTrash.js";
 import { acquireWorkspace, destroyWorkspace } from "./lifecycle.js";
 import { CHECKING_PREFIX, KEPT_PREFIX, letGo, SWEEPING_PREFIX, sweepLockPath, sweepTrashAtLowPriority, sweepTrashDetached, TRASH_GRACE_MS } from "./trash.js";
@@ -95,6 +95,7 @@ beforeEach(() => {
   git(repo, "commit", "-qm", "init");
 });
 afterEach(() => {
+  birthMoves.back = process.platform === "darwin";
   KEYS.forEach((k, i) => { if (saved[i] === undefined) delete process.env[k]; else process.env[k] = saved[i]; });
   fs.rmSync(base, { recursive: true, force: true });
 });
@@ -289,6 +290,50 @@ test("a tree git gave another name is known by its folder: no sweep deletes it, 
   expect(git(tree(), "symbolic-ref", "HEAD")).toBe("refs/heads/a-branch-of-its-own");
   expect(git(tree(), "status", "--porcelain")).toBe("");
   expect(git(other, "status", "--porcelain")).toBe("");
+});
+
+/** Note the tree, which git gave another name, with a birth `ms` after its own for each of `offsets`, then end its run. */
+async function endedRunNotedBorn(...offsets: number[]): Promise<string> {
+  namesake();
+  await make();
+  noteWhileItStands();
+  const [[key, noted]] = Object.entries(JSON.parse(fs.readFileSync(heldRecordFile(), "utf8")).trees);
+  const cut = key.lastIndexOf(":");
+  const trees = Object.fromEntries(offsets.map((ms) => [`${key.slice(0, cut)}:${BigInt(key.slice(cut + 1)) + BigInt(ms) * 1_000_000n}`, noted]));
+  fs.writeFileSync(heldRecordFile(), JSON.stringify({ trees }));
+  await endRun();
+  return trash()[0];
+}
+
+test("where a birth moves back, a folder born before its note is the noted tree and goes back", async () => {
+  birthMoves.back = true;
+  await endedRunNotedBorn(60_000);
+  hold(tree());
+  expect(await restore()).toEqual([tree()]);
+});
+
+test.each([
+  ["born after its note, which took over the folder's number", true, [-60_000]],
+  ["that two notes with its number could be", true, [60_000, 120_000]],
+  ["born before its note where births never move", false, [60_000]],
+])("a folder %s does not go back, and is kept", async (_what, moves, offsets) => {
+  birthMoves.back = moves;
+  const t = await endedRunNotedBorn(...offsets); // left young: on a Mac, making it due would move its birth
+  hold(tree());
+  expect(await restore()).toEqual([]);
+  expect((await sweepTrashAtLowPriority(root())).held.map((h) => h.path)).toEqual([t]);
+});
+
+test("a folder born before the note of a tree no longer listed is any trash: kept while it may be a listed tree", async () => {
+  birthMoves.back = true;
+  const t = await endedRunNotedBorn(60_000);
+  const stands = path.join(root(), "stands");
+  fs.mkdirSync(stands);
+  hold(stands);
+  makeDue(t);
+  const { swept, held } = await sweepTrashAtLowPriority(root());
+  expect(swept).toEqual([]);
+  expect(held).toHaveLength(1);
 });
 
 /** Two sweeps, then a daemon that starts afresh, then two more: the marked piece is still there with the file only it holds. */

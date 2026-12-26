@@ -209,7 +209,11 @@ const serverSwitch = createServerSwitch({
   settings: settingsFile,
   relaunch: relaunchApp,
   clearStorage,
-  refresh: () => buildAppMenu(),
+  // A server forgotten without a restart takes its saved headers with it: its open apps stop.
+  refresh: () => {
+    buildAppMenu();
+    appsHost.accessChanged();
+  },
   current: CUSTOM_SERVER,
   local: !process.env.CODECAST_URL && BASE_URL === LOCAL_DEV_URL,
   envUrl: process.env.CODECAST_URL,
@@ -246,7 +250,11 @@ const headersEditor = require("./accessHeadersWindow").createHeadersEditor({
   BrowserWindow,
   dialog,
   settings: settingsFile,
-  relaunch: relaunchApp,
+  // Headers saved or removed: open apps of this server stop or load again at once, until the restart that applies them.
+  relaunch: () => {
+    appsHost.accessChanged();
+    return relaunchApp();
+  },
   vault: headerVault,
   customServer: CUSTOM_SERVER,
 });
@@ -391,6 +399,8 @@ const { createRegistry, safeStorageSealer } = require("./installedApps/registry"
 const { createConsentWindows } = require("./installedApps/consentWindow");
 const { nativeImaging } = require("./installedApps/icons");
 const { createAskAgent } = require("./installedApps/agentAsk");
+const { createServerPages } = require("./installedApps/serverPages");
+const { openAccessHeadersFor } = require("./installedApps/accessHeadersLink");
 const APPS_HOST = process.platform === "darwin" && process.env.CODECAST_APPS_HOST !== "electron" ? "mac" : "electron";
 // A from-source run may serve pages from elsewhere (installedApps/e2e) and
 // keep its bundles and host apart; a packaged build takes none of that from
@@ -421,6 +431,9 @@ const appsHost = createAppsHost({
     for (const win of BrowserWindow.getAllWindows()) if (shellAuthority.isShell(win.webContents)) win.webContents.send(channel, data);
   },
   pageOrigin: APPS_PAGE_ORIGIN,
+  // With a self-hosted server chosen, installs open from the address that server names, and use the headers saved for it.
+  serverPages: createServerPages({ server: CUSTOM_SERVER, settings: settingsFile, vault: headerVault, defaultOrigin: APPS_PAGE_ORIGIN }),
+  openAccessHeaders: (slug) => openAccessHeadersFor({ record: appsRegistry.get(slug), customServer: CUSTOM_SERVER, known: knownServers(settingsFile.load()), headersEditor, serverSwitch, dialog }),
   appsDir: path.join(app.getPath("userData"), "apps"),
   imaging: nativeImaging(nativeImage),
   shell,

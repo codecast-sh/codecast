@@ -270,6 +270,17 @@ describe("pageNewestFirst", () => {
     expect(Math.max(...readsPerPage)).toBeLessThanOrEqual(100 + 100);
   });
 
+  test("a cost spends the budget by row, hidden rows included, and stops with no row skipped", async () => {
+    const page = await pageNewestFirst({
+      streams: [stream("a", [[9, 1, true], [5, 1, true]]), stream("b", [[8, 1, false], [7, 1, true]])].map((rows) => (async function* () { yield* rows; })()),
+      limit: 50,
+      budget: 30,
+      cost: () => 10,
+      accept: (r) => r.visible,
+    });
+    expect(page).toEqual({ rows: [expect.objectContaining({ updated_at: 9 }), expect.objectContaining({ updated_at: 7 })], next: { t: 7, c: 1 } });
+  });
+
   test("a read with no member, or none with rows left, ends with no cursor", async () => {
     expect(await pageNewestFirst({ streams: [], limit: 10, budget: 10, accept: () => true })).toEqual({ rows: [], next: null });
     const { served } = await drainNewest({ a: stream("a", [[5, 1, false]]), b: [] }, 10, 10);

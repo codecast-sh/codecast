@@ -163,6 +163,20 @@ function resolveAccess({ settings, customServer, vault }) {
   }
 }
 
+/**
+ * The pairs saved for `server`, which need not be the one this run loads: the
+ * chosen server's record, or the one parked for it in the book when the person
+ * switched away (customServer.js switchPatch keeps it, sealed, under
+ * settings.servers[origin].access). Read fresh on every call, so a removal
+ * takes effect at once. Returns { pairs, convex } with pairs null when there
+ * are none or a value no longer opens.
+ */
+function resolveAccessFor({ settings, server, vault }) {
+  const stored = settings?.customServer === server ? settings.customServerAccess : settings?.servers?.[server]?.access;
+  const access = resolveAccess({ settings: { customServerAccess: stored }, customServer: server, vault });
+  return { pairs: access.origins.get(server) ?? null, convex: access.convex };
+}
+
 /** The names saved for the server this run loads, for the form (never a value). */
 function savedNames({ settings, customServer }) {
   const stored = settings?.customServerAccess;
@@ -223,6 +237,7 @@ module.exports = {
   senderMayCarry,
   createVault,
   resolveAccess,
+  resolveAccessFor,
   savedNames,
   sealAccess,
   urlPatterns,

@@ -156,6 +156,22 @@ export function isAccessProxyError(err: unknown): boolean {
   return !!err && typeof err === 'object' && (err as { accessProxyDenied?: unknown }).accessProxyDenied === true;
 }
 
+/** Why a server turned the phone's certificate away (lib/clientCert): it wanted
+ *  one and none was sent, or it refused the one sent. */
+export type CertRefusalKind = 'required' | 'rejected';
+
+/** The refusal an error carries, set by lib/clientCert certRefusedError. */
+export function clientCertRefusalOf(err: unknown): CertRefusalKind | null {
+  const kind = err && typeof err === 'object' ? (err as { clientCertRefused?: unknown }).clientCertRefused : undefined;
+  return kind === 'required' || kind === 'rejected' ? kind : null;
+}
+
+/** What the server form says when a check was turned away for want of a
+ *  certificate: it names the server and points to the row that fixes it. */
+export function clientCertProbeError(host: string, kind: CertRefusalKind): string {
+  return kind === 'required' ? `${host} needs a certificate. Use Add certificate` : `${host} refused the certificate. Use Replace`;
+}
+
 export type ServerProbe =
   | { ok: true; url: string; host: string; info: ServerInfo | null; compat: ServerCompat }
   | { ok: false; error: string };
@@ -172,6 +188,10 @@ export async function probeServer(input: string, ask: (url: string) => Promise<u
   } catch (err) {
     if (isMissingFunctionError(err)) return { ok: true, url: check.url, host: check.host, info: null, compat: 'unknown' };
     if (isAccessProxyError(err)) return { ok: false, error: `The access proxy at ${check.host} refused the app. Check the access headers.` };
+    const refusal = clientCertRefusalOf(err);
+    if (refusal) return { ok: false, error: clientCertProbeError(check.host, refusal) };
+    // The stored certificate cannot be read until the phone is unlocked: not a server problem.
+    if (err && typeof err === 'object' && (err as { clientCertLocked?: unknown }).clientCertLocked) return { ok: false, error: String((err as { message?: unknown }).message) };
     return { ok: false, error: `Couldn't reach a codecast server at ${check.host}` };
   }
 }

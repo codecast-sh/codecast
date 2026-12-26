@@ -59,11 +59,9 @@ for (const [name, card] of [
     act(() => noteCallRefused(id, Date.now() - 60_000));
     act(() => noteCallRefused("toolu_other", Date.now() + 1000));
     expect(optionButton(host, "Red")).toBeUndefined();
-    // The refusal row is written after the answer was sent, and the person answers again after reading it.
-    wait(5);
-    act(() => noteCallRefused(id, Date.now()));
+    // The refusal row carries the daemon's clock, and this device's may run behind it.
+    act(() => noteCallRefused(id, Date.now() + 5000));
     expect(optionButton(host, "Red")).toBeDefined();
-    wait(5);
     act(() => { optionButton(host, "Red")!.click(); });
     expect(sent).toHaveLength(2);
     expect(optionButton(host, "Blue")).toBeUndefined();
@@ -115,10 +113,8 @@ for (const [name, style, start] of [["the classic plan card", "classic", "Start 
     act(() => noteCallRefused(id, Date.now() - 60_000));
     act(() => noteCallRefused("toolu_other", Date.now() + 1000));
     expect(planButton(host, start)).toBeUndefined();
-    wait(5);
-    act(() => noteCallRefused(id, Date.now()));
+    act(() => noteCallRefused(id, Date.now() + 5000));
     expect(planButton(host, start)).toBeDefined();
-    wait(5);
     act(() => { planButton(host, start)!.click(); });
     expect(sent).toHaveLength(2);
     expect(planButton(host, start)).toBeUndefined();
