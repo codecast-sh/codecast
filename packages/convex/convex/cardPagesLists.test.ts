@@ -178,6 +178,18 @@ describe("the key a card's readers get", () => {
     expect((await w.serve(slug, query)).status).toBe(403);
   });
 
+  test("opens nothing on a page that has only a password and no card", async () => {
+    const w = await world();
+    const conv = await w.session("team");
+    const { slug } = await w.publish(conv);
+    const { query } = await reading(w, conv, slug);
+    const walled = await w.publish(conv, { source_path: "/w/walled.html", access: { password: "swatch" } });
+    expect((await w.page(walled.slug)).card_gate).toBeUndefined();
+    expect((await w.serve(slug, query)).text).toContain("Two swatches");
+    expect((await w.serve(walled.slug, query)).text).not.toContain("Two swatches");
+    for (const part of ["&meta=1", "&app=1"]) expect((await w.serve(walled.slug, `${query}${part}`)).status).toBe(403);
+  });
+
   test("opens its own card's page and no other, and the key can't be pointed elsewhere", async () => {
     const w = await world();
     const conv = await w.session("team");
