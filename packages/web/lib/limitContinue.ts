@@ -4,8 +4,8 @@
 // target, that proposal is the account. Web's park card and the phone's
 // recovery banner both read and act through here.
 
-import { AUTO_SWITCH_ATTEMPT_EVIDENCE_MS, fleetAccount, type CcUsage } from "@codecast/convex/convex/ccAccountsShared";
-import { classifyApiErrorBanner, fallbackProfiles, labeledUsageWindows, livePercent, modelLimitFamily, isUsageExhausted, pendingProposal } from "@codecast/shared/contracts";
+import { AUTO_CONTINUE_WINDOW_MS, AUTO_SWITCH_ATTEMPT_EVIDENCE_MS, fleetAccount, recoveryModeOf, type CcUsage } from "@codecast/convex/convex/ccAccountsShared";
+import { classifyApiErrorBanner, fallbackProfiles, labeledUsageWindows, livePercent, modelLimitFamily, isUsageExhausted, peggedWindow, pendingProposal } from "@codecast/shared/contracts";
 import { commitModelChange } from "./modelSwitch";
 import { useInboxStore } from "../store/inboxStore";
 import { isParkedDispatchError } from "../store/mutativeMiddleware";
@@ -31,6 +31,28 @@ export function codexSessionLogin(device: any, account: string | null | undefine
   if (!account) return codexActiveProfile(device);
   const profiles: LimitProfile[] = device?.codex_accounts?.profiles ?? [];
   return profiles.find((p) => p.name === account || p.email === account);
+}
+
+/** Will the recovery loop still act on a park when its account opens at `at`?
+ *  Switching accounts by itself, it acts on any park. In the other modes that
+ *  resume it leaves one older than AUTO_CONTINUE_WINDOW_MS alone (accountSwitch
+ *  recentEnough), so a weekly limit that opens days later stays parked. It looks
+ *  a little after the reset, never on it. An unknown reset promises nothing. */
+export function resumesByItselfAt(device: any, parkedAt: number | undefined, at: number | undefined): boolean {
+  if (!device) return false;
+  const mode = recoveryModeOf({ cc_auto_switch: device.auto_switch, cc_recovery_ask: device.ask_first, cc_auto_continue: device.auto_continue });
+  if (mode === "auto") return true;
+  if (mode === "off" || parkedAt == null || at == null) return false;
+  return at + RESET_LOOK_MARGIN_MS <= parkedAt + AUTO_CONTINUE_WINDOW_MS;
+}
+const RESET_LOOK_MARGIN_MS = 5 * 60_000;
+
+/** When the login a machine's Codex sessions start on can next run one: now
+ *  when its meter shows room, its reset when spent, undefined when unread. */
+export function machineCodexOpensAt(device: any, now: number): number | undefined {
+  const usage = codexActiveProfile(device)?.usage;
+  if (!usage) return undefined;
+  return isUsageExhausted(usage, now) ? peggedWindow(usage, now)?.resets_at : now;
 }
 
 /** When a login's meter was read with room after a park, or undefined. The same
