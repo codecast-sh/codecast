@@ -3,7 +3,8 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { EventEmitter } from "node:events";
-import { CodexAppServer, CodexRequestRefused, approvalResultForMethod, codexAuthIdentity, threadForkTimeoutMsForBytes, threadItemToMessage, threadItemsToMessages, type ApprovalRequest } from "./codexAppServer.js";
+import { CodexAppServer, CodexRequestRefused, codexAuthIdentity, threadForkTimeoutMsForBytes, threadItemToMessage, threadItemsToMessages } from "./codexAppServer.js";
+import { approvalResultForMethod, type ApprovalRequest } from "./codexApprovals.js";
 import { persistedPolicyFor } from "./codexTurnRecovery.js";
 import { pollUntil } from "./test-helpers/pollUntil.js";
 

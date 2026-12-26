@@ -8,6 +8,7 @@ import { codexAuthIdentity } from "./codexAuthDecode.js";
 import { extractInlineImages } from "./inlineImage.js";
 import { withWorktreeConfig } from "./worktreeEnv.js";
 import type { ParsedMessage, ToolCall, ToolResult, ImageBlock } from "./parser.js";
+import { APPROVAL_METHODS, approvalResultForMethod, type ApprovalRequest } from "./codexApprovals.js";
 
 export type SandboxMode = "read-only" | "workspace-write" | "danger-full-access";
 
@@ -219,14 +220,6 @@ function imageMediaTypeForPath(imagePath: string): string {
   return "image/png";
 }
 
-export interface ApprovalRequest {
-  id: number | string;
-  method: string;
-  params: Record<string, unknown>;
-  /** Whether Codex still waits for this answer: it has not been answered, cleared, or lost with its server. */
-  stillOpen: () => boolean;
-}
-
 export interface CodexAppServerOptions {
   log: (msg: string) => void;
   onApproval?: (threadId: string, approval: ApprovalRequest) => Promise<boolean>;
@@ -268,52 +261,12 @@ export function threadForkTimeoutMsForBytes(bytes: number): number {
   return Math.min(10 * 60_000, THREAD_START_TIMEOUT_MS + extraMib * 15_000);
 }
 
-const APPROVAL_METHODS = new Set([
-  "execCommandApproval",
-  "applyPatchApproval",
-  "item/commandExecution/requestApproval",
-  "item/fileChange/requestApproval",
-  "item/permissions/requestApproval",
-  "item/tool/requestUserInput",
-  "item/tool/call",
-]);
-
 const SILENT_NOTIFICATIONS = new Set([
   "thread/tokenUsage/updated",
   "account/rateLimits/updated",
   "turn/diff/updated",
   "item/commandExecution/terminalInteraction",
 ]);
-
-export function approvalResultForMethod(method: string, approved: boolean, params?: Record<string, unknown>): Record<string, unknown> {
-  switch (method) {
-    case "execCommandApproval":
-    case "applyPatchApproval":
-      return { decision: approved ? "approved" : "denied" };
-
-    case "item/commandExecution/requestApproval":
-      return { decision: approved ? "accept" : "decline" };
-
-    case "item/fileChange/requestApproval":
-      return { decision: approved ? "accept" : "decline" };
-
-    case "item/permissions/requestApproval": {
-      const requested = (params?.permissions || {}) as Record<string, unknown>;
-      return approved
-        ? { permissions: requested, scope: "session" }
-        : { permissions: {}, scope: "turn" };
-    }
-
-    case "item/tool/requestUserInput":
-      return { answers: {} };
-
-    case "item/tool/call":
-      return { contentItems: [], success: approved };
-
-    default:
-      return { decision: approved ? "approved" : "denied" };
-  }
-}
 
 export class CodexAppServer extends EventEmitter {
   private process: ChildProcess | null = null;

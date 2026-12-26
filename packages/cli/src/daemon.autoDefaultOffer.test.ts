@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { classifyWorkState } from "@codecast/shared/contracts";
-import { addOwnMessages, closeSyntheticPrompt, highlightFailureCount, HIGHLIGHT_HOLD_AFTER_FAILURES, selectHighlightedOption, selectRowHasLabel } from "./daemon.js";
+import { addOwnMessages } from "./ownMessages.js";
+import { closeSyntheticPrompt, highlightFailureCount, HIGHLIGHT_HOLD_AFTER_FAILURES, selectHighlightedOption, selectRowHasLabel } from "./daemon.js";
 import * as interactivePrompt from "./interactivePrompt.js";
 import { functionBlock } from "./test-helpers/sourceRegion.js";
 import { CLAUDE_KEEP_BYPASS_OPTION, isClaudeAutoDefaultOffer, isClaudeOnboardingScreen } from "./tmuxPaneState.js";

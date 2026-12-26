@@ -281,7 +281,6 @@ import {
   threadItemsToMessages,
   type ApprovalPolicy,
   type SandboxPolicy,
-  type ApprovalRequest,
   type ThreadItem,
 } from "./codexAppServer.js";
 import { CodexRecoveryQueue } from "./codexRecoveryQueue.js";
@@ -343,6 +342,8 @@ import { isPidAlive } from "./pidAlive.js";
 import { cursorDbOpenPath } from "./cursorDbPath.js";
 import { DAEMON_STOP_SIGKILL_MS } from "./shutdownBudget.js";
 import { InvalidateSync, type InvalidateSyncOptions } from "./invalidateSync.js";
+import type { ApprovalRequest } from "./codexApprovals.js";
+import { addOwnMessages, ownLines, queuedForVault, useOwnMessageQueue } from "./ownMessages.js";
 import { hookPromptStillOpen, watchPromptSettled } from "./permissionPromptWatch.js";
 import { describeRemovals, type RemovalPreview } from "./removalPreview.js";
 import { isOutsideGitRepo } from "./gitRepoProbe.js";
@@ -11706,32 +11707,6 @@ export function buildCodexUserTurnMessage(
 ): RawMessage {
   return { uuid: `codex-user-${pendingMessageId}`, role: "user", content, timestamp };
 }
-
-/**
- * Messages no transcript file holds. Until the Vault's first poll after a start
- * they wait in the retry queue, which is on disk: the caller (often a delivery)
- * goes on, and a restart keeps them.
- */
-type OwnMessages = Parameters<SyncService["addMessages"]>[0];
-export function queuedForVault(params: OwnMessages, queue = retryQueueRef): boolean {
-  if (vaultSettled() || !queue) return false;
-  queue.add("addMessages", params as unknown as Record<string, unknown>, "waiting for the Vault list");
-  return true;
-}
-export async function addOwnMessages(syncService: SyncService, params: OwnMessages): Promise<void> {
-  if (!queuedForVault(params)) await syncService.addMessages(params);
-}
-/** `syncService` for a line the daemon writes itself (lateAnswer.ts, planMenu.ts, memoryScope.ts): waits as addOwnMessages does, on disk before this returns. */
-export const ownLines = (syncService: SyncService, own?: RetryQueue) => ({
-  addMessage: async ({ conversationId, ...line }: { conversationId: string } & OwnMessages["messages"][number]) => {
-    const params = { conversationId, messages: [line] };
-    const queue = own ?? retryQueueRef; // asked now: the scheduler is built before the queue
-    if (queuedForVault(params, queue)) queue?.persistNow({ sync: true }); // the caller lets go of the only other copy next
-    else await syncService.addMessages(params);
-  },
-  cancelPendingMessage: (messageId: string) => syncService.cancelPendingMessage(messageId),
-  setSessionError: (...args: Parameters<SyncService["setSessionError"]>) => syncService.setSessionError(...args),
-});
 
 async function syncMessagesBatch(
   messages: RawMessage[],
@@ -32172,7 +32147,7 @@ async function main(): Promise<void> {
 
   // Start task scheduler
   const taskScheduler = new TaskScheduler({
-    syncService, notices: ownLines(syncService), config, log,
+    syncService, config, log,
     registerRun: async (run) => (await import("./triggerRunRegister.js")).triggerRunRegistrar({ syncService, config: () => activeConfig ?? config, gitInfo: getGitInfo, log })(run),
   });
   // A troubled boot holds the first poll back (bootPacing.ts); adoption of a
@@ -32379,7 +32354,7 @@ async function main(): Promise<void> {
     onEnqueue: () => updateState(),
   });
 
-  retryQueueRef = retryQueue;
+  retryQueueRef = retryQueue; useOwnMessageQueue(retryQueue);
 
   const updateState = () => {
     const health = retryQueue.getHealth();
