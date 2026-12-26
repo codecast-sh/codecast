@@ -22,8 +22,8 @@ import { canAccessConversation } from "./access";
 import { leavesNoMemory, resolveSearchSelf, searchParentLookup } from "./searchSelf";
 import { NO_MEMORY_CALLER_REFUSAL, NO_MEMORY_TARGET_REFUSAL, type Caller } from "./noMemory";
 
-/** How far up a session's birth links the gate walks. */
-const TREE_HOPS = 5;
+/** How far up a session's birth links the gate walks: one indexed read a hop. A deeper tree is read as if it ended here (docs/architecture/no-memory.md). */
+export const TREE_HOPS = 25;
 
 /** The session a conversation was started from: its parent (a subagent, a workflow station under its run's primary), else the session that spawned it, forked it, or ran the workflow it is the primary of. */
 function birthParentLookup(ctx: QueryCtx) {
@@ -41,33 +41,47 @@ function birthParentLookup(ctx: QueryCtx) {
   };
 }
 
-/** The sessions from `conv` up its birth links, `conv` first, as far as TREE_HOPS reaches. */
-async function ancestry(ctx: QueryCtx, conv: Doc<"conversations">): Promise<Doc<"conversations">[]> {
+/** What one call learns of the sessions above a session, read once: the caller's tree and the target's usually share most of their rows. */
+function birthWalk(ctx: QueryCtx) {
   const parentOf = birthParentLookup(ctx);
-  const chain: Doc<"conversations">[] = [];
-  let at: Doc<"conversations"> | null = conv;
-  for (let hops = 0; at && hops <= TREE_HOPS; hops++) {
-    chain.push(at);
-    const parentId = await parentOf(at);
-    at = parentId ? await ctx.db.get(parentId) : null;
-  }
-  return chain;
-}
-
-/** The topmost session without memory above `conv` (or `conv`), or null when none runs without memory. A child linked to its parent after it started has not copied the flag yet, so a flagged ancestor counts for it. */
-async function treeTop(ctx: QueryCtx, conv: Doc<"conversations">): Promise<Doc<"conversations"> | null> {
-  const chain = await ancestry(ctx, conv);
-  for (let i = chain.length - 1; i >= 0; i--) if (leavesNoMemory(chain[i])) return chain[i];
-  return null;
-}
-
-/** Whether `target` is `top` or was started below it. A parent link made by adopting (`adopted_at`: a drag, or a call with `adopt_parent`) is a move, not a start, so a path that crosses one is not a start: otherwise a session could adopt another under itself and read it. */
-async function startedUnder(ctx: QueryCtx, target: Doc<"conversations">, top: Doc<"conversations">): Promise<boolean> {
-  for (const c of await ancestry(ctx, target)) {
-    if (c._id === top._id) return true;
-    if (c.adopted_at != null && c.parent_conversation_id) return false;
-  }
-  return false;
+  const rows = new Map<string, Promise<Doc<"conversations"> | null>>();
+  const row = (id: Id<"conversations">) => {
+    let r = rows.get(String(id));
+    if (!r) rows.set(String(id), (r = ctx.db.get(id)));
+    return r;
+  };
+  /** The sessions from `conv` up its birth links, `conv` first, as far as TREE_HOPS reaches. */
+  const chains = new Map<string, Promise<Doc<"conversations">[]>>();
+  const ancestry = (conv: Doc<"conversations">): Promise<Doc<"conversations">[]> => {
+    let chain = chains.get(String(conv._id));
+    if (!chain) chains.set(String(conv._id), (chain = walkUp(conv)));
+    return chain;
+  };
+  const walkUp = async (conv: Doc<"conversations">): Promise<Doc<"conversations">[]> => {
+    const chain: Doc<"conversations">[] = [];
+    let at: Doc<"conversations"> | null = conv;
+    for (let hops = 0; at && hops <= TREE_HOPS; hops++) {
+      chain.push(at);
+      const parentId = await parentOf(at);
+      at = parentId ? await row(parentId) : null;
+    }
+    return chain;
+  };
+  /** The topmost session without memory above `conv` (or `conv`), or null when none runs without memory. A child linked to its parent after it started has not copied the flag yet, so a flagged ancestor counts for it. */
+  const treeTop = async (conv: Doc<"conversations">): Promise<Doc<"conversations"> | null> => {
+    const chain = await ancestry(conv);
+    for (let i = chain.length - 1; i >= 0; i--) if (leavesNoMemory(chain[i])) return chain[i];
+    return null;
+  };
+  /** Whether `target` is `top` or was started below it. A parent link made by adopting (`adopted_at`: a drag, or a call with `adopt_parent`) is a move, not a start, so a path that crosses one is not a start: otherwise a session could adopt another under itself and read it. */
+  const startedUnder = async (target: Doc<"conversations">, top: Doc<"conversations">): Promise<boolean> => {
+    for (const c of await ancestry(target)) {
+      if (c._id === top._id) return true;
+      if (c.adopted_at != null && c.parent_conversation_id) return false;
+    }
+    return false;
+  };
+  return { treeTop, startedUnder };
 }
 
 export type MemoryAccess = {
@@ -96,7 +110,8 @@ async function callerSession(ctx: QueryCtx, userId: Id<"users">, caller: Caller)
 export async function memoryVerdict(ctx: QueryCtx, userId: Id<"users">, caller: Caller, access: MemoryAccess): Promise<MemoryVerdict> {
   const self = await callerSession(ctx, userId, caller);
   if (!self) return { error: null, without_memory: false };
-  const top = await treeTop(ctx, self);
+  const { treeTop, startedUnder } = birthWalk(ctx);
+  const top = await treeTop(self);
   const without_memory = top !== null;
   if (access.listing && without_memory) return { error: NO_MEMORY_CALLER_REFUSAL, without_memory };
   const left_out: string[] = [];
@@ -107,8 +122,8 @@ export async function memoryVerdict(ctx: QueryCtx, userId: Id<"users">, caller: 
     // A reference that names nothing, or a session the caller may not read, is the handler's own answer.
     if (!target || !(await canAccessConversation(ctx, userId, target))) continue;
     const error = without_memory
-      ? (await startedUnder(ctx, target, top!)) ? null : NO_MEMORY_CALLER_REFUSAL
-      : (await treeTop(ctx, target)) && !(await startedUnder(ctx, target, self)) ? NO_MEMORY_TARGET_REFUSAL : null;
+      ? (await startedUnder(target, top!)) ? null : NO_MEMORY_CALLER_REFUSAL
+      : (await treeTop(target)) && !(await startedUnder(target, self)) ? NO_MEMORY_TARGET_REFUSAL : null;
     if (!error) continue;
     if (!access.batch) return { error, without_memory };
     left_out.push(ref);
@@ -122,5 +137,5 @@ export async function memoryVerdict(ctx: QueryCtx, userId: Id<"users">, caller: 
 /** Whether the caller runs without memory, for the writes that keep something for later sessions. */
 export async function callerRunsWithoutMemory(ctx: QueryCtx, userId: Id<"users">, caller: Caller): Promise<boolean> {
   const self = await callerSession(ctx, userId, caller);
-  return !!self && (await treeTop(ctx, self)) !== null;
+  return !!self && (await birthWalk(ctx).treeTop(self)) !== null;
 }

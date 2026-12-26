@@ -115,3 +115,20 @@ describe("a link that gives a session the flag hands it down", () => {
     expect(left.filter((f: any) => String(f.name).includes("handDownNoMemoryPage"))).toEqual([]);
   });
 });
+
+describe("the gate climbs a deep tree", () => {
+  test("a session twenty links below one without memory is closed to another agent and open to the one that started it", async () => {
+    const w = await world();
+    let above: unknown = w.quiet;
+    const below: unknown[] = [];
+    for (let i = 0; i < 20; i++) {
+      above = await w.conv({ title: `Deep ${i}`, session_id: `sess-deep-${i}`, parent_conversation_id: above });
+      below.push(above);
+    }
+    expect((await w.call("/cli/read", { conversation_id: "sess-deep-19" }, "sess-other")).status).toBe(403);
+    expect((await w.call("/cli/read", { conversation_id: "sess-deep-19" }, "sess-quiet")).status).toBe(200);
+    expect((await w.call("/cli/read", { conversation_id: "sess-deep-19" }, "sess-deep-0")).status).toBe(200);
+    // A session that has no flag of its own, twenty links down, is quiet for what it reads.
+    expect((await w.call("/cli/read", { conversation_id: "sess-other" }, "sess-deep-19")).status).toBe(403);
+  });
+});
