@@ -31,7 +31,7 @@ describe.if(process.platform === "darwin")("the process table read in-process", 
 
   // Under `script` a program has a terminal, as an agent has.
   const onTerminal = async (...argv: string[]) => {
-    const script = spawn("/usr/bin/script", ["-q", "/dev/null", ...argv], { stdio: ["pipe", "ignore", "ignore"] });
+    const script = spawn("/usr/bin/script", ["-q", "/dev/null", ...argv], { stdio: "ignore" }); // with a pipe for its input the program never appeared
     let pid: number | undefined;
     while (!(pid = darwinProcesses()!.find((p) => p.ppid === script.pid && p.tty !== "??" && p.comm !== "script")?.pid)) await Bun.sleep(20);
     return { pid, end: () => { process.kill(pid!, "SIGKILL"); script.kill("SIGKILL"); } };
