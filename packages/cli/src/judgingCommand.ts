@@ -162,6 +162,8 @@ export type AgentTryOutcome = {
   moment: string;
   ok: boolean;
   error?: string;
+  /** Why the product let no review of this moment start: nothing ran. */
+  refused?: string;
   findings: AgentFinding[];
   /** What the published judge of this name found on this moment, newest run first; absent for a moment given as a file. */
   before?: Array<{ judge_version: string; findings: Array<{ what: string; severity: number }> }>;
@@ -174,6 +176,7 @@ export type AgentTryOutcome = {
 
 /** An agent judge's try in words: each moment's findings, then the published judge's beside them. */
 export function formatAgentTry(o: AgentTryOutcome): string {
+  if (o.refused) return `${o.moment}: refused, nothing ran: ${o.refused}`;
   const head = `${o.moment}: ${o.ok ? `${o.findings.length} finding${o.findings.length === 1 ? "" : "s"}` : `failed, ${o.error}`}, ${Math.round(o.took_ms / 60_000)}m on ${o.account}, $${o.notional_usd.toFixed(2)} at list price`;
   const lines = [head, ...o.findings.map((f) => `  severity ${f.severity}: ${f.what}`)];
   const last = o.before?.[0];
@@ -202,17 +205,18 @@ async function tryAgentJudge(root: string, spec: JudgeSpec, version: string, mom
   const under = options.dir ? path.resolve(options.dir) : fs.mkdtempSync(path.join(os.tmpdir(), "judge-try-"));
   fs.mkdirSync(under, { recursive: true });
   const runs = await tryAgentReviews(claims, { root, under, log: (l) => console.error(fmt.muted(l)) });
-  const outcomes: AgentTryOutcome[] = runs.map(({ claim, dir, result }, i) => {
+  const outcomes: AgentTryOutcome[] = runs.map(({ claim, dir, result, refused }, i) => {
     const text = typeof result.findings_text === "string" ? result.findings_text : "";
     const findings = result.ok ? parseAgentFindings(text) : null;
     const shown = moments[i]!.shown;
     return {
       moment: claim.moment,
       ok: !!findings,
-      ...(findings ? {} : { error: String(result.error ?? "the findings turn held no findings list") }),
+      ...(refused ? { refused } : {}),
+      ...(findings ? {} : { error: refused ?? String(result.error ?? "the findings turn held no findings list") }),
       findings: findings ?? [],
       ...(shown ? { before: (shown.runs ?? []).filter((r: any) => r.judge === spec.name).map((r: any) => ({ judge_version: String(r.judge_version), findings: (r.findings ?? []).map((f: any) => ({ what: String(f.what ?? f.what_happened ?? ""), severity: Number(f.severity) || 0 })) })) } : {}),
-      account: String(result.account),
+      account: String(result.account ?? ""),
       took_ms: Number(result.took_ms) || 0,
       notional_usd: Number(result.notional_usd) || 0,
       dir,
