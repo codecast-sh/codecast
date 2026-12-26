@@ -19,6 +19,7 @@
 //    signals into its project, where grouping places them (findingGroups.ts).
 
 import { accountOfRunFor } from "./lib/poolLogins";
+import { gunzipSync, gzipSync, strFromU8, strToU8 } from "fflate";
 import { v } from "convex/values";
 import { action, internalAction, internalMutation, internalQuery, mutation, query } from "./functions";
 import { internal } from "./_generated/api";
@@ -34,10 +35,11 @@ import { MOMENTS_30D_ROOT, MOMENTS_KEPT_ROOT, replaysBucketFromEnv } from "./lib
 import { sha256Hex } from "./lib/hash";
 import { liveBodyKey, readKeptBody, readKeptJson } from "./lib/momentBody";
 import { putChunk } from "./lib/replayChunks";
+import { deleteHeldObjects } from "./lib/replayWrites";
 import { retireSignals } from "./judgeRetire";
 import { embedFinding, momentEvidence } from "./findingGroups";
 import { firstSentence } from "@codecast/shared/contracts/judges";
-import { recordMomentEvents } from "./moments";
+import { dropMomentText, recordMomentEvents } from "./moments";
 import { AGENT_FINDINGS_TURN, agentFindingSignal, agentJudgePrompt, agentRunFinding, agentSimilarText, parseAgentFindings, type AgentFinding, type ReviewTranscript } from "@codecast/shared/contracts/agentJudges";
 import { MOMENT_KIND } from "@codecast/shared/contracts/moments";
 
@@ -134,6 +136,7 @@ export const lease = internalMutation({
       if ((r.lease_until ?? 0) > now) continue;
       const again = r.attempts < REVIEW_TRIES;
       await ctx.db.patch(r._id, { status: again ? "queued" : "failed", error: `the machine running it (${r.claim_device ?? "unknown"}) stopped renewing its lease`, claim_device: undefined, lease_until: undefined, updated_at: now });
+      if (!again) await reviewOver(ctx, r);
     }
     const n = Math.min(Math.max(0, Math.floor(args.n)), CLAIM_MAX);
     const out: Array<{ review: Doc<"agent_reviews">; judge: Doc<"judges">; moment: Doc<"moments"> }> = [];
@@ -149,6 +152,7 @@ export const lease = internalMutation({
       const judge = judges.get(String(r.judge_id));
       if (!judge || judge.removed_at || !judge.agent) {
         await ctx.db.patch(r._id, { status: "cancelled", error: "its judge was removed or is no longer an agent judge", updated_at: now });
+        await reviewOver(ctx, r);
         continue;
       }
       if (judge.publisher_user_id !== auth.userId) continue;
@@ -240,6 +244,40 @@ export const renewForCli = mutation({
 
 // ── 3. Settle ──
 
+const reviewsOf = (ctx: any, momentId: Id<"moments">): Promise<Doc<"agent_reviews">[]> => ctx.db.query("agent_reviews").withIndex("by_moment", (q: any) => q.eq("moment_id", momentId)).collect();
+
+/**
+ * The product refused a moment: its text goes, with every transcript any
+ * review of it kept, and the ones still queued are cancelled with it. One
+ * running now is cancelled as it is handed back (settle).
+ */
+async function momentRefused(ctx: any, momentId: Id<"moments">, error: string | undefined): Promise<void> {
+  const reviews = await reviewsOf(ctx, momentId);
+  for (const o of reviews) {
+    await ctx.db.patch(o._id, { refused: true, transcript_key: undefined, transcript_bytes: undefined, ...(o.status === "queued" ? { status: "cancelled", error, updated_at: Date.now() } : {}) });
+  }
+  await deleteHeldObjects(ctx, reviews.map((o) => o.transcript_key));
+  await dropMomentText(ctx, momentId);
+}
+
+/**
+ * A review is over (filed, failed for good or cancelled). Where the source
+ * keeps text only for its reviews, the moment's text goes with the last of
+ * them: another judge's review of it that still has to run or file needs it.
+ */
+async function reviewOver(ctx: any, r: Doc<"agent_reviews">): Promise<void> {
+  if ((await ctx.db.get(r.source_id))?.config?.moment_retention !== "review") return;
+  if (!(await reviewsOf(ctx, r.moment_id)).some((o) => o._id !== r._id && (o.status === "queued" || o.status === "running" || (o.status === "done" && o.file)))) await dropMomentText(ctx, r.moment_id);
+}
+
+const NOT_KEPT = "[not kept: this source's text goes once it is reviewed]";
+/** A review's transcript (gzipped JSON) without the page it was given and what its tools returned: the review's own words and calls stay. */
+function withoutWhatItRead(gz: Uint8Array): Uint8Array<ArrayBuffer> {
+  const t = JSON.parse(strFromU8(gunzipSync(gz))) as ReviewTranscript;
+  const turns = t.turns.map((turn) => turn.map((e) => (e.kind === "prompt" || e.kind === "tool_result" ? { ...e, text: NOT_KEPT } : e)));
+  return new Uint8Array(gzipSync(strToU8(JSON.stringify({ ...t, turns }))));
+}
+
 const usageArg = v.object({ input: v.number(), output: v.number(), cache_read: v.number(), cache_write: v.number() });
 
 /** The review as its machine hands it back, checked: still running there. */
@@ -272,6 +310,8 @@ export const doneForCli = action({
     error: v.optional(v.string()),
     /** The session stopped for a reason that is not the review's (a usage limit): it queues again without spending a try. */
     retry: v.optional(v.boolean()),
+    /** The product no longer lets this moment be read (its gateway said so as the session was about to start): the review is cancelled, never queued again. */
+    refused: v.optional(v.boolean()),
     /** The second turn's answer: the findings JSON. */
     findings_text: v.optional(v.string()),
     /** The whole session (ReviewTranscript), gzipped and base64. */
@@ -286,12 +326,17 @@ export const doneForCli = action({
   handler: async (ctx, args): Promise<{ review: string; status: string; findings?: number; filed?: number; error?: string }> => {
     const h: { review: Doc<"agent_reviews">; judge: Doc<"judges">; moment: Doc<"moments">; source: Doc<"event_sources"> } = await ctx.runQuery(internal.agentReviews.handing, { api_token: args.api_token, device_id: args.device_id, review: args.review });
     const spent = { ...(args.account ? { account: args.account } : {}), ...(args.took_ms !== undefined ? { took_ms: args.took_ms } : {}), ...(args.turns !== undefined ? { turns: args.turns } : {}), ...(args.usage ? { usage: args.usage } : {}), ...(args.notional_usd !== undefined ? { notional_usd: args.notional_usd } : {}), ...(args.findings_turn_usd !== undefined ? { findings_turn_usd: args.findings_turn_usd } : {}) };
+    if (args.refused) {
+      const settled = await ctx.runMutation(internal.agentReviews.settle, { review_id: h.review._id, device_id: args.device_id, status: "cancelled", refused: true, error: (args.error || "the product refused it").slice(0, 500) });
+      return { review: args.review, status: settled ? "cancelled" : "settled" };
+    }
     let transcriptKey: string | undefined;
     let transcriptBytes: number | undefined;
     if (args.transcript_gz) {
       const bucket = replaysBucketFromEnv();
       if (bucket) {
-        const bytes = Uint8Array.from(atob(args.transcript_gz), (c) => c.charCodeAt(0));
+        const sent = Uint8Array.from(atob(args.transcript_gz), (c) => c.charCodeAt(0));
+        const bytes = h.source.config?.moment_retention === "review" ? withoutWhatItRead(sent) : sent;
         const keep = h.source.config?.moment_retention === "keep";
         transcriptKey = `${keep ? MOMENTS_KEPT_ROOT : MOMENTS_30D_ROOT}${h.review.source_id}/reviews/${h.review.short_id}-${(await sha256Hex(args.transcript_gz)).slice(0, 16)}.json.gz`;
         await putChunk(bucket, transcriptKey, bytes);
@@ -398,6 +443,7 @@ export const filed = internalMutation({
   args: { review_id: v.id("agent_reviews"), filed: v.number(), run_id: v.optional(v.id("judge_runs")) },
   handler: async (ctx, args) => {
     await ctx.db.patch(args.review_id, { filed: args.filed, file: undefined, ...(args.run_id ? { run_id: args.run_id } : {}), updated_at: Date.now() });
+    await reviewOver(ctx, (await ctx.db.get(args.review_id))!);
   },
 });
 
@@ -410,9 +456,11 @@ export const settle = internalMutation({
   args: {
     review_id: v.id("agent_reviews"),
     device_id: v.optional(v.string()),
-    status: v.union(v.literal("queued"), v.literal("done"), v.literal("failed")),
+    status: v.union(v.literal("queued"), v.literal("done"), v.literal("failed"), v.literal("cancelled")),
     error: v.optional(v.string()),
     refund: v.optional(v.boolean()),
+    /** The product no longer lets the moment be read: its text goes, and what an earlier try of this review kept. */
+    refused: v.optional(v.boolean()),
     findings: v.optional(v.number()),
     /** The findings as JSON, to file once settled (fileReview). */
     file: v.optional(v.string()),
@@ -427,17 +475,29 @@ export const settle = internalMutation({
   },
   handler: async (ctx, args): Promise<boolean> => {
     const r = await ctx.db.get(args.review_id);
-    if (!r || r.status !== "running" || (args.device_id && r.claim_device !== args.device_id)) return false;
+    if (!r || r.status !== "running" || (args.device_id && r.claim_device !== args.device_id)) {
+      // The transcript was stored before this: one no row names would never go.
+      if (r?.transcript_key !== args.transcript_key) await deleteHeldObjects(ctx, [args.transcript_key]);
+      return false;
+    }
     const now = Date.now();
-    const { review_id, device_id: _d, refund, status, file, ...rest } = args;
+    const { review_id, device_id: _d, refund, refused, status: asked, file, transcript_key, transcript_bytes, ...rest } = args;
+    // Refused while this one ran: it is not tried again, files nothing and keeps no transcript.
+    const status = r.refused ? "cancelled" : asked;
+    const kept = transcript_key && !r.refused ? { transcript_key, transcript_bytes } : {};
+    // An earlier try's transcript gives way to this one, and nothing else names it.
+    if (transcript_key) await deleteHeldObjects(ctx, [r.refused ? transcript_key : r.transcript_key !== transcript_key ? r.transcript_key : undefined]);
     await ctx.db.patch(r._id, {
       ...rest,
+      ...kept,
       status,
       ...(refund ? { attempts: Math.max(0, r.attempts - 1) } : {}),
       ...(status === "queued" ? { claim_device: undefined, lease_until: undefined } : { finished_at: now, lease_until: undefined }),
       ...(status === "done" ? { error: undefined, ...(file ? { file } : {}) } : {}),
       updated_at: now,
     });
+    if (refused) await momentRefused(ctx, r.moment_id, args.error);
+    if (status === "failed") await reviewOver(ctx, r);
     if (status === "done" && file) await ctx.scheduler.runAfter(0, internal.agentReviews.fileReview, { review_id });
     return true;
   },
@@ -518,13 +578,14 @@ export const cancelForCli = mutation({
     for (const r of rows) {
       if (args.batch && r.batch !== args.batch) continue;
       await ctx.db.patch(r._id, { status: "cancelled", error: "cancelled by a person", updated_at: now });
+      await reviewOver(ctx, r);
       cancelled++;
     }
     return { cancelled, left: rows.length === 1000 };
   },
 });
 
-/** `cast line reviews retry`: failed or cancelled reviews (of a batch, or all of a source) queue again with fresh tries. */
+/** `cast line reviews retry`: failed or cancelled reviews (of a batch, or all of a source) queue again with fresh tries, never one the product refused. */
 export const retryForCli = mutation({
   args: { ...scopeArgs, source: v.string(), batch: v.optional(v.string()), cancelled: v.optional(v.boolean()) },
   handler: async (ctx, args) => {
@@ -535,7 +596,7 @@ export const retryForCli = mutation({
     const now = Date.now();
     let queued = 0;
     for (const r of rows) {
-      if (args.batch && r.batch !== args.batch) continue;
+      if (r.refused || (args.batch && r.batch !== args.batch)) continue;
       await ctx.db.patch(r._id, { status: "queued", attempts: 0, error: undefined, updated_at: now });
       queued++;
     }

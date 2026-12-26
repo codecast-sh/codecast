@@ -35,6 +35,8 @@ export const MOMENT_LIMITS = {
   review_chars: 1_200_000,
   /** A source on 30-day retention keeps a body this long (the replays bucket's lifecycle rule on its prefix). */
   retention_ms: 30 * 24 * 60 * 60 * 1000,
+  /** A source on review retention keeps a body no longer than this, reviewed or not. */
+  review_retention_ms: 24 * 60 * 60 * 1000,
 } as const;
 
 /** How long a kind waits after its newest event before extraction, unless its extractor says otherwise. */
@@ -367,8 +369,8 @@ export function publishedFor<T extends { source?: string }>(files: readonly T[],
 /** Where moment bodies live: on the extractor's host (the default, nothing leaves it to storage) or in codecast. */
 export const MOMENT_STORAGES = ["host", "codecast"] as const;
 
-/** How long codecast keeps a source's bodies: 30 days (the default), or for as long as the moment exists. */
-export const MOMENT_RETENTIONS = ["30d", "keep"] as const;
+/** How long codecast keeps a source's bodies: 30 days (the default), for as long as the moment exists, or until its agent reviews are over (24 hours at most). */
+export const MOMENT_RETENTIONS = ["30d", "keep", "review"] as const;
 
 /**
  * Where a source's judges make their model calls (learning-loop.md LL10): api

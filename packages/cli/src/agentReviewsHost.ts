@@ -17,7 +17,10 @@
 //  - beside the judge's gateway, a loopback server started once from the
 //    judge's repo that reads the product's data read-only and holds its key,
 //    so the session never sees a key (every .env under home is unreadable to
-//    it, and every key-like variable is stripped from its environment);
+//    it, and every key-like variable is stripped from its environment); a
+//    gateway that opens sessions is asked for each review's subject as it
+//    starts, so the product can refuse one whose text it no longer lets out
+//    and answers each session for its own subject only (openSession);
 //  - with both turns given to the harness, the review and then the findings.
 // A run's directory holds what the harness wrote; it is handed back as the
 // transcript and the findings, and removed once the server has it. A daemon
@@ -192,21 +195,23 @@ export async function checkoutFor(root: string, inUse: Set<string>, now = Date.n
   return dir;
 }
 
-type Gateway = { key: string; child: ReturnType<typeof spawn>; env: Record<string, string> };
+/** What a judge's gateway printed: the env every review session gets, and where it opens a session for one subject when it does. */
+export type GatewayInfo = { env: Record<string, string>; session?: string };
+type Gateway = { key: string; child: ReturnType<typeof spawn>; info: GatewayInfo };
 const gateways = new Map<string, Gateway>();
 
-/** The judge's gateway, started once from its repo and kept while it lives: its {"env": …} line is what every review session gets. */
-export async function gatewayFor(root: string, rel: string, log: (l: string) => void): Promise<Record<string, string>> {
+/** The judge's gateway, started once from its repo and kept while it lives, as its {"env": …, "session": …} line describes it. */
+export async function gatewayFor(root: string, rel: string, log: (l: string) => void): Promise<GatewayInfo> {
   const file = path.join(root, ".codecast", "judges", rel);
   const version = (await git(path.dirname(file), ["hash-object", file])).stdout.trim();
   const key = `${file}@${version}`;
   const known = gateways.get(file);
-  if (known && known.key === key && known.child.exitCode === null) return known.env;
+  if (known && known.key === key && known.child.exitCode === null) return known.info;
   if (known) try { known.child.kill("SIGTERM"); } catch { /* gone */ }
   if (!fs.existsSync(file)) throw new Error(`the judge's gateway ${rel} is not in ${root}/.codecast/judges`);
   // The gateway holds the product's read key itself; it gets no model key either.
   const child = spawn(bunPath(), [file], { cwd: root, env: reviewEnv(process.env, { HOME: os.homedir() }), stdio: ["ignore", "pipe", "pipe"] });
-  const env = await new Promise<Record<string, string>>((resolve, reject) => {
+  const info = await new Promise<GatewayInfo>((resolve, reject) => {
     let out = "";
     const timer = setTimeout(() => reject(new Error(`the gateway ${rel} printed no {"env": …} line in 20s`)), 20_000);
     child.stdout!.on("data", (d: Buffer) => {
@@ -216,15 +221,55 @@ export async function gatewayFor(root: string, rel: string, log: (l: string) => 
       try {
         const parsed = JSON.parse(line);
         clearTimeout(timer);
-        resolve(Object.fromEntries(Object.entries(parsed?.env ?? {}).map(([k, v]) => [k, String(v)])));
+        resolve({ env: envOf(parsed?.env), ...(typeof parsed?.session === "string" ? { session: parsed.session } : {}) });
       } catch { /* a partial line */ }
     });
     child.stderr!.on("data", (d: Buffer) => log(`[REVIEWS] gateway: ${d.toString("utf8").trim().slice(0, 300)}`));
     child.on("exit", (code) => { clearTimeout(timer); reject(new Error(`the gateway ${rel} exited ${code}`)); });
   });
-  gateways.set(file, { key, child, env });
-  log(`[REVIEWS] gateway ${rel} up (${Object.keys(env).join(", ")})`);
-  return env;
+  gateways.set(file, { key, child, info });
+  log(`[REVIEWS] gateway ${rel} up (${Object.keys(info.env).join(", ")})`);
+  return info;
+}
+
+const envOf = (raw: unknown): Record<string, string> => Object.fromEntries(Object.entries((raw ?? {}) as Record<string, unknown>).map(([k, v]) => [k, String(v)]));
+
+/** The product refused this review: it is not run, now or later. */
+export class ReviewRefused extends Error {}
+
+/**
+ * The env of one review's session, asked for as it starts. A moment's text
+ * waits in the queue between its extraction and its review, and what the
+ * product let out then it may not let out now (someone asked to be deleted),
+ * so a gateway that names a `session` address is asked for the subject here:
+ * it answers {"env": …}, laid over its own, or {"refused": "why"}. No answer,
+ * or any other, starts nothing.
+ */
+export async function openSession(gateway: GatewayInfo, subject: string): Promise<Record<string, string>> {
+  if (!gateway.session) return gateway.env;
+  const resp = await fetch(gateway.session, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ subject }), signal: AbortSignal.timeout(60_000) });
+  const answer = (await resp.json().catch(() => null)) as { env?: unknown; refused?: unknown; error?: unknown } | null;
+  if (typeof answer?.refused === "string") throw new ReviewRefused(answer.refused);
+  if (!resp.ok || !answer?.env || typeof answer.env !== "object") throw new Error(`the judge's gateway opened no session (${resp.status}${typeof answer?.error === "string" ? `: ${answer.error}` : ""})`);
+  return { ...gateway.env, ...envOf(answer.env) };
+}
+
+/**
+ * The sessions of several reviews, opened together so a gateway slow to answer
+ * holds a pass once, never once per review (their leases lapse meanwhile).
+ * One env per item in order, or why its review does not start.
+ */
+export async function openSessions(items: Array<{ root: string; gateway?: string; subject: string }>, log: (l: string) => void): Promise<Array<Record<string, string> | Error>> {
+  const asError = (err: unknown) => (err instanceof Error ? err : new Error(String(err)));
+  // Each gateway starts once, one after another; one that did not start is not tried again for the next review.
+  const up = new Map<string, GatewayInfo | Error>();
+  for (const { root, gateway } of items) {
+    if (gateway && !up.has(`${root}\n${gateway}`)) up.set(`${root}\n${gateway}`, await gatewayFor(root, gateway, log).catch(asError));
+  }
+  return Promise.all(items.map(async ({ root, gateway, subject }) => {
+    const info = gateway ? up.get(`${root}\n${gateway}`)! : { env: {} };
+    return info instanceof Error ? info : openSession(info, subject).catch(asError);
+  }));
 }
 
 /** Stop every gateway this process started: a one-shot command's, once its sessions are done. */
@@ -405,7 +450,7 @@ function stopRun(dir: string) {
  * on a saved profile with room, its gateway started from `root`. Nothing is
  * handed back or filed; each result is what handBack would have sent.
  */
-export async function tryAgentReviews(claims: ReviewClaim[], o: { root: string; under: string; log: (line: string) => void; now?: () => number }): Promise<Array<{ claim: ReviewClaim; dir: string; result: ReturnType<typeof handBack> }>> {
+export async function tryAgentReviews(claims: ReviewClaim[], o: { root: string; under: string; log: (line: string) => void; now?: () => number }): Promise<Array<{ claim: ReviewClaim; dir: string; result: ReturnType<typeof handBack>; refused?: string }>> {
   const now = o.now ?? Date.now;
   const harness = harnessScript();
   if (!harness) throw new Error("this cast has no dry-run harness beside it (packages/cli/scripts/prompt-dry-run.ts), so it cannot run an agent judge");
@@ -415,28 +460,36 @@ export async function tryAgentReviews(claims: ReviewClaim[], o: { root: string; 
   const busy = new Map<string, number>();
   for (const r of heldRuns().filter((h) => h.alive)) busy.set(r.account, (busy.get(r.account) ?? 0) + 1);
   const profiles = tokenProfiles(await readActiveCredentialAsync());
-  const gatewayEnvs = new Map<string, Record<string, string>>();
   const runs: RunFiles[] = [];
+  const refused = new Map<ReviewClaim, string>();
   try {
-    for (const claim of claims) {
+    const sessions = await openSessions(claims.map((c) => ({ root: o.root, gateway: c.judge.agent.gateway, subject: c.subject })), o.log);
+    for (const [i, claim] of claims.entries()) {
+      const gatewayEnv = sessions[i]!;
+      if (gatewayEnv instanceof ReviewRefused) {
+        refused.set(claim, gatewayEnv.message);
+        o.log(`${claim.moment}: not run: ${gatewayEnv.message}`);
+        continue;
+      }
+      if (gatewayEnv instanceof Error) throw gatewayEnv;
       const account = rankAccounts(profiles, cfg, busy, cooling, now())[0];
       if (!account) throw new Error("no saved profile with a setup token has room for an agent judge session now (cast usage)");
-      const gw = claim.judge.agent.gateway;
-      if (gw && !gatewayEnvs.has(gw)) gatewayEnvs.set(gw, await gatewayFor(o.root, gw, o.log));
-      runs.push(startRun(claim, account, { checkout: o.root, gatewayEnv: gw ? gatewayEnvs.get(gw)! : {}, harness, castDir, dir: path.join(o.under, claim.review) }));
+      runs.push(startRun(claim, account, { checkout: o.root, gatewayEnv, harness, castDir, dir: path.join(o.under, claim.review) }));
       busy.set(account, (busy.get(account) ?? 0) + 1);
       o.log(`${claim.moment}: ${claim.judge.name} started on ${account}`);
     }
     // Running until its harness writes its exit, or its process is gone.
     const running = (dir: string) => !fs.existsSync(path.join(dir, "run", "exit.txt")) && pidAlive(Number(fs.existsSync(path.join(dir, "pid")) ? fs.readFileSync(path.join(dir, "pid"), "utf8").trim() : 0));
     while (runs.some((r) => running(r.dir) && now() < r.claim.deadline)) await new Promise((res) => setTimeout(res, 5_000));
-    return runs.map((r) => {
+    const results = new Map(runs.map((r) => {
       const late = running(r.dir);
       if (late) stopRun(r.dir);
       const result = handBack(r, now());
       if (late && !result.ok) result.error = `the session ran past its ${Math.round(r.claim.judge.agent.timeout_ms / 60_000)} minutes and was stopped`;
-      return { claim: r.claim, dir: r.dir, result };
-    });
+      return [r.claim, { claim: r.claim, dir: r.dir, result }] as const;
+    }));
+    // In the order they were given: the caller reads each beside its moment.
+    return claims.map((claim) => results.get(claim) ?? { claim, dir: "", result: { review: claim.review, ok: false }, refused: refused.get(claim)! });
   } catch (err) {
     for (const r of runs) stopRun(r.dir);
     throw err;
@@ -524,21 +577,30 @@ export async function tickReviews(deps: ReviewsTickDeps): Promise<{ handed: numb
   const claims: ReviewClaim[] = (await deps.post("/cli/reviews/claim", { device_id: deps.deviceId, slots: want })) ?? [];
   let started = 0;
   const inUse = new Set(held.map((r) => r.checkout));
-  for (const claim of claims) {
+  const rootOf = (claim: ReviewClaim) => cfg.roots?.[claim.source] ?? claim.judge.root;
+  const sessions = await openSessions(claims.map((c) => ({ root: rootOf(c), gateway: c.judge.agent.gateway, subject: c.subject })), deps.log);
+  for (const [i, claim] of claims.entries()) {
     const account = pick()[0];
     try {
+      const gatewayEnv = sessions[i]!;
+      if (gatewayEnv instanceof ReviewRefused) throw gatewayEnv;
       if (!account) throw new Error("no saved profile has room");
-      const root = cfg.roots?.[claim.source] ?? claim.judge.root;
+      const root = rootOf(claim);
       if (!root || !fs.existsSync(root)) throw new Error(`the judge's repo is not on this machine (${root || "no root"}); set it with cast line reviews run --root ${claim.source}=<path>`);
       const checkout = await checkoutFor(root, inUse, now());
       inUse.add(checkout);
-      const gatewayEnv = claim.judge.agent.gateway ? await gatewayFor(root, claim.judge.agent.gateway, deps.log) : {};
+      if (gatewayEnv instanceof Error) throw gatewayEnv;
       startRun(claim, account, { checkout, gatewayEnv, harness, castDir });
       busy.set(account, (busy.get(account) ?? 0) + 1);
       started++;
       deps.log(`[REVIEWS] ${claim.review} ${claim.moment} ${claim.subject} started on ${account}`);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
+      if (err instanceof ReviewRefused) {
+        deps.log(`[REVIEWS] ${claim.review}: refused by the product: ${message}`);
+        await deps.post("/cli/reviews/done", { device_id: deps.deviceId, review: claim.review, ok: false, refused: true, error: message.slice(0, 500) }).catch(() => {});
+        continue;
+      }
       deps.log(`[REVIEWS] ${claim.review}: could not start: ${message}`);
       await deps.post("/cli/reviews/done", { device_id: deps.deviceId, review: claim.review, ok: false, error: `could not start on ${deps.deviceId}: ${message}`.slice(0, 500), retry: true }).catch(() => {});
     }
