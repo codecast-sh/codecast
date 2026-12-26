@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import type { SecretMeta } from "@codecast/shared/contracts/secrets";
 import type { ReadSecret } from "../secrets/inject.js";
-import { fieldFor, originVerdict, withSubdomains, typeSecret, valueFor, SecretTypeRefusal, type FocusProbe, type SecretTypeDeps } from "./secretType.js";
+import type { CdpClient } from "./cdp.js";
+import { cdpSecretPage, fieldFor, originVerdict, withSubdomains, typeSecret, valueFor, SecretTypeRefusal, type FocusProbe, type SecretTypeDeps, type SecretTypePage } from "./secretType.js";
 
 const meta = (over: Partial<SecretMeta> = {}): SecretMeta =>
   ({ _id: "s1", short_id: "sc-1", name: "acme", kind: "login", status: "ready", workspace: "user:u", sites: ["login.acme.test"], created_by: "u", created_at: 0, updated_at: 0, ...over }) as SecretMeta;
@@ -103,7 +104,7 @@ function fakePage(urls: string[], probe: FocusProbe | FocusProbe[]) {
 
 const field: FocusProbe = { frame: "top", editable: true, docOrigin: "https://login.acme.test", key: "top|input|password|pw||" };
 
-function deps(page: ReturnType<typeof fakePage>["page"], reads: string[] = []): SecretTypeDeps {
+function deps(page: SecretTypePage, reads: string[] = []): SecretTypeDeps {
   return {
     meta: async (n) => (n === "acme" ? meta() : null),
     read: async (n) => {
@@ -198,6 +199,42 @@ describe("typeSecret", () => {
     const f = fakePage(["https://login.acme.test/"], [field, { frame: "top", editable: false, docOrigin: "https://login.acme.test" }]);
     await expect(typeSecret("acme", {}, deps(f.page))).rejects.toThrow(/not an editable text field/);
     expect(f.inserted).toEqual([]);
+  });
+  describe("a page the browser gives an opaque security origin", () => {
+    // What Chrome 159 answers for a page sent with a `sandbox` policy, as every published codecast page is.
+    const chrome = (url: string, securityOrigin = "://") => {
+      const typed: string[] = [];
+      const send = async (method: string, params: Record<string, unknown>) => {
+        if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "f1", url, securityOrigin } } };
+        if (method === "Page.createIsolatedWorld") return { executionContextId: 1 };
+        if (method === "Runtime.evaluate") return { result: { value: { ...field, docOrigin: new URL(url).origin } } };
+        if (method === "Input.insertText") typed.push(params.text as string);
+        return {};
+      };
+      return { typed, page: cdpSecretPage({ send } as unknown as CdpClient, "s", "#pw", async () => {}) };
+    };
+    const sealed = "https://pages.acme.test/abc";
+
+    test("takes a value by default, on the origin of the URL that served it", async () => {
+      for (const opaque of ["://", "null"]) {
+        const c = chrome(sealed, opaque);
+        expect((await typeSecret("acme", {}, { ...deps(c.page), strictSites: false })).origin).toBe("https://pages.acme.test");
+        expect(c.typed).toEqual(["hunter2-long"]);
+      }
+    });
+    test("is refused under strict Sites, even on a named site, before the value is read", async () => {
+      const c = chrome("https://login.acme.test/abc");
+      const reads: string[] = [];
+      await expect(typeSecret("acme", {}, deps(c.page, reads))).rejects.toThrow(/https:\/\/login\.acme\.test serves this page sandboxed/);
+      expect([reads, c.typed]).toEqual([[], []]);
+    });
+    test("still answers to https and the session allowlist, and a page no server sent is no site", async () => {
+      const policy = { sources: [{ file: "w.toml", key: "[browser] allow", patterns: ["docs.acme.test"] }], errors: [] };
+      const loose = (url: string, over = {}) => typeSecret("acme", {}, { ...deps(chrome(url).page), strictSites: false, ...over });
+      await expect(loose(sealed, { policy })).rejects.toThrow(/allowlist/);
+      await expect(loose("http://pages.acme.test/")).rejects.toThrow(/not https/);
+      await expect(loose("data:text/html,<input>")).rejects.toThrow(/no site/);
+    });
   });
   test("an unknown or requested secret", async () => {
     const f = fakePage(["https://login.acme.test/"], field);
