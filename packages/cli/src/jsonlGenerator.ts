@@ -9,6 +9,7 @@ import * as fs from "fs";
 import * as path from "path";
 import * as crypto from "crypto";
 import { isCompactionSummaryMessage, isMachineDeliveredMessage } from "@codecast/shared/contracts";
+import { latestCompactionSummaryIndex, summaryCoverageEnd } from "./compactionCoverage.js";
 import { CODECAST_IMPORT_NOTICE_PREFIX } from "./parser";
 import { claudeProjectDirName, encodePiCwdSlug } from "./projectPathResolver.js";
 import { buildCodexImportContext, type CodexImportItem } from "./codexImportContext.js";
@@ -134,27 +135,6 @@ export const IMPORT_INSTRUCTION_TOKENS = 20_000;
  *  Claude Code keeps the last messages before a compaction verbatim beside its
  *  summary, which was written without them; past those, the summary covers it. */
 export const IMPORT_PRESERVED_TOKENS = 20_000;
-
-/** The latest compaction summary, or -1. A rebuild starts there: Claude Code's
- *  own context after compacting was that summary and what followed it. */
-export function latestCompactionSummaryIndex(messages: ExportedMessage[]): number {
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    if (messages[i].role === "user" && isCompactionSummaryMessage(messages[i].content)) return i;
-  }
-  return -1;
-}
-
-/** Where the summary's coverage ends: the first row it does not cover. Usually
- *  the summary's own place; earlier when it was written ahead of its
- *  compaction, whose rows in between Claude Code keeps beside it. */
-function summaryCoverageEnd(messages: ExportedMessage[], summaryIndex: number): number {
-  const coversUntil = messages[summaryIndex]?.covers_until;
-  if (!coversUntil) return summaryIndex;
-  const until = Date.parse(coversUntil);
-  let end = summaryIndex;
-  while (end > 0 && Date.parse(messages[end - 1].timestamp) > until) end -= 1;
-  return end;
-}
 
 /** The human instructions in messages[from, to) a rebuild surfaces, newest
  *  first up to IMPORT_INSTRUCTION_TOKENS, returned in order. */
