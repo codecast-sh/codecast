@@ -61,9 +61,13 @@ async function treeTop(ctx: QueryCtx, conv: Doc<"conversations">): Promise<Doc<"
   return null;
 }
 
-/** Whether `target` is `top` or was started below it. */
+/** Whether `target` is `top` or was started below it. A parent link made by adopting (`adopted_at`: a drag, or a call with `adopt_parent`) is a move, not a start, so a path that crosses one is not a start: otherwise a session could adopt another under itself and read it. */
 async function startedUnder(ctx: QueryCtx, target: Doc<"conversations">, top: Doc<"conversations">): Promise<boolean> {
-  return (await ancestry(ctx, target)).some((c) => c._id === top._id);
+  for (const c of await ancestry(ctx, target)) {
+    if (c._id === top._id) return true;
+    if (c.adopted_at != null && c.parent_conversation_id) return false;
+  }
+  return false;
 }
 
 export type MemoryAccess = {
