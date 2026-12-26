@@ -417,7 +417,7 @@ Run \`cast image shot.png\` to get a stable link and Markdown. A URL works in pl
 
 Embed the link with \`![alt](url)\` in a reply or message, or with \`<img src="url">\` in a canvas. The alt text is the caption, so write a real one. An image shows small and folds past a short height, which suits most screenshots; when its detail is the point, add a title: \`![alt](url "wide")\` spans the column and shows the whole image, \`"small"\` makes a thumbnail. Images in one paragraph sit side by side, so \`![before](u1) ![after](u2)\` reads as a comparison.
 
-An uploaded image opens for anyone who has its address. \`cast image --closed shot.png\` makes one that only signed-in people of this session's workspace can open, on the web and the phone; everyone else sees a grey box, also in a conversation shared by link. Use it for a picture that shows people's data. A pull request, a chat outside codecast and a published page cannot show a closed image. \`cast image get <url>\` downloads one you may open.
+An uploaded image opens for anyone who has its address. \`cast image --closed shot.png\` makes one that only signed-in people of this session's workspace can open; everyone else sees a grey box, also in a conversation shared by link. A pull request, a chat outside codecast and a published page cannot show a closed image. \`cast image get <url>\` downloads one you may open.
 
 Use \`cast image rm <url>\` to permanently delete your upload. Every page that embeds it loses the image.
 
