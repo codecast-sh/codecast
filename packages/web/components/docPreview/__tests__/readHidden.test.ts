@@ -115,7 +115,9 @@ describe("a note with a custom mark", () => {
   test("a reference with no mark after it is shown with a star", async () => {
     const bare = `<w:r><w:footnoteReference w:customMarkFollows="1" w:id="2"/></w:r>`;
     expect(marks(await read(p(bare, fn(3)), parts))).toEqual(["*", "1"]);
-    expect(marks(await read(p(bare), parts))).toEqual(["*"]);
+    const alone = await read(p(bare), parts);
+    expect(marks(alone)).toEqual(["*"]);
+    expect(alone.notes.map((n) => n.label)).toEqual(["*"]);
   });
 
   test("the text after the mark in the same run is text, with its spaces: the sentence of the review reads whole", async () => {
@@ -156,6 +158,9 @@ describe("a note with a custom mark", () => {
     expect(marks(data)).toEqual(["*"]);
     expect(lines(data.blocks)).toEqual(["<fn>The price is 500 dollars."]);
     expect(marks(await read(p(run("\u2020\u2021Note")), parts))).toEqual(["\u2020\u2021"]);
+    // Symbols with no letter after them are a word of their own: `*(a)` and `#1` are marks.
+    expect(marks(await read(p(run("*(a) and text")), parts))).toEqual(["*(a)"]);
+    expect(marks(await read(p(run("#1")), parts))).toEqual(["#1"]);
   });
 
   test("the characters of the mark and the text are spent from the document once: a document of them stops where one of plain text does", async () => {
