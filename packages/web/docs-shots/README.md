@@ -18,6 +18,9 @@ bun packages/web/scripts/docs-shots.ts tasks --raw-only     # raw 2x PNGs only, 
 The script drives your own cast browser tab (it opens one on the shots server
 if you have none) and never borrows another session's. Open
 `http://127.0.0.1:3290/inbox?shots-theme=dark` to look around by hand.
+`cast dev --fixture` serves the same thing for looking at a screen you changed.
+The bell holds invented notifications there; the images load the page with
+`?shots-bell=quiet`, which empties it.
 
 ## Pieces
 

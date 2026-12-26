@@ -26,6 +26,10 @@ Read the root `AGENTS.md` first. Before building or changing a screen read `docs
 
 **Hot paths have exact-count budgets.** `scripts/perf-budgets.sh` holds what a warm conversation switch, the 5,000-session inbox and a long diff may cost (fetches, subscriptions, store writes, commits, layout reads), and `scripts/perf-bench.sh` times base against head with strobe. When a change moves a count, `perf/README.md` says how to read it and when to update it.
 
+## Looking at a screen
+
+**Look at a screen with `cast dev --fixture`.** It serves the web app over an invented workspace (`lib/acmeWorld`) with no account and no backend, and refuses to start if it could reach either. Use the ordinary `cast dev`, which signs in as the person, only when the change needs their real data. Where no browser can open it, say the look is not done.
+
 ## Interface languages
 
 The interface ships in English and Simplified Chinese; a person picks one in Settings › Appearance, and it follows them to every device (`clientState.ui.locale`). Anything not yet translated shows in English.

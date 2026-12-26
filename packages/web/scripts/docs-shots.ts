@@ -150,7 +150,7 @@ async function captureApp(tab: CastTab, shot: Shot): Promise<string> {
   // A page with no app shell (a public /share page) or a dev server reload
   // (an edit to the app) leaves no app to move inside: load it again.
   if (!(await tab.evaluate<boolean>(`!!(${BOOTED})`).catch(() => false)) && !(await tab.evaluate<boolean>(`!!window.__docsShots`).catch(() => false))) {
-    await tab.send("Page.navigate", { url: `${origin}/inbox` });
+    await tab.send("Page.navigate", { url: `${origin}/inbox?shots-bell=quiet` });
   }
   await until(tab, BOOTED, "the docs shots app to boot", 300_000);
   await tab.send("Emulation.setDeviceMetricsOverride", { width: vp.width, height: vp.height, deviceScaleFactor: 2, mobile: false });
@@ -257,7 +257,7 @@ async function frame(tab: CastTab, base: string, shot: Shot): Promise<Buffer> {
 const raws = new Map<string, string>();
 const failed: string[] = [];
 // One tab does everything: the app's shots, then each frame page.
-const tab = await tabOn(origin, `${origin}/inbox`);
+const tab = await tabOn(origin, `${origin}/inbox?shots-bell=quiet`);
 try {
   const rendered = wanted.filter((s) => s.route);
   if (rendered.length) {
