@@ -74,6 +74,34 @@ describe("an element the reader does not know is never dropped without a word", 
     expect((await read(inShape(textBody(`<a:p>${foreign}${run("a")}</a:p>`)))).left).toContain("other");
   });
 
+  test("an invented element at the root of a master or a layout sets the notice", async () => {
+    const invented = "<p:inventedElement><a:t>words nobody reads</a:t></p:inventedElement>";
+    const inMaster = await read(rect([1, 1, 2, 2]), { master: masterOf().replace("</p:sldMaster>", `${invented}</p:sldMaster>`) });
+    expect(inMaster.left).toContain("other");
+    const inLayout = await read(rect([1, 1, 2, 2]), { layout: layoutOf().replace("</p:sldLayout>", `${invented}</p:sldLayout>`) });
+    expect(inLayout.left).toContain("other");
+    expect((await read(rect([1, 1, 2, 2]))).left).toEqual([]);
+  });
+
+  test("a table frame with something beside the table, and a frame with no place on the slide, are announced", async () => {
+    const tableUri = "http://schemas.openxmlformats.org/drawingml/2006/table";
+    const grid = table([0, 0, 100, 100], [100], [tr([tc("kept")])]);
+    const inner = grid.slice(grid.indexOf("<a:tbl>"), grid.indexOf("</a:tbl>") + "</a:tbl>".length);
+    const beside = await read(frameOf(tableUri, [0, 0, 100, 100], `${inner}<p:inventedElement/>`));
+    expect(beside.left).toContain("other");
+    expect(shown(beside) + JSON.stringify(beside.slides[0].shapes)).toContain("kept");
+    const plain = await read(frameOf(tableUri, [0, 0, 100, 100], inner));
+    expect(plain.left).toEqual([]);
+    const placeless = await read(frameOf("http://schemas.openxmlformats.org/drawingml/2006/chart", [1, 1, 5, 5]).replace(/<p:xfrm>.*?<\/p:xfrm>/, ""));
+    expect(placeless.left).toContain("shapes");
+  });
+
+  test("a shape filled with a picture the file does not hold is announced", async () => {
+    const fill = '<a:blipFill><a:blip r:embed="rIdGone"/><a:stretch><a:fillRect/></a:stretch></a:blipFill>';
+    const d = await read(sp({ box: [1, 1, 2, 2], geom: "rect", fill }));
+    expect(d.left).toContain("images");
+  });
+
   test("a choice with no branch the reader can take sets the notice", async () => {
     const d = await read(`<mc:AlternateContent><mc:Choice Requires="am3d">${rect([1, 1, 2, 2])}</mc:Choice></mc:AlternateContent>`);
     expect(d.left).toContain("other");

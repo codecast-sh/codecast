@@ -250,12 +250,9 @@ export async function parseDeckPreview(bytes: Uint8Array, name: string): Promise
     }
     const notesPath = targetOf(rels, "notesSlide", sdir);
     if (notesPath) {
-      // Notes the deck has no room left for are notes left out.
-      if (spend.exhausted || spend.noteRoom() <= 0) spend.cut = true;
-      else {
-        const notes = await side(notesPath, (sc) => (openRoot(sc, "p:notes") ? readNotes(sc, spend) : undefined));
-        if (notes) slide.notes = notes;
-      }
+      // The notes have a budget of their own: text past it is cut and says so (notes.ts), so a page with no room left is still read.
+      const notes = await side(notesPath, (sc) => (openRoot(sc, "p:notes") ? readNotes(sc, spend) : undefined));
+      if (notes) slide.notes = notes;
     }
     // Comments made on the slide are not shown: said, when there is one.
     for (const target of commentParts(rels, sdir)) {

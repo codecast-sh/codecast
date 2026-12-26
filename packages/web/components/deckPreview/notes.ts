@@ -39,10 +39,7 @@ export function readNotes(sc: Scanner, spend: Spend): string | undefined {
                   // Text cut at what the notes may hold says so.
                   if (t.length >= limit && raw.length > limit) spend.cut = true;
                   line += t;
-                } else {
-                  sc.text();
-                  spend.cut = true;
-                }
+                } else sc.text(); // no room: the paragraph says so when it ends, below
                 return Walk.Done;
               });
               return Walk.Done;
