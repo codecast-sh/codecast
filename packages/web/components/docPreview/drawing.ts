@@ -12,6 +12,21 @@ import type { Scanner } from "./xml";
 /** Text of an alt attribute, within what is kept. */
 const altOf = (raw: string | undefined): string => unescapeUpTo(raw ?? "", DOC_PREVIEW_MAX_ALT);
 
+/** What a `graphicData` may hold that the reader draws or says it does not: a picture, a chart, a diagram, a shape or a group of them, ink. Any other kind is left out, and the document says so. */
+const KNOWN_GRAPHICS = new Set([
+  "http://schemas.openxmlformats.org/drawingml/2006/picture",
+  "http://schemas.openxmlformats.org/drawingml/2006/chart",
+  "http://schemas.openxmlformats.org/drawingml/2006/diagram",
+  "http://schemas.openxmlformats.org/drawingml/2006/lockedCanvas",
+  "http://schemas.microsoft.com/office/drawing/2014/chartex",
+  "http://schemas.microsoft.com/office/word/2010/wordprocessingShape",
+  "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup",
+  "http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas",
+  "http://schemas.microsoft.com/office/word/2010/wordprocessingInk",
+]);
+/** Shapes of the old markup that draw a figure and no text of their own. */
+const VML_SHAPES = new Set(["v:rect", "v:roundrect", "v:oval", "v:line", "v:polyline", "v:arc", "v:curve"]);
+
 /** English Metric Units (914,400 to the inch) to px, within what a page can show. */
 function emu(v: string | undefined): number | undefined {
   const n = v === undefined || v.length > 14 ? NaN : Number(v);
@@ -45,6 +60,11 @@ export function readDrawing(st: St, readBlocks: (ctx: Ctx, sc: Scanner, out: Blo
   let w: number | undefined;
   let h: number | undefined;
   let alt = "";
+  /** What the drawing held: figures with no text (a line, a rectangle), the ones that hold text, and what was drawn from it. */
+  let shapes = 0;
+  let texted = 0;
+  let drew = 0;
+  let unknown = false;
   while (sc.depth > target) {
     if (!sc.next()) return;
     if (sc.type !== 1) continue;
@@ -56,22 +76,44 @@ export function readDrawing(st: St, readBlocks: (ctx: Ctx, sc: Scanner, out: Blo
       case "wp:docPr":
         alt = altOf(sc.attr("descr") || sc.attr("title"));
         break;
+      case "a:graphicData": {
+        const uri = sc.attr("uri");
+        if (uri !== undefined && !KNOWN_GRAPHICS.has(uri)) unknown = true;
+        break;
+      }
+      case "wps:wsp":
+        shapes++;
+        break;
+      case "wps:txbx":
+      case "v:textbox":
+        texted++;
+        break;
+      case "wpi:wpi":
+        put(st, { k: "ph", what: "ink" });
+        drew++;
+        sc.skip();
+        break;
       case "a:blip":
+        drew++;
         addImage(st, sc.attr("r:embed"), sc.attr("r:link"), alt, w, h);
         w = h = undefined;
         break;
       case "v:imagedata":
+        drew++;
         addImage(st, sc.attr("r:id") ?? sc.attr("o:relid"), sc.attr("r:link"), altOf(sc.attr("o:title")));
         break;
       case "c:chart":
       case "cx:chart":
+        drew++;
         put(st, { k: "ph", what: "chart" });
         break;
       case "dgm:relIds":
+        drew++;
         put(st, { k: "ph", what: "diagram" });
         break;
       case "m:oMath":
       case "m:oMathPara":
+        drew++;
         put(st, { k: "ph", what: "equation" });
         sc.skip();
         break;
@@ -90,9 +132,14 @@ export function readDrawing(st: St, readBlocks: (ctx: Ctx, sc: Scanner, out: Blo
         if (blocks.length) {
           ctx.spendBlock();
           st.after.push({ k: "box", blocks });
+          drew++;
         }
         break;
       }
+      default:
+        if (VML_SHAPES.has(sc.name)) shapes++;
     }
   }
+  // A figure with no text of its own, a kind of graphic the reader has no name for, or a drawing that gave nothing at all: left out.
+  if (unknown || shapes > texted || (drew === 0 && texted === 0)) ctx.omit("shapes");
 }

@@ -18,6 +18,9 @@ export class Styles {
   private defaults: { p: PProps; r: RProps } = { p: {}, r: {} };
   /** The paragraph style a paragraph with no style has (Normal): `w:default="1"`. */
   private defaultParagraph: string | undefined;
+  /** Styles were left out for want of room; `lost` says a paragraph or run asked for one of them. */
+  private over = false;
+  lost = false;
 
   /** Reads the styles part; the scanner is at its start. */
   static read(sc: Scanner): Styles {
@@ -38,7 +41,10 @@ export class Styles {
         continue;
       }
       if (sc.name !== "w:style") continue;
-      if (styles.raw.size >= DOC_PREVIEW_MAX_STYLES) break;
+      if (styles.raw.size >= DOC_PREVIEW_MAX_STYLES) {
+        styles.over = true;
+        break;
+      }
       const id = sc.attr("w:styleId");
       if (id && sc.attr("w:type") === "paragraph" && sc.attr("w:default") !== undefined && isOn(sc.attr("w:default")) && styles.defaultParagraph === undefined) styles.defaultParagraph = id;
       const style: RawStyle = { name: "", p: {}, r: {} };
@@ -79,7 +85,10 @@ export class Styles {
     for (let at: string | undefined = id; at && !seen.has(at) && chain.length < DOC_PREVIEW_MAX_STYLE_DEPTH; ) {
       seen.add(at);
       const style = this.raw.get(at);
-      if (!style) break;
+      if (!style) {
+        if (this.over) this.lost = true;
+        break;
+      }
       chain.push(style);
       at = style.basedOn;
     }

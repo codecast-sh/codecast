@@ -6,18 +6,21 @@
 import { failureOf } from "../filePreview/failureOf";
 import { SheetFileError, openZip } from "../sheets/xlsxZip";
 import { readBody, readNotes } from "./body";
-import { Ctx, partPath, readRels, type Rel } from "./context";
+import { Ctx, partPath, readRels, type NoteKind, type Rel } from "./context";
 import { imageKindByName, sniffImage } from "./images";
+import { holdsContent, readNoteFormats } from "./omitted";
 import {
   DOC_PREVIEW_MAX_EVENTS,
   DOC_PREVIEW_MAX_IMAGE_BYTES,
   DOC_PREVIEW_MAX_IMAGE_PIXELS,
   DOC_PREVIEW_MAX_IMAGES,
   DOC_PREVIEW_MAX_IMAGES_TOTAL_BYTES,
+  DOC_PREVIEW_MAX_IMAGES_TOTAL_PIXELS,
+  DOC_PREVIEW_MAX_SIDE_PARTS,
   DOC_PREVIEW_MAX_SIDE_EVENTS,
   DOC_PREVIEW_ZIP,
 } from "./limits";
-import type { Block, DocImage, DocPreviewData, Inline, Placeholder } from "./model";
+import { LEFT_KINDS, type Block, type DocImage, type DocPreviewData, type Inline, type Placeholder } from "./model";
 import { Numbering } from "./numbering";
 import { Styles } from "./styles";
 import { Cut, Damaged, Scanner } from "./xml";
@@ -30,6 +33,13 @@ const notDocx = () => new SheetFileError("This file isn't a valid .docx", "inval
 const relOfType = (rels: Map<string, Rel>, type: string): string | undefined => {
   for (const rel of rels.values()) if (!rel.external && rel.type.endsWith(`/${type}`)) return rel.target;
   return undefined;
+};
+
+/** The targets of every relationship of a type, each once. */
+const relsOfType = (rels: Map<string, Rel>, type: string): string[] => {
+  const targets = new Set<string>();
+  for (const rel of rels.values()) if (!rel.external && rel.type.endsWith(`/${type}`)) targets.add(rel.target);
+  return [...targets];
 };
 
 /** A part's text by its byte order mark: UTF-16 as Word's older tools and some converters write it, else UTF-8. */
@@ -93,6 +103,8 @@ export async function parseDocPreview(bytes: Uint8Array, name: string): Promise<
   if (xml === undefined) throw notDocx();
   const ctx = new Ctx(styles, numbering, { left: DOC_PREVIEW_MAX_EVENTS }, DOC_PREVIEW_MAX_IMAGES);
   ctx.cut = sideCut;
+  const formats = await side(partOf("settings", "word/settings.xml"), readNoteFormats);
+  if (formats) for (const kind of ["footnote", "endnote"] as NoteKind[]) ctx.noteFormat[kind] = formats[kind] ?? ctx.noteFormat[kind];
   ctx.rels = rels;
   ctx.dir = dir;
   let blocks: Block[];
@@ -123,11 +135,35 @@ export async function parseDocPreview(bytes: Uint8Array, name: string): Promise<
       else throw e;
     }
   }
-  const notes = ctx.noteOrder.map((n, i) => ({ n: i + 1, blocks: bodies.get(`${n.kind}:${n.id}`) ?? [] }));
+  // Footnotes are listed before endnotes, each in the order it was mentioned; a note's `n` is its place in the order of mention.
+  const notes = ctx.noteOrder
+    .map((n, i) => ({ n: i + 1, label: n.label, kind: n.kind, blocks: bodies.get(`${n.kind}:${n.id}`) ?? [] }))
+    .sort((a, b) => (a.kind === b.kind ? a.n - b.n : a.kind === "footnote" ? -1 : 1))
+    .map(({ n, label, blocks }) => ({ n, label, blocks }));
+
+  // Headers, footers and comments are not drawn: each kind the file really has something in is named on the page.
+  for (const [kind, type] of [["headers", "header"], ["footers", "footer"], ["comments", "comments"]] as const) {
+    const targets = relsOfType(rels, type);
+    if (targets.length > DOC_PREVIEW_MAX_SIDE_PARTS) ctx.omit(kind);
+    for (const target of targets.slice(0, DOC_PREVIEW_MAX_SIDE_PARTS)) {
+      if (ctx.left.has(kind)) break;
+      let holds: boolean;
+      try {
+        const partXml = await text(partPath(dir, target));
+        holds = partXml !== undefined && holdsContent(new Scanner(partXml, { left: DOC_PREVIEW_MAX_SIDE_EVENTS }), kind === "comments");
+      } catch (e) {
+        // A part that cannot be read may hold anything.
+        if (!(e instanceof Cut || e instanceof Damaged || e instanceof SheetFileError)) throw e;
+        holds = true;
+      }
+      if (holds) ctx.omit(kind);
+    }
+  }
 
   // The images the document uses, each read once, each only if it is a picture a browser draws safely.
   const images: DocImage[] = [];
   let spent = 0;
+  let pixels = 0;
   for (const [part, uses] of ctx.imageUses) {
     let what: Placeholder = imageKindByName(part);
     let found: DocImage | undefined;
@@ -135,8 +171,13 @@ export async function parseDocPreview(bytes: Uint8Array, name: string): Promise<
       let data = zip.has(part) ? await zip.read(part, Math.min(DOC_PREVIEW_MAX_IMAGE_BYTES, DOC_PREVIEW_MAX_IMAGES_TOTAL_BYTES - spent)) : undefined;
       const sniff = data && sniffImage(data);
       if (data && sniff) {
+        // Each part counts once, in the order the document first uses it, against what all the pictures together may ask a browser to decode.
         if (sniff.w * sniff.h > DOC_PREVIEW_MAX_IMAGE_PIXELS) what = "tooLarge";
-        else {
+        else if (pixels + sniff.w * sniff.h > DOC_PREVIEW_MAX_IMAGES_TOTAL_PIXELS) {
+          what = "tooLarge";
+          ctx.omit("images");
+        } else {
+          pixels += sniff.w * sniff.h;
           // A stored part is a view of the whole file: the image keeps only its own bytes.
           if (data.byteLength !== data.buffer.byteLength) data = data.slice();
           spent += data.length;
@@ -151,5 +192,5 @@ export async function parseDocPreview(bytes: Uint8Array, name: string): Promise<
       for (const use of uses) use.at = images.length - 1;
     } else for (const use of uses) toPlaceholder(use, what);
   }
-  return { blocks, notes, images, cut: ctx.cut };
+  return { blocks, notes, images, cut: ctx.cut || styles.lost || numbering.lost, left: LEFT_KINDS.filter((k) => ctx.left.has(k)) };
 }

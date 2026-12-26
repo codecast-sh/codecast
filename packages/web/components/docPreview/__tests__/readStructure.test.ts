@@ -227,7 +227,7 @@ describe("notes", () => {
 
   test("a note a text mentions and the file lacks is an empty note, and a document with notes and no text is not empty", async () => {
     const data = await read(p(ref(9)), { footnotes: foot(1, "x") });
-    expect(data.notes).toEqual([{ n: 1, blocks: [] }]);
+    expect(data.notes).toEqual([{ n: 1, label: "1", blocks: [] }]);
   });
 });
 

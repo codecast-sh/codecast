@@ -360,7 +360,7 @@ describe("places an image is drawn", () => {
 describe("source of the doors", () => {
   const src = (name: string) => readFileSync(new URL(`../${name}`, import.meta.url), "utf8");
   test("nothing but Ctx.inline and Ctx.cell pushes to the runs of a paragraph or the cells of a row", () => {
-    for (const file of ["body.ts", "drawing.ts", "inline.ts", "numbering.ts"]) {
+    for (const file of ["body.ts", "drawing.ts", "inline.ts", "numbering.ts", "table.ts", "fields.ts", "omitted.ts"]) {
       const text = src(file);
       expect(text).not.toMatch(/\.runs\.push\(/);
       expect(text).not.toMatch(/\.cells\.push\(/);

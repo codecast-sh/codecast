@@ -6,7 +6,7 @@
 import type { PaletteColor } from "@codecast/shared/artifacts/sheets";
 
 /** What an element the preview cannot draw is called, for the placeholder that stands in for it. */
-export type Placeholder = "chart" | "equation" | "object" | "diagram" | "svg" | "emf" | "wmf" | "image" | "tooLarge" | "linked" | "nested";
+export type Placeholder = "chart" | "equation" | "object" | "diagram" | "svg" | "emf" | "wmf" | "image" | "tooLarge" | "linked" | "nested" | "embedded" | "ink";
 
 export type Inline =
   | {
@@ -29,8 +29,8 @@ export type Inline =
   /** An image: `at` indexes `DocPreviewData.images`; width and height are the size the document gave it, in px. */
   | { k: "img"; at: number; alt: string; w?: number; h?: number }
   | { k: "ph"; what: Placeholder; alt?: string }
-  /** A footnote or endnote mark; `n` is its number as shown, and `first` marks the first mention of that note (the one the note links back to). */
-  | { k: "fn"; n: number; first?: true };
+  /** A footnote or endnote mark; `n` is the note's place among all the notes (what ties the mark to its note), `label` what the mark says (a footnote counts 1, 2, an endnote i, ii), and `first` marks the first mention of that note (the one the note links back to). */
+  | { k: "fn"; n: number; label: string; first?: true };
 
 export type ListInfo = { ordered: boolean; level: number; label: string };
 
@@ -62,11 +62,17 @@ export type Block =
 /** An image's bytes as the file holds them, and what they are (found by their first bytes, never their name). */
 export type DocImage = { bytes: Uint8Array; type: "image/png" | "image/jpeg" | "image/gif" | "image/webp"; w: number; h: number };
 
+/** What a document holds that the page does not draw, by what to tell the reader: the page lists them in this order. */
+export const LEFT_KINDS = ["headers", "footers", "comments", "shapes", "images", "other"] as const;
+export type Left = (typeof LEFT_KINDS)[number];
+
 export type DocPreviewData = {
   blocks: Block[];
-  /** Footnotes then endnotes, numbered in the order they are first mentioned. */
-  notes: Array<{ n: number; blocks: Block[] }>;
+  /** Footnotes then endnotes, each in the order they are first mentioned, each series counted on its own. */
+  notes: Array<{ n: number; label: string; blocks: Block[] }>;
   images: DocImage[];
   /** The reader stopped before the end of the document (a cap), or cut a run's text. */
   cut: boolean;
+  /** What the document holds that is not drawn and not a placeholder: the page says so, with Download beside it. Empty for an ordinary document. */
+  left: Left[];
 };

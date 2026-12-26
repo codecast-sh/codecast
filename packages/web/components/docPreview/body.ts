@@ -2,30 +2,24 @@
 // inside paragraphs and what they hold. A block is pushed only once it is whole,
 // so a read that runs out of budget keeps every block it finished and nothing
 // half-built. Nesting is followed to a depth and stepped over past it.
-import { snapColor } from "../sheets/paletteHex";
-import { safeLink } from "../filePreview/safeLink";
 import { unescapeUpTo } from "../filePreview/unescape";
 import type { Ctx, NoteKind } from "./context";
 import { readDrawing } from "./drawing";
+import { closeInstructions, fieldChar, fieldMarksOf, linkOfInstruction, readControlAnswer, readFormData } from "./fields";
 import { put } from "./inline";
 import { fitTicks, ticksOf, wordAfter } from "./layout";
 import {
-  DOC_PREVIEW_MAX_COLS,
-  DOC_PREVIEW_MAX_FIELD_DEPTH,
-  DOC_PREVIEW_MAX_HREF,
   DOC_PREVIEW_MAX_INDENT_PX,
   DOC_PREVIEW_MAX_INSTR,
   DOC_PREVIEW_MAX_PARA_CHARS,
   DOC_PREVIEW_MAX_PARA_LINES,
   DOC_PREVIEW_MAX_PARA_TICKS,
-  DOC_PREVIEW_MAX_ROWSPAN,
   DOC_PREVIEW_MAX_RUN_CHARS,
-  DOC_PREVIEW_MAX_SPAN,
-  DOC_PREVIEW_MAX_TABLE_DEPTH,
 } from "./limits";
-import type { Block, Cell, Inline, Para, Row } from "./model";
-import { eachChild, intAttr, isOn, mergeP, mergeR, px, readPPr, readRPr, Walk, type PProps, type RProps } from "./props";
+import type { Block, Inline, Para } from "./model";
+import { eachChild, mergeP, mergeR, px, readPPr, readRPr, Walk, type PProps, type RProps } from "./props";
 import { headingOf } from "./styles";
+import { readTable } from "./table";
 import { symbolText } from "./symbols";
 import { Cut, Damaged, type Scanner } from "./xml";
 
@@ -55,8 +49,6 @@ export type St = {
 type RunState = { eff: RProps };
 type WalkResult = (typeof Walk)[keyof typeof Walk] | void;
 
-const HEX6 = /^[0-9a-fA-F]{6}$/;
-
 // ── Blocks ──────────────────────────────────────────────────────────────────
 
 /** Reads the children of the element the scanner has just opened as blocks. */
@@ -64,8 +56,8 @@ export function readBlocks(ctx: Ctx, sc: Scanner, out: Block[], d: Depth): void 
   eachChild(sc, (name) => blockChild(ctx, sc, name, out, d));
 }
 
-/** What a `Requires` names that this reader cannot draw: a 3D model has a picture in the fallback, which is the one to show. */
-const cannotDraw = (requires: string | undefined) => requires !== undefined && requires.split(" ").includes("am3d");
+/** What a `Requires` names that this reader cannot draw: a 3D model or a stroke of ink has a picture in the fallback, which is the one to show. */
+const cannotDraw = (requires: string | undefined) => requires !== undefined && requires.split(" ").some((r) => r === "am3d" || r === "wpi");
 
 /**
  * Of an `mc:AlternateContent` exactly one branch is read: the first `mc:Choice` that asks for nothing the reader cannot draw,
@@ -81,6 +73,8 @@ export function alternate(ctx: Ctx, sc: Scanner, read: () => void): void {
     read();
     return Walk.Done;
   });
+  // Nothing to take: every choice asks for what cannot be drawn, and there is no fallback to show instead.
+  if (!chosen) ctx.omit();
   ctx.leave();
 }
 
@@ -90,8 +84,13 @@ function blockChild(ctx: Ctx, sc: Scanner, name: string, out: Block[], d: Depth)
       readParagraph(ctx, sc, out, d);
       return Walk.Done;
     case "w:tbl":
-      readTable(ctx, sc, out, d);
+      readTable(ctx, sc, out, d, blockChild);
       return Walk.Done;
+    // Another document, merged in by a reference: its text is in a part this reader does not read.
+    case "w:altChunk":
+      ctx.spendBlock();
+      out.push({ k: "ph", what: "embedded" });
+      return;
     // Containers with no meaning of their own, and tracked insertions, which show.
     case "w:sdt":
     case "w:sdtContent":
@@ -102,135 +101,9 @@ function blockChild(ctx: Ctx, sc: Scanner, name: string, out: Block[], d: Depth)
     case "mc:AlternateContent":
       alternate(ctx, sc, () => readBlocks(ctx, sc, out, d));
       return Walk.Done;
+    default:
+      ctx.unknown(name);
   }
-}
-
-// ── Tables ──────────────────────────────────────────────────────────────────
-
-function readTable(ctx: Ctx, sc: Scanner, out: Block[], d: Depth): void {
-  if (d.table >= DOC_PREVIEW_MAX_TABLE_DEPTH) {
-    ctx.spendBlock();
-    out.push({ k: "ph", what: "nested" });
-    sc.skip();
-    return;
-  }
-  const rows: Row[] = [];
-  /** The cell that starts a vertical merge, by the column it sits in, so the rows under it can lengthen it. */
-  const open: Array<Cell | undefined> = [];
-  const inner: Depth = { table: d.table + 1, box: d.box };
-  // The table is a block from its first row on: its place is taken now, so that a table which runs out of budget
-  // can still be kept as far as it got.
-  ctx.spendBlock();
-  try {
-    eachChild(sc, (name) => {
-      if (name === "w:tr") {
-        readRow(ctx, sc, rows, open, inner);
-        return Walk.Done;
-      }
-      if (name === "w:sdt" || name === "w:sdtContent") return Walk.Into;
-    });
-  } catch (e) {
-    // A table that ran out of budget keeps the rows it finished.
-    if (e instanceof Cut && rows.length) out.push({ k: "table", rows });
-    throw e;
-  }
-  if (rows.length) out.push({ k: "table", rows });
-}
-
-/** The columns a cell at `col` may span: past the row's cap it is cut short, and the document says so. */
-function fit(ctx: Ctx, col: number, span: number): number {
-  const room = DOC_PREVIEW_MAX_COLS - col;
-  if (span <= room) return span;
-  ctx.cut = true;
-  return room;
-}
-
-function readRow(ctx: Ctx, sc: Scanner, rows: Row[], open: Array<Cell | undefined>, d: Depth): void {
-  ctx.spendCell();
-  const row: Row = { cells: [] };
-  let col = 0;
-  let deleted = false;
-  eachChild(sc, (name) => {
-    if (name === "w:trPr") {
-      eachChild(sc, (n) => {
-        if (n === "w:tblHeader" && isOn(sc.attr("w:val"))) row.head = true;
-        else if (n === "w:del") deleted = true;
-        else if (n === "w:gridBefore") {
-          const before = intAttr(sc.attr("w:val"), 0, DOC_PREVIEW_MAX_SPAN, 0) ?? 0;
-          const span = before > 0 ? fit(ctx, col, before) : 0;
-          if (span > 0) {
-            ctx.cell(row, { blocks: [], ...(span > 1 ? { span } : {}) });
-            col += span;
-          }
-        }
-      });
-      return Walk.Done;
-    }
-    if (name === "w:tc" && deleted) {
-      // A row a tracked change deleted is not read: what it holds is not shown, and only its field marks and the merges it
-      // starts count (a merge begun in a row that is gone is not one the next row continues).
-      col = readCell(ctx, sc, row, open, col, d, true);
-      return Walk.Done;
-    }
-    if (name === "w:tc") {
-      // A row past its columns is cut where it is: the cells that would come after it are not read.
-      if (col >= DOC_PREVIEW_MAX_COLS) {
-        ctx.cut = true;
-        return;
-      }
-      col = readCell(ctx, sc, row, open, col, d);
-      return Walk.Done;
-    }
-    if (name === "w:sdt" || name === "w:sdtContent") return Walk.Into;
-  });
-  if (!deleted) rows.push(row);
-}
-
-/** Reads one cell into `row` and returns the column after it. A cell that continues a merge from above is not a cell: it lengthens the one above. */
-function readCell(ctx: Ctx, sc: Scanner, row: Row, open: Array<Cell | undefined>, col: number, d: Depth, dead = false): number {
-  let span = 1;
-  let merge: "restart" | "continue" | undefined;
-  let fill: Cell["fill"];
-  const blocks: Block[] = [];
-  eachChild(sc, (name) => {
-    if (name === "w:tcPr") {
-      eachChild(sc, (n) => {
-        if (n === "w:gridSpan") span = intAttr(sc.attr("w:val"), 1, DOC_PREVIEW_MAX_SPAN, 1) ?? 1;
-        else if (n === "w:vMerge") merge = sc.attr("w:val") === "restart" ? "restart" : "continue";
-        else if (n === "w:shd") {
-          const v = sc.attr("w:fill") ?? "";
-          if (HEX6.test(v)) fill = snapColor(v, "fill");
-        }
-      });
-      return Walk.Done;
-    }
-    if (dead) {
-      fieldMarksOf(ctx, sc);
-      return Walk.Done;
-    }
-    return blockChild(ctx, sc, name, blocks, d);
-  });
-  span = fit(ctx, col, span);
-  if (dead) {
-    ctx.spendCell();
-    // A merge that a deleted row began is gone with it; one it only continues goes on through it.
-    if (merge !== "continue") for (let i = 0; i < span; i++) open[col + i] = undefined;
-    return col + span;
-  }
-  const above = merge === "continue" ? open[col] : undefined;
-  if (merge === "continue" && above) {
-    ctx.spendCell();
-    above.rowSpan = Math.min(DOC_PREVIEW_MAX_ROWSPAN, (above.rowSpan ?? 1) + 1);
-    return col + span;
-  }
-  // A continuation with nothing above it (the row that began the merge is gone, or never was) falls through: a cell of its own.
-  const cell: Cell = { blocks };
-  if (span > 1) cell.span = span;
-  if (fill) cell.fill = fill;
-  open[col] = merge === "restart" ? cell : undefined;
-  for (let i = 1; i < span; i++) open[col + i] = undefined;
-  ctx.cell(row, cell);
-  return col + span;
 }
 
 // ── Paragraphs ──────────────────────────────────────────────────────────────
@@ -291,15 +164,6 @@ function readParagraph(ctx: Ctx, sc: Scanner, out: Block[], d: Depth): void {
   begin();
   finishPara(st);
   closeInstructions(ctx);
-}
-
-/**
- * A field's instruction ends with its paragraph: one that has not reached its `separate` by then never will in a file Word
- * wrote, and left open it would hide the rest of the document. A field in its result goes on across paragraphs.
- */
-function closeInstructions(ctx: Ctx): void {
-  while (ctx.fields.length && ctx.fields[ctx.fields.length - 1].phase === "instr") ctx.fields.pop();
-  ctx.fieldOverflow = 0;
 }
 
 /** Puts the paragraph in the blocks if it holds anything but space, then the text boxes it carried. */
@@ -377,12 +241,45 @@ function contentChild(st: St, name: string): WalkResult {
     case "w:moveTo":
     case "w:smartTag":
     case "w:customXml":
-    case "w:sdt":
-    case "w:sdtContent":
     case "w:bdo":
     case "w:dir":
       return Walk.Into;
+    case "w:sdt":
+      readControl(st);
+      return Walk.Done;
+    // Another document, merged in by a reference: its text is in a part this reader does not read.
+    case "w:subDoc":
+      put(st, { k: "ph", what: "embedded" });
+      return;
+    default:
+      ctx.unknown(name);
   }
+}
+
+/**
+ * A content control inside a paragraph: its content is read as the paragraph's own. A control whose content shows nothing (a check box
+ * that holds no glyph, a drop-down with an empty run) shows the answer its properties hold.
+ */
+function readControl(st: St): void {
+  const { ctx, sc } = st;
+  if (!ctx.enter()) return;
+  let answer: string | undefined;
+  const was = st.visible;
+  st.visible = false;
+  eachChild(sc, (name) => {
+    if (name === "w:sdtPr") {
+      answer = readControlAnswer(sc);
+      return Walk.Done;
+    }
+    if (name === "w:sdtContent") {
+      readContent(st);
+      return Walk.Done;
+    }
+    ctx.unknown(name);
+  });
+  if (!st.visible && answer && !ctx.inInstruction) addText(st, answer, st.baseR);
+  st.visible ||= was;
+  ctx.leave();
 }
 
 // ── Runs ────────────────────────────────────────────────────────────────────
@@ -390,15 +287,6 @@ function contentChild(st: St, name: string): WalkResult {
 /** Steps over an element that is not shown, keeping the fields it opens and closes. */
 function fieldMarksIn(st: St): void {
   fieldMarksOf(st.ctx, st.sc);
-}
-
-function fieldMarksOf(ctx: Ctx, sc: Scanner): void {
-  if (sc.empty) return;
-  const target = sc.depth - 1;
-  while (sc.depth > target) {
-    if (!sc.next()) return;
-    if (sc.type === 1 && sc.name === "w:fldChar") fieldChar(ctx, sc.attr("w:fldCharType"));
-  }
 }
 
 function readRun(st: St): void {
@@ -500,29 +388,6 @@ function keep(ctx: Ctx, raw: string): string {
   return text.slice(0, last >= 0xd800 && last <= 0xdbff ? room - 1 : room);
 }
 
-/** A field's begin, separate and end marks: the instruction is never shown, the result is. */
-function fieldChar(ctx: Ctx, type: string | undefined): void {
-  if (type === "begin") {
-    if (ctx.fields.length >= DOC_PREVIEW_MAX_FIELD_DEPTH) ctx.fieldOverflow++;
-    else ctx.fields.push({ phase: "instr", instr: "" });
-  } else if (type === "separate") {
-    const field = ctx.fields[ctx.fields.length - 1];
-    if (field && ctx.fieldOverflow === 0) {
-      field.phase = "result";
-      field.href = linkOfInstruction(field.instr);
-    }
-  } else if (type === "end") {
-    if (ctx.fieldOverflow > 0) ctx.fieldOverflow--;
-    else ctx.fields.pop();
-  }
-}
-
-/** The address a HYPERLINK field names, when it is one a person may be sent to. */
-function linkOfInstruction(instr: string): string | undefined {
-  const url = /^\s*HYPERLINK\s+"([^"]*)"/i.exec(instr.slice(0, DOC_PREVIEW_MAX_INSTR))?.[1];
-  return url === undefined || url.length > DOC_PREVIEW_MAX_HREF ? undefined : safeLink(url);
-}
-
 function runChild(st: St, rs: RunState, name: string): WalkResult {
   const { ctx, sc } = st;
   const show = () => !ctx.inInstruction && !rs.eff.hide;
@@ -563,12 +428,17 @@ function runChild(st: St, rs: RunState, name: string): WalkResult {
       const kind: NoteKind = name === "w:footnoteReference" ? "footnote" : "endnote";
       const id = sc.attr("w:id");
       const note = id === undefined ? undefined : ctx.noteNumber(kind, id);
-      if (note) put(st, { k: "fn", n: note.n, ...(note.first ? { first: true as const } : {}) });
+      if (note) put(st, { k: "fn", n: note.n, label: note.label, ...(note.first ? { first: true as const } : {}) });
       return;
     }
-    case "w:fldChar":
-      fieldChar(ctx, sc.attr("w:fldCharType"));
-      return;
+    case "w:fldChar": {
+      const type = sc.attr("w:fldCharType");
+      // A legacy form field keeps its answer in its data, not in a result: a ticked box has no text to show.
+      const answer = type === "begin" && show() ? readFormData(sc) : undefined;
+      fieldChar(ctx, type);
+      if (answer) addText(st, answer, rs.eff);
+      return type === "begin" ? Walk.Done : undefined;
+    }
     case "w:sym":
       if (show()) addText(st, symbolText(sc.attr("w:font"), sc.attr("w:char")), rs.eff);
       return;
@@ -583,7 +453,11 @@ function runChild(st: St, rs: RunState, name: string): WalkResult {
       if (show()) readDrawing(st, readBlocks);
       return Walk.Done;
     case "w:object":
+    case "w:control":
       if (show()) put(st, { k: "ph", what: "object" });
+      return;
+    case "w:contentPart":
+      if (show()) put(st, { k: "ph", what: "ink" });
       return;
     case "m:oMath":
     case "m:oMathPara":
@@ -610,6 +484,8 @@ function runChild(st: St, rs: RunState, name: string): WalkResult {
       if (first && text) put(st, { ...first, text, rt: join(into.rt) || undefined });
       return Walk.Done;
     }
+    default:
+      ctx.unknown(name);
   }
 }
 

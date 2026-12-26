@@ -5,11 +5,15 @@
 // paragraph's label in document order, so the counters only ever move forward.
 import { unescapeUpTo } from "../filePreview/unescape";
 import { DOC_PREVIEW_MAX_LIST_LEVEL, DOC_PREVIEW_MAX_NUMBERINGS } from "./limits";
-import { eachChild, intAttr, Walk } from "./props";
+import { eachChild, intAttr, isOn, Walk } from "./props";
 import type { ListInfo } from "./model";
 import type { Scanner } from "./xml";
 
-type Level = { start: number; fmt: string; text: string };
+/**
+ * One level of a list. `restart` is `w:lvlRestart`: the level (counted from 1) after which this one starts over, 0 for never; none
+ * says it starts over after any level above it. `legal` is `w:isLgl`: the numbers of the levels above it are shown in decimal.
+ */
+type Level = { start: number; fmt: string; text: string; restart?: number; legal?: boolean };
 const LEVELS = DOC_PREVIEW_MAX_LIST_LEVEL + 1;
 const MAX_COUNT = 1_000_000;
 const BULLETS = ["•", "◦", "▪"];
@@ -63,12 +67,21 @@ function readLvl(sc: Scanner, fallbackAt: number): { at: number; level: Level } 
     if (n === "w:start") level.start = intAttr(sc.attr("w:val"), 0, MAX_COUNT, 1) ?? 1;
     else if (n === "w:numFmt") level.fmt = (sc.attr("w:val") ?? "decimal").slice(0, 40);
     else if (n === "w:lvlText") level.text = unescapeUpTo(sc.attr("w:val") ?? "", 64);
+    else if (n === "w:lvlRestart") level.restart = intAttr(sc.attr("w:val"), 0, DOC_PREVIEW_MAX_LIST_LEVEL + 1);
+    else if (n === "w:isLgl") level.legal = isOn(sc.attr("w:val"));
   });
   return { at, level };
 }
 
 type Abstract = { levels: Level[]; /** The numbering style this definition is (`w:styleLink`), and the one it only points at (`w:numStyleLink`). */ link?: string; useLink?: string };
 type Num = { abstract: number; start: Map<number, number>; levels: Map<number, Level> };
+
+/** Whether a level starts over when a paragraph at level `used` is met (counted from 0): `w:lvlRestart` names a level above it, counted from 1. */
+function restartsAfter(level: Level | undefined, used: number, deeper: number): boolean {
+  const k = level?.restart;
+  if (k === undefined || k > deeper) return true;
+  return k !== 0 && used <= k - 1;
+}
 
 export class Numbering {
   private abstracts = new Map<number, Abstract>();
@@ -78,6 +91,10 @@ export class Numbering {
   private resolved = new Map<number, { id: number; levels: Level[] } | null>();
   private byLink: Map<string, number> | undefined;
   private overridden = new Set<string>();
+  /** A definition or instance was left out for want of room. */
+  private over = false;
+  /** A paragraph asked for a list that was left out for want of room: the document is not all there. */
+  lost = false;
 
   /** Reads the numbering part; the scanner is at its start. */
   static read(sc: Scanner): Numbering {
@@ -96,7 +113,10 @@ export class Numbering {
           if (name === "w:styleLink") abstract.link = sc.attr("w:val");
           else if (name === "w:numStyleLink") abstract.useLink = sc.attr("w:val");
         });
-        if (id !== undefined && numbering.abstracts.size < DOC_PREVIEW_MAX_NUMBERINGS && !numbering.abstracts.has(id)) numbering.abstracts.set(id, abstract);
+        if (id !== undefined && !numbering.abstracts.has(id)) {
+          if (numbering.abstracts.size < DOC_PREVIEW_MAX_NUMBERINGS) numbering.abstracts.set(id, abstract);
+          else numbering.over = true;
+        }
       } else if (sc.name === "w:num") {
         const id = intAttr(sc.attr("w:numId"), 0, MAX_COUNT);
         const num: Num = { abstract: -1, start: new Map(), levels: new Map() };
@@ -118,7 +138,10 @@ export class Numbering {
             return Walk.Done;
           }
         });
-        if (id !== undefined && numbering.nums.size < DOC_PREVIEW_MAX_NUMBERINGS && !numbering.nums.has(id)) numbering.nums.set(id, num);
+        if (id !== undefined && !numbering.nums.has(id)) {
+          if (numbering.nums.size < DOC_PREVIEW_MAX_NUMBERINGS) numbering.nums.set(id, num);
+          else numbering.over = true;
+        }
       }
     }
     return numbering;
@@ -152,7 +175,10 @@ export class Numbering {
   next(numId: number, level: number): ListInfo | undefined {
     const num = this.nums.get(numId);
     const found = num && this.definition(num.abstract);
-    if (!num || !found) return undefined;
+    if (!num || !found) {
+      if (this.over) this.lost = true;
+      return undefined;
+    }
     const { levels } = found;
     const at = Math.min(level, DOC_PREVIEW_MAX_LIST_LEVEL);
     const levelOf = (l: number): Level | undefined => num.levels.get(l) ?? levels[l];
@@ -166,14 +192,15 @@ export class Numbering {
       this.overridden.add(key);
       counters[at] = over - 1;
     }
-    // Any item, a bullet too, starts the deeper levels over.
-    for (let deeper = at + 1; deeper < LEVELS; deeper++) counters[deeper] = undefined;
+    // Any item, a bullet too, starts the deeper levels over, unless a level says it starts over only after one of the levels above it.
+    for (let deeper = at + 1; deeper < LEVELS; deeper++) if (restartsAfter(levelOf(deeper), at, deeper)) counters[deeper] = undefined;
     if (def.fmt === "bullet") return { ordered: false, level: at, label: bulletOf(def.text, at) };
     counters[at] = counters[at] === undefined ? def.start : Math.min(MAX_COUNT, counters[at]! + 1);
     const label = def.text.replace(/%([1-9])/g, (_m, d: string) => {
       const l = Number(d) - 1;
       const lv = levelOf(l);
-      return formatNumber(counters![l] ?? lv?.start ?? 1, lv?.fmt ?? "decimal");
+      const fmt = lv?.fmt ?? "decimal";
+      return formatNumber(counters![l] ?? lv?.start ?? 1, def.legal && fmt !== "none" && fmt !== "decimalZero" ? "decimal" : fmt);
     });
     return { ordered: true, level: at, label };
   }
