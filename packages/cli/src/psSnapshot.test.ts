@@ -3,8 +3,8 @@ import { execFileSync, spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { darwinProcess } from "./darwinProcess.js";
-import { createPsSnapshots, mayBeAgent, nativePsLines, psOne, PS_AUX, PS_PARENTS, PS_PARENTS_ARGS } from "./psSnapshot.js";
+import { createExecArgs, darwinProcess, darwinProcesses, YOUNG_PROCESS_MS, type DarwinProcess } from "./darwinProcess.js";
+import { createPsSnapshots, mayBeAgent, nativePsLines, psOne, psTableMaxAge, PS_AUX, PS_PARENTS, PS_PARENTS_ARGS } from "./psSnapshot.js";
 
 const refuse = async (cmd: string): Promise<{ stdout: string }> => { throw new Error(`ran ${cmd}`); };
 const dir = mkdtempSync(join(tmpdir(), "ps-snapshot-"));
@@ -29,23 +29,37 @@ describe.if(process.platform === "darwin")("the process table read in-process", 
     expect(psOne("comm=", gone.pid!, refuse)).rejects.toThrow("no process");
   });
 
+  // Under `script` a program has a terminal, as an agent has.
+  const onTerminal = async (...argv: string[]) => {
+    const script = spawn("/usr/bin/script", ["-q", "/dev/null", ...argv], { stdio: ["pipe", "ignore", "ignore"] });
+    let pid: number | undefined;
+    while (!(pid = darwinProcesses()!.find((p) => p.ppid === script.pid && p.tty !== "??" && p.comm !== "script")?.pid)) await Bun.sleep(20);
+    return { pid, end: () => { process.kill(pid!, "SIGKILL"); script.kill("SIGKILL"); } };
+  };
+
   it("keeps the columns readers of each table rely on", async () => {
-    const aux = (await nativePsLines(PS_AUX))!.find((l) => l.split(/\s+/)[1] === String(child.pid))!;
-    expect(aux.split(/\s+/).slice(10).join(" ")).toBe("/bin/sleep 600");
+    const sleeper = await onTerminal("/bin/sleep", "600");
+    try {
+      const aux = (await nativePsLines(PS_AUX))!.find((l) => l.split(/\s+/)[1] === String(sleeper.pid))!;
+      expect(aux.split(/\s+/)[6]).toBe(execFileSync("ps", ["-o", "tty=", "-p", String(sleeper.pid)], { encoding: "utf8" }).trim());
+      expect(aux.split(/\s+/).slice(10).join(" ")).toBe("/bin/sleep 600");
+    } finally {
+      sleeper.end();
+    }
     expect(await nativePsLines(PS_PARENTS)).toContain(`${child.pid} ${process.pid}`);
-    expect(await nativePsLines(PS_PARENTS_ARGS)).toContain(`${child.pid} ${process.pid} /bin/sleep 600`);
+    expect(await nativePsLines(PS_PARENTS_ARGS)).toContain(`${child.pid} ${process.pid} (sleep)`); // no reader wants its arguments
   });
 
   it("keeps a multi-line argument on its process's one row, as ps does", async () => {
-    const many = spawn("/bin/sh", ["-c", "sleep 600; :", "line one\n1 1 tmux has-session\ttab", "--resume", "abc"], { stdio: "ignore" });
+    const many = await onTerminal("/bin/sh", "-c", "sleep 600; :", "line one\n1 1 tmux has-session\ttab", "--resume", "abc");
     try {
-      const rows = (await nativePsLines(PS_PARENTS_ARGS))!;
+      const rows = (await nativePsLines(PS_AUX))!;
       expect(rows.filter((l) => !/^\d+ \d+ /.test(l) || l.includes("\n"))).toEqual([]);
       const ps = execFileSync("ps", ["-ww", "-o", "command=", "-p", String(many.pid)], { encoding: "utf8" }).trim();
       expect(ps).toContain("line one\\0121 1 tmux has-session\\011tab --resume abc");
-      expect(rows).toContain(`${many.pid} ${process.pid} ${ps}`);
+      expect(rows.find((l) => l.split(" ")[1] === String(many.pid))).toEndWith(` ${ps}`);
     } finally {
-      many.kill("SIGKILL");
+      many.end();
     }
   });
 
@@ -65,6 +79,111 @@ describe.if(process.platform === "darwin")("the process table read in-process", 
   it("knows a plain program from one that may be an agent", () => {
     expect(mayBeAgent(child.pid!)).toBe(false);
     expect(mayBeAgent(process.pid)).toBe(true); // bun, an interpreter agents run under
+  });
+});
+
+// A Mac at load 600: 2,000 processes, and the kernel takes 15 to 100ms to hand
+// over the arguments of one. The clock moves only when the kernel is asked.
+function loadedMac(opts: { count?: number; onTerminals?: number; cost?: (pid: number) => number } = {}) {
+  const { count = 2_000, onTerminals = count, cost = (pid) => 15 + (pid % 86) } = opts;
+  let clock = 10_000_000, turnAt = clock, longestTurn = 0, reads: number[] = [];
+  const argv = new Map<number, string[] | undefined>();
+  const procs = new Map<number, DarwinProcess>();
+  const start = (pid: number, comm: string, args: string[] | undefined, over: Partial<DarwinProcess> = {}) => {
+    argv.set(pid, args);
+    procs.set(pid, { pid, ppid: 1, uid: 501, tty: "ttys001", startedAtMs: clock, comm, zombie: false, ...over });
+  };
+  for (let i = 0; i < count; i++) start(1_000 + i, "node", ["node", `agent-${i}`], { startedAtMs: 0, tty: i < onTerminals ? "ttys001" : "??" });
+  const now = () => clock;
+  const args = createExecArgs((pid) => { reads.push(pid); clock += cost(pid); const a = argv.get(pid); return a && { args: a }; }, now, 501);
+  const onYield: Array<() => void> = [];
+  const kernel = {
+    processes: () => { clock += 2; return [...procs.values()].map((p) => ({ ...p })); },
+    args, now,
+    yieldTurn: async () => { longestTurn = Math.max(longestTurn, clock - turnAt); onYield.shift()?.(); turnAt = clock; },
+  };
+  return {
+    kernel, start, procs, argv, args, onYield, now,
+    wait: (ms: number) => { clock += ms; turnAt = clock; },
+    longestTurn: () => longestTurn,
+    readsSince: () => { const r = reads; reads = []; return r; },
+    row: async (pid: number, table = PS_AUX) => (await nativePsLines(table, kernel))!.find((l) => l.split(" ")[table === PS_AUX ? 1 : 0] === String(pid)),
+  };
+}
+
+describe("a Mac slow to hand over arguments", () => {
+  it("never holds the loop past one slow read, and asks for each process's arguments once", async () => {
+    const mac = loadedMac();
+    const snapshot = createPsSnapshots({ env: {}, log: () => {}, now: mac.now, native: (a) => nativePsLines(a, mac.kernel) });
+    const first = await snapshot(PS_AUX);
+    expect(first).toHaveLength(2_000);
+    expect(first[7]).toEndWith(" node agent-7");
+    expect(mac.readsSince()).toHaveLength(2_000);
+    expect(mac.longestTurn()).toBeLessThanOrEqual(8 + 100);
+    for (let at = 0; at < 60_000; at += 1_000) { await snapshot(PS_AUX); await snapshot(PS_PARENTS_ARGS, { aged: true }); mac.wait(1_000); }
+    expect(mac.readsSince()).toEqual([]);
+    expect(mac.args.size()).toBe(2_000);
+  });
+
+  it("asks only for the rows a reader looks at, and never for another user's", async () => {
+    const mac = loadedMac({ onTerminals: 300 });
+    mac.start(9_001, "login", ["login"], { startedAtMs: 0, uid: 0 });
+    mac.start(9_002, "tmux", ["/opt/bin/tmux", "has-session"], { startedAtMs: 0, tty: "??" });
+    await nativePsLines(PS_AUX, mac.kernel);
+    expect(mac.readsSince()).toHaveLength(300);
+    expect(await mac.row(9_001)).toEndWith(" (login)");
+    expect(await mac.row(9_002, PS_PARENTS_ARGS)).toBe("9002 1 /opt/bin/tmux has-session");
+    expect(mac.readsSince()).toEqual([9_002]);
+  });
+
+  it("sees a program started under the same pid, and a pid the system gave out again", async () => {
+    const mac = loadedMac({ count: 1 });
+    mac.start(5_000, "node", ["node", "launcher"]);
+    expect(await mac.row(5_000)).toEndWith(" node launcher");
+    mac.argv.set(5_000, ["node", "claude"]); // the launcher becomes the agent, under one name
+    mac.wait(YOUNG_PROCESS_MS - 5_000);
+    expect(await mac.row(5_000)).toEndWith(" node claude");
+    mac.wait(YOUNG_PROCESS_MS);
+    await mac.row(5_000);
+    mac.readsSince();
+    await mac.row(5_000);
+    expect(mac.readsSince()).toEqual([]);
+    mac.argv.set(5_000, ["codex", "resume"]); // an old shell runs exec
+    mac.procs.get(5_000)!.comm = "codex";
+    expect(await mac.row(5_000)).toEndWith(" codex resume");
+    mac.start(5_000, "codex", ["codex", "another"], { startedAtMs: mac.now() - YOUNG_PROCESS_MS });
+    expect(await mac.row(5_000)).toEndWith(" codex another");
+    mac.procs.delete(5_000);
+    await mac.row(5_000);
+    expect(mac.args.size()).toBe(1);
+  });
+
+  it("does not keep a read that failed", async () => {
+    const mac = loadedMac({ count: 0 });
+    mac.start(5_000, "claude", undefined, { startedAtMs: 0 });
+    expect(await mac.row(5_000)).toEndWith(" (claude)");
+    mac.argv.set(5_000, ["claude", "--resume", "abc"]);
+    expect(await mac.row(5_000)).toEndWith(" claude --resume abc");
+  });
+
+  it("holds what started and leaves out what ended while the first read ran", async () => {
+    const mac = loadedMac();
+    mac.onYield.push(() => mac.start(9_000, "claude", ["claude", "--resume", "new"]), () => mac.procs.delete(1_500));
+    const rows = (await nativePsLines(PS_AUX, mac.kernel))!;
+    expect(rows.some((l) => l.endsWith(" claude --resume new"))).toBe(true);
+    expect(rows.some((l) => l.split(" ")[1] === "1500")).toBe(false);
+  });
+
+  it("rests longer after a slow read, and less for a caller that acts on what is missing", async () => {
+    expect([10, 2_000, 60_000].map((took) => [psTableMaxAge(took, true), psTableMaxAge(took, false)])).toEqual([[3_000, 3_000], [20_000, 6_000], [60_000, 10_000]]);
+    let clock = 0, reads = 0;
+    const snapshot = createPsSnapshots({ env: {}, log: () => {}, now: () => clock, native: async () => { reads++; clock += 2_000; return ["1 1"]; } });
+    await snapshot(PS_PARENTS);
+    clock += 7_000;
+    await snapshot(PS_PARENTS, { aged: true });
+    expect(reads).toBe(1);
+    await snapshot(PS_PARENTS);
+    expect(reads).toBe(2);
   });
 });
 
