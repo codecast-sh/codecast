@@ -21,6 +21,7 @@ import type { AccessInput, AccessSummary } from "@codecast/shared/contracts/secr
 import { withoutSecrets } from "@codecast/shared/contracts/secretShapes";
 import { followersSig, sameViewAnchor, type FollowerRow, type ViewAnchor } from "../lib/follow";
 import { settingsDataKey } from "../lib/settingsData";
+import type { HostBrowserPosition } from "@codecast/shared/contracts/hostBrowser";
 import { declaredOfPlacement } from "../lib/threadState";
 import type { ThreadStateStatus } from "@codecast/shared/contracts";
 import { crawlScopesClearedBy, crawlWatermarkScope } from "../hooks/syncMetaKeys";
@@ -2643,6 +2644,13 @@ export type ClientState = {
 };
 
 type Draft = InboxStoreState;
+
+/** The rows drawn for one machine: the viewer's own in the roster, and an agent box they admin in its list. */
+function deviceRowsIn(s: Draft, deviceId: string): any[] {
+  const boxesKey = settingsDataKey("agentBoxes", (s.currentUser as any)?._id);
+  const boxes = boxesKey ? (s.settingsData as any)[boxesKey]?.value : undefined;
+  return [s.machineRoster.find((d) => d.device_id === deviceId), Array.isArray(boxes) ? boxes.find((b: any) => b.device_id === deviceId) : undefined].filter(Boolean);
+}
 
 /** A line of a call as transcripts.webGetCall sends it. */
 type CallDetailSegment = { seq: number; speaker_id: string; speaker_name: string; text: string; t0: number; t1: number; at?: number };
@@ -7327,6 +7335,8 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   setDeviceReservation: (deviceId: string, purpose: string) => void;
   /** Settings > Machines' "Accept direct links" (peer-transport.md); the server home is devices.direct_links_off. */
   setDeviceDirectLinks: (deviceId: string, enabled: boolean) => void;
+  /** Settings > Devices' "Own browser" (convex/hostBrowser.ts); the owner is named for an agent box. */
+  setHostBrowser: (deviceId: string, position: HostBrowserPosition, ownerUserId?: string) => void;
   setDeviceAppearance: (deviceId: string, change: { display_name?: string; icon?: string; icon_color?: string }, ownerUserId?: string) => void;
   /** Put one of the viewer's accounts in exactly these teams' pools (empty
    *  takes it back): Settings > Claude Accounts' pool pill. Server home is
@@ -10946,17 +10956,16 @@ const inboxStoreConfig = (set: any, get: any) => ({
     const row = this.machineRoster.find((d) => d.device_id === deviceId) as any;
     if (row) row.direct_links_off = enabled ? undefined : true;
   }),
+  setHostBrowser: action(function (this: Draft, deviceId: string, position: HostBrowserPosition, _ownerUserId?: string) {
+    for (const row of deviceRowsIn(this, deviceId)) row.host_browser = position === "off" ? undefined : position;
+  }),
   // Settings > Devices' name and icon paint the machine's row: the roster's
   // for the viewer's own machines, the agent box list's for a box they admin.
   // The setDeviceAppearance side effect writes the device row, whose rules
   // (convex/deviceAppearance.ts) these mirror: an empty name or icon clears
   // it, and clearing the icon clears its color.
   setDeviceAppearance: action(function (this: Draft, deviceId: string, change: { display_name?: string; icon?: string; icon_color?: string }, _ownerUserId?: string) {
-    const boxesKey = settingsDataKey("agentBoxes", (this.currentUser as any)?._id);
-    const boxes = boxesKey ? (this.settingsData as any)[boxesKey]?.value : undefined;
-    const rows = [this.machineRoster.find((d) => d.device_id === deviceId), Array.isArray(boxes) ? boxes.find((b: any) => b.device_id === deviceId) : undefined];
-    for (const row of rows as any[]) {
-      if (!row) continue;
+    for (const row of deviceRowsIn(this, deviceId)) {
       if (change.display_name !== undefined) row.display_name = change.display_name.replace(/\s+/g, " ").trim() || null;
       const icon = change.icon !== undefined ? change.icon.trim().toLowerCase() || null : row.icon ?? null;
       if (change.icon !== undefined) row.icon = icon;

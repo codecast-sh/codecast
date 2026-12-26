@@ -22,6 +22,7 @@ import { useSettingsData } from "../../../hooks/useSyncSettings";
 import { Bot, Users } from "lucide-react";
 import { DeviceShareControl } from "../../../components/settings/DeviceShareControl";
 import { DeviceReservationControl } from "../../../components/settings/DeviceReservationControl";
+import { HostBrowserControl } from "../../../components/settings/HostBrowserControl";
 import { ManagedDevicePill } from "../../../components/settings/ManagedDevicePill";
 import { useSharedWithLabel } from "../../../hooks/useDeviceSharing";
 import { AgentProfileLooks, ClaudeProfileLooks } from "../../../components/settings/ClaudeProfileLooks";
@@ -439,6 +440,7 @@ function InactiveDeviceRow({ d }: { d: Device }) {
         <div className="pb-1.5 pl-9">
           <DeviceShareControl d={d} />
           <DeviceReservationControl d={d} />
+          {d.is_remote && <HostBrowserControl d={d} />}
           <DeviceDetails d={d} />
         </div>
       )}
@@ -513,6 +515,7 @@ function DeviceRow({ d }: { d: Device }) {
           <MachineWaitingSessions deviceId={d.device_id} />
           <DeviceShareControl d={d} />
           <DeviceReservationControl d={d} />
+          {d.is_remote && <HostBrowserControl d={d} />}
           <MachineTailnet device={d} />
           <DeviceDetails d={d} />
           <div className="mt-3 flex justify-end empty:hidden">
@@ -546,6 +549,7 @@ type TeamMachine = {
   hostname?: string;
   platform: string;
   is_remote: boolean;
+  host_browser?: Device["host_browser"];
   ssh_host?: string;
   online: boolean;
 };
@@ -575,6 +579,7 @@ function TeamMachineRow({ box }: { box: TeamMachine }) {
             </p>
           ) : (
             <>
+              {box.can_edit && <HostBrowserControl d={box} ownerUserId={box.owner_user_id} />}
               {box.can_edit && <DeviceAppearance d={box} ownerUserId={box.owner_user_id} />}
               <SshHostField d={box} ownerUserId={box.owner_user_id} readOnly={!box.can_edit} />
               {!box.can_edit && (

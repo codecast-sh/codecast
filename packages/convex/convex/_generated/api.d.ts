@@ -271,6 +271,7 @@ import type * as harnessChanges from "../harnessChanges.js";
 import type * as health from "../health.js";
 import type * as heartbeatBacklog from "../heartbeatBacklog.js";
 import type * as hiddenCards from "../hiddenCards.js";
+import type * as hostBrowser from "../hostBrowser.js";
 import type * as hostReboots from "../hostReboots.js";
 import type * as hostedReplay from "../hostedReplay.js";
 import type * as htmlEscape from "../htmlEscape.js";
@@ -1513,6 +1514,7 @@ declare const fullApi: ApiFromModules<{
   health: typeof health;
   heartbeatBacklog: typeof heartbeatBacklog;
   hiddenCards: typeof hiddenCards;
+  hostBrowser: typeof hostBrowser;
   hostReboots: typeof hostReboots;
   hostedReplay: typeof hostedReplay;
   htmlEscape: typeof htmlEscape;

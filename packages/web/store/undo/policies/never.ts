@@ -275,6 +275,7 @@ export const NEVER_UNDO_POLICY: UndoPolicy = {
   setDeviceShares: SETTINGS,
   setDeviceReservation: SETTINGS,
   setDeviceDirectLinks: SETTINGS,
+  setHostBrowser: SETTINGS,
   setDeviceAppearance: SETTINGS,
   setClaudeProfileLook: SETTINGS,
   setAgentProfileLook: SETTINGS,

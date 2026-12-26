@@ -3328,6 +3328,8 @@ export default defineSchema({
     })),
     // "Accept direct links" off: folderSync never asks this machine for a direct grant.
     direct_links_off: v.optional(v.boolean()),
+    // Whether agents may open pages in this machine's own Chrome; absent is off (hostBrowser.ts).
+    host_browser: v.optional(v.union(v.literal("own_pages"), v.literal("every_page"))),
     // True while this desktop machine's Chrome bridge host holds a connected real
     // Chrome extension (not a cloud host's own Chrome). Lets cloud/team boxes
     // route `cast browser` to an online signed-in Mac without SSH setup.
@@ -3398,6 +3400,14 @@ export default defineSchema({
   })
     .index("by_team", ["team_id"])
     .index("by_user_device", ["user_id", "device_id"]),
+
+  // Pages agents opened in a machine's own Chrome (hostBrowser.recordOpening): no address, kept 90 days.
+  host_browser_openings: defineTable({
+    user_id: v.id("users"),
+    device_id: v.string(),
+    at: v.number(),
+    position: v.union(v.literal("own_pages"), v.literal("every_page")),
+  }).index("by_device_at", ["user_id", "device_id", "at"]),
 
   managed_sessions: defineTable({
     session_id: v.string(),

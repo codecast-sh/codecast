@@ -5,6 +5,7 @@
 // can import it without a cycle.
 import { api } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
+import { performSetHostBrowser } from "./hostBrowser";
 import { setClearSessionsOnPrFor } from "./prSessionClear";
 
 type Ctx = { db: any; runMutation?: (fn: any, args: any) => Promise<any> };
@@ -43,4 +44,6 @@ export const SETTINGS_SIDE_EFFECTS: Record<string, (ctx: Ctx, userId: unknown, a
   setModelPreference: async (ctx, _userId, [agent, op]: [string, any]) => ctx.runMutation!(api.users.updateModelPreference, { agent, op }),
   // Handoff to Device (store handOffToPhone): the person's phone opens this session the next time it comes to the front.
   handOffToPhone: async (ctx, _userId, [conversationId]: [string]) => ctx.runMutation!(api.phoneHandoff.handOff, { conversation_id: String(conversationId) }),
+  // Settings › Devices: whether agents may use a machine's own Chrome (store setHostBrowser). It names the caller from the sign-in itself.
+  setHostBrowser: async (ctx, _userId, [deviceId, position, ownerUserId]: [string, any, string?]) => performSetHostBrowser(ctx, deviceId, position, ownerUserId as Id<"users"> | undefined),
 };
