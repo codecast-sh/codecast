@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { finishBackends } from "./originator.testkit";
-import { world } from "./noMemory.world.testkit";
+import { ANA_TOKEN, api, finishBackends } from "./originator.testkit";
+import { drain, world } from "./noMemory.world.testkit";
 import { NO_MEMORY_CALLER_REFUSAL, NO_MEMORY_TARGET_REFUSAL } from "./lib/noMemory";
 
 afterEach(finishBackends);
@@ -76,5 +76,27 @@ describe("adopting a session under another opens no read", () => {
       expect(res.status, session).toBe(403);
       expect(res.body.error).toBe(NO_MEMORY_CALLER_REFUSAL);
     }
+  });
+});
+
+describe("the flag handed down by a link skips what was dragged there", () => {
+  test("a session dragged under a session, and everything below it, keeps its history when that session is linked under one without memory", async () => {
+    const w = await onTeam();
+    const mid = await w.conv({ title: "Linked later", session_id: "sess-mid" });
+    const started = await w.conv({ title: "Started under mid", session_id: "sess-started", parent_conversation_id: mid });
+    const dragged = await w.conv({ title: "Dragged under mid", session_id: "sess-dragged" });
+    const below = await w.conv({ title: "Below the dragged", session_id: "sess-below", parent_conversation_id: dragged });
+    await w.t.run(async (ctx: any) => {
+      const team = (await ctx.db.get(w.quiet)).team_id;
+      for (const id of [mid, dragged]) await ctx.db.patch(id, { team_id: team });
+    });
+    // A person drags it there first, then mid is linked under a session without memory.
+    expect((await adopt(w, "sess-dragged", "sess-mid")).status).toBe(200);
+    await w.t.mutation(api.conversations.setParentConversation, { conversation_id: mid, parent_conversation_id: w.quiet, api_token: ANA_TOKEN });
+    await drain(w);
+    expect(await w.flag(mid)).toBe(true);
+    expect(await w.flag(started)).toBe(true);
+    expect(await w.flag(dragged)).toBe(false);
+    expect(await w.flag(below)).toBe(false);
   });
 });

@@ -164,7 +164,9 @@ async function childrenPage(db: any, item: HandDownItem): Promise<{ ids: Id<"con
   }
   const [index, field] = BIRTH_INDEX[item.src];
   const rows: Doc<"conversations">[] = await db.query("conversations").withIndex(index, (q: any) => from(q, field)).take(HAND_DOWN_PAGE);
-  return { ids: rows.map((c) => c._id), after: rows.length === HAND_DOWN_PAGE ? rows[rows.length - 1]._creationTime : null };
+  // A session a person dragged under this one (adopted_at) was not started here: it keeps its history, and so does all that sits below it.
+  const started = item.src === "parent" ? rows.filter((c) => c.adopted_at == null) : rows;
+  return { ids: started.map((c) => c._id), after: rows.length === HAND_DOWN_PAGE ? rows[rows.length - 1]._creationTime : null };
 }
 
 /** Walks `stack` (a walk's pages still to read), a few pages at a time; what is left goes to the scheduled follow-up. Without a scheduler it runs to the end. */
