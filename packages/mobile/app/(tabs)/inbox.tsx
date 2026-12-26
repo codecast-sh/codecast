@@ -37,12 +37,11 @@ import { useDecisionQueue } from '@codecast/web/hooks/useDecisionQueue';
 import type { QueueItem } from '@codecast/web/lib/decisionQueue';
 import { DecisionRow, DecisionStackRow } from '@/components/inbox/DecisionRow';
 import { useQuery } from 'convex/react';
-import { callerTells } from '@/lib/dispatchFailureNotice';
-import { mobileCreateErrorMessage, mobileCreateFailureDisposition } from '@/lib/durableCreatePolicy';
+import { promptNewLabel } from '@/lib/newLabelPrompt';
 import { bootMark } from '@/lib/bootProfile';
 import { MenuButton } from '@/components/nav/MenuButton';
-import { closeWithAdvice, holdKill, showNotice, useUndoBar } from '@/lib/undoBar';
-import { appAlert, appPrompt, showActionSheet } from '@/lib/popups';
+import { closeWithAdvice, holdKill, useUndoBar } from '@/lib/undoBar';
+import { appAlert, showActionSheet } from '@/lib/popups';
 import { closeDetail, reviewedKill } from '@/lib/sessionVerbs';
 import { useInboxPlacement } from '@/hooks/useInboxPlacement';
 import Feather from '@expo/vector-icons/Feather';
@@ -301,45 +300,9 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
     const current = convBucketMap(store.bucketAssignments)[session._id];
     const pick = (bucket: BucketItem) =>
       store.assignSessionToBucket(session._id, bucket._id === current ? null : bucket._id);
-    const createAndAssign = () => appPrompt('New label', {
-      placeholder: 'Name',
-      confirm: 'Create',
-      onSubmit: (name) => {
-        const trimmed = name.trim();
-        if (!trimmed) return;
-        const attemptCreate = async () => {
-          try {
-            await useInboxStore.getState().createBucket(
-              { name: trimmed },
-              {
-                version: 1,
-                kind: "assignBucket",
-                conversationIds: [session._id],
-              },
-            );
-          } catch (error) {
-            if (mobileCreateFailureDisposition(error) === "accepted-pending") {
-              showNotice('Label queued until CodeCast reconnects');
-              return;
-            }
-            // The dialog holds the Retry, so it speaks and the root line does not.
-            callerTells(error);
-            appAlert(
-              "Couldn't create label",
-              mobileCreateErrorMessage("label", error),
-              [
-                { text: 'Cancel', style: 'cancel' },
-                { text: 'Retry', onPress: () => void attemptCreate() },
-              ],
-            );
-          }
-        };
-        void attemptCreate();
-      },
-    });
     showActionSheet('Label', [
       ...labels.map((b) => ({ label: b.name, selected: b._id === current, onPress: () => pick(b) })),
-      { label: 'New label…', onPress: createAndAssign },
+      { label: 'New label…', onPress: () => promptNewLabel(session._id) },
     ]);
   }, []);
 
