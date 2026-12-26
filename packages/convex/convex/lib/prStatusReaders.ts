@@ -25,6 +25,17 @@ export async function prStatusFor(ctx: { db: any }, viewer: Id<"users"> | null, 
   return reads ? line(status) : null;
 }
 
+/** The same rule for a pull request known only by its name, as a workflow run records it. A team holds every pull request
+ *  of a repository it is connected to, so this asks for the repository, once for many of its pull requests. One no team
+ *  holds stays with `person`, whose run it is. */
+export async function readsPullRequestsOf(ctx: { db: any }, viewer: Id<"users">, repository: string, person: unknown): Promise<boolean> {
+  const memberships: Doc<"team_memberships">[] = await ctx.db.query("team_memberships").withIndex("by_user_id", (q: any) => q.eq("user_id", viewer)).collect();
+  for (const m of memberships) {
+    if (await ctx.db.query("pull_requests").withIndex("by_team_repository", (q: any) => q.eq("team_id", m.team_id).eq("repository", repository)).first()) return true;
+  }
+  return String(viewer) === String(person) && !(await ctx.db.query("pull_requests").withIndex("by_repository_number", (q: any) => q.eq("repository", repository)).first());
+}
+
 /** For the conversation page: null, never absent, so an open tab drops one it held. A link's answer has no such field (lib/shareLinkFields). */
 export async function prStatusOverlay(ctx: { db: any }, viewer: Id<"users"> | null, access: AccessLevel, session: Session): Promise<{ pr_status?: ReadPrStatus | null }> {
   return access === "owner" || access === "team" ? { pr_status: await prStatusFor(ctx, viewer, session) } : {};
