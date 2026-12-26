@@ -140,8 +140,7 @@ export const InboxConversation = memo(function InboxConversation({ sessionId: li
     return () => clearTimeout(timeout);
   }, [resumeState, sessionId, convCommand]);
 
-  // `leave_out` answers a cloud placement whose context was over the cap.
-  // `device_id` answers one whose host was full: the machine picked instead.
+  // `leave_out` answers a cloud placement whose context was over the cap, `device_id` one whose host was full.
   const handleManualResume = useCallback((extra?: { leave_out?: string[]; device_id?: string }) => {
     setResumeState("resuming");
     convCommand(sessionId, "resumeSession", extra?.leave_out ? { leave_out: extra.leave_out } : extra?.device_id ? { device_id: extra.device_id } : undefined)
