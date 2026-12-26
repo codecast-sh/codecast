@@ -6,6 +6,7 @@ import { makeFakeDb } from "../../convex/convex/testDb";
 import { hashToken } from "../../convex/convex/apiTokens";
 import { failTaskRun } from "../../convex/convex/agentTasks";
 import { createConversation } from "../../convex/convex/conversations";
+import { registerManagedSession } from "../../convex/convex/managedSessions";
 import { performSessionSend, retryMessage } from "../../convex/convex/pendingMessages";
 import * as spawnModule from "./delivery/spawnAgentTmux.js";
 import { SwapHeldError } from "./herdTake.js";
@@ -25,7 +26,7 @@ const LEAD = "lead_conversation";
 
 /** The real scheduler and the real server handlers. The pane is the one fake: opening it runs the agent's first act,
  *  `cast send` to its parent, before any transcript has synced. */
-async function firing(opts: { config?: Record<string, unknown>; create?: (n: number) => void; task?: Record<string, unknown>; rows?: any[]; paneFails?: boolean; whileOpening?: (runRow: any) => void; waitMs?: number } = {}) {
+async function firing(opts: { config?: Record<string, unknown>; create?: (n: number) => void; task?: Record<string, unknown>; rows?: any[]; paneFails?: boolean; whileOpening?: (runRow: any) => void; waitMs?: number; unanswered?: number } = {}) {
   liveRunTasks.clear(); // the fake db hands out the same ids to every test
   const task: any = { ...spawnTask("agent_tasks_sweep", dir), _creationTime: 1, user_id: USER, short_id: "tr-14185", schedule_type: "event", status: "running", mode: "apply", created_by_conversation_id: LEAD, ...opts.task };
   const db = makeFakeDb({
@@ -37,8 +38,15 @@ async function firing(opts: { config?: Record<string, unknown>; create?: (n: num
   });
   const ctx = { db, auth: { getUserIdentity: async () => null }, scheduler: { runAfter: async () => null } };
   let creates = 0;
+  let registrations = 0;
   const syncService = {
     claimTask: async () => task,
+    // Like the real one: no answer comes back as undefined, never as a throw.
+    registerManagedSession: async (session_id: string, pid: number, tmux_session?: string) => {
+      if (opts.unanswered && ++registrations <= opts.unanswered) return undefined;
+      await (registerManagedSession as any)._handler(ctx, { session_id, pid, tmux_session, api_token: TOKEN });
+      return {};
+    },
     failTaskRun: (task_id: string, daemon_id: string, error: string, run_session_uuid?: string) =>
       (failTaskRun as any)._handler(ctx, { api_token: TOKEN, task_id, daemon_id, error, run_session_uuid }),
     renewTaskLease: async () => true,
@@ -79,12 +87,13 @@ async function firing(opts: { config?: Record<string, unknown>; create?: (n: num
   });
   try {
     await scheduler.executeTask(task);
+    await scheduler.resumedRunRegistered;
   } finally {
     pane.mockRestore();
     for (const ext of ["txt", "sh"]) fs.rmSync(`/tmp/codecast-task-_sweep.${ext}`, { force: true });
     scheduler.stop();
   }
-  return { rows: () => db._tables.conversations.filter((c: any) => c._id !== LEAD), sent: db._tables.pending_messages, sendError, spawned, task: () => db._tables.agent_tasks[0], creates: () => creates, log };
+  return { rows: () => db._tables.conversations.filter((c: any) => c._id !== LEAD), managed: db._tables.managed_sessions, sent: db._tables.pending_messages, sendError, spawned, task: () => db._tables.agent_tasks[0], creates: () => creates, log };
 }
 
 // tr-14185, 2026-12-21: the run's row existed only once the daemon synced its transcript, over four minutes in on a
@@ -122,6 +131,28 @@ describe("a spawned trigger run messaging its parent", () => {
     const f = await firing({ task: { parked_run_session_uuid: "parked-uuid" } });
     expect(f.spawned).toBe(1);
     expect(f.creates()).toBe(0);
+  });
+});
+
+// tr-2776, 2026-12-26: a run parked for five days was resumed after the server had retired its session's live row.
+// Its heartbeats were refused for good, so it read idle while it worked (ct-118388).
+describe("a run that resumes a parked session whose live row is gone", () => {
+  const parked = () => ({ _id: "parked_conversation", session_id: "parked-uuid", user_id: USER, status: "active", started_at: 1, updated_at: 1, message_count: 3 });
+
+  it("is registered again, in its own pane and on its own conversation", async () => {
+    const f = await firing({ rows: [parked()], task: { parked_run_session_uuid: "parked-uuid" } });
+    expect(f.managed).toHaveLength(1);
+    expect(f.managed[0]).toMatchObject({ session_id: "parked-uuid", conversation_id: "parked_conversation", tmux_session: "ct-claude-_sweep" });
+  });
+
+  it("asks again when the backend does not answer", async () => {
+    const f = await firing({ unanswered: 1, rows: [parked()], task: { parked_run_session_uuid: "parked-uuid" } });
+    expect(f.managed).toHaveLength(1);
+  });
+
+  it("is not registered when its pane never opened", async () => {
+    const f = await firing({ paneFails: true, rows: [parked()], task: { parked_run_session_uuid: "parked-uuid" } });
+    expect(f.managed).toEqual([]);
   });
 });
 

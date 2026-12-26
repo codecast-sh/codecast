@@ -253,6 +253,8 @@ export class TaskScheduler {
   retryDelaysMs: readonly number[] = UNANSWERED_RETRY_MS;
   registerWaitMs = REGISTER_WAIT_MS;
   private registerRun?: RegisterTriggerRun;
+  /** Settles once the last resumed run's live row was asked for. A test seam. */
+  resumedRunRegistered?: Promise<void>;
   /** Runs between claim and inject/spawn, so a later tick never starts the same one twice. */
   private starting = new Set<string>();
   /** When the in-flight queue read began; a tick skips while it is fresh. */
@@ -513,7 +515,7 @@ export class TaskScheduler {
     liveRunTasks.set(promptKey, { taskId: task._id, at: Date.now() });
     if (runSessionUuid) liveRunTasks.set(runSessionUuid, { taskId: task._id, at: Date.now() });
     this.saveRuns();
-    // A parked run resumes a session that has its row.
+    // A parked run's conversation exists already; its live row is asked for once the pane is open.
     if (runSessionUuid && this.registerRun && !task.parked_run_session_uuid) {
       const run = { taskId: task._id, sessionId: runSessionUuid, cwd, prompt };
       // Live from here, not from track(): the run may message its parent, and be answered, while its pane still opens.
@@ -548,6 +550,7 @@ export class TaskScheduler {
       return false;
     }
     this.log(`Spawned tmux session ${tmuxSession} for task "${task.title}"`);
+    if (task.parked_run_session_uuid) this.resumedRunRegistered = this.registerResumedRun(task._id, task.parked_run_session_uuid, tmuxSession);
 
     this.track({
       taskId: task._id,
@@ -557,6 +560,14 @@ export class TaskScheduler {
       runSessionUuid,
     });
     return true;
+  }
+
+  /** The transcript sync registers a session only as it creates the conversation, and the server retires the live row of
+   *  a session parked for days. Without a row its heartbeats are refused and it reads idle while it works (ct-118388). */
+  private async registerResumedRun(taskId: string, sessionId: string, tmuxSession: string): Promise<void> {
+    await this.untilAnswered(`register the resumed run of task ${taskId}`, async () => {
+      if (!(await this.syncService.registerManagedSession(sessionId, process.pid, tmuxSession))) throw new Error("no answer");
+    }).catch(() => {});
   }
 
   private track(run: TrackedRun): void {

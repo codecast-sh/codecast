@@ -43,6 +43,7 @@ export function makeScheduler(
   const calls: MockCalls = { claimed: [], failed: [], injected: [], completed: [], prompts: [], skipped: [] };
   const byId = new Map(dueTasks.map((t) => [t._id, t]));
   const syncService = {
+    registerManagedSession: async () => ({}),
     getDueTasks: async () => dueTasks,
     claimTask: async (taskId: string) => {
       calls.claimed.push(taskId);
