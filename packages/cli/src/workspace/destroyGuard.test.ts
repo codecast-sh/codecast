@@ -261,6 +261,26 @@ describe("cast ws destroy refuses a tree that holds work", () => {
     } finally { timer.mockRestore(); }
   }, 60_000);
 
+  // `cast check --elsewhere` leaves its connections open behind it. A finished tree was refused for three of them (Dec 26).
+  test("an ssh connection codecast shares between its commands holds nothing; any other ssh does", async () => {
+    const tree = await make("connected");
+    const ssh = path.join(base, "ssh");
+    fs.symlinkSync(process.execPath, ssh);
+    const start = async (argv0: string) => {
+      const child = spawn(ssh, ["-e", `console.log("up"); setInterval(() => {}, 1000);`], { argv0, cwd: tree, stdio: ["ignore", "pipe", "inherit"] });
+      children.push(child);
+      await new Promise((r) => child.stdout!.once("data", r));
+      return child;
+    };
+    const shared = await start("ssh: /tmp/cast-ssh-ubuntu-192.0.2.1 [mux]");
+    const theirs = await start("ssh: /home/me/.ssh/box [mux]");
+    const session = await start("ssh");
+    expect((await readTreeProcesses([tree]))!.map((p) => p.pid).sort()).toEqual([theirs.pid!, session.pid!].sort());
+    for (const c of [theirs, session]) { c.kill("SIGKILL"); await new Promise((r) => c.once("exit", r)); }
+    expect(shared.exitCode).toBeNull();
+    expect(await destroyWorkspace(repoRoot, "connected")).toBe("released");
+  }, 60_000);
+
   // The reading Macs use, run on any machine: there it outlasted the tests' waits looking up each connection's host name.
   test("lsof is asked for no host or port names, and one cut off part way is no answer", async () => {
     const tree = await make("mac");
