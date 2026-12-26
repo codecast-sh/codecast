@@ -66,6 +66,7 @@ import { SentFileBlock, type SentFileData } from '@/components/session/SentFileB
 import { StructuredResultBlock } from '@/components/session/StructuredResultBlock';
 import { WorkflowEventBlock, parseWorkflowEventContent } from '@/components/session/WorkflowEventBlock';
 import { MessageTickRail, MessageListButton } from '@/components/session/MessageTickRail';
+import { CloudPlacementBar } from '@/components/session/CloudPlacementBar';
 import { StickyPromptBanner, type StickyPrompt } from '@/components/session/StickyPromptBanner';
 import { ReadAloudRuntime } from '@/components/session/ReadAloudRuntime';
 import { readAloudSheetItem } from '@/lib/readAloud/sheetItem';
@@ -2608,6 +2609,7 @@ function MessageInput({ conversationId, isActive, isOwner, draft, autoFocus, hos
       {/* The rows above the composer take room the box cannot have while the voice's Stop pill shows (fit.reserve). */}
       <RNView onLayout={(e) => setAboveHeight(e.nativeEvent.layout.height)}>
         {conversationId ? <AccountRecoveryBanner conversationId={conversationId} /> : null}
+        {conversationId ? <CloudPlacementBar conversationId={conversationId} /> : null}
         {conversationId ? <TagRequests conversationId={conversationId} /> : null}
       </RNView>
       <MessageComposer
