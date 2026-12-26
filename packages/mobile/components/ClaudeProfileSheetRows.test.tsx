@@ -43,6 +43,15 @@ test('the profile list: its heading holds to the cap of headings, names and ids 
   expect(capsOf(<rows.ClaudeProfileSheetRows scope={scope(null)} />)).toEqual([['Profile', caps.chrome], ['Default', caps.model], ['Go plan', caps.model], ['go', caps.model]]);
 });
 
+test('each row says where it lies, by its place in the list', () => {
+  const heard: Array<[number, unknown]> = [];
+  let tree!: import('react-test-renderer').ReactTestRenderer;
+  TestRenderer.act(() => { tree = TestRenderer.create(<rows.ClaudeProfileSheetRows scope={scope(null)} onRow={(i, e) => heard.push([i, e])} />); });
+  tree.root.findAll((n) => (n.type as unknown) === 'TouchableOpacity').forEach((row, i) => row.props.onLayout(`report ${i}`));
+  expect(heard).toEqual([[0, 'report 0'], [1, 'report 1']]);
+  TestRenderer.act(() => tree.unmount());
+});
+
 test('a chosen profile\'s own models hold to the same caps', () => {
   expect(capsOf(<rows.ClaudeProfileModelSheetRows scope={scope('go')} onDone={() => {}} />)).toEqual([['Model', caps.chrome], ['Default', caps.model], ['model-a', caps.model], ['Model A', caps.model]]);
 });

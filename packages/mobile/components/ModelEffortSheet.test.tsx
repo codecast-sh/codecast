@@ -3,7 +3,7 @@
 // the eye-off count, and every control writes through the store the web picker
 // reads, so the two apps show one list.
 import { beforeAll, beforeEach, expect, mock, test } from 'bun:test';
-import { LIST_FADE_HEIGHT, MODEL_CONTROL_SIZE, MODEL_FONT_CAP, SHEET_BACKDROP_STRIP, clampScroll, hasMoreBelow, heldSheetHeight, keepPlaceAnchor, modelSheetMaxHeight } from '../lib/modelSheetLayout';
+import { profilesHeight, LIST_FADE_HEIGHT, MODEL_CONTROL_SIZE, MODEL_FONT_CAP, SHEET_BACKDROP_STRIP, clampScroll, hasMoreBelow, heldSheetHeight, keepPlaceAnchor, modelSheetMaxHeight } from '../lib/modelSheetLayout';
 import fs from 'node:fs';
 import React from 'react';
 
@@ -583,6 +583,68 @@ test('the fade is painted in the sheet\'s own colour, from clear to solid, in bo
   const hex = (c: string) => { const [r, g, b] = c.slice(1).match(/../g)!.map((x) => parseInt(x, 16)); return `rgba(${r},${g},${b},1)`; };
   expect(layers[0]).toMatch(/,0\)$/);
   expect(layers.at(-1)).toBe(hex(palette.Theme.cardBg));
+});
+
+test('the profile list above the models has the same fade over its own edge, and each list fades on its own', () => {
+  const profileScope = { profiles: [], profile: null, model: null, onPick: () => {} } as any;
+  let tree!: Tree;
+  TestRenderer.act(() => {
+    tree = TestRenderer.create(React.createElement(sheet.ModelEffortSheet, { visible: true, onClose: () => {}, models: [{ key: 'default', label: 'Default' }], hidden: [], agentType: 'claude_code', efforts: [], modelKey: 'default', effortKey: null, onSelect: () => {}, profileScope } as any));
+  });
+  mounted.push(tree);
+  const lists = tree.root.findAllByType('ScrollView' as never);
+  expect(lists.length).toBe(2);
+  const [profiles, models] = lists as [typeof lists[number], typeof lists[number]];
+  const report = (list: typeof lists[number], content: number, viewport: number, offset = 0) => TestRenderer.act(() => {
+    list.findAll((n) => (n.type as unknown) === 'View')[0]!.props.onLayout({ nativeEvent: { layout: { height: content } } });
+    list.props.onLayout({ nativeEvent: { layout: { height: viewport } } });
+    list.props.onScroll({ nativeEvent: { contentOffset: { y: offset } } });
+  });
+  /** Which lists a fade lies right after. */
+  const faded = () => {
+    const kids = profiles.parent!.children.filter((c) => typeof c !== 'string') as import('react-test-renderer').ReactTestInstance[];
+    const at = (n: import('react-test-renderer').ReactTestInstance) => kids.findIndex((k) => k === n || k.findAll((x) => x === n).length > 0);
+    const after = fadeOf(tree).map((f) => at(f) - 1);
+    return [profiles, models].map((l) => after.includes(at(l)));
+  };
+  report(profiles, 200, 200);
+  report(models, 100, 100);
+  expect(faded()).toEqual([false, false]);
+  report(profiles, 300, 200);
+  expect(faded()).toEqual([true, false]);
+  report(models, 300, 100);
+  expect(faded()).toEqual([true, true]);
+  report(profiles, 300, 200, 100);
+  expect(faded()).toEqual([false, true]);
+});
+
+test('a profile list past its share ends in the middle of a row, so the fade always cuts a name', () => {
+  // Rows as the largest text size lays them out: Default, then a name over an id.
+  const rows = [{ y: 28, height: 50 }, { y: 78, height: 80 }, { y: 158, height: 80 }, { y: 238, height: 80 }, { y: 318, height: 80 }];
+  // The share ends between two rows: down to the middle of the next, or back to the middle of the one before.
+  expect([profilesHeight(241, rows), profilesHeight(230, rows), profilesHeight(200, rows)]).toEqual([278, 198, 198]);
+  // Near its end the list shows whole, and one within its share keeps it.
+  expect([profilesHeight(390, rows), profilesHeight(398, rows), profilesHeight(500, rows)]).toEqual([398, 398, 500]);
+  // Not all measured yet, or nothing to measure: the share.
+  expect([profilesHeight(241, [...rows.slice(0, 4), undefined]), profilesHeight(241, [])]).toEqual([241, 241]);
+});
+
+test('the sheet gives the profile list that height once its rows report, and a profile that goes no longer counts', () => {
+  const profiles = [1, 2, 3, 4].map((n) => ({ id: `p${n}`, name: `P${n}`, models: [] }));
+  const at = (shown: typeof profiles) => React.createElement(sheet.ModelEffortSheet, { visible: true, onClose: () => {}, models: [{ key: 'default', label: 'Default' }], hidden: [], agentType: 'claude_code', efforts: [], modelKey: 'default', effortKey: null, onSelect: () => {}, profileScope: { profiles: shown, profile: null, model: null, onPick: () => {} } } as any);
+  let tree!: Tree;
+  TestRenderer.act(() => { tree = TestRenderer.create(at(profiles)); });
+  mounted.push(tree);
+  const height = () => flat(tree.root.findAllByType('ScrollView' as never)[0]!.props.style).maxHeight;
+  const share = height();
+  const report = (index: number, y: number, h: number) => TestRenderer.act(() => tree.root.findByType('ProfileRows' as never).props.onRow(index, { nativeEvent: { layout: { y, height: h } } }));
+  for (const i of [0, 1, 2, 3]) report(i, i * 66, 66);
+  expect(height()).toBe(share);
+  report(4, 264, 66);
+  // 197 of share, and the rows' middles at 165 and 231.
+  expect([share, height()]).toEqual([197, 165]);
+  TestRenderer.act(() => tree.update(at(profiles.slice(0, 1))));
+  expect(height()).toBe(share);
 });
 
 // ---- The largest text size ----

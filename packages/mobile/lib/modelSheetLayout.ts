@@ -22,6 +22,20 @@ export function profilesMaxHeight(cap: number): number {
   return Math.floor(cap / 3);
 }
 
+/**
+ * The height of a profile list longer than its share. An edge between two rows cuts no name, so nothing says the list
+ * goes on: the list ends in the middle of a row, or at its own end, whichever is nearest its share. `rows` are its rows
+ * top to bottom, `undefined` for one not measured yet; until all are, it takes the share.
+ */
+export function profilesHeight(share: number, rows: Array<RowBox | undefined>): number {
+  const boxes = rows.filter((r) => r !== undefined);
+  const last = boxes.at(-1);
+  if (!last || boxes.length < rows.length) return share;
+  const end = last.y + last.height;
+  if (end <= share) return share;
+  return [...boxes.map((r) => r.y + r.height / 2), end].reduce((best, y) => Math.abs(y - share) < Math.abs(best - share) ? y : best);
+}
+
 /** The side of each control (Apple asks for 44 points); the controls sit side by side with no hit slop, so no two overlap. */
 export const MODEL_CONTROL_SIZE = 44;
 
