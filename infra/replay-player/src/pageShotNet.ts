@@ -74,10 +74,7 @@ export class PageNet {
     if (res.got.status !== 200) return { error: `The page answered ${res.got.status}` };
     if (!underPage(new URL(res.url), this.page.slug, this.origins)) return { error: "The page leads somewhere else" };
     if (res.got.headers["x-cast-version"] !== String(this.page.version)) return { error: "The page was published again just now. Run the command again." };
-    // A second policy beside the page's own sandbox. Sockets and frames from other sites answer to nothing here that could stop a write.
-    const policy = `connect-src https:; frame-src ${this.origins.pages} ${this.origins.convex} data: blob:; form-action 'none'; webrtc 'block'`;
-    const own = res.got.headers["content-security-policy"];
-    return { url: shown(new URL(res.url)), got: { ...res.got, headers: { ...res.got.headers, "content-security-policy": own ? `${own}, ${policy}` : policy } } };
+    return { url: shown(new URL(res.url)), got: res.got };
   }
 
   /** The answer for something the page asked for. The same file asked for at a second width is not fetched again. */
@@ -95,6 +92,19 @@ export class PageNet {
       answer.then((r) => { if ("refused" in r && r.refused === "address") this.left.addresses++; }, () => {});
     }
     return answer;
+  }
+
+  /**
+   * A second policy beside the answer's own. Sockets, workers and frames from
+   * other sites answer to nothing here that could stop a write. It goes on
+   * every answer, since any of them may be opened as a document in a frame;
+   * one that isn't ignores it. A frame with no address of its own (srcdoc,
+   * blob, data) takes over the policy of the document that made it.
+   */
+  private guarded(headers: Record<string, string>): Record<string, string> {
+    const policy = `connect-src https:; worker-src 'none'; object-src 'none'; frame-src ${this.origins.pages} ${this.origins.convex} data: blob:; form-action 'none'; webrtc 'block'`;
+    const own = headers["content-security-policy"];
+    return { ...headers, "content-security-policy": own ? `${own}, ${policy}` : policy };
   }
 
   /** This page's keys, for one hop: only the page's own files get them, and no other host is told one. Null refuses the hop. */
@@ -134,7 +144,7 @@ export class PageNet {
         if (!body) return { refused: "failed" };
         const out: Record<string, string> = {};
         res.headers.forEach((value, name) => { if (!DROPPED.has(name.toLowerCase())) out[name.toLowerCase()] = value; });
-        return { url: at, got: { status: res.status, headers: out, body } };
+        return { url: at, got: { status: res.status, headers: this.guarded(out), body } };
       } catch {
         return { refused: "failed" };
       }

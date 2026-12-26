@@ -30,8 +30,12 @@ export const PAGE_SHOT_LIMITS = {
   max_height: 20_000,
   /** The worker closes its browser after this long whatever it has drawn. */
   draw_ms: 45_000,
-  /** Browser seconds held for a request until the worker reports what it used. */
-  reserved_s: 60,
+  /**
+   * Browser seconds held for a request until the worker reports what it used:
+   * the drawing, and the minute after which Cloudflare ends a browser nobody
+   * closed, with a little for closing. A drawing cut off keeps it all.
+   */
+  reserved_s: 110,
   /** Browser seconds in any 24 hours, over everyone: 2 hours. With Cloudflare's price of $0.09 an hour, at most $5.40 in 30 days. */
   day_s: 7_200,
   /** One person's part of it, so nobody uses up the rest. */

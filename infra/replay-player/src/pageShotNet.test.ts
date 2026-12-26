@@ -41,7 +41,7 @@ describe("the page's document", () => {
     expect(sent[0].url).toBe("https://a.codecast.sh/abc?r=v4&k=secret-k&m=user.secret-m");
     expect(sent[1].url).toContain("m=user.secret-m");
     expect(doc.url).toBe("https://a.codecast.sh/abc/");
-    expect(doc.got.headers["content-security-policy"]).toStartWith("sandbox allow-scripts, connect-src https:; frame-src https://a.codecast.sh ");
+    expect(doc.got.headers["content-security-policy"]).toStartWith("sandbox allow-scripts, connect-src https:; worker-src 'none'; object-src 'none'; frame-src https://a.codecast.sh ");
     expect(doc.got.headers["set-cookie"]).toBeUndefined();
   });
 
@@ -55,6 +55,12 @@ describe("the page's document", () => {
 });
 
 describe("what the page asks for", () => {
+  test("every answer carries the second policy beside its own, so any of them opened in a frame has it", async () => {
+    const { get } = net({ "https://a.codecast.sh/other": "<p>hi" });
+    const got = await get("https://a.codecast.sh/other") as any;
+    expect(got.headers["content-security-policy"]).toStartWith("sandbox allow-scripts, connect-src https:; worker-src 'none'");
+  });
+
   test("another site is read, with no cookie, key or address of the page", async () => {
     const { sent, get } = net({ "https://cdn.example.org/a.css": "body{}" });
     const got = await get("https://cdn.example.org/a.css", { accept: "text/css", cookie: "x=1", authorization: "Bearer y", referer: "https://a.codecast.sh/abc?k=secret-k", "x-token": "t" }) as any;

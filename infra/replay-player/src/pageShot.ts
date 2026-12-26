@@ -2,7 +2,7 @@
 // (packages/shared/contracts/pageShot.ts). The caller names no address:
 // Convex answers the pass with the page to draw, or refuses, before a browser
 // starts. What the page may load is pageShotNet.ts.
-import puppeteer, { type Browser, type BrowserWorker, type HTTPRequest } from "@cloudflare/puppeteer";
+import puppeteer, { type Browser, type BrowserWorker, type HTTPRequest, type Page } from "@cloudflare/puppeteer";
 import { PAGE_SHOT_LIMITS, PAGE_SHOT_WORKER_PATH, pageShotWidths, type PageShotRequest, type PageShotResult, type PageShotStrip } from "../../../packages/shared/contracts/pageShot";
 import { PageNet, strips, type Origins, type PageToDraw } from "./pageShotNet";
 
@@ -16,8 +16,8 @@ export interface ShotEnv {
 const PHONE = 500;
 /** A strip's longest side in real pixels: what a model still reads at full size. */
 const LONG_SIDE = 1560;
-/** Encoded pictures one answer may hold; the worker has 128 MB. */
-const MAX_PICTURES = 40 * 1024 * 1024;
+/** Encoded pictures one answer may hold. The worker has 128 MB for these, their JSON and the page's files (40 MB). */
+const MAX_PICTURES = 20 * 1024 * 1024;
 
 const json = (status: number, body: unknown, extra: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store", ...extra } });
@@ -37,6 +37,16 @@ const NO_SOCKETS = `for (const name of ["WebSocket", "WebSocketStream", "WebTran
 /** Down the whole page and back, so what loads or appears on scroll is there. */
 const SCROLL = `(async () => { const end = () => Math.min(document.documentElement.scrollHeight, ${PAGE_SHOT_LIMITS.max_height}); for (let y = 0; y < end(); y += innerHeight) { scrollTo(0, y); await new Promise((r) => setTimeout(r, 60)); } scrollTo(0, 0); })()`;
 const FRAMES_ELSEWHERE = (o: Origins) => `[...document.querySelectorAll("iframe[src]")].filter((f) => /^https?:/.test(f.src) && ![${JSON.stringify(o.pages)}, ${JSON.stringify(o.convex)}].includes(new URL(f.src).origin)).length`;
+
+/** What a page still sends when it is left (pagehide, unload) has this long to be asked for and refused. */
+const LEAVE_MS = 150;
+
+/** Leave the page while its requests are still stopped and answered here. A page closed outright runs its goodbye handlers when nobody may be listening. */
+export async function leave(page: Page): Promise<void> {
+  await page.goto("about:blank", { timeout: 2_000 }).catch(() => {});
+  await new Promise((r) => setTimeout(r, LEAVE_MS));
+  await page.close().catch(() => {});
+}
 
 export async function drawPage(browser: Browser, target: PageToDraw, widths: number[], origins: Origins, deadline: number, net = new PageNet(target, origins)): Promise<Drawn> {
   const doc = await net.document(await browser.userAgent());
@@ -87,7 +97,7 @@ export async function drawPage(browser: Browser, target: PageToDraw, widths: num
     }
     const drawn = done.reduce((sum, s) => sum + s.height, 0);
     out.pages.push({ width, height: full, cut: drawn < full, strips: done });
-    await page.close().catch(() => {});
+    await leave(page);
   }
   out.left_out.writes = net.left.writes;
   out.left_out.addresses = net.left.addresses;
@@ -103,9 +113,11 @@ class ShotError extends Error {
 const hex = (bytes: Uint8Array) => [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
 const sha256 = async (s: string) => hex(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s))));
 
+/** The part of a worker's context used here: it keeps a drawing going for a while after its caller has hung up. */
+export type Keeps = { waitUntil(work: Promise<unknown>): void };
 type Deps = { fetch?: typeof fetch; launch?: () => Promise<Browser>; draw?: typeof drawPage };
 
-export async function handlePage(request: Request, env: ShotEnv, deps: Deps = {}): Promise<Response> {
+export async function handlePage(request: Request, env: ShotEnv, ctx: Keeps, deps: Deps = {}): Promise<Response> {
   const req = validatePageRequest(await request.json().catch(() => null));
   if (typeof req === "string") return json(400, { error: req });
   const origins: Origins = { convex: env.CONVEX_ORIGIN || "https://convex.codecast.sh", pages: env.PAGES_ORIGIN || "https://a.codecast.sh" };
@@ -121,6 +133,14 @@ export async function handlePage(request: Request, env: ShotEnv, deps: Deps = {}
     return json(wait ? 429 : 403, { error: admitted.message, reason: admitted.reason, ...(admitted.retry_at ? { retry_at: admitted.retry_at } : {}) });
   }
 
+  // The browser is closed and its time reported even when nobody waits for the pictures any more. Cloudflare gives that
+  // 30 seconds; what is cut off then ends at the browser's idle limit, and the time held covers both (PAGE_SHOT_LIMITS).
+  const work = drawAdmitted(admitted, req.widths, env, origins, deps, (seconds) => convex({ op: "settle", receipt, seconds }));
+  ctx.waitUntil(work);
+  return work;
+}
+
+async function drawAdmitted(admitted: PageToDraw, widths: number[], env: ShotEnv, origins: Origins, deps: Deps, settle: (seconds: number) => Promise<unknown>): Promise<Response> {
   const start = Date.now();
   let browser: Browser | undefined;
   let over: ReturnType<typeof setTimeout> | undefined;
@@ -128,8 +148,8 @@ export async function handlePage(request: Request, env: ShotEnv, deps: Deps = {}
   try {
     browser = await (deps.launch ?? (() => puppeteer.launch(env.BROWSER)))();
     const target: PageToDraw = { slug: admitted.slug, version: admitted.version, keys: admitted.keys };
-    const late = new Promise<never>((_, no) => { over = setTimeout(() => no(new ShotError("The page took too long to draw", 504)), PAGE_SHOT_LIMITS.draw_ms); });
-    const drawn = await Promise.race([(deps.draw ?? drawPage)(browser, target, req.widths, origins, start + PAGE_SHOT_LIMITS.draw_ms), late]);
+    const late = new Promise<never>((_, no) => { over = setTimeout(() => no(new ShotError("The page took too long to draw", 504)), start + PAGE_SHOT_LIMITS.draw_ms - Date.now()); });
+    const drawn = await Promise.race([(deps.draw ?? drawPage)(browser, target, widths, origins, start + PAGE_SHOT_LIMITS.draw_ms), late]);
     return json(200, { version: target.version, seconds: Math.round(seconds() * 10) / 10, ...drawn } satisfies PageShotResult);
   } catch (err) {
     if (err instanceof ShotError) return json(err.status, { error: err.message });
@@ -138,7 +158,10 @@ export async function handlePage(request: Request, env: ShotEnv, deps: Deps = {}
     return json(502, { error: `The page could not be drawn: ${message}` });
   } finally {
     clearTimeout(over);
+    // A drawing that failed or ran out of time still has its page open.
+    const opened = browser?.pages().then((pages) => Promise.all(pages.map(leave))).catch(() => {});
+    await Promise.race([opened, new Promise((r) => setTimeout(r, 3_000))]);
     await browser?.close().catch(() => {});
-    await convex({ op: "settle", receipt, seconds: seconds() }).catch(() => null);
+    await settle(seconds()).catch(() => null);
   }
 }

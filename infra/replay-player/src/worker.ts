@@ -51,7 +51,7 @@ import {
   type ReplayFrameRequest,
 } from "../../../packages/shared/contracts/replayPlayer";
 import { PAGE_SHOT_PATH } from "../../../packages/shared/contracts/pageShot";
-import { handlePage } from "./pageShot";
+import { handlePage, type Keeps } from "./pageShot";
 
 export interface Env {
   /** Browser Rendering. */
@@ -265,7 +265,7 @@ export async function handleFrame(request: Request, env: Env, deps: { fetch?: ty
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: Keeps): Promise<Response> {
     const url = new URL(request.url);
     const convexOrigin = env.CONVEX_ORIGIN || REPLAY_MANIFEST_ORIGIN;
     if (url.pathname === REPLAY_FRAME_PATH) {
@@ -274,7 +274,7 @@ export default {
       return handleFrame(request, env);
     }
     // No CORS: only the CLI asks for a page's picture, never a page in a browser.
-    if (url.pathname === PAGE_SHOT_PATH) return request.method === "POST" ? handlePage(request, env) : json(405, { error: "POST a page request" });
+    if (url.pathname === PAGE_SHOT_PATH) return request.method === "POST" ? handlePage(request, env, ctx) : json(405, { error: "POST a page request" });
     if (request.method !== "GET" && request.method !== "HEAD") return new Response("Method not allowed", { status: 405 });
     if (/^\/p\/[^/]+\/?$/.test(url.pathname)) {
       const params = parseReplayPlayerUrl(request.url);

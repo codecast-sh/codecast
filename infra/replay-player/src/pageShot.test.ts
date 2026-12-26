@@ -21,10 +21,16 @@ function convex(admit: unknown) {
   return { told, fetch };
 }
 function browser() {
-  const it = { closed: 0, close: async () => { it.closed++; } };
+  const it = { closed: 0, pages: async () => [], close: async () => { it.closed++; } };
   return it as any;
 }
 const DRAWN = { pages: [], left_out: { writes: 0, addresses: 0, frames: 0 } };
+
+/** A worker's context: what it was asked to keep alive. */
+function context() {
+  const kept: Promise<unknown>[] = [];
+  return { kept, waitUntil: (p: Promise<unknown>) => void kept.push(p) };
+}
 
 describe("the request", () => {
   test("names a pass and widths, never an address", () => {
@@ -35,8 +41,8 @@ describe("the request", () => {
   });
 
   test("is a POST, and no other site's page may read the answer", async () => {
-    expect((await worker.fetch(new Request("https://replay.codecast.sh/page"), env as any)).status).toBe(405);
-    const res = await worker.fetch(new Request("https://replay.codecast.sh/page", { method: "POST", body: "{}" }), env as any);
+    expect((await worker.fetch(new Request("https://replay.codecast.sh/page"), env as any, context())).status).toBe(405);
+    const res = await worker.fetch(new Request("https://replay.codecast.sh/page", { method: "POST", body: "{}" }), env as any, context());
     expect(res.status).toBe(400);
     expect(res.headers.get("Access-Control-Allow-Origin")).toBeNull();
     expect(res.headers.get("Cache-Control")).toBe("no-store");
@@ -47,7 +53,7 @@ describe("before a browser starts", () => {
   test("a refusal is passed on and nothing is launched", async () => {
     for (const [reason, status] of [["password", 403], ["not_found", 403], ["budget", 429]] as const) {
       const c = convex({ ok: false, reason, message: "No.", ...(reason === "budget" ? { retry_at: 9 } : {}) });
-      const res = await handlePage(post({ pass: "p".repeat(40), widths: [390] }), env, { fetch: c.fetch, launch: async () => { throw new Error("launched"); } });
+      const res = await handlePage(post({ pass: "p".repeat(40), widths: [390] }), env, context(), { fetch: c.fetch, launch: async () => { throw new Error("launched"); } });
       expect(res.status).toBe(status);
       expect(await res.json()).toEqual({ error: "No.", reason, ...(reason === "budget" ? { retry_at: 9 } : {}) } as any);
       expect(c.told.map((t) => t.op)).toEqual(["admit"]);
@@ -55,7 +61,7 @@ describe("before a browser starts", () => {
   });
 
   test("an unreachable check draws nothing", async () => {
-    const res = await handlePage(post({ pass: "p".repeat(40), widths: [390] }), env, { fetch: (async () => { throw new Error("down"); }) as any, launch: async () => { throw new Error("launched"); } });
+    const res = await handlePage(post({ pass: "p".repeat(40), widths: [390] }), env, context(), { fetch: (async () => { throw new Error("down"); }) as any, launch: async () => { throw new Error("launched"); } });
     expect(res.status).toBe(503);
   });
 });
@@ -65,7 +71,7 @@ describe("the browser", () => {
     for (const [draw, status] of [[async () => DRAWN, 200], [async () => { throw new Error("crashed"); }, 502]] as const) {
       const c = convex(ADMITTED);
       const b = browser();
-      const res = await handlePage(post({ pass: "p".repeat(40), widths: [390], k: "secret-k" }), env, { fetch: c.fetch, launch: async () => b, draw: draw as any });
+      const res = await handlePage(post({ pass: "p".repeat(40), widths: [390], k: "secret-k" }), env, context(), { fetch: c.fetch, launch: async () => b, draw: draw as any });
       expect(res.status).toBe(status);
       const text = await res.text();
       expect(text).not.toContain("secret-k");
@@ -78,6 +84,25 @@ describe("the browser", () => {
       expect(text).not.toContain(settle.receipt);
     }
   });
+});
+
+test("a caller that hangs up leaves no browser behind: the drawing is kept alive, and a page still open is left before the browser closes", async () => {
+  const c = convex(ADMITTED);
+  const steps: string[] = [];
+  const page = { goto: async (url: string) => { steps.push(url); }, close: async () => { steps.push("page closed"); } };
+  const b = { pages: async () => [page], close: async () => { steps.push("browser closed"); } } as any;
+  const ctx = context();
+  // Nobody reads the answer: only the context waits.
+  void handlePage(post({ pass: "p".repeat(40), widths: [390] }), env, ctx, { fetch: c.fetch, launch: async () => b, draw: (async () => { throw new Error("crashed"); }) as any });
+  await new Promise((r) => setTimeout(r, 20));
+  expect(ctx.kept).toHaveLength(1);
+  await ctx.kept[0];
+  expect(steps).toEqual(["about:blank", "page closed", "browser closed"]);
+  expect(c.told.at(-1).op).toBe("settle");
+});
+
+test("the time held covers a drawing and the browser's idle minute after it", () => {
+  expect(PAGE_SHOT_LIMITS.reserved_s * 1000).toBeGreaterThanOrEqual(PAGE_SHOT_LIMITS.draw_ms + 60_000);
 });
 
 /** A browser with one page that only knows what drawPage asks of it. */
@@ -94,8 +119,8 @@ function fakeBrowser(height: number) {
     evaluateOnNewDocument: async (s: string) => { seen.scripts.push(s); },
     setViewport: async (v: any) => { seen.viewports.push(v); },
     on: (name: string, f: any) => { handlers[name] = f; },
-    setRequestInterception: async () => {}, mainFrame: () => main, waitForNetworkIdle: async () => {}, close: async () => {},
-    goto: async (url: string) => { seen.asked.push([url, await ask(url, { nav: true })]); await seen.during?.(ask); },
+    setRequestInterception: async () => {}, mainFrame: () => main, waitForNetworkIdle: async () => {}, close: async () => { seen.closed = true; },
+    goto: async (url: string) => { if (url === "about:blank") return void (await seen.leaving?.(ask)); seen.asked.push([url, await ask(url, { nav: true })]); await seen.during?.(ask); },
     evaluate: async (s: string) => (s.includes("Math.max(document") ? height : s.includes("iframe[src]") ? 1 : undefined),
     screenshot: async (o: any) => { seen.shots.push(o); return "abcd"; },
   };
@@ -126,6 +151,23 @@ describe("drawing", () => {
     expect(got.image.status).toBe(200);
     expect(seen.scripts[0]).toContain("WebSocket");
     expect(out.left_out).toEqual({ writes: 1, addresses: 0, frames: 1 });
+  });
+
+  test("what the page sends as it is left is still refused, and only then is it closed", async () => {
+    const { seen, browser } = fakeBrowser(500);
+    seen.leaving = async (ask: any) => { seen.goodbye = [seen.closed, await ask("https://cdn.example.org/beacon", { method: "POST", type: "ping" })]; };
+    const out = await draw(browser, [390]);
+    expect(seen.goodbye).toEqual([undefined, { aborted: "blockedbyclient" }]);
+    expect(seen.closed).toBe(true);
+    expect(out.left_out.writes).toBe(1);
+  });
+
+  test("a page of its own in a frame gets the second policy too", async () => {
+    const { seen, browser } = fakeBrowser(500);
+    let framed: any;
+    seen.during = async (ask: any) => { framed = await ask("https://a.codecast.sh/other", { nav: true, frame: {}, type: "document" }); };
+    await draw(browser, [390]);
+    for (const answer of [seen.asked[0][1], framed]) for (const rule of ["worker-src 'none'", "object-src 'none'", "frame-src https://a.codecast.sh"]) expect(answer.headers["content-security-policy"]).toContain(rule);
   });
 
   test("the whole page at each width, in strips that keep their size, and it says when it stopped short", async () => {

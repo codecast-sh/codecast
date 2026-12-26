@@ -5,7 +5,7 @@ import { REPLAY_FRAME_LIMITS } from "../../../packages/shared/contracts/replayPl
 
 const BUCKET = "https://acct.r2.cloudflarestorage.com/codecast-replays/";
 const env = { BROWSER: {} as Env["BROWSER"], CONVEX_ORIGIN: "https://convex.test", REPLAYS_BUCKET_URL: BUCKET } as Env;
-const get = (path: string) => worker.fetch(new Request(`https://replay.codecast.sh${path}`), env);
+const get = (path: string) => worker.fetch(new Request(`https://replay.codecast.sh${path}`), env, { waitUntil() {} });
 const post = (body: unknown) => new Request("https://replay.codecast.sh/frame", { method: "POST", body: JSON.stringify(body), headers: { "Content-Type": "application/json" } });
 
 describe("the player page", () => {
