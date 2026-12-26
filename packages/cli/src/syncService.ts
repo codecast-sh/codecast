@@ -1386,9 +1386,6 @@ export class SyncService {
     });
   }
 
-  /** The server answered docs:create without the version fields (an older server): later saves leave them out. */
-  private planVersionsUnknown = false;
-
   async syncPlanFromPlanMode(params: {
     sessionId: string;
     planContent: string;
@@ -1399,7 +1396,7 @@ export class SyncService {
     docId?: string;
     /** Told the id of the doc the save wrote. */
     onDoc?: (docId: string) => void;
-    /** The ExitPlanMode tool call and when it was made (ms): the server keeps each id once, shows the newest call, and keeps what a person typed. A server that does not know them is asked without. */
+    /** The ExitPlanMode tool call and when it was made (ms): the server keeps each id once, shows the newest call, and keeps what a person typed. */
     toolUseId?: string;
     calledAt?: number;
   }): Promise<string | null> {
@@ -1409,15 +1406,14 @@ export class SyncService {
         const doc = await this.client.query("docs:get" as any, { api_token: this.apiToken, id: params.docId });
         if (!doc || doc.archived_at) throw new PlanDocGoneError();
       }
-      const versioned = !!(params.sourceFile && params.toolUseId && params.calledAt) && !this.planVersionsUnknown;
       let result: any;
       try {
-        result = await this.mutate("docs:create" as any, { api_token: this.apiToken, ...planCreateArgs(params, versioned) });
+        result = await this.mutate("docs:create" as any, { api_token: this.apiToken, ...planCreateArgs(params) });
       } catch (err) {
-        // A server older than this CLI refuses the fields and the whole call: it saves a version the way it always did.
-        if (!versioned || !argumentValidationProblem(err)) throw err;
-        this.planVersionsUnknown = true;
-        result = await this.mutate("docs:create" as any, { api_token: this.apiToken, ...planCreateArgs(params, false) });
+        if (!params.sourceFile || !argumentValidationProblem(err)) throw err;
+        // A server older than this CLI refuses the version fields, and a save under the key would write over the doc and keep no copy of what a person typed there. So a later version waits for a server that knows them, and a first one goes without the key: it makes a doc and never replaces one.
+        if (params.docId) throw new Error("the server is older than this CLI and keeps no plan versions, so the version waits");
+        result = await this.mutate("docs:create" as any, { api_token: this.apiToken, ...planCreateArgs({ ...params, sourceFile: undefined }) });
       }
       return planAnswerOf(result, params.onDoc);
     });

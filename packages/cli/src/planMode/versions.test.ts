@@ -452,28 +452,32 @@ describe("a save that fails", () => {
 });
 
 describe("a plan doc a person deleted or archived", () => {
-  test("stays that way: no second plan, nothing more saved for the conversation", async () => {
+  test("stays that way: no second plan, and each new version is only asked about", async () => {
     const s = fakeServer();
     await send(s, "s", "c1", [block("# One", "t1")]);
     s.docs.get(planSourceFile("c1"))!.gone = true;
     await send(s, "s", "c1", [block("# Two", "t2")]);
     expect(state.planModeVersions.get("c1")?.gone).toBe(true);
     expect(s.plans).toHaveLength(1);
-    const calls = s.calls.length;
     await send(s, "s", "c1", [block("# Three", "t3")]);
-    expect(s.calls).toHaveLength(calls);
+    expect(s.plans).toHaveLength(1);
+    expect(s.textOf("c1")).toBe("# One");
+    expect(state.planModeVersions.get("c1")?.pending).toBeUndefined();
     expect(s.logs.some((l) => l.includes("deleted or archived"))).toBe(true);
   });
 
-  test("is remembered across a restart", async () => {
+  test("a doc taken out of the archive gets the next version, after a restart too", async () => {
     const s = fakeServer();
     await send(s, "s", "c1", [block("# One", "t1")]);
     s.docs.get(planSourceFile("c1"))!.gone = true;
     await send(s, "s", "c1", [block("# Two", "t2")]);
     state.loadPlanModeCache();
-    const calls = s.calls.length;
+    expect(state.planModeVersions.get("c1")?.gone).toBe(true);
+    s.docs.get(planSourceFile("c1"))!.gone = undefined;
     await send(s, "s", "c1", [block("# Three", "t3")]);
-    expect(s.calls).toHaveLength(calls);
+    expect(s.textOf("c1")).toBe("# Three");
+    expect(s.plans).toHaveLength(1);
+    expect(state.planModeVersions.get("c1")?.gone).toBeUndefined();
   });
 });
 
