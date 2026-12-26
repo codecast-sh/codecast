@@ -26,6 +26,7 @@ import {
   type ReplicationHost,
   type ReplicationUpdate,
 } from "@platform/engine";
+import { followerTees, offerRows, type FollowerTee } from "./hostOffer";
 import { useInboxStore, hasSyncRegistryEntry, syncLogScopeMetaKey, SESSIONS_PRESERVE_FIELDS, whenCacheHydrated } from "./inboxStore";
 import { INBOX_FACT_FIELDS } from "@codecast/shared/contracts";
 import { CACHE_SCHEMA_VERSION, writePatchesToIDB } from "./idbCache";
@@ -181,12 +182,6 @@ const REPLICA_SESSIONS_OPTS = {
   preserveFields: SESSIONS_PRESERVE_FIELDS.filter((f) => !(INBOX_FACT_FIELDS as readonly string[]).includes(f)),
 };
 
-type FollowerTee = ReplicationFollower["mutTee"];
-
-// The tee each store offers its writes through while its window follows a
-// host, keyed by the store's own tee setter (one per store).
-const followerTees = new WeakMap<object, FollowerTee>();
-
 /** Wire `state`'s store to offer its writes through `tee`, or stop with null. */
 export function setFollowerTee(state: any, tee: FollowerTee | null): void {
   if (tee) followerTees.set(state._setActionTee, tee);
@@ -220,6 +215,11 @@ export function offerRollbackToHost(actionName: string, key: string, field: stri
     refused.push({ key: `${key}:${id}:${field}`, storeKey: key, recordId: id, field, ts: Date.now(), value, prior: row[field], hadPrior: true });
   }
   if (patches.length > 0) followerTee(actionName, patches, state, { refused });
+}
+
+/** `offerRows` for this window's store: see store hostOffer. */
+export function offerRowsToHost(actionName: string, key: string, ids: readonly string[] | null): void {
+  offerRows(useInboxStore.getState(), actionName, key, ids);
 }
 
 /**

@@ -25,6 +25,7 @@ export type SlotClass = "window" | "memo" | "transient" | { shared: string };
 const CONSTANT: SlotClass = { shared: "constant lookup set, never written after module load" };
 const DESKTOP: SlotClass = { shared: "desktop shell bridge; the sim has no shell, so it stays at its defaults" };
 const NO_REACT: SlotClass = { shared: "subscribers registered by mounted components; the sim mounts no React" };
+const NO_KEEP_NOTE: SlotClass = { shared: "notes a Keep pressed on the expired page leaves (hooks/useKeepOnExpiredNote); the sim mounts no React, so none is ever written" };
 const IDB: SlotClass = { shared: "IndexedDB persistence: sim windows persist through their own _setIDBWrite tee, never idbCache" };
 const DISK_LEDGER: SlotClass = { shared: "disk-write ledger: syncTable writes it, only the IndexedDB writer and hydration read it, and the sim runs neither" };
 const OPEN_INTENT: SlotClass = { shared: "an open-beside intent set by a pointer gesture on a page; the sim makes none" };
@@ -50,6 +51,28 @@ export const WINDOW_SLOTS: Record<string, SlotClass> = {
   "store/inboxStore.ts:_idbHydrating": "window",
   "store/inboxStore.ts:hydrationEpoch": "window",
   "store/inboxStore.ts:cacheHydration": { shared: "the boot hydration's promise, read only by startSyncReplication, which the sim never calls" },
+  // Temporary sessions (store/temporarySlice).
+  "store/temporarySlice.ts:reportMarkFailure": { shared: "where a refused mark is told: the platform sets it once at boot (a toast on the web, an alert on the phone), the same for every window" },
+  "store/temporarySlice.ts:marking": { shared: "real conversation ids whose post-create mark is in flight, so the create's answer and the rekey mark once; ids are unique per session and the set is empty between turns" },
+  "store/temporarySlice.ts:windowId": "window",
+  "store/temporarySlice.ts:lastSeq": "window",
+  "store/temporarySlice.ts:learnedRev": "window",
+  "store/temporarySlice.ts:heldDelete": "window",
+  "store/temporarySlice.ts:paintedOver": "window",
+  "store/temporarySlice.ts:tailRefetchers": "window",
+  "store/temporaryReview.ts:windows": "window",
+  "store/temporaryReview.ts:inFlight": "transient",
+  "store/temporaryReview.ts:watchers": "transient",
+  "store/keepNotes.ts:keepNotes": NO_KEEP_NOTE,
+  "store/keepNotes.ts:keepWatches": NO_KEEP_NOTE,
+  "store/keepNotes.ts:listeners": NO_REACT,
+  "store/temporaryDelete.ts:awaited": "transient",
+  "store/temporaryDelete.ts:pressed": "transient",
+  "store/temporaryDelete.ts:going": "transient",
+  "store/temporaryDelete.ts:listeners": "transient",
+  "store/temporaryDelete.ts:reportFailure": { shared: "where the failure of a Delete now nobody is waiting on is told: the platform sets it once at boot (a toast on the web, an alert on the phone), the same for every window" },
+  "store/temporaryDelete.ts:reportDeleted": { shared: "where a Delete now that went through with nobody waiting is told, with Undo: set once at boot (a toast on the web, an alert on the phone), the same for every window" },
+  "store/temporaryDelete.ts:reportRefusal": { shared: "where a refusal of a Delete now nobody is waiting on is told: the platform sets it once at boot (a toast on the web, an alert on the phone), the same for every window" },
   // A server-deleted session the prune skipped while it was open: per-store hide state.
   "store/inboxStore.ts:deferredDeletedSessions": "window",
   // A Vault Approve's answer message, held until that window's own answerDecision dispatch lands.
@@ -107,8 +130,8 @@ export const WINDOW_SLOTS: Record<string, SlotClass> = {
   "store/liveArtifactsSlice.ts:ROW_META": CONSTANT,
   "store/inboxStore.ts:PER_DEVICE_UI_KEYS": CONSTANT,
   "store/inboxStore.ts:HELD_IN_NEW": CONSTANT,
-  "store/inboxStore.ts:QUIET_BUCKETS": CONSTANT,
-  "store/inboxStore.ts:SURFACED_PLAN_STATES": CONSTANT,
+  "store/planLens.ts:QUIET_BUCKETS": CONSTANT,
+  "store/planLens.ts:SURFACED_PLAN_STATES": CONSTANT,
 
   // the rest of store/
   "store/subagentCards.ts:SET_ASIDE_STATUSES": CONSTANT,
@@ -356,6 +379,7 @@ export const WINDOW_SLOTS: Record<string, SlotClass> = {
   "store/agentTabArrangement.ts:WINDOW_ARRANGEMENT_KEYS": CONSTANT,
   "lib/dispatchBinding.ts:CALLER_REPORTED_ACTIONS": CONSTANT,
   "lib/dispatchBinding.ts:QUIET_ACTIONS": CONSTANT,
+  "lib/dispatchBinding.ts:TEMPORARY_ROW_ACTIONS": CONSTANT,
   "lib/imageByteCache.ts:opaqueOrigins": IMAGE_URLS,
   "lib/inboxViewHistory.ts:applying": { shared: "true only inside a synchronous popstate re-apply, which the sim never drives" },
   "lib/migrationPlan.ts:CLAUDE_TYPES": CONSTANT,
@@ -465,6 +489,8 @@ function inboxStoreSeam(b: InboxBindings): SlotSeam {
 const SEAMS: Record<string, () => SlotSeam> = {
   "store/inboxStore.ts": () => inboxStoreSeam(load<typeof import("../../inboxStore")>("../../inboxStore").__inboxStoreWindowBindings),
   "store/gestureBridge.ts": () => load<typeof import("../../gestureBridge")>("../../gestureBridge").__gestureBridgeSimSlots() as SlotSeam,
+  "store/temporarySlice.ts": () => load<typeof import("../../temporarySlice")>("../../temporarySlice").__temporarySimSlots() as SlotSeam,
+  "store/temporaryReview.ts": () => load<typeof import("../../temporaryReview")>("../../temporaryReview").__reviewSimSlots() as SlotSeam,
   "store/viewNav.ts": () => load<typeof import("../../viewNav")>("../../viewNav").__viewNavSimSlots() as SlotSeam,
   "store/syncProtocol.ts": () => load<typeof import("../../syncProtocol")>("../../syncProtocol").__syncProtocolSimSlots() as SlotSeam,
   "store/replicatedFieldPolicy.ts": () => load<typeof import("../../replicatedFieldPolicy")>("../../replicatedFieldPolicy").__replicatedFieldPolicySimSlots() as SlotSeam,

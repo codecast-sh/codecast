@@ -583,6 +583,7 @@ export const DELETE_ACTIONS: ReadonlySet<string> = new Set<string>([
  * guard can tell a classified delete from a new one.
  */
 export const OTHER_ROW_DELETES: Readonly<Record<string, string>> = {
+  deleteTemporaryNow: "a hosted assistant's queued turns of the session, written by the server; no client collection holds them",
   restoreSession: "the viewer's inbox hide row; the server writes it on a stash or dismiss and no client collection holds hide rows",
   moveSessionToDevice: "managed_sessions rows of the old device, reported by daemons; the client never inserts managedSessions rows",
   moveOrgRoleBack: "managed_sessions rows of the standing session's old device, as moveSessionToDevice",

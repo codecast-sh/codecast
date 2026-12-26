@@ -40,8 +40,8 @@ describe("marking a session that is not private right now", () => {
     const w = await setup();
     const own = await plain(w, { is_private: true, team_id: w.team, team_visibility: "private" });
     const bare = await plain(w);
-    expect(await mark(w, own)).toEqual({ phase: "active" });
-    expect(await mark(w, bare)).toEqual({ phase: "active" });
+    expect(await mark(w, own)).toMatchObject({ phase: "active" });
+    expect(await mark(w, bare)).toMatchObject({ phase: "active" });
     expect(await convOf(w.t, bare)).toMatchObject({ is_private: true, team_visibility: "private" });
   });
 });

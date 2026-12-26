@@ -14,6 +14,7 @@ import { applySessionOwnersRead } from "../../hooks/useSyncSessionOwners";
 import { makeAppDispatch } from "../../lib/hostedKick";
 import { _ackedScanCount } from "../syncProtocol";
 import { withEarlySettles } from "../syncReplication";
+import { setGestureChannelFactory } from "../gestureBridge";
 // A follower's edited fields as the host applies them (store/syncReplication):
 // the engine's _applyReplicatedFields, then the early settles that came first.
 function hostApplies(fields: Record<string, Record<string, unknown>>, ts: number, locks?: Record<string, Record<string, string>>): void {
@@ -201,6 +202,56 @@ test("a settle that reaches the host before the follower's mut settles a mirror 
   push({ owned_by_me: false });
   expect(st().pending[`sessions:${S}:owned_by_me`]).toBeUndefined();
   expect(rowOf().owned_by_me).toBe(false);
+});
+
+// The window that pressed announces which locks its acknowledgement settled, by lock id, so the host's mirror of them settles too.
+// It announces them even when it no longer holds them itself (a row the host relayed took them off it first): the host's mirror
+// is the one that would never settle, and a session stayed expired in every window though the server had kept it.
+test("an acknowledgement is announced by lock id even when the window holds none of the locks any more", () => {
+  const posted: any[] = [];
+  setGestureChannelFactory(() => ({ postMessage: (d: any) => posted.push(d), addEventListener() {}, removeEventListener() {}, close() {} }) as unknown as BroadcastChannel);
+  try {
+    st().settleAckedLocks(["gone-lock"]);
+    expect(posted.filter((m) => m.kind === "settle")).toMatchObject([{ kind: "settle", locks: [], lockIds: ["gone-lock"] }]);
+    // With a lock held it still names the lock as before.
+    st().applySessionOwners(S, { add: [ME] }, { remove: [ME] });
+    const held = Object.values(st().pending).map((e: any) => e.lock).filter(Boolean);
+    posted.length = 0;
+    st().settleAckedLocks(held);
+    expect(posted.filter((m) => m.kind === "settle")[0].locks.length).toBeGreaterThan(0);
+  } finally { setGestureChannelFactory(null); }
+});
+
+test("an announcement with no locks settles the host's mirror that carries the follower's lock id", () => {
+  hostApplies({ [S]: { owned_by_me: true } }, Date.now() - 5, { [S]: { owned_by_me: "follower-lock" } });
+  push({ owned_by_me: false });
+  expect(rowOf().owned_by_me).toBe(true);
+  st().applyGestureBridge({ kind: "settle", locks: [], lockIds: ["follower-lock"], sentAt: Date.now(), ts: Date.now() });
+  expect(st().pending[`sessions:${S}:owned_by_me`]?.acked).toBe(true);
+  push({ owned_by_me: false });
+  expect(st().pending[`sessions:${S}:owned_by_me`]).toBeUndefined();
+  expect(rowOf().owned_by_me).toBe(false);
+});
+
+test("an older write's acknowledgement never settles the lock of a newer write of the same field", () => {
+  hostApplies({ [S]: { owned_by_me: true } }, Date.now() - 5, { [S]: { owned_by_me: "newer-lock" } });
+  const key = `sessions:${S}:owned_by_me`;
+  const now = Date.now();
+  // Named alone, and named with the field it painted: the older write's id is not the newer one's.
+  st().applyGestureBridge({ kind: "settle", locks: [], lockIds: ["older-lock"], sentAt: now, ts: now });
+  st().applyGestureBridge({ kind: "settle", locks: [{ key, value: false }], lockIds: ["older-lock"], sentAt: now, ts: now });
+  expect(st().pending[key]?.acked).toBeFalsy();
+  push({ owned_by_me: false });
+  expect(rowOf().owned_by_me).toBe(true);
+});
+
+test("an announcement for locks nobody holds changes nothing", () => {
+  push({ owned_by_me: true });
+  const before = JSON.stringify(st().pending);
+  const rows = JSON.stringify(st().sessions);
+  st().applyGestureBridge({ kind: "settle", locks: [], lockIds: ["nobody-holds-this"], sentAt: Date.now(), ts: Date.now() });
+  expect(JSON.stringify(st().pending)).toBe(before);
+  expect(JSON.stringify(st().sessions)).toBe(rows);
 });
 
 test("a leave sent offline pins nothing: a re-add shows at once, and a lock that never hears back gives way at the bound", async () => {

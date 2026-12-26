@@ -1,5 +1,5 @@
 import { endedEscalationPatch, isCompactionSummaryMessage, isHostedAgentType, nextToolBlocker, type ToolBlocker } from "@codecast/shared/contracts";
-import { PLAN_MENTION, TASK_MENTION, isExpiredTemporary, makePermanent, reviveForWrite } from "./lib/accessKeys";
+import { PLAN_MENTION, TASK_MENTION, isExpiredTemporary, makePermanent, messageCountPatch, reviveForWrite } from "./lib/accessKeys";
 import { isTeamOwnedConversation } from "./lib/viewerTriage";
 import { recordTeamAnswer } from "./lib/teamSessionAnswer";
 import { listSessionPartyIds } from "./sessionOwners";
@@ -65,6 +65,7 @@ import { noteWatchedActivity } from "./lib/sessionWatchers";
 import { publicPersonLabel } from "./lib/personLabel";
 import { publicPersonName, publicTranscriptMessages } from "./sendAttribution";
 import { limitResetsPatch } from "./lib/spendCaps";
+import { OLD_ROW_EDIT_MARGIN_MS } from "./lib/temporaryTail";
 export { latestImagePreviewUrl, listConversationFileChanges };
 
 /** Bound demand-scoped coverage checks independently of transcript size. */
@@ -1267,7 +1268,7 @@ export const addMessage = mutation({
     }
 
     const convPatch: Record<string, unknown> = {
-      message_count: newMessageCount - supersededBanners,
+      ...messageCountPatch(conversation, newMessageCount, supersededBanners),
       // Activity time is the message's own time, as in writeMessageBatch: a
       // transcript uploaded again weeks later must not sort as fresh.
       updated_at: Math.max(conversation.updated_at, msgTimestamp),
@@ -1437,8 +1438,7 @@ const MAX_BATCH_SIZE = 25;
 // backfill edit (resync after resume/fork, late attribution), which the live
 // tail subscription cannot see — it bumps conversations.transcript_revision so
 // the client's watermark triggers a snapshot refetch. Streaming patches target
-// the newest row and stay inside the margin, so they bump nothing.
-const OLD_ROW_EDIT_MARGIN_MS = 120_000;
+// the newest row and stay inside the margin, so they bump nothing. The margin is lib/temporaryTail OLD_ROW_EDIT_MARGIN_MS, and the duplicate-row patch below bumps the same watermark.
 
 // Deletes Claude Code API/auth-error banner messages (see isApiErrorBanner) that
 // precede `beforeTs` in a conversation — used to retract a stale banner once a
@@ -1908,6 +1908,7 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
           }
           if (Object.keys(patch).length > 0) {
             await ctx.db.patch(dup._id, { ...patch, ...navPromptPatch(dup, patch) });
+            if (dup.timestamp < conversation.updated_at - OLD_ROW_EDIT_MARGIN_MS) oldRowEdits++;
           }
           consumeEchoed();
           if (echoed.length) await settleEchoesOn(ctx, dup, echoed, matchingPending);
@@ -2019,7 +2020,7 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
     }
 
     const convPatch: Record<string, unknown> = {
-      message_count: newMessageCount - supersededBanners,
+      ...messageCountPatch(conversation, newMessageCount, supersededBanners),
       updated_at: Math.max(conversation.updated_at, maxMsgTs || Date.now()),
       last_message_role: lastMsg.role,
       // An escalated wait ends with the next message (owners model).
@@ -2317,7 +2318,7 @@ export const deleteMessagesByUuid = mutation({
 
     if (deleted > 0) {
       await ctx.db.patch(args.conversation_id, {
-        message_count: Math.max(0, conversation.message_count - deleted),
+        ...messageCountPatch(conversation, conversation.message_count, deleted),
       });
     }
 

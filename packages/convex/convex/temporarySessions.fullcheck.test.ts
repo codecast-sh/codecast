@@ -6,7 +6,7 @@ import { api } from "./_generated/api";
 import { addSessionOwnerRow, addSessionTeamOwnerRow } from "./sessionOwners";
 import { deleteTemporarySessionRows } from "./lib/temporarySessions";
 import { makePermanent } from "./lib/accessKeys";
-import { HOUR, convOf, phase, row, rowOf, setup, sweep, temporary, type World, due } from "./temporarySessions.testkit";
+import { HOUR, convOf, phase, row, rowOf, setup, sweep, temporary, type World, due, deleteNow, markNow } from "./temporarySessions.testkit";
 import type { Id } from "./_generated/dataModel";
 
 const exists = (w: World, id: unknown) => w.t.run(async (ctx: any) => !!(await ctx.db.get(id)));
@@ -119,7 +119,7 @@ describe("what no index finds is found by the delete's last check, and by markin
     const conv = await temporary(w, 60_000);
     await w.as(w.me).mutation(api.sessionDelete.keepTemporary, { conversation_id: conv });
     await insert(w, "message_shares", { message_id: await insert(w, "messages", { conversation_id: conv, role: "user", content: "x" }), user_id: w.me });
-    await expect(w.as(w.me).mutation(api.sessionDelete.markTemporary, { conversation_id: conv })).rejects.toThrow(/Something already points at this session \(share\)/);
+    await expect(markNow(w, conv)).rejects.toThrow(/Something already points at this session \(share\)/);
     expect(await rowOf(w.t, conv)).toMatchObject({ phase: "permanent" });
   });
 });
@@ -267,7 +267,7 @@ describe("Delete now on a hosted session", () => {
     const conv = await temporary(w, 3 * HOUR, { agent_type: "codecast" });
     const running = await insert(w, "assistant_turns", { conversation_id: conv, user_id: w.me, status: "running", started_at: Date.now() - 3 * HOUR });
     await insert(w, "assistant_turns", { conversation_id: conv, user_id: w.me, status: "queued", continues: running, cost_reserved_usd: 0 });
-    expect(await w.as(w.me).mutation(api.sessionDelete.deleteTemporaryNow, { conversation_id: conv })).toMatchObject({ status: "expired" });
+    expect(await deleteNow(w, conv)).toMatchObject({ status: "expired" });
     const turns = await w.t.run((ctx: any) => ctx.db.query("assistant_turns").collect());
     expect(turns.filter((t: any) => t.status === "running" || t.status === "queued")).toEqual([]);
     expect(await phase(w.t, conv)).toBe("expired");

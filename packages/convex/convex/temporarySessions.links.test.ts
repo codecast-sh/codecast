@@ -131,7 +131,7 @@ describe("a task or plan the owner's own words named", () => {
     await insert(w, "messages", { conversation_id: conv, role: "user", content: "about ct-zzz99, and also pl-abc12", timestamp: 5 });
     await expect(mark(w, conv)).rejects.toThrow(/Something already points at this session \(plan\)/);
     await w.t.run((ctx: any) => ctx.db.patch(plan, { session_ids: [] }));
-    expect(await mark(w, conv)).toEqual({ phase: "active" });
+    expect(await mark(w, conv)).toMatchObject({ phase: "active" });
   });
 
   test("a mention the mark's own check did not reach is found by the delete's check", async () => {
@@ -262,6 +262,6 @@ describe("a legacy session with a team and no privacy flag", () => {
     const conv = await unmarked(w, { is_private: undefined, team_visibility: undefined });
     await expect(mark(w, conv)).rejects.toThrow(/shared or someone else can reach it/);
     const personal = await unmarked(w, { is_private: undefined, team_visibility: undefined, team_id: undefined });
-    expect(await mark(w, personal)).toEqual({ phase: "active" });
+    expect(await mark(w, personal)).toMatchObject({ phase: "active" });
   });
 });

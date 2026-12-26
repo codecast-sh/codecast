@@ -171,6 +171,8 @@ export const DATA_SCOPE = {
   wallet: "viewer",
   myVoiceprint: "viewer",
   myPhone: "viewer",
+  temporarySettings: "viewer",
+  temporarySessions: "viewer",
   // One snapshot for one workspace, stamped with it: read through windowOrgTree.
   orgTree: "workspace",
   // One snapshot for one workspace, stamped held_for: read through windowOrgHealth.

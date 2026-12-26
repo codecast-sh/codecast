@@ -9,11 +9,16 @@ import { stampDeliveryReceipts } from "./syncDeliveryReceipts";
 import { toast } from "sonner";
 import { humanizeConvexError } from "@codecast/shared/contracts";
 import { isChatRoomRefusal, releaseHeldAnswer, useInboxStore } from "../store/inboxStore";
-import { isPermanentDispatchError } from "../store/mutativeMiddleware";
+import { isPermanentDispatchError, isRefusedDispatchError } from "../store/mutativeMiddleware";
 import { dropRejectedOrgIntent } from "../store/orgSlice";
 import { isAckSettledLockKey } from "../store/ackSettledLocks";
 import { PRIORITY_ACTIONS } from "../store/prioritiesSlice";
-import { offerRollbackToHost } from "../store/syncReplication";
+import { deleteNowNotSent, endPress, settleDeleteNowAnswer, pressKeyOf, tellDeleteNowFailure } from "../store/temporaryDelete";
+import { reviewConnected } from "../store/temporaryReview";
+import { refuseKeep } from "../store/keepNotes";
+import { temporaryErrorText } from "./temporaryErrors";
+import { forgetPaint, learnRev, reportMarkIgnored, requestTailRefetch } from "../store/temporarySlice";
+import { offerRollbackToHost, offerRowsToHost } from "../store/syncReplication";
 import { recordSessionCommandDispatchError, SESSION_COMMAND_ACTIONS } from "./sessionCommands";
 import { deadRecordingPress } from "./calls/recordingPress";
 import { storableActionArgs } from "./tabSafePath";
@@ -21,6 +26,23 @@ import { getWriteLog, recordWrite } from "../store/writeLog";
 import { captureError } from "./analytics";
 import { featureOffMessage } from "@platform/flags";
 import { TEAM_FEATURE_CATALOG } from "./teamFeatureRule";
+
+/** The temporary-session writes that paint a whole row (or the idle limit), which the engine's rollback does not tee back to the host (store temporarySlice). */
+const TEMPORARY_ROW_ACTIONS: ReadonlySet<string> = new Set(["markTemporary", "keepTemporary", "dismissTemporaryNotice", "setTemporaryIdle"]);
+
+/** The server refused Delete now (busy, revived by a new message, or kept) and this window took its paint back: tell the host, which
+ *  holds the paint this window mirrored to it. A busy answer writes nothing on the server and an active row carries no clock, so no
+ *  push may ever come to correct the host. The hiding goes first and whether or not the row is still here (a Keep on another device
+ *  took it out of the feed, and the host's hiding would stay), as a rollback, which releases the host's locks on it. The row and its
+ *  phase go only when this window painted them. */
+function offerDeleteNowRefusal(action: string, id: string, before: ReturnType<typeof useInboxStore.getState>): void {
+  for (const key of ["sessions", "conversations"] as const) offerRollbackToHost(action, key, "temporary_expired_at", { [id]: before[key][id] });
+  const painted = before.temporarySessions[id];
+  // No row was painted or none was taken back here (a replay in a window that never painted): the host is not told of a row.
+  if (!painted || painted === useInboxStore.getState().temporarySessions[id]) return;
+  offerRollbackToHost(action, "temporarySessions", "phase", { [id]: painted });
+  offerRowsToHost(action, "temporarySessions", [id]);
+}
 
 /** The args of one `dispatch:dispatch` mutation call. */
 export type DispatchCallArgs = {
@@ -49,7 +71,7 @@ export function newDispatchAckState(): DispatchAckState {
  * the decision's own page, Ship on a change card, Apply or Keep on a proposal.
  */
 function locksSettledByAck(action: string, locks: ReadonlyArray<{ key: string; lock: string }> = []): string[] {
-  const all = action === "applySessionOwners" || action === "setModelPreference" || PRIORITY_ACTIONS.has(action);
+  const all = action === "applySessionOwners" || action === "keepTemporary" || action === "setModelPreference" || PRIORITY_ACTIONS.has(action);
   return locks.filter((l) => all || (l.key.startsWith("sessionDecisions:") && isAckSettledLockKey(l.key))).map((l) => l.lock);
 }
 
@@ -80,9 +102,56 @@ export function makeDispatchBinding(
         // the server answers since (store settleAckedLocks).
         const settled = locksSettledByAck(action, meta?.locks);
         if (settled.length) useInboxStore.getState().settleAckedLocks(settled);
+        // The Keep's own lock on the row goes and the kept row comes in, here and on the host (which holds the lock its mirror planted).
+        if (action === "keepTemporary" && typeof args?.[0] === "string") {
+          useInboxStore.getState().settleKept(args[0], res);
+          offerRowsToHost(action, "temporarySessions", [args[0]]);
+        }
+        // The revision the server left the row at: what the next press of this window names (a row the feed does not hold has no other).
+        if ((action === "markTemporary" || action === "keepTemporary" || action === "deleteTemporaryNow") && typeof args?.[0] === "string") learnRev(args[0], res?.rev);
+        if (action === "deleteTemporaryNow") {
+          const before = useInboxStore.getState();
+          settleDeleteNowAnswer(before, args?.[0], res, lockIds, pressKeyOf(result));
+          if (res?.status === "busy" || res?.status === "permanent" || res?.status === "revived" || res?.status === "changed" || res?.status === "stale") offerDeleteNowRefusal(action, args?.[0], before);
+          // Refused because the window's messages differ from the server's (one nobody saw change: a row edited while the window was
+          // closed, a message the window drops): read the end of the session again once, so the next press names what the server holds.
+          if ((res?.status === "revived" || res?.status === "changed") && !res.replay) requestTailRefetch(args?.[0]);
+        }
+        // The server answered a Make temporary, so its paint is settled (a refusal for good restores what it painted over, until then).
+        if (action === "markTemporary" && typeof args?.[0] === "string") forgetPaint(args[0]);
+        // The lock a dismissal left on the row goes. The host needs nothing from this window: the row's removal reached it as the
+        // dismissal was pressed, and it plants no lock for a removal (the test "an answered dismiss" of temporarySettle).
+        if (action === "dismissTemporaryNotice" && typeof args?.[0] === "string") useInboxStore.getState().settleDismissed(args[0]);
+        // A Make temporary the server ignored (sent again after a Keep): the row this window painted is the kept row, here and on the host.
+        if (action === "markTemporary" && res?.ignored && typeof args?.[0] === "string") {
+          useInboxStore.getState().settleMarkIgnored(args[0], res);
+          offerRowsToHost(action, "temporarySessions", [args[0]]);
+          // Ignored because the session was kept since the person looked, not as a replay: they pressed it and nothing happened,
+          // so they read why. A press ignored for this is not remembered, so its resend is told too, once per send.
+          if (res.reason === "kept") reportMarkIgnored();
+        }
         return res;
       },
-      (err) => { settle({ err }); throw err; },
+      // A Delete now that did not get through is not queued for later: the person was told it needs a connection, and a send the connection held back is refused by the server's clock (PRESS_MAX_AGE_MS).
+      (err) => {
+        settle({ err });
+        if (action !== "deleteTemporaryNow") throw err;
+        // Every failure of Delete now is final: it is not queued for later (the person was told, here or by the toast below).
+        const id = args?.[0];
+        const failure = deleteNowNotSent(action, err, isRefusedDispatchError(err), reviewConnected(id));
+        const end = endPress(result, id);
+        // Taken back once this handler returns (the engine puts the phase back then), unless a second press of the session is in flight.
+        if (typeof id === "string" && !end.others) {
+          setTimeout(() => {
+            useInboxStore.getState().settleDeleteNow(id, { status: "changed" });
+            offerRowsToHost(action, "temporarySessions", [id]);
+          }, 0);
+        }
+        // A press nobody waits for (it gave up, or a reload sent it again) tells its own failure, with the session's name. One the
+        // person overtook (a Keep) says nothing.
+        if (!end.told) tellDeleteNowFailure(useInboxStore.getState().sessions?.[id]?.title ?? undefined, temporaryErrorText(failure));
+        throw failure;
+      },
     );
   };
 
@@ -146,6 +215,8 @@ const CALLER_REPORTED_ACTIONS = new Set([
   "setCallShareVideo",
   "setCallAgentFace",
   "setCallAgentMuted",
+  // Delete now: its press (or the binding's own error path) says it once, in the words of what failed (store/temporaryDelete).
+  "deleteTemporaryNow",
   "admitGuestKnock",
   "denyGuestKnock",
   "removeCallGuest",
@@ -271,6 +342,17 @@ export function applyDispatchFailure(action: string, error: unknown, args?: unkn
       const before = useInboxStore.getState().pendingMessageStatus;
       useInboxStore.getState().rollbackRelease(args[0]);
       offerRollbackToHost(action, "pendingMessageStatus", "inflight", before);
+    }
+    // A refused temporary-session write painted a row (or the idle limit) with no lock, and the engine's rollback tees no row to the
+    // host, whose mirror would stay with no push coming. The rollback runs once this handler returns: offer what the window holds then.
+    if (TEMPORARY_ROW_ACTIONS.has(action) && Array.isArray(args)) {
+      if (action === "keepTemporary" && typeof args[0] === "string") refuseKeep(args[0]);
+      const ids = action === "setTemporaryIdle" ? null : typeof args[0] === "string" ? [args[0]] : [];
+      // A Make temporary refused for good paints nothing the server will ever confirm: the kept row it replaced comes back.
+      setTimeout(() => {
+        if (action === "markTemporary" && typeof args[0] === "string") useInboxStore.getState().restoreRefusedMark(args[0]);
+        offerRowsToHost(action, action === "setTemporaryIdle" ? "temporarySettings" : "temporarySessions", ids);
+      }, 0);
     }
     // A refused daemon command has no echo coming: its painted row ends failed.
     if (SESSION_COMMAND_ACTIONS.has(action) && Array.isArray(args) && typeof args[0] === "string") {

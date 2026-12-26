@@ -70,7 +70,7 @@ export const SessionPane = memo(function SessionPane({
     if (!killed && missing !== null) return <ConversationPlaceholder id={sessionId} />;
     // Killed here, or the server will not hand it over (deleted, private):
     // say so honestly instead of painting an empty column.
-    return <ConversationUnavailable failed={!killed && failed} actionLabel={onClose ? "Close pane" : undefined} onAction={onClose} />;
+    return <ConversationUnavailable id={sessionId} failed={!killed && failed} actionLabel={onClose ? "Close pane" : undefined} onAction={onClose} />;
   }
   return (
     <ErrorBoundary name="StageSessionPane" level="panel">

@@ -21,6 +21,8 @@
     "./contracts/convexSite": "./contracts/convexSite.ts",
     "./contracts/closeCascade": "./contracts/closeCascade.ts",
     "./contracts/prClearSetting": "./contracts/prClearSetting.ts",
+    "./contracts/temporarySessions": "./contracts/temporarySessions.ts",
+    "./contracts/temporaryReview": "./contracts/temporaryReview.ts",
     "./contracts/githubScopes": "./contracts/githubScopes.ts",
     "./contracts/runsInParent": "./contracts/runsInParent.ts",
     "./contracts/claudeSubagentSession": "./contracts/claudeSubagentSession.ts",

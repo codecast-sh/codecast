@@ -170,19 +170,29 @@ const rowTried = new Set<string>();
 
 /** One-shot older page. History walks must not subscribe: a live query on a
  *  long session re-runs on every conversation heartbeat and OCC-retries
- *  against a hot row. */
+ *  against a hot row.
+ *
+ *  The server pages by time alone, and a window can end between two rows of one
+ *  time (a page is cut at a row count). So the page is asked up to AND
+ *  including the oldest time held, or the rest of that time's rows would never
+ *  be asked for; the callers drop the rows they hold by id. A page that is all
+ *  of that one time would come back the same for ever, so it goes on below. */
 export async function fetchOlderMessages(
   convex: ConvexClient,
   conversationId: string,
   before: number,
   limit: number,
 ): Promise<any> {
-  return convex.query(api.conversations.getAllMessages, {
+  const page = (below: number, size: number): Promise<any> => convex.query(api.conversations.getAllMessages, {
     conversation_id: conversationId as Id<"conversations">,
-    limit,
-    before_timestamp: before,
+    limit: size,
+    before_timestamp: below,
     ...shareTokenArg(conversationId),
   });
+  const res = await page(before + 1, limit + 1);
+  if (!res?.messages?.length || !res.has_more_above || res.messages[0].timestamp < before) return res;
+  const older = await page(before, limit);
+  return older?.messages ? { ...older, messages: [...older.messages, ...res.messages] } : older;
 }
 
 /** The args of a window around `center`. The 50/50 default is the window a

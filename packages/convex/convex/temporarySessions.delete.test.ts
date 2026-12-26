@@ -5,7 +5,7 @@ import { describe, expect, test } from "bun:test";
 import { api } from "./_generated/api";
 import { deleteTemporarySessionRows } from "./lib/temporarySessions";
 import { fullTraceCheck } from "./lib/temporaryFullTrace";
-import { HOUR, convOf, live, phase, row, rowOf, setup, sweep, temporary, type World, due } from "./temporarySessions.testkit";
+import { HOUR, convOf, live, phase, row, rowOf, setup, sweep, temporary, type World, due, deleteNow } from "./temporarySessions.testkit";
 import type { Id } from "./_generated/dataModel";
 
 const insert = (w: World, table: string, fields: Record<string, unknown>) => w.t.run((ctx: any) => row(ctx, table, fields));
@@ -171,6 +171,20 @@ describe("a message that had not synced before the expiry", () => {
     expect(messages.map((m: any) => m.content)).toEqual(expect.arrayContaining(["older", "newer"]));
   });
 
+  // What the composer of an expired, still open session says ("Sending brings it back, still temporary") is what the server does.
+  test("a message sent into an open expired session brings it back, still temporary, with the day of grace gone", async () => {
+    const w = await setup();
+    const conv = await temporary(w, 3 * HOUR);
+    await sweep(w.t);
+    expect(await phase(w.t, conv)).toBe("expired");
+    await send(w, conv, "back again", Date.now());
+    expect(await phase(w.t, conv)).toBe("active");
+    const row = await w.t.run((ctx: any) => ctx.db.query("temporary_sessions").first());
+    expect(row).toMatchObject({ conversation_id: conv, phase: "active" });
+    expect(row.delete_at).toBeUndefined();
+    expect((await convOf(w.t, conv)).temporary_expired_at).toBeUndefined();
+  });
+
   test("is purged with the rest by the delete, and a write after the delete is refused", async () => {
     const w = await setup();
     const conv = await temporary(w, 3 * HOUR);
@@ -222,7 +236,7 @@ describe("Delete now that ends busy", () => {
     const conv = await temporary(w, 3 * HOUR, { agent_type: "codecast" });
     await live(w, conv, "working");
     const queued = await insert(w, "assistant_turns", { conversation_id: conv, user_id: w.me, status: "queued", cost_reserved_usd: 0 });
-    expect(await w.as(w.me).mutation(api.sessionDelete.deleteTemporaryNow, { conversation_id: conv })).toMatchObject({ status: "busy" });
+    expect(await deleteNow(w, conv)).toMatchObject({ status: "busy" });
     expect(await w.t.run((ctx: any) => ctx.db.get(queued))).toMatchObject({ status: "queued" });
     expect((await convOf(w.t, conv)).temporary_expired_at).toBeUndefined();
     expect(await phase(w.t, conv)).toBe("active");

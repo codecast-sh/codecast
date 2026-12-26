@@ -42,7 +42,7 @@ import { toast } from "sonner";
 import { isDimmed } from "@codecast/shared/contracts";
 import { CtxItem, CtxHeader, CtxLabel, CtxMenuClose, CtxSeparator, CtxSub, CtxSubTrigger, CtxSubContent } from "../ui/context-menu";
 import { useMenuTarget } from "../../lib/hoverTarget";
-import { HandoffToDeviceItem } from "./HandoffToDeviceItem";
+import { SessionLifecycleItems } from "./SessionLifecycleItems";
 import { SessionAccountLine } from "../conversation/SessionAccountLabel";
 import {
   PRIORITY_OPTIONS,
@@ -703,7 +703,7 @@ export function SessionMenuItems({
         </CtxSubContent>
       </CtxSub>
       {extra}
-      <HandoffToDeviceItem id={id} />
+      <SessionLifecycleItems id={id} session={session} />
       <MoveToWorkspaceSubmenu session={session} />
       <SessionMoveToPriority session={session} />
       {canControlModel(session.agent_type, session.session_id, session.model) && (

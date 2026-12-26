@@ -34,6 +34,10 @@ import { useAgentsByUse, useDefaultAgentType, useOnlyHostedAgent, usePinnedPicke
 import { startHostedConversation } from '@codecast/web/lib/startHostedConversation';
 import { sayIfStartUnlinked } from '@codecast/web/lib/priorityStartLink';
 import { StartLinkNotice } from './StartLinkNotice';
+import { NewSessionTemporaryRow } from './NewSessionTemporaryRow';
+import { startSharing } from './temporaryStart';
+import './temporaryControls'; // registers the alert a refused mark after the create shows (the phone has no toaster)
+import { markWhenCreated } from '@codecast/web/store/temporarySlice';
 import { watchSessionCreate } from './watchSessionCreate';
 import { shareKeyOf, sharesSummary } from '@/lib/startLinkShare';
 import { useStartFolderPath } from '@/hooks/useStartFolderPath';
@@ -188,6 +192,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
   const [profileChoice, setProfileChoice] = useState<ProfileChoice>(NO_PROFILE);
   const [stableMode, setStableMode] = useState<StableModePick>("auto");
   const [isolated, setIsolated] = useState(false);
+  const [temporary, setTemporary] = useState(false);
   // Tri-state label pick: undefined = untouched (inherit the focused chip's
   // bucket, which beginOptimisticSession stamps on its own); null = explicitly
   // "no label" (defeats the inheritance); string = an explicit bucket.
@@ -348,8 +353,8 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
     // Bound to this render's picks, so a retry after the sheet has reset still
     // re-sends exactly what the user launched with.
     // A create linked to a priority says so when the server could not put the session on it (web's toast, an alert here).
-    const create = (stubId: string) =>
-      sayIfStartUnlinked(store.createSession({
+    const create = (stubId: string) => {
+      const made = sayIfStartUnlinked(store.createSession({
         agent_type,
         project_path: path,
         git_root: path,
@@ -357,8 +362,11 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
         ...launchStampsForCreate(),
         // Linked at creation (lib/compose) to its priority, plan and task, as on web.
         ...linkedCreateArgs(start ?? null, task ?? null),
-        ...(shareSummary ? { team_visibility: 'summary' as const } : {}),
+        ...startSharing(temporary, shareSummary),
       }), start, (message) => appAlert("Not on the priority", message));
+      // Temporary switch on: the session is marked once its create has a real id (web: startedTemporary).
+      return temporary ? markWhenCreated(store, stubId, made) : made;
+    };
     let stubId: string;
     try {
       const started = store.beginOptimisticSession({
@@ -625,12 +633,13 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
               />
             )}
             <SettingRow label="Context" value={stableModeItem.label} onPress={() => setOpenSheet("context")} />
-            <RNView style={[modalStyles.settingRow, modalStyles.settingRowLast]}>
+            <RNView style={modalStyles.settingRow}>
               <RNText style={modalStyles.settingLabel}>Isolated worktree</RNText>
               <RNView style={modalStyles.switchSlot}>
                 <SettingsSwitch value={isolated} onValueChange={setIsolated} />
               </RNView>
             </RNView>
+            <NewSessionTemporaryRow value={temporary} onValueChange={setTemporary} />
           </RNView>
           {/* Today's screenshots, offered under the choices so they never
               read as already attached to the prompt. */}
@@ -661,7 +670,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
             </RNView>
           )}
 
-          {start?.priority && !hosted ? (
+          {start?.priority && !hosted && !temporary ? (
             <StartLinkNotice priority={start.priority} path={projectPath.trim()} shared={shareSummary} onShare={(on) => setSharePressedFor(on ? shareKeyOf(projectPath, deviceId) : null)} />
           ) : null}
 

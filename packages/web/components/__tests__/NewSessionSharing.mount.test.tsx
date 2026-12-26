@@ -150,3 +150,33 @@ test("a Team pick in a folder that no longer offers it stays visible", async () 
   await open();
   expect(rows()).toEqual(["private", "summary", "full", "team"]);
 });
+
+test("a temporary session shows Only you and takes no pick, whatever the folder or an earlier pick says", async () => {
+  destination = team("full");
+  await render();
+  await pick("summary");
+  expect(words()).toBe("Acme · Summary");
+  useInboxStore.setState({ sessions: { ...useInboxStore.getState().sessions, [STUB]: { ...row(), _temporary: true } } } as any);
+  await render();
+  expect(words()).toBe("Only you");
+  expect(state()).toBe("private");
+  expect(trigger()!.hasAttribute("disabled")).toBe(true);
+  await open();
+  expect(options()).toEqual([]);
+});
+
+test("the temporary session's tooltip follows the interface language", async () => {
+  destination = team("full");
+  useInboxStore.setState({ sessions: { ...useInboxStore.getState().sessions, [STUB]: { ...row(), _temporary: true } } } as any);
+  const locale = (code: "en" | "zh-CN") => useInboxStore.setState({ clientState: { ui: { locale: code } } } as any);
+  try {
+    locale("en");
+    await render();
+    expect(trigger()!.title).toBe("A temporary session is only yours");
+    locale("zh-CN");
+    await render();
+    expect(trigger()!.title).toBe("临时会话只有你自己可见");
+  } finally {
+    locale("en");
+  }
+});

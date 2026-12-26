@@ -18,6 +18,7 @@
 import type { DraftImageRow } from "../lib/draftImages";
 import { flushDraftWrite } from "../lib/pendingDraftWrites";
 import { isConvexId } from "../lib/entityLinks";
+import { dropTemporaryIntentEverywhere } from "./temporarySlice";
 import type { StartStamp } from "../lib/sessionStarts";
 import { withoutUndo } from "@platform/engine";
 import { sync } from "./mutativeMiddleware";
@@ -75,6 +76,8 @@ export type ComposeSliceState = {
   stampStubStart: (id: string, stamp: StartStamp) => void;
   /** The composer's Ship it switch on a new-session stub (local only). */
   setStubFireAndForget: (id: string, on: boolean) => void;
+  /** The composer's Temporary switch on a new-session stub (local only): the create makes the session temporary (startedTemporary). */
+  setStubTemporary: (id: string, on: boolean) => void;
 };
 
 type StubDraft = { sessions: Record<string, any>; conversations: Record<string, any> };
@@ -216,6 +219,12 @@ export function createComposeSlice(set: any, get: any): ComposeSliceState {
       if (!row || isConvexId(id)) return;
       if (on) row._fireAndForget = true;
       else delete row._fireAndForget;
+    }),
+    setStubTemporary: sync(function (this: StubDraft, id: string, on: boolean) {
+      if (isConvexId(id)) return;
+      const row = this.sessions[id];
+      if (on) { if (row) row._temporary = true; }
+      else dropTemporaryIntentEverywhere(this, id, "setStubTemporary", get);
     }),
   };
 }

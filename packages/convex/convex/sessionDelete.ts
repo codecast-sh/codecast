@@ -10,7 +10,12 @@ import { CONVERSATION_ROW_TABLES, conversationRowEffects } from "./lib/conversat
 import { dropPrioritySession } from "./lib/prioritySessionCount";
 import { isRegulatedTeam } from "./lib/accessLog";
 import { mayDeleteRegulated, startDeletion } from "./regulatedDeletion";
-import { DEFAULT_IDLE_MS, MAX_IDLE_MS, MIN_IDLE_MS, PURGE_LEASE_MS, deleteTemporarySessionRows, expireTemporary, idleMsFor, keepTemporary as keepTemporarySession, markTemporary as markTemporarySession } from "./lib/temporarySessions";
+import { pressTail } from "./lib/temporaryTail";
+import { sanitizeConvexObjectKeys } from "./lib/convexFieldNames";
+import { attachSenderIdentities } from "./lib/conversationBasics";
+import { checkConversationAccess } from "./privacy";
+import { applied, messagesSame, pressOrder, pressSaw, pressTooOld, revOf, withSeq, type Press } from "./lib/temporaryPress";
+import { DEFAULT_IDLE_MS, agentIsRunning, MAX_IDLE_MS, MIN_IDLE_MS, PURGE_LEASE_MS, deleteTemporarySessionRows, expireTemporary, idleMsFor, keepTemporary as keepTemporarySession, markTemporary as markTemporarySession } from "./lib/temporarySessions";
 import { temporaryRowOf } from "./lib/accessKeys";
 
 // Deleting a session removes it for everyone: the agent is torn down like a
@@ -20,6 +25,7 @@ import { temporaryRowOf } from "./lib/accessKeys";
 // daemon from recreating it from the transcript still on the owner's machine.
 
 const PURGE_BUDGET = 1000;
+const KEPT_FEED = 300;
 
 export const purgeConversationRows = internalMutation({
   args: { conversation_id: v.string() },
@@ -145,38 +151,117 @@ async function ownTemporaryRow(ctx: any, conversationId: Id<"conversations">) {
   return { userId, row };
 }
 
+/** The press of the button (lib/temporaryPress): absent from a client older than the field, which names nothing (a Make temporary on a
+ *  kept session and a Delete now are then ignored, a Keep applies). */
+const witness = v.optional(v.union(v.number(), v.null()));
+const pressArg = v.optional(v.object({
+  window: v.string(), seq: v.number(), rev: witness, messages: witness, transcript: witness,
+  tail: v.optional(v.union(v.null(), v.string())),
+  at: v.optional(v.number()),
+}));
+
 export const markTemporary = mutation({
-  args: { conversation_id: v.id("conversations") },
+  args: { conversation_id: v.id("conversations"), press: pressArg },
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Not authenticated");
     const conv = await ctx.db.get(args.conversation_id);
     if (!conv) throw new Error("Conversation not found");
-    return markTemporarySession(ctx, userId, conv);
+    return markTemporarySession(ctx, userId, conv, args.press as Press | undefined);
   },
 });
 
-/** Keep a temporary session, idle or inside its day after expiry: it is an ordinary session from now on. */
+/** Keep a temporary session, idle or inside its day after expiry: it is an ordinary session from now on. A Keep whose Make temporary has
+ *  not landed yet (it timed out and is being sent again) writes the kept row itself, so that mark finds it. */
 export const keepTemporary = mutation({
-  args: { conversation_id: v.id("conversations") },
+  args: { conversation_id: v.id("conversations"), press: pressArg },
   handler: async (ctx, args) => {
-    const { userId, row } = await ownTemporaryRow(ctx, args.conversation_id);
-    await keepTemporarySession(ctx, userId, row);
-    return { phase: "permanent" as const };
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Not authenticated");
+    return keepTemporarySession(ctx, userId, args.conversation_id, await temporaryRowOf(ctx, args.conversation_id), args.press as Press | undefined);
   },
 });
 
 /** Delete now: skips the idle wait, never the day of grace (the session is hidden at once and its rows go a day later,
  *  so a mistake can still be Kept) and never a session whose agent is running. */
 export const deleteTemporaryNow = mutation({
-  args: { conversation_id: v.id("conversations") },
+  args: { conversation_id: v.id("conversations"), press: pressArg },
   handler: async (ctx, args) => {
     const { row } = await ownTemporaryRow(ctx, args.conversation_id);
-    if (row.phase === "permanent") return { status: "permanent" as const, reason: row.permanent_reason };
-    if (row.phase === "expired" || row.phase === "deleting") return { status: "expired" as const, delete_at: row.delete_at };
-    const outcome = await expireTemporary(ctx, row, Date.now(), { force: true });
+    const press = args.press as Press | undefined;
+    // A press this row applied (the same seq) or one its own window has passed since is answered with the state the row is in, marked
+    // as a replay: the person read its answer, or a newer press of theirs decided, so nobody is told again.
+    const replay = pressOrder(row, press) !== "new";
+    if (row.phase === "permanent") return { status: "permanent" as const, reason: row.permanent_reason, rev: revOf(row), ...(replay ? { replay: true as const } : {}) };
+    if (row.phase === "expired" || row.phase === "deleting") {
+      if (!replay && press) await ctx.db.patch(row._id, { seqs: withSeq(row, press) });
+      return { status: "expired" as const, delete_at: row.delete_at, rev: revOf(row), ...(replay ? { replay: true as const } : {}) };
+    }
+    if (replay) return { status: "revived" as const, replay: true as const, rev: revOf(row) };
+    const conv = await ctx.db.get(row.conversation_id);
+    const now = Date.now();
+    // A press made long ago is not acted on, however it got here late: the Convex client sends a write again when its connection
+    // comes back, hours after the dialog. The press names when it was made in THIS clock's time (readForPress gave the window a
+    // reading), so the age is a difference of two readings of one clock. Nothing is deleted and the row is left as it is.
+    if (pressTooOld(press, now)) return { status: "stale" as const, rev: revOf(row) };
+    // A session whose agent still runs is busy, whatever the press saw: a lost "busy" answer sent again says busy again.
+    if (conv && conv.agent_type !== "codecast" && await agentIsRunning(ctx, conv, now, { recentWrites: false })) return { status: "busy" as const };
+    // THE COMPARE AND THE DELETE ARE ONE TRANSACTION. What the press named (the count, the revision and the signature the server gave
+    // the window when it read the end of the session: sessionDelete.readForPress) is compared with the rows below and acted on by
+    // expireTemporary further down, inside this one mutation, so nothing can arrive between the two: a write that lands first is seen by
+    // the compare, one that lands after waits for this commit (and finds the row expired, which a newer message revives). Never move the
+    // compare into a query, into an earlier mutation or behind a scheduled function: the verdict would be about a moment that has passed
+    // (temporarySessions.sameMutation.test.ts reads this handler and holds it). The window's own state is not asked: it named only what
+    // the server told it, and the server recomputes it here with the same function (lib/temporaryTail).
+    // The person looked at the row as it was (its revision) and at the messages as they were: anything newer is work or a change they
+    // have not seen, and Delete now would hide it. Ignored and told, not remembered: the same press sent again meets the same row and
+    // gets the same answer.
+    const { signature } = await pressTail(ctx, conv ?? { _id: row.conversation_id, updated_at: 0 });
+    // A session with more rows inside the margin than a page holds cannot be signed: refused, as unseen work would be.
+    if (signature === null) return { status: "changed" as const, burst: true as const, rev: revOf(row) };
+    // A window that named no signature (it never read the end, or the read failed) is told so, not told a message came.
+    if (!messagesSame(conv, signature, press)) return !press ? { status: "changed" as const, rev: revOf(row) } : press.tail == null ? { status: "changed" as const, unloaded: true as const, rev: revOf(row) } : { status: "revived" as const, rev: revOf(row) };
+    if (!pressSaw(row, press)) return { status: (row.revived_rev ?? 0) > (press?.rev ?? 0) ? ("revived" as const) : ("changed" as const), rev: revOf(row) };
+    const outcome = await expireTemporary(ctx, row, now, { force: true });
     const after = await ctx.db.get(row._id) as Doc<"temporary_sessions"> | null;
-    return { status: outcome === "expired" ? ("expired" as const) : outcome === "permanent" ? ("permanent" as const) : ("busy" as const), delete_at: after?.delete_at, reason: after?.permanent_reason };
+    const next = applied(row, press);
+    if (outcome === "expired" && after) await ctx.db.patch(row._id, next);
+    return { status: outcome === "expired" ? ("expired" as const) : outcome === "permanent" ? ("permanent" as const) : ("busy" as const), delete_at: after?.delete_at, reason: after?.permanent_reason, rev: outcome === "expired" ? next.rev : revOf(row) };
+  },
+});
+
+// The one read a Delete now makes before it asks (store/temporaryReview): the newest page of the session, and from the same transaction
+// the count, the revision and the signature of the rows the delete will compare (lib/temporaryTail). The window shows the page or is put
+// right by it, and the press names these three values and nothing the window computed, so the delete meets them again only when
+// nothing has moved since this read.
+export const readForPress = query({
+  // `nonce` is random for every read: the answer is never one a client already holds (and its clock reading is never an old one).
+  // `from` is the oldest row the window shows (its id and time): the answer then also holds the rows from there up to the page, so the
+  // window can be compared with the server along its whole length (lib/temporaryTail pressTail). A client that sends none gets none.
+  args: { conversation_id: v.string(), share_token: v.optional(v.string()), nonce: v.optional(v.string()), from: v.optional(v.object({ id: v.string(), timestamp: v.number() })) },
+  handler: async (ctx, args) => {
+    const authUserId = await getAuthUserId(ctx);
+    const id = ctx.db.normalizeId("conversations", args.conversation_id);
+    const conversation = id ? await ctx.db.get(id) : null;
+    if (!conversation) return null;
+    // Only the owner deletes, so only the owner is answered: the read hands back up to a thousand rows behind the page for any `from`, and a
+    // reader of a share link would get rows no other read gives them. Asked before the rows are read.
+    if (!authUserId || conversation.user_id !== authUserId) return null;
+    const accessLevel = await checkConversationAccess(ctx, authUserId, conversation, args.share_token);
+    if (accessLevel === "denied") return null;
+    const { page, hasMoreAbove, signature, range } = await pressTail(ctx, conversation, args.from);
+    // The page and the range go out through the one function, so a row looks the same whichever half of the window it lands in.
+    const shown = async (rows: readonly Doc<"messages">[]) => sanitizeConvexObjectKeys(await attachSenderIdentities(ctx, conversation, [...rows].reverse(), accessLevel));
+    return {
+      page: await shown(page),
+      ...(range ? { range: { rows: await shown(range.rows), complete: range.complete, older: range.older, from: args.from!.timestamp } } : {}),
+      has_more_above: hasMoreAbove,
+      message_count: conversation.message_count ?? 0,
+      transcript_revision: conversation.transcript_revision ?? 0,
+      tail_signature: signature,
+      // This clock's reading: the press names its own time as this plus what passed in the window since (lib/temporaryPress PRESS_MAX_AGE_MS).
+      server_now: Date.now(),
+    };
   },
 });
 
@@ -215,7 +300,7 @@ export const temporaryState = query({
       phase: row.phase,
       delete_at: row.delete_at,
       permanent_reason: row.permanent_reason,
-      notice: row.phase === "permanent" && row.permanent_reason !== "kept" && row.notice_seen_at === undefined,
+      notice: row.phase === "permanent" && row.notice_seen_at === undefined,
     };
   },
 });
@@ -253,6 +338,47 @@ export const listRecentlyExpired = query({
         expired_at: row.expired_at,
         delete_at: row.delete_at,
       });
+    }
+    return out;
+  },
+});
+
+/** The person's temporary sessions the screens draw, one snapshot: those still running their idle clock (`active`), those inside
+ *  their day after expiry (`expired`, with what the "Recently expired" view lists) and those that turned permanent on their
+ *  own and have a notice to show once (`permanent`, until dismissed). One query for all three, so the store holds one row
+ *  per session, whatever its phase, and a Keep or a dismissed notice is the row leaving this answer. The expiry time of an
+ *  active row is not here: it is the session's last activity plus the person's idle limit, both of which the client holds. */
+export const listTemporary = query({
+  args: {},
+  handler: async (ctx) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) return [];
+    const phaseRows = (phase: "active" | "expired", limit: number) =>
+      ctx.db.query("temporary_sessions").withIndex("by_user_phase_expired", (q) => q.eq("user_id", userId).eq("phase", phase)).order("desc").take(limit);
+    // Only the notices still waiting: every committing session leaves a permanent row of its own (never_temporary, kept), and reading
+    // the newest permanent rows would let those hide an older notice. A row written before the index reads the same: its filter below stays.
+    const pending = ctx.db.query("temporary_sessions").withIndex("by_user_phase_notice", (q) => q.eq("user_id", userId).eq("phase", "permanent").eq("notice_seen_at", undefined)).order("desc").take(100);
+    // The newest Keeps: a Make temporary names the revision its window saw (lib/temporaryPress), so a window holds the revision of the
+    // sessions it may mark again. One it does not hold (an older Keep) is told on the first press, and the answer carries the revision.
+    const kept = ctx.db.query("temporary_sessions").withIndex("by_user_phase_kept", (q) => q.eq("user_id", userId).eq("phase", "permanent")).order("desc").take(KEPT_FEED);
+    const [active, expired, permanent, keptRows] = await Promise.all([phaseRows("active", 200), phaseRows("expired", 100), pending, kept]);
+    const out: Record<string, unknown>[] = [];
+    for (const row of active) out.push({ _id: String(row.conversation_id), conversation_id: row.conversation_id, phase: "active", created_at: row.created_at, rev: revOf(row) });
+    for (const row of expired) {
+      const conv = await ctx.db.get(row.conversation_id);
+      if (!conv) continue;
+      out.push({
+        _id: String(row.conversation_id), conversation_id: row.conversation_id, phase: "expired", created_at: row.created_at,
+        expired_at: row.expired_at, delete_at: row.delete_at, title: conv.title ?? null, agent_type: conv.agent_type, message_count: conv.message_count, rev: revOf(row),
+      });
+    }
+    for (const row of permanent) {
+      if (row.never_temporary || row.notice_seen_at !== undefined) continue;
+      out.push({ _id: String(row.conversation_id), conversation_id: row.conversation_id, phase: "permanent", created_at: row.created_at, permanent_reason: row.permanent_reason ?? "other", rev: revOf(row) });
+    }
+    for (const row of keptRows) {
+      if (row.permanent_reason !== "kept") continue;
+      out.push({ _id: String(row.conversation_id), conversation_id: row.conversation_id, phase: "kept", created_at: row.created_at, rev: revOf(row) });
     }
     return out;
   },

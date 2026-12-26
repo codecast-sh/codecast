@@ -1,5 +1,6 @@
 import { LogoIcon } from "../Logo";
 import { NewSessionShipSwitch } from "../FireAndForget";
+import { NewSessionTemporarySwitch } from "../temporary/NewSessionTemporarySwitch";
 import { ComposeTaskLine } from "../ComposeTaskLine";
 import { useComposeTaskSig } from "../../lib/taskCompose";
 import { NewSessionSharing } from "./NewSessionSharing";
@@ -1447,6 +1448,7 @@ export function NewSessionView({ conversation, agentControls, slots, role }: {
             {!hosted && <NewSessionSharing conversationId={String(conversation._id)} />}
             {!hosted && <span className="ml-2 inline-flex"><NewSessionProjectToggle conversation={conversation} /></span>}
             {!hosted && <span className="ml-2 inline-flex"><NewSessionShipSwitch conversation={conversation} /></span>}
+            {!hosted && <span className="ml-2 inline-flex"><NewSessionTemporarySwitch conversation={conversation} /></span>}
             {!hosted && <span className="ml-2 inline-flex min-w-0"><StartLinkNotice conversationId={String(conversation._id)} /></span>}
           </>,
           slots.foot,
@@ -1489,7 +1491,7 @@ export function NewSessionView({ conversation, agentControls, slots, role }: {
             <ProjectSwitcher key={startN} conversation={conversation} handleRef={projectsRef} machineSlot={machineSlot} />
           </ErrorBoundary>
           <div className="flex-1" />
-          <div className="w-full px-4 mb-2 flex items-center"><NewSessionProjectToggle conversation={conversation} /><span className="ml-2 inline-flex"><NewSessionShipSwitch conversation={conversation} /></span><span className="ml-2 inline-flex"><NewSessionSharing conversationId={String(conversation._id)} /></span><span className="ml-2 inline-flex min-w-0"><StartLinkNotice conversationId={String(conversation._id)} /></span></div>
+          <div className="w-full px-4 mb-2 flex items-center"><NewSessionProjectToggle conversation={conversation} /><span className="ml-2 inline-flex"><NewSessionShipSwitch conversation={conversation} /></span><span className="ml-2 inline-flex"><NewSessionTemporarySwitch conversation={conversation} /></span><span className="ml-2 inline-flex"><NewSessionSharing conversationId={String(conversation._id)} /></span><span className="ml-2 inline-flex min-w-0"><StartLinkNotice conversationId={String(conversation._id)} /></span></div>
           {contextLine("w-full px-4 mb-4")}
         </>
       )}
