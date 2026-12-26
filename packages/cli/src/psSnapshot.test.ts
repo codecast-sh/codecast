@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createExecArgs, darwinProcess, darwinProcesses, YOUNG_PROCESS_MS, type DarwinProcess } from "./darwinProcess.js";
 import { createPsSnapshots, mayBeAgent, nativePsLines, psOne, psTableMaxAge, PS_AUX, PS_PARENTS, PS_PARENTS_ARGS } from "./psSnapshot.js";
+import { pollUntil } from "./test-helpers/pollUntil.js";
 
 const refuse = async (cmd: string): Promise<{ stdout: string }> => { throw new Error(`ran ${cmd}`); };
 const dir = mkdtempSync(join(tmpdir(), "ps-snapshot-"));
@@ -32,9 +33,10 @@ describe.if(process.platform === "darwin")("the process table read in-process", 
   // Under `script` a program has a terminal, as an agent has.
   const onTerminal = async (...argv: string[]) => {
     const script = spawn("/usr/bin/script", ["-q", "/dev/null", ...argv], { stdio: "ignore" }); // with a pipe for its input the program never appeared
-    let pid: number | undefined;
-    while (!(pid = darwinProcesses()!.find((p) => p.ppid === script.pid && p.tty !== "??" && p.comm !== "script")?.pid)) await Bun.sleep(20);
-    return { pid, end: () => { process.kill(pid!, "SIGKILL"); script.kill("SIGKILL"); } };
+    let pid = 0;
+    const started = () => (pid = darwinProcesses()!.find((p) => p.ppid === script.pid && p.tty !== "??" && p.comm !== "script")?.pid ?? 0) !== 0;
+    await pollUntil(started, `${argv[0]} on a terminal`, { every: 20 }).catch((err) => { script.kill("SIGKILL"); throw err; });
+    return { pid, end: () => { process.kill(pid, "SIGKILL"); script.kill("SIGKILL"); } };
   };
 
   it("keeps the columns readers of each table rely on", async () => {
@@ -125,6 +127,32 @@ describe("a Mac slow to hand over arguments", () => {
     expect(mac.args.size()).toBe(2_000);
   });
 
+  it("shows a new session within the 3s every caller had before, at a small share of the time", async () => {
+    const mac = loadedMac();
+    const snapshot = createPsSnapshots({ env: {}, log: () => {}, now: mac.now, native: (a) => nativePsLines(a, mac.kernel) });
+    await snapshot(PS_AUX);
+    // A minute in which a session starts every 5s and a lookup runs every 100ms.
+    const from = mac.now(), waiting = new Map<number, number>(), seenAfter: number[] = [];
+    let waited = 0;
+    for (let next = 0, pid = 9_000; mac.now() - from < 60_000;) {
+      if (mac.now() - from >= next) {
+        next += 5_000;
+        mac.start(++pid, "codex", ["codex", `session-${pid}`]);
+        waiting.set(pid, mac.now());
+      }
+      const rows = await snapshot(PS_AUX);
+      for (const [id, at] of waiting) if (rows.some((l) => l.endsWith(` session-${id}`))) { seenAfter.push(mac.now() - at); waiting.delete(id); }
+      mac.wait(100);
+      waited += 100;
+    }
+    expect(seenAfter).toHaveLength(12);
+    expect(Math.max(...seenAfter)).toBeLessThan(4_000); // the age, and the read that follows it
+    expect(mac.longestTurn()).toBeLessThanOrEqual(8 + 100);
+    const share = (mac.now() - from - waited) / (mac.now() - from);
+    expect(share).toBeLessThan(0.15);
+    if (process.env.SHOW) console.log({ share, longest: mac.longestTurn(), slowest: Math.max(...seenAfter) });
+  });
+
   it("asks only for the rows a reader looks at, and never for another user's", async () => {
     const mac = loadedMac({ onTerminals: 300 });
     mac.start(9_001, "login", ["login"], { startedAtMs: 0, uid: 0 });
@@ -174,12 +202,12 @@ describe("a Mac slow to hand over arguments", () => {
     expect(rows.some((l) => l.split(" ")[1] === "1500")).toBe(false);
   });
 
-  it("rests longer after a slow read, and less for a caller that acts on what is missing", async () => {
-    expect([10, 2_000, 60_000].map((took) => [psTableMaxAge(took, true), psTableMaxAge(took, false)])).toEqual([[3_000, 3_000], [20_000, 6_000], [60_000, 10_000]]);
+  it("rests longer after a slow read for a sweep, and never for a caller that acts on what is missing", async () => {
+    expect([10, 2_000, 60_000].map((took) => [psTableMaxAge(took, true), psTableMaxAge(took, false)])).toEqual([[3_000, 3_000], [20_000, 3_000], [60_000, 3_000]]);
     let clock = 0, reads = 0;
     const snapshot = createPsSnapshots({ env: {}, log: () => {}, now: () => clock, native: async () => { reads++; clock += 2_000; return ["1 1"]; } });
     await snapshot(PS_PARENTS);
-    clock += 7_000;
+    clock += 4_000;
     await snapshot(PS_PARENTS, { aged: true });
     expect(reads).toBe(1);
     await snapshot(PS_PARENTS);

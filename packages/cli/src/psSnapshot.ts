@@ -68,13 +68,13 @@ const PS_SNAPSHOT_TTL_MS = 3_000;
 const SLOW_SNAPSHOT_MS = 2_000;
 
 /**
- * How old a table may be when it is handed out. A slow read buys a longer rest,
- * so reading never takes more than a share of the daemon's time: a tenth for a
- * sweep that comes round again (`aged`), a quarter for a caller that acts on
- * what it does not find, such as a session that just started.
+ * How old a table may be when it is handed out. A caller acts on what it does
+ * not find there, such as a session that just started, so it gets a current
+ * one. A sweep on a timer (`aged`) takes an older one after a slow read, so
+ * that reading for it stays under a tenth of the daemon's time.
  */
 export function psTableMaxAge(tookMs: number, aged: boolean): number {
-  return Math.max(PS_SNAPSHOT_TTL_MS, aged ? Math.min(60_000, tookMs * 10) : Math.min(10_000, tookMs * 3));
+  return aged ? Math.max(PS_SNAPSHOT_TTL_MS, Math.min(60_000, tookMs * 10)) : PS_SNAPSHOT_TTL_MS;
 }
 
 /**
