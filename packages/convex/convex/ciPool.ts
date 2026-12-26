@@ -21,7 +21,8 @@
 // user (CAST_MACHINES_AWS_*) may start and stop nothing else (IAM policy cast-machines, StartStopTaggedOnly).
 //
 // Each tick first looks at main itself (watchMain): a push whose webhook was lost or mishandled is queued here within
-// a minute, asleep hosts or not.
+// a minute, asleep hosts or not. How each look went is kept on the pool (recordLook); none working for a while alerts
+// (ciUnclaimed.ts checkLooks).
 import { v } from "convex/values";
 import { pushQueue } from "@codecast/shared/contracts/ciQueue";
 import { internalAction, internalMutation, internalQuery } from "./functions";
@@ -216,6 +217,19 @@ export const recordPass = internalMutation({
   },
 });
 
+/** Keeps how a look at main went (watchMain), for the alert when none works for a while (ciUnclaimed.ts checkLooks). */
+export const recordLook = internalMutation({
+  args: { error: v.optional(v.string()) },
+  handler: async (ctx, { error }) => {
+    const now = Date.now();
+    const pools = await ctx.db.query("ci_pools").withIndex("by_repository", (q) => q.eq("repository", CI_POOL_REPOSITORY)).take(10);
+    for (const p of pools) {
+      const { error: _was, ...look } = p.look ?? { from: now };
+      await ctx.db.patch(p._id, { look: { ...look, ...(error === undefined ? { ok_at: now } : { error: { text: error.replace(/\s+/g, " ").slice(0, 300), at: now } }) } });
+    }
+  },
+});
+
 /** A pass in words: what it did, then each host as the pass found it, by name. Pure, for tests. */
 export function passText(lines: string[], hosts: PoolHost[], busy: string[]): string {
   const did = hosts.reduce((s, h) => s.replaceAll(h.id, h.name), lines.join("; "));
@@ -295,13 +309,13 @@ export const watched = internalQuery({
 });
 
 /** Commits read back from main's tip: as many as a push queues at most (shared QUEUE_CAP). */
-const WATCH_COMMITS = 50;
+export const WATCH_COMMITS = 50;
 
 /**
  * Queue what main moved to since the last look, for a push whose webhook never came or queued nothing. The rules are
  * the webhook's (shared pushQueue), and a commit it queued is left as it stands. A look may span several pushes, so a
  * tip that takes its landing run's pass leaves the commits below it queued (enqueueCommits `look`). A quiet minute costs one query and one
- * conditional request, which GitHub answers 304 and does not count against the rate limit; it writes nothing.
+ * conditional request, which GitHub answers 304 and does not count against the rate limit; it writes only that the look worked (recordLook).
  */
 export async function watchMain(ctx: Pick<ActionCtx, "runQuery" | "runMutation">): Promise<{ queued: number }> {
   const at: { team_id: Id<"teams">; branch: string; head: string | null; installation_id: number } | null = await ctx.runQuery(internal.ciPool.watched, {});
@@ -344,7 +358,10 @@ export const tick = internalAction({
     // First, so what it queues wakes a host in this same pass. GitHub failing or hanging never keeps hosts from waking.
     let timer: ReturnType<typeof setTimeout> | undefined;
     const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`no answer in ${WATCH_MS / 1000}s`)), WATCH_MS); });
-    await Promise.race([watchMain(ctx), late]).catch((e) => console.warn(`ci pool: looking at main failed: ${String(e)}`)).finally(() => clearTimeout(timer));
+    const error = await Promise.race([watchMain(ctx), late]).then(() => undefined, (e) => (e instanceof Error ? e.message : String(e))).finally(() => clearTimeout(timer));
+    if (error !== undefined) console.warn(`ci pool: looking at main failed: ${error}`);
+    // Nor does failing to record the look.
+    await ctx.runMutation(internal.ciPool.recordLook, { error }).catch((e) => console.warn(`ci pool: recording the look at main failed: ${String(e)}`));
     // An AWS error ends the pass; what it had done and the error are kept before it goes on up.
     const failed = (saw: (error: string) => string) => async (e: unknown): Promise<never> => {
       await ctx.runMutation(internal.ciPool.recordPass, { saw: saw(`the pass failed: ${e instanceof Ec2Error ? e.code : String(e)}`) });
