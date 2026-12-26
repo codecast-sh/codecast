@@ -19,17 +19,27 @@ export function isListedKey(source: string, real: string, listed: readonly strin
   return isKeyAt(source, real) && listed.includes(source);
 }
 
+/**
+ * Where a key the home walk sends goes on a host: every checkout there of the project it lies in, since one folder here is
+ * registered once for each of its cloud worktrees. Empty for any other file, which goes to its own path under the host's home.
+ * The push and the setup report's check of the host (cloud/env/apply.ts) both ask here.
+ */
+export function keyCheckouts(entry: { path: string; real?: string }, projects: readonly ProjectRegistration[], home: string, hostHome: string): Array<{ project: ProjectRegistration; dest: string }> {
+  if (!isKeyAt(entry.path, entry.real ?? entry.path)) return [];
+  const file = path.join(home, entry.path);
+  const root = projects.map((p) => p.sourceRoot).filter((r) => file.startsWith(`${r}/`)).sort((a, b) => b.length - a.length)[0];
+  return projects.filter((p) => p.sourceRoot === root).map((project) => ({ project, dest: projectDestination(file, project, home, hostHome) }));
+}
+
 /** Paths are home-relative. `include` is cloud_mirror_include: only a key file's exact path there sends it, never a glob or its folder. */
 export class KeyFiles {
   /** What stays, by its path on the host. The bundle names these as not managed: a host on an older cast deletes what a push stops carrying. */
   readonly left = new Map<string, string>();
   private readonly realHome: string;
   private readonly listed: string[];
-  private readonly deepestFirst: ProjectRegistration[];
-  constructor(private readonly home: string, private readonly hostHome: string, include: string | undefined, projects: readonly ProjectRegistration[]) {
+  constructor(private readonly home: string, private readonly hostHome: string, include: string | undefined) {
     this.realHome = fs.realpathSync(home);
     this.listed = configPatterns(include);
-    this.deepestFirst = [...projects].sort((a, b) => b.sourceRoot.length - a.sourceRoot.length);
   }
   /** Judged by the file's own path and by that of the file a link leads to (`real`, home-relative or absolute). */
   stays(source: string, real: string): boolean {
@@ -40,12 +50,6 @@ export class KeyFiles {
   }
   private fromHome(real: string): string {
     return path.isAbsolute(real) ? path.relative(this.realHome, real) : real;
-  }
-  /** Every checkout the host has of the project a listed key lies in: one folder here is registered once for each of its cloud worktrees. */
-  checkoutsOf(source: string, real: string): ProjectRegistration[] {
-    if (!this.isListed(source, real)) return [];
-    const owner = this.deepestFirst.find((p) => path.join(this.home, source).startsWith(`${p.sourceRoot}/`));
-    return this.deepestFirst.filter((p) => p.sourceRoot === owner?.sourceRoot);
   }
   /** A project walk's skipped files without the keys it refused for their text, which are left like the others. */
   skippedBut(skipped: ReadonlyArray<{ path: string; reason: string }>, project: ProjectRegistration): Array<{ path: string; reason: string }> {

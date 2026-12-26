@@ -1006,6 +1006,8 @@ export async function applyMirrorBundle(bundle: ParsedBundle, opts: ApplyOptions
       // A file the laptop now leaves out by default (a cache each machine
       // rewrites for itself) was not deleted there: the host's copy is its own.
       if (isDefaultExcluded(rel)) continue;
+      const carried = held.carry(rel, info);
+      if (carried) { stampFiles[rel] = carried; continue; }
       // A push never deletes a key, by its path: what is here may be in use.
       if (isKeyPath(rel) && !info.removed) {
         let here = true;
@@ -1013,8 +1015,6 @@ export async function applyMirrorBundle(bundle: ParsedBundle, opts: ApplyOptions
         if (here) (result.kept ??= []).push({ path: rel, error: "its path says it is a key, and a push never deletes those" });
         continue;
       }
-      const carried = held.carry(rel, info);
-      if (carried) { stampFiles[rel] = carried; continue; }
       if (bundle.header.unmanaged_roots?.some((root) => !held.roots.includes(root) && (rel === root || rel.startsWith(`${root}/`)))) continue;
       if (releasedProject(rel) || info.left) continue;
       // A file git tracks in any checkout here, a registered project or not, is
@@ -1094,7 +1094,6 @@ export async function applyMirrorBundle(bundle: ParsedBundle, opts: ApplyOptions
             && (hashIfRegular(targetAbs) !== info.written || !stampModeMatches(info, fs.statSync(targetAbs).mode))) {
             stampFiles[rel] = info; result.host_edited.push(rel); continue;
           }
-          await keep(rel, rel, info.kind ?? "verbatim", fs.readFileSync(abs));
           fs.unlinkSync(abs);
           stampFiles[rel] = { ...info, removed: true };
           result.pruned.push(rel);

@@ -24,7 +24,7 @@ import { projectDestination, projectPathMappings, readProjectRegistrations, unre
 import { codecastHookTrustKeys, codexHookApproval } from "../../codexHookTrust.js";
 import { goneSourceRoots, noteGone } from "./heldProjects.js";
 import { AGENT_RUNTIME_ROOTS, GONE_PROJECT_REASON, collectProjectContextAsync, type ProjectContext } from "./discovery.js";
-import { KEY_FILE_REASON, KeyFiles } from "./keyFiles.js";
+import { KEY_FILE_REASON, KeyFiles, keyCheckouts } from "./keyFiles.js";
 import { transformByKind, type MirrorKind, type TransformContext } from "./transform.js";
 import { castMissingOrOlder, lastJsonLine, readVerifyReply, receiverKeepsTracked, unsafeReceiver, type SshReply } from "./receiver.js";
 import { CLOUD_START_RUN_MS } from "@codecast/shared/contracts";
@@ -199,7 +199,7 @@ export async function buildHomeMirror(opts: BuildHomeMirrorOptions): Promise<Hom
     byPath.set(e.path, entry);
     for (const item of transformed.scrubbed) scrubbed.push(`${e.path}: ${item}`);
   };
-  const keys = new KeyFiles(home, opts.hostHome, opts.config?.cloud_mirror_include, present);
+  const keys = new KeyFiles(home, opts.hostHome, opts.config?.cloud_mirror_include);
   const memoryCopies = (source: string) => projects.flatMap((project) => {
     const prefix = `.claude/projects/${claudeProjectDirName(project.sourceRoot)}/memory/`;
     return source.startsWith(prefix) ? [{ project, dest: `.claude/projects/${claudeProjectDirName(project.targetRoot)}/memory/${source.slice(prefix.length)}` }] : [];
@@ -207,8 +207,8 @@ export async function buildHomeMirror(opts: BuildHomeMirrorOptions): Promise<Hom
   const homeKeys = inv.skipped.filter((s) => s.reason === KEY_FILE_REASON).map((s) => s.path);
   for (const key of homeKeys) for (const dest of [key, ...memoryCopies(key).map((m) => m.dest)]) keys.left.set(dest, key);
   for (const e of inv.entries) {
-    const checkouts = keys.checkoutsOf(e.path, e.real ?? e.path);
-    for (const owner of checkouts) add({ ...e, path: projectDestination(path.join(home, e.path), owner, home, opts.hostHome) }, { fromHome: home, toHome: opts.hostHome, pathMappings: mappings(owner) });
+    const checkouts = keyCheckouts(e, present, home, opts.hostHome);
+    for (const { project, dest } of checkouts) add({ ...e, path: dest }, { fromHome: home, toHome: opts.hostHome, pathMappings: mappings(project) });
     if (!checkouts.length) add(e);
     for (const { project, dest } of memoryCopies(e.path)) add({ ...e, path: dest }, { fromHome: home, toHome: opts.hostHome, pathMappings: mappings(project) });
   }

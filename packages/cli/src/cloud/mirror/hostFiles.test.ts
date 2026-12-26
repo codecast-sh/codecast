@@ -106,6 +106,19 @@ test("a file the laptop dropped is copied to ~/.codecast before it is deleted, i
   expect([failed.errors.map((e) => e.path), failed.pruned, read(SKILL)]).toEqual([[SKILL], [], "t\n"]);
 });
 
+test("a link to a file the same push deleted goes without a copy or an error", async () => {
+  const [target, link] = ["src/app/.claude/a.md", "src/app/.claude/commands/z.md"];
+  const extra = { project_roots: ["src/app"] };
+  write(target, "same\n"); fs.chmodSync(path.join(home, target), 0o600);
+  fs.mkdirSync(path.dirname(path.join(home, link)), { recursive: true });
+  fs.symlinkSync("../a.md", path.join(home, link));
+  expect((await send([file(target, "same\n"), file(link, "same\n")], extra)).errors).toEqual([]);
+  const r = await send([], extra);
+  expect([r.errors, [...r.pruned].sort(), r.copied]).toEqual([[], [target, link], [{ path: target, copy: copyOf(target, "same\n") }]]);
+  expect(fs.lstatSync(path.join(home, link), { throwIfNoEntry: false })).toBeUndefined();
+  expect((await send([], extra)).errors).toEqual([]);
+});
+
 test("a file is a key by its name alone", () => {
   for (const name of ["key", "keys", "token", "api-key", ".secrets", "secret.txt", "auth_token.txt", "gh.token", "get-token", "password", "credentials"]) expect([name, isKeyFileName(`any/where/${name}`)]).toEqual([name, true]);
   for (const name of ["secret/SKILL.md", "tokens.css", "keys/bindings.ts", "upload-key-sha256.txt", "key-press.mp3", "monkey", "keys.md", "keyboard"]) expect([name, isKeyFileName(name)]).toEqual([name, false]);
@@ -228,27 +241,33 @@ test("a link to a key travels when the link's own path is listed", async () => {
 });
 
 test("the setup report says a key stays and how to send it, and ends without a failure on a host that has what the push sent", async () => {
-  for (const [text, include] of [['export API_KEY="8f14e45fceea167a5a36dedd4bea2543"\n', ""], ["plain\n", ""], ["plain\n", KEY]] as const) {
+  const IN_PROJECT = "src/app/conf/token";
+  const checkouts = ["work/app", "work/w2"];
+  for (const [key, text, include] of [[KEY, 'export API_KEY="8f14e45fceea167a5a36dedd4bea2543"\n', ""], [KEY, "plain\n", ""], [KEY, "plain\n", KEY], [IN_PROJECT, "plain\n", ""], [IN_PROJECT, "plain\n", IN_PROJECT]] as const) {
     const config = { cloud_mirror_include: include };
-    const { laptop, put, build } = laptopHome("src/app", config);
-    put(KEY, text); put(".claude/CLAUDE.md", `The key is in ~/${KEY}\n`);
+    const { laptop, put, build } = laptopHome(checkouts, config);
+    const root = key.split("/")[0];
+    put(key, text); put(".claude/CLAUDE.md", `The key is in ~/${key}\n`); put("src/app/CLAUDE.md", "app\n");
     const ledger = new ParityLedger();
     const plan = await readLaptopEnvironment(ledger, {
       home: laptop, now: Date.now(), days: 14, config: config as never, dryRun: true, footprint: () => ({ root: "", areas: [], services: [], tools: [] }),
       required: () => ({ node: { minMajor: 22, install: "", source: "laptop" }, clients: {}, tools: [], unsupported: [], mcp: [], cli: {} }) as never,
       loginShellEnv: () => [], listening: () => [], exePath: () => "", containers: () => [], folderBytes: () => 0,
     });
-    const about = () => ledger.all().filter((i) => i.area === "config" && i.name.startsWith("~/.config")).map((i) => [i.name, i.status, /cloud_mirror_include/.test(i.fix ?? "")]);
-    if (!include) expect(about()).toEqual([[`~/${KEY}`, "skipped", true]]);
+    const about = () => ledger.all().filter((i) => i.area === "config" && i.name.startsWith(`~/${root}`)).map((i) => [i.name, i.status, /cloud_mirror_include/.test(i.fix ?? "")]);
+    if (!include) expect(about()).toEqual([[`~/${key}`, "skipped", true]]);
     const onHost = new Set((await build()).header.files.map((f) => f.path));
+    const places = key === KEY ? [KEY] : checkouts.map((at) => `${at}/conf/token`);
+    expect([key, places.map((p) => onHost.has(p))]).toEqual([key, places.map(() => !!include)]);
     await applyEnvironment(ledger, { ...plan, loginPaths: {} }, {
+      projects: () => checkouts.map((at) => ({ host: "", sourceRoot: path.join(laptop, "src/app"), targetRoot: path.join(home, at) })),
       host: { address: "203.0.113.9", user: "u", keyPath: "/k", remoteBaseDir: home, homeDir: home }, cloudId: "i-test", home: laptop, log: () => {}, exists: () => true,
       readyHome: async () => ({ mirror: "mirrored", tools: { ok: [], installed: [], unsupported: [], missing: [] } }), projectContext: async () => {}, reconnect: async () => {}, pushMirror: async () => {},
       hostSetup: () => ({ ok: true, line: "" }), aptInstall: () => ({ ok: true }), hasCommands: () => new Set<string>(),
       probe: ({ files }: { files: string[] }) => ({ missing: new Set(files.filter((f) => !onHost.has(f))), env: new Set<string>() }),
     } as unknown as ApplyDeps);
     expect(ledger.all().filter((i) => i.area === "config" && i.status === "failed")).toEqual([]);
-    expect([include, onHost.has(KEY), about().map((i) => i[1])]).toEqual([include, !!include, [include ? "carried" : "skipped"]]);
+    expect([include, about().map((i) => i[1])]).toEqual([include, [include ? "carried" : "skipped"]]);
   }
 });
 
