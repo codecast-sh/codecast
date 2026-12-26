@@ -42,6 +42,11 @@ export type StartQueueOpts = {
   // default is its route only when no online machine that can run it has
   // reported recently (placeStart's normal route).
   targetIsDefault?: boolean;
+  // Nobody named targetDeviceId: it is a default that filled in, so a cloud
+  // placement on it may go to another host (cloudPlacement parkOnCloudHost).
+  // Absent = named, which is binding. Implied by targetIsDefault, which a
+  // default in a worktree folder does not get.
+  targetUnnamed?: boolean;
   // The work queue's own start of a queued row (its drain, Start now).
   // Every other start for a row still in the queue updates what it will
   // start with instead (updateQueuedStart).
@@ -105,6 +110,8 @@ export async function leaveStartQueue(ctx: Ctx, conv: { _id: Id<"conversations">
  */
 export async function startQueued(ctx: Ctx, conv: Doc<"conversations">, device: string | null, machines: Machine[], now: number): Promise<Id<"daemon_commands"> | null> {
   const start = conv.start_queue!.start as StartOpts;
+  // A row pinned to no machine is placed by the queue, not by a person.
+  const targetUnnamed = !!start.targetUnnamed || conv.start_queue!.device === null;
   await leaveStartQueue(ctx, conv);
   // A fleet worker's start window begins now, not when it took its slot and
   // queued here (subagentFleet atRest).
@@ -116,6 +123,7 @@ export async function startQueued(ctx: Ctx, conv: Doc<"conversations">, device: 
       conversationId: conv._id,
       createdAt: now,
       targetDeviceId: device ?? start.targetDeviceId ?? null,
+      targetUnnamed,
       fromStartQueue: true,
     });
   } catch (err) {
@@ -218,7 +226,7 @@ export async function updateQueuedStart(ctx: Ctx, conv: Doc<"conversations">, op
   const update = storedStart(opts);
   // Only a real machine re-pins: reconfigureSession sends null for "no pick", which must not unpin.
   if (!update.targetDeviceId) delete update.targetDeviceId;
-  const start = { ...conv.start_queue!.start, ...update };
+  const start = { ...conv.start_queue!.start, ...(update.targetDeviceId ? { targetUnnamed: false } : {}), ...update };
   await ctx.db.patch(conv._id, { start_queue: { ...conv.start_queue!, start, device: update.targetDeviceId ?? conv.start_queue!.device } });
   return null;
 }
@@ -241,9 +249,14 @@ export async function startQueuedOn(
     await leaveStartQueue(ctx, conv);
     return { commandId: null };
   }
-  const row = extra.start
-    ? { ...conv, start_queue: { ...conv.start_queue, start: { ...conv.start_queue.start, ...JSON.parse(JSON.stringify(extra.start)) } } }
-    : conv;
+  const row = {
+    ...conv,
+    start_queue: {
+      ...conv.start_queue,
+      start: { ...conv.start_queue.start, ...(deviceId ? { targetUnnamed: false } : {}), ...JSON.parse(JSON.stringify(extra.start ?? {})) },
+      ...(deviceId ? { device: deviceId } : {}),
+    },
+  };
   const now = Date.now();
   const machines = await machinesOf(ctx, conv.user_id, now);
   // No machine named: Start now's choice (its pin, else the freest machine that can run it, else its normal route).
@@ -439,7 +452,7 @@ export async function enqueueStartSession(
       paths: [gitRoot, projectPath],
     });
     if (cloudTarget && conv) {
-      return await parkOnCloudHost(ctx, userId, conv, cloudTarget.device_id, { projectPath, gitRoot });
+      return await parkOnCloudHost(ctx, userId, conv, cloudTarget.device_id, { projectPath, gitRoot, machineDefault: !!(opts.targetUnnamed || opts.targetIsDefault) });
     }
   }
 

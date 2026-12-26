@@ -1504,6 +1504,10 @@ export default defineSchema({
     // back by a child that was already mid-SSH. A pending row with NO token is
     // one nobody is preparing (an occupancy refusal) and is never re-issued.
     cloud_placement_token: v.optional(v.string()),
+    // Nobody named the host this row is parked on: it was only the default, so
+    // `cast cloud start` may place it on another one. Absent = named, binding.
+    // Written by every park, cleared by placeConversation.
+    cloud_machine_default: v.optional(v.literal(true)),
     // When the laptop's `cast cloud start` for THIS park failed (the child
     // reports it through cloud.reportPlacementFailure, which ignores a report
     // whose token no longer matches the row). A failed park is not retried on
@@ -1524,7 +1528,8 @@ export default defineSchema({
     // Where the placement stands while the laptop's child prepares the host:
     // the host, the step and its log lines (contracts/cloudPlacementProgress).
     // Kept after a failure (failed_at) so the strip names the step that broke;
-    // cleared by placeConversation and by a fresh park.
+    // cleared by a fresh park and by placeConversation, which keeps the record
+    // of a placement that went to another host than the one asked for.
     cloud_placement_progress: v.optional(cloudPlacementProgressValidator),
     // A cloud session's working tree mirrored live into a worktree on one of
     // the owner's laptops (`cast remote sync` as a daemon job). The laptop

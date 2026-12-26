@@ -141,9 +141,10 @@ export const InboxConversation = memo(function InboxConversation({ sessionId: li
   }, [resumeState, sessionId, convCommand]);
 
   // `leave_out` answers a cloud placement whose context was over the cap.
-  const handleManualResume = useCallback((extra?: { leave_out?: string[] }) => {
+  // `device_id` answers one whose host was full: the machine picked instead.
+  const handleManualResume = useCallback((extra?: { leave_out?: string[]; device_id?: string }) => {
     setResumeState("resuming");
-    convCommand(sessionId, "resumeSession", extra?.leave_out ? { leave_out: extra.leave_out } : undefined)
+    convCommand(sessionId, "resumeSession", extra?.leave_out ? { leave_out: extra.leave_out } : extra?.device_id ? { device_id: extra.device_id } : undefined)
       .then(() => setResumeState("sent"))
       .catch((err) => {
         if (isParkedDispatchError(err)) {
@@ -219,7 +220,7 @@ export const InboxConversation = memo(function InboxConversation({ sessionId: li
           onResume={handleManualResume}
         />
       )}
-      {isOwnSession && <CloudPlacementStrip sessionId={sessionId} />}
+      {isOwnSession && <CloudPlacementStrip sessionId={sessionId} onPickMachine={canCommand ? (device_id) => handleManualResume({ device_id }) : undefined} />}
       {isOwnSession && sessionError && resumeState === "idle" && (
         <SessionErrorBanner
           // Remount per session: the dismiss state is keyed by error TEXT, and

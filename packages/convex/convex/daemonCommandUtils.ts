@@ -1,7 +1,7 @@
 import type { Doc, Id } from "./_generated/dataModel";
 import { ACTIVE_AGENT_STATUSES, DAEMON_COMMAND_TTL_MS, MID_TURN_AGENT_STATUSES, WORK_STARTING_DAEMON_COMMANDS, commandsSession, isClosedSession, localAgentTypeOf } from "@codecast/shared/contracts";
 import { enqueuePendingMessage, releaseQueuedForUser, resetConversationPendingMessages } from "./pendingMessages";
-import { parkOnCloudHost } from "./cloudPlacement";
+import { parkOnCloudHost, resolveCloudDevice } from "./cloudPlacement";
 import { startQueuedForResume } from "./lib/startQueue";
 import { claudeProfileResumeArgs } from "./lib/claudeProfileArgs";
 import { codexProfileResumeArgs } from "./codexProfileLaunch";
@@ -348,7 +348,7 @@ export async function resumeConversationSession(
   ctx: DbCtx,
   userId: Id<"users">,
   conversationId: Id<"conversations">,
-  opts: { leaveOut?: string[] } = {},
+  opts: { leaveOut?: string[]; deviceId?: string } = {},
 ): Promise<
   | { skipped: true; reason: "fresh_session_no_messages" }
   | { reparked: true }
@@ -358,10 +358,14 @@ export async function resumeConversationSession(
   const conversation = await requireSessionCommandTarget(ctx, userId, conversationId);
   // A cloud park whose `cast cloud start` failed has no agent to resume: the
   // retry is a fresh park on the same host, carrying what the human chose to
-  // leave out of an over-cap context. Before the fresh-session skip, since a
+  // leave out of an over-cap context, or on the host they picked when that one
+  // was full (a pick is binding; a plain retry keeps what the row was). Before the fresh-session skip, since a
   // row that never started has no messages yet.
   if (conversation.cloud_placement === "pending" && conversation.cloud_placement_failed_at && conversation.owner_device_id) {
-    await parkOnCloudHost(ctx, conversation.user_id, conversation, conversation.owner_device_id, { force: true, leaveOut: opts.leaveOut });
+    const picked = opts.deviceId ? await resolveCloudDevice(ctx, conversation.user_id, opts.deviceId) : null;
+    await parkOnCloudHost(ctx, conversation.user_id, conversation, picked?.device_id ?? conversation.owner_device_id, {
+      force: true, leaveOut: opts.leaveOut, machineDefault: !picked && !!conversation.cloud_machine_default,
+    });
     return { reparked: true };
   }
 

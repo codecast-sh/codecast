@@ -188,6 +188,8 @@ async function startReaders(ctx: any, card: Card, angles: ReaderAngle[], now: nu
       gitRoot: asker.git_root,
       homeOk: true,
       targetDeviceId: home && now - home.last_seen < DEVICE_ONLINE_MS ? home.device_id : null,
+      // The asker's machine is only the first place to try: a full one may hand the reader to another.
+      targetUnnamed: true,
       prompt: await briefFor(ctx, card, asker, angle),
       subagentFields: { parent_conversation_id: asker._id, is_subagent: true },
       spawnerConversationId: asker._id,

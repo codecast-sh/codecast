@@ -1492,6 +1492,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
         gitRoot: resolvedGitRoot,
         workspace: cloudWorkspace,
         startFrom: cloudStartFrom,
+        machineDefault: opts.target_picked === false,
       });
       return conversationId;
     }
