@@ -6,6 +6,7 @@ import { useLocalSearchParams } from 'expo-router';
 import { useClosedPicture } from '@codecast/web/hooks/useClosedPicture';
 import { ClosedPictureBox } from '@/components/ClosedPicture';
 import { ImageGallery } from '@/components/ImageGallery';
+import { RecordingMask } from '@/components/RecordingMask';
 import { themedStyles } from '@/constants/Theme';
 
 const same = (uri: string) => uri;
@@ -17,10 +18,12 @@ export default function ClosedPictureScreen() {
   if (picture.state !== 'ready') return <RNView style={styles.screen}><ClosedPictureBox picture={picture} onRetry={retry} /></RNView>;
   return (
     <RNView style={styles.screen}>
-      <TouchableOpacity style={styles.fill} activeOpacity={0.9} onPress={() => setZoomed(true)} accessibilityLabel="Zoom">
-        <RNImage source={{ uri: picture.url }} style={styles.fill} resizeMode="contain" />
-      </TouchableOpacity>
-      <ImageGallery items={[picture.url]} useSrc={same} initialIndex={0} visible={zoomed} onClose={() => setZoomed(false)} />
+      <RecordingMask style={styles.fill}>
+        <TouchableOpacity style={styles.fill} activeOpacity={0.9} onPress={() => setZoomed(true)} accessibilityLabel="Zoom">
+          <RNImage source={{ uri: picture.url }} style={styles.fill} resizeMode="contain" />
+        </TouchableOpacity>
+      </RecordingMask>
+      <ImageGallery items={[picture.url]} useSrc={same} initialIndex={0} visible={zoomed} unrecorded onClose={() => setZoomed(false)} />
     </RNView>
   );
 }
