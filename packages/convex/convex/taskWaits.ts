@@ -60,6 +60,7 @@ import { insertTaskComment } from "./tasks";
 import { settleIncidentRuns } from "./flowStops";
 import { answerLabel, userMayRead, verdictOfRow, type Verdict } from "./sessionDecisions";
 import { waitNoteOf } from "./lib/decisionVerdict";
+import { OPEN_DECISION_STATUSES } from "./lib/cardReaders";
 import {
   isTerminalTaskStatus,
   isUnblocked,
@@ -222,7 +223,8 @@ async function checkTarget(ctx: Ctx, userId: Id<"users">, task: Task, t: WaitTar
     if (!row || !(await userMayRead(ctx, userId, row))) throw new Error(`No decision ${t.decision} you can read`);
     const verdict = verdictOfRow(row);
     if (verdict?.status === "answered") return { met: true, note: await answeredNote(ctx, row, verdict, task, true) };
-    if (row.status !== "pending") throw new Error(`${t.decision} was ${waitFailedWord(t.kind, row.status)}, ${NEVER_CLEARS}`);
+    // A card still with its readers is open too: it is answered or withdrawn later under the same id.
+    if (!OPEN_DECISION_STATUSES.some((s) => s === row.status)) throw new Error(`${t.decision} was ${waitFailedWord(t.kind, row.status)}, ${NEVER_CLEARS}`);
     return { met: false };
   }
   const name = `PR ${prRef(t, { fullRef: true })}`;
