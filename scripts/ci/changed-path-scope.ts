@@ -54,8 +54,8 @@ export type Area = (typeof AREAS)[number];
 // test-always.
 //
 // The other jobs follow what they execute: `lint` lints packages/web only,
-// `typecheck` filters to cli + web (with the sim program) + convex + evals +
-// playground, and `build` builds web, cli, the extensions and playground.
+// `typecheck` filters to cli + web (with the sim program) + mobile +
+// convex + evals + playground, and `build` builds web, cli, the extensions and playground.
 export const JOB_AREAS: Record<string, Area[]> = {
   // About 750 of 1,220 web test files reach convex and 680 reach electron.
   "test-web": ["web", "convex", "electron", "shared", "platform"],
@@ -67,7 +67,7 @@ export const JOB_AREAS: Record<string, Area[]> = {
   // The cli program's rootDir is the repo root and it imports the convex
   // generated api, so a convex change can break the cli typecheck too. The web
   // program reaches electron's window registry.
-  typecheck: ["cli", "evals", "web", "convex", "shared", "electron", "playground", "platform"],
+  typecheck: ["cli", "evals", "web", "mobile", "convex", "shared", "electron", "playground", "platform"],
   // Also runs the eval home's unit tests. About 160 files import convex, and
   // about 60 reach a README under docs/ through decisionKit.ts. About 180
   // reach the browser extension, which the CLI carries for cloud hosts

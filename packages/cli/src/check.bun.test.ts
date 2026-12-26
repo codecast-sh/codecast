@@ -10,7 +10,9 @@ import { spawnSync } from "node:child_process";
 import { isolateCodecastDir, type IsolatedCodecastDir } from "./test-helpers/codecastDir.js";
 import { CheckFailure, summarize } from "./checkOutcome.js";
 import { bunRunCap, bunRunFits, readCheckConfig, readChecker, readWatchState, removeOwnState, watchDir, watcherIdentity, writeWatchState } from "./check.js";
-import { bunBinary, bunCheckUnavailable, bunResultPath, checkWithBun, parseBunCheck, readBunResult, runBunCheck, treeSignature, versionAtLeast } from "./checkBun.js";
+import { bunBinary, bunCachePath, bunCheckArgs, BUN_CACHE_MIN_VERSION, bunCheckUnavailable, bunPeakKey, bunResultPath, checkWithBun, parseBunCheck, readBunResult, runBunCheck, runCheckProcess, treeSignature, versionAtLeast } from "./checkBun.js";
+import { repoOf } from "./checkCapacity.js";
+import { readPeaks } from "./watcherMemory.js";
 import { loadScaledMs } from "./test-helpers/machineLoad.js";
 
 // bun's fixed 5s per test, stretched for the machine's load.
@@ -27,6 +29,8 @@ afterEach(() => {
   isolation.restore();
   watcherIdentity.matches = realIdentity;
 });
+
+const realBunCaches = bunBinary() !== null && versionAtLeast(spawnSync(bunBinary()!, ["--version"], { encoding: "utf-8" }).stdout ?? "", BUN_CACHE_MIN_VERSION);
 
 describe("checker = \"bun\"", () => {
   const putResult = (dir: string, result: { runId: string } & Record<string, unknown>) => {
@@ -116,6 +120,58 @@ describe("checker = \"bun\"", () => {
     expect(readWatchState(dir)).toBeNull();
   });
 
+  test("bun 1.5 keeps its results beside the run's state and --fresh checks past them; 1.4.4, which knows no --force, gets neither flag", async () => {
+    fs.writeFileSync(path.join(tree, "tsconfig.json"), "{}");
+    const argsFile = path.join(tree, "args");
+    const args = async (version: string, fresh: boolean) => {
+      const bin = fakeBun(`if [ "$1" = "--version" ]; then echo ${version}; exit 0; fi\necho "$@" > ${argsFile}\necho "✓ No type errors in 1 files [1ms]"`);
+      await runCheckProcess(tree, "web", "tsconfig.json", { bun: bin, run: `${version}-${fresh}`, fresh });
+      return fs.readFileSync(argsFile, "utf-8").trim();
+    };
+    const plain = bunCheckArgs(tree, "tsconfig.json").join(" ");
+    expect(await args("1.4.4", false)).toBe(plain);
+    expect(await args("1.4.4", true)).toBe(plain);
+    const saved = `--incremental --tsBuildInfoFile=${path.join(watchDir(tree, "web"), "cache.tsbuildinfo")}`;
+    expect(await args("1.5.0", false)).toBe(plain.replace(" --threads", ` ${saved} --threads`));
+    expect(await args("1.5.0", true)).toBe(plain.replace(" --threads", ` ${saved} --force --threads`));
+  });
+
+  test("only a whole check teaches admission its memory: a run off the cache leaves the learned size alone", async () => {
+    fs.writeFileSync(path.join(tree, "tsconfig.json"), "{}");
+    const dir = watchDir(tree, "web");
+    // Long enough for the run to be sampled, and it leaves a cache as bun does.
+    const bin = fakeBun(`if [ "$1" = "--version" ]; then echo 1.5.0; exit 0; fi
+mkdir -p "${dir}"; touch "${bunCachePath(dir)}"; sleep 0.6\necho "✓ No type errors in 1 files [1ms]"`);
+    const samples = () => readPeaks(repoOf(tree), bunPeakKey("web")).length;
+    await runBunCheck(tree, "web", "tsconfig.json", bin, "cold");
+    expect(samples()).toBe(1);
+    await runBunCheck(tree, "web", "tsconfig.json", bin, "warm");
+    expect(samples()).toBe(1);
+    await runBunCheck(tree, "web", "tsconfig.json", bin, "fresh", { fresh: true });
+    expect(samples()).toBe(2);
+  });
+
+  // The real checker, where this machine's bun saves results: its cache must keep an error, and notice both a fix and a new error.
+  test.skipIf(!realBunCaches)("a run off bun's cache keeps an error, sees its fix, and leaves the tree clean", async () => {
+    const check = async (id: string, fresh = false) => {
+      await runBunCheck(tree, "web", "tsconfig.json", bunBinary()!, id, { fresh });
+      return readBunResult(watchDir(tree, "web"), id);
+    };
+    fs.writeFileSync(path.join(tree, "tsconfig.json"), JSON.stringify({ compilerOptions: { strict: true, noEmit: true }, files: ["a.ts"] }));
+    fs.writeFileSync(path.join(tree, "a.ts"), 'import { n } from "./b";\nexport const v: number = n;\n');
+    fs.writeFileSync(path.join(tree, "b.ts"), 'export const n: string = "x";\n');
+    const bad = { errors: 1, diagnostics: expect.stringContaining("TS2322") };
+    expect(await check("cold")).toMatchObject(bad);
+    expect(fs.existsSync(bunCachePath(watchDir(tree, "web")))).toBe(true);
+    expect(await check("cached")).toMatchObject(bad);
+    fs.writeFileSync(path.join(tree, "b.ts"), "export const n: number = 1;\n");
+    expect(await check("fixed")).toMatchObject({ errors: 0 });
+    fs.writeFileSync(path.join(tree, "b.ts"), 'export const n: string = "y";\n');
+    expect(await check("broken again")).toMatchObject(bad);
+    expect(await check("fresh", true)).toMatchObject(bad);
+    expect(fs.readdirSync(tree).filter((f) => f.endsWith(".tsbuildinfo"))).toEqual([]);
+  });
+
   test("a run's state is visible before it reads the tree, however slow that is", async () => {
     fs.writeFileSync(path.join(tree, "tsconfig.json"), "{}");
     const bin = fakeBun(`echo "✓ No type errors in 1 files [1ms]"\nexit 0`);
@@ -125,7 +181,7 @@ describe("checker = \"bun\"", () => {
       seenAtSignature = readWatchState(dir)?.runId;
       return "sig";
     };
-    await runBunCheck(tree, "web", "tsconfig.json", bin, "run-early", signature);
+    await runBunCheck(tree, "web", "tsconfig.json", bin, "run-early", { signature });
     expect(seenAtSignature).toBe("run-early");
     expect(readBunResult(dir, "run-early")).toMatchObject({ errors: 0 });
   });

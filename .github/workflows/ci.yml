@@ -315,13 +315,12 @@ jobs:
     # Convex function, which changes that type (ct-118651). The other job
     # matrices narrow on a push to main (the free plan runs 20 jobs at once for
     # the whole repository) and widen where the repository variable CI_WIDE is
-    # true (codecast's own pool, in .codecast/ci.toml [vars]). mobile is left
-    # out: `cast check mobile` is its only check (see the contract test).
+    # true (codecast's own pool, in .codecast/ci.toml [vars]).
     strategy:
       fail-fast: false
       matrix:
         # The longest program first in each: a runner starts four at once.
-        include: ${{ fromJSON(vars.CI_WIDE == 'true' && '[{"key":"all","programs":"web cli convex evals sim playground ci-scripts"}]' || '[{"key":"web","programs":"web"},{"key":"cli-evals","programs":"cli evals ci-scripts"},{"key":"convex-sim-playground","programs":"convex sim playground"}]') }}
+        include: ${{ fromJSON(vars.CI_WIDE == 'true' && '[{"key":"all","programs":"web cli mobile convex evals sim playground ci-scripts"}]' || '[{"key":"web","programs":"web"},{"key":"cli-evals","programs":"cli evals ci-scripts"},{"key":"convex-sim-playground","programs":"mobile convex sim playground"}]') }}
     name: typecheck (${{ matrix.programs }})
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
