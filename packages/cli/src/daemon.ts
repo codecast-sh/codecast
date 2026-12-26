@@ -83,7 +83,7 @@ import { RecursiveWatcher } from "./recursiveWatcher.js";
 import { SessionWatcher, type SessionEvent } from "./sessionWatcher.js";
 import { claudeProjectsDirs, redactClaudeProfileDirs } from "./claudeConfigDirs.js";
 import { postCommandResult } from "./commandResult.js";
-import { carriedClaudeProfile, claudeProfileLaunchFor, claudeProfileModelArgs, claudeProfileModelFlag, claudeProfileProblem, claudeProfileProjectsDir, claudeProfileRefused, claudeTranscriptAt, conversationClaudeProfile, keepsProfileCopy, requestedClaudeProfile, resolveClaudeProfile, type ClaudeProfileChoice } from "./claudeProfileLaunch.js";
+import { carriedClaudeProfile, claudeProfileLaunchFor, claudeProfileModelArgs, claudeProfileModelFlag, claudeProfileProblem, claudeProfileProjectsDir, claudeProfileRefused, claudeTranscriptAt, conversationClaudeProfile, keepsNewerCopy, requestedClaudeProfile, resolveClaudeProfile, type ClaudeProfileChoice } from "./claudeProfileLaunch.js";
 import { refuseUnlaunchableProfile } from "./herdTakeProfile.js";
 import { walkFiles, walkEntryBatches, walkDirsSync, type WalkEntry, type WalkFile, type WalkOptions } from "./fsWalk.js";
 import { ensureModelInventoryFresh, pendingModelInventoryPayload, markModelInventorySent } from "./modelInventory.js";
@@ -26483,14 +26483,6 @@ export async function buildClaudeResumeCommand(a: {
   keychain?: boolean;
 }): Promise<{ resumeId: string; resumeCmd: string; resumeAccountPrefix: string; resumeAccount: string | undefined; displacedAccount?: string }> {
   const { sessionId, cwd, jsonlPath, jsonlContent, config, conversationId } = a;
-  // A mode reported by the backend the session leaves wins over its transcript's latest.
-  const jsonlMode = a.permissionMode ? undefined : latestJsonlPermissionModeFromFile(jsonlPath);
-  const jsonlBypass = jsonlMode === "bypassPermissions";
-  const extraFlags = combineClaudeResumeFlags(
-    getAgentArgs(config, "claude"),
-    claudePermissionFlagsFor(a.permissionMode ?? (jsonlBypass ? undefined : jsonlMode), config),
-    jsonlBypass,
-  );
   let resumeId = sessionId;
   let resumeJsonlPath = jsonlPath;
   // One row read serves the profile, the effort fallback and the per-session
@@ -26533,7 +26525,7 @@ export async function buildClaudeResumeCommand(a: {
     if (resumeFile) {
       const cwdProjectDir = path.join(profile?.projectsDir ?? path.join(process.env.HOME || "", ".claude", "projects"), claudeProjectDirName(cwd));
       const desiredPath = path.join(cwdProjectDir, `${resumeId}.jsonl`);
-      if (keepsProfileCopy(profile, desiredPath, resumeFile.path)) resumeJsonlPath = desiredPath;
+      if (keepsNewerCopy(desiredPath, resumeFile.path)) resumeJsonlPath = desiredPath;
       else if (path.resolve(resumeFile.path) !== path.resolve(desiredPath)) {
         fs.mkdirSync(cwdProjectDir, { recursive: true });
         fs.copyFileSync(resumeFile.path, desiredPath);
@@ -26543,6 +26535,14 @@ export async function buildClaudeResumeCommand(a: {
   } catch (err) {
     log(`Failed to relocate session JSONL for ${resumeId.slice(0, 8)}: ${err instanceof Error ? err.message : String(err)}`);
   }
+  // A mode reported by the backend the session leaves wins over its transcript's latest.
+  const jsonlMode = a.permissionMode ? undefined : latestJsonlPermissionModeFromFile(resumeJsonlPath);
+  const jsonlBypass = jsonlMode === "bypassPermissions";
+  const extraFlags = combineClaudeResumeFlags(
+    getAgentArgs(config, "claude"),
+    claudePermissionFlagsFor(a.permissionMode ?? (jsonlBypass ? undefined : jsonlMode), config),
+    jsonlBypass,
+  );
   // Override the recorded model with its short alias so the resume never lands
   // on a retired pinned snapshot. Scans the file itself, not the small head
   // window read above — the first assistant line (where the model field first

@@ -219,11 +219,11 @@ export function claudeTranscriptAt(cwdSlug: string, sessionId: string): string {
   return paths.find((p) => fs.existsSync(p)) ?? paths[0];
 }
 
-/** Whether a resume should keep the copy already in the profile's dir: one as
- *  new as `source`, so a stale copy elsewhere never overwrites it. */
-export function keepsProfileCopy(profile: ClaudeProfileLaunch | null, copy: string, source: string): boolean {
+/** Whether a resume should keep the transcript already in its folder: one as new as `source`, so an old copy in another
+ *  folder never overwrites the session's own (jx7ez1e went back three days seven times in one day, 2026-12-26). */
+export function keepsNewerCopy(copy: string, source: string): boolean {
   try {
-    return !!profile && fs.statSync(copy).mtimeMs >= fs.statSync(source).mtimeMs;
+    return fs.statSync(copy).mtimeMs >= fs.statSync(source).mtimeMs;
   } catch {
     return false;
   }

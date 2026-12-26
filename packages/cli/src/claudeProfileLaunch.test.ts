@@ -18,7 +18,6 @@ import {
   claudeProfileRefused,
   claudeTranscriptAt,
   conversationClaudeProfile,
-  keepsProfileCopy,
   requestedClaudeProfile,
   resolveClaudeProfile,
   type ClaudeProfileServer,
@@ -683,7 +682,6 @@ describe("resuming", () => {
     setSyncServiceForTests(server({ claude_profile: "claude-go" }) as never);
     await resume(stale);
     expect(fs.readFileSync(file, "utf8")).toContain("live");
-    expect(keepsProfileCopy(null, file, stale)).toBe(false);
   });
 
   test("a vanished profile builds no command", async () => {
