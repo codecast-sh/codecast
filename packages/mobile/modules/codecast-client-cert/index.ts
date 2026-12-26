@@ -13,8 +13,8 @@ export type CertSupport = { fetch: boolean; socket: boolean };
 export type ClientCertNative = {
   /** Whether each hook could be installed. Only looks: nothing is installed. */
   support(): CertSupport;
-  /** What is installed now (a diagnostic). */
-  hooksInstalled(): CertSupport;
+  /** What is installed now (a diagnostic): `redirect` is the access header redirect guard, which goes in with the first named header. */
+  hooksInstalled(): CertSupport & { redirect?: boolean };
   /** Opens the .p12 at `uri` into memory. Rejects with a code (ERR_WRONG_PASSPHRASE, ERR_NOT_P12, ERR_NO_KEY, ERR_NO_CERT, ERR_UNSUPPORTED_P12, ERR_UNREADABLE). */
   stage(uri: string, passphrase: string): Promise<{ handle: string; info: CertInfo }>;
   discard(handle: string): void;
@@ -28,6 +28,8 @@ export type ClientCertNative = {
   describe(key: string, origin: string): CertInfo | { locked: true } | null;
   /** Forgets what `key` holds for `origin`; an item kept for another origin stays. */
   remove(key: string, origin: string): void;
+  /** Names (never values) of the access headers set for `origin` (an http or https origin, in the form originOf gives): a redirect that leaves it is handed on without them. Empty names remove the entry. Installs the redirect hook with the first name; true when it is in place. */
+  guardHeaders(origin: string, names: string[]): boolean;
   /** Arms the server this launch is on, and installs the hooks; call before its first request. An empty origin disarms. */
   arm(origin: string, key: string | null): CertSupport;
   /** One request in a session of its own that presents a staged identity, the one `key` holds, or none. Rejects with ERR_CERT_REQUIRED, ERR_CERT_REJECTED, ERR_KEYCHAIN_LOCKED or ERR_NETWORK. */

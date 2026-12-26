@@ -546,7 +546,7 @@ The phone app, the desktop app, the CLI and the daemon can reach a self-hosted s
 | Cloudflare Access | `CF-Access-Client-Id`, `CF-Access-Client-Secret` |
 | Pangolin | `P-Access-Token-Id`, `P-Access-Token` |
 
-Every client sends the headers only to the server's exact origin (scheme, host and port), never after a redirect to another origin, and never writes a value to a log, an error or a report. Convex sign-in still applies behind the proxy. A setup with no headers behaves as before.
+Every client sends the headers only to the server's exact origin (scheme, host and port) and never writes a value to a log, an error or a report. No client sends them on after a redirect to another origin, except iPhone app builds from before this was fixed. An over-the-air update does not fix those, so install the current app if your server can redirect elsewhere. Convex sign-in still applies behind the proxy. A setup with no headers behaves as before.
 
 **Phone.** On the sign-in screen, tap **Use another server** (or **Edit** next to your server), enter the address, tap **Add access headers** and fill in the pairs. The app keeps them in the keychain on that phone only. If the proxy turns the app away, the app says so and keeps you signed in.
 
@@ -583,7 +583,7 @@ A browser pane sends the headers too, when it opens a page on one of those two a
 
 One limit on the desktop app. Apps you install in Codecast run in their own storage, apart from the app's windows, and send no headers, so a request they make to your server meets the proxy without a token. Let the paths they call through the proxy, as in the table above.
 
-Two limits on the phone. A published page opened in the app sends the headers on its first load only, so the page's own scripts and images need the proxy to let them through (a session cookie set by the proxy also works). The notification extension's push prefetch does not send the headers or a client certificate yet, so a conversation loads its new rows when the app opens instead of before.
+Two limits on the phone. A published page opened in the app sends the headers on its first load only. The page's own images, stylesheets, scripts, fonts and video then load through the session cookie the proxy sets, if that cookie has `SameSite=None` or no `SameSite` at all (the default in Cloudflare Access). They do not load when the cookie is `Lax` or `Strict`, or when the proxy sets none, as Cloudflare does with strict service token authentication on. A `fetch` that the page itself makes to your server does not get through in any of these cases. The notification extension's push prefetch does not send the headers or a client certificate yet, so a conversation loads its new rows when the app opens instead of before.
 
 ### Behind a proxy that asks for a client certificate
 
