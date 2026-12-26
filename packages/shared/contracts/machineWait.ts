@@ -12,18 +12,21 @@ import { isHostedAgentType } from "./agentClients";
 /** A session waiting on something nothing serves: active, no live daemon,
  *  and a trailing user turn or queued input gone quiet. A hosted conversation
  *  (agent_type "codecast") runs in codecast's backend, so a missing daemon is
- *  never why it waits. One rule for the server's enrichment and the replica's
- *  overlay. */
+ *  never why it waits. A subagent inside its parent's process (runsInParentProcess)
+ *  never has a daemon of its own and its transcript ends on a tool result, so
+ *  only queued input makes it wait: with none it is finished. One rule for the
+ *  server's enrichment and the replica's overlay. */
 export function isUnservedSession(input: {
   status: string;
   agentType: string | null | undefined;
+  runsInParent: boolean;
   daemonAlive: boolean;
   lastRoleIsUser: boolean;
   hasPending: boolean;
   recentlyUpdated: boolean;
 }): boolean {
   return input.status === "active" && !input.daemonAlive && !isHostedAgentType(input.agentType) &&
-    (input.lastRoleIsUser || input.hasPending) && !input.recentlyUpdated;
+    (input.hasPending || (input.lastRoleIsUser && !input.runsInParent)) && !input.recentlyUpdated;
 }
 
 /** How long a session behind an undelivered machine message keeps what it
