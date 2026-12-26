@@ -22509,7 +22509,7 @@ async function sweepWipSnapshots(sessionIds: string[]): Promise<void> {
       const snap = await snapshotToPush(t.cwd, taken);
       if (!snap) return;
       if (snap.sha !== taken.sha) {
-        log(`[WIP] ${label}: new snapshot chain, an earlier one held a file git now ignores (or git could not tell)`);
+        log(`[WIP] ${label}: new snapshot chain, an earlier one held an .env file or a file git now ignores (or git could not tell)`);
         await record(snap);
       }
       // A known secret value (a Vault value written to a file git does not
@@ -22544,6 +22544,9 @@ async function sweepWipSnapshots(sessionIds: string[]): Promise<void> {
         // tells a moved agent only pushed work is present.
         wipSnapshotGivenUp.set(t.cwd, res.error ?? "push refused");
         log(`[WIP] giving up on ${label} (remote not pushable): ${res.error}`);
+      } else if (res.staysLocal) {
+        // The chain still grows here, so this machine's Rewind keeps working; ask again later in case the repository was made private.
+        log(`[WIP] snapshots of ${label} stay on this machine, next look in ${wipPushBackoff.fail(t.cwd) / 60_000} min: ${res.error}`);
       } else if (res.cannotFinish) {
         log(`[WIP] push of ${label} cannot finish, next try in ${wipPushBackoff.fail(t.cwd) / 60_000} min: ${res.error}`);
       } else {

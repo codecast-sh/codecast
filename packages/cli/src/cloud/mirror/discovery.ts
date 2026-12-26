@@ -140,11 +140,16 @@ export function homeLoginReason(homeRel: string): string | null {
   return null;
 }
 
-/** Names tar leaves out of a folder fetched from outside a repo: keys, token files and stores at any depth. */
-export const FETCH_EXCLUDED_NAMES: readonly string[] = [
+/**
+ * Names of keys, token files and stores, at any depth: the mirror never carries
+ * one, tar leaves them out of a folder fetched from outside a repo, and a cloud
+ * start leaves an untracked one behind unless the project names it.
+ */
+export const CREDENTIAL_FILE_NAMES: readonly string[] = [
   ".ssh", ".aws", ".gnupg", ".kube", ".netrc", ".npmrc", ".pgpass", ".git-credentials", ".credentials.json", "auth.json", "oauth_creds.json", "hosts.yml",
   ".env", ".env.*", "*.pem", "*.key", "*.p8", "*.p12", "*.pfx", "*.jks", "*.keystore", "*.kdbx", "*.keychain", "*.keychain-db",
   "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "id_ecdsa_sk", "id_ed25519_sk",
+  "credentials*.json", "auth.json.*", "pass.txt", "passwords.txt", "passwords.csv", "*.1password",
 ];
 
 export const CONTEXT_DENYLIST: readonly string[] = [
@@ -180,8 +185,7 @@ export const CONTEXT_DENYLIST: readonly string[] = [
   "Dropbox", "OneDrive", "Google Drive", "GoogleDrive", ".dropbox", ".dropbox-dist",
   "Library", "Applications", ".Trash", ".mozilla", ".config/google-chrome", ".config/chromium",
   ".config/opencode/plugins/codecast-stable.js",
-  "*.pem", "id_*", "*.key", "*.p8", "*.p12", "*.pfx", "*.jks", "*.keystore", "*.sqlite*", "credentials*.json", "hosts.yml", "auth.json", "auth.json.*", "oauth_creds.json", ".env", ".env.*",
-  "pass.txt", "passwords.txt", "passwords.csv", "*.kdbx", "*.1password", "*.keychain", "*.keychain-db",
+  "id_*", "*.sqlite*", ...CREDENTIAL_FILE_NAMES,
 ];
 export const DEFAULT_EXCLUDES: readonly string[] = [
   "**/node_modules/**", "**/.git/**", "**/__pycache__/**", "**/.DS_Store", "**/*.log",
