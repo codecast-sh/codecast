@@ -155,7 +155,7 @@ export async function checkFlowStart(s: FlowStart, deps: Pick<FlowDeps, "cliPost
     unchecked.push(`${s.placedOn.name}'s own checkout: whether a worktree there holds the branch`);
   } else if (earlier && worktree && hasChange) {
     const { runHandsVia } = await import("./lineTrialBranch.js");
-    const aside = await checkEarlierTree(worktree, earlier, onto!, tip ? [tip] : [], runHandsVia((route, body) => deps.cliPost(route, body)));
+    const aside = await checkEarlierTree(worktree, earlier, onto!, tip ? [tip] : [], s.task!, tree!.root, runHandsVia((route, body) => deps.cliPost(route, body)));
     if (aside) {
       const left = uncommitted(earlier);
       will.push(`release the earlier run's worktree ${earlier}${aside.on ? ` from ${aside.on}` : ", which is on no branch and holds nothing of its own"}${left ? `, committing there what it left uncommitted (${left})` : ""}`);

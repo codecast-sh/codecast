@@ -44,7 +44,7 @@ import { ownLinesOf } from "./ownLines.js";
 import { shippingUnpushed, unpushedCommits } from "./unpushedCommits.js";
 import { worktreeMovedWords } from "@codecast/shared/contracts/runRestart";
 import { reclaimMovedWorktree } from "./movedWorktree.js";
-import { nothingToFreeze, refuseLooseTree } from "./freezeChecks.js";
+import { checkEarlierTree, nothingToFreeze, refuseLooseTree, refuseOthersLeftovers } from "./freezeChecks.js";
 export { resumeAfterFix } from "./movedWorktree.js";
 import type { RunHands } from "../lineTrialBranch.js";
 export { frozenChangeContext, sessionMatches, writeFrozenChange, type FrozenChange } from "./flowChangeFile.js";
@@ -327,17 +327,18 @@ export class WorktreeMovedError extends Error {
  */
 export async function putChangeInWorktree(repo: string, slug: string, earlier: string | null, change: Pick<FrozenChange, "branch" | "tip">, task: string, acquire: () => Promise<void>, hands?: RunHands): Promise<void> {
   if (earlier) requireOwnCheckout(earlier, slug);
+  // Asked again here, before anything moves: a placed run's machine has not asked, and the tree may have changed since.
+  if (earlier) await checkEarlierTree(slug, earlier, change.branch, [change.tip], task, repo, hands);
   const on = earlier ? await gitTry(earlier, ["symbolic-ref", "--quiet", "--short", "HEAD"]) : null;
   if (earlier && on !== change.branch) {
     if (!on) {
       // Asked again once the tree is clear: a hand stopped there may commit or write on its way out.
-      await refuseLooseTree(slug, earlier, change.branch, [change.tip]);
       await (await import("../lineTrialBranch.js")).clearTree(earlier, hands);
       await refuseLooseTree(slug, earlier, change.branch, [change.tip]);
       await (await import("../workspace/lifecycle.js")).releaseWorkspace(repo, slug);
     } else {
       const { freeBranch } = await import("../lineTrialBranch.js");
-      const freed = await freeBranch(repo, slug, on, task, hands);
+      const freed = await freeBranch(repo, slug, on, task, hands, () => refuseOthersLeftovers(earlier, on, task, hands));
       if (freed?.committed) console.error(`Committed what an earlier run left uncommitted in ${earlier} onto ${on} as ${(await git(repo, ["rev-parse", on])).slice(0, 10)}, and released that worktree for ${change.branch}`);
     }
   }

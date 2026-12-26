@@ -95,6 +95,8 @@ export type RunHands = {
   /** The named sessions that are live, and whether each is working now. */
   live(sessionIds: string[]): Promise<Array<{ id: string; working: boolean }>>;
   stop(id: string): Promise<void>;
+  /** The conversations of the sessions that worked on a task; throws when they cannot be read. */
+  taskSessions?(task: string): Promise<string[]>;
 };
 
 export function runHandsVia(post: (route: string, body: Record<string, unknown>) => Promise<any>): RunHands {
@@ -105,6 +107,11 @@ export function runHandsVia(post: (route: string, body: Record<string, unknown>)
         .map((r) => ({ id: String(r.id), working: r.work_state === "working" }))
       : [],
     stop: async (id) => { await post("/cli/sessions/kill", { session: id }); },
+    taskSessions: async (task) => {
+      const row = await post("/cli/work/get", { short_id: task });
+      if (!row) throw new Error(`${task} could not be read`);
+      return [...new Set([...(row.conversation_ids ?? []), ...(row.sessions ?? []).map((s: any) => s.conversation_id), row.change_session?.conversation_id].filter(Boolean).map(String))];
+    },
   };
 }
 
@@ -163,24 +170,46 @@ export async function clearTree(tree: string, hands?: RunHands, waitMs = 15_000)
  * uncommitted there is committed first, then the line's own worktree is
  * released (one made by hand elsewhere stays, detached). Whether there was a
  * worktree, and whether it held uncommitted work. Refused while anything still
- * works in the worktree (clearTree).
+ * works in the worktree (clearTree), and when the worktree may not be
+ * released, before anything of it changes: one on the never-touch list had
+ * 2,442 files somebody saved there committed and was only then refused
+ * (ct-119251). The commit is made off the worktree's own index, so a release
+ * that fails partway puts the branch back and leaves the worktree as it was.
+ * `mayCommit` throws when what is left there is not this run's to commit.
  */
-export async function freeBranch(repo: string, slug: string, branch: string, task: string, hands?: RunHands): Promise<{ committed: boolean } | null> {
+export async function freeBranch(repo: string, slug: string, branch: string, task: string, hands?: RunHands, mayCommit?: () => Promise<void>): Promise<{ committed: boolean } | null> {
   const tree = worktreeOf(repo, branch);
   if (!tree) return null;
   requireOwnCheckout(tree, slug);
+  const recorded = fs.existsSync(path.join(repo, ".codecast", "workspaces", slug));
+  const { releaseKeepReason } = await import("./worktreeGc.js");
+  const { heldReason } = await import("./workspace/treePolicy.js");
+  const kept = recorded ? await releaseKeepReason(repo, tree) : heldReason(tree);
+  if (kept) throw new Error((await import("./workflow/freezeChecks.js")).keptWords(tree, branch, kept));
   await clearTree(tree, hands);
-  const committed = !!git(tree, ["status", "--porcelain"]).out;
-  if (committed) {
-    git(tree, ["add", "-A"]);
-    git(tree, ["commit", "-q", "--no-verify", "-m", `Left uncommitted by an earlier run on ${task}`]);
-  }
-  if (fs.existsSync(path.join(repo, ".codecast", "workspaces", slug))) {
-    const { releaseWorkspace } = await import("./workspace/lifecycle.js");
-    await releaseWorkspace(repo, slug);
-  } else {
-    // A worktree made by hand elsewhere stays where it is, off the branch.
-    git(tree, ["switch", "-q", "--detach"]);
+  await mayCommit?.(); // asked once nothing writes there any more
+  const was = git(repo, ["rev-parse", `refs/heads/${branch}`]).out;
+  const { buildCommits, freezeWorktree } = await import("./land/commitGroups.js");
+  const frozen = await freezeWorktree(tree);
+  const committed = frozen.changes.length > 0;
+  const { tip } = committed ? await buildCommits(tree, frozen, [{ message: `Left uncommitted by an earlier run on ${task}`, paths: frozen.changes.map((c) => c.path) }]) : { tip: was };
+  const move = (to: string, from: string) => {
+    const moved = git(repo, ["update-ref", `refs/heads/${branch}`, to, from]);
+    if (!moved.ok) throw new Error(`Could not move ${branch} from ${from.slice(0, 10)} to ${to.slice(0, 10)}: ${moved.err}`);
+  };
+  if (committed) move(tip, was);
+  try {
+    if (recorded) await (await import("./workspace/lifecycle.js")).releaseWorkspace(repo, slug);
+    else {
+      // A worktree made by hand elsewhere stays where it is, off the branch, its index at the commit just made.
+      const off = git(tree, ["switch", "-q", "--detach"]);
+      if (!off.ok) throw new Error(`Could not take ${tree} off ${branch}: ${off.err}`);
+      if (committed) git(tree, ["reset", "-q"]);
+    }
+  } catch (err) {
+    // Files already gone to the trash are on the branch alone, so it keeps them.
+    if (committed && fs.existsSync(tree)) move(was, tip);
+    throw err;
   }
   return { committed };
 }

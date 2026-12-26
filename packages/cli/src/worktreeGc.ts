@@ -395,6 +395,15 @@ export async function releaseTree(repoRoot: string, worktreePath: string, hooks?
   deleteInBackground(await trashWhile(worktreePath, () => git(repoRoot, ["worktree", "prune"]), hooks), repoRoot);
 }
 
+/** Why releasing `worktreePath` would be refused, or null: what releaseTree and releaseWorkspace refuse on, asked with nothing changed. */
+export async function releaseKeepReason(repoRoot: string, worktreePath: string): Promise<string | null> {
+  const lock = treeLock(worktreePath);
+  return heldReason(worktreePath)
+    ?? (await (await import("./launchPaths.js")).launchPathKeepReason(worktreePath))
+    ?? (await (await import("./workspace/nestedTrees.js")).nestedKeepReason(worktreePath, repoRoot))
+    ?? (lock !== null && lockHolds(lock) ? `locked${lock ? `: ${lock}` : ""}` : null);
+}
+
 /** The reason a worktree is locked with ("" when it gives none), or null when it is not locked. */
 export function treeLock(worktreePath: string): string | null {
   const gitDir = treeGitDir(worktreePath);

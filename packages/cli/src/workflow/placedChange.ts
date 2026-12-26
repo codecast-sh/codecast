@@ -116,6 +116,8 @@ export async function preparePlacedChange(projectPath: string, runDir: string, p
     const dirty = spawnSync("git", ["-C", earlier, "status", "--porcelain", "--untracked-files=no"], { encoding: "utf-8" }).stdout.trim();
     if (dirty) throw new Error(`The run's worktree ${earlier} holds uncommitted work from an earlier run; finish or clear it before running this change again`);
   }
+  // Whether that tree may be set aside is asked before the branch is claimed or fetched, so a refusal leaves both alone.
+  if (earlier) await (await import("./freezeChecks.js")).checkEarlierTree(placed.worktree, earlier, placed.branch, [placed.tip], opts.task ?? placed.worktree, projectPath, opts.hands);
   // The branch is this run's alone on this machine too, as `cast flow run` makes it on the asking one: a clean worktree
   // an ended run left holding it here is released, anything else refuses with why (runBranch.ts claimRunBranch). The
   // asking machine claimed only its own trees, so an earlier run's tree here failed the start (jx74kqazb:515).

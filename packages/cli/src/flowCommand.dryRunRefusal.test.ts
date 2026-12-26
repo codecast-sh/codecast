@@ -196,6 +196,26 @@ describe("cast flow run --dry-run refuses what the real start refuses", () => {
     await bothRefuse(r, { cwd: r.root, tasks: { "ct-7": { short_id: "ct-7" } } }, ["--task", "ct-7", "--branch", "feature"], "holds uncommitted work from an earlier run");
   });
 
+  // ct-119251: the start committed a worktree's whole uncommitted state onto its branch, then refused over this list.
+  test("an earlier run's worktree on another branch is on the never-touch list, or holds files the task's sessions did not write", async () => {
+    const r = repo();
+    git(r.root, "branch", "second", "feature");
+    const tree = runTree(r.root, "ship-now-ct-7");
+    fs.writeFileSync(path.join(tree, "a.txt"), "somebody's\n");
+    fs.writeFileSync(path.join(tree, "saved.txt"), "somebody's\n");
+    git(tree, "add", "a.txt");
+    const w = { cwd: r.root, tasks: { "ct-7": { short_id: "ct-7" } } };
+    await bothRefuse(r, w, ["--task", "ct-7", "--branch", "second"], "2 uncommitted files that no session of ct-7 alone is known to have written (a.txt, saved.txt)");
+    expect(git(tree, "status", "--porcelain")).toBe("M  a.txt\n?? saved.txt");
+    process.env.CODECAST_DIR = mkdtemp();
+    fs.writeFileSync(path.join(process.env.CODECAST_DIR, "host-trees.json"), JSON.stringify({ hold: { paths: [tree] } }));
+    await bothRefuse(r, w, ["--task", "ct-7", "--branch", "second"], "on this host's never-touch list");
+    // On the change's own branch too, where a start would reset it.
+    git(tree, "reset", "-q", "--hard");
+    fs.rmSync(path.join(tree, "saved.txt"));
+    await bothRefuse(r, w, ["--task", "ct-7", "--branch", "feature"], "on this host's never-touch list");
+  });
+
   test("the caller stands in the run's own earlier worktree, which stays on its branch", async () => {
     const r = repo();
     const tree = runTree(r.root, "ship-now-ct-7");
