@@ -15,6 +15,9 @@ export const DIRECT_DELIVERY_GRACE_MS = 20 * 1000;
 /** A trigger handed a message and not yet picked up counts as a run going for this long. */
 export const PICKUP_GRACE_MS = 3 * 60 * 1000;
 
+/** After its tries, a wake kept waiting by another pull request's run looks again this often. */
+export const ELSEWHERE_WAIT_MS = 15 * 60 * 1000;
+
 const FIRST_WAIT_MS = 20 * 1000;
 const WAIT_CEILING_MS = 120 * 1000;
 
