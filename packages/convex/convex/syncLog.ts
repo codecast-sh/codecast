@@ -745,10 +745,10 @@ export async function readRangePage(
       .query("sync_outbox")
       .withIndex("by_scope_entity", (q: any) => q.eq("scope_key", scopeKey).eq("entity_id", row.entity_id))
       .unique();
-    // Only a row another person reads and that carries an account field costs a read of its owner, once per owner on the page.
+    // Only a row another person reads and that carries an account field or a start error costs a read of its owner, once per owner on the page.
     let owner: { hide_email?: boolean | null } | null = null;
     if (opts.cargo && !pending?.pending && viewer && row.entity_type === "conversations" && row.access_owner && viewer.userId !== row.access_owner
-      && [...Object.keys(row.patch ?? {}), ...(row.unset ?? [])].some((k) => k === "session_error" || (SESSION_ACCOUNT_FIELDS as readonly string[]).includes(k))) {
+      && (typeof row.patch?.session_error === "string" || [...Object.keys(row.patch ?? {}), ...(row.unset ?? [])].some((k) => (SESSION_ACCOUNT_FIELDS as readonly string[]).includes(k)))) {
       const key = String(row.access_owner);
       if (!owners.has(key)) owners.set(key, await db.get(row.access_owner));
       owner = owners.get(key) ?? null;
