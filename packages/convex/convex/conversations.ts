@@ -28,6 +28,7 @@ import { cloudPlacementFor,
 } from "@codecast/shared/contracts";
 import { enqueueCloudSpawn } from "./cloudPlacement";
 import { forkedFromDetails } from "./lib/forkedFromDetails";
+import { prStatusOverlay, stampPrStatus } from "./lib/prStatusReaders";
 import { SHARE_LINK_CONVERSATION_FIELDS } from "./lib/shareLinkFields";
 import { codexProfileCarry, codexProfileForkTarget } from "./codexProfileLaunch";
 import { refuseOpencodeProfileFork, stampOpencodeStoreProfile } from "./opencodeProfileLaunch";
@@ -1158,14 +1159,16 @@ export function conversationForAccess<T extends Record<string, any>>(
   // and account: the machine setup below goes to the person the session belongs to, nobody else.
   viewerId: unknown,
 ): T {
-  if (access === "owner" && viewerId != null && String(viewerId) === String(conversation.user_id)) return conversation;
-  if (access === "owner") return withoutOwnerSetup(conversation) as T;
+  // The pull request it shows has readers of its own: prStatusOverlay lays it on.
+  const { pr_status: _pr, ...own } = conversation;
+  if (access === "owner" && viewerId != null && String(viewerId) === String(conversation.user_id)) return own as unknown as T;
+  if (access === "owner") return withoutOwnerSetup(own) as T;
   if (access === "summary") {
     const summary: Record<string, any> = conversationForAccess(conversation, "shared", null);
     for (const key of SUMMARY_HIDDEN_CONVERSATION_FIELDS) delete summary[key];
     return summary as T;
   }
-  if (access === "team") return withoutOwnerSetup(conversation) as T;
+  if (access === "team") return withoutOwnerSetup(own) as T;
   const publicConversation: Record<string, any> = {};
   for (const key of SHARE_LINK_CONVERSATION_FIELDS) if (key in conversation) publicConversation[key] = conversation[key];
   return withNormalizedRemotes(publicConversation) as T;
@@ -2109,6 +2112,7 @@ export const getConversation = query({
     return sanitizeConvexObjectKeys({
       ...conversationForAccess(conversation, accessLevel, authUserId),
       ...(await ownerPinOverlay(ctx, conversation, authUserId, accessLevel, user)),
+      ...(await prStatusOverlay(ctx, authUserId, accessLevel, conversation)),
       ...(await publicPreviewFields(ctx, conversation, accessLevel)),
       title,
       messages: sortedMessages,
@@ -2620,7 +2624,7 @@ export const getConversationWithMeta = query({
     const {
       available_skills: _convSkills,
       ...conversationLight
-    } = { ...conversationForAccess(conversation, access, authUserId), ...(await ownerPinOverlay(ctx, conversation, authUserId, access, user)), ...(await publicPreviewFields(ctx, conversation, access)) };
+    } = { ...conversationForAccess(conversation, access, authUserId), ...(await ownerPinOverlay(ctx, conversation, authUserId, access, user)), ...(await prStatusOverlay(ctx, authUserId, access, conversation)), ...(await publicPreviewFields(ctx, conversation, access)) };
     if (args.strip_volatile) {
       for (const k of ["updated_at", "message_count", "last_message_at", "last_metrics_at", "last_active_at", "last_heartbeat"]) {
         delete (conversationLight as any)[k];
@@ -3674,6 +3678,7 @@ export const getConversationPublic = query({
       conversation: {
         ...conversationForAccess(conversation, accessLevel, authUserId),
         ...(await ownerPinOverlay(ctx, conversation, authUserId, accessLevel, user)),
+        ...(await prStatusOverlay(ctx, authUserId, accessLevel, conversation)),
         ...(await publicPreviewFields(ctx, conversation, accessLevel)),
         title,
         messages: sortedMessages,
@@ -8609,6 +8614,7 @@ export async function stampInboxViewerFields(
   // The Claude account a session is pinned to (its setup-token) and the Codex account its process is signed in as (null when it never recorded one, which is not the machine's current login). A profile is often named for the login's address, so only the session's own person gets them, and the others only when that person hides none (a pooled copy reads as this viewer may read it). Explicitly null so a cleared pin clears in an open tab.
   if (readsSessionAccount(viewerId, conv.user_id, author)) Object.assign(row, { cc_account: await liveAccountLabel(getDoc, viewerId, conv), codex_account: conv.codex_account ?? null });
   if (row.session_error) row.session_error = await maskedSessionError(getDoc, viewerId, conv, sessionErrorFor(conv.session_error, readsSessionAccount(viewerId, conv.user_id, author), sessionAccountNames(conv)));
+  await stampPrStatus(row, conv, viewerId, getDoc);
   // A team session (the team owns it): this viewer's own triage replaces the
   // row's stamps, and the row says so.
   row.team_session = !!myOwnerRow?.team_id;
@@ -9025,7 +9031,8 @@ async function enrichInboxSessionRow(
     // The pull request this session shepherds (see schema). Folded onto the row
     // so the inbox card and the thread state panel can show its state without
     // reading pull_requests per card.
-    pr_status: conv.pr_status ?? null,
+    // stampInboxViewerFields fills it for a viewer who reads that pull request.
+    pr_status: null,
     ...fleetRowFields(conv),
     // Set while it waits in the work queue (workQueue.ts): its messages are
     // held, so no client may read the wait as a stuck send and resume it.
