@@ -297,7 +297,23 @@ describe("a delayed send reaches its target before its warning reaches the sende
     await s.write((db) => db.patch(s.notice, { status: "injected", paste_verified_at: NOW }));
     await s.settle(s.id);
     await s.write(async (db) => expect((await db.get(s.notice)).status).toBe("injected"));
-    });
+  });
+
+  // ct-118693: the withdrawn notice may be the row a sign-in screen held.
+  test("withdrawing a notice held on a screen clears the sender's hold, and leaves another's", async () => {
+    for (const other of [false, true]) {
+      const s = await delayed();
+      const held = { delivery_disposition_reason: "agy is signed out", delivery_hold_screen: "Select login method:" };
+      await s.write((db) => db.patch(s.notice, { status: "pending", ...held }));
+      if (other) {
+        const next = await s.send(NOW + 90 * MIN, true);
+        await s.write((db) => db.patch(next, { status: "pending", ...held, delivery_disposition_reason: "a dialog is open" }));
+      }
+      const reason = () => s.t.run(async (ctx: any) => (await ctx.db.get(s.conv)).send_held ?? null);
+      expect(await reason()).not.toBeNull();
+      await s.settle(s.id);
+      expect(await reason()).toBe(other ? "a dialog is open" : null);
+    }
   });
 });
 

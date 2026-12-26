@@ -97,6 +97,8 @@ export function makeQueueWaitDb(db: any, rawDb: any): any {
     if (Object.keys(next).length) await db.patch(conv._id, next);
   };
 
+  const heldIn = async (conv: any): Promise<string | undefined> => (await queueOf(rawDb, conv)).map(heldOnScreen).find(Boolean);
+
   // Another row may still be held when this one is let go, so the queue answers.
   const holdMoved = async (row: any, before?: string) => {
     const reason = heldOnScreen(row);
@@ -105,7 +107,7 @@ export function makeQueueWaitDb(db: any, rawDb: any): any {
     if (reason === UNREADABLE_SCREEN_HOLD_REASON && (before !== reason || row.status !== "pending")) return;
     const conv = await rawDb.get(row.conversation_id);
     if (!conv) return;
-    const send_held = reason ?? (await queueOf(rawDb, conv)).map(heldOnScreen).find(Boolean);
+    const send_held = reason ?? (await heldIn(conv));
     if (conv.send_held !== send_held) await db.patch(conv._id, { send_held });
   };
 
@@ -131,7 +133,8 @@ export function makeQueueWaitDb(db: any, rawDb: any): any {
     const sender = await rawDb.get(notice.conversation_id);
     if (!sender) return;
     const waits = await waitsOf(rawDb, sender);
-    await db.patch(sender._id, { ...waits, has_pending_messages: waits.pending_since !== undefined });
+    const send_held = await heldIn(sender);
+    await db.patch(sender._id, { ...waits, send_held, has_pending_messages: waits.pending_since !== undefined });
   };
 
   const patchMessage = async (id: any, fields: any) => {
