@@ -7,13 +7,17 @@
 //   message(id, session_id, time_created, time_updated, data)   -- data = message JSON
 //   part(id, message_id, session_id, time_created, time_updated, data)  -- data = part JSON
 //
+// OpenCode 2.x writes session_v2 / session_message / session_part instead and
+// imports the three tables above once. opencodeStorageQuery.ts tells the two apart by
+// the tables a file has, and opencodeStorageQuery.ts reads either; this file never
+// queries a session table itself.
+//
 // message.data / part.data hold the exact JSON opencode used to write to msg_*.json /
 // prt_*.json (minus the id, which is the row's primary key). So this module reads the
 // DB and re-assembles a session into the same shape `opencode export <id>` emits —
 // { info, messages: [{ info, parts }] } — which parseOpencodeSessionFile consumes.
 // The daemon reads read-only; opencode owns the file. Modeled on cursorWatcher.ts
 // (bun:sqlite, readonly open, poll + watermark, per-poll open/close, circuit breaker).
-import { assembleOpencodeRows, type SessionRow } from "./opencodeTranscriptAssembly.js";
 import { EventEmitter } from "events";
 import * as fs from "fs";
 import * as path from "path";
@@ -27,7 +31,7 @@ import { OPENCODE_SESSION_ID_RE } from "./resumeCommand.js";
 import { AGENT_CLIENTS } from "@codecast/shared/contracts";
 import { rebindingStore } from "./cachedJsonStore.js";
 import { codecastPath } from "./codecastDir.js";
-import { openOpencodeDb, queryOpencodeDelta, type OpencodeDelta } from "./opencodeStorageQuery.js";
+import { listOpencodeSessionIds, opencodeSessionDirectory, opencodeSessionSource, OpencodeStoreUnreadableError, openOpencodeDb, opencodeStoreKind, queryOpencodeDelta, readOpencodeSession, warnUnreadableOpencodeStore, type OpencodeDelta } from "./opencodeStorageQuery.js";
 
 export type { OpencodeDelta };
 export { queryOpencodeDelta };
@@ -36,7 +40,11 @@ export { queryOpencodeDelta };
 // so an unchanged multi-gigabyte file is never opened just to rediscover that
 // nothing moved — that open is what pinned the loop for 7-23s on every boot
 // today (poll@opencodeStorage.ts, 2026-09-15). Pruned when the db is gone.
-const pollMtimes = rebindingStore<number>(() => codecastPath("opencode-poll-mtimes.json"), {
+// The file name carries the reader's generation. The reader that only knew the 1.x tables saved the mtime of a file
+// it had polled, so on an upgraded machine the 2.x tables would look unchanged and never be opened until OpenCode
+// wrote again. A new name makes each file get opened once more, and the saved watermark (positionTracker) still
+// decides which sessions that open sends, so no session is sent again for it.
+const pollMtimes = rebindingStore<number>(() => codecastPath("opencode-poll-mtimes-v2.json"), {
   keepOnLoadAsync: (dbPath) => fs.promises.access(dbPath).then(
     () => true,
     (error: NodeJS.ErrnoException) => error.code !== "ENOENT" && error.code !== "ENOTDIR",
@@ -53,6 +61,15 @@ function machineOpencodeDbPath(): string {
 // below is the machine store's, with no extra read. A profile's own session store
 // is registered by opencodeProfileStores.ts (loaded only once a profile exists).
 const profileStores = new Map<string, string>();
+// The stores whose last poll found neither generation's tables, by db path. Lives on the main thread and is set and
+// cleared from each watcher's own poll answer, so a heartbeat reads it with no I/O and never waits on the store.
+const unreadableStores = new Set<string>();
+
+/** The heartbeat's word on OpenCode stores: true while any watched store (the machine's or a profile's) cannot be read. */
+export function opencodeBeatFields(): { opencode_store_unreadable: boolean } {
+  return { opencode_store_unreadable: unreadableStores.size > 0 };
+}
+
 // Which store a session was seen in, so a read of that session asks its own store.
 // Only a profile store's sessions are kept (the machine store is the fallback).
 const sessionStores = new Map<string, string>();
@@ -117,7 +134,7 @@ export function opencodeStoreSessionIds(dbPath: string): string[] | null {
   const db = openDb(dbPath);
   if (!db) return null;
   try {
-    return db.query<{ id: string }, [number]>("SELECT id FROM session ORDER BY time_updated DESC LIMIT ?").all(MAX_REMOVED_PROFILE_SESSIONS).map((row) => row.id).reverse();
+    return listOpencodeSessionIds(db, MAX_REMOVED_PROFILE_SESSIONS).reverse();
   } catch {
     return null;
   } finally {
@@ -173,6 +190,50 @@ export function opencodeCountKey(dbPath: string, sessionId: string): string {
   return `${dbPath}\0${sessionId}`;
 }
 
+// A synced count says how many messages of a list went out, and nothing else. The list it counts can change under it:
+// the 2.x import drops what the transcript does not show, a session read from both table sets gains the messages typed
+// in the other version, and OpenCode's own undo shortens it. So the pass also remembers WHICH messages the count
+// covers, the newest few by uuid, and the position of the newest one. A fork also keeps the last message it was seeded
+// with: its copied history is already in the conversation under the parent's ids, and OpenCode gave the fork's copies
+// ids of their own, so a fork that starts over from nothing sends that history again under ids the conversation has
+// no row for. That message is a floor the count never goes below, however many messages came after it.
+const COVER_TAIL = 32;
+const covers = new Map<string, { uuids: string[]; index: number; floor?: string }>();
+
+/** Record that `count` messages of this list went out, and return `count`. A count past the list is a fork's baseline
+ *  (one past its copied history, so the boundary message is not sent again): that history covers the whole list, and
+ *  its last message becomes the fork's floor, which every later record of this key keeps. */
+export function opencodeCountCovers(countKey: string, messages: readonly { uuid?: string }[], count: number): number {
+  const end = Math.min(count, messages.length);
+  const floor = count > messages.length ? messages[messages.length - 1]?.uuid : covers.get(countKey)?.floor;
+  const uuids = messages.slice(Math.max(0, end - COVER_TAIL), end).flatMap((message) => (message.uuid ? [message.uuid] : []));
+  if (uuids.length === 0 || messages[end - 1]?.uuid !== uuids[uuids.length - 1]) {
+    if (floor === undefined) covers.delete(countKey);
+    else covers.set(countKey, { uuids: [], index: -1, floor });
+  } else covers.set(countKey, { uuids, index: end - 1, ...(floor !== undefined ? { floor } : {}) });
+  return count;
+}
+
+/** The count to use for this read of the list. While the newest message the count covers is still where it was, the
+ *  count stands: the common case, and all a session never read before (or read before a restart, which forgets
+ *  both) has to check. When it moved or went, continue after the newest covered message the list still holds, with
+ *  the same distance between count and message as before, and never before a fork's floor. Nothing of it left: a
+ *  fork goes on after its floor, any other session starts over with 0, the whole session again, which uuid upserts
+ *  make safe. Messages that only the old list held stay where they were synced and are never sent again. */
+export function opencodeCountFor(countKey: string, messages: readonly { uuid?: string }[], count: number): number {
+  const known = covers.get(countKey);
+  if (!known || count === 0 || known.uuids.length === 0 || messages[known.index]?.uuid === known.uuids[known.uuids.length - 1]) return count;
+  const at = new Map(messages.flatMap((message, index) => (message.uuid ? [[message.uuid, index] as const] : [])));
+  const floorAt = known.floor === undefined ? undefined : at.get(known.floor);
+  const floor = floorAt === undefined ? 0 : floorAt + 2;
+  for (let i = known.uuids.length - 1; i >= 0; i--) {
+    const found = at.get(known.uuids[i]);
+    if (found !== undefined) return Math.max(found + 1 + (count - known.index - 1), floor);
+  }
+  if (floor === 0) covers.delete(countKey);
+  return floor;
+}
+
 /** True when a started launch ran under the profile whose store `storeProfile` names (null: the machine's own
  *  OpenCode). A launch carries no profile field unless it ran under one, so absent means the machine. A watcher
  *  binds a fresh session to a started launch by cwd, and only to a launch of its own store's profile: a profile
@@ -183,17 +244,29 @@ export function launchedInOpencodeStore(launch: { opencodeProfile?: string }, st
 
 const openDb = openOpencodeDb;
 
-function dbHasSession(dbPath: string, sessionId: string): boolean {
+/** What one store says about a session: "unknown" when it cannot say (the file will not open, has neither set of
+ *  session tables or fails a query), which is not "absent". A missing file has no sessions. */
+function dbSessionState(dbPath: string, sessionId: string): SessionLookup {
+  if (!fs.existsSync(dbPath)) return "absent";
   const db = openDb(dbPath);
-  if (!db) return false;
+  if (!db) return "unknown";
   try {
-    return db.query("SELECT 1 FROM session WHERE id = ? LIMIT 1").get(sessionId) != null;
+    const kind = opencodeStoreKind(db);
+    if (kind === "neither") {
+      warnUnreadableOpencodeStore(dbPath);
+      return "unknown";
+    }
+    return opencodeSessionSource(db, sessionId, kind) !== null ? "present" : "absent";
   } catch {
-    return false;
+    return "unknown";
   } finally {
     db.close();
   }
 }
+
+/** present: a store holds the session. absent: every store was read and none does. unknown: a store could not be read,
+ *  so the session may be there. */
+export type SessionLookup = "present" | "absent" | "unknown";
 
 // Sessions the last look found in no store, with the stores' mtimes at that look: the same miss asked again while
 // no store moved answers without opening every profile db.
@@ -210,27 +283,45 @@ function storesSignature(stores: string[]): string {
   return parts.join("|");
 }
 
-/** True when a session exists in the opencode DB — the existence check
- *  findSessionFile uses to claim a `ses_*` id as opencode's. Without a `dbPath` it
- *  looks in the session's own store, then the machine store, then each profile store
- *  (a profile's sessions are found before their watcher has reported them), and
- *  remembers a profile store that has it. */
-export function sessionExistsInOpencodeDb(sessionId: string, dbPath?: string): boolean {
-  if (dbPath !== undefined) return dbHasSession(dbPath, sessionId);
+/** The three-way answer behind sessionExistsInOpencodeDb. Without a `dbPath` it looks in the session's own store, then
+ *  the machine store, then each profile store (a profile's sessions are found before their watcher has reported them),
+ *  and remembers a profile store that has it. A caller that deletes, rebuilds or relaunches on a "no" asks this one and
+ *  acts on "absent" alone. */
+export function opencodeSessionLookup(sessionId: string, dbPath?: string): SessionLookup {
+  if (dbPath !== undefined) return dbSessionState(dbPath, sessionId);
   const own = opencodeDbPath(sessionId);
-  if (dbHasSession(own, sessionId)) return true;
-  if (profileStores.size === 0) return false;
+  const ownState = dbSessionState(own, sessionId);
+  if (ownState === "present") return "present";
+  if (profileStores.size === 0) return ownState;
   const signature = storesSignature([own, ...[...profileStores.keys()].filter((store) => store !== own)]);
-  if (missedSessions.get(sessionId) === signature) return false;
+  if (missedSessions.get(sessionId) === signature) return "absent";
+  let unknown = ownState === "unknown";
   for (const [store] of profileStores) {
-    if (store === own || !dbHasSession(store, sessionId)) continue;
+    if (store === own) continue;
+    const state = dbSessionState(store, sessionId);
+    if (state === "unknown") unknown = true;
+    if (state !== "present") continue;
     rememberOpencodeStore(sessionId, store);
-    return true;
+    return "present";
   }
+  if (unknown) return "unknown";
   missedSessions.delete(sessionId);
   missedSessions.set(sessionId, signature);
   if (missedSessions.size > MAX_MISSED_SESSIONS) missedSessions.delete(missedSessions.keys().next().value as string);
-  return false;
+  return "absent";
+}
+
+/** True when a session exists in the opencode DB — the existence check
+ *  findSessionFile uses to claim a `ses_*` id as opencode's. A store that cannot be read
+ *  does not claim it. */
+export function sessionExistsInOpencodeDb(sessionId: string, dbPath?: string): boolean {
+  return opencodeSessionLookup(sessionId, dbPath) === "present";
+}
+
+/** True only when every store was read and none holds the session: the answer for a caller that rebuilds or
+ *  relaunches a session that is gone. A store that cannot be read is not "gone". */
+export function sessionMissingFromOpencodeDb(sessionId: string, dbPath?: string): boolean {
+  return opencodeSessionLookup(sessionId, dbPath) === "absent";
 }
 
 /** The cwd an opencode session ran in — used to bind a freshly launched session to
@@ -240,10 +331,7 @@ export function resolveOpencodeSessionCwd(sessionId: string, dbPath: string = op
   const db = openDb(dbPath);
   if (!db) return undefined;
   try {
-    const row = db.query<{ directory: string | null }, [string]>(
-      "SELECT directory FROM session WHERE id = ?",
-    ).get(sessionId);
-    return row?.directory ?? undefined;
+    return opencodeSessionDirectory(db, sessionId) ?? undefined;
   } catch {
     return undefined;
   } finally {
@@ -263,21 +351,9 @@ export function assembleOpencodeSession(sessionId: string, dbPath: string = open
   const db = openDb(dbPath);
   if (!db) return null;
   try {
-    const session = db.query<SessionRow, [string]>(
-      "SELECT id, directory, title, version, project_id, slug, time_created, time_updated FROM session WHERE id = ?",
-    ).get(sessionId);
-    if (!session) return null;
-
-    const messageRows = db.query<{ id: string; data: string }, [string]>(
-      "SELECT id, data FROM message WHERE session_id = ? ORDER BY time_created, id",
-    ).all(sessionId);
-    if (messageRows.length === 0) return null;
-
-    const partRows = db.query<{ message_id: string; id: string; data: string }, [string]>(
-      "SELECT message_id, id, data FROM part WHERE session_id = ? ORDER BY message_id, id",
-    ).all(sessionId);
-    return assembleOpencodeRows(session, messageRows, partRows);
-  } catch {
+    return readOpencodeSession(db, sessionId, { dbPath })?.content ?? null;
+  } catch (error) {
+    if (error instanceof OpencodeStoreUnreadableError) warnUnreadableOpencodeStore(dbPath);
     return null;
   } finally {
     db.close();
@@ -364,6 +440,7 @@ export class OpencodeStorageWatcher extends EventEmitter implements DirEventWatc
 
   stop(): void {
     this.stopped = true;
+    unreadableStores.delete(this.dbPath);
     if (this.pollTimer) {
       clearInterval(this.pollTimer);
       this.pollTimer = null;
@@ -387,14 +464,22 @@ export class OpencodeStorageWatcher extends EventEmitter implements DirEventWatc
   private async poll(): Promise<void> {
     if (this.pollInFlight) return;
     const mtime = this.storeMtime();
-    if (mtime === 0) return; // no db yet
+    if (mtime === 0) { unreadableStores.delete(this.dbPath); return; } // no db yet, or no longer
     if (this.lastMtime !== 0 && mtime === this.lastMtime) return;
     this.pollInFlight = true;
     this.lastMtime = mtime;
     try {
-      const { globalMax, sessionIds } = await this.queryDelta(this.watermark);
+      const { globalMax, sessionIds, unreadable } = await this.queryDelta(this.watermark);
       // A watcher stopped while its query ran (its profile was removed) emits nothing and keeps no new position.
       if (this.stopped) return;
+      // Neither generation's tables: not an empty store. Said once, nothing is advanced, and the next write to the
+      // file (an upgrade that creates the tables is one) looks again.
+      if (unreadable) {
+        unreadableStores.add(this.dbPath);
+        warnUnreadableOpencodeStore(this.dbPath);
+        return;
+      }
+      unreadableStores.delete(this.dbPath);
       // Absorb any wal touch our own open caused so the next tick does not
       // treat it as a real write and query again.
       this.lastMtime = this.storeMtime() || mtime;
@@ -444,7 +529,7 @@ export class OpencodeStorageWatcher extends EventEmitter implements DirEventWatc
         if (!msg || msg.id !== id) return;
         worker.removeEventListener("message", onMessage);
         worker.removeEventListener("error", onError);
-        if (msg.ok) resolve({ globalMax: msg.globalMax, sessionIds: msg.sessionIds });
+        if (msg.ok) resolve({ globalMax: msg.globalMax, sessionIds: msg.sessionIds, ...(msg.unreadable ? { unreadable: true as const } : {}) });
         else reject(new Error(msg.error || "opencode poll worker failed"));
       };
       const onError = (err: ErrorEvent) => {

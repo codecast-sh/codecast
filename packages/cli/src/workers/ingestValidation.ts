@@ -109,11 +109,12 @@ function* schema(value: unknown, job: IngestJob): Generator<void> {
     requireValue(value.handoffParents[i] === null || typeof value.handoffParents[i] === 'string' && (value.handoffParents[i] === '' || /^[0-9a-f-]{36}$/.test(value.handoffParents[i])));
   }
   const meta = value.metadata;
-  fields(meta,['slug','parentUuid','cwd','cliFlags','summaryTitle','headMessages','teamInfo','planTools','subagent','sidechain','appServerHead','codex','forkRoot','completedReview','backupAttempted','title','formerTitles','parentSessionId','agentName','forkOf','forkAtUuid','cloudArchived','internal','sessionExists','turn','permissionPrompt','warnings']);
+  fields(meta,['slug','parentUuid','cwd','cliFlags','summaryTitle','headMessages','teamInfo','planTools','subagent','sidechain','appServerHead','codex','forkRoot','completedReview','backupAttempted','title','formerTitles','parentSessionId','agentName','forkOf','forkAtUuid','cloudArchived','internal','sessionExists','storeSource','turn','permissionPrompt','warnings']);
   strings(meta,['slug','parentUuid','cwd','summaryTitle','appServerHead','forkRoot','title','parentSessionId','agentName','forkOf','forkAtUuid']);
   requireValue(meta.cliFlags === undefined || meta.cliFlags === null || typeof meta.cliFlags === 'string');
   for (const key of ['completedReview','backupAttempted','internal','cloudArchived']) requireValue(meta[key] === undefined || typeof meta[key] === 'boolean');
   requireValue(meta.sessionExists === undefined || job.client === 'opencode' && typeof meta.sessionExists === 'boolean');
+  requireValue(meta.storeSource === undefined || job.client === 'opencode' && (meta.storeSource === 'v1' || meta.storeSource === 'v2' || meta.storeSource === 'both'));
   requireValue(meta.turn === undefined || ['active','idle','unknown'].includes(meta.turn));
   requireValue(meta.formerTitles === undefined || Array.isArray(meta.formerTitles) && meta.formerTitles.length <= 8 && meta.formerTitles.every((t: unknown) => typeof t === 'string'));
   requireValue(Array.isArray(meta.warnings));

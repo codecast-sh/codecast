@@ -48,7 +48,7 @@ import { claimFrontier } from "./lib/claimFrontier";
 import { withChatMessageIds } from "./chatMessageIds";
 import { heartbeatTailnetArg } from "./lib/heartbeatTailnet";
 import { recordProfileReports, withRestartQueue } from "./lib/heartbeatProfiles";
-import { recordHeartbeat } from "./lib/recordHeartbeat";
+import { recordHeartbeat, wellTypedBeatFields } from "./lib/recordHeartbeat";
 import {
   serve as repoPublicServe,
   preflight as repoPublicPreflight,
@@ -2378,7 +2378,7 @@ http.route({
 
     try {
       const body = await request.json();
-      const { api_token, version, platform, pid, autostart_enabled, has_tmux, boot_id, local_project_roots, git_plane, line_slots, git_pubkey, pending_sync_count, oldest_pending_ms, pending_sync_messages, pending_sync_conversations, sync_no_progress_ms, daemon_started_at, loop_freeze_ms, loop_freeze_1h_ms, loop_freeze_max_ms, loop_freeze_top, device_id, device_label, device_hostname, wsl_distro, is_remote_device, input_idle_ms, cc_accounts, codex_usage, codex_accounts, provider_key_pubkey, managed_provider_ids, cloud_agent_blocks, settings, model_inventory, update_available, update_checked_for, can_self_update, distribution, update_status, team_host, tailnet, browser_bridge_ready, peer_browser_off, peer_browser_allowed_devices } = body;
+      const { api_token, version, platform, pid, autostart_enabled, has_tmux, boot_id, local_project_roots, git_plane, line_slots, git_pubkey, pending_sync_count, oldest_pending_ms, pending_sync_messages, pending_sync_conversations, sync_no_progress_ms, daemon_started_at, loop_freeze_ms, loop_freeze_1h_ms, loop_freeze_max_ms, loop_freeze_top, device_id, device_label, device_hostname, wsl_distro, is_remote_device, input_idle_ms, cc_accounts, codex_usage, codex_accounts, provider_key_pubkey, managed_provider_ids, settings, model_inventory, update_available, update_checked_for, can_self_update, distribution, update_status, team_host, tailnet, browser_bridge_ready, peer_browser_off, peer_browser_allowed_devices } = body;
 
       if (!api_token || !version || !platform) {
         return new Response(JSON.stringify({ error: "Missing required fields" }), {
@@ -2420,7 +2420,7 @@ http.route({
         codex_accounts,
         provider_key_pubkey,
         managed_provider_ids,
-        cloud_agent_blocks: Array.isArray(cloud_agent_blocks) ? cloud_agent_blocks : undefined,
+        ...wellTypedBeatFields(body),
         settings,
         model_inventory,
         update_available: typeof update_available === "string" ? update_available : undefined,

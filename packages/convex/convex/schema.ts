@@ -64,6 +64,7 @@ import { agentTables } from "./agentSchema";
 import { expectationTables } from "./expectationsSchema";
 import { machineResourceTables } from "./machineResourcesSchema";
 import { deviceStartQueueFields, startQueueFields, subagentFleetFields, subagentSlotsTable } from "./startQueuesSchema";
+import { deviceHeartbeatFields } from "./lib/deviceHeartbeatFields";
 import { teamHostTables } from "./teamHostsSchema";
 import { voiceFeatureFields } from "./lib/voiceFeatureSchema";
 import { repoReadTables } from "./repoReadSchema";
@@ -3200,17 +3201,11 @@ export default defineSchema({
     // plans/usage percentages, never tokens) — heartbeat-reported, same shape
     // as cc_accounts so the web renders both with one component set.
     codex_accounts: v.optional(ccAccountsValidator),
-    // Managed-provider-key metadata (pl-207), heartbeat-reported. The public half
-    // of the device's ECDH keypair — NOT a secret; the web encrypts a key to it so
-    // Convex never sees plaintext. `managed_provider_ids` is which providers have a
-    // key set here (ids only, never the keys) — drives the web's managed/unmanaged
-    // status, mirroring how cc_accounts reports names-not-tokens.
-    provider_key_pubkey: v.optional(v.string()),
-    managed_provider_ids: v.optional(v.array(v.string())),
     // What keeps this machine from reading each cloud agent provider (no
     // sign-in, expired, turned off for the account: CloudAgentSetupBlock),
     // heartbeat-reported, so Settings does not call it connected.
     cloud_agent_blocks: v.optional(cloudAgentBlocksValidator),
+    ...deviceHeartbeatFields,
     // Auto-switch on usage limits: limit-parked sessions switch this machine to the best saved profile and revive,
     // retrying until unblocked or every account is spent. Legacy per-machine form of users.cc_recovery_mode
     // (read only while that is unset); the heartbeat never writes these.
