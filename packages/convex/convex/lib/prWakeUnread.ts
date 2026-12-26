@@ -1,7 +1,7 @@
-// A message handed to a trigger that nobody has picked up yet.
+// A message handed to a trigger that no session has been given yet.
 //
 // A wake sets the trigger's prompt and run_at; a machine that is asleep takes the
-// run hours later. Until then the message is unread, and it is the only one a
+// run hours later. Until the session has it the message is unread, and it is the only one a
 // session may have: it is rebuilt whole, never overwritten by a message about
 // one pull request, and never joined by a second trigger's message. This file
 // says what unread means, and gives the reasons back (giveBackWakes) when the
@@ -15,9 +15,9 @@ import { shepherdRowsOf, type WakeRow, type WakeRowId } from "./shepherdRows";
 import { BATCH_FIRST_WAIT_MS, PICKUP_GRACE_MS, chainLive, newChainMark } from "./prWakeRetry";
 
 type PR = WakeRow;
-type Task = Pick<Doc<"agent_tasks">, "status" | "run_at" | "last_run_at" | "firing_claimed_at">;
+type Task = Pick<Doc<"agent_tasks">, "status" | "run_at" | "last_run_at">;
 /** What a give-back reads of the trigger: its row as it was before the write that ended or paused it. */
-export type HeldTrigger = Pick<Doc<"agent_tasks">, "_id" | "originating_conversation_id" | "status" | "run_at" | "last_run_at" | "firing_claimed_at">;
+export type HeldTrigger = Pick<Doc<"agent_tasks">, "_id" | "originating_conversation_id" | "status" | "run_at" | "last_run_at">;
 type Ctx = { db: any; scheduler?: any };
 
 /** The trigger that carried this pull request's last wake: the lead's when one message covered several. */
@@ -30,20 +30,27 @@ export const triggerBusy = (task: { status: string; run_at?: number } | null | u
 /**
  * Does `task` still hold the message this pull request's last wake put on it, with no run having read it?
  *
- * It has a run_at, and neither the claim (firing_claimed_at) nor a finished run (last_run_at) is as late as
- * `p.shepherd_last_wake_at`. A claim stamps firing_claimed_at; a failed run's retry and a run parked at a usage limit
- * are scheduled again with a run_at but keep that stamp, so they read as picked up: the run began, and its session
- * holds the message. An event trigger a run has finished has no run_at. The status is not asked here: a paused
- * trigger holds its message for a person, and a killed or cancelled one keeps the run_at it had.
+ * Only a finished run proves that the message was sent, and it alone writes last_run_at. A claim does not: the machine
+ * claims first and sends after, so a send that failed or a machine that went offline leaves the claim's stamp on a
+ * trigger whose session got nothing. A trigger made by turning the shepherd off and on has finished no run either. The
+ * price is that a comment the session did read may be listed once more there, or after a run that failed late.
  */
-export function holdsUnread(pr: Pick<PR, "shepherd_last_wake_at">, task: (Task & { status: string }) | null | undefined): boolean {
-  if (!task || task.status === "running" || task.run_at == null || pr.shepherd_last_wake_at == null) return false;
-  return Math.max(task.last_run_at ?? 0, task.firing_claimed_at ?? 0) < pr.shepherd_last_wake_at;
+export function holdsUnread(pr: Pick<PR, "shepherd_last_wake_at">, task: Omit<Task, "run_at"> | null | undefined): boolean {
+  if (!task || task.status === "running" || pr.shepherd_last_wake_at == null) return false;
+  return (task.last_run_at ?? 0) < pr.shepherd_last_wake_at;
 }
+
+/**
+ * The same, and the message is still due to go out (a run_at). Without one nothing will deliver it, so there is nothing to
+ * take or give back, only its comments to list again. The status is not asked here: a paused trigger holds its message for
+ * a person, and a killed or cancelled one keeps the run_at it had.
+ */
+export const carriesUnread = (pr: Pick<PR, "shepherd_last_wake_at">, task: Task | null | undefined): boolean =>
+  !!task && task.run_at != null && holdsUnread(pr, task);
 
 /** The same, for a chain deciding whether to take the message back: only an armed trigger is taken from. A paused one is a person's choice. */
 export const unreadWake = (pr: Pick<PR, "shepherd_last_wake_at">, task: Task | null | undefined): boolean =>
-  !!task && task.status === "scheduled" && holdsUnread(pr, task);
+  !!task && task.status === "scheduled" && carriesUnread(pr, task);
 
 /** Past its grace, an unread message is not a run to wait for any more: the next message takes it back. */
 export const takeBackDue = (task: Task, now: number): boolean => now - task.run_at! >= PICKUP_GRACE_MS;
@@ -87,7 +94,7 @@ export async function giveBackWakes(ctx: Ctx, task: HeldTrigger, opts: { except?
   const now = Date.now();
   let given = 0;
   for (const p of prs) {
-    if (p._id === opts.except || wakeTaskId(p) !== task._id || !holdsUnread(p, task)) continue;
+    if (p._id === opts.except || wakeTaskId(p) !== task._id || !carriesUnread(p, task)) continue;
     if (p.state === "open" && !p.shepherd_enabled && p.shepherd_task_id && (await ctx.db.get(p.shepherd_task_id))?.canceled_on_kill_at) continue;
     const reasons = p.state === "open" && p.shepherd_enabled ? reasonsAfterTakeBack(p) : [];
     const patch: Record<string, any> = { ...unheardWake(p) };
@@ -108,7 +115,7 @@ export async function releaseFollower(ctx: Ctx, pr: PR): Promise<void> {
   if (!id || id === pr.shepherd_task_id) return;
   const carrier = await ctx.db.get(id);
   // A spent carrier delivers nothing. The others had their reasons back when it ended, or are killed with it and read this row at the undo.
-  if (!carrier || triggerSpent(carrier.status) || !holdsUnread(pr, carrier)) return;
+  if (!carrier || triggerSpent(carrier.status) || !carriesUnread(pr, carrier)) return;
   await giveBackWakes(ctx, carrier, { except: pr._id });
   // Nothing of the old message goes out: the ones it covered ride on their own message now.
   await ctx.db.patch(carrier._id, { run_at: undefined });

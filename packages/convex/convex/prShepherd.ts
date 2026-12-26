@@ -379,7 +379,6 @@ export const handBack = internalMutation({
       status: v.string(),
       run_at: v.optional(v.number()),
       last_run_at: v.optional(v.number()),
-      firing_claimed_at: v.optional(v.number()),
     }),
     mode: v.union(v.literal("spent"), v.literal("rearm"), v.literal("pause"), v.literal("resume")),
     except: v.optional(v.union(v.id("pull_requests"), v.id("watched_pull_requests"))),

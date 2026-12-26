@@ -133,6 +133,30 @@ describe("Codex's shared server", () => {
   });
 });
 
+// The agent ran the first tmux command on a socket. For a moment the server is the client's child, in the client's
+// group; then it stands alone, and everyone's sessions on that socket live in it (ct-118753).
+describe("a tmux server the agent started", () => {
+  const NEW = "tmux new-session -d -s dev bun run dev";
+  const pane = [info(250, 1, 250, "ttys066", at(1), "-bash"), info(300, 250, 300, "ttys066", at(2), "claude"), info(400, 300, 400, "??", at(60), "/bin/bash")];
+  const lineage = new ProcessLineage();
+  lineage.observe(new Map([...pane, info(410, 400, 400, "??", at(61), "tmux"), info(420, 410, 400, "??", at(61), "tmux")].map((p) => [p.pid, p])), isAgent);
+  // Next sample: on its own, with the program it runs. A subreaper above the agent can keep it in the agent's tree.
+  lineage.observe(new Map([...pane, info(420, 300, 420, "??", at(61), "tmux"), info(430, 420, 430, "ttys070", at(62), "bun")].map((p) => [p.pid, p])), isAgent);
+  const kill = (serverParent: number, roots = [250]) => reapTargets([
+    row(250, 1, 250, at(1), "-bash"), row(300, 250, 300, at(2), "claude"), row(400, 300, 400, at(60), "/bin/bash"),
+    { ...row(420, serverParent, 420, at(61), NEW), tty: "??" }, { ...row(430, 420, 430, at(62), "bun run dev"), tty: "ttys070" },
+  ], roots, { selfPid: 99999, uid: 501, descendsFrom: (r, t, table) => lineage.descendsFrom(r, t, table) }).targets.map((t) => t.pid).sort();
+
+  test("is not the agent's, nor is anything on it", () => {
+    expect(kill(1)).toEqual([250, 300, 400]);
+    expect(kill(300)).toEqual([250, 300, 400]);
+  });
+
+  test("is stopped whole when the stop asks for it", () => {
+    expect(kill(1, [420])).toEqual([420, 430]);
+  });
+});
+
 // A background tool shell (`npm run dev`, 400) was seen under the agent with
 // npm (410) in its group. Between two samples npm forked the server (420), and
 // then the shell, npm and the agent all exited. The server was never seen under
