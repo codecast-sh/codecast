@@ -334,6 +334,8 @@ export const markReady = internalMutation({
     // The row is gone (an opted-out person's recording took it while the extraction uploaded): nothing names the body, and a kept one never expires.
     if (!m) await deleteHeldObjects(ctx, [args.body_key]);
     if (!m || m.status !== "extracting") return false;
+    // Read again: nothing names the earlier body once this one stands, and a kept one never expires.
+    if (args.body_key && m.body_key !== args.body_key) await deleteHeldObjects(ctx, [m.body_key]);
     await ctx.db.patch(m._id, {
       status: "ready",
       who: args.who,
@@ -349,7 +351,27 @@ export const markReady = internalMutation({
       rejudge_lines: undefined,
       updated_at: Date.now(),
     });
+    // The bucket's own rule deletes at 30 days: a shorter keep is ended here.
+    if (args.body_key && args.body_expires_at && args.body_expires_at < args.extracted_at + MOMENT_LIMITS.retention_ms) {
+      await ctx.scheduler.runAt(args.body_expires_at, internal.moments.endKeep, { moment_id: m._id, body_key: args.body_key });
+    }
     return true;
+  },
+});
+
+/** A moment's stored text deleted; its row stays, with what was found on it. */
+export async function dropMomentText(ctx: any, momentId: Id<"moments">): Promise<void> {
+  const moment: Doc<"moments"> | null = await ctx.db.get(momentId);
+  if (!moment?.body_key) return;
+  await ctx.db.patch(moment._id, { body_key: undefined, body_expires_at: undefined });
+  await deleteHeldObjects(ctx, [moment.body_key]);
+}
+
+/** A body's keep is over, reviewed or not. A later reading's body has its own. */
+export const endKeep = internalMutation({
+  args: { moment_id: v.id("moments"), body_key: v.string() },
+  handler: async (ctx, args) => {
+    if ((await ctx.db.get(args.moment_id))?.body_key === args.body_key) await dropMomentText(ctx, args.moment_id);
   },
 });
 
@@ -407,6 +429,7 @@ export const complete = action({
     const storage = f.moment.storage ?? "host";
     let bodyKey: string | undefined;
     const keep = f.source.config?.moment_retention === "keep";
+    const keptMs = f.source.config?.moment_retention === "review" ? MOMENT_LIMITS.review_retention_ms : MOMENT_LIMITS.retention_ms;
     if (storage === "codecast") {
       const bucket = replaysBucketFromEnv();
       if (!bucket) {
@@ -424,7 +447,7 @@ export const complete = action({
       blocks: record.blocks.length,
       body_bytes: json.length,
       ...(momentWho(record) ? { who: momentWho(record)! } : {}),
-      ...(bodyKey ? { body_key: bodyKey, ...(keep ? {} : { body_expires_at: extractedAt + MOMENT_LIMITS.retention_ms }) } : {}),
+      ...(bodyKey ? { body_key: bodyKey, ...(keep ? {} : { body_expires_at: extractedAt + keptMs }) } : {}),
     });
     // Another hand back of this claim already settled it, and judged it.
     if (!won) return { moment: args.moment, status: "ready", storage };
