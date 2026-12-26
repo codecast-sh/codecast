@@ -148,6 +148,7 @@ export const conversationZhCN: Record<string, string> = {
   "List type": "列表类型",
   "Numbering": "编号",
   "Nesting": "嵌套",
+  "Layout": "布局",
   "Alignment": "对齐",
   "Footnote": "脚注",
   "HTML": "HTML",
@@ -155,5 +156,4 @@ export const conversationZhCN: Record<string, string> = {
   "Lines": "行数",
   "Whitespace": "空白",
   "Rewritten": "已重写",
-  "Other": "其他",
 };

@@ -112,6 +112,41 @@ describe("a change the words do not show is a change, with its label", () => {
     expect(u.words?.length).toBeGreaterThan(0);
     expect(u.labels?.map((l) => l.name)).toEqual(["Link"]);
   });
+  test("the same words carrying the same thing in another place", () => {
+    expectLabel("**a** b c", "a **b** c", "Formatting");
+    expectLabel("a\\\nb c d", "a b c\\\nd", "Line break");
+    expectLabel("[here](u) and here", "here and [here](u)", "Link");
+    expectLabel("a ![i](u) b", "![i](u) a b", "Image");
+    expectLabel("- a\n  - b\n    - c\n  - d", "- a\n  - b\n  - c\n    - d", "Nesting");
+    expectLabel("- p\n  - [x] a\n  - a", "- p\n  - a\n  - [x] a", "Checkbox");
+  });
+  test("what sits inside a list item or a quote", () => {
+    const item = (lang: string, last: string) => `- do\n\n  \`\`\`${lang}\n  if x:\n      a()\n  ${last}\n  \`\`\``;
+    expectLabel(item("py", "    b()"), item("py", "b()"), "Indentation");
+    expectLabel(item("py", "b()"), item("sh", "b()"), "Language");
+    expectLabel("> # a", "> a", "Layout");
+    expectLabel("> a\n>\n> b", "> a b", "Layout");
+    expectLabel("> `a`", "> ```\n> a\n> ```", "Layout");
+    expectLabel("[x][r]\n\n> [r]: https://a.example", "[x][r]\n\n> [r]: https://b.example", "Link");
+  });
+  test("a link inside a footnote, and a footnote that points at itself or at another", () => {
+    const a = "a[^1]\n\n[^1]: see [x](https://a.example)";
+    const b = "a[^1]\n\n[^1]: see [x](https://b.example)";
+    expect(run(a, b).diff.units.map((u) => u.labels?.map((l) => l.name))).toEqual([["Footnote"], ["Link"]]);
+    expectLabel("a[^1]\n\n[^1]: loop [^1]", "a[^1]\n\n[^1]: loops [^1]", "Footnote");
+    expect(planUnits("a[^1]\n\n[^1]: see [^2]\n\n[^2]: end").map((u) => u.text)).toEqual(["a1", "Footnotes see 2 \u21a9 end \u21a9"]);
+  });
+  test("a text that is only a comment, and a comment moved past the first block", () => {
+    expectLabel("<!-- a -->", "<!-- b -->", "HTML");
+    expectLabel("<!-- a -->\n\n---", "---\n\n<!-- a -->", "HTML");
+  });
+  test("each of several links has its own old and new, up to three, and the rest are counted", () => {
+    const links = (host: string, n: number) => Array.from({ length: n }, (_, i) => `[l${i}](https://${host}.example/${i})`).join(" ");
+    expect(run(links("a", 2), links("b", 2)).diff.units[0].labels).toEqual([0, 1].map((i) => ({ name: "Link" as const, was: `https://a.example/${i}`, now: `https://b.example/${i}` })));
+    const five = run(links("a", 5), links("b", 5)).diff.units[0].labels!;
+    expect(five.length).toBe(4);
+    expect(five[3]).toEqual({ name: "Link", more: 2 });
+  });
   test("a changed block with no marked word and no named reason says it was rewritten", () => {
     const long = (w: string) => `${w} ${"alpha beta gamma delta ".repeat(400)}`;
     const { diff } = run(long("first"), long("second"));

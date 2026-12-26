@@ -8,7 +8,7 @@
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfm } from "micromark-extension-gfm";
 import { gfmFromMarkdown } from "mdast-util-gfm";
-import type { Root, Table } from "mdast";
+import type { Nodes, Root, Table } from "mdast";
 
 const OPTIONS = { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] };
 
@@ -55,11 +55,36 @@ function cutBigTables(md: string): { text: string; tables: Big[]; token: string 
   return tables.length ? { text: out.join("\n"), tables, token } : null;
 }
 
-const parseTable = (big: Big): Table | null => {
+type Defined = { identifier: string; line: string };
+
+/** As the parser reads a label: one space for any run of them, and no case. */
+const labelText = (s: string) => s.replace(/\s+/g, " ").toLowerCase().toUpperCase().toLowerCase();
+
+/**
+ * The link and footnote definitions of the text, each as a line: a slice is parsed by itself, and `[x][r]` or `[^1]` in a cell is
+ * a reference only where its definition is known. What it points at is read from the whole text, so any target does here.
+ */
+function definitionsOf(tree: Root): Defined[] {
+  const found: Defined[] = [];
+  const visit = (node: Root | Nodes) => {
+    if (node.type === "definition") found.push({ identifier: node.identifier, line: `[${node.identifier}]: <x>` });
+    if (node.type === "footnoteDefinition") found.push({ identifier: node.identifier, line: `[^${node.identifier}]: x` });
+    if ("children" in node) for (const child of node.children) visit(child as Nodes);
+  };
+  visit(tree);
+  return found;
+}
+
+const parseTable = (big: Big, definitions: readonly Defined[]): Table | null => {
   let joined: Table | null = null;
   for (let at = 0; at < big.rows.length; at += CHUNK_ROWS) {
-    const tree = fromMarkdown([big.header, big.delimiter, ...big.rows.slice(at, at + CHUNK_ROWS)].join("\n"), OPTIONS);
-    const table = tree.children.length === 1 && tree.children[0].type === "table" ? tree.children[0] : null;
+    const slice = [big.header, big.delimiter, ...big.rows.slice(at, at + CHUNK_ROWS)].join("\n");
+    const said = definitions.length && slice.includes("[") ? labelText(slice) : "";
+    // A blank line between them: a definition right under a footnote would be read as more of the footnote.
+    const used = said ? definitions.filter((d) => said.includes(d.identifier)).map((d) => d.line) : [];
+    const tree = fromMarkdown([slice, ...used].join("\n\n"), OPTIONS);
+    const [first, ...rest] = tree.children;
+    const table = first?.type === "table" && rest.every((n) => n.type === "definition" || n.type === "footnoteDefinition") ? first : null;
     if (!table) return null;
     if (!joined) joined = table; else joined.children.push(...table.children.slice(1));
   }
@@ -75,7 +100,8 @@ export function parseMarkdown(md: string): Root {
   const cut = cutBigTables(md);
   if (cut) {
     const sliced = fromMarkdown(cut.text, OPTIONS);
-    const made = cut.tables.map(parseTable);
+    const definitions = definitionsOf(sliced);
+    const made = cut.tables.map((t) => parseTable(t, definitions));
     if (made.every(Boolean)) {
       const sentinel = (node: Root["children"][number]) => {
         if (node.type !== "paragraph" || node.children.length !== 1 || node.children[0].type !== "text") return -1;

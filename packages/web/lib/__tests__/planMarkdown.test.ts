@@ -30,6 +30,13 @@ describe("a big table parsed in slices", () => {
     expect(units[1].raw!.split("\n").length).toBe(rows + 1);
   });
 
+  test("a cell that points at a definition elsewhere in the text keeps its reference", () => {
+    const refs = ["[r]: https://a.example", "[^1]: one", "[A  *b* \\] c]: https://b.example", "[^2]: two", "> [q]: https://q.example", "[unused]: https://u.example"].join("\n\n");
+    const md = `${table(rows)}\n| see [x][R] and [y][a *b* \\] c] and [q] | n[^1] m[^2] [none] |\n\nTail\n\n${refs}`;
+    expect(bare(parseMarkdown(md))).toEqual(bare(whole(md)));
+    expect(planUnits(md)[0].facets.link!.split("\n").length).toBe(3);
+  });
+
   test("a table inside a fence, a list or a quote is not sliced and stays what it is", () => {
     for (const md of [`\`\`\`\n${table(rows)}\n\`\`\``, `- item\n\n  ${table(rows).replace(/\n/g, "\n  ")}`, `> ${table(rows).replace(/\n/g, "\n> ")}`]) {
       expect(bare(parseMarkdown(md))).toEqual(bare(whole(md)));

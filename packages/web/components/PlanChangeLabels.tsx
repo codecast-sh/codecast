@@ -7,9 +7,6 @@ import { useT } from "../hooks/useI18n";
 import type { ChangeLabel, ChangeLabelName } from "../lib/planRoundDiff";
 import type { TitleChange } from "../lib/planChanges";
 
-/** At most this many labels sit under one block: a block that changed in more ways than this is a rewrite the words show. */
-const MOST_LABELS = 3;
-
 function labelText(t: ReturnType<typeof useT>, name: ChangeLabelName): string {
   switch (name) {
     case "Type": return t("Type");
@@ -23,6 +20,7 @@ function labelText(t: ReturnType<typeof useT>, name: ChangeLabelName): string {
     case "List type": return t("List type");
     case "Numbering": return t("Numbering");
     case "Nesting": return t("Nesting");
+    case "Layout": return t("Layout");
     case "Alignment": return t("Alignment");
     case "Footnote": return t("Footnote");
     case "HTML": return t("HTML");
@@ -30,7 +28,6 @@ function labelText(t: ReturnType<typeof useT>, name: ChangeLabelName): string {
     case "Lines": return t("Lines");
     case "Whitespace": return t("Whitespace");
     case "Rewritten": return t("Rewritten");
-    default: return t("Other");
   }
 }
 
@@ -49,10 +46,11 @@ export function ChangeLabels({ labels }: { labels: readonly ChangeLabel[] }) {
   const t = useT();
   return (
     <div className="plan-change-labels" data-change-labels="">
-      {labels.slice(0, MOST_LABELS).map((l) => (
-        <span key={l.name} className="plan-change-label" data-change-label={l.name}>
+      {labels.map((l, i) => (
+        <span key={i} className="plan-change-label" data-change-label={l.name}>
           {labelText(t, l.name)}
           <Values was={l.was} now={l.now} />
+          {l.more ? <span className="plan-label-values">+{l.more}</span> : null}
         </span>
       ))}
     </div>

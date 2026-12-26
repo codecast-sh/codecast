@@ -1,9 +1,9 @@
 // What changed between two rounds of a plan, block by block (docs/architecture/plan-review.md P9).
 //
 // A plan is read as its quote units: the same pieces the page numbers its notes by (lib/quoteUnits): each top-level block, a
-// list as one unit per item, a table as one block. The rounds are compared
-// as the person reads them (markers dropped, whitespace squashed), unit against unit, and the units of the newer round
-// come out as unchanged, new, or changed with the changed words named. A unit the newer round no longer has is a
+// list as one unit per item, a table as one block. The rounds are compared as the page draws them (lib/planUnits, lib/planShape),
+// unit against unit, and the units of the newer round come out as unchanged, new, or changed: with the changed words marked, and a
+// label for what changed besides them. A unit the newer round no longer has is a
 // removed one, kept with the place it sat. Pure: no DOM, no store. Bounded: a plan that is one big rewrite, or a unit
 // too long to compare word by word, degrades to whole-unit marks instead of costing seconds.
 import { diffWordsWithSpace } from "diff";
@@ -18,8 +18,8 @@ export type { PlanUnit, PlanUnitKind } from "./planUnits";
 export type WordMark = { start: number; end: number; was: string };
 
 /** What kind of change a block has when the words alone do not say (docs/architecture/plan-review.md P9). `was` and `now` are the old and the new value where they are short and useful (a link's target, a code language). */
-export type ChangeLabelName = "Type" | "Level" | "Language" | "Link" | "Image" | "Checkbox" | "Formatting" | "Line break" | "List type" | "Numbering" | "Nesting" | "Alignment" | "Footnote" | "HTML" | "Indentation" | "Lines" | "Whitespace" | "Rewritten" | "Other";
-export type ChangeLabel = { name: ChangeLabelName; was?: string; now?: string };
+export type ChangeLabelName = "Type" | "Level" | "Language" | "Link" | "Image" | "Checkbox" | "Formatting" | "Line break" | "List type" | "Numbering" | "Nesting" | "Layout" | "Alignment" | "Footnote" | "HTML" | "Indentation" | "Lines" | "Whitespace" | "Rewritten";
+export type ChangeLabel = { name: ChangeLabelName; was?: string; now?: string; /** How many more of this kind the block has. */ more?: number };
 
 export type UnitDiff = {
   mark: "same" | "added" | "changed";
