@@ -13,6 +13,7 @@ import { CoverModal } from '@/components/CoverModal';
 import { isTrustedImageSrc, isTrustedVideoSrc } from '@/lib/convex';
 import { InlineVideo } from './InlineVideo';
 import { ClosedPictureBox } from './ClosedPicture';
+import { RecordingMask } from './RecordingMask';
 import { closedPictureOf } from '@codecast/web/lib/closedPictures';
 import { useClosedPicture } from '@codecast/web/hooks/useClosedPicture';
 import { Text as RNText } from '@/components/Themed';
@@ -306,11 +307,11 @@ function MarkdownMedia({ img, tiled }: { img: Image; tiled?: boolean }) {
 /** A closed picture (`cast image --closed`): drawn for people of its workspace, a grey box for everyone else. */
 function ClosedMarkdownImage({ token, alt, tiled }: { token: string; alt: string; tiled?: boolean }) {
   const { picture, retry } = useClosedPicture(token);
-  if (picture.state === 'ready') return <MarkdownImage src={picture.url} alt={alt} tiled={tiled} />;
+  if (picture.state === 'ready') return <MarkdownImage src={picture.url} alt={alt} tiled={tiled} closed />;
   return <ClosedPictureBox picture={picture} caption={captionFromAlt(alt)} onRetry={retry} style={tiled ? mdStyles.imageTile : undefined} />;
 }
 
-function MarkdownImage({ src, alt, tiled }: { src: string; alt: string; tiled?: boolean }) {
+function MarkdownImage({ src, alt, tiled, closed = false }: { src: string; alt: string; tiled?: boolean; closed?: boolean }) {
   const Theme = useTheme();
   const messageLongPress = useMessageLongPress();
   const [full, setFull] = useState(false);
@@ -318,7 +319,7 @@ function MarkdownImage({ src, alt, tiled }: { src: string; alt: string; tiled?: 
   const caption = captionFromAlt(alt);
   if (failed) return null;
   return (
-    <RNView style={tiled ? mdStyles.imageTile : undefined}>
+    <RecordingMask on={closed} style={tiled ? mdStyles.imageTile : undefined}>
       <TouchableOpacity onPress={() => setFull(true)} onLongPress={messageLongPress ? () => messageLongPress() : undefined} activeOpacity={0.85}>
         <RNImage
           source={serverImageSource(src)}
@@ -331,12 +332,14 @@ function MarkdownImage({ src, alt, tiled }: { src: string; alt: string; tiled?: 
       {caption ? <RNText style={mdStyles.imageCaption}>{caption}</RNText> : null}
 <OutsideMessage>
       <CoverModal visible={full} transparent animationType="fade" onRequestClose={() => setFull(false)}>
-        <TouchableOpacity style={mdStyles.imageModal} activeOpacity={1} onPress={() => setFull(false)}>
-          <RNImage source={serverImageSource(src)} style={mdStyles.imageFull} resizeMode="contain" />
-        </TouchableOpacity>
+        <RecordingMask on={closed} window>
+          <TouchableOpacity style={mdStyles.imageModal} activeOpacity={1} onPress={() => setFull(false)}>
+            <RNImage source={serverImageSource(src)} style={mdStyles.imageFull} resizeMode="contain" />
+          </TouchableOpacity>
+        </RecordingMask>
       </CoverModal>
       </OutsideMessage>
-    </RNView>
+    </RecordingMask>
   );
 }
 

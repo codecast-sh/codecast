@@ -5,6 +5,7 @@ import {
   View as RNView,
 } from 'react-native';
 import { CoverModal } from '@/components/CoverModal';
+import { RecordingMask } from '@/components/RecordingMask';
 import { Text as RNText } from '@/components/Themed';
 import * as Haptics from 'expo-haptics';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
@@ -180,16 +181,21 @@ export function CastCanvas({ code }: { code: string }) {
             </RNView>
           ) : (
             shell != null && (
-              <WebViewComp
-                originWhitelist={['about:blank']}
-                source={{ html: shell }}
-                onShouldStartLoadWithRequest={onShouldStart}
-                javaScriptEnabled={true}
-                domStorageEnabled={false}
-                allowsInlineMediaPlayback={false}
-                setSupportMultipleWindows={false}
-                style={{ backgroundColor: 'transparent' }}
-              />
+              // The document may hold closed pictures. The recording already
+              // paints over every web view while it masks text inputs; the mask
+              // keeps that true without the setting.
+              <RecordingMask style={styles.canvas}>
+                <WebViewComp
+                  originWhitelist={['about:blank']}
+                  source={{ html: shell }}
+                  onShouldStartLoadWithRequest={onShouldStart}
+                  javaScriptEnabled={true}
+                  domStorageEnabled={false}
+                  allowsInlineMediaPlayback={false}
+                  setSupportMultipleWindows={false}
+                  style={{ backgroundColor: 'transparent' }}
+                />
+              </RecordingMask>
             )
           )}
         </RNView>
@@ -251,6 +257,7 @@ const styles = themedStyles((Theme) => StyleSheet.create({
     lineHeight: 16,
     color: Theme.textSecondary,
   },
+  canvas: { flex: 1 },
   fullscreenWrap: {
     flex: 1,
     backgroundColor: Theme.bg,
