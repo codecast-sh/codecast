@@ -18,7 +18,6 @@ import { decisionQueueItems } from '@codecast/web/lib/decisionQueue';
 import { useSyncDecisionDetail, useDecisionDetail } from '@codecast/web/hooks/useSyncDecisionDetail';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
 import { AnswerButton, AnswerControls, appAnswerLook } from '@/components/decisions/AnswerControls';
-import { decisionAnswerLabel } from '@codecast/shared/contracts';
 import { snoozeChoices } from '@codecast/shared/contracts/snooze';
 import { isParkedDecision, type ParkedOn } from '@codecast/shared/contracts/decisionPark';
 import { parkedOnOf, useParkCandidates } from '@codecast/web/hooks/useParkCandidates';
@@ -31,7 +30,7 @@ import { DecisionReexplain } from '@/components/decisions/DecisionReexplain';
 import { useViewerReexplain } from '@codecast/web/lib/decisionReexplain';
 import { FlowContext } from '@/components/flow/FlowContext';
 import { DecisionSource } from '@/components/decisions/DecisionSource';
-import { openToViewer, useDecisionAnswer } from '@/components/decisions/DecisionCard';
+import { answeredWords, openToViewer, useDecisionAnswer } from '@/components/decisions/DecisionCard';
 import { isOwnWordsTalk } from '@codecast/web/lib/decisionAnswer';
 import { useOpenSessionAfterTalk } from '@/hooks/useOpenSessionAfterTalk';
 import { teamMembersOf } from '@codecast/web/lib/activeTeam';
@@ -127,7 +126,7 @@ export default function DecisionScreen() {
   // Settled: say how, and move on.
   if (!item) {
     const settled = row && row.status !== 'pending'
-      ? row.status === 'answered' ? `Answered: ${decisionAnswerLabel(row, row) ?? ''}` : row.status === 'withdrawn' ? 'The agent withdrew this question.' : isCheckingDecision(row) ? `${CHECKING_LABEL}. ${CHECKING_NEXT}` : 'Dismissed.'
+      ? row.status === 'answered' ? answeredWords(row) : row.status === 'withdrawn' ? 'The agent withdrew this question.' : isCheckingDecision(row) ? `${CHECKING_LABEL}. ${CHECKING_NEXT}` : 'Dismissed.'
       : 'This decision is no longer in your queue.';
     return (
       <>
@@ -310,7 +309,7 @@ function HandoffNote({ row }: { row: SessionDecisionItem }) {
   const by = useInboxStore((s) => {
     const id = up?.by ?? row.passed_to?.by;
     const m = id ? teamMembersOf(s).find((u: any) => String(u._id) === id) : null;
-    return m?.name ?? m?.email ?? null;
+    return m?.name ?? m?.display_name ?? m?.email ?? null;
   });
   if (row.status !== 'pending' || !note) return null;
   return (
@@ -333,7 +332,7 @@ function HandoffPanel({ mode, decisionId, holderKey, onDone }: { mode: 'pass' | 
   const passDecision = useInboxStore((s) => s.passDecision);
   const escalateDecision = useInboxStore((s) => s.escalateDecision);
   const people = useMemo(() => (members ?? []).filter((m: any) => !m.is_bot && String(m._id) !== meId && holderKey !== `user:${m._id}`), [members, meId, holderKey]);
-  const nameOf = (id: string) => { const m = (members ?? []).find((u: any) => String(u._id) === id); return m?.name ?? m?.email ?? 'a teammate'; };
+  const nameOf = (id: string) => { const m = (members ?? []).find((u: any) => String(u._id) === id); return m?.name ?? m?.display_name ?? m?.email ?? 'a teammate'; };
   const upTo = useMemo(() => {
     const owner = holderKey?.startsWith('user:') ? holderKey.slice(5) : meId;
     return rosterEscalationTargets(owner, orgTree, members);
@@ -357,7 +356,7 @@ function HandoffPanel({ mode, decisionId, holderKey, onDone }: { mode: 'pass' | 
             const picked = to === String(m._id);
             return (
               <TouchableOpacity key={String(m._id)} onPress={() => setTo(picked ? null : String(m._id))} style={[styles.person, picked && { borderColor: Theme.blue }]}>
-                <Text style={[styles.personText, picked && { color: Theme.blue }]}>{m.name ?? m.email}</Text>
+                <Text style={[styles.personText, picked && { color: Theme.blue }]}>{m.name ?? m.display_name ?? m.email}</Text>
               </TouchableOpacity>
             );
           })}

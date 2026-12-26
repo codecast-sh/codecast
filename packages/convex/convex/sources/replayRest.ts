@@ -25,14 +25,17 @@
 // holds only its start (or whose reach was never stored), one chain at a time
 // per source so the reads stay inside PostHog's throttle. A chain that ends,
 // whole or failed, sweeps on from the recording it read; the tend cron
-// (replayBackfill.tend) starts a sweep every 15 minutes, which does nothing
-// while a chain is live or a bulk import is running. So every listed
-// recording's length and reach come from its import, never from a person
-// opening it.
+// (replayBackfill.tend) starts a sweep every 15 minutes, unless one is queued,
+// a chain is live or a bulk import is running. A source has one sweep: queueing
+// one replaces the one before (queueSweep), since each that waits out a rate
+// limit asks again every minute, and several together use up the very
+// allowance they wait for. So every listed recording's length and reach come
+// from its import, never from a person opening it.
 import { v } from "convex/values";
 import { internalAction, internalMutation, internalQuery } from "../functions";
 import { internal } from "../_generated/api";
-import type { Id } from "../_generated/dataModel";
+import type { Doc, Id } from "../_generated/dataModel";
+import { patchSourceStats, sourceStats } from "../lib/sourceStats";
 import { carryFromCapture, readVendorCapturePart, type CaptureCarry } from "@codecast/shared/replay";
 import { REPLAY_REST_NO_MORE, VENDOR_REFRESH_RETRY, replayCutAt } from "@codecast/shared/contracts/replay";
 import { replaysBucketFromEnv } from "../lib/r2";
@@ -42,7 +45,7 @@ import { deleteHeldObjects } from "../lib/replayWrites";
 import { readDomChunkEvents, readReplayChunks, storeReplayDom } from "../lib/replayChunks";
 import { connFor, fetchRecordingEvents, locateBlobAfter } from "./posthog";
 import type { R2Bucket } from "../lib/r2";
-import { REACH_UNKNOWN_MS as REPLAY_REST_UNKNOWN_MS, REST_STALL_MS, needsRest, readCarry, storeCarry, vendorRefreshHold } from "./vendorReplay";
+import { REACH_UNKNOWN_MS as REPLAY_REST_UNKNOWN_MS, REST_STALL_MS, needsRest, readCarry, storeCarry, vendorRefreshHold, vendorRetryAfterMs } from "./vendorReplay";
 
 /** Between parts: one part is about four snapshot calls, and PostHog allows twelve a minute. */
 export const REST_STEP_MS = 20_000;
@@ -63,7 +66,55 @@ export const begin = internalMutation({
     await ctx.db.patch(args.replay_id, { import_rest: { gen, next_blob: args.next_blob, blobs: args.blobs, carry_key: args.carry_key, ...(args.after_t !== undefined ? { after_t: args.after_t } : {}), updated_at: now }, vendor_refresh_after: undefined, vendor_refresh_why: undefined, updated_at: now });
     const row = await ctx.db.get(args.replay_id);
     if (row) await setReading(ctx, row.source_id, { short_id: row.short_id });
+    const source = row && (await ctx.db.get(row.source_id));
+    if (source) await patchSourceStats(ctx, source, (st) => ({ replay_sweep: { gen: 0, at: 0, ...st.replay_sweep, chain: args.replay_id } }));
     await ctx.scheduler.runAfter(REST_STEP_MS, internal.sources.replayRest.step, { replay_id: args.replay_id, gen });
+  },
+});
+
+// ── One sweep per source ──
+
+/**
+ * Queue the source's next sweep, in place of any queued before it: a sweep
+ * runs only while its `gen` is the newest (sweepTurn). `from` is the gen of
+ * the sweep asking; one that was replaced while it ran queues nothing.
+ */
+export async function queueSweep(ctx: { db: any; scheduler: any }, sourceId: Id<"event_sources">, ms: number, opts: { before?: number; from?: number } = {}): Promise<void> {
+  const source: Doc<"event_sources"> | null = await ctx.db.get(sourceId);
+  if (!source) return;
+  const prev = (await sourceStats(ctx, source)).replay_sweep;
+  if (opts.from !== undefined && prev?.gen !== opts.from) return;
+  const gen = (prev?.gen ?? 0) + 1;
+  await patchSourceStats(ctx, source, () => ({ replay_sweep: { ...prev, gen, at: Date.now() + ms } }));
+  await ctx.scheduler.runAfter(ms, internal.sources.replayRest.sweep, { source_id: sourceId, gen, ...(opts.before !== undefined ? { before: opts.before } : {}) });
+}
+
+/** queueSweep for the sweep itself, which is an action. */
+export const sweepOn = internalMutation({
+  args: { source_id: v.id("event_sources"), ms: v.number(), before: v.optional(v.number()), from: v.number() },
+  handler: async (ctx, args): Promise<void> => queueSweep(ctx, args.source_id, args.ms, { before: args.before, from: args.from }),
+});
+
+/** Whether the source's chain is still reading: its end sweeps on, so nothing else needs to. */
+async function chainReading(ctx: { db: any }, chain: Id<"replays"> | undefined, now: number): Promise<boolean> {
+  const row: Doc<"replays"> | null = chain ? await ctx.db.get(chain) : null;
+  return !!row && chainLive(row, now);
+}
+
+/** The tend cron's sweep: queued only when the source has none queued or running (one quiet past REST_STALL_MS has died) and no chain reading. */
+export async function tendSweep(ctx: { db: any; scheduler: any }, source: Doc<"event_sources">, now: number): Promise<void> {
+  const last = (await sourceStats(ctx, source)).replay_sweep;
+  if (last && (last.at > now - REST_STALL_MS || (await chainReading(ctx, last.chain, now)))) return;
+  await queueSweep(ctx, source._id, 0);
+}
+
+/** Whether a sweep that starts is still the source's one, with no chain reading. */
+export const sweepTurn = internalQuery({
+  args: { source_id: v.id("event_sources"), gen: v.optional(v.number()), now: v.number() },
+  handler: async (ctx, args): Promise<boolean> => {
+    const source = await ctx.db.get(args.source_id);
+    const last = source && (await sourceStats(ctx, source)).replay_sweep;
+    return !!last && last.gen === args.gen && !(await chainReading(ctx, last.chain, args.now));
   },
 });
 
@@ -93,7 +144,7 @@ export const endChain = internalMutation({
   handler: async (ctx, args) => {
     const row = await ctx.db.get(args.replay_id);
     if (row) await setReading(ctx, args.source_id, { ended: row.short_id });
-    await ctx.scheduler.runAfter(REST_STEP_MS, internal.sources.replayRest.sweep, { source_id: args.source_id, before: args.before });
+    await queueSweep(ctx, args.source_id, REST_STEP_MS, { before: args.before });
   },
 });
 
@@ -304,7 +355,7 @@ export const settleWhole = internalMutation({
       updated_at: now,
     });
     await setReading(ctx, row.source_id, { ended: row.short_id });
-    await ctx.scheduler.runAfter(REST_STEP_MS, internal.sources.replayRest.sweep, { source_id: row.source_id, before: row.started_at });
+    await queueSweep(ctx, row.source_id, REST_STEP_MS, { before: row.started_at });
   },
 });
 
@@ -324,7 +375,7 @@ export const holdStep = internalMutation({
     if (args.retry_at && !args.error) await ctx.scheduler.runAt(args.retry_at, internal.sources.replayRest.step, { replay_id: args.replay_id, gen: args.gen });
     await setReading(ctx, row.source_id, args.error ? { ended: row.short_id } : { short_id: row.short_id, ...(args.retry_at ? { waiting_until: args.retry_at } : {}) });
     // A chain that failed leaves its recording for the next open or tend; the sweep goes on to the older ones.
-    if (args.error && row.provider === "posthog") await ctx.scheduler.runAfter(SWEEP_AFTER_FAIL_MS, internal.sources.replayRest.sweep, { source_id: row.source_id, before: row.started_at });
+    if (args.error && row.provider === "posthog") await queueSweep(ctx, row.source_id, SWEEP_AFTER_FAIL_MS, { before: row.started_at });
   },
 });
 
@@ -510,9 +561,13 @@ export const sweepPage = internalQuery({
  * sweeps on from it.
  */
 export const sweep = internalAction({
-  args: { source_id: v.id("event_sources"), before: v.optional(v.number()) },
+  args: { source_id: v.id("event_sources"), before: v.optional(v.number()), gen: v.optional(v.number()) },
   handler: async (ctx, args): Promise<{ started: string | null }> => {
     const now = Date.now();
+    const gen = args.gen;
+    // Replaced by a later one, or queued before sweeps had a gen: the source's own sweep goes on.
+    if (gen === undefined || !(await ctx.runQuery(internal.sources.replayRest.sweepTurn, { source_id: args.source_id, gen, now }))) return { started: null };
+    const sweepAfter = (ms: number, before: number | undefined) => ctx.runMutation(internal.sources.replayRest.sweepOn, { source_id: args.source_id, ms, from: gen, ...(before !== undefined ? { before } : {}) });
     let next: { replay_id: Id<"replays">; external_id: string; started_at: number; stalled?: boolean } | null = null;
     // Lanes in order (sweepLane): short recordings that ended today, then those an issue caught or with errors, each from the newest; then every other cut copy, older than the last one read.
     for (const lane of SWEEP_LANES) {
@@ -530,10 +585,10 @@ export const sweep = internalAction({
     // A chain that went quiet is not started on the same part again: it is marked stopped and held, and the sweep goes on.
     if (next.stalled) {
       await ctx.runMutation(internal.sources.replayRest.markStalled, { replay_id: next.replay_id });
-      await ctx.scheduler.runAfter(0, internal.sources.replayRest.sweep, { source_id: args.source_id, ...(args.before !== undefined ? { before: args.before } : {}) });
+      await sweepAfter(0, args.before);
       return { started: null };
     }
-    const onAfter = (ms: number) => ctx.scheduler.runAfter(ms, internal.sources.replayRest.sweep, { source_id: args.source_id, before: next!.started_at });
+    const onAfter = (ms: number) => sweepAfter(ms, next!.started_at);
     try {
       const out = await ctx.runAction(internal.sources.posthog.importForSource, { source_id: args.source_id, external_id: next.external_id, rest: true, force: true });
       // A chain began: its end sweeps on. Whole (or a start that cannot be read part by part): on at once.
@@ -543,8 +598,7 @@ export const sweep = internalAction({
       const hold = vendorRefreshHold(err, Date.now());
       // PostHog's throttle is the project's, not the recording's: the next recording would meet it too, so the sweep waits it out and asks for this one again.
       if (hold.why === "rate_limit") {
-        const retryAfter = (err as { retry_after_ms?: number }).retry_after_ms ?? 0;
-        await ctx.scheduler.runAfter(Math.max(SWEEP_AFTER_FAIL_MS, retryAfter), internal.sources.replayRest.sweep, { source_id: args.source_id, ...(args.before !== undefined ? { before: args.before } : {}) });
+        await sweepAfter(Math.max(SWEEP_AFTER_FAIL_MS, vendorRetryAfterMs(err)), args.before);
         return { started: null };
       }
       await ctx.runMutation(internal.replays.deferVendorRefresh, { replay_id: next.replay_id, ...hold });

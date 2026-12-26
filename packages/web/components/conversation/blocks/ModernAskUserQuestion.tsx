@@ -3,10 +3,11 @@ import { Check } from "lucide-react";
 import { Button } from "../../ui/button";
 import { Input } from "../../ui/input";
 import { OptionPreview } from "../../tools/AskUserQuestionToolView";
-import { buildPollPayload, pollCardAnswers, pollClosedLabel, pollKeyForOption, pollTakesWords, POLL_TIMED_OUT, SYNTHETIC_POLL_OPTION, type PollQuestion, type PollSelection, type PollSelections } from "../../../lib/pollPayload";
+import { buildKeysPayload, buildPollPayload, pollCardAnswers, pollClosedLabel, pollKeyForOption, pollTakesWords, POLL_TIMED_OUT, SYNTHETIC_POLL_OPTION, type PollQuestion, type PollSelection, type PollSelections } from "../../../lib/pollPayload";
 import { ModernAnsweredRow, ModernAskCard } from "../ModernAsk";
 import type { ToolCall, ToolResult } from "../types";
 import { sentByCall } from "../../../lib/modernAskSent";
+import { noteCallSent, useRefusedAfterSend } from "../../../lib/lateRefusals";
 
 // An agent's AskUserQuestion in the Modern style (interactiveBlocks branches
 // here). Open, it is the loud card: the question, the options as Buttons (the
@@ -31,7 +32,9 @@ export function ModernAskUserQuestion({ tool, result, onSendMessage, parsedInput
   deadline?: Deadline;
 }) {
   const [selections, setSelections] = useState<PollSelections>(() => sentByCall.get(tool.id) ?? {});
-  const [sent, setSent] = useState(() => sentByCall.has(tool.id));
+  const [sentState, setSent] = useState(() => sentByCall.has(tool.id));
+  const refused = useRefusedAfterSend(tool.id);
+  const sent = sentState && !refused;
   const [texts, setTexts] = useState<Record<number, string>>({});
 
   const questions: PollQuestion[] = (parsedInput.questions ?? []).map((q) => ({ ...q, multiSelect: q.multiSelect ?? q.multi_select }));
@@ -45,8 +48,9 @@ export function ModernAskUserQuestion({ tool, result, onSendMessage, parsedInput
   const open = !result && !sent && !expired;
   const interactive = open && !!onSendMessage;
 
-  const send = (sels: PollSelections, payload = buildPollPayload(questions, sels)) => {
+  const send = (sels: PollSelections, payload = buildPollPayload(questions, sels, tool.id)) => {
     sentByCall.set(tool.id, sels);
+    noteCallSent(tool.id);
     setSelections(sels);
     setSent(true);
     onSendMessage!(payload);
@@ -84,7 +88,7 @@ export function ModernAskUserQuestion({ tool, result, onSendMessage, parsedInput
     } else if (needsSubmit) {
       setSelections((prev) => ({ ...prev, [qi]: [sel] }));
     } else {
-      send({ 0: [sel] }, JSON.stringify({ __cc_poll: true, keys: [sel.key], display: sel.label }));
+      send({ 0: [sel] }, buildKeysPayload([sel.key], sel.label, tool.id));
     }
   };
   const typed = (qi: number) => {

@@ -34,8 +34,9 @@ import { LOCKFILES } from "../land/scriptRuns.js";
 import { readBlobs, type RosterRow } from "../land/scan.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { execFileAsync } from "../proc.js";
+import { fetchRemote, MAIN_WAIT_MS, waitAtMost } from "../gitFetch.js";
 import { git, gitTry } from "../wipSnapshot.js";
+import { requireOwnCheckout } from "../worktreeLegacy.js";
 import { BRIEF_TREE, branchChangePaths, claimedByOtherRuns, leftOutWhy, NO_BRANCH, restoreHeld, sessionMatches, setHeldAside, UNPROVEN, type FrozenChange } from "./flowChangeFile.js";
 import { frozenUnder, readRebaseChain } from "./rebaseRecord.js";
 import { originHeld, originSupersedes, originTip, rewoundFrom } from "./originBranch.js";
@@ -58,16 +59,12 @@ export class NoSessionChange extends Error {
 }
 
 /**
- * Fetched first, as a ship plan fetches, so the stale-copy guard and the replay read upstream as it is now. Offline,
- * slow or asking for credentials, it gives up and upstream reads as last fetched.
+ * Fetched first, as a ship plan fetches, so the stale-copy guard and the replay read upstream as it is now. Offline or
+ * refused, upstream reads as last fetched; so does one MAIN_WAIT_MS does not finish, whose download goes on by itself.
  */
 async function fetchUpstream(root: string, upstream: string): Promise<void> {
-  if (upstream !== "HEAD") await fetchRef(root, upstream.split("/")[0], upstream.split("/").slice(1).join("/")).catch(() => {});
-}
-
-/** A fetch that gives up after a minute and never prompts for credentials. */
-function fetchRef(root: string, remote: string, refspec: string) {
-  return execFileAsync("git", ["-C", root, "fetch", "--quiet", remote, refspec], { encoding: "utf-8", timeout: 60_000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+  const [remote, ...branch] = upstream.split("/");
+  if (upstream !== "HEAD") await waitAtMost(fetchRemote(root, ["--quiet", remote, branch.join("/")]), MAIN_WAIT_MS);
 }
 
 /** Each of `paths` that `commit` holds, with its blob; a path it lacks is absent. */
@@ -329,6 +326,7 @@ export class WorktreeMovedError extends Error {
  * at work in the earlier tree refuses (clearTree), saying what to do, before anything of it moves.
  */
 export async function putChangeInWorktree(repo: string, slug: string, earlier: string | null, change: Pick<FrozenChange, "branch" | "tip">, task: string, acquire: () => Promise<void>, hands?: RunHands): Promise<void> {
+  if (earlier) requireOwnCheckout(earlier, slug);
   const on = earlier ? await gitTry(earlier, ["symbolic-ref", "--quiet", "--short", "HEAD"]) : null;
   if (earlier && on !== change.branch) {
     if (!on) {
@@ -716,6 +714,7 @@ export async function refreezeSessionChange(root: string, runDir: string, worktr
   const { readFrozenChange, writeFrozenChange } = await import("./flowChangeFile.js");
   const before = readFrozenChange(runDir);
   if (!before || (rebuiltFrom(before) && !before.session && before.source !== "checkout")) throw new Error("The run's change did not come from a session, so there is no session's change to freeze again");
+  if (worktreePath) requireOwnCheckout(worktreePath);
   const rebuilt = rebuiltFrom(before);
   // A named branch is the change: a session that moved the worktree off it (to fix the change from elsewhere) pushed the fix there.
   const on = !rebuilt && worktreePath ? await gitTry(worktreePath, ["symbolic-ref", "--quiet", "--short", "HEAD"]) : before.branch;

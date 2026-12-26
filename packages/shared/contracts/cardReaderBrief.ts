@@ -2,6 +2,8 @@
 // readers: `cast decide` right after it posts a card (cli decideCheck.ts), and the server's sweep when a reader died
 // before it gave a verdict (convex cardRescue.ts).
 
+import type { DecisionForm } from "./decisionForm";
+
 /** The readers, in the order their briefs are spawned. */
 export const READER_ANGLES = ["cold", "record"] as const;
 export type ReaderAngle = (typeof READER_ANGLES)[number];
@@ -70,12 +72,29 @@ them to understand the card, that is your finding.
 9. **On a phone.** The page fits a phone's width, its pictures are legible
    there, and nothing important hides in a wide table or folded code.
 
+## Words a rule requires
+
+Some words are not the writer's to change: a step that acts on the answer reads
+them, or a rule fixes them. Where the card or the team's addendum says which
+words are required and what requires them, those words are noted and never hold
+the card back, whichever item above they would fall under. The line that says so
+has its place on the card too. Take what it says as given: the reader who checks
+the record tests it.
+
+This excuses those words and nothing around them. If they leave you unable to
+tell what an answer does, that is a finding, fixed in the words beside them. The
+line that says so is there to tell the person why the words are on the card: if
+its own words keep them from following that, it is a finding, fixed with plainer
+words in that line.
+Words that nothing says are required are judged as any others; the fix is to
+cut them or, when a rule does require them, to say so in one short line.
+
 ## Your verdict
 
 - **pass** only when your sentence matches the question, the card has every
   part in item 2 and nothing more, you have no stops, any change in behaviour
   or wording has its whole before and after, and every answer says what it
-  does.
+  does. Words noted as required count against none of these.
 - **revise** otherwise. Number your findings. Each quotes the exact words or
   names the exact picture, says why it stops you, and says what would fix it.
   A fix cuts, replaces or moves words to the page; it adds words to the card
@@ -86,9 +105,10 @@ them to understand the card, that is your finding.
   quotes, or every answer leaves people in the same place.
 
 Start the findings with your one-sentence restatement and your pick, then the
-numbered findings, then the questions you would ask. Record it with the
-command at the end of this brief, findings on stdin. You change nothing:
-no edits, no posts, no messages to anyone. After you record your verdict, end.
+numbered findings, then any words you noted as required, then the questions you
+would ask. Record it with the command at the end of this brief, findings on
+stdin. You change nothing: no edits, no posts, no messages to anyone. After you
+record your verdict, end.
 `;
 
 const RECORD_BRIEF = `# Reading a card against the record
@@ -164,7 +184,12 @@ the run. For each:
   the page must call it a reading;
 - what the page says is already settled (a review passed, checks green, an
   earlier yes) is settled, at this version of the change;
-- what the page says the change does not reach was checked, and how.
+- what the page says the change does not reach was checked, and how;
+- words the card says a rule requires are required: the rule exists, is in
+  force, and asks for those words in that place. The addendum can be that rule.
+  The reader who sees only the card lets them stand on the card's word, so you
+  are the only check. When no rule asks for them, or it asks for less than the
+  card claims, that is a finding, and the fix is to cut what is not required.
 
 Anything you cannot rebuild is a finding: say what you ran and what you got.
 
@@ -188,11 +213,25 @@ export function withAddendum(brief: string, addendum: string | null): string {
   return addendum ? `${brief.trim()}\n\n# This team's addendum (${PRESENTER_ADDENDUM})\n\n${addendum.trim()}` : brief.trim();
 }
 
+/** A form's fields as the person meets them, a line each: the label and its choices. Every field starts empty and must be
+ *  answered (decisionForm.unansweredFields). Empty for a card of another kind, which may still hold the form it once was. */
+export function formFieldLines(card: { kind?: string; form?: DecisionForm }): string[] {
+  if (card.kind !== "form") return [];
+  return (card.form?.fields ?? []).map((f, i) => {
+    const choices = (f.options ?? []).map((o) => `"${o}"`);
+    if (f.type === "select" && !choices.length) return `${i + 1}. "${f.label}": a menu with no choices; required, so the form cannot be sent`;
+    const takes = f.type === "select" ? `a menu of ${choices.join(", ")}` : f.type === "bool" ? "yes or no" : f.type === "number" ? "a number" : "a line of text";
+    return `${i + 1}. "${f.label}": ${takes}; required, starts empty`;
+  });
+}
+
 /** What a reader is handed about the card besides its brief: which card and version, and the round before. */
 export interface CardToRead {
   handle: string;
   version: number;
   question: string;
+  kind?: string;
+  form?: DecisionForm;
   report_url?: string;
   task?: string;
   asked_in?: string;
@@ -202,11 +241,13 @@ export interface CardToRead {
 
 /** One reader's whole prompt: the card, the last round when there was one, the angle's brief, the addendum, the verdict command. */
 export function readerBrief(angle: ReaderAngle, card: CardToRead, addendum: string | null): string {
+  const fields = formFieldLines(card);
   const facts = [
     `# The card`,
     ``,
     `Card ${card.handle}, version ${card.version}: "${card.question}"`,
     card.report_url ? `Its page: ${card.report_url}` : `It has no page. That alone is a finding: a card that waits on a person carries one.`,
+    ...(fields.length ? [`The person answers it by filling in this form. Nothing is filled in for them, and it can be sent only once every field has an answer:`, ...fields] : []),
     // The cold reader sees only what the person will; where the card came from is the record reader's to open.
     ...(angle === "record" ? [card.task ? `Its task: ${card.task}` : "", card.asked_in ? `Asked from session ${card.asked_in}.` : ""].filter(Boolean) : []),
   ];

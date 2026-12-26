@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
+import { convexTest } from "convex-test";
+import schema from "./schema";
 import { makeFakeDb } from "./testDb";
+import { allModules } from "./testModules.testkit";
 import { hashToken } from "./apiTokens";
 import { getDueTasks } from "./agentTasks";
 
@@ -36,6 +39,40 @@ test("an offline device's backlog cannot hide another device's due triggers (ct-
   expect(ids).toContain("agent_tasks_none_101");
   expect(ids.filter((id) => id.includes("dev_offline"))).toHaveLength(10);
   expect(ids.slice(0, 10)).toEqual(offline.slice(0, 10).map((t) => t._id));
+});
+
+test("a poll reads the due triggers alone, not finished, future or event ones", async () => {
+  const t = convexTest(schema, allModules);
+  const now = Date.now();
+  await t.run(async (ctx) => {
+    const user_id = await ctx.db.insert("users", { name: "Owner" });
+    await ctx.db.insert("api_tokens", { user_id, token_hash: await hashToken("test"), name: "test", created_at: 1, last_used_at: 1 });
+    const { _id, ...base } = task(1);
+    const add = (title: string, fields: Record<string, unknown>) => ctx.db.insert("agent_tasks", { ...base, title, user_id, created_at: 1, ...fields } as any);
+    for (const status of ["completed", "failed", "paused", "running"]) await add(status, { status, run_at: now - 5000 });
+    await add("event", { schedule_type: "event", run_at: undefined });
+    await add("future", { run_at: now + 3_600_000 });
+    await add("due later", { run_at: now - 1000 });
+    await add("due first", { run_at: now - 2000 });
+  });
+  const { titles, read } = await t.run(async (ctx) => {
+    const read: string[] = [];
+    const db = new Proxy(ctx.db, {
+      get: (target: any, prop) => prop !== "query" ? target[prop] : (table: string) => {
+        const q = target.query(table);
+        if (table !== "agent_tasks") return q;
+        return { withIndex: (name: string, range: any) => ({ collect: async () => {
+          const rows = await q.withIndex(name, range).collect();
+          read.push(...rows.map((r: any) => r.title));
+          return rows;
+        } }) };
+      },
+    });
+    const rows = await (getDueTasks as any)._handler({ ...ctx, db }, { api_token: "test" });
+    return { titles: rows.map((r: any) => r.title), read };
+  });
+  expect(titles).toEqual(["due first", "due later"]);
+  expect(read).toEqual(["due first", "due later"]);
 });
 
 test("each device still gets its oldest due triggers first, up to the limit", async () => {

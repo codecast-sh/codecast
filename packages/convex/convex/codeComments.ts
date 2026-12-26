@@ -8,6 +8,7 @@
 // open pull request, it is mirrored there so the reviewer sees it where they
 // already work.
 
+import { personNameFor } from "./lib/personNaming";
 import { v } from "convex/values";
 import { mutation, query, internalMutation, internalQuery, internalAction } from "./functions";
 import { internal } from "./_generated/api";
@@ -242,7 +243,7 @@ async function fanOutCodeComment(
   opts: { teamId: Id<"teams">; actorId: Id<"users">; parent?: Doc<"review_comments"> | null },
 ): Promise<void> {
   const actor = await ctx.db.get(opts.actorId);
-  const actorName = actor?.name || actor?.github_username || actor?.email || "Someone";
+  const actorName = personNameFor(actor, null);
   const repository = comment.repository ?? "";
   const place = codeCommentPlace(comment);
   const entityId = await codeCommentEntityId(ctx, comment);

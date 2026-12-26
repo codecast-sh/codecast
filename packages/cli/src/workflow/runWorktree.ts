@@ -136,6 +136,12 @@ export async function releaseEndedRunTree(cwd: string, context: Record<string, s
     const repoRoot = execFileSync("git", ["-C", cwd, "rev-parse", "--show-toplevel"], { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] }).trim();
     const { readState } = await import("../workspace/contract.js");
     const tree = readState(repoRoot, name)?.path ?? path.join(repoRoot, ".codecast", "worktrees", name);
+    const { heldReason } = await import("../workspace/treePolicy.js");
+    const held = heldReason(tree);
+    if (held) {
+      console.log(`${c.dim}Kept worktree ${name}: ${held}${c.reset}`);
+      return;
+    }
     // Nobody asks the tree's typecheck watchers again once its run is over, and each holds gigabytes of the
     // machine's typecheck budget until its 45-minute idle exit (ct-115006). Their tsc works in the tree, so they
     // go before the look at what sits in it, or they alone would keep it.

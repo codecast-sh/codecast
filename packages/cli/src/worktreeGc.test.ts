@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test, setDefaultTimeout } from
 
 // Seeded-worktree cases read whole trees with the sync program (cloud/syncSide.ts); a loaded machine needs the room.
 setDefaultTimeout(60_000);
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -32,10 +32,10 @@ test("daemon GC is opt-in for retirement, never account or agent recycling", () 
   expect(kill).toContain("if (retireWorkspace && gcCwd && (teardown.killedAppServer || teardown.killedSdk || teardownPlan.reapPidTree)");
   // Only the explicit kill command retires, and a kill that says the worktree is
   // someone else's (a workflow station's, shared by its run) keeps it.
-  expect(source.match(/killConversationBackends\(\w+, \w+, [^\n]*?\)(?=;)/g)).toEqual([
-    "killConversationBackends(conversationId, sessionIdHint, parsed.keep_workspace !== true)",
+  expect(source.match(/killConversationBackends\(\w+, [\w("]+\)?"?, \w+, [^\n]*?\)(?=;)/g)).toEqual([
+    "killConversationBackends(conversationId, fateOfKill(parsed), sessionIdHint, parsed.keep_workspace !== true)",
   ]);
-  expect(source).toContain("killConversationBackends(convId, sessionIds[convId])");
+  expect(source).toContain('killConversationBackends(convId, "continues", sessionIds[convId])');
 });
 
 describe("keepReason", () => {
@@ -99,6 +99,20 @@ describe("releaseSessionWorktree", () => {
     expect(await releaseSessionWorktree(wt, () => {}, async () => { throw new Error("offline"); })).toMatchObject({ action: "kept", reason: "cannot verify exclusive session ownership" });
     expect(fs.existsSync(wt)).toBe(true);
     expect(await releaseSessionWorktree(wt, () => {}, async () => false)).toMatchObject({ action: "released" });
+  }, 30_000);
+  test("a session that continues keeps the worktree a program it left running sits in, until that program is gone", async () => {
+    const { processSittingIn } = await import("./daemon");
+    const { repo } = makeRepo();
+    const wt = addWorktree(repo, "dev-server");
+    fs.mkdirSync(path.join(wt, "app"));
+    const program = spawn("sleep", ["900"], { cwd: path.join(wt, "app"), stdio: "ignore" });
+    const release = () => releaseSessionWorktree(wt, () => {}, async () => false, undefined, processSittingIn);
+    expect(await release()).toMatchObject({ action: "kept", reason: "a running process sits in it" });
+    const gone = new Promise((r) => program.once("exit", r));
+    program.kill("SIGKILL");
+    await gone;
+    expect(await release()).toMatchObject({ action: "released" });
+    expect(fs.existsSync(wt)).toBe(false);
   }, 30_000);
   test("ignores paths that are not codecast worktrees", async () => {
     expect(await releaseSessionWorktree(undefined)).toEqual({ action: "skipped", reason: "no cwd" });

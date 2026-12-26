@@ -214,7 +214,7 @@ $said" -t review > /dev/null
   # The branch on the remote is the one the ship command lands; it follows the rebase. A push the remote
   # refuses (the lease, the network, credentials) leaves the remote unrebased: ship then decides on the
   # branch as it is, knowingly, and the worktree goes back to match it.
-  if ! git push -q --force-with-lease origin "HEAD:$br" > "$dir/rebase-push.log" 2>&1; then
+  if ! git push --no-follow-tags -q --force-with-lease origin "HEAD:$br" > "$dir/rebase-push.log" 2>&1; then
     said="$(tail -n 3 "$dir/rebase-push.log" | tr '\n' ' ')"
     git reset -q --keep "$was"
     restore

@@ -36,11 +36,11 @@ export type PollSelection = { key: string; label: string; text?: string };
 export type PollSelections = Record<number, PollSelection[]>;
 
 // Claude Code appends two synthetic affordance rows to every AskUserQuestion menu —
-// "Type something" (free text) and "Chat about this" (escape hatch). On a prompt scraped
+// "Type something" / "Type something else" (free text) and "Chat about this" (escape hatch). On a prompt scraped
 // from the terminal (no JSONL sidecar) they arrive as bare options; the web has its own
 // "Other" free-text affordance, so rendering them too is redundant clutter. Mirrors the
 // daemon's SYNTHETIC_OPTION so scraped polls render as clean as sidecar-sourced ones.
-export const SYNTHETIC_POLL_OPTION = /^(?:type something\.?|chat about this)$/i;
+export const SYNTHETIC_POLL_OPTION = /^(?:type something(?: else)?\.?|chat about this)$/i;
 
 /**
  * The key an option maps to. Index is the option's position in the UNFILTERED
@@ -52,7 +52,22 @@ export function pollKeyForOption(index: number, isConfirmation?: boolean): strin
   return String(index + 1);
 }
 
-export function buildPollPayload(questions: PollQuestion[], sels: PollSelections): string {
+// The call an answer answers rides in the payload as `tool_use_id`. The daemon
+// presses keys only while that call is the one still waiting, so an answer that
+// arrives late (a phone back online, a retried send) never lands on whatever is
+// open by then. A caller that does not know the call leaves it out, and the
+// daemon then judges the answer by when it was sent.
+//
+// A card the daemon scraped from the terminal (id "interactive-prompt-...") is no
+// call of the agent's: its answer names none.
+const callOf = (toolUseId?: string) => (toolUseId && !toolUseId.startsWith("interactive-prompt-") ? { tool_use_id: toolUseId } : {});
+
+/** A card's key answer: the keys to press, what the card shows for it, and the notes some options take. */
+export function buildKeysPayload(keys: string[], display: string, toolUseId?: string, text?: string): string {
+  return JSON.stringify({ __cc_poll: true, keys, ...(text !== undefined ? { text } : {}), display, ...callOf(toolUseId) });
+}
+
+export function buildPollPayload(questions: PollQuestion[], sels: PollSelections, toolUseId?: string): string {
   const isMultiQuestion = questions.length > 1;
   const anyMultiSelect = questions.some((q) => q.multiSelect);
   const needsSubmit = isMultiQuestion || anyMultiSelect;
@@ -79,7 +94,7 @@ export function buildPollPayload(questions: PollQuestion[], sels: PollSelections
         return `${typedAnswerId(questions[Number(k)], Number(k))}: ${ans}`;
       })
       .join("\n\n");
-    return JSON.stringify({ __cc_poll: true, text, display });
+    return JSON.stringify({ __cc_poll: true, text, display, ...callOf(toolUseId) });
   }
 
   // Key protocol (verified in tmux against Claude Code 2.1.201): on a multiSelect
@@ -104,6 +119,7 @@ export function buildPollPayload(questions: PollQuestion[], sels: PollSelections
     keys,
     display,
     ...(anyMultiSelect ? { multi: true } : {}),
+    ...callOf(toolUseId),
   });
 }
 
@@ -113,19 +129,20 @@ export function buildPollPayload(questions: PollQuestion[], sels: PollSelections
  * selection carries custom text. Callers must not hand-roll this object: the
  * daemon and convex parsers key off these exact fields.
  */
-export function buildFreeTextPayload(text: string): string {
+export function buildFreeTextPayload(text: string, toolUseId?: string): string {
   const trimmed = text.trim();
-  return JSON.stringify({ __cc_poll: true, text: trimmed, display: trimmed });
+  return JSON.stringify({ __cc_poll: true, text: trimmed, display: trimmed, ...callOf(toolUseId) });
 }
 
 /** Single-select, single-question answer — the queue's one-key path. */
 export function buildSingleAnswerPayload(
   question: PollQuestion,
-  optionIndex: number
+  optionIndex: number,
+  toolUseId?: string
 ): string {
   const key = pollKeyForOption(optionIndex, question.isConfirmation);
   const label = (question.options[optionIndex]?.label ?? "").replace(" (Recommended)", "");
-  return buildPollPayload([question], { 0: [{ key, label }] });
+  return buildPollPayload([question], { 0: [{ key, label }] }, toolUseId);
 }
 
 // Text Claude Code may print right after an answer's closing quote: the next

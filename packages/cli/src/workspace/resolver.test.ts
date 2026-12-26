@@ -26,7 +26,7 @@ describe("mergeManifests", () => {
       setup: { copy: [".env"], share: [], install: ["bun install"], generate: [], migrate: [] },
       detected: "bun",
     };
-    expect(mergeManifests(base, null)).toBe(base);
+    expect(mergeManifests(base, null)).toEqual(base);
   });
 
   test("non-empty override array replaces detection", () => {

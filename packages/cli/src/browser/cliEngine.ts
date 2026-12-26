@@ -33,7 +33,7 @@ import {
   ENGINE_PACKAGE, engineHelpText, engineHome, engineSession, ownerOfSessionKey, requestTabName, routedTab, tabNameOf, engineTabs, engineVersion, ensureEngine, findEngine, isPaneSession, isRealSession,
   parseEngineJson, realSessionKey, runEngine, runEngineJson, type EngineRun,
 } from "./engine.js";
-import { engineBrowserFor, isPaneMode, isRealMode, realModeHint, requireRealBridge, splitTargetFlags, walledOffFromExtension } from "./bridge/real.js";
+import { engineBrowserFor, hostOwnsBrowser, isPaneMode, isRealMode, realModeHint, requireRealBridge, splitTargetFlags, walledOffFromExtension } from "./bridge/real.js";
 import { desktopPaneCtx, DesktopPaneUnavailable, PANE_TAB_NOTE } from "./desktopPane.js";
 import { modelJudge, registerBrowserSubscriptions, subscriptionSession, type BrowserSubDeps } from "./subscribe.js";
 import { registerHandoffCommand } from "./handoff.js";
@@ -78,7 +78,9 @@ import { connectToTab, grantPermissions, type PageCtx } from "./pageEval.js";
 import { ownerKey } from "./owner.js";
 import { runBrowserSync, DEFAULT_SYNC_WAIT_S } from "./sync.js";
 import { cloudHostSignInHint } from "../cloud/browserSync.js";
-import { isRemoteDevice } from "../remote/device.js";
+import { isCloudBrowserHost } from "./hostScreen.js";
+import { linkedLoopbackNote, recordActiveBrowserPageOpened } from "../peer/browserRoute.js";
+import { deviceId, isRemoteDevice } from "../remote/device.js";
 import { inlineImageMarker } from "../inlineImage.js";
 import { defaultShotPath, imageSize, shotJson } from "./shotFile.js";
 import { secureTempFile } from "../tempFiles.js";
@@ -966,12 +968,15 @@ export async function runVerb(verb: string, args: string[], o: Ctx, run: RunOpti
     if (res.stdout) process.stdout.write(res.stdout);
     if (res.stderr) process.stderr.write(res.stderr);
     if (res.status !== 0) {
+      const note = linkedLoopbackNote(call.args, res.stderr + res.stdout);
+      if (note) console.error(`  ${note}`);
       const msg = engineFailureMessage(res.stderr, res.stdout);
       await emitFailureBlock(engineSource(o), msg, { disabled: !capture });
       return res.status;
     }
   }
 
+  if (verb === "open" || (verb === "tab" && args[0] === "new")) recordActiveBrowserPageOpened();
   // `tab new <url>`, `read <url>`, `pushstate`: loads the footer's landing audit never sees.
   auditExplicitLoads(verb, args, `engine:${o.session}`, owner, () => tabUrl(o));
 
@@ -1040,7 +1045,7 @@ async function checkChallenge(verb: string, o: Ctx, started: number): Promise<Ch
 export async function carryLogins(
   rawUrl: string,
   deps: { isRemote: () => boolean; readState: () => ReturnType<typeof readState>; provision: typeof provisionLocalLogins } =
-    { isRemote: isRemoteDevice, readState, provision: provisionLocalLogins },
+    { isRemote: isCloudBrowserHost, readState, provision: provisionLocalLogins },
 ): Promise<void> {
   if (deps.isRemote()) return;
   const state = deps.readState();
@@ -1080,7 +1085,14 @@ export async function useVaultSignin(url: string, conversation: () => string | n
 export function landingSignInNote(url: string, o: { real: boolean; owner: string | null; signin: SecretMeta | null }): string | null {
   if (!url) return null;
   if (o.signin) return savedSigninFailedNote(url, o.signin);
-  return isRemoteDevice() ? cloudHostSignInHint(url) : signInLandingNote(url, keepsOwnLogin, { real: o.real, realHint: realModeHint(o.owner) });
+  if (hostOwnsBrowser()) {
+    if (isRemoteDevice()) return cloudHostSignInHint(url);
+    const host = signInHost(url);
+    if (!host) return null;
+    const id = deviceId();
+    return `landed on a sign-in page (${host}) in this shared host's browser. Request a Vault saved sign-in (\`cast vault request ${host}-signin --kind signin --site ${host}\`), or ask your person to opt this host into their Mac's signed-in Chrome (\`cast browser extension peer allow ${id}\` on their Mac, then retry \`cast browser open\`).`;
+  }
+  return signInLandingNote(url, keepsOwnLogin, { real: o.real, realHint: realModeHint(o.owner) });
 }
 
 /** The budget each verb, and each `do` step, gets (deadline.ts). */
@@ -1414,7 +1426,7 @@ export interface ShotOptions {
 
 /** Flags `shot` reads, with the spellings agents reach for. A value-taking
  *  flag maps to its option name; a bare one to true. */
-const SHOT_FLAGS: Record<string, { key: keyof ShotOptions; value: boolean }> = {
+export const SHOT_FLAGS: Record<string, { key: keyof ShotOptions; value: boolean }> = {
   "-o": { key: "out", value: true }, "--out": { key: "out", value: true }, "--path": { key: "out", value: true },
   "-s": { key: "selector", value: true }, "--selector": { key: "selector", value: true }, "--ref": { key: "selector", value: true },
   "--full": { key: "full", value: false }, "--full-page": { key: "full", value: false },
@@ -1645,6 +1657,8 @@ async function runFlow(
     if (!ok) {
       failed++;
       if (!o.keepGoing) break;
+    } else if (verb === "open" || (verb === "tab" && rest[0] === "new")) {
+      recordActiveBrowserPageOpened();
     }
   }
   if (!failed) printFooter(c, "batch", auditOwner());
@@ -1918,7 +1932,7 @@ frames are superseded before anyone reads them.`,
     .option("--wait <seconds>", "On the cloud host: how long to wait for the laptop; 0 returns at once", String(DEFAULT_SYNC_WAIT_S))
     .action(async (url: string | undefined, o: { all?: boolean; via?: string; wait: string } & TargetChoice) => {
       const c = await ctxFor("sync", o);
-      process.exit(await runBrowserSync(url, o, { ensureBrowser: () => ensureBrowser(c), me: auditOwner, isRemote: isRemoteDevice }));
+      process.exit(await runBrowserSync(url, o, { ensureBrowser: () => ensureBrowser(c), me: auditOwner, isRemote: isCloudBrowserHost, isSingleOwnerRemote: isRemoteDevice }));
     });
 
   targetFlags(br.command("tabs"))
@@ -1939,7 +1953,7 @@ frames are superseded before anyone reads them.`,
         // may be frozen (stall.ts): once more after a stall, then one line.
         let raw: Array<{ id: string; title: string; url: string; cast?: boolean; sessions?: string[] }>;
         try {
-          raw = await retryOnStall(() => readCdpJson<typeof raw>({ port: bridge.port, token: bridge.token }, "/json/list"));
+          raw = await retryOnStall(() => readCdpJson<typeof raw>({ ...(bridge.host ? { host: bridge.host } : {}), port: bridge.port, token: bridge.token }, "/json/list"));
         } catch (err) {
           die((err as Error).message);
         }
@@ -2081,6 +2095,7 @@ sessions' tabs).`,
   targetFlags(br.command("viewport [size] [height]"))
     .description("Resize the page, or emulate a device: desktop, laptop, wide, tablet, mobile, mobile-small")
     .option("--reset", "Back to the default size")
+    .option("--no-shot", "Accepted like on the other verbs; a resize takes no screenshot")
     .addHelpText(
       "after",
       `

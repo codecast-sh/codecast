@@ -55,6 +55,7 @@ import {
 } from "../desktop";
 import { callTakenOverBy, shouldRejoinAfterDisconnect } from "./callHandoff";
 import { track as trackEvent } from "../analytics";
+import { bindOwnCall } from "../voiceHostPulse";
 import { bindRoomChannels } from "./roomChannels";
 import { attachAudio, audioElementCount, clearAudio, detachAudio, markAudioBlocked, playRoomAudio, rebuildRoomAudio, repairOwnMic, roomBlocked, startAudioWatch } from "./remoteAudio";
 import { CALL_OVER, forgetFailedAsk, isConnectionLoss, rememberFailedAsk, repeatFailedAsk, untilConnected } from "./joinRetry";
@@ -88,8 +89,17 @@ let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 // SFU rooms and leaks A's live mic.
 let callGen = 0;
 
-// React binds the live Convex client here (useCallSync); everything below
-// no-ops politely until it has.
+bindOwnCall(() => useInboxStore.getState().call.phase !== "idle");
+
+/** A press before this window has its connection fails out loud, with the same
+ *  Try again as any other failed join. */
+function failUnready(roomKey: string, again: () => Promise<void>): void {
+  setCall({ phase: "error", roomKey, error: "Could not reach the huddle", errorFix: null });
+  rememberFailedAsk(roomKey, again);
+}
+
+// React binds the live Convex client here (useCallSync). Until it has, a press
+// fails out loud (failUnready) and everything else no-ops.
 export function bindConvex(client: ConvexHandle) {
   convex = client;
   // The prewarm holds its own Room and mints its own token, so it needs the
@@ -440,7 +450,7 @@ const retryJoinHere = (roomKey: string) =>
 
 async function joinCallHere(roomKey: string, opts?: JoinOpts): Promise<void> {
   if (opts?.intent === "deliberate" && huddleInOtherWindow() && await focusExistingHuddle()) return;
-  if (!convex) return;
+  if (!convex) return opts?.intent === "deliberate" ? failUnready(roomKey, () => joinCallHere(roomKey, { ...opts, micTrack: undefined })) : undefined;
   // A person stepping into a room the walkie holds IS the upgrade, whichever
   // button they pressed to do it (bindWalkieUpgrade). Decided before either
   // path below, so the engine's clock is stopped before any await.
@@ -1290,7 +1300,7 @@ export async function startHuddle(opts: StartHuddleOpts): Promise<void> {
 
 async function startHuddleHere(opts: StartHuddleOpts): Promise<void> {
   if (huddleInOtherWindow() && await focusExistingHuddle()) return;
-  if (!convex) return;
+  if (!convex) return failUnready(opts.roomKey, () => startHuddleHere(opts));
   setCall({ phase: "ringing_out" as const, roomKey: opts.roomKey, error: null, errorFix: null, muted: !readJoinPrefs().micOn });
   // The ring is on the row from the press: the join takes a second, and the
   // invite goes out only after it, so the stub rings stand from here until

@@ -90,10 +90,10 @@ describe("recordInitiativeEntry", () => {
     useInboxStore.setState({ currentUser: { _id: ME, name: "Sam A", email: "sam@x.ai" }, teamMembers: [{ _id: ME, name: "Sam A", email: "sam@x.ai" }, { _id: "other", name: "Sam B", email: "sam@y.ai" }], initiatives: { [ID]: row({ team_id: "teams_t" }) } } as any);
     s().recordInitiativeEntry(ID, { list: "questions", action: "add", entry: { text: "Two?" } });
     expect(goal().questions![0].by).toBe("Sam A");
-    // No name and no handle the roster reads back: the email, never an unsigned entry.
+    // No name and no handle the roster reads back: a neutral word, never the address and never an unsigned entry.
     useInboxStore.setState({ currentUser: { _id: ME, email: "first.last@x.ai" }, teamMembers: [], initiatives: { [ID]: row() } } as any);
     s().recordInitiativeEntry(ID, { list: "questions", action: "add", entry: { text: "Three?" } });
-    expect(goal().questions![0].by).toBe("first.last@x.ai");
+    expect(goal().questions![0].by).toBe("Teammate");
   });
 
   it("paints what the server will store: a long paste is cut to the limit on the page too", () => {
