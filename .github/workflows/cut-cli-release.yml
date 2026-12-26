@@ -162,6 +162,12 @@ jobs:
             bun packages/cli/scripts/compile-computer-helper.ts &
             helper_pid=$!
           fi
+          # The signing Mac gives each job a temp HOME, so bun's cache starts empty every release. Keep one in the
+          # account's cache directory (about 1.2 GB), where the imsg build keeps its own.
+          if [[ "$RELEASE_RUNNER" == codecast ]]; then
+            cache=$(getconf DARWIN_USER_CACHE_DIR 2>/dev/null || true)
+            if [[ -n "$cache" ]]; then export BUN_INSTALL_CACHE_DIR="${cache%/}/codecast-release-bun"; fi
+          fi
           failed=0
           bun install --frozen-lockfile --filter ./packages/cli --filter ./packages/convex --filter ./packages/shared || failed=1
           if [[ -n "${helper_pid:-}" ]]; then wait "$helper_pid" || failed=1; fi

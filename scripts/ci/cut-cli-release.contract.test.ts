@@ -122,8 +122,10 @@ describe("only darwin is built on the Mac; finalize builds the rest on Linux", (
     expect(run).toContain("bun install --frozen-lockfile");
     for (const scenario of ["success", "install", "swift", "codecast"]) {
       const result = Bun.spawnSync(["bash", "-c", `
+        getconf() { echo /user/cache/; }
         bun() {
           if [[ "$1" == install ]]; then
+            echo "cache=\${BUN_INSTALL_CACHE_DIR:-}" >&2
             if [[ "$RELEASE_RUNNER" != codecast ]]; then
               [[ -n "$helper_pid" ]] || return 3
               echo "install alongside helper"
@@ -139,6 +141,8 @@ describe("only darwin is built on the Mac; finalize builds the rest on Linux", (
         ${run}
       `], { env: { SCENARIO: scenario, RELEASE_RUNNER: scenario === "codecast" ? "codecast" : "" } });
       expect(result.exitCode === 0).toBe(scenario === "success" || scenario === "codecast");
+      // The signing Mac alone keeps bun's cache between releases.
+      expect(result.stderr.toString()).toContain(scenario === "codecast" ? "cache=/user/cache/codecast-release-bun\n" : "cache=\n");
       const lines = result.stdout.toString().trim().split("\n").sort();
       expect(lines).toEqual(scenario === "codecast" ? [""] : ["compiled", "install alongside helper"]);
     }
