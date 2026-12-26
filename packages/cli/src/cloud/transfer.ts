@@ -295,8 +295,8 @@ export async function planLaptopSeed(seedCwd: string): Promise<CloudSeed> {
   // The whole working folder travels, gitignored files included: the same
   // program and rules as a live sync (cloud/syncSide.ts), so the session
   // starts with what a sync would have carried, except files named like a
-  // credential: those stay unless the project names them, and the ones it lists
-  // in [setup] copy go by stageCloudInputs. The seed goes only to the person's
+  // credential: those stay, and the project's setup files among them go by
+  // stageCloudInputs. The seed goes only to the person's
   // own host over ssh, never to a shared remote.
   let sentApart: string[] = [];
   try { sentApart = namedCopyEntries(seedCwd); } catch { /* a broken manifest stops the start where its files are copied */ }
@@ -397,8 +397,8 @@ export function namedCopyEntries(root: string): string[] {
 /** Whether a repo-relative path, or a folder around it, is named like a credential. */
 const isCredentialName = (rel: string) => rel.split("/").some((seg) => CREDENTIAL_FILE_NAMES.some((p) => matchesContextPattern(p, seg.toLowerCase())));
 
-/** The setup files a cloud start copies. The credential files that stay here are added to `left`: the ones this machine keeps, and the ones the project never named. */
-export function cloudCopyFiles(localGitRoot: string, left: string[] = []): string[] {
+/** The setup files a cloud start copies. The credential files that stay here are added to `left`: the ones this machine keeps, and with `namedOnly` the ones the project never named, only guessed from its folder. */
+export function cloudCopyFiles(localGitRoot: string, left: string[] = [], opts: { namedOnly?: boolean } = {}): string[] {
   const root = fs.realpathSync(localGitRoot);
   // Both of these must be real files before anything is read through them.
   sourceStat(root, MANIFEST_REL_PATH);
@@ -410,7 +410,7 @@ export function cloudCopyFiles(localGitRoot: string, left: string[] = []): strin
       .map((f) => f.relativePath),
   );
   const files = withoutLeftBehind(root, collectCopyFiles(root, [...candidates, MANIFEST_REL_PATH, ".wt-setup-files"], { known }), left);
-  if (namedCopyEntries(root).length) return files;
+  if (!opts.namedOnly || namedCopyEntries(root).length) return files;
   return files.filter((rel) => {
     if (!isCredentialName(rel)) return true;
     const file = path.join(root, rel);
@@ -488,15 +488,20 @@ export function stageCloudInputs(
   localGitRoot: string,
   repoPath: string,
   name: string,
-  opts: { warn?: (m: string) => void; reuse?: boolean; seed?: CloudSeed } = {},
+  opts: { warn?: (m: string) => void; reuse?: boolean; seed?: CloudSeed; moved?: boolean } = {},
 ): string {
   absoluteRemotePath(repoPath);
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name)) {
     throw new Error(`worktree name ${JSON.stringify(name)} — use letters, digits, dot, dash, underscore`);
   }
   const root = fs.realpathSync(localGitRoot);
-  const left = (opts.seed?.skipped ?? []).filter((s) => s.reason === "credential").map((s) => path.join(root, s.path));
-  const files = cloudCopyFiles(root, left);
+  // A start that moved to another machine than the one asked for takes only the credential files the project names.
+  const kept: string[] = [];
+  const files = cloudCopyFiles(root, kept, { namedOnly: opts.moved });
+  const left = [...new Set([
+    ...(opts.seed?.skipped ?? []).filter((s) => s.reason === "credential" && !files.includes(s.path)).map((s) => path.join(root, s.path)),
+    ...kept,
+  ])];
   reportLeft(left, opts.warn);
   const names = leaveBehindNames();
   if (left.some((f) => !isLeftBehind(root, path.relative(root, f), names))) {

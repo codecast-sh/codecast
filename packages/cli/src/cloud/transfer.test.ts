@@ -638,7 +638,6 @@ describe("manifest file transfer", () => {
   });
 
   test("fails actual transfer errors without echoing source or transport contents", () => {
-    write(laptop, ".codecast/workspace.toml", '[setup]\ncopy = [".env"]\n');
     write(laptop, ".env", "SECRET_VALUE");
     fs.mkdirSync(remote);
     process.env.CLOUD_TEST_FAIL_TRANSFER = "1";
@@ -647,7 +646,6 @@ describe("manifest file transfer", () => {
   });
 
   test("requires a completed-copy acknowledgement even when SSH exits successfully", () => {
-    write(laptop, ".codecast/workspace.toml", '[setup]\ncopy = [".env"]\n');
     write(laptop, ".env", "SECRET_VALUE");
     process.env.CLOUD_TEST_UNCONFIRMED = "1";
     expect(() => copyCloudFiles(host, laptop, remote)).toThrow("transfer workspace file .env was not confirmed by the host");
@@ -655,7 +653,6 @@ describe("manifest file transfer", () => {
   });
 
   test("detects source changes after collection instead of silently skipping files", () => {
-    write(laptop, ".codecast/workspace.toml", '[setup]\ncopy = [".env"]\n');
     write(laptop, ".env", "SECRET_VALUE");
     const files = cloudCopyFiles(laptop);
     fs.rmSync(path.join(laptop, ".env"));
@@ -826,7 +823,6 @@ await program.parseAsync(process.argv);
   }, 30_000);
 
   test("stageCloudInputs with reuse recreates the inputs of an existing state dir and still refuses a same-named worktree", () => {
-    write(laptop, ".codecast/workspace.toml", '[setup]\ncopy = [".env"]\n');
     write(laptop, ".env", "first\n");
     git(dir, "clone", "-q", origin, remote);
     const inputs = stageCloudInputs(host, laptop, remote, ROOT_WORKSPACE_NAME, { reuse: true });
@@ -1051,7 +1047,10 @@ await program.parseAsync(process.argv);
     expect(spawnSync("grep", ["-rlF", "ADMINKEY", remote], { encoding: "utf-8" }).stdout).toBe("");
   }, 90_000);
 
-  test.each([true, false])("credential files stay unless the project names them, and the start says which (manifest names one: %p)", async (named) => {
+  test.each([
+    [true, false], [true, true], [false, false], [false, true],
+  ])("credential files stay except the setup files, and guessed ones stay too when the start moved to another machine (named: %p, moved: %p)", async (named, moved) => {
+    const sent = named || !moved;
     dirtyFeatureLaptop();
     write(laptop, "app/.env.staging", "OTHER_VALUE\n");
     write(laptop, "app/notes.txt", "notes\n");
@@ -1059,12 +1058,12 @@ await program.parseAsync(process.argv);
     const mainHead = refreshRemoteCheckout(host, laptop, remote).head;
     for (const startFrom of ["checkout", "origin_main"] as const) {
       const said: string[] = [];
-      const ws = await acquireRemoteWorkspace(host, remote, `cloud-names-${startFrom === "checkout" ? 1 : 2}`, laptop, await seedForHost(prepared(mainHead), { startFrom }), { onProgress: (m) => said.push(m) });
-      expect(fs.existsSync(path.join(ws.path, ".env"))).toBe(named);
+      const ws = await acquireRemoteWorkspace(host, remote, `cloud-names-${startFrom === "checkout" ? 1 : 2}`, laptop, await seedForHost(prepared(mainHead), { startFrom }), { onProgress: (m) => said.push(m), moved });
+      expect(fs.existsSync(path.join(ws.path, ".env"))).toBe(sent);
       expect(fs.existsSync(path.join(ws.path, "app/.env.staging"))).toBe(false);
       expect(fs.existsSync(path.join(ws.path, "app/notes.txt"))).toBe(startFrom === "checkout");
       const root = fs.realpathSync(laptop);
-      const expected = [...(named ? [] : [".env"]), ...(startFrom === "checkout" ? ["app/.env.staging"] : [])].map((f) => path.join(root, f)).sort();
+      const expected = [...(sent ? [] : [".env"]), ...(startFrom === "checkout" ? ["app/.env.staging"] : [])].map((f) => path.join(root, f)).sort();
       const line = said.find((l) => l.startsWith("left on this machine: "));
       expect(line ? line.slice("left on this machine: ".length).split(", ").sort() : []).toEqual(expected);
       expect(said.some((l) => l.includes("copy under [setup]"))).toBe(expected.length > 0);

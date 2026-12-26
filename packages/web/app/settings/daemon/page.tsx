@@ -94,7 +94,7 @@ function RewindSection({ d, panel }: { d: Device; panel: ReturnType<typeof useDe
         label="Automatic snapshots"
         description={enabled === undefined
           ? "Update the daemon on this machine to manage snapshots."
-          : "Back up changes to the Git remote for Rewind and transfers to a fresh clone on another machine. A repository anyone can read keeps its snapshots on this machine."}
+          : "Back up changes to the Git remote for Rewind and transfers to a fresh clone on another machine. Snapshots of a public repository stay on this machine."}
       >
         {enabled === undefined ? <StatePill tone="muted">Unavailable</StatePill> : (
           <ConsequentialSwitch
