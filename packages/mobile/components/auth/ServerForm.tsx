@@ -88,10 +88,12 @@ export function ServerForm({ start, onClose }: { start: ServerFormStart; onClose
     const switched = await switchServer(checked.url, checked.info?.webOrigin ?? null, checked.headers, checked.info?.serverStamp ?? null, change);
     connecting.current = false;
     // A switch that failed or was refused keeps the staged identity for another
-    // press; leaving the form discards it. One that worked has written it.
+    // press; leaving the form discards it. One that worked has written it, or
+    // had no use for it (the build's own server takes none): the native side
+    // outlives the restart, so the form lets go of it now either way.
     if (!switched) return;
     connected.current = true;
-    if (change?.kind === 'set') discardStagedCert(change.handle);
+    if (heldHandle.current) discardStagedCert(heldHandle.current);
   };
 
   if (checked) {
