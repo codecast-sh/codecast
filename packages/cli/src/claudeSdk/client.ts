@@ -4,6 +4,7 @@
 // hiccup) is reopened; a host that is gone is reported once, so the daemon can
 // resume the saved Claude session on the next delivery.
 
+import { agentSpawnPath } from "../agentSpawnPath.js";
 import { isPidAlive } from "../pidAlive.js";
 import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
@@ -299,7 +300,9 @@ export async function launchSdkHost(spec: SdkLaunchSpec, opts: LaunchHostOptions
   // A label of its own per launch: the unload a dying host sends for its own job must never
   // reach the host that replaces it under the same session id.
   const label = `${paths.label}.${Date.now().toString(36)}`;
-  const env: Record<string, string | undefined> = { ...(opts.env ?? process.env), ...(dir !== sdkHostDir() ? { CODECAST_CLAUDE_SDK_DIR: dir } : {}) };
+  // The daemon's own PATH is bare under systemd and launchd, and the agent's shell inherits what the host gets:
+  // without the agent dirs, `bun` is missing in every command it runs.
+  const env: Record<string, string | undefined> = { ...(opts.env ?? { ...process.env, PATH: agentSpawnPath() }), ...(dir !== sdkHostDir() ? { CODECAST_CLAUDE_SDK_DIR: dir } : {}) };
   const viaLaunchd = !opts.noLaunchd && await startLaunchdJobAsync({ label, argv, plistPath: paths.plist, logPath: paths.log, env });
   // launchd holds a loaded job without its plist, and a refused one never needs it: the plist
   // carries the daemon's environment, so it does not stay on disk either way.
@@ -360,6 +363,11 @@ export async function attachSdkHost(sessionId: string, dir?: string, waitMs = 60
       await new Promise((r) => setTimeout(r, 500));
     }
   }
+}
+
+/** Record in a dead host's state that its stop was told, so later daemon starts pass over it. A new host for the session writes its own state. */
+export function markStopTold(sessionId: string, state: SdkHostState, dir?: string): void {
+  try { writeFileAtomic(sdkHostPaths(sessionId, dir).state, JSON.stringify({ ...state, stopTold: true })); } catch {}
 }
 
 /** Remove what a dead host left behind (state, spec, plist, socket); `withLog` also its log, once the session is forgotten. */

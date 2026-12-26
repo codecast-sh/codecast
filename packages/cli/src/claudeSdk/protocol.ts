@@ -61,6 +61,8 @@ export interface SdkHostState {
   startedAt: number;
   /** The launchd job the host runs as, when it runs as one. */
   launchdLabel?: string;
+  /** Written by the daemon once the host is dead and its stop was told, so no later daemon start tells it again. */
+  stopTold?: true;
 }
 
 /**
