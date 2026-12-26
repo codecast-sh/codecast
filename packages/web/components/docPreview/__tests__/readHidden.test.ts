@@ -59,6 +59,9 @@ describe("a control whose content shows nothing but holds text", () => {
       const deleted = `<w:del w:id="1" w:author="A" w:date="2025-01-01T00:00:00Z"><w:r>${inner}</w:r></w:del>`;
       expect({ inner, deleted: await asked(dropdown(deleted)) }).toEqual({ inner, deleted: ["Plan: "] });
     }
+    // What shows is content as well: a note's mark, an equation in the paragraph, an equation in a run.
+    expect(await asked(dropdown('<w:r><w:footnoteReference w:id="2"/></w:r>'))).toEqual(["Plan: <fn>"]);
+    expect(await asked(dropdown("<m:oMath/>"))).toEqual(["Plan: <ph>"]);
     // A hidden reference to a note is there too.
     expect(await asked(dropdown('<w:r><w:rPr><w:vanish/></w:rPr><w:footnoteReference w:id="2"/></w:r>'))).toEqual(["Plan: "]);
   });
@@ -73,6 +76,11 @@ describe("a control whose content shows nothing but holds text", () => {
 describe("a legacy drop-down that carries its result as text", () => {
   const field = (result: string) =>
     `<w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:name w:val="D"/><w:ddList><w:result w:val="1"/><w:listEntry w:val="Silver"/><w:listEntry w:val="Gold"/></w:ddList></w:ffData></w:fldChar></w:r><w:r><w:instrText> FORMDROPDOWN </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>${result}<w:r><w:fldChar w:fldCharType="end"/></w:r>`;
+
+  test("an instruction left open at the end of its paragraph shows the answer too", async () => {
+    const open = '<w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:checkBox><w:default w:val="1"/></w:checkBox></w:ffData></w:fldChar></w:r><w:r><w:instrText> FORMCHECKBOX </w:instrText></w:r>';
+    expect(lines((await read(p(r("Agreed: "), open))).blocks)).toEqual(["Agreed: \u2612"]);
+  });
 
   test("reads Gold once, whether the entry is in its data or in its result", async () => {
     expect(lines((await read(p(r("Plan: "), field(r("Gold"))))).blocks)).toEqual(["Plan: Gold"]);
@@ -107,6 +115,18 @@ describe("a note with a custom mark", () => {
     const bare = `<w:r><w:footnoteReference w:customMarkFollows="1" w:id="2"/></w:r>`;
     expect(marks(await read(p(bare, fn(3)), parts))).toEqual(["*", "1"]);
     expect(marks(await read(p(custom("footnote", 2, "abcdefghijkl")), parts))).toEqual(["abcdefgh"]);
+  });
+
+  test("the flag is an on and off value: true and on are on", async () => {
+    for (const on of ["true", "on"]) {
+      const ref = `<w:r><w:footnoteReference w:customMarkFollows="${on}" w:id="2"/><w:t>*</w:t></w:r>`;
+      expect({ on, marks: marks(await read(p(ref, fn(3)), parts)) }).toEqual({ on, marks: ["*", "1"] });
+    }
+  });
+
+  test("a blank mark is shown with a star, and a second mention of the note has the mark of the first", async () => {
+    expect(marks(await read(p(custom("footnote", 2, " ")), parts))).toEqual(["*"]);
+    expect(marks(await read(p(custom("footnote", 2, "\u2020"), fn(2), fn(3)), parts))).toEqual(["\u2020", "\u2020", "1"]);
   });
 
   test("a reference that says the custom mark is off counts as usual", async () => {
@@ -203,6 +223,9 @@ describe("a header that holds only an equation or a form field", () => {
     expect((await withHeader("<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>")).left).toContain("headers");
     expect((await withHeader('<w:sdt><w:sdtPr><w14:checkbox><w14:checked w14:val="1"/></w14:checkbox></w:sdtPr><w:sdtContent/></w:sdt>')).left).toContain("headers");
     expect((await withHeader('<w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:checkBox/></w:ffData></w:fldChar></w:r>')).left).toContain("headers");
+    expect((await withHeader("<m:oMathPara/>")).left).toContain("headers");
+    expect((await withHeader('<w:sdt><w:sdtPr><w:dropDownList><w:listItem w:displayText="A" w:value="a"/></w:dropDownList></w:sdtPr><w:sdtContent/></w:sdt>')).left).toContain("headers");
+    expect((await withHeader('<w:sdt><w:sdtPr><w:comboBox><w:listItem w:displayText="A" w:value="a"/></w:comboBox></w:sdtPr><w:sdtContent/></w:sdt>')).left).toContain("headers");
   });
 
   test("a header with nothing in it is not", async () => {
@@ -218,6 +241,12 @@ describe("a paragraph whose mark a tracked change deleted", () => {
 
   test("takes no number, so the items after it go on without a gap", async () => {
     const data = await read(item(r("one")) + item(del("two"), gone) + item(r("three")), { numbering });
+    expect(labels(data)).toEqual(["1.", "2."]);
+  });
+
+  test("a moved paragraph mark is the same", async () => {
+    const moved = '<w:rPr><w:moveFrom w:id="9" w:author="A" w:date="2025-01-01T00:00:00Z"/></w:rPr>';
+    const data = await read(item(r("one")) + item(del("two"), moved) + item(r("three")), { numbering });
     expect(labels(data)).toEqual(["1.", "2."]);
   });
 });
