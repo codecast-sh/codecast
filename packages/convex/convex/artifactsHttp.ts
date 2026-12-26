@@ -2,7 +2,7 @@
 // ctx.storage.store lives here as httpActions; http.ts just routes to these.
 // Data logic is artifacts.ts, presentation is artifactPages.ts.
 
-import { HELD_BOUND_MS } from "./lib/heldCopies";
+import { HELD_BOUND_MS, sayingWhenItCloses } from "./lib/heldCopies";
 import { httpAction, action } from "./_generated/server";
 import { internal, api } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
@@ -1201,19 +1201,7 @@ export function cachePolicy(
   return `public, max-age=${Math.floor(left / 1000)}`;
 }
 
-// The moment a page with an expiry closes, in ms, on every answer about it.
-// The edge reads it (CLOSES_AT in infra/artifact-edge/worker.js) because the
-// zone rewrites Cache-Control before the edge can.
-const CLOSES_AT_HEADER = "X-Cast-Closes-At";
-
-export const serve = httpAction(async (ctx, request) => {
-  const page: { closesAt?: number } = {};
-  const res = await answerPage(ctx, request, page);
-  if (page.closesAt) res.headers.set(CLOSES_AT_HEADER, String(page.closesAt));
-  return res;
-});
-
-async function answerPage(ctx: ActionCtx, request: Request, page: { closesAt?: number }): Promise<Response> {
+export const serve = httpAction(sayingWhenItCloses(async (ctx, request, page) => {
   const url = new URL(request.url);
   const rest = url.pathname.replace(/^\/cli\/a\//, "");
   const [slug, ...tailParts] = rest.split("/");
@@ -1605,4 +1593,4 @@ async function answerPage(ctx: ActionCtx, request: Request, page: { closesAt?: n
     installable,
   });
   return pageDocResponse(branded, cachePolicy(artifact), doc.version, false);
-}
+}));

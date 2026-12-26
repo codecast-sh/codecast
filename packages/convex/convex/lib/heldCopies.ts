@@ -5,6 +5,7 @@
 import { makeFunctionReference } from "convex/server";
 import { pageServingOrigin } from "@codecast/shared/contracts/pageEdge";
 import type { Doc } from "../_generated/dataModel";
+import type { ActionCtx } from "../_generated/server";
 
 /** The longest the edge keeps any copy: FRESH + STALE in infra/artifact-edge/worker.js. */
 export const HELD_BOUND_MS = 360_000;
@@ -41,8 +42,23 @@ export async function clearHeldCopies(ctx: { db: any; scheduler?: any }, slug: s
   if (!joined) await ctx.scheduler.runAfter(CLEAR_GATHER_MS, drain, {});
 }
 
+/**
+ * The route that answers for a page, with the moment the page closes (its
+ * expiry, in ms) on every answer about it. The edge reads it (CLOSES_AT in
+ * infra/artifact-edge/worker.js) because the zone rewrites Cache-Control
+ * before the edge can.
+ */
+export function sayingWhenItCloses(answer: (ctx: ActionCtx, request: Request, page: { closesAt?: number }) => Promise<Response>) {
+  return async (ctx: ActionCtx, request: Request): Promise<Response> => {
+    const page: { closesAt?: number } = {};
+    const res = await answer(ctx, request, page);
+    if (page.closesAt) res.headers.set("X-Cast-Closes-At", String(page.closesAt));
+    return res;
+  };
+}
+
 /** The fields that decide what a reader is given. */
-const READER_FIELDS = ["team_gate", "password_hash", "email_gate", "expires_at", "hide_session"] as const;
+const READER_FIELDS = ["team_gate", "card_gate", "password_hash", "email_gate", "expires_at", "hide_session"] as const;
 
 /** Patch a page's row, clearing its held copies when the patch changes what a reader may open. */
 export async function patchPageAccess(ctx: { db: any; scheduler?: any }, page: Doc<"artifacts">, patch: Partial<Doc<"artifacts">>): Promise<void> {

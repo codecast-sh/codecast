@@ -10,7 +10,7 @@ import type { Id } from "./_generated/dataModel";
 import { allModules } from "./testModules.testkit";
 import { hashToken } from "./apiTokens";
 import { gateTrialPages } from "./lib/trialDecision";
-import { clearHeldCopies, HELD_BOUND_MS } from "./lib/heldCopies";
+import { clearHeldCopies, HELD_BOUND_MS, patchPageAccess } from "./lib/heldCopies";
 // @ts-expect-error a plain ES module without types
 import { makeEdge } from "../../../infra/artifact-edge/edge.testkit.js";
 
@@ -105,7 +105,8 @@ async function expectClosed(slug: string) {
 }
 const manage = (page: { slug: string; owner_key: string }, set: Record<string, unknown>) =>
   post("/cli/artifacts/manage", { slug: page.slug, owner_key: page.owner_key, set }).then((r) => expect(r.error).toBeUndefined());
-const rowOf = (slug: string) => t.run((ctx: any) => ctx.db.query("artifacts").withIndex("by_slug", (q: any) => q.eq("slug", slug)).first());
+const rowOfIn = (ctx: any, slug: string) => ctx.db.query("artifacts").withIndex("by_slug", (q: any) => q.eq("slug", slug)).first();
+const rowOf = (slug: string) => t.run((ctx: any) => rowOfIn(ctx, slug));
 const waiting = () => t.run((ctx: any) => ctx.db.query("page_clears").collect());
 
 describe("an access change clears every address of the page, in every location", () => {
@@ -122,6 +123,7 @@ describe("an access change clears every address of the page, in every location",
       });
       await t.mutation(internal.artifacts.applyManage, { artifact_id: (await rowOf(page.slug))._id, set: { team_gate: team } });
     },
+    "being kept to its card's team": (page) => t.mutation(async (ctx: any) => patchPageAccess(ctx, await rowOfIn(ctx, page.slug), { card_gate: [] })),
     "a trial's page password": (page) => t.mutation(async (ctx: any) => {
       const project = await ctx.db.insert("projects", { title: "Trial", user_id: owner, created_at: 1, updated_at: 1 } as any);
       await gateTrialPages(ctx, { _id: project, line_trial: { page_password: "sample-pass" } } as any, [page.slug], Date.now());
@@ -147,6 +149,17 @@ describe("an access change clears every address of the page, in every location",
     expect((await open("PDX", `/${page.slug}/`)).text).not.toContain("beta words");
     await manage(page, { password: null });
     await quiet();
+    expect((await open("PDX", `/${page.slug}/`)).text).toContain("beta words");
+  });
+
+  test("opening a page that was kept to its card's team clears too", async () => {
+    const page = await publish("beta words", { access: { card_only: true } });
+    expect((await rowOf(page.slug)).card_gate).toEqual([]);
+    await quiet();
+    expect(asked).toEqual([]);
+    await manage(page, { card_only: false });
+    await quiet();
+    expect(asked).toEqual([[page.slug]]);
     expect((await open("PDX", `/${page.slug}/`)).text).toContain("beta words");
   });
 
