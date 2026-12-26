@@ -4,13 +4,14 @@
 // commit of its own and run through a flow. Real git, fake transcripts in an
 // isolated CODECAST_DIR and HOME. The worst failure here is a run that
 // silently leaves out some of the session's edits.
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { freezeCheckoutChange, freezeSessionChange, frozenChangeContext, NoSessionChange, previewCheckoutChange, previewSessionChange, putChangeInWorktree, refreezeSessionChange, snapshotRunTree, writeFrozenChange } from "./flowChange";
 import { behindWords, readFrozenChange } from "./flowChangeFile";
+import { checkEarlierTree } from "./freezeChecks";
 import { acquireWorkspace } from "../workspace/lifecycle";
 import { readState } from "../workspace/contract";
 import { parseWorkflowSource } from "./parser";
@@ -281,11 +282,13 @@ describe("a named branch's fix comes back to the run", () => {
     }
     git(here, "switch", "-q", "main");
     const slug = "change-ct-1";
+    freshState();
+    const hands = { live: async () => [], stop: async () => {}, taskSessions: async (task: string) => (task === "ct-1" ? ["jx7hand0000"] : []) };
     const run = async (b: string) => {
       const earlier = readState(here, slug)?.path;
       await putChangeInWorktree(here, slug, earlier && fs.existsSync(earlier) ? earlier : null, { branch: `ct-1-${b}`, tip: tips[b] }, "ct-1", async () => {
         await acquireWorkspace(here, slug, { branch: `ct-1-${b}`, skipPool: true });
-      });
+      }, hands);
       const tree = readState(here, slug)!.path;
       expect(readState(here, slug)!.branch).toBe(`ct-1-${b}`);
       expect(git(tree, "symbolic-ref", "--short", "HEAD")).toBe(`ct-1-${b}`);
@@ -297,6 +300,10 @@ describe("a named branch's fix comes back to the run", () => {
     const first = await run("ledger");
     write(first, "ledger.txt", "ledger, unfinished\n");
     write(first, "notes.md", "left behind\n");
+    transcript("hand-of-ct-1", "jx7hand0000", [
+      tool(first, "Write", { file_path: path.join(first, "ledger.txt"), content: "ledger, unfinished\n" }, 2_000),
+      tool(first, "Write", { file_path: path.join(first, "notes.md"), content: "left behind\n" }, 1_000),
+    ]);
     const second = await run("checks");
     // The old branch only gained its leftovers, on top of where it was.
     expect(git(here, "rev-parse", "ct-1-ledger^")).toBe(tips.ledger);
@@ -312,6 +319,89 @@ describe("a named branch's fix comes back to the run", () => {
     expect(refrozen.moved).toBe(false);
     expect(refrozen.change.tip).toBe(tips.model);
   }, 120_000);
+});
+
+// ct-119251, Dec 26: a start committed all 2,442 files somebody had saved uncommitted in a task's worktree, on that
+// worktree's own branch, and only then found the worktree on the host's never-touch list and refused.
+describe("an earlier run's worktree on another branch, taken over by a new run", () => {
+  const slug = "change-ct-1";
+  const hands = { live: async () => [], stop: async () => {}, taskSessions: async () => ["jx7hand0000"] };
+
+  /** A repo whose workspace for the task sits on `other`, holding one staged, one unstaged and one untracked file. */
+  async function world(name: string) {
+    freshState();
+    const here = path.join(sandbox, name);
+    fs.mkdirSync(here);
+    git(here, "init", "-q", "-b", "main");
+    write(here, ".codecast/workspace.toml", "[setup]\ninstall = []\n");
+    write(here, ".gitignore", ".codecast/worktrees/\n.codecast/workspaces/\n.codecast/logs/\n");
+    for (const f of ["a.txt", "b.txt"]) write(here, f, "base\n");
+    git(here, "add", "-A");
+    git(here, "commit", "-qm", "base");
+    git(here, "branch", "other");
+    git(here, "branch", "wanted");
+    await acquireWorkspace(here, slug, { branch: "other", skipPool: true });
+    const tree = readState(here, slug)!.path;
+    write(tree, "a.txt", "staged\n");
+    git(tree, "add", "a.txt");
+    write(tree, "b.txt", "not staged\n");
+    write(tree, "c.txt", "new\n");
+    const index = git(tree, "rev-parse", "--path-format=absolute", "--git-path", "index");
+    const seen = () => ({ refs: git(here, "for-each-ref"), index: fs.readFileSync(index).toString("base64"), status: execFileSync("git", ["-C", tree, "status", "--porcelain"], { encoding: "utf-8", env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } }) });
+    let acquired = 0;
+    const takeOver = () => putChangeInWorktree(here, slug, tree, { branch: "wanted", tip: git(here, "rev-parse", "wanted") }, "ct-1", async () => { acquired++; await acquireWorkspace(here, slug, { branch: "wanted", skipPool: true }); }, hands);
+    const check = () => checkEarlierTree(slug, tree, "wanted", [], "ct-1", here, hands);
+    const wrote = (who: string, ...files: string[]) => transcript(`${name}-${who}`, who, files.map((f) => tool(tree, "Write", { file_path: path.join(tree, f), content: fs.readFileSync(path.join(tree, f), "utf-8") }, 1_000)));
+    return { here, tree, seen, takeOver, check, wrote, acquired: () => acquired };
+  }
+
+  async function refuses(w: Awaited<ReturnType<typeof world>>, words: RegExp) {
+    const before = w.seen();
+    await expect(w.check()).rejects.toThrow(words);
+    await expect(w.takeOver()).rejects.toThrow(words);
+    expect(w.seen()).toEqual(before);
+    expect(w.acquired()).toBe(0);
+  }
+
+  test("on the host's never-touch list it is refused with nothing committed, index included", async () => {
+    const w = await world("held");
+    w.wrote("jx7hand0000", "a.txt", "b.txt", "c.txt");
+    fs.writeFileSync(path.join(process.env.CODECAST_DIR!, "host-trees.json"), JSON.stringify({ hold: { paths: [{ path: w.tree, reason: "saved work" }] } }));
+    await refuses(w, /never-touch list: saved work/);
+  });
+
+  test("files no session of the task wrote are refused by name, and nothing is committed", async () => {
+    const w = await world("strangers");
+    w.wrote("jx7hand0000", "a.txt");
+    w.wrote("jx7else0000", "b.txt");
+    await refuses(w, /b\.txt, c\.txt/);
+  });
+
+  test("a file another session wrote too is not the task's alone", async () => {
+    const w = await world("both");
+    w.wrote("jx7else0000", "b.txt");
+    w.wrote("jx7hand0000", "a.txt", "b.txt", "c.txt");
+    await refuses(w, /\(b\.txt\)/);
+  });
+
+  test("a release that fails puts the branch back, index and files as they were", async () => {
+    const w = await world("fails");
+    w.wrote("jx7hand0000", "a.txt", "b.txt", "c.txt");
+    const before = w.seen();
+    const lifecycle = await import("../workspace/lifecycle");
+    const release = spyOn(lifecycle, "releaseWorkspace").mockImplementation(async () => { throw new Error("no room"); });
+    try { await expect(w.takeOver()).rejects.toThrow("no room"); } finally { release.mockRestore(); }
+    expect(w.seen()).toEqual(before);
+  });
+
+  test("the task's own leftovers are committed on that branch and the run gets its worktree", async () => {
+    const w = await world("own");
+    w.wrote("jx7hand0000", "a.txt", "b.txt", "c.txt");
+    await w.check();
+    await w.takeOver();
+    expect(git(w.here, "show", "--name-only", "--format=%s", "other").split("\n").filter(Boolean)).toEqual(["Left uncommitted by an earlier run on ct-1", "a.txt", "b.txt", "c.txt"]);
+    expect(git(readState(w.here, slug)!.path, "symbolic-ref", "--short", "HEAD")).toBe("wanted");
+  });
 });
 
 // A shared checkout whose HEAD lags its upstream: the change is cut on HEAD,
