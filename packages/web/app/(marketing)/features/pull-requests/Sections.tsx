@@ -219,7 +219,7 @@ function Briefing() {
         State: changes_requested{"\n"}
         Woken because a reviewer asked for changes.{"\n"}
         Also since the last wake: a reviewer left a comment on the code.{"\n\n"}
-        {h("## Unresolved review comments")}{"\n"}
+        {h("## Comments waiting for an answer")}{"\n"}
         {NOTES.map((n) => `- ${REVIEWER} on ${n.file}:${n.line}: ${n.text}\n`).join("")}{"\n"}
         {h("## Reviews")}{"\n"}
         - {REVIEWER} changes_requested: Two notes, then good to go.{"\n\n"}

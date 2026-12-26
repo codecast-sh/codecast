@@ -32,6 +32,7 @@ import { tokenForPR } from "./lib/prAppAccess";
 import { parsePrRef, codecastPrUrl } from "@codecast/shared/contracts";
 import { pullRequestsLinkedToConversation } from "./lib/prSessions";
 import { canAccessConversation, canAccessTask } from "./lib/access";
+import { isLinked, shepherdOwner } from "./lib/prWakeAuthor";
 import { teamRepositories } from "./lib/teamRepositories";
 import { githubAccessAdvice, githubAccessGap, githubTokenFor } from "@codecast/shared/contracts/githubScopes";
 
@@ -323,6 +324,8 @@ async function fullRow(ctx: any, row: PR) {
       last_wake_reason: pr.shepherd_last_wake_reason ?? null,
       wake_count: pr.shepherd_wake_count ?? 0,
       trigger_short_id: trigger?.short_id ?? null,
+      // Only teammates with a linked GitHub account wake it until its owner links one (lib/prWakeAuthor).
+      owner_unlinked: !!shepherdSession && !isLinked(await shepherdOwner(ctx, pr)),
     },
   };
 }

@@ -38,6 +38,73 @@ Two rules keep the inbound side honest:
   review may echo back before its id is recorded; the same words on the same
   line of the same pull request from an unmirrored codecast row is that note, and
   the row is adopted rather than inserted twice.
+- Who may wake the shepherd is one rule, `lib/prWakeAuthor.ts`, used by
+  conversation comments (`issue_comment`, wake reason `issue_comment_created`),
+  line comments and reviews. A person, not a bot, whose `author_association` is
+  OWNER, MEMBER or COLLABORATOR and who is not the pull request's author. An
+  absent association is no role, except for a teammate whose organization
+  membership is private (GitHub sends them as CONTRIBUTOR or NONE): a codecast
+  user with that linked GitHub account (by id when the payload has one, else the
+  login, without case) who is a member of the pull request's team counts as
+  holding a role. It is read only when the association gives none, and bots, the
+  author and the session's owner stay out. Everyone's comments are stored and reach the
+  briefing, fenced with their association; only the rule decides the wake. The
+  session's own words never wake it, also on someone else's pull request: the
+  author is the GitHub account of the person who owns the shepherd conversation
+  (`users.github_username` without case, then `users.github_id`). An owner with
+  neither linked cannot be told apart that way, however long after a run the
+  words arrive, so there only a teammate with a linked GitHub account who has
+  signed in to codecast wakes it, for comments, line comments and reviews alike.
+  A member that a GitHub org import made has not signed in, and may be the
+  owner's own GitHub account. Everyone else's words are
+  stored and listed at the next wake. `prShepherd.wakeLimits` and
+  `cast pr show` say so, and the pull request page offers the owner the link to
+  Settings > Accounts. A limit that stays: when the account the owner linked is
+  not the one `gh` uses on their machine, the session's comments are somebody
+  else's words to codecast.
+- A page comment written in codecast comes back as an echo. When no GitHub id is
+  on the row yet, a codecast row from the last five minutes (read through the
+  `by_pull_request` index range on `_creationTime`, not every comment) with the
+  same words, that the mirror posts as a page comment, and whose author is who
+  the mirror posts as, is adopted (id, link, avatar) and the webhook stops
+  there, as for a line comment; `recordMirror` landing later writes the same
+  values again. Who the mirror posts as follows `mirrorTokenFor`: the App's bot
+  (`<GITHUB_APP_SLUG>[bot]`) when the team has the App installed, else the
+  linked GitHub account of the row's own author. A reviewer's identical words
+  are therefore their own comment. "Goes out as a page comment" is one
+  predicate (`goesOutAsPageComment`, `lib/prPageComments.ts`) shared by the
+  mirror and the search, so a row with a file but no line, or no head commit, is
+  found too. An older row is not an echo.
+- A wake that finds the session mid-run retries with waits growing to two
+  minutes until the run's own limit has passed (`lib/prWakeRetry.ts`). One live
+  chain per pull request, named by `shepherd_wake_chain_until`: a deadline (the
+  retries' total wait plus slack, with a fraction so two chains never share a
+  number) that is also the chain's identity, passed to each retry as `chain`. A
+  wake that finds the run going joins the chain only while the deadline is in
+  the future, else starts a new one. A retry whose `chain` is not the number on
+  the row stops at once and writes nothing, so a reasons list left by older code
+  or a lost scheduled call cannot pass for a live chain, and an old chain's end
+  cannot clear a newer chain's reasons. The handover clears the mark, giving up
+  clears it with the reasons (its own chain only), and turning the shepherd off,
+  closing out and rebinding clear it where they clear the reasons. A retry
+  scheduled before the mark existed carries no `chain` and counts as a new
+  wake. A retry writes only when the list changed.
+- What the wake prompt lists (`lib/prOutstanding.ts`): line threads whose last
+  word is not the author's or the owner's, and the page's ordinary comments read
+  as one conversation. The wake that first lists a page comment stamps it
+  (`shepherd_listed_at`); it leaves the list when the author or owner speaks
+  after that stamp, and a GitHub edit clears the stamp. The page has no threads,
+  so one answer clears every comment listed in the same wake. A wake that
+  replaces one no run has finished with (`last_run_at` is older than that wake,
+  `lib/prWakeUnread.ts`) counts the comments that one stamped as not yet listed,
+  and stamps them again, so they stay across any number of unread wakes. A
+  claimed run is no proof: the machine claims first and sends after. A comment
+  already answered may be listed once more after the shepherd is turned off and
+  on. A wake reads the newest 1000 comments and reviews
+  (`lib/prWakeContext.ts`), and says "at least" when there are more. The newest 25 show,
+  in time order, with a line counting the older ones (which are not stamped). A
+  page comment keeps 2000 characters, a line comment 400, and a cut says so and
+  links the comment.
 - A dismissed review stays in the history as `dismissed` and counts for nothing
   in the review decision. The decision is the newest verdict of each reviewer;
   one request for changes outranks any number of approvals.

@@ -31,10 +31,11 @@ const { PRHeader } = await import("../../pr/PRHeader");
 const container = document.getElementById("root")!;
 const root = createRoot(container);
 const changes: Array<[string | undefined, boolean]> = [];
-const render = (enabled?: boolean) => act(() => root.render(<PRHeader
+const render = (enabled?: boolean, wakeLimits?: { owner_unlinked: true; mine: boolean } | null) => act(() => root.render(<PRHeader
   pr={{ title: "Fix test", state: "open", shepherd_conversation_id: "conv_1", shepherd_enabled: enabled }}
   repository="codecast-sh/codecast" number={12} openComments={0}
   sessionChoices={[{ id: "conv_1", title: "Linked session" }]}
+  wakeLimits={wakeLimits}
   onSetShepherd={(id, on) => changes.push([id, on])}
 />));
 const toggle = () => container.querySelector<HTMLButtonElement>('[role="switch"]')!;
@@ -51,6 +52,16 @@ try {
   assert.deepEqual(changes, [["conv_1", true], ["conv_1", false]]);
   await render(false);
   assert.equal(toggle().getAttribute("aria-checked"), "false");
+  const link = () => container.querySelector('a[href="/settings/accounts"]');
+  const text = () => container.textContent!;
+  await render(true, null);
+  assert.ok(!link() && !text().includes("Only teammates wake it"));
+  await render(true, { owner_unlinked: true, mine: true });
+  assert.equal(link()?.textContent, "Link GitHub to let other reviewers wake it");
+  await render(true, { owner_unlinked: true, mine: false });
+  assert.ok(!link() && text().includes("Only teammates wake it"));
+  await render(false, { owner_unlinked: true, mine: true });
+  assert.ok(!link());
   console.log("PR shepherd default, explicit toggle and session link verified");
 } finally {
   await act(() => root.unmount());

@@ -51,12 +51,12 @@ The shepherd wakes for things that need the author's hands, and stays quiet othe
 |----------------------------------|--------------------|
 | A check fails | Yes |
 | A reviewer requests changes, or leaves a review with comments | Yes |
-| Someone comments on a line | Yes |
+| Someone comments on a line, or on the pull request page | Yes |
 | The branch no longer merges cleanly | Yes |
 | The branch falls behind main | No, it's only noted |
 | Checks go green, new commits, a review is requested | No |
 
-Comments from bots and from the pull request's own author don't wake it. When it wakes, the agent fixes what's outstanding in one pass, pushes to the same branch, replies on GitHub to each point it addressed and resolves those threads. It doesn't merge unless a person asked it to. When the pull request merges or closes, the shepherd is released.
+Only a person with a role on the repository (owner, member or collaborator, or a member of your codecast team whose GitHub organization membership is private) wakes it with a comment or a review. Bots, the pull request's own author, people with no role and anything the session itself wrote under its owner's GitHub account don't. When it wakes, the agent fixes what's outstanding in one pass, pushes to the same branch, replies on GitHub to each point it addressed and resolves those threads. It doesn't merge unless a person asked it to. When the pull request merges or closes, the shepherd is released.
 
 ### On your phone
 
@@ -80,5 +80,5 @@ Under **Settings**, **Integrations**, the Linear and GitHub cards each have an *
 |-----------------|------------|
 | A pull request has no page in codecast | Give the codecast GitHub app access to that repository under **Settings**, **Integrations** |
 | Submitting a review fails with a note about your GitHub account | Connect GitHub to your own codecast account, or review on github.com |
-| The shepherd didn't react to a review | Check its line reads **Wakes on changes**, not **Paused**. Reviews from bots and from the author don't wake it |
+| The shepherd didn't react to a review | Check its line reads **Wakes on changes**, not **Paused**. Reviews and comments from bots, from the author and from people with no role on the repository don't wake it |
 | GitHub refuses a merge | The branch is behind, conflicted or blocked by a rule. GitHub's reason is shown; ask the shepherd to update the branch |

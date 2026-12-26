@@ -65,6 +65,7 @@ function context(payload: any, action: string | undefined, eventType: string, se
     commits: [],
     file_changes: [],
     tasks: [],
+    users: [{ _id: "user_1", github_username: "owner-login" }],
     ...seed,
   });
   return {
@@ -128,6 +129,20 @@ describe("pull_request_review", () => {
     expect(ctx.db._tables.agent_tasks[0].prompt).toContain('source="GitHub review (changes_requested) by @samvit (author_association COLLABORATOR)"');
   });
 
+  test("a review from someone with no role, or through the session's own account, is stored and wakes nobody", async () => {
+    const none = context({ ...reviewPayload("changes_requested", "needs a test"), review: { ...reviewPayload("changes_requested", "needs a test").review, author_association: "NONE" } }, "submitted", "pull_request_review");
+    await (processReviewEvent as any)._handler(none, { event_id: "event_1" });
+    expect(none.db._tables.reviews).toHaveLength(1);
+    expect(none.db._tables.agent_tasks[0].prompt).toBe("old");
+
+    const own = context(reviewPayload("changes_requested", "needs a test"), "submitted", "pull_request_review", {
+      users: [{ _id: "user_1", github_username: "SamVit" }],
+    });
+    await (processReviewEvent as any)._handler(own, { event_id: "event_1" });
+    expect(own.db._tables.reviews).toHaveLength(1);
+    expect(own.db._tables.agent_tasks[0].prompt).toBe("old");
+  });
+
   test("an approval fires its own trigger and folds to approved", async () => {
     const ctx = context(reviewPayload("approved"), "submitted", "pull_request_review");
     await (processReviewEvent as any)._handler(ctx, { event_id: "event_1" });
@@ -182,7 +197,7 @@ const commentPayload = (over: Record<string, any> = {}) => ({
     created_at: "2026-09-03T10:00:00Z",
     updated_at: "2026-09-03T10:00:00Z",
     user: { login: "samvit", avatar_url: "https://a/s" },
-    author_association: "NONE",
+    author_association: "MEMBER",
     ...over,
   },
 });
@@ -204,7 +219,7 @@ describe("pull_request_review_comment", () => {
       author_kind: "github",
       author_github_username: "samvit",
       author_avatar_url: "https://a/s",
-      author_association: "NONE",
+      author_association: "MEMBER",
       conversation_id: CONV,
       codecast_origin: false,
     });
@@ -215,7 +230,53 @@ describe("pull_request_review_comment", () => {
     expect(event.comment_id).toBe(comment._id);
 
     expect(ctx.db._tables.agent_tasks[0].prompt).toContain("samvit on src/foo.ts:42");
-    expect(ctx.db._tables.agent_tasks[0].prompt).toContain('source="GitHub review comment by @samvit (author_association NONE) on src/foo.ts:42"');
+    expect(ctx.db._tables.agent_tasks[0].prompt).toContain('source="GitHub review comment by @samvit (author_association MEMBER) on src/foo.ts:42"');
+  });
+
+  test("a comment from someone with no role on the repository is stored and wakes nobody", async () => {
+    for (const association of ["NONE", "CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", undefined]) {
+      const ctx = context(commentPayload({ author_association: association }), "created", "pull_request_review_comment");
+      await (processReviewCommentEvent as any)._handler(ctx, { event_id: "event_1" });
+      expect(ctx.db._tables.review_comments).toHaveLength(1);
+      expect(ctx.db._tables.agent_tasks[0].prompt).toBe("old");
+    }
+  });
+
+  test("a line comment written through the session's own GitHub account never wakes it, on someone else's pull request", async () => {
+    const ctx = context(commentPayload({ user: { login: "Samvit" } }), "created", "pull_request_review_comment", {
+      users: [{ _id: "user_1", github_username: "samvit" }],
+    });
+    await (processReviewCommentEvent as any)._handler(ctx, { event_id: "event_1" });
+    expect(ctx.db._tables.review_comments).toHaveLength(1);
+    expect(ctx.db._tables.agent_tasks[0].prompt).toBe("old");
+  });
+
+  test("with an owner who has no linked GitHub account, only a linked teammate's line comment or review wakes it", async () => {
+    const handlers = {
+      line: async (seed: Record<string, any[]>) => {
+        const ctx = context(commentPayload(), "created", "pull_request_review_comment", seed);
+        await (processReviewCommentEvent as any)._handler(ctx, { event_id: "event_1" });
+        expect(ctx.db._tables.review_comments).toHaveLength(1);
+        return ctx;
+      },
+      review: async (seed: Record<string, any[]>) => {
+        const ctx = context(reviewPayload("changes_requested", "needs a test"), "submitted", "pull_request_review", seed);
+        await (processReviewEvent as any)._handler(ctx, { event_id: "event_1" });
+        expect(ctx.db._tables.reviews).toHaveLength(1);
+        return ctx;
+      },
+    };
+    const wakes = (ctx: any) => ctx.db._tables.agent_tasks[0].prompt !== "old" || ctx._scheduled.some((x: any) => x.args?.reason);
+    const samvit = { _id: "user_2", name: "Sam", github_username: "samvit" };
+    const member = [{ _id: "m1", user_id: "user_2", team_id: TEAM }];
+    const authAccounts = [{ _id: "auth_1", userId: "user_2", provider: "github", providerAccountId: "22" }];
+    for (const handle of Object.values(handlers)) {
+      expect(wakes(await handle({ users: [{ _id: "user_1" }] }))).toBe(false);
+      expect(wakes(await handle({ users: [{ _id: "user_1" }, samvit] }))).toBe(false);
+      expect(wakes(await handle({ users: [{ _id: "user_1" }, samvit], team_memberships: member }))).toBe(false);
+      expect(wakes(await handle({ users: [{ _id: "user_1" }, samvit], team_memberships: member, authAccounts }))).toBe(true);
+      expect(wakes(await handle({ users: [{ _id: "user_1", github_username: "owner-login" }] }))).toBe(true);
+    }
   });
 
   test("the echo of a note codecast submitted in a review is adopted, not stored twice", async () => {
@@ -520,7 +581,7 @@ describe("a review comment on a range of lines", () => {
 // reviews.deliverSubmittedReview. GitHub's webhook for the same review can land
 // before that delivery is recorded, so its wake waits and then stands down.
 describe("a review whose author can submit through codecast", () => {
-  const codecastUser = { users: [{ _id: "user_2", name: "Sam", github_username: "samvit" }] };
+  const codecastUser = { users: [{ _id: "user_1", github_username: "owner-login" }, { _id: "user_2", name: "Sam", github_username: "samvit" }] };
 
   test("the webhook wake waits for the direct delivery instead of firing at once", async () => {
     const ctx = context(reviewPayload("changes_requested", "needs a test"), "submitted", "pull_request_review", codecastUser);
