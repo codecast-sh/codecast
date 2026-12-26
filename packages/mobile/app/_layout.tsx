@@ -1,6 +1,7 @@
 import '@/lib/polyfills';
 import { ComposeHost } from '@/components/session/NewSessionSheet';
 import { useShareInbox } from '@/lib/shareInbox';
+import { sweepFileViewerLeftovers } from '@/lib/fileViewerConfig';
 import { usePhoneHandoff } from '@/lib/phoneHandoff';
 import { UndoBarHost } from '@/components/UndoBar';
 import { PopupHost } from '@/components/PopupHost';
@@ -162,6 +163,8 @@ function RootLayout() {
   useEffect(() => { if (!STORE_SHOTS) startPhoneScribe(); }, []);
   // Clips a killed run left behind are deleted before anything can play (never throws; no-op where the module is missing).
   useEffect(() => { if (!STORE_SHOTS) clearReadAloudClips(); }, []);
+  // A file viewer open that the app was killed in leaves its folder in Caches.
+  useEffect(() => { sweepFileViewerLeftovers(); }, []);
 
   // Splash stays up past fonts. AuthProvider releases it once the SQLite
   // cache has hydrated (clientStateInitialized) and local boot trust is

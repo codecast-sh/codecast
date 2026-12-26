@@ -27,6 +27,7 @@ const NOT_A_STORE_WRITE: Record<string, [number, string]> = {
   "components/RepoIconSheet.tsx": [1, "the photo library and the upload"],
   "components/VaultFence.tsx": [1, "revealing a value is a Convex action"],
   "components/accounts/SignInSteps.tsx": [2, "reading the pasted code, and the sign-in's own mutation"],
+  "components/auth/CertificateField.tsx": [1, "opening the picked certificate on the phone"],
   "components/calls/CallNotesBlock.tsx": [1, "the clipboard"],
   "components/calls/CallThread.tsx": [1, "the call thread's own mutation"],
   "components/calls/GuestDoor.tsx": [2, "the guest link's own mutations"],
@@ -36,7 +37,7 @@ const NOT_A_STORE_WRITE: Record<string, [number, string]> = {
   "components/session/NewSessionSheet.tsx": [1, "the create threw before it reached the store (watchSessionCreate has the rest)"],
   "components/settings/SettingsPages.tsx": [2, "deleting the account and the team's invite code are Convex calls of their own"],
   "lib/screenRecordingSend.ts": [3, "the photo library, and the recording's own mutations and upload"],
-  "lib/serverSwitch.ts": [2, "saving the address on the phone"],
+  "lib/serverSwitch.ts": [3, "reading the phone's own server list, and saving to it when switching and when removing"],
 };
 
 function sources(dir: string): string[] {

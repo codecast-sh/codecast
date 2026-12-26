@@ -55,3 +55,19 @@ export function keepPlaceAnchor(keys: string[], rows: ReadonlyMap<string, RowBox
   const key = drawn.find((k) => rows.get(k)!.y >= offset) ?? drawn.at(-1);
   return key === undefined ? null : { key, above: rows.get(key)!.y - offset };
 }
+
+/** Whether rows lie under the list's lower edge (a point of slack, so the end counts as the end). */
+export function hasMoreBelow(offset: number, content: number, viewport: number): boolean {
+  return viewport > 0 && offset + viewport < content - 1;
+}
+
+/** The depth of the fade over the list's lower edge: most of a row, so a row's name is cut by it and says the list goes on. */
+export const LIST_FADE_HEIGHT = 36;
+
+/**
+ * How far a model's name and hint grow with the phone's text size (the sheet's
+ * other text holds to CHROME_FONT_CAP). Free, a row at the largest accessibility
+ * size is 180 to 290 points tall and one model fills the list; at this cap three
+ * fit on the smallest phone and the names still grow by more than half.
+ */
+export const MODEL_FONT_CAP = 1.6;

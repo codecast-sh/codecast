@@ -78,3 +78,20 @@ export function shouldReleaseSplash(opts: {
 }): boolean {
   return opts.hydrated && opts.authDecision !== "blank";
 }
+
+// A document the phone opened (the file viewer) belongs to the session that opened it.
+// This is the one rule for when it must come down, whichever way the session ended:
+// the Sign out button, a session the server ended, a token that now names someone else.
+// `held` is the subject the viewer was last opened under (null: nobody has been signed in
+// since the launch). A token that is still being resolved is not a sign-out: it closes
+// nothing and keeps what `held` says.
+export function nextViewerGuard(
+  held: string | null,
+  now: { trustedSubject: string | null; isLoading: boolean; isAuthenticated: boolean },
+): { held: string | null; close: boolean } {
+  if (now.trustedSubject) {
+    return { held: now.trustedSubject, close: held !== null && held !== now.trustedSubject };
+  }
+  if (now.isLoading || now.isAuthenticated) return { held, close: false };
+  return { held: null, close: held !== null };
+}
