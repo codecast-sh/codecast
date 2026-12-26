@@ -12,6 +12,8 @@ export function mcpProxyPlugin(): Plugin {
     name: "codecast-mcp-proxy",
     config(_cfg, { mode }) {
       const env = loadEnv(mode, process.cwd(), "");
+      // Fixture mode (./fixtureMode) has no backend to forward to.
+      if (env.VITE_DOCS_SHOTS === "1") return {};
       const convex = process.env.VITE_CONVEX_URL || env.VITE_CONVEX_URL || DEFAULT_CONVEX_URL;
       const site = (env.CONVEX_SITE_URL || convex.replace(".convex.cloud", ".convex.site").replace(":3210", ":3211")).replace(/\/+$/, "");
       const proxy = Object.fromEntries(

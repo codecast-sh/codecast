@@ -158,15 +158,19 @@ export function devSignInPlugin(): Plugin {
   const repo = path.resolve(__dirname, "..", "..", "..");
   let convexUrl = PROD_CONVEX_URL;
   let hosts: readonly string[] = [];
+  let fixture = false;
   return {
     name: "codecast-dev-sign-in",
     apply: "serve",
     configResolved(config) {
+      fixture = config.env.VITE_DOCS_SHOTS === "1";
       convexUrl = webConvexUrl(config.env.VITE_CONVEX_URL);
       const allowed = config.server.allowedHosts;
       hosts = Array.isArray(allowed) ? allowed.map((h) => h.toLowerCase()) : [];
     },
     configureServer(server) {
+      // Fixture mode (plugins/fixtureMode.ts) has no account, so no address that hands out a session.
+      if (fixture) return;
       const handle = devSessionHandler(() => convexUrl, () => hosts, {
         identity: () => cliIdentity(),
         checkout: (url) => adminCheckout(repo, url),
