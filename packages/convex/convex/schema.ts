@@ -2786,6 +2786,9 @@ export default defineSchema({
     .index("by_conversation_status_queue", ["conversation_id", "status", "queue_at", "created_at"])
     .index("by_conversation_status_kill_generation", ["conversation_id", "status", "kill_generation"])
     .index("by_user_status", ["from_user_id", "status"])
+    // A person's newest messages whatever their status, sent and received (sessionThreads.listSessionThreads).
+    .index("by_user_created", ["from_user_id", "created_at"])
+    .index("by_owner_created", ["owner_user_id", "created_at"])
     // The daemon polls by the TARGET owner (owner_user_id), not the sender, so a teammate's
     // message lands in the right daemon's queue. Replaces by_user_status for delivery routing.
     .index("by_owner_status", ["owner_user_id", "status"])
