@@ -390,3 +390,64 @@ describe("credential files stay on their own machine", () => {
     expect(git(d, "ls-tree", "-r", "--name-only", r.tree)).not.toContain(SECOND);
   });
 });
+
+describe("a cloud start leaves files named like a credential", () => {
+  const start = (cwd: string, scope?: object, sentApart: string[] = []) => snap(cwd, { commit: true, ...(scope ? { scope } : {}), credentialNames: { sentApart } });
+  const left = (s: SnapshotResult) => s.skipped.filter((x) => x.reason === "credential").map((x) => x.path).sort();
+
+  test("in every folder, ignored or not, and names them; the rest of the folder travels", async () => {
+    const d = repo();
+    for (const f of [".env", "app/.env.local", "certs/Server.PEM", "ops/id_ed25519", "app/.npmrc", ".aws/config"]) write(d, f, "V\n");
+    for (const f of ["app/config.json", "debug.log", "app/keyboard.ts"]) write(d, f, "V\n");
+    const s = await start(d);
+    expect(files(d, s.tree)).toEqual([".gitignore", "a.txt", "app/config.json", "app/keyboard.ts", "debug.log", "dist/keep.js"]);
+    expect(left(s)).toEqual([".aws/", ".env", "app/.env.local", "app/.npmrc", "certs/Server.PEM", "ops/id_ed25519"]);
+  });
+
+  test("a sync, which does not ask for it, carries them as before", async () => {
+    const d = repo();
+    write(d, "app/.env.local", "V\n");
+    expect(files(d, (await snap(d)).tree)).toContain("app/.env.local");
+  });
+
+  test("one git tracks travels as it is now, inside a folder named like a store too", async () => {
+    const d = repo();
+    write(d, "app/.env.production", "v1\n");
+    write(d, ".aws/readme.md", "v1\n");
+    git(d, "add", "-f", "app/.env.production", ".aws/readme.md");
+    git(d, "commit", "-qm", "tracked");
+    write(d, "app/.env.production", "v2\n");
+    write(d, ".aws/readme.md", "v2\n");
+    write(d, ".aws/config", "V\n");
+    const s = await start(d);
+    expect(git(d, "show", `${s.tree}:app/.env.production`)).toBe("v2");
+    expect(git(d, "show", `${s.tree}:.aws/readme.md`)).toBe("v2");
+    expect(files(d, s.tree)).not.toContain(".aws/config");
+  });
+
+  test("an always pattern sends one it names, not one in a folder it names", async () => {
+    const d = repo();
+    for (const f of ["app/.env.test", "data/.env", "data/rows.csv"]) write(d, f, "V\n");
+    const s = await start(d, { always: ["app/.env.test", "data", "data/**"] });
+    expect(files(d, s.tree)).toEqual([".gitignore", "a.txt", "app/.env.test", "data/rows.csv", "dist/keep.js"]);
+    expect(left(s)).toEqual(["data/.env"]);
+  });
+
+  test("one the caller sends itself is out of the snapshot and not reported as left", async () => {
+    const d = repo();
+    for (const f of [".env", "secrets/app.pem", "other/app.pem"]) write(d, f, "V\n");
+    const s = await start(d, undefined, ["./.env", "secrets/"]);
+    expect(files(d, s.tree)).toEqual([".gitignore", "a.txt", "dist/keep.js"]);
+    expect(left(s)).toEqual(["other/app.pem"]);
+  });
+
+  test("one written while the folder is read does not slip in", async () => {
+    const d = repo();
+    const mkdtemp = fs.mkdtempSync;
+    const spy = spyOn(require("node:fs"), "mkdtempSync").mockImplementation(((p: string) => { write(d, "app/.env.local", "V\n"); return mkdtemp(p); }) as never);
+    let s: SnapshotResult;
+    try { s = await start(d); } finally { spy.mockRestore(); }
+    expect(fs.existsSync(path.join(d, "app/.env.local"))).toBe(true);
+    expect(files(d, s.tree)).not.toContain("app/.env.local");
+  });
+});

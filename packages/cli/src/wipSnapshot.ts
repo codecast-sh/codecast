@@ -47,6 +47,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { promisify } from "node:util";
 import { runWipPush } from "./wipPush.js";
+import { remoteReaders } from "./remoteReaders.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -54,7 +55,7 @@ const execFileAsync = promisify(execFile);
  * `ls-remote --heads` does not list it. Not refs/heads/* — see property 4. */
 export const WIP_REF_PREFIX = "refs/codecast/wip";
 
-export const SNAPSHOT_HINT = "Automatic snapshots are off by default. For future turns, turn them on in Settings > Daemon > Rewind on the session's machine.";
+export const SNAPSHOT_HINT = "Automatic snapshots are off by default. For future turns, turn them on in Settings > Daemon > Rewind on the session's machine. A repository anyone can read keeps its snapshots on that machine.";
 
 export const BRANCH_TRAILER = "codecast-branch";
 
@@ -70,6 +71,13 @@ export interface WipSnapshot {
   /** Tree hash — cheap identity for "has anything changed since last time". */
   tree: string;
 }
+
+/**
+ * An environment file (`.env`, `.env.local`, `.envrc`, …) or something in a
+ * folder named like one. A snapshot that may be pushed carries only those HEAD
+ * tracks, whether or not anyone ignored the rest.
+ */
+export const isEnvFilePath = (rel: string): boolean => /(?:^|\/)\.env[^/]*(?:\/|$)/i.test(rel);
 
 /** Where a session's snapshot lives on the remote. */
 export function wipRef(conversationId: string): string {
@@ -295,6 +303,10 @@ async function isPartialClone(cwd: string): Promise<boolean> {
  * out of the remote's GC. An older push still running cannot undo a newer one:
  * the remote refuses an update whose ref moved after the push read it.
  *
+ * Never to a repository that can be read without signing in, nor to one whose
+ * server does not say (`staysLocal`): the hidden ref is readable by everyone
+ * who can fetch the repo.
+ *
  * `cannotFinish`: it ran out its limit and was ended with its children, or the
  * clone lacks objects the push needs. Trying again soon fails the same way.
  */
@@ -308,9 +320,15 @@ export async function pushWipSnapshot(
      * that works for this repo (gitIdentity.gitEnvFor). */
     env?: NodeJS.ProcessEnv;
     timeoutMs?: number;
+    /** The question asked of the remote's server, for tests. */
+    fetchImpl?: typeof fetch;
   },
-): Promise<{ ok: boolean; error?: string; permanent?: boolean; cannotFinish?: boolean }> {
+): Promise<{ ok: boolean; error?: string; permanent?: boolean; cannotFinish?: boolean; staysLocal?: boolean }> {
   if (!opts.conversationIds.length) return { ok: true };
+  const readers = await remoteReaders(cwd, opts.remote, opts.fetchImpl);
+  if (readers !== "signed_in") {
+    return { ok: false, staysLocal: true, error: readers === "anyone" ? "anyone can read this repository without signing in" : "could not tell whether this repository can be read without signing in" };
+  }
   // With no fetching on demand, the push must learn what origin has by asking:
   // the refs origin lists may all be newer than this clone, and git would then
   // pack history whose blobs the clone never had. Nor may it send a thin pack:

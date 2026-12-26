@@ -94,7 +94,7 @@ function RewindSection({ d, panel }: { d: Device; panel: ReturnType<typeof useDe
         label="Automatic snapshots"
         description={enabled === undefined
           ? "Update the daemon on this machine to manage snapshots."
-          : "Back up changes to the Git remote for Rewind and transfers to a fresh clone on another machine."}
+          : "Back up changes to the Git remote for Rewind and transfers to a fresh clone on another machine. A repository anyone can read keeps its snapshots on this machine."}
       >
         {enabled === undefined ? <StatePill tone="muted">Unavailable</StatePill> : (
           <ConsequentialSwitch
@@ -107,6 +107,8 @@ function RewindSection({ d, panel }: { d: Device; panel: ReturnType<typeof useDe
                 { k: "Saved", v: "Working files, including uncommitted edits" },
                 { k: "Backup", v: "Hidden refs on each repository’s Git remote" },
                 { k: "Readable by", v: "Anyone with repository read access", tone: "warn" },
+                { k: "Public repos", v: "Snapshots stay on this machine" },
+                { k: "Left out", v: "Untracked .env files" },
                 { k: "Fresh clone", v: "Only saved snapshots can carry uncommitted edits to another machine" },
                 { k: "Local work", v: "Git scans around turns and during sync" },
               ],
