@@ -126,8 +126,8 @@ function* schema(value: unknown, job: IngestJob): Generator<void> {
   }
   requireValue(meta.planTools === undefined || Array.isArray(meta.planTools));
   for (const tool of meta.planTools ?? []) {
-    fields(tool,['name','input','occurrence']);
-    requireValue(['ExitPlanMode','TaskCreate','TaskUpdate'].includes(tool.name) && object(tool.input) && typeof tool.occurrence === 'string' && /^[0-9a-f]{64}$/.test(tool.occurrence));
+    fields(tool,['name','input','occurrence','toolUseId','at']);
+    requireValue(['ExitPlanMode','TaskCreate','TaskUpdate'].includes(tool.name) && object(tool.input) && typeof tool.occurrence === 'string' && /^[0-9a-f]{64}$/.test(tool.occurrence) && (tool.toolUseId === undefined || typeof tool.toolUseId === 'string' && tool.toolUseId.length > 0 && tool.toolUseId.length <= 256) && (tool.at === undefined || typeof tool.at === 'number' && Number.isFinite(tool.at) && tool.at > 0));
     yield;
   }
   if (meta.subagent !== undefined) { fields(meta.subagent,['description','agentType']); strings(meta.subagent,['description','agentType']); }

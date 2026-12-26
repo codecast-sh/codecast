@@ -182,6 +182,7 @@ function plans() {
   ];
   const planRows = [
     under("progress_events", "by_plan_id", "plan_id"),
+    under("plan_versions", "by_plan_called", "plan_id"),
     under("orchestration_events", "by_plan_id", "plan_id"),
     { ...artifactBase, table: "artifacts", index: "by_plan", field: "plan_id", value: idOf },
   ];
@@ -189,6 +190,7 @@ function plans() {
     { table: "doc_snapshots", index: "id_version", field: "id", value: (d: any) => String(d._id), ...HEAVY },
     { table: "doc_deltas", index: "id_version", field: "id", value: (d: any) => String(d._id) },
     under("doc_presence", "by_doc", "doc_id"),
+    under("plan_versions", "by_doc_called", "doc_id"),
     under("data_queries", "by_doc_qkey", "doc_id"),
     under("live_search", "by_doc", "doc_id"),
   ];

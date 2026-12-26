@@ -33,6 +33,8 @@ export const CONVERSATION_ROW_TABLES: ReadonlyArray<readonly [string, string] | 
   ["pending_permissions", "by_conversation_status"],
   ["session_decisions", "by_conversation_status"],
   ["session_goals", "by_conversation"],
+  // The versions this session sent of its plan: its words, kept in rows of their own (planVersionsSchema.ts).
+  ["plan_versions", "by_conversation_called"],
   ["subagent_slots", "by_conversation"],
   ["thread_state_events", "by_conversation_at"],
   ["priority_classifications", "by_conversation_at"],
