@@ -11,7 +11,8 @@ export function leftText(left: readonly Left[], t: TranslateFn, locale?: AppLoca
     footers: t("footers"),
     comments: t("comments"),
     shapes: t("shapes"),
-    images: t("images"),
+    // Pictures are only ever left out some at a time (the first ones are kept), so the page says "some".
+    images: t("some images"),
   };
   const things = named.map((k) => words[k as Exclude<Left, "other">]);
   if (left.includes("other")) things.push(t("other content"));

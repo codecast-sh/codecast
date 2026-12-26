@@ -56,6 +56,8 @@ export type PProps = {
   numId?: number;
   ilvl?: number;
   pageBreakBefore?: boolean;
+  /** A tracked change deleted the paragraph mark: the paragraph is not a paragraph of its own once the change is accepted, and takes no number. */
+  markDeleted?: boolean;
 };
 
 export const isOn = (v: string | undefined) => !(v === "0" || v === "false" || v === "off" || v === "none");
@@ -127,7 +129,7 @@ export function readRPr(sc: Scanner, into: RProps): void {
   });
 }
 
-/** Reads the `w:pPr` the scanner has just opened into `into`. The paragraph mark's own look (`w:rPr`) and changes it records are never read. */
+/** Reads the `w:pPr` the scanner has just opened into `into`. The paragraph mark's own look (`w:rPr`) and changes it records are never read; only whether a tracked change deleted the mark is. */
 export function readPPr(sc: Scanner, into: PProps): void {
   eachChild(sc, (name) => {
     switch (name) {
@@ -139,6 +141,12 @@ export function readPPr(sc: Scanner, into: PProps): void {
       }
       case "w:bidi": into.bidi = isOn(sc.attr("w:val")); break;
       case "w:pageBreakBefore": into.pageBreakBefore = isOn(sc.attr("w:val")); break;
+      // The paragraph mark's own look is not read, except whether a tracked change deleted it.
+      case "w:rPr":
+        eachChild(sc, (n) => {
+          if (n === "w:del" || n === "w:moveFrom") into.markDeleted = true;
+        });
+        return Walk.Done;
       case "w:outlineLvl": into.outline = intAttr(sc.attr("w:val"), 0, 9); break;
       case "w:ind": {
         const ind: NonNullable<PProps["ind"]> = {};

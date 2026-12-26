@@ -379,8 +379,17 @@ test("what the file holds that is not shown is named in one quiet line with Down
 test("a cut document that also leaves things out says both in the one line", async () => {
   data = { ...(await parseDocPreview(docxOf(p(r("some text"))), "a.docx")), cut: true, left: ["images"] };
   mount(card({ actions: <button>Download</button> }));
-  expect(drawn().textContent).toContain("Showing the first part of this document Images aren't shown");
+  expect(drawn().textContent).toContain("Showing the first part of this document Some images aren't shown");
   expect([...drawn().querySelectorAll("button")]).toHaveLength(1);
+});
+
+test("pictures are said to be left out some at a time, alone and among other things", () => {
+  data = { blocks: [], notes: [], images: [], cut: false, left: ["images"] };
+  mount(card({ actions: <button>Download</button> }));
+  expect(drawn().querySelector("[data-doc-left]")!.textContent).toBe("Some images aren't shown");
+  data = { ...data, left: ["headers", "images", "other"] };
+  mount(card({ actions: <button>Download</button> }));
+  expect(drawn().querySelector("[data-doc-left]")!.textContent).toBe("Headers, some images, and other content aren't shown");
 });
 
 test("a document with nothing drawn that left something out is not called empty", () => {

@@ -22,7 +22,8 @@ import type { Styles } from "./styles";
 import { Cut, type Events, type Scanner } from "./xml";
 
 export type Rel = { target: string; external: boolean; type: string };
-export type Field = { phase: "instr" | "result"; instr: string; href?: string };
+/** An open complex field: its instruction, the address it names, what `ctx.seen` stood at when its result began, and the answer a legacy form field holds. */
+export type Field = { phase: "instr" | "result"; instr: string; href?: string; seen: number; answer?: string };
 export type NoteKind = "footnote" | "endnote";
 
 /** The relationships of a part, and whether some were left out for want of room (a lookup that finds none then says the document was cut). */
@@ -74,6 +75,12 @@ export class Ctx {
   cut = false;
   /** What the document holds that is not drawn and not a placeholder (see `omit`). */
   readonly left = new Set<Left>();
+  /**
+   * Counts what the document holds in what has been read: everything shown, and everything that is there and shows nothing (text a
+   * tracked change deleted, text a run hides). Two readings of it with the same number between them held nothing, and nothing
+   * more: content that shows nothing is not content that holds nothing.
+   */
+  seen = 0;
   nest = 0;
   private blocks = DOC_PREVIEW_MAX_BLOCKS;
   private chars = DOC_PREVIEW_MAX_CHARS;
@@ -171,7 +178,7 @@ export class Ctx {
    * The mark a note is shown with, giving it the next of its own kind when it is new (`first`): footnotes count on their own, and so do
    * endnotes. Undefined once a document has more notes than are kept, and the document says it was cut.
    */
-  noteNumber(kind: NoteKind, id: string): { n: number; label: string; first: boolean } | undefined {
+  noteNumber(kind: NoteKind, id: string, custom = false): { n: number; label: string; first: boolean } | undefined {
     const key = `${kind}:${id}`;
     const known = this.notes.get(key);
     if (known !== undefined) return { ...known, first: false };
@@ -179,11 +186,21 @@ export class Ctx {
       this.cut = true;
       return undefined;
     }
-    const label = formatNumber(++this.noteCount[kind], this.noteFormat[kind]);
+    // A reference that carries a mark of its own (`w:customMarkFollows`) is neither counted nor numbered: its mark is set when it is read.
+    const label = custom ? "" : formatNumber(++this.noteCount[kind], this.noteFormat[kind]);
     this.noteOrder.push({ kind, id, label });
     const got = { n: this.noteOrder.length, label };
     this.notes.set(key, got);
     return { ...got, first: true };
+  }
+
+  /** The mark a note with a mark of its own is shown with. */
+  setNoteLabel(kind: NoteKind, id: string, label: string): void {
+    const known = this.notes.get(`${kind}:${id}`);
+    if (!known) return;
+    known.label = label;
+    const entry = this.noteOrder[known.n - 1];
+    if (entry) entry.label = label;
   }
 
   /** The path of the image part a relationship names, and whether the image is kept: a document with more images than are kept shows the rest as placeholders. */

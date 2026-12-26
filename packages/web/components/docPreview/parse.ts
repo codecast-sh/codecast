@@ -115,6 +115,9 @@ export async function parseDocPreview(bytes: Uint8Array, name: string): Promise<
     throw e;
   }
 
+  // A body with no block that held text (deleted, or hidden) is not an empty document: what it holds is not shown, and the page says so.
+  if (!blocks.length && ctx.seen > 0) ctx.omit();
+
   // The notes the body mentioned: footnotes and endnotes, each from its own part, with its own relationships.
   const bodies = new Map<string, Block[]>();
   for (const [kind, type, tag] of [["footnote", "footnotes", "w:footnote"], ["endnote", "endnotes", "w:endnote"]] as const) {
@@ -135,6 +138,8 @@ export async function parseDocPreview(bytes: Uint8Array, name: string): Promise<
       else throw e;
     }
   }
+  // A note the file does not hold (no such part, or no such note in it) would be listed blank: the document says it is not all shown.
+  if (ctx.noteOrder.some((n) => !bodies.has(`${n.kind}:${n.id}`))) ctx.omit();
   // Footnotes are listed before endnotes, each in the order it was mentioned; a note's `n` is its place in the order of mention.
   const notes = ctx.noteOrder
     .map((n, i) => ({ n: i + 1, label: n.label, kind: n.kind, blocks: bodies.get(`${n.kind}:${n.id}`) ?? [] }))

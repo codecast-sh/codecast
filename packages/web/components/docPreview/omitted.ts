@@ -26,6 +26,13 @@ export function holdsContent(sc: Scanner, comments: boolean): boolean {
       case "w:pict":
       case "w:object":
       case "w:sym":
+      // An equation, and the data of a form field or a control (a tick box, a list), are content with no text in it.
+      case "m:oMath":
+      case "m:oMathPara":
+      case "w:ffData":
+      case "w14:checkbox":
+      case "w:dropDownList":
+      case "w:comboBox":
         return true;
       case "w:fldSimple":
         // A page number is skipped with the result it shows.

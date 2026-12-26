@@ -6,4 +6,5 @@ import type { Inline } from "./model";
 export function put(st: St, item: Inline): void {
   st.ctx.inline(st.para.runs, item);
   st.visible = true;
+  st.ctx.seen++;
 }

@@ -11,24 +11,52 @@ import type { Scanner } from "./xml";
 export const BOX_CHECKED = "\u2612";
 export const BOX_EMPTY = "\u2610";
 
-/** A field's begin, separate and end marks: the instruction is never shown, the result is. */
-export function fieldChar(ctx: Ctx, type: string | undefined): void {
+/**
+ * Fields that show nothing on purpose, whatever their instruction says: index and table-of-contents markers, values a document keeps
+ * for itself, the data of a form field (read apart: its answer is shown), and the frame of a drawing. Any other field that ends with
+ * no result has an instruction that is the only place its text lives (an equation, a button's label), and the page says it is left out.
+ */
+const SILENT_FIELDS = new Set(["TC", "TCA", "XE", "TA", "RD", "SET", "ASK", "PRIVATE", "BOOKMARK", "FORMTEXT", "FORMCHECKBOX", "FORMDROPDOWN", "SHAPE", "ADDIN", "HYPERLINK"]);
+
+/** Notes that a field ended: with no result, and an instruction a person would have read, the document holds text the page cannot show. */
+function ended(ctx: Ctx, field: Field): void {
+  if (ctx.seen !== field.seen) return;
+  const code = /^\s*([A-Za-z][A-Za-z0-9_.]*)/.exec(field.instr)?.[1];
+  if (code && !SILENT_FIELDS.has(code.toUpperCase())) ctx.omit();
+}
+
+/**
+ * A field's begin, separate and end marks: the instruction is never shown, the result is. A field that has just ended is returned, so
+ * that a form field's answer is shown when its result showed nothing.
+ */
+export function fieldChar(ctx: Ctx, type: string | undefined): Field | undefined {
   if (type === "begin") {
     if (ctx.fields.length >= DOC_PREVIEW_MAX_FIELD_DEPTH) {
       // A field this deep is counted, not kept: what is inside it is not shown, and the document says so.
       ctx.fieldOverflow++;
       ctx.cut = true;
-    } else ctx.fields.push({ phase: "instr", instr: "" });
+    } else ctx.fields.push({ phase: "instr", instr: "", seen: ctx.seen });
   } else if (type === "separate") {
     const field = ctx.fields[ctx.fields.length - 1];
     if (field && ctx.fieldOverflow === 0) {
       field.phase = "result";
       field.href = linkOfInstruction(field.instr);
+      field.seen = ctx.seen;
     }
   } else if (type === "end") {
     if (ctx.fieldOverflow > 0) ctx.fieldOverflow--;
-    else ctx.fields.pop();
+    else {
+      const field = ctx.fields.pop();
+      if (field) ended(ctx, field);
+      return field;
+    }
   }
+  return undefined;
+}
+
+/** A field written as one element (`w:fldSimple`) ends the same way: `seen` is what `ctx.seen` stood at before its content. */
+export function simpleFieldEnded(ctx: Ctx, instr: string, seen: number): void {
+  ended(ctx, { phase: "result", instr, seen });
 }
 
 /** The address a HYPERLINK field names, when it is one a person may be sent to. */
@@ -43,14 +71,37 @@ export function fieldMarksOf(ctx: Ctx, sc: Scanner): void {
   const target = sc.depth - 1;
   while (sc.depth > target) {
     if (!sc.next()) return;
-    if (sc.type === 1 && sc.name === "w:fldChar") fieldChar(ctx, sc.attr("w:fldCharType"));
+    if (sc.type !== 1) continue;
+    switch (sc.name) {
+      case "w:fldChar":
+        fieldChar(ctx, sc.attr("w:fldCharType"));
+        break;
+      // What a tracked change deleted shows nothing and still holds what it held.
+      case "w:delText":
+      case "w:t":
+        if (/\S/.test(sc.text())) ctx.seen++;
+        break;
+      case "w:drawing":
+      case "w:pict":
+      case "w:object":
+      case "w:sym":
+      case "m:oMath":
+        ctx.seen++;
+        break;
+    }
   }
 }
 
 /** A field's instruction ends with its paragraph: one that has not reached its `separate` by then never will in a file Word wrote, and left open it would hide the rest of the document. A field in its result goes on across paragraphs. */
-export function closeInstructions(ctx: Ctx): void {
-  while (ctx.fields.length && ctx.fields[ctx.fields.length - 1].phase === "instr") ctx.fields.pop();
+export function closeInstructions(ctx: Ctx): Field[] {
+  const closed: Field[] = [];
+  while (ctx.fields.length && ctx.fields[ctx.fields.length - 1].phase === "instr") {
+    const field = ctx.fields.pop()!;
+    ended(ctx, field);
+    closed.push(field);
+  }
   ctx.fieldOverflow = 0;
+  return closed;
 }
 
 /**

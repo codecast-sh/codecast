@@ -5,7 +5,7 @@
 import { unescapeUpTo } from "../filePreview/unescape";
 import type { Ctx, NoteKind } from "./context";
 import { readDrawing } from "./drawing";
-import { closeInstructions, fieldChar, fieldMarksOf, linkOfInstruction, readControlAnswer, readFormData } from "./fields";
+import { closeInstructions, fieldChar, fieldMarksOf, linkOfInstruction, readControlAnswer, readFormData, simpleFieldEnded } from "./fields";
 import { put } from "./inline";
 import { fitTicks, ticksOf, wordAfter } from "./layout";
 import {
@@ -46,7 +46,8 @@ export type St = {
   /** Characters of the word the text taken so far ends in (layout.ts `ticksOf`): the next text may join it, and the word goes on. */
   word: number;
 };
-type RunState = { eff: RProps };
+/** The run being read: its look, and a note reference in it that carries a mark of its own and is waiting for the text that is the mark. */
+type RunState = { eff: RProps; mark?: { kind: NoteKind; id: string; n: number; first: boolean } };
 type WalkResult = (typeof Walk)[keyof typeof Walk] | void;
 
 // ── Blocks ──────────────────────────────────────────────────────────────────
@@ -129,7 +130,8 @@ function readParagraph(ctx: Ctx, sc: Scanner, out: Block[], d: Depth): void {
       out.push({ k: "pb" });
     }
     // Counters move for every numbered paragraph, kept or not, as Word's do.
-    const list = eff.numId ? ctx.numbering.next(eff.numId, eff.ilvl ?? 0) : undefined;
+    // A paragraph whose mark a tracked change deleted is gone once it is accepted, and takes no number.
+    const list = eff.numId && !direct.markDeleted ? ctx.numbering.next(eff.numId, eff.ilvl ?? 0) : undefined;
     // A numbered heading shows its number in its text, as Word does, and is not a list item.
     // A label is a few characters at most (a level's text is cut at 64 and takes at most nine numbers), spent from the document's.
     if (list && level) {
@@ -162,8 +164,9 @@ function readParagraph(ctx: Ctx, sc: Scanner, out: Block[], d: Depth): void {
     return contentChild(st, name);
   });
   begin();
+  // An instruction that was never closed has no result: a form field's answer is shown, as at its end.
+  for (const field of closeInstructions(ctx)) if (field.answer && ctx.seen === field.seen) addText(st, field.answer, st.baseR);
   finishPara(st);
-  closeInstructions(ctx);
 }
 
 /** Puts the paragraph in the blocks if it holds anything but space, then the text boxes it carried. */
@@ -218,9 +221,12 @@ function contentChild(st: St, name: string): WalkResult {
     }
     case "w:fldSimple": {
       if (!ctx.enter()) return;
-      ctx.fields.push({ phase: "result", instr: "", href: linkOfInstruction(sc.attr("w:instr") ?? "") });
+      const instr = sc.attr("w:instr") ?? "";
+      const seen = ctx.seen;
+      ctx.fields.push({ phase: "result", instr: "", href: linkOfInstruction(instr), seen });
       readContent(st);
       ctx.fields.pop();
+      simpleFieldEnded(ctx, instr, seen);
       ctx.leave();
       return Walk.Done;
     }
@@ -257,15 +263,14 @@ function contentChild(st: St, name: string): WalkResult {
 }
 
 /**
- * A content control inside a paragraph: its content is read as the paragraph's own. A control whose content shows nothing (a check box
+ * A content control inside a paragraph: its content is read as the paragraph's own. A control whose content holds nothing (a check box
  * that holds no glyph, a drop-down with an empty run) shows the answer its properties hold.
  */
 function readControl(st: St): void {
   const { ctx, sc } = st;
   if (!ctx.enter()) return;
   let answer: string | undefined;
-  const was = st.visible;
-  st.visible = false;
+  const seen = ctx.seen;
   eachChild(sc, (name) => {
     if (name === "w:sdtPr") {
       answer = readControlAnswer(sc);
@@ -277,8 +282,8 @@ function readControl(st: St): void {
     }
     ctx.unknown(name);
   });
-  if (!st.visible && answer && !ctx.inInstruction) addText(st, answer, st.baseR);
-  st.visible ||= was;
+  // Only content that holds nothing at all gives way to the answer: text a tracked change deleted or a run hides is still text.
+  if (ctx.seen === seen && answer && !ctx.inInstruction) addText(st, answer, st.baseR);
   ctx.leave();
 }
 
@@ -295,6 +300,18 @@ function readRun(st: St): void {
 
 function readRunBody(st: St, rs: RunState): void {
   eachChild(st.sc, (name) => runChild(st, rs, name));
+  // A reference with no mark after it in its run is shown with the usual star.
+  if (rs.mark) markNote(st, rs, "*");
+}
+
+/** Shows a note whose reference carries a mark of its own, with that mark. */
+function markNote(st: St, rs: RunState, mark: string): void {
+  const note = rs.mark;
+  rs.mark = undefined;
+  if (!note) return;
+  const label = mark.slice(0, 8) || "*";
+  st.ctx.setNoteLabel(note.kind, note.id, label);
+  put(st, { k: "fn", n: note.n, label, ...(note.first ? { first: true as const } : {}) });
 }
 
 const same = (a: Inline & { k: "t" }, b: Inline & { k: "t" }) =>
@@ -354,7 +371,10 @@ function addText(st: St, raw: string, eff: RProps, shows = true): void {
   if (eff.f) item.f = eff.f;
   const href = st.href ?? st.ctx.fieldHref;
   if (href) item.href = href;
-  if (shows && /\S/.test(text)) st.visible = true;
+  if (shows && /\S/.test(text)) {
+    st.visible = true;
+    st.ctx.seen++;
+  }
   const last = st.para.runs[st.para.runs.length - 1];
   if (last?.k === "t" && same(last, item)) last.text += text;
   else {
@@ -399,10 +419,20 @@ function runChild(st: St, rs: RunState, name: string): WalkResult {
       return Walk.Done;
     }
     case "w:t": {
-      if (!show()) return;
       const preserve = sc.attr("xml:space") === "preserve";
       const raw = sc.text();
-      addText(st, keep(ctx, preserve ? raw : trimXml(raw)), rs.eff);
+      // Text a run hides is not shown and is held.
+      if (!show()) {
+        if (/\S/.test(raw)) ctx.seen++;
+        return;
+      }
+      const text = keep(ctx, preserve ? raw : trimXml(raw));
+      // The text after a reference that carries its own mark is the mark.
+      if (rs.mark) {
+        markNote(st, rs, text.trim());
+        return;
+      }
+      addText(st, text, rs.eff);
       return;
     }
     case "w:tab":
@@ -424,22 +454,36 @@ function runChild(st: St, rs: RunState, name: string): WalkResult {
     }
     case "w:footnoteReference":
     case "w:endnoteReference": {
-      if (!show()) return;
+      if (!show()) {
+        ctx.seen++;
+        return;
+      }
       const kind: NoteKind = name === "w:footnoteReference" ? "footnote" : "endnote";
       const id = sc.attr("w:id");
-      const note = id === undefined ? undefined : ctx.noteNumber(kind, id);
-      if (note) put(st, { k: "fn", n: note.n, label: note.label, ...(note.first ? { first: true as const } : {}) });
+      const flag = sc.attr("w:customMarkFollows");
+      const custom = flag === "1" || flag === "true" || flag === "on";
+      const note = id === undefined ? undefined : ctx.noteNumber(kind, id, custom);
+      if (!note || !id) return;
+      // A note with a mark of its own is not counted: its mark is the text that follows, in this run.
+      if (custom) rs.mark = { kind, id, n: note.n, first: note.first };
+      else put(st, { k: "fn", n: note.n, label: note.label, ...(note.first ? { first: true as const } : {}) });
       return;
     }
     case "w:fldChar": {
       const type = sc.attr("w:fldCharType");
       // A legacy form field keeps its answer in its data, not in a result: a ticked box has no text to show.
       const answer = type === "begin" && show() ? readFormData(sc) : undefined;
-      fieldChar(ctx, type);
-      if (answer) addText(st, answer, rs.eff);
+      const ended = fieldChar(ctx, type);
+      // The answer is shown when the field's result shows nothing (a result that says it is the answer is not said twice).
+      if (answer) {
+        const field = ctx.fields[ctx.fields.length - 1];
+        if (field && ctx.fieldOverflow === 0) field.answer = answer;
+      }
+      if (ended?.answer && ctx.seen === ended.seen) addText(st, ended.answer, rs.eff);
       return type === "begin" ? Walk.Done : undefined;
     }
     case "w:sym":
+      ctx.seen++;
       if (show()) addText(st, symbolText(sc.attr("w:font"), sc.attr("w:char")), rs.eff);
       return;
     case "w:instrText": {
@@ -450,17 +494,21 @@ function runChild(st: St, rs: RunState, name: string): WalkResult {
     }
     case "w:drawing":
     case "w:pict":
+      ctx.seen++;
       if (show()) readDrawing(st, readBlocks);
       return Walk.Done;
     case "w:object":
     case "w:control":
+      ctx.seen++;
       if (show()) put(st, { k: "ph", what: "object" });
       return;
     case "w:contentPart":
+      ctx.seen++;
       if (show()) put(st, { k: "ph", what: "ink" });
       return;
     case "m:oMath":
     case "m:oMathPara":
+      ctx.seen++;
       if (show()) put(st, { k: "ph", what: "equation" });
       return;
     case "mc:AlternateContent":
