@@ -1129,6 +1129,7 @@ export function registerBrowserCommand(program: Command, deps: PublishDeps): voi
   targetFlags(br.command("viewport [size]"))
     .description("Resize the page, or emulate a device: desktop, laptop, wide, tablet, mobile, mobile-small")
     .option("--reset", "Back to the real window size")
+    .option("--no-shot", "Accepted like on the other verbs; a resize takes no screenshot")
     .option("--tab <id>", "Act on a specific tab")
     .action(async (size: string | undefined, o: { reset?: boolean; tab?: string }) => {
       await act(o, async (page) => {

@@ -15,6 +15,7 @@ import * as Haptics from 'expo-haptics';
 import { create } from 'zustand';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import type { PendingComment } from '@codecast/web/lib/quoteFormat';
+import { isPlanNote } from '@codecast/web/lib/planReview';
 import { Text as RNText, TextInput } from '@/components/Themed';
 import { themedStyles, useTheme } from '@/constants/Theme';
 
@@ -120,7 +121,7 @@ export function CommentEditorPanel({ target }: { target: CommentEditorTarget }) 
         <RNView style={styles.card}>
           <RNView style={styles.head}>
             <Feather name="message-square" size={14} color={Theme.accent} />
-            <RNText style={styles.headText}>Comment · goes with your next message</RNText>
+            <RNText style={styles.headText}>Comment · goes with {isPlanNote(comment) ? 'Request changes' : 'your next message'}</RNText>
           </RNView>
           {quote ? (
             <ScrollView style={styles.quoteBox} contentContainerStyle={styles.quoteInner}>

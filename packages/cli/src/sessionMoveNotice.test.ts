@@ -275,8 +275,11 @@ describe("reorientationNotice with a restored snapshot", () => {
     expect(n).not.toContain("rebuilt from the previous machine");
   });
   test("names what the move stops on the previous machine, tagged by how it was started", () => {
-    const n = reorientationNotice({ destination: "host", newCwd: "/w", oldCwd: "/l", machineChanged: true, stoppedOnSource: [{ name: "ffmpeg", via: "background" }, { name: "bun", via: "tmux" }] })!;
+    const n = reorientationNotice({ destination: "host", newCwd: "/w", oldCwd: "/l", machineChanged: true, outsideOnSource: [{ name: "ffmpeg", via: "background" }, { name: "bun", via: "tmux" }] })!;
     expect(n).toContain("ffmpeg (backgrounded), bun (in a tmux pane)");
-    expect(reorientationNotice({ destination: "host", newCwd: "/w", machineChanged: true, stoppedOnSource: [] })).not.toContain("The move stops");
+    expect(reorientationNotice({ destination: "host", newCwd: "/w", machineChanged: true, outsideOnSource: [] })).not.toContain("The move stops");
+    const both = reorientationNotice({ destination: "host", newCwd: "/w", machineChanged: true, outsideOnSource: [{ name: "tmux session dev", via: "left_running" }, { name: "ffmpeg", via: "background" }] })!;
+    expect(both).toMatch(/still has these running on the previous machine[^\n]*tmux session dev/);
+    expect(both).toMatch(/The move stops[^\n]*: ffmpeg \(backgrounded\)\./);
   });
 });

@@ -9,10 +9,14 @@ import { Text as RNText } from '@/components/Themed';
 import { useTheme } from '@/constants/Theme';
 import { formatRelativeTime } from '@/components/sessionFormat';
 import { useLateAnswerResend } from '@codecast/web/hooks/useLateAnswerResend';
+import { useMountEffect } from '@codecast/web/hooks/useMountEffect';
+import { noteCallRefused } from '@codecast/web/lib/lateRefusals';
 
 export function LateAnswerRail({ notice, conversationId, timestamp }: { notice: LateAnswerNotice; conversationId?: string; timestamp?: number }) {
   const Theme = useTheme();
   const { offered, sent, send } = useLateAnswerResend(notice.notes, conversationId, timestamp);
+  // The card that sent the refused answer is open again.
+  useMountEffect(() => { if (notice.call && timestamp) noteCallRefused(notice.call, timestamp); });
   const press = () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     send();
