@@ -160,6 +160,15 @@ describe("the judge segment in a run", () => {
   const exitTaken = () => calls.filter((c) => c.route === "/cli/workflow-runs/progress" && c.body.node_status === "completed").map((c) => c.body.node_id).filter((id: string) => /^judge__(low|high|unscored)$/.test(id));
   const judgeRecord = () => calls.find((c) => c.route === "/cli/workflow-runs/progress" && c.body.node_id === "judge__judge" && c.body.node_status === "completed")?.body;
 
+  // The segment's scripts run `cast` in whatever shell started the run. In an agent session on a machine that is
+  // signed out, `cast` printed its answer and then exited 1, so the change went unscored.
+  test("a script's cast answers the same from inside an agent session", () => {
+    const run = (env: Record<string, string>) => spawnSync("cast", ["flow", "blind", "guidelines", "--base", "main", "--head", BRANCH], { cwd: repo, encoding: "utf8", env: { ...process.env, CLAUDE_CODE_SESSION_ID: "", ...env } });
+    const inside = run({ CLAUDE_CODE_SESSION_ID: "5b0c6a5e-0000-4000-8000-000000000001" });
+    expect({ status: inside.status, stderr: inside.stderr }).toEqual({ status: 0, stderr: "" });
+    expect(inside.stdout).toBe(run({}).stdout);
+  });
+
   test("a score under the bar lands; the call read the change blind, and the score is on the run", async () => {
     answer = { ok: true, text: '{"risk": 20, "why": "Doubles a value; the store write is unchanged."}', json: { risk: 20, why: "Doubles a value; the store write is unchanged." }, cost_usd: 0.05 };
     expect(await runWorkflow(parseWorkflowSource(GRAPH), options())).toBe("completed");
