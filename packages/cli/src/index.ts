@@ -182,6 +182,7 @@ import {
 import { parseSessionFile, extractSlug, extractCwd } from "./parser.js";
 import { SyncService } from "./syncService.js";
 import { resolveLocalProjectPath, claudeProjectDirName } from "./projectPathResolver.js";
+import { inheritedClaudeProjectsDir } from "./claudeConfigDirs.js";
 import type { DoctorDeps } from "./doctor.js";
 import { CHECK_CONFIG_REL_PATH } from "./checkConfigPath.js";
 import { deviceId, deviceLabel } from "./remote/device.js";
@@ -8571,7 +8572,7 @@ interface ReconstitutionContext {
   config: Config;
 }
 
-function claudeSessionPath(sessionId: string, projectPath?: string | null, projectsDir = path.join(os.homedir(), ".claude", "projects")): string {
+function claudeSessionPath(sessionId: string, projectPath?: string | null, projectsDir = inheritedClaudeProjectsDir()): string {
   const projectSlug = claudeProjectDirName(projectPath || process.cwd());
   const projectDir = path.join(projectsDir, projectSlug);
   return path.join(projectDir, `${sessionId}.jsonl`);

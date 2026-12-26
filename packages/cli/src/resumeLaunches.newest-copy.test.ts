@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { spawn } from "./proc.js";
+import { writeClaudeCodeSession } from "./jsonlGenerator.js";
 import { claudeProjectDirName } from "./projectPathResolver.js";
 import { resolveLocalSession } from "./remote/localSession.js";
 import { personEnv } from "./sessionIdentity.js";
@@ -17,12 +18,13 @@ let server: ReturnType<typeof Bun.serve>;
 let asked: string[];
 let projectPath: string;
 
-const transcript = (cwd: string) => path.join(home, ".claude", "projects", claudeProjectDirName(cwd), `${SESSION}.jsonl`);
-function write(cwd: string, content: string, daysAgo: number) {
-  fs.mkdirSync(path.dirname(transcript(cwd)), { recursive: true });
-  fs.writeFileSync(transcript(cwd), JSON.stringify({ type: "user", cwd, message: { role: "user", content } }) + "\n");
+const transcript = (cwd: string, config = ".claude") => path.join(home, config, "projects", claudeProjectDirName(cwd), `${SESSION}.jsonl`);
+function write(cwd: string, content: string, daysAgo: number, config?: string) {
+  const file = transcript(cwd, config);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ type: "user", cwd, message: { role: "user", content } }) + "\n");
   const at = new Date(Date.now() - daysAgo * DAY);
-  fs.utimesSync(transcript(cwd), at, at);
+  fs.utimesSync(file, at, at);
 }
 
 beforeEach(() => {
@@ -46,7 +48,7 @@ beforeEach(() => {
     import * as fs from "node:fs";
     import { claudeProjectDirName } from ${JSON.stringify(slug)};
     const id = process.argv[process.argv.indexOf("--resume") + 1];
-    const file = ${JSON.stringify(path.join(home, ".claude", "projects"))} + "/" + claudeProjectDirName(process.cwd()) + "/" + id + ".jsonl";
+    const file = (process.env.CLAUDE_CONFIG_DIR || ${JSON.stringify(path.join(home, ".claude"))}) + "/projects/" + claudeProjectDirName(process.cwd()) + "/" + id + ".jsonl";
     fs.writeFileSync(${JSON.stringify(path.join(home, "opened"))}, fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "nothing in its own folder");
   `);
   fs.writeFileSync(path.join(home, "bin", "claude"), `#!/bin/sh\nexec "${process.execPath}" "${path.join(home, "bin", "claude.ts")}" "$@"\n`, { mode: 0o755 });
@@ -57,10 +59,11 @@ afterEach(() => {
 });
 
 /** Runs cast in `cwd`; what claude opened is null when it never started. */
-async function cast(args: string[], cwd: string) {
+async function cast(args: string[], cwd: string, extraEnv: Record<string, string> = {}) {
+  const { CLAUDE_CONFIG_DIR: _own, ...env } = personEnv(process.env);
   const child = spawn(process.execPath, [path.join(import.meta.dir, "index.ts"), ...args], {
     cwd,
-    env: { ...personEnv(process.env), HOME: home, CODECAST_DIR: path.join(home, ".codecast"), CODECAST_CWD: cwd, CODECAST_NO_AUTOSTART: "1", CODECAST_TELEMETRY_DISABLED: "1", NO_COLOR: "1", PATH: `${path.join(home, "bin")}:${process.env.PATH}` },
+    env: { ...env, HOME: home, CODECAST_DIR: path.join(home, ".codecast"), CODECAST_CWD: cwd, CODECAST_NO_AUTOSTART: "1", CODECAST_TELEMETRY_DISABLED: "1", NO_COLOR: "1", PATH: `${path.join(home, "bin")}:${process.env.PATH}`, ...extraEnv },
     stdio: ["ignore", "pipe", "pipe"],
   });
   let out = "";
@@ -79,6 +82,14 @@ describe.each([["cast resume", ["resume", SESSION]], ["cast exec --resume", ["ex
     expect(r.opened, r.out).toContain("three days on");
     expect(r.code).toBe(0);
     expect(fs.readFileSync(transcript(moved), "utf8")).toContain("three days on");
+  }, 60_000);
+
+  test("puts the newest in the config dir CLAUDE_CONFIG_DIR names, which Claude reads", async () => {
+    write(app, "old copy", 3, ".claude-work");
+    write(moved, "three days on", 0, ".claude-work");
+    const r = await cast(args, app, { CLAUDE_CONFIG_DIR: path.join(home, ".claude-work") });
+    expect(r.opened, r.out).toContain("three days on");
+    expect(fs.existsSync(transcript(app))).toBe(false);
   }, 60_000);
 
   test.skipIf(process.getuid?.() === 0)("says so and does not start when the newest cannot be copied over an older one", async () => {
@@ -114,4 +125,15 @@ test("a move takes the newest transcript, also when only an older one names a fo
   expect(resolveLocalSession(SESSION, projects)).toMatchObject({ cwd: moved, jsonlPath: transcript(moved) });
   fs.rmSync(moved, { recursive: true });
   expect(resolveLocalSession(SESSION, projects)).toMatchObject({ cwd: app, jsonlPath: transcript(moved) });
+});
+
+test("a transcript rebuilt from the server goes where Claude reads it too", () => {
+  const own = process.env.CLAUDE_CONFIG_DIR;
+  process.env.CLAUDE_CONFIG_DIR = path.join(home, ".claude-work");
+  try {
+    expect(writeClaudeCodeSession("{}\n", SESSION, app).filePath).toBe(transcript(app, ".claude-work"));
+  } finally {
+    if (own === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+    else process.env.CLAUDE_CONFIG_DIR = own;
+  }
 });

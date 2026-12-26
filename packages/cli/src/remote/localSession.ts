@@ -75,7 +75,6 @@ export function cwdFromTranscript(jsonlPath: string, slug = path.basename(path.d
   return launch ?? last;
 }
 
-/** Locate a session's JSONL + cwd on this machine by session id. */
 /** The newest of the session's transcripts here, and the folder it runs in. */
 export function resolveLocalSession(sessionId: string, projects = CLAUDE_PROJECTS): LocalSession {
   if (!fs.existsSync(projects)) {
