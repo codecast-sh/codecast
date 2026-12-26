@@ -7306,7 +7306,7 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   setDeviceReservation: (deviceId: string, purpose: string) => void;
   /** Settings > Machines' "Accept direct links" (peer-transport.md); the server home is devices.direct_links_off. */
   setDeviceDirectLinks: (deviceId: string, enabled: boolean) => void;
-  /** Settings > Devices' "Own browser" (convex/hostBrowser.ts); the owner is named for an agent box. */
+  /** Settings > Devices' "Agents use its browser" (convex/hostBrowser.ts); the owner is named for an agent box. */
   setHostBrowser: (deviceId: string, position: HostBrowserPosition, ownerUserId?: string) => void;
   setDeviceAppearance: (deviceId: string, change: { display_name?: string; icon?: string; icon_color?: string }, ownerUserId?: string) => void;
   /** Put one of the viewer's accounts in exactly these teams' pools (empty

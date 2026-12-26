@@ -4,7 +4,7 @@ import { useState } from "react";
 import { HOST_BROWSER_POSITIONS, hostBrowserPosition, widensHostBrowser, type HostBrowserPosition } from "@codecast/shared/contracts/hostBrowser";
 import { useInboxStore } from "../../store/inboxStore";
 import { SwitchReview } from "../consequential/ConsequentialSwitch";
-import { HOST_BROWSER_LABEL, hostBrowserLedger } from "../consequential/hostBrowserLedger";
+import { HOST_BROWSER_LABEL, HOST_BROWSER_NAME, hostBrowserLedger } from "../consequential/hostBrowserLedger";
 import { deviceDisplayName, type Device } from "../DeviceBadge";
 import { SegmentedToggle } from "../SegmentedToggle";
 
@@ -23,7 +23,7 @@ export function HostBrowserControl({ d, ownerUserId }: { d: Pick<Device, "device
 
   return (
     <div data-host-browser={now} className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 text-meta text-sol-text-muted">
-      <span className="font-medium">Agents use its browser</span>
+      <span className="font-medium">{HOST_BROWSER_NAME}</span>
       <span className="ml-auto">
         <SegmentedToggle
           size="sm"
@@ -39,7 +39,7 @@ export function HostBrowserControl({ d, ownerUserId }: { d: Pick<Device, "device
       </span>
       {asking && (
         <SwitchReview
-          ledger={hostBrowserLedger({ machine: deviceDisplayName(d as Device), from: now, to: asking })}
+          ledger={hostBrowserLedger({ machine: deviceDisplayName(d as Device), from: now, to: asking, bot: !!ownerUserId })}
           onClose={() => setAsking(null)}
           onConfirm={() => { set(asking); setAsking(null); }}
         />
