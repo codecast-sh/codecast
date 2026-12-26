@@ -8,6 +8,11 @@
 // checked before the file is kept: a page where a file should be (a proxy's
 // sign-in), a size that is not the one the message named, a status that is not 200.
 //
+// A server that asks for a client certificate gets the identity the app is armed with, through
+// `certificate` (the client certificate module's rule: only its own origin, for the first and the
+// current URL alike). Every other challenge, the server's own trust included, goes to the system.
+// The session lives only as long as the download, so nothing that presented the identity is shared.
+//
 // The bytes are written as they come into a partial file in the open's own folder,
 // and the file takes its name only when it is whole. A download task would keep its
 // partial file in the system's tmp, where a kill leaves it and no sweep of ours
@@ -28,6 +33,8 @@ enum FileViewerFailure: String, Error {
     case mismatch
     case http
     case insecure
+    case certRequired = "cert_required"
+    case certRejected = "cert_rejected"
     case cancelled
     case empty
     case damaged
@@ -59,9 +66,21 @@ enum FileViewerOrigin {
     }
 }
 
+/// What the download lends from the client certificate module (FileViewerCertificateLink): an answer to a
+/// certificate request, and a reading of a failed request. Injected, so this file builds without that module.
+struct FileViewerCertificate {
+    /// `ask`: the server of an armed origin asked for a certificate on this request, and one was sent or not.
+    typealias Ask = (presented: Bool, at: Date)
+    var answer: (URLSessionTask, URLAuthenticationChallenge) -> (URLSession.AuthChallengeDisposition, URLCredential?, Ask?)
+    /// Why a failed request to the armed origin was a refused certificate, or nil.
+    var refusal: (Error, URLSessionTask, Ask?) -> FileViewerFailure?
+}
+
 final class FileViewerDownload: NSObject, URLSessionDataDelegate {
     /// Lets a test change the session's configuration (a stand-in network). Nil in the app.
     static var configure: ((URLSessionConfiguration) -> Void)?
+    /// Set by the module at launch. Nil: no challenge is answered here.
+    static var certificate: FileViewerCertificate?
 
     private let request: FileViewerRequest
     private let destination: URL
@@ -71,6 +90,7 @@ final class FileViewerDownload: NSObject, URLSessionDataDelegate {
     private var task: URLSessionDataTask?
     private let lock = NSLock()
     private var failure: FileViewerFailure?
+    private var ask: FileViewerCertificate.Ask?
     private var done = false
     // Touched only on the session's delegate queue (serial).
     private var handle: FileHandle?
@@ -90,6 +110,7 @@ final class FileViewerDownload: NSObject, URLSessionDataDelegate {
         config.urlCache = nil
         config.httpCookieStorage = nil
         config.httpShouldSetCookies = false
+        config.urlCredentialStorage = nil
         config.timeoutIntervalForRequest = request.timeout
         config.timeoutIntervalForResource = max(request.timeout * 4, 120)
         #if !os(Linux)
@@ -152,6 +173,14 @@ final class FileViewerDownload: NSObject, URLSessionDataDelegate {
     }
 
     // MARK: URLSessionDataDelegate
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge, completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodClientCertificate,
+              let certificate = Self.certificate else { return completionHandler(.performDefaultHandling, nil) }
+        let answer = certificate.answer(task, challenge)
+        if let asked = answer.2 { lock.lock(); ask = asked; lock.unlock() }
+        completionHandler(answer.0, answer.1)
+    }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         guard request.url?.scheme?.lowercased() == "https" else {
@@ -219,6 +248,10 @@ final class FileViewerDownload: NSObject, URLSessionDataDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         lock.lock(); let reason = failure; lock.unlock()
         if let reason { return complete(.failure(reason)) }
+        if let error {
+            lock.lock(); let asked = ask; lock.unlock()
+            if let refused = Self.certificate?.refusal(error, task, asked) { return complete(.failure(refused)) }
+        }
         if let error = error as? URLError {
             switch error.code {
             case .timedOut: return complete(.failure(.timeout))

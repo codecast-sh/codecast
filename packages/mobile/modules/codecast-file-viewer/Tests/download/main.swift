@@ -21,6 +21,8 @@ struct Script {
     /// After this many chunks the answer stops and waits (the test looks around, then lets it go on).
     var holdAfter: Int? = nil
     var redirectTo: String? = nil
+    /// The connection fails with this (a server that turns a client away).
+    var failWith: URLError.Code? = nil
 }
 
 final class Stub: URLProtocol {
@@ -43,6 +45,7 @@ final class Stub: URLProtocol {
                 self.client?.urlProtocol(self, wasRedirectedTo: URLRequest(url: URL(string: to)!), redirectResponse: response)
                 return
             }
+            if let code = script.failWith { return self.client?.urlProtocol(self, didFailWithError: URLError(code)) ?? () }
             let response = HTTPURLResponse(url: url, statusCode: script.status, httpVersion: "HTTP/1.1", headerFields: script.headers)!
             self.client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
             for (i, chunk) in script.chunks.enumerated() {
@@ -161,6 +164,62 @@ removeFolder(hop.folder)
 let plain = run("http url", Script(chunks: chunks), url: "http://files.example.test/doc")
 yes("http url: insecure, nothing sent", fails(plain, .insecure))
 removeFolder(plain.folder)
+
+// 3b. The client certificate module's answers reach the session through `certificate`, and only for a client
+// certificate request: every other challenge goes to the system, as if the method were not there.
+final class NoSender: NSObject, URLAuthenticationChallengeSender {
+    func use(_ credential: URLCredential, for challenge: URLAuthenticationChallenge) {}
+    func continueWithoutCredential(for challenge: URLAuthenticationChallenge) {}
+    func cancel(_ challenge: URLAuthenticationChallenge) {}
+}
+func challenge(_ method: String) -> URLAuthenticationChallenge {
+    let space = URLProtectionSpace(host: "files.example.test", port: 443, protocol: "https", realm: nil, authenticationMethod: method)
+    return URLAuthenticationChallenge(protectionSpace: space, proposedCredential: nil, previousFailureCount: 0, failureResponse: nil, error: nil, sender: NoSender())
+}
+func answerTo(_ method: String) -> (URLSession.AuthChallengeDisposition, URLCredential?) {
+    let (folder, target) = newFolder("doc.pdf")
+    defer { removeFolder(folder) }
+    let request = FileViewerRequest(url: URL(string: "https://files.example.test/doc")!, headers: [:], maxBytes: 1000, expectedSize: nil, timeout: 5)
+    let download = FileViewerDownload(request: request, destination: target) { _ in }
+    let session = URLSession(configuration: .ephemeral)
+    defer { session.invalidateAndCancel() }
+    let task = session.dataTask(with: URL(string: "https://files.example.test/doc")!)
+    var got: (URLSession.AuthChallengeDisposition, URLCredential?)?
+    download.urlSession(session, task: task, didReceive: challenge(method)) { got = ($0, $1) }
+    return got ?? (.cancelAuthenticationChallenge, nil)
+}
+var asked: [String] = []
+let lent = URLCredential(user: "lent", password: "x", persistence: .none)
+FileViewerDownload.certificate = FileViewerCertificate(
+    answer: { _, ch in asked.append(ch.protectionSpace.authenticationMethod); return (.useCredential, lent, nil) },
+    refusal: { error, _, _ in (error as? URLError)?.code == .clientCertificateRequired ? .certRequired : nil })
+let given = answerTo(NSURLAuthenticationMethodClientCertificate)
+yes("certificate: a client certificate request is answered by the module's answer", given.0 == .useCredential && given.1 === lent && asked.count == 1)
+for method in [NSURLAuthenticationMethodServerTrust, NSURLAuthenticationMethodHTTPBasic, NSURLAuthenticationMethodNTLM] {
+    let other = answerTo(method)
+    yes("certificate: \(method) goes to the system", other.0 == .performDefaultHandling && other.1 == nil)
+}
+yes("certificate: the module was asked about nothing but the client certificate request", asked.count == 1, "\(asked)")
+FileViewerDownload.certificate = nil
+let alone = answerTo(NSURLAuthenticationMethodClientCertificate)
+yes("certificate: with no module a client certificate request goes to the system too", alone.0 == .performDefaultHandling && alone.1 == nil)
+
+var turnedAway = Script(chunks: [body]); turnedAway.failWith = .clientCertificateRequired
+let plainFail = run("no module", turnedAway)
+yes("certificate: with no module a refused connection is a plain error", fails(plainFail, .error), "\(String(describing: plainFail.result))")
+removeFolder(plainFail.folder)
+FileViewerDownload.certificate = FileViewerCertificate(
+    answer: { _, _ in (.performDefaultHandling, nil, nil) },
+    refusal: { error, _, _ in (error as? URLError)?.code == .clientCertificateRequired ? .certRequired : nil })
+let named = run("refused", turnedAway)
+yes("certificate: a connection the module calls a refused certificate ends with its own failure", fails(named, .certRequired), "\(String(describing: named.result))")
+yes("certificate: and leaves nothing", names(named.folder).isEmpty)
+removeFolder(named.folder)
+var timedOut = Script(chunks: [body]); timedOut.failWith = .timedOut
+let late = run("timeout", timedOut)
+yes("certificate: a failure the module does not call a refusal keeps its own reason", fails(late, .timeout), "\(String(describing: late.result))")
+removeFolder(late.folder)
+FileViewerDownload.certificate = nil
 
 // 4. A cancel while it arrives: cancelled, and the partial file is gone with it.
 let cancelled = run("cancel", Script(chunks: chunks + chunks, holdAfter: 2), during: { download, folder, _ in

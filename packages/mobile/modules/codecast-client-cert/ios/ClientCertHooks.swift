@@ -92,22 +92,11 @@ enum ClientCertHooks {
         return true
     }
 
-    /// The identity for a client certificate request, only when the request's
-    /// server, the task's current URL and the task's first URL are all the armed
-    /// origin; the system's default handling for everything else.
+    /// The answer to a client certificate request on a fetch or image task, from the one rule (ClientCertChallenge).
     private static func clientCertificateResponse(task: URLSessionTask, challenge: URLAuthenticationChallenge) -> (URLSession.AuthChallengeDisposition, URLCredential?) {
-        let space = challenge.protectionSpace
-        guard space.authenticationMethod == NSURLAuthenticationMethodClientCertificate,
-              space.protocol == "https" || space.protocol == nil,
-              let asked = ClientCertOrigin.of(URL(string: ClientCertOrigin.format(host: space.host, port: space.port)))
-        else { return (.performDefaultHandling, nil) }
-        guard ClientCertOrigin.of(task.currentRequest?.url) == asked, ClientCertOrigin.of(task.originalRequest?.url) == asked else {
-            return (.performDefaultHandling, nil)
-        }
-        let found = ClientCertState.shared.lookup(origin: asked)
-        if found.armed { ClientCertState.shared.noteChallenge(task: task.taskIdentifier, presented: found.identity != nil) }
-        guard let opened = found.identity else { return (.performDefaultHandling, nil) }
-        return (.useCredential, URLCredential(identity: opened.identity, certificates: opened.chain.isEmpty ? nil : opened.chain, persistence: .none))
+        let answer = ClientCertChallenge.answer(task: task, challenge: challenge)
+        if let ask = answer.ask { ClientCertState.shared.noteChallenge(task: task.taskIdentifier, presented: ask.presented) }
+        return (answer.disposition, answer.credential)
     }
 
     // MARK: - the live socket

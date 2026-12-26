@@ -24,6 +24,7 @@ public class CodecastFileViewerModule: Module {
         // is cut off. Queued on the main queue, so it runs before any open of the new JS.
         OnCreate {
             FileViewerPresence.shared.install()
+            FileViewerCertificateLink.install()
             DispatchQueue.main.async { FileViewerOpen.abandon() }
         }
 
