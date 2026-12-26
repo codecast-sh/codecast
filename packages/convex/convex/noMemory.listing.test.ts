@@ -3,7 +3,7 @@ import { ANA_TOKEN, finishBackends, seed } from "./originator.testkit";
 import { CALLER_SESSION_HEADER } from "@codecast/shared/contracts/memoryCaller";
 import { collectOrgSessions } from "./org";
 import { MEMORY_ROUTES, takesAgentRead } from "./lib/noMemory";
-import { TITLE_ROWS } from "./noMemory.openRoutes.testkit";
+import { NOT_SHOWN, TITLE_ROWS } from "./noMemory.openRoutes.testkit";
 
 afterEach(finishBackends);
 
@@ -226,7 +226,7 @@ describe("a listing for an agent leaves out a session without memory", () => {
   test("every route that leaves them out through its handler has a case here", () => {
     const handled = Object.entries(MEMORY_ROUTES).filter(([, rule]) => takesAgentRead(rule)).map(([route]) => route).sort();
     // The work objects that stay open and name a session only by its title are checked route by route in noMemory.titles.test.ts.
-    expect([...Object.keys(CASES), ...Object.keys(TITLE_ROWS)].sort()).toEqual(handled);
+    expect([...Object.keys(CASES), ...Object.keys(TITLE_ROWS), ...Object.keys(NOT_SHOWN)].sort()).toEqual(handled);
   });
 
   test("a task leaves out a session a person moved under one without memory, and that one above it", async () => {

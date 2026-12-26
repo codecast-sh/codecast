@@ -68,13 +68,11 @@ describe("every gated route is behind the gate", () => {
       const res = await w.t.fetch(path, { method: "POST", headers: { "Content-Type": "application/json", [CALLER_SESSION_HEADER]: "sess-quiet" }, body: JSON.stringify({ api_token: ANA_TOKEN, ...body }) });
       (res.status === 403 && (await res.json()).no_memory === true ? refused : ok).push(path);
     }
-    // Only a route that is never refused answers it: the project's context (less), and the work objects (a task, a pull request, a doc list or search), whose sessions and docs the function leaves out.
-    expect(ok.sort(), "a gated route that answered a session without memory").toEqual([
-      "/cli/artifacts/state", "/cli/brief/get", "/cli/docs/list", "/cli/docs/search", "/cli/org/proposal", "/cli/org/proposals",
-      "/cli/pr/show", "/cli/priorities/history", "/cli/priorities/list", "/cli/priorities/show", "/cli/projects/context",
-      "/cli/tasks/list", "/cli/work/context", "/cli/work/get",
-    ]);
-    expect(refused.length).toBe(Object.keys(MEMORY_ROUTES).length - 14);
+    // Only a route that is never refused answers it: the project's context (less), and the work objects (a task, a pull request, a doc list or search, a priority and its writes), whose sessions and docs the function leaves out.
+    const never = Object.entries(MEMORY_ROUTES).filter(([, rule]) => !("writes" in rule) && (rule.reads === "withheld" || rule.reads === "hides")).map(([path]) => path);
+    expect(ok.sort(), "a gated route that answered a session without memory").toEqual(never.sort());
+    expect(never.length).toBeGreaterThanOrEqual(25);
+    expect(refused.length).toBe(Object.keys(MEMORY_ROUTES).length - never.length);
   });
 });
 

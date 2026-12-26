@@ -94,6 +94,14 @@ export function sessionLeftOut(args: { agent_read?: boolean; no_memory?: boolean
   return args.no_memory ? () => true : args.agent_read ? leavesNoMemory : undefined;
 }
 
+/** The words a session carries (the fields a person typed or an agent wrote about it). */
+export type SessionWord = "title" | "subtitle" | "idle_summary" | "headline" | "thread_state" | "first_prompt";
+
+/** THE way a session's words go into an answer for an agent: undefined for a session `leftOut` (sessionLeftOut) names, the field itself for any other. The field is named by an argument so that a direct read (`conv.title`) is the thing noMemory.words.guard.test.ts counts. */
+export function wordOf<C extends Pick<Doc<"conversations">, SessionWord | "no_memory">, W extends SessionWord>(conv: C, word: W, leftOut?: (conv: C) => boolean): C[W] | undefined {
+  return leftOut?.(conv) ? undefined : conv[word];
+}
+
 /** Whether a doc was written by a session `sessionLeftOut` names, for a read that lists or searches docs. A doc named by its id is read as ever. One read per distinct session. */
 export function docLeftOut(ctx: { db: any }, args: { agent_read?: boolean; no_memory?: boolean }): ((doc: { conversation_id?: Id<"conversations"> }) => Promise<boolean>) | null {
   const leftOut = sessionLeftOut(args);

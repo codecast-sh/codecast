@@ -428,12 +428,13 @@ function cliWrite<A extends PropertyValidators>(
   touched: (a: ObjectType<A>, res: any) => Array<string | undefined> = (a: any) => [a.short_id],
 ) {
   return mutation({
-    args: { api_token: v.string(), conversation_id: v.optional(v.string()), ...args },
+    args: { api_token: v.string(), conversation_id: v.optional(v.string()), ...hiddenSessions, ...args },
     handler: async (ctx: any, a: any) => {
       const viewer = await tokenUser(ctx, a.api_token);
       if (!viewer) return { error: "Unauthorized" };
       const own = await callerPriority(ctx, viewer, a.conversation_id);
-      const res = await write(ctx, viewer, a);
+      // The priority it answers with leaves out the sessions an agent is not told of (`hides`, lib/noMemory.ts).
+      const res = await write(Object.create(ctx, { leftOut: { value: sessionLeftOut(a) } }), viewer, a);
       if (own && !(res && typeof res === "object" && "error" in res) && touched(a, res).some((id) => id?.trim().toLowerCase() === own.short_id)) {
         await ctx.db.patch(own._id, { written_at: Date.now() });
       }

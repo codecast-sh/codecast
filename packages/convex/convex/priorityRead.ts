@@ -92,7 +92,7 @@ export const HISTORY_REACH_READS = 1_200;
 /** Without --all or a status, a list leaves out what finished or went quiet longer ago than this. */
 const FINISHED_WINDOW_DAYS = 60;
 
-export type Ctx = { db: any };
+export type Ctx = { db: any; /** The sessions an agent is not told of (sessionLeftOut): the answer of a write names none of them. */ leftOut?: (c: Doc<"conversations">) => boolean };
 /** The sessions a read leaves out for an agent (`sessionLeftOut`, lib/searchSelf). */
 export type SessionHider = (c: Doc<"conversations">) => boolean;
 export type Priority = Doc<"priorities">;
@@ -461,7 +461,7 @@ export async function refReach(reads: LinkReads, p: Pick<Priority, "workspace">,
 /** One priority's row as a write echoes it: its mapped sessions as its items, none of its links read (a list or `show` reads them). */
 export async function echo(ctx: Ctx, viewer: Id<"users">, id: Id<"priorities">): Promise<PriorityRow> {
   const p: Priority = await ctx.db.get(id);
-  const r = await readerFor(ctx, viewer);
+  const r = await readerFor(ctx, viewer, { leftOut: ctx.leftOut });
   const mapped = await mappedSessions(r, p, listRead(viewer, p));
   const items = await itemsFor(r, linkReads(ctx, r), p, null, listRead(viewer, p), Date.now());
   return { ...rowFor(viewer, p, ownerOf(await owners(ctx, [p]), p), await positionOf(ctx, r, p), items, mapped, await correctionPending(ctx, viewer, p), await sessionRun(ctx, p), LIST_SESSIONS, current(await readProgress(ctx, p, 1))), items_partial: true };

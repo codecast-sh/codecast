@@ -47,7 +47,7 @@ GET:/cli/share/call/video GET:/cli/v1/team/sessions /cli/accounts/continue-block
 /cli/events/groups /cli/events/issue /cli/events/list /cli/events/set-status /cli/exchange-token
 /cli/expectations/brief /cli/expectations/propose /cli/expectations/resolve /cli/expectations/show
 /cli/flow/live/bar /cli/flow/live/hold /cli/flow/live/off /cli/flow/live/on /cli/flow/live/show
-/cli/flow/live/unhold /cli/flows/retire /cli/flows/versions /cli/goals/brief /cli/goals/control /cli/goals/set
+/cli/flow/live/unhold /cli/flows/retire /cli/flows/versions /cli/goals/brief /cli/goals/set
 /cli/heartbeat /cli/images/owned /cli/images/remove /cli/images/upload /cli/images/upload-url
 /cli/images/url /cli/imsg/access /cli/imsg/event /cli/imsg/send /cli/ingest/* /cli/ingest/replay-sign/*
 /cli/initiatives/add-project /cli/initiatives/create /cli/initiatives/get /cli/initiatives/list
@@ -99,14 +99,10 @@ GET:/cli/share/call/video GET:/cli/v1/team/sessions /cli/accounts/continue-block
 /cli/plans/templates /cli/plans/unbind /cli/plans/unshare /cli/plans/update /cli/pr/auto-merge /cli/pr/close
 /cli/pr/comment /cli/pr/draft /cli/pr/edit /cli/pr/events /cli/pr/ls /cli/pr/merge /cli/pr/notes
 /cli/pr/reopen /cli/pr/resolve /cli/pr/review /cli/pr/reviewers /cli/pr/shepherd /cli/pr/threads
-/cli/pr/threads/resolve /cli/pr/threads/unresolve /cli/pr/update-branch /cli/priorities/check
-/cli/priorities/close /cli/priorities/correct /cli/priorities/correction-delete /cli/priorities/create
-/cli/priorities/done /cli/priorities/link /cli/priorities/merge
-/cli/priorities/milestone /cli/priorities/move /cli/priorities/notes-seen /cli/priorities/rename
-/cli/priorities/restore /cli/priorities/run /cli/priorities/session-move /cli/priorities/session-not-this
-/cli/priorities/set /cli/priorities/set-aside /cli/priorities/snooze /cli/priorities/step
-/cli/priorities/tell /cli/progress/append /cli/progress/latest /cli/progress/replay
-/cli/projects/comment-update /cli/projects/create /cli/projects/get /cli/projects/list /cli/projects/outputs
+/cli/pr/threads/resolve /cli/pr/threads/unresolve /cli/pr/update-branch /cli/priorities/correct /cli/priorities/correction-delete
+/cli/priorities/create /cli/priorities/link /cli/priorities/milestone /cli/priorities/notes-seen /cli/priorities/run /cli/priorities/set
+/cli/priorities/step /cli/priorities/tell /cli/progress/append /cli/progress/latest /cli/progress/replay
+/cli/projects/comment-update /cli/projects/create /cli/projects/get /cli/projects/list 
 /cli/projects/post /cli/projects/set-session /cli/projects/timeline /cli/projects/update /cli/projects/updates
 /cli/push-relay/live-activity /cli/push-relay/receipts /cli/push-relay/send /cli/release/sweep
 /cli/replays/backfill /cli/replays/backfill-stop /cli/replays/frame-admit /cli/replays/get /cli/replays/import
@@ -122,7 +118,7 @@ GET:/cli/share/call/video GET:/cli/v1/team/sessions /cli/accounts/continue-block
 /cli/role/self /cli/role/split /cli/role/trust /cli/role/tune /cli/role/unfollow /cli/role/update
 /cli/role/wake /cli/route /cli/screen-recordings/begin /cli/screen-recordings/uploaded /cli/session/ack
 /cli/session/unread /cli/sessions/command-results /cli/sessions/dim /cli/sessions/dismiss
-/cli/sessions/disown /cli/sessions/hibernate /cli/sessions/kill /cli/sessions/own /cli/sessions/owners
+/cli/sessions/disown /cli/sessions/hibernate /cli/sessions/kill /cli/sessions/own 
 /cli/sessions/owners/apply /cli/sessions/owners/set /cli/sessions/pass-up
 /cli/sessions/pin /cli/sessions/reparent
 /cli/sessions/retire /cli/sessions/share

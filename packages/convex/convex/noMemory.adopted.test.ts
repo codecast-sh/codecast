@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { ANA_TOKEN, api, finishBackends } from "./originator.testkit";
-import { drain, world } from "./noMemory.world.testkit";
+import { drain, teamWorld } from "./noMemory.world.testkit";
 import { NO_MEMORY_CALLER_REFUSAL, NO_MEMORY_TARGET_REFUSAL } from "./lib/noMemory";
 
 afterEach(finishBackends);
@@ -9,16 +9,7 @@ afterEach(finishBackends);
 // /cli/sessions/owners/apply with adopt_parent) is not a start: the session was not started
 // there, so the link opens nothing in either direction.
 
-// The team feature the owners routes need, with both sessions on the team.
-const onTeam = async () => {
-  const w = await world();
-  await w.t.run(async (ctx: any) => {
-    const team = await ctx.db.insert("teams", { name: "Acme", created_at: 1, features: { session_owners: true } });
-    await ctx.db.insert("team_memberships", { user_id: w.ana, team_id: team, role: "member", joined_at: 1 });
-    for (const id of [w.quiet, w.other]) await ctx.db.patch(id, { team_id: team });
-  });
-  return w;
-};
+const onTeam = teamWorld;
 const adopt = (w: Awaited<ReturnType<typeof world>>, session: string, parent: string, as?: string) =>
   w.call("/cli/sessions/owners/apply", { session_id: session, adopt_parent: parent }, as);
 

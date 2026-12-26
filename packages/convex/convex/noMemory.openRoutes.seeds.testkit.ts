@@ -10,6 +10,8 @@ export type Seeded = { key: string; conv: Id<"conversations">; marker: string; n
 export async function seedWorkObjects(ctx: any, w: { ana: Id<"users"> }, ids: Record<string, string>, team: Id<"teams">, project: Id<"projects">, seeded: Seeded[], now: number) {
   const workspace = `team:${team}`;
   await ctx.db.patch(team, { features: { org: true, chat: true, priorities: true } });
+  // Priority sessions on, so the writes that need one (set, check, link) get past their gate.
+  await ctx.db.patch(w.ana, { experiments: ["priority_sessions"] });
   const bot = await ctx.db.insert("users", { name: "Bot", is_bot: true } as any);
   const storage = await ctx.storage.store(new Blob(["<html></html>"], { type: "text/html" }));
   const artifact = await ctx.db.insert("artifacts", { slug: "sweep-page", user_id: w.ana, title: "Sweep page", storage_id: storage, size: 13, version: 1, created_at: now, updated_at: now } as any);

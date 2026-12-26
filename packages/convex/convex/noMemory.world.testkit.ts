@@ -19,6 +19,17 @@ export async function world() {
   return { ...w, quiet, other, flag, call };
 }
 
+/** The world with both sessions on a team that has the session owners feature (the owners routes refuse without it). */
+export async function teamWorld() {
+  const w = await world();
+  await w.t.run(async (ctx: any) => {
+    const team = await ctx.db.insert("teams", { name: "Acme", created_at: 1, features: { session_owners: true } });
+    await ctx.db.insert("team_memberships", { user_id: w.ana, team_id: team, role: "member", joined_at: 1 });
+    for (const id of [w.quiet, w.other]) await ctx.db.patch(id, { team_id: team });
+  });
+  return w;
+}
+
 /** Waits until nothing is scheduled any more: a follow-up runs on a real timer, so a fixed wait is too short on a busy machine. Fails with what is left once `limitMs` has passed. */
 export async function drain(w: { t: any }, limitMs = 20000): Promise<void> {
   const deadline = Date.now() + limitMs;

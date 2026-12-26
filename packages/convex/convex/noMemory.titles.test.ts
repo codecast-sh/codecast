@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { finishBackends } from "./originator.testkit";
-import { world } from "./noMemory.world.testkit";
+import { teamWorld, world } from "./noMemory.world.testkit";
 import { MARK_PLAIN, MARK_QUIET, TITLE_ROWS as ROWS, reach, type Direction } from "./noMemory.openRoutes.testkit";
 
 afterEach(finishBackends);
@@ -67,5 +67,23 @@ describe("a page row written by a session without memory", () => {
     expect(told).toContain("(Ordinary one) set k-sess-other");
     expect(told).not.toContain("Quiet one");
     expect(told).toContain("(agent) set k-sess-quiet");
+  });
+});
+
+describe("the owners of a session name the session it came from only to those who may be told of it", () => {
+  test("an agent reading a child's owners is not told the title of a parent without memory", async () => {
+    const w = await teamWorld();
+    await w.conv({ title: "Child of the quiet one", session_id: "sess-kid", parent_conversation_id: w.quiet });
+    const owners = (as?: string) => w.call("/cli/sessions/owners", { session_id: "sess-kid" }, as);
+    const person = await owners();
+    expect(person.status).toBe(200);
+    expect(JSON.stringify(person.body), "the person").toContain("Quiet one");
+    const agent = await owners("sess-other");
+    expect(agent.status).toBe(200);
+    expect(JSON.stringify(agent.body), "the row stays for an agent").toContain("parent_session");
+    expect(JSON.stringify(agent.body), "an agent is not told the parent's title").not.toContain("Quiet one");
+    // A session without memory is told no title at all, not even of the session it runs under.
+    const quiet = await owners("sess-quiet");
+    expect(JSON.stringify(quiet.body)).not.toContain("Quiet one");
   });
 });

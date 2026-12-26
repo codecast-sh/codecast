@@ -20,6 +20,7 @@ import { v } from "convex/values";
 import { query } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import { getAuthenticatedUserId } from "./pendingMessages";
+import { docLeftOut, hiddenSessions, sessionLeftOut } from "./lib/searchSelf";
 import { accessJudgeFor, canAccessConversation, canAccessProject, isTeamMember } from "./lib/access";
 import { viewerSeesPage } from "./artifacts";
 import { effectiveSessionProjectId, sessionProjectCache } from "./sessionProjects";
@@ -79,7 +80,8 @@ export async function findProjectByRef(ctx: Ctx, ref: string): Promise<Doc<"proj
   return (await ctx.db.query("projects").withIndex("by_short_id", (q: any) => q.eq("short_id", ref)).first()) ?? null;
 }
 
-export async function computeProjectMembers(ctx: Ctx, viewerId: Id<"users">, project: Doc<"projects">): Promise<ProjectOutputMembers> {
+/** `leftOut`: the sessions an agent is not told of (sessionLeftOut): they are not members, so no output names them. */
+export async function computeProjectMembers(ctx: Ctx, viewerId: Id<"users">, project: Doc<"projects">, leftOut?: (c: Doc<"conversations">) => boolean): Promise<ProjectOutputMembers> {
   const projectKey = String(project._id);
   const mayRead = await accessJudgeFor(ctx as any, viewerId);
   let truncated = false;
@@ -152,7 +154,7 @@ export async function computeProjectMembers(ctx: Ctx, viewerId: Id<"users">, pro
   const inProject: Doc<"conversations">[] = [];
   const elsewhere: Doc<"conversations">[] = [];
   for (const c of candidates.values()) {
-    if (!(await canAccessConversation(ctx as any, viewerId, c as any))) continue;
+    if (!(await canAccessConversation(ctx as any, viewerId, c as any)) || leftOut?.(c)) continue;
     const pid = await effectiveSessionProjectId(ctx, c, cache);
     (pid && String(pid) === projectKey ? inProject : elsewhere).push(c);
   }
@@ -208,7 +210,8 @@ const docBytes = (d: any) => (d.content?.length ?? 0) + 2048;
 
 /** The pull requests, pages and docs of the sessions, tasks and plans named,
  *  each passing its own access check. Sessions and tasks come back by id. */
-export async function computeProjectItems(ctx: Ctx, viewerId: Id<"users">, project: Doc<"projects">, args: ItemArgs): Promise<ProjectOutputItems> {
+/** `docHidden`: a doc written by a session an agent is not told of is not listed (docLeftOut). */
+export async function computeProjectItems(ctx: Ctx, viewerId: Id<"users">, project: Doc<"projects">, args: ItemArgs, docHidden?: ((doc: Doc<"docs">) => Promise<boolean>) | null): Promise<ProjectOutputItems> {
   const mayRead = await accessJudgeFor(ctx as any, viewerId);
   let truncated = false;
   const norm = <T extends "conversations" | "tasks" | "plans">(table: T, ids: string[]): Id<T>[] =>
@@ -328,7 +331,7 @@ export async function computeProjectItems(ctx: Ctx, viewerId: Id<"users">, proje
   if (docsSorted.length > DOCS_MAX) truncated = true;
   const docs: ProjectOutputItems["docs"] = [];
   for (const d of docsSorted.slice(0, DOCS_MAX)) {
-    if (!(await mayRead("docs", d))) continue;
+    if (!(await mayRead("docs", d)) || (await docHidden?.(d))) continue;
     const sid = d.conversation_id ? String(d.conversation_id) : null;
     docs.push({
       kind: "doc",
@@ -346,9 +349,9 @@ export async function computeProjectItems(ctx: Ctx, viewerId: Id<"users">, proje
 }
 
 /** Both parts in one read, for the CLI. */
-export async function computeProjectOutputs(ctx: Ctx, viewerId: Id<"users">, project: Doc<"projects">): Promise<ProjectOutputs> {
-  const members = await computeProjectMembers(ctx, viewerId, project);
-  return joinProjectOutputs(members, await computeProjectItems(ctx, viewerId, project, outputItemArgs(members)));
+export async function computeProjectOutputs(ctx: Ctx, viewerId: Id<"users">, project: Doc<"projects">, hidden: { agent_read?: boolean; no_memory?: boolean } = {}): Promise<ProjectOutputs> {
+  const members = await computeProjectMembers(ctx, viewerId, project, sessionLeftOut(hidden) as any);
+  return joinProjectOutputs(members, await computeProjectItems(ctx, viewerId, project, outputItemArgs(members), docLeftOut(ctx, hidden) as any));
 }
 
 async function readableProject(ctx: any, apiToken: string | undefined, ref: string) {
@@ -361,10 +364,10 @@ async function readableProject(ctx: any, apiToken: string | undefined, ref: stri
 // `cast project outputs`. A caller who cannot read the project gets null,
 // never a hint that it exists.
 export const get = query({
-  args: { api_token: v.optional(v.string()), project_id: v.string() },
+  args: { api_token: v.optional(v.string()), project_id: v.string(), ...hiddenSessions },
   handler: async (ctx, args): Promise<ProjectOutputs | null> => {
     const r = await readableProject(ctx, args.api_token, args.project_id);
-    return r ? computeProjectOutputs(ctx, r.userId, r.project) : null;
+    return r ? computeProjectOutputs(ctx, r.userId, r.project, args) : null;
   },
 });
 

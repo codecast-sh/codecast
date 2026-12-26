@@ -2805,7 +2805,7 @@ cliRoute("/cli/projects/set-session", async (ctx, body) => {
   return await ctx.runMutation(api.sessionProjects.setSessionProject, body);
 });
 // What a project produced (ct-94262): `cast project outputs`.
-cliRoute("/cli/projects/outputs", async (ctx, body) => ctx.runQuery((api as any).projectOutputs.get, { api_token: body.api_token, project_id: body.id }));
+cliRoute("/cli/projects/outputs", async (ctx, body) => ctx.runQuery((api as any).projectOutputs.get, { api_token: body.api_token, project_id: body.id, agent_read: body.agent_read, no_memory: body.no_memory }));
 
 // Initiatives (initiatives-projects-role-page.md I1): `cast initiative`.
 for (const [verb, fn] of [
