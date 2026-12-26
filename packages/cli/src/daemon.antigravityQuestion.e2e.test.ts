@@ -4,6 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { injectThroughPane, injectViaTmux } from "./daemon.js";
 import { isAskUserQuestionMenu, parseInteractivePrompt, resolveInteractiveQuestions, writeInFieldOpen, writeInKey } from "./interactivePrompt.js";
+import { planLine } from "./planMenu.js";
 import { tmuxRun } from "./tmux.js";
 import { hasBinary } from "./test-helpers/binaryProbe.js";
 import { pollUntil } from "./test-helpers/pollUntil.js";
@@ -193,6 +194,19 @@ describe.skipIf(!hasBinary("tmux") || !hasBinary("python3"))("a person's reply t
     expect(await answer(`${label}-typed`, "please use teal instead", { options })).toBe("please use teal instead");
     expect(await answer(`${label}-card`, JSON.stringify({ __cc_poll: true, text: "teal", display: "teal" }), { options })).toBe("teal");
   }, 90_000);
+
+  test("an option numbered above 9 is answered by its label, typed, numbered or clicked", async () => {
+    const options = "Alpha,Bravo,Charlie,Delta,Echo,Foxtrot,Golf,Hotel,India,Juliet";
+    expect(await answer("tenth-label", "juliet", { options })).toBe("Juliet");
+    expect(await answer("tenth-number", "10", { options })).toBe("Juliet");
+    expect(await answer("tenth-click", JSON.stringify({ __cc_poll: true, keys: ["10"], display: "Juliet" }), { options })).toBe("Juliet");
+    expect(await answer("ninth", "india", { options })).toBe("India");
+  }, 90_000);
+
+  test("several picks that include an option above 9 press nothing", async () => {
+    const menu = { question: "Which?", options: [...Array.from({ length: 10 }, (_, i) => ({ label: `Option ${i + 1}` })), { label: "Write-in..." }], multiSelect: true, askUserQuestion: true };
+    expect(planLine(menu, { keys: ["2", "10", "Right", "Enter"], display: "Option 2, Option 10", multi: true })).toEqual({ refuse: "above-nine" });
+  });
 
   test("a field left open and empty takes the words, and a named option is still picked", async () => {
     expect(await answer("open-words", "teal", { before: "" })).toBe("teal");

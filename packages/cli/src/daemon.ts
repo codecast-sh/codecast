@@ -25,7 +25,7 @@ import { isClosedSession, materializeFileTags } from "@codecast/shared/contracts
 import { downloadAttachedFile } from "./attachedFileDownload.js";
 import { mapLimit } from "@codecast/shared/async";
 import { holdConversationForPrompt, isForcedPastDialog, isMachineSent, promptHoldRemainingMs, releasePromptHold, setForcedPastDialog, setMachineSent, setPendingRedrive, noteResumeFailure, resumeParkRemainingMs, clearResumeFailures, endResumeParks, explainParkedRow, isLateResend } from "./pendingPromptHold.js";
-import { newlyAsked, typedMenuReply, typedPollAnswer } from "./typedPollAnswer.js";
+import { labelToWriteIn, newlyAsked, typedMenuReply, typedPollAnswer } from "./typedPollAnswer.js";
 import { planMenuSteps, tellContextKept } from "./planMenu.js";
 import { closeOwnCommandPanel, confirmModelSwitch, mayOpenPanel, paneDialogQuestion, rememberCommandPanel } from "./commandPanel.js";
 import { codexTurnErrorMessage } from "./codexTurnError.js";
@@ -18971,8 +18971,9 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
     }
     // Antigravity's menu takes the words itself, in its write-in row. Escape there answers "skipped" and starts a turn.
     if (await leaveTmuxWriteIn(target, words, agentType)) return;
-    if (words && writeInKey(liveMenu)) {
-      await answerInWriteInField(tmuxFieldIo(target, agentType), liveMenu, words);
+    const written = words ?? labelToWriteIn(liveMenu, poll);
+    if (written && writeInKey(liveMenu)) {
+      await answerInWriteInField(tmuxFieldIo(target, agentType), liveMenu, written);
       log(`Injected poll free-text answer (write-in row) via tmux to ${target}`);
       return;
     }
@@ -19897,9 +19898,10 @@ export async function injectThroughPane(t: PaneTransport, content: string, keyst
       const left = await leaveWriteInField(field, words);
       if (left === "draft") throw new InputBlockedError("terminal is waiting for a human answer");
       if (left === "sent") return;
-      const menu = words ? parseInteractivePrompt(await t.readScreen(), true) : null;
-      if (words && menu && writeInKey(menu)) {
-        await answerInWriteInField(field, menu, words);
+      const menu = parseInteractivePrompt(await t.readScreen(), true);
+      const written = menu && (words ?? labelToWriteIn(menu, poll));
+      if (menu && written && writeInKey(menu)) {
+        await answerInWriteInField(field, menu, written);
         log(`Injected poll free-text answer (write-in row) via ${t.name}`);
         return;
       }
