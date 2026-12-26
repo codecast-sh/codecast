@@ -294,7 +294,7 @@ describe("fleet store (sandboxed $HOME)", () => {
     // measured meter. The same email's copy is the account the switch asked for.
     it("stays on the pool copy of the account it was switched to", async () => {
       process.env.CODECAST_REMOTE_DEVICE = "1";
-      addCopy("pool-musgrave", "m@x.com", "account_shares_m");
+      addCopy("pool-extra", "m@x.com", "account_shares_m");
       addCopy("pool-other", "o@x.com", "account_shares_o");
       writeAccountToken("hand", TOKEN);
       const indexPath = path.join(home, ".codecast", "cc-accounts.json");
@@ -313,19 +313,19 @@ describe("fleet store (sandboxed $HOME)", () => {
       invalidateAccountsCache();
 
       const switched = await switchFleetTo("hand", now);
-      expect(switched.to).toBe("pool-musgrave");
+      expect(switched.to).toBe("pool-extra");
       expect(switched.mode).toBe("fleet");
-      expect(readFleetState()?.profile).toBe("pool-musgrave");
-      expect(launchProfileName(now)).toBe("pool-musgrave");
+      expect(readFleetState()?.profile).toBe("pool-extra");
+      expect(launchProfileName(now)).toBe("pool-extra");
 
       setLaunchProfile("hand", undefined, now);
       const did = await maintainFleetStore(now);
-      expect(did).toContain("pool-musgrave");
-      expect(readFleetState()?.profile).toBe("pool-musgrave");
-      expect(launchProfileName(now)).toBe("pool-musgrave");
+      expect(did).toContain("pool-extra");
+      expect(readFleetState()?.profile).toBe("pool-extra");
+      expect(launchProfileName(now)).toBe("pool-extra");
 
       await expect(switchFleetTo("tok", now)).rejects.toThrow(/pool copy/);
-      expect(readFleetState()?.profile).toBe("pool-musgrave");
+      expect(readFleetState()?.profile).toBe("pool-extra");
     });
   });
 

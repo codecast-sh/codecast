@@ -14,7 +14,7 @@ import { resumePinFor } from "./ccAccountsShared";
 // every few minutes (2026-11-21). Model weeks are per account, so with
 // switching on the parked session moves ALONE onto an account whose meter
 // proves room on its model; the fleet stays put (2026-11-22: six accounts at
-// Fable 100%, adanovagreen at 22%, and nothing moved the parked session).
+// Fable 100%, pool-four at 22%, and nothing moved the parked session).
 
 const FABLE_BANNER = "You've hit your Fable limit · resets Nov 24 at 2am (America/Los_Angeles). /model to switch models.";
 const WEEKLY_BANNER = "You've hit your weekly limit · resets Nov 24, 2am (UTC)";
@@ -85,7 +85,7 @@ describe("hasModelRoom", () => {
 const TOKEN = "m".repeat(64);
 const OPUS = "claude-opus-5-5";
 const FABLE = "claude-fable-5-2";
-const SIX = ["studiomgmt", "personal226", "symmetrylabs", "lb1", "lb2", "lb3"];
+const SIX = ["pool-one", "pool-two", "pool-three", "ml1", "ml2", "ml3"];
 
 async function setup(opts: { profiles: ReturnType<typeof profile>[]; mode?: "auto" | "ask"; parked?: Record<string, unknown> }) {
   const t = convexTest(schema, allModules);
@@ -95,11 +95,11 @@ async function setup(opts: { profiles: ReturnType<typeof profile>[]; mode?: "aut
     await ctx.db.insert("devices", {
       user_id: user, device_id: "studio", label: "Mac Studio", platform: "darwin", last_seen: Date.now(),
       ...(opts.mode === "ask" ? { cc_recovery_ask: true } : { cc_auto_switch: true }),
-      cc_accounts: { active_email: "studiomgmt@example.com", active_since: T0 - 24 * HOUR, profiles: opts.profiles },
+      cc_accounts: { active_email: "pool-one@example.com", active_since: T0 - 24 * HOUR, profiles: opts.profiles },
     } as any);
     const conv = (session: string, model: string, extra: Record<string, unknown> = {}) => ctx.db.insert("conversations", {
       user_id: user, session_id: session, agent_type: "claude_code", status: "active", owner_device_id: "studio",
-      model, cc_account: "studiomgmt", cc_account_auto: true, started_at: T0 - HOUR, updated_at: T0 - 30_000, message_count: 4, ...extra,
+      model, cc_account: "pool-one", cc_account_auto: true, started_at: T0 - HOUR, updated_at: T0 - 30_000, message_count: 4, ...extra,
     } as any);
     const opus = [await conv("s-opus-1", OPUS), await conv("s-opus-2", OPUS), await conv("s-opus-3", OPUS)];
     const fable = await conv("s-fable", FABLE, {
@@ -118,25 +118,25 @@ async function setup(opts: { profiles: ReturnType<typeof profile>[]; mode?: "aut
 }
 
 describe("autoSwitchCheck: a park on one model's week the fleet does not run", () => {
-  test("adanovagreen case: the Fable session alone moves onto the account with Fable room", async () => {
-    const w = await setup({ profiles: [...SIX.map((n) => profile(n, usage(40, 100))), profile("adanovagreen", usage(11, 22))] });
+  test("pool-four case: the Fable session alone moves onto the account with Fable room", async () => {
+    const w = await setup({ profiles: [...SIX.map((n) => profile(n, usage(40, 100))), profile("pool-four", usage(11, 22))] });
     const res = await w.check();
-    expect(res).toMatchObject({ acted: "model_pin", pinned: [{ conversation_id: w.ids.fable, profile: "adanovagreen", family: "fable" }] });
+    expect(res).toMatchObject({ acted: "model_pin", pinned: [{ conversation_id: w.ids.fable, profile: "pool-four", family: "fable" }] });
     const fable = await w.row(w.ids.fable);
-    expect(fable).toMatchObject({ cc_account: "adanovagreen", cc_account_auto: true, cc_account_model_pin: { family: "fable", profile: "adanovagreen" } });
+    expect(fable).toMatchObject({ cc_account: "pool-four", cc_account_auto: true, cc_account_model_pin: { family: "fable", profile: "pool-four" } });
     // One restart for that session, with no profile: the fleet does not move.
     const cmds = await w.commands();
     expect(cmds).toHaveLength(1);
     const args = JSON.parse(cmds[0].args);
     expect(args.profile).toBeUndefined();
     expect(args).toMatchObject({ conversation_ids: [w.ids.fable], continue_blocked: true });
-    for (const id of w.ids.opus) expect((await w.row(id)).cc_account).toBe("studiomgmt");
+    for (const id of w.ids.opus) expect((await w.row(id)).cc_account).toBe("pool-one");
     const dev = await w.device();
-    expect(dev.cc_accounts.active_email).toBe("studiomgmt@example.com");
+    expect(dev.cc_accounts.active_email).toBe("pool-one@example.com");
     expect(dev.cc_auto_switch_state?.last_action).toBeUndefined();
     // The daemon's resume sources the pin the recovery placed, and keeps it.
-    expect(await w.resume(w.ids.fable)).toEqual({ cc_account: "adanovagreen", cc_account_auto: true });
-    expect((await w.row(w.ids.fable)).cc_account).toBe("adanovagreen");
+    expect(await w.resume(w.ids.fable)).toEqual({ cc_account: "pool-four", cc_account_auto: true });
+    expect((await w.row(w.ids.fable)).cc_account).toBe("pool-four");
     // A second pass before the restart lands does not send another.
     await w.check();
     expect(await w.commands()).toHaveLength(1);
@@ -145,18 +145,18 @@ describe("autoSwitchCheck: a park on one model's week the fleet does not run", (
   test("cycling regression: accounts with no Fable meter are never room, and nothing moves", async () => {
     // 2026-11-21: the active account's Fable week is spent and the others
     // report no Fable meter at all.
-    const w = await setup({ profiles: [profile("studiomgmt", usage(40, 100)), ...SIX.slice(1).map((n) => profile(n, usage(20))), profile("adanovagreen", usage(11))] });
+    const w = await setup({ profiles: [profile("pool-one", usage(40, 100)), ...SIX.slice(1).map((n) => profile(n, usage(20))), profile("pool-four", usage(11))] });
     for (let i = 0; i < 3; i++) expect(await w.check()).toMatchObject({ acted: "nothing_blocked" });
     expect(await w.commands()).toHaveLength(0);
-    expect((await w.row(w.ids.fable)).cc_account).toBe("studiomgmt");
-    for (const id of w.ids.opus) expect((await w.row(id)).cc_account).toBe("studiomgmt");
-    expect((await w.device()).cc_accounts.active_email).toBe("studiomgmt@example.com");
+    expect((await w.row(w.ids.fable)).cc_account).toBe("pool-one");
+    for (const id of w.ids.opus) expect((await w.row(id)).cc_account).toBe("pool-one");
+    expect((await w.device()).cc_accounts.active_email).toBe("pool-one@example.com");
   });
 
   test("re-parked on the pinned account: the pin is released and that account is not tried again", async () => {
-    const w = await setup({ profiles: [...SIX.map((n) => profile(n, usage(40, 100))), profile("adanovagreen", usage(11, 22))] });
+    const w = await setup({ profiles: [...SIX.map((n) => profile(n, usage(40, 100))), profile("pool-four", usage(11, 22))] });
     await w.check();
-    // The restart landed on adanovagreen and parked again on its Fable week (its meter lagged).
+    // The restart landed on pool-four and parked again on its Fable week (its meter lagged).
     const again = Date.now() + 1_000;
     await w.t.run(async (ctx) => {
       await ctx.db.patch(w.ids.fable, { pending_api_error: true, pending_api_error_at: again, updated_at: again } as any);
@@ -166,23 +166,23 @@ describe("autoSwitchCheck: a park on one model's week the fleet does not run", (
     expect(await w.commands()).toHaveLength(1);
     // A resume now follows the machine's account, not the pin that re-parked;
     // the machine chose it, so a launch may still leave it when spent.
-    expect(await w.resume(w.ids.fable)).toEqual({ cc_account: "studiomgmt", cc_account_auto: true });
+    expect(await w.resume(w.ids.fable)).toEqual({ cc_account: "pool-one", cc_account_auto: true });
     // With the pin released, the same account is still not picked again this week.
     expect((await w.check()).pinned).toBeUndefined();
     expect(await w.commands()).toHaveLength(1);
   });
 
   test("ask-first never changes a session's account on its own", async () => {
-    const w = await setup({ mode: "ask", profiles: [...SIX.map((n) => profile(n, usage(40, 100))), profile("adanovagreen", usage(11, 22))] });
+    const w = await setup({ mode: "ask", profiles: [...SIX.map((n) => profile(n, usage(40, 100))), profile("pool-four", usage(11, 22))] });
     expect((await w.check()).pinned).toBeUndefined();
     expect(await w.commands()).toHaveLength(0);
-    expect((await w.row(w.ids.fable)).cc_account).toBe("studiomgmt");
+    expect((await w.row(w.ids.fable)).cc_account).toBe("pool-one");
   });
 
   test("an account a person chose for the session is left alone", async () => {
     const w = await setup({
       parked: { cc_account_auto: undefined },
-      profiles: [...SIX.map((n) => profile(n, usage(40, 100))), profile("adanovagreen", usage(11, 22))],
+      profiles: [...SIX.map((n) => profile(n, usage(40, 100))), profile("pool-four", usage(11, 22))],
     });
     expect((await w.check()).pinned).toBeUndefined();
     expect(await w.commands()).toHaveLength(0);
@@ -191,17 +191,17 @@ describe("autoSwitchCheck: a park on one model's week the fleet does not run", (
 
 describe("resumePinFor with a model-room pin", () => {
   const device = (fable: number | undefined) => ({
-    cc_accounts: { active_email: "studiomgmt@example.com", profiles: [profile("studiomgmt", usage(40, 100)), profile("adanovagreen", usage(11, fable))] },
+    cc_accounts: { active_email: "pool-one@example.com", profiles: [profile("pool-one", usage(40, 100)), profile("pool-four", usage(11, fable))] },
   });
-  const conv = { cc_account: "adanovagreen", cc_account_auto: true, cc_account_model_pin: { family: "fable", profile: "adanovagreen", at: T0 } };
+  const conv = { cc_account: "pool-four", cc_account_auto: true, cc_account_model_pin: { family: "fable", profile: "pool-four", at: T0 } };
 
   test("held while the account proves room, released when it does not", () => {
-    expect(resumePinFor(conv, device(22), T0)).toBe("adanovagreen");
-    expect(resumePinFor(conv, device(100), T0)).toBe("studiomgmt");
-    expect(resumePinFor(conv, device(undefined), T0)).toBe("studiomgmt");
+    expect(resumePinFor(conv, device(22), T0)).toBe("pool-four");
+    expect(resumePinFor(conv, device(100), T0)).toBe("pool-one");
+    expect(resumePinFor(conv, device(undefined), T0)).toBe("pool-one");
   });
 
   test("a pin the row no longer carries is not restored", () => {
-    expect(resumePinFor({ ...conv, cc_account: "studiomgmt" }, device(22), T0)).toBe("studiomgmt");
+    expect(resumePinFor({ ...conv, cc_account: "pool-one" }, device(22), T0)).toBe("pool-one");
   });
 });

@@ -77,7 +77,7 @@ describe("the A/B keeps the judge's words (ab-runs.jsonl)", () => {
 });
 
 describe("a ruled case's request carries no ruling on its own message", () => {
-  // mo-216's shape: the team ruled Fatima's NDA email fine; another message in the same moment carries a ruling of its own.
+  // mo-216's shape: the team ruled Solveig's NDA email fine; another message in the same moment carries a ruling of its own.
   const where: Record<string, string> = { "I'm sorry about that.": "mark|oct1", "Mark, thanks for sticking with it": "mark|oct1", "See you Thursday.": "mark|sep30" };
   const messageOf = (q: string) => where[q] ?? null;
   const rulings = [

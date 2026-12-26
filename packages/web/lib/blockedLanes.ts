@@ -7,7 +7,6 @@
 // each lane says what will happen there: continue, switch, or wait for a reset
 // (with the account that would end the wait, when one is kept off them).
 import { fleetAccount, isFleetProfile, isUsageExhausted, type CcUsage } from "@codecast/convex/convex/ccAccountsShared";
-import { lineHostsRefuse } from "@codecast/convex/convex/ccSwitchAhead";
 import { exhaustedLabel, fallbackProfiles, peggedWindow, rankByHeadroom } from "@codecast/shared/contracts";
 
 export type LaneProfile = {
@@ -18,6 +17,8 @@ export type LaneProfile = {
   access_refused_at?: number | null;
   login_expired_at?: number | null;
   setup_token?: { expires_at: number };
+  /** No line host is moved onto it, as the server says. */
+  line_refused?: boolean;
 };
 
 /** One machine as `accountSwitch.listAccountProfiles` reports it. */
@@ -34,7 +35,7 @@ export type LaneDevice = {
 };
 
 /** One row of the account pool (`accountPool.listPool`). */
-export type LanePoolRow = { mine: boolean; team_id: string | null; email: string; device_ids?: string[] | null; usage?: CcUsage | null };
+export type LanePoolRow = { mine: boolean; team_id: string | null; email: string; device_ids?: string[] | null; usage?: CcUsage | null; line_refused?: boolean };
 
 export type LaneAccount = { key: string; name: string; email?: string; usage?: CcUsage; missingOn: string[] };
 
@@ -80,7 +81,7 @@ const reachable = (p: LaneProfile, now: number) =>
   !p.access_refused_at && !p.reserved_for && (!p.login_expired_at || (!!p.setup_token && p.setup_token.expires_at > now));
 
 /** A profile a machine may run: reachable, and not one a line host refuses. */
-const usableOn = (d: LaneDevice, p: LaneProfile, now: number) => reachable(p, now) && !(d.line_host && lineHostsRefuse(p.email));
+const usableOn = (d: LaneDevice, p: LaneProfile, now: number) => reachable(p, now) && !(d.line_host && p.line_refused);
 
 function laneLabel(devices: LaneDevice[]): string {
   if (devices.length === 0) return "Offline machine";
@@ -144,7 +145,7 @@ export function blockedLanes(input: {
     for (const d of devices) {
       for (const p of d.profiles) {
         if (!p.email || p.email === fleetEmailOf(d) || offered.has(p.email) || unavailable.has(p.email)) continue;
-        const why = d.line_host && lineHostsRefuse(p.email)
+        const why = d.line_host && p.line_refused
           ? "refused on line hosts"
           : p.reserved_for
             ? `reserved for ${p.reserved_for}`
@@ -190,7 +191,7 @@ export function blockedLanes(input: {
       for (const r of personal) {
         const email = emailKey(r.email);
         if (isUsageExhausted(r.usage ?? undefined, now, models)) continue;
-        if (devices.some((d) => d.line_host) && lineHostsRefuse(email)) continue;
+        if (devices.some((d) => d.line_host) && r.line_refused) continue;
         const missing = devices.filter((d) => !held(d, email));
         if (missing.length === 0) continue;
         const list = r.device_ids ?? null;

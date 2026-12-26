@@ -10,7 +10,10 @@ import {
   resumePinFor,
   AUTO_SWITCH_ATTEMPT_EVIDENCE_MS,
 } from "./ccAccountsShared";
+import { withLineHostRefused } from "./lineHostAccounts.testkit";
 import { awaitsManualTarget, decideSwitchAhead, dropLineHostRefused, fleetHostFollowsSwitch, holdsManualTarget, MANUAL_TARGET_HOLD_MS, SWITCH_AHEAD_COOLDOWN_MS } from "./ccSwitchAhead";
+
+withLineHostRefused("refused@example.com");
 
 // A machine whose sessions run on the fleet store (cli/ccAccounts.ts): the
 // store carries launch_profile and every session launched on it reads it. A
@@ -239,11 +242,11 @@ describe("a switch on the fleet store restarts every blocked session onto the st
 
   test("a switch onto an account the line hosts cannot use leaves those hosts where they are", async () => {
     const userId = "user_1" as any;
-    const cam = "r.cameron.musgrave@gmail.com";
+    const refused = "refused@example.com";
     const saved = {
       fleet_store: true,
       profiles: [
-        { name: "cam", email: cam, setup_token: { stored_at: 1, expires_at: now + 1e10 } },
+        { name: "extra", email: refused, setup_token: { stored_at: 1, expires_at: now + 1e10 } },
         { name: "other", email: "other@x.com", setup_token: { stored_at: 1, expires_at: now + 1e10 } },
       ],
     };
@@ -252,7 +255,7 @@ describe("a switch on the fleet store restarts every blocked session onto the st
     const box = { _id: "d3", user_id: userId, device_id: "box", label: "box", last_seen: now, is_remote: true, cc_accounts: saved } as any;
     const db = makeFakeDb({ conversations: [], devices: [laptop, line, box], daemon_commands: [] });
     const result = await insertSwitchCommands({ db }, userId, {
-      profile: "cam",
+      profile: "extra",
       blocked: [],
       online: [laptop, line, box],
       primary: laptop,
@@ -266,11 +269,11 @@ describe("a switch on the fleet store restarts every blocked session onto the st
 });
 
 describe("line hosts stay off the account Cloudflare refuses there", () => {
-  const cam = "r.cameron.musgrave@gmail.com";
+  const refused = "refused@example.com";
   const line = { is_remote: true as const, line_slots: [{ origin: "o" }] };
   const profiles = [
     { name: "fleet", email: "fleet@x.com", usage: usage(96) },
-    { name: "cam", email: cam, usage: usage(5) },
+    { name: "extra", email: refused, usage: usage(5) },
     { name: "roomy", email: "roomy@x.com", usage: usage(20), setup_token: { stored_at: 1, expires_at: now + 1e10 } },
   ];
 
@@ -279,16 +282,16 @@ describe("line hosts stay off the account Cloudflare refuses there", () => {
     expect(ranked.map((p) => p.name)).toEqual(["fleet", "roomy"]);
     expect(decideSwitchAhead({ now, fleetEmail: "fleet@x.com", fleetSince: now - 3_600_000, profiles: ranked, attempts: [] })).toEqual({ profile: "roomy" });
     expect(dropLineHostRefused(profiles, { is_remote: false }, "fleet@x.com")).toBe(profiles);
-    expect(decideSwitchAhead({ now, fleetEmail: "fleet@x.com", fleetSince: now - 3_600_000, profiles, attempts: [] })).toEqual({ profile: "cam" });
+    expect(decideSwitchAhead({ now, fleetEmail: "fleet@x.com", fleetSince: now - 3_600_000, profiles, attempts: [] })).toEqual({ profile: "extra" });
   });
 
   test("a line host already on it can leave, and does not follow another machine's switch onto it", () => {
-    const onIt = dropLineHostRefused(profiles, line, cam).map((p) => (p.email === cam ? { ...p, usage: usage(96) } : p));
-    expect(onIt.map((p) => p.name)).toEqual(["fleet", "cam", "roomy"]);
-    expect(decideSwitchAhead({ now, fleetEmail: cam, fleetSince: now - 3_600_000, profiles: onIt, attempts: [] })?.profile).toBe("roomy");
-    const saved = { profiles: [{ name: "cam", email: cam }, { name: "roomy", email: "roomy@x.com" }] };
-    expect(fleetHostFollowsSwitch({ ...line, cc_accounts: saved }, { profile: "cam" })).toBe(false);
-    expect(fleetHostFollowsSwitch({ is_remote: true, cc_accounts: saved }, { profile: "cam" })).toBe(true);
+    const onIt = dropLineHostRefused(profiles, line, refused).map((p) => (p.email === refused ? { ...p, usage: usage(96) } : p));
+    expect(onIt.map((p) => p.name)).toEqual(["fleet", "extra", "roomy"]);
+    expect(decideSwitchAhead({ now, fleetEmail: refused, fleetSince: now - 3_600_000, profiles: onIt, attempts: [] })?.profile).toBe("roomy");
+    const saved = { profiles: [{ name: "extra", email: refused }, { name: "roomy", email: "roomy@x.com" }] };
+    expect(fleetHostFollowsSwitch({ ...line, cc_accounts: saved }, { profile: "extra" })).toBe(false);
+    expect(fleetHostFollowsSwitch({ is_remote: true, cc_accounts: saved }, { profile: "extra" })).toBe(true);
     expect(fleetHostFollowsSwitch({ ...line, cc_accounts: saved }, { profile: "roomy" })).toBe(true);
   });
 });

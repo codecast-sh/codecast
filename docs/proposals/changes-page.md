@@ -20,7 +20,7 @@ Prose is written to be scanned: story headlines aim under 60 characters and deks
 
 ## 1. Intent
 
-A team ships code faster than anyone can read it. On codecast a day is 8 to 45 commits, the average commit touches 23 files, and 12% of commits are version bumps. On Littlebird a day is about 760 commits across dozens of branches. The commit is the wrong unit for reading: it is either release noise or a batch with no single intent.
+A team ships code faster than anyone can read it. On codecast a day is 8 to 45 commits, the average commit touches 23 files, and 12% of commits are version bumps. On one large team a day is about 760 commits across dozens of branches. The commit is the wrong unit for reading: it is either release noise or a batch with no single intent.
 
 `/changes` changes the unit of reading to the **story**: one intent, told in plain sentences, built from the team-visible sessions and commits behind it. Each day is an **edition** with a headline, a lead story, sections by code area, and a strip that says what is live right now. Every sentence traces back to its sources, and every "why" says where it came from. A founder catches up on a 45-commit day in about 90 seconds.
 
@@ -175,7 +175,7 @@ Sticky at `top-16`, grid span 4. Five short groups with 13px semibold sentence-c
 - **On branches:** non-default branches with commits today: branch, commit count, top area. Phase 2 adds a prose line per branch.
 - **Areas today:** ink bars per area (file touches), in area colors, with a tooltip "web: 135 file touches in 6 commits".
 
-This is where 92% of Littlebird's volume lives without swamping the front page.
+This is where 92% of Meadowlark's volume lives without swamping the front page.
 
 ### 4.8 Footer
 
@@ -281,7 +281,7 @@ All generation lives in a new module `packages/convex/convex/changes.ts` (functi
 
 `changes.buildDay(team_id, repository, date)`:
 
-1. **Read** commits for the team-local day through `commits.by_team_timestamp`, 200 per page, projecting only: sha, subject, body (600 chars), author name and email, timestamp, branch, repository, conversation_id, task_ids, insertions, deletions, and `files` collapsed to `{area: touches}` plus the top 8 paths. A 760-commit Littlebird day is about 400 KB.
+1. **Read** commits for the team-local day through `commits.by_team_timestamp`, 200 per page, projecting only: sha, subject, body (600 chars), author name and email, timestamp, branch, repository, conversation_id, task_ids, insertions, deletions, and `files` collapsed to `{area: touches}` plus the top 8 paths. A 760-commit Meadowlark day is about 400 KB.
 2. **Dedupe rebase twins** on `(author_email, timestamp, subject)`. Keep the sha on the default branch (`repo_sources.default_branch`, else `main`, else `master`), else the newest `_creationTime`. Test fixtures: `c0e2a7aed`/`ca172db32` and `830683c2f`/`3d5b5984f` each collapse to one.
 3. **Classify** each commit:
    - Release: `^(chore|release)(\((?<scope>[^)]+)\))?: (bump|release)\b.*?v?(?<ver>\d+\.\d+\.\d+)`. Restamp commits (`^chore\(cli\): restamp daemon build id`) fold into the nearest release burst. A burst is release commits within 10 minutes.
@@ -374,7 +374,7 @@ Haiku 4.5 at $1 / $5 per million tokens in / out; Sonnet at about $3 / $15.
 | Team | Stories/day | Story calls | Edition | Total/day |
 |---|---|---|---|---|
 | codecast (~20 commits) | 9 to 20 | 20 × (2.5k in, 300 out) × 1.5 rewrites ≈ $0.12 | Haiku, 4 × (6k in, 800 out) ≈ $0.04 | about $0.16 |
-| Littlebird (~760 commits, main only gets prose) | ~40 main | 40 × $0.0045 × 1.5 ≈ $0.27 | Sonnet, 4 × (15k in, 1.2k out) ≈ $0.25 | about $0.52 |
+| Meadowlark (~760 commits, main only gets prose) | ~40 main | 40 × $0.0045 × 1.5 ≈ $0.27 | Sonnet, 4 × (15k in, 1.2k out) ≈ $0.25 | about $0.52 |
 | Week (phase 2) | | | 1 Sonnet call | about $0.05 / week |
 
 - **Per-team daily cap: $2.** Every call writes `model`, `input_tokens`, `output_tokens`, `cost_usd` on its row; `rebuildDay` sums today's cost for the team from `change_stories` and `digests` before calling. At the cap it stops, the deterministic text stays, the day's edition gets `capped_at`, and the footer says "Prose paused for today (daily limit)" whenever `capped_at` is set, whether or not the edition already has prose. The cap counts the spend on rows of one team day (its stories and editions), not calls made on one calendar day, so a 14-day backfill can spend up to the cap on each day it builds, and rows deleted by pruning take their spend with them. The check runs before each call while up to 8 story calls are in flight, so a day can pass the cap by a few cents.
@@ -382,7 +382,7 @@ Haiku 4.5 at $1 / $5 per million tokens in / out; Sonnet at about $3 / $15.
 
 ### 7.9 Evals
 
-Register `changes-story` and `changes-edition` as surfaces in `packages/evals`. Committed synthetic fixtures (the repo is public): a batch commit, a commit-only story with no stated why, a private-session case where the session is withheld, a member at `hidden` level, a Littlebird-style branch flood. Private freezes from the real 2026-10-02 codecast day live in `EVALS_HOME`. Gates in code: valid JSON, length limits, no em dash, `why_source = none` when no input states a reason, no session id or person name outside the inputs (the leak gate). Prompt changes are proven with `./evals check` reaching `separated: better`, never with post-hoc filters.
+Register `changes-story` and `changes-edition` as surfaces in `packages/evals`. Committed synthetic fixtures (the repo is public): a batch commit, a commit-only story with no stated why, a private-session case where the session is withheld, a member at `hidden` level, a Meadowlark-style branch flood. Private freezes from the real 2026-10-02 codecast day live in `EVALS_HOME`. Gates in code: valid JSON, length limits, no em dash, `why_source = none` when no input states a reason, no session id or person name outside the inputs (the leak gate). Prompt changes are proven with `./evals check` reaching `separated: better`, never with post-hoc filters.
 
 ## 8. Data model, queries, store, access
 
@@ -513,7 +513,7 @@ Accept: `cast check convex` green; `admin_mergeUser` test passes with a team dig
 **T2. Shared layer 0 logic.** Depends on nothing.
 Files: `packages/shared/changes/{classify,dedupe,cluster,surfaces,risks,keys,headline}.ts` and tests, exported as `@codecast/shared/changes`.
 Work: pure functions for the release regex and burst grouping, dedupe, area, conventional parse, clustering (a, b, c), release assignment, risk signals, `story_key` and `inputs_hash`.
-Accept: unit tests on fixtures copied from the 10-02 codecast day (scrubbed): the two rebase pairs collapse; the three release commits form one burst with restamp folded in; the 5-area ci commit `e7d2da040` splits into area slices (the line-pages commit `0de614861` touches only `packages/web`); a Littlebird-shaped 760-commit fixture clusters in under 200ms.
+Accept: unit tests on fixtures copied from the 10-02 codecast day (scrubbed): the two rebase pairs collapse; the three release commits form one burst with restamp folded in; the 5-area ci commit `e7d2da040` splits into area slices (the line-pages commit `0de614861` touches only `packages/web`); a Meadowlark-shaped 760-commit fixture clusters in under 200ms.
 
 **T3. Access gate.** Depends on T1.
 Files: `convex/lib/changesAccess.ts`, `convex/lib/changesAccess.test.ts`, `convex/changesAccess.guard.test.ts`.
@@ -548,7 +548,7 @@ Accept: `./evals check changes-story --reps 5` and `changes-edition --reps 5` ru
 **T9. Public queries.** Depends on T4, T6.
 Files: `convex/changesQueries.ts`, `convex/changesQueries.test.ts`.
 Work: `listStories`, `listEditions` with stale flag, `liveStatus`, `storyEvidence` through `canAccessCommit`, `inTheWorks` through the gate.
-Accept: a non-member gets nothing; a member of team A never sees team B rows; `inTheWorks` excludes a `hidden`-level member's blocked insight; every query reads under 1 MiB on the Littlebird fixture.
+Accept: a non-member gets nothing; a member of team A never sees team B rows; `inTheWorks` excludes a `hidden`-level member's blocked insight; every query reads under 1 MiB on the Meadowlark fixture.
 
 **T10. Store registrations and feeders.** Depends on T9.
 Files: `packages/web/store/clientSyncRegistry.ts`, `packages/web/store/idbCache.ts`, `packages/web/hooks/useSyncChanges.ts`.
@@ -572,7 +572,7 @@ Accept: tests pass and fail when a `text-sol-blue` class is added.
 
 **T14. Rollout.** Depends on all.
 Files: none in code beyond a one-off internal mutation call.
-Work: run `packages/convex/deploy.sh` before pushing web (new functions plus web callers in one change), turn the flag on for Ashot's teams, run the 14-day backfill, watch cost on the rows for 3 days, then evaluate Littlebird.
+Work: run `packages/convex/deploy.sh` before pushing web (new functions plus web callers in one change), turn the flag on for Ashot's teams, run the 14-day backfill, watch cost on the rows for 3 days, then evaluate Meadowlark.
 Accept: 14 days of codecast editions written; total cost under $5; the verification plan in section 11 passes.
 
 ## 11. Verification plan
@@ -582,7 +582,7 @@ Accept: 14 days of codecast editions written; total cost under $5; the verificat
 - A leak test end to end in convex-test: a session with a distinctive phrase in its insight summary, made private after its story is written. After `patchConversationVisibility`, no `change_stories` or `digests` row for the team contains the phrase, and the next rebuild still excludes it. Repeat with the owner's membership level set to `hidden`.
 
 **Against prod data** (read-only):
-- Dump the 2026-10-02 codecast day and a Littlebird day with `npx convex data` into a scratch dir outside git. Run `buildDay`'s pure core over them locally: codecast yields 6 to 20 stories with the 3 release commits as one burst; Littlebird main yields under 120 stories and branch aggregates for the rest.
+- Dump the 2026-10-02 codecast day and a Meadowlark day with `npx convex data` into a scratch dir outside git. Run `buildDay`'s pure core over them locally: codecast yields 6 to 20 stories with the 3 release commits as one burst; Meadowlark main yields under 120 stories and branch aggregates for the rest.
 - After T14, compare the written edition against `git log` for the day: every story's shas exist on main, and no story cites a session that `teamVisibleInputs()` rejects (query script asserts this for 14 days).
 - Freeze 5 real stories and 2 editions into `EVALS_HOME`; `./evals check` must pass all gates.
 
@@ -599,7 +599,7 @@ Accept: 14 days of codecast editions written; total cost under $5; the verificat
 - Week view and its standfirst.
 - All-branches prose lines in In the works.
 - Batch commit attribution through `file_changes` paths of team-visible sessions within the commit's window, shown as "attributed by edits". This needs a **team-scoped** resolver: `blame.resolveCommitSessions` and `matchFileLines` (blame.ts:134, 235) take a viewer and check access per viewer, so the build adds `resolveCommitSessionsForTeam` that only considers conversations passing `teamVisibleInputs()`.
-- The same overlap join for trailer-less teams (Littlebird is at 1.5% `conversation_id` coverage): match `file_changes` paths and times to commits within 6 hours, accept at 60% file overlap, mark "likely".
+- The same overlap join for trailer-less teams (Meadowlark is at 1.5% `conversation_id` coverage): match `file_changes` paths and times to commits within 6 hours, accept at 60% file overlap, mark "likely".
 - GitHub `release` and `deployment_status` webhooks, so Railway web deploys light the web tile. Needs a GitHub App permission update.
 - `red_main` and `hotfix` risks from mirrored check data.
 - Squash-merge landing: store `merge_commit_sha` from the `pull_request` closed payload (the schema has none today, and `head_sha` is the PR branch tip, not the merge commit).
@@ -614,7 +614,7 @@ Accept: 14 days of codecast editions written; total cost under $5; the verificat
 
 **Open decisions for the founder:**
 - Whether commit bodies from sessions not shared with the team should feed prose (current default: yes, matching commit access; subjects only is a one-line change).
-- Whether Littlebird-scale days use Sonnet for the edition by default.
+- Whether Meadowlark-scale days use Sonnet for the edition by default.
 
 **Not doing:** per-person views, effort metrics, semantic zoom with pinch or wheel, client-side clustering of whole days, any LLM call triggered by a page view.
 

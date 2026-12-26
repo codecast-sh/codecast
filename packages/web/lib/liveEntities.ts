@@ -180,7 +180,7 @@ export function ownsConversationAccount(
  * actor filter) keys on this, never on user_id alone: a seat's user_id is its
  * human host, so keying on it files the seat under the host and, because the
  * seat is usually the host's newest row, labels the host with the bot's name
- * and hides the human entirely (Littlebird's "Chief 19", 2026-09-23). */
+ * and hides the human entirely (Meadowlark's "Chief 19", 2026-09-23). */
 export function feedActorId(c: { user_id?: string | null; acting_user_id?: string | null }): string | undefined {
   const id = c.acting_user_id ?? c.user_id;
   return id ? String(id) : undefined;

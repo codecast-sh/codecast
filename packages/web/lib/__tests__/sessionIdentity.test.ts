@@ -97,7 +97,7 @@ describe("identityLine", () => {
 // bot user minted for its standing session is named after the role's title,
 // so nothing that names the session may read it.
 describe("role identity read from the role rows", () => {
-  const BOT = "kd72wjbnhf1exb75acb92rtwzx8gvdva";
+  const BOT = "kd700000000000000000000000000b0t";
   const live = { _id: ROLE._id, short_id: "or-7", name: "Infra lead", handle: "infra", avatar: "hare", status: "active", given_name: null };
   const rows: RoleRows = { roles: [live], anchors: [{ bot_user_id: BOT, org_role_id: ROLE._id }, { bot_user_id: "kd7other", org_role_id: undefined }] };
 
@@ -144,7 +144,7 @@ describe("role identity read from the role rows", () => {
 describe("characters off (show_characters: false)", () => {
   const ICON = ROLE_ICON_EXAMPLES[0].icon;
   const roleRow = { _id: ID, standing_role_id: ROLE._id, role: { ...ROLE, icon: ICON } };
-  const BOT = "kd72wjbnhf1exb75acb92rtwzx8gvdva";
+  const BOT = "kd700000000000000000000000000b0t";
   const live = { _id: ROLE._id, short_id: "or-7", name: "Infra lead", handle: "infra", avatar: "hare", status: "active", given_name: null };
   const rows: RoleRows = { roles: [live], anchors: [{ bot_user_id: BOT, org_role_id: ROLE._id }] };
 

@@ -423,10 +423,10 @@ describe("Slack-only people as mention targets", () => {
     const ctx = context(ALICE);
     await call(upsertSlackUser, ctx, {
       workspace_id: WS, slack_user_id: "UAVERY2", team_id: TEAM,
-      profile: { id: "UAVERY2", name: "avery.chen", profile: { display_name: "Avery Chen", real_name: "Avery Chen" } },
+      profile: { id: "UAVERY2", name: "avery.example", profile: { display_name: "Avery Example", real_name: "Avery Example" } },
     });
     const resolved = await resolveChatMentions(ctx, TEAM, "@avery ping", ALICE);
-    expect(resolved.slack).toEqual([{ user: "UAVERY2", handle: "avery.chen", name: "Avery Chen" }]);
+    expect(resolved.slack).toEqual([{ user: "UAVERY2", handle: "avery.example", name: "Avery Example" }]);
   });
 
   // Two people could answer to it, so it names nobody rather than the wrong one.
@@ -519,21 +519,21 @@ describe("direct messages", () => {
   });
   test("a DM with an unmapped Slack person gets a room with their shadow identity; a mapped one is the teammate; the link is the owner's", async () => {
     const ctx = context(ALICE, withToken());
-    await call(upsertSlackUser, ctx, { workspace_id: WS, slack_user_id: "UDONNA", team_id: TEAM, profile: { id: "UDONNA", name: "donna", real_name: "Donna Ricker", profile: { image_72: "https://a/d.png" } } });
-    const made = await call(commitDmLink, ctx, { token_id: TOKEN, slack_channel_id: "D0DONNA", member_slack_ids: ["UDONNA"], since_ts: "1", window: "30d" });
+    await call(upsertSlackUser, ctx, { workspace_id: WS, slack_user_id: "UMARTA", team_id: TEAM, profile: { id: "UMARTA", name: "marta", real_name: "Marta Lindow", profile: { image_72: "https://a/d.png" } } });
+    const made = await call(commitDmLink, ctx, { token_id: TOKEN, slack_channel_id: "D0MARTA", member_slack_ids: ["UMARTA"], since_ts: "1", window: "30d" });
     expect(made.created).toBe(true);
     const link = await ctx.db.get(made.link_id);
-    expect(link).toMatchObject({ kind: "dm", owner_user_id: ALICE, slack_channel_id: "D0DONNA" });
+    expect(link).toMatchObject({ kind: "dm", owner_user_id: ALICE, slack_channel_id: "D0MARTA" });
     expect(link.backfill.status).toBe("running");
     const room = await ctx.db.get(made.chat_channel_id);
     expect(room.kind).toBe("dm");
-    const donna = ctx.db._tables.slack_users.find((r: any) => r.slack_user_id === "UDONNA");
-    expect(donna.shadow_user_id).toBeTruthy();
-    const shadow = await ctx.db.get(donna.shadow_user_id);
-    expect(shadow).toMatchObject({ is_bot: true, bot_kind: "slack", name: "Donna Ricker" });
-    expect(room.dm_key.split(":").slice(1).sort()).toEqual([ALICE, donna.shadow_user_id].map(String).sort());
+    const marta = ctx.db._tables.slack_users.find((r: any) => r.slack_user_id === "UMARTA");
+    expect(marta.shadow_user_id).toBeTruthy();
+    const shadow = await ctx.db.get(marta.shadow_user_id);
+    expect(shadow).toMatchObject({ is_bot: true, bot_kind: "slack", name: "Marta Lindow" });
+    expect(room.dm_key.split(":").slice(1).sort()).toEqual([ALICE, marta.shadow_user_id].map(String).sort());
     // Same Slack DM again: the same link, nothing new.
-    const again = await call(commitDmLink, ctx, { token_id: TOKEN, slack_channel_id: "D0DONNA", member_slack_ids: ["UDONNA"], since_ts: "1", window: "30d" });
+    const again = await call(commitDmLink, ctx, { token_id: TOKEN, slack_channel_id: "D0MARTA", member_slack_ids: ["UMARTA"], since_ts: "1", window: "30d" });
     expect(again).toMatchObject({ link_id: made.link_id, created: false });
     // A DM with Bob (matched by email) is the room between Alice and Bob.
     await call(upsertSlackUser, ctx, { workspace_id: WS, slack_user_id: "UBOB", team_id: TEAM, profile: { id: "UBOB", name: "bob", profile: { email: "bob@example.test" } } });
@@ -544,12 +544,12 @@ describe("direct messages", () => {
   });
   test("mapping a shadowed person to a teammate re-keys their DM room, and merges into an existing pair room", async () => {
     const ctx = context(ALICE, withToken());
-    await call(upsertSlackUser, ctx, { workspace_id: WS, slack_user_id: "UDONNA", team_id: TEAM, profile: { id: "UDONNA", name: "donna" } });
-    const made = await call(commitDmLink, ctx, { token_id: TOKEN, slack_channel_id: "D0DONNA", member_slack_ids: ["UDONNA"], since_ts: "1", window: "none" });
-    const donna = ctx.db._tables.slack_users.find((r: any) => r.slack_user_id === "UDONNA");
-    const shadow = donna.shadow_user_id;
-    // Donna is in fact Bob.
-    await call(mapSlackPerson, ctx, { team_id: TEAM, slack_user_id: "UDONNA", codecast_user_id: BOB });
+    await call(upsertSlackUser, ctx, { workspace_id: WS, slack_user_id: "UMARTA", team_id: TEAM, profile: { id: "UMARTA", name: "marta" } });
+    const made = await call(commitDmLink, ctx, { token_id: TOKEN, slack_channel_id: "D0MARTA", member_slack_ids: ["UMARTA"], since_ts: "1", window: "none" });
+    const marta = ctx.db._tables.slack_users.find((r: any) => r.slack_user_id === "UMARTA");
+    const shadow = marta.shadow_user_id;
+    // Marta is in fact Bob.
+    await call(mapSlackPerson, ctx, { team_id: TEAM, slack_user_id: "UMARTA", codecast_user_id: BOB });
     expect(scheduledNames(ctx)).toContain("slackSync:retargetPersonRooms");
     await call(retargetPersonRooms, ctx, { team_id: TEAM, from_user_id: shadow, to_user_id: BOB });
     const room = await ctx.db.get(made.chat_channel_id);
@@ -557,10 +557,10 @@ describe("direct messages", () => {
     const members = ctx.db._tables.chat_channel_members.filter((m: any) => m.channel_id === made.chat_channel_id).map((m: any) => String(m.user_id)).sort();
     expect(members).toEqual([ALICE, BOB].map(String).sort());
     // Released again: a new shadow, the room follows back.
-    await call(mapSlackPerson, ctx, { team_id: TEAM, slack_user_id: "UDONNA", codecast_user_id: null });
-    const donna2 = ctx.db._tables.slack_users.find((r: any) => r.slack_user_id === "UDONNA");
-    await call(retargetPersonRooms, ctx, { team_id: TEAM, from_user_id: BOB, to_user_id: donna2.shadow_user_id });
-    expect((await ctx.db.get(made.chat_channel_id)).dm_key.split(":").slice(1)).toContain(String(donna2.shadow_user_id));
+    await call(mapSlackPerson, ctx, { team_id: TEAM, slack_user_id: "UMARTA", codecast_user_id: null });
+    const marta2 = ctx.db._tables.slack_users.find((r: any) => r.slack_user_id === "UMARTA");
+    await call(retargetPersonRooms, ctx, { team_id: TEAM, from_user_id: BOB, to_user_id: marta2.shadow_user_id });
+    expect((await ctx.db.get(made.chat_channel_id)).dm_key.split(":").slice(1)).toContain(String(marta2.shadow_user_id));
   });
   test("an agent's line never goes out under the person's own Slack account", async () => {
     const ctx = context(ALICE, {

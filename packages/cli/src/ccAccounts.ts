@@ -2365,7 +2365,7 @@ export async function rotateOauthCredential(
   const expiresAt = now + expiresInSec * 1000;
   // A grant we rotated is the same account as the token it rotated from. Carry
   // the proof over: an unproved new token is named by ~/.claude.json's label,
-  // and a label lagging the login filed jordanbelman357's grant as "claude"
+  // and a label lagging the login filed examplelogin's grant as "claude"
   // (2026-10-04), so that profile's meter read the wrong account.
   const inherited = verifiedIdentityFor(oauth?.accessToken);
   if (inherited) {

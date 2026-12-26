@@ -926,10 +926,10 @@ describe("searchMessages", () => {
     const ctx = context(ALICE);
     const sent = await call(sendMessage, ctx, { channel_id: CHANNEL, content: "revival call booked" });
     const row = ctx.db._tables.chat_messages.find((r: any) => r._id === sent.message_id);
-    row.external_author = { name: "Faith Woods", avatar_url: "https://a/f.png" };
+    row.external_author = { name: "Greta Holme", avatar_url: "https://a/f.png" };
     row.external = { provider: "slack", user: "U123" };
     const [hit] = (await call(searchMessages, ctx, { team_id: TEAM, q: "revival" })).results;
-    expect(hit.external_author?.name).toBe("Faith Woods");
+    expect(hit.external_author?.name).toBe("Greta Holme");
     expect(hit.external?.user).toBe("U123");
   });
 

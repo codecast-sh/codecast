@@ -211,11 +211,11 @@ describe("remark integration", () => {
 
 describe("matchSessionChangedFile", () => {
   const changes = [
-    { filePath: "/Users/alex/Posix/littlebird-perf-hillclimb/apps/desktop/src/Message.tsx", changeType: "edit" },
+    { filePath: "/Users/alex/Posix/meadowlark-perf-hillclimb/apps/desktop/src/Message.tsx", changeType: "edit" },
     { filePath: "/Users/alex/.gemini/antigravity-cli/brain/997582c1/perf-scorecard.md", changeType: "write" },
     { filePath: "abc1234", changeType: "commit" },
   ];
-  const ctx = { base: "/Users/alex/Posix/littlebird", home: "/Users/alex" };
+  const ctx = { base: "/Users/alex/Posix/meadowlark", home: "/Users/alex" };
 
   test("matches exact artifact and worktree files, relative suffixes, and worktree directories", () => {
     expect(matchSessionChangedFile("/Users/alex/.gemini/antigravity-cli/brain/997582c1/perf-scorecard.md", changes, ctx)).toEqual({
@@ -224,9 +224,9 @@ describe("matchSessionChangedFile", () => {
     });
     expect(matchSessionChangedFile("apps/desktop/src/Message.tsx", changes, ctx)).toEqual({
       kind: "file",
-      filePath: "/Users/alex/Posix/littlebird-perf-hillclimb/apps/desktop/src/Message.tsx",
+      filePath: "/Users/alex/Posix/meadowlark-perf-hillclimb/apps/desktop/src/Message.tsx",
     });
-    expect(matchSessionChangedFile("/Users/alex/Posix/littlebird-perf-hillclimb", changes, ctx)).toEqual({
+    expect(matchSessionChangedFile("/Users/alex/Posix/meadowlark-perf-hillclimb", changes, ctx)).toEqual({
       kind: "dir",
     });
     expect(matchSessionChangedFile("/Users/alex/Posix/untouched.ts", changes, ctx)).toBeNull();

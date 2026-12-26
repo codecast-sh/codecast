@@ -108,14 +108,14 @@ describe("external object references in prose", () => {
     const asked: unknown[] = [];
     const runtime = {
       id: "m2", status: "ready", hooks: [], row: { name: "people", is_mine: true, manifest: PEOPLE },
-      render: async (_key: string, surface: any) => { asked.push(surface); return { value: { title: "David Nolan, The Proper Group", fields: { role: "Fractional CEO" } } }; },
+      render: async (_key: string, surface: any) => { asked.push(surface); return { value: { title: "Jonas Weber, The Sample Group", fields: { role: "Fractional CEO" } } }; },
       onInvalidate: () => () => {}, onStatus: () => () => {}, release: () => {}, invalidate: () => {},
     };
     (modHost as any).runtimes.set("m2", runtime);
     try {
       const html = await render("Top of the list: contact-3f9a21bc.");
       expect(asked).toEqual([{ kind: "resolve", id: "contact", props: { id: "3f9a21bc" } }]);
-      expect(html).toContain("David Nolan, The Proper Group");
+      expect(html).toContain("Jonas Weber, The Sample Group");
     } finally {
       (modHost as any).runtimes.delete("m2");
     }

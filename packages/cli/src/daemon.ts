@@ -17372,7 +17372,7 @@ const DEAD_PANE_ERROR = "SESSION_EXITED: no agent process in the pane";
  * every pane of the session for a bare session name. Plain `list-panes -t
  * <session>` lists only the session's CURRENT window, so an agent in a pane of
  * any other window looked unreachable and was resumed a second time beside the
- * live one (a user's `littlebird:2.1` while they were looking at window 1).
+ * live one (a user's `meadowlark:2.1` while they were looking at window 1).
  */
 async function targetPanePids(target: string): Promise<number[]> {
   const args = target.includes(":")

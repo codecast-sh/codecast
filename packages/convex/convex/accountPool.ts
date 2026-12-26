@@ -32,6 +32,7 @@ import { spendCapsOf, withSpendCap } from "./lib/spendCaps";
 import { isTeamMember } from "./privacy";
 import { profileCanRun, profileHasSetupToken, profileNeedsSignIn } from "./ccAccountsShared";
 import { normalizeEmail } from "./lib/sessionAccount";
+import { lineHostsRefuse } from "./ccSwitchAhead";
 export { normalizeEmail };
 import { dayStartUtc } from "./lib/userSend";
 import { isCiReservation } from "@codecast/shared/contracts";
@@ -745,6 +746,8 @@ export const listPool = query({
         contributor_name: await nameOf(share.user_id),
         mine: share.user_id === userId,
         email: login,
+        // No line host is moved onto it (accountSwitch reads the same rule).
+        line_refused: lineHostsRefuse(share.email),
         pools: share.pools ?? [],
         // Personal rows: the machines it is narrowed to, or null for all of them.
         device_ids: share.device_ids ?? null,

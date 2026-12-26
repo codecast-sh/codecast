@@ -9,14 +9,14 @@ import { makeFakeDb } from "./testDb";
 const originalFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = originalFetch; });
 
-const repo = (id: number, name: string) => ({ id, name, full_name: `littlebirdai/${name}` });
-const removed = repo(1, "ragtag");
-const kept = repo(2, "littlebird");
+const repo = (id: number, name: string) => ({ id, name, full_name: `meadowlarkai/${name}` });
+const removed = repo(1, "sidecar");
+const kept = repo(2, "meadowlark");
 const call = (fn: any, ctx: any, args: any) => fn._handler(ctx, args);
 
 function setup() {
   const db = makeFakeDb({ github_app_installations: [{
-    _id: "install", installation_id: 42, team_id: "team", account_login: "littlebirdai",
+    _id: "install", installation_id: 42, team_id: "team", account_login: "meadowlarkai",
     repository_selection: "selected", repositories: [removed, kept], updated_at: 1,
   }] });
   const requests: URL[] = [];
@@ -33,8 +33,8 @@ function setup() {
       return Response.json({ repositories: visible.slice((page - 1) * 100, page * 100) });
     }
     await beforePull(url);
-    if (url.pathname === "/repos/littlebirdai/ragtag/pulls") return Response.json({ message: "failure" }, { status: failure });
-    if (url.pathname !== "/repos/littlebirdai/littlebird/pulls") throw new Error(`Unexpected request: ${url}`);
+    if (url.pathname === "/repos/meadowlarkai/sidecar/pulls") return Response.json({ message: "failure" }, { status: failure });
+    if (url.pathname !== "/repos/meadowlarkai/meadowlark/pulls") throw new Error(`Unexpected request: ${url}`);
     return Response.json(url.searchParams.get("state") === "closed" ? [{
       id: 123, number: 7, title: "Existing PR", body: "", state: "closed",
       user: { login: "ada" }, created_at: "2026-09-01T00:00:00Z", updated_at: "2026-09-02T00:00:00Z",
@@ -84,10 +84,10 @@ describe("GitHub backfill across repository access changes", () => {
     const s = setup();
     await s.db.patch("install", { account_type: "User", installed_by_user_id: "owner" });
     s.db._tables.directory_team_mappings = [{ _id: "rule", user_id: "owner", team_id: "team", auto_share: true,
-      path_prefix: "/code/littlebird", repository: kept.full_name }];
+      path_prefix: "/code/meadowlark", repository: kept.full_name }];
     s.setVisible([removed, kept]);
     expect(await s.run([removed.full_name, kept.full_name])).toEqual({ repositories: 1, pulls: 1 });
-    expect(s.requests.some((url) => url.pathname.includes("/ragtag/"))).toBe(false);
+    expect(s.requests.some((url) => url.pathname.includes("/sidecar/"))).toBe(false);
     expect(s.db._tables.pull_requests.map((p: any) => p.repository)).toEqual([kept.full_name]);
   });
 
@@ -96,7 +96,7 @@ describe("GitHub backfill across repository access changes", () => {
     await s.db.patch("install", { repository_selection: "all", repositories: undefined });
     s.setVisible([removed, kept]);
     s.onPull(async (url) => {
-      if (!url.pathname.includes("/ragtag/")) return;
+      if (!url.pathname.includes("/sidecar/")) return;
       s.setVisible([kept]);
       await s.changeAccess();
     });
@@ -129,7 +129,7 @@ describe("GitHub backfill across repository access changes", () => {
     const s = setup();
     let newerSync: number;
     s.onPull(async (url) => {
-      if (!url.pathname.includes("/ragtag/")) return;
+      if (!url.pathname.includes("/sidecar/")) return;
       await s.changeAccess();
       await s.run([kept.full_name]);
       newerSync = (await s.row()).last_sync_at;

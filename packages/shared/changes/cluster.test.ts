@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { commit, MIN, T0 } from "./__fixtures__/commit";
-import { littlebirdDay } from "./__fixtures__/littlebird";
+import { meadowlarkDay } from "./__fixtures__/meadowlark";
 import days from "./__fixtures__/codecastDays.json";
 import { buildLayerZero, SPREAD_AREAS, type LayerZeroInput } from "./cluster";
 import type { ChangeCommit, LayerZeroStory, VisibleConversation } from "./types";
@@ -286,8 +286,8 @@ describe("rules (a) to (c) in isolation", () => {
   });
 });
 
-describe("a Littlebird-shaped day", () => {
-  const commits = littlebirdDay();
+describe("a Meadowlark-shaped day", () => {
+  const commits = meadowlarkDay();
   const visible = [0, 1, 2, 3, 4].map((i) => ({ conversation_id: `jx7lb${i}` }));
 
   // CPU time, not wall clock: on a machine at load 500 a trivial 780-row map

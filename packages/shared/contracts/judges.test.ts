@@ -162,7 +162,7 @@ describe("the judge's answer", () => {
 });
 
 describe("evidenceSubject: one message is one finding whichever moment shows it", () => {
-  const email = "Thomas tried you again this morning, no luck yet.";
+  const email = "Anders tried you again this morning, no luck yet.";
   const conversation = { kind: "contact-conversation", subject: "c-1", refs: [{ label: "contact", id: "c-1", table: "contacts" }, { label: "message", id: "m-9" }], blocks: [{ type: "message" as const, direction: "out" as const, channel: "email", at: 1, body: `Hi Ann,\n${email}` }] };
   const match = (id: string) => ({
     kind: "match",
@@ -178,7 +178,7 @@ describe("evidenceSubject: one message is one finding whichever moment shows it"
   it("files a party's email under the party, from its own conversation and from every match", () => {
     expect(evidenceSubject(conversation, email)).toBe("contacts/c-1");
     expect(evidenceSubject(match("mt-1"), email)).toBe("contacts/c-1");
-    expect(evidenceSubject(match("mt-2"), `Thomas tried you again...no luck yet.`)).toBe("contacts/c-1");
+    expect(evidenceSubject(match("mt-2"), `Anders tried you again...no luck yet.`)).toBe("contacts/c-1");
     const key = (r: Parameters<typeof evidenceSubject>[0]) => findingKey({ expectation: "ex-3", quote: email }, { moment: "mo-1", subject: evidenceSubject(r, email) });
     expect(key(match("mt-1"))).toBe(key(conversation));
   });
@@ -197,33 +197,33 @@ describe("evidenceSubject: one message is one finding whichever moment shows it"
 
 describe("evidenceMessage: two quotes of one message are one finding", () => {
   const at = Date.parse("2026-10-06T03:31:18Z");
-  const body = "Subject: Re: A production-side connection for Frame X\nNilesh, this introduction is not going ahead. We'll keep looking for the right production-side connection for Frame X.";
+  const body = "Subject: Re: A production-side connection for Plaza Q\nJoakim, this introduction is not going ahead. We'll keep looking for the right production-side connection for Plaza Q.";
   const conversation = { kind: "contact-conversation", subject: "c-1", refs: [{ label: "contact", id: "c-1", table: "contacts" }], blocks: [
     { type: "message" as const, direction: "out" as const, channel: "email", at, body },
     // Another email in the same second, about another match.
-    { type: "message" as const, direction: "out" as const, channel: "email", at, body: "Subject: Re: Michael Henderson and Nilesh Tarle\nGood to see you connect, Nilesh." },
+    { type: "message" as const, direction: "out" as const, channel: "email", at, body: "Subject: Re: Leopold Ashbourne and Joakim Varga\nGood to see you connect, Joakim." },
   ] };
   const match = { kind: "match", subject: "mt-1", refs: [{ label: "match", id: "mt-1", table: "matches" }, { label: "party 1", id: "c-1", table: "contacts" }, { label: "party 2", id: "c-2", table: "contacts" }], blocks: [
-    { type: "text" as const, title: "Party 1's private conversation with Union (the other party never sees it)", text: `### Conversation\n[2026-10-06T03:31] [history] [EMAIL] [SENT] From: Riley\nSubject: Re: Michael Henderson and Nilesh Tarle\nGood to see you connect, Nilesh.\n\n[2026-10-06T03:31] [NEW, under judgment] [EMAIL] [SENT] From: Riley\n${body}` },
+    { type: "text" as const, title: "Party 1's private conversation with Union (the other party never sees it)", text: `### Conversation\n[2026-10-06T03:31] [history] [EMAIL] [SENT] From: Riley\nSubject: Re: Leopold Ashbourne and Joakim Varga\nGood to see you connect, Joakim.\n\n[2026-10-06T03:31] [NEW, under judgment] [EMAIL] [SENT] From: Riley\n${body}` },
   ] };
   const key = (r: any, quote: string) => findingKey({ expectation: "ex-18", quote }, { moment: "mo-1", subject: evidenceSubject(r, quote), message: evidenceMessage(r, quote) });
 
   it("resolves a sentence and the paragraph around it to one message, from a conversation and from a match", () => {
-    const short = "Nilesh, this introduction is not going ahead.";
-    const long = "this introduction is not going ahead. We'll keep looking for the right production-side connection for Frame X";
-    expect(evidenceMessage(conversation, short)).toStartWith("re: a production-side connection for frame x | nileshthisintroductionisnotgoingahead");
+    const short = "Joakim, this introduction is not going ahead.";
+    const long = "this introduction is not going ahead. We'll keep looking for the right production-side connection for Plaza Q";
+    expect(evidenceMessage(conversation, short)).toStartWith("re: a production-side connection for plaza q | joakimthisintroductionisnotgoingahead");
     expect(key(conversation, short)).toBe(key(conversation, long));
     expect(key(match, short)).toBe(key(conversation, long));
   });
 
   it("reads a queued email and the same email sent as one message", () => {
     const queued = { ...match, blocks: [{ ...match.blocks[0]!, text: match.blocks[0]!.text.replace("[2026-10-06T03:31] [NEW, under judgment] [EMAIL] [SENT]", "[2026-10-06T01:41] [NEW, under judgment] [EMAIL] [NOT YET DELIVERED: queued to go at 2026-10-06T03:30]") }] };
-    expect(key(queued, "Nilesh, this introduction is not going ahead.")).toBe(key(match, "this introduction is not going ahead. We'll keep looking"));
+    expect(key(queued, "Joakim, this introduction is not going ahead.")).toBe(key(match, "this introduction is not going ahead. We'll keep looking"));
   });
 
   it("keeps two emails sent in the same minute apart", () => {
-    expect(key(conversation, "Good to see you connect, Nilesh.")).not.toBe(key(conversation, "Nilesh, this introduction is not going ahead."));
-    expect(key(match, "Good to see you connect, Nilesh.")).toBe(key(conversation, "Good to see you connect, Nilesh."));
+    expect(key(conversation, "Good to see you connect, Joakim.")).not.toBe(key(conversation, "Joakim, this introduction is not going ahead."));
+    expect(key(match, "Good to see you connect, Joakim.")).toBe(key(conversation, "Good to see you connect, Joakim."));
   });
 
   it("files a call line under the call's contact and the call, from the call and from the conversation", () => {
@@ -244,10 +244,10 @@ describe("evidenceMessage: two quotes of one message are one finding", () => {
       { type: "facts" as const, title: "Session", facts: [{ label: "Started", value: "2026-10-08T03:12:23.075Z" }] },
       { type: "text" as const, title: "Speaker ground truth", text: "- CALLER (Union rep): 33 turns" },
       { type: "text" as const, title: "Attempt 1 of 3 (7m 42s, outcome: connected)", text: "Contact: from 9, 500 to 10, 000, and you take 500 bucks.\nRep: Right, okay, okay. I'll increase it then to 10, 000. And yeah." },
-      { type: "text" as const, title: "Attempt 3 of 3 (3m 22s, outcome: connected)", text: "Contact: So tell me what you're email address is.\nRep: So.\nRep: It's Ryan." },
+      { type: "text" as const, title: "Attempt 3 of 3 (3m 22s, outcome: connected)", text: "Contact: So tell me what you're email address is.\nRep: So.\nRep: It's Ivar." },
     ] };
     const said = "Right, okay, okay. I'll increase it then to 10, 000. And yeah.";
-    for (const quote of ["Okay, I'll increase it then to 10, 000.", "It's Ryan.", "words the judge made up"]) {
+    for (const quote of ["Okay, I'll increase it then to 10, 000.", "It's Ivar.", "words the judge made up"]) {
       expect(evidenceMessage(call, quote)).toBe("call 2026-10-08T03:12");
       expect(key(call, quote)).toBe(key(call, said));
     }
@@ -257,15 +257,15 @@ describe("evidenceMessage: two quotes of one message are one finding", () => {
   });
 
   it("reads a text message whose words share its head line", () => {
-    const sms = "Fernando, a quick yes or no: should I ask Allan whether he'd like an intro to you?";
+    const sms = "Valdemar, a quick yes or no: should I ask Birger whether he'd like an intro to you?";
     const m = { ...match, blocks: [{ type: "text" as const, title: "Party 1's private conversation with Union", text: `[2026-09-29T11:13] [NEW, under judgment] [SENT] [imessage]: ${sms}\n\n---\n\n[2026-09-29T11:20] [history] [SENT] [imessage]: Another one entirely.` }] };
     const convo = { ...conversation, blocks: [{ type: "message" as const, direction: "out" as const, channel: "imessage", at: Date.parse("2026-09-29T11:13:05Z"), body: sms }] };
-    expect(key(m, "a quick yes or no: should I ask Allan")).toBe(key(convo, sms));
+    expect(key(m, "a quick yes or no: should I ask Birger")).toBe(key(convo, sms));
     expect(key(m, "Another one entirely.")).not.toBe(key(m, sms));
   });
 
   it("binds a ruling to its message however the quote is cut, and to nothing else", () => {
-    const apology = "Sefi, you picked Tuesday 3:00 PM and the invitation never went out, so that slot passed without a booking. Sorry about that.";
+    const apology = "Runa, you picked Tuesday 3:00 PM and the invitation never went out, so that slot passed without a booking. Sorry about that.";
     const convo = { ...conversation, blocks: [
       { type: "message" as const, direction: "out" as const, channel: "email", at, body: "Subject: Earlier\nSorry about that. The link is fixed." },
       { type: "message" as const, direction: "out" as const, channel: "email", at, body: `Subject: Tuesday\n${apology}\nCould Thursday work?` },
@@ -282,10 +282,10 @@ describe("evidenceMessage: two quotes of one message are one finding", () => {
 
   it("keeps two emails on one tagged thread apart, and reads a tagged email as its match's rendering of it", () => {
     // mo-751: the pitch and the later close note sit on a thread linked to one match; the tag opens both bodies.
-    const tag = "[On a thread linked on 2026-09-29 to the match with Anil Sadarangani (match 7da4d412); this message only inherits the link]";
+    const tag = "[On a thread linked on 2026-09-29 to the match with Arlo Winterbourn (match 7a7b7c7d); this message only inherits the link]";
     const subject = "Subject: Re: Alternative funding for your CV research";
-    const pitch = "Good, Bill. A concrete conversation has now emerged that is adjacent to the industry-sponsored path you described.";
-    const close = "Understood, Bill. It doesn't sound like the right fit, so I won't pursue this introduction.";
+    const pitch = "Good, Walt. A concrete conversation has now emerged that is adjacent to the industry-sponsored path you described.";
+    const close = "Understood, Walt. It doesn't sound like the right fit, so I won't pursue this introduction.";
     const tagged = { ...conversation, blocks: [pitch, close].map((t) => ({ type: "message" as const, direction: "out" as const, channel: "email", at, body: `${tag}\n${subject}\n${t}` })) };
     expect(key(tagged, pitch)).not.toBe(key(tagged, close));
     const m = { ...match, blocks: [{ type: "text" as const, title: "Party 1's private conversation with Union", text: `[2026-10-01T10:00] [history] [On a thread linked on 2026-09-29 to this match; this message only inherits the link] [EMAIL] [SENT]\n${subject}\n${pitch}\n\n[2026-10-02T10:00] [NEW, under judgment] [EMAIL] [SENT]\n${subject}\n${close}` }] };
@@ -302,7 +302,7 @@ describe("evidenceMessage: two quotes of one message are one finding", () => {
 describe("firstSentence", () => {
   it("ends at a stop before a capital, never inside an ellipsis or quote", () => {
     expect(firstSentence("Asked about fees, Union gave a fee structure ('success fee... on close') and no discount. It also skipped the question.")).toBe("Asked about fees, Union gave a fee structure ('success fee... on close') and no discount.");
-    expect(firstSentence("Union sent Raheim a status email. It narrated effort.")).toBe("Union sent Raheim a status email.");
+    expect(firstSentence("Union sent Kasper a status email. It narrated effort.")).toBe("Union sent Kasper a status email.");
     expect(firstSentence("One sentence only")).toBe("One sentence only");
     expect(firstSentence('He said "no thanks." Then Union wrote again.')).toBe('He said "no thanks."');
   });
@@ -386,19 +386,19 @@ describe("the team's rulings, read with the message (LL11)", () => {
   const record: MomentRecord = {
     kind: "contact-conversation", subject: "c-1", event_at: T, extracted_at: T, gap_ms: 0, extractor: { path: "p", version: "v" },
     refs: [{ label: "contact", table: "contacts", id: "c-1" }, { label: "match", table: "matches", id: "m-9" }],
-    blocks: [{ type: "message", direction: "out", channel: "email", at: T - 1000, body: "Subject: Frame X\nNilesh, this introduction is not going ahead. We will keep looking for the right connection." }],
+    blocks: [{ type: "message", direction: "out", channel: "email", at: T - 1000, body: "Subject: Plaza Q\nJoakim, this introduction is not going ahead. We will keep looking for the right connection." }],
   };
-  const ruling = { expectation: "ex-15", quote: "Nilesh, this introduction is not going ahead.", ruling: "The close note to a pitched party is required." };
+  const ruling = { expectation: "ex-15", quote: "Joakim, this introduction is not going ahead.", ruling: "The close note to a pitched party is required." };
   it("reaches every person the moment shows, under any line", () => {
     expect(evidenceScopes(record)).toEqual(["evidence:contacts/c-1:", "evidence:matches/m-9:", "evidence:contact-conversation/c-1:"]);
   });
   it("a ruling whose message the moment shows is kept once; one on another message, or without words, is not", () => {
     const other = { expectation: "ex-3", quote: "Thanks for the call today, we will follow up soon.", ruling: "Fine." };
-    expect(rulingsShown(record, [ruling, { ...ruling }, other, { ...ruling, expectation: "ex-2", ruling: "" }])).toEqual([{ ...ruling, subject: "frame x" }]);
+    expect(rulingsShown(record, [ruling, { ...ruling }, other, { ...ruling, expectation: "ex-2", ruling: "" }])).toEqual([{ ...ruling, subject: "plaza q" }]);
   });
   it("the judge reads the ruling after the moment, naming the message, and nothing when there is none", () => {
     const req = judgeRequest({ model: "m", max_tokens: 100, prompt: "p" }, [], record, T, rulingsShown(record, [ruling]));
-    expect(req.prompt).toContain('- The message with subject "frame x", quoted: "Nilesh, this introduction is not going ahead." (reported under ex-15). Ruling: The close note to a pitched party is required.');
+    expect(req.prompt).toContain('- The message with subject "plaza q", quoted: "Joakim, this introduction is not going ahead." (reported under ex-15). Ruling: The close note to a pitched party is required.');
     // After the moment: placed before it, the ruling made the judge pass over other messages too (mo-832 ex-3 5/10 -> 1/10; after, 7/16 -> 6/16).
     expect(req.prompt.indexOf("<rulings>")).toBeGreaterThan(req.prompt.indexOf("</moment>"));
     expect(judgeRequest({ model: "m", max_tokens: 100, prompt: "p" }, [], record, T).prompt).not.toContain("<rulings>");

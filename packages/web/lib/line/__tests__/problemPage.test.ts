@@ -53,7 +53,7 @@ describe("problemBand: one state per problem", () => {
     expect(bandLine(problemBand(input({ decision: { ref: "sd-600", since: null, mine: null } }))).text).toBe("Waiting on an answer");
   });
   test("a question with no need row still gets the Ask block, and a note cut at its cap ends at a sentence (ct-58311)", () => {
-    const note = `${"Akash dealt with Quinn but the follow-ups were signed Riley. ".repeat(8)}It can't be worked yet because nothing says whether Quinn has left or is still active (so the swi`;
+    const note = `${"Milan dealt with Quinn but the follow-ups were signed Riley. ".repeat(8)}It can't be worked yet because nothing says whether Quinn has left or is still active (so the swi`;
     const b = problemBand(input({ issue: issue({ ask: note.slice(0, 500) }) }));
     expect(b.kind).toBe("ask");
     if (b.kind === "ask") { expect(b.note.endsWith(".")).toBe(true); expect(b.required).toBe(true); }
@@ -142,21 +142,21 @@ describe("findings", () => {
   test("a finding's own words, whole, without the restated title and the finder's bookkeeping", () => {
     const blocks = findingBlocks({
       source: "agentwatch", title: "Not met: A contact deals with one consistent Union representative",
-      detail_md: "**A contact deals with one consistent Union representative.** (severity 6/10, ex-broker-private-2)\n\nGabe heard from Quinn, then Riley.\n\n> Quick update on the note I sent Monday\n\nBreaks expectation `ex-broker-private-2`.\n\n128 findings in this AgentWatch cluster (comms judge).",
+      detail_md: "**A contact deals with one consistent Union representative.** (severity 6/10, ex-broker-private-2)\n\nOtis heard from Quinn, then Riley.\n\n> Quick update on the note I sent Monday\n\nBreaks expectation `ex-broker-private-2`.\n\n128 findings in this AgentWatch cluster (comms judge).",
     });
-    expect(blocks).toEqual([{ kind: "text", text: "Gabe heard from Quinn, then Riley." }, { kind: "quote", text: "Quick update on the note I sent Monday" }]);
+    expect(blocks).toEqual([{ kind: "text", text: "Otis heard from Quinn, then Riley." }, { kind: "quote", text: "Quick update on the note I sent Monday" }]);
   });
   test("a label line with its quote under it is one quote, captioned by where it was said (ct-59557)", () => {
-    expect(findingBlocks({ source: "person", title: "t", detail_md: "Calls 04:53Z onward have 0 call_transcripts rows.\n\nWhat they wrote in Slack (data):\n> <@U06T0M62Y04> call tips aren't working\n> on this call are they down?" })).toEqual([
+    expect(findingBlocks({ source: "person", title: "t", detail_md: "Calls 04:53Z onward have 0 call_transcripts rows.\n\nWhat they wrote in Slack (data):\n> <@U0EXAMPLE01> call tips aren't working\n> on this call are they down?" })).toEqual([
       { kind: "text", text: "Calls 04:53Z onward have 0 call_transcripts rows." },
-      { kind: "quote", text: "<@U06T0M62Y04> call tips aren't working\non this call are they down?", from: "In Slack" },
+      { kind: "quote", text: "<@U0EXAMPLE01> call tips aren't working\non this call are they down?", from: "In Slack" },
     ]);
   });
   test("a finder's appended excerpt that is another message from the thread is left out (ct-58682)", () => {
     const blocks = findingBlocks({
       source: "person",
       title: "A reply to a contact that fails because the email provider is down (e.g. sendkit auth outage) is marked failed and never re-sent or re-woken, so the contact's question goes unanswered.",
-      detail_md: "Evidence (read Oct 12 ~15:00Z): 3 outbound replies since Oct 1 have status 'failed' with error \"Provider sendkit unavailable (auth)\". Case: Sergio's fee question went unanswered.\n\nWhat they wrote in Slack (data):\n> <@U06T0M62Y04> how are you doing on your goals that you made for yourself a couple of weeks ago? Any status update or blockers?",
+      detail_md: "Evidence (read Oct 12 ~15:00Z): 3 outbound replies since Oct 1 have status 'failed' with error \"Provider sendkit unavailable (auth)\". Case: Rasmus's fee question went unanswered.\n\nWhat they wrote in Slack (data):\n> <@U0EXAMPLE01> how are you doing on your goals that you made for yourself a couple of weeks ago? Any status update or blockers?",
     });
     expect(blocks.map((b) => b.kind)).toEqual(["text"]);
   });
@@ -172,20 +172,20 @@ describe("findings", () => {
     expect(wholeSentences(`${"One whole sentence here. ".repeat(20)}and then it stops mid wo`.slice(0, 500))).toMatch(/here\.$/);
     expect(wholeSentences("Short and whole.")).toBe("Short and whole.");
     // ct-58683's title: one sentence stored cut at 200 still reads as cut.
-    const cut = `Call grader faulted Eric S for not naming 'the one person on your card' (Jeff Londis) on Carmit Solash call 94373d15, when 4 names had been sent and Carmit said up front she hadn't read the email and…`;
+    const cut = `Call grader faulted Nils S for not naming 'the one person on your card' (Hugo Marlow) on Astrid Norbye call 0a1b2c3d, when 4 names had been sent and Astrid said up front she hadn't read the email and…`;
     expect(wholeSentences(cut, 200)).toBe(cut);
   });
 });
 
 describe("a quote is shown only when it carries the claim (ct-58311)", () => {
   test("a pleasantry or a sign-off block supports nothing and is left out; a sender named in a line is kept", () => {
-    for (const q of ["Good speaking today.", "Thanks!", "Best regards", "Reese\nSenior Associate, Union Agency", "Rob\nSenior Associate, Union Agency\nrob@unionagency.co"]) expect(quoteCarriesNoClaim(q)).toBe(true);
-    for (const q of ["it's Jamie from Union", "Morgan Lee <morgan@unionstaffhq.com>", "Quick update on the note I sent Monday", "Good speaking today, I've moved you to Riley who takes over your account"]) expect(quoteCarriesNoClaim(q)).toBe(false);
+    for (const q of ["Good speaking today.", "Thanks!", "Best regards", "Reese\nSenior Associate, Union Agency", "Rob\nSenior Associate, Union Agency\nrob@example.com"]) expect(quoteCarriesNoClaim(q)).toBe(true);
+    for (const q of ["it's Jamie from Union", "Morgan Lee <morgan@example.com>", "Quick update on the note I sent Monday", "Good speaking today, I've moved you to Riley who takes over your account"]) expect(quoteCarriesNoClaim(q)).toBe(false);
   });
   test("sg-1383's signature leaves the finding's words, which name who sent what", () => {
-    const blocks = findingBlocks({ title: "Not met: one rep", detail_md: "Florine's conversation was handled by Reese and then by Mary-Alexis.\n\n> Reese\n> Senior Associate, Union Agency\n\nBreaks expectation `ex-1`." } as any);
+    const blocks = findingBlocks({ title: "Not met: one rep", detail_md: "Liselotte's conversation was handled by Reese and then by Elsa-Marina.\n\n> Reese\n> Senior Associate, Union Agency\n\nBreaks expectation `ex-1`." } as any);
     expect(blocks.filter((b) => b.kind === "quote")).toEqual([]);
-    expect(blocks[0]).toEqual({ kind: "text", text: "Florine's conversation was handled by Reese and then by Mary-Alexis." });
+    expect(blocks[0]).toEqual({ kind: "text", text: "Liselotte's conversation was handled by Reese and then by Elsa-Marina." });
   });
 });
 
@@ -282,7 +282,7 @@ describe("eventFinding (ct-56770)", () => {
     expect(eventFindingWords(eventFinding({ detail_md: detail("new", 1, "e2e-1.0.0"), subject: null })!)).toBe("New in e2e-1.0.0 · 1 time");
   });
   test("any other finding is not one", () => {
-    expect(eventFinding({ detail_md: "Gabe heard from Quinn", subject: null })).toBeNull();
+    expect(eventFinding({ detail_md: "Otis heard from Quinn", subject: null })).toBeNull();
   });
 });
 
@@ -297,7 +297,7 @@ describe("askShape (ct-56635)", () => {
     expect(askShape("Say whether Quinn has left (so Riley is correct) or is still active.")).toEqual({ required: false, parts: [] });
   });
   test("a what question with no list asks for an answer", () => {
-    expect(askShape("Which call is the one Akash meant?")).toEqual({ required: true, parts: [] });
+    expect(askShape("Which call is the one Milan meant?")).toEqual({ required: true, parts: [] });
   });
 });
 
@@ -375,12 +375,12 @@ describe("findings say what happened, never the expectation again", () => {
   });
   test("an escalation reads as the contact, the ask and what woke it; its body is the agent's reason, quoted (ct-57442)", () => {
     const s = { title: "Brokers keep asking a person to call: email ceiling and no text thread, human call next", source: "union.escalation", subject: "call_attempt_failed",
-      detail_md: "1 escalation and difficulty notes under this fingerprint in the last 7 days.\nAsk: Call, for the problem \"email ceiling and no text thread, human call next\".\nThis one: a escalation from broker woken by `call_attempt_failed`, 2026-10-09T18:17:18.128Z.\nLane: Stays open until the record is fixed — use \"Record fixed, resume\".\n\nThe agent's reason (data, its own words):\n```\nCaitlin Jones has reached the 6-email ceiling (unanswered since June 3). Two call attempts just failed (voicemail).\n```" };
+      detail_md: "1 escalation and difficulty notes under this fingerprint in the last 7 days.\nAsk: Call, for the problem \"email ceiling and no text thread, human call next\".\nThis one: a escalation from broker woken by `call_attempt_failed`, 2026-10-09T18:17:18.128Z.\nLane: Stays open until the record is fixed — use \"Record fixed, resume\".\n\nThe agent's reason (data, its own words):\n```\nCordula Finch has reached the 6-email ceiling (unanswered since June 3). Two call attempts just failed (voicemail).\n```" };
     const e = escalationFinding(s)!;
-    expect(escalationWords(e)).toBe("Caitlin Jones · Call: Email ceiling and no text thread, human call next · after a failed call");
+    expect(escalationWords(e)).toBe("Cordula Finch · Call: Email ceiling and no text thread, human call next · after a failed call");
     const blocks = findingBlocks(s);
-    expect(blocks).toEqual([{ kind: "quote", text: "Caitlin Jones has reached the 6-email ceiling (unanswered since June 3). Two call attempts just failed (voicemail)." }]);
-    expect(escalationWords(escalationFinding({ ...s, subject: "proactive", detail_md: s.detail_md.replace("call_attempt_failed", "proactive").replace("Caitlin Jones has", "Steffen Trabert (SVP Sales APAC) has") })!)).toBe("Steffen Trabert · Call: Email ceiling and no text thread, human call next");
+    expect(blocks).toEqual([{ kind: "quote", text: "Cordula Finch has reached the 6-email ceiling (unanswered since June 3). Two call attempts just failed (voicemail)." }]);
+    expect(escalationWords(escalationFinding({ ...s, subject: "proactive", detail_md: s.detail_md.replace("call_attempt_failed", "proactive").replace("Cordula Finch has", "Torsten Halberg (SVP Sales APAC) has") })!)).toBe("Torsten Halberg · Call: Email ceiling and no text thread, human call next");
   });
 });
 
@@ -397,9 +397,9 @@ describe("findingLeads", () => {
   const title = "A contact deals with one consistent Union representative, and a rep who has left stops signing Union's emails";
   const f = (body: string) => ({ title: `Not met: ${title}`, source: "agentwatch", detail_md: `**${title}**\n\n${body}` });
   test("findings that restate the heading lead with what each says, never the heading", () => {
-    const rows = [f("Gabe heard from Quinn, then Shea Gomez, then Riley."), f("Dana got a Monday note signed by Quinn after Quinn left.")];
+    const rows = [f("Otis heard from Quinn, then Wren Tolly, then Riley."), f("Dana got a Monday note signed by Quinn after Quinn left.")];
     const lead = findingLeads(rows, title);
-    expect(rows.map(lead)).toEqual(["Gabe heard from Quinn, then Shea Gomez, then Riley.", "Dana got a Monday note signed by Quinn after Quinn left."]);
+    expect(rows.map(lead)).toEqual(["Otis heard from Quinn, then Wren Tolly, then Riley.", "Dana got a Monday note signed by Quinn after Quinn left."]);
   });
   test("a finding with its own title keeps it; a judge's moment keeps its title", () => {
     const lead = findingLeads([{ title: "Rep re-rolled the persona", source: "agentwatch", detail_md: "x" }], title);
@@ -411,13 +411,13 @@ describe("findingLeads", () => {
 describe("askedAbout", () => {
   const f = (id: string, detail: string) => ({ title: "Not met: A contact deals with one consistent Union representative", detail_md: detail, source: "agentwatch", id });
   const rows = [
-    f("gabe", "Gabe heard from Quinn (M2, M3, M5), then Shea Gomez, then Riley."),
-    f("luis", "Luis dealt with Blake, then Reese, Jordan and Blake again."),
-    f("akash", "Akash had been dealing with Quinn. The follow-ups after the call came from Riley."),
+    f("otis", "Otis heard from Quinn (M2, M3, M5), then Wren Tolly, then Riley."),
+    f("emil", "Emil dealt with Blake, then Reese, Jordan and Blake again."),
+    f("milan", "Milan had been dealing with Quinn. The follow-ups after the call came from Riley."),
   ];
   test("points a question at the finding that names the most of its people", () => {
-    const ask = "Has Quinn actually left, or is Quinn still active?\nAkash dealt with Quinn but the post-call follow-ups were signed Riley.";
-    expect(askedAbout(ask, rows).map((r) => r.id)).toEqual(["akash"]);
+    const ask = "Has Quinn actually left, or is Quinn still active?\nMilan dealt with Quinn but the post-call follow-ups were signed Riley.";
+    expect(askedAbout(ask, rows).map((r) => r.id)).toEqual(["milan"]);
   });
   test("a question that names nobody, or names everyone alike, points at none", () => {
     expect(askedAbout("Is this a real problem?", rows)).toEqual([]);
@@ -455,9 +455,9 @@ describe("saysSame", () => {
 
 test("dropMessageRefs: a judge's message labels leave the finding's words, the words around them stay", async () => {
   const { dropMessageRefs } = await import("../problemPage");
-  expect(dropMessageRefs("Gabe heard from Quinn (M2, M3, M5), then Shea")).toBe("Gabe heard from Quinn, then Shea");
+  expect(dropMessageRefs("Otis heard from Quinn (M2, M3, M5), then Wren")).toBe("Otis heard from Quinn, then Wren");
   expect(dropMessageRefs("mail signed Reese (M4), Jordan (M5) and Blake again (M6).")).toBe("mail signed Reese, Jordan and Blake again.");
-  expect(dropMessageRefs("handled by Reese (B-M1, a reply about the drafts) and then by Mary-Alexis (B-M2, B-M3), who")).toBe("handled by Reese (a reply about the drafts) and then by Mary-Alexis, who");
+  expect(dropMessageRefs("handled by Reese (B-M1, a reply about the drafts) and then by Elsa-Marina (B-M2, B-M3), who")).toBe("handled by Reese (a reply about the drafts) and then by Elsa-Marina, who");
   expect(dropMessageRefs("a MacBook (M2) and (MacBook M2)")).toBe("a MacBook and (MacBook M2)");
 });
 

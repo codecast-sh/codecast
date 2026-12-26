@@ -13,7 +13,7 @@ describe("askDueAt", () => {
     expect(askDueAt("Please send the entity facts (or a decision to give none) by Oct 16.", at("2026-10-12T08:00:00Z"))).toBe(day("2026-10-16"));
   });
   test("today and tomorrow count from when it was written", () => {
-    expect(askDueAt("we promised her an update on Matthew by today (Oct 12).", at("2026-10-12T15:00:00Z"))).toBe(day("2026-10-12"));
+    expect(askDueAt("we promised her an update on Alister by today (Oct 12).", at("2026-10-12T15:00:00Z"))).toBe(day("2026-10-12"));
     expect(askDueAt("reply by tomorrow", at("2026-10-12T15:00:00Z"))).toBe(day("2026-10-13"));
   });
   test("a date on or before the writing day reports what happened and asks nothing", () => {

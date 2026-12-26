@@ -2,9 +2,9 @@ import { describe, expect, test } from "bun:test";
 import { isChangeRequest, parseChangeRequest, requestBody, requestSource, requestSourceName, requestUrl } from "../changeRequest";
 
 // cr-418 as the Change Requests lead filed it (sg-100758), shortened.
-const DETAIL = `cr-418, asked by cameron@union.app. The request, in the words worked out with them (data):
+const DETAIL = `cr-418, asked by asker@example.com. The request, in the words worked out with them (data):
 > When a broker run handles an introduction's record and finds it with no open dated step, the run sets one open step with a date on that record before it ends.
-> WHY: in the two weeks to Dec 10, Manuel wrote 28 such steps on 26 introductions; 23 of those introductions had no step at all.
+> WHY: in the two weeks to Dec 10, Anton wrote 28 such steps on 26 introductions; 23 of those introductions had no step at all.
 > WHERE IT CHANGES: the broker's line describing an introduction's record (deals-introduction-record), so no code changes. This is the after-introduct…`;
 
 const DESCRIPTION = `Opened by a request from union.change-request.
@@ -19,7 +19,7 @@ describe("parseChangeRequest", () => {
   test("reads who asked, the ask and its labelled sections", () => {
     const r = parseChangeRequest(DETAIL);
     expect(r.ref).toBe("cr-418");
-    expect(r.askedBy).toBe("cameron@union.app");
+    expect(r.askedBy).toBe("asker@example.com");
     expect(r.ask).toBe("When a broker run handles an introduction's record and finds it with no open dated step, the run sets one open step with a date on that record before it ends.");
     expect(r.sections.map((s) => s.label)).toEqual(["Why", "Where it changes"]);
     expect(r.sections[0].text).toStartWith("In the two weeks to Dec 10");

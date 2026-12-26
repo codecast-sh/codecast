@@ -65,7 +65,7 @@ function seed(o: Seed = {}) {
     ],
     session_owners: [],
     tasks: [
-      { _id: "tasks_deals", short_id: "ct-1", user_id: HOST, team_id: TEAM, workspace: `team:${TEAM}`, title: "Close Lloyds", status: "open", project_id: DEALS, task_type: "task", priority: "medium" },
+      { _id: "tasks_deals", short_id: "ct-1", user_id: HOST, team_id: TEAM, workspace: `team:${TEAM}`, title: "Close Northgate", status: "open", project_id: DEALS, task_type: "task", priority: "medium" },
       { _id: "tasks_desk", short_id: "ct-2", user_id: HOST, team_id: TEAM, workspace: `team:${TEAM}`, title: "Desk rota", status: "open", project_id: DESK, task_type: "task", priority: "medium" },
       { _id: "tasks_loose", short_id: "ct-3", user_id: HOST, team_id: TEAM, workspace: `team:${TEAM}`, title: "Odd job", status: "open", project_id: LOOSE, task_type: "task", priority: "medium" },
     ],

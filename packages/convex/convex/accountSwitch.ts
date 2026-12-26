@@ -68,7 +68,7 @@ import {
   BLOCKED_FLAG_CLEAR,
 } from "./ccAccountsShared";
 import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
-import { awaitsManualTarget, decideSwitchAhead, dropLineHostRefused, holdsManualTarget, hostsLineWork } from "./ccSwitchAhead";
+import { awaitsManualTarget, decideSwitchAhead, dropLineHostRefused, holdsManualTarget, hostsLineWork, lineHostsRefuse } from "./ccSwitchAhead";
 import { PoolReads, poolUsageOverlay } from "./accountPool";
 import { deliverSessionNotificationToParties } from "./lib/sessionNotify";
 import { notifySwitchAsk } from "./lib/switchAsk";
@@ -2556,7 +2556,10 @@ export const listAccountProfiles = query({
     const reads = new PoolReads(ctx);
     reads.knowDevices(userId, ownDevices);
     const masks = await poolMasks(ctx, userId);
-    for (const d of shown) profilesOf.set(d.device_id, (await poolUsageOverlay(ctx, userId, d.cc_accounts?.profiles ?? [], caps, reads)).map((p) => masks.profile(p, d.device_id)));
+    for (const d of shown) profilesOf.set(d.device_id, (await poolUsageOverlay(ctx, userId, d.cc_accounts?.profiles ?? [], caps, reads)).map((p) => ({
+      ...masks.profile(p, d.device_id),
+      ...(lineHostsRefuse(p.email) ? { line_refused: true } : {}),
+    })));
     return {
       devices: shown
         .map((d) => ({

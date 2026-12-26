@@ -1,11 +1,11 @@
-// A Littlebird-shaped day for scale tests: deterministic, so the cluster
+// A Meadowlark-shaped day for scale tests: deterministic, so the cluster
 // timing test and the Convex read-size tests see the same rows.
 import { makeRng } from "@platform/evals/analysis";
 import type { ChangeCommit } from "../types";
 import { commit, MIN, T0 } from "./commit";
 
-/** A Littlebird-shaped day: 760 commits, 45 branches, sparse sessions, a few batch commits and twins. */
-export function littlebirdDay(): ChangeCommit[] {
+/** A Meadowlark-shaped day: 760 commits, 45 branches, sparse sessions, a few batch commits and twins. */
+export function meadowlarkDay(): ChangeCommit[] {
   const rnd = makeRng(7);
   const pick = <T,>(xs: readonly T[]) => xs[Math.floor(rnd() * xs.length)];
   const dirs = ["backend/api", "backend/worker", "backend/db", "backend/auth", "apps/web", "apps/mobile", "apps/admin", "packages/ui", "packages/sdk", "infra"];
@@ -23,7 +23,7 @@ export function littlebirdDay(): ChangeCommit[] {
     out.push(commit({
       sha: `lb${i.toString(16).padStart(6, "0")}`,
       subject: i % 97 === 0 && main ? `chore(release): bump version to 2.${i}.0` : `${pick(types)}(${area}): change ${i}`,
-      author_email: `dev${i % 23}@littlebird.test`,
+      author_email: `dev${i % 23}@meadowlark.test`,
       author_name: `Dev ${i % 23}`,
       timestamp: T0 - 12 * 60 * MIN + Math.floor(rnd() * 24 * 60) * MIN,
       branch: main ? "main" : pick(branches),
