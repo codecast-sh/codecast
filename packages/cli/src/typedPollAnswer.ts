@@ -83,13 +83,15 @@ export function linesThatSay(lines: readonly MenuLine[], text: string, how: { qu
 
 /**
  * The label to write in for an answer that picks one option numbered above 9, on a menu with a write-in row; null for any
- * other answer. Such a number has no key: its first digit would pick another option (jx723v2, 2026-12-26).
+ * other answer. Such a number has no key: its first digit would pick another option (jx723v2, 2026-12-26). A question that
+ * takes several picks sends its one pick with Right and Enter behind it. The answer's own label is written, whole where the
+ * screen wraps it.
  */
 export function labelToWriteIn(menu: TypedPrompt, poll: PollMessage): string | null {
-  const steps = pollMenuSteps(poll);
-  if (steps.length !== 1 || !/^\d{2,}$/.test(steps[0].key) || poll.display === undefined || !writeInKey(menu)) return null;
-  const says = linesThatSay(menu.options, String(poll.display), { question: true });
-  return says.length === 1 ? menu.options[says[0]].label : null;
+  const keys = pollMenuSteps(poll).map((step) => step.key).join(" ");
+  if (!/^\d{2,}(?: Right Enter)?$/.test(keys) || poll.display === undefined || !writeInKey(menu)) return null;
+  const label = String(poll.display).trim();
+  return linesThatSay(menu.options, label, { question: true }).length === 1 ? label : null;
 }
 
 export function typedPollAnswer(prompt: TypedPrompt, content: string): string | null {
