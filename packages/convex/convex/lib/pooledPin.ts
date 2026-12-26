@@ -1,9 +1,10 @@
-/** Whether a pin names a pooled copy its machine's fleet store does not carry. A pooled copy runs only on that store, so
- *  the resume lands on the store's account: the pin goes, and the row names no account the session is not on. */
+/** Whether a pin names a pooled copy its machine is not running on (`runsOn`: fleetAccount's profile). A pooled copy runs
+ *  only on the machine's fleet store, so the resume lands on whatever the store carries, or on the machine's own login
+ *  when the store is empty or lapsed: the pin goes, and the row names no account the session is not on. */
 export function pooledPinOffStore(
   pin: string | null | undefined,
-  accounts: { fleet_store?: boolean; profiles: ReadonlyArray<{ name: string; pool_share_id?: string }> } | null | undefined,
-  carried: string | undefined,
+  profiles: ReadonlyArray<{ name: string; pool_share_id?: string }> | null | undefined,
+  runsOn: string | undefined,
 ): boolean {
-  return !!pin && accounts?.fleet_store === true && pin !== carried && accounts.profiles.some((p) => p.name === pin && !!p.pool_share_id);
+  return !!pin && pin !== runsOn && !!profiles?.some((p) => p.name === pin && !!p.pool_share_id);
 }
