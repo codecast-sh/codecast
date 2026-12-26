@@ -44,8 +44,8 @@ export const openToolSession = internalMutation({
 export const mintSession = internalAction({
   args: { email: v.optional(v.string()), user_id: v.optional(v.string()), made_by: v.optional(toolSessionMark) },
   handler: async (ctx, args): Promise<{ user: NonNullable<FoundUser>; token: string; refreshToken: string; session_id?: string; ends_at?: number }> => {
-    const { made_by } = args;
-    const user = await ctx.runQuery(internal.verification.findUser, { email: args.email, user_id: args.user_id });
+    const { made_by, ...who } = args;
+    const user = await ctx.runQuery(internal.verification.findUser, who);
     if (!user) throw new Error(`no user for ${args.email ?? args.user_id}`);
     const session = made_by ? await ctx.runMutation(internal.verification.openToolSession, { user_id: user._id, made_by }) : undefined;
     const res: any = await ctx.runMutation(internal.auth.store, {
