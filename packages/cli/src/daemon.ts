@@ -343,7 +343,7 @@ import { isPidAlive } from "./pidAlive.js";
 import { cursorDbOpenPath } from "./cursorDbPath.js";
 import { DAEMON_STOP_SIGKILL_MS } from "./shutdownBudget.js";
 import { InvalidateSync, type InvalidateSyncOptions } from "./invalidateSync.js";
-import { watchPromptSettled } from "./permissionPromptWatch.js";
+import { hookPromptStillOpen, watchPromptSettled } from "./permissionPromptWatch.js";
 import { describeRemovals, type RemovalPreview } from "./removalPreview.js";
 import { isOutsideGitRepo } from "./gitRepoProbe.js";
 import { handlePermissionRequest, settleOrNeverAsk, settlePermission, waitForPermissionDecision, type PermissionDecision, type PermissionSource } from "./permissionHandler.js";
@@ -604,7 +604,7 @@ function tmuxExecSync(args: string[], opts?: { timeout?: number; killSignal?: st
 async function typeIntoPane(target: string, command: string, conversationId?: string): Promise<void> {
   await scopePane(target, async (args) => (await tmuxExec(args)).stdout, (message, agentAlive) => {
     log(message, "warn");
-    if (conversationId && syncServiceRef) reportMemoryKill(syncServiceRef, conversationId, message, agentAlive).catch(logConvexFailure);
+    if (conversationId && syncServiceRef) reportMemoryKill(ownLines(syncServiceRef), conversationId, message, agentAlive).catch(logConvexFailure);
   });
   await typeLineIntoShell(target, typedLaunchLine(command), { tmux: async (args) => (await tmuxExec(args)).stdout }).catch(async (err) => {
     log(`[LAUNCH] ${err instanceof Error ? err.message : String(err)}; closing it`, "warn");
@@ -11721,6 +11721,17 @@ export function queuedForVault(params: OwnMessages, queue = retryQueueRef): bool
 export async function addOwnMessages(syncService: SyncService, params: OwnMessages): Promise<void> {
   if (!queuedForVault(params)) await syncService.addMessages(params);
 }
+/** `syncService` for a line the daemon writes itself (lateAnswer.ts, planMenu.ts, memoryScope.ts): waits as addOwnMessages does, on disk before this returns. */
+export const ownLines = (syncService: SyncService, own?: RetryQueue) => ({
+  addMessage: async ({ conversationId, ...line }: { conversationId: string } & OwnMessages["messages"][number]) => {
+    const params = { conversationId, messages: [line] };
+    const queue = own ?? retryQueueRef; // asked now: the scheduler is built before the queue
+    if (queuedForVault(params, queue)) queue?.persistNow({ sync: true }); // the caller lets go of the only other copy next
+    else await syncService.addMessages(params);
+  },
+  cancelPendingMessage: (messageId: string) => syncService.cancelPendingMessage(messageId),
+  setSessionError: (...args: Parameters<SyncService["setSessionError"]>) => syncService.setSessionError(...args),
+});
 
 async function syncMessagesBatch(
   messages: RawMessage[],
@@ -19093,7 +19104,7 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
       }
     }
     // Not waited for: the pane is locked here, and a slow server would hold the next message to it.
-    if (kept) void tellContextKept(syncServiceRef, opts?.delivery?.conversationId, kept, log);
+    if (kept) void tellContextKept(syncServiceRef && ownLines(syncServiceRef), opts?.delivery?.conversationId, kept, log);
     log(`Injected poll response via tmux to ${target}`);
     return;
   }
@@ -32161,7 +32172,7 @@ async function main(): Promise<void> {
 
   // Start task scheduler
   const taskScheduler = new TaskScheduler({
-    syncService, config, log,
+    syncService, notices: ownLines(syncService), config, log,
     registerRun: async (run) => (await import("./triggerRunRegister.js")).triggerRunRegistrar({ syncService, config: () => activeConfig ?? config, gitInfo: getGitInfo, log })(run),
   });
   // A troubled boot holds the first poll back (bootPacing.ts); adoption of a
@@ -32753,7 +32764,7 @@ async function main(): Promise<void> {
   function openPermissionRecord(
     convId: string,
     sessionId: string,
-    prompt: { tool_name: string; arguments_preview: string; glance?: string; suggestions?: unknown[]; source?: PermissionSource; ruleRequest?: PermissionRuleRequest; prechecked?: boolean; keyed?: boolean },
+    prompt: { tool_name: string; arguments_preview: string; glance?: string; suggestions?: unknown[]; source?: PermissionSource; ruleRequest?: PermissionRuleRequest; prechecked?: boolean; stillOpen?: (current: () => boolean) => boolean | Promise<boolean> },
   ): { id: Promise<string | null>; decision: Promise<PermissionDecision | null> } {
     permissionRecordPending.add(sessionId);
     let setId!: (id: string | null) => void;
@@ -32772,12 +32783,13 @@ async function main(): Promise<void> {
     };
     const decision = handlePermissionRequest(syncService, convId, sessionId, {
       ...prompt,
-      // Answered by a key press: its record is let go when the prompt closes.
-      ...(prompt.keyed && { stillOpen: () => permissionRecordIds.get(sessionId) === id }),
+      // `current`: the record is let go when the session leaves the prompt.
+      stillOpen: () => prompt.stillOpen?.(() => permissionRecordIds.get(sessionId) === id) ?? true,
     }, log, onCreated).finally(() => {
       setId(null);
+      if (permissionRecordIds.get(sessionId) !== id) return; // let go already; the marks may be the next prompt's
       permissionRecordPending.delete(sessionId);
-      if (permissionRecordIds.get(sessionId) === id) permissionRecordIds.delete(sessionId);
+      permissionRecordIds.delete(sessionId);
     });
     return { id, decision };
   }
@@ -33038,7 +33050,7 @@ async function main(): Promise<void> {
 
             if (toolName && !PERMISSION_CARD_SKIP_TOOLS.has(toolName)) {
               log(`Creating permission record: ${toolName} for session ${sessionId.slice(0, 8)}`);
-              const record = openPermissionRecord(convId, sessionId, { tool_name: toolName, arguments_preview: preview, keyed: true });
+              const record = openPermissionRecord(convId, sessionId, { tool_name: toolName, arguments_preview: preview, stillOpen: (current) => current() });
               record.decision
                 .then(async (decision) => {
                   // A PermissionRequest hook bound to this card answered the
@@ -33212,15 +33224,21 @@ async function main(): Promise<void> {
     const answerable = !!convId && !PERMISSION_CARD_SKIP_TOOLS.has(toolName);
     // The card a person answers, with the hook waiting on it.
     const openHookCard = () => {
+      let ended = false; // the prompt is gone: Claude dropped the hook, or its call settled
       // A subagent's call sits in its own transcript (subagents/agent-<id>.jsonl),
       // synced as its own conversation: the card links there, and the watch
       // below reads that file, since the parent's only shows the Task call.
       const subagentSession = input.agentId ? `agent-${input.agentId}` : undefined;
+      const transcript = subagentSession ? subagentTranscriptFor(sessionId, subagentSession) : claudeTranscriptFor(sessionId);
+      const readPending = transcript ? () => extractPendingToolUseFromTranscriptAsync(transcript) : undefined;
       // Bind to a card a Notification already opened for this prompt, unless a
       // hook holds that one (a second prompt in parallel gets its own card).
       const opened = answerable && permissionRecordPending.has(sessionId) ? permissionRecordIds.get(sessionId) : undefined;
       const record = answerable && !permissionRecordPending.has(sessionId)
-        ? openPermissionRecord(convId, sessionId, permissionCardPrompt(input))
+        ? openPermissionRecord(convId, sessionId, {
+            ...permissionCardPrompt(input),
+            stillOpen: (current) => hookPromptStillOpen({ hookWaits: !res.writableEnded && !res.destroyed, ended, current: current(), toolName, readPending }),
+          })
         : null;
       if (record) permissionJustResolved.add(sessionId);
       hookStatusGate.deliver(sessionId, normalizeHookStatus({
@@ -33245,14 +33263,14 @@ async function main(): Promise<void> {
       // phantom), and the card then waits for a press that can only type a stray
       // key into the pane. permissionPromptWatch.ts has the rest.
       const abandon = (why: string) => {
+        ended = true;
         void idPromise.then((id) => (id ? syncService.cancelPermissionRequest(id) : false))
           .then((ok) => { if (ok) log(`[PERMISSION] cancelled ${toolName} card for ${shortId(sessionId)}: ${why}`); })
           .catch((err) => log(`Failed to cancel abandoned permission card: ${err instanceof Error ? err.message : String(err)}`));
       };
-      const transcript = subagentSession ? subagentTranscriptFor(sessionId, subagentSession) : claudeTranscriptFor(sessionId);
-      const stopWatch = transcript
+      const stopWatch = readPending
         ? watchPromptSettled({
-            readPending: () => extractPendingToolUseFromTranscriptAsync(transcript),
+            readPending,
             toolName,
             onSettled: () => { wait.cancel(); abandon("its call settled in the transcript"); },
           })
@@ -33367,7 +33385,7 @@ async function main(): Promise<void> {
       // back only for a call codecast keeps nothing for, as on the hook path.
       const suggestions = keptPatterns(input.ruleRequest).length ? [] : input.suggestions;
       // A daemon that reattached binds to the card the previous daemon opened.
-      const record = request.cardId ? null : openPermissionRecord(convId, sessionId, permissionCardPrompt(input));
+      const record = request.cardId ? null : openPermissionRecord(convId, sessionId, { ...permissionCardPrompt(input), stillOpen: () => !settled.aborted });
       const idPromise = request.cardId ? Promise.resolve<string | null>(request.cardId) : record!.id;
       let finished = false;
       const release = () => {
@@ -33427,7 +33445,7 @@ async function main(): Promise<void> {
         });
       });
     }),
-    memoryError: (id, message, agentAlive) => void reportMemoryKill(syncService, id, message, agentAlive).catch(logConvexFailure),
+    memoryError: (id, message, agentAlive) => void reportMemoryKill(ownLines(syncService), id, message, agentAlive).catch(logConvexFailure),
     turnError: (convId, sessionId, err) => log(`[claude-sdk] turn for ${shortId(sessionId)} ended on ${err.kind}: ${err.message.slice(0, 200)}`),
     resumeAccount: async (convId, saved) => {
       // The same answer the tmux resume asks for (buildClaudeResumeCommand).
@@ -33968,6 +33986,7 @@ async function main(): Promise<void> {
         tool_name: approval.method,
         arguments_preview: JSON.stringify(approval.params).slice(0, 200),
         ruleRequest,
+        stillOpen: approval.stillOpen,
       };
       try {
         const decision = await handlePermissionRequest(syncService, entry.conversationId, threadId, permissionPrompt, log);
@@ -34827,8 +34846,9 @@ async function main(): Promise<void> {
                 logDelivery(`RECOVER: msg=${msg._id.slice(0, 8)} conv=${msg.conversation_id.slice(0, 12)} pane refused input; restarting the session and sending it again`);
                 return;
               }
-              return syncService.addMessage({
+              return ownLines(syncService).addMessage({
                 conversationId: msg.conversation_id,
+                messageUuid: `delivery-failed-${msg._id}`,
                 role: "system",
                 subtype: DELIVERY_FAILED_SUBTYPE,
                 timestamp: Date.now(),
@@ -34844,7 +34864,7 @@ async function main(): Promise<void> {
             // re-pends) instead of burning the retry ladder. A cloud agent
             // that may have started from it is never sent it a second time.
             logDelivery(`CANCELLED: msg=${msg._id.slice(0, 8)} can never be delivered: ${errMsg}`);
-            import("./lateAnswer.js").then((m) => m.cancelUndeliverable(syncService, msg, err)).catch(logConvexFailure);
+            import("./lateAnswer.js").then((m) => m.cancelUndeliverable(ownLines(syncService), msg, err)).catch(logConvexFailure);
           } else {
             logDelivery(`ERROR: msg=${msg._id.slice(0, 8)} exception: ${errMsg}`);
             scheduleMessageRetry(msg._id, msg.retry_count ?? 0, msg.conversation_id, msg.content);

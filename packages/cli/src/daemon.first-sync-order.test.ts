@@ -5,9 +5,12 @@ import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { executeRetryOperation, findSessionFile, keepsUnsentTranscript, processSessionFile, queuedForVault, repairAndResumeSession, startRetriesOnceSettled, TEST_SCRATCH_DIRNAME, vaultWaitBlock } from "./daemon.js";
+import { executeRetryOperation, findSessionFile, keepsUnsentTranscript, ownLines, processSessionFile, queuedForVault, repairAndResumeSession, startRetriesOnceSettled, TEST_SCRATCH_DIRNAME, vaultWaitBlock } from "./daemon.js";
 import { startKnownValueRedaction, stopKnownValueRedaction, whenVaultSettled } from "./knownValueRedaction.js";
+import { cancelUndeliverable, LateAnswerError } from "./lateAnswer.js";
+import { reportMemoryKill } from "./memoryScope.js";
 import { handlePermissionRequest } from "./permissionHandler.js";
+import { tellContextKept } from "./planMenu.js";
 import { getPosition } from "./positionTracker.js";
 import { RetryQueue } from "./retryQueue.js";
 import { vaultRedactionSource } from "./secrets/redactionSource.js";
@@ -195,6 +198,52 @@ describe("until the first Vault poll answers", () => {
     expect(calls.map((c) => c.fn)).toEqual(["permissions:createPermissionRequest"]);
   });
 
+  test("a line the daemon writes itself waits on disk, and one answer is told under one id", async () => {
+    const vault = { up: false };
+    start(vault);
+    const { service, calls, sent } = server();
+    const queue = queueIn("own-lines");
+    const own = ownLines(service, queue);
+    const cancelled: string[] = [];
+    (service as any).cancelPendingMessage = async (id: string) => { cancelled.push(id); return true; };
+    const late = new LateAnswerError("no-longer-waiting", { __cc_poll: true, keys: [], text: `use ${VALUE}` } as any);
+    for (let offered = 0; offered < 2; offered++) await cancelUndeliverable(own, { _id: "m1", conversation_id: "conv1" }, late);
+    await tellContextKept(own, "conv1", "no-line", () => {});
+    await reportMemoryKill(own, "conv1", "Linux killed python3.", true);
+    await own.addMessage({ conversationId: "conv1", messageUuid: "delivery-failed-m2", role: "system", content: `not sent: ${VALUE}`, timestamp: 1 });
+    expect(calls).toEqual([]);
+    expect(cancelled).toEqual(["m1", "m1"]); // the words are on disk by then
+    queue.stop(); // killed at once: nothing is flushed on the way out
+
+    const next = queueIn("own-lines"); // a restart
+    void startRetriesOnceSettled(next, (op) => executeRetryOperation(op, { syncService: service, retryQueue: next, updateState: () => {} } as any));
+    vault.up = true;
+    await pollUntil(() => sent().length >= 4, "the lines arrive");
+    next.stop();
+    const ids = calls.filter((c) => c.fn === "messages:addMessages").flatMap((c) => c.args.messages.map((m: any) => m.message_uuid as string));
+    expect(ids.sort()).toEqual(["answer-too-late-m1", "delivery-failed-m2", expect.stringMatching(/^memory-kill-/), expect.stringMatching(/^plan-context-kept-/)]);
+    expect(JSON.stringify(calls)).not.toContain(VALUE);
+  }, 60_000);
+
+  test("a rule with a secret in it is never kept; every other card keeps its rules", async () => {
+    start({ up: true });
+    await whenVaultSettled();
+    const { service, calls } = server();
+    const card = (command: string) => service.createPermissionRequest({
+      conversation_id: "conv1", session_id: SID, tool_name: "Bash", arguments_preview: command,
+      rule_request: { permission: "bash", patterns: [command], always: [`${command} *`] },
+      suggestions: [{ type: "addRules", rules: [{ toolName: "Bash", ruleContent: `${command}:*` }] }],
+    });
+    await card(`echo ${VALUE}`);
+    await card("git push");
+    const [secret, plain] = calls.map((c) => c.args) as any[];
+    expect(JSON.stringify(secret)).not.toContain(VALUE);
+    expect(secret.rule_request).toEqual({ permission: "bash", patterns: ["echo [redacted:known:demo]"], always: [], opaque: true });
+    expect(secret.suggestions).toBeUndefined();
+    expect(plain.rule_request).toEqual({ permission: "bash", patterns: ["git push"], always: ["git push *"] });
+    expect(plain.suggestions).toHaveLength(1);
+  });
+
   test("text waits; status, deliveries and their confirmation do not", async () => {
     const vault = { up: false };
     start(vault);
@@ -206,7 +255,8 @@ describe("until the first Vault poll answers", () => {
       service.updateAgentTitle("conv1", VALUE),
       service.linkSessions("conv1", "conv2", `about ${VALUE}`),
       service.syncPlanFromPlanMode({ sessionId: SID, planContent: `use ${VALUE}` }),
-      service.createPermissionRequest({ conversation_id: "conv1", session_id: SID, tool_name: "Bash", arguments_preview: `echo ${VALUE}` }),
+      service.createPermissionRequest({ conversation_id: "conv1", session_id: SID, tool_name: "Bash", arguments_preview: `echo ${VALUE}`,
+        rule_request: { permission: "bash", patterns: [`echo ${VALUE}`], always: [`echo ${VALUE}`] }, suggestions: [`echo ${VALUE}`] }),
     ];
     await service.updateSessionAgentStatus("conv1", "working");
     await service.enqueueUserMessage("conv1", "hello");

@@ -309,7 +309,7 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
       (await resume()) ? "resumed" : (await repair()) ? "repaired" : null,
     restoreSuspendedAgent: async () => false, refuseLateAnswer: async (_target: string, _poll: unknown, _agent: unknown, _delivery: unknown, screen: unknown) => screen,
     prepareTmuxDelivery: async () => hooks.prepare(), TmuxDeliveryUncertainError, TmuxPaneHeldError, TmuxDeliveryExhaustedError,
-    DELIVERY_FAILED_SUBTYPE, formatDeliveryFailedNotice,
+    DELIVERY_FAILED_SUBTYPE, formatDeliveryFailedNotice, ownLines: (service: unknown) => service,
     // No message here carries a web-attached file tag, so nothing is fetched.
     materializeFileTags, downloadAttachedFile: fail("downloadAttachedFile"),
     // The receipt journal the inject path opens when a delivery identity rides

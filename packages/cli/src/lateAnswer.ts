@@ -89,12 +89,14 @@ export function lateAnswerNotice(err: LateAnswerError): string {
 
 /** The delivery loop settled this message as undeliverable: say so in the session when it was a late answer. */
 export async function tellLateAnswer(
-  sync: { addMessage(m: { conversationId: string; role: "system"; subtype: string; timestamp: number; content: string }): Promise<unknown> },
+  sync: { addMessage(m: { conversationId: string; messageUuid: string; role: "system"; subtype: string; timestamp: number; content: string }): Promise<unknown> },
   conversationId: string,
   err: unknown,
+  messageId: string,
 ): Promise<void> {
   if (!(err instanceof LateAnswerError)) return;
-  await sync.addMessage({ conversationId, role: "system", subtype: ANSWER_TOO_LATE_SUBTYPE, timestamp: Date.now(), content: lateAnswerNotice(err) });
+  // One id per answer: offered again before its cancel lands, it is still told once.
+  await sync.addMessage({ conversationId, messageUuid: `answer-too-late-${messageId}`, role: "system", subtype: ANSWER_TOO_LATE_SUBTYPE, timestamp: Date.now(), content: lateAnswerNotice(err) });
 }
 
 /**
@@ -107,7 +109,7 @@ export async function cancelUndeliverable(
   msg: { _id: string; conversation_id: string },
   err: unknown,
 ): Promise<void> {
-  await tellLateAnswer(sync, msg.conversation_id, err);
+  await tellLateAnswer(sync, msg.conversation_id, err, msg._id);
   await sync.cancelPendingMessage(msg._id);
 }
 

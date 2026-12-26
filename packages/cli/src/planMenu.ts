@@ -14,6 +14,7 @@
 // The same holds for every other answer that carries words, on every menu: the
 // words pick the line, and the number it came with is no more than where that
 // line stood on another screen (lineThatSays).
+import { randomUUID } from "node:crypto";
 import { isAskUserQuestionMenu, type InteractivePrompt, writeInKey } from "./interactivePrompt.js";
 import { pollMenuSteps, type PollMessage } from "./pollMessage.js";
 import { lineSays, linesThatSay, wholeLine, type MenuLine } from "./typedPollAnswer.js";
@@ -243,7 +244,7 @@ const KEPT_BECAUSE: Record<ContextKept, string> = {
  * the key press, and a row that cannot be saved is only logged: an error here would send the answer again.
  */
 export async function tellContextKept(
-  sync: { addMessage(m: { conversationId: string; role: "system"; subtype: string; timestamp: number; content: string }): Promise<unknown> } | null | undefined,
+  sync: { addMessage(m: { conversationId: string; messageUuid: string; role: "system"; subtype: string; timestamp: number; content: string }): Promise<unknown> } | null | undefined,
   conversationId: string | undefined,
   kept: ContextKept,
   log: (line: string) => void,
@@ -251,6 +252,6 @@ export async function tellContextKept(
   const content = `The plan started, but the context was kept: ${KEPT_BECAUSE[kept]}. Claude asks before each edit.`;
   log(`[plan-menu] ${content}`);
   if (!sync || !conversationId) return;
-  await sync.addMessage({ conversationId, role: "system", subtype: "plan_context_kept", timestamp: Date.now(), content })
+  await sync.addMessage({ conversationId, messageUuid: `plan-context-kept-${randomUUID()}`, role: "system", subtype: "plan_context_kept", timestamp: Date.now(), content })
     .catch((err: unknown) => log(`[plan-menu] could not save that row: ${String(err)}`));
 }

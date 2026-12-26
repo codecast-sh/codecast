@@ -1,6 +1,6 @@
 import { governor } from "./loadGovernor.js";
 import { exec } from "./proc.js";
-import { reportMemoryKill } from "./memoryScope.js";
+import { reportMemoryKill, type MemoryKillSync } from "./memoryScope.js";
 import { codecastPath } from "./codecastDir.js";
 import { promisify } from "util";
 import * as fs from "fs";
@@ -108,6 +108,8 @@ function readSavedRuns(file: string): SavedRuns | null {
 
 interface TaskSchedulerConfig {
   syncService: SyncService;
+  /** Where a line of the daemon's own goes (daemon.ts ownLines); `syncService` when absent. */
+  notices?: MemoryKillSync;
   config: Config;
   log: (msg: string, level?: "debug" | "info" | "warn" | "error") => void;
   /** Where the lease identity and live runs are kept across restarts. */
@@ -244,6 +246,7 @@ export function buildRunScript(input: {
 export class TaskScheduler {
   private daemonId: string;
   private syncService: SyncService;
+  private notices: MemoryKillSync;
   private config: TaskSchedulerConfig["config"];
   private log: TaskSchedulerConfig["log"];
   private running = new Map<string, RunningTask>();
@@ -261,7 +264,7 @@ export class TaskScheduler {
   private runsFile: string;
   private adoptable: TrackedRun[];
 
-  constructor({ syncService, config, log, runsFile, registerRun }: TaskSchedulerConfig) {
+  constructor({ syncService, notices, config, log, runsFile, registerRun }: TaskSchedulerConfig) {
     this.registerRun = registerRun;
     this.runsFile = runsFile ?? codecastPath("trigger-runs.json");
     const saved = readSavedRuns(this.runsFile);
@@ -271,6 +274,7 @@ export class TaskScheduler {
       if (Date.now() - entry.at < RUN_SESSION_TTL_MS) liveRunTasks.set(uuid, entry);
     }
     this.syncService = syncService;
+    this.notices = notices ?? syncService;
     this.config = config;
     this.log = (msg, level) => log(`[TaskSched] ${msg}`, level);
   }
@@ -538,7 +542,7 @@ export class TaskScheduler {
       { config: this.config, log: this.log, memoryError: (message, agentAlive) => {
         this.log(message, "warn");
         const id = liveRunTasks.get(runSessionUuid ?? promptKey)?.conversationId;
-        if (id) void reportMemoryKill(this.syncService, id, message, agentAlive).catch(() => {});
+        if (id) void reportMemoryKill(this.notices, id, message, agentAlive).catch(() => {});
       } },
     );
     if (!spawn.ok) {

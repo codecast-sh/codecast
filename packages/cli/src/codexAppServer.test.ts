@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { EventEmitter } from "node:events";
-import { CodexAppServer, CodexRequestRefused, approvalResultForMethod, codexAuthIdentity, threadForkTimeoutMsForBytes, threadItemToMessage, threadItemsToMessages } from "./codexAppServer.js";
+import { CodexAppServer, CodexRequestRefused, approvalResultForMethod, codexAuthIdentity, threadForkTimeoutMsForBytes, threadItemToMessage, threadItemsToMessages, type ApprovalRequest } from "./codexAppServer.js";
 import { persistedPolicyFor } from "./codexTurnRecovery.js";
 import { pollUntil } from "./test-helpers/pollUntil.js";
 
@@ -677,4 +677,28 @@ for await (const line of console) {
     server.stop();
     expect((server as any).reviveTimer).toBeNull();
   });
+});
+
+test("an approval is open until it is answered, cleared by Codex or lost with its server, and only an open one is answered", async () => {
+  const asked: ApprovalRequest[] = [];
+  const answers: Array<(approved: boolean) => void> = [];
+  const server = new CodexAppServer({ log: () => {}, onApproval: (_thread, approval) => { asked.push(approval); return new Promise((r) => answers.push(r)); } });
+  const sent: any[] = [];
+  (server as any).writeMessage = (m: any) => sent.push(m);
+  const ask = (id: number) => (server as any).handleLine(JSON.stringify({ jsonrpc: "2.0", id, method: "item/commandExecution/requestApproval", params: { threadId: "t1" } }));
+  const open = () => asked.map((a) => a.stillOpen());
+  ask(0); ask(1);
+  expect(open()).toEqual([true, true]);
+  (server as any).handleLine(JSON.stringify({ jsonrpc: "2.0", method: "serverRequest/resolved", params: { threadId: "t1", requestId: 0 } }));
+  expect(open()).toEqual([false, true]);
+  (server as any).cleanup(); // the server went away; the next one counts from 0 again
+  ask(1);
+  expect(open()).toEqual([false, false, true]);
+  answers[0]!(true); answers[1]!(true);
+  await Bun.sleep(1);
+  expect(sent).toEqual([]);
+  answers[2]!(false);
+  await Bun.sleep(1);
+  expect(sent).toEqual([{ jsonrpc: "2.0", id: 1, result: { decision: "decline" } }]);
+  expect(open()).toEqual([false, false, false]);
 });

@@ -1176,7 +1176,7 @@ describe("machine prompt delivery safety", () => {
       expect(cancelled).toEqual(["update"]);
       expect(refused).toEqual([]);
       expect(rows).toHaveLength(1);
-      expect(rows[0]).toMatchObject({ conversationId: "conv", role: "system", subtype: "delivery_failed" });
+      expect(rows[0]).toMatchObject({ conversationId: "conv", messageUuid: "delivery-failed-update", role: "system", subtype: "delivery_failed" });
       expect(parseDeliveryFailedNotice(rows[0].content)).toEqual({ writes: 3, submitted: true, message: "continue", complete: true });
     });
 

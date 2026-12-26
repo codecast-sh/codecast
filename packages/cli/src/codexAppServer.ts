@@ -223,6 +223,8 @@ export interface ApprovalRequest {
   id: number | string;
   method: string;
   params: Record<string, unknown>;
+  /** Whether Codex still waits for this answer: it has not been answered, cleared, or lost with its server. */
+  stillOpen: () => boolean;
 }
 
 export interface CodexAppServerOptions {
@@ -281,7 +283,6 @@ const SILENT_NOTIFICATIONS = new Set([
   "account/rateLimits/updated",
   "turn/diff/updated",
   "item/commandExecution/terminalInteraction",
-  "serverRequest/resolved",
 ]);
 
 export function approvalResultForMethod(method: string, approved: boolean, params?: Record<string, unknown>): Record<string, unknown> {
@@ -319,6 +320,8 @@ export class CodexAppServer extends EventEmitter {
   private rl: readline.Interface | null = null;
   private nextId = 1;
   private pendingRequests = new Map<number | string, PendingRequest>();
+  /** Approvals Codex waits on, by request id; a restarted server numbers its own from the start again. */
+  private openApprovals = new Map<number | string, ApprovalRequest>();
   private turnAccumulators = new Map<string, TurnAccumulator>();
   private threadModels = new Map<string, string>();
   /** The policy the SERVER resolved for each live thread, taken from the
@@ -712,6 +715,7 @@ export class CodexAppServer extends EventEmitter {
   }
 
   respondToApproval(id: number | string, approved: boolean, method?: string, params?: Record<string, unknown>): void {
+    this.openApprovals.delete(id);
     const result = approvalResultForMethod(method || "", approved, params);
     this.log(`[codex-app-server] approval response: method=${method} approved=${approved} result=${JSON.stringify(result)}`);
     this.writeMessage({ jsonrpc: "2.0", id, result });
@@ -841,6 +845,7 @@ export class CodexAppServer extends EventEmitter {
 
   private cleanup(): void {
     this.initialized = false;
+    this.openApprovals.clear();
     this.turnAccumulators.clear();
     if (this.rl) {
       this.rl.close();
@@ -948,15 +953,16 @@ export class CodexAppServer extends EventEmitter {
 
     if (APPROVAL_METHODS.has(method)) {
       const threadId = (params.threadId as string) || "";
-      const approval: ApprovalRequest = { id, method, params };
+      const approval: ApprovalRequest = { id, method, params, stillOpen: () => this.openApprovals.get(id) === approval };
+      this.openApprovals.set(id, approval);
       this.emit("approvalRequested", threadId, approval);
 
       if (this.onApproval) {
-        this.onApproval(threadId, approval).then((approved) => {
-          this.respondToApproval(id, approved, method, params);
-        }).catch((err) => {
+        // An answer to a request that is gone could land on a new server's request with the same id.
+        const answer = (approved: boolean) => { if (approval.stillOpen()) this.respondToApproval(id, approved, method, params); };
+        this.onApproval(threadId, approval).then(answer).catch((err) => {
           this.log(`[codex-app-server] approval handler error: ${err.message}`);
-          this.respondToApproval(id, false, method, params);
+          answer(false);
         });
       }
       return;
@@ -1053,6 +1059,10 @@ export class CodexAppServer extends EventEmitter {
         this.emit("statusChanged", params.threadId as string, status);
         break;
       }
+
+      case "serverRequest/resolved":
+        this.openApprovals.delete(params.requestId as number | string);
+        break;
 
       default:
         if (!SILENT_NOTIFICATIONS.has(method)) {

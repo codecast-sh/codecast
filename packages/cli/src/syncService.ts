@@ -10,6 +10,7 @@ import { readFile, stat } from "node:fs/promises";
 import * as os from "node:os";
 import * as nodePath from "node:path";
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { lookupByHash, lookupByPath, storeUpload } from "./imageCache.js";
 import { decodeImageBase64, detectImageMediaType, hashImageBytes } from "./imagePayload.js";
 import { countingSemaphore } from "./semaphore.js";
@@ -355,6 +356,14 @@ const ECHO_IDS_RECHECK_MS = 10 * 60_000;
 function withoutDeliveryIds<T extends { delivery_ids?: unknown }>(message: T): Omit<T, "delivery_ids"> {
   const { delivery_ids: _ids, ...rest } = message;
   return rest;
+}
+
+/** What a card may keep as rules. A rule with a secret in it is never kept: its patterns go out redacted, opaque and
+ *  with nothing for "always", and Claude's suggestions stay off the card. */
+export function keepableTerms(rule: PermissionRuleRequest | undefined, suggestions: unknown[] | undefined): { rule?: PermissionRuleRequest; suggestions?: unknown[] } {
+  const shown = redactSecretsDeep(rule);
+  if (!isDeepStrictEqual(shown, rule)) return { rule: { ...shown!, always: [], opaque: true } };
+  return { rule, ...(isDeepStrictEqual(redactSecretsDeep(suggestions), suggestions) && { suggestions }) };
 }
 
 export class SyncService {
@@ -2660,9 +2669,10 @@ export class SyncService {
         api_token: this.apiToken,
       };
       const create = (args: Record<string, unknown>) => this.mutate("permissions:createPermissionRequest" as any, args);
-      const bounded = params.rule_request && (await ruleBounds()).boundedRuleRequest(params.rule_request);
+      const kept = keepableTerms(params.rule_request, params.suggestions);
+      const bounded = kept.rule && (await ruleBounds()).boundedRuleRequest(kept.rule);
       const extras = {
-        ...(params.suggestions?.length && { suggestions: params.suggestions }),
+        ...(kept.suggestions?.length && { suggestions: kept.suggestions }),
         ...(params.subagent_type && { subagent_type: params.subagent_type }),
         ...(params.subagent_conversation_id && { subagent_conversation_id: params.subagent_conversation_id }),
         ...(params.safety_check && { safety_check: true }),
