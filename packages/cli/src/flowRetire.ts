@@ -58,7 +58,7 @@ export function registerFlowRetireCommand(flow: Command, deps: FlowDeps): void {
   flow
     .command("retire <flows...>")
     .description("Take flows the team does not use out of its library, its own or built-in ones: cast flow ls and the Flows page stop listing them, runs already on one keep running; cast flow restore <flow> brings one back")
-    .option("--team <name>", "The team whose library it is (default: the team this directory is mapped to, else this session's own, else your active team)")
+    .option("--team <name>", "The team whose library it is (default: the team this directory is mapped to, else this session's team; a personal session must name one; else your active team)")
     .action(async (names: string[], opts: { team?: string }) => {
       const said = await retire(deps, names, opts.team).catch((err: unknown) => ({ refused: `✗ ${err instanceof Error ? err.message : String(err)}` }));
       if ("refused" in said) { console.error(said.refused); process.exit(1); }

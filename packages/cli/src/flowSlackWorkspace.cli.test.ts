@@ -12,7 +12,7 @@ const HOME = "k57teamhomeaaaaaaaaaaaaaaaaaaaaa";
 const PROBE = `digraph probe {\n  graph [goal="A probe"]\n  start [shape=Mdiamond]\n  exit [shape=Msquare]\n  work [label="Work", prompt="Do it"]\n  start -> work -> exit\n}\n`;
 const flowId = (team: string | undefined) => `flow${team === ACME ? "acme" : team === HOME ? "home" : "none"}`.padEnd(32, "a");
 
-async function cast(argv: string[], opts: { workspace?: string | null; featuresIn?: string; mapped?: string } = {}) {
+async function cast(argv: string[], opts: { workspace?: string | null; featuresIn?: string; mapped?: string; origin?: string } = {}) {
   const { workspace = `team:${ACME}`, featuresIn = ACME } = opts;
   const calls: Array<{ path: string; body: any }> = [];
   const features = (id: string) => ({ line: id === featuresIn, chat: id === featuresIn });
@@ -41,6 +41,10 @@ async function cast(argv: string[], opts: { workspace?: string | null; featuresI
     const repo = path.join(home, "repo");
     fs.mkdirSync(repo);
     fs.writeFileSync(path.join(repo, "probe.cast"), PROBE);
+    if (opts.origin) {
+      const git = (...args: string[]) => Bun.spawnSync(["git", "-C", repo, "-c", "user.name=T", "-c", "user.email=t@example.com", ...args]);
+      git("init", "-b", "main"); git("remote", "add", "origin", opts.origin); git("add", "."); git("commit", "-m", "first"); git("update-ref", "refs/remotes/origin/main", "HEAD");
+    }
     const child = Bun.spawn([process.execPath, "--no-env-file", path.join(import.meta.dir, "main.ts"), ...argv], {
       cwd: repo, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 40_000, killSignal: "SIGKILL",
       env: { PATH: process.env.PATH!, HOME: home, NODE_ENV: "test", CODECAST_NO_AUTOSTART: "1", CODECAST_CWD: repo, CODECAST_SESSION_ID: "s1" },
@@ -131,3 +135,17 @@ test.concurrent("a personal session names a team to change a live flow or a Slac
     expect(r.text).toContain("This command writes to a team, and none is named");
   }
 }, 60_000);
+
+test.concurrent("cast flow pipeline --publish publishes for the session's own team, or a mapped folder's, and otherwise not at all", async () => {
+  const origin = "https://github.com/acme/probe.git";
+  const published = (r: Awaited<ReturnType<typeof cast>>) => r.sent("/cli/pipelines/publish").map((b) => b.team_id);
+  const argv = ["flow", "pipeline", "--publish"];
+  const [own, named, mapped, personal, unread] = await Promise.all([
+    cast(argv, { origin }), cast([...argv, "--team", "Home"], { origin }), cast(argv, { origin, mapped: HOME }),
+    cast(argv, { origin, workspace: "personal" }), cast(argv, { origin, workspace: null }),
+  ]);
+  expect([own, named, mapped, personal, unread].map(published)).toEqual([[ACME], [HOME], [HOME], [], []]);
+  expect([personal.code, unread.code]).toEqual([1, 1]);
+  expect(personal.text).toContain("This command writes to a team, and none is named");
+  expect(unread.text).toContain("could not be read. Pass --team");
+}, 90_000);

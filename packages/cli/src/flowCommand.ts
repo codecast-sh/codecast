@@ -25,7 +25,7 @@ import { registerFlowEditCommand } from "./flowEditCommand.js";
 import { registerFlowAwaitDeployCommand } from "./flowAwaitDeployCommand.js";
 import { registerFlowRunsCommand } from "./flowRunsCommand.js";
 import { baseOf, graphOf, printVariantChanges } from "./flowBase.js";
-import { fetchPool, findFlow, flowAsDefaultHasIt, poolWorkspace, readPool, shortSessionId, type FoundFlow, type PoolAt } from "./flowFind.js";
+import { fetchPool, findFlow, flowAsDefaultHasIt, libraryForWrite, poolWorkspace, readPool, shortSessionId, type FoundFlow, type PoolAt } from "./flowFind.js";
 import { flowRunSubjects, personalHandoff, personalShipOf, personalTaskRefusal, workflowRunArgs } from "./flowPersonal.js";
 import { boundOpenTask, callingSubject, changeTitleOf, pendingStart, spawnerArgs, taskChange } from "./flowRunSubject.js";
 import { checkFlowStart, runLiveVia, workspaceTree } from "./flowStartChecks.js";
@@ -234,7 +234,7 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
   flow
     .command("pipeline")
     .description("This repository's pipeline: the change flow a session's Ship runs here and the release flow each deploy runs, every station with who does it, own or inherited, when it runs and what it runs, and the targets a release goes out to")
-    .option("--team <name>", "Resolve the team's default flow and published flows for this team (default: the workspace this directory reads)")
+    .option("--team <name>", "Resolve the team's default flow and published flows for this team (default: the workspace this directory reads; with --publish, the team this directory is mapped to, else this session's team; a personal session must name one; else your active team)")
     .option("--publish", "Also publish it for the app's pipeline page (every deploy targets publish does this too)")
     .option("--json", "Print the pipeline as JSON (contracts/pipeline.ts)")
     .action(async (opts: { team?: string; publish?: boolean; json?: boolean }) => {
@@ -243,8 +243,12 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
       const root = (spawnSync("git", ["-C", cwd, "rev-parse", "--show-toplevel"], { encoding: "utf-8" }).stdout ?? "").trim();
       if (!root) { console.error("Not inside a repository: run from the checkout whose pipeline this is"); process.exit(1); }
       // A checkout established as personal ships through the personal Ship; any other reads the workspace as it always has.
-      const personal = !opts.team && (await deps.directoryWorkspace().then((at) => at.personal, () => false));
-      const ws = personal ? null : await deps.readWorkspace(opts.team).catch(() => null);
+      // Publishing writes to a team, so it shows and publishes the one the other library writes change.
+      const target = opts.publish
+        ? await libraryForWrite(deps, opts.team).catch((err: unknown) => { console.error(`✗ not published: ${err instanceof Error ? err.message : String(err)}`); process.exit(1); })
+        : null;
+      const personal = target ? target.personal : !opts.team && (await deps.directoryWorkspace().then((at) => at.personal, () => false));
+      const ws = personal ? null : target ? target.ws : await deps.readWorkspace(opts.team).catch(() => null);
       const teamId = ws?.kind === "team" ? ws.teamId : null;
       const post = (p: string, b: Record<string, unknown>) => deps.cliPost(p, b, { throwOnError: true });
       const { deviceId } = await import("./remote/device.js");
