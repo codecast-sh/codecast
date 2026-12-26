@@ -72,6 +72,8 @@ describe("a cell merged over more rows than are kept", () => {
     expect(new Set(second)).toEqual(new Set([1]));
     expect(rows.reduce((n, row) => n + row.cells.length, 0)).toBeGreaterThanOrEqual(rows.length);
     expect(rows[0].cells[0].rowSpan).toBe(DOC_PREVIEW_MAX_ROWSPAN);
+    // The cell that takes the merge over at the cap is the one the rows after it go on lengthening.
+    expect(rows[DOC_PREVIEW_MAX_ROWSPAN].cells[0].rowSpan).toBe(5);
   });
 
   test("a merge that stays within the cap is one cell and says nothing", async () => {
@@ -145,6 +147,12 @@ describe("what the small parts hold past their caps", () => {
     expect((await read(link("rIdL1"), { rels })).cut).toBe(false);
   });
 
+  test("a picture whose relationship is past the cap says the document was cut", async () => {
+    const rels = Array.from({ length: DOC_PREVIEW_MAX_RELS + 5 }, (_, i) => linkRel(`rIdL${i}`, `https://example.com/${i}`)).join("");
+    expect((await read(p(picture("rIdMissing")), { rels })).cut).toBe(true);
+    expect((await read(p(picture("rIdMissing")))).cut).toBe(false);
+  });
+
   test("a numbered paragraph whose list is past the cap says the document was cut", async () => {
     const defs = (n: number) => Array.from({ length: n }, (_, i) => `<w:abstractNum w:abstractNumId="${i}"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum><w:num w:numId="${i + 1}"><w:abstractNumId w:val="${i}"/></w:num>`).join("");
     const item = (id: number) => pp(`<w:numPr><w:ilvl w:val="0"/><w:numId w:val="${id}"/></w:numPr>`, r("x"));
@@ -160,6 +168,16 @@ describe("what the small parts hold past their caps", () => {
     const use = (id: string) => pp(`<w:pStyle w:val="${id}"/>`, r("x"));
     expect((await read(use(`S${DOC_PREVIEW_MAX_STYLES + 2}`), { styles })).cut).toBe(true);
     expect((await read(use("S4"), { styles })).cut).toBe(false);
+  });
+});
+
+describe("content controls nested past the limit", () => {
+  test("say the rest was cut", async () => {
+    const nested = (n: number) => `<w:p>${"<w:sdt><w:sdtContent>".repeat(n)}${r("deep")}${"</w:sdtContent></w:sdt>".repeat(n)}</w:p>`;
+    expect((await read(nested(60))).cut).toBe(true);
+    const inside = await read(nested(20));
+    expect(inside.cut).toBe(false);
+    expect(JSON.stringify(inside.blocks)).toContain("deep");
   });
 });
 

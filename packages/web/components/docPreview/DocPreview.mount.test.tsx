@@ -415,6 +415,13 @@ test("a picture the browser cannot draw becomes the placeholder, as any picture 
   expect(drawn().querySelector(".dp-ph")).not.toBeNull();
 });
 
+test("an embedded document and handwriting are placeholders that say what they are", async () => {
+  data = { blocks: [{ k: "ph", what: "embedded" }, { k: "p", runs: [{ k: "ph", what: "ink" }] }], notes: [], images: [], cut: false, left: [] };
+  mount(card());
+  await settle();
+  expect([...drawn().querySelectorAll(".dp-ph")].map((e) => e.textContent)).toEqual(["Embedded document", "Handwriting"]);
+});
+
 test("a document cut before its first whole block is not called empty", () => {
   data = { blocks: [], notes: [], images: [], cut: true, left: [] };
   mount(card({ actions: <button>Download</button> }));

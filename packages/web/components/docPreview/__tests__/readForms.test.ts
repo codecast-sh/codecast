@@ -63,6 +63,12 @@ describe("a legacy drop-down", () => {
     expect(await picked("")).toBe("Plan: ");
   });
 
+  test("a list of more entries than are kept shows nothing for an answer past them", async () => {
+    const many = Array.from({ length: 100 }, (_, i) => `<w:listEntry w:val="E${i}"/>`).join("");
+    expect(await picked(`<w:result w:val="5"/>${many}`)).toBe("Plan: E5");
+    expect(await picked(`<w:result w:val="80"/>${many}`)).toBe("Plan: ");
+  });
+
   test("an entry's text is text: it is bounded like any other", async () => {
     const long = "x".repeat(2_000);
     const got = await picked(`<w:result w:val="0"/><w:listEntry w:val="${long}"/>`);
@@ -119,9 +125,28 @@ describe("a content control", () => {
     expect(await asked(dropdown('<w:listItem w:displayText="Basic" w:value="basic"/>', ""))).toBe("Agreed: ");
   });
 
+  test("a control with its own glyphs shows the one its state names, in a combo box too", async () => {
+    const glyphs = (state: string) => `<w:sdt><w:sdtPr><w14:checkbox><w14:checked w14:val="${state}"/><w14:checkedState w14:val="2714" w14:font="Segoe UI Symbol"/><w14:uncheckedState w14:val="2716" w14:font="Segoe UI Symbol"/></w14:checkbox></w:sdtPr><w:sdtContent/></w:sdt>`;
+    expect(await asked(glyphs("1"))).toBe("Agreed: \u2714");
+    expect(await asked(glyphs("0"))).toBe("Agreed: \u2716");
+    expect(await asked(dropdown(items, "", "comboBox"))).toBe("Agreed: Gold");
+  });
+
   test("a control that shows its placeholder shows it, as Word does", async () => {
     const control = `<w:sdt><w:sdtPr><w:showingPlcHdr/><w:dropDownList>${items}</w:dropDownList></w:sdtPr><w:sdtContent>${r("Choose an item.")}</w:sdtContent></w:sdt>`;
     expect(await asked(control)).toBe("Agreed: Choose an item.");
+  });
+});
+
+describe("rows inside a custom XML element", () => {
+  test("are read in a table and in a row, as they are in a form", async () => {
+    const row = (t: string) => tr(tc(p(r(t))));
+    const inTable = await read(`<w:tbl><w:tblPr/><w:tblGrid/><w:customXml w:element="rows">${row("one")}${row("two")}</w:customXml></w:tbl>`);
+    expect(lines(inTable.blocks)).toEqual(["one", "two"]);
+    expect(inTable.left).toEqual([]);
+    const inRow = await read(`<w:tbl><w:tblPr/><w:tblGrid/><w:tr><w:customXml w:element="cells">${tc(p(r("a")))}${tc(p(r("b")))}</w:customXml></w:tr></w:tbl>`);
+    expect(lines(inRow.blocks)).toEqual(["a|b"]);
+    expect(inRow.left).toEqual([]);
   });
 });
 

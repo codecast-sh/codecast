@@ -167,6 +167,31 @@ describe("shapes", () => {
     expect(phs(data.blocks)).toEqual(["image"]);
   });
 
+  test("a kind of graphic the reader has no name for is announced even beside a picture it drew", async () => {
+    const png = '<pic:pic><pic:blipFill><a:blip r:embed="rIdNone"/></pic:blipFill></pic:pic>';
+    const odd = `<w:r><w:drawing><wp:inline><a:graphic><a:graphicData uri="http://example.org/unknown">${png}</a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`;
+    expect((await read(p(r("a"), odd))).left).toContain("shapes");
+    const known = `<w:r><w:drawing><wp:inline><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">${png}</a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`;
+    expect((await read(p(r("a"), known))).left).toEqual([]);
+  });
+
+  test("a drawing that holds nothing the reader knows is announced, and a group of boxes and pictures is not", async () => {
+    const empty = '<w:r><w:drawing><wp:inline><a:graphic><a:graphicData/></a:graphic></wp:inline></w:drawing></w:r>';
+    expect((await read(p(r("a"), empty))).left).toContain("shapes");
+    const text = (t: string) => `<wps:wsp><wps:txbx><w:txbxContent>${p(r(t))}</w:txbxContent></wps:txbx></wps:wsp>`;
+    const group = `<w:r><w:drawing><wp:anchor><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup"><wpg:wgp>${text("one")}${text("two")}<pic:pic><pic:blipFill><a:blip r:embed="rIdNone"/></pic:blipFill></pic:pic></wpg:wgp></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>`;
+    const data = await read(p(r("a"), group));
+    expect(data.left).toEqual([]);
+    expect(texts(data.blocks).join(" ")).toContain("one");
+  });
+
+  test("a line of the old markup beside a picture is announced, and a text box of it is not", async () => {
+    const png = '<w:r><w:pict><v:shape><v:imagedata r:id="rIdNone"/></v:shape><v:line from="0,0" to="1,1"/></w:pict></w:r>';
+    expect((await read(p(r("a"), png))).left).toContain("shapes");
+    const plain = '<w:r><w:pict><v:shape><v:imagedata r:id="rIdNone"/></v:shape></w:pict></w:r>';
+    expect((await read(p(r("a"), plain))).left).toEqual([]);
+  });
+
   test("a drawing with something the reader has no name for is announced", async () => {
     const odd = '<w:r><w:drawing><wp:inline><a:graphic><a:graphicData uri="http://example.org/unknown"><a:thing/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>';
     expect((await read(p(r("a"), odd))).left).toContain("shapes");
@@ -201,6 +226,19 @@ describe("headers, footers and comments", () => {
     expect((await read(p(r("body")), header(bare, "footer"))).left).toEqual([]);
   });
 
+  test("a header with only blanks is not something missed, and a part that is damaged is", async () => {
+    expect((await read(p(r("body")), header(p(r("   "))))).left).toEqual([]);
+    expect((await read(p(r("body")), header(p(r(""))))).left).toEqual([]);
+    const broken = { rels: rel("rIdH1", "header", "header1.xml"), parts: { "word/header1.xml": `<w:hdr ${NS}><w:p><w:r w:x="` } };
+    expect((await read(p(r("body")), broken)).left).toEqual(["headers"]);
+  });
+
+  test("more header parts than are looked into are announced without being read", async () => {
+    const many = Array.from({ length: 30 }, (_, i) => header("<w:p/>", "header", i + 1));
+    const data = await read(p(r("body")), { rels: many.map((m) => m.rels).join(""), parts: Object.assign({}, ...many.map((m) => m.parts)) });
+    expect(data.left).toEqual(["headers"]);
+  });
+
   test("a header that cannot be read is announced, not assumed empty", async () => {
     const data = await read(p(r("body")), { rels: rel("rIdH1", "header", "header1.xml"), parts: { "word/header1.xml": "<w:hdr><w:p>" } });
     expect(data.left).toContain("headers");
@@ -211,6 +249,8 @@ describe("headers, footers and comments", () => {
     const body = p(r("body"), '<w:r><w:commentReference w:id="0"/></w:r>');
     expect((await read(body, comments(`<w:comment w:id="0" w:author="A">${p(r("Check this"))}</w:comment>`))).left).toEqual(["comments"]);
     expect((await read(p(r("body")), comments(""))).left).toEqual([]);
+    // A comment with nothing in it is still a comment somebody made.
+    expect((await read(body, comments('<w:comment w:id="0" w:author="A"><w:p/></w:comment>'))).left).toEqual(["comments"]);
   });
 
   test("headers and comments together are named together, in a fixed order", async () => {
