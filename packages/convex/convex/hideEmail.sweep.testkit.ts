@@ -11,6 +11,7 @@ import { makeFunctionReference } from "convex/server";
 import { api } from "./_generated/api";
 import schema from "./schema";
 import { hideWorld, MIA } from "./hideEmail.testkit";
+import { seedOldText } from "./hideEmail.oldText.testkit";
 import { allModules } from "./testModules.testkit";
 
 /** The marker: the address in full and the part before the @, in any case. */
@@ -48,15 +49,20 @@ export async function sweepWorld(opts: { hide?: boolean; coOwner?: boolean; viaS
   // so what a person reads about their own machines and sessions is swept with her address and her profile name in it.
   let owner: any = w.mia;
   const LOCAL = /^(cc_account|codex_account|claude_profile|codex_profile|opencode_profile|profile|account|account_label)$/;
+  // Who used a team's own product, as that product reported them (a replay, an error's sample): a visitor of theirs, not a
+  // codecast account, so the setting says nothing about them and they hold an outside person's address.
+  const VISITORS = new Set(["replays", "event_samples"]);
+  const STOP_NOTE = /^(workflow_runs\.fail_reason|tasks\.execution_concerns|session_decisions\.withdrawn_reason|deploys\.note)$/;
   const stringFor = (k: string, table: string) =>
     k === "workspace" || new RegExp("scope_key|access_" + "key").test(k) ? ws
       : /^(share_token|token)$/.test(k) ? `tok-0001-aaaa-bbbb-${table}`
       : k === "slug" ? "slug1" : k === "owner_key" ? "ok1" : k === "short_id" ? "xx-1"
       : k === "room_key" ? ws
       : /user_id|actor_id|author_id|assignee|created_by/.test(k) ? String(owner)
+      : STOP_NOTE.test(`${table}.${k}`) && owner === w.mia ? `Cancelled by user (${MIA})` // a run she stopped before she hid her address, and what kept the same words
       : LOCAL.test(k) && table ? (owner === w.mia ? "mia.cole" : "own-profile") // a profile or account named after the part before the @, which is what a machine makes of a login
       : /color/.test(k) ? "#fff"
-      : /email/.test(k) ? (table ? (owner === w.mia ? MIA : "max.viewer@example.dev") : "nobody@none.dev") // every stored address field holds the hider's, so an answer that returns one is found; an argument is only an address somebody typed
+      : /email/.test(k) ? (table && !VISITORS.has(table) ? (owner === w.mia ? MIA : "max.viewer@example.dev") : "nobody@none.dev") // every stored address field holds the hider's, so an answer that returns one is found; an argument is only an address somebody typed
       : k === "doc_id" ? `compose:${ids.conversations ?? "x"}` : "x";
   const synth = (val: Kind | undefined, k: string, table: string, depth = 0): any => {
     switch (kindOf(val)) {
@@ -116,6 +122,9 @@ export async function sweepWorld(opts: { hide?: boolean; coOwner?: boolean; viaS
     }
   }
   owner = w.mia;
+  // Text written before she hid her address: a task comment, a project update (and a comment on it) and the lines of a plan,
+  // each under her full address, the part before the @ and a name she chose (hideEmail.oldText.testkit).
+  await seedOldText(w, ids);
   // A pooled copy of her account on the teammate's machine, under the profile name a machine derives from her login,
   // with the decision and the session that name it, and her own machine holding the account as `mia.cole`.
   await w.t.run(async (ctx: any) => {
@@ -164,13 +173,17 @@ export async function sweepWorld(opts: { hide?: boolean; coOwner?: boolean; viaS
       default: return { kind: "any" };
     }
   };
-  const argsFor = (fn: any, who: Viewer, withOptional: boolean) => {
+  // A choice between fixed words (`workspace`: personal, team or all) is called with each of them: `pick` is which.
+  const wordsOf = (k: Kind): string[] => (kindOf(k) === "union" && (k.members as Kind[]).every((m) => kindOf(m) === "literal") ? (k.members as Kind[]).map((m) => m.value) : []);
+  const choices = (fn: any): number => Math.max(1, ...Object.values<any>(JSON.parse(fn.exportArgs()).value ?? {}).map((x) => (x?.fieldType ? wordsOf(toKind(x.fieldType)).length : 0)));
+  const argsFor = (fn: any, who: Viewer, withOptional: boolean, pick = 0) => {
     const parsed = JSON.parse(fn.exportArgs());
     const a: any = {};
     for (const [k, x] of Object.entries<any>(parsed.type === "object" ? parsed.value : {})) {
       if (k === "api_token") { if (who !== "anon" && (!x.optional || withOptional)) a[k] = tokens[who] ?? "bad"; continue; }
       if (x.optional && !(withOptional && /team|user|conversation|task|doc|plan|project|_id$|^id$|short_id|slug|workspace|scope|limit/.test(k))) continue;
-      let r = synth(toKind(x.fieldType), k, "");
+      const words = wordsOf(toKind(x.fieldType));
+      let r = words.length ? words[pick % words.length] : synth(toKind(x.fieldType), k, "");
       if (r === "x" && /conversation|session|ref|id$/.test(k)) r = /task/.test(k) ? "xx-1" : String(ids.conversations);
       if (typeof r === "number" && /limit|count/.test(k)) r = 20;
       if (k === "cursor") r = null;
@@ -201,7 +214,7 @@ export async function sweepWorld(opts: { hide?: boolean; coOwner?: boolean; viaS
     return [...out];
   });
   await w.t.run((ctx: any) => ctx.db.patch(w.mia, { username: "mia-c", public_profile_enabled: true }));
-  return { w, ids, filled, seeded, tables: Object.keys(tables).length, people, caller, argsFor, modules, shareTokens };
+  return { w, ids, filled, seeded, tables: Object.keys(tables).length, people, caller, argsFor, choices, modules, shareTokens };
 }
 
 /** Where the marker sits in a value, as `path=text`. */
@@ -231,15 +244,16 @@ async function run(sw: Awaited<ReturnType<typeof sweepWorld>>, kind: "query" | "
     let answered = 0, nonEmpty = 0;
     const taken = Object.keys(JSON.parse(fn.exportArgs()).value ?? {});
     const tokenArg = kind === "query" ? taken.find((k) => k === "share_token" || k === "token") : undefined;
-    const attempts: Array<[Viewer, boolean, Record<string, string>]> = [];
+    const attempts: Array<[Viewer, boolean, Record<string, string>, number?]> = [];
     for (const who of viewers) for (const withOptional of [false, true]) attempts.push([who, withOptional, {}]);
+    if (kind === "query") for (let pick = 1; pick < sw.choices(fn); pick++) for (const who of viewers) attempts.push([who, true, {}, pick]);
     if (tokenArg) for (const who of viewers) for (const tok of sw.shareTokens) attempts.push([who, false, { [tokenArg]: tok }]);
     if (kind === "query" && taken.includes("username")) for (const who of viewers) attempts.push([who, false, { username: "mia-c" }]);
-    for (const [who, withOptional, extra] of attempts) {
+    for (const [who, withOptional, extra, pick] of attempts) {
       res.calls++;
       try {
         const c = sw.caller(who);
-        const a = { ...sw.argsFor(fn, who, withOptional), ...extra };
+        const a = { ...sw.argsFor(fn, who, withOptional, pick), ...extra };
         const r = await (kind === "query" ? c.query(ref, a) : c.mutation(ref, a));
         answered++; res.answered++;
         if (r && JSON.stringify(r).length > 60) { nonEmpty++; res.nonEmpty++; }

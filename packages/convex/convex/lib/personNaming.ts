@@ -121,6 +121,46 @@ const holdsAddress = (person: PersonRow, text: string): boolean => {
   return ADDRESS.test(folded) || [person?.email, ...(person?.alternate_emails ?? [])].some((a) => !!a?.trim() && closed.includes(a.trim().toLowerCase()));
 };
 
+/** The note a run keeps, and copies to its task, its deploy and the question it withdraws, when a person stops it. */
+const STOPPED_BY = "Cancelled by user";
+/** The same note with a name in it, wherever it stands in a text. A name may hold one pair of brackets of its own. */
+const STOPPED_BY_NAME = /Cancelled by user \(((?:[^()]|\([^()]*\))*)\)/g;
+/** One word with a dot, a plus, an underscore or a digit in it, the way the part before an @ is written (`mia.cole`). */
+const LOGIN_WORD = /^[^\s@]*[._+\d][^\s@]*$/;
+
+/** Whether a text reads as an address on its own, with nobody at hand to compare it to: the shape of one, spaced out or not, or a
+ *  login. `Mia`, `Mia Cole` and `Mia @ Acme` do not. */
+const readsAsAddress = (text: string): boolean => {
+  const folded = foldedText(text).trim();
+  return ADDRESS.test(folded) || /[^@]@[^@]+\.[^@.]/.test(folded.replace(/\s+/g, "")) || LOGIN_WORD.test(folded.replace(/^@|@$/g, ""));
+};
+
+/** The note of a run this person stops: with their name, unless it spells an address of theirs. */
+export function stoppedByNote(person: PersonRow): string {
+  const name = person?.name?.trim();
+  return name && !spellsAddress(person, name) && !readsAsAddress(name) ? `${STOPPED_BY} (${name})` : STOPPED_BY;
+}
+
+/** A stored text as anybody reads it: a stop note written with a name that is an address loses the name. The note says only the
+ *  name, not whose it is, so this goes by the text alone and holds for every reader. All other words stay as written. */
+export function readStopNote<T extends string | null | undefined>(text: T): T {
+  if (!text?.includes(`${STOPPED_BY} (`)) return text;
+  return text.replace(STOPPED_BY_NAME, (note, name: string) => (readsAsAddress(name) ? STOPPED_BY : note)) as T;
+}
+
+const STOP_NOTE_FIELDS = ["fail_reason", "execution_concerns", "withdrawn_reason"] as const;
+
+/** A run, a task or a decision on its way to a reader, with `readStopNote` over the fields that keep the note. The same row when
+ *  there is nothing to change. For reading only: what compares a task's note with its run's compares the stored words. */
+export function withStopNotes<T extends Record<string, any>>(row: T): T {
+  let read = row;
+  for (const field of STOP_NOTE_FIELDS) {
+    const text = readStopNote(row[field]);
+    if (text !== row[field]) read = { ...read, [field]: text };
+  }
+  return read;
+}
+
 /** The name somebody outside the team sees for a person, or null when they have shown none: a name they chose, then
  *  their GitHub username. The one copy: sendAttribution re-exports it. */
 export function publicPersonName(u: PersonRow): string | null {

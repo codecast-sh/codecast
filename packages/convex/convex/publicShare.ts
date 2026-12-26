@@ -9,6 +9,7 @@
 // value are the same string (dispatch setObjectShareLink). Turning the link
 // off clears the token, killing every copy; turning it back on takes a new
 // one, so an old link never comes back to life.
+import { readStopNote } from "./lib/personNaming";
 import { v } from "convex/values";
 import { SHARE_TOKEN_SHAPE, writeShareToken, type ShareTable } from "./lib/shareToken";
 import { internalQuery, query } from "./functions";
@@ -451,7 +452,7 @@ export const getSharedRun = query({
       goal: run.goal_override ?? workflow?.goal ?? null,
       status: run.status,
       kind: run.run_kind ?? "workflow",
-      fail_reason: run.fail_reason ?? null,
+      fail_reason: readStopNote(run.fail_reason) ?? null,
       phases: run.phases ?? [],
       total_tokens: run.total_tokens ?? null,
       agent_count: run.agent_count ?? null,

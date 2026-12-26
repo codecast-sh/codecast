@@ -2,6 +2,7 @@
 // the open deploys a newer live one superseded. Kept out of deploys.ts so the dev push and dropped-work modules read
 // them without importing an entry module.
 
+import { readStopNote } from "./personNaming";
 import type { Doc } from "../_generated/dataModel";
 import { normalizeRepository } from "./gitRefs";
 import { mainAtOf, targetDeploys } from "../deployTargetsState";
@@ -88,7 +89,7 @@ export async function closeDeployOfStoppedRun(ctx: any, run: { _id: unknown; goa
   const d = await deployByRef(ctx, ref);
   if (!d || String(d.run_id ?? "") !== String(run._id) || !OPEN.has(d.status) || d.workflow_run) return null;
   if (dry) return d;
-  await ctx.db.patch(d._id, { status: "cancelled", finished_at: now, updated_at: now, note: [`its deploy run was stopped: ${reason}`, d.note].filter(Boolean).join("\n") });
+  await ctx.db.patch(d._id, { status: "cancelled", finished_at: now, updated_at: now, note: [`its deploy run was stopped: ${readStopNote(reason)}`, d.note].filter(Boolean).join("\n") });
   return d;
 }
 

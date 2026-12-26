@@ -1,3 +1,4 @@
+import { withStopNotes } from "./lib/personNaming";
 import { normalizeRemoteAddress } from "@codecast/shared/contracts/remoteUrl";
 import { v } from "convex/values";
 import { claimShareToken } from "./lib/shareToken";
@@ -50,6 +51,7 @@ import { filePlanUnderProject, sessionDefaultProject } from "./lib/planFiling";
 import { messagingPolicyValidator } from "./lib/messagingPolicyValidator";
 import { publicPersonLabel } from "./lib/personLabel";
 import { withPublicEntryAuthors } from "./lib/commentAuthors";
+import { namedPlanLines, plansWithNamedLines } from "./lib/storedAuthors";
 export { canAccessPlan };
 
 async function canReadPlanTask(ctx: any, userId: Id<"users">, plan: any, task: any) {
@@ -947,7 +949,7 @@ export const get = query({
     if (plan.task_ids) {
       for (const tid of plan.task_ids) {
         const task = await ctx.db.get(tid);
-        if (task && (await canReadPlanTask(ctx, auth.userId, plan, task))) tasks.push(task);
+        if (task && (await canReadPlanTask(ctx, auth.userId, plan, task))) tasks.push(withStopNotes(task));
       }
     }
 
@@ -963,7 +965,7 @@ export const get = query({
     }
 
     // Merge legacy arrays + new entries into unified comments timeline
-    const comments = mergePlanEntries(plan);
+    const comments = await namedPlanLines(ctx, auth.userId, plan, mergePlanEntries(plan));
 
     // The blockers and parents the plan's tasks name outside it, so the CLI's
     // planReadiness resolves them instead of holding them unknown (TG1).
@@ -973,7 +975,8 @@ export const get = query({
       searched: outside.searched,
     };
 
-    return { ...plan, tasks, doc_content, doc_revision, comments, graph_outside };
+    // The log lines, as `comments` above, name their authors for this reader.
+    return { ...plan, entries: plan.entries ? await namedPlanLines(ctx, auth.userId, plan, plan.entries) : plan.entries, tasks, doc_content, doc_revision, comments, graph_outside };
   },
 });
 
@@ -999,7 +1002,7 @@ export const getOrchestrationStatus = query({
     for (const tid of plan.task_ids || []) {
       const task = await ctx.db.get(tid);
       if (task && (await canReadPlanTask(ctx, auth.userId, plan, task))) {
-        tasks.push(task);
+        tasks.push(withStopNotes(task));
         taskIds.push(tid);
       }
     }
@@ -1131,7 +1134,7 @@ export const list = query({
     }
 
     plans.sort((a: any, b: any) => (b.updated_at || 0) - (a.updated_at || 0));
-    return plans.slice(0, args.limit || 500);
+    return plansWithNamedLines(ctx, auth.userId, plans.slice(0, args.limit || 500));
   },
 });
 
@@ -1170,7 +1173,7 @@ export const snippet = query({
     if (plan.task_ids) {
       for (const tid of plan.task_ids) {
         const task = await ctx.db.get(tid);
-        if (task && (await canReadPlanTask(ctx, auth.userId, plan, task))) tasks.push(task);
+        if (task && (await canReadPlanTask(ctx, auth.userId, plan, task))) tasks.push(withStopNotes(task));
       }
     }
 
@@ -1193,7 +1196,7 @@ export const snippet = query({
       goal: plan.goal,
       doc_content: docContent,
       acceptance_criteria: plan.acceptance_criteria,
-      comments: mergePlanEntries(plan),
+      comments: await namedPlanLines(ctx, auth.userId, plan, mergePlanEntries(plan)),
     });
     if (record) lines.push(record);
 
@@ -1411,7 +1414,7 @@ export const webGet = query({
         // decomposition never appears as flat peers of its parent.
         if (task && !task.parent_id && (await canReadPlanTask(ctx, userId, plan, task))) {
           tasks.push({
-            ...task,
+            ...withStopNotes(task),
             activeSession: activeTaskMap.get(task._id.toString()) || null,
           });
         }
@@ -1459,10 +1462,11 @@ export const webGet = query({
     }
 
     const author = await ctx.db.get(plan.user_id);
-    const comments = mergePlanEntries(plan);
+    const comments = await namedPlanLines(ctx, userId, plan, mergePlanEntries(plan));
 
     return {
       ...plan,
+      entries: plan.entries ? await namedPlanLines(ctx, userId, plan, plan.entries) : plan.entries,
       tasks,
       sessions,
       doc_content,
@@ -1524,7 +1528,7 @@ export const qualityScore = query({
     const tasks: any[] = [];
     for (const tid of plan.task_ids || []) {
       const t = await ctx.db.get(tid);
-      if (t && (await canReadPlanTask(ctx, auth.userId, plan, t))) tasks.push(t);
+      if (t && (await canReadPlanTask(ctx, auth.userId, plan, t))) tasks.push(withStopNotes(t));
     }
 
     let readiness = 0, completeness = 0, risk = 0;
@@ -1643,7 +1647,7 @@ async function enrichPlansWithLiveness(ctx: any, userId: any, plans: any[]) {
       activeTaskIds.add((conv as any).active_task_id.toString());
     }
   }
-  return plans.map((p: any) => {
+  return (await plansWithNamedLines(ctx, userId, plans)).map((p: any) => {
     const taskIds = (p.task_ids || []).map((id: any) => id.toString());
     const activeAgents = taskIds.filter((id: string) => activeTaskIds.has(id)).length;
     return { ...p, active_agents: activeAgents };
@@ -1808,7 +1812,7 @@ export const webPlanContext = query({
       status: plan.status,
       tasks,
       progress: { total: tasks.filter(t => t.status !== "dropped").length, done, in_progress: inProgress },
-      recent_log: mergePlanEntries(plan).filter(e => e.type === "progress").slice(-3),
+      recent_log: await namedPlanLines(ctx, userId, plan, mergePlanEntries(plan).filter(e => e.type === "progress").slice(-3)),
     };
   },
 });
@@ -1918,7 +1922,8 @@ export const getShared = query({
       if (doc && isSameWorkspace(doc, workspaceForResource(plan))) doc_content = doc.content;
     }
 
-    const comments = mergePlanEntries(plan);
+    // Nobody is proved here: a line whose author spells an address of someone who hides it reads as the neutral name.
+    const comments = await namedPlanLines(ctx, null, plan, mergePlanEntries(plan));
 
     return {
       _id: plan._id,

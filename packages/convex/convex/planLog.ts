@@ -5,6 +5,7 @@ import { canAccessPlan, canAccessTask, isSameWorkspace, resolveSessionConversati
 import { childConversations, newSessionPrice, priceSession } from "./lib/sessionCost";
 import { isConversationOwner } from "./privacy";
 import type { Doc } from "./_generated/dataModel";
+import { namedPlanLines } from "./lib/storedAuthors";
 import { resolveMessagingPolicy } from "@codecast/shared/contracts/messagingPolicy";
 
 // The shared log of a plan (messaging policy "shared-log"): the plan's fact,
@@ -66,7 +67,7 @@ export const unread = mutation({
       .first();
     const all: any[] = plan.entries ?? [];
     const own = new Set([args.session_id, conv.session_id, String(conv._id)].filter(Boolean) as string[]);
-    const entries = unreadLogEntries(all, cursor?.read_at ?? null, own);
+    const entries = await namedPlanLines(ctx, auth.userId, plan, unreadLogEntries(all, cursor?.read_at ?? null, own));
     // One person's agents share a name, so each entry names its session too:
     // only one the reader may see, through the same access check.
     const writers = new Map<string, any>();

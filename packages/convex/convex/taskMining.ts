@@ -1,4 +1,4 @@
-import { personNamer } from "./lib/personNaming";
+import { personNamer, withStopNotes } from "./lib/personNaming";
 import { normalizeRemoteAddress } from "@codecast/shared/contracts/remoteUrl";
 import { v } from "convex/values";
 import { internalMutation, internalQuery, internalAction, query } from "./functions";
@@ -235,7 +235,7 @@ async function directSubtasks(ctx: any, userId: Id<"users">, taskId: Id<"tasks">
     .withIndex("by_parent_id", (q: any) => q.eq("parent_id", taskId))
     .take(100);
   const out: Doc<"tasks">[] = [];
-  for (const r of rows) if (await canAccessTask(ctx, userId, r)) out.push(r);
+  for (const r of rows) if (await canAccessTask(ctx, userId, r)) out.push(withStopNotes(r));
   return out.sort((a, b) => (a.created_at ?? 0) - (b.created_at ?? 0));
 }
 
@@ -466,10 +466,10 @@ export const webGetTaskDetail = query({
     // graphNeighbors keeps rows in the task's workspace; a viewer may read the
     // task through a grant alone, so only rows they may read ship whole.
     const graphTasks: Doc<"tasks">[] = [];
-    for (const t of graph.tasks) if (await canAccessTask(ctx, userId, t)) graphTasks.push(t);
+    for (const t of graph.tasks) if (await canAccessTask(ctx, userId, t)) graphTasks.push(withStopNotes(t));
 
     return {
-      ...task,
+      ...withStopNotes(task),
       assignee_info,
       comments: enrichedComments,
       linked_conversations: linkedConversations,

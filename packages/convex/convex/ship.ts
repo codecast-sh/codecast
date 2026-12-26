@@ -4,6 +4,7 @@
 // the shared resolver (shared/contracts/shipPlan.ts), and either answers the
 // line's change card (a line run parked at its card ships through its own
 // ship station) or starts a ship session nested under the work it lands.
+import { readStopNote } from "./lib/personNaming";
 import { v } from "convex/values";
 import { mutation, query } from "./functions";
 import type { Id } from "./_generated/dataModel";
@@ -219,7 +220,7 @@ async function lineStations(ctx: Ctx, runId: string | null) {
     status: run.status,
     ship: node("ship") ? { status: node("ship").status, outcome: node("ship").outcome ?? null, preview: node("ship").result_preview ?? null } : null,
     merge: run.merge ? { branch: run.merge.branch, into: run.merge.into, pr_url: run.merge.pr_url ?? null } : null,
-    fail_reason: run.fail_reason ?? null,
+    fail_reason: readStopNote(run.fail_reason) ?? null,
   };
 }
 

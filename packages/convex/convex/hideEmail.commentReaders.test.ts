@@ -25,6 +25,7 @@ describe("a task comment's author, read by a teammate", () => {
   });
   test("is the neutral word for a person who hides their address, and for somebody outside the team", async () => {
     expect(await authors(world({ hide_email: true }))).toEqual(["Teammate", "Mia Cole", UNNAMED_AUTHOR, "Teammate"]);
+    expect(await authors(world({ hide_email: true, name: "Mia Cole" }))).toEqual(["Mia Cole", "Mia Cole", UNNAMED_AUTHOR, "Mia Cole"]);
     expect(await authors(world({}, "t2"))).toEqual(["Teammate", "Mia Cole", UNNAMED_AUTHOR, "Teammate"]);
   });
 });

@@ -9,7 +9,7 @@ const report = (name: string, r: { functions: number; calls: number; answered: n
 
 // Counts it has to keep reaching. A floor, not a target: a fill or an argument builder that stops reaching functions
 // makes the sweep find nothing, and finding nothing must not read as clean.
-const FLOOR = { tables: 395, functions: 820, answered: 9000, nonEmpty: 1400 };
+const FLOOR = { tables: 395, functions: 820, answered: 12000, nonEmpty: 2500 };
 
 test("no answer and no stored value is left on the known list", () => {
   expect(KNOWN_LEAKS).toEqual([]);

@@ -1,6 +1,7 @@
 // What a run stopped on the server says to the session that started it
 // (workflow_runs.cancelCore).
 
+import { readStopNote } from "./lib/personNaming";
 import { v } from "convex/values";
 import type { Doc } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
@@ -44,7 +45,7 @@ export const tell = internalMutation({
     }
     const task: any = run.task_id ? await ctx.db.get(run.task_id) : null;
     const name = await runNameOf(ctx, run, task);
-    const text = `${name.replace(/^the /, "The ")} stopped: ${args.reason.replace(/^Stopped:\s*/, "").replace(/\.$/, "")}. Nothing more is waiting on this session for it.`;
+    const text = `${name.replace(/^the /, "The ")} stopped: ${readStopNote(args.reason).replace(/^Stopped:\s*/, "").replace(/\.$/, "")}. Nothing more is waiting on this session for it.`;
     // A send refused leaves the stop as it is.
     await tellSpawner(ctx, run, spawner, { name, text, clientId: `run:${run._id}:end:stopped` });
   },

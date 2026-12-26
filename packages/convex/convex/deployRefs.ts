@@ -3,6 +3,7 @@
 // deploys with what each carried out, the sessions and tasks in it. The page
 // and the inbox read the records whether or not the team declared targets, so
 // a team with deploys never sees an empty page.
+import { readStopNote } from "./lib/personNaming";
 import { v } from "convex/values";
 import { query } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -145,7 +146,7 @@ export const recentForTeam = query({
         url: d.url ?? null,
         source: d.source,
         started_by: d.started_by?.name ?? null,
-        note: d.note ?? null,
+        note: readStopNote(d.note) ?? null,
         // The targets view feeds the same store rows (teamDeploys) and a row is replaced whole: both send what the push was.
         ...pushSummary(d),
         commits: d.commits?.length ?? 0,

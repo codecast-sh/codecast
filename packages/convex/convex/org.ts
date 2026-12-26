@@ -1,4 +1,4 @@
-import { beforeOrNamed, namerFor, personNamer, type Namer } from "./lib/personNaming";
+import { beforeOrNamed, namerFor, personNamer, readStopNote, type Namer } from "./lib/personNaming";
 import { query } from "./functions";
 import { memberHandle } from "@codecast/shared/chat";
 import { isWholeWorkspaceRole } from "@codecast/shared/contracts/orgLead";
@@ -36,6 +36,7 @@ import { canReadCall } from "./lib/callReadAccess";
 import { docLiveState, docRevision } from "./lib/docBody";
 import { roleCharterOf } from "./lib/roleCharter";
 import { isPriorityCard } from "./lib/priorityCardAccess";
+import { namedFromAccounts } from "./lib/storedAuthors";
 
 // The org page's read side (docs/architecture/org-roles.md S3, S4): one query
 // returns the workspace's reporting tree — people, roles, anchors, and every
@@ -1091,7 +1092,7 @@ export async function computeScopeFeed(
         .withIndex("by_project_created", (q: any) => before(q.eq("project_id", project._id), "created_at", "update"))
         .order("desc")
         .take(take);
-      for (const u of updates) {
+      for (const u of await namedFromAccounts(ctx, resolved.userId, updates)) {
         rows.push({
           kind: "update",
           id: u._id.toString(),
@@ -1202,7 +1203,7 @@ export async function computeScopeFeed(
         actor: spawner ? { name: spawner.title || spawner.short_id || "session", is_bot: true } : await actor(r.user_id),
         updated_at: r.updated_at,
         href: `/workflows/runs/${r._id}`,
-        preview: preview(r.fail_reason ?? (r.status === "paused" ? r.gate_prompt : node?.activity ?? node?.result_preview)),
+        preview: preview(readStopNote(r.fail_reason) ?? (r.status === "paused" ? r.gate_prompt : node?.activity ?? node?.result_preview)),
       });
     }
     sources.set("run", rows);

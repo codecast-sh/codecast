@@ -16,6 +16,7 @@
 // findings after the deploy went live, and the error groups that started or
 // came back in its window.
 
+import { readStopNote } from "./lib/personNaming";
 import { v } from "convex/values";
 import { internalMutation, mutation, query } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -359,7 +360,7 @@ export async function onDeployStatus(ctx: any, id: Id<"deploys">, quiet?: true):
     // Nobody pressed an automatic deploy, so nobody is watching it: the person it ran as hears it failed, and what
     // happens next (autoDeployTargetsCore holds a commit a deploy tried and failed, and sends one it never tried again).
     if (d.trigger === "schedule") {
-      const why = deployNoteHeadline(d.note);
+      const why = deployNoteHeadline(readStopNote(d.note));
       const next = (await deployRan(ctx, d)) ? `${d.target} gets nothing new until a newer commit passes CI or someone deploys it` : `${d.no_runner ? "Nothing ran" : "It sent nothing"}, so an automatic pass sends it again within the hour`;
       await emitNotification(ctx, {
         event_type: "auto_deploy_failed",

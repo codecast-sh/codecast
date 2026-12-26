@@ -11,6 +11,7 @@ import { canReadCall } from "./lib/callReadAccess";
 import { isRoomlessKey } from "@codecast/shared/contracts";
 import { ANALYSIS_CAPS, ANALYSIS_WINDOW_MS } from "./lib/orgAnalysisCaps";
 import { callNames } from "./lib/callSpeakers";
+import { namedPlanLines } from "./lib/storedAuthors";
 import type { ProjectRef } from "./orgInit";
 
 // The org analysis's reads of what people said and the goals they stated
@@ -225,7 +226,7 @@ export async function readGoalCandidates(ctx: Ctx, userId: Id<"users">, teamId: 
   for (const p of plansRead.records as any[]) {
     const owner = await nameOfUser(p.user_id);
     const entries = [
-      ...(p.entries ?? []).filter((e: any) => e.type === "decision").map((e: any) => ({ at: e.timestamp, by: e.author ?? owner, text: e.content, why: e.rationale })),
+      ...(await namedPlanLines(ctx, userId, p, (p.entries ?? []).filter((e: any) => e.type === "decision"))).map((e: any) => ({ at: e.timestamp, by: e.author ?? owner, text: e.content, why: e.rationale })),
       ...(p.decision_log ?? []).map((e: any) => ({ at: e.timestamp, by: owner, text: e.decision, why: e.rationale })),
     ];
     for (const e of entries) if (e.at >= cutoff && e.text?.trim()) planned.push({ kind: "plan", at: e.at, by: e.by, where: p.short_id ?? String(p._id), text: e.why ? `${e.text}\nWhy: ${e.why}` : e.text });

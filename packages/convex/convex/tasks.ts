@@ -1,4 +1,4 @@
-import { beforeOrNamed, namerFor, personNamer } from "./lib/personNaming";
+import { beforeOrNamed, namerFor, personNamer, withStopNotes } from "./lib/personNaming";
 import { v, type ObjectType, type Validator } from "convex/values";
 import { predictionPatch } from "./predictions";
 import { paginationOptsValidator } from "convex/server";
@@ -1965,7 +1965,7 @@ async function listTasksCore(ctx: QueryCtx, args: ObjectType<typeof listArgs> & 
   const rows = result.map((t: any, i: number) => {
     const { statusOf, parentStatusOf } = lookupsOf(t);
     return {
-      ...t,
+      ...withStopNotes(t),
       status_name: statusNames[i],
       assignee_name: t.assignee ? (assigneeNameOf(assigneeInfo[t.assignee]) || t.assignee) : undefined,
       // The contract's shape (orgAssignee.ts), so the CLI tells a role from a
@@ -2058,7 +2058,7 @@ export const get = query({
     // shell takes it as its subject (flows.md FL4).
     const changeSession = await changeSessionOf(ctx, task, comments);
     return {
-      ...task,
+      ...withStopNotes(task),
       change_session: changeSession && (await canAccessConversation(ctx, auth.userId, changeSession))
         ? { short_id: changeSession.short_id ?? String(changeSession._id).slice(0, 7), conversation_id: changeSession._id }
         : null,
@@ -2961,7 +2961,7 @@ export const context = query({
       : null;
 
     return {
-      task,
+      task: withStopNotes(task),
       parent,
       subtasks,
       subtaskProgress,
@@ -3283,7 +3283,7 @@ export const webList = query({
 
     // Return ALL tasks — no server-side pagination.
     // Client-side filtering handles everything; we never want to silently drop items.
-    const result = tasks;
+    const result = tasks.map((t: any) => withStopNotes(t));
 
     // Compute the delta cursor from the *unfiltered* row set so the next
     // subscription doesn't keep re-fetching rows the local filters dropped.
@@ -3318,7 +3318,7 @@ export const webGetByIds = query({
       if (!id) continue;
       const task = await ctx.db.get(id);
       if (!task || !(await canAccessTask(ctx, userId, task))) continue;
-      result.push(task);
+      result.push(withStopNotes(task));
     }
     await enrichTasks(ctx, userId, result);
     return { items: result };
@@ -3391,7 +3391,7 @@ export const webListPaginated = query({
     // rows). A delta pass KEEPS dropped rows: a task dropped on another device
     // must flow through as a status="dropped" overlay so this client's read-time
     // filter hides it — otherwise it would linger in the cache forever.
-    let rows = isDelta ? result.page : result.page.filter((t: any) => t.status !== "dropped");
+    let rows: any[] = result.page.filter((t: any) => isDelta || t.status !== "dropped").map((t: any) => withStopNotes(t));
     // Strict workspace boundary: the personal crawl walks by_user_updated, which
     // also holds the user's team-tagged tasks — those belong to their team
     // workspaces and must not ship in a personal-scoped response.
@@ -3723,7 +3723,7 @@ export const webGet = query({
       }
     }
 
-    return { ...task, comments, plan };
+    return { ...withStopNotes(task), comments, plan };
   },
 });
 
@@ -4849,7 +4849,7 @@ export const getReadyTasks = query({
       tasks = await db.query("tasks").collect();
     }
 
-    return (await readyTasks(ctx, tasks, { viewer: String(auth.userId) })).ready;
+    return (await readyTasks(ctx, tasks, { viewer: String(auth.userId) })).ready.map((t: any) => withStopNotes(t));
   },
 });
 
@@ -4916,7 +4916,7 @@ export const getDependencyChain = query({
     const criticalPath = getCriticalPath(chainTasks);
 
     return {
-      task: root,
+      task: withStopNotes(root),
       ancestors: allTasks.filter((t: any) => ancestors.has(t.short_id)),
       descendants: allTasks.filter((t: any) => descendants.has(t.short_id)),
       topological_order: sorted,

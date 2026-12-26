@@ -11,6 +11,7 @@
 //
 // Cargo (docs/architecture/sync-log-cargo.md): rows carry the changed fields as
 // a merge patch plus an access stamp; getRange projects each row per caller.
+import { withStopNotes } from "./lib/personNaming";
 import { v } from "convex/values";
 import { launchedHeadless } from "@codecast/shared/contracts/runsInParent";
 import { query } from "./_generated/server";
@@ -673,7 +674,8 @@ export function projectAction(
   // any viewer who is not the row's owner (a teammate holding the team grant),
   // gets the row without them, as getConversationWithMeta's team projection does.
   const hide = row.entity_type === "conversations" && viewer?.userId !== row.access_owner ? (readsSessionAccount(viewer?.userId, row.access_owner, owner) ? SETUP_ONLY_CARGO_FIELDS : OWNER_ONLY_CARGO_FIELDS) : null;
-  const patch = hide && row.patch ? Object.fromEntries(Object.entries(row.patch).filter(([k]) => !hide.has(k))) : row.patch;
+  // A task's cargo holds its fields as they were written, a stop note with an address in it among them.
+  const patch = hide && row.patch ? Object.fromEntries(Object.entries(row.patch).filter(([k]) => !hide.has(k))) : row.patch && withStopNotes(row.patch);
   const unset = hide && row.unset ? row.unset.filter((k: string) => !hide.has(k)) : row.unset;
   return {
     ...base,

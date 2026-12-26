@@ -3,6 +3,7 @@
 // live, going out, failed, rolled back or waiting, read from the deploys the
 // target recorded. The rule is contracts/deployReach; this reads its inputs.
 
+import { readStopNote } from "./lib/personNaming";
 import { v } from "convex/values";
 import { query } from "./functions";
 import type { Doc } from "./_generated/dataModel";
@@ -32,7 +33,7 @@ export const reachDeployOf = (d: Doc<"deploys">, cut: number | null = null): Rea
   live_at: d.live_at ?? null,
   finished_at: d.finished_at ?? null,
   url: d.url ?? null,
-  note: d.note ?? null,
+  note: readStopNote(d.note) ?? null,
 });
 
 /**

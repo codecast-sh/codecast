@@ -201,4 +201,10 @@ export const settingsZhCN: Record<string, string> = {
   "Privacy": "隐私",
   "Turn off telemetry": "关闭遥测",
   "Deletes your stored replays, error reports and daemon logs. Sync, heartbeats and what the product needs to work stay on.": "会删除你已存储的回放、错误报告和守护进程日志。同步、心跳以及产品正常运行所需的一切仍会保持开启。",
+
+  // Hide my email (Settings > Profile)
+  "Hide my email from teammates": "对队友隐藏我的邮箱",
+  "Team admins still see it on the team page. Text written before stays as it was, except task comments, project updates and plan notes.": "团队管理员仍可在团队页面看到。此前写下的文字保持原样，任务评论、项目动态和计划备注除外。",
+  "Your name is now {name}, because the old one came from your address": "你的名字现在是 {name}，因为之前的名字包含你的邮箱地址",
+  "Your name is {name} again": "你的名字又是 {name} 了",
 };

@@ -24,6 +24,8 @@ import { causeBrief } from "./goals";
 export { causeBrief };
 import { isPlaced } from "./lib/signalPlacement";
 import { holdsFlowStop } from "@codecast/shared/contracts/signalFingerprint";
+import { namedFromAccounts } from "./lib/storedAuthors";
+import { UNNAMED_AUTHOR } from "./lib/commentSessionInfo";
 import {
   briefGoalRefs,
   briefReadTargets,
@@ -106,7 +108,8 @@ export async function groundInput(ctx: { db: any }, task: Doc<"tasks">): Promise
     first_seen: task.cause?.first_seen,
     last_seen: task.cause?.last_seen,
     signals: signals.map((s: any) => ({ source: s.source, kind: s.kind, title: s.title, subject: s.subject, goal_hint: s.goal_hint, detail_md: s.detail_md, observed_at: s.observed_at })),
-    comments: comments.reverse().map((c: any) => ({ author: c.author, text: c.text ?? "", created_at: c.created_at })),
+    // Named for nobody in particular: a person who hides their address reads as the name they show (lib/storedAuthors).
+    comments: (await namedFromAccounts(ctx, null, comments as any[], UNNAMED_AUTHOR)).reverse().map((c: any) => ({ author: c.author, text: c.text ?? "", created_at: c.created_at })),
     ...(needsPlacing(task) ? { placing: filedUnder ? { filed_under: { short_id: filedUnder.short_id ?? String(filedUnder._id), title: filedUnder.title } } : {} } : {}),
   };
 }

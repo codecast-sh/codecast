@@ -219,7 +219,6 @@ export const ALLOWED = new Map<string, Allowed>([
   ["lib/recoveryRecord.ts:recordManualRecovery", account(3)],
   ["lib/recoveryRecord.ts:recoveryDecision", account(4)], // the switch notice names the logins to the device's owner only
   ["lib/conversationBasics.ts:attachSenderIdentities", named(1)],
-  ["lib/commentSessionInfo.ts:taskCommentsWithSessionInfo", named(1)],
   ["lib/conversationVisibility.ts:patchConversationVisibility", row(1, "picks the visibility fields of a conversation row")],
   ["lib/decisionAudience.ts:resolveAskedPeople", match(3)],
   ["lib/emailProof.ts:confirmEmailCode", self(1)],
@@ -259,6 +258,7 @@ export const ALLOWED = new Map<string, Allowed>([
   ["lib/poolLogins.ts:livePoolMasks", account(1)], // hands that row to buildMasks
   ["lib/poolLogins.ts:buildMasks", account(21)], // reads the pooled copies of a viewer's machines and asks loginFor which logins the viewer may not read
   ["lib/poolLogins.ts:requestedLogin", account(1)], // the login a request names, resolved back from the label the person was shown
+  ["lib/storedAuthors.ts:holdersOf", match(1)], // looks a stored author up by the address index; the rows stay in the module, which returns a name
   ["lib/switchAsk.ts:notifySwitchAsk", account(2)], // the notice names the login to the person whose accounts they are only
   ["lib/recoveryPass.ts:recoveryTurns", account(3)], // kept on the owner's own recovery_passes row, which no query returns
   ["lib/replayIndex.ts:replayIndexFields", tracked(1)],
@@ -345,8 +345,6 @@ export const ALLOWED = new Map<string, Allowed>([
   ["pageState.ts:pageWatchers", read(1, "agent_tasks rows")],
   ["passkeys.ts:storePasskey", server(2, "the notice goes to the person's own address")],
   ["planLog.ts:telemetry", row(1, "a plan task row")],
-  ["plans.ts:get", read(1, "the plan row spread, its author is projected the way webGet does it")],
-  ["plans.ts:webGet", split(read(1, "a task row spread into the plan's task list"), read(1, "the plan row spread, its author is already projected to name and image"))],
   ["principalViewRevisions.ts:makePrincipalViewTrackedDb", row(2, "the stored copy of a view before an edit")],
   ["priorities.ts:pass", read(1, "doPass hands back the priority, or the error object of takerFor, whose row is the teammate's but never returned")],
   ["priorityHandoff.ts:doPass", named(1)],
@@ -392,7 +390,6 @@ export const ALLOWED = new Map<string, Allowed>([
   ["taskMining.ts:webGetTaskDetail", named(1)],
   ["tasks.ts:enrichTasks", named(2)],
   ["tasks.ts:findTeamMemberId", match(4)],
-  ["tasks.ts:listTasksCore", row(1, "a task row")],
   ["tasks.ts:mentionedInTaskComment", match(1)],
   ["tasks.ts:performWebActiveSessions", named(1)],
   ["tasks.ts:resolveAssigneeStr", match(1)],

@@ -1,3 +1,4 @@
+import { withStopNotes } from "./personNaming";
 import { findConversationByAnyRef } from "../conversationSessionLookup";
 
 // Attach each agent's synced conversation to its node status so run UIs can render
@@ -34,7 +35,7 @@ async function handoffsByConversation(ctx: any, run: any, budget: { reads: numbe
 }
 
 export async function withAgentSessions(ctx: any, run: any, budget = { reads: 200 }) {
-  if (!run?.node_statuses?.length) return run;
+  if (!run?.node_statuses?.length) return run && withStopNotes(run);
   const fiveMinutesAgo = Date.now() - 5 * 60 * 1000;
   const handoffs = await handoffsByConversation(ctx, run, budget);
   const node_statuses = await Promise.all(run.node_statuses.map(async (node: any) => {
@@ -71,5 +72,5 @@ export async function withAgentSessions(ctx: any, run: any, budget = { reads: 20
       },
     };
   }));
-  return { ...run, node_statuses };
+  return { ...withStopNotes(run), node_statuses };
 }

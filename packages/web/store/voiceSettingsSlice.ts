@@ -11,6 +11,10 @@ export type MyVoiceprint = { count: number; seconds: number; last_added_at: numb
 /** The store slot this slice writes: the viewer's voice samples, counts only. */
 export type VoiceSettingsSliceState = { myVoiceprint: MyVoiceprint | null };
 
+/** What the server says to a hide-email press (users.updatePrivacySettings): the name the account now has, and
+ *  whether the press changed it (a name that was part of the address is replaced on, put back off). */
+export type HideEmailAnswer = { name: string | null; name_changed: boolean };
+
 export type VoiceSettingsSliceActions = {
   /** The viewer's voice recognition switch, `currentUser.voice_id_enabled`
    *  (voiceprints.setVoiceIdEnabled). Off deletes every sample, so the
@@ -28,6 +32,8 @@ export type VoiceSettingsSliceActions = {
   setClearSessionsOnPr: (mode: "merged" | "merged_or_closed" | null) => void;
   /** `currentUser.telemetry_opt_out` (dispatch setTelemetryOptOut, convex users.setTelemetryOptOut). Off is absent. */
   setTelemetryOptOut: (enabled: boolean) => void;
+  /** `currentUser.hide_email` (dispatch setHideEmail, convex users.updatePrivacySettings). Off is absent. */
+  setHideEmail: (enabled: boolean) => Promise<HideEmailAnswer | null | undefined>;
 };
 
 type VoiceSettingsDraft = {
@@ -65,5 +71,8 @@ export function createVoiceSettingsSlice(): VoiceSettingsSliceActions {
     setTelemetryOptOut: action(function (this: VoiceSettingsDraft, enabled: boolean) {
       if (this.currentUser) this.currentUser.telemetry_opt_out = enabled || undefined;
     }) as unknown as VoiceSettingsSliceActions["setTelemetryOptOut"],
+    setHideEmail: asyncAction(function (this: VoiceSettingsDraft, enabled: boolean) {
+      if (this.currentUser) this.currentUser.hide_email = enabled || undefined;
+    }) as unknown as VoiceSettingsSliceActions["setHideEmail"],
   };
 }

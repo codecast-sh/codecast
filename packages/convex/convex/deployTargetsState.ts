@@ -2,6 +2,7 @@
 // targets view reads them (docs/architecture/deploys.md DP12), and main's commits
 // upserted in order from GitHub or a reporting checkout (DP14).
 
+import { readStopNote } from "./lib/personNaming";
 import type { Doc, Id } from "./_generated/dataModel";
 import { conversationFromSessionTrailer, normalizeRepository, resolveTaskLinksFromText } from "./lib/gitRefs";
 import { afterFor, deployStepsOf } from "./deploysView";
@@ -264,7 +265,7 @@ export async function deployLine(ctx: any, d: Doc<"deploys">, caches: { conv: Ma
     url: d.url ?? null,
     source: d.source,
     started_by: d.started_by?.name ?? null,
-    note: d.note ?? null,
+    note: readStopNote(d.note) ?? null,
     ...(d.no_runner ? { no_runner: true } : {}),
     // A list row counts the names; the deploy itself (deploysView.shapeView) lists them.
     ...pushSummary(d),
@@ -542,6 +543,6 @@ export async function targetBehind(ctx: any, workspace: string, target: string |
     behind: after?.known ? waiting.length : null,
     head_sha: after?.commits.at(-1)?.sha ?? sha,
     failed: failed.length,
-    failures: failed.slice(0, 5).map((d) => ({ short_id: d.short_id, sha: d.sha ?? null, at: d.finished_at ?? d.updated_at, reason: deployNoteHeadline(d.note) })),
+    failures: failed.slice(0, 5).map((d) => ({ short_id: d.short_id, sha: d.sha ?? null, at: d.finished_at ?? d.updated_at, reason: deployNoteHeadline(readStopNote(d.note)) })),
   };
 }

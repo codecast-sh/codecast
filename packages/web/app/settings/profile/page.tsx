@@ -29,6 +29,7 @@ import {
 } from "../../../components/settings/ui";
 import { RecapDefaultRow } from "../../../components/settings/RecapDefaultRow";
 import { ClearOnPrRows } from "../../../components/settings/ClearOnPrRows";
+import { HideEmailRow } from "../../../components/settings/HideEmailRow";
 import { TelemetryOptOutSection } from "../../../components/settings/TelemetryOptOutSection";
 
 export default function ProfilePage() {
@@ -87,6 +88,7 @@ function ProfileSection({ user }: { user: any }) {
           <Input id="timezone" value={form.timezone} onChange={(e) => set("timezone")(e.target.value)} placeholder={t("e.g. America/Los_Angeles")} className={inputClass} />
         </SettingsField>
       </div>
+      <HideEmailRow />
       <SettingsRow
         label={<span className="text-xs text-sol-text-muted">{t("Signed in as {identity}", { identity })}</span>}
       >

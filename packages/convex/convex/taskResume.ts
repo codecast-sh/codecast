@@ -16,6 +16,8 @@ import { boundSessionsOf } from "./lib/taskOwner";
 import { blockersHoldingBack, isActiveTask, isTerminalTaskStatus, RESUME_SUBTASKS_SHOWN, type TaskResumeContext } from "@codecast/shared/tasks";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { QueryCtx } from "./_generated/server";
+import { namedFromAccounts } from "./lib/storedAuthors";
+import { UNNAMED_AUTHOR } from "./lib/commentSessionInfo";
 
 /** How many recent comments are searched for the last progress note. */
 const COMMENT_SCAN = 200;
@@ -86,8 +88,8 @@ export const context = query({
       ...(heldTask && pulsed && pulsed._id !== heldTask._id ? { recent: { short_id: pulsed.short_id, title: pulsed.title, status: pulsed.status } } : {}),
       blockers,
       subtasks: await openSubtasks(ctx, task, readable),
-      progress: note ? { text: note.text, author: note.author, created_at: note.created_at } : null,
-      newer: newer.length ? { count: newer.length, ...(capped ? { capped } : {}), latest: { type: newer[0].comment_type, author: newer[0].author } } : null,
+      progress: note ? { text: note.text, author: (await namedFromAccounts(ctx, auth.userId, [note], UNNAMED_AUTHOR))[0].author, created_at: note.created_at } : null,
+      newer: newer.length ? { count: newer.length, ...(capped ? { capped } : {}), latest: { type: newer[0].comment_type, author: (await namedFromAccounts(ctx, auth.userId, [newer[0]], UNNAMED_AUTHOR))[0].author } } : null,
       plan: await planOf(ctx, auth.userId, task, args.plan_id, session),
     };
   },
