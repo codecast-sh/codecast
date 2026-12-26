@@ -122,7 +122,12 @@ describe("the rule for staying out of memory has a list of users", () => {
     "lib/priorityAccess.ts": "the priorities reader lists a session only where the caller may be told of it",
     "orgProposals.ts": "a proposal's author and thread leave out the title of a session without memory",
     "pageState.ts": "a page's watch session and the writer of a row",
-    "priorities.ts": "the priority list, show and history hand the rule to the reader",
+    "deployTargets.ts": "the targets of a team name the session behind a commit only where an agent may be told of it",
+    "deployTargetsState.ts": "the queue reader treats a session an agent is not told of as one it may not open",
+    "priorities.ts": "the priority list, show, history and every write that answers with the priority hand the rule to the reader",
+    "projectOutputs.ts": "a project's outputs leave out the sessions, and the docs they wrote",
+    "secrets.ts": "the trail of a secret names a session by its title only where an agent may be told of it",
+    "sessionOwnership.ts": "the owners of a session name the session it came from only where an agent may be told of it",
     "priorityRead.ts": "the priority reader takes the rule from its callers",
   };
   test("exactly these files use it", () => {

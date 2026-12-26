@@ -33,6 +33,10 @@ export async function seedWorkObjects(ctx: any, w: { ana: Id<"users"> }, ids: Re
     await ctx.db.patch(conv, { priority_id: priority, standing_role_id: role, anchor_id: anchor, thread_state: `${seededMarker(seeded, key)} state line`, thread_state_status: "working", thread_state_at: now });
     // The person typed in it today: priorities/history names the sessions a day's typing went to.
     await countSessionSend(ctx, { user_id: w.ana, conversation_id: conv, timestamp: now });
+    // A secret of the person's own that this session used: the trail names the session by its title.
+    const secret = await ctx.db.insert("secrets", { workspace: `user:${w.ana}`, short_id: `sec-${n}`, name: `key-${key}`, kind: "key", status: "ready", created_by: w.ana, created_at: now, updated_at: now } as any);
+    await ctx.db.insert("secret_events", { secret_id: secret, workspace: `user:${w.ana}`, secret_name: `key-${key}`, secret_short_id: `sec-${n}`, kind: "read", actor_user_id: w.ana, conversation_id: conv, purpose: "get", at: now });
+    ids[`secret_${key}`] = `sec-${n}`;
     const trigger = await ctx.db.insert("agent_tasks", {
       user_id: w.ana, short_id: `tr-${n}`, title: `Trigger ${key}`, prompt: "run it", schedule_type: "recurring", interval_ms: 3_600_000, run_at: now + 3_600_000, mode: "propose", status: "scheduled", retry_count: 0, run_count: 1, created_at: now,
       project_path: "/repo", originating_conversation_id: conv, created_by_conversation_id: conv, last_run_conversation_id: conv, last_run_at: now,

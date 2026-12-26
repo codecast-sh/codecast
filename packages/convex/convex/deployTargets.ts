@@ -84,6 +84,7 @@ const targetValidator = v.object({
 // Where a published target runs, and which machines take a send it cannot.
 import { placeStandby, placeTarget } from "./deploySenders";
 import { teamFor } from "./lib/repoTeam";
+import { hiddenSessions, sessionLeftOut } from "./lib/searchSelf";
 export { teamFor };
 
 // ── publish ──────────────────────────────────────────────────────────────────
@@ -192,7 +193,7 @@ export const ciForCommits = query({
  * grouped by session (DP12). Names a team, a workspace, or only a repository (its team's).
  */
 export const view = query({
-  args: { api_token: v.optional(v.string()), team_id: v.optional(v.id("teams")), workspace: v.optional(v.string()), repository: v.optional(v.string()), target: v.optional(v.string()) },
+  args: { api_token: v.optional(v.string()), team_id: v.optional(v.id("teams")), workspace: v.optional(v.string()), repository: v.optional(v.string()), target: v.optional(v.string()), ...hiddenSessions },
   handler: async (ctx, args) => {
     const userId = await requireUserOrToken(ctx, args.api_token);
     if (args.team_id && args.workspace) throw new Error("Name a team or a workspace, not both");
@@ -208,7 +209,7 @@ export const view = query({
     // A personal workspace has no pause controls: pausing is a team's.
     const holder = teamId ? await pauseHolderOf(ctx, userId, teamId) : null;
     const targets = [];
-    for (const t of rows) targets.push(await targetState(ctx, t, userId, !!holder));
+    for (const t of rows) targets.push(await targetState(ctx, t, userId, !!holder, sessionLeftOut(args)));
     // Production's controls, once per repository (DP17): its standing pause and whether the viewer may pause, lift
     // and roll back.
     const productions: Array<{ repository: string; pause: DeployPauseView | null; can_pause: boolean; can_lift: boolean }> = [];

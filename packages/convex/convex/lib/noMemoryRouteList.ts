@@ -38,7 +38,7 @@ GET:/cli/share/call/video GET:/cli/v1/team/sessions /cli/accounts/continue-block
 /cli/decide/show /cli/decide/stale /cli/decisions/delete /cli/deploys/added-by /cli/deploys/get
 /cli/deploys/main-commits /cli/deploys/pause /cli/deploys/pause/grant /cli/deploys/pause/lift
 /cli/deploys/pause/status /cli/deploys/rollback /cli/deploys/ship-pass /cli/deploys/target/for-deploy
-/cli/deploys/target/request /cli/deploys/targets /cli/deploys/targets/poll /cli/deploys/targets/publish
+/cli/deploys/target/request /cli/deploys/targets/poll /cli/deploys/targets/publish
 /cli/devices/claim-account /cli/docs/comment /cli/docs/delete /cli/docs/get /cli/docs/lab
 /cli/docs/share /cli/docs/unshare /cli/email/unsubscribe /cli/enroll /cli/entities/type
 /cli/envs/cases/log /cli/envs/cases/open /cli/envs/cases/page /cli/envs/cases/put /cli/envs/get
@@ -135,7 +135,7 @@ GET:/cli/share/call/video GET:/cli/v1/team/sessions /cli/accounts/continue-block
 /cli/team-cli-floor/fleet /cli/team-cli-floor/forced /cli/team-cli-floor/lower /cli/team-cli-floor/set
 /cli/team-cli-floor/tell-other-teams /cli/team-cli-floor/tell-release /cli/team/focus /cli/teams
 /cli/teams/mappings /cli/teams/mappings/update /cli/teams/projects /cli/terminal/clipboard /cli/terminal/frame
-/cli/terminal/input /cli/text/me /cli/text/send /cli/vault/ask-first /cli/vault/create /cli/vault/events
+/cli/terminal/input /cli/text/me /cli/text/send /cli/vault/ask-first /cli/vault/create 
 /cli/vault/fulfill /cli/vault/list /cli/vault/read /cli/vault/redaction-values /cli/vault/redaction-version
 /cli/vault/refresh /cli/vault/register /cli/vault/request /cli/vault/restore /cli/vault/rm /cli/vault/rotate
 /cli/vault/show /cli/vault/touch-id /cli/vault/update /cli/vault/upload /cli/vault/upload-url

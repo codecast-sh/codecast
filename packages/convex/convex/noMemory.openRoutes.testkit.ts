@@ -155,6 +155,7 @@ const ROUTE_BODIES: Record<string, (t: Target, world: SweepWorld) => Record<stri
   "/cli/priorities/link": (t, w) => ({ short_id: w.ids[`priority_${t.key}`], ref: t.taskShort }),
   "/cli/priorities/check": (t, w) => ({ short_id: w.ids[`priority_${t.key}`], at: Date.now() + 60_000 }),
   "/cli/priorities/correct": (t, w) => ({ short_id: w.ids[`priority_${t.key}`], text: "words" }),
+  "/cli/vault/events": (t, w) => ({ ref: w.ids[`secret_${t.key}`] }),
   "/cli/goals/control": (t) => ({ session: t.session, op: "pause" }),
   "/cli/projects/outputs": (_t, w) => ({ id: w.ids.projects }),
 };
@@ -238,10 +239,13 @@ export const TITLE_ROWS: Record<string, string> = {
   "/cli/org/proposal": "Proposal",
   "/cli/brief/get": "Role",
   "/cli/artifacts/state": "k-",
+  "/cli/vault/events": "read",
   "/cli/projects/outputs": "Atlas",
 };
 
-/** Routes that leave sessions out of their answer and that the title test cannot show it for, with the reason. */
+/** Routes that leave sessions out of their answer and that the title sweep cannot show it for, with where it is shown instead (or why it cannot be). */
 export const NOT_SHOWN: Record<string, string> = {
   "/cli/priorities/session-not-this": "the session it names leaves the priority, so the answer never holds that session's row, only its siblings'",
+  "/cli/deploys/targets": "noMemory.deploys.test.ts: the sweep world has no deploy target",
+  "/cli/sessions/owners": "noMemory.titles.test.ts: the title is the parent's, and the sweep world has no parent",
 };

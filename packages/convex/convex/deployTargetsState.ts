@@ -89,14 +89,14 @@ export async function mainCommitsAfter(ctx: any, repository: string, fromSha: st
 /** What a viewer may see of a queue commit's session: its title, owner, priority and branch only when they may read it. */
 export type QueueReader = { canRead: (conv: Doc<"conversations"> | null) => Promise<boolean>; priorityOf: (conv: Doc<"conversations"> | null) => Promise<SessionPriority | null> };
 
-/** A viewer's QueueReader: each session's access read once (canAccessConversation). */
-export async function queueReaderFor(ctx: any, viewer: Id<"users">, teamId: Id<"teams"> | null): Promise<QueueReader> {
+/** A viewer's QueueReader: each session's access read once (canAccessConversation). `leftOut`: the sessions an agent is not told of (sessionLeftOut), which read as sessions the viewer may not open. */
+export async function queueReaderFor(ctx: any, viewer: Id<"users">, teamId: Id<"teams"> | null, leftOut?: (conv: Doc<"conversations">) => boolean): Promise<QueueReader> {
   const seen = new Map<string, Promise<boolean>>();
   return {
     canRead: (conv) => {
       if (!conv) return Promise.resolve(false);
       const k = String(conv._id);
-      if (!seen.has(k)) seen.set(k, canAccessConversation(ctx, viewer, conv));
+      if (!seen.has(k)) seen.set(k, leftOut?.(conv) ? Promise.resolve(false) : canAccessConversation(ctx, viewer, conv));
       return seen.get(k)!;
     },
     priorityOf: await sessionPriorityReader(ctx, viewer, teamId),
@@ -373,7 +373,7 @@ export async function waitingOn(ctx: any, t: Doc<"deploy_targets">, sha: string 
 }
 
 /** One target's state: live, going out, recent history, and what waits on main. */
-export async function targetState(ctx: any, t: Doc<"deploy_targets">, viewer?: Id<"users">, pauseHolder = false) {
+export async function targetState(ctx: any, t: Doc<"deploy_targets">, viewer?: Id<"users">, pauseHolder = false, leftOut?: (conv: Doc<"conversations">) => boolean) {
   const deploys = await targetDeploys(ctx, t.workspace, t.name);
   const deploysHere = deploys.filter((d) => !d.repository || d.repository === t.repository);
   const live = liveDeployOf(deploysHere) ?? null;
@@ -395,7 +395,7 @@ export async function targetState(ctx: any, t: Doc<"deploy_targets">, viewer?: I
   const shown: QueueCommit[] = [];
   // What the viewer may see of each session: its title, owner, priority and branch only when they may read it.
   const ws = parseWorkspaceKey(t.workspace);
-  const reader = viewer ? await queueReaderFor(ctx, viewer, ws?.type === "team" ? ws.teamId : null) : undefined;
+  const reader = viewer ? await queueReaderFor(ctx, viewer, ws?.type === "team" ? ws.teamId : null, leftOut) : undefined;
   for (const c of waiting.slice(-QUEUE_SHOWN).reverse()) shown.push(await queueCommitOf(ctx, t.workspace, c, convCache, taskCache, reader, t.ci_workflow));
   return {
     name: t.name,
