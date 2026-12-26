@@ -80,11 +80,24 @@ const CHECKBOX_PREFIX = /^\s*(?:\[[ xX*✓✔·]?\]|[□☐☑☒▢▣◻◼◽
 // a free-text "Type something" row and a "Chat about this" escape hatch. They carry
 // no real description — and the free-text row renders a "Submit" button beneath it
 // that must not be scraped as its description.
-const SYNTHETIC_OPTION = /^(?:type something(?: else)?\.?|chat about this)$/i;
+// Antigravity's own row is "Write-in...", under every question it asks.
+const WRITE_IN_OPTION = /^write-in(?:\.{3}|…)$/i;
+const SYNTHETIC_OPTION = /^(?:type something(?: else)?\.?|chat about this|write-in(?:\.{3}|…))$/i;
+
+/**
+ * The number key of the row that takes typed words in place, or null. Antigravity's "Write-in..." opens a field
+ * under the options; Claude Code's free-text row does not, so words for its menu decline it (pollDeclineText).
+ */
+export function writeInKey(prompt: { options: Array<{ label: string }> }): string | null {
+  const last = prompt.options.length - 1;
+  return last >= 0 && WRITE_IN_OPTION.test(prompt.options[last].label.trim()) ? String(last + 1) : null;
+}
+/** Antigravity's write-in field is open and takes the next keys as the answer. */
+export const writeInFieldOpen = (pane: string): boolean => /^\s*Your answer:[\s\S]*\benter Submit\b/m.test(pane.split("\n").slice(-30).join("\n"));
 
 // The agent's own question (AskUserQuestion), told from the terminal's dialogs
 // (a permission confirmation, the safeguards interstitial, a select list) by
-// the free-text rows only Claude Code's question menu draws.
+// the free-text rows only an agent's question menu draws.
 // A menu with side previews draws "Chat about this" below a rule, outside the
 // numbered rows, so the parse marks that menu `askUserQuestion` from its
 // dialog footer (askUserQuestionFooter).

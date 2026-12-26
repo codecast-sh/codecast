@@ -16072,7 +16072,7 @@ async function findTmuxPaneForTty(tty: string, candidates: string[] = []): Promi
   return null;
 }
 
-import { autoDenyDeadline, extractAssistantProseAbovePrompt, isAskUserQuestionMenu, isComposerRow, limitDialogOnPane, liveSelectRows, parseInteractivePrompt, parseSelectDialog, resolveInteractiveQuestions, spendLimitDialogBanner, usageLimitMenuBanner, type InteractivePrompt } from "./interactivePrompt.js";
+import { autoDenyDeadline, extractAssistantProseAbovePrompt, isAskUserQuestionMenu, isComposerRow, limitDialogOnPane, liveSelectRows, parseInteractivePrompt, parseSelectDialog, resolveInteractiveQuestions, spendLimitDialogBanner, usageLimitMenuBanner, type InteractivePrompt, writeInFieldOpen, writeInKey } from "./interactivePrompt.js";
 export { autoDenyDeadline, extractAssistantProseAbovePrompt, limitDialogOnPane, menuFooterBelowOptions, parseInteractivePrompt, parseSelectDialog, spendLimitDialogBanner, usageLimitMenuBanner } from "./interactivePrompt.js";
 
 // A real AskUserQuestion's full tool_input (every question, header, option label AND
@@ -18945,6 +18945,21 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
       log(`Typed answer to the "${liveMenu.question}" dialog in ${target} goes as a message${named ? " that picks an option" : ""}, not a decline`);
       return injectViaTmuxInner(target, named ?? words, agentType, opts);
     }
+    // Antigravity's menu takes the words itself, in its write-in row. Escape there answers "skipped" and starts a turn.
+    const writeIn = declineText ? writeInKey(liveMenu) : null;
+    if (writeIn) {
+      const fieldOpen = async () => writeInFieldOpen((await tmuxExec(["capture-pane", "-p", "-J", "-t", target])).stdout);
+      if (!(await fieldOpen())) {
+        await tmuxExec(["send-keys", "-t", target, writeIn]);
+        await new Promise(resolve => setTimeout(resolve, 500));
+      }
+      if (!(await fieldOpen())) throw new Error(`AGENT_STDIN_NOT_READY: the write-in field of "${liveMenu.question}" did not open`);
+      await deliverIntoPane(target, prepareInjectedContent((poll.text ?? declineText)!.trim(), { bracketed }), bracketed, agentType);
+      await new Promise(resolve => setTimeout(resolve, 300));
+      await tmuxExec(["send-keys", "-t", target, "Enter"]);
+      log(`Injected poll free-text answer (write-in row) via tmux to ${target}`);
+      return;
+    }
     if (declineText !== null) {
       await tmuxExec(["send-keys", "-t", target, "Escape"]);
       await new Promise(resolve => setTimeout(resolve, 500));
@@ -19097,7 +19112,7 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
   if ((agentType ?? "claude") === "claude") await settleCopyDialog(target, pastDialog);
   // A person's message answers an open question menu (typedMenuReply); a machine's waits for one.
   // Only a menu the paste guard would hold on (assertPromptAbsent's reading) is answered.
-  const menuPane = !pastDialog && (agentType ?? "claude") === "claude" && !isMachineDeliveredMessage(content) ? (await tmuxExec(["capture-pane", "-p", "-J", "-t", target, "-S", "-80"]).catch(() => ({ stdout: "" }))).stdout : "";
+  const menuPane = !pastDialog && ["claude", "antigravity"].includes(agentType ?? "claude") && !isMachineDeliveredMessage(content) ? (await tmuxExec(["capture-pane", "-p", "-J", "-t", target, "-S", "-80"]).catch(() => ({ stdout: "" }))).stdout : "";
   const held = menuPane && !isClaudeOnboardingScreen(menuPane) ? parseInteractivePrompt(menuPane, true) : null;
   const menu = held && (parseInteractivePrompt(menuPane) ?? held);
   const reply = menu && !promptIsOwnText(menu, sanitized) && !isLateResend(opts?.delivery?.messageId) ? typedMenuReply(menu, withoutDeliveryId(content)) : null;
