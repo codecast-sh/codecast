@@ -15,7 +15,7 @@ import { type CertRefusalKind, clientCertRefusalOf, hostOf } from './serverUrl';
 /** What the form shows of an identity: never the key, never the file. Times are ms. */
 export type CertInfo = { subject: string; issuer: string; notBefore: number; notAfter: number };
 
-/** The keychain key of one server's identity is scopedKey(CLIENT_CERT_KEY, ns). */
+/** The keychain key of one server's identity is scopedKey(CLIENT_CERT_KEY, ns) and its origin. */
 export const CLIENT_CERT_KEY = 'codecast.server_client_cert';
 
 /** What a server's certificate row holds while its form is open: the stored

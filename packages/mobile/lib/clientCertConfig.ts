@@ -57,15 +57,18 @@ export function clientCertSupported(): boolean {
 
 // Each server's identity lives under its own key (lib/serverList scopedKey), so
 // one stored for a server is not read for another. A server not in the list yet
-// has none. The key is only a short name, though: a list that cannot be read
+// has none. A list's short name is not enough, though: a list that cannot be read
 // builds it from the active address alone, and two addresses can share one
-// (https://convex-a.example.com and https://convex.a-example.com). So the item
-// also holds the origin it was kept for, and every read and removal names the
-// origin it is for (the native side refuses an item of another one), which is
-// what keeps one server's identity from being presented to another.
+// (https://convex-a.example.com and https://convex.a-example.com). So the key
+// ends in the server's origin, and saving one server's identity never writes
+// over another's. The item also holds the origin it was kept for, and every
+// read and removal names the origin it is for (the native side refuses an item
+// of another one), which is what keeps one server's identity from being
+// presented to another.
 function certKeyFor(serverUrl: string): string | null {
   const ns = nsOf(readServerList(), serverUrl, DEFAULT_CONVEX_URL);
-  return ns === null ? null : scopedKey(CLIENT_CERT_KEY, ns);
+  const origin = originOf(serverUrl);
+  return ns === null || !origin ? null : `${scopedKey(CLIENT_CERT_KEY, ns)}.${origin}`;
 }
 
 /** The keychain key and the origin of `serverUrl`'s identity; null when the

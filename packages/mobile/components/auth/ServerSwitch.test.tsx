@@ -290,6 +290,18 @@ test('an identity staged for another address is not carried to the build\'s own 
   await unmount(renderer);
 });
 
+test('a switch to the build\'s own server lets go of an identity staged before the address changed', async () => {
+  probe = { ok: true, url: OWN, host: 'convex.codecast.sh', compat: 'ok', info: null };
+  // The typed header makes Connect a switch: this run is on that server already.
+  const { renderer, pressing } = await checkAndConnect(OWN, [{ name: 'X-Proxy-Token', value: 'made-up' }], STAGED);
+  await TestRenderer.act(async () => { await pressing('Connect').props.onPress(); });
+  expect(switched.map((call) => call[4])).toEqual([null]);
+  // The app restarts with the form still open, so leaving it would be too late.
+  expect(discarded).toEqual(['h9']);
+  await unmount(renderer);
+  expect(discarded).toEqual(['h9']);
+});
+
 test('Check waits while the passphrase prompt is open, and the picked file stays until it is done', async () => {
   probe = { ok: true, url: 'https://new.example.com', host: 'new.example.com', compat: 'ok', info: null };
   const form = await openForm('https://new.example.com');

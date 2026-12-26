@@ -542,7 +542,7 @@ export async function writeOrRestore<T>(
   write: () => Promise<unknown>,
   before: T,
   restore: (rows: T) => void,
-  onError: (message: string) => void,
+  onError: (message: string, error: unknown) => void,
   refused: (error: unknown) => boolean,
 ): Promise<void> {
   try {
@@ -550,6 +550,6 @@ export async function writeOrRestore<T>(
   } catch (e) {
     if (!refused(e)) return;
     restore(before);
-    onError(serverErrorText(e));
+    onError(serverErrorText(e), e);
   }
 }

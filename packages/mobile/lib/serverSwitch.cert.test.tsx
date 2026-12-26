@@ -71,7 +71,7 @@ beforeEach(() => {
 
 const keyOf = (url: string) => {
   const ns = JSON.parse(values.get('codecast.servers')!).servers.find((s: { url: string }) => s.url === url).ns;
-  return `codecast.server_client_cert.${ns}`;
+  return `codecast.server_client_cert.${ns}.${url}`;
 };
 
 test('a staged certificate is kept under the key of the server it was added for', async () => {

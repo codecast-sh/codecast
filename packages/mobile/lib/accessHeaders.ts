@@ -4,12 +4,14 @@
 // and wires them into the socket, fetch and image loads.
 //
 // The headers go only to the configured server's exact origin (scheme, host
-// and port). They are never sent to the web app's origin or anywhere else, and
-// a redirect never carries them: React Native's iOS networking rebuilds the
-// headers of every redirected request from cookies alone, and a socket does
-// not follow redirects. The proxy is the first gate; Convex auth stays the
-// second, which is why the names Convex, cookies and the socket handshake own
-// are refused.
+// and port). They are never sent to the web app's origin or anywhere else.
+// A redirect carries a request's headers on by itself: React Native's iOS
+// networking merges the cookies for the new URL into the next request and keeps
+// the rest. The native module takes the named headers off a request that leaves
+// the server's origin (lib/redirectGuard), so that needs an app build with it
+// and an older build sends them on. A socket does not follow redirects. The
+// proxy is the first gate; Convex auth stays the second, which is why the names
+// Convex, cookies and the socket handshake own are refused.
 
 import {
   type AccessHeader,

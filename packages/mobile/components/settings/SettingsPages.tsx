@@ -8,6 +8,7 @@ import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { api } from '@codecast/convex/convex/_generated/api';
 import type { Id } from '@codecast/convex/convex/_generated/dataModel';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
+import { wasDispatchFailureReported } from '@codecast/web/lib/dispatchBinding';
 import { isParkedDispatchError } from '@codecast/web/store/mutativeMiddleware';
 import { resolveImageThumbs, resolveShowCharacters } from '@codecast/web/lib/uiPrefDefaults';
 import { useSettingsData } from '@codecast/web/hooks/useSyncSettings';
@@ -149,7 +150,7 @@ function ProfilePage() {
     const value = editedProfileValue(editStart, editValue);
     if (value !== null) {
       updateMyProfile({ [editingField]: value }).catch((e: unknown) => {
-        if (!isParkedDispatchError(e)) showNotice("Couldn't save. Try again");
+        if (!isParkedDispatchError(e) && !wasDispatchFailureReported(e)) showNotice("Couldn't save. Try again");
       });
     }
     setEditingField(null);

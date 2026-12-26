@@ -18,6 +18,8 @@ export type PlaceFile = {
   kept?: string;
   /** Keep `token` for the next call; throws when the file cannot be written. */
   keep: (token: string) => void;
+  /** Whether the file is still there: a caller that has no more use for the place deletes it. */
+  standing: () => boolean;
   /** The place is used or given up: the next call joins at the back. */
   drop: () => void;
   /** Let the next call have the file. */
@@ -46,8 +48,9 @@ async function pidReused(stamp: string): Promise<boolean> {
 export async function holdPlaceFile(file: string, o: { log: (line: string) => void; signal?: AbortSignal; waitMs?: number; lookMs?: number }): Promise<PlaceFile | null> {
   const lock = `${file}.lock`;
   const drop = () => fs.rmSync(file, { force: true });
+  const standing = () => fs.existsSync(file);
   // No folder to keep it in: the call runs as one without a kept place, and says so when it cannot write.
-  if (!fs.existsSync(path.dirname(path.resolve(file)))) return { keep: (token) => keepPlaceIn(file, { token }), drop, release: () => {} };
+  if (!fs.existsSync(path.dirname(path.resolve(file)))) return { keep: (token) => keepPlaceIn(file, { token }), standing, drop, release: () => {} };
   const started = Date.now();
   let contended: { before: string; pid: unknown } | null = null;
   let judged = "";
@@ -60,13 +63,13 @@ export async function holdPlaceFile(file: string, o: { log: (line: string) => vo
     if (release) {
       if (contended && identity(file) !== contended.before) { release(); throw usedUp(); }
       const kept = readKeptPlace(file);
-      return { ...(kept ? { kept } : {}), keep: (token) => keepPlaceIn(file, { token }), drop, release };
+      return { ...(kept ? { kept } : {}), keep: (token) => keepPlaceIn(file, { token }), standing, drop, release };
     }
     let stamp = "";
     try { stamp = fs.readFileSync(lock, "utf-8"); } catch { /* released since, or never created */ }
     if (!stamp) {
       // Gone each time we look: the lock cannot be made here, so no call can keep a place here either.
-      if (++unwritable >= 3 && !fs.existsSync(lock)) return { keep: () => { throw failed; }, drop, release: () => {} };
+      if (++unwritable >= 3 && !fs.existsSync(lock)) return { keep: () => { throw failed; }, standing, drop, release: () => {} };
     } else {
       unwritable = 0;
       if (stamp !== judged) {

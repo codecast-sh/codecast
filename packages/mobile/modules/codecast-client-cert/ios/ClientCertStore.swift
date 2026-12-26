@@ -2,13 +2,13 @@
 // keychain, and the code that opens and describes it.
 //
 // What is kept is the file's bytes and the passphrase that opens it, in one
-// keychain item per server (the account is the server's key, as the access
-// headers' is), readable after the first unlock and never restored onto another
+// keychain item per server (the account is the key JS names it by, the server's
+// short name and its origin), readable after the first unlock and never restored onto another
 // device. The item also holds the origin it was imported for, and every read
 // (describe, arm, a check) names the origin it is for: an item that holds
-// another origin, or none, is not that server's and is never opened, so two
-// servers whose keys happen to be the same cannot read each other's identity. They are opened with SecPKCS12Import, which on iOS keeps the identity
-// in memory only, so nothing of it is left in the keychain's key or certificate
+// another origin, or none, is not that server's and is never opened, whatever
+// key it was asked for by. They are opened with SecPKCS12Import, which on iOS
+// keeps the identity in memory only, so nothing of it is left in the keychain's key or certificate
 // classes for another server, or another app of this team, to find. Neither the
 // passphrase nor the key ever leaves this file: not into an error, a log or what
 // JS gets back (the subject, the issuer and the dates of the certificate).
