@@ -3,10 +3,11 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const script = join(import.meta.dir, "staging-delta.ts");
+const script = join(import.meta.dir, "../../packages/cli/scripts/staging-delta.ts");
 const sha = (b: Uint8Array) => new Bun.CryptoHasher("sha256").update(b).digest("hex");
 
-describe.skipIf(!Bun.which("zstd"))("staging the darwin binaries", () => {
+// Every release depends on this, so CI fails rather than skips when zstd is missing.
+describe.skipIf(!process.env.CI && !Bun.which("zstd"))("staging the darwin binaries", () => {
   test("a release goes whole without a base, then as a delta that rebuilds exactly", async () => {
     const root = mkdtempSync(join(tmpdir(), "staging-delta-"));
     const published: Record<string, Uint8Array | string> = {};
@@ -43,6 +44,14 @@ describe.skipIf(!Bun.which("zstd"))("staging the darwin binaries", () => {
 
       expect((await run("unpack", `${binary}.zst`, "rebuilt")).code).toBe(0);
       expect(sha(readFileSync(join(root, "rebuilt")))).toBe(sha(second));
+
+      // Cuts that upload and never publish must not evict the base latest.json still names.
+      for (let cut = 0; cut < 5; cut++) {
+        writeFileSync(binary, Buffer.concat([first, Buffer.from(`unpublished cut ${cut}`)]));
+        expect((await run("pack", "codecast-darwin-arm64")).out).toContain("delta against");
+      }
+      writeFileSync(binary, second);
+      await run("pack", "codecast-darwin-arm64");
 
       published["/cli/releases/v1/codecast-darwin-arm64"] = "other bytes";
       expect((await run("unpack", `${binary}.zst`, "refused")).code).not.toBe(0);

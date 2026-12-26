@@ -15,7 +15,7 @@ import { basename, join } from "node:path";
 
 const PUBLIC = process.env.CODECAST_PUBLIC_URL || "https://dl.codecast.sh";
 const SKIPPABLE = 0x184d2a50;
-// Two releases' worth per binary: the published one, and a newer cut that may never publish.
+// Per binary. Using a base refreshes it, so the published one outlasts any run of cuts that never publish.
 const KEPT_PER_BINARY = 3;
 
 function baseDir(): string {
@@ -32,12 +32,18 @@ function zstd(args: string[]) {
   if (run.exitCode !== 0) throw new Error(`zstd ${args.join(" ")}: ${run.stderr.toString().trim()}`);
 }
 
+function touch(path: string) {
+  const now = new Date();
+  utimesSync(path, now, now);
+}
+
 async function delta(file: string, out: string, published: any): Promise<string> {
   const entry = published?.binaries?.[basename(file).replace(/^codecast-/, "")];
   if (!entry?.url || !/^[0-9a-f]{64}$/.test(entry.sha256)) throw new Error("latest.json names no base");
   const base = join(baseDir(), `${basename(file)}-${entry.sha256}`);
   if (!existsSync(base)) throw new Error("the published binary is not kept here");
   if (sha256(await Bun.file(base).bytes()) !== entry.sha256) throw new Error("the kept base is damaged");
+  touch(base);
   const patch = `${out}.patch`;
   try {
     zstd(["-9", "--long=28", `--patch-from=${base}`, file, "-o", patch]);
@@ -57,8 +63,7 @@ async function keep(file: string) {
   mkdirSync(dir, { recursive: true });
   const kept = join(dir, `${basename(file)}-${sha256(await Bun.file(file).bytes())}`);
   copyFileSync(file, kept);
-  const now = new Date();
-  utimesSync(kept, now, now);
+  touch(kept);
   readdirSync(dir)
     .filter((f) => f.startsWith(`${basename(file)}-`))
     .map((f) => join(dir, f))
