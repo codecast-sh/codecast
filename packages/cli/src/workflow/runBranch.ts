@@ -132,6 +132,9 @@ export async function checkRunBranch(repo: string, slug: string | null, branch: 
       if (shown) {
         throw new Error(`${branch} is checked out by worktree ${name}, which an ended run left with uncommitted files (${shown}): commit what belongs on ${branch} there and remove the rest, or release it with cast ws destroy ${name}, then run this again`);
       }
+      const { releaseKeepReason } = await import("../worktreeGc.js");
+      const kept = await releaseKeepReason(repo, holder);
+      if (kept) throw new Error((await import("./freezeChecks.js")).keptWords(holder, branch, kept));
       found = { tree: holder, release: name };
     }
   }
@@ -309,11 +312,15 @@ export async function makeChangeWorktree(repo: string, runDir: string, slug: str
   await putChangeInWorktree(repo, slug, earlier, change, task, acquire, hands);
 }
 
-/** The files `tree` holds uncommitted, the first five named, or null when it holds none. */
+/** The files `tree` holds uncommitted, staged or not, ignored ones left out; a renamed file by both its names. */
+export function uncommittedPaths(tree: string): string[] {
+  const r = spawnSync("git", ["-C", tree, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all"], { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"], env: readOnly(), maxBuffer: 256 * 1024 * 1024 });
+  return r.status === 0 ? (r.stdout ?? "").split("\0").filter(Boolean).map((l) => l.slice(3)) : ["(its status cannot be read)"];
+}
+
+/** uncommittedPaths in words, the first five named, or null when `tree` holds none. */
 export function uncommitted(tree: string): string | null {
-  // Untrimmed: a porcelain line starts with a space when only the worktree side changed (" M a.txt").
-  const r = spawnSync("git", ["-C", tree, "status", "--porcelain", "--untracked-files=all"], { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"], env: readOnly() });
-  const dirty = r.status === 0 ? (r.stdout ?? "").split("\n").filter(Boolean).map((l) => l.slice(3)) : ["(its status cannot be read)"];
+  const dirty = uncommittedPaths(tree);
   return dirty.length ? dirty.slice(0, 5).join(", ") + (dirty.length > 5 ? `, and ${dirty.length - 5} more` : "") : null;
 }
 
