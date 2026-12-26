@@ -140,7 +140,11 @@ const onOneRow = (s: string) => s.replace(/[\x00-\x1f\x7f]/g, (c) => `\\${c.char
 export interface ExecArgs { program: string | undefined; command: string }
 type ArgsOwner = Pick<DarwinProcess, "pid" | "uid" | "comm" | "startedAtMs">;
 
-/** While a process is this young its arguments are read each time: a shell becomes the agent it starts under the same pid. */
+/**
+ * While a process is this young its arguments are read each time and not kept:
+ * a shell becomes the agent it starts under the same pid. An older one that
+ * execs a program of the same name goes on showing its earlier arguments.
+ */
 export const YOUNG_PROCESS_MS = 30_000;
 
 /**
@@ -156,13 +160,14 @@ export function createExecArgs(read: (pid: number) => { args: string[] } | undef
     /** Undefined when they cannot be read. That is not kept: the next call asks again. */
     of(p: ArgsOwner): ExecArgs | undefined {
       const k = kept.get(p.pid);
-      if (k && same(k, p) && now() - p.startedAtMs >= YOUNG_PROCESS_MS) return k;
+      if (k && same(k, p)) return k;
       kept.delete(p.pid);
       // The kernel refuses another user's process, so it is not asked.
+      const old = now() - p.startedAtMs >= YOUNG_PROCESS_MS;
       const args = me !== 0 && p.uid !== me ? undefined : read(p.pid)?.args;
       if (!args) return undefined;
       const entry = { startedAtMs: p.startedAtMs, comm: p.comm, program: args[0], command: onOneRow(args.join(" ").trim()) };
-      kept.set(p.pid, entry);
+      if (old) kept.set(p.pid, entry);
       return entry;
     },
     /** Drops what is kept for processes that are gone from `alive`, the whole table. */
