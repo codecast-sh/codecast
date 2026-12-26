@@ -1,10 +1,11 @@
 import { describe, expect, test } from "bun:test";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DEV_SESSION_HEADER, devSessionFile } from "../../shared/contracts/devSession";
 import { EventEmitter } from "node:events";
-import { REFUSED, adminCheckout, cliIdentity, devSessionHandler, devSignInPlugin, refusal as refusalFor, writeDevSession } from "./devSignIn";
+import { REFUSED, adminCheckout, cliIdentity, devSessionHandler, devSignInPlugin, endCalls, refusal as refusalFor, writeDevSession, type HeldSession } from "./devSignIn";
 
 const PROD = "https://convex.codecast.sh";
 const SECRET = "invented-secret";
@@ -129,11 +130,12 @@ describe("devSessionHandler", () => {
     return handler(incoming as never, res as never).then(() => ({ status, body: JSON.parse(body) }));
   }
   const minted = { token: "jwt", refreshToken: "ref", user: { _id: "u1" } };
+  const base = { secret: () => SECRET, port: () => 3401, held: [] as HeldSession[] };
 
   test("mints once for tabs that ask together", async () => {
     let mints = 0;
     const handler = devSessionHandler(() => PROD, () => [], {
-      secret: () => SECRET,
+      ...base,
       identity: () => ({ userId: "u1", convexUrl: PROD }),
       checkout: () => "/repo",
       mint: async (root, userId) => {
@@ -150,7 +152,7 @@ describe("devSessionHandler", () => {
 
   test("never mints for a dev server pointed at another deployment", async () => {
     const handler = devSessionHandler(() => "http://127.0.0.1:3210", () => [], {
-      secret: () => SECRET,
+      ...base,
       identity: () => ({ userId: "u1", convexUrl: PROD }),
       checkout: () => "/repo",
       mint: async () => { throw new Error("must not mint"); },
@@ -162,7 +164,7 @@ describe("devSessionHandler", () => {
 
   test("a machine without the admin key is told why", async () => {
     const handler = devSessionHandler(() => PROD, () => [], {
-      secret: () => SECRET,
+      ...base,
       identity: () => ({ userId: "u1", convexUrl: PROD }),
       checkout: () => null,
       mint: async () => minted,
@@ -174,7 +176,7 @@ describe("devSessionHandler", () => {
     for (const [cause, mints] of [[REFUSED, 1], [undefined, 3]] as const) {
       let asked = 0;
       const handler = devSessionHandler(() => PROD, () => [], {
-        secret: () => SECRET,
+        ...base,
         identity: () => ({ userId: "u1", convexUrl: PROD }),
         checkout: () => "/repo",
         mint: async () => { asked++; throw new Error("sign in on the page itself", { cause }); },
@@ -188,11 +190,64 @@ describe("devSessionHandler", () => {
 
   test("a refused request never reaches the mint", async () => {
     const handler = devSessionHandler(() => PROD, () => [], {
-      secret: () => SECRET,
+      ...base,
       identity: () => { throw new Error("must not read identity"); },
       checkout: () => "/repo",
       mint: async () => minted,
     });
     expect((await call(handler, { ...ok, peer: "10.0.0.5" })).status).toBe(403);
   });
+
+  test("marks each session as this server's, keeps a page on one it holds, and replaces one it does not", async () => {
+    const held: HeldSession[] = [];
+    let n = 0;
+    const handler = devSessionHandler(() => PROD, () => [], {
+      ...base,
+      held,
+      identity: () => ({ userId: "u1", convexUrl: PROD }),
+      checkout: () => "/repo",
+      mint: async (_root, _user, mark) => {
+        expect(mark).toEqual({ kind: "dev_server", machine: os.hostname(), port: 3401 });
+        return { ...minted, session_id: `s${++n}`, ends_at: Date.now() + 3_600_000 };
+      },
+    });
+    const asking = (session: string) => call(handler, { ...ok, headers: { ...ok.headers, "x-dev-session": session } as typeof ok.headers });
+    expect((await call(handler)).body.session).toBe("s1");
+    expect(await asking("s1")).toEqual({ status: 200, body: { keep: true } });
+    expect((await asking("from-before-the-restart")).body.session).toBe("s2");
+    held[0].endsAt = Date.now();
+    expect((await asking("s1")).body.session).toBe("s3");
+    expect(held.map((s) => s.id)).toEqual(["s1", "s2", "s3"]);
+  });
 });
+
+test("stopping ends what the server still holds, each under the mark it was made with", () => {
+  const mark = (port: number) => ({ kind: "dev_server" as const, machine: "box", port });
+  const calls = endCalls([
+    { id: "a", endsAt: 200, root: "/repo", mark: mark(3401) },
+    { id: "b", endsAt: 200, root: "/repo", mark: mark(3401) },
+    { id: "over", endsAt: 50, root: "/repo", mark: mark(3401) },
+    { id: "c", endsAt: 200, root: "/repo", mark: mark(3402) },
+  ], 100);
+  expect(calls.map((c) => JSON.parse(c.args[2]))).toEqual([
+    { session_ids: ["a", "b"], made_by: mark(3401) },
+    { session_ids: ["c"], made_by: mark(3402) },
+  ]);
+  expect(calls[0].args.slice(0, 2)).toEqual(["/repo/packages/convex/run.sh", "verification:endToolSessions"]);
+});
+
+test("a stopped server's call to end its sessions outlives the server's whole process group", async () => {
+  const root = tmp();
+  checkout(root, "");
+  // Slower than the server's own exit, as the real call is.
+  fs.writeFileSync(path.join(root, "packages/convex/run.sh"), `sleep 0.5; echo "$2" > "${root}/ended.tmp"; mv "${root}/ended.tmp" "${root}/ended"`);
+  const held = JSON.stringify({ id: "a", endsAt: Date.now() + 3_600_000, root, mark: { kind: "dev_server", machine: "box", port: 3401 } });
+  const script = `const { heldSessions } = await import(${JSON.stringify(path.join(import.meta.dir, "devSignIn.ts"))}); heldSessions().push(${held}); console.log("up"); setInterval(() => {}, 1000);`;
+  const server = spawn(process.execPath, ["--no-env-file", "-e", script], { detached: true, stdio: ["ignore", "pipe", "ignore"] });
+  await new Promise((resolve) => server.stdout!.once("data", resolve));
+  process.kill(-server.pid!, "SIGTERM");
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  process.kill(-server.pid!, "SIGKILL");
+  for (let i = 0; i < 50 && !fs.existsSync(path.join(root, "ended")); i++) await new Promise((resolve) => setTimeout(resolve, 100));
+  expect(JSON.parse(fs.readFileSync(path.join(root, "ended"), "utf-8"))).toEqual({ session_ids: ["a"], made_by: { kind: "dev_server", machine: "box", port: 3401 } });
+}, 20_000);
