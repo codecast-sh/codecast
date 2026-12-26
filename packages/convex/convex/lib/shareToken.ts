@@ -31,6 +31,8 @@ export async function writeShareToken(
   // The api token of a CLI request, so a device enrolled in a team that
   // turned public sharing off is refused too (lib/teamPolicyGuard).
   apiToken?: string,
+  // The tool a change came through, for the audit row, when it is not the person's own press.
+  via?: string,
 ): Promise<"minted" | "revoked" | null> {
   // A call's link may also carry its video (callRecordings.setCallShareVideo).
   // That choice belongs to the link it was made for: a link cleared or
@@ -44,7 +46,7 @@ export async function writeShareToken(
       kind, actor_user_id: by, share_table: table, share_token: shareToken,
       conversation: table === "conversations" ? (row as any) : null,
       ...(table !== "conversations" && (row as any).team_id ? { team_id: (row as any).team_id } : {}),
-      detail: { before: { on: !!row.share_token }, after: { on: kind === "share_link_minted", table, row_id: row._id } },
+      detail: { before: { on: !!row.share_token }, after: { on: kind === "share_link_minted", table, row_id: row._id }, ...(via ? { via } : {}) },
     });
   };
   if (token === null) {
@@ -77,8 +79,9 @@ export async function claimShareToken(
   token: string | null,
   by?: Id<"users">,
   apiToken?: string,
+  via?: string,
 ): Promise<void> {
-  await writeShareToken(ctx, table, row, token, by, apiToken);
+  await writeShareToken(ctx, table, row, token, by, apiToken, via);
 }
 
 // ── Links to single messages (message_shares) ─────────────────────────────

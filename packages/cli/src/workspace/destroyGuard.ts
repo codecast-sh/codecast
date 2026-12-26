@@ -37,8 +37,9 @@ import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { execFileAsync, execFileSync } from "../proc.js";
+import { fetchRemote, waitAtMost } from "../gitFetch.js";
 import { procReading } from "../processCwds.js";
-import { destroyMarkOf, removeUnderSweepLock, TRASH_PREFIX, WORKTREES_DIR } from "./trash.js";
+import { destroyMarkOf, removeUnderSweepLock, TRASH_PREFIX, trashHeld, WORKTREES_DIR } from "./trash.js";
 import { branchTaken, moveDir, placeGitDir } from "./gitDirPlace.js";
 
 /** Where each remote's `refs/backup/*` is fetched to: `<BACKUP_REFS><remote>/<rest>`. */
@@ -79,6 +80,9 @@ export type JudgeOptions = {
 };
 
 const SHOWN = 3;
+
+/** How long one remote may take to answer. One that does not refuses the destroy. */
+const FETCH_LIMIT_MS = 120_000;
 
 /** Where a tree keeps other checkouts: codecast's worktrees, Claude Code's and Conductor's. Each folder there is one. */
 export const NESTED_TREE_ROOTS: readonly string[] = [WORKTREES_DIR, ".claude/worktrees", ".conductor"];
@@ -125,11 +129,9 @@ export async function fetchRemotes(repoRoot: string): Promise<string | null> {
     const configured = (await git(repoRoot, ["config", "--get-all", `remote.${remote}.fetch`]).catch(() => "")).split("\n").map((s) => s.trim()).filter(Boolean);
     // Refspecs named on the command line replace the configured ones, so those are named too.
     const specs = configured.length ? configured : [`+refs/heads/*:refs/remotes/${remote}/*`];
-    try {
-      await git(repoRoot, ["fetch", "--quiet", "--prune", "--no-tags", remote, ...specs, `+refs/backup/*:${BACKUP_REFS}${remote}/*`], 120_000);
-    } catch (err) {
-      failed.push(`${remote} (${why(err)})`);
-    }
+    // The wait past the limit is for a fetch that first follows another one of this repository.
+    const res = await waitAtMost(fetchRemote(repoRoot, ["--quiet", "--prune", "--no-tags", remote, ...specs, `+refs/backup/*:${BACKUP_REFS}${remote}/*`], { env: gitEnv(), limitMs: FETCH_LIMIT_MS, fresh: true }), FETCH_LIMIT_MS + 30_000);
+    if (!res?.ok) failed.push(`${remote} (${!res || res.timedOut ? "timed out" : why(res)})`);
   }
   return failed.length ? `could not fetch ${failed.join(", ")}` : null;
 }
@@ -662,10 +664,11 @@ export async function reapDestroyed(trash: string, deps: { processes?: ReadProce
 
 /** Delete a judged tree, or leave it for a later sweep, which judges it again, while another delete holds the sweep lock. */
 async function deleteChecked(trash: string): Promise<ReapResult> {
+  if (trashHeld(trash)) return { deleted: false, deferred: ["it is on this host's never-touch list"] }; // held since the sweep claimed it
   return await removeUnderSweepLock(trash) ? { deleted: true } : { deleted: false, deferred: ["another delete is running on this disk"] };
 }
 
-function restoreTrash(trash: string, mark: DestroyMark): string {
+export function restoreTrash(trash: string, mark: DestroyMark): string {
   const stamp = new Date().toISOString().slice(0, 16).replace(/[-:]/g, "").replace("T", "-");
   const parent = path.dirname(mark.formerPath);
   // Where it stood, unless that is taken, or its parent tree went meanwhile: then beside the trash.

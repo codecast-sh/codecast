@@ -72,8 +72,8 @@ export interface ReorientationFacts {
    * this module never depends on the move/transport code. */
   verification?: string;
   /** Processes the session started on the previous machine outside its own
-   *  process tree (tmux panes, backgrounded jobs), which the move stops there. */
-  stoppedOnSource?: Array<{ name: string; via?: string }>;
+   *  process tree: backgrounded jobs, which the move stops there, and tmux sessions of its own (`via: "left_running"`), which it leaves. */
+  outsideOnSource?: Array<{ name: string; via?: string }>;
   /** Other repositories and folders the move brought, where they landed, or why one did not. */
   brought?: Array<{ local: string; remote: string; kind: "repo" | "folder"; error?: string }>;
   /** What a rehearsal before the move found this machine lacks (rehearse.ts rehearsalNotice). */
@@ -159,10 +159,15 @@ export function reorientationNotice(f: ReorientationFacts): string | null {
   if (f.missingHere?.length) {
     lines.push(`Checked before the move: ${f.missingHere.join("; ")}.`);
   }
-  if (f.stoppedOnSource?.length) {
-    const named = f.stoppedOnSource.slice(0, 8).map((p) => `${p.name}${p.via === "tmux" ? " (in a tmux pane)" : p.via === "background" ? " (backgrounded)" : ""}`);
+  const stopped = f.outsideOnSource?.filter((p) => p.via !== "left_running") ?? [];
+  const left = f.outsideOnSource?.filter((p) => p.via === "left_running") ?? [];
+  if (left.length) {
+    lines.push(`This session still has these running on the previous machine: ${left.slice(0, 8).map((p) => p.name).join(", ")}${left.length > 8 ? `, and ${left.length - 8} more` : ""}. They end when this session is killed. Do not start a second copy of one that must run only once.`);
+  }
+  if (stopped.length) {
+    const named = stopped.slice(0, 8).map((p) => `${p.name}${p.via === "tmux" ? " (in a tmux pane)" : p.via === "background" ? " (backgrounded)" : ""}`);
     lines.push(
-      `The move stops what this session left running on the previous machine outside its own process tree: ${named.join(", ")}${f.stoppedOnSource.length > 8 ? `, and ${f.stoppedOnSource.length - 8} more` : ""}. Start again here anything you still need.`,
+      `The move stops what this session left running on the previous machine outside its own process tree: ${named.join(", ")}${stopped.length > 8 ? `, and ${stopped.length - 8} more` : ""}. Start again here anything you still need.`,
     );
   }
 

@@ -6,6 +6,7 @@
 // two backgrounded jobs under job control, each in its own process group, one
 // of them with a child of its own. Nothing may outlive the teardown (ct-49537,
 // memory kill_session_leaks_process_tree).
+import "./test-helpers/isolatedTmuxServer.js";
 import { afterAll, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -16,24 +17,17 @@ import { descendantRows, snapshotProcessTableAsync, type ProcRow } from "./proce
 import { tmuxSessionEnvUpdates } from "./processEnv.js";
 import { stillRunning } from "./test-helpers/processLiveness.js";
 import { sessionSocketName } from "./tmuxRoute.js";
-
-// A tmux of the suite's own: run from an agent's pane, `$TMUX` would otherwise
-// point every call here and in the daemon at that agent's live server. Short
-// path, because a socket path is capped near 104 bytes. Set before the daemon
-// loads, since it captures its environment then.
-const tmuxDir = fs.mkdtempSync("/tmp/reap-");
-process.env.TMUX_TMPDIR = tmuxDir;
-delete process.env.TMUX;
-const { killTmuxSessionAndTree } = await import("./daemon.js");
+import { assertIsolatedTmux, killIsolatedTmuxServer } from "./test-helpers/isolatedTmuxServer.js";
+import { killTmuxSessionAndTree } from "./daemon.js";
 
 const run = promisify(execFile);
-const tmux = (args: string[]): Promise<{ stdout: string }> => run("tmux", args, { timeout: 10_000 });
+const tmux = (args: string[]): Promise<{ stdout: string }> => {
+  assertIsolatedTmux();
+  return run("tmux", args, { timeout: 10_000, env: { ...process.env } });
+};
 const hasTmux = await tmux(["-V"]).then(() => true, () => false);
 
-afterAll(async () => {
-  await tmux(["kill-server"]).catch(() => {});
-  fs.rmSync(tmuxDir, { recursive: true, force: true });
-});
+afterAll(killIsolatedTmuxServer);
 
 // The process table is the whole machine's, so a sleep the suite looks up by its command carries this run's pid as a
 // fraction of a second: another checkout's run, or what one that was cut off left behind, never answers for it.
@@ -80,7 +74,7 @@ describe.skipIf(!hasTmux)("killTmuxSessionAndTree", () => {
     const rows = descendantRows(await snapshotProcessTableAsync({ timeout: 10_000 }), panePid);
     expect(rows.filter((p) => p.pgid === p.pid).length).toBeGreaterThanOrEqual(1);
 
-    await killTmuxSessionAndTree(session);
+    await killTmuxSessionAndTree(session, "ends");
 
     // Still RUNNING, not merely holding a pid: an unreaped zombie answers
     // `kill(pid, 0)` and would read as a survivor forever.
@@ -113,7 +107,7 @@ describe.skipIf(!hasTmux)("killTmuxSessionAndTree", () => {
     expect(detached.length).toBe(1);
     expect(side.length).toBe(1);
 
-    await killTmuxSessionAndTree(ownSession);
+    await killTmuxSessionAndTree(ownSession, "ends");
 
     expect(await stillRunning([...detached, ...side, panePid, serverPid])).toEqual([]);
   }, 90_000);
@@ -136,7 +130,7 @@ describe.skipIf(!hasTmux)("killTmuxSessionAndTree", () => {
     // The shape: reparented, and its group's leader gone.
     expect(orphan?.ppid).toBe(1);
 
-    await killTmuxSessionAndTree(ttySession);
+    await killTmuxSessionAndTree(ttySession, "ends");
 
     expect(await stillRunning([orphan!.pid, panePid])).toEqual([]);
   }, 90_000);
@@ -164,7 +158,7 @@ describe.skipIf(!hasTmux)("killTmuxSessionAndTree", () => {
     const spared = (await snapshotProcessTableAsync({ timeout: 10_000 })).filter((p) => [nap(407), nap(408)].includes(p.command.trim())).map((p) => p.pid);
     expect(spared.length).toBe(2);
 
-    await killTmuxSessionAndTree(sharedSession);
+    await killTmuxSessionAndTree(sharedSession, "ends");
 
     expect(await stillRunning(side)).toEqual([]);
     await expect(tmux(["has-session", "-t", `=reap-side-${agentId}`])).rejects.toThrow();

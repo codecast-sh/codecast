@@ -49,6 +49,7 @@ import {
   type GitCapabilityStore,
 } from "./gitCapability.js";
 import { execFileAsync } from "./proc.js";
+import { fetchRemote, waitAtMost } from "./gitFetch.js";
 import { locateWorktree, worktreeOwner } from "./worktreeEnv.js";
 import { deleteInBackground, trashWhile, type TrashHooks } from "./workspace/trash.js";
 import { heldReason, refuseHeld } from "./workspace/treePolicy.js";
@@ -154,7 +155,8 @@ async function fetchPrune(cwd: string, repoKey: string): Promise<void> {
   const run = (async () => {
     try {
       if (!(await git(cwd, ["remote"])).split("\n").includes("origin")) return;
-      await git(cwd, ["fetch", "--prune", "--quiet", "origin"], 10_000);
+      // A slow download goes on without this release, which then judges from the refs on disk.
+      await waitAtMost(fetchRemote(cwd, ["origin", "--quiet", "--prune"]), 10_000);
     } catch {
       /* offline or no remote: decide from the refs we already have */
     }
@@ -261,7 +263,7 @@ export async function releaseSessionWorktree(
   isShared?: (worktreePath: string) => Promise<boolean>,
   runTreesInUse?: RunTreesInUse,
   /** Why the tree is in use, asked once nothing else keeps it, just before it goes; null lets it go. */
-  usedNow?: () => Promise<string | null>,
+  usedNow?: (worktreePath: string) => Promise<string | null>,
 ): Promise<GcVerdict> {
   if (!cwd) return { action: "skipped", reason: "no cwd" };
   const wt = sessionTree(cwd);
@@ -410,8 +412,8 @@ function pidAlive(pid: number): boolean {
 }
 
 /** Remove a session's worktree (releaseTree), then its branch unless asked to keep it. */
-async function removeWorktree(repoRoot: string, name: string, worktreePath: string, log: (m: string) => void, opts: { keepBranch: boolean; usedNow?: () => Promise<string | null> }): Promise<GcVerdict> {
-  const using = opts.usedNow ? await opts.usedNow().catch((err) => `could not tell who uses it now: ${String(err).slice(0, 80)}`) : null;
+async function removeWorktree(repoRoot: string, name: string, worktreePath: string, log: (m: string) => void, opts: { keepBranch: boolean; usedNow?: (worktreePath: string) => Promise<string | null> }): Promise<GcVerdict> {
+  const using = opts.usedNow ? await opts.usedNow(worktreePath).catch((err) => `could not tell who uses it now: ${String(err).slice(0, 80)}`) : null;
   if (using) {
     log(`[WORKTREE-GC] kept ${name}: ${using}`);
     return { action: "kept", name, path: worktreePath, reason: using };
