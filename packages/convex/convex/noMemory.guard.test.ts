@@ -119,6 +119,7 @@ describe("the rule for staying out of memory has a list of users", () => {
     "chat.ts": "a chat line a session wrote carries no title of it",
     "chatSessionReplies.ts": "a chat reply a session wrote carries no title of it",
     "tasks.ts": "a task's sessions, comments and context for an agent",
+    "originator.ts": "a task read without a session leaves out the sessions without memory that filed or worked it",
     "agentTasks.ts": "the trigger list names the session behind a run only to those told of it",
     "lib/priorityAccess.ts": "the priorities reader lists a session only where the caller may be told of it",
     "orgProposals.ts": "a proposal's author and thread leave out the title of a session without memory",

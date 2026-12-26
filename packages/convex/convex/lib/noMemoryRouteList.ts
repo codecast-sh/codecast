@@ -125,7 +125,7 @@ GET:/cli/share/call/video GET:/cli/v1/team/sessions /cli/accounts/continue-block
 /cli/sessions/disown /cli/sessions/hibernate /cli/sessions/kill /cli/sessions/own /cli/sessions/owners
 /cli/sessions/owners/apply /cli/sessions/owners/set /cli/sessions/pass-up
 /cli/sessions/pin /cli/sessions/reparent
-/cli/sessions/retire /cli/sessions/share /cli/sessions/switch
+/cli/sessions/retire /cli/sessions/share
 /cli/sessions/undismiss /cli/sessions/unpin /cli/sharing/delete /cli/sharing/impact /cli/sharing/overview
 /cli/sharing/rule /cli/sharing/rule/remove /cli/sharing/session /cli/sharing/session/level /cli/sharing/stats
 /cli/sharing/sync /cli/sharing/team /cli/signal/add /cli/signal/diagnosis

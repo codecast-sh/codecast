@@ -89,6 +89,7 @@ export const MEMORY_ROUTES: Record<string, RouteRule> = {
   "/cli/docs/search": { reads: "hides" },
   "/cli/sessions/resume": T("session"),
   "/cli/sessions/restart": T("session"),
+  "/cli/sessions/switch": T("session", "conversation_id"),
   "/cli/ship/run": T("session"),
   "/cli/org/where": T("session"),
   "/cli/sessions/phone-handoff": T("session"),
@@ -105,7 +106,8 @@ export const MEMORY_ROUTES: Record<string, RouteRule> = {
   "/cli/artifacts/state": { reads: "hides" },
   "/cli/sessions/state/set": T("session"),
   "/cli/sessions/state/get": T("session"),
-  "/cli/sessions/originator": T("conversation_id"),
+  // A task named without a session reads the sessions tied to it: another agent is left out those without memory (originator.ts taskChains), and a session without memory is not answered.
+  "/cli/sessions/originator": { reads: "targets", fields: ["conversation_id"], listing: true, leaves: HANDLER },
   "/cli/read": T("conversation_id"),
   "/cli/read/ask": T("conversation_id"),
   "/cli/export": T("conversation_id"),

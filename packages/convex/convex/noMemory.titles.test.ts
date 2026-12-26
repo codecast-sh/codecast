@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { finishBackends } from "./originator.testkit";
+import { world } from "./noMemory.world.testkit";
 import { MARK_PLAIN, MARK_QUIET, TITLE_ROWS as ROWS, reach, type Direction } from "./noMemory.openRoutes.testkit";
 
 afterEach(finishBackends);
@@ -32,4 +33,15 @@ describe("a work object names the session behind it only to those who may be tol
       expect((await text(path, asked("", "plain", ""))).full, "the person").toContain(MARK_PLAIN);
     });
   }
+});
+
+describe("a route that switches a session names it, and answers with its title", () => {
+  test("/cli/sessions/switch is behind the gate, by either name of the session", async () => {
+    const w = await world();
+    for (const body of [{ session: "sess-quiet" }, { conversation_id: String(w.quiet) }]) {
+      const res = await w.call("/cli/sessions/switch", { ...body, agent_type: "codex" }, "sess-other");
+      expect(res.status, JSON.stringify(body)).toBe(403);
+      expect(res.body.no_memory).toBe(true);
+    }
+  });
 });

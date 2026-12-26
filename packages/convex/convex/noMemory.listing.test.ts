@@ -182,6 +182,15 @@ const CASES: Record<string, (w: World) => Promise<void>> = {
     await linkedTask(w);
     await w.leavesOut("/cli/work/context", { short_id: "ct-9" }, { hidden: HIDDEN, open: OPEN });
   },
+  "/cli/sessions/originator": async (w) => {
+    // A task named without a session reads the sessions tied to it: the one that filed it and those bound to it.
+    const task = await linkedTask(w);
+    await w.t.run(async (ctx: any) => {
+      await ctx.db.patch(task, { created_from_conversation: w.hidden });
+      await ctx.db.patch(w.open, { active_task_id: task });
+    });
+    await w.leavesOut("/cli/sessions/originator", { task: "ct-9" }, { hidden: HIDDEN, open: OPEN });
+  },
   "/cli/work/get": async (w) => {
     await linkedTask(w);
     await w.leavesOut("/cli/work/get", { short_id: "ct-9" }, { hidden: HIDDEN, open: OPEN });
