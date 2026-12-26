@@ -43,7 +43,7 @@ test('switched off it marks nothing', async () => {
 });
 
 test('every place that draws a closed picture is masked, inline and full screen', () => {
-  const markdown = source('components/MarkdownRenderer.tsx');
+  const markdown = source('components/MarkdownMedia.tsx');
   expect(markdown).toMatch(/if \(picture\.state === 'ready'\) return <MarkdownImage [^>]*\bclosed \/>/);
   expect(markdown).toMatch(/<RecordingMask on=\{closed\} style=[^>]*>\s*<TouchableOpacity/);
   expect(markdown).toMatch(/<CoverModal [^\n]*>\s*<RecordingMask on=\{closed\} window>/);
@@ -57,5 +57,5 @@ test('every place that draws a closed picture is masked, inline and full screen'
 test('a new reader of closed pictures on the phone has to come through here', () => {
   const readers = [...new Bun.Glob('{app,components,lib,hooks}/**/*.{ts,tsx}').scanSync(root)]
     .filter((file) => !file.includes('.test.') && /\buseClosedPictures?\(/.test(source(file)));
-  expect(readers.sort()).toEqual(['app/picture/[token].tsx', 'components/CastCanvas.tsx', 'components/MarkdownRenderer.tsx']);
+  expect(readers.sort()).toEqual(['app/picture/[token].tsx', 'components/CastCanvas.tsx', 'components/MarkdownMedia.tsx']);
 });
