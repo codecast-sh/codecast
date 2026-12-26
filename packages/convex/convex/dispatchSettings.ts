@@ -19,6 +19,8 @@ export const SETTINGS_SIDE_EFFECTS: Record<string, (ctx: Ctx, userId: unknown, a
   setDictationEnabled: async (ctx, _userId, [enabled]: [boolean]) => ctx.runMutation!(api.dictation.setDictationEnabled, { enabled: !!enabled }),
   // The Read aloud switch (store setReadAloud).
   setReadAloud: async (ctx, _userId, [enabled]: [boolean]) => ctx.runMutation!(api.dictation.setReadAloud, { enabled: !!enabled }),
+  // Read new replies (store setReadAloudReplies).
+  setReadAloudReplies: async (ctx, _userId, [enabled]: [boolean]) => ctx.runMutation!(api.dictation.setReadAloudReplies, { enabled: !!enabled }),
   // Older tabs may still send these actions.
   setAskObserverEnabled: async () => undefined,
   dismissObserverSuggestion: async () => ({ ok: false }),

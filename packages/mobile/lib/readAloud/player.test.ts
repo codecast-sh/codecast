@@ -524,3 +524,65 @@ test('a read pressed again after the app came back starts as usual', async () =>
   await flush();
   expect(started()).toBe(1);
 });
+
+// ── New replies, read by themselves ──────────────────────────────────────
+
+test('a new reply is read when nothing plays, and the player says it started', async () => {
+  expect(player.startAutoReadAloud({ conversationId: 'c', messageId: 'm', text: 'Hi.' })).toBe(true);
+  await flush();
+  expect(log).toContain('play');
+  expect(player.readAloudState()).toMatchObject({ messageId: 'm', phase: 'playing' });
+  expect(player.readAloudIsAuto()).toBe(true);
+  finishListener!({ didJustFinish: true });
+  await flush();
+  expect(player.readAloudIsAuto()).toBe(false);
+});
+
+test('a new reply never cuts a read that plays, and does not move the voice to its conversation', async () => {
+  player.startReadAloud({ conversationId: 'c1', messageId: 'pressed', text: 'One.' });
+  await flush();
+  expect(player.startAutoReadAloud({ conversationId: 'c2', messageId: 'new', text: 'Two.' })).toBe(false);
+  expect(player.readAloudState().messageId).toBe('pressed');
+  expect(player.readAloudIsAuto()).toBe(false);
+  // The read that plays still belongs to the first conversation.
+  player.stopReadAloudFor('c2');
+  expect(player.readAloudState().phase).not.toBe('idle');
+  player.stopReadAloudFor('c1');
+  expect(player.readAloudState().phase).toBe('idle');
+});
+
+test('a new reply is not read with the app out of front, under a call, a recording or dictation, or where nothing can play it', async () => {
+  const ask = () => player.startAutoReadAloud({ conversationId: 'c', messageId: 'm', text: 'Hi.' });
+  appState = 'background';
+  expect(ask()).toBe(false);
+  appState = 'inactive';
+  expect(ask()).toBe(false);
+  appState = 'active';
+  callPhase = 'connected';
+  expect(ask()).toBe(false);
+  callPhase = 'idle';
+  recorderPhase = 'recording';
+  expect(ask()).toBe(false);
+  recorderPhase = 'idle';
+  const field = { getValue: () => '', getSelection: () => null, setValue() {} };
+  const d = createDictation(field as any, { open: () => new Promise(() => {}) } as any, () => {});
+  d.start();
+  expect(ask()).toBe(false);
+  d.dispose();
+  native = false;
+  player._resetReadAloudForTests();
+  expect(ask()).toBe(false);
+  expect(log).not.toContain('play');
+});
+
+test('a failure of a new reply is silent: no line to show, and the day\'s allowance spent ends them quietly', async () => {
+  remote = async () => ({ ok: false, reason: 'limited', error: 'x' });
+  expect(player.startAutoReadAloud({ conversationId: 'c', messageId: 'm', text: 'Hi.' })).toBe(true);
+  await flush();
+  expect(player.readAloudState()).toMatchObject({ phase: 'idle', error: null });
+  expect(player.startAutoReadAloud({ conversationId: 'c', messageId: 'm2', text: 'Again.' })).toBe(false);
+  // A press still asks, and is told.
+  expect(player.startReadAloud({ conversationId: 'c', messageId: 'm3', text: 'Pressed.' })).toBeNull();
+  await flush();
+  expect(player.readAloudState().error).toBe('Read aloud limit reached for today');
+});

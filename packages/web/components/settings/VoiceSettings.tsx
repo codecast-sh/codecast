@@ -6,7 +6,9 @@
 // "Turn off · delete N"), with none it is one press. Writes are store actions
 // (setVoiceIdEnabled, deleteMyVoiceprints); counts come from useMyVoiceprint.
 // Beside it, Read aloud (currentUser.read_aloud, store setReadAloud): the action
-// on an agent reply.
+// on an agent reply. Under it, Read new replies (currentUser.read_aloud_replies,
+// store setReadAloudReplies), shown only while Read aloud is on: it rests on it
+// (the same voice, key and limit), and turning Read aloud off turns it off too.
 // Above it, the Dictation switch (currentUser.dictation_enabled, store
 // setDictationEnabled) shows the composer mic. When any of the person's teams
 // has no OpenAI BAA, the row names that team (openAiBlock, the line the mic
@@ -29,7 +31,7 @@ import { DICTATION_LANGUAGES } from "@codecast/shared/contracts/dictation";
 import { readDictationLanguage, writeDictationLanguage } from "../../lib/dictation/host";
 import { openAiBlock } from "../../lib/dictation/teamBlock";
 import { useT } from "../../hooks/useI18n";
-import { useReadAloudOn } from "../../lib/readAloud/useReadAloud";
+import { useReadAloudOn, useReadAloudRepliesOn } from "../../lib/readAloud/useReadAloud";
 
 export function VoiceSettings({ pad }: { pad?: string }) {
   const enabled = useInboxStore((s) => (s.currentUser as { voice_id_enabled?: boolean } | null | undefined)?.voice_id_enabled === true);
@@ -38,6 +40,7 @@ export function VoiceSettings({ pad }: { pad?: string }) {
   const [language, setLanguage] = useState(readDictationLanguage);
   const t = useT();
   const readAloud = useReadAloudOn();
+  const readReplies = useReadAloudRepliesOn();
   const mine = useMyVoiceprint();
   const ago = useRelativeTime();
   const [arming, setArming] = useState<null | "delete" | "off">(null);
@@ -90,6 +93,11 @@ export function VoiceSettings({ pad }: { pad?: string }) {
       <SettingsRow label={t("Read aloud")} description={t("Press the speaker at the top right of a reply to hear it.")} className={pad}>
         <Switch checked={readAloud} onCheckedChange={(on) => settleSpeakerWrite(useInboxStore.getState().setReadAloud(on))} aria-label={t("Read aloud")} />
       </SettingsRow>
+      {readAloud && (
+        <SettingsRow label={t("Read new replies")} description={t("Reads a finished reply in the open conversation.")} className={pad}>
+          <Switch checked={readReplies} onCheckedChange={(on) => settleSpeakerWrite(useInboxStore.getState().setReadAloudReplies(on))} aria-label={t("Read new replies")} />
+        </SettingsRow>
+      )}
       <SettingsRow label="Recognize my voice in recordings" className={pad}>
         <ConsequentialSwitch
           on={enabled}
