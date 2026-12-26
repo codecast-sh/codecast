@@ -159,11 +159,17 @@ describe("every place that links a session to a parent, a spawner or a fork says
   // Writes of parent_conversation_id, spawned_by_conversation_id, forked_from or spawner_conversation_id into a patch, other than the insert of a new row (INSERTS, above).
   // conversations.ts: createConversation's late parent, setParentConversation, linkSessions, linkSpawnedBy, linkPlanHandoff and adminLinkChildrenBySessionId, each takes the parent's flag (noMemory.review.test.ts).
   // comments.ts: a comment thread's fork, made by forkFromMessage, which hands the flag down. agentTaskRows.ts: a run stamped under its parent.
-  // lib/ownersChange.ts: a person drags a session under another (adoptParent): the session keeps its own history, and the gate already counts it as running under that parent.
+  // lib/ownersChange.ts: a person drags a session under another (adoptParent): the session keeps its own history and its own row flag, and the gate counts it as running under that parent (treeTop of the target).
+  // Whichever of these turns the flag on for a session that already has children hands it down to them: the db wrapper of lib/sessionStarts.ts does it for every patch that sets the flag on a row without it (noMemory.late.test.ts).
   const LINKS: Record<string, number> = { "conversations.ts": 6, "comments.ts": 1, "lib/agentTaskRows.ts": 1, "lib/ownersChange.ts": 1 };
   test("the links are the ones listed", () => {
     const re = /(?:patch\([^;]*?\{[^}]*?|patch\.)\b(?:parent_conversation_id|spawned_by_conversation_id|forked_from|spawner_conversation_id)\b\s*[:=]\s*(?!\s|undefined)/gs;
     expect(countIn(re)).toEqual(LINKS);
+  });
+  test("a patch that turns the flag on hands it down, with a follow-up the scheduler can reach", () => {
+    expect(readFileSync(join(DIR, "lib/sessionStarts.ts"), "utf8")).toContain("if (turnsOn) await handDownNoMemory(db, scheduler, handDownItems(id));");
+    expect(readFileSync(join(DIR, "functions.ts"), "utf8")).toContain("makeSessionStartsDb(tracked, ctx.db, ctx.scheduler)");
+    expect(readFileSync(join(DIR, "spawn.ts"), "utf8")).toContain("export const handDownNoMemoryPage");
   });
   test("the late links of conversations.ts take the parent's flag", () => {
     const text = sources.find((s) => s.file === "conversations.ts")!.text;
