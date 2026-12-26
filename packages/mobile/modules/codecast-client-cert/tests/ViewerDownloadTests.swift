@@ -16,6 +16,10 @@ private struct Hop {
     /// How it fails a request that sent no certificate, and one that sent a certificate (nil: it answers).
     var withoutCertificate: URLError.Code?
     var withCertificate: URLError.Code?
+    /// The connection fails with this whatever was sent (before a response).
+    var failure: URLError.Code?
+    /// It answers 200, sends some of the body, then fails with this (a network switch).
+    var dropAfterBody: URLError.Code?
 }
 
 private final class Sender: NSObject, URLAuthenticationChallengeSender {
@@ -55,7 +59,7 @@ private final class Network: URLProtocol {
 
     private func serve(_ url: URL, _ hop: Hop, header: String, sent: Bool?) {
         Network.note("\(Network.key(url)) certificate=\(sent.map { $0 ? "sent" : "none" } ?? "not asked") header=\(header)")
-        if let code = sent == true ? hop.withCertificate : (sent == false ? hop.withoutCertificate : nil) {
+        if let code = hop.failure ?? (sent == true ? hop.withCertificate : (sent == false ? hop.withoutCertificate : nil)) {
             return client!.urlProtocol(self, didFailWithError: URLError(code))
         }
         if let to = hop.redirectTo {
@@ -65,6 +69,7 @@ private final class Network: URLProtocol {
         let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/pdf"])!
         client!.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client!.urlProtocol(self, didLoad: Data(repeating: 0x25, count: 100))
+        if let code = hop.dropAfterBody { return client!.urlProtocol(self, didFailWithError: URLError(code)) }
         client!.urlProtocolDidFinishLoading(self)
     }
 }
@@ -138,6 +143,28 @@ func runViewerDownloadTests() {
     check(failed(turnedDown, .certRejected), "the server turns the identity down: certificate rejected (\(String(describing: turnedDown.result)))")
     let closed = run("\(home)/f/a.pdf", hops: ["convex.example.com:8443": Hop(withCertificate: .networkConnectionLost)])
     check(failed(closed, .certRejected), "a connection closed right after the identity was sent reads as a refusal")
+
+    // A server that took the certificate and the headers, sent part of the body, and lost the connection: offline, not a refusal.
+    let dropped = run("\(home)/f/a.pdf", hops: ["convex.example.com:8443": Hop(dropAfterBody: .networkConnectionLost)])
+    check(failed(dropped, .offline), "a connection lost while the body arrives is offline (\(String(describing: dropped.result)))")
+    // A TLS 1.3 server that turns the identity down after the handshake: the failure comes before any response, and is a refusal.
+    let lateAlert = run("\(home)/f/a.pdf", hops: ["convex.example.com:8443": Hop(failure: .networkConnectionLost)])
+    check(failed(lateAlert, .certRejected), "a connection lost before any response, soon after the identity, is still a refusal (\(String(describing: lateAlert.result)))")
+    // The ask of an earlier leg: the armed server asked and took the identity, redirected inside itself to a path
+    // that does not ask (the connection is reused), and the connection then dropped before a response.
+    let sameOrigin = run("\(home)/f/a.pdf", hops: [
+        "convex.example.com:8443/f": Hop(asks: true, redirectTo: "\(home)/g/a.pdf"),
+        "convex.example.com:8443/g": Hop(asks: false, failure: .networkConnectionLost),
+    ])
+    check(failed(sameOrigin, .offline), "a failure on a later leg is not explained by the ask of the first (\(String(describing: sameOrigin.result)))")
+    // A file that starts on another origin and comes to the armed server: it got no identity there, and the card
+    // must not say the first host needs one.
+    let began = run("\(other)/f/a.pdf", hops: [
+        "other.example.com:443": Hop(asks: false, redirectTo: "\(home)/g/a.pdf"),
+        "convex.example.com:8443": Hop(asks: true, withoutCertificate: .clientCertificateRequired),
+    ])
+    check(began.log.last == "convex.example.com:8443 certificate=none header=-", "a chain from another origin presents nothing on ours: \(began.log)")
+    check(failed(began, .error), "and its refusal is not shown as ours (\(String(describing: began.result)))")
 
     // A launch that arms nothing, and a build with no link: nothing is presented, and a refusal is a plain error.
     let unarmed = run("\(home)/f/a.pdf", hops: ["convex.example.com:8443": Hop(withoutCertificate: .clientCertificateRequired)], armed: .none)

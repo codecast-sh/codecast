@@ -97,8 +97,8 @@ func runChallengeTests() {
 
     // A refused identity: what a failed request says about the certificate, only for the armed origin.
     let now = Date()
-    func refusal(_ error: NSError, _ target: URL? = home, presented: Bool? = true, secondsAgo: TimeInterval = 0) -> String? {
-        ClientCertChallenge.refusal(of: error, url: target, ask: presented.map { ClientCertChallenge.Ask(presented: $0, at: now.addingTimeInterval(-secondsAgo)) })
+    func refusal(_ error: NSError, _ target: URL? = home, from first: URL? = nil, presented: Bool? = true, secondsAgo: TimeInterval = 0) -> String? {
+        ClientCertChallenge.refusal(of: error, original: first ?? target, current: target, ask: presented.map { ClientCertChallenge.Ask(presented: $0, at: now.addingTimeInterval(-secondsAgo)) })
     }
     func urlError(_ code: Int, alert: Int? = nil) -> NSError {
         NSError(domain: NSURLErrorDomain, code: code, userInfo: alert.map { ["_kCFStreamErrorCodeKey": NSNumber(value: $0)] } ?? [:])
@@ -111,6 +111,10 @@ func runChallengeTests() {
     check(refusal(urlError(NSURLErrorNetworkConnectionLost), presented: false, secondsAgo: 30) == nil, "a connection lost long after it is not")
     check(refusal(urlError(NSURLErrorClientCertificateRejected), url("https://other.example.com/x")) == nil, "a refusal on another origin is not ours")
     check(refusal(urlError(NSURLErrorClientCertificateRejected), url("https://convex.example.com:9443/x")) == nil, "nor on another port")
+    // A request that began elsewhere was given no identity, so its failure on our server is not a refusal of ours.
+    check(refusal(urlError(NSURLErrorClientCertificateRequired), home, from: url("https://other.example.com/x")) == nil, "a request that began on another origin and ended on ours names no certificate")
+    check(refusal(urlError(NSURLErrorNetworkConnectionLost), home, from: url("https://other.example.com/x"), presented: false, secondsAgo: 1) == nil, "nor does a lost connection there")
+    check(refusal(urlError(NSURLErrorClientCertificateRequired), home, from: url("\(armedOrigin)/first")) == "required", "a request that began on ours and ended on ours still does")
     check(refusal(urlError(NSURLErrorServerCertificateUntrusted)) == nil, "an untrusted server certificate is not a refused identity")
     check(refusal(urlError(NSURLErrorNotConnectedToInternet)) == nil && refusal(urlError(NSURLErrorTimedOut)) == nil, "offline and a timeout are not either")
     check(refusal(NSError(domain: "other", code: NSURLErrorClientCertificateRejected)) == nil, "an error of another domain is not one")

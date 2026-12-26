@@ -50,13 +50,13 @@ public enum ClientCertChallenge {
     /// "required" or "rejected" when `error`, the end of a request to the armed
     /// origin, says its server wanted a certificate and had none or turned the one
     /// it got down (ClientCertState.refusalKind); nil for anything else, and for a
-    /// request that ended on another origin.
+    /// request that began or ended on another origin (the identity went to neither).
     public static func refusal(of error: Error, task: URLSessionTask, ask: Ask?) -> String? {
-        refusal(of: error, url: task.currentRequest?.url ?? task.originalRequest?.url, ask: ask)
+        refusal(of: error, original: task.originalRequest?.url, current: task.currentRequest?.url ?? task.originalRequest?.url, ask: ask)
     }
 
-    static func refusal(of error: Error, url: URL?, ask: Ask?) -> String? {
-        guard let origin = ClientCertOrigin.of(url), ClientCertState.shared.isArmed(origin) else { return nil }
+    static func refusal(of error: Error, original: URL?, current: URL?, ask: Ask?) -> String? {
+        guard let origin = ClientCertOrigin.of(current), ClientCertOrigin.of(original) == origin, ClientCertState.shared.isArmed(origin) else { return nil }
         return ClientCertState.refusalKind(error as NSError, ask: ask.map { ($0.presented, $0.at) }, now: Date())?.rawValue
     }
 }

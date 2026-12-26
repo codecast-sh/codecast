@@ -79,8 +79,14 @@ struct FileViewerCertificate {
 final class FileViewerDownload: NSObject, URLSessionDataDelegate {
     /// Lets a test change the session's configuration (a stand-in network). Nil in the app.
     static var configure: ((URLSessionConfiguration) -> Void)?
-    /// Set by the module at launch. Nil: no challenge is answered here.
-    static var certificate: FileViewerCertificate?
+    /// Set by the module at launch (on every JS reload) and read on the delegate queues, so behind a lock.
+    /// Nil: no challenge is answered here.
+    static var certificate: FileViewerCertificate? {
+        get { certificateLock.lock(); defer { certificateLock.unlock() }; return installedCertificate }
+        set { certificateLock.lock(); installedCertificate = newValue; certificateLock.unlock() }
+    }
+    private static let certificateLock = NSLock()
+    private static var installedCertificate: FileViewerCertificate?
 
     private let request: FileViewerRequest
     private let destination: URL
@@ -91,6 +97,8 @@ final class FileViewerDownload: NSObject, URLSessionDataDelegate {
     private let lock = NSLock()
     private var failure: FileViewerFailure?
     private var ask: FileViewerCertificate.Ask?
+    /// A response (its status line and headers) came for the current leg: from then on no error is a refused certificate.
+    private var answered = false
     private var done = false
     // Touched only on the session's delegate queue (serial).
     private var handle: FileHandle?
@@ -187,6 +195,8 @@ final class FileViewerDownload: NSObject, URLSessionDataDelegate {
             fail(.insecure)
             return completionHandler(nil)
         }
+        // A new leg: what the last one was asked says nothing about this one.
+        lock.lock(); ask = nil; answered = false; lock.unlock()
         if FileViewerOrigin.keepsHeaders(first: task.originalRequest?.url, current: task.currentRequest?.url ?? response.url, next: request.url) {
             return completionHandler(request)
         }
@@ -196,6 +206,7 @@ final class FileViewerDownload: NSObject, URLSessionDataDelegate {
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        lock.lock(); answered = true; lock.unlock()
         guard let http = response as? HTTPURLResponse else {
             fail(.error)
             return completionHandler(.cancel)
@@ -249,8 +260,9 @@ final class FileViewerDownload: NSObject, URLSessionDataDelegate {
         lock.lock(); let reason = failure; lock.unlock()
         if let reason { return complete(.failure(reason)) }
         if let error {
-            lock.lock(); let asked = ask; lock.unlock()
-            if let refused = Self.certificate?.refusal(error, task, asked) { return complete(.failure(refused)) }
+            // A refusal comes during the handshake, or on the first read of a TLS 1.3 connection: before any response.
+            lock.lock(); let asked = ask; let got = answered; lock.unlock()
+            if !got, let refused = Self.certificate?.refusal(error, task, asked) { return complete(.failure(refused)) }
         }
         if let error = error as? URLError {
             switch error.code {
