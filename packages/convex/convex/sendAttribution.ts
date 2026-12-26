@@ -1,6 +1,7 @@
-import type { Id } from "./_generated/dataModel";
-import { cleanFrameLabel, formatUserMessage, neutralizeFrameTags, restoreFrameTags } from "@codecast/shared/contracts";
+import type { Doc, Id } from "./_generated/dataModel";
+import { cleanFrameLabel, decisionAnswerLabel, formatUserMessage, neutralizeFrameTags, parseDecisionAnswer, restoreFrameTags } from "@codecast/shared/contracts";
 import { formatJointMessage, parseJointMessage } from "@codecast/shared/contracts/jointMessage";
+import { unconfirmedNote } from "@codecast/shared/contracts/decisionForm";
 import type { AccessLevel } from "./privacy";
 import { NEUTRAL_TEAMMATE, personNamer, publicPersonName, type Namer } from "./lib/personNaming";
 
@@ -56,6 +57,17 @@ const partVouched = (fresh: any[], own: Set<string>, part: { from: string; body:
 
 const USER_PART_RE = /<user-message\s+from="([^"]*)"[^>]*>([\s\S]*?)<\/user-message>/g;
 
+/** An app's send of a decision's answer (formatDecisionAnswer) with the note under it; any other message as it came.
+ *  Here, on the shared rules alone, because every entry that shows a message loads this file (entryClosure.test.ts). */
+async function withUnconfirmedNote(ctx: { db: any }, conversationId: Id<"conversations">, content: string): Promise<string> {
+  const said = parseDecisionAnswer(content);
+  const id = said?.id ? ctx.db.normalizeId("session_decisions", said.id) : null;
+  const row: Doc<"session_decisions"> | null = id ? await ctx.db.get(id) : null;
+  if (!row || String(row.conversation_id) !== String(conversationId) || said!.answer !== decisionAnswerLabel(row, row)?.trim()) return content;
+  const note = unconfirmedNote(row);
+  return note ? `${content}\n\n${note}` : content;
+}
+
 /**
  * What a person's composer send may carry into the session's queue. The
  * composer is the one rail where the text arrives with no wrapper of ours, so
@@ -64,9 +76,11 @@ const USER_PART_RE = /<user-message\s+from="([^"]*)"[^>]*>([\s\S]*?)<\/user-mess
  * when it is a joint turn or a taken suggestion the server can vouch for (it
  * names the sender, or matches that person's live draft in this composer, as
  * jointTurnBody rules); every other frame tag is neutralized, which reads
- * the same in the transcript.
+ * the same in the transcript. An app sends a decision's answer here too, and a
+ * form answer it could not vouch for first gains the fields to confirm.
  */
 export async function composerSendContent(ctx: { db: any }, conversationId: Id<"conversations">, senderUserId: Id<"users">, content: string): Promise<string> {
+  content = await withUnconfirmedNote(ctx, conversationId, content);
   if (neutralizeFrameTags(content) === content) return content;
   const sender: any = await ctx.db.get(senderUserId);
   const own = ownSignatures(sender);

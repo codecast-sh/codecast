@@ -78,6 +78,11 @@ export function orcaPaneKeyOf(pid: number, read: (pid: number) => Env | null = r
   return read(pid)?.ORCA_PANE_KEY || undefined;
 }
 
+/** The tmux session a process was started in, as `<server pid>,<session number>`: a program that detached itself still carries it. */
+export function tmuxSessionKeyOf(pid: number, read: (pid: number) => Env | null = readEnv): string | undefined {
+  return read(pid)?.TMUX?.split(",").slice(-2).join(",") || undefined;
+}
+
 /**
  * Whether a Claude Code process reads its login from the credential store at
  * `storeDir`. Only a process launched with that store follows a switch that
@@ -146,7 +151,9 @@ export async function terminalProgramOnTty(pid: number, read: (pid: number) => E
   return undefined;
 }
 
-const cache = new Map<number, { startedAt?: number; env: Env | null }>();
+type EnvCache = Map<number, { startedAt?: number; env: Env | null }>;
+/** One per reader: a test's made-up pids never meet the machine's own. */
+const caches = new WeakMap<(pid: number) => Env | null, EnvCache>();
 /** Reads per periodic sample. A daemon's first sample meets every process at once; the rest are read on later samples. */
 const READS_PER_SAMPLE = 400;
 
@@ -160,6 +167,8 @@ export type EnvSession = { sessionId: string; via: "tmux" | "background" };
  * agent's shell, its children all carry that agent's id).
  */
 export function envSessionLookup(snapshot: Map<number, ProcessInfo>, sessions: Map<string, number>, read: (pid: number) => Env | null = readEnv, self = process.pid, budget = READS_PER_SAMPLE): (p: ProcessInfo) => EnvSession | undefined {
+  const cache: EnvCache = caches.get(read) ?? new Map();
+  caches.set(read, cache);
   for (const pid of cache.keys()) if (!snapshot.has(pid)) cache.delete(pid);
   let reads = 0;
   const env = (pid: number): Env | null => {

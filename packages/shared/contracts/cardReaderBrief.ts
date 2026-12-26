@@ -2,6 +2,8 @@
 // readers: `cast decide` right after it posts a card (cli decideCheck.ts), and the server's sweep when a reader died
 // before it gave a verdict (convex cardRescue.ts).
 
+import type { DecisionForm } from "./decisionForm";
+
 /** The readers, in the order their briefs are spawned. */
 export const READER_ANGLES = ["cold", "record"] as const;
 export type ReaderAngle = (typeof READER_ANGLES)[number];
@@ -211,27 +213,15 @@ export function withAddendum(brief: string, addendum: string | null): string {
   return addendum ? `${brief.trim()}\n\n# This team's addendum (${PRESENTER_ADDENDUM})\n\n${addendum.trim()}` : brief.trim();
 }
 
-export interface DecisionFormField {
-  key: string;
-  label: string;
-  type: "text" | "number" | "select" | "bool";
-  options?: string[];
-}
-export interface DecisionForm {
-  fields: DecisionFormField[];
-}
-
-/** A form's fields as the person meets them, a line each: the label, its choices, and what it holds before they touch
- *  it (web decisionAnswer.answerView). Empty for a card of another kind, which may still hold the form it once was. */
+/** A form's fields as the person meets them, a line each: the label and its choices. Every field starts empty and must be
+ *  answered (decisionForm.unansweredFields). Empty for a card of another kind, which may still hold the form it once was. */
 export function formFieldLines(card: { kind?: string; form?: DecisionForm }): string[] {
   if (card.kind !== "form") return [];
   return (card.form?.fields ?? []).map((f, i) => {
     const choices = (f.options ?? []).map((o) => `"${o}"`);
-    const holds =
-      f.type === "select" ? (choices.length ? `a menu of ${choices.join(", ")}; required, starts on ${choices[0]}` : "a menu with no choices; required, so the form cannot be sent")
-      : f.type === "bool" ? "yes or no; starts on No"
-      : `${f.type === "number" ? "a number" : "a line of text"}; required, starts empty`;
-    return `${i + 1}. "${f.label}": ${holds}`;
+    if (f.type === "select" && !choices.length) return `${i + 1}. "${f.label}": a menu with no choices; required, so the form cannot be sent`;
+    const takes = f.type === "select" ? `a menu of ${choices.join(", ")}` : f.type === "bool" ? "yes or no" : f.type === "number" ? "a number" : "a line of text";
+    return `${i + 1}. "${f.label}": ${takes}; required, starts empty`;
   });
 }
 
@@ -257,7 +247,7 @@ export function readerBrief(angle: ReaderAngle, card: CardToRead, addendum: stri
     ``,
     `Card ${card.handle}, version ${card.version}: "${card.question}"`,
     card.report_url ? `Its page: ${card.report_url}` : `It has no page. That alone is a finding: a card that waits on a person carries one.`,
-    ...(fields.length ? [`The person answers it by filling in this form. A field that starts on a value is sent with that value when they leave it alone:`, ...fields] : []),
+    ...(fields.length ? [`The person answers it by filling in this form. Nothing is filled in for them, and it can be sent only once every field has an answer:`, ...fields] : []),
     // The cold reader sees only what the person will; where the card came from is the record reader's to open.
     ...(angle === "record" ? [card.task ? `Its task: ${card.task}` : "", card.asked_in ? `Asked from session ${card.asked_in}.` : ""].filter(Boolean) : []),
   ];
