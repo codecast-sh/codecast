@@ -154,6 +154,21 @@ describe("projectContextFor", () => {
     expect(await projectContextFor({ session_id: "s-1", source: "compact" }, async () => null)).toBeNull();
     expect(await projectContextFor({ session_id: "s-1", source: "compact" }, async () => { throw new Error("down"); })).toBeNull();
   });
+  test("a session without memory gets its project back with no pinned docs, and no way to add to them", async () => {
+    const pinned = { ...project, memory: [{ id: "d1", title: "Fact A", gist: "Alpha." }], memory_more: 2 };
+    const saved = process.env.CODECAST_NO_MEMORY;
+    try {
+      delete process.env.CODECAST_NO_MEMORY;
+      expect(await projectContextFor({ session_id: "s-1", source: "resume" }, async () => pinned)).toContain("Fact A");
+      process.env.CODECAST_NO_MEMORY = "1";
+      const block = (await projectContextFor({ session_id: "s-1", source: "resume" }, async () => pinned))!;
+      expect(block).toContain("Use bun.");
+      expect(block).not.toContain("Fact A");
+      expect(block).not.toContain("cast project remember");
+    } finally {
+      if (saved === undefined) delete process.env.CODECAST_NO_MEMORY; else process.env.CODECAST_NO_MEMORY = saved;
+    }
+  });
   test("the block re-emitted on compaction keeps to the room the task block leaves", async () => {
     const long = { ...project, instructions: "漢".repeat(5000) };
     const block = (await projectContextFor({ session_id: "s-1", source: "compact" }, async () => long, async () => 2500))!;

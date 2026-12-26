@@ -169,7 +169,7 @@ describe("a take launches on the keychain login", () => {
     expect(tmux.resumeAccountPrefix).toBe(expected.prefix);
     expect(tmux.resumeAccount).toBe(expected.account);
     expect(functionBlock(source, "autoResumeSessionInner").text).toContain("buildClaudeResumeCommand({ sessionId, cwd, jsonlPath, jsonlContent, config, conversationId, permissionMode: opts?.permissionMode })");
-    expect(functionBlock(source, "resumeLaunchLine").text).toContain("`${a.resumeAccountPrefix}${a.profiled ? \"\" : providerKeySourcePrefix(a.agentType, CONFIG_DIR)}${disclaimPrefix()}${env} ${a.resumeCmd}`");
+    expect(functionBlock(source, "resumeLaunchLine").text).toContain("`${a.resumeAccountPrefix}${a.profiled ? \"\" : providerKeySourcePrefix(a.agentType, CONFIG_DIR)}${disclaimPrefix()}${env} ${withLineWords(a.resumeCmd, a.lineWords)}`");
   });
 
   test("the live gate holds the keychain login for the copy, and nothing re-marks it under another account", () => {

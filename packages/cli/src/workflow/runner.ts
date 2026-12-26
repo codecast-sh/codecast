@@ -182,7 +182,8 @@ async function executeAgent(
     const beforeMs = Date.now();
     // On the fleet store like every codecast launch, never the bare keychain
     // login (ct-56748).
-    const argv = argvOnLaunchAccount(args, (msg) => console.log(`${c.dim}${msg}${c.reset}`));
+    // A run started from a session without memory has the flag in its env (daemon.ts launchWorkflowRun); the child inherits it.
+    const argv = argvOnLaunchAccount((await import("../noMemoryLaunch.js")).inlineClaudeArgs(args), (msg) => console.log(`${c.dim}${msg}${c.reset}`));
     const result = spawnSync(argv[0], argv.slice(1), {
       cwd,
       stdio: ["pipe", "pipe", "pipe"],

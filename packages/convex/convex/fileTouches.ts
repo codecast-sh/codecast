@@ -3,7 +3,7 @@ import { v } from "convex/values";
 import { verifyApiToken } from "./apiTokens";
 import { cliSessionClassifier } from "./cliSessionClassifier";
 import { resolveConversationRef } from "./conversations";
-import { resolveSearchSelf, selfFamilyTest } from "./lib/searchSelf";
+import { leavesNoMemory, resolveSearchSelf, selfFamilyTest } from "./lib/searchSelf";
 import { Doc, Id } from "./_generated/dataModel";
 
 export const recordTouch = internalMutation({
@@ -33,6 +33,8 @@ export const findByFile = mutation({
     api_token: v.string(),
     file_path: v.string(),
     limit: v.optional(v.number()),
+    // An agent is asking (the request names its session): a session started without memory is left out (lib/noMemory.ts).
+    agent_read: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const result = await verifyApiToken(ctx, args.api_token);
@@ -58,7 +60,7 @@ export const findByFile = mutation({
       conversations.filter(Boolean).map((c) => [c!._id.toString(), c])
     );
 
-    const results = touches.map((t) => {
+    const results = touches.filter((t) => !args.agent_read || !leavesNoMemory(convMap.get(t.conversation_id.toString()) ?? {})).map((t) => {
       const conv = convMap.get(t.conversation_id.toString());
       return {
         conversation_id: t.conversation_id,
@@ -86,6 +88,8 @@ export const findSimilar = mutation({
     self_conversation_id: v.optional(v.string()),
     self_session_id: v.optional(v.string()),
     include_self: v.optional(v.boolean()),
+    // An agent is asking (the request names its session): a session started without memory is left out (lib/noMemory.ts).
+    agent_read: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const result = await verifyApiToken(ctx, args.api_token);
@@ -114,7 +118,7 @@ export const findSimilar = mutation({
       for (const id of conversationIds) {
         if (conversations.length >= limit) break;
         const conv = await ctx.db.get(id);
-        if (!conv) continue;
+        if (!conv || (args.agent_read && leavesNoMemory(conv))) continue;
         if (inSelfFamily && (await inSelfFamily(conv))) { excludedSelf++; continue; }
         conversations.push(conv);
       }
@@ -181,7 +185,7 @@ export const findSimilar = mutation({
           .take(limit + 1);
 
         const results = sameProject
-          .filter((c) => c._id.toString() !== sourceConv!._id.toString())
+          .filter((c) => c._id.toString() !== sourceConv!._id.toString() && !(args.agent_read && leavesNoMemory(c)))
           .slice(0, limit)
           .map((c) => ({
             conversation_id: c._id,
@@ -227,7 +231,7 @@ export const findSimilar = mutation({
         sortedConvIds.map(([id]) => ctx.db.get(id as Id<"conversations">))
       );
 
-      const results = conversations.filter(Boolean).map((c, i) => ({
+      const results = conversations.map((c, i) => ({ c, files: sortedConvIds[i][1].files })).filter(({ c }) => c && !(args.agent_read && leavesNoMemory(c))).map(({ c, files }) => ({
         conversation_id: c!._id,
         session_id: c!.session_id,
         title: c!.title || "Untitled",
@@ -235,7 +239,7 @@ export const findSimilar = mutation({
         updated_at: new Date(c!.updated_at).toISOString(),
         message_count: c!.message_count,
         match_type: "files",
-        match_detail: `${sortedConvIds[i][1].files.length} shared files`,
+        match_detail: `${files.length} shared files`,
       }));
 
       return { sessions: results, count: results.length };

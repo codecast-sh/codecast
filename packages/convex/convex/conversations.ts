@@ -13,10 +13,10 @@ import { cliSessionClassifier, recencyRankOf, type RecencyRank } from "./cliSess
 import { mutation, query, internalMutation, internalQuery, type QueryCtx, type MutationCtx } from "./functions";
 import { v } from "convex/values";
 import { clipText } from "./lib/wellFormed";
-import { commandModelArgs, enqueueStartSession, launchModelKeyOf, modelIsFromDefault, resolveOwnerDevice } from "./lib/startQueue";
+import { resolveFirstMessageTitles } from "./lib/provisionalTitle";
+import { commandModelArgs, enqueueStartSession, launchModelKeyOf, leaveStartQueue, modelIsFromDefault, resolveOwnerDevice, startQueuedForResume } from "./lib/startQueue";
 import { fleetRowFields, subagentEnded } from "./subagentFleet";
-import { leaveStartQueue, startQueuedForResume } from "./lib/startQueue";
-import { CLOUD_UNPARK_PATCH, parkOnCloudHost, resolveCloudDevice, supersedeCloudSpawns, unparkForMove } from "./cloudPlacement";
+import { CLOUD_UNPARK_PATCH, enqueueCloudSpawn, parkOnCloudHost, resolveCloudDevice, supersedeCloudSpawns, unparkForMove } from "./cloudPlacement";
 import { cloudSeedArg, cloudStartFromArg, effectiveStartFrom, cloudWorkspaceValidator, findSharedCheckoutOccupant } from "./cloudPlacement";
 import { cloudPlacementFor,
   checkoutInUseMessage,
@@ -24,7 +24,6 @@ import { cloudPlacementFor,
   agentTypeChangeRefusal,
   titleLine,
 } from "@codecast/shared/contracts";
-import { enqueueCloudSpawn } from "./cloudPlacement";
 import { SHARE_HIDDEN_CONVERSATION_FIELDS } from "./lib/shareHiddenFields";
 import { codexProfileCarry, codexProfileForkTarget } from "./codexProfileLaunch";
 import { refuseOpencodeProfileFork, stampOpencodeStoreProfile } from "./opencodeProfileLaunch";
@@ -135,7 +134,8 @@ import { resolveWaitingOn, writeWaitingOn } from "./lib/waitingOn";
 import { dormantRailActivities, tallyInboxRows } from "./lib/sessionsTally";
 import { scheduleSessionWaiters } from "./lib/workerSettleTrigger";
 import { linkedPullRequestNumbers } from "./lib/prSessions";
-import { resolveSearchSelf, searchParentLookup, selfFamilyTest } from "./lib/searchSelf";
+import { inheritNoMemory, noMemoryFor } from "./lib/sessionStarts";
+import { leavesNoMemory, resolveSearchSelf, searchParentLookup, selfFamilyTest } from "./lib/searchSelf";
 import { patchConversationVisibility } from "./lib/conversationVisibility";
 import { isStaff } from "./lib/staff";
 import { batchScanConversations, paginateTeamFeed } from "./feedPagination";
@@ -714,35 +714,6 @@ async function foldWorkersUnderParents(
     folded.add(c.conv._id.toString());
   }
   return [...candidates, ...added].filter((c) => !folded.has(c.conv._id.toString()));
-}
-
-// First-message fetch only feeds a title fallback, so it's only needed for
-// the title-less conversations that actually made the displayed slice.
-async function resolveFirstMessageTitles(ctx: QueryCtx, convs: Doc<"conversations">[]) {
-  const firstMsgByConv = new Map<string, string>();
-  await Promise.all(
-    convs.map(async (conv) => {
-      if (conv.title) return;
-      const firstMessages = await ctx.db
-        .query("messages")
-        .withIndex("by_conversation_timestamp", (q) => q.eq("conversation_id", conv._id))
-        .order("asc")
-        .take(10);
-      for (const msg of firstMessages) {
-        const hasToolResults = msg.tool_results && msg.tool_results.length > 0;
-        if (msg.role === "user" && !hasToolResults) {
-          const text = msg.content?.trim();
-          if (text) {
-            let firstUserMessage = clipText(text, 120);
-            if (text.length > 120) firstUserMessage += "...";
-            firstMsgByConv.set(conv._id.toString(), firstUserMessage);
-            break;
-          }
-        }
-      }
-    })
-  );
-  return firstMsgByConv;
 }
 
 // Hard cap on per-field diff size stored on conversation rows. Daemon already
@@ -1522,6 +1493,8 @@ export const createConversation = mutation({
       if (explicitParentId && explicitParentId !== existing._id) {
         if (!existing.parent_conversation_id) {
           patch.parent_conversation_id = explicitParentId;
+          // A parent learned only now still hands down its setting (lib/noMemory.ts).
+          Object.assign(patch, await noMemoryFor(ctx, undefined, explicitParentId));
         }
         if (args.parent_message_uuid && !existing.parent_message_uuid) {
           patch.parent_message_uuid = args.parent_message_uuid;
@@ -1615,6 +1588,7 @@ export const createConversation = mutation({
 
     const conversationId = await ctx.db.insert("conversations", {
       user_id: args.user_id,
+      ...(await noMemoryFor(ctx, undefined, parentConversationId, forkOrigin)),
       team_id: resolvedTeamId,
       agent_type: args.agent_type,
       session_id: args.session_id,
@@ -1767,11 +1741,14 @@ export async function insertStartedConversation(
     project_path?: string;
     git_root?: string;
     extra?: Partial<Omit<Doc<"conversations">, "_id" | "_creationTime">>;
+    /** Started without memory (lib/noMemory.ts). */
+    no_memory?: boolean;
   },
 ): Promise<Id<"conversations">> {
   const privacy = await resolveCreationPrivacy(ctx, userId, fields.git_root || fields.project_path);
   const conversationId = await ctx.db.insert("conversations", {
     user_id: userId,
+    ...(await noMemoryFor(ctx, fields.no_memory)),
     agent_type: fields.agent_type,
     session_id: fields.session_id,
     project_path: fields.project_path,
@@ -1817,6 +1794,8 @@ export const createQuickSession = mutation({
     // With cloud_device_id: what the worktree starts from — the preparing
     // laptop's checkout (absent) or origin/main. Shared forces origin_main.
     cloud_start_from: v.optional(cloudStartFromArg),
+    // Started without memory (lib/noMemory.ts). No control sets it yet.
+    no_memory: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
@@ -1846,6 +1825,7 @@ export const createQuickSession = mutation({
       started_at: now,
       project_path: args.project_path,
       git_root: args.git_root,
+      no_memory: args.no_memory,
       extra: args.cloud_device_id
         ? { owner_device_id: args.cloud_device_id, cloud_placement: "pending" as const, cloud_workspace: cloudWorkspace, cloud_start_from: cloudStartFrom }
         : undefined,
@@ -2276,6 +2256,8 @@ export const getProjectInfo = query({
       // Lets the daemon refuse a legacy start_session that was enqueued before
       // this conversation crossed onto the fenced execution rail.
       execution_protocol_state: conv.execution_protocol_state ?? null,
+      // Set at birth, and it only ever turns on (a row learns its parent within its first sync, lib/noMemory.ts). Every launch of the session asks again, so a resume, a revive and a fork keep it.
+      no_memory: conv.no_memory === true,
     };
   },
 });
@@ -4535,6 +4517,8 @@ export const searchForCLI = query({
     self_conversation_id: v.optional(v.string()),
     self_session_id: v.optional(v.string()),
     include_self: v.optional(v.boolean()),
+    // An agent is asking (the request names its session): a session started without memory is left out (lib/noMemory.ts).
+    agent_read: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const authUserId = await getAuthenticatedUserId(ctx, args.api_token);
@@ -4606,7 +4590,7 @@ export const searchForCLI = query({
     // Who this caller may search at all: their own sessions, and teammates'
     // sessions the team feed shows them.
     const isVisibleConv = (conv: any): boolean => {
-      if (!scope.isVisible(conv)) return false;
+      if (!scope.isVisible(conv) || (args.agent_read && leavesNoMemory(conv))) return false;
       const isOwn = conv.user_id.toString() === authUserId.toString();
       if (isOwn && resolvedTeamId) {
         // Own sessions: filter by team when team is resolved from directory
@@ -6019,6 +6003,7 @@ export const forkConversation = mutation({
     const now = Date.now();
     const newConversationId = await ctx.db.insert("conversations", {
       user_id: authUserId, runs_in_parent: false,
+      ...(await noMemoryFor(ctx, undefined, original)),
       team_id: forkTeamId,
       agent_type: original.agent_type,
       session_id: `forked-${original.session_id}-${crypto.randomUUID()}`,
@@ -6353,6 +6338,7 @@ export const forkFromMessage = mutation({
 
     const newConversationId = await ctx.db.insert("conversations", {
       user_id: userId, runs_in_parent: false,
+      ...(await noMemoryFor(ctx, undefined, original)),
       team_id: isAgentSwitch ? original.team_id : forkTeamId,
       agent_type: agentType,
       session_id: forkSessionId,
@@ -7213,6 +7199,8 @@ export const feedForCLI = query({
     // and a run's own log lives on the run page, so neither files under
     // NEEDS YOU or DONE beside the session that owns it.
     inbox_cards: v.optional(v.boolean()),
+    // An agent is asking (the request names its session): a session started without memory is left out (lib/noMemory.ts).
+    agent_read: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const authUserId = await getAuthenticatedUserId(ctx, args.api_token);
@@ -7422,6 +7410,7 @@ export const feedForCLI = query({
         if (filterUserId && c.user_id.toString() !== filterUserId && !(args.mine_only && isOwnedByMe(c))) return false;
         if (labelConvIds && !labelConvIds.has(c._id.toString())) return false;
         if (c.ended_at) return false;
+        if (args.agent_read && leavesNoMemory(c)) return false;
         if (args.inbox_cards && (isOrphanOrSubagent(c) || isRunLog(c))) return false;
 
         // Team filter: when team is resolved from directory, filter own sessions by team
@@ -8153,6 +8142,7 @@ export const setParentConversation = mutation({
     await ctx.db.patch(args.conversation_id, {
       parent_conversation_id: args.parent_conversation_id,
       is_subagent: isSubagent || undefined,
+      ...inheritNoMemory(parent),
     });
   },
 });
@@ -9984,6 +9974,8 @@ export async function computeInboxSessions(
     // With namedOnly: list a named row even when it is killed. A flow run reads the session its change came from
     // this way (flows.md FL4): a killed subject still owns the change, and the run needs its row to revive it.
     includeKilled?: boolean;
+    // An agent reads: a session started without memory is not listed.
+    leaveOutNoMemory?: boolean;
     // Debug-only (timing harness) — see InboxEnrichSkip.
     _skip?: InboxEnrichSkip;
     // The split wire form's hot set (shared/contracts/inboxSplit), read off
@@ -10052,7 +10044,7 @@ export async function computeInboxSessions(
   // made this heartbeat-hot path slow enough to time out under load; see
   // computeSessionsLiveness). Assembly below stays in candidate order.
   const includeKilled = !!opts.includeKilled && !!opts.namedOnly;
-  const shownConvs = conversations.filter((conv) => shouldShowInInbox(conv) || (includeKilled && shouldShowInInbox({ ...conv, inbox_killed_at: undefined })));
+  const shownConvs = conversations.filter((conv) => !(opts.leaveOutNoMemory && leavesNoMemory(conv)) && (shouldShowInInbox(conv) || (includeKilled && shouldShowInInbox({ ...conv, inbox_killed_at: undefined }))));
   const enrichedRows = await Promise.all(shownConvs.map(async (conv) => {
     // Deliberately-filed rows (label extras, sessions assigned to me by another
     // account) never cluster-hide: an assignment routes a session into my inbox
@@ -11310,6 +11302,8 @@ export const inboxForCLI = query({
     session_ids: v.optional(v.array(v.string())),
     // With session_ids alone: list those rows even when killed (computeInboxSessions includeKilled).
     include_killed: v.optional(v.boolean()),
+    // An agent is asking (the request names its session): a session started without memory is left out (lib/noMemory.ts).
+    agent_read: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
@@ -11320,6 +11314,7 @@ export const inboxForCLI = query({
       const conv = (await findConversationByAnyRef(ctx, ref, userId)) ?? await resolveConversationRefRanked(ctx, ref, userId, (c) => canAccessConversation(ctx, userId, c as any));
       if (conv) requestedIds.add(conv._id.toString());
     }
+    const namedByAgent = args.agent_read === true && !!args.session_ids?.length; // the gate judged the names alone: those rows, no label, no fallback to the whole inbox
 
     // Labels (buckets) are the user's personal filing, fetched BEFORE the inbox
     // so a --label query can hydrate its full filed set below. One fetch serves
@@ -11330,7 +11325,7 @@ export const inboxForCLI = query({
     // rows' labels and no summary, so it reads the filing of those
     // conversations alone. The user-wide reads were most of its ~1,080 docs a
     // run and re-ran every watch on any filing change (ct-56547).
-    const namedWatch = requestedIds.size > 0 && !args.label && !args.project_path;
+    const namedWatch = requestedIds.size > 0 && (!args.label || namedByAgent) && !args.project_path;
     const assignments = namedWatch
       ? (await Promise.all([...requestedIds].map((id) => ctx.db
         .query("bucket_assignments")
@@ -11363,7 +11358,7 @@ export const inboxForCLI = query({
     // same policy as feedForCLI's resolveLabelConvIds path. Same-named buckets
     // merge into one label, so collect every matching bucket id.
     let labelConvIds: Set<string> | null = null;
-    if (args.label) {
+    if (args.label && !namedByAgent) {
       const matched = matchBucketByName(activeBuckets, args.label);
       if ("error" in matched) return { error: matched.error };
       const matchedBucketIds = new Set(
@@ -11388,7 +11383,9 @@ export const inboxForCLI = query({
       projection: true,
       namedOnly,
       includeKilled: !!args.include_killed,
+      leaveOutNoMemory: args.agent_read,
     });
+    if (namedByAgent) sessions = sessions.filter((c) => requestedIds.has(c._id.toString()));
 
     // Project bounding (label views): scope the inbox to one project so labels
     // and their counts reflect the caller's cwd, not their whole filing cabinet.
@@ -13370,6 +13367,7 @@ export const linkSessions = mutation({
       parent_conversation_id: args.parent_conversation_id,
       is_subagent: true,
       inbox_dismissed_at: Date.now(),
+      ...inheritNoMemory(parent),
       ...(args.subagent_description && !child.subagent_description
         ? { subagent_description: args.subagent_description }
         : {}),
@@ -13407,6 +13405,7 @@ export const linkSpawnedBy = mutation({
     if (!child.spawned_by_conversation_id) {
       await ctx.db.patch(args.child_conversation_id, {
         spawned_by_conversation_id: args.parent_conversation_id,
+        ...inheritNoMemory(parent),
         ...(args.agent_team_name && !child.agent_team_name
           ? { agent_team_name: args.agent_team_name }
           : {}),
@@ -13450,6 +13449,7 @@ export const linkPlanHandoff = mutation({
     await ctx.db.patch(args.child_conversation_id, {
       parent_conversation_id: args.parent_conversation_id,
       parent_message_uuid: "plan-handoff",
+      ...inheritNoMemory(parent),
     });
   },
 });
@@ -13558,6 +13558,7 @@ export const adminLinkChildrenBySessionId = mutation({
         parent_conversation_id: parent._id,
         is_subagent: true,
         inbox_dismissed_at: Date.now(),
+        ...inheritNoMemory(parent),
       });
       results.push({ session_id: childSessionId, status: "linked", conversation_id: child._id });
     }

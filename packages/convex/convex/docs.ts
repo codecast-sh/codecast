@@ -51,6 +51,7 @@ import { identityFieldsOf } from "./lib/sessionIdentityFields";
 import { conversationProjectRoot, knownCheckoutRoots } from "./projectPaths";
 import { refuseRoleCharterWrite } from "./lib/roleCharter";
 import { publicPersonLabel } from "./lib/personLabel";
+import { docLeftOut } from "./lib/searchSelf";
 import { emailFor, teamViewer } from "./lib/personNaming";
 import { withPublicEntryAuthors } from "./lib/commentAuthors";
 export { canAccessDoc };
@@ -536,10 +537,14 @@ export const list = query({
     project_id: v.optional(v.string()),
     pinned: v.optional(v.boolean()),
     limit: v.optional(v.number()),
+    // An agent is asking (lib/noMemory.ts sessionLeftOut): the docs the sessions left out wrote are not listed.
+    agent_read: v.optional(v.boolean()),
+    no_memory: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token, false);
     if (!auth) throw new Error("Unauthorized");
+    const leftOut = docLeftOut(ctx, args);
 
     // Newest first, streamed, and stopped at the limit. A user's docs carry
     // bodies, entries and embeddings, and collecting the whole set to sort it
@@ -568,6 +573,7 @@ export const list = query({
       if (args.doc_type && d.doc_type !== args.doc_type) continue;
       if (args.pinned !== undefined && !!d.pinned !== args.pinned) continue;
       if (args.project_id && !(await canAccessDoc(ctx, auth.userId, d))) continue;
+      if (leftOut && (await leftOut(d))) continue;
       // The list is a shelf, not the corpus: bodies, timelines and vectors stay
       // behind `docs.get`.
       const { content: _c, entries: _e, embedding: _m, ...thin } = d as any;
@@ -794,10 +800,14 @@ export const search = query({
     query: v.string(),
     doc_type: v.optional(v.string()),
     limit: v.optional(v.number()),
+    // An agent is asking (lib/noMemory.ts sessionLeftOut): the docs the sessions left out wrote are not found.
+    agent_read: v.optional(v.boolean()),
+    no_memory: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token, false);
     if (!auth) throw new Error("Unauthorized");
+    const leftOut = docLeftOut(ctx, args);
 
     // Search the whole title index, then apply the owner-or-team gate — the
     // user_id filter field would hide teammates' team docs that `cast doc show`
@@ -815,7 +825,7 @@ export const search = query({
     const visible: typeof results = [];
     for (const d of results) {
       if (d.archived_at) continue;
-      if (await canAccessDoc(ctx, auth.userId, d)) visible.push(d);
+      if ((await canAccessDoc(ctx, auth.userId, d)) && !(leftOut && (await leftOut(d)))) visible.push(d);
       if (visible.length >= limit) break;
     }
     return visible;

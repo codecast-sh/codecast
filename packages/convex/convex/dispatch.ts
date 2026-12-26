@@ -132,6 +132,7 @@ import { DISPATCHABLE_CONVERSATION_FIELDS, CLOUD_SESSION_SOURCES, type CloudSess
 import { claimProjectDefaultSession, readableProject } from "./sessionProjects";
 import { insertProject } from "./projects";
 import { provisionalTitle } from "./lib/provisionalTitle";
+import { noMemoryFor } from "./lib/sessionStarts";
 
 type TableConfig =
   | {
@@ -1179,7 +1180,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     });
   },
 
-  createSession: async (ctx, userId, [opts]: [{ agent_type?: string; project_path?: string; git_root?: string; session_id?: string; linked_object?: { type: string; id: string }; model?: string; effort?: string; isolated?: boolean; worktree_name?: string; stable_mode?: string; stable_exclude?: string[]; target_device_id?: string; target_picked?: boolean; cloud_device_id?: string; cloud_workspace?: string; cloud_start_from?: string; agent_definition?: string; claude_profile?: string; codex_profile?: string; opencode_profile?: string; private?: boolean; team?: boolean; team_visibility?: string; first_message?: string; first_message_client_id?: string; project_id?: string; project_default?: boolean; new_project?: { title: string; client_key?: string; description?: string; team_id?: string }; priority?: string; /** Ignored: a tab from before milestones went still sends them (pl-1199). */ priority_step?: string; plan?: string; /** Started to do the linked task (SessionStart). */ task_start?: boolean; fire_and_forget?: boolean; first_message_images?: string[] }]) => {
+  createSession: async (ctx, userId, [opts]: [{ agent_type?: string; project_path?: string; git_root?: string; session_id?: string; linked_object?: { type: string; id: string }; model?: string; effort?: string; isolated?: boolean; worktree_name?: string; stable_mode?: string; stable_exclude?: string[]; target_device_id?: string; target_picked?: boolean; cloud_device_id?: string; cloud_workspace?: string; cloud_start_from?: string; agent_definition?: string; claude_profile?: string; codex_profile?: string; opencode_profile?: string; private?: boolean; no_memory?: boolean; team?: boolean; team_visibility?: string; first_message?: string; first_message_client_id?: string; project_id?: string; project_default?: boolean; new_project?: { title: string; client_key?: string; description?: string; team_id?: string }; priority?: string; /** Ignored: a tab from before milestones went still sends them (pl-1199). */ priority_step?: string; plan?: string; /** Started to do the linked task (SessionStart). */ task_start?: boolean; fire_and_forget?: boolean; first_message_images?: string[] }]) => {
     // Fire and forget: this same create, out of sight, with the request as its first turn (spawn.ts).
     if (opts.fire_and_forget && !isHostedAgentType(opts.agent_type)) return await createFireAndForget(ctx, userId, opts, (rest) => SIDE_EFFECTS.createSession(ctx, userId, [rest]));
     // A hosted conversation (the simple lane's assistant) runs in this
@@ -1411,9 +1412,8 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
       // Stamp the plan so the inbox can group plan workers even without a viable
       // parent session to nest under (the grouping fallback).
       ...(workerPlanId ? { active_plan_id: workerPlanId } : {}),
-      ...(parentConversationId
-        ? { parent_conversation_id: parentConversationId, is_subagent: true }
-        : {}),
+      ...(parentConversationId ? { parent_conversation_id: parentConversationId, is_subagent: true } : {}),
+      ...(await noMemoryFor(ctx, opts.no_memory, parentConversationId)),
       // "Run in the cloud": park the row on the host before anything is queued.
       // The same pair createQuickSession stamps — the web's deferred create just
       // reaches this side effect instead of that mutation.

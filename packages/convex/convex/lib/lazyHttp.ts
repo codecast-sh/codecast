@@ -17,6 +17,9 @@
 import { httpRouter, type HttpRouter, type RoutableMethod } from "convex/server";
 import { httpAction } from "../_generated/server";
 
+/** The router http.ts is made through: its session-reading routes ask the no-memory gate first. */
+export { gateMemoryRoutes } from "./noMemoryGate";
+
 type Handler = (ctx: any, request: Request) => Promise<Response>;
 
 // An httpAction() value wraps its function in a guard that warns when called

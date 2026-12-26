@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { resolveAgentLaunch, type AgentDefinitionSpec } from "@codecast/shared/contracts";
-import { SAFE_MODE_DENY_RULES, SAFE_MODE_MANDATE, definitionLaunchFlags, definitionLaunchFragment } from "./agentLaunch.js";
+import { SAFE_MODE_DENY_RULES, SAFE_MODE_MANDATE, appendedPrompt, definitionLaunchFlags, definitionLaunchFragment } from "./agentLaunch.js";
 
 const reviewer: AgentDefinitionSpec = {
   name: "reviewer",
@@ -51,6 +51,13 @@ describe("definitionLaunchFragment", () => {
     expect(fs.readFileSync(file, "utf8")).toBe(`You review.\n\n${SAFE_MODE_MANDATE}`);
     expect(fs.statSync(file).mode & 0o777).toBe(0o600);
   });
+  test("the line of a session without memory joins the definition's own prompt in the one file", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-prompts-"));
+    const escape = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+    const { fragment } = definitionLaunchFragment(reviewer, "claude", { dir, key: "conv-3", escape, extraPrompt: "THE LINE" });
+    expect(fragment.match(/--append-system-prompt/g)).toHaveLength(1);
+    expect(fs.readFileSync(path.join(dir, "conv-3.md"), "utf8")).toBe("You review.\n\nTHE LINE");
+  });
   test("a client with no prompt flag gets no file and a warning", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-prompts-"));
     const { fragment, warning } = definitionLaunchFragment(reviewer, "codex", { dir, key: "conv-2", escape: (s) => s });
@@ -89,5 +96,14 @@ describe("a definition's subagents", () => {
     const flags = definitionLaunchFlags(resolveAgentLaunch(station, { agent: "codex" }, "codex"), "codex");
     expect(flags.args).not.toContain("--agents");
     expect(flags.dropped.join(" ")).toContain("subagents");
+  });
+});
+
+describe("appendedPrompt", () => {
+  test("joins the prompts that are set into the one an SDK host appends, and is nothing when none is", () => {
+    expect(appendedPrompt(undefined, undefined)).toEqual({});
+    expect(appendedPrompt("A", undefined)).toEqual({ appendSystemPrompt: "A" });
+    expect(appendedPrompt(undefined, "LINE")).toEqual({ appendSystemPrompt: "LINE" });
+    expect(appendedPrompt("A", "LINE")).toEqual({ appendSystemPrompt: "A\n\nLINE" });
   });
 });

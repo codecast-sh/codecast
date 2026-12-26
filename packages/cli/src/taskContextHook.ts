@@ -16,6 +16,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { formatTaskResume, formatTaskResumeUnavailable, restoresTaskContext, type TaskResumeContext } from "@codecast/shared/tasks";
 import { fitProjectContextBlock, utf8Bytes, type ProjectContext } from "@codecast/shared/contracts/projectContext";
+import { projectWithoutMemory } from "@codecast/shared/contracts/noMemoryLaunch";
 import { readTaskPulseFor } from "./taskPulse.js";
 import { checkoutWords } from "./checkoutWords.js";
 import { STABLE_CONTEXT_BUDGET, codecastHooksDir, installCodexSessionStartHook, removeCodexSessionStartHook, wrapForClient, type StableHookClient, type StableContextConfig } from "./stableContext.js";
@@ -133,7 +134,8 @@ export async function projectContextFor(
   const session = payload.session_id || payload.sessionId;
   if (!session) return null;
   try {
-    const context = await read({ session });
+    // A session without memory (the daemon's flag in the hook's environment) gets its project back without the pinned docs.
+    const context = projectWithoutMemory(await read({ session }));
     return context ? fitProjectContextBlock(context, await room()) : null;
   } catch {
     return null;

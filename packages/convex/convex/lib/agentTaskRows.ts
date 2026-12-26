@@ -9,6 +9,7 @@ import { armedTriggerKindFor, type ArmedTriggerKind } from "../dormancy";
 import { runParentOf, triggerPrecheckErrored } from "@codecast/shared/contracts";
 import { hostedHomeStamp } from "../assistant/routines";
 import { makePermanent } from "./accessKeys";
+import { inheritNoMemory, noMemoryFor } from "./sessionStarts";
 import { nextCadenceRun } from "@platform/assistant/cadence";
 
 export type TaskCtx = { db: any; scheduler?: { runAfter: (delayMs: number, fn: any, args: any) => Promise<unknown> } };
@@ -225,6 +226,7 @@ export async function stampRunConversation(
     if (parentConv && parentConv.user_id.toString() === userId.toString()) {
       patch.parent_conversation_id = parent;
       patch.is_subagent = true;
+      Object.assign(patch, inheritNoMemory(parentConv));
     } else if (
       (firstStamp || opts.backfill) &&
       task.schedule_type !== "once" &&
@@ -234,6 +236,9 @@ export async function stampRunConversation(
     ) {
       patch.inbox_stashed_at = Date.now();
     }
+  } else if (firstStamp && !conv.no_memory) {
+    // Born with its parent already linked: the flag comes from that parent the first time the run is stamped.
+    Object.assign(patch, await noMemoryFor(ctx, undefined, conv.parent_conversation_id));
   }
   if (Object.keys(patch).length > 0) {
     await ctx.db.patch(conv._id, patch);

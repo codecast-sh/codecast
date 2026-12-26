@@ -59,6 +59,8 @@ export interface StableContextPart {
 export interface StableLaunchPrefs {
   stable_mode?: StableMode;
   stable_exclude?: string[];
+  /** Set by the daemon from the session's server row at each launch (never by the new-session page): the block has no recent sessions and no project memory (docs/architecture/no-memory.md). */
+  no_memory?: boolean;
 }
 
 // Env vars the daemon sets on a spawned agent process so the SessionStart
@@ -129,4 +131,11 @@ export function isExcludedStableItem(id: string, exclude: string[]): boolean {
     const norm = e.toLowerCase();
     return norm === id.toLowerCase() || norm === short || id.toLowerCase().startsWith(norm);
   });
+}
+
+/** The mode a launch runs in: its own prefs over the machine's config, null when it is off. */
+export function stableLaunchMode(configMode: string | undefined | null, prefs?: { stable_mode?: string }): "team" | "solo" | null {
+  if (prefs?.stable_mode === "off") return null;
+  if (prefs?.stable_mode === "team" || prefs?.stable_mode === "solo") return prefs.stable_mode;
+  return configMode === "team" || configMode === "solo" ? configMode : null;
 }

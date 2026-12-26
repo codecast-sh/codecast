@@ -17,6 +17,8 @@
     "./contracts/agentNotice": "./contracts/agentNotice.ts",
     "./contracts/agentAccess": "./contracts/agentAccess.ts",
     "./contracts/accessHeaders": "./contracts/accessHeaders.ts",
+    "./contracts/memoryCaller": "./contracts/memoryCaller.ts",
+    "./contracts/noMemoryLaunch": "./contracts/noMemoryLaunch.ts",
     "./contracts/ingestEndpoint": "./contracts/ingestEndpoint.ts",
     "./contracts/convexSite": "./contracts/convexSite.ts",
     "./contracts/closeCascade": "./contracts/closeCascade.ts",

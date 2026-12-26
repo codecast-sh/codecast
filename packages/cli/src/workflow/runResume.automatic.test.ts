@@ -24,6 +24,14 @@ describe("automaticResumeRefusal", () => {
     expect(runPaneCommand(["cast"], "run1", { log: "l", path: "p", automatic: true }).slice(-5)).toEqual(["cast", "workflow", "run-daemon", "run1", "--automatic"]);
     expect(runPaneCommand(["cast"], "run1", { log: "l", path: "p" }).slice(-4)).toEqual(["cast", "workflow", "run-daemon", "run1"]);
   });
+
+  test("a runner of a run without memory starts with its switches in its env, and any other runner's command is unchanged", () => {
+    const plain = runPaneCommand(["cast"], "run1", { log: "l", path: "p" });
+    expect(runPaneCommand(["cast"], "run1", { log: "l", path: "p", env: {} })).toEqual(plain);
+    const quiet = runPaneCommand(["cast"], "run1", { log: "l", path: "p", env: { CODECAST_NO_MEMORY: "1", GROK_MEMORY: "0" } });
+    expect(quiet.slice(quiet.indexOf("/usr/bin/env"))).toEqual(["/usr/bin/env", "CODECAST_NO_MEMORY=1", "GROK_MEMORY=0", "cast", "workflow", "run-daemon", "run1"]);
+    expect(quiet.slice(0, quiet.indexOf("/usr/bin/env"))).toEqual(plain.slice(0, plain.indexOf("cast")));
+  });
 });
 
 describe("a resumed runner at a line-deploy's Send", () => {

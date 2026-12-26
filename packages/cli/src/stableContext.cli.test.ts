@@ -325,3 +325,35 @@ describe("cast install --disable", () => {
     }]);
   }, 20_000);
 });
+
+describe("stable-context hook of a session without memory", () => {
+  test("the daemon's flag in the environment drops the recent sessions and says so, and the same start without it keeps them", async () => {
+    const home = scratchHome();
+    const conversations = [{ id: "conversation1", title: "Prior work on billing", updated_at: Date.now(), message_count: 3, preview: [] }];
+    const server = http.createServer((req, res) => {
+      req.resume();
+      res.setHeader("Content-Type", "application/json");
+      res.end(req.url === "/cli/feed" ? JSON.stringify({ conversations }) : "{}");
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("missing test server address");
+      fs.writeFileSync(path.join(home, ".codecast", "config.json"), JSON.stringify({
+        auth_token: "test-token", convex_url: `http://127.0.0.1:${address.port}`, stable_mode: "solo", auto_update: false,
+      }));
+      await warmScope(home, address.port, "/tmp/project");
+      const payload = JSON.stringify({ session_id: "session-123", cwd: "/tmp/project" });
+      const ordinary = await runCli(home, ["stable-context"], payload, { CODECAST_STABLE_MODE: "solo" });
+      expect(ordinary.stdout).toContain("Prior work on billing");
+      expect(ordinary.stdout).not.toContain("without memory");
+      const quiet = await runCli(home, ["stable-context"], payload, { CODECAST_STABLE_MODE: "solo", CODECAST_NO_MEMORY: "1" });
+      expect(quiet.code).toBe(0);
+      expect(quiet.stdout).not.toContain("Prior work on billing");
+      expect(quiet.stdout).toContain("This session runs without memory");
+      expect(quiet.stdout).toContain("cast search");
+    } finally {
+      await new Promise<void>((resolve, reject) => server.close((err) => err ? reject(err) : resolve()));
+    }
+  }, 30_000);
+});

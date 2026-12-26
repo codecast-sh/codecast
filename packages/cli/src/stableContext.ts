@@ -10,6 +10,9 @@ import crypto from "crypto";
 import fs from "fs";
 import path from "path";
 import { writeFileAtomicAsync } from "./fsAtomic.js";
+import { callerHeaders } from "@codecast/shared/contracts/memoryCaller";
+import { NO_MEMORY_ENV, NO_MEMORY_LINE } from "@codecast/shared/contracts/noMemoryLaunch";
+import { sessionIdFromEnv } from "./sessionIdentity.js";
 import { keyedSerial } from "./invalidateSync.js";
 import {
   isExcludedStableItem,
@@ -73,6 +76,8 @@ export interface BuildStableContextOptions {
   claude?: "split" | "org" | "whole";
   /** Where the reads are cached (tests). */
   cacheDir?: string;
+  /** The session runs without memory: no recent sessions, no pinned docs, and the line that says so. */
+  noMemory?: boolean;
 }
 
 export interface BuiltStableContext {
@@ -83,6 +88,16 @@ export interface BuiltStableContext {
   data: StableContextData;
   /** Rendered from the cache or from a partial read, so the cache wants a refresh. */
   stale?: boolean;
+}
+
+// What a session without memory is given when stable mode is off for it: the one
+// line that says it runs without memory, and nothing a person turned off (no feed,
+// no project, no org). The card of what was injected is not written for it.
+const LINE_ONLY = new WeakSet<object>();
+export function noMemoryLineOnly(): BuiltStableContext {
+  const data: StableContextData = { mode: "solo", injected_at: Date.now(), items: [] };
+  LINE_ONLY.add(data);
+  return { text: NO_MEMORY_LINE, data };
 }
 
 /** One scope's reads (a mode, a project scope, a directory). A read that failed is null. */
@@ -229,9 +244,12 @@ async function liveStableReads(
   const feed = (async () => {
     const response = await fetch(`${siteUrl}/cli/feed`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      // The recent sessions list is an agent read: the server leaves out a session started without memory.
+      headers: { "Content-Type": "application/json", ...callerHeaders({ session: sessionIdFromEnv(), conversation: opts.session ?? process.env.CODECAST_CONVERSATION_ID }) },
       body: JSON.stringify({
         api_token: config.auth_token,
+        // The list is for an agent whether or not a session is named (the warmer names none, and the next session starts from what it cached): the server leaves a session started without memory out.
+        agent_read: true,
         // Over-fetch by the exclusion count so excluding cards doesn't shrink
         // the injected feed below its normal size.
         limit: Math.min(limit + (opts.exclude?.length ?? 0), 30),
@@ -557,14 +575,16 @@ async function renderStableContext(opts: BuildStableContextOptions, reads: Stabl
     // The session's project (session-projects.md SP6). After compaction or a
     // resume the task context hook brings it back, so it is not printed twice.
     // Its instructions give way to fit the budget beside what leads this text; the whole text stays one command away (cast project show).
-    const project = reads.where?.project_context;
+    // A session without memory keeps the project's goal and instructions and loses its pinned docs (the cache holds them, built without a session).
+    const project = opts.noMemory && reads.where?.project_context ? { ...reads.where.project_context, memory: [], memory_more: 0, no_memory: true } : reads.where?.project_context;
     const rest = `${reads.mods ?? ""}${!reads.pool || reads.pool.flowsOn === false ? "" : await flowsLine(opts.cwd, reads.pool.rows, reads.pool.defaultFlow, !!reads.pool.undecided, reads.pool.retired)}`;
     let projectBlock = "";
     if (project && !restoresTaskContext(opts.start?.source)) {
       projectBlock = `\n\n${fitProjectContextBlock(project, STABLE_CONTEXT_BUDGET - PROJECT_FEED_RESERVE - Buffer.byteLength(orgBlock + rest))}`;
     }
-    const lead = `${orgBlock}${projectBlock}${rest}`.trim();
-    const result = reads.feed;
+    const lead = `${opts.noMemory ? `${NO_MEMORY_LINE}\n\n` : ""}${orgBlock}${projectBlock}${rest}`.trim();
+    // The recent sessions list is memory too.
+    const result = opts.noMemory ? undefined : reads.feed;
     if (!result && !lead && !org) return undefined;
 
     let conversations = ((result?.conversations ?? []) as any[])
@@ -620,6 +640,7 @@ export async function recordStableContext(
 ): Promise<void> {
   if (!config?.auth_token || !config?.convex_url) return;
   if (!payload.session_id && !payload.conversation_id) return;
+  if (LINE_ONLY.has(payload.data)) return;
   const siteUrl = config.site_url ?? config.convex_url.replace(".cloud", ".site");
   try {
     await fetch(`${siteUrl}/cli/stable-context`, {
@@ -686,6 +707,8 @@ export async function runStableContextHook(
     exclude: launch.exclude,
     cwd: payload.cwd || workspaceRoot || process.cwd(),
     session: launch.conversationId || sessionId,
+    // The daemon set it from the server row when it launched this process (a resume and a compaction run this hook again in the same environment).
+    ...(process.env[NO_MEMORY_ENV] === "1" ? { noMemory: true } : {}),
   };
   // Each hook builds its own part, since the two run at once. The one that
   // prints the rest renders both, so its record says what the start was given.

@@ -28,6 +28,7 @@ import { CALL_LINE_WINDOW_MS, GOAL_BRIEF_MAX, MILESTONES_GONE, type PriorityProg
 import type { Doc, Id } from "./_generated/dataModel";
 import { OPEN_STATUSES, type Priority, type Result, cliWorkspace, criticalCounts, isOwner, listFor, owned, showFor, tokenUser } from "./priorityRead";
 import { positionOf } from "./lib/priorityGroup";
+import { hiddenSessions, sessionLeftOut } from "./lib/searchSelf";
 import { historyFor } from "./priorityHistory";
 import { passOn, prioritiesOn } from "./lib/priorityPassSchedule";
 import { doCreate, doWebCreate, typedOrigin } from "./priorityCreate";
@@ -360,20 +361,20 @@ export const archive = mutation({
 
 // `open`: the open ones, active then evaluating (`cast priorities ls`'s default).
 export const cliList = query({
-  args: { api_token: v.string(), status: statusArg, open: v.optional(v.boolean()), all: v.optional(v.boolean()), ...cliScope },
+  args: { api_token: v.string(), status: statusArg, open: v.optional(v.boolean()), all: v.optional(v.boolean()), ...cliScope, ...hiddenSessions },
   handler: async (ctx, args) => {
     const viewer = await tokenUser(ctx, args.api_token);
     if (!viewer) return { error: "Unauthorized" };
-    return await listFor(ctx, viewer, { workspace: cliWorkspace(viewer, args), status: args.status, ...(args.open ? { statuses: OPEN_STATUSES } : {}), all: args.all });
+    return await listFor(ctx, viewer, { workspace: cliWorkspace(viewer, args), status: args.status, ...(args.open ? { statuses: OPEN_STATUSES } : {}), all: args.all, leftOut: sessionLeftOut(args) });
   },
 });
 
 export const cliShow = query({
-  args: { api_token: v.string(), short_id: v.string() },
+  args: { api_token: v.string(), short_id: v.string(), ...hiddenSessions },
   handler: async (ctx, args) => {
     const viewer = await tokenUser(ctx, args.api_token);
     if (!viewer) return { error: "Unauthorized" };
-    const detail = await showFor(ctx, viewer, args.short_id);
+    const detail = await showFor(ctx, viewer, args.short_id, sessionLeftOut(args));
     if ("error" in detail) return detail;
     // Its owner, in the rollout, also reads its session, its done condition and the notes since the session last looked.
     const p = await owned(ctx, viewer, args.short_id);
@@ -544,11 +545,11 @@ export const cliLink = cliWrite({ short_id: v.string(), ref: v.string(), unlink:
 });
 
 export const cliHistory = query({
-  args: { api_token: v.string(), days: v.optional(v.number()), tz_offset_minutes: v.optional(v.number()), ...cliScope },
+  args: { api_token: v.string(), days: v.optional(v.number()), tz_offset_minutes: v.optional(v.number()), ...cliScope, ...hiddenSessions },
   handler: async (ctx, args) => {
     const viewer = await tokenUser(ctx, args.api_token);
     if (!viewer) return { error: "Unauthorized" };
-    return historyFor(ctx, viewer, { days: args.days, tz_offset_minutes: args.tz_offset_minutes, workspace: cliWorkspace(viewer, args) });
+    return historyFor(ctx, viewer, { days: args.days, tz_offset_minutes: args.tz_offset_minutes, workspace: cliWorkspace(viewer, args), leftOut: sessionLeftOut(args) });
   },
 });
 

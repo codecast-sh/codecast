@@ -190,7 +190,7 @@ describe.skipIf(process.platform === "win32")("osUserName", () => {
   test("a tmux server already running gets the user's name, and loses every session marker, though each call may fail", () => {
     const calls: string[] = [];
     cleanTmuxGlobalEnv((args) => { calls.push(args.join(" ")); throw new Error("unknown variable"); }, "ann");
-    expect(calls).toEqual([...AGENT_SCRUBBED_ENV_VARS.map((v) => `set-environment -gu ${v}`), "set-environment -g USER ann"]);
+    expect(calls).toEqual([...[...AGENT_SCRUBBED_ENV_VARS, "CODECAST_NO_MEMORY"].map((v) => `set-environment -gu ${v}`), "set-environment -g USER ann"]);
   });
 
   test("a USER already set is kept", () => {

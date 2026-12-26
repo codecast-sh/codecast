@@ -80,6 +80,8 @@ export interface ClaudeSdkBackendDeps {
    * `pinBy: "machine"` when the machine chose that pin, so a spent account yields to one with room.
    */
   resumeAccount: (conversationId: string, saved: string | undefined) => Promise<{ account?: string; pinBy?: AccountPinBy }>;
+  /** The environment a new host for this conversation starts with: the saved spec's, with what must come from the server's row at every launch asked again (the session's no-memory flag). Throws when it cannot be told. */
+  launchEnv?: (conversationId: string, spec: SdkLaunchSpec) => Promise<SdkLaunchSpec["env"]>;
   /** May this conversation's session come back in a new host now (the resume gate: lifecycle, owner)? */
   mayResume: (conversationId: string, sessionId: string, userInitiated: boolean) => Promise<boolean>;
   /**
@@ -473,7 +475,8 @@ export class ClaudeSdkBackend {
       if (placed.cwd !== binding.spec.cwd) this.deps.log(`[claude-sdk] ${binding.sessionId.slice(0, 8)} ran in ${binding.spec.cwd}, which is gone; resuming in ${placed.cwd}`);
       // The transcript and its model and effort are found under the folder the session ran in.
       const base = { ...binding.spec, sessionId: binding.sessionId, resume };
-      const spec = { ...(resume ? this.withResumeModelEffort(base) : base), cwd: placed.cwd };
+      const planned = { ...(resume ? this.withResumeModelEffort(base) : base), cwd: placed.cwd };
+      const spec = this.deps.launchEnv ? { ...planned, env: await this.deps.launchEnv(conversationId, planned) } : planned;
       const { account, pinBy: accountPinBy } = await this.deps.resumeAccount(conversationId, binding.account);
       const { accountPinBy: _held, ...rest } = binding;
       this.bindings.set(conversationId, { ...rest, hostId: spec.sessionId, spec, account, ...(accountPinBy ? { accountPinBy } : {}) });

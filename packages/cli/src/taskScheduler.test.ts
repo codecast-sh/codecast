@@ -267,6 +267,18 @@ describe("spawned run launch flags", () => {
     expect(script).not.toContain("/x 2>");
   });
 
+  it("a run of a session without memory starts its agent with the switches, and any other run's script is unchanged", () => {
+    const input = { agentType: "claude" as const, agentBin: "claude", extraAgentArgs: ["--session-id", "u1"], promptFile: "/tmp/p.txt", scriptFile: "/tmp/s.sh" };
+    const plain = buildRunScript(input);
+    expect(plain).not.toContain("MEMORY");
+    expect(buildRunScript({ ...input, env: {} })).toBe(plain);
+    const quiet = buildRunScript({ ...input, env: { CODECAST_NO_MEMORY: "1", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" } });
+    const lines = quiet.split("\n");
+    expect(lines).toContain("export CODECAST_NO_MEMORY='1'");
+    expect(lines).toContain("export CLAUDE_CODE_DISABLE_AUTO_MEMORY='1'");
+    expect(lines.indexOf("export CODECAST_NO_MEMORY='1'")).toBeLessThan(lines.findIndex((l) => l.includes(" -p ")));
+  });
+
   it("uses codex's -m for a codex trigger", () => {
     const { agentBin, extraAgentArgs } = buildRunLaunch(
       { ...spawnTask("t1"), agent_type: "codex", model: "gpt-5.3-codex" },

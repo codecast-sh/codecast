@@ -6,7 +6,7 @@ import { httpAction } from "../_generated/server";
 import { internal } from "../_generated/api";
 import { cliErrorReply } from "./cliErrorStatus";
 
-const CLI_CORS_HEADERS = {
+export const CLI_CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
   "Access-Control-Allow-Headers": "Content-Type",

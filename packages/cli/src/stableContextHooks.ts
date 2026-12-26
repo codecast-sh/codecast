@@ -14,6 +14,7 @@ import {
   type StableLaunchPrefs,
   type StableMode,
 } from "@codecast/shared/contracts";
+import { NO_MEMORY_ENV } from "@codecast/shared/contracts/noMemoryLaunch";
 import { STABLE_FEED_HOOK_FILE, STABLE_FEED_REST_HOOK_FILE } from "./codecastOwned.js";
 import { defaultConfigDir, HOOK_STATE_DIR } from "./config/configDir.js";
 import { STABLE_CONTEXT_PART_ENV, STABLE_CONTEXT_SERVED_VERB } from "./fastPath.js";
@@ -152,11 +153,13 @@ esac
 
 # A terminal start (no launch overrides from the daemon) prints its folder's
 # block, rendered by the last refresh, with shell builtins only: a process here
-# costs the agent tens of milliseconds on a loaded machine. ${part === "org" ? `${STABLE_FEED_REST_HOOK_FILE}
+# costs the agent tens of milliseconds on a loaded machine. A session
+# without memory never takes this: the folder's block holds recent sessions and
+# pinned docs, so its start is built by the command, which leaves them out. ${part === "org" ? `${STABLE_FEED_REST_HOOK_FILE}
 # records the start and refreshes the block.` : `A detached
 # \`codecast ${STABLE_CONTEXT_SERVED_VERB}\` records it and refreshes it.`} A resume, a payload this can't
 # read, or a folder with no block takes the full path.
-if [ -z "\${${STABLE_ENV_CONVERSATION_ID}:-}\${${STABLE_ENV_EXCLUDE}:-}\${${STABLE_ENV_MODE}:-}\${${STABLE_ENV_GLOBAL}:-}" ]; then
+if [ -z "\${${STABLE_ENV_CONVERSATION_ID}:-}\${${STABLE_ENV_EXCLUDE}:-}\${${STABLE_ENV_MODE}:-}\${${STABLE_ENV_GLOBAL}:-}\${${NO_MEMORY_ENV}:-}" ]; then
   INPUT=""; CFG=""; BODY=""
   IFS= read -r -d '' INPUT || true
   [ -f "$CONFIG_FILE" ] && { IFS= read -r -d '' CFG < "$CONFIG_FILE" || true; }

@@ -134,6 +134,24 @@ describe("ClaudeSdkBackend", () => {
     expect(b.backend.owns("conv1")).toBe(false);
   }, T);
 
+  test("a host that died comes back with the environment the row gives now, and does not come back when the row cannot be read", async () => {
+    const world = fakeWorld(["text", "text"]);
+    worlds.push(world);
+    let answer: Record<string, string> | Error = { CODECAST_NO_MEMORY: "1" };
+    const b = makeBackend(world, undefined, { transcriptExists: () => false, launchEnv: async (_c, spec) => { if (answer instanceof Error) throw answer; return { ...spec.env, ...answer }; } });
+    await b.backend.start("conv1", world.spec());
+    expect(b.backend.specFor("conv1")!.env.CODECAST_NO_MEMORY).toBeUndefined();
+    const { readHostState } = await import("./client.js");
+    process.kill(readHostState(world.spec().sessionId, world.hostDir)!.pid, "SIGKILL");
+    await until(() => b.stopped.length, 60_000, "gone");
+    answer = new Error("the server did not say");
+    await expect(b.backend.deliver("conv1", "m1", "hi")).rejects.toThrow(/did not say/);
+    answer = { CODECAST_NO_MEMORY: "1" };
+    await b.backend.deliver("conv1", "m2", "Reply with exactly the word pong and nothing else.");
+    await until(() => b.activity.some((a) => a.turnCompletedAt), 240_000, "turn end");
+    expect(b.backend.specFor("conv1")!.env.CODECAST_NO_MEMORY).toBe("1");
+  }, T);
+
   test("a dead host whose session has no transcript starts fresh; a refused resume stays down", async () => {
     const world = fakeWorld(["text", "text"]);
     worlds.push(world);
