@@ -272,6 +272,26 @@ describe("credential files", () => {
     expect(await syncTick(local, state, hostSide(), opts)).toEqual({ kind: "idle" });
   });
 
+  test.each([
+    ["the laptop changes", "laptop", "NEW\n"],
+    ["the laptop deletes", "laptop", null],
+    ["the host changes", "host", "NEW\n"],
+    ["the host deletes", "host", null],
+  ] as const)("one an earlier sync carried and %s stays as it was on the other side", async (_, side, now) => {
+    const state = await carriedBefore("ops/key.pem");
+    const [mine, other] = side === "laptop" ? [local, hostDir] : [hostDir, local];
+    if (now === null) fs.rmSync(path.join(mine, "ops/key.pem"));
+    else put(mine, "ops/key.pem", now);
+    // Edits on both sides, so each side is written to while the file differs.
+    put(local, "b.txt", "laptop edit\n");
+    put(hostDir, "a.txt", "host edit\n");
+    expect(await syncTick(local, state, hostSide(), opts)).toEqual({ kind: "synced", toLaptop: ["a.txt"], toHost: ["b.txt"] });
+    put(mine, "b.txt", "again\n");
+    await syncTick(local, state, hostSide(), opts);
+    expect(read(other, "b.txt")).toBe("again\n");
+    expect([read(mine, "ops/key.pem"), read(other, "ops/key.pem")]).toEqual([now, "SAME\n"]);
+  });
+
   test("one git stops tracking on one side is not deleted on the other", async () => {
     put(hostDir, ".env", "TRACKED\n");
     git(hostDir, "add", "-f", ".env");
