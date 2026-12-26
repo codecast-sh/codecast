@@ -40,7 +40,9 @@ import { remapContextPaths } from "../cloud/mirror/transform.js";
 import { mirrorUntouchedInCheckoutScript } from "../cloud/mirror/apply.js";
 export { cwdFromTranscript, resolveLocalSession, slugToCwd, type LocalSession } from "./localSession.js";
 import { GIT_PUSH } from "../gitPush.js";
-import { credentialPushScript, replaceFromStdin, shq } from "./credentialPush.js";
+import { credentialPushScript, replaceFromStdin } from "./credentialPush.js";
+import { keptOnHost, onlyThereReason } from "./onlyHere.js";
+import { shq } from "../shq.js";
 export { shq };
 import { SHARED_HOST_PUSH_GUARD, SHARED_HOST_REFUSAL, SHARED_HOST_REFUSED_STATUS } from "./sharedHostGuard.js";
 
@@ -505,6 +507,9 @@ function planLanding(host: RemoteHost, localRoot: string, remotePath: string, ur
   const date = git(localRoot, ["log", "-1", "--format=%cI", head]);
   const commit = merged === tree(sent) && head === local ? sent : git(localRoot, ["commit-tree", merged, "-p", head, "-m", buildSnapshotMessage({ branch })], { ...SNAPSHOT_IDENTITY, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date });
 
+  // On another branch the host first checks out `start`, which can hold a file the merged tree does not.
+  const kept = (sameBranch ? [merged] : [tree(start), merged]).map((to) => keptOnHost([...sshBase(host), sshDestination(host)], localRoot, remotePath, tree(hostSnap), to)).find(Boolean);
+  if (kept) throw new Error(onlyThereReason(kept, `the host, in ${remotePath}`));
   const apply = [
     `cd ${q}`,
     `[ "$(git rev-parse HEAD)" = ${shq(hostHead)} ]`,
@@ -552,7 +557,10 @@ export function clearHostLeftovers(host: RemoteHost, localRoot: string, remoteRo
     if ((there.ok ? there.out : null) !== here) return `${rel} on the host differs from this folder`;
   }
   try {
-    ssh(host, `cd ${shq(remoteRoot)} && [ "$(git rev-parse HEAD)" = ${shq(hostHead)} ] && ${retreeShell(git(localRoot, ["rev-parse", `${snap.out}^{tree}`]), git(localRoot, ["rev-parse", `${hostHead}^{tree}`]))} && git reset -q`);
+    const [from, to] = [snap.out, hostHead].map((c) => git(localRoot, ["rev-parse", `${c}^{tree}`])) as [string, string];
+    const kept = keptOnHost([...sshBase(host), sshDestination(host)], localRoot, remoteRoot, from, to);
+    if (kept) return `${kept} is only on the host, and clearing its checkout would replace it`;
+    ssh(host, `cd ${shq(remoteRoot)} && [ "$(git rev-parse HEAD)" = ${shq(hostHead)} ] && ${retreeShell(from, to)} && git reset -q`);
     return null;
   } catch {
     return "the host checkout changed after its work came home";
