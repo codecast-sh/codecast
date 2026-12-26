@@ -308,7 +308,7 @@ function shippedSlugOf(src: string, raw: RawGraph): string | null {
   return ownResults || readsPersonalFiles ? "personal" : null;
 }
 
-const STRING_FIELDS = ["prompt", "script", "doc", "card", "stop", "goal", "guide"];
+const STRING_FIELDS = ["prompt", "script", "doc", "card", "stop", "goal", "guide", "dry_run"];
 const ID_FIELDS = ["asker", "answerer", "retry_target", "no_slot", "resume", "subagent_of"];
 
 /**
@@ -382,6 +382,9 @@ function expandFlows(raw: RawGraph, dir: string | undefined, read: ReadFile, res
     const varRefs = new RegExp(`\\$(${alt})(?=\\.)`, "g");
     const condRefs = new RegExp(`(^|[^\\w.$])(${alt})(?=\\.)`, "g");
     const withParams = paramSubstitution(seg.attrs.params, attrs, `${raw.name}: ${id}'s`);
+    // A segment composed with its `dry_run` param set lands nothing: each step it becomes says so, its entry included.
+    const dry = withParams("$dry_run");
+    if (dry && dry !== "$dry_run") marks.dry_run = dry;
     const rewrite = (text: string) => withParams(alt ? text.replace(varRefs, (_m, sid: string) => `$${p}${sid}`) : text);
     const rewriteCondition = (c: string) => withParams(alt ? c.replace(condRefs, (_m, pre: string, sid: string) => `${pre}${p}${sid}`) : c);
     const out = edges.filter((e) => e.from === id);
