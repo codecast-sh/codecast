@@ -1,4 +1,5 @@
 import type { AgentClientId } from "@codecast/shared/contracts";
+import { summaryTimes } from "./compactionCoverage.js";
 import { extractInlineImages } from "./inlineImage.js";
 import { parseMirrorTranscript, type MirrorReadOptions, type MirrorTextRewrite } from "./cloudAgents/transcript.js";
 import { extractSentFiles, type SyncFile } from "./userFiles.js";
@@ -127,6 +128,8 @@ export interface ParsedMessage {
    *  fresh uuid, and the uuid codecast sent it with is attachment.source_uuid.
    *  The echo ledger pairs an exact-uuid delivery by either. */
   sourceUuid?: string;
+  /** On a compaction summary written ahead of its compaction (compactionCoverage.ts). */
+  coversUntil?: number;
 }
 
 export interface ClaudeUsage {
@@ -248,10 +251,13 @@ export function extractMessages(entries: ClaudeSessionEntry[], onEmit?: ClaudeEm
   let lastDequeue: { content: string; timestamp: number; receiptTimestamp: number; timestampPresent: boolean; nativeTimestamp: unknown } | null = null;
   let lastEmittedTimestamp = 0;
   let lastEmittedReceiptTimestamp = 0;
+  let latestEntryTimestamp = 0;
 
   for (const entry of entries) {
     const timestamp = entry.timestamp ? new Date(entry.timestamp).getTime() : Date.now();
     const receiptTimestamp = entry.timestamp ? timestamp : 0;
+    const filed = entry.isCompactSummary ? summaryTimes(timestamp, latestEntryTimestamp) : { timestamp };
+    latestEntryTimestamp = Math.max(latestEntryTimestamp, receiptTimestamp);
 
     if (entry.type === "system") {
       if (entry.content && entry.subtype) {
@@ -444,7 +450,7 @@ export function extractMessages(entries: ClaudeSessionEntry[], onEmit?: ClaudeEm
         uuid: entry.uuid,
         role,
         content: textContent,
-        timestamp,
+        ...filed,
         thinking: thinking || undefined,
         toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
         toolResults: toolResults.length > 0 ? toolResults : undefined,
@@ -457,7 +463,7 @@ export function extractMessages(entries: ClaudeSessionEntry[], onEmit?: ClaudeEm
       });
       onEmit?.(messages[messages.length - 1], entry, receiptTimestamp);
       lastEmittedReceiptTimestamp = Math.max(lastEmittedReceiptTimestamp, receiptTimestamp);
-      lastEmittedTimestamp = Math.max(lastEmittedTimestamp, timestamp);
+      lastEmittedTimestamp = Math.max(lastEmittedTimestamp, filed.timestamp);
     }
 
     // Remember whether this was a slash-command invocation so the next entry (its isMeta
