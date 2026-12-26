@@ -39,6 +39,7 @@ import { withOwnerShown } from "../../lib/withOwner";
 import "./modernSessionCard.css";
 import { PriorityRankChip } from "./PriorityRankChip";
 import { useQueuedPlace } from "../../hooks/useWorkQueue";
+import { withShepherdOthers } from "../../lib/prStatusOthers";
 
 // The inbox session card in the Modern style: the same props as SessionCardView
 // (SessionCard chooses between them by the person's style), drawn for a glance.
@@ -246,7 +247,8 @@ export function ModernSessionCardView({
   if (!ship) {
     chips.push(<ModernBranchChip key="branch" session={session} showBranch={chrome.showBranchPill} className="shrink-[100] min-w-[3rem]" />);
   }
-  if (linkedPrs?.length) chips.push(<LinkedPrChips key="prs" prs={linkedPrs} shepherdedId={ship ? null : session.pr_status?.pr_id} max={1} className="shrink-0" />);
+  const morePrs = withShepherdOthers(session.pr_status, linkedPrs ?? [], !!ship);
+  if (morePrs.length) chips.push(<LinkedPrChips key="prs" prs={morePrs} shepherdedId={ship ? null : session.pr_status?.pr_id} max={1} className="shrink-0" />);
   if (session.active_task) {
     chips.push(<SessionTaskChip key="task" task={session.active_task} className={`${chipClass} shrink-[10] min-w-[3rem]`} />);
   } else if (session.active_plan) {

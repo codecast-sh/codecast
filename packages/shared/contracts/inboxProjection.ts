@@ -1401,6 +1401,10 @@ export interface ProjectableInboxRow extends WorkingSetRow, Omit<OwnersModelRow,
     title?: string;
     state: string;
     at: number;
+    /** Set for a pull request the person's own machine watches (no GitHub App): when it last looked, and why it cannot. */
+    watch?: { looked_at: number; problem?: "signed_out" | "no_access" | "not_found" | "rate_limited" };
+    /** The session's other open pull requests, newest first. */
+    others?: { pr_id: string; repository: string; number: number; title?: string; state: string; watch?: { looked_at: number; problem?: "signed_out" | "no_access" | "not_found" | "rate_limited" } }[];
   } | null;
   loop_state?: Pick<LoopState, "status" | "wakeup_at" | "fired_at" | "event_at"> | null;
   settle_verdict?: string | null;

@@ -122,7 +122,7 @@ function PrCard() {
           </Swap>
           <span className="inline-flex items-center gap-1.5 rounded-full px-2 py-[1px]" style={{ backgroundColor: "rgba(133,153,0,0.12)", color: SOL.green }}>
             <span className="prx-live h-1.5 w-1.5 rounded-full" style={{ backgroundColor: SOL.green }} />
-            Wakes on changes
+            Wakes on what needs work
           </span>
         </div>
       </div>

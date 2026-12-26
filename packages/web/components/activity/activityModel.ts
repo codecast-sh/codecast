@@ -10,6 +10,8 @@
 //   open the thing                    → every item and outcome carries its link
 import type { Conversation } from "../../lib/conversationRow";
 import type { ExternalEventRecord } from "../../lib/externalEventRecord";
+import { prLink } from "../../lib/watchedPrLink";
+import type { WatchCard } from "@codecast/shared/contracts";
 import { prPath, shepherdStyle, type ExternalEventAccent } from "../../lib/externalEvents";
 import { PR_STATE_OF_KIND, SESSION_COMMIT_KINDS, SESSION_PUSH_KIND, prThreadKey as prKey, type PrStateWord } from "../../lib/externalEventOutcomes";
 import type { SessionStatus } from "../../lib/sessionStatus";
@@ -140,7 +142,7 @@ export function prThreads(events: readonly ExternalEventRecord[]): Map<string, P
 
 /** A PR from the session's own row (the shepherd's live state), which outranks
  *  what the events last said. */
-export function prFromStatus(pr: { repository: string; number: number; title?: string; state: string; at: number }): ActivityPr {
+export function prFromStatus(pr: { repository: string; number: number; title?: string; state: string; at: number; watch?: WatchCard | null }): ActivityPr {
   const look = shepherdStyle(pr.state);
   return {
     key: prKey(pr.repository, pr.number),
@@ -150,7 +152,7 @@ export function prFromStatus(pr: { repository: string; number: number; title?: s
     label: look.label,
     accent: look.accent,
     merged: pr.state === "merged",
-    href: prPath({ repository: pr.repository, number: pr.number }),
+    href: prLink(pr)?.href ?? null,
     at: pr.at,
   };
 }

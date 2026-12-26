@@ -140,6 +140,7 @@ export * from "./appSurfaces";
 export * from "./conversationFields";
 export * from "./issueLinks";
 export * from "./prRefs";
+export * from "./watchedPr";
 // The `--on <event>` vocabulary: which events a trigger can wait for, the
 // filter each name arms, and the labels the web renders. Shared because the
 // CLI and the two web trigger pages each held a copy, and they had drifted.

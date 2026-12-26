@@ -52,6 +52,8 @@ export async function followArmedTrigger(ctx: TaskCtx, conversationId: Id<"conve
 // Patch a trigger and keep its home's armed_trigger_kind in step, and its new
 // home's when the patch moves it.
 export async function patchTask(ctx: TaskCtx, task: Doc<"agent_tasks">, patch: Record<string, any>) {
+  // The row as it was before this write, for what judges the change after it (a fake db hands back the row it then mutates).
+  const rowBefore = { ...task };
   if ("originating_conversation_id" in patch) {
     patch = { ...patch, hosted_home: await hostedHomeStamp(ctx, patch.originating_conversation_id) };
   }
@@ -83,7 +85,7 @@ export async function patchTask(ctx: TaskCtx, task: Doc<"agent_tasks">, patch: R
   }
   // A run session the schedule now names as its last: the schedule's link must never dangle (a temporary session is made permanent).
   if (patch.last_run_conversation_id) await makePermanent(ctx, patch.last_run_conversation_id, triggerSpent(next.status) ? "task" : "schedule");
-  await followShepherdTrigger(ctx, task, next.status);
+  await followShepherdTrigger(ctx, rowBefore, next.status, patch);
   if (("run_at" in patch || "status" in patch) && next.status === "scheduled") await scheduleProjectFire(ctx, next, next.run_at);
 }
 
@@ -95,16 +97,48 @@ export function triggerSpent(status: string): boolean {
 // A pull request is shepherded only while its trigger can fire: a cancel, a
 // kill or a spent retry turns shepherding off, and re-arming that same trigger
 // turns it back on.
-async function followShepherdTrigger(ctx: TaskCtx, task: Doc<"agent_tasks">, status: string): Promise<void> {
+//
+// The trigger may also hold a message for pull requests other than its own (the lead's carries the followers',
+// lib/prWakeBatch), and nothing else in the code sees every write that makes it unable to deliver that message as it
+// stands, so the others hear of it here, from the row as it was before the write (lib/prWakeUnread):
+//   - spent (a merge, a cancel, off): the others get their reasons back, on their own triggers. Not for a kill: the
+//     whole session goes, the others with it, and the undo brings them back together;
+//   - re-armed after a kill: every pull request of the message gets its reasons back (re-arming drops the run_at, so
+//     the message could not go out as it was anyway);
+//   - paused: everyone on it gets their reasons back and its run_at goes, so a resume never delivers a message that
+//     names pull requests which were told on their own meanwhile. Resuming starts the owner's chain again.
+// The give-back itself is a mutation of its own (prShepherd.handBack, lib/prWakeUnread) that this schedules with the
+// row as it was: this file is imported by half the backend, and the prompt and chain code it would otherwise load
+// are not worth that closure (entryClosure.test.ts).
+async function followShepherdTrigger(ctx: TaskCtx, task: Doc<"agent_tasks">, status: string, patch: Record<string, any>): Promise<void> {
   const home = task.originating_conversation_id;
   if (!home || task.event_filter?.event_type !== "pr_shepherd") return;
-  if (triggerSpent(task.status) === triggerSpent(status)) return;
-  const prs: Doc<"pull_requests">[] = await ctx.db
-    .query("pull_requests")
-    .withIndex("by_shepherd_conversation", (q: any) => q.eq("shepherd_conversation_id", home))
-    .collect();
-  const pr = prs.find((row) => row.shepherd_task_id === task._id);
-  if (pr) await ctx.db.patch(pr._id, { shepherd_enabled: !triggerSpent(status) && pr.state === "open" });
+  const [wasSpent, isSpent] = [triggerSpent(task.status), triggerSpent(status)];
+  const killed = !!patch.canceled_on_kill_at && !task.canceled_on_kill_at;
+  // Of either table: a pull request the App serves, or one its owner's machine watches (lib/shepherdRows).
+  const owner = async (): Promise<{ _id: any; state: string } | undefined> => {
+    for (const table of ["pull_requests", "watched_pull_requests"] as const) {
+      const rows = await ctx.db.query(table).withIndex("by_shepherd_conversation", (q: any) => q.eq("shepherd_conversation_id", home)).collect();
+      const found = rows.find((row: any) => row.shepherd_task_id === task._id);
+      if (found) return found;
+    }
+    return undefined;
+  };
+  // A run that failed for the last time sent nothing, so its trigger is not read as running any more.
+  const held = { _id: task._id, originating_conversation_id: home, status: status === "failed" ? status : task.status, run_at: task.run_at, last_run_at: task.last_run_at };
+  const handBack = (mode: "spent" | "rearm" | "pause" | "resume", except?: Id<"pull_requests"> | Id<"watched_pull_requests">) =>
+    ctx.scheduler?.runAfter(0, internal.prShepherd.handBack, { task: held, mode, ...(except ? { except } : {}) });
+
+  if (!wasSpent && isSpent && !killed) await handBack("spent", (await owner())?._id);
+  else if (wasSpent && !isSpent && task.canceled_on_kill_at) await handBack("rearm");
+  else if (task.status !== "paused" && status === "paused") {
+    await handBack("pause");
+    if (task.run_at != null) await ctx.db.patch(task._id, { run_at: undefined });
+  } else if (task.status === "paused" && status === "scheduled") await handBack("resume");
+
+  if (wasSpent === isSpent) return;
+  const pr = await owner();
+  if (pr) await ctx.db.patch(pr._id, { shepherd_enabled: !isSpent && pr.state === "open" });
 }
 
 /**

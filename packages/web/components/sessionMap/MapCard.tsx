@@ -19,6 +19,7 @@ import { SessionInlineThread } from "../conversation/SessionInlineThread";
 import { ORG_STATE_META } from "../org/orgMeta";
 import { formatRelativeTime } from "../../lib/conversationFormat";
 import { CARD, HAIRLINE, type MapSession } from "./sessionMapModel";
+import { prStatusSig } from "../../lib/prStatusOthers";
 import "./sessionMap.css";
 
 export type MapLevel = "far" | "mid" | "close";
@@ -37,7 +38,7 @@ const screenSize = (px: number, max: number) => `clamp(${px}px, calc(${px}px / v
 
 /** The fields the mid card shows from the row; a heartbeat changes none of them. */
 const midSig = (r: InboxSession | undefined) =>
-  r ? [r.active_task?.short_id, r.active_task?.status, r.pr_status?.number, r.pr_status?.state, r.git_branch, r.worktree_branch, r.model, r.message_count, r.thread_state_status].join("\u0001") : "";
+  r ? [r.active_task?.short_id, r.active_task?.status, r.pr_status ? prStatusSig(r.pr_status) : "", r.git_branch, r.worktree_branch, r.model, r.message_count, r.thread_state_status].join("\u0001") : "";
 
 function MidBody({ s }: { s: MapSession }) {
   useInboxStore((st) => midSig(st.sessions[s.id]));
@@ -49,7 +50,7 @@ function MidBody({ s }: { s: MapSession }) {
       <div className="mt-auto flex flex-wrap items-center gap-x-[0.8em] gap-y-[0.4em]" style={{ color: "var(--sol-text-dim)" }}>
         {r?.active_task && <EntityIdPill shortId={r.active_task.short_id} compact />}
         {r?.pr_status && (
-          <span className="inline-flex items-center gap-[0.3em]"><GitPullRequest className="h-[1em] w-[1em]" />#{r.pr_status.number} {r.pr_status.state}</span>
+          <span className="inline-flex items-center gap-[0.3em]"><GitPullRequest className="h-[1em] w-[1em]" />#{r.pr_status.number} {r.pr_status.state}{!!r.pr_status.others?.length && <span className="tabular-nums" title={`${r.pr_status.others.length} more open pull requests`}>+{r.pr_status.others.length}</span>}</span>
         )}
         {branch && <span className="inline-flex min-w-0 max-w-full items-center gap-[0.3em] truncate"><GitBranch className="h-[1em] w-[1em] shrink-0" /><span className="truncate modern:font-mono">{branch}</span></span>}
         {!!r?.message_count && <span className="inline-flex items-center gap-[0.3em] tabular-nums"><MessageSquare className="h-[1em] w-[1em]" />{r.message_count}</span>}

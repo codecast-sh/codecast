@@ -3009,8 +3009,8 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     if (!isServerId(target?.id)) throw new Error("Nothing to ship yet");
     return await startShipCore(ctx as any, userId, target, { clientKey, decisionId });
   },
-  setPrShepherd: async (ctx, _userId, [prId, conversationId, enabled]: [string, string | undefined, boolean]) => {
-    return await ctx.runMutation!((api as any).prShepherd.setShepherd, { pr_id: prId, ...(conversationId ? { conversation_id: conversationId } : {}), enabled });
+  setPrShepherd: async (ctx, _userId, [prId, conversationId, enabled, wakes]: [string, string | undefined, boolean, ("work" | "everything") | undefined]) => {
+    return await ctx.runMutation!((api as any).prShepherd.setShepherd, { pr_id: prId, ...(conversationId ? { conversation_id: conversationId } : {}), enabled, ...(wakes ? { wakes } : {}) });
   },
   assignTaskToAgent: async (ctx, _userId, [shortId, agentType, initialMessage]: [string, string, string | undefined]) => {
     return await ctx.runMutation!((api as any).tasks.assignToAgent, { short_id: shortId, agent_type: agentType, ...(initialMessage !== undefined ? { initial_message: initialMessage } : {}) });

@@ -11,14 +11,17 @@ import React, { useState } from "react";
 import Link from "next/link";
 import { GitPullRequest } from "lucide-react";
 import type { ReachState } from "@codecast/shared/contracts/deployReach";
-import { accentSoft, accentVar, prPath } from "../lib/externalEvents";
+import { accentSoft, accentVar } from "../lib/externalEvents";
 import { CI_WORDS, LINKED_PR_LOOK, showsCi, type LinkedPr } from "../lib/sessionPullRequests";
 import type { PrStatus } from "../store/inboxStore";
+import type { WatchCard } from "@codecast/shared/contracts";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover";
 import { KEEP_DRAG_OFF_CARD, KEEP_OFF_CARD } from "../lib/keepOffCard";
 import { repoObjectId } from "../lib/entityLinks";
 import { useDeployReach } from "../hooks/useDeployReach";
 import { prFace } from "../lib/prStateGlyph";
+import { prLink } from "../lib/watchedPrLink";
+import { WatchStop } from "./WatchStop";
 
 type ChipProps = {
   status: PrStatus | null | undefined;
@@ -38,12 +41,13 @@ export function PrStatusChip(props: ChipProps) {
   const face = prFace(status.state, reach);
   const { Pr, After, accent } = face;
   const icon = size === "panel" ? "w-3 h-3" : "w-2.5 h-2.5";
-  const href = prPath({ repository: status.repository, number: status.number });
+  const link = prLink(status);
   const body = (
     <>
       <Pr aria-hidden className={`${icon} shrink-0`} />
       <span className="tabular-nums">#{status.number}</span>
       {After && <After aria-hidden data-pr-state={face.state} className={`${icon} shrink-0`} strokeWidth={face.state === "ci_red" ? 3 : 2.25} />}
+      {status.watch && <WatchStop watch={status.watch} className={icon} />}
       <span className="sr-only">{face.phrase}</span>
     </>
   );
@@ -54,16 +58,24 @@ export function PrStatusChip(props: ChipProps) {
     borderColor: accentSoft(accent, 35),
   };
   const title = hover ?? `${status.repository} #${status.number}${status.title ? ` — ${status.title}` : ""}\n${face.phrase}`;
-  if (!href || plain) {
+  if (!link || plain) {
     return (
       <span className={chip} style={style} title={title} data-pr-state={face.state}>
         {body}
       </span>
     );
   }
+  // The chip sits inside a clickable session card; opening the PR must not also open the session behind it.
+  if (link.external) {
+    return (
+      <a href={link.href} target="_blank" rel="noopener noreferrer" className={`${chip} hover:brightness-110`} style={style} title={title} data-pr-state={face.state} data-pr-external onClick={(e) => e.stopPropagation()}>
+        {body}
+      </a>
+    );
+  }
   return (
     <Link
-      href={href}
+      href={link.href}
       className={`${chip} hover:brightness-110`}
       style={style}
       title={title}
@@ -105,7 +117,7 @@ function LinkedChip({ pr, size, plain }: { pr: LinkedPr; size: "card" | "panel";
       size={size}
       plain={plain}
       className={`shrink-0 ${pr.tier === "observed" ? "border-dashed opacity-75" : ""}`}
-      status={{ pr_id: pr.id, repository: pr.repository, number: pr.number, title: pr.title, state: linkedPrState(pr), at: 0 }}
+      status={{ pr_id: pr.id, repository: pr.repository, number: pr.number, title: pr.title, state: linkedPrState(pr), at: 0, ...(pr.watch ? { watch: pr.watch } : {}) }}
       hover={linkedPrHover(pr)}
     />
   );
@@ -164,7 +176,7 @@ export function LinkedPrChips({
               {/* "panel" so a merged row reads its reach live, as the chips beside the count do:
                   the list mounts only while open, so the read is fresh, not a card's stale row. */}
               {shown.map((pr) => (
-                <PrListRow key={pr.id} repository={pr.repository} number={pr.number} title={pr.title} onOpen={() => setOpen(false)} chip={<LinkedChip pr={pr} size="panel" plain />} />
+                <PrListRow key={pr.id} repository={pr.repository} number={pr.number} title={pr.title} watch={pr.watch} onOpen={() => setOpen(false)} chip={<LinkedChip pr={pr} size="panel" plain />} />
               ))}
             </div>
           </PopoverContent>
@@ -175,8 +187,8 @@ export function LinkedPrChips({
 }
 
 /** A row of the full list: the chip, then the title. */
-function PrListRow({ repository, number, title, chip, onOpen }: { repository: string; number: number; title?: string | null; chip: React.ReactNode; onOpen: () => void }) {
-  const href = prPath({ repository, number });
+function PrListRow({ repository, number, title, chip, onOpen, watch }: { repository: string; number: number; title?: string | null; chip: React.ReactNode; onOpen: () => void; watch?: WatchCard }) {
+  const link = prLink({ repository, number, watch });
   const row = "flex items-center gap-2 px-2 py-1 rounded min-w-0";
   const body = (
     <>
@@ -184,8 +196,9 @@ function PrListRow({ repository, number, title, chip, onOpen }: { repository: st
       <span className="min-w-0 flex-1 truncate text-[12.5px] text-sol-text-secondary">{title ?? repository}</span>
     </>
   );
-  return href
-    ? <Link href={href} draggable={false} onClick={(e) => { e.stopPropagation(); onOpen(); }} className={`${row} hover:bg-sol-bg-highlight`}>{body}</Link>
+  if (link?.external) return <a href={link.href} target="_blank" rel="noopener noreferrer" draggable={false} onClick={(e) => { e.stopPropagation(); onOpen(); }} className={`${row} hover:bg-sol-bg-highlight`}>{body}</a>;
+  return link
+    ? <Link href={link.href} draggable={false} onClick={(e) => { e.stopPropagation(); onOpen(); }} className={`${row} hover:bg-sol-bg-highlight`}>{body}</Link>
     : <div className={row}>{body}</div>;
 }
 
@@ -233,10 +246,10 @@ export function PrStack({ shepherd, prs }: { shepherd: PrStatus | null | undefin
       <PopoverContent align="end" className="w-[min(24rem,calc(100vw-1.5rem))] p-1">
         <div className="max-h-[min(22rem,60vh)] overflow-y-auto" data-pr-stack-list>
           {shepherd && (
-            <PrListRow repository={shepherd.repository} number={shepherd.number} title={shepherd.title} onOpen={() => setOpen(false)} chip={<PrStatusChip status={shepherd} plain />} />
+            <PrListRow repository={shepherd.repository} number={shepherd.number} title={shepherd.title} watch={shepherd.watch} onOpen={() => setOpen(false)} chip={<PrStatusChip status={shepherd} plain />} />
           )}
           {prs.map((pr) => (
-            <PrListRow key={pr.id} repository={pr.repository} number={pr.number} title={pr.title} onOpen={() => setOpen(false)} chip={<LinkedChip pr={pr} size="card" plain />} />
+            <PrListRow key={pr.id} repository={pr.repository} number={pr.number} title={pr.title} watch={pr.watch} onOpen={() => setOpen(false)} chip={<LinkedChip pr={pr} size="card" plain />} />
           ))}
         </div>
       </PopoverContent>

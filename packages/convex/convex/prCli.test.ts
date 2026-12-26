@@ -380,6 +380,63 @@ describe("the shepherd binding", () => {
     expect(retired).toHaveLength(1);
   });
 
+  test("what wakes it is set with on, read back by on and status, and kept when the option is left out", async () => {
+    const testCtx = await ctx();
+    const bind = { api_token: TOKEN, number: 42, bind_session: "jx7mine" };
+    const first = await call(shepherd, testCtx, { ...bind, action: "on" });
+    expect(first.pull_request.shepherd.wakes).toBe("work");
+    const everything = await call(shepherd, testCtx, { ...bind, action: "on", wakes: "everything" });
+    expect(everything.pull_request.shepherd.wakes).toBe("everything");
+    expect((await call(shepherd, testCtx, { api_token: TOKEN, number: 42, action: "status" })).pull_request.shepherd.wakes).toBe("everything");
+    // Turning it off and on again without the option keeps the choice.
+    await call(shepherd, testCtx, { api_token: TOKEN, number: 42, action: "off" });
+    expect((await call(shepherd, testCtx, { ...bind, action: "on" })).pull_request.shepherd.wakes).toBe("everything");
+    expect((await call(shepherd, testCtx, { ...bind, action: "on", wakes: "work" })).pull_request.shepherd.wakes).toBe("work");
+  });
+
+  test("turning it on again keeps the reasons that already wait, whatever the choice; off and on does not", async () => {
+    const testCtx = await ctx();
+    const bind = { api_token: TOKEN, number: 42, bind_session: "jx7mine", action: "on" as const };
+    await call(shepherd, testCtx, bind);
+    const pr = testCtx.db._tables.pull_requests.find((p: any) => p.number === 42);
+    pr.shepherd_pending_reasons = ["check_failed"];
+    await call(shepherd, testCtx, { ...bind, wakes: "everything" });
+    expect(pr.shepherd_pending_reasons).toEqual(["check_failed"]);
+    await call(shepherd, testCtx, bind);
+    expect(pr.shepherd_pending_reasons).toEqual(["check_failed"]);
+    await call(shepherd, testCtx, { ...bind, wakes: "everything" });
+    expect(pr.shepherd_pending_reasons).toEqual(["check_failed"]);
+    await call(shepherd, testCtx, { ...bind, action: "off" });
+    expect(pr.shepherd_pending_reasons).toEqual([]);
+  });
+
+  test("moving one pull request to another session leaves the card it left drawn from what that session still shepherds", async () => {
+    const testCtx = await ctx();
+    const tables = testCtx.db._tables;
+    tables.conversations.push({ _id: "conv_two", user_id: MEMBER, short_id: "jx7two", title: "Second session", team_id: TEAM });
+    tables.pull_requests.push({ ...tables.pull_requests[0], _id: "pr_43", number: 43, github_pr_id: 902, title: "Second change", created_at: 2, updated_at: 90 });
+    await call(shepherd, testCtx, { api_token: TOKEN, number: 42, bind_session: "jx7mine", action: "on" });
+    await call(shepherd, testCtx, { api_token: TOKEN, number: 43, bind_session: "jx7mine", action: "on" });
+    expect(tables.conversations.find((c: any) => c._id === "conv_mine").pr_status.others).toHaveLength(1);
+    await call(shepherd, testCtx, { api_token: TOKEN, number: 42, bind_session: "jx7two", action: "on" });
+    // The session that kept #43 still shows it; the one that took #42 shows #42.
+    expect(tables.conversations.find((c: any) => c._id === "conv_mine").pr_status).toMatchObject({ number: 43 });
+    expect(tables.conversations.find((c: any) => c._id === "conv_mine").pr_status.others).toBeUndefined();
+    expect(tables.conversations.find((c: any) => c._id === "conv_two").pr_status).toMatchObject({ number: 42 });
+    // A session left with nothing shepherded shows no card.
+    await call(shepherd, testCtx, { api_token: TOKEN, number: 43, bind_session: "jx7two", action: "on" });
+    expect(tables.conversations.find((c: any) => c._id === "conv_mine").pr_status).toBeUndefined();
+  });
+
+  test("an owner with no linked GitHub account is named, and only then", async () => {
+    const seed = await tables();
+    const linked = await call(shepherd, await ctx(), { api_token: TOKEN, number: 42, action: "on", bind_session: "jx7mine" });
+    expect(linked.pull_request.shepherd.owner_unlinked).toBe(false);
+    const unlinked = await ctx({ users: seed.users.map((u: any) => (u._id === MEMBER ? { ...u, github_username: undefined } : u)) });
+    const on = await call(shepherd, unlinked, { api_token: TOKEN, number: 42, action: "on", bind_session: "jx7mine" });
+    expect(on.pull_request.shepherd.owner_unlinked).toBe(true);
+  });
+
   test("status reads without writing", async () => {
     const testCtx = await ctx();
     const result = await call(shepherd, testCtx, { api_token: TOKEN, number: 42, action: "status" });

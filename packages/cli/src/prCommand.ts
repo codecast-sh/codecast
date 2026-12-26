@@ -33,6 +33,8 @@ import { commandGroup } from "./commandGroupLookup.js";
 import { placementLabel, type AnchorPlacement, type CodeAnchorText } from "@codecast/shared/comments";
 import { captureLocalAnchor, placeComments, readFileLines } from "./codeAnchorLocal.js";
 import { choiceOption } from "./argChecks.js";
+import { postShepherd, SHEPHERD_HELP, wakesNotTaken, wakesText, type WakeChoice } from "./prShepherdWakes.js";
+import { pollingCommand, shepherdWithoutApp } from "./shepherdWatch.js";
 
 // ── locating a pull request ──────────────────────────────────────────────────
 
@@ -152,6 +154,12 @@ export interface PrWatchEvent {
   from: string | null;
   to: string | null;
 }
+
+/** Who can wake a shepherd whose owner has no linked GitHub account, and how to change that. Null when anyone with a role can, or it is off. */
+export const wakeLimit = (shepherd: { enabled?: boolean; owner_unlinked?: boolean } | null | undefined): string | null =>
+  shepherd?.enabled && shepherd.owner_unlinked
+    ? "teammates with a linked GitHub account only. Link GitHub in Settings > Accounts to let other reviewers wake it"
+    : null;
 
 /** The fields a change of which is worth a line. */
 const WATCHED_FIELDS = [
@@ -415,6 +423,8 @@ export function formatPrShow(data: any, now: number = Date.now()): string {
       ...([
         line("session", `${c.magenta}${shepherd.session_short_id}${c.reset}${shepherd.session_title ? ` ${fmt.muted(shepherd.session_title)}` : ""}`),
         line("enabled", shepherd.enabled ? "yes" : "no"),
+        line("wakes on", wakesText(shepherd.wakes)),
+        line("woken by", wakeLimit(shepherd)),
         line("state", color(shepherd.state ?? "", SHEPHERD_COLOR[shepherd.state ?? ""])),
         line("last wake", wake),
         line("wakes", shepherd.wake_count ? String(shepherd.wake_count) : null),
@@ -764,32 +774,40 @@ export function registerPrCommand(program: Command, deps: PublishDeps): void {
 
   // ── shepherd ──
   pr.command("shepherd")
-    .argument("<action>", "on | off | status")
-    .argument("[ref]", "PR reference")
-    .description(
-      "Bind a session to a pull request until it merges\n\n" +
-      "A shepherded PR wakes its session when it needs work: a review or comment\n" +
-      "lands, CI turns red, the branch conflicts. `off` releases it.",
-    )
+    .argument("<action>", "on | off | status | polling")
+    .argument("[ref]", "PR reference (for polling: on | off | status)")
+    .description(SHEPHERD_HELP)
+    .option("--wake <what>", "What wakes it: work (default) or everything. Left out keeps what is set", choiceOption(["work", "everything"]))
     .option("--for <session>", "Bind another session of yours (default: this one)")
     .option("--repo <owner/name>", "Repository to resolve the reference in")
     .option("--json", "Machine-readable output")
     .action(async (action: string, ref: string | undefined, options) => {
+      if (action === "polling") return console.log(pollingCommand(ref, fail));
       if (!["on", "off", "status"].includes(action)) {
-        fail(`Unknown action "${action}". Use on, off, or status.`);
+        fail(`Unknown action "${action}". Use on, off, status, or polling.`);
       }
       const locator = await locate(deps, ref, options).catch((error: Error) => fail(error.message));
       const session = options.for ?? deps.detectCurrentSessionId() ?? undefined;
+      const wakes: WakeChoice | undefined = options.wake;
+      if (wakes && action !== "on") fail("--wake goes with `on`");
       if (action === "on" && !session) {
         fail("No session to bind. Pass one with --for (e.g. cast pr shepherd on 123 --for jx7c6zk)");
       }
-      const result = await apiPost(deps, "/cli/pr/shepherd", {
+      let result = await postShepherd(deps, {
         ...locator,
         action,
         bind_session: action === "status" ? undefined : session,
+        wakes,
       });
+      // No row of the App's: a repository it does not serve may still be read through this machine's gh.
+      if (!result.pull_request && locator.number != null && locator.repository) {
+        result = await shepherdWithoutApp(deps, { action: action as "on" | "off" | "status", locator, session, wakes }).catch((error: Error) => fail(error.message));
+      }
+      // An older server drops an option it does not know and still says ok.
+      const untaken = wakesNotTaken(wakes, result.pull_request?.shepherd);
       if (options.json) {
         console.log(JSON.stringify(result, null, 2));
+        if (untaken) process.exitCode = 1;
         return;
       }
       if (!result.pull_request) fail(noMatch(locator));
@@ -804,8 +822,10 @@ export function registerPrCommand(program: Command, deps: PublishDeps): void {
           `${target} shepherded by ${c.magenta}${shepherd.session_short_id}${c.reset} ` +
           `${shepherd.enabled ? fmt.success("on") : fmt.warning("off")}` +
           (shepherd.state ? ` ${color(shepherd.state, SHEPHERD_COLOR[shepherd.state])}` : "") +
+          ` ${fmt.muted(`wakes on ${wakesText(shepherd.wakes)}`)}` +
           (shepherd.trigger_short_id ? ` ${fmt.muted(shepherd.trigger_short_id)}` : ""),
         );
+        if (wakeLimit(shepherd)) console.log(fmt.muted(`woken by ${wakeLimit(shepherd)}`));
         return;
       }
       console.log(
@@ -814,6 +834,8 @@ export function registerPrCommand(program: Command, deps: PublishDeps): void {
             (shepherd.trigger_short_id ? ` ${fmt.muted(`via ${shepherd.trigger_short_id}`)}` : "")
           : `${c.green}ok${c.reset} ${target} is no longer shepherded`,
       );
+      if (wakeLimit(shepherd)) console.log(fmt.muted(`woken by ${wakeLimit(shepherd)}`));
+      if (untaken) fail(`${target} is shepherded, but ${untaken}`);
     });
 
   // ── open ──

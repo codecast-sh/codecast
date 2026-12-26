@@ -2,6 +2,8 @@
 // or a role marker put it to that work. Each module loads on its first tick, and
 // on a machine not set up for the job the tick reads one config and returns.
 
+import { readLocalConfig } from "./config/readLocalConfig.js";
+
 export type HostWorkTickDeps = {
   siteUrl: () => string | null;
   token: () => string | null;
@@ -26,4 +28,10 @@ export function startHostWorkTicks(deps: HostWorkTickDeps): void {
   // Agent reviews (agentReviewsHost.ts): a machine a person set to run reviews
   // claims queued ones into its free slots and runs each in the dry-run harness.
   every(30_000, "reviews", async (opts) => (await import("./agentReviewsHost.js")).daemonReviewsTick(opts));
+  // Pull requests shepherded without the GitHub App (watchedPrPoll.ts): a machine that turned `shepherd_polling` on
+  // reads them through gh. The setting is read before the import, so a machine that never turned it on loads nothing.
+  every(60_000, "watched pull requests", async (opts) => {
+    if (readLocalConfig()?.shepherd_polling !== true) return;
+    await (await import("./watchedPrPoll.js")).watchedPrTick(opts);
+  });
 }

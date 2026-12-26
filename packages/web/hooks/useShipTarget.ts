@@ -10,6 +10,7 @@ import { useInboxStore } from "../store/inboxStore";
 import { useSyncCollection } from "./useSyncCollection";
 import { applyEntityIds, emptyIdsByCollection } from "./useSyncChangeFeed";
 import { useWatchEffect } from "./useWatchEffect";
+import { appPrId } from "../lib/watchedPrLink";
 
 const api = _api as any;
 
@@ -59,7 +60,7 @@ export function useShipTarget(target: ShipTargetRef | null): ShipTargetRow | und
     if (convId && !haveSession) void applyEntityIds(convex, { ...emptyIdsByCollection(), sessions: [convId] });
   }, [convex, convId, haveSession]);
   // The PR open before the press, else the one the ship session opened.
-  const prId = useInboxStore((s) => row?.pr_id ?? (convId ? ((s as any).sessions?.[convId]?.pr_status?.pr_id as string | undefined) : undefined) ?? null);
+  const prId = useInboxStore((s) => row?.pr_id ?? (convId ? appPrId((s as any).sessions?.[convId]?.pr_status) : undefined) ?? null);
   useSyncCollection("pullRequests", api.pull_requests.webGet, prId ? { id: prId } : "skip", { select: one });
   return row;
 }

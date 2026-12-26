@@ -55,6 +55,11 @@ export interface Config extends CloudSessionSyncSettings {
   // A fresh clone on another machine needs a saved snapshot to restore uncommitted work.
   wip_snapshots_enabled?: boolean;
 
+  // --- Shepherding without the GitHub App (watchedPrPoll.ts, `cast pr shepherd polling`) ---
+  // Opt in, per machine: once a minute the daemon reads the pull requests you shepherd in repositories the App does
+  // not serve, through this machine's gh, and reports them to codecast. Off by default.
+  shepherd_polling?: boolean;
+
   // --- Level sweep (daemon.ts sweepLevelCheckouts, land/levelSweep.ts) ---
   // Shared checkouts whose repo sets `[ship] level = true` follow their
   // upstream in place every minute. Set false to stop this machine doing it

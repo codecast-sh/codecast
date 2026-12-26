@@ -10,6 +10,7 @@ import { projectRepoLinkTables } from "./projectRepoLinksSchema";
 import { conversationPageTables } from "./conversationPagesSchema";
 import { temporarySessionTables } from "./temporarySessionsSchema";
 import { pullRequestAuthorFields } from "./lib/pullRequestAuthorFields";
+import { watchCardValidator, watchProblemValidator, watchedNoteValidator, watchedReadersValidator, watchedShepherdFields } from "./lib/watchedPrValidators";
 import { defineSchema, defineTable } from "convex/server";
 import { authTables } from "@convex-dev/auth/server";
 import { v } from "convex/values";
@@ -1621,12 +1622,23 @@ export default defineSchema({
     // A ship session (ship.ts): the target it lands, as ship_runs.target_key.
     ship_target_key: v.optional(v.string()),
     pr_status: v.optional(v.object({
-      pr_id: v.id("pull_requests"),
+      pr_id: v.union(v.id("pull_requests"), v.id("watched_pull_requests")),
       repository: v.string(),
       number: v.number(),
       title: v.optional(v.string()),
       state: v.string(),
       at: v.number(),
+      // Read through its owner's own machine, not by the App (watched_pull_requests): when that machine last looked and why it cannot.
+      watch: v.optional(watchCardValidator),
+      // The other open pull requests the session shepherds, newest first, at most 20 (lib/prCardStatus).
+      others: v.optional(v.array(v.object({
+        pr_id: v.union(v.id("pull_requests"), v.id("watched_pull_requests")),
+        repository: v.string(),
+        number: v.number(),
+        title: v.optional(v.string()),
+        state: v.string(),
+        watch: v.optional(watchCardValidator),
+      }))),
     })),
     // Harness /loop state, folded from the message stream at ingest (see
     // loopState.ts): the agent scheduled its own wakeup (ScheduleWakeup) or is
@@ -3678,6 +3690,16 @@ export default defineSchema({
     // most urgent, so they are kept until the prompt is built and the headline
     // is chosen by severity. Cleared once the wake is handed over.
     shepherd_pending_reasons: v.optional(v.array(v.string())),
+    // The one live retry chain's mark: its deadline, which is also its identity. A wake that finds the run going joins only while it is in the future; a retry that carries a different number stops (lib/prWakeRetry).
+    shepherd_wake_chain_until: v.optional(v.number()),
+    // What wakes the shepherd: absent or "work" is what needs work, "everything" adds checks going green, an approval without text, bots and edits (lib/prWakePlan).
+    shepherd_wakes: v.optional(v.union(v.literal("work"), v.literal("everything"))),
+    // The trigger that carried this pull request's last wake: one message for several pull requests runs on the lead's (lib/prWakeBatch).
+    shepherd_wake_task_id: v.optional(v.id("agent_tasks")),
+    // When a wake that reached nobody was handed over: the comments it stamped (shepherd_listed_at) were never listed to the session. The next wake clears it.
+    shepherd_unheard_at: v.optional(v.number()),
+    // When the wakes that were only noise went out in the last hour (at most six): the session's hourly limit adds these up.
+    shepherd_noise_wakes: v.optional(v.array(v.number())),
     // ct- ids parsed from title, body and head_ref.
     task_ids: v.optional(v.array(v.id("tasks"))),
     // Merged into a branch other than the repository's default, so its change is not on main (lib/unlandedChange).
@@ -3722,6 +3744,44 @@ export default defineSchema({
     .index("by_team_repository", ["team_id", "repository"])
     // A pull request named by its number alone (prCli.resolvePullRequest).
     .index("by_team_number", ["team_id", "number"]),
+
+  // A pull request one person's own machine reads through their gh login, in a repository the App does not serve.
+  // Theirs alone: workspace is user:<id>, there is no team_id, and no merge, landing, approval or task wait reads it.
+  // The shepherd fields are pull_requests' own names, so one set of wake rules reads either table
+  // (lib/shepherdRows.ts). docs/architecture/pull-requests.md S7.
+  watched_pull_requests: defineTable({
+    user_id: v.id("users"),
+    workspace: v.string(),
+    repository: v.string(),
+    number: v.number(),
+    title: v.string(),
+    state: v.union(v.literal("open"), v.literal("closed"), v.literal("merged")),
+    author_github_username: v.string(),
+    author_github_id: v.optional(v.string()),
+    head_ref: v.optional(v.string()),
+    base_ref: v.optional(v.string()),
+    head_sha: v.optional(v.string()),
+    draft: v.optional(v.boolean()),
+    mergeable: v.optional(v.union(v.boolean(), v.null())),
+    mergeable_state: v.optional(v.string()),
+    review_decision: v.optional(v.string()),
+    checks: v.optional(v.array(prCheckValidator)),
+    checks_state: v.optional(v.string()),
+    created_at: v.number(),
+    updated_at: v.number(),
+    // What was said, newest last and capped, for the briefing; `seen` is every thing already counted as "kind:id@time".
+    notes: v.optional(v.array(watchedNoteValidator)),
+    seen: v.optional(v.array(v.string())),
+    // The machine's time of the newest look taken in, and the server's time of the last write that said it looked.
+    read_at: v.number(),
+    looked_at: v.number(),
+    problem: v.optional(watchProblemValidator),
+    readers: v.optional(watchedReadersValidator),
+    ...watchedShepherdFields,
+  })
+    .index("by_user_repository_number", ["user_id", "repository", "number"])
+    .index("by_repository_number", ["repository", "number"])
+    .index("by_shepherd_conversation", ["shepherd_conversation_id"]),
 
   // A pull request's fast-moving and heavy fields, one row per part
   // (lib/prParts.ts): "merge" behind_by and base_sha, "checks", "files",
@@ -3940,8 +4000,11 @@ export default defineSchema({
     pending_review: v.optional(v.boolean()),
     codecast_origin: v.optional(v.boolean()),
     author_github_username: v.optional(v.string()),
+    author_github_id: v.optional(v.string()), // the account behind that login, which survives a rename
     // GitHub's author_association for a comment that arrived by webhook; see reviews.
     author_association: v.optional(v.string()),
+    // When a shepherd wake first listed this page comment to its session; GitHub edits clear it (prOutstanding).
+    shepherd_listed_at: v.optional(v.number()),
     author_user_id: v.optional(v.id("users")),
     // ── Review notes written from a worktree (`cast review`, ct-49560) ──
     // A note is a comment first, so it lives here and the web diff view picks

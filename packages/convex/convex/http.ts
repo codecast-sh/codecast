@@ -3886,6 +3886,9 @@ cliRoute("/cli/pr/show", async (ctx, body) => ctx.runQuery((api as any).prCli.sh
 cliRoute("/cli/pr/events", async (ctx, body) => ctx.runQuery((api as any).prCli.events, body));
 cliRoute("/cli/pr/resolve", async (ctx, body) => ctx.runQuery((api as any).prCli.resolve, body));
 cliRoute("/cli/pr/shepherd", async (ctx, body) => ctx.runAction(api.prCli.shepherdOn, body));
+// A pull request the person's own machine reads through gh, where the App does not serve it (docs S7): with an
+// `action` it turns one on, off or reads it; without, it is the once-a-minute exchange of what to look at and what was seen.
+cliRoute("/cli/pr/watch", async (ctx, body) => body?.action ? ctx.runMutation(api.prShepherd.watch, body) : ctx.runMutation(api.prShepherd.watchLooks, body));
 // Commenting reuses codeComments.create wholesale: it records the comment
 // against the session, writes the timeline event and mirrors it to GitHub. The
 // only thing prCli adds is turning the caller's reference into a pull request.

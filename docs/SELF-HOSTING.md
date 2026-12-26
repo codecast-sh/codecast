@@ -673,6 +673,8 @@ with it off, every install is refused as unverified.
 
 Once configured, users can install the GitHub App on their repos from **Settings > Integrations** in the web dashboard.
 
+Without the App, a person can still shepherd a pull request from their own machine. Run `cast pr shepherd polling on` once, then `cast pr shepherd on 123` in a session. The machine's `gh` reads the pull request once a minute and reports it, and the session wakes on the same events and words as with the App. This needs no webhook or App setting on the server and nothing leaves the machine but what `gh` read. The setting is off by default and per machine.
+
 ---
 
 ## Step 8: Optional Integrations

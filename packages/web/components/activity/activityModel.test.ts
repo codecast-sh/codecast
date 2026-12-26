@@ -173,4 +173,9 @@ describe("the view in the address", () => {
     expect(togglePerson(["a"], "b")).toEqual(["a", "b"]);
     expect(togglePerson(["a", "b"], "a")).toEqual(["b"]);
   });
+
+  test("a pull request a person's own machine watches opens GitHub, since codecast has no page for it", () => {
+    expect(prFromStatus({ repository: "acme/web", number: 9, state: "open", at: T0, watch: { looked_at: T0 } }).href).toBe("https://github.com/acme/web/pull/9");
+    expect(prFromStatus({ repository: "acme/web", number: 9, state: "open", at: T0 }).href).toBe("/pr/acme/web/9");
+  });
 });
