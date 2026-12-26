@@ -17,6 +17,7 @@ import { shortcutCatalog } from "@/shortcuts/registry";
 import { identifyTraits } from "@codecast/shared/analytics";
 import { desktopMenuKeys } from "@codecast/shared/contracts/keyBindings";
 import { dispatchRefusalReason } from "@/lib/dispatchBinding";
+import { dispatchActionWords } from "@/lib/dispatchRefusal";
 import { bridge } from "@/lib/desktop";
 import { TipProvider } from "@/tips/TipProvider";
 import { useMountEffect } from "@/hooks/useMountEffect";
@@ -76,13 +77,8 @@ function GestureBridge() {
 // (possibly nested) error message, minus stack-frame and client-suffix noise.
 function describeDispatchFailure(f: { action: string; args: unknown; message: string }): string {
   const command = f.action === "convCommand" && Array.isArray(f.args) ? String(f.args[1]) : f.action;
-  const label = command
-    .replace(/([A-Z])/g, " $1")
-    .toLowerCase()
-    .trim()
-    .replace(/^./, (c) => c.toUpperCase());
   const friendly = dispatchRefusalReason(f.message);
-  return `${label} didn't go through — ${friendly}`;
+  return `${dispatchActionWords(command)} didn't go through — ${friendly}`;
 }
 
 // Turns a permanent dispatch rejection (recorded by useEnsureDispatch) into a

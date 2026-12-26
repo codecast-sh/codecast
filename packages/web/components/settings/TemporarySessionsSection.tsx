@@ -4,14 +4,12 @@
 // shortens that day.
 import { useState } from "react";
 import { Timer } from "lucide-react";
-import { toast } from "sonner";
 import { TEMPORARY_IDLE_CHOICES, graceLine, limitLabel, spanLabel } from "@codecast/shared/contracts/temporarySessions";
 import { useInboxStore } from "../../store/inboxStore";
-import { isParkedDispatchError } from "../../store/mutativeMiddleware";
 import { useT } from "../../hooks/useI18n";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
 import { useRecentlyExpired, useTemporaryIdleKnown, useTemporaryIdleMs } from "../../hooks/useTemporarySessions";
-import { temporaryErrorText } from "../../lib/temporaryErrors";
+import { toastTemporaryError } from "../../lib/temporaryToast";
 import { idleChangeEffect } from "../../lib/temporaryIdle";
 import { shortenIdleLedger } from "../consequential/temporaryLedgers";
 import { SwitchReview } from "../consequential/ConsequentialSwitch";
@@ -21,7 +19,7 @@ import { SettingsRow, SettingsSection } from "./ui";
 const KEEP = "inline-flex items-center rounded-md border border-sol-border px-2 py-1 text-xs font-medium text-sol-text hover:bg-sol-bg-highlight transition-colors";
 
 function settle(write: Promise<unknown>) {
-  write.catch((e: unknown) => { if (!isParkedDispatchError(e)) toast.error(temporaryErrorText(e)); });
+  write.catch((e: unknown) => toastTemporaryError(e));
 }
 
 export function TemporarySessionsSection() {

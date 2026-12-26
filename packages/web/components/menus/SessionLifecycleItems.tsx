@@ -1,12 +1,10 @@
 import { Timer } from "lucide-react";
-import { toast } from "sonner";
 import { offersMakeTemporary } from "../temporary/temporaryRules";
 import { CtxItem } from "../ui/context-menu";
 import { useInboxStore } from "../../store/inboxStore";
-import { isParkedDispatchError } from "../../store/mutativeMiddleware";
 import { useT } from "../../hooks/useI18n";
 import { useTemporaryDeleteWords } from "../../hooks/useTemporarySessions";
-import { temporaryErrorText } from "../../lib/temporaryErrors";
+import { toastTemporaryError } from "../../lib/temporaryToast";
 import { HandoffToDeviceItem } from "./HandoffToDeviceItem";
 
 type SessionLike = { user_id?: unknown; parent_conversation_id?: unknown; is_subagent?: boolean; is_private?: boolean; team_visibility?: string | null; team_id?: unknown };
@@ -18,7 +16,7 @@ export function SessionLifecycleItems({ id, session }: { id: string; session: Se
   const deleteWords = useTemporaryDeleteWords();
   const row = useInboxStore((s) => s.temporarySessions?.[id]);
   const mine = useInboxStore((s) => !!s.currentUser?._id && String(s.currentUser._id) === String(session.user_id ?? ""));
-  const fail = (e: unknown) => { if (!isParkedDispatchError(e)) toast.error(temporaryErrorText(e, t)); };
+  const fail = (e: unknown) => toastTemporaryError(e, t);
   const store = useInboxStore.getState;
   const offerMake = offersMakeTemporary(id, !!row && row.phase !== "kept", mine, session);
   return (

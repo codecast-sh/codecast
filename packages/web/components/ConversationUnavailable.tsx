@@ -1,10 +1,8 @@
-import { toast } from "sonner";
 import { useInboxStore } from "../store/inboxStore";
-import { isParkedDispatchError } from "../store/mutativeMiddleware";
 import { useT } from "../hooks/useI18n";
 import { useExpiredOwnerMark } from "../hooks/useTemporarySessions";
 import { useKeepOnExpiredNote } from "../hooks/useKeepOnExpiredNote";
-import { temporaryErrorText } from "../lib/temporaryErrors";
+import { toastTemporaryError } from "../lib/temporaryToast";
 
 /** What a signed-in viewer sees for a conversation the server will not hand
  *  over, on every surface that can be asked for one by id (the inbox, a stage
@@ -25,7 +23,7 @@ export function ConversationUnavailable({ id, actionLabel, onAction, failed }: {
   const { shown: mark, keeping, refused, keep: pressKeep } = useKeepOnExpiredNote(id, useExpiredOwnerMark(id, failed));
   const t = useT();
   if (mark) {
-    const keep = () => pressKeep(() => useInboxStore.getState().keepTemporary(id as string).catch((e: unknown) => { if (!isParkedDispatchError(e)) toast.error(temporaryErrorText(e, t)); throw e; }));
+    const keep = () => pressKeep(() => useInboxStore.getState().keepTemporary(id as string).catch((e: unknown) => { toastTemporaryError(e, t); throw e; }));
     return (
       <div className="h-full flex-1 flex items-center justify-center" data-conversation-expired>
         <div className="text-center max-w-sm px-4">

@@ -205,6 +205,28 @@ describe("a link to a session that expired", () => {
     } finally { console.error = quiet; st()._setOutbox(null, null, null); st()._setDispatchError(undefined); }
   });
 
+  // The app's failure toast (src/providers) tells every write refused for good, so the page adds no second toast for the same refusal. A
+  // refusal it was not told of is the page's own to tell.
+  test("a refused Keep is told in one toast, not two", async () => {
+    const { applyDispatchFailure } = await import("../../lib/dispatchBinding");
+    const { toast } = await import("sonner");
+    const quiet = console.error; console.error = () => {};
+    try {
+      for (const reported of [true, false]) {
+        forgetKeepNotes();
+        st()._setDispatchError(reported ? applyDispatchFailure : undefined);
+        st()._setDispatch(async () => { throw refusal(); }, { owner });
+        useInboxStore.setState({ temporarySessions: { [ID]: expiredRow }, lastDispatchFailure: null } as any);
+        const before = toast.getHistory().length;
+        const m = await mount(<ConversationUnavailable id={ID} />);
+        await act(async () => { keepButton(m).click(); await new Promise((r) => setTimeout(r, 30)); });
+        expect(m.container.textContent).toContain("Not kept");
+        expect([(st() as any).lastDispatchFailure?.action, toast.getHistory().length - before]).toEqual(reported ? ["keepTemporary", 0] : [undefined, 1]);
+        await m.unmount();
+      }
+    } finally { console.error = quiet; st()._setDispatchError(undefined); }
+  });
+
   // The watch reads the row coming back after the Keep took it out: another session changing before that is not an answer.
   test("a change to another session before the Keep took the row out is not a refusal, and the watch ends with the answer", async () => {
     const { useKeepOnExpiredNote } = await import("../../hooks/useKeepOnExpiredNote");

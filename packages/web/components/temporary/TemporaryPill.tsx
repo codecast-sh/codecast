@@ -14,6 +14,7 @@ import { reviewConnected, startDeleteNow } from "../../store/temporaryReview";
 import { useT } from "../../hooks/useI18n";
 import { useTemporaryMark } from "../../hooks/useTemporarySessions";
 import { temporaryErrorText } from "../../lib/temporaryErrors";
+import { toastTemporaryError } from "../../lib/temporaryToast";
 import { deleteTemporaryLedger } from "../consequential/temporaryLedgers";
 import { SwitchReview } from "../consequential/ConsequentialSwitch";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../ui/dropdown-menu";
@@ -33,7 +34,7 @@ export function TemporaryPill({ conversationId, title, messages, agentRunning }:
   // goes and does not come back when the row turns active again (Make temporary on another device), which is a question nobody asked.
   if (reviewing && (!active || reviewing !== conversationId)) { setReviewing(null); releaseDeleteWitness(reviewing); }
   if (!mark || (!active && !expired)) return null;
-  const fail = (e: unknown) => { if (!isParkedDispatchError(e)) toast.error(temporaryErrorText(e, t)); };
+  const fail = (e: unknown) => toastTemporaryError(e, t);
   // A refused Delete now is told with the session's name, since the person may have walked to another session by the time it answers.
   // A press that stopped waiting says so in one line: nothing was refused, and what the server answers later is told on its own.
   const failDelete = (e: unknown) => {

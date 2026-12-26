@@ -2,12 +2,10 @@
 // The one-line notice of a session that turned ordinary on its own (a subagent, a task, a plan, a decision, a published page, a share,
 // a commit): shown on the session until it is dismissed.
 import { X } from "lucide-react";
-import { toast } from "sonner";
 import { permanentNotice } from "@codecast/shared/contracts/temporarySessions";
 import { useInboxStore } from "../../store/inboxStore";
-import { isParkedDispatchError } from "../../store/mutativeMiddleware";
 import { useT } from "../../hooks/useI18n";
-import { temporaryErrorText } from "../../lib/temporaryErrors";
+import { toastTemporaryError } from "../../lib/temporaryToast";
 
 export function TemporaryNotice({ conversationId }: { conversationId: string }) {
   const t = useT();
@@ -21,7 +19,7 @@ export function TemporaryNotice({ conversationId }: { conversationId: string }) 
           <button
             type="button"
             aria-label={t("Dismiss")}
-            onClick={() => useInboxStore.getState().dismissTemporaryNotice(conversationId).catch((e: unknown) => { if (!isParkedDispatchError(e)) toast.error(temporaryErrorText(e, t)); })}
+            onClick={() => useInboxStore.getState().dismissTemporaryNotice(conversationId).catch((e: unknown) => toastTemporaryError(e, t))}
             className="shrink-0 rounded p-1 text-sol-text-muted hover:bg-sol-bg-highlight hover:text-sol-text"
           >
             <X className="h-3.5 w-3.5" />
