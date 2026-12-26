@@ -139,12 +139,12 @@ describe("a Mac slow to hand over arguments", () => {
   it("sees a program started under the same pid, and a pid the system gave out again", async () => {
     const mac = loadedMac({ count: 1 });
     mac.start(5_000, "node", ["node", "launcher"]);
+    mac.wait(2_000);
     expect(await mac.row(5_000)).toEndWith(" node launcher");
+    mac.wait(8_000);
     mac.argv.set(5_000, ["node", "claude"]); // the launcher becomes the agent, under one name
-    mac.wait(YOUNG_PROCESS_MS - 5_000);
-    expect(await mac.row(5_000)).toEndWith(" node claude");
     mac.wait(YOUNG_PROCESS_MS);
-    await mac.row(5_000);
+    expect(await mac.row(5_000)).toEndWith(" node claude"); // nobody asked in between
     mac.readsSince();
     await mac.row(5_000);
     expect(mac.readsSince()).toEqual([]);
