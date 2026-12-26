@@ -331,9 +331,11 @@ export const markReady = internalMutation({
   },
   handler: async (ctx, args): Promise<boolean> => {
     const m = await ctx.db.get(args.moment_id);
-    // The row is gone (an opted-out person's recording took it while the extraction uploaded): nothing names the body, and a kept one never expires.
-    if (!m) await deleteHeldObjects(ctx, [args.body_key]);
-    if (!m || m.status !== "extracting") return false;
+    if (!m || m.status !== "extracting") {
+      // The row is gone (an opted-out person's recording took it while the extraction uploaded), or another hand back settled the claim: a body no row names would never go.
+      if (m?.body_key !== args.body_key) await deleteHeldObjects(ctx, [args.body_key]);
+      return false;
+    }
     // Read again: nothing names the earlier body once this one stands, and a kept one never expires.
     if (args.body_key && m.body_key !== args.body_key) await deleteHeldObjects(ctx, [m.body_key]);
     await ctx.db.patch(m._id, {
@@ -367,11 +369,12 @@ export async function dropMomentText(ctx: any, momentId: Id<"moments">): Promise
   await deleteHeldObjects(ctx, [moment.body_key]);
 }
 
-/** A body's keep is over, reviewed or not. A later reading's body has its own. */
+/** A body's keep is over, reviewed or not, and whether or not its row still names it (prune unhooks an expired one first). A later reading's body has its own. */
 export const endKeep = internalMutation({
   args: { moment_id: v.id("moments"), body_key: v.string() },
   handler: async (ctx, args) => {
     if ((await ctx.db.get(args.moment_id))?.body_key === args.body_key) await dropMomentText(ctx, args.moment_id);
+    else await deleteHeldObjects(ctx, [args.body_key]);
   },
 });
 
