@@ -35,10 +35,13 @@ private final class Sender: NSObject, URLAuthenticationChallengeSender {
 private final class Network: URLProtocol {
     static var hops: [String: Hop] = [:]
     static var log: [String] = []
+    /// The session that served each request, in order: "host:port=sN".
+    static var sessions: [String] = []
     private static let lock = NSLock()
     private var stopped = false
 
     static func note(_ line: String) { lock.lock(); log.append(line); lock.unlock() }
+    static func noteSession(_ line: String) { lock.lock(); sessions.append(line); lock.unlock() }
     static func key(_ url: URL) -> String { "\(url.host ?? ""):\(url.port ?? 443)" }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -58,6 +61,7 @@ private final class Network: URLProtocol {
     }
 
     private func serve(_ url: URL, _ hop: Hop, header: String, sent: Bool?) {
+        Network.noteSession("\(Network.key(url))=\(request.value(forHTTPHeaderField: "X-Test-Session") ?? "?")")
         Network.note("\(Network.key(url)) certificate=\(sent.map { $0 ? "sent" : "none" } ?? "not asked") header=\(header)")
         if let code = hop.failure ?? (sent == true ? hop.withCertificate : (sent == false ? hop.withoutCertificate : nil)) {
             return client!.urlProtocol(self, didFailWithError: URLError(code))
@@ -80,14 +84,24 @@ func runViewerDownloadTests() {
     try? fm.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? fm.removeItem(at: root) }
     let identity = testIdentity()
-    FileViewerDownload.configure = { $0.protocolClasses = [Network.self] }
+    var sessionCount = 0
+    var limits: [TimeInterval] = []
+    FileViewerDownload.configure = { config in
+        sessionCount += 1
+        limits.append(config.timeoutIntervalForResource)
+        config.protocolClasses = [Network.self]
+        config.httpAdditionalHeaders = ["X-Test-Session": "s\(sessionCount)"]
+    }
     let home = "https://convex.example.com:8443"
     let other = "https://other.example.com"
 
-    struct Outcome { var result: Result<URL, FileViewerFailure>?; var log: [String] }
+    struct Outcome { var result: Result<URL, FileViewerFailure>?; var log: [String]; var sessions: [String] = [] }
     func run(_ url: String, hops: [String: Hop], linked: Bool = true, armed: OpenedIdentity?? = .some(identity)) -> Outcome {
         Network.hops = hops
         Network.log = []
+        Network.sessions = []
+        sessionCount = 0
+        limits = []
         if linked { FileViewerCertificateLink.install() } else { FileViewerDownload.certificate = nil }
         switch armed {
         case .some(let held): armForTests(identity: held)
@@ -100,8 +114,8 @@ func runViewerDownloadTests() {
         var result: Result<URL, FileViewerFailure>?
         let download = FileViewerDownload(request: request, destination: folder.appendingPathComponent("doc.pdf")) { result = $0; done.signal() }
         download.start()
-        if done.wait(timeout: .now() + 15) == .timedOut { check(false, "the download of \(url) ended"); return Outcome(result: nil, log: Network.log) }
-        return Outcome(result: result, log: Network.log)
+        if done.wait(timeout: .now() + 15) == .timedOut { check(false, "the download of \(url) ended"); return Outcome(result: nil, log: Network.log, sessions: Network.sessions) }
+        return Outcome(result: result, log: Network.log, sessions: Network.sessions)
     }
     func succeeded(_ o: Outcome) -> Bool { if case .success? = o.result { return true }; return false }
     func failed(_ o: Outcome, _ reason: FileViewerFailure) -> Bool { if case .failure(let got)? = o.result { return got == reason }; return false }
@@ -117,9 +131,10 @@ func runViewerDownloadTests() {
         "other.example.com:443": Hop(asks: true, withoutCertificate: .clientCertificateRequired),
     ])
     check(away.log == ["convex.example.com:8443 certificate=sent header=sesame", "other.example.com:443 certificate=none header=-"], "a redirect to another origin that asks gets no certificate and no header: \(away.log)")
+    check(limits.count == 2 && limits[0] == 120 && limits[1] < 120 && limits[1] > 60, "the second session gets what is left of the download's time limit: \(limits)")
     check(failed(away, .error), "and what the other server says about a certificate is not shown as ours: \(String(describing: away.result))")
 
-    // A chain that leaves and comes back: the way back gets the certificate (its own server) and no header.
+    // A chain that leaves and comes back: it never gets the certificate or a header again, as with the headers.
     let back = run("\(home)/f/a.pdf", hops: [
         "convex.example.com:8443/f": Hop(asks: true, redirectTo: "\(other)/bounce"),
         "convex.example.com:8443/g": Hop(asks: true),
@@ -128,8 +143,24 @@ func runViewerDownloadTests() {
     let sawBackHome = back.log.filter { $0.hasPrefix("convex.example.com:8443") }
     check(succeeded(back), "a chain that comes back opens")
     check(back.log.first(where: { $0.hasPrefix("other.example.com") }) == "other.example.com:443 certificate=not asked header=-", "the other origin in the chain gets neither: \(back.log)")
-    check(sawBackHome == ["convex.example.com:8443 certificate=sent header=sesame", "convex.example.com:8443 certificate=sent header=-"],
-          "the way back to the armed origin carries its certificate and no header: \(back.log)")
+    check(sawBackHome == ["convex.example.com:8443 certificate=sent header=sesame", "convex.example.com:8443 certificate=none header=-"],
+          "the way back to the armed origin carries neither the certificate nor a header: \(back.log)")
+
+    // What leaves the armed origin runs in a session of its own, and what comes back from there stays in that one. A redirect inside the origin, a download from an unarmed launch and a direct one keep one session.
+    check(direct.sessions == ["convex.example.com:8443=s1"], "a direct download uses one session: \(direct.sessions)")
+    check(away.sessions == ["convex.example.com:8443=s1", "other.example.com:443=s2"], "a redirect that leaves the armed origin runs in a new session: \(away.sessions)")
+    check(back.sessions == ["convex.example.com:8443=s1", "other.example.com:443=s2", "convex.example.com:8443=s2"], "and the way back stays in that one: \(back.sessions)")
+    let inside = run("\(home)/f/a.pdf", hops: [
+        "convex.example.com:8443/f": Hop(asks: true, redirectTo: "\(home)/g/a.pdf"),
+        "convex.example.com:8443/g": Hop(asks: true),
+    ])
+    check(succeeded(inside) && inside.sessions == ["convex.example.com:8443=s1", "convex.example.com:8443=s1"], "a redirect inside the origin keeps its session: \(inside.sessions)")
+    let unarmedOut = run("\(home)/f/a.pdf", hops: [
+        "convex.example.com:8443/f": Hop(asks: false, redirectTo: "\(other)/f/a.pdf"),
+    ], armed: .none)
+    check(succeeded(unarmedOut) && unarmedOut.sessions == ["convex.example.com:8443=s1", "other.example.com:443=s1"], "with nothing armed a redirect keeps the one session: \(unarmedOut.sessions)")
+    let farAway = run("\(other)/f/a.pdf", hops: ["other.example.com:443": Hop(asks: false, redirectTo: "https://third.example.com/f/a.pdf")])
+    check(succeeded(farAway) && farAway.sessions.count == 2 && Set(farAway.sessions.map { $0.components(separatedBy: "=")[1] }).count == 1, "a chain that did not begin at the armed origin keeps its session: \(farAway.sessions)")
 
     // Another port of the same host, another host: asked, and nothing is presented.
     let port = run("https://convex.example.com:9443/f/a.pdf", hops: ["convex.example.com:9443": Hop(asks: true, withoutCertificate: .clientCertificateRequired)])
