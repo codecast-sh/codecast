@@ -29,8 +29,8 @@ export function readClrMap(xml: string, base: Record<string, string>): Record<st
 export type Master = { theme: Theme; map: Record<string, string>; styles: { title: Style; body: Style; other: Style }; phs: PhMap; layer: number; bg?: Fill; bgAgain?: Again };
 export type Layout = { phs: PhMap; layer: number; bg?: Fill; bgAgain?: Again; showMaster: boolean; map: Record<string, string> };
 
-/** What reading a layout or master needs from the deck around it. */
-export type LayerCtx = { spend: Spend; uses: ImageUses; defStyle: Style; layers: Shape[][]; title: { plain: string } };
+/** What reading a layout or master needs from the deck around it. `simpler`: the layers with a shape drawn as a plainer one, which is said once a slide shows the layer. */
+export type LayerCtx = { spend: Spend; uses: ImageUses; defStyle: Style; layers: Shape[][]; simpler: Set<number>; title: { plain: string } };
 
 const palette = (theme: Theme, map: Record<string, string>): Palette => ({ scheme: theme.scheme, map });
 
@@ -59,11 +59,16 @@ export function readCSld(sc: Scanner, env: ReadEnv, into: CSld): void {
   });
 }
 
-/** Keeps a part's decorative shapes as a layer the slides share; returns its index, or -1 when there is nothing to draw. */
-function keep(c: LayerCtx, shapes: Shape[]): number {
-  if (!shapes.length) return -1;
-  c.layers.push(shapes);
-  return c.layers.length - 1;
+/** Reads a part whose decorative shapes are a layer the slides share: what it holds, and the index of the layer, or -1 when there is nothing to draw. */
+function readLayer(c: LayerCtx, read: (cs: CSld) => void): CSld & { layer: number } {
+  const cs: CSld = { shapes: [] };
+  const said = c.spend.simpler;
+  c.spend.begin(DECK_MAX_LAYER_SHAPES);
+  guarded(c.spend, () => read(cs));
+  const layer = cs.shapes.length ? c.layers.push(cs.shapes) - 1 : -1;
+  if (c.spend.simpler) c.simpler.add(layer);
+  c.spend.simpler = said;
+  return { ...cs, layer };
 }
 
 /** An element beside the `p:cSld` of a slide, a layout or a master that nothing reads. A transition comes wrapped in a choice of its own: how the slide plays, not what it holds. */
@@ -85,9 +90,7 @@ export function readMaster(sc: Scanner, xml: string, c: LayerCtx, theme: Theme, 
   const map = readClrMap(xml, DEFAULT_MAP);
   const styles = { title: newStyle(), body: newStyle(), other: newStyle() };
   const env = envFor(c, theme, map, rels, part, styles);
-  const cs: CSld = { shapes: [] };
-  c.spend.begin(DECK_MAX_LAYER_SHAPES);
-  guarded(c.spend, () =>
+  const { layer, bg, bgAgain } = readLayer(c, (cs) =>
     eachChild(sc, (name) => {
       if (name === "p:cSld") {
         readCSld(sc, env, cs);
@@ -105,7 +108,7 @@ export function readMaster(sc: Scanner, xml: string, c: LayerCtx, theme: Theme, 
       unknownBeside(c.spend, name);
     }),
   );
-  return { theme, map, styles, phs: env.collect!, layer: keep(c, cs.shapes), bg: cs.bg, bgAgain: cs.bgAgain };
+  return { theme, map, styles, phs: env.collect!, layer, bg, bgAgain };
 }
 
 export function readLayout(sc: Scanner, xml: string, c: LayerCtx, master: Master, rels: Map<string, Rel>, part: string): Layout {
@@ -113,9 +116,7 @@ export function readLayout(sc: Scanner, xml: string, c: LayerCtx, master: Master
   const env = envFor(c, master.theme, map, rels, part, master.styles);
   env.master = master.phs;
   const show = sc.attr("showMasterSp");
-  const cs: CSld = { shapes: [] };
-  c.spend.begin(DECK_MAX_LAYER_SHAPES);
-  guarded(c.spend, () =>
+  const { layer, bg, bgAgain } = readLayer(c, (cs) =>
     eachChild(sc, (name) => {
       if (name === "p:cSld") {
         readCSld(sc, env, cs);
@@ -124,7 +125,7 @@ export function readLayout(sc: Scanner, xml: string, c: LayerCtx, master: Master
       unknownBeside(c.spend, name);
     }),
   );
-  return { phs: env.collect!, layer: keep(c, cs.shapes), bg: cs.bg, bgAgain: cs.bgAgain, showMaster: show !== "0" && show !== "false", map };
+  return { phs: env.collect!, layer, bg, bgAgain, showMaster: show !== "0" && show !== "false", map };
 }
 
 /**
@@ -135,17 +136,14 @@ export function readLayout(sc: Scanner, xml: string, c: LayerCtx, master: Master
 export function readLayerAgain(sc: Scanner, c: LayerCtx, theme: Theme, map: Record<string, string>, rels: Map<string, Rel>, part: string, styles: Master["styles"], master?: PhMap): number {
   const env = envFor(c, theme, map, rels, part, styles);
   env.master = master;
-  const cs: CSld = { shapes: [] };
-  c.spend.begin(DECK_MAX_LAYER_SHAPES);
-  guarded(c.spend, () =>
+  return readLayer(c, (cs) =>
     eachChild(sc, (name) => {
       if (name === "p:cSld") {
         readCSld(sc, env, cs);
         return Walk.Done;
       }
     }),
-  );
-  return keep(c, cs.shapes);
+  ).layer;
 }
 
 /** The relationship of a type of a part, as a path in the zip. */

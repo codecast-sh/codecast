@@ -10,11 +10,11 @@ import type { Fill, Line } from "./model";
 export type SFill =
   | { k: "solid"; c: ColorSpec }
   | { k: "grad"; deg: number; radial: boolean; stops: Array<[number, ColorSpec]> }
-  /** A picture by its relationship: of the part being read, or of the theme when the fill is one of its styles (`from`). `tone` is the lighter of the two colors a duotone paints it in. */
-  | { k: "pic"; rid: string; tone?: ColorSpec; from?: { rels: Map<string, Rel>; dir: string } };
+  /** A picture by its relationship: of the part being read, or of the part that lent the fill (`from`: a theme's style, a layout's or a master's placeholder). `tone` is the lighter of the two colors a duotone paints it in. */
+  | { k: "pic"; rid: string; tone?: ColorSpec; from?: { rels: Map<string, Rel>; dir: string; theme?: true } };
 export type SLine = { w?: number; fill?: SFill | null; dash?: "dash" | "dot" };
 
-const FILLS = new Set(["a:solidFill", "a:gradFill", "a:blipFill", "a:noFill", "a:pattFill"]);
+const FILLS = new Set(["a:solidFill", "a:gradFill", "a:blipFill", "a:noFill", "a:pattFill", "a:grpFill"]);
 export const isFillName = (name: string) => FILLS.has(name);
 
 /** The first color a fill element holds. */
@@ -28,7 +28,7 @@ function firstColor(sc: Scanner): ColorSpec | undefined {
   return found;
 }
 
-/** The fill the element the scanner has just opened is: null for "no fill", undefined for one this reader does not follow. */
+/** The fill the element the scanner has just opened is: null for "no fill", undefined for one this reader does not follow (the fill of its group is up to the shape that asks for it). */
 export function readFill(sc: Scanner): SFill | null | undefined {
   switch (sc.name) {
     case "a:noFill":

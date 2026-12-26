@@ -136,6 +136,72 @@ describe("a picture among the fills of the theme", () => {
   });
 });
 
+describe("a placeholder filled with a picture", () => {
+  const blip = (inner = "") => `<a:blipFill><a:blip r:embed="rId5">${inner}</a:blip><a:stretch><a:fillRect/></a:stretch></a:blipFill>`;
+  const lent = (fill: string) => sp({ ph: 'type="body" idx="13"', box: [1, 1, 50, 50], fill });
+  const taken = sp({ ph: 'type="body" idx="13"', paras: para(run("words")) });
+  const from = (part: "slideMaster" | "slideLayout") => ({
+    [`ppt/${part}s/_rels/${part}1.xml.rels`]: LOGO[`ppt/${part}s/_rels/${part}1.xml.rels` as keyof typeof LOGO].toString().replace("rIdLogo", "rId5"),
+    "ppt/media/logo.png": pngOf(8, 8),
+    "ppt/media/other.png": pngOf(16, 16),
+  });
+  const slideRels = { 0: imageRel("rId5", "../media/other.png") };
+
+  test("shows the picture of the layout or the master that lends it, whatever the slide calls by the same id", async () => {
+    const own = '<p:sp><p:nvSpPr><p:cNvPr id="3" name="Text Placeholder 2"/>';
+    const inLayout = await read(taken, { layout: layoutOf(lent(blip())), parts: from("slideLayout"), slideRels });
+    // The master's body placeholder is the one a body of the slide falls back on.
+    const master = masterOf().replace(new RegExp(`(${own}.*?<p:spPr>.*?</a:prstGeom>)`), `$1${blip()}`);
+    const inMaster = await read(sp({ ph: 'idx="1"', paras: para(run("words")) }), { master, parts: from("slideMaster"), slideRels });
+    for (const d of [inLayout, inMaster]) {
+      expect(d.slides[0].shapes[0]).toMatchObject({ fill: { k: "pic", at: 0 } });
+      expect({ images: d.images.map((i) => i.w), left: d.left }).toEqual({ images: [8], left: [] });
+    }
+  });
+
+  test("in two shades of a color shows the picture, as one of the slide's own does", async () => {
+    const duotone = '<a:duotone><a:srgbClr val="112233"/><a:srgbClr val="AABBCC"/></a:duotone>';
+    const d = await read(taken, { layout: layoutOf(lent(blip(duotone))), parts: from("slideLayout"), slideRels });
+    expect(d.slides[0].shapes[0]).toMatchObject({ fill: { k: "pic", at: 0 } });
+    expect(d.left).toEqual([]);
+  });
+});
+
+describe("a shape that takes the fill of its group", () => {
+  const filled = (fill: string, inner: string) => grp([0, 0, 100, 100], [0, 0, 100, 100], inner).replace("</a:xfrm></p:grpSpPr>", `</a:xfrm>${fill}</p:grpSpPr>`);
+  const member = (extra = {}) => sp({ box: [1, 1, 50, 50], fill: "<a:grpFill/>", ...extra });
+  const fills = (d: DeckPreviewData) => d.slides[0].shapes.map((s) => (s.k === "sp" ? s.fill : s.k));
+  const gradient = '<a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="112233"/></a:gs><a:gs pos="100000"><a:srgbClr val="AABBCC"/></a:gs></a:gsLst></a:gradFill>';
+  const style = '<p:style><a:lnRef idx="0"><a:schemeClr val="accent1"/></a:lnRef><a:fillRef idx="1"><a:schemeClr val="accent1"/></a:fillRef><a:effectRef idx="0"><a:schemeClr val="accent1"/></a:effectRef><a:fontRef idx="minor"/></p:style>';
+
+  test("is drawn in it, also through a group that asks for the fill of its own", async () => {
+    const inner = filled("<a:grpFill/>", member());
+    const d = await read(filled(solid("FF0000"), member() + inner + filled(solid("00FF00"), member()) + member({ style })));
+    expect(fills(d)).toEqual(["#ff0000", "#ff0000", "#00ff00", "#ff0000"].map((c) => ({ k: "solid", c })));
+    expect({ left: d.left, simpler: d.simpler }).toEqual({ left: [], simpler: undefined });
+  });
+
+  test("has no fill in a group with none, and says nothing, whatever its style or its layout names", async () => {
+    for (const none of ["", "<a:noFill/>"]) {
+      const words = member({ ph: 'type="body" idx="13"', paras: para(run("words")) });
+      const d = await read(filled(solid("FF0000"), filled(none, member({ style }) + member({ ln: line("000000") }) + words)), { layout: layoutOf(sp({ ph: 'type="body" idx="13"', box: [1, 1, 50, 50], fill: solid("00FF00") })) });
+      expect(fills(d)).toEqual([undefined, undefined]);
+      expect({ left: d.left, simpler: d.simpler }).toEqual({ left: [], simpler: undefined });
+    }
+  });
+
+  test("runs a gradient over itself, and the page says the shape is a simpler one", async () => {
+    const d = await read(filled(gradient, member()));
+    expect(d.slides[0].shapes[0]).toMatchObject({ fill: { k: "grad" } });
+    expect({ left: d.left, simpler: d.simpler }).toEqual({ left: [], simpler: true });
+  });
+
+  test("is left without the picture its group is filled with, and the page says so", async () => {
+    const d = await read(filled('<a:blipFill><a:blip r:embed="rId5"/></a:blipFill>', member()), { slideRels: { 0: imageRel("rId5", "../media/a.png") }, parts: { "ppt/media/a.png": pngOf(8, 8) } });
+    expect({ shapes: d.slides[0].shapes, images: d.images, left: d.left }).toEqual({ shapes: [], images: [], left: ["images"] });
+  });
+});
+
 describe("a shape drawn as a plainer one is said", () => {
   const fill = solid("A5A5A5");
   const shape = (geom: string, extra = {}) => sp({ box: [1, 1, 50, 50], geom, fill, ...extra });
@@ -146,6 +212,24 @@ describe("a shape drawn as a plainer one is said", () => {
     expect((await read(own)).simpler).toBe(true);
     expect((await read(title("A"), { layout: layoutOf(shape("star5")) })).simpler).toBe(true);
     expect((await parseDeckPreview(richDeck(), "rich.pptx")).simpler).toBe(true);
+  });
+
+  test("on a master or a layout, once a slide shows it", async () => {
+    const star = shape("star5");
+    const said = async (extra: Partial<DeckParts>) => (await read([title("A"), title("B")], extra)).simpler;
+    const plain = { 0: 'showMasterSp="0"', 1: 'showMasterSp="0"' };
+    expect(await said({ master: masterOf(star) })).toBe(true);
+    expect(await said({ master: masterOf(star), layout: layoutOf("", 'showMasterSp="0"') })).toBeUndefined();
+    expect(await said({ master: masterOf(star), layout: layoutOf(star, 'showMasterSp="0"') })).toBe(true);
+    expect(await said({ master: masterOf(star), slideAttrs: plain })).toBeUndefined();
+    expect(await said({ layout: layoutOf(star), slideAttrs: plain })).toBeUndefined();
+    // One slide of the two shows it.
+    expect(await said({ master: masterOf(star), slideAttrs: { 0: plain[0] } })).toBe(true);
+    // A slide's own star is said, whatever the layers it does not show hold.
+    expect((await read([star, title("B")], { layout: layoutOf(shape("rect"), 'showMasterSp="0"') })).simpler).toBe(true);
+    // Read again under the color map of a slide that has one of its own.
+    const own = '<p:clrMapOvr><a:overrideClrMapping bg1="dk1" tx1="lt1" bg2="dk2" tx2="lt2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/></p:clrMapOvr>';
+    expect((await read(title("A"), { master: masterOf(star), tails: { 0: own } })).simpler).toBe(true);
   });
 
   test("a curved connector drawn straight, and not a straight one", async () => {

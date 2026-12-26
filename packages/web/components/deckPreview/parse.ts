@@ -151,7 +151,7 @@ export async function parseDeckPreview(bytes: Uint8Array, name: string): Promise
   const layers: Shape[][] = [];
   const uses = new ImageUses();
   const title = { plain: "" };
-  const ctx: LayerCtx = { spend, uses, defStyle, layers, title };
+  const ctx: LayerCtx = { spend, uses, defStyle, layers, simpler: new Set(), title };
   const themes = new Map<string, Theme>();
   const masters = new Map<string, Master | null>();
   const layouts = new Map<string, Layout | null>();
@@ -170,7 +170,7 @@ export async function parseDeckPreview(bytes: Uint8Array, name: string): Promise
       // A picture among the theme's fills is named by the theme's own relationships, not by those of the slide that uses the style.
       const pictures = [...theme.fills, ...theme.bgFills].filter((f) => f?.k === "pic");
       if (themePath && pictures.length) {
-        const from = { rels: await relsOf(themePath), dir: themePath.slice(0, themePath.lastIndexOf("/")) };
+        const from = { rels: await relsOf(themePath), dir: themePath.slice(0, themePath.lastIndexOf("/")), theme: true as const };
         for (const f of pictures) f.from = from;
       }
       if (themePath) themes.set(themePath, theme);
@@ -365,6 +365,7 @@ export async function parseDeckPreview(bytes: Uint8Array, name: string): Promise
           c.spend.cut = true;
           return null;
         }
+        if (c.simpler.has(i)) c.spend.simpler = true;
         slide.layers.push(i);
       }
     }

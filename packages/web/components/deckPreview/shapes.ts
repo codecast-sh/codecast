@@ -105,6 +105,9 @@ function readStyleRef(sc: Scanner): StyleRef {
 export class ShapeReader {
   constructor(private readonly env: ReadEnv) {}
 
+  /** The fill of the group being read, for the shapes in it that ask for it (`a:grpFill`). */
+  private ofGroup: SFill | null | undefined;
+
   private get spend() {
     return this.env.spend;
   }
@@ -170,6 +173,8 @@ export class ShapeReader {
     }
     let tf: Tf | undefined;
     let hidden = false;
+    const outer = this.ofGroup;
+    this.ofGroup = undefined;
     eachChild(sc, (name) => {
       if (name === "p:nvGrpSpPr") {
         hidden = readNv(sc).hidden;
@@ -177,6 +182,11 @@ export class ShapeReader {
       }
       if (name === "p:grpSpPr") {
         eachChild(sc, (n) => {
+          if (isFillName(n)) {
+            // A group may ask for the fill of the group it is in.
+            this.ofGroup = n === "a:grpFill" ? outer : readFill(sc);
+            return Walk.Done;
+          }
           if (n !== "a:xfrm") return;
           const x = readXfrm(sc);
           if (x) tf = { box: x.box, ch: x.ch ?? { x: x.box.x, y: x.box.y, w: x.box.w, h: x.box.h } };
@@ -197,6 +207,7 @@ export class ShapeReader {
       this.readOne(sc, name, out, tf ? [...tfs, tf] : tfs);
       return Walk.Done;
     });
+    this.ofGroup = outer;
     this.spend.leave();
   }
 
@@ -236,6 +247,8 @@ export class ShapeReader {
     let xfrm: Box | undefined;
     let geom: Geom | undefined;
     let fill: SFill | null | undefined;
+    /** The fill is that of the group the shape is in. */
+    let shared = false;
     let ln: SLine | undefined;
     let style: StyleRef = {};
     let info: { layout?: PhInfo; master?: PhInfo } = {};
@@ -254,7 +267,9 @@ export class ShapeReader {
         const pr = readSpPr(sc);
         xfrm = pr.box;
         geom = pr.geom;
-        fill = pr.fill;
+        shared = !!pr.ofGroup;
+        // A shape that takes the fill of a group with none has none, whatever its style or its placeholder says.
+        fill = shared ? (this.ofGroup ?? null) : pr.fill;
         ln = pr.ln;
         return Walk.Done;
       }
@@ -297,6 +312,8 @@ export class ShapeReader {
     });
 
     if (nv.ph && env.collect) {
+      // The slide that takes this fill has relationships of its own: a picture is still named by those of the part that lends it.
+      if (fill?.k === "pic") fill = { ...fill, from: { rels: env.rels, dir: env.dir } };
       record(env.collect, nv.ph, { box: xfrm, body: ownBody, lst: ownLst, fill, ln });
       return undefined;
     }
@@ -327,7 +344,7 @@ export class ShapeReader {
       sln = mergeLine(theme.lines[style.ln.idx - 1], sln);
       linePh = phOf(style.ln.c);
     }
-    const resolved: Fill | undefined = g.geom === "line" ? undefined : this.fill(sfill, fillPh);
+    const resolved: Fill | undefined = g.geom === "line" ? undefined : shared ? this.groupFill(sfill) : this.fill(sfill, fillPh);
     const line = resolveLine(sln, pal, linePh);
     if (!resolved && !line && !text) return undefined;
     // An arrow or a star drawn as its box looks like one only where the box is seen: words in a shape with no fill and no outline are where they belong.
@@ -340,12 +357,23 @@ export class ShapeReader {
     return shape;
   }
 
+  /** A shape's part of the fill of its group. The page fills each shape by itself: a color is the same, a gradient runs over the shape where it ran over the group, and a picture would show whole in every shape, so it is left out. Both are said. */
+  private groupFill(f: SFill | null | undefined): Fill | undefined {
+    if (f?.k === "pic") {
+      this.spend.omit("images");
+      return undefined;
+    }
+    const drawn = this.fill(f, undefined);
+    if (drawn?.k === "grad") this.spend.simpler = true;
+    return drawn;
+  }
+
   /** A fill as the page draws it, with a picture fill registered with the uses of that picture. */
   private fill(f: SFill | null | undefined, ph: Rgb | undefined): Fill | undefined {
     const { env } = this;
     const from = f?.k === "pic" ? f.from : undefined;
     // A theme paints its texture in two shades of the color the style is used with. The page has no such effect, and the texture in its own gray would hide the words on it: the color alone is drawn, and said.
-    if (from && f?.k === "pic" && f.tone) {
+    if (from?.theme && f?.k === "pic" && f.tone) {
       env.spend.omit("images");
       return resolveFill({ k: "solid", c: f.tone }, env.pal, ph, () => undefined);
     }
@@ -548,16 +576,18 @@ export class ShapeReader {
   }
 }
 
-/** What a shape's `p:spPr` says: where it is, which preset it is, how it is filled and outlined. */
-function readSpPr(sc: Scanner): { box?: Box; geom?: Geom; fill?: SFill | null; ln?: SLine } {
-  const out: { box?: Box; geom?: Geom; fill?: SFill | null; ln?: SLine } = {};
+/** What a shape's `p:spPr` says: where it is, which preset it is, how it is filled (`ofGroup`: as its group is) and outlined. */
+type SpPr = { box?: Box; geom?: Geom; fill?: SFill | null; ofGroup?: true; ln?: SLine };
+function readSpPr(sc: Scanner): SpPr {
+  const out: SpPr = {};
   eachChild(sc, (n) => {
     if (n === "a:xfrm") out.box = readXfrm(sc)?.box;
     else if (n === "a:prstGeom") out.geom = readPrst(sc);
     else if (n === "a:custGeom") {
       out.geom = { geom: "rect", simpler: true };
       return;
-    } else if (isFillName(n)) {
+    } else if (n === "a:grpFill") out.ofGroup = true;
+    else if (isFillName(n)) {
       const f = readFill(sc);
       if (f !== undefined) out.fill = f;
     } else if (n === "a:ln") out.ln = readLine(sc);
