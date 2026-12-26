@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
 import type { Plugin } from "vite";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -19,13 +20,21 @@ import { DEV_SESSION_PATH } from "../lib/devSessionPath";
  * access log like every staff run). lib/devSignIn installs it before the app
  * boots. A machine with neither the key nor a vault that holds it signs in by hand.
  *
- * The answer is a long-lived prod session, so it goes only to a same-origin
+ * The session is marked as this server's (machine and port), lasts at most 12
+ * hours, and is ended when the server stops (convex verification.ts). A page
+ * that comes back with a session this server no longer holds, from before a
+ * restart say, gets a new one.
+ *
+ * The answer signs in to prod, so it goes only to a same-origin
  * page on this machine: a loopback peer (`host: true` also listens on the
  * LAN), a Host this server serves (no DNS rebinding), and a browser request
  * from this origin (Sec-Fetch-Site; a cross-site page always sends it).
  */
 
-type Minted = { token: string; refreshToken: string; user: { _id: string; email?: string } };
+type Minted = { token: string; refreshToken: string; user: { _id: string; email?: string }; session_id?: string; ends_at?: number };
+/** What marks a session as this server's (convex lib/toolSessions.ts). */
+export type ServerMark = { kind: "dev_server"; machine: string; port: number };
+export type HeldSession = { id: string; endsAt: number; root: string; mark: ServerMark };
 type Identity = { userId: string; convexUrl: string };
 
 const PROD_CONVEX_URL = "https://convex.codecast.sh";
@@ -99,11 +108,13 @@ function gitCommonDir(repo: string): string | null {
   }
 }
 
-function mintWithRunSh(root: string, userId: string): Promise<Minted> {
+const runSh = (root: string) => path.join(root, "packages", "convex", "run.sh");
+
+function mintWithRunSh(root: string, userId: string, mark: ServerMark): Promise<Minted> {
   return new Promise((resolve, reject) => {
     execFile(
       "bash",
-      [path.join(root, "packages", "convex", "run.sh"), "verification:mintSession", JSON.stringify({ user_id: userId })],
+      [runSh(root), "verification:mintSession", JSON.stringify({ user_id: userId, made_by: mark })],
       { cwd: root, timeout: 90_000, encoding: "utf-8" },
       (err, stdout, stderr) => {
         if (err) return reject(new Error((stderr || stdout || err.message).trim().split("\n").slice(-3).join(" | ")));
@@ -119,10 +130,56 @@ function mintWithRunSh(root: string, userId: string): Promise<Minted> {
   });
 }
 
+/** The run.sh calls that end `sessions`: one per checkout and mark, since a server can move to another port. */
+export function endCalls(sessions: readonly HeldSession[], now = Date.now()): { root: string; args: string[] }[] {
+  const groups = new Map<string, HeldSession[]>();
+  for (const s of sessions) {
+    if (s.endsAt <= now) continue;
+    const key = JSON.stringify([s.root, s.mark]);
+    groups.set(key, [...(groups.get(key) ?? []), s]);
+  }
+  return [...groups.values()].map((group) => ({
+    root: group[0].root,
+    args: [runSh(group[0].root), "verification:endToolSessions", JSON.stringify({ session_ids: group.map((s) => s.id), made_by: group[0].mark })],
+  }));
+}
+
+/**
+ * The sessions this process handed out, ended when it exits. Kept on the
+ * process, because Vite evaluates this file again when it restarts a server in
+ * place. The calls run detached, in a process group of their own: they take
+ * seconds, and `cast dev stop` ends this server's whole group. A server that is
+ * killed outright ends nothing, and its sessions run out by themselves.
+ */
+export function heldSessions(): HeldSession[] {
+  const store = process as unknown as { __castDevSessions?: HeldSession[] };
+  if (store.__castDevSessions) return store.__castDevSessions;
+  const held: HeldSession[] = (store.__castDevSessions = []);
+  let ended = false;
+  const end = () => {
+    if (ended) return;
+    ended = true;
+    for (const { root, args } of endCalls(held)) spawn("bash", args, { cwd: root, detached: true, stdio: "ignore" }).unref();
+  };
+  process.once("exit", end);
+  // Vite closes on SIGTERM, which can outlast the wait before `cast dev stop` kills it.
+  process.once("SIGTERM", end);
+  // These two would end the process with no exit event.
+  process.once("SIGINT", () => process.exit(130));
+  process.once("SIGHUP", () => process.exit(129));
+  return held;
+}
+
+/** Time a session must have left to be worth keeping. */
+const MIN_LEFT_MS = 60_000;
+
 export type DevSignInDeps = {
   identity: () => Identity | null;
   checkout: (convexUrl: string) => string | null;
-  mint: (root: string, userId: string) => Promise<Minted>;
+  mint: (root: string, userId: string, mark: ServerMark) => Promise<Minted>;
+  /** The port this server listens on. */
+  port: () => number;
+  held: HeldSession[];
 };
 
 /** The endpoint, apart from Vite so a test can drive it. */
@@ -138,6 +195,9 @@ export function devSessionHandler(webUrl: () => string, servedHosts: () => reado
     };
     const why = refusal({ method: req.method, headers: req.headers, peer: req.socket.remoteAddress }, servedHosts());
     if (why) return send(403, { error: why });
+    // A page asking whether the session it kept is still good.
+    const kept = req.headers["x-dev-session"];
+    if (kept !== undefined && deps.held.some((s) => s.id === kept && s.endsAt - Date.now() > MIN_LEFT_MS)) return send(200, { keep: true });
     const me = deps.identity();
     if (!me) return send(503, { error: "cast is not signed in on this machine (cast auth)" });
     const url = webUrl();
@@ -145,9 +205,15 @@ export function devSessionHandler(webUrl: () => string, servedHosts: () => reado
     const root = deps.checkout(url);
     if (!root) return send(503, { error: `no admin key for ${url} on this machine (packages/convex/.env.local)` });
     try {
-      inflight ??= deps.mint(root, me.userId).finally(() => (inflight = null));
+      const mark: ServerMark = { kind: "dev_server", machine: os.hostname(), port: deps.port() };
+      inflight ??= deps.mint(root, me.userId, mark)
+        .then((minted) => {
+          if (minted.session_id && minted.ends_at) deps.held.push({ id: minted.session_id, endsAt: minted.ends_at, root, mark });
+          return minted;
+        })
+        .finally(() => (inflight = null));
       const minted = await inflight;
-      send(200, { token: minted.token, refreshToken: minted.refreshToken, user: minted.user._id });
+      send(200, { token: minted.token, refreshToken: minted.refreshToken, user: minted.user._id, session: minted.session_id });
     } catch (e) {
       send(503, { error: `minting failed: ${(e as Error).message}` });
     }
@@ -171,6 +237,8 @@ export function devSignInPlugin(): Plugin {
         identity: () => cliIdentity(),
         checkout: (url) => adminCheckout(repo, url),
         mint: mintWithRunSh,
+        port: () => (server.httpServer?.address() as AddressInfo | null)?.port ?? server.config.server.port ?? 0,
+        held: heldSessions(),
       });
       server.middlewares.use(DEV_SESSION_PATH, (req, res) => void handle(req, res));
     },

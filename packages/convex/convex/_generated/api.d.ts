@@ -814,6 +814,7 @@ import type * as lib_titleSchedule from "../lib/titleSchedule.js";
 import type * as lib_titleText from "../lib/titleText.js";
 import type * as lib_tokenHttp from "../lib/tokenHttp.js";
 import type * as lib_tokenRefresh from "../lib/tokenRefresh.js";
+import type * as lib_toolSessions from "../lib/toolSessions.js";
 import type * as lib_trackLevels from "../lib/trackLevels.js";
 import type * as lib_trialDecision from "../lib/trialDecision.js";
 import type * as lib_trialRunPrices from "../lib/trialRunPrices.js";
@@ -2046,6 +2047,7 @@ declare const fullApi: ApiFromModules<{
   "lib/titleText": typeof lib_titleText;
   "lib/tokenHttp": typeof lib_tokenHttp;
   "lib/tokenRefresh": typeof lib_tokenRefresh;
+  "lib/toolSessions": typeof lib_toolSessions;
   "lib/trackLevels": typeof lib_trackLevels;
   "lib/trialDecision": typeof lib_trialDecision;
   "lib/trialRunPrices": typeof lib_trialRunPrices;
