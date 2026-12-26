@@ -1,30 +1,34 @@
-import { afterAll, beforeEach, expect, test } from "bun:test";
+import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { buildClaudeResumeCommand, learnSessionFile, resetSessionFileIndexForTests } from "./daemon.js";
+import { buildClaudeResumeCommand, findSessionFile, learnSessionFile, resetSessionFileIndexForTests } from "./daemon.js";
 import { claudeProjectDirName } from "./projectPathResolver.js";
 
-// A session that moved folders has two transcripts under one id, and the index holds either. A resume copied that one over
-// the other without asking which was newer: jx7ez1e went back three days, seven times in one day (2026-12-26).
+// A session that moved folders has a transcript in each under one id, and the index holds whichever its walk met first.
+// Each case runs with every copy in turn as the one the index holds, so none depends on the order of a directory read.
 
 const SESSION = "5b0c7f0e-1d1b-4d0a-9d55-0f6f0b6d7a11";
 const HOME = process.env.HOME;
 const home = fs.mkdtempSync(path.join(os.tmpdir(), "resume-newer-copy-"));
-const cwd = path.join(home, "app");
-const own = path.join(home, ".claude", "projects", claudeProjectDirName(cwd), `${SESSION}.jsonl`);
-const elsewhere = path.join(home, ".claude", "projects", "-old-worktree", `${SESSION}.jsonl`);
+const DAY = 86_400_000, now = Date.now();
+const A = path.join(home, "app"), B = path.join(home, "old-worktree"), C = path.join(home, "new-worktree");
+const transcript = (cwd: string) => path.join(home, ".claude", "projects", claudeProjectDirName(cwd), `${SESSION}.jsonl`);
+const text = (cwd: string) => fs.readFileSync(transcript(cwd), "utf8");
 
-function write(file: string, permissionMode: string, text: string, at: number) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify({ type: "user", cwd, permissionMode, message: { role: "user", content: text } }) + "\n");
-  fs.utimesSync(file, new Date(at), new Date(at));
+function write(cwd: string, permissionMode: string, content: string, at: number) {
+  fs.mkdirSync(path.dirname(transcript(cwd)), { recursive: true });
+  fs.writeFileSync(transcript(cwd), JSON.stringify({ type: "user", cwd, permissionMode, message: { role: "user", content } }) + "\n");
+  fs.utimesSync(transcript(cwd), new Date(at), new Date(at));
 }
-/** Resumes in `cwd` with the index holding the copy in the other folder. */
-async function resume(): Promise<string> {
-  learnSessionFile(SESSION, { path: elsewhere, agentType: "claude" });
-  return (await buildClaudeResumeCommand({ sessionId: SESSION, cwd, jsonlPath: elsewhere, jsonlContent: "", config: null })).resumeCmd;
+/** The index is built, then holds `cwd`'s copy, as when its walk met that one first. */
+function indexHolds(cwd: string) {
+  expect(findSessionFile(SESSION)).not.toBeNull();
+  learnSessionFile(SESSION, { path: transcript(cwd), agentType: "claude" });
 }
+/** A resume in `cwd`, from the transcript a resume path looks up. */
+const resume = async (cwd: string) =>
+  (await buildClaudeResumeCommand({ sessionId: SESSION, cwd, jsonlPath: findSessionFile(SESSION)!.path, jsonlContent: "", config: null })).resumeCmd;
 
 beforeEach(() => {
   process.env.HOME = home;
@@ -37,25 +41,57 @@ afterAll(() => {
   fs.rmSync(home, { recursive: true, force: true });
 });
 
-const DAY = 86_400_000, now = Date.now();
+describe.each([["its own copy", A], ["the old copy", B]])("two copies, the index holding %s", (_, held) => {
+  test("the lookup every resume path reads the folder from answers with the newer one", () => {
+    write(A, "auto", "three days on", now);
+    write(B, "bypassPermissions", "old copy", now - 3 * DAY);
+    indexHolds(held);
+    expect(findSessionFile(SESSION)?.path).toBe(transcript(A));
+    expect(findSessionFile(SESSION, { staleOk: true })?.path).toBe(transcript(A));
+  });
 
-test("an old copy in another folder never replaces the session's own transcript, and its mode is not the one resumed", async () => {
-  write(own, "auto", "three days on", now);
-  write(elsewhere, "bypassPermissions", "old copy", now - 3 * DAY);
-  const cmd = await resume();
-  expect(fs.readFileSync(own, "utf8")).toContain("three days on");
-  expect(cmd).toContain("--permission-mode auto");
+  test("an old copy never replaces the session's own, and its mode is not the one resumed", async () => {
+    write(A, "auto", "three days on", now);
+    write(B, "bypassPermissions", "old copy", now - 3 * DAY);
+    indexHolds(held);
+    expect(await resume(A)).toContain("--permission-mode auto");
+    expect(text(A)).toContain("three days on");
+  });
+
+  test("a session that worked in the other folder last brings that transcript along", async () => {
+    write(A, "auto", "before the move", now - 3 * DAY);
+    write(B, "auto", "after the move", now);
+    indexHolds(held);
+    await resume(A);
+    expect(text(A)).toContain("after the move");
+  });
 });
 
-test("a session that worked in the other folder last brings that transcript along", async () => {
-  write(own, "auto", "before the move", now - 3 * DAY);
-  write(elsewhere, "auto", "after the move", now);
-  await resume();
-  expect(fs.readFileSync(own, "utf8")).toContain("after the move");
+test.each([["the newest", A], ["the old", B]])("a resume in a third folder takes the newest copy, and going back loses nothing (index holding %s)", async (_, held) => {
+  write(A, "auto", "three days on", now - DAY);
+  write(B, "auto", "old copy", now - 4 * DAY);
+  indexHolds(held);
+  await resume(C);
+  expect(text(C)).toContain("three days on");
+  // The copy is as old as what it holds, so the folder the session writes in next is the newest again.
+  expect(fs.statSync(transcript(C)).mtimeMs).toBeLessThan(now - DAY + 1000);
+  fs.appendFileSync(transcript(A), JSON.stringify({ type: "user", cwd: A, permissionMode: "auto", message: { role: "user", content: "back home" } }) + "\n");
+  indexHolds(C);
+  await resume(A);
+  expect(text(A)).toContain("back home");
 });
 
-test("a session with no transcript in the resume folder gets the one it has", async () => {
-  write(elsewhere, "auto", "the only copy", now);
-  await resume();
-  expect(fs.readFileSync(own, "utf8")).toContain("the only copy");
+test("a copy that is gone is no candidate", () => {
+  write(A, "auto", "old", now - DAY);
+  write(B, "auto", "new", now);
+  indexHolds(A);
+  expect(findSessionFile(SESSION)?.path).toBe(transcript(B));
+  fs.rmSync(transcript(B));
+  expect(findSessionFile(SESSION)?.path).toBe(transcript(A));
+});
+
+test("a session with one transcript, in another folder, gets it", async () => {
+  write(B, "auto", "the only copy", now);
+  await resume(A);
+  expect(text(A)).toContain("the only copy");
 });

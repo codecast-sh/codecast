@@ -85,6 +85,7 @@ import { claudeProjectsDirs, redactClaudeProfileDirs } from "./claudeConfigDirs.
 import { postCommandResult } from "./commandResult.js";
 import { carriedClaudeProfile, claudeProfileLaunchFor, claudeProfileModelArgs, claudeProfileModelFlag, claudeProfileProblem, claudeProfileProjectsDir, claudeProfileRefused, claudeTranscriptAt, conversationClaudeProfile, keepsNewerCopy, requestedClaudeProfile, resolveClaudeProfile, type ClaudeProfileChoice } from "./claudeProfileLaunch.js";
 import { refuseUnlaunchableProfile } from "./herdTakeProfile.js";
+import { forgetTranscriptCopies, newestTranscriptCopy, noteTranscriptCopies } from "./transcriptCopies.js";
 import { walkFiles, walkEntryBatches, walkDirsSync, type WalkEntry, type WalkFile, type WalkOptions } from "./fsWalk.js";
 import { ensureModelInventoryFresh, pendingModelInventoryPayload, markModelInventorySent } from "./modelInventory.js";
 import { collectClaudeProviderProfileDirs, ensureClaudeProfileInventoryFresh, pendingClaudeProfileInventoryPayload, markClaudeProfileInventorySent } from "./claudeProfileInventory.js";
@@ -20112,6 +20113,7 @@ export function resetSessionFileIndexForTests(): void {
   codexRolloutIndex = null;
   workflowTranscriptIndex = null;
   workflowTranscriptRefresh = null;
+  forgetTranscriptCopies();
   sessionFileIndexBuiltAt = 0;
   sessionFileKnownMisses.clear();
   codexRolloutKnownMisses.clear();
@@ -20131,8 +20133,10 @@ function indexSessionFile(
   agentType: AgentClientId,
 ): void {
   // First wins: enumeration follows the old probe order, so an earlier entry is
-  // the one the per-call walk would have returned.
-  if (!index.has(sessionId)) index.set(sessionId, { path: filePath, agentType });
+  // the one the per-call walk would have returned. findSessionFile picks among a Claude session's copies.
+  const first = index.get(sessionId);
+  if (!first) index.set(sessionId, { path: filePath, agentType });
+  else if (agentType === "claude" && first.agentType === "claude") noteTranscriptCopies(sessionId, first.path, filePath);
 }
 
 // The trailing uuid in a codex rollout (`<name>-<ts>-<uuid>.jsonl`) or pi
@@ -20313,6 +20317,8 @@ function keepLearnedEntries<T>(live: Map<string, T> | null, built: Map<string, T
 // watcher's chosen copy, a probe hit, an ownership check) goes into the live
 // index here, so every lookup, the settle verdict's included, sees it at once.
 export function learnSessionFile(sessionId: string, file: SessionFileInfo): void {
+  const held = sessionFileIndex?.get(sessionId);
+  if (held?.agentType === "claude" && file.agentType === "claude") noteTranscriptCopies(sessionId, held.path, file.path);
   sessionFileIndex?.set(sessionId, file);
   sessionFileKnownMisses.delete(sessionId);
   sessionFilePendingMisses.delete(`all:${sessionId}`);
@@ -20528,7 +20534,7 @@ export function findSessionFile(sessionId: string, opts?: { staleOk?: boolean })
     hit = probeRecentSessionFiles(sessionId);
     if (hit) learnSessionFile(sessionId, hit);
   }
-  if (hit) return hit;
+  if (hit) return hit.agentType === "claude" ? { ...hit, path: newestTranscriptCopy(sessionId, hit.path) } : hit;
 
   // OpenCode sessions live in the SQLite store (~/.local/share/opencode/opencode.db),
   // not a per-session file, so the "path" is the DB itself and it cannot be
@@ -26535,6 +26541,8 @@ export async function buildClaudeResumeCommand(a: {
       else if (path.resolve(resumeFile.path) !== path.resolve(desiredPath)) {
         fs.mkdirSync(cwdProjectDir, { recursive: true });
         fs.copyFileSync(resumeFile.path, desiredPath);
+        const { atime, mtime } = fs.statSync(resumeFile.path);
+        fs.utimesSync(desiredPath, atime, mtime); // as old as what it holds: a copy stamped now would pass for the newest
         log(`Relocated session ${resumeId.slice(0, 8)} JSONL into resume cwd dir (${cwd})`);
       }
     }

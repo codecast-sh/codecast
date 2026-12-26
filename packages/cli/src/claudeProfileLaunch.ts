@@ -220,7 +220,7 @@ export function claudeTranscriptAt(cwdSlug: string, sessionId: string): string {
 }
 
 /** Whether a resume should keep the transcript already in its folder: one as new as `source`, so an old copy in another
- *  folder never overwrites the session's own (jx7ez1e went back three days seven times in one day, 2026-12-26). */
+ *  folder never overwrites the session's own (transcriptCopies.ts). */
 export function keepsNewerCopy(copy: string, source: string): boolean {
   try {
     return fs.statSync(copy).mtimeMs >= fs.statSync(source).mtimeMs;
