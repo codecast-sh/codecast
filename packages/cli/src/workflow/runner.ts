@@ -1511,14 +1511,14 @@ function inRepo(question: string, graph: Pick<WorkflowGraph, "nodes">, context: 
   const repo = context["repo_name"];
   // A run lands a change when its graph has a station that lands one (the change flow's Merge, the line's and the
   // personal Ship's Ship, a land segment's Land, a driver session's Drive), not an exit named so; a review, intent or
-  // check run takes a branch too, and lands nothing.
+  // check run takes a branch too, and lands nothing, nor does a station of a dry run.
   if (!repo || !landingIds(graph).length || !context["branch"] || new RegExp(`(^|[^\\w-])${repo.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}([^\\w-]|$)`, "i").test(question.split("\n")[0])) return question;
   return `In ${repo}: ${question}`;
 }
 
 const LANDING_STATIONS = new Set(["merge", "ship", "land", "drive"]);
 const landingIds = (graph: Pick<WorkflowGraph, "nodes">) =>
-  [...graph.nodes.values()].filter((n) => n.type !== "exit" && LANDING_STATIONS.has(n.id.split("__").pop() ?? "")).map((n) => n.id);
+  [...graph.nodes.values()].filter((n) => n.type !== "exit" && !n.dry_run && LANDING_STATIONS.has(n.id.split("__").pop() ?? "")).map((n) => n.id);
 
 /** The repository a checkout is of, as its origin names it (owner/name's name), else its directory's name. */
 function repoNameOf(cwd: string): string {

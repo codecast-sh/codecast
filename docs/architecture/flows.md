@@ -241,6 +241,9 @@ in its stations' words and in its edges' conditions reads the composing node's
 attribute of that name (`judge [flow="judge", above=60]`), else the default
 after `=`, else nothing; a segment run on its own reads its defaults. A value
 is held to words, names and paths, since it lands in scripts as written.
+A segment composed with a param named `dry_run` set (`drive [flow="drive",
+dry_run="--dry-run"]`) lands nothing: the run never says it landed a change,
+even one main already holds.
 
 Expansion is a parse step, so the runner, checkpoints, gates, graph hashes and
 the map work unchanged: each expanded station is an ordinary station with its
