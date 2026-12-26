@@ -22,7 +22,7 @@ export async function listConversationFileChanges(
 
 // Newest displayable image in a message batch → the conversation's inbox
 // thumbnail (conversations.image_preview_url). Storage-backed images (pasted
-// attachments, tool screenshots) resolve via ctx.storage.getUrl; markdown
+// attachments, tool screenshots) resolve via storageUrl; markdown
 // images embedded in prose (`cast image` output) count only when they point at
 // our own storage origin — mirroring the web's trusted-origin gate, so a
 // third-party URL an agent emits can never become a team-visible thumbnail.
