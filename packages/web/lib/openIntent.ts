@@ -300,6 +300,28 @@ function onCaptureClick(e: MouseEvent): void {
   divertNavigation(path);
 }
 
+/** Follow a plain click whose link was redrawn away before its handler ran.
+ *
+ *  React handles a click in two listeners on its root, capture then bubble,
+ *  and a store write in the first redraws the page before the second. A click
+ *  on a link in an unfocused pane is one: the pane takes focus on the way down
+ *  (StageSplitView), and in a busy conversation that redraw replaces the link,
+ *  or only the icon or label pressed inside it. React finds no handler from an
+ *  element it has removed, so nothing stops the browser, which loads the href
+ *  as a page and reloads the whole app. This runs after React, on a click
+ *  nobody handled whose target has left the document, and goes there in the
+ *  app. The link comes from the event's path, which keeps the ancestors the
+ *  click started with; the removed target may no longer have them. */
+function onRedrawnLinkClick(e: MouseEvent): void {
+  if (e.defaultPrevented || e.button !== 0 || e.altKey || openTargetForClick(e)) return;
+  if ((e.target as Node | null)?.isConnected !== false) return;
+  const a = e.composedPath().find((n) => n instanceof Element && n.matches("a[href]")) as HTMLAnchorElement | undefined;
+  const path = a ? anchorAppPath(a) : null;
+  if (!path) return; // no link, or the browser's to keep (external, _blank…)
+  e.preventDefault();
+  navigateHere(path);
+}
+
 /** Install for the window (DashboardLayout mounts it). Reference-counted, so
  *  a second shell mount (HMR, a nested layout) never doubles the listener.
  *  Returns the uninstaller. */
@@ -311,11 +333,14 @@ export function installOpenIntent(): () => void {
   if (installs++ === 0) {
     window.addEventListener("click", onCaptureClick, true);
     window.addEventListener("auxclick", onCaptureClick, true);
+    // Bubble phase, on window: after React's root listener has had the click.
+    window.addEventListener("click", onRedrawnLinkClick);
   }
   return () => {
     if (--installs > 0) return;
     window.removeEventListener("click", onCaptureClick, true);
     window.removeEventListener("auxclick", onCaptureClick, true);
+    window.removeEventListener("click", onRedrawnLinkClick);
     endClickIntent();
   };
 }
