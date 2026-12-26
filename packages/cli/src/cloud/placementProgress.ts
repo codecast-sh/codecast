@@ -13,6 +13,7 @@ import { codecastPath } from "../codecastDir.js";
 import {
   CLOUD_PLACEMENT_LINE_CHARS,
   CLOUD_PLACEMENT_LINES_MAX,
+  type CloudNoRoom,
   type CloudPlacementProgress,
   type CloudPlacementStep,
 } from "@codecast/shared/contracts";
@@ -22,6 +23,8 @@ const LINE_FLUSH_MS = 5_000;
 export interface PlacementReporter {
   host(hostId: string, hostDeviceId?: string, movedFrom?: CloudPlacementProgress["moved_from"]): void;
   step(step: CloudPlacementStep): void;
+  /** The host is full and the session goes nowhere else: who has room, for whoever picks next. */
+  noRoom(noRoom: CloudNoRoom): void;
   line(text: string): void;
   /** Send whatever is unsent and stop the timer. */
   flush(): Promise<void>;
@@ -67,6 +70,10 @@ export function placementReporter(
         ...(hostDeviceId ? { host_device_id: hostDeviceId } : {}),
         ...(movedFrom ? { moved_from: movedFrom } : {}),
       };
+      push();
+    },
+    noRoom(noRoom) {
+      if (record) record = { ...record, no_room: noRoom };
       push();
     },
     step(step) {

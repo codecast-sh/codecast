@@ -1,9 +1,11 @@
 import { expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { FAKE_BOX, installFakeNamespace } from "../test-helpers/fakeNamespace";
-import { chooseCloudHost, headroomFromProbe, sizeFor, tooSmallFor, type Headroom, type HostChoiceDeps } from "./hostHeadroom";
+import { chooseCloudHost, CloudHostFull, headroomFromProbe, sizeFor, tooSmallFor, type Headroom, type HostChoiceDeps } from "./hostHeadroom";
+import { placementStays } from "./cli";
 import { writeHosts, type CloudHost } from "../browser/cloudHost";
 
 const linux = (avail: number, swapTotal: number, swapFree: number, fullAvg60 = 0.5) =>
@@ -215,4 +217,58 @@ test("a placement reads each host's state once, whether it asks for the state or
     for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+const refusal = (run: () => unknown): CloudHostFull => {
+  try { run(); } catch (e) { if (e instanceof CloudHostFull) return e; throw e; }
+  throw new Error("the host was not refused");
+};
+
+test("a named host that is full refuses, wakes and launches nothing, and lists the awake hosts with room", () => {
+  const d = deps([host("full"), host("nap"), host("held", { reservedFor: "line" }), host("little"), host("mid"), host("big")], {
+    full: { fit: false, why: "2.0 GB of memory free", memoryTotal: 32 * GB },
+    little: { fit: true, memoryAvailable: 3 * GB, memoryTotal: 4 * GB },
+    mid: { fit: true, memoryAvailable: 8 * GB, memoryTotal: 16 * GB },
+    big: { fit: true, memoryAvailable: 20.5 * GB, memoryTotal: 32 * GB },
+  }, ["nap"]);
+  const e = refusal(() => chooseCloudHost("full", () => {}, { fallback: true, stay: "named", need: { memoryBytes: 6 * GB }, autoscale: { template: host("full"), maxExtra: 3, size: "t3.large" } }, d));
+  expect(e.asked.id).toBe("full");
+  expect(e.noRoom).toEqual({
+    why: "2.0 GB of memory free", need: "6 GB",
+    rooms: [{ host_id: "big", host_device_id: "dev-big", free_gb: 20 }, { host_id: "mid", host_device_id: "dev-mid", free_gb: 8 }],
+  });
+  expect(e.message).toBe("full has no room for another session: 2.0 GB of memory free, and this repository needs 6 GB. Room now: big, mid.");
+  expect(d.probed).not.toContain("nap");
+  expect(d.probed).not.toContain("held");
+});
+
+test("a named host keeps the session while it has any room, and is woken when asleep", () => {
+  const d = deps([host("tight"), host("big")], { tight: { fit: true, memoryAvailable: 2 * GB }, big: { fit: true, memoryAvailable: 30 * GB } });
+  expect(chooseCloudHost("tight", () => {}, { fallback: true, stay: "named" }, d)).toMatchObject({ host: { id: "tight" }, moved: false });
+  expect(d.probed).toEqual(["tight"]);
+  expect(chooseCloudHost("tight", () => {}, { fallback: true, stay: "named" }, deps([host("tight"), host("big")], {}, ["tight"]))).toEqual({ host: host("tight"), moved: false });
+});
+
+test("a full default moves with a clean checkout and stops with a changed one; the same start named never moves", () => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), "stay-"));
+  try {
+    const git = (...a: string[]) => execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t.t", ...a], { stdio: "ignore" });
+    git("init", "-q");
+    fs.writeFileSync(path.join(repo, "a.txt"), "one\n");
+    git("add", ".");
+    git("commit", "-qm", "one");
+    const place = (isDefault: boolean, from: "checkout" | "origin_main" = "checkout") => chooseCloudHost("full", () => {}, { fallback: true, stay: placementStays(isDefault, from, repo) }, deps([host("full"), host("big")], {
+      full: { fit: false, why: "swap 1.9 of 2.0 GB used" }, big: { fit: true, memoryAvailable: 30 * GB },
+    }));
+    expect(place(true)).toMatchObject({ host: { id: "big" }, moved: true, from: { id: "full" } });
+    expect(refusal(() => place(false)).noRoom.changes).toBeUndefined();
+    fs.writeFileSync(path.join(repo, "a.txt"), "two\n");
+    const e = refusal(() => place(true));
+    expect(e.noRoom).toEqual({ why: "swap 1.9 of 2.0 GB used", changes: true, rooms: [{ host_id: "big", host_device_id: "dev-big", free_gb: 30 }] });
+    expect(e.message).toContain("uncommitted changes, so it was not moved");
+    // A start from origin/main brings none of them.
+    expect(place(true, "origin_main").moved).toBe(true);
+  } finally { fs.rmSync(repo, { recursive: true, force: true }); }
+  // A folder git cannot read is not known to be clean.
+  expect(placementStays(true, "checkout", path.join(os.tmpdir(), "no-such-checkout"))).toBe("changes");
 });

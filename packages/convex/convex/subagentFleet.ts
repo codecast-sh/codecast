@@ -60,6 +60,8 @@ export interface QueuedStart {
   definition?: AgentDefinitionSpec;
   // Needs no checkout: started without a folder, it runs in the machine's home, a remote one included (a priority session).
   homeOk?: boolean;
+  // Nobody named targetDeviceId (StartQueueOpts.targetUnnamed).
+  targetUnnamed?: boolean;
   callerUserId?: string;
   prompt?: string;
   // Who the brief is from, when that is not the caller: the person whose send
@@ -90,6 +92,7 @@ export async function startSpawnedSession(ctx: any, runnerUserId: Id<"users">, c
     homeOk: start.homeOk,
     createdAt: start.createdAt,
     targetDeviceId: start.targetDeviceId ?? null,
+    targetUnnamed: start.targetUnnamed,
     definition: start.definition,
     callerUserId: (start.callerUserId as Id<"users"> | undefined) ?? null,
   });

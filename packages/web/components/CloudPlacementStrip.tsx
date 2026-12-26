@@ -6,6 +6,10 @@
  * step with its time, and the preparing child's own log. The record is
  * written by `cast cloud start` (cloud.reportPlacementProgress); this only
  * renders it, so every surface that mounts the error banner mounts this too.
+ *
+ * A host that was full offers the machines that have room, one press each. A
+ * session that went to another host than the one asked for keeps one line
+ * saying so for as long as it runs there.
  */
 
 import { useState } from "react";
@@ -44,11 +48,11 @@ export function placementSteps(p: CloudPlacementProgress, now: number): Array<{ 
     });
 }
 
-export function CloudPlacementStrip({ sessionId }: { sessionId?: string }) {
+export function CloudPlacementStrip({ sessionId, onPickMachine }: { sessionId?: string; /** Start the refused session on this machine. */ onPickMachine?: (deviceId: string) => void }) {
   // Wake only on the fields shown: the row itself churns with every heartbeat.
   useInboxStore((s) => {
     const row = sessionId ? s.sessions[sessionId] : undefined;
-    return `${row?.cloud_placement ?? ""}|${row?.cloud_placement_progress?.at ?? ""}|${row?.cloud_placement_progress?.failed_at ?? ""}`;
+    return `${row?.cloud_placement ?? ""}|${row?.cloud_placement_progress?.at ?? ""}|${row?.cloud_placement_progress?.failed_at ?? ""}|${row?.cloud_placement_progress?.placed_at ?? ""}|${row?.owner_device_id ?? ""}`;
   });
   const row = sessionId ? useInboxStore.getState().sessions[sessionId] : undefined;
   const p = row?.cloud_placement_progress ?? null;
@@ -58,12 +62,29 @@ export function CloudPlacementStrip({ sessionId }: { sessionId?: string }) {
   const { byId } = useDevices();
   const loads = useHostLoads();
   const [open, setOpen] = useState(false);
-  if (!p || (!pending && !p.failed_at)) return null;
+  // Moved again since: where it was once placed says nothing about where it runs.
+  const placedElsewhere = !pending && !!p?.placed_at && !!p.moved_from && p.host_device_id === row?.owner_device_id;
+  if (!p || (!pending && !p.failed_at && !placedElsewhere)) return null;
 
   const hostName = (deviceId?: string, hostId?: string) => {
     const d = deviceId ? byId.get(deviceId) : undefined;
     return d ? deviceDisplayName(d) : hostId ?? "cloud host";
   };
+  const movedFrom = p.moved_from && (
+    <span className="text-meta text-sol-text-muted" title={p.moved_from.host_id}>
+      instead of <span className="modern:font-mono">{hostName(p.moved_from.host_device_id, p.moved_from.host_id)}</span> · <span className="text-sol-yellow">{p.moved_from.why}</span>
+    </span>
+  );
+  if (placedElsewhere) {
+    return (
+      <div className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-sol-border px-4 py-1 text-xs" data-testid="cloud-placement-strip" data-placement="placed">
+        <Cloud className="h-3.5 w-3.5 shrink-0 text-sol-violet" aria-hidden />
+        <span className="modern:font-mono font-medium text-sol-text">{hostName(p.host_device_id, p.host_id)}</span>
+        {movedFrom}
+      </div>
+    );
+  }
+  const rooms = p.failed_at && onPickMachine ? (p.no_room?.rooms ?? []).filter((r) => r.host_device_id) : [];
   const load = p.host_device_id ? loads.get(p.host_device_id) : undefined;
   const steps = placementSteps(p, now);
   const total = (p.failed_at ?? now) - p.started_at;
@@ -74,11 +95,7 @@ export function CloudPlacementStrip({ sessionId }: { sessionId?: string }) {
         <Cloud className="h-3.5 w-3.5 shrink-0 text-sol-violet" aria-hidden />
         <span className="modern:font-mono font-medium text-sol-text">{hostName(p.host_device_id, p.host_id)}</span>
         {load && <span className={`font-mono text-meta ${load.tight ? "text-sol-yellow" : "text-sol-text-dim"}`}>{formatHostLoad(load)}</span>}
-        {p.moved_from && (
-          <span className="text-meta text-sol-text-muted" title={p.moved_from.host_id}>
-            instead of <span className="modern:font-mono">{hostName(p.moved_from.host_device_id, p.moved_from.host_id)}</span> · <span className="text-sol-yellow">{p.moved_from.why}</span>
-          </span>
-        )}
+        {movedFrom}
         <span className="ml-auto font-mono text-meta text-sol-text-dim">{span(total)}</span>
       </div>
       <ol className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -100,6 +117,17 @@ export function CloudPlacementStrip({ sessionId }: { sessionId?: string }) {
           </li>
         )}
       </ol>
+      {rooms.length > 0 && (
+        <div className="mt-1.5 flex flex-wrap items-center gap-1.5" data-testid="machines-with-room">
+          <span className="text-meta text-sol-text-muted">Start on</span>
+          {rooms.map((r) => (
+            <button key={r.host_id} type="button" onClick={() => onPickMachine!(r.host_device_id!)} className="inline-flex items-center gap-1.5 rounded border border-sol-border bg-sol-card px-2 py-0.5 text-sol-text hover:border-sol-violet/60">
+              <span className="modern:font-mono">{hostName(r.host_device_id, r.host_id)}</span>
+              {r.free_gb !== undefined && <span className="font-mono text-meta text-sol-text-dim">{r.free_gb} GB free</span>}
+            </button>
+          ))}
+        </div>
+      )}
       {open && (
         <pre className="mt-1.5 max-h-60 overflow-auto whitespace-pre-wrap break-words rounded bg-sol-bg-alt px-2 py-1.5 font-mono text-meta leading-relaxed text-sol-text-secondary">
           {p.lines.join("\n")}

@@ -28,6 +28,7 @@ import {
   cloudHostManaged,
   cloudPlacementFor,
   deviceDisplayName,
+  listedDeviceNames,
   deviceServesPath,
   deviceWakesOnUse,
   normalizeCloudStartFrom,
@@ -286,6 +287,16 @@ export async function enqueueCloudSpawn(
   return { commandId, preparerOnline: now - preparer.last_seen < DEVICE_ONLINE_MS, preparer };
 }
 
+/** What a person calls each of their machines, told apart where two would read the same. Null for a machine they do not have. */
+export async function machineNamer(ctx: Ctx, userId: Id<"users">): Promise<(deviceId: string | undefined) => string | null> {
+  const devices: any[] = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
+  const names = listedDeviceNames<any>(devices.map((d) => ({ ...d, label: d.label ?? "", platform: d.platform ?? "" })));
+  return (deviceId) => {
+    const n = deviceId ? names.get(deviceId) : undefined;
+    return n ? (n.host ? `${n.name} (${n.host})` : n.name) : null;
+  };
+}
+
 export function waitingForPreparerError(preparer: { label?: string; platform?: string; is_remote?: boolean }): string {
   const name = preparer.label ? deviceDisplayName({ label: preparer.label, platform: preparer.platform ?? "", is_remote: preparer.is_remote }) : "your laptop";
   return `Waiting for ${name} to come online to prepare the cloud host`;
@@ -307,13 +318,17 @@ export function waitingForPreparerError(preparer: { label?: string; platform?: s
  * follows (another park, through here) is what asks a laptop. Enqueueing here
  * would only make `cast cloud start` fail with "not on this machine" seconds
  * after the toggle.
+ *
+ * `machineDefault`: nobody named this host, it was only the default, so the
+ * placement may go to another one. A park without it is binding: the session
+ * runs on this host or fails saying who has room.
  */
 export async function parkOnCloudHost(
   ctx: Ctx,
   userId: Id<"users">,
   conv: any,
   cloudDeviceId: string,
-  opts: { projectPath?: string | null; gitRoot?: string | null; force?: boolean; workspace?: CloudWorkspaceMode; startFrom?: CloudStartFrom; leaveOut?: string[] } = {},
+  opts: { projectPath?: string | null; gitRoot?: string | null; force?: boolean; workspace?: CloudWorkspaceMode; startFrom?: CloudStartFrom; leaveOut?: string[]; machineDefault?: boolean } = {},
 ): Promise<Id<"daemon_commands"> | null> {
   assertNotRegisterOnly(conv);
   // Every cloud park passes here (web creates, dispatch, moves, re-parks).
@@ -352,6 +367,7 @@ export async function parkOnCloudHost(
       cloud_placement_failed_at: undefined,
       cloud_context_too_large: undefined,
       cloud_placement_progress: undefined,
+      cloud_machine_default: opts.machineDefault || undefined,
       ...(opts.startFrom ? { cloud_start_from: startFrom } : {}),
       session_error: undefined,
       updated_at: Date.now(),
@@ -366,6 +382,8 @@ export async function parkOnCloudHost(
   const seedChanged = startFrom !== effectiveStartFrom(normalizeCloudWorkspace(conv.cloud_workspace), undefined, conv.cloud_start_from);
   if (!opts.force && !modeChanged && !seedChanged && conv.cloud_placement === "pending" && conv.owner_device_id === cloudDeviceId && conv.cloud_placement_token
     && await liveCloudSpawnFor(ctx, userId, conv._id)) {
+    // Picked again by name while it is being prepared: from now on it is binding.
+    if (conv.cloud_machine_default && !opts.machineDefault) await ctx.db.patch(conv._id, { cloud_machine_default: undefined });
     return null;
   }
   await supersedeCloudSpawns(ctx, userId, conv._id);
@@ -388,6 +406,7 @@ export async function parkOnCloudHost(
     cloud_placement_failed_at: undefined,
     cloud_context_too_large: undefined,
     cloud_placement_progress: undefined,
+    cloud_machine_default: opts.machineDefault || undefined,
     ...(workspace ? { cloud_workspace: workspace } : {}),
     cloud_start_from: startFrom,
     // An isolated park never holds the root: drop a claim a failed shared
