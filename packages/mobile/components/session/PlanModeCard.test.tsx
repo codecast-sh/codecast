@@ -27,6 +27,7 @@ const { planAnswerPayload } = await import('@codecast/web/lib/planReview');
 const { peekReviewBatch } = await import('@codecast/web/lib/reviewActions');
 const { noteCallRefused, resetLateRefusalsForTest } = await import('@codecast/web/lib/lateRefusals');
 const { LiveTailContext } = await import('@codecast/web/lib/conversationBlockContexts');
+const { reconcileStorePendingCoverage } = await import('@codecast/web/hooks/usePendingMessageCoverage');
 const sheets: Array<Array<{ label: string }>> = [];
 mock.module('@/lib/popups', () => ({ showActionSheet: (_t: unknown, items: Array<{ label: string }>) => { sheets.push(items); }, appAlert: () => {} }));
 // The markdown body and its fold are drawn elsewhere; here they are the plan's own text.
@@ -444,6 +445,85 @@ describe('a plan\'s notes', () => {
     // One write, as opening an old window is: the rows change and the queue of the live tail is not there.
     setStore({ messages: { [CONV]: [{ _id: 'm0', role: 'user', content: 'older', timestamp: 0 }] }, pendingMessages: {} });
     expect(batch()).toEqual(['p1@m1#plan']);
+  });
+});
+
+// The server's word on a send, through the pass the app runs each minute. A cancelled one never went: the daemon found it
+// undeliverable, or someone took it out of the queue. It leaves the queue as a delivered one does.
+describe('an answer that left the queue', () => {
+  const onServer = (tool: ReturnType<typeof fresh>) => {
+    useInboxStore.setState({
+      messages: { [SERVER_CONV]: [{ _id: 'm1', role: 'assistant', content: '', timestamp: 1, tool_calls: [{ id: tool.id, name: 'ExitPlanMode', input: tool.input }] }] },
+      reviewComments: { [SERVER_CONV]: [note('p1', 'too vague')] },
+    } as never);
+    return { tool, conversationId: SERVER_CONV, noteBatchId: SERVER_CONV };
+  };
+  const pass = (delivery: { settled: string[]; cancelled: string[] }) => TestRenderer.act(async () => {
+    await reconcileStorePendingCoverage((async () => ({ access: 'granted', coverage: { kind: 'command-ids', commandIds: [] }, delivery: { failed: [], unknown: [], ...delivery } })) as never, () => true);
+  });
+  // The server lists a cancelled send as settled too.
+  const cancel = () => { const id = queue(SERVER_CONV)[0]._clientId!; return pass({ settled: [id], cancelled: [id] }); };
+  const deliver = () => pass({ settled: [queue(SERVER_CONV)[0]._clientId!], cancelled: [] });
+  const addRows = (...rows: unknown[]) => setStore({ messages: { [SERVER_CONV]: [...useInboxStore.getState().messages[SERVER_CONV], ...rows] } });
+  const OPEN = ['Start, clear context', 'Start, keep context', 'Request changes · 1'];
+
+  test('cancelled, it opens the plan again with the notes, and the next answer carries them', async () => {
+    const r = render(onServer(fresh()));
+    press(buttons(r)[2]);
+    expect(labels(r).some((l) => l.startsWith('Start'))).toBe(false);
+    await cancel();
+    expect(queue(SERVER_CONV)).toEqual([]);
+    expect(batch(SERVER_CONV)).toEqual(['p1@m1#plan']);
+    expect(labels(r)).toEqual(OPEN);
+    press(buttons(r)[2]);
+    expect(sends).toHaveLength(2);
+    expect(sends[1]).toContain('too vague');
+    expect(labels(r).some((l) => l.startsWith('Start'))).toBe(false);
+  });
+
+  test('a cancelled Start opens the plan again too, and its notes stay', async () => {
+    const r = render(onServer(fresh()));
+    press(buttons(r)[0]);
+    await cancel();
+    expect(labels(r)).toEqual(OPEN);
+    expect(batch(SERVER_CONV)).toEqual(['p1@m1#plan']);
+  });
+
+  test('cancelled while the card was off screen, it is open when drawn again', async () => {
+    const props = onServer(fresh());
+    press(buttons(render(props))[2]);
+    mounted.splice(0).forEach((x) => TestRenderer.act(() => x.unmount()));
+    await cancel();
+    expect(labels(render(props))).toEqual(OPEN);
+    expect(batch(SERVER_CONV)).toEqual(['p1@m1#plan']);
+  });
+
+  test('cancelled after the agent moved on, it hands the notes to the message\'s ordinary comments', async () => {
+    const r = render(onServer(fresh()));
+    press(buttons(r)[2]);
+    addRows({ _id: 'm2', role: 'assistant', content: 'On to the next thing.', timestamp: 2 });
+    await cancel();
+    expect(batch(SERVER_CONV)).toEqual(['p1@m1']);
+    expect(labels(r).some((l) => l.startsWith('Start'))).toBe(false);
+  });
+
+  test('settled by the server, it went: the notes go, and the card stays answered once the queue lets go of it', async () => {
+    const r = render(onServer(fresh()));
+    press(buttons(r)[2]);
+    await deliver();
+    expect(batch(SERVER_CONV)).toEqual([]);
+    setStore({ pendingMessages: {} });
+    expect(labels(r).some((l) => l.startsWith('Start'))).toBe(false);
+    expect(textOf(r.root)).toContain('Requested changes');
+  });
+
+  test('echoed by the transcript before any settle, it went as well', () => {
+    const r = render(onServer(fresh()));
+    press(buttons(r)[2]);
+    const { _clientId, content } = queue(SERVER_CONV)[0];
+    setStore({ pendingMessages: {}, messages: { [SERVER_CONV]: [...useInboxStore.getState().messages[SERVER_CONV], { _id: 'u1', role: 'user', content, client_id: _clientId, timestamp: Date.now() }] } });
+    expect(batch(SERVER_CONV)).toEqual([]);
+    expect(labels(r).some((l) => l.startsWith('Start'))).toBe(false);
   });
 });
 

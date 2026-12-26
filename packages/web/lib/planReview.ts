@@ -117,7 +117,7 @@ export function planAnswerOf(content: string | null | undefined): PlanAnswer | n
   return (Object.keys(PLAN_DISPLAY) as PlanAnswer[]).find((a) => PLAN_DISPLAY[a] === poll?.display && key === PLAN_KEYS[a]) ?? null;
 }
 
-type PlanRow = { _id: string; _clientId?: string; role?: string; content?: string; timestamp: number; _isFailed?: true; _isSettled?: true; tool_calls?: ReadonlyArray<{ id: string }> | null };
+type PlanRow = { _id: string; _clientId?: string; client_id?: string; role?: string; content?: string; timestamp: number; _isFailed?: true; _isSettled?: true; tool_calls?: ReadonlyArray<{ id: string }> | null };
 
 /** A send from a plan card may be stamped a little before the plan's own row (two clocks). */
 const PLAN_ANSWER_SLACK_MS = 3000;
@@ -145,15 +145,27 @@ export function planAnswerRow<R extends PlanRow>(messages: ReadonlyArray<PlanRow
   return undefined;
 }
 
-/** Where a plan's queued answer stands: not sent, on its way, refused (it can be sent
- *  again), or delivered (the server holds it, or the queue has dropped it). */
+/** What a card remembers of the answer it sent: which one, under which client id, and
+ *  whether its row was seen settled, so the server had it. */
+export type PlanSent = { answer: PlanAnswer; clientId: string; settled?: true };
+
+/**
+ * Whether an answer that is in the queue no more went to the agent: its row was
+ * settled before it left, or the transcript echoes it. Leaving the queue says
+ * nothing by itself, since a cancelled answer leaves it the same way.
+ */
+export const planAnswerWent = (sent: PlanSent | undefined, messages: ReadonlyArray<Pick<PlanRow, "client_id">> | undefined): boolean =>
+  !!sent && (!!sent.settled || !!messages?.some((m) => m.client_id === sent.clientId));
+
+/** Where a plan's answer stands: not sent (or cancelled before it went), on its way,
+ *  refused (it can be sent again), or delivered. `went` is planAnswerWent, for one the queue holds no more. */
 export type PlanSendState = "none" | "flight" | "failed" | "delivered";
 
-export function planSendState(row: { _isFailed?: true; _isSettled?: true } | undefined, remembered: boolean): PlanSendState {
+export function planSendState(row: { _isFailed?: true; _isSettled?: true } | undefined, went: boolean): PlanSendState {
   if (row?._isFailed) return "failed";
   if (row?._isSettled) return "delivered";
   if (row) return "flight";
-  return remembered ? "delivered" : "none";
+  return went ? "delivered" : "none";
 }
 
 /**
