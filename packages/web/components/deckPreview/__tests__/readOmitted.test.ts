@@ -125,6 +125,12 @@ describe("an element the reader does not know is never dropped without a word", 
   test("a hidden shape of a layout is the layout's, not the slide's: nothing is said", async () => {
     const layout = layoutOf(sp({ box: [1, 1, 100, 100], geom: "rect", paras: para(run("template note")) }).replace("<p:cNvPr ", '<p:cNvPr hidden="1" '));
     expect((await read(rect([1, 1, 2, 2]), { layout })).left).toEqual([]);
+    const hide = (xml: string) => xml.replace("<p:cNvPr ", '<p:cNvPr hidden="1" ');
+    const words = sp({ box: [1, 1, 100, 100], geom: "rect", paras: para(run("template note")) });
+    const group = layoutOf(hide(grp([0, 0, 10, 10], [0, 0, 10, 10], words)));
+    expect((await read(rect([1, 1, 2, 2]), { layout: group })).left).toEqual([]);
+    const frame = layoutOf(hide(frameOf("http://schemas.openxmlformats.org/drawingml/2006/chart", [1, 1, 5, 5])));
+    expect((await read(rect([1, 1, 2, 2]), { layout: frame })).left).toEqual([]);
   });
 
   test("notes a slide points to that the file does not hold set the cut", async () => {
