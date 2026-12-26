@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
@@ -30,6 +31,42 @@ export function newestTranscriptCopy(sessionId: string, file: string): string {
   }
   if (known.size < 2) copies.delete(sessionId);
   return newest;
+}
+
+/**
+ * Notes every copy of `sessionId`'s transcript on disk, asking each project folder for it. A lookup answers from the
+ * copies the index has met, and while the first walk after a daemon start runs that may be the old one alone: a resume
+ * calls this first, because the copy it starts the agent on becomes the newest.
+ */
+export async function noteEveryTranscriptCopy(sessionId: string, projectsDirs: string[]): Promise<void> {
+  if (!sessionId || path.basename(sessionId) !== sessionId) return;
+  const found = await Promise.all(projectsDirs.map(async (root) => {
+    const folders = await fs.promises.readdir(root).catch(() => [] as string[]);
+    const files = folders.map((folder) => path.join(root, folder, `${sessionId}.jsonl`));
+    const there = await Promise.all(files.map((file) => fs.promises.access(file).then(() => true, () => false)));
+    return files.filter((_, i) => there[i]);
+  }));
+  const [first, ...rest] = found.flat();
+  for (const other of rest) noteTranscriptCopies(sessionId, first, other);
+}
+
+/**
+ * Puts a copy of `from` at `to`, whole or not at all: a copy cut off by a full disk or a killed daemon would be the
+ * newest one and replace the full transcript on a later resume. It keeps the time of the original, so an old transcript
+ * never passes for a new one.
+ */
+export function copyTranscript(from: string, to: string): void {
+  fs.mkdirSync(path.dirname(to), { recursive: true });
+  const tmp = `${to}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+  try {
+    const { atime, mtime } = fs.statSync(from); // before the copy: a line written meanwhile leaves the original newer
+    fs.copyFileSync(from, tmp, fs.constants.COPYFILE_EXCL);
+    fs.utimesSync(tmp, atime, mtime);
+    fs.renameSync(tmp, to);
+  } catch (err) {
+    fs.rmSync(tmp, { force: true });
+    throw err;
+  }
 }
 
 export function forgetTranscriptCopies(): void {

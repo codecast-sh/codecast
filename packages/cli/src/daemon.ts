@@ -85,7 +85,7 @@ import { claudeProjectsDirs, redactClaudeProfileDirs } from "./claudeConfigDirs.
 import { postCommandResult } from "./commandResult.js";
 import { carriedClaudeProfile, claudeProfileLaunchFor, claudeProfileModelArgs, claudeProfileModelFlag, claudeProfileProblem, claudeProfileProjectsDir, claudeProfileRefused, claudeTranscriptAt, conversationClaudeProfile, keepsNewerCopy, requestedClaudeProfile, resolveClaudeProfile, type ClaudeProfileChoice } from "./claudeProfileLaunch.js";
 import { refuseUnlaunchableProfile } from "./herdTakeProfile.js";
-import { forgetTranscriptCopies, newestTranscriptCopy, noteTranscriptCopies } from "./transcriptCopies.js";
+import { copyTranscript, forgetTranscriptCopies, newestTranscriptCopy, noteEveryTranscriptCopy, noteTranscriptCopies } from "./transcriptCopies.js";
 import { walkFiles, walkEntryBatches, walkDirsSync, type WalkEntry, type WalkFile, type WalkOptions } from "./fsWalk.js";
 import { ensureModelInventoryFresh, pendingModelInventoryPayload, markModelInventorySent } from "./modelInventory.js";
 import { collectClaudeProviderProfileDirs, ensureClaudeProfileInventoryFresh, pendingClaudeProfileInventoryPayload, markClaudeProfileInventorySent } from "./claudeProfileInventory.js";
@@ -26532,22 +26532,21 @@ export async function buildClaudeResumeCommand(a: {
   // so relocate the file there or Claude reports "No conversation found with
   // session ID" and crashes. This also self-heals stale wrong-dir JSONLs left by
   // earlier runs.
+  const desiredPath = path.join(profile?.projectsDir ?? path.join(process.env.HOME || "", ".claude", "projects"), claudeProjectDirName(cwd), `${resumeId}.jsonl`);
   try {
+    await noteEveryTranscriptCopy(resumeId, claudeProjectsDirs());
     const resumeFile = findSessionFile(resumeId);
     if (resumeFile) {
-      const cwdProjectDir = path.join(profile?.projectsDir ?? path.join(process.env.HOME || "", ".claude", "projects"), claudeProjectDirName(cwd));
-      const desiredPath = path.join(cwdProjectDir, `${resumeId}.jsonl`);
       if (keepsNewerCopy(desiredPath, resumeFile.path)) resumeJsonlPath = desiredPath;
       else if (path.resolve(resumeFile.path) !== path.resolve(desiredPath)) {
-        fs.mkdirSync(cwdProjectDir, { recursive: true });
-        fs.copyFileSync(resumeFile.path, desiredPath);
-        const { atime, mtime } = fs.statSync(resumeFile.path);
-        fs.utimesSync(desiredPath, atime, mtime); // as old as what it holds: a copy stamped now would pass for the newest
+        copyTranscript(resumeFile.path, desiredPath);
+        resumeJsonlPath = desiredPath;
         log(`Relocated session ${resumeId.slice(0, 8)} JSONL into resume cwd dir (${cwd})`);
       }
     }
   } catch (err) {
     log(`Failed to relocate session JSONL for ${resumeId.slice(0, 8)}: ${err instanceof Error ? err.message : String(err)}`);
+    if (fs.existsSync(desiredPath)) throw err; // Claude would resume the older copy there, and make it the newest
   }
   // A mode reported by the backend the session leaves wins over its transcript's latest.
   const jsonlMode = a.permissionMode ? undefined : latestJsonlPermissionModeFromFile(resumeJsonlPath);
@@ -26710,6 +26709,7 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
   // minutes and answers null for a younger transcript on the first ask, so the
   // plain lookup made a restart of a young session overwrite its real
   // transcript and then refuse to resume it.
+  await noteEveryTranscriptCopy(forkFromSessionId ?? sessionId, claudeProjectsDirs()); // the folder below is read from the newest
   let sessionFile = await awaitRecentSessionFile(forkFromSessionId ?? sessionId);
   if (sessionFileStaleForAgent(sessionFile?.agentType, agentTypeHint)) {
     logDelivery(`Ignoring ${sessionFile!.agentType} transcript for ${sessionId.slice(0, 8)} — conversation is now ${agentTypeHint}`);

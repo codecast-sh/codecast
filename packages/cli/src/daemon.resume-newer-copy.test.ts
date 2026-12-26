@@ -1,9 +1,10 @@
-import { afterAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { buildClaudeResumeCommand, findSessionFile, learnSessionFile, resetSessionFileIndexForTests } from "./daemon.js";
+import { awaitRecentSessionFile, buildClaudeResumeCommand, findSessionFile, learnSessionFile, primeSessionFileIndexAtBoot, resetSessionFileIndexForTests } from "./daemon.js";
 import { claudeProjectDirName } from "./projectPathResolver.js";
+import { noteEveryTranscriptCopy } from "./transcriptCopies.js";
 
 // A session that moved folders has a transcript in each under one id, and the index holds whichever its walk met first.
 // Each case runs with every copy in turn as the one the index holds, so none depends on the order of a directory read.
@@ -94,4 +95,56 @@ test("a session with one transcript, in another folder, gets it", async () => {
   write(B, "auto", "the only copy", now);
   await resume(A);
   expect(text(A)).toContain("the only copy");
+});
+
+/** A copy that writes the first bytes, then fails, as on a full disk. */
+async function withFailingCopy(run: () => Promise<void>) {
+  const copy = spyOn(fs, "copyFileSync").mockImplementation((from, to) => {
+    fs.writeFileSync(to, fs.readFileSync(from).subarray(0, 20));
+    throw new Error("ENOSPC: no space left on device");
+  });
+  try { await run(); } finally { copy.mockRestore(); }
+}
+
+test("a copy that fails partway leaves nothing behind, and the full transcript stays the one resumed", async () => {
+  write(A, "auto", "three days on", now - DAY);
+  await withFailingCopy(async () => { await resume(C); });
+  expect(fs.readdirSync(path.dirname(transcript(C)))).toEqual([]);
+  expect(findSessionFile(SESSION)?.path).toBe(transcript(A));
+  await resume(C);
+  expect(text(C)).toContain("three days on");
+  await resume(A);
+  expect(text(A)).toContain("three days on");
+});
+
+test("a failed copy over an older transcript stops the resume, which would run on that one", async () => {
+  write(A, "auto", "three days on", now);
+  write(B, "auto", "old copy", now - 3 * DAY);
+  await withFailingCopy(async () => { await expect(resume(B)).rejects.toThrow("ENOSPC"); });
+  expect(text(B)).toContain("old copy");
+  expect(fs.readdirSync(path.dirname(transcript(B)))).toEqual([path.basename(transcript(B))]);
+});
+
+test("while the first walk still runs, a resume knows every copy, and only the old one was met", async () => {
+  write(A, "auto", "three days on", now);
+  write(B, "auto", "old copy", now - 3 * DAY);
+  const warm = primeSessionFileIndexAtBoot();
+  let finished = false;
+  void warm.then(() => { finished = true; });
+  try {
+    learnSessionFile(SESSION, { path: transcript(B), agentType: "claude" });
+    expect((await awaitRecentSessionFile(SESSION))?.path).toBe(transcript(B));
+    expect(finished).toBe(false);
+    // What autoResumeSessionInner asks before it reads the folder from the transcript.
+    await noteEveryTranscriptCopy(SESSION, [path.join(home, ".claude", "projects")]);
+    expect((await awaitRecentSessionFile(SESSION))?.path).toBe(transcript(A));
+  } finally { await warm; }
+});
+
+test("a resume asks for every copy before it reads the folder", () => {
+  const src = fs.readFileSync(path.join(import.meta.dir, "daemon.ts"), "utf8");
+  const inner = src.slice(src.indexOf("async function autoResumeSessionInner("));
+  const asks = inner.indexOf("await noteEveryTranscriptCopy(");
+  expect(asks).toBeGreaterThan(0);
+  expect(asks).toBeLessThan(inner.indexOf("awaitRecentSessionFile("));
 });
