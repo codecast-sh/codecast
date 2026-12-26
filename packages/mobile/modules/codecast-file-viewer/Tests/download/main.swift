@@ -30,6 +30,8 @@ struct Script {
     var redirectTo: String? = nil
     /// The connection fails with this (a server that turns a client away).
     var failWith: URLError.Code? = nil
+    /// The answer starts, a few bytes come, and then the connection fails with this (a network switch).
+    var failAfterBody: URLError.Code? = nil
 }
 
 final class Stub: URLProtocol {
@@ -66,6 +68,7 @@ final class Stub: URLProtocol {
                 Stub.lock.lock(); Stub.sent += 1; Stub.lock.unlock()
                 usleep(2000)
             }
+            if let code = script.failAfterBody { return self.client?.urlProtocol(self, didFailWithError: URLError(code)) ?? () }
             if !self.stopped { self.client?.urlProtocolDidFinishLoading(self) }
         }
     }
@@ -264,6 +267,82 @@ var timedOut = Script(chunks: [body]); timedOut.failWith = .timedOut
 let late = run("timeout", timedOut)
 yes("certificate: a failure the module does not call a refusal keeps its own reason", fails(late, .timeout), "\(String(describing: late.result))")
 removeFolder(late.folder)
+FileViewerDownload.certificate = nil
+
+// 3c. What counts as a refused certificate: only a failure before the current leg's response, and only with
+// the ask of that leg. The module here calls every lost connection a refusal, so what is read is the session's rule.
+var readWith: [FileViewerCertificate.Ask?] = []
+FileViewerDownload.certificate = FileViewerCertificate(
+    answer: { _, _ in (.performDefaultHandling, nil, (presented: true, at: Date())) },
+    refusal: { error, _, ask in readWith.append(ask); return (error as? URLError)?.code == .networkConnectionLost ? .certRejected : nil })
+// A connection lost before any response (what a TLS 1.3 server's refusal looks like) is still told as a refusal.
+var lostEarly = Script(chunks: [body]); lostEarly.failWith = .networkConnectionLost
+let early = run("lost before the response", lostEarly)
+yes("refusal: a connection lost before any response may be a refusal", fails(early, .certRejected), "\(String(describing: early.result))")
+removeFolder(early.folder)
+// Once the response came, it is never one: a network switch while the body arrives is offline.
+readWith = []
+var lostLate = Script(chunks: chunks); lostLate.failAfterBody = .networkConnectionLost
+let late2 = run("lost during the body", lostLate)
+yes("refusal: a connection lost after the response is offline, not a refusal", fails(late2, .offline), "\(String(describing: late2.result))")
+yes("refusal: and the module was not even asked", readWith.isEmpty, "\(readWith.count)")
+yes("refusal: and nothing is left", names(late2.folder).isEmpty)
+removeFolder(late2.folder)
+// The ask of an earlier leg never explains a later failure: the delegate calls, in the order a redirect makes them.
+func ends(afterRedirect: Bool) -> [FileViewerCertificate.Ask?] {
+    readWith = []
+    let (folder, target) = newFolder("doc.pdf")
+    defer { removeFolder(folder) }
+    let first = URL(string: "https://files.example.test/doc")!
+    let request = FileViewerRequest(url: first, headers: [:], maxBytes: 1000, expectedSize: nil, timeout: 5)
+    let download = FileViewerDownload(request: request, destination: target) { _ in }
+    let session = URLSession(configuration: .ephemeral)
+    defer { session.invalidateAndCancel() }
+    let task = session.dataTask(with: first)
+    download.urlSession(session, task: task, didReceive: challenge(NSURLAuthenticationMethodClientCertificate)) { _, _ in }
+    if afterRedirect {
+        let next = URL(string: "https://files.example.test/next")!
+        let response = HTTPURLResponse(url: first, statusCode: 302, httpVersion: "HTTP/1.1", headerFields: ["Location": next.absoluteString])!
+        download.urlSession(session, task: task, willPerformHTTPRedirection: response, newRequest: URLRequest(url: next)) { _ in }
+    }
+    download.urlSession(session, task: task, didCompleteWithError: URLError(.networkConnectionLost))
+    return readWith
+}
+let sameLeg = ends(afterRedirect: false)
+yes("refusal: a failure on the leg that was asked is read with its ask", sameLeg.count == 1 && sameLeg[0]?.presented == true, "\(sameLeg)")
+let nextLeg = ends(afterRedirect: true)
+yes("refusal: a failure after a redirect is read with no ask", nextLeg.count == 1 && nextLeg[0] == nil, "\(nextLeg)")
+FileViewerDownload.certificate = nil
+
+// 3d. `certificate` is written on every reload and read on the delegate queues: a reader never sees half of a value.
+func tagged(_ n: Int) -> FileViewerCertificate {
+    FileViewerCertificate(answer: { _, _ in (.useCredential, nil, (presented: true, at: Date(timeIntervalSince1970: Double(n)))) },
+                          refusal: { _, _, ask in ask.map { Int($0.at.timeIntervalSince1970) } == n ? .certRequired : .error })
+}
+var torn = 0
+let tornLock = NSLock()
+let hammer = DispatchGroup()
+let stop = Date().addingTimeInterval(1.5)
+for w in 0..<2 {
+    DispatchQueue.global().async(group: hammer) {
+        var n = w
+        while Date() < stop { FileViewerDownload.certificate = (n % 2 == 0) ? tagged(1) : tagged(2); n += 1; if n % 3 == 0 { FileViewerDownload.certificate = nil } }
+    }
+}
+let (_, probeTask) = { () -> (URLSession, URLSessionTask) in let s = URLSession(configuration: .ephemeral); return (s, s.dataTask(with: URL(string: "https://files.example.test/doc")!)) }()
+for _ in 0..<4 {
+    DispatchQueue.global().async(group: hammer) {
+        while Date() < stop {
+            guard let c = FileViewerDownload.certificate else { continue }
+            // The two closures of one read come from one value: the tag one hands out, the other recognizes.
+            let given = c.answer(probeTask, challenge(NSURLAuthenticationMethodClientCertificate)).2
+            let n = given.map { Int($0.at.timeIntervalSince1970) } ?? 0
+            if c.refusal(URLError(.timedOut), probeTask, given) != .certRequired || (n != 1 && n != 2) { tornLock.lock(); torn += 1; tornLock.unlock() }
+        }
+    }
+}
+hammer.wait()
+yes("certificate: a value read while it is rewritten is never half of two (\(torn) torn reads)", torn == 0)
 FileViewerDownload.certificate = nil
 
 // 4. A cancel while it arrives: cancelled, and the partial file is gone with it.
