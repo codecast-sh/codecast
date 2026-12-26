@@ -18,7 +18,7 @@ import { requestStatus } from "@codecast/shared/contracts/ciQueue";
 import { recordCiRun, type CiRun } from "./ingest";
 import { poolOf } from "./ciLeases";
 import { isRunOfKind } from "./ciStatus";
-import { noteRunnerMainRun } from "./mainRed";
+import { noteRunnerMainRun } from "./mainRedRunner";
 
 /**
  * A finished runner verdict on the pool's branch, as the github-ci source takes it: the same red-main alert and

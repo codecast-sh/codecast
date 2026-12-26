@@ -10,9 +10,9 @@
 // one poll), at most QUEUE_CAP. A push that creates the branch, or rewrites it (forced), queues its head alone with
 // no `before`: GitHub's CI then has no diff base and runs every job. A deleted branch queues nothing. A pull request
 // into the pool's branch queues its head when opened, pushed to (synchronize) or reopened. A pool host runs what it
-// claims with the repository's secrets and caches, so a fork's head is queued only when everyone who could have written
-// it may already push to the repository (forkHeadRefusal): the fork is its author's own, and GitHub says both the
-// author and whoever sent the delivery have write access.
+// claims with the repository's secrets and caches, so a fork's head is queued only when people who may already push to
+// the repository put it forward (forkHeadRefusal): the fork is its author's own, and GitHub says both the author and
+// whoever sent the delivery have write access.
 
 export const QUEUE_CAP = 50;
 const ZERO = /^0{40}$/;
@@ -90,9 +90,10 @@ export function pullRequestQueue(o: { action: string; repository: string; headRe
 export type RepoPermission = "admin" | "write" | "read" | "none" | null;
 
 /**
- * Why a fork's head may not run on the pool, or null when it may. `opened` and `synchronize` name in `sender` who put
- * the head there; a `reopened` names only who reopened it, while anyone the fork's owner let in may have pushed since,
- * so it waits for the next push. A fork someone other than the author owns is refused for the same reason: its owner
+ * Why a fork's head may not run on the pool, or null when it may. A `synchronize` names in `sender` who pushed the head.
+ * An `opened` names who opened the pull request: whoever wrote its commits, a writer putting them forward vouches for
+ * them, as one pushing them to a branch here would. A `reopened` vouches for nothing: the head may have moved, by
+ * anyone the fork's owner let in, since it was last looked at, so it waits for the next push. A fork someone other than the author owns is refused for the same reason: its owner
  * can push to it. A permission GitHub did not give is no permission.
  */
 export function forkHeadRefusal(o: { action: string; headOwner: string | null; author: string | null; authorPermission: RepoPermission; senderPermission: RepoPermission }): string | null {

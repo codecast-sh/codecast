@@ -9,6 +9,7 @@
 // exits 0 with one line saying why: an approved task whose merge is left to
 // a person is not a failed run.
 
+import { requiredLanding } from "./workflow/poolCi.js";
 import { GIT_PUSH } from "./gitPush.js";
 import { spawnSync } from "./proc.js";
 import { withIndexLockRecoverySync } from "./gitIndexLock.js";
@@ -60,6 +61,20 @@ export function checksGreen(rollup: unknown): { green: boolean; detail: string }
   return bad.length ? { green: false, detail: bad.join(", ") } : { green: true, detail: `${rollup.length} checks green` };
 }
 
+/** Why a pull request's green rollup is not enough yet: the repository's own CI pool runs its CI in GitHub's place and
+ *  has not reported on it, so nothing that ran its tests is among those checks. Null when nothing is missing. */
+function poolSilent(exec: Exec, cwd: string, into: string, rollup: unknown): string | null {
+  const toml = exec("git", ["show", `origin/${into}:.codecast/ci.toml`], cwd);
+  if (toml.status !== 0) return null;
+  const landing = requiredLanding(toml.stdout, () => {
+    const r = exec("gh", ["api", "--paginate", "repos/{owner}/{repo}/actions/workflows", "--jq", '.workflows[] | select(.state == "active") | .path'], cwd);
+    return r.status === 0 ? r.stdout.split("\n").map((l) => l.trim()).filter(Boolean) : null;
+  });
+  const context = typeof landing === "string" ? landing : landing?.unread;
+  if (!context || (rollup as any[]).some((c) => (c?.context ?? c?.name) === context)) return null;
+  return typeof landing === "string" ? `${context} has not reported` : `${context} has not reported, and GitHub did not say whether it runs CI itself`;
+}
+
 /** Merge `branch` into `into`. With a pull request, `mergePullRequest` after
  *  its checks are green; without one, a fast forward push onto the default
  *  branch of what landingCommit says lands, read again when the default branch
@@ -82,6 +97,8 @@ export function mergeBranch(args: { cwd: string; branch: string; into: string; p
     if (info.state && info.state !== "OPEN") return { kind: "left", reason: `the pull request is ${String(info.state).toLowerCase()}` };
     const checks = checksGreen(info.statusCheckRollup);
     if (!checks.green) return { kind: "left", reason: `checks are not green: ${checks.detail}` };
+    const silent = poolSilent(exec, cwd, into, info.statusCheckRollup);
+    if (silent) return { kind: "left", reason: `checks are not green: ${silent}` };
     if (info.mergeable && info.mergeable !== "MERGEABLE") return { kind: "left", reason: `the pull request is ${String(info.mergeable).toLowerCase()}` };
     const onto = exec("git", ["rev-parse", `origin/${into}`], cwd).stdout.trim();
     const undone = onto ? undoneChanges(exec, cwd, onto, sha) : [];

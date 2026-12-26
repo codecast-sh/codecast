@@ -5,6 +5,18 @@ import { parseCiConfig } from "@codecast/shared/contracts/ciConfig";
 
 export interface PoolCi { name: string; main: string; landing: string; /** The workflow file the pool runs in GitHub's place. */ workflow: string }
 
+/**
+ * The pool's status a pull request into `base` must show, when the pool runs the repository's CI in GitHub's place (the
+ * workflow it runs is not active there), or null. `active` answers GitHub's active workflow files; null when unread.
+ */
+export function requiredLanding(toml: string, active: () => string[] | null): string | null | { unread: string } {
+  const pool = poolCiOf(toml);
+  if (!pool) return null;
+  const files = active();
+  if (!files) return { unread: pool.landing };
+  return files.includes(pool.workflow) ? null : pool.landing;
+}
+
 /** The pool a ci.toml names, or null when it names none (or this runtime cannot read TOML). */
 export function poolCiOf(toml: string): PoolCi | null {
   if (typeof Bun === "undefined") return null;

@@ -513,6 +513,22 @@ describe("mergeBranch", () => {
     } finally { r.done(); }
   });
 
+  test("where the repository's own pool runs its CI and GitHub does not, other apps' green checks do not merge a pull request the pool is silent on", () => {
+    const pr = "https://github.com/o/r/pull/5";
+    const on = (checks: unknown[], workflows: { status?: number; stdout?: string } = { stdout: ".github/workflows/release.yml\n" }) => scripted({
+      "git rev-parse": { stdout: "abc\n" }, "git show origin/main:.codecast/ci.toml": { stdout: 'name = "app-ci"\n' },
+      "gh api --paginate repos/{owner}/{repo}/actions/workflows": workflows,
+      "gh pr view": { stdout: JSON.stringify({ state: "OPEN", mergeable: "MERGEABLE", statusCheckRollup: checks, mergeCommit: { oid: "squashed" } }) },
+    });
+    const merge = (s: ReturnType<typeof scripted>) => mergeBranch({ cwd: "/repo", branch: "b", into: "main", pr_url: pr, exec: s.exec });
+    const guard = { name: "GitGuardian", conclusion: "SUCCESS" };
+    for (const checks of [[], [guard]]) expect(merge(on(checks))).toEqual({ kind: "left", reason: "checks are not green: codecast/app-ci-landing has not reported" });
+    expect(merge(on([guard], { status: 1 }))).toMatchObject({ kind: "left", reason: expect.stringContaining("GitHub did not say") });
+    expect(merge(on([guard, { context: "codecast/app-ci-landing", state: "SUCCESS" }])).kind).toBe("merged");
+    // GitHub still runs ci.yml: its checks are the CI.
+    expect(merge(on([{ name: "test", conclusion: "SUCCESS" }], { stdout: ".github/workflows/ci.yml\n" })).kind).toBe("merged");
+  });
+
   test("with a pull request: checks must be green and the PR open, then gh squashes the checked head and the merge commit on main is the sha", () => {
     const pr = "https://github.com/o/r/pull/5";
     const red = scripted({ "git rev-parse": { stdout: "abc\n" }, "gh pr view": { stdout: JSON.stringify({ state: "OPEN", mergeable: "MERGEABLE", statusCheckRollup: [{ name: "ci", conclusion: "FAILURE" }] }) } });
