@@ -26,13 +26,26 @@ function fail(message: string, code = 2): never {
   process.exit(code);
 }
 
-async function repoRoot(cwd: string): Promise<string> {
+/**
+ * The checkout a publish binds its extractors to: the daemon runs them there
+ * for as long as the publish stands, so it must be the repository's own
+ * checkout. A linked worktree (a line run's, an agent's, `git worktree add`)
+ * is removed when its work ends, and every moment after that fails: Union's
+ * conversation reviews were bound to the worktree state-audit and failed
+ * 6,173 moments over twelve days once it was archived (Dec 2026).
+ */
+export async function publishRoot(cwd: string): Promise<{ root: string; worktree?: string } | { error: string }> {
+  let out: string[];
   try {
-    const { stdout } = await execFileAsync("git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8" } as any);
-    return String(stdout).trim();
+    const { stdout } = await execFileAsync("git", ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir"], { cwd, encoding: "utf8" } as any);
+    out = String(stdout).trim().split("\n");
   } catch {
-    fail("Run from inside the product's repository: its extractors and judges live in .codecast/");
+    return { error: "Run from inside the product's repository: its extractors and judges live in .codecast/" };
   }
+  const [root, gitDir, commonDir] = out as [string, string, string];
+  if (path.resolve(gitDir) === path.resolve(commonDir)) return { root };
+  const own = path.basename(commonDir) === ".git" ? path.dirname(commonDir) : null;
+  return { root, worktree: `${root} is a worktree, removed when its work ends, and the extractors would go with it. Publish from the repository's own checkout${own ? `: cd ${own}` : ""}` };
 }
 
 export type PublishSet = {
@@ -131,8 +144,12 @@ export function registerMomentsCommands(line: Command, deps: PublishDeps): void 
     .option("--dry-run", "Read and check the files, publish nothing")
     .option("--json", "Machine-readable output")
     .action(async (options: { source: string; dryRun?: boolean; json?: boolean }) => {
-      const root = await repoRoot(process.env.CODECAST_CWD || process.cwd());
+      const at = await publishRoot(process.env.CODECAST_CWD || process.cwd());
+      if ("error" in at) fail(at.error);
+      const { root } = at;
       const set = await readPublishSet(root, options.source);
+      // A dry run in a worktree still checks the files; only binding them there is refused.
+      if (at.worktree) set.problems.unshift(at.worktree);
       if (options.dryRun) {
         if (options.json) console.log(JSON.stringify({ root, ...set }, null, 2));
         else {
