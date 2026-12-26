@@ -44,6 +44,8 @@ export const UNANSWERED_RETRY_MS = [3_000, 10_000, 30_000];
 const POLL_STALE_MS = 2 * 60_000;
 /** How long a run's launch waits for its session to be registered; past it the run starts and registration goes on. */
 const REGISTER_WAIT_MS = 30_000;
+/** The most a shutdown waits for the backend to take back the firings that never started. */
+const HAND_BACK_MS = 1_500;
 /** While the machine is "over", a due run waits for room, but no longer than this: the level holds as long as any
  *  session is confined, so a Mac running hundreds of sessions can stay "over" all day (44 triggers up to 12 hours
  *  late, the Union line's slot governor among them, 2026-10-26). */
@@ -255,6 +257,10 @@ export class TaskScheduler {
   private registerRun?: RegisterTriggerRun;
   /** Runs between claim and inject/spawn, so a later tick never starts the same one twice. */
   private starting = new Set<string>();
+  /** Firings claimed (or being claimed) whose run has not started, with the claim's time once the server gave it. */
+  private unstarted = new Map<string, number | undefined>();
+  /** The daemon is shutting down: no new claim, no new run. Runs already started keep their record on disk. */
+  private closing = false;
   /** When the in-flight queue read began; a tick skips while it is fresh. */
   private pollStartedAt: number | null = null;
   private skipLogged = new Set<string>();
@@ -316,8 +322,31 @@ export class TaskScheduler {
     this.log("Stopped");
   }
 
+  /** The daemon is shutting down: take no new firing. A precheck still going may end and record its skip; one that
+   *  would wake a run leaves the firing to handBackUnstarted. */
+  beginShutdown(): void {
+    this.closing = true;
+  }
+
+  /** The end of a shutdown: gives the server back every firing whose run never started, in one request that is waited
+   *  for no longer than `budgetMs`, so the next daemon claims them on its first poll. Unanswered, their lease lapses
+   *  and the server frees them as it does after a crash. */
+  async handBackUnstarted(budgetMs = HAND_BACK_MS): Promise<void> {
+    this.closing = true;
+    if (this.unstarted.size === 0) return;
+    const firings = [...this.unstarted].map(([task_id, claimed_at]) => ({ task_id, ...(claimed_at !== undefined ? { claimed_at } : {}) }));
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const returned = await Promise.race([
+      this.syncService.handBackFirings(firings, this.daemonId).catch((err) => err instanceof Error ? err.message : String(err)),
+      new Promise<string>((r) => { timer = setTimeout(() => r(`no answer in ${budgetMs}ms`), budgetMs); }),
+    ]);
+    clearTimeout(timer);
+    if (typeof returned === "number") this.log(`Handed back ${returned} of ${firings.length} firing(s) whose run had not started`);
+    else this.log(`Could not hand back ${firings.length} firing(s) (${returned}); their lease frees them`, "warn");
+  }
+
   private async poll(): Promise<void> {
-    if (this.stopped) return;
+    if (this.stopped || this.closing) return;
     const now = Date.now();
     if (this.pollStartedAt !== null && now - this.pollStartedAt < POLL_STALE_MS) return;
     const startedAt = (this.pollStartedAt = now);
@@ -334,7 +363,7 @@ export class TaskScheduler {
       const admitted = governor.admit("trigger");
       for (const task of startableDue(eligible, admitted, Date.now())) {
         // Past the cap a run stays due for the next tick.
-        if (this.starting.size >= MAX_STARTING) break;
+        if (this.closing || this.starting.size >= MAX_STARTING) break;
         this.starting.add(task._id);
         starts.push(
           this.executeTask(task, !admitted && watchPrecheckDue(task))
@@ -401,13 +430,22 @@ export class TaskScheduler {
 
   /** Returns true when it started a fresh agent. */
   private async executeTask(task: any, requireWatch = false): Promise<boolean> {
+    this.unstarted.set(task._id, undefined);
     // A claim whose answer was lost may have landed: the server takes a retry from the lease holder as the same claim.
-    const claimed = await this.untilAnswered(`claim task ${task._id}`, () => this.syncService.claimTask(task._id, this.daemonId, requireWatch));
+    const claimed = await this.untilAnswered(`claim task ${task._id}`, async () =>
+      this.closing ? null : this.syncService.claimTask(task._id, this.daemonId, requireWatch));
+    // Claimed or still unanswered as the shutdown began: it goes back unstarted.
+    if (this.closing) {
+      if (claimed) this.unstarted.set(task._id, claimed.firing_claimed_at);
+      return false;
+    }
     if (!claimed) {
+      this.unstarted.delete(task._id);
       this.log(`Failed to claim task ${task._id} (already claimed?)`);
       return false;
     }
 
+    this.unstarted.set(task._id, claimed.firing_claimed_at);
     this.log(`Claimed task "${task.title}" (${task._id})`);
 
     // The claimed row's message is the one this firing carries (claimTask
@@ -415,6 +453,7 @@ export class TaskScheduler {
     // hold an older run's. This firing's gate may set a new one.
     task.precheck_message = claimed?.precheck_message;
     if (await this.precheckRefusedRun(task, claimed)) return false;
+    this.unstarted.delete(task._id);
 
     // --context current path: inject the prompt into the originating conversation
     // instead of spawning a fresh agent. The daemon's pending_messages subscription
@@ -642,7 +681,14 @@ export class TaskScheduler {
       ...(mode === "state" ? { env: { [TRIGGER_PRECHECK_STATE_ENV]: previous ?? "null" } } : {}),
     });
     const verdict = judgeTriggerPrecheck(mode, result, previous, precheckFingerprint);
+    // Nothing of a waking verdict is kept: the firing goes back, and its next precheck must see the change again.
+    if (verdict.wake && this.closing) {
+      this.log(`Precheck passed for task "${task.title}" during the shutdown; the next daemon runs it`);
+      return true;
+    }
     if (verdict.wake) {
+      // The run starts here: once its state is kept, asking the gate again would answer "unchanged".
+      this.unstarted.delete(task._id);
       this.log(`Precheck passed for task "${task.title}" in ${result.durationMs}ms`);
       // The state and message live on the trigger row: the server builds an
       // inject run's frame from it, so it is written before the run starts.
@@ -662,7 +708,7 @@ export class TaskScheduler {
     this.log(`Skipping ${source} run of task "${task.title}": ${reason}`);
     await this.untilAnswered(`record the skip of task ${task._id}`, () =>
       this.syncService.skipTaskRun(task._id, this.daemonId, result, reason, source, state, mode),
-    ).catch(() => {});
+    ).then(() => { this.unstarted.delete(task._id); }, () => {});
     return true;
   }
 

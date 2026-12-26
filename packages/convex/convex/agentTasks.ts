@@ -1040,7 +1040,54 @@ export const claimTask = mutation({
       ...sourceFields,
     });
 
-    return { ...task, status: "running" as const, ...(continues ? {} : { precheck_message: undefined }), ...sourceFields };
+    // The claim's own time names this firing when a stopping daemon hands it back.
+    return { ...task, status: "running" as const, firing_claimed_at: now, ...(continues ? {} : { precheck_message: undefined }), ...sourceFields };
+  },
+});
+
+/** A firing its daemon lost before any run began: due again at once, with no
+ *  retry counted. A watch keeps the time it was owed, so its overdue alert
+ *  still counts from there. */
+function lostFiringFields(task: Doc<"agent_tasks">, now: number) {
+  return {
+    status: "scheduled" as const,
+    ...offCadence(task, task.watch ? task.run_at ?? now : now),
+    requested_run_source: task.last_run_source === "manual" ? "manual" as const : undefined,
+    lease_holder: undefined,
+    lease_expires_at: undefined,
+  };
+}
+
+// A daemon that is shutting down gives back the firings it claimed and never
+// started (their precheck was still going), so the next daemon claims them on
+// its first poll instead of after the lease. A restarted daemon keeps its
+// lease identity, so a request that arrives late must not take back a firing
+// the new one claimed since: `claimed_at` tells the two apart.
+export const handBackFirings = mutation({
+  args: {
+    api_token: v.string(),
+    daemon_id: v.string(),
+    firings: v.array(v.object({
+      task_id: v.id("agent_tasks"),
+      // Absent when the claim's answer never came.
+      claimed_at: v.optional(v.number()),
+    })),
+  },
+  handler: async (ctx, args) => {
+    const auth = await verifyApiToken(ctx, args.api_token);
+    if (!auth) throw new Error("Unauthorized");
+    const now = Date.now();
+    let returned = 0;
+    for (const { task_id, claimed_at } of args.firings) {
+      const task = await ctx.db.get(task_id);
+      if (!task || task.user_id !== auth.userId) continue;
+      if (task.status !== "running" || task.lease_holder !== args.daemon_id) continue;
+      if (claimed_at !== undefined && task.firing_claimed_at !== claimed_at) continue;
+      if (await firingRunConversation(ctx, task)) continue;
+      await patchTask(ctx, task, lostFiringFields(task, now));
+      returned++;
+    }
+    return returned;
   },
 });
 
@@ -2676,14 +2723,7 @@ export const reclaimStaleTasks = internalMutation({
         // trigger (ct-92447: tr-4693 and tr-4820 retired while their prechecks ran fine).
         if (!runConv) {
           if (task.watch) dueWatches.push(task);
-          await patchTask(ctx, task, {
-            status: "scheduled",
-            // A lost watch claim still owes the original firing.
-            ...offCadence(task, task.watch ? task.run_at ?? now : now),
-            requested_run_source: task.last_run_source === "manual" ? "manual" : undefined,
-            lease_holder: undefined,
-            lease_expires_at: undefined,
-          });
+          await patchTask(ctx, task, lostFiringFields(task, now));
           reclaimed++;
           continue;
         }

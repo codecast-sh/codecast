@@ -2844,6 +2844,12 @@ export class SyncService {
     }
   }
 
+  /** Gives back firings this daemon claimed and never started. Throws when the backend does not answer. */
+  async handBackFirings(firings: Array<{ task_id: string; claimed_at?: number }>, daemonId: string): Promise<number> {
+    if (!this.apiToken) return 0;
+    return await this.mutate("agentTasks:handBackFirings" as any, { api_token: this.apiToken, daemon_id: daemonId, firings });
+  }
+
   async renewTaskLease(taskId: string, daemonId: string): Promise<boolean | null> {
     if (!this.apiToken) return null;
     try {
