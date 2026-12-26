@@ -21,7 +21,7 @@ import { pendingMessageFinished, pendingMessageOutcome, prepareTmuxDelivery, rec
 import { ACTIVE_AGENT_STATUSES, AGENT_CLIENTS, LOCAL_AGENT_CLIENTS, CODEX_EFFORT_LEVELS, DECLARED_VERDICT_STATUSES, HEARTBEAT_FLUSH_INTERVAL_MS, isCompactionSummaryMessage, MID_TURN_AGENT_STATUSES, SETTLE_VERDICT_STATUSES, SNIPPET_CATALOG, STABLE_ENV_CONVERSATION_ID, STABLE_ENV_EXCLUDE, STABLE_ENV_MODE, agentForksNatively, agentReconstitutes, authorizesTeardown, CLOUD_SESSION_SOURCES, cloudSessionSyncOn, classifyApiErrorBanner, isCloudAgentActionName, confineToOwningDevice, fromConvexAgentType, isClaudeAutoContinueLine, isCodexSafetyError, isLocalCommandLine, isRecoveryContinueClientId, type ApiErrorBannerKind, isMachineDeliveredMessage, isValidPaneTarget, isValidBrowserStreamKey, isMachineSetting, MACHINE_SETTINGS, machineSettingValues, rewindEnabled, normalizeSubagentCaps, snippetBySlug, verdictFromProbe, worktreeOfPath, localAgentClient, isHostedAgentType } from "@codecast/shared/contracts";
 import { CLOUD_START_RUN_MS, canonicalSlashCommand, codePasteSignInUrl, deviceCodePrompt, isHomeDirectoryPath, stampDeliveryId, stampedFrameOpening, withoutDeliveryId } from "@codecast/shared/contracts";
 import { DELIVERY_FAILED_SUBTYPE, formatDeliveryFailedNotice } from "@codecast/shared/contracts/deliveryFailed";
-import { isClosedSession, materializeFileTags } from "@codecast/shared/contracts";
+import { type CloudAgentSetupBlock, isClosedSession, materializeFileTags, VAULT_LIST_BLOCK } from "@codecast/shared/contracts";
 import { downloadAttachedFile } from "./attachedFileDownload.js";
 import { mapLimit } from "@codecast/shared/async";
 import { holdConversationForPrompt, isForcedPastDialog, isMachineSent, promptHoldRemainingMs, releasePromptHold, setForcedPastDialog, setMachineSent, setPendingRedrive, noteResumeFailure, resumeParkRemainingMs, clearResumeFailures, endResumeParks, explainParkedRow, isLateResend } from "./pendingPromptHold.js";
@@ -43,6 +43,7 @@ import { countTrackedFleet, type FleetCounts } from "./fleetCounts.js";
 import { deadTranscriptBeats, strikeUnknownBeats } from "./heartbeatMembership.js";
 import * as fs from "fs";
 import * as path from "path";
+import { isDeepStrictEqual } from "util";
 import * as os from "os";
 import { randomUUID, createHash, randomBytes } from "node:crypto";
 import * as http from "http";
@@ -312,7 +313,7 @@ import { isSharedCodexServer } from "./codexSharedServer.js";
 import { getPosition, setPosition } from "./positionTracker.js";
 import { TokenDecryptError } from "./tokenEncryption.js";
 import { bearerFromStored, secretFromStored } from "./bearerToken.js";
-import { knownValueNames, refreshKnownVault, startKnownValueRedaction, trackKnownValueCwd } from "./knownValueRedaction.js";
+import { knownValueNames, refreshKnownVault, startKnownValueRedaction, trackKnownValueCwd, type VaultWait, vaultSettled, vaultWait, whenVaultSettled } from "./knownValueRedaction.js";
 import { VAULT_REFRESH_PATH, vaultRedactionSource } from "./secrets/redactionSource.js";
 import { AGENT_ENV_SCRUB, CLOUD_ENV_VAR, agentEnvScrub, LAUNCH_TOKEN_VAR, ensureClaudeSettingsPersistence, launchTokenEnv, scrubAgentEnv, nameUser, cleanTmuxGlobalEnv } from "./agentEnv.js";
 import { handStartedAt, launchTokenLedger } from "./launchToken.js";
@@ -1779,6 +1780,8 @@ interface DaemonState {
   // Loop freeze budget, written by the 30s monitor tick so `cast health` can
   // print it without asking the daemon.
   loopFreeze?: LoopFreezeState;
+  /** Syncing waits for the Vault's first poll after a start (knownValueRedaction.ts). */
+  vaultWait?: VaultWait;
   fleetCounts?: FleetCounts;
   // macOS App Data (TCC) outcome for Cursor's data dir, recorded so later
   // logins can start the watcher without re-touching an undecided TCC state
@@ -1855,7 +1858,7 @@ const cloudAgents = new CloudAgentRegistry(cloudAgentAdapters(CONFIG_DIR, { runL
   agentForConversation: (conversationId) => buildReverseConversationCache(conversationCacheRef ?? readConversationCache())[conversationId],
   setStatus: (conversationId, status) => { syncServiceRef?.updateSessionAgentStatus(conversationId, status).catch(logConvexFailure); },
   addLine: async (conversationId, line) => {
-    await syncServiceRef?.addMessages({
+    if (syncServiceRef) await addOwnMessages(syncServiceRef, {
       conversationId,
       messages: [{ messageUuid: line.key, role: line.role, content: line.content, ...(line.subtype ? { subtype: line.subtype } : {}), timestamp: Date.now() }],
     }).catch(logConvexFailure);
@@ -2848,8 +2851,9 @@ function sendAgentStatus(
   // The open-task report a settle just computed rides along with its verdict;
   // any other status drops it (a turn start makes the parked picture moot).
   const openTasks = pendingOpenTaskReports.get(sessionId);
-  pendingOpenTaskReports.delete(sessionId);
-  const withTasks = openTasks !== undefined && SETTLE_STATUSES_WITH_TASKS.has(status);
+  const settles = SETTLE_STATUSES_WITH_TASKS.has(status);
+  if (!settles || vaultSettled()) pendingOpenTaskReports.delete(sessionId); // else the first settle after the Vault poll carries it
+  const withTasks = openTasks !== undefined && vaultSettled() && settles;
   const payload: PendingStatusPayload = { conversationId, status, permissionMode, openTasks: withTasks ? openTasks : undefined };
   // The turn stamp rides EVERY settle of that turn, not only the Stop that
   // minted it: a session the harness keeps alive for background work settles as
@@ -2883,7 +2887,7 @@ const lastOpenTasksSentJson = new Map<string, string>();
 // server keeps drawing a watch that has since ended.
 function pendingOpenTasksChanged(sessionId: string): boolean {
   const pending = pendingOpenTaskReports.get(sessionId);
-  if (pending === undefined) return false;
+  if (pending === undefined || !vaultSettled()) return false;
   return JSON.stringify(pending) !== lastOpenTasksSentJson.get(sessionId);
 }
 // Whether the session's last settle found background work still running
@@ -4388,6 +4392,13 @@ export function freezeBeatFields(freeze: LoopFreezeSummary): {
     loop_freeze_max_ms: Math.round(freeze.hourMaxMs / 1_000) * 1_000,
     loop_freeze_top: freeze.top,
   };
+}
+
+/** After a minute of waiting for the Vault's first poll, what the device row and its sessions say about it. */
+export function vaultWaitBlock(wait = vaultWait(), now = Date.now()): CloudAgentSetupBlock[] {
+  if (!wait || now - wait.since < 60_000) return [];
+  const since = new Date(wait.since).toLocaleString("en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "UTC" });
+  return [{ provider: VAULT_LIST_BLOCK, kind: "access", reason: `Syncing waits for the Vault list since ${since} UTC. Last error: ${wait.error ?? "no answer yet"}.` }];
 }
 
 async function syncHealthFields(owns?: (id: string) => boolean): Promise<{
@@ -6119,7 +6130,7 @@ async function sendHeartbeat(): Promise<void> {
         // What keeps this machine from reading each cloud agent provider (no
         // sign-in, expired, turned off for the account), so Settings does not
         // call it connected. Empty clears it.
-        cloud_agent_blocks: cloudAgents.setupBlocks(),
+        cloud_agent_blocks: [...cloudAgents.setupBlocks(), ...vaultWaitBlock()],
         // Installed agent-feature snippets + stable mode, so the web Settings
         // page mirrors (and can toggle) this device's setup.
         settings: buildDeviceSettingsPayload(config) ?? undefined,
@@ -9578,6 +9589,9 @@ async function executeRemoteCommand(
               conversationId, sessionId, priorCwd, checkout: reparentCheckout, command: parsed,
             });
           }
+        } else if (await keepsUnsentTranscript(sessionId)) {
+          restartingSessionIds.delete(sessionId);
+          error = `Session ${sessionId.slice(0, 8)} did not resume. Its latest lines are only on this machine until syncing has caught up, so it is not rebuilt from the server's copy. Try again once this machine syncs.`;
         } else if (conversationId && projectPath) {
           // Reconstitution AND the blank-session fallback below both run in `cwd`.
           // Resolve it to a real local checkout or refuse — never $HOME, which
@@ -11242,6 +11256,13 @@ export async function executeRetryOperation(op: RetryOperation, deps: Pick<Trans
   return false;
 }
 
+/** Nothing is tried, so nothing counts as a failed try, before the Vault's first poll after a start. */
+export async function startRetriesOnceSettled(queue: Pick<RetryQueue, "setExecutor" | "start">, execute: (op: RetryOperation) => Promise<boolean>): Promise<void> {
+  await whenVaultSettled();
+  queue.setExecutor(execute);
+  queue.start();
+}
+
 class TranscriptIngestRetry extends Error {}
 const transcriptRetries = new Set<string>();
 // Why each session's last transcript pass failed. A failing pass logs at info,
@@ -11368,8 +11389,11 @@ async function pruneAcceptedTranscript(file?: string, missingSession?: string): 
     if (!receipts.size && acceptedPending.get(conversationId) === receipts) acceptedPending.delete(conversationId);
   }
 }
+// Passes that waited for the first Vault poll after a start (whenVaultSettled) read
+// nothing until then and go on a few at a time, so hours of them reach the server as a trickle.
+const heldPasses = countingSemaphore(4);
 async function runTranscriptPass(sessionId: string, file: string, run: () => Promise<void>): Promise<void> {
-  return serializeTranscript(`ingest-session:${sessionId}`, () => serializeTranscript(file, async () => {
+  const pass = () => serializeTranscript(`ingest-session:${sessionId}`, () => serializeTranscript(file, async () => {
     transcriptRetries.delete(sessionId);
     try {
       await pruneAcceptedTranscript(file);
@@ -11377,6 +11401,19 @@ async function runTranscriptPass(sessionId: string, file: string, run: () => Pro
       if (transcriptRetries.has(sessionId)) throw new TranscriptIngestRetry(`Transcript ${sessionId} retains unread data`);
     } finally { transcriptRetries.delete(sessionId); }
   }));
+  if (vaultSettled()) return pass().then(() => void unsentTranscripts.delete(sessionId));
+  unsentTranscripts.add(sessionId);
+  await whenVaultSettled(); // before the pass's own clock starts
+  return heldPasses.run(pass).then(() => void unsentTranscripts.delete(sessionId));
+}
+// Sessions whose pass waited for the first Vault poll and has not gone through since, and
+// whether a startup scan that began before it is still catching up.
+const unsentTranscripts = new Set<string>();
+let startupCatchUp = false;
+/** Its transcript here may hold lines the server lacks: resumed from the file, never rebuilt from the server's copy. */
+export async function keepsUnsentTranscript(sessionId: string): Promise<boolean> {
+  if (vaultSettled() && !startupCatchUp && !unsentTranscripts.has(sessionId)) return false;
+  return (await awaitRecentSessionFile(sessionId)) !== null; // the index may not know the file yet
 }
 // A session the server refuses for good (isSessionRefusal) is consumed, not
 // retained: retained rows kept the transcript stale, so every watchdog pass
@@ -11670,6 +11707,21 @@ export function buildCodexUserTurnMessage(
   return { uuid: `codex-user-${pendingMessageId}`, role: "user", content, timestamp };
 }
 
+/**
+ * Messages no transcript file holds. Until the Vault's first poll after a start
+ * they wait in the retry queue, which is on disk: the caller (often a delivery)
+ * goes on, and a restart keeps them.
+ */
+type OwnMessages = Parameters<SyncService["addMessages"]>[0];
+export function queuedForVault(params: OwnMessages, queue = retryQueueRef): boolean {
+  if (vaultSettled() || !queue) return false;
+  queue.add("addMessages", params as unknown as Record<string, unknown>, "waiting for the Vault list");
+  return true;
+}
+export async function addOwnMessages(syncService: SyncService, params: OwnMessages): Promise<void> {
+  if (!queuedForVault(params)) await syncService.addMessages(params);
+}
+
 async function syncMessagesBatch(
   messages: RawMessage[],
   conversationId: string,
@@ -11691,6 +11743,7 @@ async function syncMessagesBatch(
     catch (err) { dispatchRefused = true; throw err; }
   } : undefined;
   const prepared = messages.map(prepMessageForSync);
+  if (enqueueOnFailure && queuedForVault({ conversationId, messages: prepared }, retryQueue)) return { authExpired: false, conversationNotFound: false, accepted: false };
   await syncService.offloadImages(prepared, conversationId);
   guard?.();
   if (retryQueue.hasPendingConversation(conversationId)) {
@@ -16217,7 +16270,7 @@ export async function closeSyntheticPrompt(
   const base = promptUuid.replace(/-r\d+$/, "");
   closedSyntheticPrompts.set(base, (closedSyntheticPrompts.get(base) ?? 0) + 1);
   try {
-    await syncService.addMessages({
+    await addOwnMessages(syncService, {
       conversationId,
       messages: [{
         messageUuid: `${promptUuid}-closed`,
@@ -16500,7 +16553,7 @@ async function checkForInteractivePrompt(
           log(`Limit dialog parked ${sessionId.slice(0, 8)} (${prompt.isConfirmation ? "spend" : "usage"}) — CLI banner already in JSONL, suppressed scraped card`);
           return;
         }
-        await syncService.addMessages({
+        await addOwnMessages(syncService, {
           conversationId,
           messages: [{ messageUuid: bannerUuid, role: "assistant" as const, content: limitBanner, timestamp: now }],
         });
@@ -16584,7 +16637,7 @@ async function checkForInteractivePrompt(
     const questions = resolveInteractiveQuestions(prompt, sidecar);
     if (prose) log(`Recovered ${prose.length} chars of buffered prose for ${sessionId.slice(0, 8)}'s question`);
 
-    await syncService.addMessages({
+    await addOwnMessages(syncService, {
       conversationId,
       messages: [
         // Prose as its OWN message just before the card, so it renders ABOVE the question
@@ -21181,7 +21234,7 @@ async function flushAppServerPartialSync(
     progress.partialFlushTimer = undefined;
   }
   const messages = buildAppServerPartialMessages(progress);
-  if (messages.length === 0) return;
+  if (messages.length === 0 || !vaultSettled()) return; // the finished turn brings them
   await syncAppServerTurnMessagesIfChanged(turnId, conversationId, messages, syncService, retryQueue, threadIdForLog);
 }
 
@@ -21572,6 +21625,11 @@ function startCodexPermissionPoller(sessionId: string, tmuxSession: string, conv
       const permissionPrompt = {
         tool_name: "exec_command",
         arguments_preview: prompt.command || prompt.reason,
+        // The answer is a key press: it must meet the prompt it was asked for.
+        stillOpen: async () => {
+          const { stdout } = await tmuxExec(["capture-pane", "-p", "-J", "-t", tmuxSession, "-S", "-30"], { timeout: 3000, killSignal: "SIGKILL" });
+          return isDeepStrictEqual(detectCodexPermissionFromPane(stdout), prompt);
+        },
       };
 
       handlePermissionRequest(syncService, conversationId, sessionId, permissionPrompt, log)
@@ -27304,7 +27362,7 @@ export function mayReconstituteResumeTranscript(agentType: AgentClientId | undef
   return agentType == null || agentReconstitutes(agentType);
 }
 
-async function repairAndResumeSession(
+export async function repairAndResumeSession(
   sessionId: string,
   content: string,
   titleCache: TitleCache,
@@ -27348,6 +27406,10 @@ async function repairAndResumeSession(
   if (clientOwnsSessionStore(repairType)) {
     log(`Repairing ${repairType} session ${sessionId.slice(0, 8)} = re-resume (${repairType} owns its session store; no Claude/Codex JSONL to regenerate)`);
     return autoResumeSession(sessionId, content, titleCache, cwdOverride, conversationId, repairType, opts);
+  }
+  if (await keepsUnsentTranscript(sessionId)) {
+    log(`Repairing ${sessionId.slice(0, 8)} = re-resume (its transcript here has lines the server lacks; not rebuilt)`);
+    return autoResumeSession(sessionId, content, titleCache, cwdOverride, conversationId, agentTypeHint, opts);
   }
 
   const promise = (async (): Promise<boolean> => {
@@ -27971,9 +28033,9 @@ async function materializeSession(
       // reconstitutes), never a claude transcript. A rollout already on disk
       // is the real history: bind it rather than write a second one.
       const tailMessages = codex ? exportData.messages.length : chooseClaudeTailMessagesForTokenBudget(exportData, CLAUDE_AUTO_TRIM_TARGET_TOKENS);
-      const onDisk = codex && convSessionId ? findSessionFile(convSessionId) : null;
+      const onDisk = !convSessionId ? null : await keepsUnsentTranscript(convSessionId) ? await awaitRecentSessionFile(convSessionId) : codex ? findSessionFile(convSessionId) : null;
       let sessionId: string;
-      if (onDisk?.agentType === "codex") {
+      if (onDisk?.agentType === (codex ? "codex" : "claude")) {
         sessionId = convSessionId!;
       } else {
         let matFilePath: string;
@@ -30574,7 +30636,7 @@ function startEventLoopMonitor(): NodeJS.Timeout {
     const cpuDelta = process.cpuUsage(lastTickCpu);
     lastTickCpu = process.cpuUsage();
 
-    saveDaemonState({ lastHeartbeatTick: now, loopFreeze: { ...loopFreezes.summary(now), at: now }, fleetCounts: countTrackedFleet(managedHeartbeatSessions, hibernatedSessions, now) });
+    saveDaemonState({ lastHeartbeatTick: now, vaultWait: vaultWait() ?? undefined, loopFreeze: { ...loopFreezes.summary(now), at: now }, fleetCounts: countTrackedFleet(managedHeartbeatSessions, hibernatedSessions, now) });
     lastEventLoopTick = now;
     lastEventLoopTickMono = performance.now();
 
@@ -31376,6 +31438,7 @@ function startWatchdog(
       return;
     }
 
+    if (!vaultSettled()) return; // the passes below would hold this watchdog up
     log(`Watchdog: Detected ${totalStale} files needing sync (concurrent=${WATCHDOG_CONCURRENCY}, cap=${WATCHDOG_MAX_STALE_PER_TYPE})`);
 
     const currentRestarts = state?.watchdogRestarts || 0;
@@ -31765,6 +31828,7 @@ async function main(): Promise<void> {
       log,
     }),
     log,
+    warn: logWarn,
   });
   resumeStartedSessionDiscovery();
 
@@ -32321,9 +32385,7 @@ async function main(): Promise<void> {
   };
   const transcriptDeps: TranscriptSyncDeps = { config, syncService, conversationCache, retryQueue, pendingMessages, titleCache, updateState };
 
-  retryQueue.setExecutor(op => executeRetryOperation(op, transcriptDeps));
-
-  retryQueue.start();
+  void startRetriesOnceSettled(retryQueue, op => executeRetryOperation(op, transcriptDeps));
 
   // Ingest a dynamic-workflow run from its on-disk snapshot (<session>/workflows/wf_<id>.json).
   // The snapshot is a complete materialized run model, so we map it straight into workflow_runs
@@ -32395,6 +32457,7 @@ async function main(): Promise<void> {
     agent_count?: number;
     started_at?: number;
   }): Promise<void> {
+    await whenVaultSettled();
     const siteUrl = (config.convex_url || "").replace(".cloud", ".site");
     const token = config.auth_token;
     if (!siteUrl || !token || !(await import("./servers/boot.js")).defaultOwnsRun(payload.session_id, payload.project_path)) return;
@@ -32433,6 +32496,7 @@ async function main(): Promise<void> {
   const liveWorkflowRuns = new Map<string, { runDir: string; hostSessionId: string; projectPath: string }>();
 
   async function ingestLiveWorkflowRun(runDir: string, runId: string, hostSessionId: string, projectPath: string, opts?: { hostGone?: boolean }): Promise<void> {
+    if (!vaultSettled()) return; // the next event or sweep brings it
     const now = Date.now();
     if (!opts?.hostGone && now - (liveWorkflowIngestAt.get(runId) ?? 0) < LIVE_WORKFLOW_INGEST_INTERVAL_MS) return;
     liveWorkflowIngestAt.set(runId, now);
@@ -32689,7 +32753,7 @@ async function main(): Promise<void> {
   function openPermissionRecord(
     convId: string,
     sessionId: string,
-    prompt: { tool_name: string; arguments_preview: string; glance?: string; suggestions?: unknown[]; source?: PermissionSource; ruleRequest?: PermissionRuleRequest; prechecked?: boolean },
+    prompt: { tool_name: string; arguments_preview: string; glance?: string; suggestions?: unknown[]; source?: PermissionSource; ruleRequest?: PermissionRuleRequest; prechecked?: boolean; keyed?: boolean },
   ): { id: Promise<string | null>; decision: Promise<PermissionDecision | null> } {
     permissionRecordPending.add(sessionId);
     let setId!: (id: string | null) => void;
@@ -32706,7 +32770,11 @@ async function main(): Promise<void> {
         message: truncateForNotification(`${prompt.tool_name}: ${prompt.glance ?? glanceCommand(prompt.arguments_preview)}`, 150),
       }).catch(() => {});
     };
-    const decision = handlePermissionRequest(syncService, convId, sessionId, prompt, log, onCreated).finally(() => {
+    const decision = handlePermissionRequest(syncService, convId, sessionId, {
+      ...prompt,
+      // Answered by a key press: its record is let go when the prompt closes.
+      ...(prompt.keyed && { stillOpen: () => permissionRecordIds.get(sessionId) === id }),
+    }, log, onCreated).finally(() => {
       setId(null);
       permissionRecordPending.delete(sessionId);
       if (permissionRecordIds.get(sessionId) === id) permissionRecordIds.delete(sessionId);
@@ -32970,7 +33038,7 @@ async function main(): Promise<void> {
 
             if (toolName && !PERMISSION_CARD_SKIP_TOOLS.has(toolName)) {
               log(`Creating permission record: ${toolName} for session ${sessionId.slice(0, 8)}`);
-              const record = openPermissionRecord(convId, sessionId, { tool_name: toolName, arguments_preview: preview });
+              const record = openPermissionRecord(convId, sessionId, { tool_name: toolName, arguments_preview: preview, keyed: true });
               record.decision
                 .then(async (decision) => {
                   // A PermissionRequest hook bound to this card answered the
@@ -33425,7 +33493,7 @@ async function main(): Promise<void> {
   // Streamed through redactSecrets, as the transcript message it hands off to is.
   replyStreamLaunch.tracker = new ReplyStreamTracker({
     now: Date.now,
-    on: () => replyStreamLaunch.on,
+    on: () => replyStreamLaunch.on && vaultSettled(),
     conversationFor: (sessionId) => conversationCache[sessionId] ?? startedConversationOf(startedSessionTmux, sessionId),
     redact: redactSecrets,
     push: (conversationId, args) => syncService.pushReplyStream({ conversation_id: conversationId, ...args }),
@@ -33661,7 +33729,8 @@ async function main(): Promise<void> {
   };
 
   // Run startup scan in background (don't block daemon startup)
-  syncUnsyncedFiles("Startup scan").then(runHistoryImport).then(async () => {
+  startupCatchUp = !vaultSettled();
+  syncUnsyncedFiles("Startup scan").finally(() => { startupCatchUp = false; }).then(runHistoryImport).then(async () => {
     // Backfill: detect unlinked plan handoff children.
     //
     // Iterates FILES (one readdir per project dir), not cache entries: the old
@@ -34019,6 +34088,7 @@ async function main(): Promise<void> {
     }
     removeAppServerPartial(progress, item.id);
     progress.items.push(item);
+    if (!vaultSettled()) return; // the finished turn brings it
     const messages = threadItemsToMessages(progress.items) as RawMessage[];
     syncAppServerTurnMessagesIfChanged(
       turnId,

@@ -78,7 +78,7 @@ async function daemon(opts: { live?: object; worktree?: (root: string) => object
     resumeOrRepair: async (_: string, resume: () => Promise<boolean>, repair: () => Promise<boolean>) => ((await resume()) || (await repair()) ? "resumed" : null),
     resolveResumeCwdOrRefuse: async () => repo, clearConversationDeliveryAndResumeState: async (id: string) => { cleared.push(id); },
     // No transcript of the session is here, and the server has none to rebuild it from.
-    autoResumeSession: async () => false, repairAndResumeSession: async () => false,
+    autoResumeSession: async () => false, repairAndResumeSession: async () => false, keepsUnsentTranscript: async () => false,
     registerManagedStartedSession: () => {}, ensureManagedSessionHeartbeat: () => {},
     freshDeliveryStartVerdict: async () => ({ kind: "start" }),
     findLiveTmuxForConversation: async () => { await opts.lookup?.(); return opts.live ?? null; },

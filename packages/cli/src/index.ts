@@ -587,6 +587,8 @@ interface DaemonState {
   cursorAccess?: "granted" | "denied";
   /** Loop freeze budget written by the daemon's 30s monitor tick (see LoopFreezeLedger). */
   loopFreeze?: LoopFreezeState;
+  /** Syncing waits for the Vault's first poll after a start (the daemon's monitor tick). */
+  vaultWait?: { since: number; error: string | null };
   fleetCounts?: FleetCounts;
   /** Hang marker left by a previous daemon and consumed at boot (daemonMarkers.ts). */
   lastHang?: HangMarker;
@@ -1304,6 +1306,7 @@ async function showStatus(options: { network?: boolean; json?: boolean } = {}): 
         pendingConversations: state?.pendingSyncConversations ?? 0,
         oldestPendingMs: state?.pendingSyncOldestMs ?? 0,
         noProgressMs: state?.pendingSyncNoProgressMs ?? 0,
+        waitsForVaultList: (pid && state?.vaultWait) || null,
         stuck: await stuckSyncs,
         mode: config?.sync_mode ?? "all",
         projects: config?.sync_projects ?? [],
@@ -1355,6 +1358,11 @@ async function showStatus(options: { network?: boolean; json?: boolean } = {}): 
     const queueNoProgressMs = state?.pendingSyncNoProgressMs ?? 0;
     const queueSize = state?.pendingQueueSize ?? 0;
     const hasBacklog = queueMessages > 0 || queueSize > 0;
+
+    if (pid && state?.vaultWait) {
+      row("Syncing", fmt.warning(`waits for the Vault list, ${formatRelativeTime(state.vaultWait.since)}`));
+      console.log(`  ${fmt.muted(`Last error: ${state.vaultWait.error ?? "no answer yet"}. Messages to agents still arrive; it tries again by itself.`)}`);
+    }
 
     if (state?.lastSyncTime) {
       // "Last sync" is the last queue-drain tick, NOT proof everything is on the

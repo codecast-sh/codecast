@@ -14,6 +14,7 @@ import {
   qualifiesAsKnownValue,
   redactKnownValues,
   redactWithMatcher,
+  whenVaultSettled,
   setKnownValuesForTest,
 } from "./knownValueRedaction.js";
 import { redactionValuesOf } from "@codecast/shared/contracts/secrets";
@@ -672,5 +673,98 @@ describe("a session folder that hangs on open", () => {
       read.mockRestore();
       store.stop();
     }
+  });
+});
+
+// A daemon starts without the Vault's values; what syncs waits for its first poll. Every value is made up.
+describe("the first Vault poll after a start", () => {
+  const VALUE = "made-up-Start-55qz71";
+  type Answer = (route: string, call: number) => Promise<Response> | Response;
+  const boot = (answer: Answer, opts: { endpoint?: () => { siteUrl: string; apiToken: string; paused?: boolean } | null; warnMs?: number } = {}) => {
+    let calls = 0;
+    const warnings: string[] = [];
+    const fetch = (async (url: string) => answer(url.split("/").pop()!, ++calls)) as unknown as typeof globalThis.fetch;
+    const store = new KnownValueStore({
+      ...emptyHome(), env: () => ({}), warn: (l) => warnings.push(l),
+      settle: { retryMs: 5, warnMs: opts.warnMs ?? 60_000, warnAgainMs: 20 },
+      vault: vaultRedactionSource({ endpoint: opts.endpoint ?? (() => ({ siteUrl: "https://b.test", apiToken: "t" })), fetch }),
+    });
+    return { store, warnings };
+  };
+  const ok = (route: string, values = [{ name: "demo", value: VALUE }]) => Response.json(route === "redaction-version" ? { version: "1" } : { version: "1", values });
+  const waiting = async (store: KnownValueStore, ms = 60) => {
+    let done = false;
+    void store.whenVaultSettled().then(() => { done = true; });
+    await Bun.sleep(ms);
+    return !done && store.vaultWait() !== null;
+  };
+
+  test("a caller waits for a slow poll and finds its values in force", async () => {
+    const { store } = boot(async (r) => { await Bun.sleep(40); return ok(r); });
+    try {
+      store.start();
+      expect(store.vaultWait()).not.toBeNull();
+      await store.whenVaultSettled();
+      expect(redactKnownValues(VALUE)).toBe("[redacted:known:demo]");
+      expect(store.vaultWait()).toBeNull();
+    } finally { store.stop(); }
+  });
+
+  test("however long polls fail it waits, tries again, and says why in plain words", async () => {
+    let up = false;
+    const { store, warnings } = boot((r) => up ? ok(r) : new Response("secret detail", { status: 503 }), { warnMs: 10 });
+    try {
+      store.start();
+      expect(await waiting(store)).toBe(true);
+      expect(store.vaultWait()!.error).toBe("the server answered with an error (HTTP 503)");
+      up = true;
+      await store.whenVaultSettled();
+      expect(redactKnownValues(VALUE)).toBe("[redacted:known:demo]");
+      expect(warnings.length).toBeGreaterThan(2); // the first line, at least one more, and the last
+      expect(warnings[0]).toMatch(/syncing has waited \d+s for the Vault list; last error: the server answered/);
+      expect(warnings.at(-1)).toMatch(/Vault list loaded after \d+s; syncing goes on/);
+      expect(warnings.join()).not.toContain("secret detail");
+    } finally { store.stop(); }
+  });
+
+  test("a timeout, no connection and a paused endpoint keep it waiting too", async () => {
+    const timeout = Object.assign(new Error("x"), { name: "TimeoutError" });
+    for (const [answer, paused, error] of [
+      [() => { throw timeout; }, false, "the server did not answer in time"],
+      [() => { throw new TypeError("offline"); }, false, "the server could not be reached"],
+      [ok, true, "this machine's sign-in was refused"],
+    ] as Array<[Answer, boolean, string]>) {
+      const { store } = boot(answer, { endpoint: () => ({ siteUrl: "https://b.test", apiToken: "t", paused }) });
+      store.start();
+      expect(await waiting(store)).toBe(true);
+      expect(store.vaultWait()!.error).toBe(error);
+      store.stop();
+    }
+  });
+
+  test("an empty list, no sign-in, a refused token and a server without the Vault are answers", async () => {
+    for (const [answer, endpoint] of [
+      [(r: string) => ok(r, [])],
+      [ok, () => null],
+      [() => new Response("{}", { status: 401 })],
+      [() => new Response("{}", { status: 404 })],
+    ] as Array<[Answer, (() => null)?]>) {
+      const { store, warnings } = boot(answer, { endpoint });
+      store.start();
+      await store.whenVaultSettled();
+      expect(store.vaultWait()).toBeNull();
+      expect(warnings).toEqual([]);
+      store.stop();
+    }
+    await whenVaultSettled(); // nor does a process with no store wait
+  });
+
+  test("a store stopped while it waits lets nothing through", async () => {
+    let up = false;
+    const { store } = boot((r) => { if (!up) throw new TypeError("offline"); return ok(r); });
+    store.start();
+    store.stop();
+    up = true;
+    expect(await waiting(store)).toBe(true);
   });
 });
