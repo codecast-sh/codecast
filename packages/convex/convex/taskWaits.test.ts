@@ -529,6 +529,24 @@ describe("decision waits", () => {
     expect(comments(tables, "ct-1")).toEqual(["blocker: Still blocked: sd-4 withdrawn, so this wait can no longer clear."]);
   });
 
+  test("a card still with its readers can be waited on: its answer meets the wait, its withdrawal fails it", async () => {
+    const { ctx, tables, answer, drain } = await makeCtx({
+      tasks: [task("ct-1"), task("ct-2")],
+      session_decisions: [decision(4, { status: "checking", check_version: 1 }), decision(5, { status: "checking", check_version: 1 })],
+    });
+    expect((await call(addWait, ctx, { short_id: "ct-1", ref: "sd-4" })).met).toBe(false);
+    expect((await call(addWait, ctx, { short_id: "ct-2", ref: "sd-5" })).met).toBe(false);
+
+    // Its readers pass it, then a person answers.
+    Object.assign(tables.session_decisions[0], { status: "pending" });
+    await answer(4, { status: "answered", answer_index: 0 });
+    expect(row(tables, "ct-1").waits[0]).toMatchObject({ state: "met", note: "answered: Ship it" });
+
+    await withdrawCore(ctx, { ...tables.session_decisions[1] } as any, Date.now());
+    await drain();
+    expect(row(tables, "ct-2").waits[0]).toMatchObject({ state: "failed", note: "withdrawn" });
+  });
+
   test("an answered decision is met at once; a dismissed one is refused", async () => {
     const { ctx, movePr } = await makeCtx({
       tasks: [task("ct-1")],

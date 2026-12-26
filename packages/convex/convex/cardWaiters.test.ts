@@ -16,6 +16,7 @@ import { addDepCore } from "./tasks";
 import { addWaitCore } from "./taskWaits";
 import { postApprovalCard } from "./lib/changeApprovalCards";
 import { cardWaiters } from "./lib/cardWaiters";
+import { releaseToPeople } from "./decisionReaders";
 
 const api = anyApi as any;
 const TOKEN = "w".repeat(64);
@@ -131,6 +132,18 @@ describe("a card two changes wait on is escalated to its people", () => {
     expect((await notices()).push).toHaveLength(1);
     expect(await t.run(async (ctx: any) => cardWaiters(ctx, await ctx.db.get(card.id)))).toBe(2);
     void blockOn;
+  });
+
+  test("tasks that began waiting while the card was with its readers count once people are asked", async () => {
+    const { t, ids, task, ask, get, notices } = await world();
+    for (const s of ["ct-2", "ct-3"]) await task(s);
+    const card = await ask();
+    await t.run((ctx: any) => ctx.db.patch(card.id, { status: "checking", check_version: 1 }));
+    for (const s of ["ct-2", "ct-3"]) await t.run((ctx: any) => addWaitCore(ctx, ids.me, s, { target: { kind: "decision", decision: card.short_id } }));
+    expect(((await get(card.id)) as any).escalated).toBeUndefined();
+    await t.run(async (ctx: any) => releaseToPeople(ctx, await ctx.db.get(card.id), Date.now()));
+    expect(((await get(card.id)) as any).escalated).toMatchObject({ note: "2 changes wait on this", waiting: 2 });
+    expect((await notices()).push).toHaveLength(1);
   });
 
   test("a task created blocked by the card's task counts as it is created (cast task create --blocked-by)", async () => {

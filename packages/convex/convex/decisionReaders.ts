@@ -32,7 +32,7 @@ export async function deliverCard(
   const woken = await tellHearingRole(ctx, hears, row, now);
   await syncDecisionInbox(ctx, row._id, people, now, woken.length === 0 && d.queue, { announce: d.announce });
   if (d.area_owner && woken.length === 0) await noticeAreaOwner(ctx, d.area_owner, row, row.user_id);
-  if (row.task_id) await escalateIfWaitedOn(ctx, row._id, now);
+  await escalateIfWaitedOn(ctx, row._id, now);
   return woken;
 }
 
