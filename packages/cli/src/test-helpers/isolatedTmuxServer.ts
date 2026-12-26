@@ -102,6 +102,10 @@ function tmuxOnSocket(socket: string, args: string[]): void {
     killSignal: "SIGKILL",
     stdio: "ignore",
     env: { ...process.env },
+    // The server keeps the directory it is started in, and `bun test` ends without
+    // the "exit" event below, so it outlives the run until the next one sweeps it.
+    // In a worktree it kept `cast ws destroy` from removing the tree.
+    cwd: "/",
   });
 }
 
