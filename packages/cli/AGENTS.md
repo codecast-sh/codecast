@@ -1,6 +1,6 @@
 # packages/cli
 
-See the root `CLAUDE.md` for typechecking, releases and prompt dry runs. This file covers CLI tests.
+Read the root `AGENTS.md` for typechecking, releases, prompt dry runs and workspace access. This file covers CLI tests.
 
 ## Tests
 
