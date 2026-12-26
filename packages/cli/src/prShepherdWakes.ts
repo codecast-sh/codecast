@@ -10,6 +10,15 @@ const WORDS: Record<WakeChoice, string> = { work: "what needs work", everything:
 export const wakesText = (wakes: string | null | undefined): string => WORDS[wakes === "everything" ? "everything" : "work"];
 
 /**
+ * What a shepherd wakes on, for its status lines. A trigger a person paused wakes nothing, whatever the choice says:
+ * `show` names that state and the one-line status says only "paused". An older server sends no trigger status.
+ */
+export const wakesOnText = (shepherd: { wakes?: string | null; trigger_status?: string | null }): string =>
+  shepherd.trigger_status === "paused" ? "nothing, its trigger is paused" : wakesText(shepherd.wakes);
+export const wakesStatusText = (shepherd: { wakes?: string | null; trigger_status?: string | null }): string =>
+  shepherd.trigger_status === "paused" ? "paused" : `wakes on ${wakesText(shepherd.wakes)}`;
+
+/**
  * Did the server take the choice that was asked for? An older server drops an
  * option it does not know and still answers ok, so the answer is read, not
  * assumed. Null when it did, else what to tell the person.

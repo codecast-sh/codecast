@@ -272,16 +272,19 @@ export async function wakeShepherd(
 
 /**
  * What keeps people from waking this shepherd, for its line on the page: its owner has no linked GitHub account, so
- * only teammates with one wake it (lib/prWakeAuthor). Null when nothing does, or the pull request is not the caller's to see.
+ * only teammates with one wake it (lib/prWakeAuthor), or its trigger is paused. Null when nothing does, or the pull request is not the caller's to see.
  */
 export const wakeLimits = query({
   args: { pr_id: v.id("pull_requests") },
-  handler: async (ctx, args): Promise<{ owner_unlinked: true; mine: boolean } | null> => {
+  handler: async (ctx, args): Promise<{ owner_unlinked?: true; mine?: boolean; paused?: true } | null> => {
     const userId = await requireUser(ctx);
     const pr = await ctx.db.get(args.pr_id);
     if (!pr?.shepherd_enabled || pr.state !== "open" || !(await canAccessPullRequest(ctx, userId, pr))) return null;
     const owner = await shepherdOwner(ctx, pr);
-    return owner && !isLinked(owner) ? { owner_unlinked: true, mine: owner.userId === String(userId) } : null;
+    const limit = owner && !isLinked(owner) ? { owner_unlinked: true as const, mine: owner.userId === String(userId) } : null;
+    // Paused from the trigger's own page: the row stays enabled, so the trigger's status is the one place that says it.
+    const paused = pr.shepherd_task_id ? (await ctx.db.get(pr.shepherd_task_id))?.status === "paused" : false;
+    return paused ? { ...limit, paused: true } : limit;
   },
 });
 
@@ -423,7 +426,11 @@ export async function bindShepherd(
   }
   if (enabled && pr.shepherd_task_id) {
     const task = await ctx.db.get(pr.shepherd_task_id);
-    if (task && task.status !== "scheduled" && task.status !== "running") {
+    if (task?.status === "paused" && again) {
+      // A person paused it: choosing what wakes it leaves it paused, with its reasons waiting for the resume. Turning it on
+      // with no choice is asking for it to run, so that resumes it (and sends what waits, lib/agentTaskRows followShepherdTrigger).
+      if (!wakes) await patchTask(ctx, task, { status: "scheduled", paused_by_project_id: undefined });
+    } else if (task && task.status !== "scheduled" && task.status !== "running") {
       await retireShepherdTask(ctx, pr);
       patch.shepherd_task_id = undefined;
     }

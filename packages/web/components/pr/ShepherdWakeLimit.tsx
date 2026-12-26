@@ -1,6 +1,6 @@
 import Link from "next/link";
 
-export type ShepherdWakeLimits = { owner_unlinked: true; mine: boolean };
+export type ShepherdWakeLimits = { owner_unlinked?: true; mine?: boolean; paused?: true };
 
 /**
  * Why reviewers can comment and the shepherd stays quiet: its owner has no linked GitHub account, so the session's own

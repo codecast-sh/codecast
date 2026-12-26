@@ -326,6 +326,8 @@ async function fullRow(ctx: any, row: PR) {
       last_wake_reason: pr.shepherd_last_wake_reason ?? null,
       wake_count: pr.shepherd_wake_count ?? 0,
       trigger_short_id: trigger?.short_id ?? null,
+      // Paused from its own page: nothing wakes it until it is resumed. An older server sends none.
+      trigger_status: trigger?.status ?? null,
       // Only teammates with a linked GitHub account wake it until its owner links one (lib/prWakeAuthor).
       owner_unlinked: !!shepherdSession && !isLinked(await shepherdOwner(ctx, pr)),
     },

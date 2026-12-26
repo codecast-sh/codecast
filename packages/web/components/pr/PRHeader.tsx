@@ -317,6 +317,7 @@ function ShepherdControl({
       {open && (
         <ShepherdWakesMenu
           awake={awake}
+          paused={wakeLimits?.paused === true}
           wakes={pr.shepherd_wakes}
           onChange={(enabled, wakes) => onSetShepherd(bound, enabled, wakes)}
         />

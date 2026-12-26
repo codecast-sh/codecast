@@ -428,6 +428,23 @@ describe("the shepherd binding", () => {
     expect(tables.conversations.find((c: any) => c._id === "conv_mine").pr_status).toBeUndefined();
   });
 
+  test("a paused trigger is said to be paused, a choice leaves it so, and turning it on with none resumes it", async () => {
+    const testCtx = await ctx();
+    const bind = { api_token: TOKEN, number: 42, bind_session: "jx7mine" };
+    await call(shepherd, testCtx, { ...bind, action: "on" });
+    const trigger = () => testCtx.db._tables.agent_tasks.filter((t: any) => t.event_filter?.event_type === "pr_shepherd");
+    expect(trigger()).toHaveLength(1);
+    expect((await call(shepherd, testCtx, { ...bind, action: "status" })).pull_request.shepherd.trigger_status).toBe("scheduled");
+    trigger()[0].status = "paused";
+    expect((await call(shepherd, testCtx, { ...bind, action: "status" })).pull_request.shepherd.trigger_status).toBe("paused");
+    const kept = await call(shepherd, testCtx, { ...bind, action: "on", wakes: "everything" });
+    expect(kept.pull_request.shepherd).toMatchObject({ wakes: "everything", trigger_status: "paused" });
+    expect(trigger()).toHaveLength(1);
+    const resumed = await call(shepherd, testCtx, { ...bind, action: "on" });
+    expect(resumed.pull_request.shepherd.trigger_status).toBe("scheduled");
+    expect(trigger()).toHaveLength(1);
+  });
+
   test("an owner with no linked GitHub account is named, and only then", async () => {
     const seed = await tables();
     const linked = await call(shepherd, await ctx(), { api_token: TOKEN, number: 42, action: "on", bind_session: "jx7mine" });

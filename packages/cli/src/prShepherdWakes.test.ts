@@ -101,6 +101,13 @@ describe("cast pr shepherd --wake", () => {
     expect(out.join("\n")).toContain("wakes on everything");
   });
 
+  test("status of a shepherd whose trigger is paused says paused, not what it would wake on", async () => {
+    answer = shepherdAnswer({ wakes: "everything", trigger_status: "paused" });
+    await cast("status", "12", "--repo", "codecast-sh/codecast");
+    expect(out.join("\n")).toContain("paused");
+    expect(out.join("\n")).not.toContain("wakes on");
+  });
+
   test("--wake goes with on only", async () => {
     answer = shepherdAnswer({});
     await cast("off", "12", "--repo", "codecast-sh/codecast", "--wake", "everything");

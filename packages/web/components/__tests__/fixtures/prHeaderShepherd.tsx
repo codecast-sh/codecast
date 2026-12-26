@@ -33,7 +33,7 @@ const { PRHeader } = await import("../../pr/PRHeader");
 const container = document.getElementById("root")!;
 const root = createRoot(container);
 const changes: Array<[string | undefined, boolean, string | undefined]> = [];
-const render = (enabled?: boolean, wakes?: string, wakeLimits?: { owner_unlinked: true; mine: boolean } | null) => act(() => root.render(<PRHeader
+const render = (enabled?: boolean, wakes?: string, wakeLimits?: { owner_unlinked?: true; mine?: boolean; paused?: true } | null) => act(() => root.render(<PRHeader
   pr={{ title: "Fix test", state: "open", shepherd_conversation_id: "conv_1", shepherd_enabled: enabled, shepherd_wakes: wakes }}
   repository="codecast-sh/codecast" number={12} openComments={0}
   sessionChoices={[{ id: "conv_1", title: "Linked session" }]}
@@ -126,6 +126,14 @@ try {
   assert.ok(!link() && text().includes("Only teammates wake it"));
   await render(false, "work", { owner_unlinked: true, mine: true });
   assert.ok(!link());
+  // A trigger a person paused leaves the row on: the menu reads Paused by the trigger's own status, and a choice made there is sent as it is.
+  await render(true, "everything", { paused: true });
+  assert.equal(trigger().dataset.shepherdWakes, "paused");
+  assert.equal(trigger().textContent, "Paused");
+  await choose("What needs work");
+  assert.deepEqual(changes.at(-1), ["conv_1", true, "work"]);
+  await render(true, "everything", null);
+  assert.equal(trigger().dataset.shepherdWakes, "everything");
   console.log("PR shepherd default, explicit toggle and session link verified");
 } finally {
   await act(() => root.unmount());
