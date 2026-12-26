@@ -42,6 +42,26 @@ function folderKey(dir: string): string | null {
   return id && !id.endsWith(":0") ? id.slice(id.indexOf(":") + 1) : id;
 }
 
+/** Whether this system moves a folder's birth back when its mtime is set to before it (a `touch`, an `rsync -t`): macOS does. Tests set it. */
+export const birthMoves = { back: process.platform === "darwin" };
+
+/**
+ * The listed tree noted under the number of folder `id` with a later birth, which a birth moved back leaves; a folder
+ * that took over the number is born later than noted instead. Two such notes prove nothing. Only to keep a tree by: what
+ * may let one be deleted asks for the exact folder.
+ */
+function notedLater(trees: Record<string, NotedTree>, id: string): NotedTree | null {
+  if (!birthMoves.back) return null;
+  const split = (key: string) => [key.slice(0, key.lastIndexOf(":")), BigInt(key.slice(key.lastIndexOf(":") + 1))] as const;
+  const [number, born] = split(id);
+  const later = Object.keys(trees).filter((key) => { const [n, b] = split(key); return n === number && born > 0n && b > born; });
+  const tree = later.length === 1 ? trees[later[0]] : null;
+  return tree && namesOrHolds(listedPaths(), tree.path) ? tree : null;
+}
+
+/** Whether `listed` names `tree`, or a path in it. */
+const namesOrHolds = (listed: Set<string>, tree: string): boolean => listed.has(tree) || [...listed].some((p) => p.startsWith(`${tree}/`));
+
 /** The listed paths, as the disk spells them; none when the list cannot be read (then everything is held anyway). */
 export function listedPaths(): Set<string> {
   const policy = readTreePolicy();
@@ -81,7 +101,7 @@ export function noteHeldTrees(now = Date.now()): void {
   if ("unreadable" in readTreePolicy()) return; // an unreadable list drops nothing noted
   const listed = listedPaths();
   const was = readRecord();
-  const trees = Object.fromEntries(Object.entries(was).filter(([, t]) => listed.has(t.path) || [...listed].some((p) => p.startsWith(`${t.path}/`))));
+  const trees = Object.fromEntries(Object.entries(was).filter(([, t]) => namesOrHolds(listed, t.path)));
   const stood = new Set<string>();
   for (const { at, gitDir } of standingHeld()) {
     const id = folderKey(at);
@@ -100,7 +120,9 @@ export function noteHeldTrees(now = Date.now()): void {
 /** What was noted of the folder now at `dir`, by its identity. */
 export function notedTree(dir: string): NotedTree | null {
   const id = folderKey(dir);
-  return (id && readRecord()[id]) || null;
+  if (!id) return null;
+  const trees = readRecord();
+  return trees[id] ?? notedLater(trees, id);
 }
 
 /** Where the tree in `trash` stood if git named it after its folder, or null. */
