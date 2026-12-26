@@ -38,8 +38,8 @@ export const PAGE_SHOT_LIMITS = {
   reserved_s: 110,
   /** Browser seconds in any 24 hours, over everyone: 2 hours. With Cloudflare's price of $0.09 an hour, at most $5.40 in 30 days. */
   day_s: 7_200,
-  /** One person's part of it, so nobody uses up the rest. */
-  person_day_s: 3_600,
+  /** One person's part of it. Every card's readers run on the asker's account: up to 600 readings a day on one (Dec 2026). */
+  person_day_s: 6_000,
   /** Requests drawing at the same time. */
   at_once: 5,
 } as const;
