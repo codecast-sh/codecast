@@ -129,7 +129,8 @@ off, names the most one call can cost. A stored moment (`mo-N`) is read from
 its kept body, or extracted afresh by the checkout's extractor with
 `--extract`. An agent judge is tried as the reviewing machines run it
 (agentReviewsHost.ts `tryAgentReviews`): one session per moment on a saved
-profile with room, with the checkout's prompt, CLAUDE.md and gateway, in run
+profile with room, with the checkout's prompt, CLAUDE.md and gateway (a
+moment the gateway refuses, LL8, is skipped and said so), in run
 directories of its own so no reviews pass hands them back; nothing is filed,
 and beside what each session found it prints what the published judge found
 on that moment. The pass ends with one card that says
@@ -218,9 +219,13 @@ same door errors and deploys use, `POST /cli/ingest/<key>`):
   touches, so a finding's evidence lasts as long as the finding (sd-555).
   Setting keep also lifts the expiry of the source's bodies already under
   `moments/`; a body already under `moments-30d/` still goes at 30 days,
-  and going back to 30d applies to bodies stored from then on. Either
-  way the row holds only what indexes it, and a host-kept body reaches the
-  server only in hand, to be judged, and is never written there.
+  and going back to 30d applies to bodies stored from then on. With
+  review, a body goes as soon as the last agent review of it has filed,
+  failed for good or been cancelled, and 24 hours after it was read at the
+  latest, reviewed or not; a review's transcript is then kept without the
+  page and without what its tools returned. Either way the row holds only
+  what indexes it, and a host-kept body reaches the server only in hand, to
+  be judged, and is never written there.
 
 ## LL8. Judges and the call node
 
@@ -239,6 +244,13 @@ A codecast judge is a model call step: one prompt, one answer, no tools.
   way: deviations, each with the expectation id it breaks, a severity from 1
   to 10, what happened, the quote that shows it, and markers. A deviation
   citing an id the brief does not list is set aside, not filed.
+- **An agent judge's gateway may refuse.** A gateway that prints a `session`
+  address beside its env is asked for the subject right before each review
+  starts, since a moment's text waits in the queue and the product may no
+  longer let it out. It answers with an env for that one session, or refuses.
+  A refusal ends every queued review of the moment for good and deletes its
+  text and every transcript kept of it. No answer starts nothing, and the
+  review waits its turn again.
 - **Its decision.** Every run is a `judge_runs` row: the judge, its version,
   the moment, the expectations versions, the findings, the cost, and why it
   failed or was skipped. That row is the judge step's decision, which the
