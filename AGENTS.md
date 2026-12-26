@@ -1,6 +1,6 @@
 # Codecast
 
-**Detail lives next to the code.** Before you read or change code in a package, read its `AGENTS.md`: `packages/web`, `packages/web/store`, `packages/cli`, `packages/convex`, `packages/mobile`. Claude loads one when it reads a file there. Codex loads only the files between the repo root and the folder it started in, so open the others yourself. It also stops at 32 KiB in all, so in `packages/web/store` open that file yourself too. Every rule below applies whether or not you have read them.
+**Detail lives next to the code.** Before you read or change code in a package, read its `AGENTS.md`: `packages/web`, `packages/web/store`, `packages/cli`, `packages/convex`, `packages/mobile`. Claude loads one when it reads a file there. Codex loads only the files between the repo root and the folder it started in, so open the others yourself. It also cuts them off at 32 KiB in all, so in `packages/web/store` or `packages/web/app/(marketing)` open that file yourself too. Every rule below applies whether or not you have read them.
 
 ## Working directory
 

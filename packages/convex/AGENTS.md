@@ -1,6 +1,6 @@
 # packages/convex
 
-Deploys go through `deploy.sh` only; the root `CLAUDE.md` explains why, and covers the workspace access rules. This file covers tests and the typecheck failures specific to Convex code.
+Deploys go through `deploy.sh` only; the root `CLAUDE.md` explains why, and covers the workspace access rules. This file covers tests, the typecheck failures specific to Convex code, how deploys work, and workspace access in detail.
 
 ## Tests
 
