@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { rankAccounts, REVIEWS_DEFAULTS } from "./agentReviewsHost";
 
 const NOW = Date.UTC(2026, 9, 21, 8, 41);
@@ -56,3 +59,54 @@ test("a review session may reach the gateway's loopback port, and only loopback 
   expect(gatewayPorts({ A: "http://localhost:5200/x", B: "http://127.0.0.1:5200" })).toEqual([5200]);
   expect(gatewayPorts({ XRUN_API_URL: "https://server-api.fly.dev", OTHER: "http://10.0.0.5:4100", K: "secret" })).toEqual([]);
 });
+
+// A moment's text waits in the queue, so the product is asked again as its review starts, through the judge's gateway.
+test("a gateway that opens sessions is asked for each subject, and its refusal or silence starts nothing", async () => {
+  const { gatewayFor, openSession, openSessions, ReviewRefused, stopGateways, gatewayPorts } = await import("./agentReviewsHost");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gateway-"));
+  fs.mkdirSync(path.join(root, ".codecast", "judges"), { recursive: true });
+  const gateway = (name: string, body: string) => fs.writeFileSync(path.join(root, ".codecast", "judges", name), body);
+  gateway("opens.ts", `
+    const s = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(req) {
+      const { subject } = await req.json();
+      if (subject === "gone") return Response.json({ refused: "left out" });
+      if (subject === "down") return Response.json({ error: "the product did not answer" }, { status: 502 });
+      return Response.json({ env: { APP_URL: "http://127.0.0.1:" + s.port + "/s/" + subject } });
+    } });
+    console.log(JSON.stringify({ env: { APP_URL: "http://127.0.0.1:" + s.port, KEY: "gateway" }, session: "http://127.0.0.1:" + s.port + "/session" }));`);
+  gateway("plain.ts", `Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("") }); console.log(JSON.stringify({ env: { KEY: "gateway" } }));`);
+  try {
+    const opens = await gatewayFor(root, "opens.ts", () => {});
+    const env = await openSession(opens, "c_1");
+    expect(env.APP_URL).toEndWith("/s/c_1");
+    expect(env.KEY).toBe("gateway");
+    expect(gatewayPorts(env)).toHaveLength(1);
+    await expect(openSession(opens, "gone")).rejects.toThrow(new ReviewRefused("left out"));
+    const down = await openSession(opens, "down").catch((err) => err);
+    expect(down).not.toBeInstanceOf(ReviewRefused);
+    expect(down.message).toContain("the product did not answer");
+    // One that opens no sessions gives every review the same env, as before.
+    expect(await openSession(await gatewayFor(root, "plain.ts", () => {}), "c_1")).toEqual({ KEY: "gateway" });
+    // Several are asked together and answered in order, and a gateway that does not start is tried once.
+    gateway("slow.ts", `
+      const s = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(req) {
+        const { subject } = await req.json();
+        await Bun.sleep(subject === "c_1" ? 600 : 500);
+        return Response.json(subject === "gone" ? { refused: "left out" } : { env: { ABOUT: subject } });
+      } });
+      console.log(JSON.stringify({ env: {}, session: "http://127.0.0.1:" + s.port }));`);
+    await openSessions([{ root, gateway: "slow.ts", subject: "c_0" }], () => {});
+    const from = Date.now();
+    const all = await openSessions([..."1234"].map((n) => ({ root, gateway: "slow.ts", subject: `c_${n}` })).concat({ root, gateway: "slow.ts", subject: "gone" }), () => {});
+    expect(Date.now() - from).toBeLessThan(1500);
+    expect(all.slice(0, 4)).toEqual([..."1234"].map((n) => ({ ABOUT: `c_${n}` })));
+    expect(all[4]).toBeInstanceOf(ReviewRefused);
+    const mixed = await openSessions([{ root, gateway: "none.ts", subject: "c_1" }, { root, subject: "c_2" }], () => {});
+    expect(mixed[0]).toBeInstanceOf(Error);
+    expect(mixed[1]).toEqual({});
+  } finally {
+    stopGateways();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+  await expect(openSession({ env: {}, session: "http://127.0.0.1:9/session" }, "c_1")).rejects.toThrow();
+}, 30_000);
