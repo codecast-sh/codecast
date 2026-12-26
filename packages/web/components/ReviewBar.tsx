@@ -20,6 +20,7 @@ import { VerdictLabel } from "./ReviewVerdictLabel";
 import "./ReviewNavigation.css";
 
 import { useWatchEffect } from "../hooks/useWatchEffect";
+import { isPlanNote } from "../lib/planReview";
 
 type Answer = PendingComment & { proposal: PendingProposalAnswer };
 
@@ -85,7 +86,7 @@ function jumpToAnswer(a: Answer): void {
  * proposal and cannot send the quotes.
  */
 export function PendingBatchRows({ batchKey, proposalId, onJump }: { batchKey: string; proposalId?: string; onJump?: (comment: PendingComment) => void }) {
-  const comments = useInboxStore(useShallow((s) => s.reviewComments[batchKey] ?? []));
+  const comments = useInboxStore(useShallow((s) => (s.reviewComments[batchKey] ?? []).filter((c) => !isPlanNote(c))));
   const answers = comments.filter(isProposalAnswer).filter((a) => !proposalId || a.proposal.id === proposalId);
   const quotes = proposalId ? [] : sortPendingComments(comments.filter((c) => !isProposalAnswer(c)));
   const byProposal = new Map<string, Answer[]>();
@@ -154,7 +155,8 @@ export function PendingBatchRows({ batchKey, proposalId, onJump }: { batchKey: s
 
 export function ReviewBar({ conversationId }: { conversationId: string }) {
   const composer = useReviewComposer();
-  const comments = useInboxStore(useShallow((s) => s.reviewComments[conversationId] ?? []));
+  // A plan's notes sit on its card, not in the next message's tray.
+  const comments = useInboxStore(useShallow((s) => (s.reviewComments[conversationId] ?? []).filter((c) => !isPlanNote(c))));
   const count = comments.length;
   const hasQuotes = comments.some((c) => !isProposalAnswer(c));
   // Answers are the reply being built, so the list grows to show them (the

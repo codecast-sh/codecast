@@ -2601,7 +2601,8 @@ diffs-container {
 /* The comment rail lives on the LEFT.
    - cc-rail-margin (wide screens): float it in the empty page margin to the LEFT
      of the centered column so the text keeps its full width.
-   - cc-rail-inline (tight screens): a real in-flow left column that shrinks text. */
+   - cc-rail-inline (tight screens): a real in-flow left column that shrinks text.
+   - cc-rail-below (phone width): under the text, where a column would leave it a word a line. */
 .cc-rail-inline {
   display: flex;
   gap: var(--cc-rail-gap);
@@ -2613,6 +2614,15 @@ diffs-container {
   order: -1; /* rail before content */
   flex: 0 0 var(--cc-rail-w);
   position: relative;
+}
+.cc-rail-below .cc-rail {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+  margin-top: 1rem;
+}
+.cc-rail-below .cc-rail-item {
+  position: static;
 }
 .cc-rail-margin .cc-rail {
   position: absolute;
@@ -2894,6 +2904,11 @@ diffs-container {
 .cc-comment-main {
   flex: 1 1 auto;
   min-width: 0;
+}
+.cc-comment-author {
+  font-weight: 600;
+  line-height: 1.45;
+  color: var(--sol-text-muted);
 }
 .cc-comment-body {
   color: var(--sol-text);

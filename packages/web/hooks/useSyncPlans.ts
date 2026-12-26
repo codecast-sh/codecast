@@ -45,7 +45,7 @@ export function useSyncPlans(statusFilter?: string) {
  *  _id, never the URL param (a short id would store a second copy). */
 export function ingestPlanDetail(d: any): void {
   if (!d || typeof d._id !== "string") return;
-  const { tasks, sessions, doc_content, comments, author, ...row } = d;
+  const { tasks, sessions, doc_content, doc_round_hash, comments, author, ...row } = d;
   useInboxStore.getState().syncRecord("plans", String(row._id), row);
 }
 
@@ -67,12 +67,12 @@ export function useSyncMentionPlans() {
 // were read at, so the read-ahead knows a stale one.
 const planJoins = (d: any) => {
   if (!d || typeof d._id !== "string") return [];
-  const { tasks, sessions, doc_content, comments, author } = d;
-  return [{ _id: String(d._id), tasks, sessions, doc_content, comments, author, plan_updated_at: d.updated_at ?? 0 }];
+  const { tasks, sessions, doc_content, doc_round_hash, comments, author } = d;
+  return [{ _id: String(d._id), tasks, sessions, doc_content, doc_round_hash: doc_round_hash ?? null, comments, author, plan_updated_at: d.updated_at ?? 0 }];
 };
 const planRow = (d: any) => {
   if (!d || typeof d._id !== "string") return [];
-  const { tasks, sessions, doc_content, comments, author, ...row } = d;
+  const { tasks, sessions, doc_content, doc_round_hash, comments, author, ...row } = d;
   return [row];
 };
 const PLAN_DETAIL = { select: planJoins };

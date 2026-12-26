@@ -96,6 +96,7 @@ export const TRACE_FIELDS: Record<string, string> = {
   "pending_permissions.session_id": "away: the permission's own session id, beside conversation_id",
   "subagent_slots.parent_conversation_id": "away: a subagent has parent_conversation_id, so it cannot be temporary",
   "session_migrations.session_id": "purged: the session's own id, beside conversation_id",
+  "plan_versions.session_id": "purged: the session's own id, beside conversation_id",
   "external_events.data.main_red.culprit_session": "away: a CI record of a commit, which is a trace (the same field as main_reds)",
   "managed_sessions.session_id": "purged: the session's own id, beside conversation_id",
   "managed_sessions.tmux_session": "away: a tmux name, no conversation",

@@ -4,11 +4,13 @@
 // under, and when the card is live. Pure: no store, no React.
 import { isAskTool, isExitPlanTool } from "@codecast/shared/render";
 import { failureLine } from "./modernRow";
+import { planLookOf, planUnderRevision, type PlanLook } from "@codecast/shared/contracts/planReview";
 import { buildKeysPayload } from "./pollPayload";
 import { formatPlanFeedback } from "./quoteFormat";
 
 export { isExitPlanTool };
 export { planPlace } from "./planPlace";
+export { planUnderRevision };
 
 export type PlanAnswer = "clear" | "keep" | "changes";
 
@@ -96,6 +98,79 @@ const squash = (s: string): string => s.replace(/\s+/g, " ").trim();
  *  delivered even when neither the queue nor the card remembers sending them (the app was closed). */
 export const planResultCarries = (result: { content?: string } | undefined, notes: string): boolean =>
   !!squash(notes) && squash(result?.content ?? "").includes(squash(notes));
+
+// ── Plan review rounds (convex lib/planReview*.ts) ───────────────────────────
+// An agent that ran `cast plan review <file>` waits on a card whose row carries
+// `plan_review`. The plan's page is the screen: Approve and Request changes
+// answer that card, a newer round replaces it.
+
+/** The card's two options, in the order the server asks them. */
+export const PLAN_APPROVE = 0;
+export const PLAN_CHANGES = 1;
+
+/** The part of a decision row the plan screen reads. */
+export type PlanReviewRow = {
+  _id: string;
+  status: string;
+  answer_index?: number;
+  conversation_id?: string;
+  plan_review?: { plan_id: string; round: number; hash: string } | null;
+  /** The asking session ended or was killed (convex planReviewFor): nobody waits for an answer. */
+  asker_ended?: boolean;
+  /** The agent's own words when it took the card back (cast decide cancel --reason). */
+  withdrawn_reason?: string;
+};
+
+/** Where a plan's review stands: waiting for the person, sent back for changes (the agent is editing), approved,
+ *  dismissed by the person (the agent still waits), taken back by the agent, or its session ended. */
+export type PlanStanding = PlanLook;
+
+export type PlanReviewView = { row: PlanReviewRow; round: number; hash: string; standing: PlanStanding };
+
+/** The newest round's card of one plan, from the rows the store holds. Null when the plan was never asked for review. */
+export function planReviewOf(rows: Iterable<PlanReviewRow | undefined>, planId: string): PlanReviewView | null {
+  let best: PlanReviewRow | null = null;
+  // The newest round's card, an open one before a settled one of the same round (the server's rule, convex planLook).
+  const open = (r: PlanReviewRow) => r.status === "pending" || r.status === "checking";
+  for (const r of rows) {
+    if (!r?.plan_review || String(r.plan_review.plan_id) !== planId) continue;
+    if (!best || r.plan_review.round > best.plan_review!.round || (r.plan_review.round === best.plan_review!.round && open(r) && !open(best))) best = r;
+  }
+  if (!best) return null;
+  const { round, hash } = best.plan_review!;
+  return { row: best, round, hash, standing: planLookOf(best) };
+}
+
+/** What the plan's page reads of its cards, as one string: this plan's own rows by the fields the bar and the page draw from. A change to any other decision leaves it as it was, so it wakes nothing. */
+export function planReviewSig(rows: Record<string, PlanReviewRow | undefined>, planId: string): string {
+  let sig = "";
+  for (const id in rows) {
+    const r = rows[id];
+    if (r?.plan_review && String(r.plan_review.plan_id) === planId) sig += `${r._id}|${r.plan_review.round}|${r.plan_review.hash}|${r.status}|${r.answer_index ?? ""}|${r.asker_ended ? 1 : 0}|${r.conversation_id ?? ""}|${r.withdrawn_reason ?? ""};`;
+  }
+  return sig;
+}
+
+/** Where a plan review card opens: the plan's page, in review. */
+export const planReviewHref = (planId: string): string => `/plans/${planId}`;
+
+/** The one option a plan review card offers wherever a card is answered (the decision card, the dock): Open, which goes
+ *  to the plan's page. Null for any other decision, whose options are its own. */
+export const planCardOptions = (planId: string | null, open: string): Array<{ label: string; description: undefined; index: number }> | null => (planId ? [{ label: open, description: undefined, index: 0 }] : null);
+
+/** Where pressing that option goes: the plan's page. Null for any other decision, which answers in place. */
+export const planCardRoute = (planId: string | null): string | null => (planId ? planReviewHref(planId) : null);
+
+/** What the server said to an answer it refused (convex answerPlanReview): the plan screen's notice. */
+export type PlanAnswerRefusal = "superseded" | "stale" | "no_notes" | "gone" | "too_many" | "not_taken";
+
+export function planAnswerRefusal(result: unknown): { refused: PlanAnswerRefusal; round?: number; count?: number; error?: string } | null {
+  const r = result as { refused?: unknown; round?: unknown; over?: unknown; count?: unknown; error?: unknown } | null | undefined;
+  const refused = r?.refused;
+  if (refused !== "superseded" && refused !== "stale" && refused !== "no_notes" && refused !== "gone" && refused !== "too_many" && refused !== "not_taken") return null;
+  const count = typeof r?.over === "number" ? r.over : typeof r?.count === "number" ? r.count : undefined;
+  return { refused, ...(typeof r?.round === "number" ? { round: r.round } : {}), ...(count !== undefined ? { count } : {}), ...(typeof r?.error === "string" ? { error: r.error } : {}) };
+}
 
 /** The poll a message carries, or null when it is not one. */
 function pollOf(content: string | null | undefined): { keys?: unknown; display?: unknown; tool_use_id?: unknown } | null {

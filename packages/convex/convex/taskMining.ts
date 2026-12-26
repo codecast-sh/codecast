@@ -12,6 +12,7 @@ import { liveConversationIdSet } from "./lib/liveSessions";
 import { docRelatesToTask } from "@codecast/shared/tasks";
 import { graphNeighbors } from "./lib/taskGraph";
 import { TASKS_PER_CONVERSATION_LIMIT } from "./tasks";
+import { shownRound } from "./lib/planReview";
 
 function normalizeTitle(title: string): string[] {
   return title
@@ -168,6 +169,10 @@ export const webGetDocDetail = query({
       related_tasks: relatedTasks,
       related_sessions: relatedSessions,
     };
+
+    // A plan document under review draws the round the agent waits on, as the plan page does (lib/planReview shownRound).
+    const shown = doc.plan_id ? await shownRound(ctx, userId, doc.plan_id, doc) : null;
+    if (shown) result.content = shown.text;
 
     // Extract plan title from content
     if (doc.source === "plan_mode" && doc.content) {

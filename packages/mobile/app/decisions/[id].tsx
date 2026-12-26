@@ -31,6 +31,7 @@ import { useViewerReexplain } from '@codecast/web/lib/decisionReexplain';
 import { FlowContext } from '@/components/flow/FlowContext';
 import { DecisionSource } from '@/components/decisions/DecisionSource';
 import { answeredWords, openToViewer, useDecisionAnswer } from '@/components/decisions/DecisionCard';
+import { PLAN_OPEN_OPTIONS, planOfDecision } from '@/lib/planReviewRoute';
 import { isOwnWordsTalk } from '@codecast/web/lib/decisionAnswer';
 import { useOpenSessionAfterTalk } from '@/hooks/useOpenSessionAfterTalk';
 import { teamMembersOf } from '@codecast/web/lib/activeTeam';
@@ -110,7 +111,7 @@ export default function DecisionScreen() {
     );
   }
 
-  const options = source.options ?? [];
+  const options = planOfDecision(source as never) ? PLAN_OPEN_OPTIONS : source.options ?? [];
   const kind = source.kind ?? 'single';
   const blocking = item ? item.blocking : !!row?.blocking;
   const defaultOption = item ? item.defaultOption : row?.default_option;
@@ -184,7 +185,7 @@ export default function DecisionScreen() {
           {reportSlug ? <PageEmbed slug={reportSlug} decision={decisionId} kicker="Report" height={360} /> : null}
 
           {/* The person's own words lead; the options are shortcuts under them (CC-design-5). */}
-          <AnswerControls decisionId={decisionId} decision={{ options, form: source.form, kind, workflow_run_id: row?.workflow_run_id ?? item?.runId, card: row?.card }} onAnswer={answer} look={look} proceedingWith={blocking ? undefined : defaultOption} guarded={(i) => approveNeedsPresence(source, i)} ownWords />
+          <AnswerControls decisionId={decisionId} decision={{ options, form: source.form, kind, workflow_run_id: row?.workflow_run_id ?? item?.runId, card: row?.card }} onAnswer={answer} look={look} proceedingWith={blocking ? undefined : defaultOption} guarded={(i) => approveNeedsPresence(source, i)} ownWords={!planOfDecision(source as never)} />
 
           {/* Talking to the session is a primary answer: its box sits right under the answers. */}
           <DecisionThread decisionId={decisionId} conversationId={item?.conversationId ?? row?.conversation_id} />

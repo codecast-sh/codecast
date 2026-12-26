@@ -18,10 +18,11 @@ import { deviceId } from "./remote/device.js";
 import { hashPath } from "./hash.js";
 import { isManagedExcludedPath, POLICY_EXCLUDED_SESSION } from "./config/managedPolicy.js";
 import { currentTranscriptDeadline } from "./workers/ingestDeadline.js";
-import { AuthExpiredError, WriteBudgetBackoff, isAuthError, isWriteBudgetRefusal, gateOnTokenRejection, withNormalizedOutgoingRemotes, type TokenRejectionHooks } from "./syncRefusals.js";
+import { AuthExpiredError, PlanDocGoneError, WriteBudgetBackoff, isAuthError, isWriteBudgetRefusal, gateOnTokenRejection, withNormalizedOutgoingRemotes, type TokenRejectionHooks } from "./syncRefusals.js";
 export { AuthExpiredError, isAuthError, type TokenRejectionHooks };
 import type { OpenTaskReport, AgentStatus, LoopState, ReplyStreamPushResult, SessionBrowserReport, TriggerFiringSource, TriggerPrecheckResult } from "@codecast/shared/contracts";
 import { argumentValidationProblem, withoutDeliveryId } from "@codecast/shared/contracts";
+import { planAnswerOf, planCreateArgs } from "./planMode/versions.js";
 import type { DeliveryEchoLedger } from "./deliveryEchoLedger.js";
 import { MAX_USER_FILE_SIZE, fileBasename, mediaTypeForFile } from "@codecast/shared/files";
 import { filesForWire, type SyncFile } from "./userFiles.js";
@@ -1389,21 +1390,32 @@ export class SyncService {
     sessionId: string;
     planContent: string;
     projectPath?: string;
+    /** The key the doc is found by again: a save under the same key replaces its text and answers without a plan short id. */
+    sourceFile?: string;
+    /** The doc an earlier save made: when it is gone or archived, nothing is saved and PlanDocGoneError says so. */
+    docId?: string;
+    /** Told the id of the doc the save wrote. */
+    onDoc?: (docId: string) => void;
+    /** The ExitPlanMode tool call and when it was made (ms): the server keeps each id once, shows the newest call, and keeps what a person typed. */
+    toolUseId?: string;
+    calledAt?: number;
   }): Promise<string | null> {
     await this.throttle();
     return this.guarded(async () => {
-      const result = await this.mutate(
-        "docs:create" as any,
-        {
-          api_token: this.apiToken,
-          title: "",
-          content: params.planContent,
-          source: "plan_mode",
-          conversation_id: params.sessionId,
-          project_path: params.projectPath,
-        }
-      );
-      return result?.plan_short_id || null;
+      if (params.docId) {
+        const doc = await this.client.query("docs:get" as any, { api_token: this.apiToken, id: params.docId });
+        if (!doc || doc.archived_at) throw new PlanDocGoneError();
+      }
+      let result: any;
+      try {
+        result = await this.mutate("docs:create" as any, { api_token: this.apiToken, ...planCreateArgs(params) });
+      } catch (err) {
+        if (!params.sourceFile || !argumentValidationProblem(err)) throw err;
+        // A server older than this CLI refuses the version fields, and a save under the key would write over the doc and keep no copy of what a person typed there. So a later version waits for a server that knows them, and a first one goes without the key: it makes a doc and never replaces one.
+        if (params.docId) throw new Error("the server is older than this CLI and keeps no plan versions, so the version waits");
+        result = await this.mutate("docs:create" as any, { api_token: this.apiToken, ...planCreateArgs({ ...params, sourceFile: undefined }) });
+      }
+      return planAnswerOf(result, params.onDoc);
     });
   }
 

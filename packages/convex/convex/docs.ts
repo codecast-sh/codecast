@@ -1,4 +1,5 @@
 import { FOREIGN_TEXT_CAPS, fenceForeignText, inlineForeignText } from "@codecast/shared/contracts";
+import { recordPlanModeRound, shownRound } from "./lib/planReview";
 import { refuseArtifactBodyWrite, requireArtifactEditor } from "./lib/liveArtifactAccess";
 import { ARTIFACT_SPECS, isArtifactDocType } from "@codecast/shared/artifacts";
 import { makeFunctionReference } from "convex/server";
@@ -44,7 +45,7 @@ import {
 } from "./lib/access";
 import { notFound } from "./lib/auth";
 import { claimShareToken } from "./lib/shareToken";
-import { cliDocWriter, docLiveState, docRevision, markdownToDoc, refuseUnsavedEdits, rewriteCollab, writeDocBody, type DocWriter } from "./lib/docBody";
+import { cliDocWriter, keyHadPlan, deletePlanVersionsOf, docLiveState, docRevision, heldPlanVersion, insertPlanVersion, isLatePlanVersion, keepEditedText, markdownToDoc, planVersionCall, readPlanVersions, refuseUnsavedEdits, rewriteCollab, writeDocBody, type DocWriter } from "./lib/docBody";
 export { markdownToDoc, writeDocBody, docRevision } from "./lib/docBody";
 import { docTitleFromContent, docTypeChangeAllowed, draftTextNodes, renderDocMentionExcerpt, setTitleHeading, withTitleHeading } from "@codecast/shared/docs";
 import { identityFieldsOf } from "./lib/sessionIdentityFields";
@@ -353,10 +354,22 @@ export const create = mutation({
     // The CLI's --personal / --team: an explicit choice wins over the session's team and the directory mapping.
     workspace: v.optional(v.union(v.literal("personal"), v.literal("team"))),
     team_id: v.optional(v.id("teams")),
+    // A plan_mode version's tool call and when it was made: the server keeps each id once and shows the newest call (plan_versions).
+    tool_use_id: v.optional(v.string()),
+    called_at: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token);
     if (!auth) throw new Error("Unauthorized");
+    const call = args.source === "plan_mode" && args.source_file ? planVersionCall(args) : undefined;
+    if (call) {
+      // An id this person already sent, from any session, does nothing.
+      const held = await heldPlanVersion(ctx, auth.userId, call.toolUseId);
+      const heldDoc = held ? await ctx.db.get(held.doc_id) : null;
+      // A fork's copy of its parent's call: held, and the doc it is held for is the parent's, not this key's.
+      if (heldDoc && heldDoc.source_file !== args.source_file) return { updated: true, held: true };
+      if (held && heldDoc) return { id: held.doc_id, updated: true, held: true, plan_short_id: heldDoc.plan_id ? (await ctx.db.get(heldDoc.plan_id))?.short_id : undefined, revision: docRevision(heldDoc.content, (await docLiveState(ctx, held.doc_id)).version) };
+    }
 
     let conversation_id: Id<"conversations"> | undefined;
     let conversationTeamId: Id<"teams"> | undefined;
@@ -396,19 +409,35 @@ export const create = mutation({
     if (args.source_file) {
       const existing = await ownDocsBySourceFile(ctx, auth.userId, args.source_file).first();
       if (existing) {
-        requireSameWorkspace(existing, db.workspace, "existing doc");
+        // A doc linked to the conversation this call resolved is decided by that
+        // conversation (computeWorkspaceKey), not by the folder: a private session
+        // in a folder mapped to a team has `team:T` here and `user:<owner>` on its
+        // doc, and refusing it would drop every version after the first.
+        const ofThisConversation = !!conversation_id && existing.conversation_id === conversation_id;
+        if (!ofThisConversation) requireSameWorkspace(existing, db.workspace, "existing doc");
+        // A doc a person archived stays archived: no version brings it back.
+        if (call && existing.archived_at) return { id: existing._id, updated: false, gone: true };
+        // A newer call is already shown: this version is stored and shown nowhere.
+        const late = !!call && (await isLatePlanVersion(ctx, existing._id, call.calledAt));
         // The file is the source of truth here, so no base; but never over a
         // person's unsaved typing, and an open editor follows the new text.
         const unchanged = existing.content === content && existing.title === title;
-        const revision = unchanged
-          ? docRevision(content, (await docLiveState(ctx, existing._id)).version)
+        if (args.source === "plan_mode" && !late && !unchanged) await keepEditedText(ctx, existing, existing.plan_id);
+        const revision = unchanged || late
+          ? docRevision(existing.content, (await docLiveState(ctx, existing._id)).version)
           : (await writeDocBody(ctx, existing, { content, title }, { writer: await cliDocWriter(ctx, auth.userId, args.conversation_id) })).revision;
-        const userTeamId = db.workspace.type === "team" ? db.workspace.teamId : undefined;
-        if ((args.source || existing.source) === "plan_mode") {
-          await syncDocToPlanEntity(ctx, existing._id, content, auth.userId, userTeamId, existing.project_id, existing.conversation_id);
+        const userTeamId = ofThisConversation ? existing.team_id : db.workspace.type === "team" ? db.workspace.teamId : undefined;
+        let plan_short_id: string | undefined = existing.plan_id ? (await ctx.db.get(existing.plan_id))?.short_id : undefined;
+        if (!late && (args.source || existing.source) === "plan_mode") {
+          plan_short_id = (await syncDocToPlanEntity(ctx, existing._id, content, auth.userId, userTeamId, existing.project_id, existing.conversation_id)) ?? plan_short_id;
         }
-        return { id: existing._id, updated: true, revision };
+        if (call) await insertPlanVersion(ctx, { userId: auth.userId, docId: existing._id, planId: (await ctx.db.get(existing._id))?.plan_id, conversationId: conversation_id, sessionId: args.conversation_id, ...call, content });
+        // The round points at the version row this save wrote (or keeps the text as an edit row when no call named one), so it comes last.
+        if (!late && (args.source || existing.source) === "plan_mode") await recordPlanModeRound(ctx, existing._id, content);
+        return { id: existing._id, updated: true, revision, plan_short_id, ...(late ? { shown: false } : {}) };
       }
+      // The plan was made and its doc is gone: a person removed it, and no version makes a second plan.
+      if (call && conversation_id && (await keyHadPlan(ctx, conversation_id, args.source_file))) return { updated: false, gone: true };
     }
 
     let team_id = db.workspace.type === "team" ? db.workspace.teamId : undefined;
@@ -436,6 +465,8 @@ export const create = mutation({
     if (args.source === "plan_mode") {
       plan_short_id = await syncDocToPlanEntity(ctx, id, args.content, auth.userId, team_id, project_id, conversation_id);
     }
+    if (call) await insertPlanVersion(ctx, { userId: auth.userId, docId: id, planId: (await ctx.db.get(id))?.plan_id, conversationId: conversation_id, sessionId: args.conversation_id, ...call, content });
+    if (args.source === "plan_mode") await recordPlanModeRound(ctx, id, content);
 
     return { id, updated: false, plan_short_id, revision: docRevision(content, 0) };
   },
@@ -511,6 +542,7 @@ async function syncDocToPlanEntity(
     goal,
     status: "active" as const,
     source: "plan_mode" as const,
+    plan_mode_key: doc?.source === "plan_mode" ? doc.source_file : undefined,
     doc_id: docId,
     session_ids: conversationId ? [conversationId] : [],
     created_from_conversation_id: conversationId || undefined,
@@ -1242,7 +1274,9 @@ export const webGet = query({
       }
     }
 
-    return mapWebDocDetail({ doc, relatedConversations, activePlan });
+    // A plan's document under review draws the round the agent waits on, as the plan's own page does (lib/planReview shownRound).
+    const shown = doc.plan_id ? await shownRound(ctx, userId, doc.plan_id, doc) : null;
+    return mapWebDocDetail({ doc: shown ? { ...doc, content: shown.text } : doc, relatedConversations, activePlan });
   },
 });
 
@@ -2468,9 +2502,20 @@ export const remove = mutation({
       .withIndex("by_doc", (q: any) => q.eq("doc_id", docId))
       .collect();
     for (const p of presence) await ctx.db.delete(p._id);
+    await deletePlanVersionsOf(ctx, args.id);
 
     await ctx.db.delete(args.id);
     return { success: true };
+  },
+});
+
+// Every version a plan's doc held (plan_versions), newest call first, for the plan's readers.
+export const planVersions = query({
+  args: { api_token: v.optional(v.string()), plan_id: v.optional(v.id("plans")), doc_id: v.optional(v.id("docs")), limit: v.optional(v.number()) },
+  handler: async (ctx, args) => {
+    const userId = args.api_token ? (await verifyApiToken(ctx, args.api_token))?.userId : await getAuthUserId(ctx);
+    if (!userId) throw new Error("Unauthorized");
+    return await readPlanVersions(ctx, userId, args, Math.min(Math.max(Math.floor(args.limit ?? 50), 1), 200));
   },
 });
 

@@ -3,7 +3,7 @@ import { draftTextNodes } from "@codecast/shared/docs";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { packSnapshotContent } from "./docSnapshot";
-import { nameOutside, resolveSessionConversation } from "./access";
+import { canAccessDoc, canAccessPlan, nameOutside, resolveSessionConversation } from "./access";
 import { resolveActor } from "./actor";
 
 // ── Whole-body writes ───────────────────────────────────────────────────────
@@ -271,4 +271,94 @@ export async function waitingOutLiveEdits<T>(body: any, run: (args: any) => Prom
       await new Promise((r) => setTimeout(r, 400));
     }
   }
+}
+
+
+// ── Plan versions (planVersionsSchema.ts) ───────────────────────────────────
+// docs.create answers a plan_mode save that names its tool call (`tool_use_id`
+// and `called_at`) from these rows, not from what any machine remembers: an id
+// already held does nothing, the doc shows the newest call, and text a person
+// typed is kept before a version replaces it.
+
+/** The version the CLI sends with: what is sent, if it is well formed. */
+export function planVersionCall(args: { tool_use_id?: string; called_at?: number }): { toolUseId: string; calledAt: number } | undefined {
+  const id = args.tool_use_id;
+  if (typeof id !== "string" || !id || id.length > 256 || typeof args.called_at !== "number" || !Number.isFinite(args.called_at) || args.called_at <= 0) return undefined;
+  return { toolUseId: id, calledAt: args.called_at };
+}
+
+export async function sha256Hex(text: string): Promise<string> {
+  const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** The row that holds this tool call for this person, from any session. */
+export async function heldPlanVersion(ctx: QueryCtx, userId: Id<"users">, toolUseId: string): Promise<Doc<"plan_versions"> | null> {
+  return await ctx.db.query("plan_versions").withIndex("by_user_tool", (q) => q.eq("user_id", userId).eq("tool_use_id", toolUseId)).first();
+}
+
+/** Is a newer agent version already held for the doc? Then this one is stored, not shown. */
+export async function isLatePlanVersion(ctx: QueryCtx, docId: Id<"docs">, calledAt: number): Promise<boolean> {
+  const newest = await ctx.db.query("plan_versions").withIndex("by_doc_called", (q) => q.eq("doc_id", docId)).order("desc").filter((q) => q.eq(q.field("kind"), "agent")).first();
+  return !!newest && newest.called_at >= calledAt;
+}
+
+/** The doc's newest version with exactly this text. By index: a doc can hold more text over its versions than one call may read. */
+export async function versionWithHash(ctx: QueryCtx, docId: Id<"docs">, hash: string): Promise<Doc<"plan_versions"> | null> {
+  return await ctx.db.query("plan_versions").withIndex("by_doc_hash", (q) => q.eq("doc_id", docId).eq("hash", hash)).order("desc").first();
+}
+
+/** The doc's text, kept as a row when no row holds it: a person typed it, or an older CLI saved it. Call before replacing it. */
+export async function keepEditedText(ctx: MutationCtx, doc: Doc<"docs">, plan_id: Id<"plans"> | undefined): Promise<void> {
+  const text = doc.content ?? "";
+  if (!text) return;
+  const hash = await sha256Hex(text);
+  if (await versionWithHash(ctx, doc._id, hash)) return;
+  await ctx.db.insert("plan_versions", { user_id: doc.user_id, doc_id: doc._id, plan_id, kind: "edit", called_at: doc.updated_at ?? doc.created_at, content: text, hash, created_at: Date.now() });
+}
+
+/**
+ * Write one version row. An agent version carries its tool call (`toolUseId`); the text of a file asked for review has no
+ * call, and text an older CLI saved is an `edit` row (kind), as keepEditedText keeps it. The review rounds point at the row
+ * this returns (lib/planReview versionOfRound).
+ */
+export async function insertPlanVersion(ctx: MutationCtx, row: { userId: Id<"users">; docId: Id<"docs">; planId?: Id<"plans">; conversationId?: Id<"conversations">; sessionId?: string; toolUseId?: string; calledAt: number; content: string; kind?: "agent" | "edit" }): Promise<Id<"plan_versions">> {
+  return await ctx.db.insert("plan_versions", {
+    user_id: row.userId, doc_id: row.docId, plan_id: row.planId, conversation_id: row.conversationId, session_id: row.sessionId,
+    kind: row.kind ?? "agent", ...(row.toolUseId ? { tool_use_id: row.toolUseId } : {}), called_at: row.calledAt, content: row.content, hash: await sha256Hex(row.content), created_at: Date.now(),
+  });
+}
+
+/** Was a plan of this conversation saved under this key, whatever became of its doc? Then a missing doc was removed. A Plan subagent's plan on the same session has no key and says nothing about the session's own. */
+export async function keyHadPlan(ctx: QueryCtx, conversationId: Id<"conversations">, sourceFile: string): Promise<boolean> {
+  return !!(await ctx.db.query("plans").withIndex("by_created_from_conversation_id", (q) => q.eq("created_from_conversation_id", conversationId)).filter((q) => q.eq(q.field("plan_mode_key"), sourceFile)).first());
+}
+
+export async function deletePlanVersionsOf(ctx: MutationCtx, docId: Id<"docs">): Promise<void> {
+  for (const row of await ctx.db.query("plan_versions").withIndex("by_doc_called", (q) => q.eq("doc_id", docId)).collect()) await ctx.db.delete(row._id);
+}
+
+/** A plan's (or a doc's) versions, newest call first, for the people who can read that plan. */
+export async function readPlanVersions(ctx: QueryCtx, userId: Id<"users">, ref: { plan_id?: Id<"plans">; doc_id?: Id<"docs"> }, limit: number): Promise<Doc<"plan_versions">[]> {
+  if (ref.plan_id) {
+    const plan = await ctx.db.get(ref.plan_id);
+    if (!plan || !(await canAccessPlan(ctx, userId, plan))) return [];
+    return await ctx.db.query("plan_versions").withIndex("by_plan_called", (q) => q.eq("plan_id", ref.plan_id)).order("desc").take(limit);
+  }
+  if (!ref.doc_id) return [];
+  const doc = await ctx.db.get(ref.doc_id);
+  if (!doc || !(await canAccessDoc(ctx, userId, doc))) return [];
+  const rows = await ctx.db.query("plan_versions").withIndex("by_doc_called", (q) => q.eq("doc_id", ref.doc_id!)).order("desc").take(limit);
+  // A row with a plan is read by that plan's readers (an access change on the plan is the plan's to make): the doc's say does not widen it.
+  const plans = new Map<string, boolean>();
+  const out: Doc<"plan_versions">[] = [];
+  for (const row of rows) {
+    if (row.plan_id) {
+      const key = String(row.plan_id);
+      if (!plans.has(key)) { const plan = await ctx.db.get(row.plan_id); plans.set(key, !!plan && (await canAccessPlan(ctx, userId, plan))); }
+      if (!plans.get(key)) continue;
+    }
+    out.push(row);
+  }
+  return out;
 }

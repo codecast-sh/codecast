@@ -46,6 +46,7 @@ import { isTeamMember, teamVisibleConvTeam } from "./privacy";
 import { linkConversationToEntityBestEffort } from "./conversationLinks";
 import { cliDocWriter, docLiveState, docRevision, writeDocBody } from "./lib/docBody";
 import { mergePlanEntries, recalcProgress } from "./lib/planProgress";
+import { shownRound } from "./lib/planReview";
 import { filePlanUnderProject, sessionDefaultProject } from "./lib/planFiling";
 import { messagingPolicyValidator } from "./lib/messagingPolicyValidator";
 import { publicPersonLabel } from "./lib/personLabel";
@@ -1421,13 +1422,12 @@ export const webGet = query({
     // is, as the tasks list does, so the row marks agree with /tasks (TG1).
     await stampGraphStatus(ctx, tasks);
 
-    let doc_content: string | undefined;
-    if (plan.doc_id) {
-      const doc = await ctx.db.get(plan.doc_id);
-      if (doc && (await canReadPlanDoc(ctx, userId, plan, doc))) {
-        doc_content = doc.content;
-      }
-    }
+    // A plan that lives in a file draws the round under review to whoever reads its session, even one who cannot read the
+    // doc, so what is read is what Approve names. Otherwise it is the doc's own text (lib/planReview shownRound).
+    const planDoc = plan.doc_id ? await ctx.db.get(plan.doc_id) : null;
+    const shown = planDoc ? await shownRound(ctx, userId, plan._id, planDoc) : null;
+    const doc_round_hash = shown?.hash;
+    const doc_content = shown ? shown.text : planDoc && (await canReadPlanDoc(ctx, userId, plan, planDoc)) ? planDoc.content : undefined;
 
     const sessions: any[] = [];
     if (plan.session_ids) {
@@ -1466,6 +1466,7 @@ export const webGet = query({
       tasks,
       sessions,
       doc_content,
+      doc_round_hash,
       comments,
       author: author ? { name: author.name, image: author.image } : null,
     };

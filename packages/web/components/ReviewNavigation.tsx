@@ -8,6 +8,7 @@ import { reviewSourceMessageId } from "../lib/reviewNavigation";
 import { useWatchEffect } from "../hooks/useWatchEffect";
 import { useReviewComposer } from "./reviewContext";
 import "./ReviewNavigation.css";
+import { isPlanNote } from "../lib/planReview";
 
 type ScrollVirtualizer = Virtualizer<HTMLDivElement, Element>;
 
@@ -25,7 +26,7 @@ type Props = {
 };
 
 export function ReviewScrollIndicators({ conversationId, scrollRef, messageIds, virtualizer, topInset = 0 }: Props) {
-  const comments = useInboxStore(useShallow((s) => s.reviewComments[conversationId] ?? []));
+  const comments = useInboxStore(useShallow((s) => (s.reviewComments[conversationId] ?? []).filter((c) => !isPlanNote(c))));
   const composer = useReviewComposer();
   const [edges, setEdges] = useState<Edges>({});
   const indices = useMemo(() => new Map(messageIds.map((id, index) => [id, index])), [messageIds]);

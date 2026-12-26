@@ -21,6 +21,7 @@ import { computeVaultAgentState, vaultAgentSig, vaultMachineOf } from "../../../
 import { InlineInstruction } from "./InlineInstruction";
 import { SessionMark } from "./SessionMark";
 import { SessionPicker } from "./SessionPicker";
+import { isPlanNote } from "../../../lib/planReview";
 
 /** Ranking by recency and freshness of edit evidence are time-driven, not field
  *  changes: recompute on this clock as well. */
@@ -83,7 +84,7 @@ function openComposerBeside(sessionId: string): void {
 const AgentChip = memo(function AgentChip({ vaultId, host, newSession }: { vaultId: string; host: HTMLElement; newSession?: () => boolean }) {
   const link = useAgentStore((s) => s.links[vaultId]);
   const id = link?.sessionId ?? null;
-  const queued = useInboxStore((s) => (id ? (s.reviewComments[id]?.length ?? 0) : 0));
+  const queued = useInboxStore((s) => (id ? (s.reviewComments[id] ?? []).filter((c) => !isPlanNote(c)).length : 0));
   const guessed = link?.source === "folder";
   const how = link?.source === "picked" ? "Picked" : link?.source === "beside" ? "Open beside" : "Latest in this folder";
   return (
