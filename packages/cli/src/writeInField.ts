@@ -40,9 +40,23 @@ export async function leaveWriteInField(io: FieldIo, words: string | null): Prom
   return "options";
 }
 
+/** The footer says what Enter does, and says this only while the write-in row is highlighted. */
+const enterOpensField = (pane: string) => pane.split("\n").filter((row) => row.trim()).slice(-4).some((row) => /· enter Write-in · esc Skip\s*$/.test(row));
+
+/** A number of two digits would press its first one, which submits that option. Such a row is walked to instead, and Enter waits until it is highlighted. */
+async function openWriteInField(io: FieldIo, row: string): Promise<void> {
+  if (row.length === 1) return void (await io.key(row));
+  for (let step = 0; !enterOpensField(await io.read()); step++) {
+    if (step >= Number(row)) throw new Error("AGENT_STDIN_NOT_READY: the write-in row could not be highlighted");
+    await io.key("Down");
+    await settle(150);
+  }
+  await io.key("Enter");
+}
+
 /** Answer the menu with words of the person's own. The menu shows its options (leaveWriteInField). */
 export async function answerInWriteInField(io: FieldIo, menu: Parameters<typeof writeInKey>[0], words: string): Promise<void> {
-  await io.key(writeInKey(menu)!);
+  await openWriteInField(io, writeInKey(menu)!);
   await settle(500);
   if (writeInFieldText(await io.read()) !== "") throw new Error("AGENT_STDIN_NOT_READY: the write-in field did not open empty");
   await io.type(words);
