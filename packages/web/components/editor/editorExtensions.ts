@@ -9,6 +9,8 @@ import Mention from "@tiptap/extension-mention";
 import Typography from "@tiptap/extension-typography";
 import Highlight from "@tiptap/extension-highlight";
 import ImageExtension from "@tiptap/extension-image";
+import { closedPictureOf } from "../../lib/closedPictures";
+import { hydrateClosedPictures } from "../../lib/closedPictureDom";
 import CodeBlockLowlight from "@tiptap/extension-code-block-lowlight";
 import { Table } from "@tiptap/extension-table";
 import { TableRow } from "@tiptap/extension-table-row";
@@ -24,6 +26,7 @@ import { SlashCommandExtension } from "./SlashCommandExtension";
 import { DateMentionExtension } from "./DateMentionExtension";
 import { TabIndentExtension } from "./TabIndentExtension";
 import { ImageUploadPlaceholder } from "./ImageUploadPlugin";
+import { AUTH_JWT_STORAGE_KEY, CONVEX_URL } from "../../lib/localAuth";
 import { DocTitleExtension, TitleFirstDocument } from "./DocTitleExtension";
 import { DRAFTING_MARKS } from "./DraftingExtension";
 import { splitOnImagePlaceholders } from "../../lib/imagePlaceholder";
@@ -155,6 +158,25 @@ const MarkdownLink = Link.extend({
 });
 
 /**
+ * An image as Tiptap draws it, except a closed picture's: its address opens
+ * nothing by itself, so the picture is drawn from the copy fetched with the
+ * reader's sign-in. The document keeps the address.
+ */
+const ClosedAwareImage = ImageExtension.extend({
+  addNodeView() {
+    return ({ HTMLAttributes }) => {
+      const dom = document.createElement("span");
+      const img = document.createElement("img");
+      for (const [name, value] of Object.entries(HTMLAttributes)) if (value != null) img.setAttribute(name, String(value));
+      if (!closedPictureOf(HTMLAttributes.src)) return { dom: img };
+      dom.append(img);
+      const release = hydrateClosedPictures(dom, CONVEX_URL, localStorage.getItem(AUTH_JWT_STORAGE_KEY));
+      return { dom, ignoreMutation: () => true, destroy: release };
+    };
+  },
+});
+
+/**
  * Text, writing `[Image N]` attachment tokens back verbatim. The default
  * serializer escapes the brackets, and the agent then gets `\[Image 1\]`
  * instead of a reference to the image it was sent.
@@ -218,7 +240,7 @@ export function createBaseExtensions(opts: {
     SlashCommandExtension,
     Typography,
     Highlight.configure({ HTMLAttributes: { class: "editor-highlight" } }),
-    ImageExtension.configure({ HTMLAttributes: { class: "editor-image" } }),
+    ClosedAwareImage.configure({ HTMLAttributes: { class: "editor-image" } }),
     CodeBlockLowlight.extend({
       addNodeView() {
         return ReactNodeViewRenderer(CodeBlockNodeView);
