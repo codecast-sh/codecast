@@ -4,8 +4,8 @@ import { certRefusalOf } from './clientCert';
 
 const SERVER = 'https://convex.example.com';
 const OTHER = 'https://other.example.org';
-const KEY = 'codecast.server_client_cert.convexexamplecom';
-const OTHER_KEY = 'codecast.server_client_cert.otherexampleorg';
+const KEY = 'codecast.server_client_cert.convexexamplecom.https://convex.example.com';
+const OTHER_KEY = 'codecast.server_client_cert.otherexampleorg.https://other.example.org';
 const LIST = serializeServerList({
   defaultNs: 'default',
   servers: [

@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, mock, test } from 'bun:test';
 
-// A server list that cannot be read: every key is built from the active address
-// alone, so two addresses can share one (a short name made of the letters and
+// A server list that cannot be read: every short name is built from the active
+// address alone, so two addresses can share one (it is made of the letters and
 // digits of the host). The native stand-in below keeps what the module keeps,
 // the identity and the origin it was kept for, and answers as the native side
 // does: an item of another origin is none. What these tests check is that this
@@ -47,6 +47,7 @@ mock.module('expo-secure-store', () => ({
 const realFetch = globalThis.fetch;
 globalThis.fetch = (async () => { throw new TypeError('Network request failed'); }) as typeof fetch;
 const config = await import('./clientCertConfig');
+const { serverKeyOf } = await import('./serverList');
 
 afterAll(() => {
   globalThis.fetch = realFetch;
@@ -56,14 +57,17 @@ function switchTo(url: string) {
   values.set('codecast.server_url', url);
 }
 
-describe('two addresses whose keys are the same', () => {
-  test('share a key (the premise)', () => {
+describe('two addresses whose short names are the same', () => {
+  test('keep an item each: saving the second leaves the first', () => {
+    // The premise: these are the same short name.
+    expect(serverKeyOf(A)).toBe(serverKeyOf(B));
     config.storeClientCert(A, { kind: 'set', handle: 'h1' });
-    expect([...keychain.keys()].length).toBe(1);
     switchTo(B);
     config.storeClientCert(B, { kind: 'set', handle: 'h2' });
-    // Same key, one item: this is the clash the origin has to survive.
-    expect([...keychain.keys()].length).toBe(1);
+    expect([...keychain.values()].map((item) => item.origin)).toEqual([A, B]);
+    expect(config.storedClientCert(B)).toEqual(INFO);
+    switchTo(A);
+    expect(config.storedClientCert(A)).toEqual(INFO);
     keychain.clear();
     switchTo(A);
   });
