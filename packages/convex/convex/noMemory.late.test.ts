@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { api, ANA_TOKEN, finishBackends } from "./originator.testkit";
 import { world } from "./noMemory.world.testkit";
 import { NO_MEMORY_TARGET_REFUSAL } from "./lib/noMemory";
+import { makeSessionStartsDb } from "./lib/sessionStarts";
 
 afterEach(finishBackends);
 
@@ -88,6 +89,22 @@ describe("a link that gives a session the flag hands it down", () => {
     expect(first.filter(Boolean).length).toBeLessThan(40);
     await drain(w);
     expect((await Promise.all([...kids, deep].map((k) => w.flag(k)))).every(Boolean)).toBe(true);
+  });
+
+  test("two sessions linked at once each hand it down", async () => {
+    const w = await world();
+    const mids = [await w.conv({ title: "One", session_id: "sess-one" }), await w.conv({ title: "Two", session_id: "sess-two" })];
+    const kids: unknown[] = [];
+    for (const [i, mid] of mids.entries()) {
+      const kid = await w.conv({ title: `Kid ${i}`, session_id: `sess-k${i}`, parent_conversation_id: mid });
+      kids.push(kid, await w.conv({ title: `Below ${i}`, session_id: `sess-b${i}`, parent_conversation_id: kid }));
+    }
+    await w.t.run(async (ctx: any) => {
+      const db = makeSessionStartsDb(ctx.db, ctx.db, ctx.scheduler);
+      await Promise.all(mids.map((id) => db.patch(id, { parent_conversation_id: w.quiet, no_memory: true })));
+    });
+    await drain(w);
+    expect(await Promise.all(kids.map((k) => w.flag(k)))).toEqual([true, true, true, true]);
   });
 
   test("sessions that name each other end the walk", async () => {

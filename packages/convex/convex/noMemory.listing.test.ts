@@ -229,6 +229,19 @@ describe("a listing for an agent leaves out a session without memory", () => {
     expect([...Object.keys(CASES), ...Object.keys(TITLE_ROWS)].sort()).toEqual(handled);
   });
 
+  test("a task leaves out a session a person moved under one without memory, and that one above it", async () => {
+    const w = await world();
+    const task = await linkedTask(w);
+    const moved = await w.conv({ title: "Moved under it", session_id: "sess-moved" });
+    // The move writes the parent and no flag: the session keeps its own history.
+    await w.t.run(async (ctx: any) => {
+      await ctx.db.patch(moved, { parent_conversation_id: w.hidden });
+      await ctx.db.patch(task, { created_from_conversation: moved });
+      await ctx.db.patch(w.open, { active_task_id: task });
+    });
+    for (const hidden of ["Moved under it", HIDDEN]) await w.leavesOut("/cli/sessions/originator", { task: "ct-9" }, { hidden, open: OPEN });
+  });
+
   test("the org scan every scope read goes through", async () => {
     const w = await world();
     const titles = async (leaveOut: boolean) => w.t.run(async (ctx: any) => {

@@ -165,7 +165,7 @@ export async function reach(path: string, d: Direction): Promise<Outcome> {
   }
 }
 
-/** The person's own call (no session header) naming each session in turn: which of the two sessions' markers it shows. A route is covered when both show and both calls answer 200. */
+/** The person's own call (no session header) naming each session in turn: which of the two sessions' markers it shows, and 200 only when both calls answered. */
 export async function personShows(path: string): Promise<Person> {
   const calls: Outcome[] = [];
   for (const target of ["quiet", "plain"] as const) calls.push(await reach(path, { name: `person names ${target}`, caller: "", forbidden: "", target }));

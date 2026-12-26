@@ -71,7 +71,7 @@ async function walkFrom(ctx: any, userId: Id<"users">, start: Conv) {
     title: c.title || "New Session",
     link,
   }));
-  return { chain, stopped, root: hops[hops.length - 1].conversation };
+  return { chain, stopped, quiet: hops.some((h) => leavesNoMemory(h.conversation)), root: hops[hops.length - 1].conversation };
 }
 
 /** The most sessions bound to or handing off a task that its chains start from, the newest kept. */
@@ -106,10 +106,10 @@ async function taskChains(ctx: any, userId: Id<"users">, task: Doc<"tasks">, wor
   const chain = new Map<string, ChainEntry>();
   let stopped: ChainStop | undefined;
   for (const anchor of await taskAnchors(ctx, task, worked)) {
-    // Another agent reading a task is not told of a session without memory that filed or worked it (lib/noMemory.ts).
-    if (agentRead && leavesNoMemory(anchor)) continue;
     if (!(await canOwnerOrTeamAccess(ctx, userId, anchor))) { stopped ??= "access_denied"; continue; }
     const walk = await walkFrom(ctx, userId, anchor);
+    // Another agent reading a task is not told of a session without memory that filed or worked it, nor of one above it (lib/noMemory.ts).
+    if (agentRead && walk.quiet) continue;
     for (const hop of walk.chain) if (!chain.has(hop.conversation_id)) chain.set(hop.conversation_id, hop);
     stopped ??= walk.stopped;
   }

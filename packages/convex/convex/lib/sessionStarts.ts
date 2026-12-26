@@ -82,7 +82,7 @@ export function makeSessionStartsDb(db: any, rawDb: any, scheduler?: any): any {
     },
     async patch(id: any, fields: any) {
       // A session that turns the flag on takes every session started below it along, whichever link gave it (handDownNoMemory).
-      const turnsOn = fields?.no_memory === true && !handingDown && isConversation(id) && (await db.get(id))?.no_memory !== true;
+      const turnsOn = fields?.no_memory === true && !walking.has(String(id)) && isConversation(id) && (await db.get(id))?.no_memory !== true;
       const res = await db.patch(id, fields);
       if (fields && DERIVED_FROM.some((f) => f in fields) && isConversation(id)) await syncSessionStart(rawDb, id);
       if (turnsOn) await handDownNoMemory(db, scheduler, handDownItems(id));
@@ -144,8 +144,8 @@ export const handDownItemsValidator = v.array(v.object({
   after: v.union(v.number(), v.null()),
 }));
 const HAND_DOWN_NEXT = makeFunctionReference<"mutation", { stack: HandDownItem[] }>("spawn:handDownNoMemoryPage");
-/** The patches this walk writes are not new turn-ons to walk from. One function runs at a time in an isolate. */
-let handingDown = false;
+/** The rows a walk is patching now. The follow-up writes through the wrapper above, which must not start a walk of its own for them. By row, so a link written beside a walk still gets its own. */
+const walking = new Set<string>();
 
 const handDownItems = (id: Id<"conversations">): HandDownItem[] => HAND_DOWN_SOURCES.map((src) => ({ id, src, after: null }));
 
@@ -169,25 +169,20 @@ async function childrenPage(db: any, item: HandDownItem): Promise<{ ids: Id<"con
 
 /** Walks `stack` (a walk's pages still to read), a few pages at a time; what is left goes to the scheduled follow-up. Without a scheduler it runs to the end. */
 export async function handDownNoMemory(db: any, scheduler: any, stack: HandDownItem[]): Promise<void> {
-  if (handingDown) return;
-  handingDown = true;
-  try {
-    for (let pages = 0; stack.length; pages++) {
-      if (scheduler && pages >= HAND_DOWN_PAGES) {
-        await scheduler.runAfter(0, HAND_DOWN_NEXT, { stack });
-        return;
-      }
-      const item = stack.pop()!;
-      const page = await childrenPage(db, item);
-      if (page.after !== null) stack.push({ ...item, after: page.after });
-      for (const id of page.ids) {
-        const row = await db.get(id);
-        if (!row || row.no_memory === true) continue;
-        await db.patch(id, { no_memory: true });
-        stack.push(...handDownItems(id));
-      }
+  for (let pages = 0; stack.length; pages++) {
+    if (scheduler && pages >= HAND_DOWN_PAGES) {
+      await scheduler.runAfter(0, HAND_DOWN_NEXT, { stack });
+      return;
     }
-  } finally {
-    handingDown = false;
+    const item = stack.pop()!;
+    const page = await childrenPage(db, item);
+    if (page.after !== null) stack.push({ ...item, after: page.after });
+    for (const id of page.ids) {
+      const row = await db.get(id);
+      if (!row || row.no_memory === true) continue;
+      walking.add(String(id));
+      try { await db.patch(id, { no_memory: true }); } finally { walking.delete(String(id)); }
+      stack.push(...handDownItems(id));
+    }
   }
 }

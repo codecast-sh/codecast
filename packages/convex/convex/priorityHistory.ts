@@ -184,8 +184,8 @@ export async function historyFor(ctx: Ctx, viewer: Id<"users">, args: { days?: n
     if (!(await featureOn(key))) continue;
     laneFor("unassigned", null, null).counts[day] += n;
     (unassignedBy[key] ??= new Array(days).fill(0))[day] += n;
-    // Its typing counts in the lane; its title is told only where the viewer's reader lists it (a session an agent is not told of is not).
-    if (day !== days - 1 || !(await r.listed(conv))) continue;
+    // The typing counts in the lane whoever asks. A session an agent is not told of is not named here.
+    if (day !== days - 1 || args.leftOut?.(conv)) continue;
     const cid = String(conv._id);
     const had = loose.get(cid);
     if (!had) loose.set(cid, { short_id: conv.short_id ?? cid, conversation_id: cid, title: conv.title ?? "", last_active_at: last_at, count: n });

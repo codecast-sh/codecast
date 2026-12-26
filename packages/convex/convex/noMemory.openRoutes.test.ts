@@ -2,7 +2,7 @@ import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { finishBackends } from "./originator.testkit";
 import { MARK_PLAIN, MARK_QUIET, openPostRoutes, personShows, reach, type Outcome, type Person } from "./noMemory.openRoutes.testkit";
-import { UNCOVERED } from "./noMemory.openRoutes.uncovered.testkit";
+import { UNANSWERED } from "./noMemory.openRoutes.unanswered.testkit";
 
 setDefaultTimeout(600_000);
 afterEach(finishBackends);
@@ -54,10 +54,11 @@ describe("the open routes, both ways", () => {
     expect(leaks(outcomes, new Set([...NAMED_DOC, ...ROOM_LINES]))).toEqual([]);
   });
 
-  // The two sweeps above can only fail on a route whose answer carries a session's words. A route counts as reached for
-  // them when the person's own call, in the same world, answers 200 and carries the marker of a session (both, or the one
-  // it can show): it can show a session, so a leak would show. Every other route is in UNCOVERED with the reason its answer holds no session.
-  test("every route is reached by the person's own call or says why not", async () => {
+  // The two sweeps above can only fail on a route that answers. A route counts as answered when the person's own call, in the
+  // same world, gets a 200. A route whose answer names the session behind a row is not open at all: it is in MEMORY_ROUTES,
+  // and noMemory.titles.test.ts asks it all three ways. So what is left here names neither session even to the person,
+  // except the two exempt kinds above.
+  test("the person's own call is answered by every route but those listed, and names a session only where that is allowed", async () => {
     globalThis.fetch = NO_NETWORK;
     const people: Person[] = [];
     try {
@@ -66,10 +67,10 @@ describe("the open routes, both ways", () => {
       globalThis.fetch = realFetch;
     }
     if (process.env.NO_MEMORY_SWEEP_OUT) writeFileSync(`${process.env.NO_MEMORY_SWEEP_OUT}.person.json`, JSON.stringify(people, null, 1));
-    const covered = (p: Person) => p.status === 200 && (p.says.quiet || p.says.plain);
-    const unexplained = people.filter((p) => !covered(p) && !(p.path in UNCOVERED)).map((p) => `${p.path} (${p.status}): ${p.note}`);
-    const stale = people.filter((p) => covered(p) && p.path in UNCOVERED).map((p) => p.path);
-    const gone = Object.keys(UNCOVERED).filter((r) => !openPostRoutes().includes(r));
-    expect({ unexplained, stale, gone }).toEqual({ unexplained: [], stale: [], gone: [] });
+    const answered = people.filter((p) => p.status === 200);
+    const unlisted = people.filter((p) => p.status !== 200 && !UNANSWERED.has(p.path)).map((p) => `${p.path} (${p.status}): ${p.note}`);
+    const stale = [...UNANSWERED].filter((r) => !people.some((p) => p.path === r && p.status !== 200));
+    const names = answered.filter((p) => (p.says.quiet || p.says.plain) && !NAMED_DOC.has(p.path) && !ROOM_LINES.has(p.path)).map((p) => p.path);
+    expect({ unlisted, stale, names }).toEqual({ unlisted: [], stale: [], names: [] });
   });
 });
