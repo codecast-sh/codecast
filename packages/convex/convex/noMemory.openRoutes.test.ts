@@ -2,7 +2,7 @@ import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { finishBackends } from "./originator.testkit";
 import { MARK_PLAIN, MARK_QUIET, openPostRoutes, personShows, reach, type Outcome, type Person } from "./noMemory.openRoutes.testkit";
-import { UNANSWERED } from "./noMemory.openRoutes.unanswered.testkit";
+import { UNPROVEN } from "./noMemory.openRoutes.unanswered.testkit";
 
 setDefaultTimeout(600_000);
 afterEach(finishBackends);
@@ -54,11 +54,12 @@ describe("the open routes, both ways", () => {
     expect(leaks(outcomes, new Set([...NAMED_DOC, ...ROOM_LINES]))).toEqual([]);
   });
 
-  // The two sweeps above can only fail on a route that answers. A route counts as answered when the person's own call, in the
-  // same world, gets a 200. A route whose answer names the session behind a row is not open at all: it is in MEMORY_ROUTES,
-  // and noMemory.titles.test.ts asks it all three ways. So what is left here names neither session even to the person,
-  // except the two exempt kinds above.
-  test("the person's own call is answered by every route but those listed, and names a session only where that is allowed", async () => {
+  // The two sweeps above can only fail on a route that answers with a session in it. A route counts as answered only when the
+  // person's own call really names the session (its uuid, short id, id or words): a 200 that says `{"error":...}`, null, [] or
+  // an answer without the session proves nothing, and each of those is its own group. A route whose answer names the session
+  // behind a row is not open at all: it is in MEMORY_ROUTES, and noMemory.titles.test.ts asks it all three ways. So what is
+  // left here names neither session even to the person, except the two exempt kinds above.
+  test("the person's own call names the session on the routes that prove anything, and the rest are listed by what they answered", async () => {
     globalThis.fetch = NO_NETWORK;
     const people: Person[] = [];
     try {
@@ -67,10 +68,10 @@ describe("the open routes, both ways", () => {
       globalThis.fetch = realFetch;
     }
     if (process.env.NO_MEMORY_SWEEP_OUT) writeFileSync(`${process.env.NO_MEMORY_SWEEP_OUT}.person.json`, JSON.stringify(people, null, 1));
-    const answered = people.filter((p) => p.status === 200);
-    const unlisted = people.filter((p) => p.status !== 200 && !UNANSWERED.has(p.path)).map((p) => `${p.path} (${p.status}): ${p.note}`);
-    const stale = [...UNANSWERED].filter((r) => !people.some((p) => p.path === r && p.status !== 200));
-    const names = answered.filter((p) => (p.says.quiet || p.says.plain) && !NAMED_DOC.has(p.path) && !ROOM_LINES.has(p.path)).map((p) => p.path);
-    expect({ unlisted, stale, names }).toEqual({ unlisted: [], stale: [], names: [] });
+    const groupOf = (path: string) => (UNPROVEN.error.has(path) ? "error" : UNPROVEN.empty.has(path) ? "empty" : UNPROVEN.silent.has(path) ? "silent" : UNPROVEN.rejected.has(path) ? "rejected" : "names");
+    const moved = people.filter((p) => p.group !== groupOf(p.path)).map((p) => `${p.path}: ${groupOf(p.path)} -> ${p.group}`);
+    const stale = Object.values(UNPROVEN).flatMap((set) => [...set]).filter((r) => !people.some((p) => p.path === r));
+    const names = people.filter((p) => p.group === "names" && (p.says.quiet || p.says.plain) && !NAMED_DOC.has(p.path) && !ROOM_LINES.has(p.path)).map((p) => p.path);
+    expect({ moved, stale, names }).toEqual({ moved: [], stale: [], names: [] });
   });
 });

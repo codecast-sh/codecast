@@ -90,6 +90,7 @@ export const MEMORY_ROUTES: Record<string, RouteRule> = {
   "/cli/docs/search": { reads: "hides" },
   "/cli/sessions/resume": T("session"),
   "/cli/sessions/restart": T("session"),
+  "/cli/sessions/hibernate": T("session"),
   "/cli/sessions/switch": T("session", "conversation_id"),
   "/cli/ship/run": T("session"),
   "/cli/org/where": T("session"),
