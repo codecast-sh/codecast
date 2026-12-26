@@ -45,6 +45,7 @@ import {
   tryPeerBrowserLink,
   writeStreamAll,
 } from "./browserClient.js";
+import { relayedStepShotReason, takeShotOutput } from "./relayedShot.js";
 
 const APPROVAL_HINT_DEDUP_MS = 10 * 60 * 1000;
 const PEER_SESSION_STICKY_TTL_MS = 2 * 60 * 60 * 1000;
@@ -317,9 +318,13 @@ export async function resolveCloudBrowserRoute(
   // If the tab name came from CAST_BROWSER_TAB (or opts.tabName) rather than
   // argv flags, inject `--tab <name>` into the relayed argv so the Mac isolates
   // the worker's tab instead of overwriting the parent session's tab.
-  const relayedArgv = cleanTabName && !extractTabName(rawArgvForRoute, {})
+  const { argv: relayedArgv, out: shotOut } = takeShotOutput(cleanTabName && !extractTabName(rawArgvForRoute, {})
     ? ["--tab", cleanTabName, ...rawArgvForRoute]
-    : rawArgvForRoute;
+    : rawArgvForRoute);
+  const checkRelayed = () => {
+    const valid = validatePeerBrowserArgv(relayedArgv);
+    return valid.ok ? valid : { ok: false as const, reason: relayedStepShotReason(relayedArgv) ?? valid.reason };
+  };
   const noHumanChrome = (deps.hostHasNoHumanChrome ?? deps.isCloudHost ?? hostHasNoHumanChrome)();
   const isClosingVerb = opts.verb === "stop" || opts.verb === "close";
   const peerAllowed = noHumanChrome || (opts.on !== undefined && opts.on !== "host" && (deps.isCloudHost?.() ?? isCloudBrowserHost()));
@@ -443,7 +448,7 @@ export async function resolveCloudBrowserRoute(
         message: `this session was driving ${priorSticky.laptop}'s Chrome via peer relay, which is unavailable now — pass --on host open <url> to switch to this host's own Chrome`,
       };
     }
-    const valid = validatePeerBrowserArgv(relayedArgv);
+    const valid = checkRelayed();
     if (!valid.ok) {
       return {
         action: "error",
@@ -455,6 +460,7 @@ export async function resolveCloudBrowserRoute(
       selector: priorSticky.device || priorSticky.laptop,
       conversationId: opts.conversationId,
       sessionKey: opts.sessionKey,
+      ...(shotOut ? { shotOut } : {}),
     });
     if (execAttempt.mode === "executed") {
       if (slotKey) {
@@ -560,7 +566,7 @@ export async function resolveCloudBrowserRoute(
         return hostFallbackOutcome(showNotice ? `browser: ${hint}; using this host's own Chrome` : undefined);
       }
       if (shouldTryRelay) {
-        const valid = validatePeerBrowserArgv(relayedArgv);
+        const valid = checkRelayed();
         if (!valid.ok) {
           if (opts.on !== undefined) return { action: "error", message: valid.reason };
           return hostFallbackOutcome(`browser: ${valid.reason}; using this host's own Chrome`);
@@ -570,6 +576,7 @@ export async function resolveCloudBrowserRoute(
           selector: opts.on,
           conversationId: opts.conversationId,
           sessionKey: opts.sessionKey,
+          ...(shotOut ? { shotOut } : {}),
         });
         if (execAttempt.mode === "executed") {
           const opened = execAttempt.pageOpened ?? (opensPage && execAttempt.code === 0);

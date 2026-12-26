@@ -38,6 +38,7 @@ import { secureTempFile, TEMP_FILE_MODE } from "../tempFiles.js";
 import { validatePeerBrowserArgv } from "@codecast/shared/contracts/peerBrowser";
 import { askToRun, RUN_ON_LAPTOP } from "@codecast/shared/contracts/commandRun";
 import type { RelayedShotImage } from "./browserExec.js";
+import { saveRelayedShot } from "./relayedShot.js";
 
 const PEER_LINK_TTL_MS = 25 * 60 * 1000;
 const PEER_LINK_WAIT_MS = 10_000;
@@ -286,6 +287,8 @@ export async function tryPeerBrowserExec(opts: {
   selector?: string;
   conversationId?: string;
   sessionKey?: string;
+  /** Where on this machine a `shot` is saved; `argv` no longer names it. */
+  shotOut?: string;
 }): Promise<PeerExecAttempt> {
   if (!peerBrowserEnabled()) return { mode: "not_queued", reason: "peer browser relay disabled or not signed in" };
   if (!opts.selector) {
@@ -375,14 +378,17 @@ export async function tryPeerBrowserExec(opts: {
   }
   let parsed: any = {};
   try { parsed = JSON.parse(row.result ?? "{}"); } catch { /* bad json */ }
-  const rawStdout = typeof parsed.stdout === "string" ? parsed.stdout : "";
-  const stdout = materializeRelayedImages(rawStdout, Array.isArray(parsed.images) ? parsed.images : undefined);
+  const ranOn = parsed.laptop || laptop;
+  const images = Array.isArray(parsed.images) ? parsed.images : undefined;
+  const ran = {
+    code: typeof parsed.code === "number" ? parsed.code : parsed.ok ? 0 : 1,
+    stdout: typeof parsed.stdout === "string" ? parsed.stdout : "",
+    stderr: typeof parsed.stderr === "string" ? parsed.stderr : "",
+  };
   return {
     mode: "executed",
-    code: typeof parsed.code === "number" ? parsed.code : parsed.ok ? 0 : 1,
-    stdout,
-    stderr: typeof parsed.stderr === "string" ? parsed.stderr : "",
-    laptop: parsed.laptop || laptop,
+    ...(opts.shotOut ? saveRelayedShot(ran, images, opts.shotOut, ranOn) : { ...ran, stdout: materializeRelayedImages(ran.stdout, images) }),
+    laptop: ranOn,
     device: parsed.device || asked.device_id,
     ...(typeof parsed.page_opened === "boolean" ? { pageOpened: parsed.page_opened } : {}),
   };
