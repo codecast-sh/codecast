@@ -66,10 +66,13 @@ export async function parseDeckPreview(bytes: Uint8Array, name: string): Promise
   const events = { left: DECK_MAX_EVENTS };
   const spend = new Spend(events);
   /** A small part: damage in it, or a size past the caps, costs the deck its looks, not its slides. */
-  const side = async <T>(path: string | undefined, read: (sc: Scanner, xml: string) => T): Promise<T | undefined> => {
+  const side = async <T>(path: string | undefined, read: (sc: Scanner, xml: string) => T, onMissing?: () => void): Promise<T | undefined> => {
     try {
       const xml = await text(path);
-      if (xml === undefined) return undefined;
+      if (xml === undefined) {
+        onMissing?.();
+        return undefined;
+      }
       const own = { left: Math.min(DECK_MAX_SIDE_EVENTS, events.left) };
       const start = own.left;
       try {
@@ -251,7 +254,8 @@ export async function parseDeckPreview(bytes: Uint8Array, name: string): Promise
     const notesPath = targetOf(rels, "notesSlide", sdir);
     if (notesPath) {
       // The notes have a budget of their own: text past it is cut and says so (notes.ts), so a page with no room left is still read.
-      const notes = await side(notesPath, (sc) => (openRoot(sc, "p:notes") ? readNotes(sc, spend) : undefined));
+      // Notes the slide points to that the file does not hold are notes the page cannot show: the deck says it is not all there.
+      const notes = await side(notesPath, (sc) => (openRoot(sc, "p:notes") ? readNotes(sc, spend) : undefined), () => void (spend.cut = true));
       if (notes) slide.notes = notes;
     }
     // Comments made on the slide are not shown: said, when there is one.

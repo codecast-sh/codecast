@@ -50,6 +50,8 @@ export type ReadEnv = {
 /** The children of a shape tree. */
 const TREE = new Set(["p:sp", "p:cxnSp", "p:pic", "p:graphicFrame", "p:grpSp", "mc:AlternateContent", "p:contentPart"]);
 const cannotDraw = (requires: string | undefined) => requires !== undefined && requires.split(" ").some((r) => r === "am3d" || r === "a14");
+/** Whether a text body holds words (or a number, or an equation) a person would read. */
+const hasWords = (text: TextBody | undefined): boolean => !!text?.paras.some((p) => p.runs.some((r) => r.t.trim() !== "" || r.n || r.eq));
 const alt = (sc: Scanner) => unescapeUpTo(sc.attr("descr") ?? "", PREVIEW_MAX_ALT);
 
 export type Nv = { ph?: PhRef; alt: string; hidden: boolean; txBox: boolean; media?: "video" | "audio" };
@@ -184,8 +186,11 @@ export class ShapeReader {
         this.spend.unknown(name);
         return;
       }
-      // A group that is hidden is not drawn, and nothing in it is.
-      if (hidden) return;
+      // A group that is hidden is not drawn, and nothing in it is: it shows nothing and still holds what it holds, so the deck says so.
+      if (hidden) {
+        if (!this.env.collect) this.spend.omit("shapes");
+        return;
+      }
       // The transform of the group is known by the time its children come: `p:grpSpPr` precedes them.
       this.readOne(sc, name, out, tf ? [...tfs, tf] : tfs);
       return Walk.Done;
@@ -293,11 +298,15 @@ export class ShapeReader {
       record(env.collect, nv.ph, { box: xfrm, body: ownBody, lst: ownLst, fill, ln });
       return undefined;
     }
-    if (nv.hidden) return undefined;
+    if (nv.hidden) {
+      // A shape the author hid shows nothing; one that holds words still holds them, and the deck says so.
+      if (!env.collect && hasWords(text)) this.spend.omit("shapes");
+      return undefined;
+    }
     const box = xfrm ?? info.layout?.box ?? info.master?.box;
     if (!box) {
       // Nowhere to be drawn, as PowerPoint would not either: said, when there was text in it.
-      if (text?.paras.some((p) => p.runs.some((r) => r.t.trim() !== "" || r.n || r.eq))) this.spend.omit("shapes");
+      if (hasWords(text)) this.spend.omit("shapes");
       return undefined;
     }
     const g = geom ?? geomOf(connector ? "line" : undefined, undefined);
@@ -420,7 +429,11 @@ export class ShapeReader {
       }
       this.spend.unknown(name);
     });
-    if (env.collect || nv.hidden) return undefined;
+    if (env.collect) return undefined;
+    if (nv.hidden) {
+      this.spend.omit("images");
+      return undefined;
+    }
     const box = xfrm ?? info?.box;
     if (!box) return undefined;
     if (nv.media) return { k: "ph", ...box, what: nv.media, alt: nv.alt || undefined };
@@ -501,7 +514,11 @@ export class ShapeReader {
       kind = /chart/.test(uri) ? "chart" : /diagram/.test(uri) ? "diagram" : "object";
       return; // skipped whole: an embedded object is a mark, not something read
     });
-    if (env.collect || nv.hidden) return undefined;
+    if (env.collect) return undefined;
+    if (nv.hidden) {
+      this.spend.omit("shapes");
+      return undefined;
+    }
     if (!xfrm) {
       // A chart, a table or an object with no place on the slide is not drawn, and the deck says so.
       this.spend.omit("shapes");

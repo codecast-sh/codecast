@@ -102,6 +102,37 @@ describe("an element the reader does not know is never dropped without a word", 
     expect(d.left).toContain("images");
   });
 
+  test("a shape the author hid shows nothing and still holds what it holds: the deck says so, for words, a picture, a group and a frame", async () => {
+    const hide = (xml: string) => xml.replace("<p:cNvPr ", '<p:cNvPr hidden="1" ');
+    const words = sp({ box: [1, 1, 100, 100], geom: "rect", paras: para(run("an unused idea")) });
+    const bare = sp({ box: [1, 1, 100, 100], geom: "rect", fill: '<a:solidFill><a:srgbClr val="00FF00"/></a:solidFill>' });
+    const frame = frameOf("http://schemas.openxmlformats.org/drawingml/2006/chart", [1, 1, 5, 5]);
+    const rels = imageRel("rIdH", "../media/h.png");
+    const withPic = { slideRels: { 0: rels }, parts: { "ppt/media/h.png": pngOf(8, 8) } };
+    const seen = await read(words);
+    expect(seen.left).toEqual([]);
+    expect(shown(seen)).toContain("an unused idea");
+    const hiddenWords = await read(hide(words));
+    expect(hiddenWords.left).toEqual(["shapes"]);
+    expect(shown(hiddenWords)).not.toContain("an unused idea");
+    expect((await read(hide(bare))).left).toEqual([]);
+    expect((await read(hide(grp([0, 0, 10, 10], [0, 0, 10, 10], words)))).left).toEqual(["shapes"]);
+    expect((await read(hide(frame))).left).toEqual(["shapes"]);
+    expect((await read(pic("rIdH", [1, 1, 5, 5]), withPic)).left).toEqual([]);
+    expect((await read(hide(pic("rIdH", [1, 1, 5, 5])), withPic)).left).toEqual(["images"]);
+  });
+
+  test("a hidden shape of a layout is the layout's, not the slide's: nothing is said", async () => {
+    const layout = layoutOf(sp({ box: [1, 1, 100, 100], geom: "rect", paras: para(run("template note")) }).replace("<p:cNvPr ", '<p:cNvPr hidden="1" '));
+    expect((await read(rect([1, 1, 2, 2]), { layout })).left).toEqual([]);
+  });
+
+  test("notes a slide points to that the file does not hold set the cut", async () => {
+    const gone = `<Relationship Id="rIdN" Type="${REL}/notesSlide" Target="../notesSlides/missing.xml"/>`;
+    expect((await read(title("a"), { slideRels: { 0: gone } })).cut).toBe(true);
+    expect((await read(title("a"), { notes: { 0: "fine" } })).cut).toBe(false);
+  });
+
   test("a choice with no branch the reader can take sets the notice", async () => {
     const d = await read(`<mc:AlternateContent><mc:Choice Requires="am3d">${rect([1, 1, 2, 2])}</mc:Choice></mc:AlternateContent>`);
     expect(d.left).toContain("other");
