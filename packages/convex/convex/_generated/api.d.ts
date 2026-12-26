@@ -689,6 +689,7 @@ import type * as lib_runHold from "../lib/runHold.js";
 import type * as lib_runLog from "../lib/runLog.js";
 import type * as lib_runMachine from "../lib/runMachine.js";
 import type * as lib_runnerDevice from "../lib/runnerDevice.js";
+import type * as lib_runSpawnerTell from "../lib/runSpawnerTell.js";
 import type * as lib_runnerNames from "../lib/runnerNames.js";
 import type * as lib_runsInParentStamp from "../lib/runsInParentStamp.js";
 import type * as lib_sanitize from "../lib/sanitize.js";
@@ -1915,6 +1916,7 @@ declare const fullApi: ApiFromModules<{
   "lib/runLog": typeof lib_runLog;
   "lib/runMachine": typeof lib_runMachine;
   "lib/runnerDevice": typeof lib_runnerDevice;
+  "lib/runSpawnerTell": typeof lib_runSpawnerTell;
   "lib/runnerNames": typeof lib_runnerNames;
   "lib/runsInParentStamp": typeof lib_runsInParentStamp;
   "lib/sanitize": typeof lib_sanitize;
