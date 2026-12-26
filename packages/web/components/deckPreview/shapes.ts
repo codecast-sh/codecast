@@ -108,7 +108,10 @@ export class ShapeReader {
   /** Reads the children of the element the scanner has just opened (a `p:spTree`, a group, an alternate branch) into `out`. */
   readTree(sc: Scanner, out: Shape[], tfs: Tf[]): void {
     eachChild(sc, (name) => {
-      if (!TREE.has(name)) return;
+      if (!TREE.has(name)) {
+        this.spend.unknown(name);
+        return;
+      }
       this.readOne(sc, name, out, tfs);
       return Walk.Done;
     });
@@ -130,18 +133,34 @@ export class ShapeReader {
   private alternate(sc: Scanner, out: Shape[], tfs: Tf[]): void {
     if (!this.spend.enter()) return;
     let chosen = false;
+    /** Where the chosen branch put a lone mark for ink: PowerPoint writes the picture of the ink in the fallback, which is the one to show. */
+    let ink = -1;
     eachChild(sc, (name) => {
-      if (chosen) return;
+      if (chosen) {
+        if (ink < 0 || name !== "mc:Fallback") return;
+        const picture: Shape[] = [];
+        this.readTree(sc, picture, tfs);
+        if (picture.some((s) => s.k === "pic")) out.splice(ink, out.length - ink, ...picture);
+        ink = -1;
+        return Walk.Done;
+      }
       if (!(name === "mc:Choice" ? !cannotDraw(sc.attr("Requires")) : name === "mc:Fallback")) return;
       chosen = true;
+      const before = out.length;
       this.readTree(sc, out, tfs);
+      const first = out[before];
+      if (out.length === before + 1 && first?.k === "ph" && first.what === "ink") ink = before;
       return Walk.Done;
     });
+    // Nothing to take: every choice asks for what cannot be drawn, and there is no fallback to show instead.
+    if (!chosen) this.spend.omit();
     this.spend.leave();
   }
 
   private group(sc: Scanner, out: Shape[], tfs: Tf[]): void {
     if (tfs.length >= DECK_MAX_GROUP_DEPTH || !this.spend.enter()) {
+      // A group nested past what is followed is stepped over, and the deck says it was cut.
+      this.spend.cut = true;
       sc.skip();
       return;
     }
@@ -161,8 +180,12 @@ export class ShapeReader {
         });
         return Walk.Done;
       }
+      if (!TREE.has(name)) {
+        this.spend.unknown(name);
+        return;
+      }
       // A group that is hidden is not drawn, and nothing in it is.
-      if (!TREE.has(name) || hidden) return;
+      if (hidden) return;
       // The transform of the group is known by the time its children come: `p:grpSpPr` precedes them.
       this.readOne(sc, name, out, tf ? [...tfs, tf] : tfs);
       return Walk.Done;
@@ -188,6 +211,9 @@ export class ShapeReader {
         return this.group(sc, out, tfs);
       case "mc:AlternateContent":
         return this.alternate(sc, out, tfs);
+      case "p:contentPart":
+        this.spend.shape();
+        return this.push(out, this.ink(sc), tfs);
       default:
         this.spend.shape();
         sc.skip();
@@ -260,6 +286,7 @@ export class ShapeReader {
         if (isTitle && title.plain && !env.title.plain) env.title.plain = title.plain.trim();
         return Walk.Done;
       }
+      this.spend.unknown(name);
     });
 
     if (nv.ph && env.collect) {
@@ -268,7 +295,11 @@ export class ShapeReader {
     }
     if (nv.hidden) return undefined;
     const box = xfrm ?? info.layout?.box ?? info.master?.box;
-    if (!box) return undefined;
+    if (!box) {
+      // Nowhere to be drawn, as PowerPoint would not either: said, when there was text in it.
+      if (text?.paras.some((p) => p.runs.some((r) => r.t.trim() !== "" || r.n || r.eq))) this.spend.omit("shapes");
+      return undefined;
+    }
     const g = geom ?? geomOf(connector ? "line" : undefined, undefined);
     // What the shape does not say itself comes from its layout, its master, then its style.
     let sfill: SFill | null | undefined = fill;
@@ -301,11 +332,20 @@ export class ShapeReader {
     const { env } = this;
     return resolveFill(f, env.pal, ph, (rid) => {
       const found = env.uses.find(env.spend, env.rels, env.dir, rid);
-      if (!found.part) return undefined;
+      if (!found.part) {
+        // A picture the shape was filled with that is not there to be read (outside the file, or past a cap): left out, and said.
+        env.spend.omit("images");
+        return undefined;
+      }
       const fill = { k: "pic" as const, at: -1 };
       env.uses.add(found.part, {
-        at: (i) => void (fill.at = i),
-        unshown: () => void Object.assign(fill, { k: "solid", c: "rgba(0,0,0,0)" }, { at: undefined }),
+        at: (i) => {
+          fill.at = i;
+        },
+        unshown: () => {
+          Object.assign(fill, { k: "solid", c: "rgba(0,0,0,0)" }, { at: undefined });
+          env.spend.omit("images");
+        },
       });
       return fill;
     });
@@ -378,6 +418,7 @@ export class ShapeReader {
         ln = pr.ln;
         return Walk.Done;
       }
+      this.spend.unknown(name);
     });
     if (env.collect || nv.hidden) return undefined;
     const box = xfrm ?? info?.box;
@@ -402,6 +443,23 @@ export class ShapeReader {
     return shape;
   }
 
+  // ── Ink ───────────────────────────────────────────────────────────────────
+
+  /** A stroke of ink (`p:contentPart`, with its place in `p14:xfrm`) is a mark that names it; one with no place to be drawn is announced. */
+  private ink(sc: Scanner): Shape | undefined {
+    let box: Box | undefined;
+    eachChild(sc, (name) => {
+      if (name !== "p14:xfrm" && name !== "p:xfrm") return;
+      box = readXfrm(sc)?.box;
+      return Walk.Done;
+    });
+    if (!box) {
+      this.spend.omit("shapes");
+      return undefined;
+    }
+    return this.env.collect ? undefined : { k: "ph", ...box, what: "ink" };
+  }
+
   // ── Tables and the frames that hold what the page cannot draw ─────────────
 
   private frame(sc: Scanner): Shape | undefined {
@@ -421,23 +479,34 @@ export class ShapeReader {
         return Walk.Done;
       }
       if (name === "a:graphic") return Walk.Into;
-      if (name === "a:graphicData") {
-        const uri = sc.attr("uri") ?? "";
-        if (/\/table$/.test(uri)) {
-          isTable = true;
-          eachChild(sc, (n) => {
-            if (n !== "a:tbl" || !xfrm || nv.hidden) return;
-            const tenv: Omit<TextEnv, "units"> = { spend: env.spend, pal: env.pal, theme: env.theme, rels: env.rels, chain: [env.defStyle], body: {}, layer: !!env.collect };
-            result = readTable(sc, tenv, xfrm);
-            return Walk.Done;
-          });
-          return Walk.Done;
-        }
-        kind = /chart/.test(uri) ? "chart" : /diagram/.test(uri) ? "diagram" : "object";
-        return; // skipped whole: an embedded object is a mark, not something read
+      if (name !== "a:graphicData") {
+        this.spend.unknown(name);
+        return;
       }
+      const uri = sc.attr("uri") ?? "";
+      if (/\/table$/.test(uri)) {
+        isTable = true;
+        eachChild(sc, (n) => {
+          if (n !== "a:tbl") {
+            this.spend.unknown(n);
+            return;
+          }
+          if (!xfrm || nv.hidden) return;
+          const tenv: Omit<TextEnv, "units"> = { spend: env.spend, pal: env.pal, theme: env.theme, rels: env.rels, chain: [env.defStyle], body: {}, layer: !!env.collect };
+          result = readTable(sc, tenv, xfrm);
+          return Walk.Done;
+        });
+        return Walk.Done;
+      }
+      kind = /chart/.test(uri) ? "chart" : /diagram/.test(uri) ? "diagram" : "object";
+      return; // skipped whole: an embedded object is a mark, not something read
     });
-    if (env.collect || nv.hidden || !xfrm) return undefined;
+    if (env.collect || nv.hidden) return undefined;
+    if (!xfrm) {
+      // A chart, a table or an object with no place on the slide is not drawn, and the deck says so.
+      this.spend.omit("shapes");
+      return undefined;
+    }
     // A table with no rows is not an embedded object: it is nothing to draw.
     return result ?? (isTable ? undefined : { k: "ph", ...xfrm, what: kind, alt: nv.alt || undefined });
   }

@@ -60,3 +60,7 @@ export const DECK_MAX_FONT_PT = 1_000;
 export const DECK_MAX_LINE_EMU = 2_000_000;
 /** Longest outline text kept for a slide that is not drawn (screen readers and find in page read it). */
 export const DECK_MAX_OUTLINE_CHARS = 2_000;
+/** Pixels all the pictures of a deck may ask a browser to decode together (each part once): 8 pictures of 49 million pixels. A picture past it is a mark, and the page says pictures are left out. */
+export const DECK_MAX_IMAGES_TOTAL_PIXELS = 400_000_000;
+/** Comments parts looked into for something a person made. Past it the deck is said to have comments without reading them. */
+export const DECK_MAX_SIDE_PARTS = 24;

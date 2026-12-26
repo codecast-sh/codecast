@@ -3,6 +3,8 @@
 // Everything a file can repeat goes through one of these doors: shapes (own and shown from a master or a
 // layout), characters, runs, paragraphs, table cells, picture uses and the places a deck uses a picture.
 import { Cut, type Events } from "../filePreview/xml";
+import { isIgnored } from "./ignored";
+import type { Left } from "./model";
 import {
   DECK_MAX_CELLS,
   DECK_MAX_CHARS,
@@ -18,6 +20,8 @@ import {
 export class Spend {
   /** Something was cut short: a shape, some text, a slide, the rest of the deck. */
   cut = false;
+  /** What the deck holds that the page does not draw (see `omit`). */
+  readonly left = new Set<Left>();
   nest = 0;
   private drawn = DECK_MAX_DRAWN;
   private chars = DECK_MAX_CHARS;
@@ -82,9 +86,20 @@ export class Spend {
   get exhausted(): boolean {
     return this.drawn <= 0 || this.chars <= 0 || this.runs <= 0 || this.paras <= 0 || this.cells <= 0 || this.events.left <= 0;
   }
-  /** Whether a nesting level may be entered: past the limit the element is stepped over. */
+  /** Notes that something is in the deck that the page does not draw. */
+  omit(kind: Left = "other"): void {
+    this.left.add(kind);
+  }
+  /** An element the reader reached and has no reading for: one it leaves out on purpose (`ignored.ts`) passes, any other is something a person could have wanted. */
+  unknown(name: string): void {
+    if (!isIgnored(name)) this.left.add("other");
+  }
+  /** Whether a nesting level may be entered: past the limit the element is stepped over, and the deck says it was cut. */
   enter(): boolean {
-    if (this.nest >= DECK_MAX_NEST) return false;
+    if (this.nest >= DECK_MAX_NEST) {
+      this.cut = true;
+      return false;
+    }
     this.nest++;
     return true;
   }

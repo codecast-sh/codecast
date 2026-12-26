@@ -134,6 +134,7 @@ export function readText(sc: Scanner, env: TextEnv, head = false, title?: { plai
       paras.push(readPara(sc, env, chain, body, nums));
       return Walk.Done;
     }
+    env.spend.unknown(name);
   });
   const cutHere = env.spend.cut;
   env.spend.cut ||= was;
@@ -257,6 +258,7 @@ function readPara(sc: Scanner, env: TextEnv, chain: Style[], body: BodyProps, nu
           text = textOf();
           return Walk.Done;
         }
+        spend.unknown(n);
       });
       if (slideNumber) push("", props, { n: true });
       else if (text) push(text, props);
@@ -279,6 +281,7 @@ function readPara(sc: Scanner, env: TextEnv, chain: Style[], body: BodyProps, nu
     }
     // An equation (`mc:AlternateContent` holding `a14:m`) is not drawn: a mark stands in its place.
     if (name === "mc:AlternateContent") push("", {}, { eq: true });
+    else spend.unknown(name);
   });
 
   defaults();

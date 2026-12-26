@@ -6,19 +6,25 @@ import { DECK_MAX_NOTE_CHARS } from "./limits";
 import { readNv } from "./shapes";
 import type { Spend } from "./spend";
 
-/** Reads the notes page the scanner has just opened (`p:notes`); undefined when it holds no text. */
+/** What a notes page holds beside the notes: the picture of the slide, the slide number and the like are the page's furniture, not notes. */
+const FURNITURE = new Set(["sldImg", "sldNum", "dt", "ftr", "hdr"]);
+
+/**
+ * Reads the notes page the scanner has just opened (`p:notes`); undefined when it holds no text. Only the body placeholder is the notes:
+ * a text box, a picture or a group on the page is something the preview does not show, and the deck says so.
+ */
 export function readNotes(sc: Scanner, spend: Spend): string | undefined {
   let room = Math.min(DECK_MAX_NOTE_CHARS, spend.noteRoom());
   const lines: string[] = [];
   const shape = (): void => {
-    let body = false;
+    let kind: "body" | "furniture" | "other" = "other";
     eachChild(sc, (name) => {
       if (name === "p:nvSpPr") {
         const nv = readNv(sc);
-        body = nv.ph?.type === "body";
+        kind = nv.ph?.type === "body" ? "body" : nv.ph && FURNITURE.has(nv.ph.type) ? "furniture" : "other";
         return Walk.Done;
       }
-      if (name === "p:txBody" && body) {
+      if (name === "p:txBody" && kind === "body") {
         eachChild(sc, (n) => {
           if (n !== "a:p") return;
           let line = "";
@@ -27,9 +33,16 @@ export function readNotes(sc: Scanner, spend: Spend): string | undefined {
               eachChild(sc, (k) => {
                 if (k !== "a:t") return;
                 if (room > 0) {
-                  const t = unescapeUpTo(sc.text(), room - line.length);
+                  const limit = room - line.length;
+                  const raw = sc.text();
+                  const t = unescapeUpTo(raw, limit);
+                  // Text cut at what the notes may hold says so.
+                  if (t.length >= limit && raw.length > limit) spend.cut = true;
                   line += t;
-                } else sc.text();
+                } else {
+                  sc.text();
+                  spend.cut = true;
+                }
                 return Walk.Done;
               });
               return Walk.Done;
@@ -44,6 +57,13 @@ export function readNotes(sc: Scanner, spend: Spend): string | undefined {
         });
         return Walk.Done;
       }
+      if (name === "p:txBody" && kind === "other") {
+        // Words in a text box of the page are notes the preview does not show.
+        const target = sc.depth - 1;
+        // (An empty `p:txBody` has nothing in it; an empty child inside one must not end the walk, so `empty` is read only here.)
+        if (!sc.empty) while (sc.depth > target && sc.next()) if (sc.type === 1 && sc.name === "a:t" && /\S/.test(sc.text())) spend.omit("other");
+        return Walk.Done;
+      }
     });
   };
   eachChild(sc, (name) => {
@@ -52,6 +72,9 @@ export function readNotes(sc: Scanner, spend: Spend): string | undefined {
       shape();
       return Walk.Done;
     }
+    // A picture, a table or a group on the page: not notes, and not shown.
+    if (name === "p:pic" || name === "p:graphicFrame" || name === "p:grpSp" || name === "p:cxnSp") spend.omit("other");
+    else spend.unknown(name);
   });
   const text = lines.join("\n").trim();
   if (!text) return undefined;

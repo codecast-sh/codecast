@@ -55,6 +55,7 @@ export function readCSld(sc: Scanner, env: ReadEnv, into: CSld): void {
       reader.readTree(sc, into.shapes, []);
       return Walk.Done;
     }
+    env.spend.unknown(name);
   });
 }
 
@@ -96,6 +97,7 @@ export function readMaster(sc: Scanner, xml: string, c: LayerCtx, theme: Theme, 
         });
         return Walk.Done;
       }
+      c.spend.unknown(name);
     }),
   );
   return { theme, map, styles, phs: env.collect!, layer: keep(c, cs.shapes), bg: cs.bg, bgAgain: cs.bgAgain };
@@ -114,6 +116,7 @@ export function readLayout(sc: Scanner, xml: string, c: LayerCtx, master: Master
         readCSld(sc, env, cs);
         return Walk.Done;
       }
+      c.spend.unknown(name);
     }),
   );
   return { phs: env.collect!, layer: keep(c, cs.shapes), bg: cs.bg, bgAgain: cs.bgAgain, showMaster: show !== "0" && show !== "false", map };
@@ -134,6 +137,7 @@ export function readLayerAgain(sc: Scanner, c: LayerCtx, theme: Theme, map: Reco
         readCSld(sc, env, cs);
         return Walk.Done;
       }
+      c.spend.unknown(name);
     }),
   );
   return keep(c, cs.shapes);

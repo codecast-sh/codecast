@@ -5,7 +5,7 @@
 // once however many slides use it, and what a slide draws of them is counted against the deck's draws.
 import { failureOf } from "../filePreview/failureOf";
 import { loadImage } from "../filePreview/images";
-import { decodePart, partPath, readRels, relOfType, type Rel } from "../filePreview/parts";
+import { decodedTarget, decodePart, partPath, readRels, relOfType, type Rel } from "../filePreview/parts";
 import { eachChild, intAttr, openRoot, Walk } from "../filePreview/walk";
 import { Cut, Damaged, Scanner } from "../filePreview/xml";
 import { SheetFileError, openZip } from "../sheets/xlsxZip";
@@ -16,15 +16,17 @@ import {
   DECK_MAX_LAYER_VARIANTS,
   DECK_MAX_LAYOUTS,
   DECK_MAX_MASTERS,
+  DECK_MAX_IMAGES_TOTAL_PIXELS,
   DECK_MAX_SHAPES,
   DECK_MAX_SIDE_EVENTS,
+  DECK_MAX_SIDE_PARTS,
   DECK_MAX_SIDE,
   DECK_MAX_SLIDE_EVENTS,
   DECK_MAX_SLIDES,
   DECK_MIN_SIDE,
   DECK_ZIP,
 } from "./limits";
-import type { DeckPreviewData, Shape, Slide } from "./model";
+import { LEFT_KINDS, type DeckPreviewData, type Shape, type Slide } from "./model";
 import { readNotes } from "./notes";
 import { ShapeReader, type ReadEnv } from "./shapes";
 import { Spend } from "./spend";
@@ -36,6 +38,16 @@ export { failureOf };
 
 /** A layout with the master it sits on, and where each was read from. */
 type Found = { layout: Layout; master: Master; path: string; masterPath: string };
+/** The comments parts a slide points to, as paths in the zip (the legacy kind and the modern one are both `.../comments`). */
+function commentParts(rels: Map<string, Rel>, dir: string): string[] {
+  const found: string[] = [];
+  for (const rel of rels.values()) {
+    if (rel.external || !rel.type.endsWith("/comments")) continue;
+    const path = partPath(dir, decodedTarget(rel.target));
+    if (path) found.push(path);
+  }
+  return found;
+}
 /** A color map as a string, so two maps that say the same are the same. */
 const mapKey = (map: Record<string, string>): string => Object.entries(map).sort(([a], [b]) => (a < b ? -1 : 1)).join(";");
 
@@ -198,6 +210,21 @@ export async function parseDeckPreview(bytes: Uint8Array, name: string): Promise
   };
 
   const slides: Slide[] = [];
+  /** The comments parts looked into, each once, so that a deck of a thousand slides is not a thousand reads. */
+  const comments = new Set<string>();
+  /** Whether a comments part holds a comment (legacy `p:cm`, modern `p188:cm`): one that cannot be read may hold anything. */
+  const hasComment = async (path: string): Promise<boolean> => {
+    try {
+      const xml = await text(path);
+      if (xml === undefined) return false;
+      const sc = new Scanner(xml, { left: DECK_MAX_SIDE_EVENTS });
+      while (sc.next()) if (sc.type === 1 && /:cm$/.test(sc.name)) return true;
+      return sc.depth !== 0;
+    } catch (e) {
+      if (e instanceof Cut || e instanceof Damaged || e instanceof SheetFileError) return true;
+      throw e;
+    }
+  };
   for (const rid of slideIds) {
     if (spend.exhausted) {
       spend.cut = true;
@@ -206,7 +233,11 @@ export async function parseDeckPreview(bytes: Uint8Array, name: string): Promise
     }
     const slidePath = presRels.get(rid) && !presRels.get(rid)!.external ? partPath(dir, presRels.get(rid)!.target) : undefined;
     const xml = await text(slidePath);
-    if (!slidePath || xml === undefined) continue;
+    if (!slidePath || xml === undefined) {
+      // A slide the presentation lists and the file does not hold: the deck is not all there, and says so.
+      spend.cut = true;
+      continue;
+    }
     const rels = await relsOf(slidePath);
     const sdir = slidePath.slice(0, slidePath.lastIndexOf("/"));
     const layoutPath = targetOf(rels, "slideLayout", sdir);
@@ -218,9 +249,20 @@ export async function parseDeckPreview(bytes: Uint8Array, name: string): Promise
       break;
     }
     const notesPath = targetOf(rels, "notesSlide", sdir);
-    if (notesPath && !spend.exhausted) {
-      const notes = await side(notesPath, (sc) => (openRoot(sc, "p:notes") ? readNotes(sc, spend) : undefined));
-      if (notes) slide.notes = notes;
+    if (notesPath) {
+      // Notes the deck has no room left for are notes left out.
+      if (spend.exhausted || spend.noteRoom() <= 0) spend.cut = true;
+      else {
+        const notes = await side(notesPath, (sc) => (openRoot(sc, "p:notes") ? readNotes(sc, spend) : undefined));
+        if (notes) slide.notes = notes;
+      }
+    }
+    // Comments made on the slide are not shown: said, when there is one.
+    for (const target of commentParts(rels, sdir)) {
+      if (comments.has(target)) continue;
+      comments.add(target);
+      if (comments.size > DECK_MAX_SIDE_PARTS) spend.omit("comments");
+      else if (await hasComment(target)) spend.omit("comments");
     }
     slides.push(slide);
   }
@@ -228,15 +270,21 @@ export async function parseDeckPreview(bytes: Uint8Array, name: string): Promise
   // The pictures the deck uses, each read once, each only if it is one a browser draws safely.
   const images: DeckPreviewData["images"] = [];
   let spent = 0;
+  let pixels = 0;
   for (const [part, list] of uses.parts) {
     const { image, what } = await loadImage(zip, part, spent);
-    if (image) {
+    // Each part counts once, in the order the deck first uses it, against what all the pictures together may ask a browser to decode.
+    if (image && pixels + image.w * image.h > DECK_MAX_IMAGES_TOTAL_PIXELS) {
+      spend.omit("images");
+      for (const use of list) use.unshown("tooLarge");
+    } else if (image) {
       spent += image.bytes.length;
+      pixels += image.w * image.h;
       images.push(image);
       for (const use of list) use.at(images.length - 1);
     } else for (const use of list) use.unshown(what);
   }
-  return { cx, cy, slides, layers, images, cut: spend.cut, ...(stopped ? { stopped: true as const } : {}) };
+  return { cx, cy, slides, layers, images, cut: spend.cut, left: LEFT_KINDS.filter((k) => spend.left.has(k)), ...(stopped ? { stopped: true as const } : {}) };
 
   async function readSlide(xml: string, path: string, rels: Map<string, Rel>, found: Found | null, c: LayerCtx): Promise<Slide | null> {
     const master = found?.master;
@@ -274,6 +322,8 @@ export async function parseDeckPreview(bytes: Uint8Array, name: string): Promise
           readCSld(sc, env, cs);
           return Walk.Done;
         }
+        // Transitions come wrapped in a choice of their own: how the slide plays, not what it holds.
+        if (name !== "mc:AlternateContent") c.spend.unknown(name);
       });
     });
     events.left -= Math.min(events.left, startEvents - own.left);

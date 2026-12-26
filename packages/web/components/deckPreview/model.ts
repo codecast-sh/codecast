@@ -95,6 +95,13 @@ export type Slide = {
   notes?: string;
 };
 
+/**
+ * What a deck holds that the page does not show, by kind: comments made on slides, shapes the reader cannot draw, pictures it left out for
+ * want of room, and anything else it has no reading for. `LEFT_KINDS` is the order the page names them in.
+ */
+export const LEFT_KINDS = ["comments", "shapes", "images", "other"] as const;
+export type Left = (typeof LEFT_KINDS)[number];
+
 export type DeckPreviewData = {
   /** The slide size in EMU. */
   cx: number;
@@ -104,6 +111,8 @@ export type DeckPreviewData = {
   images: PreviewImage[];
   /** The reader stopped before the end (a cap), or cut a shape or some text. */
   cut: boolean;
+  /** What the deck holds that is not shown, in the order of `LEFT_KINDS`; empty for an ordinary deck. */
+  left: Left[];
   /** The reader stopped before the last slide: slides are missing, and not only a part of one. */
   stopped?: true;
 };

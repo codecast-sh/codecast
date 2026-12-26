@@ -55,6 +55,7 @@ export function readTable(sc: Scanner, env: Omit<TextEnv, "units">, box: Box): S
       rows.push(readRow(sc, env, rows.length, cols.length, open, { first, band, styleId }));
       return Walk.Done;
     }
+    spend.unknown(name);
   });
   if (!rows.length || !cols.length) return undefined;
   return { k: "tbl", ...box, cols, rows };
@@ -75,7 +76,10 @@ function readRow(sc: Scanner, env: Omit<TextEnv, "units">, index: number, ncols:
   // The text of all the cells of a row shares one cap.
   const units = new Units(DECK_MAX_ROW_UNITS);
   eachChild(sc, (name) => {
-    if (name !== "a:tc") return;
+    if (name !== "a:tc") {
+      spend.unknown(name);
+      return;
+    }
     const hMerge = sc.attr("hMerge") === "1" || sc.attr("hMerge") === "true";
     const span = intAttr(sc.attr("gridSpan"), 1, DECK_MAX_COLS, 1)!;
     const rowSpan = intAttr(sc.attr("rowSpan"), 1, DECK_MAX_ROWS, 1)!;
@@ -111,6 +115,7 @@ function readRow(sc: Scanner, env: Omit<TextEnv, "units">, index: number, ncols:
         });
         return Walk.Done;
       }
+      spend.unknown(n);
     });
     if (at >= ncols) {
       spend.cut = true;
