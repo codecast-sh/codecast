@@ -9,7 +9,7 @@ import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { isClosedSession, isReservedDevice, settingsAfterSnippet, stableModeOf, type DeviceSnippetChange, managedIdsAfter, type ProviderKeyCommand, isAgentSetupTool, type AgentToolSetupStatus, cloudAgentProviderOfSession, isCloudAgentActionName, isCloudAgentLoginState, type CloudAgentLoginStateName } from "@codecast/shared/contracts";
 import { deviceTokenCaller, verifyApiToken } from "./apiTokens";
-import { Id } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { canAccessConversation } from "./lib/access";
 import { runnerDeviceOf } from "./lib/runnerDevice";
@@ -1037,6 +1037,7 @@ export const listDevices = query({
         // Owner-only, like ssh_host (peer-transport.md).
         tailnet: d.tailnet ?? undefined,
         direct_links_off: d.direct_links_off ?? undefined,
+        host_browser: d.host_browser ?? undefined,
         reserved_for: d.reserved_for ?? undefined,
         peer_links: peerLinksFrom(d.device_id),
         online: now - d.last_seen < DEVICE_ONLINE_MS,
@@ -1267,6 +1268,7 @@ export const listAgentBoxes = query({
       last_seen: number;
       local_project_roots: string[];
       cli_version: string | undefined;
+      host_browser: Doc<"devices">["host_browser"];
     }> = [];
     for (const { device: d, runner, teamId, canEdit } of await listTeamMachines(ctx, userId)) {
       out.push({
@@ -1291,6 +1293,7 @@ export const listAgentBoxes = query({
         last_seen: bucketTs(d.last_seen)!,
         local_project_roots: d.local_project_roots ?? [],
         cli_version: d.cli_version ?? undefined,
+        host_browser: d.host_browser ?? undefined,
       });
     }
     return out.sort((a, b) => b.last_seen - a.last_seen);

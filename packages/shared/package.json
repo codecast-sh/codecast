@@ -19,6 +19,7 @@
     "./contracts/accessHeaders": "./contracts/accessHeaders.ts",
     "./contracts/ingestEndpoint": "./contracts/ingestEndpoint.ts",
     "./contracts/convexSite": "./contracts/convexSite.ts",
+    "./contracts/hostBrowser": "./contracts/hostBrowser.ts",
     "./contracts/closeCascade": "./contracts/closeCascade.ts",
     "./contracts/prClearSetting": "./contracts/prClearSetting.ts",
     "./contracts/githubScopes": "./contracts/githubScopes.ts",
