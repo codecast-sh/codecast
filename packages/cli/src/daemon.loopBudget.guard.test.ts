@@ -122,7 +122,7 @@ const ROWS: Row[] = [
   { file: D, name: "healSqueezedAgentWindows", kind: "function", minLines: 8, mustContain: "planLeadPaneHeal" },
   { file: D, name: "reconcileSessionLiveness", kind: "function", minLines: 20, mustContain: "list-panes" },
   { file: D, name: "prewarmRecentlyActiveSessions", kind: "function", minLines: 20, mustContain: "readAgentStatusFiles" },
-  { file: D, name: "checkDiskVersionMismatch", kind: "function", minLines: 10, mustContain: "restartDaemonProcess" },
+  { file: D, name: "checkDiskVersionMismatch", kind: "function", minLines: 10, mustContain: "plannedRestart" },
   { file: D, name: "saveDaemonState", kind: "function", minLines: 5, mustContain: "STATE_FILE" },
   { file: D, name: "readDaemonState", kind: "function", minLines: 5, mustContain: "STATE_FILE" },
   { file: D, name: "resolveTurnEndStatus", kind: "function", minLines: 15, mustContain: "declaredSettleVerdict" },
