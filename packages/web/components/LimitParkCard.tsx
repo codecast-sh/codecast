@@ -53,7 +53,7 @@ export function LimitParkCard({
     ? latestSessionCommand(s.sessionCommands, (r) => r.kind === "switch" && r.conversation_id === conversationId)
     : undefined));
   const requestedTarget = switchRow && switchRow.result !== DISPATCH_REFUSED && !switchRow.error ? switchRow.profile : undefined;
-  const { now, device, codex, ownLogin, login, spentWindow, resetAt, phase } = useLimitRecovery(conversationId, timestamp, live, requestedTarget, parseLimitResetAt(message, timestamp));
+  const { now, device, codex, ownLogin, onMachineLogin, login, spentWindow, resetAt, seenOpen, phase } = useLimitRecovery(conversationId, timestamp, live, requestedTarget, parseLimitResetAt(message, timestamp));
   const busy = switchPending(switchRow, now);
   const resetPassed = resetAt != null && now >= resetAt;
   // Codex's banner never says which window closed; its meter does.
@@ -125,6 +125,8 @@ export function LimitParkCard({
   // tooltip so the card can be checked against the terminal.
   const when = resetAt == null
     ? null
+    : seenOpen
+      ? "window open again"
     : resetPassed
       ? `window reset ${formatAgo(now - resetAt)}`
       : `resets ${formatResetPhrase(resetAt, now)}`;
@@ -143,9 +145,12 @@ export function LimitParkCard({
     next = `${windowLabel.replace(/ limit$/, "")} is out${best ? "" : " on every account"} — continue on ${otherModelLabel}, or it waits for the reset.`;
   } else if (!device) {
     next = "Parked until the window resets — send a message after that.";
-  } else if (codex && !ownLogin && (device.auto_continue || device.auto_switch)) {
+  } else if (onMachineLogin && (device.auto_continue || device.auto_switch)) {
     nextIcon = <TimerReset className="h-3 w-3 shrink-0 text-sol-cyan" />;
     next = "Resumes on its own when the window resets — nothing to do.";
+  } else if (codex && !ownLogin && (device.auto_continue || device.auto_switch)) {
+    // Still on a login the machine has left: its own reset wakes nothing.
+    next = "Parked until this machine's current ChatGPT login has room, or you continue it.";
   } else if (codex) {
     next = "Parked until you continue it.";
   } else if (device.auto_switch && exhausted) {

@@ -4,8 +4,8 @@
 // target, that proposal is the account. Web's park card and the phone's
 // recovery banner both read and act through here.
 
-import { fleetAccount, type CcUsage } from "@codecast/convex/convex/ccAccountsShared";
-import { classifyApiErrorBanner, fallbackProfiles, labeledUsageWindows, livePercent, modelLimitFamily, pendingProposal } from "@codecast/shared/contracts";
+import { AUTO_SWITCH_ATTEMPT_EVIDENCE_MS, fleetAccount, type CcUsage } from "@codecast/convex/convex/ccAccountsShared";
+import { classifyApiErrorBanner, fallbackProfiles, labeledUsageWindows, livePercent, modelLimitFamily, isUsageExhausted, pendingProposal } from "@codecast/shared/contracts";
 import { commitModelChange } from "./modelSwitch";
 import { useInboxStore } from "../store/inboxStore";
 import { isParkedDispatchError } from "../store/mutativeMiddleware";
@@ -31,6 +31,15 @@ export function codexSessionLogin(device: any, account: string | null | undefine
   if (!account) return codexActiveProfile(device);
   const profiles: LimitProfile[] = device?.codex_accounts?.profiles ?? [];
   return profiles.find((p) => p.name === account || p.email === account);
+}
+
+/** When a login's meter was read with room after a park, or undefined. The same
+ *  evidence the recovery loop continues on (decideAutoSwitch): a reading taken
+ *  right after the park can still lag it, so only a settled one counts. */
+export function meterSeenOpenAt(usage: CcUsage | undefined, parkedAt: number, now: number): number | undefined {
+  if (!usage || usage.fetched_at < parkedAt + AUTO_SWITCH_ATTEMPT_EVIDENCE_MS) return undefined;
+  // `now` ticks coarsely, so a fresh reading can be ahead of it.
+  return isUsageExhausted(usage, now) ? undefined : Math.min(usage.fetched_at, now);
 }
 
 /** The account the session ran on (fleet), and the best other one to continue
