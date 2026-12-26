@@ -30,6 +30,7 @@ afterAll(() => { mock.module("../useQueryNoThrow", () => realQuery); mock.module
 const { createRoot } = await import("react-dom/client");
 const { useInboxStore } = await import("../../store/inboxStore");
 const { usePlanChanges } = await import("../usePlanChanges");
+const { comparisonStats, OPEN_COMPARE_CHARS, MAX_COMPARE_CHARS } = await import("../../lib/planChanges");
 const { useSyncPlanReview } = await import("../useSyncPlanReview");
 
 const PLAN = "p57aaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -161,4 +162,69 @@ test("the feeder keeps the person's own sent notes and drops everything cached f
   expect(useInboxStore.getState().planSentNotes).toEqual({});
   expect(Object.keys(useInboxStore.getState().planRounds)).toEqual([`${OTHER}:1`]);
   await act(() => root.unmount());
+});
+
+// What a big plan costs on open: the work done is counted (comparisonStats), never timed.
+const filler = (chars: number, tail: string) => {
+  const rows: string[] = [];
+  for (let n = 0; rows.join("\n\n").length < chars; n++) rows.push(`Paragraph ${n} says the work goes on as planned for everyone`);
+  return `${rows.join("\n\n")}\n\n${tail}`;
+};
+
+test("an ordinary plan has its counts at open: the comparison ran once, with no press", async () => {
+  current = text(3, " in the afternoon");
+  answers["round:2"] = { round: 2, text: text(2, " at noon"), hash: "h2" };
+  const before = comparisonStats.runs;
+  const m = await mount();
+  expect(seen!.counts).toEqual({ added: 0, changed: 1, removed: 0 });
+  expect(comparisonStats.runs - before).toBe(1);
+  await m.unmount();
+});
+
+test("two rounds with the same text run no comparison at all", async () => {
+  answers["round:2"] = { round: 2, text: current, hash: "h2" };
+  const before = comparisonStats.runs;
+  const m = await mount();
+  await act(() => { seen!.toggle(); });
+  expect(seen!.state).toBe("same");
+  expect(comparisonStats.runs).toBe(before);
+  await m.unmount();
+});
+
+test("a big plan opens without a comparison, and compares once after the press", async () => {
+  current = filler(OPEN_COMPARE_CHARS + 2_000, "The tail says Friday");
+  answers["round:2"] = { round: 2, text: filler(OPEN_COMPARE_CHARS + 2_000, "The tail says Monday"), hash: "h2" };
+  const before = comparisonStats.runs;
+  const m = await mount();
+  // Open: nothing compared, and the page never says "No changes" for texts it did not compare.
+  expect(comparisonStats.runs).toBe(before);
+  expect(seen!.state).toBe("ready");
+  expect(seen!.counts).toBeUndefined();
+  await act(() => { seen!.toggle(); });
+  expect(seen!.state).toBe("working");
+  expect(comparisonStats.runs).toBe(before);
+  await act(async () => { await new Promise((r) => setTimeout(r, 120)); });
+  expect(comparisonStats.runs - before).toBe(1);
+  expect(seen!.state).toBe("ready");
+  expect(seen!.counts).toEqual({ added: 0, changed: 1, removed: 0 });
+  expect(seen!.view).not.toBeNull();
+  // Closing and opening again reads the kept comparison: no second run.
+  await act(() => { seen!.toggle(); });
+  await act(() => { seen!.toggle(); });
+  await act(async () => { await new Promise((r) => setTimeout(r, 120)); });
+  expect(comparisonStats.runs - before).toBe(1);
+  await m.unmount();
+});
+
+test("a plan over the cap says it is too large and never compares, even after a press", async () => {
+  current = filler(MAX_COMPARE_CHARS + 1_000, "The tail says Friday");
+  answers["round:2"] = { round: 2, text: filler(MAX_COMPARE_CHARS + 1_000, "The tail says Monday"), hash: "h2" };
+  const before = comparisonStats.runs;
+  const m = await mount();
+  await act(() => { seen!.toggle(); });
+  await act(async () => { await new Promise((r) => setTimeout(r, 120)); });
+  expect(seen!.state).toBe("large");
+  expect(seen!.view).toBeNull();
+  expect(comparisonStats.runs).toBe(before);
+  await m.unmount();
 });

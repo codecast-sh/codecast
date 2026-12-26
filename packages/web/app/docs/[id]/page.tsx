@@ -14,7 +14,7 @@ import { DetailSplitLayout } from "../../../components/DetailSplitLayout";
 import { AuthGuard } from "../../../components/AuthGuard";
 import { AppLoader } from "../../../components/AppLoader";
 import { DocListContent } from "../page";
-import { RETYPABLE_DOC_TYPES, DOC_TYPE_LABELS, docTypeLabel, stripTitleHeading } from "@codecast/shared/docs";
+import { RETYPABLE_DOC_TYPES, DOC_TYPE_LABELS, docTypeLabel, stripTitleHeading, leadingHeading } from "@codecast/shared/docs";
 import { docTypeStyle } from "../../../lib/docTypeStyle";
 import { DocumentDetailLayout } from "../../../components/DocumentDetailLayout";
 import { LiveArtifactPage } from "../../../components/live/LiveArtifactPage";
@@ -41,6 +41,9 @@ import { DocDates } from "../../../components/DocDates";
 
 import { useWatchEffect } from "../../../hooks/useWatchEffect";
 import { modernPill, modernToneOf } from "../../../components/ui/modernLook";
+
+// The docs page draws the title apart from the blocks, so the Changes view takes it off the text and compares it by itself.
+const PLAN_READING = { prepare: stripTitleHeading, titleOf: leadingHeading };
 
 function DocTypeSelector({
   value,
@@ -119,7 +122,7 @@ function DocDetailContent() {
   const underRevision = planUnderRevision(planReview.review?.standing);
   // The text the page draws: the round's while somebody revises the plan, else the document's.
   const shownText = underRevision ? (planReview.roundText ?? detail?.content ?? "") : (listItem?.content || (data as any)?.content || "");
-  const changes = usePlanChanges(planOfDoc, planReview.review, shownText, stripTitleHeading);
+  const changes = usePlanChanges(planOfDoc, planReview.review, shownText, PLAN_READING);
 
   // The id may be a conversation's (malformed /docs/<conversationId> link).
   // When the server says "not a doc" and the id is a session we know, land in

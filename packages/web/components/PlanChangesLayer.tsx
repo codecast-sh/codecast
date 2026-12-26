@@ -8,6 +8,7 @@ import { createPortal } from "react-dom";
 import { ChevronsUpDown, History } from "lucide-react";
 import { useInboxStore } from "../store/inboxStore";
 import { useT } from "../hooks/useI18n";
+import { ChangeLabels, TitleChangeRow } from "./PlanChangeLabels";
 import { decorateChanges, watchRedraw, type Slot } from "../lib/planChangesDom";
 import type { ChangesView, PlacedNote } from "../lib/planChanges";
 import type { PlanUnit } from "../lib/planRoundDiff";
@@ -28,10 +29,12 @@ function EarlierNote({ item, round }: { item: PlacedNote; round: number }) {
 
 function GoneText({ unit }: { unit: PlanUnit }) {
   const t = useT();
+  // Removed code and a removed table keep their lines.
+  const lines = (unit.kind === "code" || unit.kind === "table") && unit.raw !== undefined;
   return (
     <div className="plan-gone-text" data-gone-kind={unit.kind}>
       <span className="sr-only">{t("Removed")}: </span>
-      {unit.kind === "code" ? <code className="font-mono text-[0.85em]">{unit.text}</code> : unit.kind === "heading" ? <strong>{unit.text}</strong> : unit.text}
+      {lines ? <pre className="font-mono text-[0.85em] whitespace-pre-wrap" data-gone-lines="">{unit.raw}</pre> : unit.kind === "heading" ? <strong>{unit.text}</strong> : unit.text}
     </div>
   );
 }
@@ -51,7 +54,7 @@ export function PlanChangesLayer({ view, reviewKey }: { view: ChangesView; revie
     const root = anchor.current?.parentElement;
     if (!root) return;
     try {
-      const made = decorateChanges(root, { was: view.was, now: view.now, diff: view.diff, noted, notedGone: view.notedGone, hasLost: view.hasLost, opened });
+      const made = decorateChanges(root, { was: view.was, now: view.now, diff: view.diff, noted, notedGone: view.notedGone, hasLost: view.hasLost, title: !!view.title, opened });
       setSlots(made.slots);
       setBroken(made.mismatch);
       const stop = watchRedraw(root, () => setRedraws((n) => n + 1));
@@ -82,7 +85,12 @@ export function PlanChangesLayer({ view, reviewKey }: { view: ChangesView; revie
             {goneNotes(slot.what.old).map((n) => <EarlierNote key={n.note._id} item={n} round={view.against} />)}
           </>
         ) : slot.what.kind === "notes" ? (
-          <>{(byUnit.get(slot.what.unit) ?? []).map((n) => <EarlierNote key={n.note._id} item={n} round={view.against} />)}</>
+          <>
+            {view.diff.units[slot.what.unit]?.labels?.length ? <ChangeLabels labels={view.diff.units[slot.what.unit].labels!} /> : null}
+            {(byUnit.get(slot.what.unit) ?? []).map((n) => <EarlierNote key={n.note._id} item={n} round={view.against} />)}
+          </>
+        ) : slot.what.kind === "title" ? (
+          view.title ? <TitleChangeRow title={view.title} /> : null
         ) : (
           <>{view.notes.filter((n) => n.place.state === "lost").map((n) => <EarlierNote key={n.note._id} item={n} round={view.against} />)}</>
         ),

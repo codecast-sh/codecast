@@ -15,6 +15,7 @@ export type SlotWhat =
   | { kind: "gone"; old: number }
   | { kind: "notes"; unit: number }
   | { kind: "lost" }
+  | { kind: "title" }
   | { kind: "fold"; id: string; units: number };
 
 export type Slot = { key: string; /** Where the layer draws into. */ target: HTMLElement; what: SlotWhat };
@@ -29,6 +30,8 @@ export type DecorateInput = {
   notedGone: ReadonlySet<number>;
   /** Earlier notes with no block of their own (an overview comment, a block that cannot be found) go first. */
   hasLost: boolean;
+  /** The title changed, and the page draws it apart from the blocks: the view puts it first. */
+  title: boolean;
   /** The folds the person opened. */
   opened: ReadonlySet<string>;
 };
@@ -68,6 +71,24 @@ export function collapsedText(root: HTMLElement): { text: string; at: Array<[Tex
   return { text, at };
 }
 
+/** A code block's text as written: every character, whitespace included, and where it sits (the page draws it in a <pre>, one trailing newline after the code). */
+export function rawText(root: HTMLElement): { text: string; at: Array<[Text, number]> } {
+  let text = "";
+  const at: Array<[Text, number]> = [];
+  const walk = (node: Node) => {
+    if (node.nodeType === 3) {
+      const t = node as Text;
+      for (let i = 0; i < t.data.length; i++) { text += t.data[i]; at.push([t, i]); }
+      return;
+    }
+    if (node.nodeType !== 1 || (node as HTMLElement).hasAttribute("data-reveal-slot")) return;
+    for (const child of Array.from(node.childNodes)) walk(child);
+  };
+  walk(root);
+  if (text.endsWith("\n")) { text = text.slice(0, -1); at.pop(); }
+  return { text, at };
+}
+
 type Piece = { from: number; to: number; was: string; gone: boolean };
 
 /**
@@ -75,7 +96,9 @@ type Piece = { from: number; to: number; was: string; gone: boolean };
  * its first mark, and the marks and the rest of the text go in after it. A late redraw of React's (an id that turns into a pill
  * once it loads) then finds its node where it left it. Returns what takes the marks away.
  */
-function drawWords(at: Array<[Text, number] | null>, words: readonly WordMark[]): () => void {
+function drawWords(at: Array<[Text, number] | null>, words: readonly WordMark[], raw = false): () => void {
+  // In code a replaced newline is drawn as a symbol, so the old text does not break the line it is shown on.
+  const shownWas = (was: string) => (raw ? was.replace(/\n/g, "\u21b5") : was);
   const byNode = new Map<Text, Piece[]>();
   const put = (node: Text, piece: Piece) => { const held = byNode.get(node); if (held) held.push(piece); else byNode.set(node, [piece]); };
   for (const w of words) {
@@ -108,7 +131,7 @@ function drawWords(at: Array<[Text, number] | null>, words: readonly WordMark[])
     pieces.forEach((p, i) => {
       const mark = document.createElement("mark");
       mark.setAttribute("data-diff-word", "");
-      if (p.was) mark.setAttribute("data-was", p.was);
+      if (p.was) mark.setAttribute("data-was", shownWas(p.was));
       if (p.gone) mark.setAttribute("data-gone", "");
       else mark.textContent = whole.slice(p.from, p.to);
       added.push(mark);
@@ -169,9 +192,9 @@ export function decorateChanges(container: HTMLElement, o: DecorateInput): { slo
     const el = units[i];
     attr(el, "data-diff", u.mark);
     if (!u.words?.length) return;
-    const { text, at } = collapsedText(el);
-    if (text !== o.now[i].text) return;
-    undo.push(drawWords(at, u.words));
+    const { text, at } = u.onRaw ? rawText(el) : collapsedText(el);
+    if (text !== (u.onRaw ? o.now[i].raw : o.now[i].text)) return;
+    undo.push(drawWords(at, u.words, !!u.onRaw));
   });
 
   // Where a block that is gone sat: between its neighbours, in the list or table they are in.
@@ -202,7 +225,15 @@ export function decorateChanges(container: HTMLElement, o: DecorateInput): { slo
     add(el, () => container.insertBefore(el, container.firstChild));
     slots.push({ key: "lost", target, what: { kind: "lost" } });
   }
-  for (const unit of o.noted) {
+  if (o.title) {
+    const { el, target } = makeSlot("block", 1);
+    add(el, () => container.insertBefore(el, container.firstChild));
+    slots.push({ key: "title", target, what: { kind: "title" } });
+  }
+  // A block that carries an earlier note, or says what kind of change it has, gets a slot under it.
+  const withSlot = new Set(o.noted);
+  o.diff.units.forEach((u, i) => { if (u.labels?.length) withSlot.add(i); });
+  for (const unit of withSlot) {
     const el = units[unit];
     if (!el) continue;
     const kind = o.now[unit].kind;
@@ -213,7 +244,7 @@ export function decorateChanges(container: HTMLElement, o: DecorateInput): { slo
   }
 
   // Quiet stretches fold: blocks all of whose units are unchanged and carry no note. A removed block or a note slot ends a stretch.
-  if (!o.diff.same) {
+  if (units.length && (!o.diff.same || o.title)) {
     const owner = new Map<HTMLElement, number[]>();
     units.forEach((el, i) => { const t = topOf(el); owner.set(t, [...(owner.get(t) ?? []), i]); });
     const quiet = (el: HTMLElement) => { const us = owner.get(el); return !!us && us.every((i) => o.diff.units[i].mark === "same" && !o.noted.has(i)) && !el.querySelector("[data-reveal-slot]"); };
