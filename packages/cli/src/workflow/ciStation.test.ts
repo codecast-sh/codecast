@@ -93,6 +93,26 @@ describe("cast flow ci: green is GitHub's", () => {
     expect(result.failing.map((f) => f.job)).toEqual(["test"]);
   });
 
+  // ci.yml disabled on GitHub, codecast's own pool running it: only the pool's status can make the head green.
+  describe("where the repository's own pool runs ci.yml and GitHub does not", () => {
+    const ciToml = { ".codecast/ci.toml": 'name = "app-ci"\n' };
+    const status = (context: string, state: string) => ({ __typename: "StatusContext", context, state, targetUrl: "https://codecast.sh/ci" });
+    const guard = status("GitGuardian", "SUCCESS");
+    test("another app's green check is not enough: it waits for the pool's, then is green", async () => {
+      const gh = fakeGh({ polls: [{ rollup: [guard] }, { rollup: [guard] }, { rollup: [guard, status("codecast/app-ci-landing", "PENDING")] }, { rollup: [guard, status("codecast/app-ci-landing", "SUCCESS")] }], workflows: {}, repoFiles: ciToml });
+      const { result } = await station(gh);
+      expect(result).toMatchObject({ green: true, no_ci: false });
+      expect(gh.calls.filter((c) => c.startsWith("pr view")).length).toBeGreaterThanOrEqual(5);
+    });
+    test("a pool that never reports times out, not green, and one that refused the head is red", async () => {
+      expect((await station(fakeGh({ polls: [{ rollup: [guard] }], workflows: {}, repoFiles: ciToml }))).result).toMatchObject({ green: false, timed_out: true, not_started: ["codecast/app-ci-landing"] });
+      expect((await station(fakeGh({ polls: [{ rollup: [status("codecast/app-ci-landing", "ERROR")] }], workflows: {}, repoFiles: ciToml }))).result).toMatchObject({ green: false, timed_out: false });
+    });
+    test("while GitHub still runs ci.yml its run decides without the pool's status", async () => {
+      expect((await station(fakeGh({ polls: [{ rollup: [check("test", "SUCCESS", 1)] }], repoFiles: ciToml }))).result.green).toBe(true);
+    });
+  });
+
   test("a repository that runs nothing on this pull request is green with no_ci, after a settle period", async () => {
     const gh = fakeGh({ polls: [{ rollup: [] }], workflows: { ".github/workflows/deploy.yml": "name: Deploy\non:\n  push:\n    branches: [main]\njobs:\n  d:\n    if: github.event.pull_request.merged\n" } });
     const { result, summary } = await station(gh);

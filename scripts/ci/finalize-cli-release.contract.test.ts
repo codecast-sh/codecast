@@ -832,7 +832,7 @@ jq -r "$filter" "$FIXTURES/$f"
     const later = (state: string, verify: string, pushedMinutesAgo?: number) =>
       gate([{ id: 2, on: "D", status: "completed", conclusion: verify, verify: ["completed", verify] }, { id: 1, on: "S", status: "completed", conclusion: "cancelled" }], { statuses: { D: [status(state)] }, pushedMinutesAgo });
     expect(await later("success", "failure")).toMatchObject({ code: 0, out: expect.stringContaining("codecast CI is green on D, which holds S") });
-    expect(await later("failure", "success")).toMatchObject({ code: 1, out: expect.stringContaining("codecast CI ended failure on D, the newest main run holding S") });
+    expect(await later("failure", "success")).toMatchObject({ code: 1, out: expect.stringContaining("codecast CI ended failure on D, the newest main commit holding S") });
     expect(await later("pending", "failure", 9)).toMatchObject({ code: 1, out: expect.stringContaining("reached no verdict") });
     expect(await later("pending", "success", 9)).toMatchObject({ code: 1, out: expect.stringContaining("reached no verdict") });
     expect(await later("pending", "success", 11)).toMatchObject({ code: 0, out: expect.stringContaining("CI verify is green on D, which holds S (run 2") });
@@ -844,6 +844,17 @@ jq -r "$filter" "$FIXTURES/$f"
     // The source's GitHub run was replaced: codecast's pass on a later commit holding it counts, as GitHub's would.
     expect(await gate([{ id: 2, on: "D", status: "in_progress", conclusion: null, verify: ["in_progress", null] }, { id: 1, on: "S", status: "completed", conclusion: "cancelled" }], { statuses: { D: [status("success")] } }))
       .toMatchObject({ code: 0, out: expect.stringContaining("codecast CI is green on D, which holds S") });
+  }, 60_000);
+
+  test("with no CI run on GitHub at all, codecast's statuses alone decide", async () => {
+    expect(await gate([], { statuses: { S: [status("success")] } })).toMatchObject({ code: 0, out: expect.stringContaining("codecast CI is green on S") });
+    expect(await gate([], { statuses: { S: [status("failure")] } })).toMatchObject({ code: 1, out: expect.stringContaining("codecast CI ended failure on S") });
+    // Still going on the source: no later commit stands in for it.
+    expect(await gate([], { statuses: { S: [status("pending")], D: [status("success")] } })).toMatchObject({ code: 1, out: expect.stringContaining("reached no verdict") });
+    // Superseded on the source: the later commit whose run replaced it decides.
+    expect(await gate([], { statuses: { S: [status("error")], D: [status("success")] } })).toMatchObject({ code: 0, out: expect.stringContaining("codecast CI is green on D, which holds S") });
+    expect(await gate([], { statuses: { S: [status("error")], D: [status("failure")] } })).toMatchObject({ code: 1, out: expect.stringContaining("codecast CI ended failure on D") });
+    expect(await gate([])).toMatchObject({ code: 1, out: expect.stringContaining("reached no verdict") });
   }, 60_000);
 
   test("a 502 from GitHub's API is retried, not fatal", async () => {
@@ -860,7 +871,7 @@ jq -r "$filter" "$FIXTURES/$f"
       const green = await gate([{ id: 2, on: "D", status: "completed", conclusion: "success", verify: ["completed", "success"] }, { id: 1, on: "S", ...own }]);
       expect(green).toMatchObject({ code: 0, out: expect.stringContaining("CI verify is green on D, which holds S (run 2") });
       const red = await gate([{ id: 2, on: "D", status: "completed", conclusion: "failure", verify: ["completed", "failure"] }, { id: 1, on: "S", ...own }]);
-      expect(red).toMatchObject({ code: 1, out: expect.stringContaining("CI verify ended failure on D, the newest main run holding S (run 2)") });
+      expect(red).toMatchObject({ code: 1, out: expect.stringContaining("CI verify ended failure on D, the newest main commit holding S (run 2)") });
     }
     // The later run is still going: the gate waits for it.
     expect(await gate([{ id: 2, on: "D", status: "in_progress", conclusion: null, verify: ["in_progress", null] }, { id: 1, on: "S", status: "completed", conclusion: "cancelled" }]))

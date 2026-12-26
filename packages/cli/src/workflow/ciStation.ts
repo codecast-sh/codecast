@@ -2,7 +2,9 @@
 // CI and writes the verdict as ci.json. Green is GitHub's own: every workflow
 // run on the head concluded success (GitHub already accounts for
 // continue-on-error and for jobs that gate on others) and every check from
-// outside Actions passed. Nothing else is ever green. A change that edits CI
+// outside Actions passed. Where codecast's own CI pool runs the repository's
+// workflow in GitHub's place (it is disabled there), the pool's status on the
+// head must be among them. Nothing else is ever green. A change that edits CI
 // itself is flagged beside the verdict (ci_changed), since CI cannot vouch for
 // a change to itself: the flow takes it to a person before Merge.
 //
@@ -22,6 +24,7 @@ import { createHash } from "node:crypto";
 import { spawnSync } from "../proc.js";
 import { LINE_PROFILE_REL_PATH, parseLineProfileText } from "../lineProfile.js";
 import { jobFailures, type CiFailure, type NamedFailure } from "@codecast/shared/contracts/ciFailures";
+import { poolCiOf } from "./poolCi.js";
 import { stationCli, type StationCli } from "./stationReexec.js";
 
 export type Gh = (args: string[]) => { code: number; out: string };
@@ -252,7 +255,7 @@ class Station {
   private repo = "";
   private files = new Map<string, string[] | null>();
   private moved = new Map<string, boolean>();
-  private expected = new Map<string, { names: string[]; unsure: boolean }>();
+  private expected = new Map<string, { names: string[]; unsure: boolean; pool: string | null }>();
   /** Each workflow's jobs as its file at the head declares them, by the workflow's name. */
   private workflowJobs = new Map<string, Record<string, WorkflowJob>>();
   private holds = new Map<string, boolean>();
@@ -326,6 +329,8 @@ class Station {
       const lost = [...reruns.keys()].filter((id) => !ciRuns.some((r) => r.databaseId === id));
       // A workflow registers its run only when it starts: one that has not yet is still to come.
       const missing = expected.names.filter((n) => !ciRuns.some((r) => r.workflowName === n));
+      const poolMissing = !!expected.pool && !checks.some((c) => c.name === expected.pool);
+      if (poolMissing) missing.push(expected.pool!);
       const running = checks.filter((c) => !c.done).map((c) => c.name);
 
       let waitingOn: string | null = null;
@@ -342,7 +347,8 @@ class Station {
           result.failing.push(stationFailure(`#${o.pr} has a merge conflict with ${pr.baseRefName || "its base"}, so GitHub runs no CI on it. Rebase it and push.`));
           return `CI red on #${o.pr}: it has a merge conflict, so GitHub runs no CI on it`;
         }
-        if (expected.names.length || expected.unsure) waitingOn = "no workflow run yet";
+        if (poolMissing) waitingOn = `${expected.pool} not posted yet`;
+        else if (expected.names.length || expected.unsure) waitingOn = "no workflow run yet";
         else if (!outside.length) {
           if (this.now() - started < NO_CI_SETTLE_MS) waitingOn = "no workflow run yet";
           else noCi = true;
@@ -397,7 +403,7 @@ class Station {
   }
 
   /** The pull request, the workflow runs on its head, its files and the workflows it should run; or why they could not be read. */
-  private read(): { pr: any; runs: HeadRun[]; files: string[] | null; expected: { names: string[]; unsure: boolean } } | string {
+  private read(): { pr: any; runs: HeadRun[]; files: string[] | null; expected: { names: string[]; unsure: boolean; pool: string | null } } | string {
     const view = this.gh(["pr", "view", String(this.o.pr), "--json", "url,headRefOid,headRefName,baseRefName,baseRefOid,mergeable,statusCheckRollup"]);
     if (view.code !== 0) return `gh pr view failed: ${view.out.trim().split("\n").slice(-3).join(" | ")}`;
     let pr: any;
@@ -444,15 +450,21 @@ class Station {
   /**
    * The workflows a push to this pull request runs, by the name its runs carry, read from each active workflow
    * file at the head; `unsure` when one could not be read or its filters decided. With nothing expected and
-   * nothing unsure, the repository runs no CI on this pull request.
+   * nothing unsure, the repository runs no CI on this pull request. `pool` is the status codecast's own CI pool posts
+   * on the head, when the base's ci.toml names a pool and the workflow it runs is not active on GitHub.
    */
-  private expectedWorkflows(pr: any, files: string[] | null): { names: string[]; unsure: boolean } | string {
+  private expectedWorkflows(pr: any, files: string[] | null): { names: string[]; unsure: boolean; pool: string | null } | string {
     const cached = this.expected.get(pr.headRefOid);
     if (cached) return cached;
     const list = this.gh(["api", "--paginate", `repos/${this.repo}/actions/workflows`, "--jq", '.workflows[] | select(.state == "active") | .path']);
     if (list.code !== 0) return `gh api actions/workflows failed: ${list.out.trim().split("\n").slice(-3).join(" | ")}`;
-    const out = { names: [] as string[], unsure: false };
-    for (const file of list.out.split("\n").map((l) => l.trim()).filter(Boolean)) {
+    const out = { names: [] as string[], unsure: false, pool: null as string | null };
+    const active = list.out.split("\n").map((l) => l.trim()).filter(Boolean);
+    const toml = this.gh(["api", `repos/${this.repo}/contents/.codecast/ci.toml?ref=${pr.baseRefOid}`, "--jq", ".content"]);
+    if (toml.code !== 0 && !/\b404\b|Not Found/i.test(toml.out)) return `gh api .codecast/ci.toml failed: ${toml.out.trim().split("\n").slice(-3).join(" | ")}`;
+    const pool = toml.code === 0 ? poolCiOf(Buffer.from(toml.out.replace(/\s/g, ""), "base64").toString("utf-8")) : null;
+    if (pool && !active.includes(pool.workflow)) out.pool = pool.landing;
+    for (const file of active) {
       const r = this.gh(["api", `repos/${this.repo}/contents/${file}?ref=${pr.headRefOid}`, "--jq", ".content"]);
       const wf = r.code === 0 ? parseWorkflow(Buffer.from(r.out.replace(/\s/g, ""), "base64").toString("utf-8"), file) : null;
       const runs = wf ? runsOnPullRequest(wf, { base: pr.baseRefName || "main", head: pr.headRefName ?? "" }, files) : null;

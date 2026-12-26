@@ -10,6 +10,9 @@
 //     reds in the branch's order: a red joins the open culprit owning a job it
 //     failed, names a new culprit (main_red), or is history (the job passed
 //     after it) or a baseline (no green is known to compare it with).
+//   A repository whose targets deploy on codecast's own runner has its pool's main
+//     verdicts judged too (noteRunnerMainRun): they carry their jobs and
+//     failures, so nothing is read from Actions and nothing is rerun.
 //   `recheck` reads a run whose verdict never came, `probeCandidates` asks
 //     whether earlier commits still have runs going, and `release` ends a hold.
 // Only CI is judged (a workflow that runs on pull requests too), only in a
@@ -28,6 +31,8 @@ import { recordExternalEventOnce } from "./externalEvents";
 import { commitBySha, mainCommitsAfter } from "./deployTargetsState";
 import type { CiRun } from "./ingest";
 import { MAIN_GREEN_EVENT, MAIN_RED_EVENT } from "@codecast/shared/contracts";
+import { RUNNER_MIRROR_WORKFLOW } from "@codecast/shared/contracts/deployTargets";
+import { siteUrl } from "./lib/siteUrl";
 import { parseFailures, type CiFailure } from "@codecast/shared/contracts/ciFailures";
 import {
   aggregateJobs, culpritOf, fixedBy, greenAfter, jobGone, lastGreenFor, parseWorkflowJobs, placeRed,
@@ -191,6 +196,62 @@ export async function noteMainCiRun(ctx: any, ci: Omit<CiRun, "team_id"> | null,
   await claimAttempt(ctx, id, attempt, ci.ok);
   return true;
 }
+
+/** A pool run's jobs as red main reads them: a matrix leg is `<job id>.<leg>` (cli ciRun). */
+type RunnerJobs = NonNullable<Doc<"commit_ci">["jobs"]>;
+
+/**
+ * The pool's finished verdict on a default-branch commit (ciVerdicts.record, ciLeases.adoptLanding), judged beside
+ * GitHub's runs, so red main sees the branch when GitHub runs no CI on it. Only where a deploy target of the workspace
+ * names the runner as its CI. A commit judged red by both is one culprit (raiseOrMerge). A red is placed as it stands,
+ * `reran: false`: a pool run cannot rerun only its failed jobs, and one that waited for the next main run to confirm it
+ * could wait forever, since nothing lands on a red main but its fix.
+ */
+export async function noteRunnerMainRun(ctx: any, ci: Omit<CiRun, "team_id">, jobs: RunnerJobs, team: Id<"teams">): Promise<boolean> {
+  const repository = normalizeRepository(ci.repository);
+  if (!repository || !ci.run_id || !ci.sha || !mainRedRepos().has(repository)) return false;
+  const workspace = `team:${team}`;
+  const targets: Doc<"deploy_targets">[] = await ctx.db.query("deploy_targets").withIndex("by_repository_name", (q: any) => q.eq("repository", repository)).take(50);
+  if (!targets.some((t) => !t.retired_at && t.workspace === workspace && t.ci_workflow === `runner:${ci.workflow}`)) return false;
+  const seen = await ctx.db.query("main_ci_runs").withIndex("by_repository_run", (q: any) => q.eq("repository", repository).eq("run_id", ci.run_id)).first();
+  if (seen) return false;
+  const now = Date.now();
+  const sha = ci.sha.toLowerCase();
+  const run = await ctx.db.insert("main_ci_runs", {
+    workspace, team_id: team, repository, branch: ci.branch ?? "main", workflow: ci.workflow, path: `.github/workflows/${RUNNER_MIRROR_WORKFLOW}`,
+    run_id: ci.run_id, attempt: 1, sha, seq: (await commitBySha(ctx, repository, sha))?.main_at ?? ci.at,
+    url: `${siteUrl()}/ci/${repository}/${sha}`, state: "judging", jobs: [], failed: [], failing: [], at: ci.at, updated_at: now,
+  });
+  const ran = jobs.filter((j) => j.counts && !NOT_RUN.has(j.conclusion));
+  await ctx.scheduler.runAfter(0, internal.mainRed.judgeRunner, {
+    run, ok: ci.ok, jobs: ran.map((j) => ({ name: j.name, ok: !jobFailed(j.conclusion) })), failing: kept(ran.filter((j) => jobFailed(j.conclusion)).flatMap((j) => j.failing)),
+  });
+  return true;
+}
+
+/** Settle a pool run: which failed jobs only aggregate others is the workflow file's to say, so this reads it. */
+export const judgeRunner = internalAction({
+  args: { run: v.id("main_ci_runs"), ok: v.boolean(), jobs: v.array(jobValidator), failing: v.array(failureValidator) },
+  handler: async (ctx, args): Promise<string> => {
+    const row: Doc<"main_ci_runs"> | null = await ctx.runQuery(internal.mainRed.runRow, { run: args.run });
+    if (!row || row.state !== "judging") return "stale";
+    const red = args.jobs.filter((j) => !j.ok).map((j) => j.name);
+    let file: ReturnType<typeof parseWorkflowJobs> = null;
+    if (red.length > 1) {
+      // Without the file every failed job counts as its own: a wider culprit, never a missed one.
+      const auth = await tokenFor(ctx, row).catch(() => null);
+      file = auth ? await workflowFile(auth.token, row).catch(() => null) : null;
+    }
+    const idOf = (name: string) => name.split(".")[0]!;
+    const redIds = new Set(red.map(idOf));
+    const aggregates = new Set((file ?? []).filter((j) => redIds.has(j.id) && j.needs.some((n) => n !== j.id && redIds.has(n))).map((j) => j.id));
+    const own = red.filter((name) => !aggregates.has(idOf(name)));
+    const failed = args.ok ? [] : own.length ? own : [row.workflow];
+    const named = args.failing.filter((f) => failed.some((name) => idOf(name) === idOf(f.job)));
+    const failing = args.ok ? [] : named.length ? named : [{ job: failed[0]!, test: null, assertion: null, file: null, line: null, excerpt: `${row.workflow} ended red: ${row.url ?? row.sha}` }];
+    return await ctx.runMutation(internal.mainRed.settle, { run: row._id, attempt: row.attempt, verdict: args.ok ? "green" : "red", jobs: args.jobs, failed, failing, reran: false });
+  },
+});
 
 /** A red-main step that threw inside the webhook drain, tried once more on its own. */
 export const noteLater = internalMutation({

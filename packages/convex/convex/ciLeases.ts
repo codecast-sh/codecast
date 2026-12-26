@@ -26,8 +26,10 @@ import { requireUserOrToken } from "./lib/auth";
 import { kickAutoDeploy, teamKey } from "./deployTargetsCi";
 import { routedTeamFor, runnerMainCiRun } from "./ciVerdicts";
 import { recordCiRun } from "./ingest";
+import { noteRunnerMainRun } from "./mainRed";
 import { internal } from "./_generated/api";
 import { CI_POOL_REPOSITORY } from "./ciPool";
+import { installationRoutingRepoTo } from "./githubApp";
 
 export { LEASE_TTL_MS, MAX_ATTEMPTS };
 
@@ -107,7 +109,7 @@ async function supersedeBelow(ctx: any, team: Id<"teams">, repository: string, l
  * comes without one), its main run takes its passed landing run's verdict (adoptLanding) rather than queueing.
  * `look` says the commits were read off main and may span several pushes, so that verdict is the tip's alone.
  */
-async function enqueueCommits(ctx: any, team: Id<"teams">, repository: string, l: Lane, ev: Event, commits: QueuedCommit[], opts: { landing?: string; tip?: string; askedRunId?: string; look?: boolean } = {}): Promise<number> {
+async function enqueueCommits(ctx: any, team: Id<"teams">, repository: string, l: Lane, ev: Event, commits: QueuedCommit[], opts: { landing?: string; tip?: string; askedRunId?: string; look?: boolean; forkPr?: number } = {}): Promise<number> {
   const { landing, askedRunId } = opts;
   const now = Date.now();
   let added = 0;
@@ -124,7 +126,7 @@ async function enqueueCommits(ctx: any, team: Id<"teams">, repository: string, l
     }
     const id = await ctx.db.insert("ci_leases", {
       workspace: teamKey(team), team_id: team, repository, sha, lane: l, event: ev,
-      ...(landing ? { landing } : {}), ...(askedRunId ? { asked_run_id: askedRunId } : {}), ...(c.before ? { before: sha40(c.before) } : {}),
+      ...(landing ? { landing } : {}), ...(opts.forkPr ? { fork_pr: opts.forkPr } : {}), ...(askedRunId ? { asked_run_id: askedRunId } : {}), ...(c.before ? { before: sha40(c.before) } : {}),
       status: "queued", attempts: 0, queued_at: now, updated_at: now,
     });
     await postLeaseStatus(ctx, id);
@@ -171,7 +173,10 @@ async function adoptLanding(ctx: any, team: Id<"teams">, repository: string, sha
   await postLeaseStatus(ctx, id);
   // Main is watched as if the pool had run it: the red-main alert hears the pass (ciVerdicts.record does this for a main run).
   const mainRun = runnerMainCiRun({ ...row, run_kind: "main", run_id: row.run_id ?? landing.run_id ?? String(landing._id) }, repository, pool.branch, now);
-  if (mainRun) await recordCiRun(ctx, { ...mainRun, team_id: team });
+  if (mainRun) {
+    await recordCiRun(ctx, { ...mainRun, team_id: team });
+    await noteRunnerMainRun(ctx, mainRun, row.jobs ?? [], team);
+  }
   await kickAutoDeploy(ctx, repository, adopted);
   return true;
 }
@@ -202,9 +207,41 @@ export async function enqueueFromWebhook(ctx: any, eventType: string, action: st
   const pr = payload.pull_request ?? {};
   const q = pullRequestQueue({ action: action ?? "", repository, headRepository: normalizeRepository(pr.head?.repo?.full_name) ?? null, baseRef: String(pr.base?.ref ?? ""), headSha: String(pr.head?.sha ?? ""), headRef: String(pr.head?.ref ?? ""), branch: pool.branch });
   if ("skip" in q) return { queued: 0, why: q.skip };
+  if (q.fork) {
+    // Whether its people may run code here is GitHub's to say, which a mutation cannot ask: ciForkGate queues or refuses it.
+    const installation = await installationRoutingRepoTo(ctx, repository, team);
+    if (!installation) return { queued: 0, why: "from a fork, and no App installation to ask about its people" };
+    await ctx.scheduler.runAfter(0, internal.ciForkGate.decide, {
+      team_id: team, repository, installation_id: installation.installation_id, ...(pool.name ? { name: pool.name } : {}),
+      action: action ?? "", pr: Number(pr.number), sha: q.commit.sha, landing: q.landing,
+      head_owner: pr.head?.repo?.owner?.login ?? null, author: pr.user?.login ?? null, sender: payload.sender?.login ?? null,
+    });
+    return { queued: 0, why: "from a fork: asking GitHub whether its people have write access" };
+  }
   for (const l of pool.lanes) queued += await enqueueCommits(ctx, team, repository, l, "pull_request", [q.commit], { landing: q.landing });
   return { queued };
 }
+
+/** Queue a fork's head that ciForkGate cleared, at exactly the sha the delivery named. Internal: no member's key reaches it. */
+export const enqueueFork = internalMutation({
+  args: { team_id: v.id("teams"), repository: v.string(), sha: v.string(), landing: v.string(), pr: v.number() },
+  handler: async (ctx, args): Promise<number> => {
+    const pool = await poolOf(ctx, args.team_id, args.repository);
+    let queued = 0;
+    for (const l of pool?.lanes ?? []) queued += await enqueueCommits(ctx, args.team_id, args.repository, l, "pull_request", [{ sha: args.sha }], { landing: args.landing, forkPr: args.pr });
+    return queued;
+  },
+});
+
+/** Whether the pool was ever asked to run this sha as a landing run. */
+export const hasLandingLease = internalQuery({
+  args: { team_id: v.id("teams"), repository: v.string(), sha: v.string() },
+  handler: async (ctx, args): Promise<boolean> => {
+    const pool = await poolOf(ctx, args.team_id, args.repository);
+    for (const l of pool?.lanes ?? []) if (await leaseAt(ctx, args.team_id, args.repository, args.sha, l, "pull_request")) return true;
+    return false;
+  },
+});
 
 /**
  * Post the lease's state on its commit as the GitHub status `codecast/<pool name>` (ciStatus.ts): pending from the
@@ -219,7 +256,7 @@ async function postLeaseStatus(ctx: any, lease: Id<"ci_leases">): Promise<void> 
 export const leaseExpired = (row: Pick<Doc<"ci_leases">, "status" | "heartbeat_at">, now: number) => row.status === "running" && (row.heartbeat_at ?? 0) < now - LEASE_TTL_MS;
 
 const view = (r: Doc<"ci_leases">, now: number) => ({
-  id: r._id, repository: r.repository, sha: r.sha, lane: r.lane, event: r.event, landing: r.landing ?? null, asked_run_id: r.asked_run_id ?? null, before: r.before ?? null,
+  id: r._id, repository: r.repository, sha: r.sha, lane: r.lane, event: r.event, landing: r.landing ?? null, fork_pr: r.fork_pr ?? null, asked_run_id: r.asked_run_id ?? null, before: r.before ?? null,
   status: r.status, host: r.host ?? null, run_id: r.run_id ?? null, attempts: r.attempts, heartbeat_at: r.heartbeat_at ?? null,
   expired: leaseExpired(r, now), conclusion: r.conclusion ?? null, queued_at: r.queued_at, taken_from: r.taken_from ?? null,
 });
@@ -227,8 +264,8 @@ const view = (r: Doc<"ci_leases">, now: number) => ({
 /**
  * Commits a watcher saw land on main (the hosts' tick), oldest first, the last one main's tip (shared pushQueue), queued
  * for the pool unless already known; the tip takes its passed landing run's verdict (adoptLanding). Pushes only: a pull
- * request head is queued by GitHub's webhook alone (enqueueFromWebhook), which refuses a fork's, because a pool host
- * runs what it claims with the repository's secrets and any member's key can call this.
+ * request head is queued by GitHub's webhook alone (enqueueFromWebhook), which takes a fork's only from people with
+ * write access, because a pool host runs what it claims with the repository's secrets and any member's key can call this.
  */
 export const enqueue = mutation({
   args: { ...auth, repository: v.string(), lane, commits: v.array(v.object({ sha: v.string(), before: v.optional(v.string()) })), event: v.optional(event) },
