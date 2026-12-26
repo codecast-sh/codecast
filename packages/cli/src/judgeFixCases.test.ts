@@ -11,7 +11,7 @@ describe("ruled cases are counted per message (tc-34)", () => {
     { moment: "mo-652", finding: "sg-2621", expectation: "ex-3" },
     { moment: "mo-849", finding: "sg-2700", expectation: "ex-3" },
   ];
-  const message: Record<string, string | null> = { "mo-383": "sefi|oct7", "mo-382": "sefi|oct7", "mo-16": "italo|sep28", "mo-652": "italo|sep28", "mo-849": null };
+  const message: Record<string, string | null> = { "mo-383": "first-email", "mo-382": "first-email", "mo-16": "second-email", "mo-652": "second-email", "mo-849": null };
 
   test("twin moments of one email are one case, the first standing for the rest", () => {
     const out = ruledByMessage(cases, (c) => message[c.moment]!);
