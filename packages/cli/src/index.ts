@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import "./bunIsolation.js";
 import { LOGIN_PATH_FILENAME, recordLoginShellPath, withLoginShellPath } from "./loginShellPath.js";
-import { DEFAULT_WEB_URL, signInUrls } from "./config/readLocalConfig.js";
+import { DEFAULT_WEB_URL, readLocalConfig, signInUrls } from "./config/readLocalConfig.js";
 import { pickFields } from "./jsonFields.js";
 import { registerSessionParkingCommands } from "./sessionParkingCommand.js";
 import { registerDecisionsCommand } from "./decisionsCommand.js";
@@ -154,7 +154,7 @@ import { routeTmuxArgs, socketOfTmuxEnv } from "./tmuxRoute.js";
 import { editHarnessJson, removeHarnessFile, withHarnessCause, writeHarnessFile } from "./harness.js";
 import { isManagedInstall } from "./managedInstall.js";
 import { checkForUpdates, performUpdate, UPDATE_IN_PROGRESS, showUpdateNotice, getVersion, getMemoryVersion, getTaskVersion, getWorkVersion, getWorkflowVersion, getMessagingVersion, getVisualVersion, getForksVersion, getPublishVersion, getStateVersion, getBrowserVersion, getChatVersion, ensureCastAlias, isDevMode, updateRecentlyFailed, recordUpdateFailure, getDecideVersion, getCallsVersion, getLimitsVersion, getComputerVersion, getCheckVersion, getSkillsVersion, getPrVersion, getModsVersion, getSimVersion, getVaultVersion} from "./update.js";
-import { type SectionSpec, getSnippetTargets, installSectionToTargets, cutOwnedSections, REFERENCES_SECTION, installMessagingSnippet, installReferencesSnippet, installPublishSnippet, installBrowserSnippet, installChatSnippet, snippetStale, stampSnippet } from "./snippets.js";
+import { type SectionSpec, getSnippetTargets, installSectionToTargets, cutOwnedSections, findOwnedSections, REFERENCES_SECTION, installMessagingSnippet, installReferencesSnippet, installPublishSnippet, installBrowserSnippet, installChatSnippet, snippetStale, stampSnippet } from "./snippets.js";
 import { installAllStableHooks, parseStableHookClient, removeAllStableHooks, runStableContextHook } from "./stableContext.js";
 import { isCredentialHelperFastPath, isRelayHookArgv, isStableContextFastPath as isStableContextFastPathArgv, isTaskContextFastPath, MESSAGING_ONLY_NO_DAEMON_MESSAGE, messagingOnly, runFastPath } from "./fastPath.js";
 import { DAEMON_BUILD_ID } from "./daemonBuildId.js";
@@ -752,6 +752,16 @@ function readConfig(): Config | null {
     if (storedPlain) writeConfig(config);
   }
   return serverOverlay.apply(config);
+}
+
+/**
+ * The config for a command that changes a setting or signs in, and writes the
+ * whole file back. readConfig answers null when the sign-in token cannot be
+ * decrypted, and starting from {} then would drop every other key; this keeps
+ * them, with the token still as stored.
+ */
+function readConfigToEdit(): Config {
+  return readConfig() ?? readLocalConfig() ?? {};
 }
 
 function writeConfig(config: Config): void {
@@ -1751,8 +1761,8 @@ async function runOnboarding(config: Config): Promise<void> {
   if (process.stdin.isTTY) {
     await promptProjectSelection(config);
     await promptTeamSelection(config);
-    await promptMemoryEnablement();
-    await promptStableEnablement();
+    await promptMemoryEnablement(config);
+    await promptStableEnablement(config);
 
     if (!ensureTmux()) {
       try {
@@ -1773,16 +1783,18 @@ async function runOnboarding(config: Config): Promise<void> {
       writeConfig(config);
       await updateSyncSettingsOnServer(config);
     }
-    await promptMemoryEnablement(false);
+    await promptMemoryEnablement(config, false);
     // Skills default on like memory: they cost nothing until invoked.
-    await installSkillsSnippet(true);
-    config.skills_enabled = true;
-    config.skills_version = getSkillsVersion();
-    writeConfig(config);
+    if (config.skills_enabled !== false) {
+      await installSkillsSnippet(true);
+      config.skills_enabled = true;
+      config.skills_version = getSkillsVersion();
+      writeConfig(config);
+    }
     console.log(`${fmt.muted("Applied:")}`);
     console.log(`  ${fmt.value("Sync: all projects")}     ${fmt.muted("change:")} ${fmt.cmd("cast sharing")} ${fmt.muted("(or Set up with an agent on the web)")}`);
-    console.log(`  ${fmt.value("Agent memory: on")}       ${fmt.muted("change:")} ${fmt.cmd("cast memory --disable")}`);
-    console.log(`  ${fmt.value("Skills: on")}             ${fmt.muted("change:")} ${fmt.cmd("cast install skills --disable")}`);
+    console.log(`  ${fmt.value(config.memory_enabled ? "Agent memory: on " : "Agent memory: off")}      ${fmt.muted("change:")} ${fmt.cmd(config.memory_enabled ? "cast memory --disable" : "cast memory")}`);
+    console.log(`  ${fmt.value(config.skills_enabled ? "Skills: on " : "Skills: off")}            ${fmt.muted("change:")} ${fmt.cmd(`cast install skills${config.skills_enabled ? " --disable" : ""}`)}`);
     console.log(`  ${fmt.value("Stable context: off")}    ${fmt.muted("change:")} ${fmt.cmd("cast stable solo")}\n`);
     ensureTmux();
   }
@@ -1826,7 +1838,7 @@ async function runOnboarding(config: Config): Promise<void> {
 async function runLogin(setupToken: string): Promise<void> {
   console.log("\n=== cast Login ===\n");
   console.log("Exchanging setup token...\n");
-  const { convexUrl, webUrl } = signInUrls(readManagedProfile(), readConfig());
+  const { convexUrl, webUrl } = signInUrls(readManagedProfile(), readConfigToEdit());
 
   try {
     const response = await cliFetch(`${convexUrl.replace(".cloud", ".site")}/cli/exchange-token`, {
@@ -1852,7 +1864,7 @@ async function runLogin(setupToken: string): Promise<void> {
 
     const result = await response.json();
 
-    const existingConfig = readConfig();
+    const existingConfig = readConfigToEdit();
     const config: Config = {
       ...existingConfig,
       user_id: result.user_id,
@@ -1897,7 +1909,7 @@ function authFallbackHint(webUrl: string, opts: { enrolling?: boolean } = {}): s
 async function runAuth(opts: { query?: Record<string, string> } = {}): Promise<void> {
   console.log(`\n${c.bold}cast${c.reset} ${fmt.muted("Authentication")}\n`);
   // A managed profile, the environment or config.json names the deployment this machine signs in to.
-  const { convexUrl, webUrl } = signInUrls(readManagedProfile(), readConfig());
+  const { convexUrl, webUrl } = signInUrls(readManagedProfile(), readConfigToEdit());
 
   const agents = detectAgents();
   if (agents.length > 0) {
@@ -1976,7 +1988,7 @@ async function runAuth(opts: { query?: Record<string, string> } = {}): Promise<v
     process.exit(1);
   }
 
-  const existingConfig = readConfig();
+  const existingConfig = readConfigToEdit();
   const config: Config = {
     ...existingConfig,
     user_id: authResult.userId,
@@ -2442,7 +2454,8 @@ function uninstallSkillsSnippet(): void {
 // boot-after-self-update (via the hidden `snippets-refresh` command) — a
 // daemon that self-updates never runs the interactive paths, and without this
 // its feature snippets stayed at the old version until a human ran `cast
-// update`. Mutates `config` (messaging backfill) and persists when it does.
+// update`. Restores missing on/off keys first (restoreMissingKeys), in
+// `config` and on disk.
 /**
  * The snippets installSnippetSection writes straight from the catalog. Install,
  * refresh and the `cast install` table all derive from this one list, so a new
@@ -2467,8 +2480,31 @@ function snippetDescriptor(slug: string) {
   return d;
 }
 
+/**
+ * Turn the key back on for every section that is on disk with no key at all:
+ * a refresh skips a section without one, so it would stay at its old text for
+ * good. An explicit false is the person's choice and stands. Returns the keys
+ * it set in `config`; the caller saves.
+ */
+function restoreMissingKeys(config: Record<string, any>): Record<string, true> {
+  const texts = getSnippetTargets().map((t) => fs.existsSync(t.filePath) ? fs.readFileSync(t.filePath, "utf-8") : "");
+  const restored: Record<string, true> = {};
+  for (const [key, spec] of Object.entries(SECTION_BY_ENABLED_KEY)) {
+    if (config[key] === undefined && texts.some((text) => findOwnedSections(text, spec).length > 0)) restored[key] = true;
+  }
+  Object.assign(config, restored);
+  return restored;
+}
+
 async function refreshEnabledSnippets(config: Record<string, any>): Promise<void> {
   if (messagingOnly(config)) return;
+  // Saved through a fresh read: `config` may predate a long download.
+  const saved = readConfigToEdit();
+  const restored = restoreMissingKeys(saved);
+  if (Object.keys(restored).length > 0) {
+    writeConfig(saved);
+    Object.assign(config, restored);
+  }
   if (config.memory_enabled) installMemorySnippet(true);
   if (config.task_enabled) installTaskSnippet(true);
   if (config.work_enabled) installWorkSnippet(true);
@@ -2521,8 +2557,10 @@ function uninstallOrchestration(): void {
 // interactive=false (piped/headless install) applies the prompt's default
 // answer — memory on — through the exact same install path, so the two modes
 // can't drift.
-async function promptMemoryEnablement(interactive = true): Promise<void> {
-  const config = readConfig() || {};
+// Writes through the caller's `config`: onboarding saves that object again
+// afterwards, and a copy read here would lose its keys to that save.
+async function promptMemoryEnablement(config: Config, interactive = true): Promise<void> {
+  if (Object.keys(restoreMissingKeys(config)).length > 0) writeConfig(config);
 
   // Auto-update already-enabled snippets. Staleness is decided by a CONTENT
   // HASH of the body this binary ships (snippetStale, ./snippets.ts) — a body
@@ -2701,20 +2739,8 @@ async function promptMemoryEnablement(interactive = true): Promise<void> {
     return;
   }
 
-  const claudeMdPath = path.join(os.homedir(), ".claude", "CLAUDE.md");
-  if (fs.existsSync(claudeMdPath)) {
-    const content = fs.readFileSync(claudeMdPath, "utf-8");
-    if ((content.includes("codecast search") || content.includes("cast search")) && config.memory_enabled === undefined) {
-      config.memory_enabled = true;
-      stampSnippet(config, "memory", getMemoryVersion());
-      config.work_enabled = true;
-      stampSnippet(config, "tasks", getWorkVersion());
-      writeConfig(config);
-      installMemorySnippet(false);
-      installWorkSnippet(false);
-      return;
-    }
-  }
+  // Nobody is here to ask again, so an explicit off stands.
+  if (!interactive && config.memory_enabled === false) return;
 
   let enableMemory = true;
   if (interactive) {
@@ -2730,7 +2756,11 @@ async function promptMemoryEnablement(interactive = true): Promise<void> {
 
   if (enableMemory) {
     const result = installMemorySnippet(false);
-    installWorkSnippet(false);
+    if (config.work_enabled === undefined) {
+      installWorkSnippet(false);
+      config.work_enabled = true;
+      stampSnippet(config, "tasks", getWorkVersion());
+    }
     if (result.installed) {
       const targets = getSnippetTargets();
       console.log(`\nMemory enabled. Added to:`);
@@ -2747,9 +2777,7 @@ async function promptMemoryEnablement(interactive = true): Promise<void> {
   }
 }
 
-async function promptStableEnablement(): Promise<void> {
-  const config = readConfig() || {};
-
+async function promptStableEnablement(config: Config): Promise<void> {
   if (config.stable_mode !== undefined) {
     return;
   }
@@ -3067,7 +3095,7 @@ mdm
       console.error(`Enrollment refused: ${result.error}`);
       process.exit(1);
     }
-    const enrolled = readConfig() ?? {};
+    const enrolled = readConfigToEdit();
     const now = new Date().toISOString();
     // sign_in_at keeps the next runs (every login, every profile change) from opening another page.
     enrolled.managed_enrollment = { enrollment_id: result.enrollment_id, team_id: result.team_id, team_name: result.team_name, token_prefix: step.token.slice(0, 16), at: now, ...(step.signIn ? { sign_in_at: now } : {}) };
@@ -5167,7 +5195,7 @@ program
       const { success, error } = await performUpdate();
       if (success) {
         installedAt = Date.now();
-        const config = readConfig() || {};
+        const config = readConfigToEdit();
         await refreshEnabledSnippets(config);
         console.log(`Updated to v${available}`);
         // A daemon started while the update ran (another cast command's
@@ -6133,7 +6161,7 @@ program
         }
       }
 
-      const updatedConfig: Config = config || {};
+      const updatedConfig = readConfigToEdit();
       const allParams: any = updatedConfig.agent_default_params || {};
       const agentParams = { ...(allParams[agentArg] || {}), ...parsedFlags };
       allParams[agentArg] = agentParams;
@@ -6145,9 +6173,9 @@ program
 
       try {
         const { ConvexHttpClient } = await import("convex/browser");
-        const client = new ConvexHttpClient(updatedConfig.convex_url!);
+        const client = new ConvexHttpClient(config!.convex_url!);
         await (client as any).mutation("users:updateAgentDefaultParams", {
-          api_token: updatedConfig.auth_token,
+          api_token: config!.auth_token,
           agent: agentArg,
           params: agentParams,
         });
@@ -6177,7 +6205,7 @@ program
         console.error(`${key} takes a whole number, ${floor} or more${floor === 0 ? " (0 = no limit)" : ""}`);
         process.exit(1);
       }
-      const next: Config = config || {};
+      const next = readConfigToEdit();
       next[group] = { ...(next[group] ?? {}), [field]: n };
       writeConfig(next);
       console.log(`Updated ${key}: ${n}`);
@@ -6200,7 +6228,7 @@ program
         const { resolveOwnDevice } = await import("./workflow/placedChange.js");
         await resolveOwnDevice(value, key);
       }
-      const next: Config = config || {};
+      const next = readConfigToEdit();
       const devices = { ...(next.flow?.devices ?? {}) };
       if (repo) { if (clear) delete devices[repo]; else devices[repo] = value; }
       next.flow = { ...(next.flow ?? {}), ...(repo ? { devices } : { device: clear ? undefined : value }) };
@@ -6222,7 +6250,7 @@ program
         console.error("check.reserve_gb takes a number of GB, 0 or more");
         process.exit(1);
       }
-      const next: Config = config || {};
+      const next = readConfigToEdit();
       next.check = { ...(next.check ?? {}), reserve_gb: n };
       writeConfig(next);
       const left = budgetBytes();
@@ -6244,7 +6272,7 @@ program
         console.error("claude_backend takes sdk or tmux");
         process.exit(1);
       }
-      writeConfig({ ...(config || {}), claude_backend: backend });
+      writeConfig({ ...readConfigToEdit(), claude_backend: backend });
       console.log(`Updated claude_backend: ${backend}`);
       try {
         const { ConvexHttpClient } = await import("convex/browser");
@@ -6287,7 +6315,7 @@ program
       process.exit(1);
     }
 
-    const newConfig: Config = config || {};
+    const newConfig = readConfigToEdit();
     let stored: string | boolean = value;
     if (BOOLEAN_CONFIG_KEYS.has(configKey)) {
       const v = String(value).trim().toLowerCase();
@@ -11139,7 +11167,7 @@ const memoryCommand = program
   )
   .option("--disable", "Remove the snippet from this machine and keep it off")
   .action(async (options) => {
-    const config = readConfig() || {};
+    const config = readConfigToEdit();
 
     if (options.disable) {
       config.memory_enabled = false;
@@ -11190,7 +11218,7 @@ program
   .option("--stubs", "Write short sections (what the capability is, when to use it) and leave the flags to `cast guide <topic>`")
   .option("--full", "Write the complete sections (the default)")
   .action(async (snippetArg: string | undefined, options) => {
-    const config = readConfig() || {};
+    const config = readConfigToEdit();
 
     // Full sections or stubs, for this run AND every later refresh: the section
     // writers read `guidance_mode` back off config.json (snippets.ts), so the
@@ -12895,7 +12923,7 @@ program
   .option("--no-auto", "Disable auto-updates")
   .option("--auto", "Enable auto-updates (default)")
   .action(async (options) => {
-    const config = readConfig() || {};
+    const config = readConfigToEdit();
 
     // Commander defaults auto to true, so ask argv whether a flag was typed.
     const autoLock = process.argv.some((a) => a === "--auto" || a === "--no-auto") ? lockedConfigKey("auto_update") : null;
@@ -16800,7 +16828,7 @@ trigger
   .description("Install trigger snippet into agent config (CLAUDE.md, AGENTS.md)")
   .option("--disable", "Remove trigger snippet and disable")
   .action(async (options) => {
-    const config = readConfig() || {};
+    const config = readConfigToEdit();
 
     if (options.disable) {
       config.task_enabled = false;
@@ -18564,7 +18592,7 @@ work
   .description("Install work item snippet into agent config (CLAUDE.md, AGENTS.md)")
   .option("--disable", "Remove work snippet and disable")
   .action(async (options: any) => {
-    const config = readConfig() || {};
+    const config = readConfigToEdit();
 
     if (options.disable) {
       config.work_enabled = false;
@@ -22235,7 +22263,7 @@ program
   .argument("[mode]", "solo, team, or off")
   .option("-g, --global", "Include sessions from all projects (default: current project only)")
   .action(async (mode, options) => {
-    const config = readConfig() || {} as Config;
+    const config = readConfigToEdit();
 
     if (!mode) {
       const current = (config as any).stable_mode;
@@ -22293,7 +22321,7 @@ program
   .command("snippets-refresh", { hidden: true })
   .description("Re-install all enabled snippets at the current binary's versions (internal use — daemon boot after a version change)")
   .action(async () => {
-    const config = readConfig() || {};
+    const config = readConfigToEdit();
     await refreshEnabledSnippets(config);
     console.log("snippets refreshed");
   });
@@ -23050,7 +23078,7 @@ workflow
   .description("Install workflow snippet into agent config (CLAUDE.md, AGENTS.md)")
   .option("--disable", "Remove workflow snippet and disable")
   .action(async (options: any) => {
-    const config = readConfig() || {};
+    const config = readConfigToEdit();
 
     if (options.disable) {
       config.workflow_enabled = false;
@@ -23086,7 +23114,7 @@ messaging
   .description("Install the messaging snippet (how to use cast send) into agent instructions (CLAUDE.md, AGENTS.md)")
   .option("--disable", "Remove the messaging snippet and stop refreshing it")
   .action(async (options: any) => {
-    const config = readConfig() || {};
+    const config = readConfigToEdit();
 
     if (options.disable) {
       config.messaging_enabled = false;

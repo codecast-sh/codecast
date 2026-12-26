@@ -92,6 +92,26 @@ describe("a codecast section whose key is missing from config.json", () => {
     expect(m.claudeMd()).toBe(after);
   }, 120_000);
 
+  test("a Triggers end marker with no Triggers block above it adds no section and no key", async () => {
+    const triggers = section("triggers");
+    const before = `## Git\n\nmy git rules\n${triggers.spec.endMarker}\n#\n## Mine\n\nmy other rules\n`;
+    const m = machine({ memory_enabled: false }, before);
+    await m.cast(["snippets-refresh"]);
+    expect(m.claudeMd()).toBe(before);
+    expect(m.config()[triggers.key]).toBeUndefined();
+  }, 120_000);
+
+  test("a refresh with an unreadable sign-in token still knows an explicit off", async () => {
+    const memory = section("memory");
+    const off = section("decide");
+    const saved = { auth_token: "enc:v1:AAAA:BBBB:CCCC", team_id: "team1", [off.key]: false };
+    const m = machine(saved, [old(memory), old(off)].join("\n\n") + "\n");
+    await m.cast(["snippets-refresh"]);
+    expect(m.config()).toMatchObject({ ...saved, [memory.key]: true });
+    expect(stripSnippetStamp(m.claudeMd())).toContain(memory.body);
+    expect(m.claudeMd()).toContain(old(off));
+  }, 120_000);
+
   test.each(["old", "today's"])("cast doctor warns about it and names it (%s text)", async (age) => {
     const memory = section("memory");
     const chat = section("chat");
@@ -120,25 +140,33 @@ describe("the on/off keys survive", () => {
     expect(m.config()).toMatchObject({ ...unreadable, excluded_paths: "/x" });
   }, 120_000);
 
+  const allOff = { memory_enabled: false, work_enabled: false, skills_enabled: false };
+  const viaToken = ["login", "setup-token"];
+  const viaBrowser = ["auth"];
   test.each([
-    ["a new machine", {}, { memory_enabled: true }],
-    ["a machine whose token cannot be read", unreadable, { memory_enabled: true, task_enabled: false }],
-  ])("signing in with no terminal on %s", async (_name, before, keys) => {
+    ["cast login on a new machine", viaToken, {}, { memory_enabled: true, work_enabled: true }],
+    ["cast login when the token cannot be read", viaToken, unreadable, { memory_enabled: true, task_enabled: false }],
+    ["cast auth when the token cannot be read", viaBrowser, unreadable, { memory_enabled: true, task_enabled: false }],
+    ["cast login with the defaults turned off", viaToken, { ...unreadable, ...allOff }, allOff],
+  ])("signing in with no terminal: %s", async (_name, args, before, keys) => {
     const server = Bun.serve({
       port: 0,
       hostname: "127.0.0.1",
-      fetch: (req): Response => new URL(req.url).pathname === "/cli/exchange-token"
+      // claim-auth is what `cast auth` polls while the person signs in elsewhere.
+      fetch: (req): Response => ["/cli/exchange-token", "/cli/claim-auth"].includes(new URL(req.url).pathname)
         ? Response.json({ user_id: "user1", team_id: "team1", auth_token: "new-token", convex_url: server.url.origin })
         : Response.json({}, { status: 404 }),
     });
     try {
       const m = machine(before);
-      expect(await m.cast(["login", "setup-token"], { CONVEX_URL: server.url.origin })).toContain("Linked successfully!");
+      // SSH_CONNECTION: `cast auth` prints its link instead of opening a browser.
+      const stdout = await m.cast(args, { CONVEX_URL: server.url.origin, SSH_CONNECTION: "test" });
+      expect(stdout).toMatch(/Linked successfully!|Authenticated successfully!/);
       const config = m.config();
       expect(Object.fromEntries(Object.keys(keys).map((key) => [key, config[key]]))).toEqual(keys);
       // Every section sign-in left on disk has its key on, or it freezes there.
       const onDisk = SECTIONS.filter((s) => findOwnedSections(m.claudeMd(), s.spec).length > 0);
-      expect(onDisk.map((s) => s.slug)).toContain("memory");
+      expect(onDisk.map((s) => s.slug).includes("memory")).toBe(keys.memory_enabled);
       expect(onDisk.filter((s) => config[s.key] !== true).map((s) => s.slug)).toEqual([]);
     } finally {
       server.stop(true);
