@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { chatSendOrigin, commentSession, personEnv, sessionIdFromEnv, workOriginStamp } from "./sessionIdentity.js";
+import { chatSendOrigin, commentSession, personEnv, sessionIdFromAgentArgs, sessionIdFromEnv, workOriginStamp } from "./sessionIdentity.js";
 
 describe("chatSendOrigin", () => {
   test.each([
@@ -91,5 +91,21 @@ describe("commentSession", () => {
   test("outside a run it is the session found by looking, or none", () => {
     expect(commentSession("found", {})).toBe("found");
     expect(commentSession(null, { CODECAST_RUN_CONVERSATION_ID: "" })).toBeNull();
+  });
+});
+
+describe("sessionIdFromAgentArgs", () => {
+  const ID = "5466c745-527d-41f6-9ccc-b3c892e13da9";
+  test.each([
+    `claude --session-id ${ID} --model opus`,
+    `claude --output-format stream-json --session-id=${ID} --permission-mode=bypassPermissions`,
+    `claude --permission-prompt-tool=stdio --resume=${ID} --permission-mode=bypassPermissions`,
+    `claude --resume ${ID}`,
+  ])("reads the session out of %s", (args) => {
+    expect(sessionIdFromAgentArgs(args)).toBe(ID);
+  });
+
+  test("a command line that names no session gives none", () => {
+    expect(sessionIdFromAgentArgs("claude --output-format stream-json --settings {}")).toBeNull();
   });
 });

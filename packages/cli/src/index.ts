@@ -25,7 +25,7 @@ import { describeHangMarker, latestHang, noRestartReason, type HangMarker } from
 import { READY_LIST_LIMIT, buildTaskClaimBody, buildTaskStartBody, foldStaleTasks, groupTasksByAssignee, listAssigneeFilter, readyCountLine, startedLines, taskHintBody, unboundStartLine, unclaimedLine, underTarget } from "./taskClaim.js";
 import { ASSIGNEE_MEANS } from "@codecast/shared/contracts/orgAssignee";
 import { usedOf } from "@codecast/shared/contracts/orgCapacity";
-import { chatSendOrigin, commentSession, sessionIdFromEnv, workOriginStamp } from "./sessionIdentity.js";
+import { chatSendOrigin, commentSession, sessionIdFromAgentArgs, sessionIdFromEnv, workOriginStamp } from "./sessionIdentity.js";
 import { AUTONOMY_LABEL, autonomyOn, autonomySentence, lineStartsOn, switchFromStageWord } from "@codecast/shared/contracts/roleAutonomy";
 import open from "open";
 import * as fs from "fs";
@@ -345,15 +345,8 @@ function findCurrentSessionFromProcess(projectRoot: string): string | null {
     const claudeArgs = agent.args;
     if (debug) console.error(`[DEBUG] Found ${agent.bin} at PID ${claudePid}`);
 
-    // Check for session ID in args: --resume, --session, --session-id, -s.
-    // --session-id is how the daemon starts every session (claude --session-id
-    // <uuid>), so missing it silently broke resolution for daemon-run sessions
-    // and schedules created from them lost their conversation link.
-    const sessionMatch = claudeArgs.match(/(?:--resume|--session(?:-id)?|-s)\s+([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i)
-      || claudeArgs.match(/(?:--resume|--session(?:-id)?|-s)\s+([a-z0-9_-]{10,})/i);
-    if (sessionMatch) {
-      return sessionMatch[1];
-    }
+    const named = sessionIdFromAgentArgs(claudeArgs);
+    if (named) return named;
 
     // Get Claude process start time
     const startTimeResult = execSync(`ps -o lstart= -p ${claudePid}`, {
@@ -9966,10 +9959,9 @@ program
     }
 
     if (!sessionId) {
-      // First try: trace from parent Claude process (most reliable for concurrent sessions)
-      sessionId = findCurrentSessionFromProcess(projectRoot);
+      sessionId = ownSessionId(projectRoot);
       if (sessionId && process.env.DEBUG) {
-        console.error(`[DEBUG] Found session from process: ${sessionId}`);
+        console.error(`[DEBUG] Found own session: ${sessionId}`);
       }
     }
 
@@ -12052,7 +12044,7 @@ program
         }).trim();
       } catch {}
 
-      sessionId = findCurrentSessionFromProcess(projectRoot);
+      sessionId = ownSessionId(projectRoot);
 
       if (!sessionId) {
         const projectDir = claudeProjectDirName(projectRoot);

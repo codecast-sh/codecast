@@ -9,6 +9,14 @@ export function sessionIdFromEnv(env: NodeJS.ProcessEnv = process.env): string |
   return null;
 }
 
+/** The session an agent's own command line names. The daemon types `--session-id <uuid>`; the Agent SDK writes `--resume=<uuid>`. */
+export function sessionIdFromAgentArgs(args: string): string | null {
+  const flag = String.raw`(?:--resume|--session(?:-id)?|-s)[\s=]+`;
+  const match = args.match(new RegExp(flag + "([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})", "i"))
+    || args.match(new RegExp(flag + "([a-z0-9_-]{10,})", "i"));
+  return match?.[1] ?? null;
+}
+
 /** A station's run, named by its runner (workflow/runner.ts stationEnv) for a script with no session of its own. */
 export const RUN_CONVERSATION_ENV = "CODECAST_RUN_CONVERSATION_ID";
 
