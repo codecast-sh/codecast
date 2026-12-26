@@ -6,6 +6,7 @@ import { TEMP_FILE_MODE, agentTempDir, sweptTempDir, writeAgentTempFile } from "
 import { tmuxRun } from "../tmux.js";
 import { withTmuxSession } from "../tmuxRoute.js";
 import { appendModelEffortFlags, formatPrintCommand } from "../launchCommand.js";
+import { argvOnLaunchAccount } from "../ccAccounts.js";
 
 export interface AgentHandle {
   id: string;
@@ -39,6 +40,12 @@ function effortArgs(agentType: "claude" | "codex", effort: string | undefined): 
   const args: string[] = [];
   appendModelEffortFlags(args, { agentType, requestedEffort: effort });
   return args;
+}
+
+/** `claude` with these arguments on the account this machine's sessions run on, as every other launch path starts it. */
+function claudeArgv(args: string[]): [string, string[]] {
+  const [cmd, ...rest] = argvOnLaunchAccount(["claude", ...args], (msg) => console.error(msg));
+  return [cmd, rest];
 }
 
 export interface AgentRuntime {
@@ -295,12 +302,12 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     const log = logPath(opts.sessionName, sweptTempDir("agents"));
     const logFd = startLogOver(log, TEMP_FILE_MODE);
 
-    const child = spawn("claude", [
+    const child = spawn(...claudeArgv([
       "-p", opts.prompt,
       "--model", opts.model,
       ...effortArgs("claude", opts.effort),
       "--permission-mode", "bypassPermissions",
-    ], {
+    ]), {
       cwd: opts.workingDir,
       stdio: ["ignore", logFd, logFd],
       detached: true,
@@ -407,6 +414,11 @@ export class CodexRuntime implements AgentRuntime {
   }
 }
 
+/** What an agent's pane runs. It goes through sh, and a task's model is anyone's to write: every argument is quoted. */
+export function paneCommand(opts: Pick<SpawnOpts, "model" | "effort">): string {
+  return formatPrintCommand(...claudeArgv(["--model", opts.model, ...effortArgs("claude", opts.effort), "--dangerously-skip-permissions"]));
+}
+
 export class TmuxRuntime implements AgentRuntime {
   name = "tmux";
 
@@ -417,10 +429,7 @@ export class TmuxRuntime implements AgentRuntime {
   spawn(opts: SpawnOpts): AgentHandle {
     const promptFile = writeAgentTempFile("agents", `agent-prompt-${opts.sessionName}.md`, opts.prompt);
 
-    // The pane's command runs through sh, and a task's model is anyone's to
-    // write: every argument is quoted.
-    tmuxRun(["new-session", "-d", "-s", opts.sessionName, "-c", opts.workingDir,
-      formatPrintCommand("claude", ["--model", opts.model, ...effortArgs("claude", opts.effort), "--dangerously-skip-permissions"])]);
+    tmuxRun(["new-session", "-d", "-s", opts.sessionName, "-c", opts.workingDir, paneCommand(opts)]);
 
     this.waitForReady(opts.sessionName);
 
