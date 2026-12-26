@@ -31,4 +31,6 @@ export const SHARE_HIDDEN_CONVERSATION_FIELDS = [
   "hand_wake_notified_key",
   "title_embedding",
   "peer_transfer",
+  // The pull requests the session shepherds: the card holds what a teammate may open, and a link is no teammate.
+  "pr_status",
 ] as const;

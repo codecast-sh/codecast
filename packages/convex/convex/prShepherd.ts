@@ -3,7 +3,7 @@ import { internalMutation, internalQuery, internalAction, mutation, query, type 
 import { internal } from "./_generated/api";
 import { Doc, Id } from "./_generated/dataModel";
 import { requireUser } from "./lib/auth";
-import { canAccessConversation, canAccessPullRequest } from "./lib/access";
+import { canAccessConversation, canAccessPullRequest, workspaceForConversation } from "./lib/access";
 import { patchTask } from "./agentTasks";
 import { insertTask } from "./lib/triggerInsert";
 import { moveShepherdTask, triggerSpent } from "./lib/agentTaskRows";
@@ -161,10 +161,14 @@ export async function refreshConversationPrStatus(
   const conversation = await ctx.db.get(conversationId);
   if (!conversation) return;
 
-  const prs: PR[] = await ctx.db
+  const shepherded: PR[] = await ctx.db
     .query("pull_requests")
     .withIndex("by_shepherd_conversation", (q: any) => q.eq("shepherd_conversation_id", conversationId))
     .collect();
+  // The card is one stored value for everyone who reads the session. A team's session shows what that team can open; one
+  // private to its owner shows the owner all of it. Filtered before the fold, so the card's own pull request is held to the same rule.
+  const readers = workspaceForConversation(conversation);
+  const prs = readers.type === "team" ? shepherded.filter((p) => String(p.team_id) === String(readers.teamId)) : shepherded;
 
   const next = cardStatus(prs, Date.now());
   if (!next) {
@@ -173,6 +177,12 @@ export async function refreshConversationPrStatus(
   }
   if (!sameCardStatus(conversation.pr_status, next)) await ctx.db.patch(conversationId, { pr_status: next });
 }
+
+/** A session's readers changed (lib/conversationVisibility): its card is drawn again for the new ones. */
+export const refreshCard = internalMutation({
+  args: { conversation_id: v.id("conversations") },
+  handler: async (ctx, args): Promise<void> => await refreshConversationPrStatus(ctx, args.conversation_id),
+});
 
 // ── The standing trigger ──
 
@@ -391,7 +401,11 @@ export const handBack = internalMutation({
     const task = args.task as any;
     if (args.mode === "resume") return await wakeOwnerAgain(ctx, task);
     await giveBackWakes(ctx, task, { except: args.mode === "spent" ? args.except : undefined });
-    if (args.mode === "rearm") await giveBackFromSpentCarrier(ctx, task);
+    if (args.mode === "rearm") {
+      await giveBackFromSpentCarrier(ctx, task);
+      // What it waited for when the session was killed (lib/prWakeBatch keeps it) is sent now.
+      await wakeOwnerAgain(ctx, task);
+    }
     if (args.mode !== "pause" || task.run_at == null) return;
     // "Run now" on a paused trigger sends its stored prompt: not the message whose reasons were just given back.
     const [row, owner] = [await ctx.db.get(args.task._id), await ownerOf(ctx, task)];
@@ -407,6 +421,7 @@ export async function bindShepherd(
   enabled: boolean,
   wakes?: "work" | "everything",
 ): Promise<void> {
+  const previous = pr.shepherd_conversation_id;
   // Turning on what is already on, for the session it already has, keeps what waits: the reasons, the chain and the
   // trigger that carries the last message. A skill runs this again and again, with the same choice or another.
   const again = !!pr.shepherd_enabled && enabled && (!conversationId || String(conversationId) === String(pr.shepherd_conversation_id));
@@ -446,6 +461,10 @@ export async function bindShepherd(
   }
   if (updated.shepherd_conversation_id) {
     await refreshConversationPrStatus(ctx, updated.shepherd_conversation_id);
+  }
+  // A pull request shepherds one session at a time: a rebind takes it off the card it left, which is read again from what that session still shepherds.
+  if (previous && String(previous) !== String(updated.shepherd_conversation_id)) {
+    await refreshConversationPrStatus(ctx, previous);
   }
 }
 

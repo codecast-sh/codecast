@@ -80,6 +80,7 @@ export async function gatherWakeContext(ctx: Ctx, pr: PR, unreadAt?: number) {
       })),
     tasks,
     // When each review came and whether codecast handed it to the session itself (lib/prWakeBatch drops a reason the session already heard).
-    review_stamps: reviews.map((r: any) => ({ submitted_at: r.submitted_at ?? 0, delivered: !!r.session_delivered_at })),
+    // A review is new to the session from the later of its own time and the moment codecast learned of it: a webhook that comes late is no older than the wake it missed.
+    review_stamps: reviews.map((r: any) => ({ submitted_at: Math.max(r.submitted_at ?? 0, r._creationTime ?? 0), delivered: !!r.session_delivered_at })),
   };
 }

@@ -23,7 +23,7 @@ import { api, internal } from "./_generated/api";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { verifyApiToken } from "./apiTokens";
 import { findConversationByAnyRef } from "./conversationSessionLookup";
-import { bindShepherd, refreshConversationPrStatus } from "./prShepherd";
+import { bindShepherd } from "./prShepherd";
 import { submitReviewWithNotes } from "./reviews";
 import { withoutOthersPending } from "./codeComments";
 import { foldShepherdState, normalizeRepository, prUrl, PASSING_CONCLUSIONS, type CheckEntry } from "./lib/gitRefs";
@@ -543,14 +543,7 @@ export const shepherd = mutation({
 
     // prShepherd owns the binding: it arms or retires the standing trigger and
     // refreshes the session card in the same write.
-    const previous = pr.shepherd_conversation_id;
     await bindShepherd(ctx, pr, conversationId, args.action === "on", args.wakes);
-    if (conversationId && previous && String(previous) !== String(conversationId)) {
-      // A pull request shepherds one session at a time, so a rebind has to
-      // take it off the card it left behind: the card is read again from the
-      // pull requests the session still shepherds, and clears when none is left.
-      await refreshConversationPrStatus(ctx, previous);
-    }
 
     return { pull_request: await fullRow(ctx, (await ctx.db.get(pr._id)) as PR), changed: true };
   },

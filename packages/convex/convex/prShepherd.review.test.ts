@@ -2,8 +2,9 @@
 import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { settleWakes } from "./prWake.testkit";
 import { flushHandBacks } from "./prWake.testkit";
-import { bindShepherd, wakeLimits, wakeShepherd } from "./prShepherd";
+import { bindShepherd, closeOutShepherd, refreshConversationPrStatus, wakeLimits, wakeShepherd } from "./prShepherd";
 import { applyPause, applyResume } from "./agentTasks";
+import { cancelTasksBoundToConversation, reactivateTasksCanceledOnKill } from "./lib/agentTaskRows";
 import { CONV, MIN, T0, handedOver, world } from "./prShepherd.world.testkit";
 
 afterEach(() => setSystemTime());
@@ -189,5 +190,97 @@ describe("a trigger a person paused", () => {
     expect(w.trig(1).status).toBe("completed");
     expect(triggers(w).filter((t: any) => t.status === "scheduled")).toHaveLength(1);
     expect(w.pr(1).shepherd_task_id).not.toBe("task_1");
+  });
+});
+
+describe("a lead that ends after its message was claimed and never sent", () => {
+  async function claimedThenEnded(leaseLapsed: boolean) {
+    const w = await handedOver();
+    setSystemTime(T0 + MIN);
+    // The machine claimed the lead's trigger and went away: the message is still on it, and no run finished.
+    w.claim(2);
+    Object.assign(w.trig(2), { lease_expires_at: Date.now() + (leaseLapsed ? -1000 : 10 * MIN) });
+    Object.assign(w.pr(2), { state: "merged" });
+    await closeOutShepherd(w.ctx, w.pr(2), "merged");
+    await flushHandBacks(w.ctx, w.scheduled);
+    return w;
+  }
+
+  test("the others get their reasons back, because a run whose lease lapsed has not read the message", async () => {
+    const w = await claimedThenEnded(true);
+    for (const n of [1, 3]) expect(w.pr(n).shepherd_pending_reasons.length).toBeGreaterThan(0);
+    await settleWakes(w.ctx, w.scheduled);
+    expect(w.told()).toEqual([1, 3]);
+  });
+
+  test("a run whose lease is good still holds it: the session has it, and nothing is said twice", async () => {
+    const w = await claimedThenEnded(false);
+    for (const n of [1, 3]) expect(w.pr(n).shepherd_pending_reasons ?? []).toEqual([]);
+  });
+});
+
+describe("a review whose webhook came late", () => {
+  test("is told even when a later one was handed over directly, because it reached codecast after the last wake", async () => {
+    const w = await handedOver();
+    // The session read the message: PR 1's last wake is behind it.
+    w.finish(2);
+    const wokeAt = w.pr(1).shepherd_last_wake_at as number;
+    // R1 was submitted before that wake, and its webhook came after it. R2 came later still and went to the session as a message.
+    w.db._tables.reviews.push(
+      { _id: "r1", pull_request_id: "pr_1", github_review_id: 31, state: "commented", body: "late-webhook-review", submitted_at: wokeAt - 5000, _creationTime: wokeAt + 5 * MIN },
+      { _id: "r2", pull_request_id: "pr_1", github_review_id: 32, state: "commented", body: "handed-over-review", submitted_at: wokeAt + 4 * MIN, _creationTime: wokeAt + 4 * MIN, session_delivered_at: wokeAt + 4 * MIN + 1000 },
+    );
+    setSystemTime(wokeAt + 6 * MIN);
+    await wakeShepherd(w.ctx, "pr_1" as any, "review_submitted", "samvit commented");
+    await settleWakes(w.ctx, w.scheduled);
+    expect(w.told()).toContain(1);
+  });
+});
+
+describe("a kill during the first wait", () => {
+  for (const [label, killedFor] of [["at once", 5_000], ["after an hour", 60 * MIN]] as const) {
+    test(`keeps the reason while the session is killed, and the undo ${label} starts the chain again`, async () => {
+      setSystemTime(T0);
+      const w = world([{ number: 1 }, { number: 2, checks_state: "success" }]);
+      w.comment(1, "c1");
+      await wakeShepherd(w.ctx, "pr_1" as any, "review_comment_created", "samvit on a.ts:1");
+      // Inside its 30 seconds the session is killed, and the chain's first try comes while it is.
+      setSystemTime(T0 + 10_000);
+      await cancelTasksBoundToConversation(w.ctx, "user_1" as any, CONV);
+      await flushHandBacks(w.ctx, w.scheduled);
+      await settleWakes(w.ctx, w.scheduled);
+      expect(w.pr(1).shepherd_pending_reasons).toEqual(["review_comment_created"]);
+      expect(w.armed()).toEqual([]);
+      setSystemTime(T0 + 10_000 + killedFor);
+      await reactivateTasksCanceledOnKill(w.ctx, "user_1" as any, CONV);
+      await flushHandBacks(w.ctx, w.scheduled);
+      await settleWakes(w.ctx, w.scheduled);
+      expect(w.told()).toEqual([1]);
+    });
+  }
+
+  test("a pull request turned off by a person still loses its reasons", async () => {
+    setSystemTime(T0);
+    const w = world([{ number: 1 }]);
+    w.comment(1, "c1");
+    await wakeShepherd(w.ctx, "pr_1" as any, "review_comment_created", "samvit on a.ts:1");
+    await bindShepherd(w.ctx, w.pr(1), CONV, false);
+    await settleWakes(w.ctx, w.scheduled);
+    expect(w.pr(1).shepherd_pending_reasons).toEqual([]);
+    expect(w.pr(1).shepherd_wake_chain_until).toBeUndefined();
+  });
+});
+
+describe("rebinding from the app", () => {
+  test("takes the pull request off the card of the session it left", async () => {
+    setSystemTime(T0);
+    const w = world([{ number: 1 }, { number: 2 }]);
+    await refreshConversationPrStatus(w.ctx, CONV);
+    const card = () => w.db._tables.conversations.find((c: any) => c._id === CONV).pr_status;
+    expect(card().others).toHaveLength(1);
+    // The app's own path (prShepherd.setShepherd) is bindShepherd with the chosen session.
+    await bindShepherd(w.ctx, w.pr(2), "conv_2" as any, true);
+    expect(card()).toMatchObject({ number: 1 });
+    expect(card().others).toBeUndefined();
   });
 });

@@ -52,8 +52,10 @@ export async function wakeSession(
   // Nothing waits on a shepherd that is off or over: a reason left behind would
   // read as a chain in flight when the shepherd comes back.
   if (!pr.shepherd_enabled || !pr.shepherd_conversation_id || pr.state !== "open") {
+    // Off because its session was killed: the reasons wait for the undo, which starts the chain again (prShepherd.handBack).
+    const killed = pr.state === "open" && !!pr.shepherd_conversation_id && !!pr.shepherd_task_id && !!(await ctx.db.get(pr.shepherd_task_id))?.canceled_on_kill_at;
     if (pr.shepherd_pending_reasons?.length || pr.shepherd_wake_chain_until != null) {
-      await ctx.db.patch(prId, { shepherd_pending_reasons: [], shepherd_wake_chain_until: undefined });
+      await ctx.db.patch(prId, { ...(killed ? {} : { shepherd_pending_reasons: [] }), shepherd_wake_chain_until: undefined });
     }
     return { woken: false, reason: !pr.shepherd_enabled || !pr.shepherd_conversation_id ? "disabled" : "terminal" };
   }

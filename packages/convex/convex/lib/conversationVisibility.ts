@@ -83,6 +83,10 @@ export async function patchConversationVisibility(
   if (row) await withOwnersAudit(ctx, row, { user_id: actor }, "visibility", write);
   else await write();
   if (drop) await drop.tell();
+  // Its pull request card holds what its readers may open: a change of readers draws it again.
+  if (String(teamVisibleConvTeam(conversation) ?? "") !== String(teamVisibleConvTeam({ ...conversation, ...updates }) ?? "")) {
+    await ctx.scheduler?.runAfter(0, internal.prShepherd.refreshCard, { conversation_id: conversation._id });
+  }
   await flagPriorityRewrite(ctx, conversation as { priority_id?: Id<"priorities"> });
   await settleAcross(ctx, conversation._id);
   // Sharing a temporary session ends its being temporary: the team can read it now.

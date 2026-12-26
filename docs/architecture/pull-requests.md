@@ -205,7 +205,18 @@ Two rules keep the inbound side honest:
   less often as the message ages (`pickupWait`: a quarter of its age, between
   two minutes and a quarter of an hour). Turning on what is already on with a
   new choice drops the reasons the choice no longer wakes for, and with none
-  left the chain's mark goes too.
+  left the chain's mark goes too. On a trigger a person paused, the same call
+  changes the choice and leaves the trigger paused (no second trigger), with
+  the reasons waiting for the resume; turning it on with no choice is asking
+  for it to run, so that resumes it. The page and `cast pr shepherd status`
+  read a paused trigger from its own status (`wakeLimits.paused`,
+  `shepherd.trigger_status`), because the pull request row stays enabled.
+  A message taken back keeps every reason its last wake was built from
+  (`shepherd_last_wake_reasons`, beside the headline an older row has alone);
+  a pull request that cannot be told in it (its trigger is paused) is left out
+  and keeps its reasons for the resume. A review counts as new to the session
+  from the later of its own time and the moment codecast learned of it, so a
+  late webhook is not lost behind a review handed over directly.
 - The news is limited per session: at most six noise wakes an hour over all its
   pull requests (`NOISE_PER_HOUR`; the stamps sit on the lead,
   `shepherd_noise_wakes`). Past the limit a noise reason waits and goes out
@@ -214,7 +225,12 @@ Two rules keep the inbound side honest:
   noise and whose session is at the limit schedules one call for the moment the
   limit frees, not a polling chain.
 - A wake that finds the session mid-run retries with waits growing to two
-  minutes until the run's own limit has passed (`lib/prWakeRetry.ts`). One live
+  minutes until the run's own limit has passed (`lib/prWakeRetry.ts`). A run
+  of another pull request's trigger has no such limit for this one: after its
+  twenty tries the wake looks again every quarter of an hour until that run
+  ends, since a machine asleep on one pull request is not a reason to lose
+  another's comment. A killed session keeps the reasons of its pull requests
+  while it is killed, and the undo starts their chains again. One live
   chain per pull request, named by `shepherd_wake_chain_until`: a deadline (the
   retries' total wait plus slack, with a fraction so two chains never share a
   number) that is also the chain's identity, passed to each retry as `chain`. A
@@ -332,6 +348,13 @@ it always did and lists the rest of its open ones in `others` (the last opened
 first, which never moves, so a check run rewrites nothing; at most 20: id,
 repository, number, title, state), written in the same patch and
 only when something changed. The cards read them as chips behind a "+N".
+The card is one stored value for every reader of the session, so it is folded
+from what they can all open: a team-visible session lists only that team's
+pull requests (the card's own too, `workspaceForConversation`), a session
+private to its owner lists everything, and a link's viewer gets no card
+(`SHARE_HIDDEN_CONVERSATION_FIELDS`). A change of readers
+(`patchConversationVisibility`) draws the card again (`prShepherd.refreshCard`),
+and so does a rebind, for the session the pull request left.
 
 ## S5. One action layer
 

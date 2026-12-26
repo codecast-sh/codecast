@@ -118,8 +118,10 @@ async function followShepherdTrigger(ctx: TaskCtx, task: Doc<"agent_tasks">, sta
   const owner = async (): Promise<Doc<"pull_requests"> | undefined> =>
     (await ctx.db.query("pull_requests").withIndex("by_shepherd_conversation", (q: any) => q.eq("shepherd_conversation_id", home)).collect())
       .find((row: Doc<"pull_requests">) => row.shepherd_task_id === task._id);
-  // A run that failed for the last time sent nothing, so its trigger is not read as running any more.
-  const held = { _id: task._id, originating_conversation_id: home, status: status === "failed" ? status : task.status, run_at: task.run_at, last_run_at: task.last_run_at };
+  // A run that failed for the last time sent nothing, so its trigger is not read as running any more. Nor is one whose lease
+  // lapsed: the machine claimed it and went away, and a run no machine holds has not read the message.
+  const gone = task.status === "running" && task.lease_expires_at != null && task.lease_expires_at < Date.now();
+  const held = { _id: task._id, originating_conversation_id: home, status: status === "failed" ? status : gone ? "scheduled" : task.status, run_at: task.run_at, last_run_at: task.last_run_at };
   const handBack = (mode: "spent" | "rearm" | "pause" | "resume", except?: Id<"pull_requests">) =>
     ctx.scheduler?.runAfter(0, internal.prShepherd.handBack, { task: held, mode, ...(except ? { except } : {}) });
 
