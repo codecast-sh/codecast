@@ -275,8 +275,26 @@ export const readTreeProcesses: ReadProcesses = async (roots) => {
     // Whoever works in the tree by now counts, seen the first time or not, and so does a reader still on the same file.
     for (const p of again) if (!p.reading || [...p.reading].some((f) => before.get(p.pid)?.has(f))) holding.set(p.pid, p);
   }
-  return [...holding.values()].map(({ pid, command }) => ({ pid, command }));
+  const held = [...holding.values()].map(({ pid, command }) => ({ pid, command }));
+  const shared = await Promise.all(held.map(isSharedConnection));
+  return held.filter((_, i) => !shared[i]);
 };
+
+/**
+ * Whether it is a connection codecast shares between its commands (sshControlPath, ControlPersist): ssh keeps it open in
+ * the background, in the directory of whichever command opened it first, and it does no work there. It names itself
+ * `ssh: <socket> [mux]`. Only a process called ssh has its command line read.
+ */
+async function isSharedConnection({ pid, command }: TreeProcess): Promise<boolean> {
+  if (command !== "ssh") return false;
+  try {
+    const title = procReading.available() ? fs.readFileSync(`/proc/${pid}/cmdline`, "utf-8")
+      : String((await execFileAsync("ps", ["-ww", "-o", "command=", "-p", String(pid)], { encoding: "utf-8", timeout: 10_000 })).stdout);
+    return /^ssh: \S*\/cast-ssh-\S+ \[mux\]/.test(title);
+  } catch {
+    return false; // unread, so it still counts
+  }
+}
 
 // ---------------------------------------------------------------------------
 // the judgment
