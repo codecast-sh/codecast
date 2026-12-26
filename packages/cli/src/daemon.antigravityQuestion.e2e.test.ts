@@ -64,6 +64,14 @@ describe("Antigravity's question menu", () => {
     expect(await drive("claude")).toEqual(["Escape", "teal", "Enter"]);
   });
 
+  test("Enter is never pressed when a row above 9 cannot be highlighted", async () => {
+    const keys: string[] = [];
+    const io = { read: async () => MENU, key: async (k: string) => keys.push(k), type: async (t: string) => keys.push(t) };
+    const options = [...Array.from({ length: 9 }, (_, i) => ({ label: `Option ${i}` })), { label: "Write-in..." }];
+    await expect(answerInWriteInField(io, { options }, "teal")).rejects.toThrow("could not be highlighted");
+    expect(keys).toEqual(Array(10).fill("Down"));
+  });
+
   test("Claude Code's menu has no write-in row", () => {
     expect(writeInKey({ options: [{ label: "Write-in..." }, { label: "Type something." }] })).toBeNull();
   });
@@ -85,7 +93,7 @@ buf = ""
 def render():
     rows = ["? Which color do you like?", "", "Question", RULE, "", "Question 1/1: Which color do you like?", ""]
     rows += [("> " if i == sel else "  ") + str(i + 1) + ". " + o for i, o in enumerate(opts)]
-    rows += ["", "  Your answer:"] + ["  " + w for w in words.split(chr(10))] + ["", "  enter Submit · esc Back"] if field else ["", "  ↑/↓ Navigate · enter Select · esc Skip"]
+    rows += ["", "  Your answer:"] + ["  " + w for w in words.split(chr(10))] + ["", "  enter Submit · esc Back"] if field else ["", "  ↑/↓ Navigate · enter " + ("Write-in" if sel == len(opts) - 1 else "Select") + " · esc Skip"]
     sys.stdout.write(chr(27) + "[2J" + chr(27) + "[H" + (chr(13) + chr(10)).join(rows + [FOOTER]))
     sys.stdout.flush()
 def done(answer):
@@ -108,6 +116,11 @@ try:
                     seq += key()
                 paste = seq == "200~"
                 continue
+            if not field and (buf or select.select([0], [], [], 0.1)[0]):
+                key()
+                sel = max(0, min(len(opts) - 1, sel + (1 if key() == "B" else -1)))
+                render()
+                continue
             if field:
                 field, words = False, ""
                 render()
@@ -117,9 +130,9 @@ try:
             if ch == chr(13) and not paste:
                 done(words)
             words += chr(10) if ch == chr(13) else ch
-        elif ch in "1234":
-            sel = int(ch) - 1
-            if sel < 3:
+        elif ch == chr(13) or (ch in "123456789" and int(ch) <= len(opts)):
+            sel = sel if ch == chr(13) else int(ch) - 1
+            if sel < len(opts) - 1:
                 done(opts[sel])
             field = True
         render()
@@ -175,6 +188,11 @@ describe.skipIf(!hasBinary("tmux") || !hasBinary("python3"))("a person's reply t
     expect(await answer("number", "4")).toBe("4");
     expect(await answer("numbered", "4", { options: "2,4,8" })).toBe("4");
   }, 60_000);
+
+  test.each([["nine", "Alpha,Bravo,Charlie,Delta,Echo,Foxtrot,Golf,Hotel,India"], ["ten", "Alpha,Bravo,Charlie,Delta,Echo,Foxtrot,Golf,Hotel,India,Juliet"]])("a write-in row numbered above 9 is walked to, never typed as two digits (%s options)", async (label, options) => {
+    expect(await answer(`${label}-typed`, "please use teal instead", { options })).toBe("please use teal instead");
+    expect(await answer(`${label}-card`, JSON.stringify({ __cc_poll: true, text: "teal", display: "teal" }), { options })).toBe("teal");
+  }, 90_000);
 
   test("a field left open and empty takes the words, and a named option is still picked", async () => {
     expect(await answer("open-words", "teal", { before: "" })).toBe("teal");
