@@ -140,6 +140,6 @@ export function stackCursor(memberIds: string[], pendingIds: Set<string>, curren
 // resolves. Blocking members never auto answer (D5).
 export function advisoryDefaults(items: SessionDecisionItem[]): Array<{ id: string; index: number }> {
   return items
-    .filter((d) => d.status === "pending" && !d.blocking && d.default_option !== undefined)
+    .filter((d) => d.status === "pending" && !d.blocking && d.default_option !== undefined && d.kind !== "form")
     .map((d) => ({ id: d._id, index: d.default_option as number }));
 }

@@ -29,6 +29,7 @@ import { DEFAULT_TEAM_FEATURES, teamFeatureEnabled } from "@codecast/shared/cont
 import { readLocalViewRevision } from "./localFirstCommands";
 import { bumpWindow } from "./ipRateLimit";
 import { emailProven, workDomain } from "./lib/workDomain";
+import { emailFor, emailHidden, personNameFor, publicPersonName, rosterViewer } from "./lib/personNaming";
 import { TEAM_RECORDINGS_PURGE_GRACE_MS } from "./lib/r2";
 import { checkSeat, scheduleSeatSync, type SeatLimit } from "./lib/teamSeats";
 import {
@@ -372,7 +373,7 @@ export async function addTeamMember(
     });
   }
 
-  const actorName = user?.name || user?.email || "A member";
+  const actorName = personNameFor(user, null); // stored on the activity row: no address, ever
   await ctx.scheduler.runAfter(0, internal.teamActivity.recordTeamActivity, {
     team_id: team._id,
     actor_user_id: userId,
@@ -483,17 +484,15 @@ export const getTeamMembers = query({
     if (!authUserId) {
       return [];
     }
-    const callerMembership = await ctx.db
-      .query("team_memberships")
-      .withIndex("by_user_team", (q) => q.eq("user_id", authUserId).eq("team_id", args.team_id))
-      .unique();
-    if (!callerMembership) {
-      return [];
-    }
     const memberships = await ctx.db
       .query("team_memberships")
       .withIndex("by_team_id", (q) => q.eq("team_id", args.team_id))
       .collect();
+    // The roster is the gate and the proof: a caller who is on it gets the viewer that opens a teammate's address.
+    const rosterOfCaller = rosterViewer(authUserId, args.team_id, memberships);
+    if (!rosterOfCaller?.proof) {
+      return [];
+    }
     // A role's bot user holds a membership like a person. The org feature is
     // per team, default off (teams.features.org), and a team with it off
     // shows no role bots on any roster surface (avatar bar, pickers, chat
@@ -596,7 +595,8 @@ export const getTeamMembers = query({
         return {
           _id: user._id,
           name: user.name,
-          email: user.email,
+          email: emailFor(user, rosterOfCaller),
+          display_name: user.name?.trim() ? undefined : personNameFor(user, rosterOfCaller),
           image: user.image,
           // Agent accounts (Mr Bot, Anchors). Callers that offer a member picker
           // for a HUMAN-only role (e.g. the session owners multi-select) filter
@@ -613,6 +613,7 @@ export const getTeamMembers = query({
           working_days: m.working_days,
           daemon_last_seen: user.daemon_last_seen,
           github_username: user.github_username,
+          hide_email: user.hide_email === true ? true : undefined, // a roster's mention handle for them is built from their id then, not the address
           github_avatar_url: user.github_avatar_url,
           title: user.title,
           bio: user.bio,
@@ -920,7 +921,7 @@ export const removeMember = mutation({
     if (team && authUserId !== args.member_user_id) {
       await recordAdminRemoval(ctx, team, memberUser?.email, authUserId);
     }
-    const memberName = memberUser?.name || memberUser?.email || "A member";
+    const memberName = personNameFor(memberUser, null);
     await ctx.scheduler.runAfter(0, internal.teamActivity.recordTeamActivity, {
       team_id: teamId,
       actor_user_id: args.member_user_id,
@@ -1031,8 +1032,8 @@ export const sendInviteEmail = mutation({
     const inviter = await ctx.db.get(authUserId);
     await ctx.scheduler.runAfter(0, internal.emails.send.sendTeamInvite, {
       to: email,
-      inviter_name: inviter?.name ?? inviter?.email ?? "A teammate",
-      inviter_email: inviter?.email,
+      inviter_name: publicPersonName(inviter) ?? "A teammate", // the invitee is an outsider: a chosen name or a GitHub login, never any part of an address
+      inviter_email: emailHidden(inviter) ? undefined : emailFor(inviter, { userId: authUserId }) ?? undefined, // the outsider's own invite: read as the inviter themselves (who chose to invite), left out when they hide it
       team_name: team.name,
       invite_url: `https://codecast.sh/join/${team.invite_code}`,
       expires_at: team.invite_code_expires_at,
@@ -1164,7 +1165,7 @@ export const removeFromTeam = mutation({
     const userToRemove = await ctx.db.get(args.user_id);
     const team = await ctx.db.get(args.team_id);
     await endMembership(ctx, args.user_id, args.team_id, authUserId);
-    const memberName = userToRemove?.name || userToRemove?.email || "A member";
+    const memberName = personNameFor(userToRemove, null);
     await ctx.scheduler.runAfter(0, internal.teamActivity.recordTeamActivity, {
       team_id: args.team_id,
       actor_user_id: args.user_id,

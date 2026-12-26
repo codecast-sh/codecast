@@ -147,7 +147,7 @@ export function CommandMessageBlock({
 
   return (
     <div data-cc-message="user" id={messageId ? `msg-${messageId}` : undefined} className="group relative scroll-mt-20 bg-sol-blue/10 -mx-4 px-4 py-4 rounded-lg border border-sol-blue/30 mb-6">
-      <div className="absolute -top-2 right-0 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity bg-sol-bg rounded shadow-md px-0.5 z-10">
+      <div data-cc-tap-actions className="absolute -top-2 right-0 opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto transition-opacity bg-sol-bg rounded shadow-md px-0.5 z-10">
         <button onClick={handleCopy} className="p-1.5 rounded hover:bg-sol-bg-alt text-sol-text-dim hover:text-sol-text-secondary" title="Copy command" aria-label="Copy command">
           <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" /></svg>
         </button>
@@ -221,7 +221,7 @@ export function BashCommandBlock({ command, stdout, stderr, timestamp, userName,
 
   return (
     <div data-cc-message="user" id={messageId ? `msg-${messageId}` : undefined} className="group relative scroll-mt-20 bg-sol-blue/10 -mx-4 px-4 py-4 rounded-lg border border-sol-blue/30 mb-6">
-      <div className="absolute -top-2 right-0 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity bg-sol-bg rounded shadow-md px-0.5 z-10">
+      <div data-cc-tap-actions className="absolute -top-2 right-0 opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto transition-opacity bg-sol-bg rounded shadow-md px-0.5 z-10">
         <button onClick={handleCopy} className="p-1.5 rounded hover:bg-sol-bg-alt text-sol-text-dim hover:text-sol-text-secondary" title="Copy command" aria-label="Copy command">
           <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" /></svg>
         </button>
@@ -330,17 +330,14 @@ export function FoldedPromptBlock({ label, preview, content, timestamp, collapse
   );
 }
 
-// A Workflow-tool agent's brief, computed by the workflow script: authored
-// markdown from a machine, so it reads as a brief card (the trigger run's
-// shape in the workflow's cyan) rather than a person's bubble. Long briefs
-// start clipped behind an Expand.
-export function WorkflowTaskBlock({ body, timestamp }: { body: string; timestamp: number }) {
+// Machine-authored Markdown with task links and a collapsible body.
+export function AutomationBlock({ label, body, timestamp }: { label: string; body: string; timestamp: number }) {
   "use no memo"; // formatRelativeTime() reads the clock as this renders; compiled, the time shown would stop moving.
   return (
     <div className="mb-3 rounded border-l-2 border-sol-cyan/60 bg-sol-cyan/5" data-cc-row="brief">
       <div className="flex items-center gap-2 px-3 pt-2 pb-1" data-cc-row-head>
         <Workflow data-cc-row-icon className="w-3.5 h-3.5 text-sol-cyan/70 shrink-0" />
-        <span data-cc-row-verb className="text-mark font-medium tracking-wide uppercase text-sol-cyan/70 shrink-0">Workflow task</span>
+        <span data-cc-row-verb className="text-mark font-medium tracking-wide uppercase text-sol-cyan/70 shrink-0">{label}</span>
         <span data-cc-row-meta className="text-meta text-sol-text-dim ml-auto shrink-0" title={formatFullTimestamp(timestamp)}>{formatRelativeTime(timestamp)}</span>
       </div>
       <CollapsibleBody className="px-3 pb-2 modern:ml-6 modern:mt-0.5 modern:mb-2 modern:rounded-card modern:border modern:border-sol-border modern:bg-[var(--cc-m-tint)] modern:px-4 modern:py-3" toggleClassName="mt-1">

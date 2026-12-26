@@ -60,6 +60,26 @@ describe("a shared formula copied down a sheet", () => {
     expect(await cuts(bytes)).toBeGreaterThan(300_000);
   });
 
+  test("a few masters used over and over are read once each, after many used once have filled what is held", async () => {
+    // 70 masters of 4,000 characters, each copied once, pass 250,000 at the 63rd and let go of what is held. The 10 masters after them,
+    // copied 20 times each in turn, then fit in what is held: 80 readings. If the count of what is held were not started over at the
+    // letting go, it would stay past 250,000, and every reading would let go of all the others: all 200 turns would read again.
+    const text = (i: number) => `${"B1+".repeat(1_333)}C${i + 1}`;
+    const master = (i: number, at: string, ref: string) => `<c r="${at}"><f t="shared" ref="${ref}" si="${i}">${text(i)}</f></c>`;
+    const copy = (i: number, at: string) => `<c r="${at}"><f t="shared" si="${i}"/></c>`;
+    const col = (i: number) => String.fromCharCode(65 + i);
+    const once = Array.from({ length: 70 }, (_, i) => `<row r="${i + 1}">${master(i, `A${i + 1}`, `A${i + 1}:B${i + 1}`)}${copy(i, `B${i + 1}`)}</row>`);
+    const hot = Array.from({ length: 10 }, (_, i) => master(100 + i, `${col(i)}71`, `${col(i)}71:${col(i)}91`)).join("");
+    const turns = Array.from({ length: 20 }, (_, t) => `<row r="${72 + t}">${Array.from({ length: 10 }, (_, i) => copy(100 + i, `${col(i)}${72 + t}`)).join("")}</row>`);
+    const bytes = workbookOf([{ name: "S", xml: `<sheetData>${once.join("")}<row r="71">${hot}</row>${turns.join("")}</sheetData>` }]);
+    const [table] = await readXlsx(bytes);
+    expect(table.grid[90][9]).toBe(`=${"B21+".repeat(1_333)}C130`);
+    // One reading of a master, with one copy: its cuts, and a cut or two more.
+    const one = await cuts(workbookOf([{ name: "S", xml: `<sheetData><row r="1">${master(0, "A1", "A1:A2")}</row><row r="2">${copy(0, "A2")}</row></sheetData>` }]));
+    expect(one).toBeGreaterThan(2_000);
+    expect(await cuts(bytes)).toBeLessThan(one * 90);
+  });
+
   test("a copy that does not fit in the workbook's text is refused, as the one before it was not", async () => {
     // 10,000 characters a copy, against a budget of 100 million.
     const long = "B1+".repeat(3_333) + "B1";

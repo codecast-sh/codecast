@@ -7,7 +7,7 @@ import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { flowAtDefaultWords, repoFlowAtDefault } from "./repoFlowAtDefault.js";
+import { fetchDefaultBranch, flowAtDefaultWords, repoFlowAtDefault } from "./repoFlowAtDefault.js";
 import { parseWorkflowFile } from "./parser.js";
 import { daemonRunGraph } from "./daemonGraph.js";
 import { graphToPushPayload } from "./runner.js";
@@ -78,7 +78,7 @@ describe("a repo flow runs as the default branch has it", () => {
     const { clone, cache } = staleClone();
     put(clone, "app.ts", "export const work = 1;\n"); // the session's own change elsewhere is no edit to the flow
     commit(clone, "session work");
-    const r = repoFlowAtDefault("change", clone, wrapperIn(clone), { fetch: false, cacheRoot: cache });
+    const r = repoFlowAtDefault("change", clone, wrapperIn(clone), { cacheRoot: cache });
     expect(r.use).toBe("default");
     if (r.use !== "default") return;
     expect(r.ref).toBe("origin/main");
@@ -102,7 +102,7 @@ describe("a repo flow runs as the default branch has it", () => {
     git(bare, "remote", "add", "origin", origin);
     git(bare, "fetch", "-q", "origin");
     git(bare, "remote", "set-head", "origin", "main");
-    const r = repoFlowAtDefault("change", bare, null, { fetch: false, cacheRoot: cache });
+    const r = repoFlowAtDefault("change", bare, null, { cacheRoot: cache });
     expect(r.use).toBe("default");
     if (r.use === "default") expect(parseWorkflowFile(r.file).nodes.has("fix")).toBe(true);
   });
@@ -110,13 +110,13 @@ describe("a repo flow runs as the default branch has it", () => {
   test("a checkout on main's flow runs its own file", () => {
     const { clone, cache } = staleClone();
     git(clone, "checkout", "-q", "main");
-    expect(repoFlowAtDefault("change", clone, wrapperIn(clone), { fetch: false, cacheRoot: cache })).toEqual({ use: "found" });
+    expect(repoFlowAtDefault("change", clone, wrapperIn(clone), { cacheRoot: cache })).toEqual({ use: "found" });
   });
 
   test("uncommitted edits to the flow's files run the checkout's copy, naming them", () => {
     const { clone, cache } = staleClone();
     put(clone, "line/land/merge.sh", "echo trying-a-merge\n");
-    const r = repoFlowAtDefault("change", clone, wrapperIn(clone), { fetch: false, cacheRoot: cache });
+    const r = repoFlowAtDefault("change", clone, wrapperIn(clone), { cacheRoot: cache });
     expect(r).toMatchObject({ use: "checkout", own: ["line/land/merge.sh"] });
     expect(flowAtDefaultWords("change", r)).toContain("runs this checkout's own edits to line/land/merge.sh");
   });
@@ -126,18 +126,18 @@ describe("a repo flow runs as the default branch has it", () => {
     git(clone, "checkout", "-q", "main");
     put(clone, "line/change/fix.md", "Fix it a new way.\n");
     commit(clone, "flow work");
-    expect(repoFlowAtDefault("change", clone, wrapperIn(clone), { fetch: false, cacheRoot: cache })).toMatchObject({ use: "checkout", own: ["line/change/fix.md"] });
+    expect(repoFlowAtDefault("change", clone, wrapperIn(clone), { cacheRoot: cache })).toMatchObject({ use: "checkout", own: ["line/change/fix.md"] });
   });
 
   test("no remote, no such flow on main, and a directory outside git leave the found one", () => {
     const { clone, cache } = staleClone();
-    expect(repoFlowAtDefault("nope", clone, null, { fetch: false, cacheRoot: cache })).toEqual({ use: "found" });
+    expect(repoFlowAtDefault("nope", clone, null, { cacheRoot: cache })).toEqual({ use: "found" });
     const local = mkdtemp();
     git(local, "init", "-q", "-b", "main");
     put(local, ".codecast/flows/change.cast", BASE("fix"));
     commit(local, "first");
-    expect(repoFlowAtDefault("change", local, wrapperIn(local), { fetch: false, cacheRoot: cache })).toEqual({ use: "found" });
-    expect(repoFlowAtDefault("change", mkdtemp(), null, { fetch: false, cacheRoot: cache })).toEqual({ use: "found" });
+    expect(repoFlowAtDefault("change", local, wrapperIn(local), { cacheRoot: cache })).toEqual({ use: "found" });
+    expect(repoFlowAtDefault("change", mkdtemp(), null, { cacheRoot: cache })).toEqual({ use: "found" });
   });
 
   test("a default-branch flow this cast cannot parse stops the run rather than running the checkout's older copy", () => {
@@ -145,20 +145,21 @@ describe("a repo flow runs as the default branch has it", () => {
     put(origin, "line/land.cast", LAND("Merge").replace("merge -> exit", "merge -> intent -> exit\n  intent [flow=\"a-segment-a-newer-cast-ships\"]"));
     commit(origin, "uses a newer segment");
     git(clone, "fetch", "-q", "origin");
-    const r = repoFlowAtDefault("change", clone, wrapperIn(clone), { fetch: false, cacheRoot: cache });
+    const r = repoFlowAtDefault("change", clone, wrapperIn(clone), { cacheRoot: cache });
     expect(r.use).toBe("unparsed");
     if (r.use === "unparsed") expect(r.error).toContain("a-segment-a-newer-cast-ships");
     expect(flowAtDefaultWords("change", r)).toContain("does not parse with this cast");
     git(clone, "checkout", "-q", "main");
     git(clone, "reset", "-q", "--hard", "origin/main");
-    expect(repoFlowAtDefault("change", clone, wrapperIn(clone), { fetch: false, cacheRoot: cache })).toEqual({ use: "found" });
+    expect(repoFlowAtDefault("change", clone, wrapperIn(clone), { cacheRoot: cache })).toEqual({ use: "found" });
   });
 
-  test("it fetches the default branch first, so a stale local origin ref is not trusted", () => {
+  test("it fetches the default branch first, so a stale local origin ref is not trusted", async () => {
     const { origin, clone, cache } = staleClone();
     git(clone, "checkout", "-q", "main");
     put(origin, "line/change/fix.md", "Fix, as main now says.\n");
     commit(origin, "newer prompt");
+    await fetchDefaultBranch(clone);
     const r = repoFlowAtDefault("change", clone, wrapperIn(clone), { cacheRoot: cache });
     expect(r.use).toBe("default");
     if (r.use === "default") expect(parseWorkflowFile(r.file).nodes.get("fix")!.prompt).toBe("Fix, as main now says.\n");
@@ -195,7 +196,7 @@ describe("a repo flow runs as the default branch has it", () => {
 
 /** Start a run from `clone` the way `cast flow run` does, and read the graph the daemon executes for it. */
 function ranFromCopy(clone: string) {
-  const r = repoFlowAtDefault("change", clone, null, { fetch: false });
+  const r = repoFlowAtDefault("change", clone, null);
   expect(r.use).toBe("default");
   if (r.use !== "default") return;
   const graph = parseWorkflowFile(r.file);

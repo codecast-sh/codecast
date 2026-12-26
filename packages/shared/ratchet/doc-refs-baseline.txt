@@ -7,7 +7,6 @@
 #
 # Prune it (drops lines that are no longer dead, adds nothing):
 #   cd packages/shared && RATCHET_WRITE=prune bun test ratchet/docRefs.guard.test.ts
-AGENTS.md packages/mobile/lib/x
 docs/architecture/evals-converge.md packages/evals/src/analysis/stats.test.ts
 docs/architecture/evals-converge.md packages/evals/src/core/verdict.ts
 docs/architecture/evals-converge.md packages/evals/src/evalResult.ts

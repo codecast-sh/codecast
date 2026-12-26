@@ -19,7 +19,7 @@ of them, right after `git worktree add`.
 ```toml
 [setup]
 copy = [".env", ".env.local", "certs"]
-share = ["node_modules", ".venv"]
+share = [".venv"]
 install = ["bun install"]
 generate = ["bun run codegen"]
 migrate = ["bun run db:migrate"]
@@ -45,7 +45,15 @@ platform — falls back to a plain copy, so behaviour is identical either way.
 Each entry is symlinked from the main checkout into the same relative path in
 the worktree, so one install serves every worktree instead of each paying for
 its own. Detection offers `node_modules`, `.venv`, `venv` and `vendor` when they
-qualify.
+qualify and no `install`, `generate` or `migrate` command may fill them.
+
+A setup command that installs into a shared directory writes through the link,
+into the main checkout's packages. So detection offers a directory only beside
+commands known to leave it alone: `true`, `cargo fetch` and `go mod download`.
+Any other command withholds them all, `bun install`, `uv sync` and `pip install`
+included, since an install also runs the project's own scripts. Listing a directory in `share` links
+it regardless: do that only when setup leaves it alone, or when you want setup
+to write into the main checkout.
 
 An entry is only shared when it:
 
@@ -260,7 +268,7 @@ A failed step is reported with its output and retried on the next wake; it never
 
 ## `[sync]`
 
-What travels between the laptop and a cloud host when a session starts there and while its folder is kept in step (`cloud/syncSide.ts`). By default the whole working folder travels, gitignored files like `.env` included, since both machines are the person's own. What stays on its own machine, each for a reason `cast sync status` names: dependency and build folders the host rebuilds (`node_modules`, `.venv`, `target`, `dist`, `dist-*`, `.next`, …), untracked audio and video (renders, recordings), untracked compiled programs (they run only where they were built), an untracked file over 100 MB, the largest untracked files while the lot is over 1 GB, files a running process owns (sockets, database journals), nested repositories, and per-machine folders (codecast's worktrees and logs, other agent tools' worktrees, a local Convex backend). A tracked file always travels. This table adjusts that for the repo:
+What travels between the laptop and a cloud host when a session starts there and while its folder is kept in step (`cloud/syncSide.ts`). By default the whole working folder travels, gitignored files like `.env` included, since both machines are the person's own. A short list of credential files never does (below). What stays on its own machine, each for a reason `cast sync status` names: dependency and build folders the host rebuilds (`node_modules`, `.venv`, `target`, `dist`, `dist-*`, `.next`, …), untracked audio and video (renders, recordings), untracked compiled programs (they run only where they were built), an untracked file over 100 MB, the largest untracked files while the lot is over 1 GB, files a running process owns (sockets, database journals), nested repositories, and per-machine folders (codecast's worktrees and logs, other agent tools' worktrees, a local Convex backend). A tracked file always travels. This table adjusts that for the repo:
 
 ```toml
 [sync]
@@ -268,9 +276,9 @@ always = ["fixtures/big.bin", "node_modules/@local"]   # travel even where a def
 never = ["data/local.db", "*.sqlite"]                  # stay on their own machine
 ```
 
-A pattern with no `/` matches a name at any depth; `**` crosses folders. A person's own patterns go in `cast config sync_always` and `cast config sync_never` (comma-separated) and add to the repo's. Anything that stayed behind can still be fetched on request: `cast sync pull <path>`.
+A pattern with no `/` matches a name at any depth; `**` crosses folders. A person's own patterns go in `cast config sync_always` and `cast config sync_never` (comma-separated) and add to the repo's. Anything else that stayed behind can still be fetched on request: `cast sync pull <path>`.
 
-Moving a session to another machine (`cast migrate`, `cast remote push`) copies the `[setup] copy` files with the checkout, except a short built-in list of credential files such as `packages/convex/.env.local`, which stay on this machine. `cast config move_leave_behind "path/one,path/two"` names more files or folders by exact path, relative to the repository. The move prints what it left. It refuses before copying anything when it cannot keep one here: git tracks or does not ignore the file, an unpushed commit holds it, it is reached through a symlink, or the config cannot be read.
+A built-in list of credential files, `packages/convex/.env.local` and `outreach/backend/.env`, stays on its own machine. `cast config move_leave_behind "path/one,path/two"` adds files or folders by exact path, relative to the repository. The list holds for a cloud start, a synced folder, `cast cloud`, `cast sync pull` and `cast sync diff`, and for moving a session to another machine (`cast migrate`, `cast remote push`), which otherwise copies the `[setup] copy` files with the checkout. No `always` pattern lifts it, and none makes a bare repository travel, since its objects can hold such a file; files git tracks inside one still do. What stayed is printed, or listed in `cast sync status`. Nothing is copied when codecast cannot keep such a file here: git tracks it, an unpushed commit holds it, it is reached through a symlink, or the config cannot be read. When git neither tracks nor ignores such a file, a move, a cloud start and `cast cloud` refuse too, while a folder sync leaves the file behind and carries the rest. `cast sync pull` brings a repository inside a folder without its `.git`, and refuses a bare repository or a path inside a `.git`, since git's store can hold such a file after every commit has dropped it; `cast sync pull --ref` brings a branch or commit.
 
 ## `backend`
 

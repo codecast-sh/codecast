@@ -2,6 +2,7 @@ import { internalMutation, query } from "./functions";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { canTeamMemberReadSummary, isTeamMember } from "./privacy";
+import { personNamer } from "./lib/personNaming";
 
 export const recordTeamActivity = internalMutation({
   args: {
@@ -138,6 +139,7 @@ export const getTeamActivityFeed = query({
     const hasMore = events.length > limit || (outOfBudget && events.length > 0);
     const paginatedEvents = hasMore ? events.slice(0, limit) : events;
 
+    const namer = personNamer(ctx, authUserId);
     const eventsWithActors = await Promise.all(
       paginatedEvents.map(async (event) => {
         const actor = (await ctx.db.get(event.actor_user_id)) as any;
@@ -146,7 +148,8 @@ export const getTeamActivityFeed = query({
           actor: actor ? {
             _id: actor._id,
             name: actor.name,
-            email: actor.email,
+            display_name: actor.name?.trim() ? undefined : await namer.name(actor),
+            email: await namer.address(actor),
           } : null,
         };
       })

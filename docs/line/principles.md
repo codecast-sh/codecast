@@ -48,7 +48,7 @@ Many sessions share one machine, so work that contends for it is shared or batch
 
 Why: a copy of the same work per session put the machine into swap and stalled everything on it, and gates that ration duplicated work keep the waste while adding a new way to fail.
 
-Evidence: 4 corrections across 4 sessions: codecast/6d66a45e, codecast/1adfe699, codecast/1b910ce2, codecast/2488bb2c. Recorded in CLAUDE.md (Typechecking; Store: One window syncs; Reading state in components).
+Evidence: 4 corrections across 4 sessions: codecast/6d66a45e, codecast/1adfe699, codecast/1b910ce2, codecast/2488bb2c. Recorded in CLAUDE.md (Typechecking) and packages/web/store/AGENTS.md (One window syncs; Reading state in components).
 
 ## Shipping
 

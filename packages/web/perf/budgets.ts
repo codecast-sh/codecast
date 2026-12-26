@@ -10,17 +10,33 @@
 // in the change.
 // Each workload runs in a fresh process, as strobe runs every block: a world
 // built earlier in the process (a module clock, a warmed cache) would leak
-// into the next one's counts.
+// into the next one's counts. The processes run a few at once, since each uses
+// one core and shares nothing with the others; each one's output prints whole,
+// in the order below.
 import { deepStrictEqual } from "node:assert/strict";
+import { availableParallelism } from "node:os";
 import type { Report, Workload } from "./harness";
 
 const PRIORITIES: Workload[] = ["priorities-load", "priorities-chip", "priorities-groupby", "priorities-compact", "priorities-compact-off", "priorities-heartbeat", "priorities-heartbeat-linked", "priorities-stream", "priorities-clock", "priorities-clock-inbox", "priorities-push", "priorities-push-unseen", "priorities-filter", "priorities-sort", "priorities-type", "priorities-focus", "priorities-pick"];
 const only = process.argv[2] as Workload | undefined;
 if (!only) {
+  const workloads = ["switch", "append", "inbox-load", "inbox-heartbeat", "inbox-load-modern", "inbox-heartbeat-modern", "inbox-load-owners", "inbox-heartbeat-owners", "inbox-owners-push", "inbox-priorities-pref", "diff", ...PRIORITIES];
+  const queue = workloads.map((workload) => ({ workload, done: Promise.withResolvers<{ out: string; ok: boolean }>() }));
+  const waiting = [...queue];
+  for (let i = 0; i < Math.min(4, availableParallelism()); i++) {
+    void (async () => {
+      for (let next = waiting.shift(); next; next = waiting.shift()) {
+        const child = Bun.spawn(["bun", import.meta.path, next.workload], { stdout: "pipe", stderr: "pipe" });
+        const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+        next.done.resolve({ out: out + err, ok: code === 0 });
+      }
+    })();
+  }
   let failed = 0;
-  for (const workload of ["switch", "append", "inbox-load", "inbox-heartbeat", "inbox-load-modern", "inbox-heartbeat-modern", "inbox-load-owners", "inbox-heartbeat-owners", "inbox-owners-push", "inbox-priorities-pref", "diff", ...PRIORITIES]) {
-    const child = Bun.spawnSync(["bun", import.meta.path, workload], { stdout: "inherit", stderr: "inherit" });
-    if (child.exitCode !== 0) failed++;
+  for (const { done } of queue) {
+    const { out, ok } = await done.promise;
+    process.stdout.write(out);
+    if (!ok) failed++;
   }
   process.exit(failed ? 1 : 0);
 }

@@ -26,8 +26,9 @@ import { gitSshUrl, remoteHome, shq, sshBase, sshDestination, sshShell, type Rem
 import { mergeTrees, overlayTree, sshHostSide } from "./liveSync.js";
 import type { LiveSyncJobs } from "./liveSyncJobs.js";
 import { FETCH_EXCLUDED_NAMES, homeLoginReason } from "./mirror/discovery.js";
-import { groupSyncSkipped } from "@codecast/shared/contracts";
+import { groupSyncSkipped, syncFetchable } from "@codecast/shared/contracts";
 import { GIT_PUSH } from "../gitPush.js";
+import { leftBehindInPath, refuseCommitsHolding } from "../remote/leaveBehind.js";
 import { describeSkipped, runRemoteSide, runSide, type LandResult, type LsEntry, type Skipped, type SnapshotResult, type SyncScope } from "./syncSide.js";
 
 /** Nothing a single pull carries may be bigger than this; past it the answer names the size. */
@@ -89,7 +90,8 @@ const listed = (items: string[]) => items.length > LISTED ? [...items.slice(0, L
  * logins (homeLoginReason): the path as named, the place a symlink on the way
  * resolves to, and a folder that holds one. A link that resolves outside the
  * home folder is refused like a path named there. A repo file such as
- * .env.local still travels; that is what pull is for.
+ * .env.local still travels; that is what pull is for. The few that must stay
+ * on the laptop (remote/leaveBehind.ts) do not: refuseLeftBehind.
  */
 function refuseCredentialStore(asked: string, from: string, where: { localRoot: string; home: string }, outside: boolean): void {
   // A path not there yet resolves through its nearest parent that is.
@@ -157,7 +159,7 @@ export async function handleSyncRequest(args: SyncRequestArgs, deps: SyncRequest
 
 /**
  * What stayed on one machine, in a few lines: dependency folders as one
- * count, then the rest largest first, then how to get any of it.
+ * count, then credential files, then the rest largest first, then how to get what can be fetched.
  */
 export function skippedLines(label: string, skipped: Skipped[], fetchable = false): string[] {
   if (!skipped.length) return [];
@@ -167,7 +169,7 @@ export function skippedLines(label: string, skipped: Skipped[], fetchable = fals
     ...(rebuilt.length ? [`  ${rebuilt.length} dependency or build folder${rebuilt.length === 1 ? "" : "s"} (${rebuilt.slice(0, 3).map((s) => s.path).join(", ")}${rebuilt.length > 3 ? ", …" : ""}): rebuilt on each machine`] : []),
     ...named.map((s) => `  ${describeSkipped(s)}`),
     ...(more ? [`  …and ${more} more`] : []),
-    ...(fetchable && named.length ? ["  cast sync pull <path> brings any of these here"] : []),
+    ...(fetchable && syncFetchable(named) !== "none" ? [`  cast sync pull <path> brings any of these here${syncFetchable(named) === "some" ? ", except the credential files" : ""}`] : []),
   ];
 }
 
@@ -274,10 +276,17 @@ async function pullCheckout(args: SyncRequestArgs, host: RemoteHost, scope?: Syn
 /**
  * The tar that packs a pull. A folder from outside the repo leaves out keys,
  * token files and stores at any depth inside it; a repo's own files all go.
+ * No `.git` goes from either: its objects can hold a file that stays here.
  */
 export function packCommand(fromRoot: string, rels: string[], outside: boolean): string {
-  const excludes = outside ? FETCH_EXCLUDED_NAMES.map((n) => `--exclude=${shq(n)}`).join(" ") + " " : "";
-  return `tar -C ${shq(fromRoot)} ${excludes}-cf - -- ${rels.map(shq).join(" ")}`;
+  const excludes = [".git", ...(outside ? FETCH_EXCLUDED_NAMES : [])].map((n) => `--exclude=${shq(n)}`).join(" ");
+  return `tar -C ${shq(fromRoot)} ${excludes} -cf - -- ${rels.map(shq).join(" ")}`;
+}
+
+/** Throws when a path the host asks for is, holds, or leads to a credential file that stays on this laptop. `gits` gets each `.git` inside it. */
+function refuseLeftBehind(m: { asked: string; from: string }, gits?: string[]): void {
+  const held = leftBehindInPath(m.from, undefined, gits);
+  if (held) throw new Error(held === m.from ? `${m.asked} stays on the laptop; a sync never carries it` : `${held} stays on the laptop; a sync never carries it, so name the parts of ${m.asked} you need`);
 }
 
 async function pullPaths(args: SyncRequestArgs, host: RemoteHost, where: Parameters<typeof mapPath>[1]): Promise<SyncAnswer> {
@@ -287,6 +296,8 @@ async function pullPaths(args: SyncRequestArgs, host: RemoteHost, where: Paramet
   const present = mapped.filter((_, i) => sizes[i]!.kind !== "missing");
   const total = sizes.reduce((n, s) => n + (s.bytes ?? 0), 0);
   if (total > PULL_HARD_CAP_BYTES) throw new Error(`that is ${mb(total)}, over the ${mb(PULL_HARD_CAP_BYTES)} a pull carries; name smaller parts`);
+  const gits: string[] = [];
+  for (const m of mapped) refuseLeftBehind(m, gits);
   // One tar stream per root, unpacked in the matching place on the host.
   const groups = new Map<string, { fromRoot: string; toRoot: string; rels: string[]; outside: boolean }>();
   for (const m of present) {
@@ -305,6 +316,7 @@ async function pullPaths(args: SyncRequestArgs, host: RemoteHost, where: Paramet
     lines: [
       present.length ? `brought ${present.length} path${present.length === 1 ? "" : "s"} from the laptop` : "nothing brought",
       ...present.map((m) => `  ← ${m.asked}${size(m) ? ` (${mb(size(m)!)})` : ""}${m.outside ? ` into ${m.to}` : ""}`),
+      ...listed(gits.map((g) => `  left on the laptop: ${g}, so this copy has no git history`)),
       ...(missing.length ? [`not on the laptop: ${missing.map((m) => m.asked).join(", ")}`] : []),
     ],
   };
@@ -313,6 +325,7 @@ async function pullPaths(args: SyncRequestArgs, host: RemoteHost, where: Paramet
 async function pullRef(args: SyncRequestArgs, host: RemoteHost): Promise<SyncAnswer> {
   const ref = args.ref!;
   const sha = await git(args.local_root, ["rev-parse", "--verify", `${ref}^{commit}`]).catch(() => { throw new Error(`the laptop has no branch or commit named ${ref}`); });
+  refuseCommitsHolding(args.local_root, [sha]);
   const name = /^[0-9a-f]{7,40}$/.test(ref) ? sha.slice(0, 12) : ref.replace(/^refs\/heads\//, "");
   await git(args.local_root, [...GIT_PUSH, "--quiet", "--force", "--no-verify", gitSshUrl(host, args.remote_cwd), `${sha}:refs/remotes/laptop/${name}`], { GIT_SSH_COMMAND: sshShell(sshBase(host)) });
   return { lines: [`brought ${ref} (${sha.slice(0, 10)}) from the laptop as laptop/${name}: git log laptop/${name}, git checkout laptop/${name} -- <paths>, or git merge laptop/${name}`] };
@@ -334,7 +347,8 @@ async function diff(args: SyncRequestArgs, deps: SyncRequestDeps, host: RemoteHo
   if (!p) throw new Error("diff names one path");
   // With a sync running, the laptop's side of a repo file is its laptop copy; otherwise the checkout.
   const copy = deps.jobs.describe(args.conversation_id)?.dir;
-  const m = mapPath(p, copy ? { ...where, localRoot: copy } : where);
+  const m = { asked: p, ...mapPath(p, copy ? { ...where, localRoot: copy } : where) };
+  refuseLeftBehind(m);
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "codecast-diff-"));
   try {
     const label = m.rel.split(path.sep).join("/");

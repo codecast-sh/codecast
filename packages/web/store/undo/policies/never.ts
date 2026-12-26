@@ -145,6 +145,7 @@ export const NEVER_UNDO_POLICY: UndoPolicy = {
   addReviewComment: DRAFT,
   commitReviewComment: DRAFT,
   removeReviewComment: DRAFT,
+  moveReviewComments: DRAFT,
   clearReviewComments: DRAFT,
   saveQuoteDrafts: INTERNAL,
   removeQuoteDrafts: INTERNAL,

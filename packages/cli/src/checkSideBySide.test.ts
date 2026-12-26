@@ -150,6 +150,19 @@ describe("the verdicts of programs run side by side", () => {
     expect(JSON.parse(out).map((r: { project: string; errors?: number; kind?: string }) => [r.project, r.errors ?? r.kind])).toEqual([["cli", 0], ["web", "died"], ["convex", 2]]);
   });
 
+  test("a tsconfig whose base package is not installed ends with that, under the errors it caused", async () => {
+    let hint = "";
+    const said = spyOn(process.stderr, "write").mockImplementation((text) => { hint += text; return true; });
+    try {
+      const { code } = await run(["web"], {}, {
+        ask: async (t) => ({ ...answer(t.name, 3), diagnostics: "app/a.tsx(24,5): error TS17004: Cannot use JSX unless the '--jsx' flag is provided.\ntsconfig.json(2,14): error TS6053: File 'expo/tsconfig.base' not found.\n" }),
+      });
+      expect(code).toBe(1);
+    } finally { said.mockRestore(); }
+    expect(hint).toContain("cd packages/web && bun install");
+    expect(hint).toContain("extends expo/tsconfig.base, which is not installed here");
+  });
+
   test("each program's line and event say how long it waited and ran, and whether it started from scratch", async () => {
     const { code, out } = await run(["cli", "web", "convex"], {}, {
       spare: async () => true,

@@ -1,6 +1,6 @@
 import { test, expect, describe, beforeEach } from "bun:test";
 import { useInboxStore } from "../store/inboxStore";
-import { takeReviewBatch, attachReviewToMessage, createReviewComment, addImagePin, quotedImages, composerMarkers, dropComposerPins, answerProposalCard, pendingAnswerOf, proposalAnswersOf, replyItemsOf, takeProposalAnswers, submitReview, cancelReview, batchSendWords, setBlockVerdict, undoLastVerdict } from "./reviewActions";
+import { takeReviewBatch, peekReviewBatch, attachReviewToMessage, createReviewComment, addImagePin, quotedImages, composerMarkers, dropComposerPins, answerProposalCard, pendingAnswerOf, proposalAnswersOf, replyItemsOf, takeProposalAnswers, submitReview, cancelReview, batchSendWords, setBlockVerdict, undoLastVerdict } from "./reviewActions";
 import { formatPlanFeedback, formatDocFeedback, formatPendingComments, sortPendingComments, type PendingComment } from "./quoteFormat";
 
 const CONV = "conv-test";
@@ -50,6 +50,32 @@ describe("takeReviewBatch", () => {
     expect(takeReviewBatch(CONV, "m1#plan")).toBe("> plan line\n\nwrong");
     const s = useInboxStore.getState();
     expect(s.reviewComments[CONV]?.map((c) => c.id)).toEqual(["b1"]); // body comment untouched
+  });
+});
+
+describe("a send that leaves a plan's notes", () => {
+  const isPlan = (c: PendingComment) => c.messageId.endsWith("#plan");
+  const plan: PendingComment = { id: "p1", messageId: "m1#plan", blockIndex: 0, quote: "plan line", body: "wrong", createdAt: 0 };
+
+  test("takes the other comments, clears them, and leaves the plan's notes in the batch", () => {
+    seed([plan, mk("b1", 0, "body line", "")]);
+    expect(attachReviewToMessage(CONV, "typed", { leave: isPlan })).toBe("> body line\n\ntyped");
+    expect(useInboxStore.getState().reviewComments[CONV]?.map((c) => c.id)).toEqual(["p1"]);
+    // The plan's own take still gets them, once.
+    expect(takeReviewBatch(CONV, "m1#plan")).toBe("> plan line\n\nwrong");
+    expect(useInboxStore.getState().reviewComments[CONV]).toBeUndefined();
+  });
+
+  test("with only plan notes staged an ordinary send carries nothing and takes nothing", () => {
+    seed([plan]);
+    expect(attachReviewToMessage(CONV, "typed", { leave: isPlan })).toBe("typed");
+    expect(useInboxStore.getState().reviewComments[CONV]?.map((c) => c.id)).toEqual(["p1"]);
+  });
+
+  test("without `leave` the web composer takes a plan's notes along, as it always did", () => {
+    seed([plan]);
+    expect(attachReviewToMessage(CONV, "typed")).toBe("> plan line\n\nwrong\n\ntyped");
+    expect(useInboxStore.getState().reviewComments[CONV]).toBeUndefined();
   });
 });
 
@@ -521,5 +547,26 @@ describe("proposal answers in the batch", () => {
     refuse("p-1", "Uncaught ConvexError: Only an admin can answer a proposal\n at handler");
     expect(sentLines()[1]).toBe("Correction: my answers on op-1 above were refused and nothing was applied (Only an admin can answer a proposal). Treat them as not given.");
     useInboxStore.setState({ pendingMessages: {}, lastDispatchFailure: null } as any);
+  });
+});
+
+describe("peekReviewBatch and moveReviewComments", () => {
+  test("peek gives the text of one message's comments and takes none of them", () => {
+    seed([{ ...mk("1", 0, "q1", "n1"), messageId: "m1#plan" }, mk("2", 1, "q2", "n2")]);
+    expect(peekReviewBatch(CONV, "m1#plan")).toBe("> q1\n\nn1");
+    expect(useInboxStore.getState().reviewComments[CONV]?.map((c) => c.id)).toEqual(["1", "2"]);
+    expect(peekReviewBatch(CONV, "none")).toBe("");
+  });
+
+  test("move re-files one key's comments under another in one write, each keeping its id and words", () => {
+    seed([{ ...mk("1", 0, "q1", "n1"), messageId: "m1#plan" }, { ...mk("2", 1, "q2", "n2"), messageId: "m2#plan" }]);
+    const seen: unknown[] = [];
+    const unsub = useInboxStore.subscribe((st) => seen.push(st.reviewComments));
+    useInboxStore.getState().moveReviewComments(CONV, "m1#plan", "m1");
+    unsub();
+    expect(seen).toHaveLength(1);
+    expect(useInboxStore.getState().reviewComments[CONV]?.map((c) => [c.id, c.messageId, c.body])).toEqual([["1", "m1", "n1"], ["2", "m2#plan", "n2"]]);
+    useInboxStore.getState().moveReviewComments(CONV, "m9#plan", "m9");
+    expect(useInboxStore.getState().reviewComments[CONV]?.map((c) => c.messageId)).toEqual(["m1", "m2#plan"]);
   });
 });
